@@ -2,6 +2,8 @@ import { quantize, TRANSPARENT } from './quantize.ts';
 import { labelRegions, regionThickness, removeSlivers, removeSpeckles } from './regions.ts';
 import { bilateral, resize } from './resample.ts';
 import { traceRegions, type TracedLoop } from './trace.ts';
+import { splitLineArt } from './lineart.ts';
+import { applyPaletteEdits, basePaletteOf } from './palette-edits.ts';
 import { CMD_C, CMD_L, CMD_M, CMD_Z, type ProgressFn, type RGBAImage, type VectorImage, type VectorizeOptions, type VectorShape } from './types.ts';
 
 /** Upper bound for the working (upscaled) image, in pixels. Keeps memory and time sane. */
@@ -54,11 +56,23 @@ export function vectorize(input: RGBAImage, srcW: number, srcH: number, opts: Ve
   progress('Finding colours', 0.15);
   const q = quantize(img, opts.colors, s, base !== img ? base : undefined);
 
+  const basePalette = basePaletteOf(q);
+  const editStats = opts.paletteEdits ? applyPaletteEdits(q, w, h, opts.paletteEdits) : undefined;
+
   progress('Cleaning up regions', 0.3);
   const minArea = Math.max(1, Math.round(opts.speckle * s * s));
   removeSpeckles(q.index, w, h, minArea, q.lab);
   removeSlivers(q.index, img.data, w, h, Math.max(1.5, 0.9 * s), q.lab);
   removeSpeckles(q.index, w, h, Math.max(2, Math.round(minArea / 2)), q.lab);
+  // Line art: thin dark pixels get duplicated palette entries (same RGB) so they trace as their own regions.
+  let rgb = q.rgb;
+  let lineBase = Infinity;
+  let lineSource: number[] = [];
+  let lineResolved: { maxLightness: number; maxWidth: number } | undefined;
+  if (opts.lineArt) {
+    const sp = splitLineArt(q, w, h, srcW, srcH, s, opts.lineArt);
+    rgb = sp.rgb; lineBase = sp.base; lineSource = sp.source; lineResolved = sp.resolved;
+  }
   const regions = labelRegions(q.index, w, h);
 
   // Regions that are not drawn: transparent ones and (optionally) the background.
@@ -79,6 +93,8 @@ export function vectorize(input: RGBAImage, srcW: number, srcH: number, opts: Ve
     for (const r of touches) if (regions.color[r] === bg) skip[r] = 1;
   }
 
+  const thickness = regionThickness(regions.labels, w, h, regions.count, regions.area);
+
   progress('Tracing curves', 0.4);
   const traced = traceRegions(
     regions.labels, w, h, regions.count,
@@ -90,20 +106,33 @@ export function vectorize(input: RGBAImage, srcW: number, srcH: number, opts: Ve
       smoothing: 0.8 * Math.max(1, s),
     },
     (f) => progress('Tracing curves', 0.4 + f * 0.5),
-    regionThickness(regions.labels, w, h, regions.count, regions.area),
+    thickness,
   );
 
   progress('Assembling shapes', 0.92);
-  const shapes = assemble(traced, regions.color, skip, q.rgb, opts.layering, s);
+  const shapes = assemble(traced, regions.color, skip, rgb, opts.lineArt ? 'cutouts' : opts.layering, s, opts.lineArt ? lineBase : undefined);
 
   // Palette shares (by pixel count, transparent excluded).
   const counts = new Float64Array(q.count);
   let opaque = 0;
-  for (let p = 0; p < q.index.length; p++) if (q.index[p] !== TRANSPARENT) { counts[q.index[p]]++; opaque++; }
-  const palette = [];
+  for (let p = 0; p < q.index.length; p++) {
+    const c = q.index[p];
+    if (c !== TRANSPARENT) { counts[c >= lineBase ? lineSource[c - lineBase] : c]++; opaque++; }
+  }
+  let palette: { r: number; g: number; b: number; share: number }[] = [];
   for (let c = 0; c < q.count; c++) {
     if (counts[c] === 0) continue;
     palette.push({ r: q.rgb[c * 3], g: q.rgb[c * 3 + 1], b: q.rgb[c * 3 + 2], share: counts[c] / opaque });
+  }
+  if (opts.paletteEdits?.recolors?.length) {
+    // Recolouring can make two entries the same colour: show them as one.
+    const byKey = new Map<number, (typeof palette)[number]>();
+    for (const e of palette) {
+      const key = (e.r << 16) | (e.g << 8) | e.b;
+      const prev = byKey.get(key);
+      if (prev) prev.share += e.share; else byKey.set(key, { ...e });
+    }
+    palette = [...byKey.values()];
   }
   palette.sort((a, b) => b.share - a.share);
 
@@ -121,7 +150,10 @@ export function vectorize(input: RGBAImage, srcW: number, srcH: number, opts: Ve
       height: srcH,
       shapes,
       palette,
+      basePalette,
+      ...(editStats ? { paletteEditStats: editStats } : {}),
       scale: s,
+      ...(lineResolved ? { lineArt: lineResolved } : {}),
       stats: { regions: shapes.length, nodes, ms: Math.round(performance.now() - t0) },
     },
     working: img,
@@ -153,11 +185,13 @@ function assemble(
   rgb: Uint8Array,
   layering: 'stacked' | 'cutouts',
   scale: number,
+  lineBase?: number,
 ): VectorShape[] {
   const colorOf = (c: number) => ({ r: rgb[c * 3], g: rgb[c * 3 + 1], b: rgb[c * 3 + 2] });
 
   if (layering === 'cutouts') {
     // One shape per colour; holes are cut out so shapes tile the image exactly.
+    // With line art, palette entries >= lineBase are the thin-dark duplicates: they become role 'line'.
     const byColor = new Map<number, { paths: number[][]; area: number }>();
     traced.forEach((loops, r) => {
       if (skip[r]) return;
@@ -166,9 +200,13 @@ function assemble(
       if (!e) byColor.set(c, (e = { paths: [], area: 0 }));
       for (const l of loops) { e.paths.push(l.path); e.area += l.area2; }
     });
-    return [...byColor.entries()]
-      .sort((a, b) => b[1].area - a[1].area)
-      .map(([c, e]) => ({ ...colorOf(c), path: pack(e.paths, scale) }));
+    const isLine = (c: number) => lineBase !== undefined && c >= lineBase;
+    const bundle = (line: boolean): VectorShape[] =>
+      [...byColor.entries()]
+        .filter(([c]) => isLine(c) === line)
+        .sort((a, b) => b[1].area - a[1].area)
+        .map(([c, e]) => ({ ...colorOf(c), path: pack(e.paths, scale), ...(line ? { role: 'line' as const } : {}) }));
+    return [...bundle(false), ...bundle(true)];
   }
 
   // Stacked: draw each region's outer boundary without holes, largest first, so that

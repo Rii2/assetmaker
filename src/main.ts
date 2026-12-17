@@ -1,13 +1,15 @@
 import './style.css';
 import { aiFactorFor, aiUpscale } from './ai-upscale.ts';
 import { autoUpscale } from './core/pipeline.ts';
-import { DEFAULT_OPTIONS, type RGBAImage, type VectorImage, type VectorizeOptions } from './core/types.ts';
+import { DEFAULT_OPTIONS, type PaletteEdits, type RGBAImage, type VectorImage, type VectorizeOptions } from './core/types.ts';
 import { decodeFile, encodePng } from './decode.ts';
 import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
+import { createLayersUI } from './layers-ui.ts';
+import { createPaletteUI } from './palette-ui.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
-import type { JobMessage, JobRequest } from './worker.ts';
+import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -15,8 +17,17 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // State
 
 type Method = 'classic' | 'ai';
-type Format = 'svg' | 'pdf' | 'eps' | 'dxf' | 'png' | 'jpg' | 'webp' | 'upscaled';
+type Format = 'svg' | 'pdf' | 'eps' | 'dxf' | 'psd' | 'png' | 'jpg' | 'webp' | 'upscaled';
 type Theme = 'light' | 'dark' | 'system';
+
+/** PSD 書き出しの設定。lightness / width は「自動」のチェックが外れているときだけ使う。 */
+interface PsdSettings {
+  lightnessAuto: boolean;
+  lightness: number;
+  widthAuto: boolean;
+  width: number;
+  background: 'white' | 'transparent';
+}
 
 interface Settings {
   opts: VectorizeOptions;
@@ -26,6 +37,7 @@ interface Settings {
   format: Format;
   rasterScale: number;
   bg: string;
+  psd: PsdSettings;
 }
 
 const PRESETS: Record<string, Partial<VectorizeOptions> & { method?: Method }> = {
@@ -44,7 +56,23 @@ const DEFAULT_SETTINGS: Settings = {
   format: 'svg',
   rasterScale: 2,
   bg: 'checker',
+  psd: { lightnessAuto: true, lightness: 0.3, widthAuto: true, width: 6, background: 'white' },
 };
+
+/** 保存値の psd を検証して読む。無い・壊れている項目は既定値にする。 */
+function sanitizePsd(raw: unknown): PsdSettings {
+  const d = DEFAULT_SETTINGS.psd;
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof PsdSettings, unknown>>;
+  const bool = (v: unknown, def: boolean) => (typeof v === 'boolean' ? v : def);
+  const num = (v: unknown, lo: number, hi: number, def: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def);
+  return {
+    lightnessAuto: bool(r.lightnessAuto, d.lightnessAuto),
+    lightness: num(r.lightness, 0.05, 0.6, d.lightness),
+    widthAuto: bool(r.widthAuto, d.widthAuto),
+    width: Math.round(num(r.width, 1, 40, d.width)),
+    background: r.background === 'transparent' ? 'transparent' : 'white',
+  };
+}
 
 const STORE_KEY = 'vectorize.settings';
 function loadSettings(): Settings {
@@ -52,7 +80,7 @@ function loadSettings(): Settings {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const s = JSON.parse(raw) as Partial<Settings>;
-      return { ...DEFAULT_SETTINGS, ...s, opts: { ...DEFAULT_OPTIONS, ...(s.opts ?? {}) } };
+      return { ...DEFAULT_SETTINGS, ...s, opts: { ...DEFAULT_OPTIONS, ...(s.opts ?? {}) }, psd: sanitizePsd(s.psd) };
     }
   } catch { /* storage unavailable */ }
   return structuredClone(DEFAULT_SETTINGS);
@@ -83,6 +111,35 @@ viewer.onZoom = (z) => ($('zoom-label').textContent = `${z >= 10 ? Math.round(z 
 const fileInput = $<HTMLInputElement>('file-input');
 const progressEl = $('progress');
 
+// パレット編集（円・一覧・キャンバス選択・履歴）。編集の持ち主は palette-ui.ts。
+const pal = createPaletteUI({
+  root: $('pal'),
+  viewer,
+  toast: (m) => toast(m),
+  onEdits: (trace) => { if (trace) run(false, 150); },
+  refresh: () => { if (result) { present(result.vector, result.working); renderStats(); updateLabels(); } },
+});
+// PSD のレイヤー欄。開いた PSD は doc worker が持ち、操作のたびに合成画像を返す（layers-ui.ts）。
+const layers = createLayersUI({
+  root: $('layers'),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  onComposite: (img) => void applyLayerComposite(img),
+  commit: () => pal.commit(),
+  save: (blob, name) => save(blob, name),
+});
+// 色の編集とレイヤー操作を 1 本の履歴で戻す。
+pal.setExtraHandler(layers.history);
+/** 量子化の結果（基準パレット）を決める入力: 入力画像・方式・色数・拡大・ノイズ軽減。変わったら色の編集は合わなくなる。 */
+let sourceSerial = 0;
+const paletteFingerprint = () => {
+  const o = settings.opts;
+  return JSON.stringify([sourceSerial, settings.method, o.colors, o.upscale, o.denoise]);
+};
+function checkPaletteFingerprint() {
+  if (source && pal.sync(paletteFingerprint())) toast('設定が変わったので色の編集を取り消しました');
+}
+let psdBusy = false;
+
 let toastTimer = 0;
 function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
   const t = $('toast');
@@ -99,7 +156,32 @@ function showProgress(text: string, fraction: number) {
   $('progress-fill').style.width = `${Math.round(Math.max(0.03, fraction) * 100)}%`;
 }
 function hideProgress() {
+  if (psdBusy) return; // PSD の書き出し中は、その進捗表示を消さない
   progressEl.hidden = true;
+}
+
+/** エンジン(core/pipeline.ts)の進捗名 → 日本語。知らない名前は原文のまま出す。 */
+const STAGE_JA: Record<string, string> = {
+  'Denoising': 'ノイズを軽減',
+  'Upscaling': '拡大',
+  'Finding colours': '色を検出',
+  'Cleaning up regions': '領域を整理',
+  'Tracing curves': '曲線をトレース',
+  'Assembling shapes': '図形を組み立て',
+  'Done': '完了',
+  'Building PSD layers': 'PSD のレイヤーを作成',
+  'Upscaling PSD': 'PSD を拡大',
+};
+const stageJa = (s: string) => STAGE_JA[s] ?? s;
+
+/** デコーダ(decode.ts)の状況・エラー文 → 日本語。 */
+function statusJa(msg: string): string {
+  if (msg.startsWith('Loading universal decoder')) return '汎用デコーダを読み込み中（初回のみ）…';
+  return msg;
+}
+function errorJa(msg: string): string {
+  const m = /^Could not read [“"](.*)[”"]\. The format isn't supported or the file is damaged\.$/s.exec(msg);
+  return m ? `「${m[1]}」を読み込めませんでした。未対応の形式か、ファイルが壊れています。` : msg;
 }
 
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -157,6 +239,10 @@ const speckleIn = $<HTMLInputElement>('opt-speckle');
 const smoothIn = $<HTMLInputElement>('opt-smooth');
 const cornerIn = $<HTMLInputElement>('opt-corner');
 const colorsSel = $<HTMLSelectElement>('opt-colors');
+const psdLight = $<HTMLInputElement>('psd-light');
+const psdLightAuto = $<HTMLInputElement>('psd-light-auto');
+const psdWidth = $<HTMLInputElement>('psd-width');
+const psdWidthAuto = $<HTMLInputElement>('psd-width-auto');
 
 function rangeFill(input: HTMLInputElement) {
   const f = (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
@@ -180,27 +266,38 @@ function syncControls() {
   smoothIn.value = String(o.smoothness);
   cornerIn.value = String(o.cornerAngle);
   $<HTMLSelectElement>('dl-scale').value = String(settings.rasterScale);
+  const ps = settings.psd;
+  setRadio('psd-bg', ps.background);
+  psdLightAuto.checked = ps.lightnessAuto;
+  psdLight.value = String(ps.lightness);
+  psdLight.disabled = ps.lightnessAuto;
+  psdWidthAuto.checked = ps.widthAuto;
+  psdWidth.value = String(ps.width);
+  psdWidth.disabled = ps.widthAuto;
   viewer.setBackground(settings.bg);
   updateLabels();
 }
 
 function updateLabels() {
   const o = settings.opts;
-  $('out-speckle').textContent = o.speckle === 0 ? 'Off' : `${o.speckle} px`;
+  $('out-speckle').textContent = o.speckle === 0 ? 'オフ' : `${o.speckle} px`;
   $('out-smooth').textContent = o.smoothness.toFixed(2);
   $('out-corner').textContent = `${o.cornerAngle}°`;
-  for (const r of [speckleIn, smoothIn, cornerIn]) rangeFill(r);
-  $('sum-upscale').textContent = `${o.upscale ? `${o.upscale}×` : 'Auto'} · ${settings.method === 'ai' ? 'AI' : 'Standard'}`;
-  $('sum-colors').textContent = result ? `${result.vector.palette.length} colors` : o.colors ? `${o.colors} max` : 'Auto';
-  $('sum-output').textContent = `${o.layering === 'stacked' ? 'Stacked' : 'Cutouts'}${o.removeBackground ? ' · no bg' : ''}`;
+  const ps = settings.psd;
+  $('out-psd-light').textContent = ps.lightnessAuto ? '自動' : ps.lightness.toFixed(2);
+  $('out-psd-width').textContent = ps.widthAuto ? '自動' : `${ps.width} px`;
+  for (const r of [speckleIn, smoothIn, cornerIn, psdLight, psdWidth]) rangeFill(r);
+  $('sum-upscale').textContent = `${o.upscale ? `${o.upscale}×` : '自動'} · ${settings.method === 'ai' ? 'AI' : '標準'}`;
+  $('sum-colors').textContent = result ? `${result.vector.palette.length} 色` : o.colors ? `最大 ${o.colors} 色` : '自動';
+  $('sum-output').textContent = `${o.layering === 'stacked' ? '重ねる' : 'くり抜く'}${o.removeBackground ? ' · 背景なし' : ''}`;
   $('method-hint').textContent =
     settings.method === 'ai'
-      ? 'Neural super-resolution on your GPU. Best for small, blurry or low-quality images. Downloads a 1 MB model once.'
-      : 'Fast, sharp resampling. Try AI for small or blurry images.';
+      ? 'GPU でニューラル超解像を行います。小さい・ぼやけた・低画質の画像向け。初回のみ 1 MB のモデルをダウンロードします。'
+      : '高速でシャープなリサンプリング。小さい・ぼやけた画像には AI をお試しください。';
   $('layering-hint').textContent =
     o.layering === 'stacked'
-      ? 'Shapes are layered on top of each other: no seams, easy to edit.'
-      : 'Shapes fit together like puzzle pieces with no overlap: best for cutting, plotting and CAD.';
+      ? '図形を上に重ねていきます。つなぎ目が出にくく、編集もしやすい方式です。'
+      : '図形が重ならず、パズルのピースのように隣り合います。カット・プロッタ・CAD 向け。';
   updateExportUi();
 }
 
@@ -230,24 +327,37 @@ $<HTMLInputElement>('opt-bg').addEventListener('change', (e) => { settings.opts.
 $<HTMLInputElement>('opt-gap').addEventListener('change', (e) => {
   settings.gapFiller = (e.target as HTMLInputElement).checked;
   saveSettings();
-  if (result) showResult(result.vector, result.working);
+  if (result) present(result.vector, result.working);
 });
 colorsSel.addEventListener('change', () => { settings.opts.colors = Number(colorsSel.value); changed(); });
 speckleIn.addEventListener('input', () => { settings.opts.speckle = Number(speckleIn.value); changed(); });
 smoothIn.addEventListener('input', () => { settings.opts.smoothness = Number(smoothIn.value); changed(); });
 cornerIn.addEventListener('input', () => { settings.opts.cornerAngle = Number(cornerIn.value); changed(); });
 $('btn-reset').addEventListener('click', () => {
-  const keep = { format: settings.format, rasterScale: settings.rasterScale, bg: settings.bg };
+  const keep = { format: settings.format, rasterScale: settings.rasterScale, bg: settings.bg, psd: settings.psd };
   Object.assign(settings, structuredClone(DEFAULT_SETTINGS), keep);
   syncControls();
   saveSettings();
   run();
-  toast('Settings reset to defaults');
+  toast('設定を初期値に戻しました');
 });
 
 bindRadio('theme', (v) => applyTheme(v as Theme));
 bindRadio('view-mode', (v) => viewer.setMode(v as ViewMode));
 bindRadio('bg-mode', (v) => { settings.bg = v; viewer.setBackground(v); saveSettings(); });
+
+// PSD 書き出しの設定（プレビューには影響しないので再ベクター化はしない）。
+function psdChanged() {
+  psdLight.disabled = settings.psd.lightnessAuto;
+  psdWidth.disabled = settings.psd.widthAuto;
+  updateLabels();
+  saveSettings();
+}
+psdLightAuto.addEventListener('change', () => { settings.psd.lightnessAuto = psdLightAuto.checked; psdChanged(); });
+psdWidthAuto.addEventListener('change', () => { settings.psd.widthAuto = psdWidthAuto.checked; psdChanged(); });
+psdLight.addEventListener('input', () => { settings.psd.lightness = Number(psdLight.value); psdChanged(); });
+psdWidth.addEventListener('input', () => { settings.psd.width = Number(psdWidth.value); psdChanged(); });
+bindRadio('psd-bg', (v) => { settings.psd.background = v === 'transparent' ? 'transparent' : 'white'; saveSettings(); });
 $('zoom-in').addEventListener('click', () => viewer.zoomBy(1.25));
 $('zoom-out').addEventListener('click', () => viewer.zoomBy(0.8));
 $('zoom-fit').addEventListener('click', () => viewer.fit());
@@ -261,11 +371,39 @@ function setHeroLoading(text: string | null) {
   if (text) $('dz-loading-text').textContent = text;
 }
 
-async function loadFile(file: File) {
-  if (source) showProgress('Reading image…', 0.05);
-  else setHeroLoading('Reading image…');
+/** 先頭が 8BPS・version 1（PSD。PSB の version 2 は対象外）か。 */
+async function isPsdFile(file: File): Promise<boolean> {
   try {
-    const decoded = await decodeFile(file, (msg) => (source ? showProgress(msg, 0.05) : setHeroLoading(msg)));
+    const head = new DataView(await file.slice(0, 6).arrayBuffer());
+    return head.byteLength >= 6 && head.getUint32(0) === 0x38425053 && head.getUint16(4) === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。 */
+async function loadPsd(file: File): Promise<boolean> {
+  try {
+    const bytes = await file.arrayBuffer();
+    const composite = await layers.open(bytes, file.name || 'image.psd');
+    const blob = await encodePng(composite);
+    setSource({ image: composite, name: file.name || 'image.psd', url: URL.createObjectURL(blob), via: 'PSD' }, true);
+    return true;
+  } catch (e) {
+    toast(`PSD をレイヤー付きで開けませんでした（${e instanceof Error ? e.message : e}）。通常の画像として読み込みます。`, 'error', 6000);
+    return false;
+  }
+}
+
+async function loadFile(file: File) {
+  if (source) showProgress('画像を読み込み中…', 0.05);
+  else setHeroLoading('画像を読み込み中…');
+  try {
+    if (await isPsdFile(file)) {
+      if (source) showProgress('PSD を読み込み中…', 0.05); else setHeroLoading('PSD を読み込み中…');
+      if (await loadPsd(file)) return;
+    }
+    const decoded = await decodeFile(file, (msg) => (source ? showProgress(statusJa(msg), 0.05) : setHeroLoading(statusJa(msg))));
     const blob = await encodePng(decoded.image);
     setSource({
       image: decoded.image,
@@ -276,16 +414,20 @@ async function loadFile(file: File) {
     });
   } catch (e) {
     hideProgress();
-    toast(e instanceof Error ? e.message : 'Could not read that file.', 'error', 6000);
+    toast(e instanceof Error ? errorJa(e.message) : 'このファイルを読み込めませんでした。', 'error', 6000);
   } finally {
     setHeroLoading(null);
   }
 }
 
-function setSource(s: Source) {
+function setSource(s: Source, fromPsd = false) {
+  if (!fromPsd) layers.close(); // PSD 以外を開いたら doc worker を終了してレイヤー欄を消す
   if (source) URL.revokeObjectURL(source.url);
   source = s;
+  sourceSerial++;
   aiCache.clear();
+  const hadEdits = pal.reset();
+  if (hadEdits) toast('画像が変わったので色の編集を取り消しました');
   clearResult();
   app.dataset.state = 'loaded';
   $('btn-new').hidden = false;
@@ -295,15 +437,34 @@ function setSource(s: Source) {
   $('file-meta').textContent = `${s.via} · ${s.image.width}×${s.image.height}`;
   viewer.setOriginal(s.url, s.image.width, s.image.height);
   renderStats();
-  if (s.originalSize) toast(`Large image reduced from ${s.originalSize.width}×${s.originalSize.height} to ${s.image.width}×${s.image.height}.`, 'info', 5000);
+  if (s.originalSize) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
   run(true);
+}
+
+/** レイヤー操作で合成画像が変わった。入力の指紋（sourceSerial）は変えず、元画像だけ差し替えて再ベクター化する。 */
+let compositeToken = 0;
+async function applyLayerComposite(img: RGBAImage) {
+  const token = ++compositeToken;
+  const src = source;
+  if (!src || !layers.active) return;
+  const url = URL.createObjectURL(await encodePng(img));
+  if (token !== compositeToken || src !== source) { URL.revokeObjectURL(url); return; }
+  const sameSize = img.width === src.image.width && img.height === src.image.height;
+  URL.revokeObjectURL(src.url);
+  src.image = img;
+  src.url = url;
+  aiCache.clear();
+  if (sameSize) viewer.swapOriginal(url);
+  else viewer.setOriginal(url, img.width, img.height);
+  $('file-meta').textContent = `${src.via} · ${img.width}×${img.height}`;
+  renderStats();
+  run(false, 120);
 }
 
 function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
   viewer.clearVector();
-  $('palette').replaceChildren();
   updateLabels();
 }
 
@@ -361,11 +522,12 @@ function getWorker(): Worker {
   return worker;
 }
 
-function run(immediate = false) {
+function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
   if (!source) return;
+  checkPaletteFingerprint();
   if (immediate) void process();
-  else debounce = window.setTimeout(() => void process(), 280);
+  else debounce = window.setTimeout(() => void process(), delay);
 }
 
 function aiUpscaled(src: Source, f: 2 | 4, onProgress: (p: number) => void): Promise<RGBAImage> {
@@ -393,72 +555,80 @@ async function process() {
     const f = wanted > 1 ? aiFactorFor(w, h, wanted) : 0;
     if (f) {
       try {
-        showProgress(`AI upscaling ${f}×…`, 0.02);
-        const up = await aiUpscaled(src, f, (p) => { if (id === jobCounter) showProgress(`AI upscaling ${f}×…`, p * 0.5); });
+        showProgress(`AI 拡大中 ${f}×…`, 0.02);
+        const up = await aiUpscaled(src, f, (p) => { if (id === jobCounter) showProgress(`AI 拡大中 ${f}×…`, p * 0.5); });
         if (id !== jobCounter || src !== source) return;
         input = up;
       } catch (e) {
         console.error(e);
         if (id !== jobCounter) return;
-        toast('AI upscaling is not available in this browser. Using standard upscaling.', 'error', 5000);
+        toast('このブラウザでは AI 拡大を使えません。標準の拡大に切り替えました。', 'error', 5000);
         settings.method = 'classic';
         setRadio('opt-method', 'classic');
         updateLabels();
         saveSettings();
       }
     } else if (wanted > 1) {
-      toast('Image is already large, so AI upscaling was skipped.');
+      toast('画像がすでに大きいため、AI 拡大は行いませんでした。');
     }
   }
   if (id !== jobCounter || src !== source) return;
 
+  checkPaletteFingerprint(); // AI 拡大が使えず方式が変わった場合など
+  const sentEdits = pal.edits();
   const aiPart = input !== src.image ? 0.5 : 0;
-  const req: JobRequest = {
+  const req: VectorizeJob = {
+    type: 'vectorize',
     id,
     data: input.data.slice().buffer,
     width: input.width,
     height: input.height,
     srcW: w,
     srcH: h,
-    opts: { ...opts, upscale: aiPart ? Math.max(opts.upscale, input.width / w) : opts.upscale },
+    opts: { ...opts, upscale: aiPart ? Math.max(opts.upscale, input.width / w) : opts.upscale, ...(sentEdits ? { paletteEdits: sentEdits } : {}) },
   };
   busyJob = id;
   const wk = getWorker();
-  showProgress('Vectorizing…', aiPart || 0.03);
+  showProgress('ベクター化中…', aiPart || 0.03);
   wk.onmessage = (e: MessageEvent<JobMessage>) => {
     const m = e.data;
     if (m.id !== jobCounter) return;
     if (m.type === 'progress') {
-      showProgress(`${m.stage}…`, aiPart + m.fraction * (1 - aiPart));
+      showProgress(`${stageJa(m.stage)}…`, aiPart + m.fraction * (1 - aiPart));
     } else if (m.type === 'done') {
       busyJob = 0;
       hideProgress();
-      showResult(m.vector, { data: new Uint8ClampedArray(m.working.data), width: m.working.width, height: m.working.height });
-    } else {
+      showResult(m.vector, { data: new Uint8ClampedArray(m.working.data), width: m.working.width, height: m.working.height }, sentEdits);
+    } else if (m.type === 'error') {
       busyJob = 0;
       hideProgress();
-      toast(`Vectorization failed: ${m.message}`, 'error', 6000);
+      toast(`ベクター化に失敗しました: ${m.message}`, 'error', 6000);
     }
   };
   wk.onerror = (e) => {
     busyJob = 0;
     hideProgress();
-    toast(`Vectorization failed: ${e.message || 'worker error'}`, 'error', 6000);
+    toast(`ベクター化に失敗しました: ${e.message || 'ワーカーのエラー'}`, 'error', 6000);
     worker = null;
   };
   wk.postMessage(req, [req.data]);
 }
 
-function showResult(vector: VectorImage, working: RGBAImage) {
+function showResult(vector: VectorImage, working: RGBAImage, sent?: PaletteEdits) {
+  present(vector, working);
+  pal.setResult(vector, sent);
+  renderStats();
+  updateLabels();
+}
+
+/** vector から SVG・輪郭を作って表示する（shapes の色を直接差し替えたときの更新にも使う）。 */
+function present(vector: VectorImage, working: RGBAImage) {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   const svg = toSVG(vector, { gapFiller: settings.gapFiller });
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   const outlineUrl = URL.createObjectURL(new Blob([toOutlineSVG(vector)], { type: 'image/svg+xml' }));
   result = { vector, working, svg, urls: [svgUrl, outlineUrl] };
   viewer.setVector(svgUrl, outlineUrl);
-  renderPalette(vector);
-  renderStats();
-  updateLabels();
 }
 
 // =============================================================================================
@@ -473,43 +643,28 @@ function renderStats() {
     const v = result.vector;
     const scale = v.scale % 1 ? v.scale.toFixed(2) : String(v.scale);
     parts.push(
-      `<span class="opt">Traced at <b>${result.working.width}×${result.working.height}</b> (${scale}×)</span>`,
-      `<span><b>${v.palette.length}</b> colors</span>`,
-      `<span><b>${v.shapes.length.toLocaleString()}</b> shapes</span>`,
-      `<span class="opt"><b>${v.stats.nodes.toLocaleString()}</b> nodes</span>`,
+      `<span class="opt"><b>${result.working.width}×${result.working.height}</b> でトレース (${scale}×)</span>`,
+      `<span><b>${v.palette.length}</b> 色</span>`,
+      `<span><b>${v.shapes.length.toLocaleString()}</b> 図形</span>`,
+      `<span class="opt"><b>${v.stats.nodes.toLocaleString()}</b> ノード</span>`,
       `<span>SVG <b>${fmtBytes(result.svg.length)}</b></span>`,
       `<span class="opt"><b>${(v.stats.ms / 1000).toFixed(2)}</b> s</span>`,
     );
   } else {
-    parts.push(`<span><b>${s.width}×${s.height}</b></span>`, '<span>Vectorizing…</span>');
+    parts.push(`<span><b>${s.width}×${s.height}</b></span>`, '<span>ベクター化中…</span>');
   }
   el.innerHTML = parts.join('<span class="sep opt" aria-hidden="true"></span>');
-}
-
-function renderPalette(v: VectorImage) {
-  $('palette').replaceChildren(
-    ...v.palette.map((p) => {
-      const hex = '#' + [p.r, p.g, p.b].map((x) => x.toString(16).padStart(2, '0')).join('');
-      const share = `${(p.share * 100).toFixed(p.share < 0.01 ? 2 : 1)}%`;
-      const b = document.createElement('button');
-      b.className = 'swatch';
-      b.style.background = hex;
-      b.dataset.tip = `${hex} · ${share}`;
-      b.setAttribute('aria-label', `${hex}, ${share} of the image. Click to copy.`);
-      b.addEventListener('click', () => navigator.clipboard?.writeText(hex).then(() => toast(`Copied ${hex}`), () => {}));
-      return b;
-    }),
-  );
 }
 
 // =============================================================================================
 // Export
 
 const FORMAT_HINTS: Record<Format, string> = {
-  svg: 'Scalable vector. Opens in Illustrator, Inkscape, Figma and browsers.',
-  pdf: 'Vector PDF. Opens in Illustrator, Affinity and any PDF viewer.',
-  eps: 'Encapsulated PostScript for print shops and older tools.',
-  dxf: 'Closed outlines, one layer per color, for CAD, laser and CNC.',
+  svg: '拡大縮小に強いベクター形式。Illustrator・Inkscape・Figma・ブラウザで開けます。',
+  pdf: 'ベクター PDF。Illustrator・Affinity・各種 PDF ビューアで開けます。',
+  eps: '印刷所や古いツール向けの Encapsulated PostScript。',
+  dxf: '閉じた輪郭を色ごとに 1 レイヤーで出力。CAD・レーザー・CNC 向け。',
+  psd: '上から 線画・色ごと・下塗り・背景 のレイヤーに分けた PSD。',
   png: '',
   jpg: '',
   webp: '',
@@ -526,16 +681,20 @@ $<HTMLSelectElement>('dl-scale').addEventListener('change', (e) => {
 
 function updateExportUi() {
   const f = settings.format;
-  $('dl-size-row').hidden = !isRaster(f);
-  $('btn-download-label').textContent = f === 'upscaled' ? 'Download upscaled PNG' : `Download ${f.toUpperCase()}`;
+  $('dl-size-row').hidden = !(isRaster(f) || f === 'psd');
+  $('psd-opts').hidden = f !== 'psd';
+  $('btn-download-label').textContent = f === 'upscaled' ? '拡大後の PNG をダウンロード' : `${f.toUpperCase()} をダウンロード`;
   $<HTMLButtonElement>('btn-download').disabled = !result;
   $<HTMLButtonElement>('btn-copy').disabled = !result;
   let hint = FORMAT_HINTS[f];
   if (result && isRaster(f)) {
     const r = rasterSize(result.vector, settings.rasterScale);
-    hint = `${r.w}×${r.h} px, rendered from the vector.`;
+    hint = `${r.w}×${r.h} px。ベクターから書き出します。`;
+  } else if (result && f === 'psd') {
+    const r = rasterSize(result.vector, settings.rasterScale);
+    hint = `${hint} ${r.w}×${r.h} px。`;
   } else if (result && f === 'upscaled') {
-    hint = `${result.working.width}×${result.working.height} px: the upscaled image used for tracing.`;
+    hint = `${result.working.width}×${result.working.height} px。トレースに使った拡大後の画像です。`;
   }
   $('dl-hint').textContent = hint;
 }
@@ -552,7 +711,7 @@ function save(blob: Blob, filename: string) {
 }
 
 async function download() {
-  if (!result || !source) return;
+  if (!result || !source || psdBusy) return;
   const f = settings.format;
   const v = result.vector;
   const base = `${source.name.replace(/\.[^.]+$/, '') || 'image'}-vector`;
@@ -564,6 +723,7 @@ async function download() {
       case 'pdf': save(new Blob([(await toPDF(v, { gapFiller: settings.gapFiller })) as BlobPart], { type: 'application/pdf' }), `${base}.pdf`); break;
       case 'eps': save(new Blob([toEPS(v, { gapFiller: settings.gapFiller })], { type: 'application/postscript' }), `${base}.eps`); break;
       case 'dxf': save(new Blob([toDXF(v)], { type: 'application/dxf' }), `${base}.dxf`); break;
+      case 'psd': await downloadPsd(); break;
       case 'png': case 'jpg': case 'webp': {
         const type = f === 'jpg' ? 'image/jpeg' : (`image/${f}` as 'image/png' | 'image/webp');
         save(await toRaster(v, settings.rasterScale, type, settings.gapFiller), `${base}.${f}`);
@@ -572,7 +732,7 @@ async function download() {
       case 'upscaled': save(await encodePng(result.working), `${base.replace(/-vector$/, '')}-upscaled.png`); break;
     }
   } catch (e) {
-    toast(`Export failed: ${e instanceof Error ? e.message : e}`, 'error');
+    toast(`書き出しに失敗しました: ${e instanceof Error ? e.message : e}`, 'error');
   } finally {
     btn.disabled = !result;
   }
@@ -583,16 +743,254 @@ $('btn-copy').addEventListener('click', async () => {
   if (!result) return;
   try {
     await navigator.clipboard.writeText(result.svg);
-    toast('SVG code copied to clipboard');
+    toast('SVG コードをクリップボードにコピーしました');
   } catch {
-    toast('Clipboard is not available here', 'error');
+    toast('ここではクリップボードを使えません', 'error');
   }
+});
+
+// =============================================================================================
+// PSD (worker jobs)
+
+type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
+type DoneOf<D extends JobMessage['type']> = Extract<JobMessage, { type: D }>;
+
+/** PSD 用の仕事は専用のワーカーで走らせる（プレビュー用のワーカーを止めない）。cancel() でワーカーごと捨てる。 */
+function auxJob<D extends 'psd-export-done' | 'psd-upscale-done'>(
+  req: NoId<PsdExportJob | PsdUpscaleJob>,
+  transfer: Transferable[],
+  done: D,
+  onProgress: (stage: string, fraction: number) => void,
+): { promise: Promise<DoneOf<D>>; cancel: () => void } {
+  const wk = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  let reject!: (e: Error) => void;
+  const promise = new Promise<DoneOf<D>>((res, rej) => {
+    reject = rej;
+    wk.onmessage = (e: MessageEvent<JobMessage>) => {
+      const m = e.data;
+      if (m.type === 'progress') onProgress(m.stage, m.fraction);
+      else if (m.type === 'error') { wk.terminate(); rej(new Error(m.message)); }
+      else if (m.type === done) { wk.terminate(); res(m as DoneOf<D>); }
+    };
+    wk.onerror = (e) => { wk.terminate(); rej(new Error(e.message || 'ワーカーのエラー')); };
+  });
+  wk.postMessage({ ...req, id: 1 }, transfer);
+  return { promise, cancel: () => { wk.terminate(); reject(new Error('cancelled')); } };
+}
+
+const hex6 = (c: { r: number; g: number; b: number }) => '#' + [c.r, c.g, c.b].map((x) => x.toString(16).padStart(2, '0')).join('');
+const PSD_MIME = 'image/vnd.adobe.photoshop';
+
+/** 今の設定でベクター化し直し、レイヤー付き PSD として保存する。 */
+async function downloadPsd() {
+  if (!source || psdBusy) return;
+  const src = source;
+  const ps = settings.psd;
+  const base = src.name.replace(/\.[^.]+$/, '') || 'image';
+  const btn = $<HTMLButtonElement>('btn-download');
+  psdBusy = true;
+  btn.disabled = true;
+  showProgress('PSD を作成中…', 0.03);
+  try {
+    const job = auxJob(
+      {
+        type: 'psd-export',
+        data: src.image.data.slice().buffer,
+        width: src.image.width,
+        height: src.image.height,
+        srcW: src.image.width,
+        srcH: src.image.height,
+        opts: { ...settings.opts, ...(pal.edits() ? { paletteEdits: pal.edits() } : {}) },
+        lineArt: { maxLightness: ps.lightnessAuto ? 'auto' : ps.lightness, maxWidth: ps.widthAuto ? 'auto' : ps.width },
+        scale: settings.rasterScale,
+        background: ps.background,
+      },
+      [],
+      'psd-export-done',
+      (stage, f) => showProgress(`${stageJa(stage)}…`, f),
+    );
+    const m = await job.promise;
+    save(new Blob([m.bytes], { type: PSD_MIME }), `${base}-layers.psd`);
+    const parts = [`レイヤー ${m.layers.length} 枚`];
+    if (m.lineArt) {
+      const auto = ps.lightnessAuto ? '（自動）' : '';
+      const autoW = ps.widthAuto ? '（自動）' : '';
+      parts.push(`線画 L ${m.lineArt.maxLightness.toFixed(2)}${auto}`, `幅 ${+m.lineArt.maxWidth.toFixed(1)} px${autoW}`);
+    }
+    if (m.baseColor) parts.push(`下塗り ${hex6(m.baseColor)}`);
+    toast(parts.join('・'), 'info', 7000);
+  } catch (e) {
+    toast(`PSD の書き出しに失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 6000);
+  } finally {
+    psdBusy = false;
+    hideProgress();
+    updateExportUi();
+  }
+}
+
+// ---- PSD を高解像度化 ---------------------------------------------------------------------------
+
+const psdDialog = $<HTMLDialogElement>('psd-dialog');
+const psdInput = $<HTMLInputElement>('psd-input');
+const psdStep = (s: 'setup' | 'busy' | 'result') => {
+  for (const k of ['setup', 'busy', 'result'] as const) $(`psd-step-${k}`).hidden = k !== s;
+  $('psd-run').hidden = s !== 'setup';
+  $('psd-save').hidden = s !== 'result';
+  $('psd-close').textContent = s === 'busy' ? '中止' : '閉じる';
+};
+let psdFile: { name: string; bytes: ArrayBuffer } | null = null;
+let psdScale = 2;
+let psdOut: { blob: Blob; name: string } | null = null;
+let psdJob: { cancel: () => void } | null = null;
+
+const METHOD_JA = { vector: 'ベクター化', smooth: 'なめらか拡大', skipped: '対象外' } as const;
+
+/** 高解像度化の対象: 開いている PSD（編集後）か、別に選んだファイルか。 */
+let psdTarget: 'doc' | 'file' = 'file';
+let psdFileLabel = '';
+function psdTargetUi() {
+  $('psd-src-row').hidden = !layers.active;
+  setRadio('psd-up-src', psdTarget);
+  $('psd-file').textContent = psdTarget === 'doc' ? `${layers.baseName}.psd（開いている PSD・編集後）` : psdFileLabel;
+}
+bindRadio('psd-up-src', (v) => {
+  if (v === 'file') {
+    setRadio('psd-up-src', psdTarget); // 選び終わるまでは今のまま
+    psdInput.click();
+  } else {
+    psdTarget = 'doc';
+    psdTargetUi();
+  }
+});
+
+$('btn-psd-upscale').addEventListener('click', () => {
+  if (!layers.active) { psdInput.click(); return; }
+  psdTarget = 'doc';
+  psdFile = null;
+  psdOut = null;
+  psdTargetUi();
+  psdStep('setup');
+  if (!psdDialog.open) psdDialog.showModal();
+});
+psdInput.addEventListener('change', async () => {
+  const f = psdInput.files?.[0];
+  psdInput.value = '';
+  if (!f) return;
+  try {
+    const bytes = await f.arrayBuffer();
+    const head = new DataView(bytes);
+    if (bytes.byteLength < 26 || head.getUint32(0) !== 0x38425053) throw new Error('PSD ファイルではありません。');
+    if (head.getUint16(4) !== 1) throw new Error('PSB（大きなドキュメント）形式には対応していません。');
+    psdFile = { name: f.name, bytes };
+    psdOut = null;
+    psdTarget = 'file';
+    psdFileLabel = `${f.name}（${fmtBytes(f.size)}）`;
+    psdTargetUi();
+    psdStep('setup');
+    if (!psdDialog.open) psdDialog.showModal();
+  } catch (e) {
+    toast(`PSD を読み込めませんでした: ${e instanceof Error ? e.message : e}`, 'error', 6000);
+  }
+});
+bindRadio('psd-up-scale', (v) => { psdScale = Number(v); });
+
+$('psd-run').addEventListener('click', async () => {
+  const useDoc = psdTarget === 'doc' && layers.active;
+  if (!useDoc && !psdFile) return;
+  const file = psdFile;
+  const scale = psdScale;
+  psdStep('busy');
+  let job: { cancel: () => void };
+  let promise: Promise<{ bytes: ArrayBuffer | Uint8Array; report: Parameters<typeof showPsdResult>[0]; warnings: string[]; scale: number }>;
+  let outBase: string;
+  if (useDoc) {
+    // 開いている PSD（編集後）。doc worker が持つ状態をそのまま拡大する。中止は結果を捨てるだけ（worker は止めない）。
+    $('psd-busy-text').textContent = '編集後の PSD を高解像度化中…';
+    outBase = layers.baseName || 'image';
+    let cancelled = false;
+    job = { cancel: () => { cancelled = true; } };
+    promise = layers.upscale(scale).then((m) => {
+      if (cancelled) throw new Error('cancelled');
+      return m;
+    });
+  } else {
+    $('psd-busy-text').textContent = 'PSD を読み込み中…';
+    outBase = file!.name.replace(/\.psd$/i, '') || 'image';
+    const aux = auxJob(
+      { type: 'psd-upscale', data: file!.bytes.slice(0), scale },
+      [],
+      'psd-upscale-done',
+      (stage) => ($('psd-busy-text').textContent = `${stageJa(stage)}中…`),
+    );
+    job = aux;
+    promise = aux.promise;
+  }
+  psdJob = job;
+  try {
+    const m = await promise;
+    if (psdJob !== job) return;
+    psdJob = null;
+    psdOut = { blob: new Blob([m.bytes as BlobPart], { type: PSD_MIME }), name: `${outBase}-x${scale}.psd` };
+    showPsdResult(m.report, m.warnings, m.scale, scale);
+  } catch (e) {
+    if (psdJob !== job) return; // 中止・閉じた
+    psdJob = null;
+    psdDialog.close();
+    toast(`PSD の高解像度化に失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 6000);
+  }
+});
+
+function showPsdResult(report: { name: string; method: keyof typeof METHOD_JA; note?: string }[], warnings: string[], actual: number, wanted: number) {
+  const count = (m: keyof typeof METHOD_JA) => report.filter((r) => r.method === m).length;
+  const scaleText = Math.abs(actual - wanted) > 1e-6 ? `${+actual.toFixed(3)}×（${wanted}× から調整）` : `${wanted}×`;
+  $('psd-summary').textContent =
+    `${scaleText} に拡大しました。レイヤー ${report.length} 枚（ベクター化 ${count('vector')}・なめらか拡大 ${count('smooth')}・対象外 ${count('skipped')}）`;
+  $('psd-report').replaceChildren(
+    ...report.map((r) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.className = 'lname';
+      name.textContent = r.name || '(名前なし)';
+      name.title = r.name;
+      li.append(name);
+      if (r.note) {
+        const note = document.createElement('span');
+        note.className = 'lnote';
+        note.textContent = r.note;
+        li.append(note);
+      }
+      const tag = document.createElement('span');
+      tag.className = `method ${r.method}`;
+      tag.textContent = METHOD_JA[r.method];
+      li.append(tag);
+      return li;
+    }),
+  );
+  $('psd-warnings').replaceChildren(
+    ...warnings.map((w) => {
+      const li = document.createElement('li');
+      li.textContent = w;
+      return li;
+    }),
+  );
+  $('psd-warn-wrap').hidden = warnings.length === 0;
+  psdStep('result');
+}
+
+$('psd-save').addEventListener('click', () => { if (psdOut) save(psdOut.blob, psdOut.name); });
+$('psd-close').addEventListener('click', () => psdDialog.close());
+psdDialog.addEventListener('close', () => {
+  psdJob?.cancel();
+  psdJob = null;
+  psdFile = null;
+  psdOut = null;
 });
 
 // =============================================================================================
 // Keyboard shortcuts
 
 window.addEventListener('keydown', (e) => {
+  if (psdDialog.open) return;
   const t = e.target as HTMLElement;
   const typing = t.closest('input, select, textarea, [contenteditable]') !== null;
   const mod = e.ctrlKey || e.metaKey;

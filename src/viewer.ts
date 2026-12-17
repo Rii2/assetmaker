@@ -2,6 +2,8 @@ export type ViewMode = 'compare' | 'original' | 'vector' | 'outlines';
 
 /** Keeps the compare handle this many pixels inside the viewport edges. */
 const HANDLE_MARGIN = 22;
+/** この距離（画面 px）以内のポインタ移動はクリックとみなす。 */
+const CLICK_SLOP = 5;
 
 /**
  * Before/after viewer with a draggable split, wheel/pinch zoom and drag-to-pan.
@@ -25,9 +27,13 @@ export class Viewer {
   private viewport: HTMLElement;
   private orig: HTMLImageElement;
   private vec: HTMLImageElement;
+  private sel: HTMLImageElement;
+  private down: { id: number; x: number; y: number; onDivider: boolean; moved: boolean; multi: boolean } | null = null;
   private clip: HTMLElement;
   private divider: HTMLElement;
   onZoom: (z: number) => void = () => {};
+  /** ほぼ動かないクリック（パン・比較スライダー・ピンチ以外）。 */
+  onClick: (e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void = () => {};
 
   constructor(viewport: HTMLElement, orig: HTMLImageElement, vec: HTMLImageElement, clip: HTMLElement, divider: HTMLElement) {
     this.viewport = viewport;
@@ -35,6 +41,12 @@ export class Viewer {
     this.vec = vec;
     this.clip = clip;
     this.divider = divider;
+    // 選択色の輪郭を重ねる層（比較表示ではベクター側にだけ出るよう clip の中に置く）。
+    this.sel = document.createElement('img');
+    this.sel.className = 'layer sel';
+    this.sel.alt = '';
+    this.sel.draggable = false;
+    clip.append(this.sel);
     viewport.dataset.mode = this.mode;
     viewport.classList.add('no-vector');
 
@@ -69,6 +81,11 @@ export class Viewer {
     this.fit();
   }
 
+  /** 同じ大きさのまま元画像だけ差し替える（ズーム・比較位置を保つ）。 */
+  swapOriginal(url: string): void {
+    this.orig.src = url;
+  }
+
   setVector(vectorUrl: string, outlineUrl: string): void {
     this.vectorUrl = vectorUrl;
     this.outlineUrl = outlineUrl;
@@ -77,7 +94,28 @@ export class Viewer {
     this.apply();
   }
 
+  /** 画像（元画像の画素）の大きさ。 */
+  get imageSize(): { width: number; height: number } {
+    return { width: this.w, height: this.h };
+  }
+
+  /** クライアント座標 → 元画像の画素座標。画像の外なら null。 */
+  clientToImage(clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!this.w || !this.z) return null;
+    const r = this.viewport.getBoundingClientRect();
+    const x = (clientX - r.left - this.tx) / this.z;
+    const y = (clientY - r.top - this.ty) / this.z;
+    return x >= 0 && y >= 0 && x < this.w && y < this.h ? { x, y } : null;
+  }
+
+  /** 選択色の輪郭 SVG（元画像と同じ座標系）を重ねる。null で消す。 */
+  setHighlight(url: string | null): void {
+    if (url) { if (this.sel.getAttribute('src') !== url) this.sel.src = url; }
+    else this.sel.removeAttribute('src');
+  }
+
   clearVector(): void {
+    this.setHighlight(null);
     this.vectorUrl = this.outlineUrl = '';
     this.viewport.classList.add('no-vector');
     this.vec.removeAttribute('src');
@@ -139,7 +177,7 @@ export class Viewer {
 
   private apply(): void {
     const W = this.w * this.z, H = this.h * this.z;
-    for (const el of [this.orig, this.vec]) {
+    for (const el of [this.orig, this.vec, this.sel]) {
       el.style.width = `${W}px`;
       el.style.height = `${H}px`;
       el.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
@@ -174,6 +212,8 @@ export class Viewer {
     this.viewport.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, this.local(e));
     this.dragSplit = this.mode === 'compare' && this.pointers.size === 1 && onDivider;
+    if (this.pointers.size === 1) this.down = { id: e.pointerId, x: e.clientX, y: e.clientY, onDivider, moved: false, multi: false };
+    else if (this.down) this.down.multi = true;
     if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       this.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), z: this.z };
@@ -188,6 +228,8 @@ export class Viewer {
     if (!prev) return;
     const p = this.local(e);
     this.pointers.set(e.pointerId, p);
+    const d = this.down;
+    if (d && d.id === e.pointerId && !d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > CLICK_SLOP) d.moved = true;
     if (this.dragSplit) {
       this.setSplit(p.x / this.viewport.clientWidth);
       return;
@@ -205,6 +247,13 @@ export class Viewer {
   }
 
   private onUp(e: PointerEvent) {
+    const d = this.down;
+    if (d && d.id === e.pointerId) {
+      this.down = null;
+      if (e.type === 'pointerup' && !d.moved && !d.multi && !d.onDivider && this.pointers.size === 1) {
+        this.onClick({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+      }
+    }
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinch = null;
     if (this.pointers.size === 0) {

@@ -22,6 +22,27 @@ export interface VectorizeOptions {
   layering: Layering;
   /** Drop the dominant colour that touches the image border. */
   removeBackground: boolean;
+  /**
+   * Split thin dark regions (line art) out as their own `role: 'line'` shapes.
+   * Implies cutouts layering. Undefined = off (output identical to before).
+   * maxLightness: OKLab L (0..1) upper bound; maxWidth: stroke width in source pixels.
+   * 'auto' is resolved per image (see VectorImage.lineArt for the values used).
+   */
+  lineArt?: { maxLightness: number | 'auto'; maxWidth: number | 'auto' };
+  /** User edits of the quantised palette (merge / remove / recolor). Undefined = none. */
+  paletteEdits?: PaletteEdits;
+}
+
+export type RGB = { r: number; g: number; b: number };
+
+/** Colours are matched against `VectorImage.basePalette`: exact RGB first, else nearest within OKLab 0.05. */
+export interface PaletteEdits {
+  /** from の色を into の色に統合 */
+  merges: [from: RGB, into: RGB][];
+  /** 消去: 接している色に吸収 */
+  removes: RGB[];
+  /** 表示色の変更（形は変えない） */
+  recolors: [from: RGB, to: RGB][];
 }
 
 export const DEFAULT_OPTIONS: VectorizeOptions = {
@@ -42,6 +63,8 @@ export interface VectorShape {
   b: number;
   /** Packed path commands (see CMD_*), coordinates in source-image pixels. */
   path: Float32Array;
+  /** Set only when `lineArt` was requested and this shape holds line-art regions. */
+  role?: 'line';
 }
 
 export interface VectorImage {
@@ -51,6 +74,12 @@ export interface VectorImage {
   palette: { r: number; g: number; b: number; share: number }[];
   /** Working resolution / source resolution. */
   scale: number;
+  /** Resolved line-art thresholds actually used (only when `lineArt` was requested). */
+  lineArt?: { maxLightness: number; maxWidth: number };
+  /** Quantiser palette before any edit / line-art copies / cleanup, in the quantiser's fixed numbering. share = fraction of opaque pixels. */
+  basePalette?: { r: number; g: number; b: number; share: number }[];
+  /** Present when paletteEdits was given: number of edits that matched no palette colour. */
+  paletteEditStats?: { unmatched: number };
   stats: { regions: number; nodes: number; ms: number };
 }
 
