@@ -58,6 +58,8 @@ export interface DocumentDeps {
   revBudgetBytes?: number;
   /** PNG の書き出し。既定は OffscreenCanvas。Node の試験では sharp などを渡す。 */
   encodePng?: (img: RGBAImage) => Promise<Uint8Array>;
+  /** process が確定前にためる加工後の画素の合計の上限（バイト）。既定は 1GB。超えたら全体を too_large で止める。 */
+  maxStagedBytes?: number;
 }
 
 export interface UpscaleResult { bytes: Uint8Array; report: UpscaleReportEntry[]; warnings: string[]; scale: number }
@@ -138,6 +140,9 @@ const KIND_REASON: Record<LayerKind, string> = {
   smart: 'スマートオブジェクトです',
 };
 
+/** process が確定前にためる加工後の画素の合計の上限（既定）。 */
+const MAX_STAGED_BYTES = 1024 * 1024 * 1024;
+
 const cancelled = () => new LayerOpError('cancelled', '中止しました');
 const yieldLoop = () => new Promise<void>((r) => setTimeout(r, 0));
 const cloneImg = (i: RGBAImage): RGBAImage => ({ data: new Uint8ClampedArray(i.data), width: i.width, height: i.height });
@@ -190,6 +195,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const makeAi = deps.ai ?? ((cfg: AiConfig) => createAiFn(cfg));
   const budget = deps.revBudgetBytes ?? REV_BUDGET_BYTES;
   const encodePng = deps.encodePng ?? defaultEncodePng;
+  const maxStaged = deps.maxStagedBytes ?? MAX_STAGED_BYTES;
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const psd = readPsd(u8, { useImageData: true, skipThumbnail: true });
   const entries = listLayers(psd);
@@ -444,6 +450,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
 
       const ctx = opContext(req.ai, signal);
       const staged: { key: LayerKey; srcRev: number; out: OpOutput }[] = [];
+      let stagedBytes = 0;
       const total = targets.length;
       let n = 0;
       for (const key of targets) {
@@ -460,13 +467,16 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
           } catch (e) {
             const code = (e as { code?: string }).code;
             if (signal?.aborted || code === 'cancelled') throw cancelled();
-            if (code === 'ai_unavailable') throw e;
+            // 全レイヤーで同じ失敗を繰り返さない（AI サーバに届かない・GPU が埋まっている）
+            if (code === 'ai_unavailable' || code === 'gpu_busy') throw e;
             entry({ status: 'failed', note: e instanceof Error ? e.message : String(e) });
           }
           throwIfAborted(signal);
           if (out) {
             if (out.skipped) entry({ status: 'skipped', note: out.skipped });
             else {
+              stagedBytes += out.image.data.length;
+              if (stagedBytes > maxStaged) throw new LayerOpError('too_large', '一度に加工する枚数が多すぎます。分けて適用してください');
               staged.push({ key, srcRev: c.rev, out });
               entry({ status: 'done', note: out.note, warn: out.warn, report: out.report });
             }
@@ -537,7 +547,20 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
       if (format === 'png') {
         const ov = new Map<LayerKey, Partial<LayerState>>(cur);
         for (const e of entries) if (!included.has(e.key) && !ancestors.has(e.key)) ov.set(e.key, { ...cur.get(e.key)!, hidden: true });
-        const img = compositePsd(psd, ov, pixelOverrides()).image;
+        // クリッピングされた層は土台に乗って見える。土台が書き出し対象でなければ、クリッピングなしで描く（選んだのに何も出ない、を無くす）。
+        const declip = (children: Layer[] | undefined, prefix: number[]): Layer[] | undefined => {
+          if (!children) return undefined;
+          let baseOut = false; // 直下の非クリッピング層が書き出しに入っていない
+          return children.map((l, i) => {
+            const key = layerKey([...prefix, i]);
+            const shown = included.has(key) || ancestors.has(key);
+            if (!l.clipping) baseOut = !shown && !cur.get(key)?.deleted; // 消去した土台は今までどおり（乗っている層も出ない）
+            const drop = !!l.clipping && baseOut && shown;
+            const kids = l.children ? declip(l.children, [...prefix, i]) : undefined;
+            return drop || kids ? { ...l, ...(drop ? { clipping: false } : {}), ...(kids ? { children: kids } : {}) } : l;
+          });
+        };
+        const img = compositePsd({ ...psd, children: declip(psd.children, []) }, ov, pixelOverrides()).image;
         return { bytes: await encodePng(img), mime: 'image/png', ext: 'png' };
       }
 
