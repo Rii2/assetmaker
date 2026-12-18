@@ -72,6 +72,7 @@ check('StageApi に 6 つの口の型がある', apiNames.every((n) => new RegEx
 check('main.ts が 6 つの口を実装して stageApi にまとめている', apiNames.every((n) => new RegExp(`function ${n}\\(`).test(mainSrc)) && /const stageApi: StageApi = \{/.test(mainSrc));
 const cssSrc = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
 check('設定欄の出し分けに parts・batch がある', cssSrc.includes('.app[data-ws="parts"] .ws-panel:not([data-ws-panel="parts"])') && cssSrc.includes('.app[data-ws="batch"] .ws-panel:not([data-ws-panel="batch"])'));
+check('空のとき 09 一括だけ画像なしで選べる（render・set・CSS）', /empty && id !== 'import' && id !== 'batch'/.test(wsSrc) && /isEmpty\(\) && id !== 'import' && id !== 'batch'/.test(wsSrc) && cssSrc.includes('.app[data-state="empty"][data-ws="batch"] .workspace'));
 check('batch の間はビューアを隠して batch-stage を出す', cssSrc.includes('.app[data-ws="batch"] .workspace > :not(.batch-stage)'));
 
 check('main#app に data-state と data-ws がある', /<main[^>]*id="app"[^>]*data-state="empty"[^>]*data-ws="import"/.test(html));
