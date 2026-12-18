@@ -147,7 +147,8 @@ export async function diffVectors(a: VectorImage, b: VectorImage, render: Render
 - **形を守る**: どの設定でも、節点が 0 になる・図形が全部消える、を起こさない（そうなる設定なら、その処理を飛ばす）。
 - `diffVectors`: 両方を長辺 `maxSide` で描いて、RGB の差の平均・99 パーセンタイル・差 > 24 の画素の割合を出す。`mean > 1.5` か `changed > 0.02` なら
   `warn` に「形が変わっています（2.4%）」（割合は changed）。`Renderer` は `src/export/render.ts` の型（試験は `renderSharp`）。
-- 目安: Lea（650×650・約 1,000 図形）で `optimizeVector` 300ms 以内。標準の設定で節点 −25% 以上・`changed` < 1%。
+- 目安: Lea（650×650・約 1,000 図形）で `optimizeVector` 300ms 以内。標準の設定で `changed` < 1%。
+  実測（12-18）: 標準で節点 −15〜−21%・バイト −18〜−24%、強でバイト −43〜−49%（当初の目安「節点 −25%」は、接合点と角を動かさない限り届かない。形を守る側を採った）。
 
 ## 5. Phase 5: 背景と線画
 
@@ -168,7 +169,7 @@ export function borderColor(img: RGBAImage): RGB | null
 export function maskFromAlpha(img: RGBAImage): Mask
 export function refineMask(mask: Mask, o: MaskRefine): Mask                          // shift → feather。入力は書き換えない
 export function applyStrokes(mask: Mask, strokes: BrushStroke[], limit?: Mask): Mask // restore は limit（元のアルファ）を超えない
-export function compose(img: RGBAImage, mask: Mask, o?: { defringe?: boolean; background?: RGB }): RGBAImage
+export function compose(img: RGBAImage, mask: Mask, o?: { defringe?: boolean; background?: RGB; reach?: number }): RGBAImage   // reach = 切り口から色を直す幅（既定 2・2..8）。縁を広げた（shift > 0）ときは shift + 2 を渡す
 ```
 
 - `compose`: アルファ = min(元のアルファ, マスク)。`defringe` は、縁（半透明の画素）の色から背景の色（`background`。無ければ縁の外側の色から推定）を引いて戻す（アルファは変えない）。
