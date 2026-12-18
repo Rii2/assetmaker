@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-layers.mjs --url http://127.0.0.1:5192/ --ai-url http://127.0.0.1:5183 --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜r・z を流す（AI サーバが動いていること）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に対して、
+// 通常は a〜s・z を流す（AI サーバが動いていること）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に対して、
 // AI 以外が動き AI の札が選べないことを見る（--ai-url は誰もいない所へ向ける）。
 // 素材: tests/fixtures/layers/painted.psd（640×640）と lea-layers.psd（1300×1300・26 枚）。
 import { spawn, spawnSync } from 'node:child_process';
@@ -104,12 +104,21 @@ async function setSize(w, h, dark = false) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
 }
-async function open(initLs = {}) {
+/** opt.url に query（{ e2e: '1' } など）を足した URL。 */
+function pageUrl(query) {
+  if (!query) return opt.url;
+  const u = new URL(opt.url);
+  for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+  return u.href;
+}
+/** 試験用の口（?e2e=1）を付けて開く手順だけ { e2e: '1' } を入れる。 */
+let e2eQuery = null;
+async function open(initLs = {}, query = e2eQuery) {
   await setSize(1280, 800);
   await send('Page.navigate', { url: 'about:blank' });
   await sleep(200);
   const l = once('Page.loadEventFired');
-  await send('Page.navigate', { url: opt.url });
+  await send('Page.navigate', { url: pageUrl(query) });
   await Promise.race([l, sleep(20000)]);
   await ev(`localStorage.clear(); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
@@ -153,7 +162,8 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`);
 const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
 const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
-async function gotoWs(n, name) { await key(`Digit${n}`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+/** ワークスペースへ移る（番号に頼らず、タブの data-ws で選ぶ）。 */
+async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -263,7 +273,7 @@ async function openFile(path, ws = 'vector', wait = 'vector') {
   if (wait === 'vector') await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
   await sleep(300);
 }
-async function toLayers() { await gotoWs(5, 'layers'); await sleep(300); }
+async function toLayers() { await gotoWs('layers'); await sleep(300); }
 /** 実行（適用）して結果の札が出るまで待つ。 */
 async function applyNow(ms = 120000) {
   await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000, '適用ボタンが押せる');
@@ -287,7 +297,7 @@ async function main() {
   const normal = !opt.aiOff;
   let baseHash = '';
 
-  await step('a', 'painted.psd を開く → 左欄にレイヤー → Alt+5 → 合成画像だけ', async () => {
+  await step('a', 'painted.psd を開く → 左欄にレイヤー → レイヤーへ → 合成画像だけ', async () => {
     await openFile(opt.psd);
     const n = await ev(`document.querySelectorAll('.ly-row').length`);
     check('左欄にレイヤーが出る（10 行）', n === 10, `${n} 行`);
@@ -668,17 +678,17 @@ async function main() {
     await click('.ly-row:not([hidden]) .ly-eye');
     await sleep(2500);
     check('レイヤーワークスペースではベクター化を走らせない', (await vzCount()) === v0, `${v0} → ${await vzCount()}`);
-    await gotoWs(3, 'vector');
+    await gotoWs('vector');
     await waitFor(`window.__vz > ${v0}`, 30000, '出るとベクター化');
     await sleep(2500);
     check('出るときに 1 回だけ走る', (await vzCount()) === v0 + 1, `${v0} → ${await vzCount()}`);
     await setFile('#file-input', opt.png);
     await waitFor(`document.getElementById('layers').hidden`, 30000, 'PSD でない画像');
-    await gotoWs(5, 'layers');
+    await gotoWs('layers');
     check('PSD でないとパネルは 1 行になる', await ev(`!document.querySelector('#layers-panel [data-r="empty"]').closest('[hidden]') && document.querySelector('#layers-panel [data-r="body"]').hidden && document.getElementById('btn-psd-upscale').offsetParent !== null`));
     await shot('n-no-psd');
     await openFile(opt.psd, 'vector', null);
-    await gotoWs(2, 'restore');
+    await gotoWs('restore');
     await sleep(500);
     const hr = await hshift();
     check('復元ワークスペースの設定欄・左欄も横に溢れずずれていない', hr.length === 0, JSON.stringify(hr));
@@ -697,7 +707,7 @@ async function main() {
     check('切替が隠れている・比較の札が出ていない・右半分に絵が出ていない', st.sw && (st.nov || (st.tl === 'none' && st.tr === 'none')) && !st.vec, JSON.stringify(st));
     check('ベクター化の進み具合を中央に出さない', st.prog === 'none', st.prog);
     await shot('o-after-vectorize');
-    await gotoWs(3, 'vector');
+    await gotoWs('vector');
     await sleep(600);
     check('ベクターに移ると結果が出る', !!(await vecSrc()));
   });
@@ -855,6 +865,43 @@ async function main() {
     await press('KeyZ', { ctrl: true });
     await waitFor(`!document.getElementById('view-mode').parentElement.hidden`, 20000, 'Ctrl+Z でプレビューが戻る');
     check('Ctrl+Z のあと: 結果の札が消えてプレビューが戻る', !(await cardShown()) && (await pvWait()).ok);
+  });
+
+  await step('s', '切り抜きの段 × PSD: 切り抜きを適用 → レイヤーへ移っても外れない → 目を切り替えると外れる（toast）→ 別の PSD でも残らない', async () => {
+    e2eQuery = { e2e: '1' }; // 試験用の口（window.__am）を出す
+    try {
+      const mkCut = `(() => { const i = window.__am.getStageInput().image; const d = new Uint8ClampedArray(i.data); for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width / 2; x++) d[(y * i.width + x) * 4 + 3] = 0; return { image: { data: d, width: i.width, height: i.height }, label: '背景なし' }; })()`;
+      const dot = () => ev(`!document.querySelector('#tab-cutout .ws-dot').hidden`);
+      const rows = () => ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      await openFile(opt.psd, 'cutout', 'none');
+      await sleep(800);
+      check('PSD でも切り抜きの入力は合成画像（640×640）', await ev(`window.__am.getStageInput().image.width === 640`));
+      await ev(`window.__am.applyCutout(${mkCut})`);
+      await sleep(600);
+      let r = await rows();
+      check('適用: タブ 03 に印・履歴 2 行（元画像・背景なし）', (await dot()) && r.length === 2 && /^背景なし/.test(r[1]) && /true$/.test(r[1]), r.join(' / '));
+      check('PSD の切り抜きワークスペースでもベクター化は走らない', (await workers()) === 0, `${await workers()}`);
+      await shot('s-cutout-psd');
+      await toLayers();
+      check('レイヤーへ移っても切り抜きは外れない', await dot());
+      await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '背景'); r.querySelector('.ly-eye').click(); return true; })()`);
+      await waitFor(`document.querySelector('#tab-cutout .ws-dot').hidden`, 30000, 'レイヤーの目で切り抜きが外れる');
+      const t = await text('#toast');
+      check('目を切り替えると切り抜きが外れて toast', /切り抜きを外しました/.test(t ?? ''), t);
+      r = await rows();
+      check('履歴は 1 行に戻る', r.length === 1 && /true$/.test(r[0]), r.join(' / '));
+      // レイヤーの加工（レイヤーのパネルの比較表示 = showCompare('layers')）が今までどおり出る回帰は、手順 c・d・n・o が見ている
+      // 切り抜きを付けたまま別の PSD を開く → 残らない
+      await gotoWs('cutout');
+      await ev(`window.__am.applyCutout(${mkCut})`);
+      await sleep(500);
+      check('（別の PSD の前）切り抜きが付いている', await dot());
+      await setFile('#file-input', opt.lea);
+      await waitFor(`document.getElementById('file-name').textContent.includes('lea-layers') || document.querySelectorAll('.ly-row').length > 20`, 90000, '別の PSD');
+      await sleep(1500);
+      r = await rows();
+      check('別の PSD を開くと切り抜きは残らない', !(await dot()) && r.length === 1, r.join(' / '));
+    } finally { e2eQuery = null; }
   });
 
   console.log('\n==== 結果 ====');

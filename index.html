@@ -62,10 +62,11 @@
       <nav class="ws-tabs" id="ws-tabs" role="tablist" aria-label="ワークスペース">
         <button role="tab" id="tab-import" data-ws="import" aria-selected="false" tabindex="-1" data-tip="読み込み (Alt+1)"><span class="ws-num">01</span><span class="ws-name">読み込み</span><i class="ws-dot" hidden></i></button>
         <button role="tab" id="tab-restore" data-ws="restore" aria-selected="false" tabindex="-1" data-tip="復元 (Alt+2)"><span class="ws-num">02</span><span class="ws-name">復元</span><i class="ws-dot" hidden></i></button>
-        <button role="tab" id="tab-vector" data-ws="vector" aria-selected="false" tabindex="-1" data-tip="ベクター (Alt+3)"><span class="ws-num">03</span><span class="ws-name">ベクター</span><i class="ws-dot" hidden></i></button>
-        <button role="tab" id="tab-color" data-ws="color" aria-selected="false" tabindex="-1" data-tip="色 (Alt+4)"><span class="ws-num">04</span><span class="ws-name">色</span><i class="ws-dot" hidden></i></button>
-        <button role="tab" id="tab-layers" data-ws="layers" aria-selected="false" tabindex="-1" data-tip="レイヤー (Alt+5)"><span class="ws-num">05</span><span class="ws-name">レイヤー</span><i class="ws-dot" hidden></i></button>
-        <button role="tab" id="tab-export" data-ws="export" aria-selected="false" tabindex="-1" data-tip="書き出し (Alt+6)"><span class="ws-num">06</span><span class="ws-name">書き出し</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-cutout" data-ws="cutout" aria-selected="false" tabindex="-1" data-tip="切り抜き (Alt+3)"><span class="ws-num">03</span><span class="ws-name">切り抜き</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-vector" data-ws="vector" aria-selected="false" tabindex="-1" data-tip="ベクター (Alt+4)"><span class="ws-num">04</span><span class="ws-name">ベクター</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-color" data-ws="color" aria-selected="false" tabindex="-1" data-tip="色 (Alt+5)"><span class="ws-num">05</span><span class="ws-name">色</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-layers" data-ws="layers" aria-selected="false" tabindex="-1" data-tip="レイヤー (Alt+6)"><span class="ws-num">06</span><span class="ws-name">レイヤー</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-export" data-ws="export" aria-selected="false" tabindex="-1" data-tip="書き出し (Alt+7)"><span class="ws-num">07</span><span class="ws-name">書き出し</span><i class="ws-dot" hidden></i></button>
       </nav>
       <div class="topbar-actions">
         <div class="file-chip" id="file-chip" hidden>
@@ -215,6 +216,11 @@
             <div id="restore-panel"></div>
           </section>
 
+          <section class="ws-panel" data-ws-panel="cutout" role="tabpanel" aria-labelledby="tab-cutout">
+            <div id="cutout-panel"></div>
+            <p class="ws-empty">画像を開くと使えます</p>
+          </section>
+
           <section class="ws-panel" data-ws-panel="vector" role="tabpanel" aria-labelledby="tab-vector">
             <div class="presets" role="radiogroup" aria-label="プリセット" id="presets">
               <button role="radio" data-value="auto" aria-checked="true"><svg viewBox="0 0 24 24"><use href="#i-wand" /></svg><span>自動</span></button>
@@ -292,9 +298,11 @@
               </div>
             </details>
 
+            <div id="vecopt-panel"></div>
           </section>
 
           <section class="ws-panel" data-ws-panel="color" role="tabpanel" aria-labelledby="tab-color">
+            <div id="color-panel"></div>
             <details class="section" data-sec="color" data-fixed open>
               <summary><span>色</span><span class="summary-value" id="sum-colors"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
               <div class="section-body">

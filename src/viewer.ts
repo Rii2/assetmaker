@@ -5,6 +5,15 @@ const HANDLE_MARGIN = 22;
 /** この距離（画面 px）以内のポインタ移動はクリックとみなす。 */
 const CLICK_SLOP = 5;
 
+/** 中央の絵の上で左ドラッグを受ける道具（ブラシ・色を選ぶ）。座標は元画像の画素（絵の外でも値を返す）。 */
+export interface ViewerTool {
+  cursor?: string;
+  down?(pt: { x: number; y: number }, ev: PointerEvent): void;
+  move?(pt: { x: number; y: number }, ev: PointerEvent): void;
+  up?(pt: { x: number; y: number }, ev: PointerEvent): void;
+  hover?(pt: { x: number; y: number } | null, ev: PointerEvent | null): void;
+}
+
 /**
  * Before/after viewer with a draggable split, wheel/pinch zoom and drag-to-pan.
  * Layers are sized with real width/height (not CSS transforms) so the SVG stays razor sharp
@@ -32,6 +41,10 @@ export class Viewer {
   private orig: HTMLImageElement;
   private vec: HTMLImageElement;
   private sel: HTMLImageElement;
+  private tool: ViewerTool | null = null;
+  /** 道具がドラッグを受けているポインタ。 */
+  private toolPointer: number | null = null;
+  private spaceDown = false;
   private down: { id: number; x: number; y: number; onDivider: boolean; moved: boolean; multi: boolean } | null = null;
   private clip: HTMLElement;
   private divider: HTMLElement;
@@ -61,6 +74,11 @@ export class Viewer {
     viewport.addEventListener('pointermove', (e) => this.onMove(e));
     viewport.addEventListener('pointerup', (e) => this.onUp(e));
     viewport.addEventListener('pointercancel', (e) => this.onUp(e));
+    viewport.addEventListener('pointerleave', (e) => { if (this.tool && this.toolPointer === null) this.tool.hover?.(null, e); });
+    // 道具があるあいだ、Space を押している間は左ドラッグが移動になる（入力欄の中の Space は無視）
+    window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !(e.target as HTMLElement | null)?.closest?.('input, select, textarea, [contenteditable]')) this.spaceDown = true; });
+    window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.spaceDown = false; });
+    window.addEventListener('blur', () => { this.spaceDown = false; });
     viewport.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.divider')) this.fit(); });
     divider.addEventListener('keydown', (e) => {
       const step = e.shiftKey ? 0.1 : 0.02;
@@ -131,6 +149,37 @@ export class Viewer {
     const x = (clientX - r.left - this.tx) / this.z;
     const y = (clientY - r.top - this.ty) / this.z;
     return x >= 0 && y >= 0 && x < this.w && y < this.h ? { x, y } : null;
+  }
+
+  /** 元画像 1 画素が画面の何 px か（読むだけ）。 */
+  get scale(): number {
+    return this.z;
+  }
+
+  /** 元画像の画素座標 → クライアント座標（絵の外でも値を返す）。 */
+  imageToClient(x: number, y: number): { x: number; y: number } {
+    const r = this.viewport.getBoundingClientRect();
+    return { x: r.left + this.tx + x * this.z, y: r.top + this.ty + y * this.z };
+  }
+
+  /**
+   * 道具を付ける／外す（null）。道具があるあいだ、左ドラッグは移動ではなく道具へ行く
+   * （Space+ドラッグ・中ボタン・ホイール・ピンチは今までどおり。比較の仕切りは線の上なら動かせる）。
+   */
+  setTool(tool: ViewerTool | null): void {
+    if (this.tool === tool) return;
+    this.tool?.hover?.(null, null);
+    this.tool = tool;
+    this.toolPointer = null;
+    this.viewport.classList.toggle('tool', tool !== null);
+    if (tool?.cursor) this.viewport.style.setProperty('--tool-cursor', tool.cursor);
+    else this.viewport.style.removeProperty('--tool-cursor');
+  }
+
+  /** ポインタの位置 → 元画像の画素（絵の外でも値を返す）。 */
+  private toImage(e: { clientX: number; clientY: number }): { x: number; y: number } {
+    const r = this.viewport.getBoundingClientRect();
+    return { x: (e.clientX - r.left - this.tx) / (this.z || 1), y: (e.clientY - r.top - this.ty) / (this.z || 1) };
   }
 
   /** 選択色の輪郭 SVG（元画像と同じ座標系）を重ねる。null で消す。 */
@@ -237,8 +286,26 @@ export class Viewer {
   }
 
   private onDown(e: PointerEvent) {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // 道具があるあいだは中ボタンでも移動できる（道具が無いときは今までどおり左ボタンだけ）
+    const middle = this.tool !== null && e.button === 1 && e.pointerType === 'mouse';
+    if (e.button !== 0 && e.pointerType === 'mouse' && !middle) return;
+    if (middle) e.preventDefault();
     const onDivider = (e.target as HTMLElement).closest('.divider') !== null;
+    if (this.tool && !middle && !onDivider && !this.spaceDown && this.pointers.size === 0 && this.w > 0) {
+      this.viewport.focus({ preventScroll: true });
+      this.viewport.setPointerCapture(e.pointerId);
+      this.pointers.set(e.pointerId, this.local(e));
+      this.toolPointer = e.pointerId;
+      this.down = { id: e.pointerId, x: e.clientX, y: e.clientY, onDivider: false, moved: false, multi: false };
+      this.tool.down?.(this.toImage(e), e);
+      return;
+    }
+    if (this.toolPointer !== null && this.pointers.size === 1) {
+      // 道具のドラッグ中に 2 本目の指が来た: 道具の筆はそこで終え、ピンチへ移る
+      this.toolPointer = null;
+      this.down = null;
+      this.tool?.up?.(this.toImage(e), e);
+    }
     if (!onDivider) this.viewport.focus({ preventScroll: true });
     this.viewport.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, this.local(e));
@@ -255,8 +322,16 @@ export class Viewer {
   }
 
   private onMove(e: PointerEvent) {
+    if (this.tool && this.toolPointer === null && e.buttons === 0) this.tool.hover?.(this.toImage(e), e);
     const prev = this.pointers.get(e.pointerId);
     if (!prev) return;
+    if (this.toolPointer === e.pointerId) {
+      this.pointers.set(e.pointerId, this.local(e));
+      const d = this.down;
+      if (d && d.id === e.pointerId && !d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > CLICK_SLOP) d.moved = true;
+      this.tool?.move?.(this.toImage(e), e);
+      return;
+    }
     const p = this.local(e);
     this.pointers.set(e.pointerId, p);
     const d = this.down;
@@ -278,10 +353,17 @@ export class Viewer {
   }
 
   private onUp(e: PointerEvent) {
+    if (this.toolPointer === e.pointerId) {
+      this.toolPointer = null;
+      this.down = null;
+      this.pointers.delete(e.pointerId);
+      this.tool?.up?.(this.toImage(e), e);
+      return;
+    }
     const d = this.down;
     if (d && d.id === e.pointerId) {
       this.down = null;
-      if (this.clickEnabled && e.type === 'pointerup' && !d.moved && !d.multi && !d.onDivider && this.pointers.size === 1) {
+      if (this.clickEnabled && !this.tool && e.type === 'pointerup' && !d.moved && !d.multi && !d.onDivider && this.pointers.size === 1) {
         this.onClick({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
       }
     }
