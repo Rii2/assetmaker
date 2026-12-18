@@ -3,7 +3,8 @@
 // 加工の本体（ops.ts）は別担当なので、ここでは偽の runOp / 偽の AI を渡す。
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { readPsd, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
 import sharp from 'sharp';
 import { vectorize } from '../src/core/pipeline.ts';
@@ -357,6 +358,9 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   await d.process({ keys: [key('塗り')], op: OP_INV });
   const inv = new TextDecoder().decode((await d.export([key('塗り')], 'svg')).bytes);
   check('export svg: 加工後の画素（反転した色）', inv.includes('fill="#37d7d7"'), inv.match(/fill="#[0-9a-f]{6}"/)?.[0] ?? '');
+  // XML に書けない制御文字（レイヤー名・理由）は落とす
+  const ctrl = buildLayersSvg(10, 10, [{ key: '0', name: 'a\u0001b\u000bc', hidden: false, opacity: 1, blendMode: null, left: 0, top: 0, note: 'x\u0002y' }]);
+  check('buildLayersSvg: 制御文字を名前・コメントに入れない', ctrl.includes('data-name="abc"') && ctrl.includes('<!-- xy -->') && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(ctrl));
   // buildLayersSvg 単体: コメント・hidden・CSS に無い描画モード
   const raw = buildLayersSvg(10, 10, [{ key: '0', name: 'x', hidden: false, opacity: 1, blendMode: 'hue', left: 0, top: 0, note: '理由 -- テスト' }]);
   check('buildLayersSvg: 空のレイヤーは理由をコメントに・コメントに -- を入れない', raw.includes('<!-- 理由 - テスト -->') && !raw.includes('理由 --'));
@@ -412,8 +416,18 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   const bytes2 = writePsdUint8Array({ ...src, children: [{ name: 'a', imageData: grad }, { name: 'b', imageData: mk(32, 32, (x, y) => [y * 8, x * 8, 50, 255]) }], imageData: mk(64, 64, () => [0, 0, 0, 0]) }, { noBackground: true });
   const d2 = createDocument(bytes2, mkDeps({ ai: () => dead }));
   const up2 = await d2.upscale(2, { enlarge: 'ai', ai: { baseUrl: 'http://127.0.0.1:5181' } });
-  check('upscale ai: 失敗は補間に落ちて warnings に書く', up2.report.every((r) => r.method === 'smooth') && up2.warnings.some((w) => w.includes('AI で拡大できなかった') && w.includes('つながりません')), up2.warnings.join(' / '));
-  check('upscale ai: ai_unavailable のあとは AI を試さない', tries === 1 && up2.warnings.filter((w) => w.includes('AI で拡大できなかった')).length === 1, `tries=${tries}`);
+  check('upscale ai: 失敗は補間に落ちて warnings に書く', up2.report.every((r) => r.method === 'smooth') && up2.warnings.some((w) => w === 'AI が使えないため補間で拡大しました（つながりません）'), up2.warnings.join(' / '));
+  check('upscale ai: ai_unavailable のあとは AI を試さない', tries === 1 && up2.warnings.filter((w) => w.includes('AI が使えない')).length === 1, `tries=${tries}`);
+  // gpu_busy も同じ（以降は AI を呼ばず警告 1 行）・その 1 枚だけの失敗（engine_failed）は 1 枚ごと
+  for (const code of ['gpu_busy', 'engine_failed']) {
+    let n = 0;
+    const f: AiFn = async () => { n++; throw new LayerOpError(code, '理由X'); };
+    const dd = createDocument(bytes2, mkDeps({ ai: () => f }));
+    const ur = await dd.upscale(2, { enlarge: 'ai', ai: { baseUrl: 'http://127.0.0.1:5181' } });
+    const aiWarn = ur.warnings.filter((w) => w.includes('AI '));
+    if (code === 'gpu_busy') check('upscale ai: gpu_busy も 1 枚目で打ち切り・警告は 1 行', n === 1 && aiWarn.length === 1 && aiWarn[0] === 'AI が使えないため補間で拡大しました（理由X）', `n=${n} ${aiWarn.join(' / ')}`);
+    else check('upscale ai: その 1 枚だけの失敗は 1 枚ごと', n === 2 && aiWarn.length === 2 && aiWarn.every((w) => w.includes('AI で拡大できなかった')), `n=${n}`);
+  }
   let e1: unknown = null;
   try { await d2.upscale(2, { enlarge: 'ai' }); } catch (e) { e1 = e; }
   check("upscale ai: ai の設定が無ければ ai_unavailable", e1 instanceof LayerOpError && e1.code === 'ai_unavailable');
@@ -618,6 +632,119 @@ if (existsSync(PAINTED)) {
   const r = await d.process({ keys: [by('キャラ').key], op: OP_INV });
   check('painted: グループを選ぶと中の 3 枚に掛かる', r.results.length === 3 && r.results.every((e) => e.status === 'done'));
 } else console.log('SKIP  painted.psd not found (node --experimental-strip-types scripts/make-layers-fixture.mjs)');
+
+// ---- 14. 独立レビューでの追加: gpu_busy・ためる量の上限・クリッピングの書き出し・実物の通し ---------------------------------
+{
+  // gpu_busy は ai_unavailable と同じく全体 error（全レイヤーで同じ失敗を繰り返さない）・too_large / engine_failed は 1 枚の failed で続行
+  const failWith = (code: string): RunOp => { let n = 0; return async (op, src, ctx) => { if (++n === 1) throw new LayerOpError(code, `${code} です`); return fakeRunOp(op, src, ctx); }; };
+  for (const code of ['gpu_busy', 'ai_unavailable']) {
+    const d = newDoc({ runOp: failWith(code) });
+    const o = d.open();
+    let err: unknown = null;
+    try { await d.process({ keys: [o.layers.find((l) => l.name === 'キャラ')!.key], op: OP_INV }); } catch (e) { err = e; }
+    check(`process: 1 枚目の ${code} は全体 error・何も変わらない`, err instanceof LayerOpError && err.code === code && d.states().every((s) => s.rev === 0), String((err as Error)?.message));
+  }
+  for (const code of ['too_large', 'engine_failed']) {
+    const d = newDoc({ runOp: failWith(code) });
+    const o = d.open();
+    const r = await d.process({ keys: [o.layers.find((l) => l.name === 'キャラ')!.key], op: OP_INV });
+    check(`process: ${code} は 1 枚の failed で続行`, r.results.map((e) => e.status).join() === 'failed,done,done' && r.updates.length === 2, r.results.map((e) => e.status).join());
+  }
+  const out: DocReply[] = [];
+  const sv = createDocServer((m) => { out.push(m); }, mkDeps({ runOp: failWith('gpu_busy') }));
+  sv.handle({ id: 1, type: 'open', bytes: new Uint8Array(makePsd()).buffer as ArrayBuffer });
+  sv.handle({ id: 2, type: 'process', keys: ['1'], op: OP_INV });
+  await sv.idle();
+  const e2 = out.find((m) => m.id === 2)!;
+  check('server: gpu_busy は全体 error（code gpu_busy）', e2.type === 'error' && e2.code === 'gpu_busy');
+
+  // 確定前にためる画素の上限（既定 1GB・DocumentDeps で上書き）
+  {
+    const d = newDoc({ maxStagedBytes: 3000 });
+    const o = d.open();
+    const k = (n: string) => o.layers.find((l) => l.name === n)!.key;
+    let err: unknown = null;
+    try { await d.process({ keys: [k('塗り'), k('影')], op: OP_INV }); } catch (e) { err = e; }
+    check('process: ためた画素が上限を超えたら全体 too_large・何も変えない', err instanceof LayerOpError && err.code === 'too_large' && err.message === '一度に加工する枚数が多すぎます。分けて適用してください' && d.states().every((s) => s.rev === 0), String((err as Error)?.message));
+    const ok = await d.process({ keys: [k('塗り')], op: OP_INV });
+    check('process: 上限に収まる分は通る（1600 バイト）', ok.updates.length === 1 && ok.updates[0].rev === 1);
+    const d2 = newDoc();
+    const o2 = d2.open();
+    const all = await d2.process({ keys: o2.layers.filter((l) => l.hasPixels).map((l) => l.key), op: OP_INV });
+    check('process: 既定の上限（1GB）では小さい文書は通る', all.updates.length > 0);
+  }
+
+  // クリッピング: 土台が keys に無い層も、選んだなら出る（png）。土台も選べば今までどおり土台でクリップ
+  {
+    const d = newDoc();
+    const o = d.open();
+    const k = (n: string) => o.layers.find((l) => l.name === n)!.key;
+    const png = async (keys: string[]) => { const r = await d.export(keys, 'png'); const x = await sharp(Buffer.from(r.bytes)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); return { data: x.data, width: CW }; };
+    const only = await png([k('光')]);
+    check('export png: 土台を選ばない光は、クリッピングなしで出る', near(px(only, 15, 15), [255, 255, 0, 255]) && near(px(only, 2, 2), [255, 255, 0, 255]) && near(px(only, 28, 28), [255, 255, 0, 255]), [px(only, 2, 2), px(only, 15, 15)].join(' / '));
+    const both = await png([k('光'), k('影')]);
+    check('export png: 土台も選べば土台の上だけ（今までどおり）', near(px(both, 15, 15), [255, 255, 0, 255]) && px(both, 2, 2)[3] === 0, [px(both, 2, 2), px(both, 15, 15)].join(' / '));
+    const grp = await png([k('キャラ')]);
+    check('export png: グループごとなら今までどおり', near(px(grp, 15, 15), [255, 255, 0, 255]) && px(grp, 2, 2)[3] === 0 && near(px(grp, 8, 8), [200, 40, 40, 255]));
+    d.set([{ key: k('影'), deleted: true }]);
+    const del = await png([k('光')]);
+    check('export png: 消去した土台の上の層は今までどおり出ない', del.data.every((v, i) => i % 4 !== 3 || v === 0));
+    const svg = new TextDecoder().decode((await d.export([k('光')], 'svg')).bytes);
+    check('export svg: 土台を選ばない光も消えない', svg.includes('id="layer-1-2"') && (svg.match(/<path /g) ?? []).length >= 1);
+  }
+}
+
+// ---- 15. 実物 painted.psd を本物の runOp で通す（前後の合成を TEST_OUT へ）---------------------------------------------
+if (existsSync(PAINTED)) {
+  const OUT = process.env.TEST_OUT;
+  const dump = async (name: string, img: { data: ArrayLike<number>; width: number; height: number }) => {
+    if (!OUT) return;
+    mkdirSync(OUT, { recursive: true });
+    await sharp(Buffer.from(new Uint8Array(img.data as Uint8ClampedArray)), { raw: { width: img.width, height: img.height, channels: 4 } }).png().toFile(join(OUT, name));
+  };
+  const d = createDocument(readFileSync(PAINTED), { render: renderSharp, vectorize: (i, w, h, o) => vectorize(i, w, h, o), encodePng });
+  const o = d.open();
+  const key = (n: string) => o.layers.find((l) => l.name === n)!.key;
+  await dump('painted-0-before.png', o.composite);
+  const r1 = await d.process({ keys: [key('白地つき')], op: { id: 'remove-bg', params: OP_DEFAULTS['remove-bg'] } });
+  check('painted 実物: 背景を除く → done', r1.results[0].status === 'done' && /背景 #ffffff を除きました/.test(r1.results[0].note ?? ''), r1.results[0].note);
+  await dump('painted-1-removebg.png', r1.composite);
+  const r2 = await d.process({ keys: [key('ノイズ（JPEG 風）')], op: { id: 'denoise', params: OP_DEFAULTS.denoise } });
+  check('painted 実物: ノイズ除去 → done・note は無くてよい', r2.results[0].status === 'done' && r2.results[0].note === undefined);
+  await dump('painted-2-denoise.png', r2.composite);
+  const r3 = await d.process({ keys: [key('キャラ')], op: { id: 'redraw', params: OP_DEFAULTS.redraw } });
+  const st = Object.fromEntries(r3.results.map((e) => [e.name, e.status + (e.note ? ':' + e.note : '')]));
+  check('painted 実物: ベクターで描き直す → 影と光は半透明のぼかしで skipped', st['影'] === 'skipped:半透明のぼかしが多いため描き直せません' && st['光'] === 'skipped:半透明のぼかしが多いため描き直せません' && st['塗り']?.startsWith('done'), JSON.stringify(st));
+  await dump('painted-3-redraw.png', r3.composite);
+  // 保存して読み戻すと、今の合成と同じ絵（クリッピング・乗算・不透明度・非表示つき）
+  const saved = read(d.save());
+  const back = compositePsd(saved).image;
+  let maxDiff = 0;
+  for (let i = 0; i < back.data.length; i++) maxDiff = Math.max(maxDiff, Math.abs(back.data[i] - r3.composite.data[i]));
+  check('painted 実物: 保存して読み戻した合成が今の合成と同じ', maxDiff <= 2, `maxDiff=${maxDiff}`);
+  await dump('painted-4-reloaded.png', back);
+}
+
+// ---- 16. 線画の描き直し（lea-layers.psd の「線画」・アンチエイリアスの細い線は skipped にしない）----------------------------
+if (existsSync('tests/fixtures/layers/lea-layers.psd')) {
+  const d = createDocument(readFileSync('tests/fixtures/layers/lea-layers.psd'), { render: renderSharp, vectorize: (i, w, h, o) => vectorize(i, w, h, o), encodePng });
+  const o = d.open();
+  const line = o.layers.find((l) => l.name === '線画');
+  if (!line) check('lea 線画: レイヤーがある', false);
+  else {
+    const before = d.set([]).composite;
+    const r = await d.process({ keys: [line.key], op: { id: 'redraw', params: OP_DEFAULTS.redraw } });
+    const e = r.results[0];
+    check('lea 線画: 描き直しは done（skipped でも warn でもない）', e.status === 'done' && !e.warn, `${e.status} warn=${e.warn} ${e.note}`);
+    const OUT = process.env.TEST_OUT;
+    if (OUT) {
+      mkdirSync(OUT, { recursive: true });
+      const dump = (n: string, img: { data: ArrayLike<number>; width: number; height: number }) => sharp(Buffer.from(new Uint8Array(img.data as Uint8ClampedArray)), { raw: { width: img.width, height: img.height, channels: 4 } }).extract({ left: Math.max(0, line.left), top: Math.max(0, line.top), width: Math.min(line.width, 700), height: Math.min(line.height, 700) }).png().toFile(join(OUT, n));
+      await dump('lea-line-before.png', before);
+      await dump('lea-line-after.png', r.composite);
+    }
+  }
+}
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

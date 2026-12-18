@@ -424,6 +424,30 @@ const ALL_IDS: LayerOp['id'][] = ['remove-bg', 'reduce', 'edges', 'denoise', 're
   try { await run(P('redraw'), layer(flat), { canvas: ctxBase.canvas }); } catch (e) { code = (e as { code?: string }).code ?? ''; }
   check('redraw: ctx.render 無しで internal', code === 'internal');
   await savePair('redraw-synth', layer(flat), r);
+
+  // 半透明のぼかし（影・光）: 35% 超は skipped・10〜35% は warn つきで実行・それ未満は今までどおり
+  const glow = make(100, 100, (x, y) => { const d = Math.hypot(x - 50, y - 50); return d > 48 ? [255, 255, 255, 0] : [90, 90, 255, Math.round(255 * Math.max(0, 1 - d / 48))]; });
+  const gs = await run(P('redraw', { colors: 4 }), layer(glow, 7, 9));
+  check('redraw: 半透明のぼかしは skipped', gs.skipped === '半透明のぼかしが多いため描き直せません' && gs.left === 7 && gs.top === 9, String(gs.skipped));
+  // 平らな円の上に、外側 6 画素だけ半透明の縁を持つレイヤー（半透明は 10〜35%）
+  const rim = make(100, 100, (x, y) => { const d = Math.hypot(x - 50, y - 50); return d > 48 ? [255, 255, 255, 0] : d > 40 ? [220, 40, 40, 120] : [220, 40, 40, 255]; });
+  const rr = await run(P('redraw', { colors: 3 }), layer(rim));
+  check('redraw: 半透明 10〜35% は実行して warn', !rr.skipped && rr.warn === true && rr.note === '半透明の部分は不透明になります', `${rr.note} skipped=${rr.skipped}`);
+  const rimPhoto = make(80, 80, (x) => (x < 16 ? [rnd() * 255, rnd() * 255, rnd() * 255, 120] : [rnd() * 255, rnd() * 255, rnd() * 255, 255]));
+  const rp = await run(P('redraw', { colors: 8 }), layer(rimPhoto));
+  check('redraw: 半透明の注意は「平らでない」より優先', rp.warn === true && rp.note === '半透明の部分は不透明になります', rp.note);
+  // 一様な半透明の円・不透明な円（縁だけ AA）・1px の半透明の線
+  const half = make(100, 100, (x, y) => (Math.hypot(x - 50, y - 50) <= 45 ? [200, 40, 40, 128] : [255, 255, 255, 0]));
+  const hs = await run(P('redraw', { colors: 3 }), layer(half));
+  check('redraw: 一様に alpha 128 の円は skipped', hs.skipped === '半透明のぼかしが多いため描き直せません', String(hs.skipped));
+  const aaDisc = disc(100, 40, [200, 40, 40], [255, 255, 255]);
+  const ad = await run(P('redraw', { colors: 3 }), layer(aaDisc));
+  check('redraw: 不透明な円（縁だけ AA）は注意なし', !ad.skipped && !ad.warn && /描き直しました/.test(ad.note ?? ''), `${ad.note} ${ad.skipped}`);
+  const thin = make(100, 100, (x, y) => (y === 50 && x > 10 && x < 90 ? [20, 20, 20, 140] : (x === 30 && y > 10 && y < 90 ? [20, 20, 20, 90] : [255, 255, 255, 0])));
+  const tl = await run(P('redraw', { colors: 2 }), layer(thin));
+  check('redraw: 1px の半透明の線だけの絵は skipped にならず、半透明の注意も出ない', !tl.skipped && tl.note !== '半透明の部分は不透明になります', `${tl.note} ${tl.skipped}`);
+  // 輪郭だけが半透明の絵（アンチエイリアス程度）は今までどおり
+  check('redraw: 輪郭だけの半透明（アンチエイリアス）は今までの note', !!r.note && /描き直しました/.test(r.note));
 }
 
 // ================================================================== 実物の絵

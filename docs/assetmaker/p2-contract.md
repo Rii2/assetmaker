@@ -83,6 +83,7 @@
 - `src/core/pipeline.ts` の `vectorize(img, w, h, { ...LAYER_VECTORIZE_OPTIONS, colors, smoothness })`（`LAYER_VECTORIZE_OPTIONS` は `export/psd.ts`）→ `ctx.render(shapes, w, h, 1)`。大きさと位置は変えない。
 - `ctx.render` が無い → `LayerOpError('internal', …)`。
 - `note` = 「18 色・412 図形で描き直しました」。`isFlatColor(img)` が false なら `warn` で「塗りが平らでないため、色がまとまりました」。
+- **半透明のぼかしは描き直さない**（影・光に掛けると不透明な塊になる）。「奥まった半透明」= alpha 8〜249 の画素のうち、いちばん近い空の画素（alpha < 8・画像の外も空）まで 3px より遠いもの。alpha ≥ 8 の画素に占める割合が 35% を超えたら `skipped: '半透明のぼかしが多いため描き直せません'`、10〜35% は実行して `warn` で「半透明の部分は不透明になります」。縁のアンチエイリアスと細い線は数えない（線画は描き直せる）。
 
 ## 4. 文書 worker（DOC）
 
@@ -96,9 +97,11 @@
 - **process**: `keys` を上から順に 1 枚ずつ。グループは中の画素レイヤーに開く（重複は 1 回）。画素の無いレイヤーは `skipped`（理由: 「画素がありません」「テキストレイヤーです」など）。1 枚失敗（AI の失敗など）はその 1 枚を `failed` にして続ける。**`cancel` が来たら何も変えずに** code `cancelled` の error を返す。`ai_unavailable` は最初の 1 枚で分かるので、全体を error で返す。
   - 1 枚終わるごとに `progress`。
   - 直前の `preview` と同じ key・op・元の rev なら、その結果を使い回す。
+  - `gpu_busy` も `ai_unavailable` と同じく全体を error で返す（全レイヤーで同じ失敗を繰り返さない）。`too_large`・`engine_failed`・その他は 1 枚の `failed` で続ける。
+  - 確定前にためている加工後の画素の合計が 1GB（`DocumentDeps.maxStagedBytes`）を超えたら、全体を error（code `too_large`・「一度に加工する枚数が多すぎます。分けて適用してください」）にして何も変えない。
 - **preview**: 状態を変えない。新しい preview が来たら前の計算結果は捨ててよい。
-- **export**: `svg` = キャンバスの大きさの 1 つの SVG。レイヤーごとに `<g id="…" data-name="レイヤー名">`（グループは入れ子・位置は translate・不透明度・非表示は `display="none"`・描画モードは CSS の `mix-blend-mode` にあるものだけ）。中身はレイヤーをベクター化した図形。`png` = keys だけを合成した 1 枚。
-- **upscale**: `enlarge: 'ai'` のとき、塗りが平らでない画素レイヤーを AI で拡大する（`prepare` → AI（倍率は 2〜4 の整数で scale 以上の最小。足りなければ補間で合わせる）→ `finalize(DEFAULT_FINISH)`）。1 枚失敗したら補間に落として warnings に書く。report の method は `'ai'`。`progress` を出す。
+- **export**: `svg` = キャンバスの大きさの 1 つの SVG。レイヤーごとに `<g id="…" data-name="レイヤー名">`（グループは入れ子・位置は translate・不透明度・非表示は `display="none"`・描画モードは CSS の `mix-blend-mode` にあるものだけ）。中身はレイヤーをベクター化した図形。`png` = keys だけを合成した 1 枚。表示の状態（非表示・不透明度）に従う。クリッピングされたレイヤーで土台が keys に無いものは、クリッピングなしで描く。SVG はマスク・クリッピング・塗りの不透明度を出さない。
+- **upscale**: `enlarge: 'ai'` のとき、塗りが平らでない画素レイヤーを AI で拡大する（`prepare` → AI（倍率は 2〜4 の整数で scale 以上の最小。足りなければ補間で合わせる）→ `finalize(DEFAULT_FINISH)`）。1 枚失敗したら補間に落として warnings に書く。report の method は `'ai'`。`progress` を出す。最初に `ai_unavailable` か `gpu_busy` が出たら、残りは AI を呼ばずに補間へ落とし、warnings は 1 行にする。
 - **AI**（`src/layers/ai.ts`）: `createAiFn(cfg): AiFn`。worker の中で PNG にして `src/restore/client.ts` の `restore()` を `baseUrl`・`signal` 付きで呼び、PNG を画素に戻す。`device: 'auto'`・`tile: 0`・`model: null`。エラーは code 付きにする。
 - 既存の `open/set/state/save/upscale` の返りは `types.ts` の形に広げる（項目が増えるだけ。今の画面が壊れないこと）。
 
