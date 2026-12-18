@@ -1,5 +1,6 @@
 import { oklabToRgb, rgbToOklab } from './color.ts';
-import type { RGBAImage } from './types.ts';
+import { EDGE, FLAT, gradientMask, medianCut, octree, protectSlots, RIDGE, wu, type WeightedPoints } from './quantize-alt.ts';
+import type { ColorProtect, QuantizerId, RGB, RGBAImage } from './types.ts';
 
 /** Palette index used for transparent pixels. */
 export const TRANSPARENT = 0xffff;
@@ -20,8 +21,13 @@ const BINS = 1 << (BITS * 3);
 /** Histogram of colour distances from the background: bin width and count (covers 0 … 448). */
 const M_STEP = 7, M_BINS = 64;
 
-/** Pixel classes used while learning the palette. */
-const FLAT = 1, RIDGE = 2, EDGE = 3;
+/** Phase 3: パレットの作り方・色の保護・固定パレット。未指定（または既定値）なら今までと同じ出力。 */
+export interface QuantizeOptions {
+  method?: QuantizerId;
+  protect?: ColorProtect;
+  /** 学習せず、この色だけで減色する（重複は除く・256 色まで）。 */
+  fixed?: RGB[];
+}
 
 function dist2(a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number): number {
   const d0 = a[i] - b[j], d1 = a[i + 1] - b[j + 1], d2 = a[i + 2] - b[j + 2];
@@ -37,7 +43,7 @@ function dist2(a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number)
  * Edge pixels are then "unmixed": explained as a blend of a nearby surface colour and another
  * palette colour, and assigned by how much of each they contain.
  */
-export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: RGBAImage): Quantized {
+export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: RGBAImage, opts?: QuantizeOptions): Quantized {
   // Compare pixels one *source* pixel apart: after upscaling, edges spread over several working
   // pixels and neighbouring pixels differ too little to reveal them.
   const st = Math.max(1, Math.round(scale));
@@ -45,7 +51,24 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   const n = w * h;
   const auto = maxColors <= 0;
   const K = auto ? 16 : Math.max(2, Math.min(256, maxColors));
-  const mergeDist = auto ? 0.03 : 0.02;
+  // 色数が 64 を超えるとき（Phase 3 で解禁）は、細かい色の差を残すため、まとめる基準をゆるめる。64 以下は今までどおり。
+  const many = !auto && K > 64;
+  const mergeDist = auto ? 0.03 : many ? 0.008 : 0.02;
+  const method: QuantizerId = opts?.method ?? 'kmeans';
+  const protect = opts?.protect && Object.values(opts.protect).some(Boolean) ? opts.protect : undefined;
+  let fixedRgb: Uint8Array | null = null; // 固定パレット（重複を除いた sRGB）
+  if (opts?.fixed && opts.fixed.length > 0) {
+    const seen = new Set<number>();
+    const list: number[] = [];
+    for (const c of opts.fixed) {
+      const r = Math.max(0, Math.min(255, Math.round(c.r))), g = Math.max(0, Math.min(255, Math.round(c.g))), b = Math.max(0, Math.min(255, Math.round(c.b)));
+      const key = (r << 16) | (g << 8) | b;
+      if (seen.has(key) || seen.size >= 256) continue;
+      seen.add(key);
+      list.push(r, g, b);
+    }
+    fixedRgb = Uint8Array.from(list);
+  }
 
   // 1. Classify pixels: flat, thin-feature centre line ("ridge"), or edge.
   const cls = new Uint8Array(n);
@@ -99,12 +122,18 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   const rw = new Float64Array(BINS); // weight contributed by ridge pixels
   const ew = new Float64Array(BINS); // weight contributed by edge (blend) pixels
   const sr = new Float64Array(BINS), sg = new Float64Array(BINS), sb = new Float64Array(BINS);
+  // 保護: gradient = 学習の重みを 3 倍 / alpha = 半透明（アルファ 128..254）の画素を学習に使わない
+  const grad = protect?.gradient && !fixedRgb ? gradientMask(data, w, h, st, cls) : null;
+  let dropSemi = false;
+  if (protect?.alpha && !fixedRgb) for (let p = 0; p < n; p++) if (cls[p] && data[p * 4 + 3] === 255) { dropSemi = true; break; }
   for (let p = 0; p < n; p++) {
     const c = cls[p];
     if (!c) continue;
     const o = p * 4;
     const r = data[o], g = data[o + 1], b = data[o + 2];
-    const weight = c === FLAT ? 1 : c === RIDGE ? 0.5 : 0.06;
+    let weight = c === FLAT ? 1 : c === RIDGE ? 0.5 : 0.06;
+    if (grad && grad[p]) weight *= 3;
+    if (dropSemi && data[o + 3] < 255) weight = 0;
     const bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
     wt[bin] += weight;
     if (c === RIDGE) rw[bin] += weight;
@@ -142,7 +171,51 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   let k = Math.min(K, m);
   let centers = new Float64Array(k * 3);
   const nearest = new Float64Array(m).fill(Infinity);
-  {
+  let slotCount = 0; // 色の保護で先に取った枠（k-means で動かさない）
+  const slots = !fixedRgb && protect ? protectSlots(data, w, h, cls, protect, K) : [];
+  if (fixedRgb) {
+    k = fixedRgb.length / 3;
+    centers = new Float64Array(k * 3);
+    for (let c = 0; c < k; c++) rgbToOklab(fixedRgb[c * 3], fixedRgb[c * 3 + 1], fixedRgb[c * 3 + 2], centers, c * 3);
+  } else if (slots.length > 0 || method !== 'kmeans') {
+    slotCount = slots.length;
+    const kn = Math.max(1, Math.min(K - slotCount, m));
+    const sd2 = (i: number, c: number[]) => (pts[i * 3] - c[0]) ** 2 + (pts[i * 3 + 1] - c[1]) ** 2 + (pts[i * 3 + 2] - c[2]) ** 2;
+    for (let i = 0; i < m; i++) for (const c of slots) { const d = sd2(i, c); if (d < nearest[i]) nearest[i] = d; }
+    let learned: Float64Array;
+    if (method === 'kmeans') {
+      // 枠で説明できていない所から、今までと同じ「遠く・重い点」の順で足す
+      const out: number[] = [];
+      for (let c = 0; c < kn; c++) {
+        let score = -1, best = -1;
+        for (let i = 0; i < m; i++) {
+          const sc = nearest[i] * Math.sqrt(pw[i]);
+          if (sc > score) { score = sc; best = i; }
+        }
+        if (best < 0 || score <= 1e-9) break;
+        const cc = [pts[best * 3], pts[best * 3 + 1], pts[best * 3 + 2]];
+        out.push(...cc);
+        for (let i = 0; i < m; i++) { const d = sd2(i, cc); if (d < nearest[i]) nearest[i] = d; }
+      }
+      learned = Float64Array.from(out);
+    } else {
+      // 枠の近く（OKLab 0.03 以内）の点は、枠で説明できているので学習の重みを 0 にする
+      const wp = new Float64Array(pw);
+      if (slots.length) for (let i = 0; i < m; i++) if (nearest[i] < 0.03 * 0.03) wp[i] = 0;
+      let any = false;
+      for (let i = 0; i < m; i++) if (wp[i] > 0) { any = true; break; }
+      const P: WeightedPoints = { lab: pts, rgb: new Float32Array(m * 3), w: any ? wp : pw, count: m };
+      if (method === 'octree') {
+        let j = 0;
+        for (let bi = 0; bi < BINS; bi++) if (wt[bi] > 0) { P.rgb[j * 3] = sr[bi] / wt[bi]; P.rgb[j * 3 + 1] = sg[bi] / wt[bi]; P.rgb[j * 3 + 2] = sb[bi] / wt[bi]; j++; }
+      }
+      learned = method === 'median-cut' ? medianCut(P, kn) : method === 'octree' ? octree(P, kn) : wu(P, kn);
+    }
+    k = slotCount + learned.length / 3;
+    centers = new Float64Array(k * 3);
+    slots.forEach((c, i) => centers.set(c.slice(0, 3), i * 3));
+    centers.set(learned, slotCount * 3);
+  } else {
     let best = 0;
     for (let i = 1; i < m; i++) if (pw[i] > pw[best]) best = i;
     for (let c = 0; c < k; c++) {
@@ -164,6 +237,7 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
 
   const assign = new Int32Array(m);
   let frozen: Uint8Array | null = null; // centres that refinement must not move
+  if (slotCount > 0) frozen = Uint8Array.from({ length: k }, (_, c) => (c < slotCount && !slots[c][3] ? 1 : 0));
   const runKmeans = (iterations: number, pw: Float64Array) => {
     for (let it = 0; it < iterations; it++) {
       let changed = 0;
@@ -194,7 +268,7 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
       if (changed === 0 && it > 0) break;
     }
   };
-  runKmeans(24, pw);
+  if (!fixedRgb) runKmeans(24, pw);
 
   // 5. Cluster weights; merge near-duplicates and drop negligible clusters.
   const clusterWeights = () => {
@@ -202,6 +276,14 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
     for (let i = 0; i < m; i++) cw[assign[i]] += pw[i];
     return cw;
   };
+  if (fixedRgb) {
+    // 固定パレット: 学習しない。使われ方（重み）の順に並べるため、各点を一番近い色に当てる。
+    for (let i = 0; i < m; i++) {
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) { const d = dist2(pts, i * 3, centers, c * 3); if (d < bd) { bd = d; bi = c; } }
+      assign[i] = bi;
+    }
+  }
   let cw = clusterWeights();
   // "Pure" weight leaves out anti-aliased blend pixels; a colour that only exists on edges is a
   // blend, not a real colour. (Photos are nearly all edges: fall back to plain weights there.)
@@ -213,15 +295,22 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   const WT = usePure ? pureTotal : totalW;
   const cwp = new Float64Array(k), crw = new Float64Array(k);
   for (let i = 0; i < m; i++) { cwp[assign[i]] += W[i]; crw[assign[i]] += prw[i]; }
-  let list: { c: number[]; w: number; ridge: number }[] = [];
+  let list: { c: number[]; w: number; ridge: number; prot?: boolean }[] = [];
   for (let c = 0; c < k; c++) {
     if (cwp[c] <= 0) continue;
-    list.push({ c: [centers[c * 3], centers[c * 3 + 1], centers[c * 3 + 2]], w: cwp[c], ridge: crw[c] / cwp[c] });
+    list.push({ c: [centers[c * 3], centers[c * 3 + 1], centers[c * 3 + 2]], w: cwp[c], ridge: crw[c] / cwp[c], ...(fixedRgb || c < slotCount ? { prot: true } : null) });
   }
 
-  const minShare = auto ? 0.0015 : 0.0002;
+  const minShare = auto ? 0.0015 : many ? 0.00002 : 0.0002;
   const d2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
   const mergeInto = (A: (typeof list)[number], B: (typeof list)[number]) => {
+    if (A.prot || B.prot) {
+      // 保護の枠は動かさない（重みだけ足す）
+      if (!A.prot) A.c = B.c;
+      A.prot = true;
+      A.w += B.w;
+      return;
+    }
     const T = A.w + B.w;
     A.c = [0, 1, 2].map((t) => (A.c[t] * A.w + B.c[t] * B.w) / T);
     A.ridge = (A.ridge * A.w + B.ridge * B.w) / T;
@@ -230,10 +319,11 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   // k-means likes to split one small colour (say a line's dark core) into several shades that are
   // each too small to keep: merge small, similar clusters with each other first.
   for (;;) {
-    let bi = -1, bj = -1, bd = 0.12 * 0.12;
+    let bi = -1, bj = -1, bd = (many ? 0.04 : 0.12) * (many ? 0.04 : 0.12);
     for (let i = 0; i < list.length; i++)
       for (let j = i + 1; j < list.length; j++) {
         if (list[i].w / WT >= minShare && list[j].w / WT >= minShare) continue;
+        if (list[i].prot || list[j].prot) continue;
         const d = d2(list[i].c, list[j].c);
         if (d < bd) { bd = d; bi = i; bj = j; }
       }
@@ -268,6 +358,7 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
     return false;
   };
   for (const e of list) {
+    if (e.prot) { kept.push(e); continue; }
     const share = e.w / WT;
     // The centre of a hairline only partly covers its pixels, so a hairline of colour C shows up
     // as a paler C. Such a cluster lying between two kept colours is that, not a colour of its own.
@@ -280,6 +371,7 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   list = kept;
   // Merge perceptual near-duplicates.
   for (;;) {
+    if (fixedRgb) break; // 固定パレットの色はまとめない
     let bi = -1, bj = -1, bd = mergeDist * mergeDist;
     for (let i = 0; i < list.length; i++)
       for (let j = i + 1; j < list.length; j++) {
@@ -298,7 +390,7 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   // colours (thin lines) towards the background. Thin-feature colours stay put: the pale centres
   // of other hairlines would drag them off (grey looks closer to red than to black); their true
   // colour is estimated after unmixing instead.
-  frozen = Uint8Array.from(list, (e) => (e.ridge >= 0.3 && e.w / WT < 0.02 ? 1 : 0));
+  frozen = Uint8Array.from(list, (e) => ((e.ridge >= 0.3 && e.w / WT < 0.02) || e.prot ? 1 : 0));
   runKmeans(6, W);
   cw = clusterWeights();
 
@@ -311,10 +403,22 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   const lab = new Float32Array(k * 3);
   const rgb = new Uint8Array(k * 3);
   const thin = new Uint8Array(k);
+  const fixedLab = new Float32Array(fixedRgb ? fixedRgb.length : 0);
+  if (fixedRgb) for (let j = 0; j < fixedRgb.length / 3; j++) rgbToOklab(fixedRgb[j * 3], fixedRgb[j * 3 + 1], fixedRgb[j * 3 + 2], fixedLab, j * 3);
   order.forEach((c, i) => {
     lab[i * 3] = centers[c * 3];
     lab[i * 3 + 1] = centers[c * 3 + 1];
     lab[i * 3 + 2] = centers[c * 3 + 2];
+    if (fixedRgb) {
+      // 渡された色そのもの（OKLab からの丸め戻しをしない）。細線の色の補正もしない。
+      let bj = 0, bd = Infinity;
+      for (let j = 0; j < fixedRgb.length / 3; j++) {
+        const d = (fixedLab[j * 3] - lab[i * 3]) ** 2 + (fixedLab[j * 3 + 1] - lab[i * 3 + 1]) ** 2 + (fixedLab[j * 3 + 2] - lab[i * 3 + 2]) ** 2;
+        if (d < bd) { bd = d; bj = j; }
+      }
+      rgb.set(fixedRgb.subarray(bj * 3, bj * 3 + 3), i * 3);
+      return;
+    }
     rgb.set(oklabToRgb(lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]), i * 3);
     thin[i] = pureW[c] > 0 && ridgeW[c] / pureW[c] >= 0.3 ? 1 : 0;
   });
@@ -322,9 +426,16 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
   // 6. Map every pixel to its nearest palette colour (memoised on 6-bit RGB).
   const cache = new Int16Array(1 << 18).fill(-1);
   const tmp = new Float32Array(3);
+  // 固定パレットでは、パレットの色そのものの画素は丸めずにその色にする（もう一度かけても変わらない）
+  const exact = new Map<number, number>();
+  if (fixedRgb) for (let j = k - 1; j >= 0; j--) exact.set((rgb[j * 3] << 16) | (rgb[j * 3 + 1] << 8) | rgb[j * 3 + 2], j);
   for (let p = 0; p < n; p++) {
     const o = p * 4;
     if (data[o + 3] < 128) { index[p] = TRANSPARENT; continue; }
+    if (fixedRgb) {
+      const e = exact.get((data[o] << 16) | (data[o + 1] << 8) | data[o + 2]);
+      if (e !== undefined) { index[p] = e; continue; }
+    }
     const key = ((data[o] >> 2) << 12) | ((data[o + 1] >> 2) << 6) | (data[o + 2] >> 2);
     let c = cache[key];
     if (c < 0) {
@@ -396,7 +507,24 @@ export function quantize(img: RGBAImage, maxColors: number, scale = 1, source?: 
       unmix(img, index, cls, rgb, k, st);
     }
   }
+  if (fixedRgb) return compactUsed(index, rgb, lab, k);
   return { index, rgb, lab, count: k };
+}
+
+/** 使われなかった色を外し、使われた数の多い順に並べ直す（固定パレット用）。 */
+function compactUsed(index: Uint16Array, rgb: Uint8Array, lab: Float32Array, k: number): Quantized {
+  const use = new Float64Array(k);
+  for (let p = 0; p < index.length; p++) if (index[p] !== TRANSPARENT) use[index[p]]++;
+  const order = Array.from({ length: k }, (_, i) => i).filter((c) => use[c] > 0).sort((a, b) => use[b] - use[a] || a - b);
+  const remap = new Uint16Array(k).fill(TRANSPARENT);
+  const nrgb = new Uint8Array(order.length * 3), nlab = new Float32Array(order.length * 3);
+  order.forEach((c, i) => {
+    remap[c] = i;
+    nrgb.set(rgb.subarray(c * 3, c * 3 + 3), i * 3);
+    nlab.set(lab.subarray(c * 3, c * 3 + 3), i * 3);
+  });
+  for (let p = 0; p < index.length; p++) if (index[p] !== TRANSPARENT) index[p] = remap[index[p]];
+  return { index, rgb: nrgb, lab: nlab, count: order.length };
 }
 
 /**

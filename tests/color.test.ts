@@ -174,8 +174,12 @@ async function goldenVariants() {
   if (printing) console.log(JSON.stringify(table, null, 2));
 }
 
-await golden();
-await goldenVariants();
+// 目視用の道具（scratchpad の script）が synthScene などを import できるよう、直接実行のときだけ試験を走らせる。
+const isMain = (process.argv[1] ?? '').replace(/\\/g, '/').endsWith('tests/color.test.ts');
+if (isMain) {
+  await golden();
+  await goldenVariants();
 
-if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
-console.log('\nすべて通りました');
+  if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
+  console.log('\nすべて通りました');
+}
