@@ -209,3 +209,63 @@ def test_matte_missing_weights(tmp_path):
         assert m["available"] is False and "重み" in m["reason"] and m["engine"] == "isnet-anime" and m["device"] == "cpu"
         r = run_matte(c, png(8, 8))
         assert r.status_code == 503 and r.json()["error"]["code"] == "engine_missing"
+
+
+def _png16(arr: np.ndarray, color_type: int) -> bytes:
+    """Pillow で書けない 16bit の RGB(2)／RGBA(6)／グレー(0) の PNG を手で作る。"""
+    import struct
+    import zlib
+    h, w = arr.shape[:2]
+    raw = b"".join(b"\x00" + arr[y].astype(">u2").tobytes() for y in range(h))
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, color_type, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def test_16bit_gray_input_equals_8bit(matte_env):
+    from assetmaker_ai.jobs import open_matte_input
+    _, cfg, _ = matte_env
+    rng = np.random.default_rng(3)
+    v8 = rng.integers(0, 256, (24, 40), dtype=np.uint8)
+    b8, b16 = io.BytesIO(), io.BytesIO()
+    Image.fromarray(v8, "L").save(b8, "PNG")
+    Image.fromarray(v8.astype(np.uint16) * 257).save(b16, "PNG")
+    im16 = Image.open(io.BytesIO(b16.getvalue()))
+    assert im16.mode.startswith("I")
+    a, b = open_matte_input(cfg, b8.getvalue()), open_matte_input(cfg, b16.getvalue())
+    assert a.mode == b.mode == "RGB" and np.array_equal(np.asarray(a), np.asarray(b))
+    assert np.array_equal(preprocess(a)[0], preprocess(b)[0])       # 前処理の結果も同じ
+    white = io.BytesIO()
+    Image.fromarray(np.full((8, 8), 65535, np.uint16)).save(white, "PNG")
+    assert np.asarray(open_matte_input(cfg, white.getvalue())).min() == 255
+    dark = io.BytesIO()
+    Image.fromarray(np.full((8, 8), 257 * 40, np.uint16)).save(dark, "PNG")
+    assert np.asarray(open_matte_input(cfg, dark.getvalue())).max() == 40     # 頭打ちで 255 にならない
+
+
+def test_to_8bit_other_modes():
+    from assetmaker_ai.matte import to_8bit
+    for mode in ("I;16", "I;16B", "I;16L"):
+        a = Image.new(mode, (2, 2), 257 * 10)
+        assert np.asarray(to_8bit(a)).max() == 10, mode
+    assert np.asarray(to_8bit(Image.new("I", (2, 2), 257 * 30))).max() == 30
+    assert np.asarray(to_8bit(Image.new("I", (2, 2), 77))).max() == 77              # 8bit 範囲の I はそのまま
+    assert np.asarray(to_8bit(Image.new("F", (2, 2), 0.5))).max() == 128            # 0..1 の F
+    rgb = Image.new("RGB", (2, 2))
+    assert to_8bit(rgb) is rgb
+
+
+def test_16bit_rgb_and_rgba_png_have_no_clipping(matte_env):
+    from assetmaker_ai.jobs import open_matte_input
+    _, cfg, _ = matte_env
+    base = np.zeros((6, 6, 4), np.uint16)
+    base[..., 0], base[..., 1], base[..., 2], base[..., 3] = 257 * 200, 257 * 100, 257 * 50, 65535
+    rgb = open_matte_input(cfg, _png16(base[..., :3], 2))
+    assert rgb.mode == "RGB" and rgb.getpixel((0, 0)) == (200, 100, 50)
+    rgba = open_matte_input(cfg, _png16(base, 6))
+    assert rgba.mode == "RGBA" and rgba.getpixel((0, 0)) == (200, 100, 50, 255)
+    g = open_matte_input(cfg, _png16(base[..., 0], 0))
+    assert g.mode == "RGB" and g.getpixel((0, 0)) == (200, 200, 200)

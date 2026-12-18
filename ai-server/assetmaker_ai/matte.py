@@ -46,6 +46,23 @@ def has_alpha(im: Image.Image) -> bool:
     return im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info) or "A" in im.getbands()
 
 
+def to_8bit(im: Image.Image) -> Image.Image:
+    """16bit・32bit グレー（I;16 系・I・F）を 8bit の L に落とす。そのまま RGB にすると 255 で頭打ちになり全部白になる。
+    それ以外のモードはそのまま返す（16bit の RGB／RGBA の PNG は Pillow が 8bit の RGB／RGBA として開く）。"""
+    if im.mode.startswith("I;16"):
+        a = np.asarray(im).astype(np.float64) / 257.0
+    elif im.mode in ("I", "F"):
+        a = np.asarray(im).astype(np.float64)
+        hi = float(a.max()) if a.size else 0.0
+        if im.mode == "F" and hi <= 1.0:
+            a = a * 255.0                       # 0..1 の浮動小数
+        elif hi > 255.0:
+            a = a * (255.0 / 65535.0) if hi <= 65535.0 else a * (255.0 / hi)
+    else:
+        return im
+    return Image.fromarray(np.clip(np.rint(a), 0, 255).astype("uint8"), mode="L")
+
+
 def preprocess(rgb: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int]]:
     """配布元（SkyTNT）の get_mask と同じ: 255 で割るだけ（平均は引かない）・縦横比を保って長辺を 1024 に・余りは 0 で埋める（中央寄せ）。
     返す箱 (上, 左, 高さ, 幅) は、1024 の中で絵が占める所。"""
