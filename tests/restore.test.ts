@@ -1,0 +1,344 @@
+// Run with: node --experimental-strip-types --no-warnings tests/restore.test.ts
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { readFileSync } from 'node:fs';
+import sharp from 'sharp';
+import { resize } from '../src/core/resample.ts';
+import type { RGBAImage } from '../src/core/types.ts';
+import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '../src/restore/alpha.ts';
+import { finish } from '../src/restore/blend.ts';
+import { AiError, health, restore, type ServerParams } from '../src/restore/client.ts';
+import { checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
+import { pixelUpscale } from '../src/restore/pixelart.ts';
+import { assertWithinLimit, attachAi, finalize, prepare, SizeLimitError } from '../src/restore/process.ts';
+import { fitsLimit, MAX_OUTPUT_PX } from '../src/restore/types.ts';
+
+let failures = 0;
+let passes = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+
+const FIX = new URL('./fixtures/restore/', import.meta.url);
+async function loadPng(buf: Buffer | Uint8Array): Promise<RGBAImage> {
+  const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.length), width: info.width, height: info.height };
+}
+const fixture = (n: string) => loadPng(readFileSync(new URL(n, FIX)));
+const clone = (i: RGBAImage): RGBAImage => ({ width: i.width, height: i.height, data: new Uint8ClampedArray(i.data) });
+function maxDiff(a: RGBAImage, b: RGBAImage, skipAlpha = false): number {
+  let m = 0;
+  for (let i = 0; i < a.data.length; i++) if (!(skipAlpha && i % 4 === 3)) m = Math.max(m, Math.abs(a.data[i] - b.data[i]));
+  return m;
+}
+/** 粗くぼかして（縮小→拡大）平均絶対差を取る。 */
+function lowFreqDiff(a: RGBAImage, b: RGBAImage, f = 12): number {
+  const w = Math.round(a.width / f), h = Math.round(a.height / f);
+  const x = resize(a, w, h).data, y = resize(b, w, h).data;
+  let s = 0, n = 0;
+  for (let i = 0; i < x.length; i++) if (i % 4 !== 3) { s += Math.abs(x[i] - y[i]); n++; }
+  return s / n;
+}
+
+const crop = await fixture('crop-192.png');
+const cugan2 = await fixture('cugan-2x-conservative.png');
+const esrAnime4 = await fixture('esrgan-anime-4x.png');
+
+// ================================================================== alpha
+{
+  const w = 16, h = 16;
+  const img: RGBAImage = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = (y * w + x) * 4;
+    const inside = x >= 5 && x < 11 && y >= 5 && y < 11;
+    img.data.set(inside ? [200, 30, 30, 255] : [0, 0, 0, 0], o);
+  }
+  check('alpha: 透明を含むと判定する', hasTransparency(img) && !hasTransparency(crop));
+  const b = bleed(img);
+  let opaqueSame = true, allOpaque = true, filled = true;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = (y * w + x) * 4;
+    if (b.data[o + 3] !== 255) allOpaque = false;
+    const inside = x >= 5 && x < 11 && y >= 5 && y < 11;
+    if (inside) { if (b.data[o] !== 200 || b.data[o + 1] !== 30 || b.data[o + 2] !== 30) opaqueSame = false; }
+    else if (Math.abs(b.data[o] - 200) > 1 || Math.abs(b.data[o + 1] - 30) > 1 || Math.abs(b.data[o + 2] - 30) > 1) filled = false;
+  }
+  check('alpha: bleed は不透明な RGB 画像を返す', allOpaque);
+  check('alpha: 不透明な画素は変わらない', opaqueSame);
+  check('alpha: 透明な縁（角まで）に近くの色がにじむ', filled);
+  check('alpha: 元の画像は壊さない', img.data[3] === 0 && img.data[0] === 0);
+  const empty = bleed({ width: 2, height: 2, data: new Uint8ClampedArray(16) });
+  check('alpha: 全部透明でも落ちない（灰色・不透明）', empty.data[0] === 128 && empty.data[3] === 255);
+  const a = extractAlpha(img)!;
+  const big = scaleAlpha(a, w, h, 48, 48);
+  check('alpha: 拡大したアルファは中が 255・外が 0', big[24 * 48 + 24] === 255 && big[0] === 0 && big.length === 48 * 48);
+  check('alpha: 不透明な画像の extractAlpha は null', extractAlpha(crop) === null);
+  const t = clone(b); applyAlpha(t, null);
+  check('alpha: applyAlpha(null) は何もしない', maxDiff(t, b) === 0);
+}
+
+// ================================================================== blend
+{
+  const base = resize(crop, cugan2.width, cugan2.height);
+  const s0 = finish(base, cugan2, { strength: 0, colorLock: true, sharpen: 0 }, { scale: 2 });
+  check('blend: strength 0 は base と完全一致', maxDiff(s0, base, true) === 0, `最大差 ${maxDiff(s0, base, true)}`);
+  const s1 = finish(base, cugan2, { strength: 1, colorLock: false, sharpen: 0 }, { scale: 2 });
+  check('blend: strength 1・色を固定なし は ai と完全一致', maxDiff(s1, cugan2, true) === 0, `最大差 ${maxDiff(s1, cugan2, true)}`);
+  check('blend: 結果は不透明', s1.data.every((v, i) => i % 4 !== 3 || v === 255));
+
+  // 低い周波数だけを赤方向へずらした ai（細部は同じ）。色を固定すると、ずれが消えて base 側へ戻る
+  const shifted = clone(cugan2);
+  for (let i = 0; i < shifted.data.length; i += 4) shifted.data[i] = Math.min(255, shifted.data[i] + 25);
+  const locked = finish(base, shifted, { strength: 1, colorLock: true, sharpen: 0 }, { scale: 2 });
+  const unlocked = finish(base, shifted, { strength: 1, colorLock: false, sharpen: 0 }, { scale: 2 });
+  const dLock = lowFreqDiff(locked, base), dFree = lowFreqDiff(unlocked, base);
+  check('blend: 色を固定で低い周波数が base に一致', dLock < 1.5 && dFree > 5, `固定あり ${dLock.toFixed(2)} / なし ${dFree.toFixed(2)}（ぼかして比べた平均差）`);
+
+  // 細部は ai から来る: 固定ありの結果は、細部（高周波）では ai に近い
+  const detail = (img: RGBAImage) => { const bl = resize(resize(img, 48, 48), img.width, img.height); let s = 0; for (let i = 0; i < img.data.length; i += 4) s += Math.abs(img.data[i + 1] - bl.data[i + 1]); return s; };
+  check('blend: 色を固定しても細部は残る（ベースより鮮明）', detail(locked) > detail(base) * 1.02, `${(detail(locked) / detail(base)).toFixed(3)} 倍`);
+
+  // シャープ: 値域（近傍の最小・最大）を外れない = 白い縁が出ない
+  const sh = finish(base, cugan2, { strength: 1, colorLock: false, sharpen: 1 }, { scale: 2 });
+  let out = 0, changed = 0;
+  const { width: W, height: H } = sh;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) {
+    let lo = 255, hi = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const v = cugan2.data[(Math.min(H - 1, Math.max(0, y + dy)) * W + Math.min(W - 1, Math.max(0, x + dx))) * 4 + c];
+      lo = Math.min(lo, v); hi = Math.max(hi, v);
+    }
+    const v = sh.data[(y * W + x) * 4 + c];
+    if (v < lo || v > hi) out++;
+    if (v !== cugan2.data[(y * W + x) * 4 + c]) changed++;
+  }
+  check('blend: シャープで近傍の値域を外れない（ハロなし）', out === 0, `外れ ${out} 画素`);
+  check('blend: シャープは実際に効く', changed > W * H * 0.05, `変化 ${changed} 画素`);
+
+  // 帯で割っても同じ（帯の境目に継ぎ目が出ない）
+  const full = finish(base, cugan2, { strength: 0.7, colorLock: true, sharpen: 0.5 }, { scale: 2 });
+  const banded = finish(base, cugan2, { strength: 0.7, colorLock: true, sharpen: 0.5 }, { scale: 2, bandRows: 23 });
+  check('blend: 帯処理の継ぎ目が出ない', maxDiff(full, banded) <= 1, `最大差 ${maxDiff(full, banded)}`);
+}
+
+// ================================================================== fidelity
+{
+  const same = checkFidelity(crop, crop);
+  check('fidelity: 同じ画像は ok・ずれ 0', same.report.verdict === 'ok' && same.report.deltaEMean === 0 && same.report.edgeMissing === 0 && same.report.edgeNew === 0 && same.report.alphaDiff === 0,
+    `平均 ${same.report.deltaEMean} 欠け ${same.report.edgeMissing} 描き足し ${same.report.edgeNew}`);
+  check('fidelity: ずれが無ければ熱の図は透明', same.heatmap.data.every((v, i) => i % 4 !== 3 || v === 0));
+
+  const rows: [string, ReturnType<typeof computeMetrics>['metrics'], 'ok' | 'warn'][] = [];
+  const cases: [string, RGBAImage, 'ok' | 'warn'][] = [];
+  const base2 = resize(crop, cugan2.width, cugan2.height);
+  cases.push(['Real-CUGAN 2× 控えめ（実出力）', cugan2, 'ok']);
+  cases.push(['Real-ESRGAN anime 4×（実出力）', esrAnime4, 'ok']);
+  cases.push(['仕上げ 70% + 色を固定（CUGAN）', finish(base2, cugan2, { strength: 0.7, colorLock: true, sharpen: 0 }, { scale: 2 }), 'ok']);
+  cases.push(['Mitchell 2×（AI なし）', base2, 'ok']);
+  const blurred = (img: RGBAImage, f: number) => resize(resize(img, Math.round(img.width / f), Math.round(img.height / f)), img.width, img.height);
+  const bl3 = blurred(cugan2, 3);
+  const strong = clone(cugan2);
+  for (let i = 0; i < strong.data.length; i++) if (i % 4 !== 3) strong.data[i] = cugan2.data[i] + 3 * (cugan2.data[i] - bl3.data[i]);
+  cases.push(['強いシャープ（アンシャープ ×3）', strong, 'warn']);
+  const shift = clone(cugan2);
+  for (let i = 0; i < shift.data.length; i += 4) { shift.data[i] += 10; shift.data[i + 2] -= 10; }
+  cases.push(['色をずらした（R+10・B−10）', shift, 'warn']);
+  cases.push(['ぼかした（1/3 に縮めて戻す）', bl3, 'warn']);
+  const thick = clone(cugan2);
+  for (let y = 0; y < cugan2.height; y++) for (let x = 0; x < cugan2.width; x++) for (let c = 0; c < 3; c++) {
+    let mn = 255;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) mn = Math.min(mn, cugan2.data[(Math.min(cugan2.height - 1, Math.max(0, y + dy)) * cugan2.width + Math.min(cugan2.width - 1, Math.max(0, x + dx))) * 4 + c]);
+    thick.data[(y * cugan2.width + x) * 4 + c] = mn;
+  }
+  cases.push(['輪郭を太らせた（3×3 の最小値）', thick, 'warn']);
+  const noisy = clone(cugan2);
+  let seed = 1;
+  for (let i = 0; i < noisy.data.length; i++) if (i % 4 !== 3) { seed = (seed * 1664525 + 1013904223) >>> 0; noisy.data[i] += ((seed >>> 24) - 128) / 4; }
+  cases.push(['ノイズを足した（±32）', noisy, 'warn']);
+  for (const [name, img, want] of cases) {
+    const { metrics } = computeMetrics(crop, img);
+    rows.push([name, metrics, want]);
+  }
+  console.log('  ' + '種類'.padEnd(34) + ' 色平均  色最大域  欠け   描き足し');
+  for (const [name, m, want] of rows) {
+    const r = checkFidelity(crop, cases.find((c) => c[0] === name)![1]).report;
+    console.log(`  ${name.padEnd(34)} ${m.deltaEMean.toFixed(2).padStart(6)} ${m.deltaEP99.toFixed(2).padStart(8)} ${(m.edgeMissing * 100).toFixed(1).padStart(5)}% ${(m.edgeNew * 100).toFixed(1).padStart(6)}%  → ${r.verdict}`);
+    check(`fidelity: ${name} は ${want}`, r.verdict === want, r.reasons.join(' / '));
+  }
+  check('fidelity: warn には理由が付く', checkFidelity(crop, shift).report.reasons.length > 0);
+  const heat = checkFidelity(crop, shift).heatmap;
+  let hot = 0;
+  for (let i = 3; i < heat.data.length; i += 4) if (heat.data[i] > 0) hot++;
+  check('fidelity: ずれた所は熱の色になる（元と同じ大きさ）', hot > 1000 && heat.width === crop.width && heat.height === crop.height, `${hot} 画素`);
+  check('fidelity: しきい値は定義済み', FIDELITY_LIMITS.deltaEMean > 0 && FIDELITY_LIMITS.edgeNew > 0);
+
+  // アルファ
+  const withAlpha = clone(crop);
+  for (let y = 0; y < crop.height; y++) for (let x = 0; x < crop.width; x++) withAlpha.data[(y * crop.width + x) * 4 + 3] = x < 96 ? 255 : 0;
+  const gone = clone(withAlpha);
+  for (let i = 3; i < gone.data.length; i += 4) gone.data[i] = 255;
+  const ra = checkFidelity(withAlpha, gone).report;
+  check('fidelity: 透明部分が合わなければ warn', ra.verdict === 'warn' && ra.alphaDiff > 0.4, `差 ${ra.alphaDiff.toFixed(3)}`);
+}
+
+// ================================================================== process（前処理 → 仕上げ → 検査）
+{
+  const o = clone(crop);
+  for (let y = 0; y < o.height; y++) for (let x = 0; x < o.width; x++) {
+    const inside = Math.hypot(x - 96, y - 96) < 70;
+    const i = (y * o.width + x) * 4;
+    if (!inside) { o.data[i] = o.data[i + 1] = o.data[i + 2] = 0; o.data[i + 3] = 0; }
+  }
+  const { state, aiInput } = prepare(o, 2, 0);
+  check('process: AI に渡す画像は不透明', aiInput.data.every((v, i) => i % 4 !== 3 || v === 255));
+  check('process: 透明部分は黒のまま渡さない', aiInput.data[0] !== 0 || aiInput.data[1] !== 0 || aiInput.data[2] !== 0);
+  attachAi(state, cugan2);
+  const r = finalize(state, { strength: 0.7, colorLock: true, sharpen: 0 });
+  const corner = r.image.data[3], center = r.image.data[(192 * 384 + 192) * 4 + 3];
+  check('process: 拡大後のアルファが戻る', corner === 0 && center === 255 && r.report.alphaDiff < 0.01, `alphaDiff ${r.report.alphaDiff.toFixed(4)}`);
+  const r2 = finalize(state, { strength: 0, colorLock: true, sharpen: 0 });
+  check('process: AI の出力を使い回して掛け直せる（strength 0 でも成立）', r2.image.width === 384 && r2.report.verdict === 'ok');
+}
+
+// ================================================================== pixelart
+{
+  const px: RGBAImage = { width: 2, height: 2, data: new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 8, 7, 6]) };
+  const up = pixelUpscale(px, 3);
+  let ok = up.width === 6 && up.height === 6;
+  for (let y = 0; y < 6 && ok; y++) for (let x = 0; x < 6; x++) {
+    const s = ((y / 3 | 0) * 2 + (x / 3 | 0)) * 4, d = (y * 6 + x) * 4;
+    for (let c = 0; c < 4; c++) if (up.data[d + c] !== px.data[s + c]) ok = false;
+  }
+  check('pixelart: 画素がそのまま k×k に並ぶ', ok);
+  const big = pixelUpscale(crop, 8);
+  check('pixelart: 8 倍の大きさ・縮めると元と一致', big.width === 192 * 8 && big.data[(8 * big.width + 8) * 4] === crop.data[(1 * 192 + 1) * 4]);
+  let threw = false;
+  try { pixelUpscale(px, 2.5); } catch { threw = true; }
+  check('pixelart: 整数以外は断る', threw);
+}
+
+// ================================================================== 大きさの上限
+{
+  check('limit: 出力 3,600 万画素ちょうどは通る', fitsLimit(1500, 1500, 4) && fitsLimit(6000, 6000, 1) && MAX_OUTPUT_PX === 36_000_000);
+  check('limit: 3,600 万画素を 1 つでも超えると断る', !fitsLimit(1501, 1500, 4) && !fitsLimit(6001, 6000, 1));
+  let err: unknown = null;
+  try { assertWithinLimit(3000, 3000, 4); } catch (e) { err = e; }
+  check('limit: assertWithinLimit が SizeLimitError を投げる', err instanceof SizeLimitError);
+  err = null;
+  try { prepare({ width: 3000, height: 3000, data: new Uint8ClampedArray(3000 * 3000 * 4) }, 4, 0); } catch (e) { err = e; }
+  check('limit: prepare は重い処理の前に断る', err instanceof SizeLimitError);
+}
+
+// ================================================================== client（契約どおりの偽サーバ）
+interface FakeState { deleted: string[]; jobs: Map<string, { polls: number; mode: string; cancelWait: boolean }>; posted: { params: ServerParams | null; bytes: number }[] }
+async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>): Promise<T> {
+  const st: FakeState = { deleted: [], jobs: new Map(), posted: [] };
+  const pngBytes = readFileSync(new URL('cugan-2x-conservative.png', FIX));
+  const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
+    res.writeHead(code, { 'Content-Type': type });
+    res.end(type === 'application/json' ? JSON.stringify(body) : (body as Buffer));
+  };
+  const readBody = (req: IncomingMessage) => new Promise<Buffer>((res) => { const c: Buffer[] = []; req.on('data', (d) => c.push(d)); req.on('end', () => res(Buffer.concat(c))); });
+  const srv = createServer(async (req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      if (req.headers['x-hang']) return; // 応答しない
+      return send(res, 200, { ok: true, name: 'assetmaker-ai', version: '0.1.0', api: 1, engines: { realcugan: { available: true, cpu: true, gpu: true, reason: null } },
+        modes: { illustration: { available: true, engine: 'realcugan', model: 'models-se', scales: [2, 3, 4], denoise: { '2': ['conservative', 'none'] }, devices: ['gpu', 'cpu'], models: ['models-se'] } },
+        gpu: { present: true, name: 'RTX', total_mb: 12282, free_mb: 800, lane: { reachable: true, busy: false, holder: null } },
+        limits: { max_input_px: 16000000, max_output_px: 36000000, max_upload_mb: 64 }, queue: { running: 0, queued: 0 } });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/restore') {
+      const body = (await readBody(req)).toString('latin1');
+      const m = /name="params"\r\n\r\n([^\r]*)/.exec(body);
+      const params = m ? (JSON.parse(m[1]) as ServerParams) : null;
+      st.posted.push({ params, bytes: body.length });
+      const e = /^err:(\w+)$/.exec(params?.model ?? '');
+      if (e) {
+        const codes: Record<string, number> = { bad_params: 400, unsupported: 400, too_large: 413, engine_missing: 503, gpu_busy: 409, forbidden_origin: 403, queue_full: 429 };
+        return send(res, codes[e[1]], { error: { code: e[1], message: `日本語のメッセージ ${e[1]}` } });
+      }
+      const id = `job${st.jobs.size + 1}`;
+      st.jobs.set(id, { polls: 0, mode: params?.model ?? 'ok', cancelWait: params?.model === 'hold' });
+      return send(res, 202, { job_id: id, state: 'queued' });
+    }
+    const jm = /^\/api\/jobs\/(\w+)(\/result)?$/.exec(url.pathname);
+    if (jm) {
+      const job = st.jobs.get(jm[1]);
+      if (!job) return send(res, 404, { error: { code: 'not_found', message: '見つかりません' } });
+      if (req.method === 'DELETE') { st.deleted.push(jm[1]); return send(res, 200, { ok: true }); }
+      if (jm[2]) return send(res, 200, pngBytes, 'image/png');
+      job.polls++;
+      const base = { job_id: jm[1], stage: 'processing', engine: 'realcugan', model: 'models-se/up2x-conservative', device: 'gpu', tile: 64, seconds: 1.9, error: null };
+      if (job.cancelWait) { await new Promise((r) => setTimeout(r, 150)); return send(res, 200, { ...base, state: 'running', progress: 0.3 }); }
+      if (job.mode === 'fail' && job.polls >= 2) return send(res, 200, { ...base, state: 'error', progress: 0.3, error: { code: 'engine_failed', message: 'エンジンが失敗しました' } });
+      if (job.polls === 1) return send(res, 200, { ...base, state: 'queued', progress: 0, stage: 'queued' });
+      if (job.polls === 2) return send(res, 200, { ...base, state: 'running', progress: 0.42 });
+      return send(res, 200, { ...base, state: 'done', progress: 1, stage: 'saving' });
+    }
+    send(res, 404, { error: { code: 'not_found', message: 'x' } });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  try { return await fn(base, st); } finally { srv.closeAllConnections(); await new Promise((r) => srv.close(r)); }
+}
+const sp = (model: string | null = null): ServerParams => ({ mode: 'illustration', scale: 2, denoise: 'conservative', device: 'auto', tile: 0, model });
+const png = new Blob([readFileSync(new URL('crop-192.png', FIX))], { type: 'image/png' });
+
+await withFakeServer(async (base, st) => {
+  const h = await health({ baseUrl: base });
+  check('client: health を読む', h.ok && h.modes.illustration.scales.length === 3 && h.gpu.free_mb === 800);
+
+  const seen: number[] = [];
+  const r = await restore(png, sp(), { baseUrl: base, waitSeconds: 1, onProgress: (j) => seen.push(j.progress) });
+  check('client: 成功して結果の PNG が返る', r.png.size > 1000 && r.job.state === 'done' && r.job.tile === 64);
+  check('client: 進捗が順に届く', seen.join(',') === '0,0.42,1', seen.join(','));
+  check('client: params が JSON で送られる', st.posted[0].params?.scale === 2 && st.posted[0].params?.mode === 'illustration' && st.posted[0].bytes > png.size);
+
+  for (const code of ['bad_params', 'unsupported', 'too_large', 'engine_missing', 'gpu_busy', 'forbidden_origin', 'queue_full']) {
+    let e: unknown = null;
+    try { await restore(png, sp('err:' + code), { baseUrl: base }); } catch (x) { e = x; }
+    check(`client: エラー ${code} を { code, message } で投げる`, e instanceof AiError && e.code === code && e.message.includes('日本語'), e instanceof AiError ? e.code : String(e));
+  }
+  let e: unknown = null;
+  try { await restore(png, sp('fail'), { baseUrl: base, waitSeconds: 1 }); } catch (x) { e = x; }
+  check('client: ジョブの失敗は job_failed', e instanceof AiError && e.code === 'job_failed' && e.message === 'エンジンが失敗しました');
+
+  // 中止
+  const ac = new AbortController();
+  const t0 = Date.now();
+  const p = restore(png, sp('hold'), { baseUrl: base, waitSeconds: 1, signal: ac.signal, onProgress: () => ac.abort() });
+  e = null;
+  try { await p; } catch (x) { e = x; }
+  await new Promise((r) => setTimeout(r, 100));
+  check('client: 中止で canceled を投げ、DELETE を送る', e instanceof AiError && e.code === 'canceled' && st.deleted.length === 1, `${Date.now() - t0}ms・DELETE ${st.deleted.join(',')}`);
+  const pre = new AbortController(); pre.abort();
+  e = null;
+  try { await restore(png, sp(), { baseUrl: base, signal: pre.signal }); } catch (x) { e = x; }
+  check('client: 開始前に中止済みなら何も送らない', e instanceof AiError && e.code === 'canceled' && st.posted.length === 10);
+});
+{
+  const dead = await new Promise<string>((res) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => res(`http://127.0.0.1:${p}`)); }); });
+  const t0 = Date.now();
+  let e: unknown = null;
+  try { await health({ baseUrl: dead }); } catch (x) { e = x; }
+  check('client: サーバなしは unreachable（health）', e instanceof AiError && e.code === 'unreachable', `${Date.now() - t0}ms`);
+  e = null;
+  try { await restore(png, sp(), { baseUrl: dead }); } catch (x) { e = x; }
+  check('client: サーバなしは unreachable（restore）', e instanceof AiError && e.code === 'unreachable');
+}
+{
+  // 応答しないサーバ: health は 1.5 秒で切る
+  const hang = createServer(() => { /* 何も返さない */ });
+  await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r));
+  const t0 = Date.now();
+  let e: unknown = null;
+  try { await health({ baseUrl: `http://127.0.0.1:${(hang.address() as AddressInfo).port}` }); } catch (x) { e = x; }
+  const ms = Date.now() - t0;
+  check('client: health は 1.5 秒で切る', e instanceof AiError && ms >= 1400 && ms < 2500, `${ms}ms`);
+  hang.closeAllConnections(); hang.close();
+}
+
+console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
+if (failures) process.exit(1);
