@@ -178,3 +178,11 @@
 .lp-root .lp-undo[data-tip]:hover::after { transform: none; }
 /* レイヤーワークスペースでは、ベクター化の進み具合を中央に出さない（確認の邪魔になる） */
 #app[data-ws="layers"] #progress { display: none !important; }
+
+/* 「背景を除く」だけ: 方法 を 1 行（左にラベル・右に小さい seg）にして、1280×800 でも設定欄がスクロールなしに収まるよう余白を詰める */
+.lp-block[data-block="remove-bg"] { gap: 9px; }
+.lp-block[data-block="remove-bg"] .label { margin-bottom: 4px; }
+.lp-block[data-block="remove-bg"] [data-ctl="mode"] { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lp-block[data-block="remove-bg"] [data-ctl="mode"] .label { margin: 0; flex: none; }
+.lp-block[data-block="remove-bg"] [data-ctl="mode"] .seg { flex: 0 1 190px; min-width: 0; }
+.lp-block[data-block="remove-bg"] [data-ctl="mode"] .seg button { min-height: 26px; }
