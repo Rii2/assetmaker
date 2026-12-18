@@ -27,20 +27,20 @@
 .bt-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .bt-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
 .bt-table col.k-size { width: 84px; }
-.bt-table col.k-st { width: 200px; }
-.bt-table col.k-detail { width: 30%; }
+.bt-table col.k-st { width: 176px; }
+.bt-table col.k-detail { width: 38%; }
 .bt-table col.k-x { width: 40px; }
 .bt-table thead th {
   position: sticky; top: 0; z-index: 1; box-sizing: border-box; height: 32px; padding: 0 8px; text-align: left; white-space: nowrap;
   font-size: 12px; font-weight: 650; color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--border);
 }
 .bt-table th.c-size { text-align: right; }
-.bt-table td { position: relative; box-sizing: border-box; height: 40px; padding: 0 8px; overflow: hidden; white-space: nowrap; vertical-align: middle; border-bottom: 1px solid var(--border); }
+.bt-table td { position: relative; box-sizing: border-box; height: 40px; padding: 4px 8px; overflow: hidden; white-space: nowrap; vertical-align: middle; border-bottom: 1px solid var(--border); }
 .bt-table td.c-size { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .bt-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font-weight: 600; }
 .bt-name bdi { direction: ltr; unicode-bidi: isolate; }
 .bt-sub { display: none; }
-.bt-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.bt-detail { display: block; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; line-height: 1.4; color: var(--text-2); } /* 理由は切らずに折り返す（行の高さは増えてよい） */
 .bt-row[data-status="failed"] .bt-detail, .bt-row[data-status="skipped"] .bt-detail { color: var(--warn); }
 .bt-badge { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 700; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
 .bt-st-running { background: var(--accent-soft); color: var(--accent-text); }
