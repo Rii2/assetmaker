@@ -11,7 +11,7 @@ import { autoSegment, installModel, listModels, openSession, predict } from '../
 import { buildManifest, buildPartsPsd, cutPart, exportParts, manifestCsv, partFileBase } from '../src/parts/export.ts';
 import { createPartsHandler } from '../src/parts/handler.ts';
 import { createHistory } from '../src/parts/history.ts';
-import { combine, cropMask, EMPTY_MASK, expandMask, maskArea, maskBytes } from '../src/parts/mask.ts';
+import { clipMask, combine, cropMask, EMPTY_MASK, expandMask, maskArea, maskBytes, tighten } from '../src/parts/mask.ts';
 import { renderOverlay } from '../src/parts/overlay.ts';
 import { autoCandidates, floodSelect, labelsToCandidates, lassoSelect, lineMask } from '../src/parts/select.ts';
 import {
@@ -795,10 +795,10 @@ const LM = lineMask(img);
   const globalSel = floodSelect(rough, 20, 20, { tolerance: 8, contiguous: false, includeLines: false });
   check('floodSelect: contiguous = false では飛び地（10×10）が残る', at(globalSel, 175, 25) === 255 && at(globalSel, 172, 22) === 255);
   check('floodSelect: contiguous = true では別の面の中の島は選ばれない', at(raw, 175, 25) === 0);
-  // 1 画素の突起は落ちる（細い 1 画素の線が面から出ている）
+  // 整形は、選ばれていた画素を 1 つも落とさない（1 画素の突起も、細い線の端も）
   const spike = make(60, 40, (x, y) => (x >= 10 && x < 40 && y >= 10 && y < 30) || (y === 20 && x === 40) ? [100, 150, 100, 255] : [250, 250, 250, 255]);
   const sp = floodSelect(spike, 20, 20, { tolerance: 5, contiguous: true, includeLines: false });
-  check('floodSelect: 1 画素の突起は落ちる', at(sp, 45, 20) === 0 && at(sp, 39, 20) === 255 && count(sp) >= 600);
+  check('floodSelect: 選ばれていた 1 画素の突起は落とさない', at(sp, 40, 20) === 255 && at(sp, 39, 20) === 255 && count(sp) === 30 * 20 + 1);
   // 面の縁は元の面から広がらない（閉じる処理で他の色へはみ出さない）
   const edge = make(60, 40, (x) => (x < 30 ? [100, 150, 100, 255] : [250, 250, 250, 255]));
   const es = floodSelect(edge, 10, 20, { tolerance: 5, contiguous: true, includeLines: false });
@@ -822,6 +822,177 @@ const LM = lineMask(img);
   const sub = await send({ type: 'subtract-above', partId: bid });
   const areaAfter = sub.type === 'state' ? sub.state.parts.find((p) => p.id === bid)!.area : -2;
   check('handler subtract-above: 手前が非表示なら何も抜かない', areaBefore > 15000 && areaBefore === areaAfter, `${areaBefore} → ${areaAfter}`);
+}
+
+
+// ================================================================== レビュー指摘の手直し
+{
+  let seed = 777;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const naiveFull = (pm: PartMask, W: number, H: number): Uint8Array => { const o = new Uint8Array(W * H); for (let y = 0; y < pm.height; y++) for (let x = 0; x < pm.width; x++) { const gx = pm.x + x, gy = pm.y + y; if (gx >= 0 && gy >= 0 && gx < W && gy < H) o[gy * W + gx] = pm.data[y * pm.width + x]; } return o; };
+  const randMask = (W: number, H: number, sparse = false): PartMask => {
+    const w = 1 + rnd(12), h = 1 + rnd(12), x = rnd(W + 6) - 3, y = rnd(H + 6) - 3;
+    const data = new Uint8Array(w * h);
+    for (let i = 0; i < data.length; i++) data[i] = sparse && rnd(3) === 0 ? 0 : [0, 100, 128, 255][rnd(4)];
+    return tighten(data, x, y, w, h);
+  };
+  // 1. ブラシ: 既存マスクの左・右・上・下・斜め・接するだけの筆を、全面の applyStrokes と突き合わせる
+  const { applyStrokes } = await import('../src/cutout/mask.ts');
+  const W = 60, H = 50;
+  const al = new Uint8Array(W * H).fill(255);
+  let bad = 0, ran = 0, thrown = '';
+  const maskPm = rect(30, 20, 15, 12, 255);
+  const strokes: number[][] = [[5, 25], [55, 25], [35, 3], [35, 47], [5, 3], [55, 47], [29, 26], [45, 26], [37, 19], [37, 32]];
+  for (let k = 0; k < 400; k++) {
+    const pts = k < 20 ? strokes[k % strokes.length] : [rnd(W + 20) - 10, rnd(H + 20) - 10, rnd(W + 20) - 10, rnd(H + 20) - 10];
+    const st = { mode: (k % 2 ? 'erase' : 'restore') as 'erase' | 'restore', radius: 1 + rnd(6), hardness: [0, 0.5, 1][rnd(3)], points: pts };
+    const start = k % 3 === 0 ? EMPTY_MASK : k % 3 === 1 ? maskPm : randMask(W, H);
+    let state = createState(W, H);
+    const pp = addPart(state, { kind: 'custom', mask: start }); state = pp.state;
+    try {
+      const out = brushPart(state, pp.id, st, al).parts[0].mask;
+      const ref = applyStrokes({ data: naiveFull(start, W, H), width: W, height: H }, [st], st.mode === 'restore' ? { data: new Uint8Array(W * H).fill(255), width: W, height: H } : undefined);
+      if (!sameBytes(expandMask(out, W, H).data, ref.data)) bad++;
+      ran++;
+    } catch (e) { thrown = String(e); bad++; }
+  }
+  check('brushPart: 既存マスクと交わらない筆を含む 400 通りが、全面の applyStrokes と画素単位で一致・例外なし', bad === 0 && ran === 400, `${bad} 件ずれ ${thrown}`);
+  const crash = brushPart(addPart(createState(300, 200), { kind: 'custom', mask: rect(150, 40, 100, 90) }).state, 'p1', { mode: 'restore', radius: 3, hardness: 1, points: [10, 60, 15, 62] }, new Uint8Array(300 * 200).fill(255));
+  check('brushPart: マスク（x=150..249）の左を x=10..15 でなぞっても例外にならない', at(crash.parts[0].mask, 12, 61) === 255 && at(crash.parts[0].mask, 200, 80) === 255);
+
+  // combine・expandMask・clipMask を全面の素朴な計算と突き合わせる
+  let cb = 0, ce = 0, cc = 0;
+  for (let k = 0; k < 400; k++) {
+    const a = randMask(W, H, true), b = randMask(W, H, true);
+    const a5 = { ...a, x: a.x + 5, y: a.y + 5 }, b5 = { ...b, x: b.x + 5, y: b.y + 5 };
+    const fa = naiveFull(a5, 400, 400), fb = naiveFull(b5, 400, 400);
+    for (const op of ['add', 'subtract', 'replace'] as const) {
+      const exp = new Uint8Array(400 * 400);
+      for (let i = 0; i < exp.length; i++) exp[i] = op === 'add' ? Math.max(fa[i], fb[i]) : op === 'subtract' ? Math.min(fa[i], 255 - fb[i]) : fb[i];
+      const r = combine(a5, b5, op);
+      const got = naiveFull(r, 400, 400);
+      const edges = (): boolean => { let t = false, bt = false, l = false, rt = false; for (let x = 0; x < r.width; x++) { if (r.data[x]) t = true; if (r.data[(r.height - 1) * r.width + x]) bt = true; } for (let y = 0; y < r.height; y++) { if (r.data[y * r.width]) l = true; if (r.data[y * r.width + r.width - 1]) rt = true; } return t && bt && l && rt; };
+      const tight = r.width === 0 ? r.height === 0 && r.data.length === 0 : edges();
+      if (!sameBytes(got, exp) || !tight) cb++;
+    }
+    const clipped = clipMask(a, W, H);
+    const e1 = expandMask(a, W, H);
+    if (!sameBytes(naiveFull(clipped, W, H), e1.data)) cc++;
+    if (!sameBytes(e1.data, (() => { const o = new Uint8Array(W * H); for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) { const gx = a.x + x, gy = a.y + y; if (gx >= 0 && gy >= 0 && gx < W && gy < H) o[gy * W + gx] = a.data[y * a.width + x]; } return o; })())) ce++;
+  }
+  check('combine（add・subtract・replace）: 400 通りが全面の素朴な計算と一致・結果は外接矩形に切れている', cb === 0, `${cb} 件ずれ`);
+  check('clipMask: 400 通りが素朴な切り取りと一致', cc === 0, `${cc} 件ずれ`);
+  check('expandMask: 400 通りが素朴な展開と一致', ce === 0, `${ce} 件ずれ`);
+  check('clipMask: 絵の中でも全部 0 のマスクは EMPTY_MASK', clipMask(rect(2, 2, 3, 3, 0), 10, 10).width === 0);
+
+  // 2. 整形は選んだ画素を落とさない（1 画素幅の線）
+  const thin = (len: number, vertical = false) => make(40, 40, (x, y) => ((vertical ? x === 20 && y >= 10 && y < 10 + len : y === 20 && x >= 10 && x < 10 + len) ? [10, 10, 10, 255] : [240, 240, 240, 255]));
+  const ropts = { tolerance: 5, contiguous: true, includeLines: false };
+  check('floodSelect: 幅 1 画素の線（長さ 10）が欠けない', count(floodSelect(thin(10), 10, 20, ropts)) === 10 && count(floodSelect(thin(10, true), 20, 10, ropts)) === 10);
+  check('floodSelect: 幅 1 画素の線（長さ 3・1）が欠けない', count(floodSelect(thin(3), 10, 20, ropts)) === 3 && count(floodSelect(thin(1), 10, 20, ropts)) === 1);
+  const dark = floodSelect(thin(10), 10, 20, { ...ropts, contiguous: false });
+  check('floodSelect: contiguous = false でも欠けない', count(dark) === 10);
+  // 整形の前に選ばれていた画素は 1 つも落ちない（ざらつきの絵で、整形なし相当の素朴な塗りつぶしと突き合わせる）
+  let seed2 = 99;
+  const r2 = () => { seed2 = (seed2 * 1103515245 + 12345) & 0x7fffffff; return seed2 / 0x7fffffff; };
+  const noisy = make(80, 80, () => (r2() < 0.3 ? [20, 20, 20, 255] : [200, 200, 200, 255]));
+  const noisySel = floodSelect(noisy, 0, 0, { tolerance: 5, contiguous: true, includeLines: false });
+  const naive = new Uint8Array(80 * 80);
+  { const st: number[] = []; const first = 0; const c0 = noisy.data[0]; st.push(first); naive[first] = 1; while (st.length) { const p = st.pop()!; const x = p % 80, y = (p - x) / 80; for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) { if (nx < 0 || ny < 0 || nx >= 80 || ny >= 80) continue; const q = ny * 80 + nx; if (!naive[q] && Math.abs(noisy.data[q * 4] - c0) < 20) { naive[q] = 1; st.push(q); } } } }
+  let dropped = 0;
+  for (let i = 0; i < naive.length; i++) if (naive[i] && at(noisySel, i % 80, (i / 80) | 0) === 0) dropped++;
+  check('floodSelect: 整形の前に選ばれていた画素を 1 つも落とさない（ざらつきの絵）', dropped === 0, `${dropped} 画素`);
+
+  // 3. 閉じる半径の上限 3・穴埋めの上限は絵の大きさに合わせる
+  const stripe = make(2600, 60, (x) => (x >= 1000 && x < 1008 ? [200, 30, 30, 255] : [30, 160, 60, 255]));
+  const sg = floodSelect(stripe, 10, 30, { tolerance: 5, contiguous: false, includeLines: false });
+  check('floodSelect: 4000px 級の絵でも、幅 8 画素の別の色の線は飲まない（閉じる半径は 3 まで）', at(sg, 1003, 30) === 0 && at(sg, 1000, 30) === 0 && at(sg, 999, 30) === 255 && at(sg, 1008, 30) === 255);
+  const tiny = make(30, 30, (x, y) => (Math.hypot(x - 15, y - 15) < 14 ? (x >= 8 && x < 18 && y >= 10 && y < 20 ? [20, 20, 20, 255] : [240, 200, 170, 255]) : [0, 0, 0, 0]));
+  const ts = floodSelect(tiny, 5, 15, { tolerance: 8, contiguous: true, includeLines: false });
+  check('floodSelect: 30×30 の顔の 10×10 の目は埋まらない', at(ts, 12, 14) === 0 && at(ts, 5, 15) === 255);
+
+  // 5. kind の検査
+  check('addPart・updatePart: kind は Object.hasOwn で調べる（constructor・toString を通さない）',
+    addPart(createState(1, 1), { kind: 'constructor' as never }).state.parts[0].kind === 'custom'
+    && updatePart(addPart(createState(1, 1), { kind: 'eye' }).state, 'p1', { kind: 'toString' as never }).parts[0].kind === 'eye');
+}
+
+{
+  const hnd = createPartsHandler({ encodePng });
+  let rid = 0;
+  const call = async (req: Record<string, unknown>): Promise<PartsReply[]> => { const out: PartsReply[] = []; await hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r)); return out; };
+  const stateR = (rs: PartsReply[]) => { const r = rs[rs.length - 1]; if (r.type !== 'state') throw new Error('state でない ' + JSON.stringify(r).slice(0, 100)); return r; };
+  await call({ type: 'open', image: { data: new Uint8ClampedArray(img.data).buffer, width: 300, height: 300 } });
+  // 4. 全部 0 の候補は捨てる
+  const zeros = { x: 10, y: 10, width: 5, height: 5, data: new ArrayBuffer(25) };
+  const ok = { x: 100, y: 100, width: 4, height: 4, data: new Uint8Array(16).fill(255).buffer };
+  const c1 = stateR(await call({ type: 'candidates', masks: [zeros, ok] }));
+  check('handler candidates: 全部 0 のマスクは捨てる（note の数も合う）', c1.state.parts.length === 1 && c1.state.note === '候補を 1 つ出しました', c1.state.note);
+  await call({ type: 'clear' });
+  const c0 = stateR(await call({ type: 'candidates', masks: [zeros] }));
+  check('handler candidates: 全部 0 だけなら幽霊パーツを作らない', c0.state.parts.length === 0 && c0.state.note === '候補を出せませんでした', c0.state.note);
+  // 6. cancel
+  const slow = createPartsHandler({ encodePng: async (im) => { await new Promise((r) => setTimeout(r, 5)); return encodePng(im); } });
+  const run = (h: ReturnType<typeof createPartsHandler>, req: Record<string, unknown>, out: PartsReply[]) => h.handle(req as unknown as PartsRequest, (r) => out.push(r));
+  await run(slow, { id: 1, type: 'open', image: { data: new Uint8ClampedArray(img.data).buffer, width: 300, height: 300 } }, []);
+  await run(slow, { id: 2, type: 'auto', options: AUTO_DEFAULT }, []);
+  const exp: PartsReply[] = [], cancelOut: PartsReply[] = [];
+  const pe = run(slow, { id: 10, type: 'export', name: 'x.png', options: { ...PARTS_EXPORT_DEFAULT, svg: false } }, exp);
+  await new Promise((r) => setTimeout(r, 8));
+  await run(slow, { id: 11, type: 'cancel', target: 10 }, cancelOut);
+  await pe;
+  const last = exp[exp.length - 1];
+  check('handler cancel: 走っている export を止める（error cancelled・cancel 自身は返事なし）', last.type === 'error' && last.code === 'cancelled' && !exp.some((r) => r.type === 'export') && cancelOut.length === 0, JSON.stringify(last).slice(0, 80));
+  const autoOut: PartsReply[] = [];
+  const pa = run(slow, { id: 20, type: 'auto', options: AUTO_DEFAULT }, autoOut);
+  await run(slow, { id: 21, type: 'cancel', target: 20 }, []);
+  await pa;
+  const la = autoOut[autoOut.length - 1];
+  check('handler cancel: auto も合間に止まる（状態は変わらない）', la.type === 'error' && la.code === 'cancelled');
+  const selOut: PartsReply[] = [];
+  const ps = run(slow, { id: 30, type: 'select-region', partId: 'p1', x: 130, y: 135, op: 'replace', options: REGION_DEFAULT }, selOut);
+  await run(slow, { id: 31, type: 'cancel', target: 30 }, []);
+  await ps;
+  check('handler cancel: select-region も止まる', selOut[selOut.length - 1].type === 'error' && (selOut[selOut.length - 1] as { code?: string }).code === 'cancelled');
+  const none: PartsReply[] = [];
+  await run(slow, { id: 40, type: 'cancel', target: 9999 }, none);
+  await run(slow, { id: 41, type: 'cancel', target: 10 }, none);
+  check('handler cancel: 無い・終わった id には何もしない', none.length === 0);
+  // 最後の PNG のエンコード中に中止が来ても cancelled
+  let calls = 0;
+  let h2!: ReturnType<typeof createPartsHandler>;
+  const total2 = 2;
+  h2 = createPartsHandler({ encodePng: async (im) => { calls++; if (calls === total2) await h2.handle({ id: 91, type: 'cancel', target: 90 }, () => {}); return encodePng(im); } });
+  await run(h2, { id: 80, type: 'open', image: { data: new Uint8ClampedArray(img.data).buffer, width: 300, height: 300 } }, []);
+  await run(h2, { id: 81, type: 'candidates', masks: [{ x: 110, y: 60, width: 50, height: 50, data: new Uint8Array(2500).fill(255).buffer }, { x: 100, y: 160, width: 60, height: 60, data: new Uint8Array(3600).fill(255).buffer }] }, []);
+  const lastOut: PartsReply[] = [];
+  await run(h2, { id: 90, type: 'export', name: 'x.png', options: { png: true, svg: false, psd: false, json: false, csv: false, trim: true, exclusive: false, onlyVisible: true } }, lastOut);
+  const ll = lastOut[lastOut.length - 1];
+  check('handler cancel: 最後の PNG のエンコード中に中止が来ても cancelled', ll.type === 'error' && ll.code === 'cancelled' && calls >= 1, JSON.stringify(ll).slice(0, 80));
+  const unk = await call({ type: 'frobnicate' });
+  check('handler: 知らない type は error（internal）を返す', unk.length === 1 && unk[0].type === 'error' && unk[0].code === 'internal');
+}
+
+{
+  // 7. client の code・/result が JSON の場合と PNG の場合
+  const BASE = 'http://127.0.0.1:8765';
+  const png8 = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const mk = (routes: Record<string, () => Response>): typeof fetch => (async (input: RequestInfo | URL, init: RequestInit = {}) => { const u = new URL(String(input)); const h = routes[`${init.method ?? 'GET'} ${u.pathname}`]; return h ? h() : new Response('{}', { status: 404 }); }) as typeof fetch;
+  const J = (v: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const errc = async (f: () => Promise<unknown>) => { try { await f(); return 'ok'; } catch (e) { return e instanceof PartsError ? e.code : '?'; } };
+  const png = new Blob([png8]);
+  check('client installModel: 409 install_busy → install_busy', await errc(() => installModel('m', { baseUrl: BASE, fetch: mk({ 'POST /api/models/m/install': () => J({ error: { code: 'install_busy', message: '入れている途中' } }, 409) }) })) === 'install_busy');
+  check('client installModel: 409（本文なし）も install_busy', await errc(() => installModel('m', { baseUrl: BASE, fetch: mk({ 'POST /api/models/m/install': () => new Response('', { status: 409 }) }) })) === 'install_busy');
+  check('client: queue_full → busy', await errc(() => openSession(png, { baseUrl: BASE, fetch: mk({ 'POST /api/segment/session': () => J({ error: { code: 'queue_full', message: '混んでいます' } }, 429) }) })) === 'busy');
+  const sessJob = (result: () => Response) => mk({ 'POST /api/segment/session': () => J({ job_id: 'a' }, 202), 'GET /api/jobs/a': () => J({ job_id: 'a', state: 'done', progress: 1, stage: '', error: null }), 'GET /api/jobs/a/result': result });
+  check('client openSession: /result が PNG（JSON でない）なら ai_unavailable', await errc(() => openSession(png, { baseUrl: BASE, fetch: sessJob(() => new Response(png8, { headers: { 'content-type': 'image/png' } })) })) === 'ai_unavailable');
+  check('client openSession: /result の JSON が足りなければ ai_unavailable', await errc(() => openSession(png, { baseUrl: BASE, fetch: sessJob(() => J({ session: 5 })) })) === 'ai_unavailable');
+  const autoJob = (result: () => Response) => mk({ 'POST /api/segment/auto': () => J({ job_id: 'b' }, 202), 'GET /api/jobs/b': () => J({ job_id: 'b', state: 'done', progress: 1, stage: '', error: null }), 'GET /api/jobs/b/result': result });
+  const sess = { id: 's', width: 4, height: 4, engine: 'e', ms: 1 };
+  const au = await autoSegment(sess, 5, { baseUrl: BASE, fetch: autoJob(() => new Response(png8, { headers: { 'content-type': 'image/png', 'x-assetmaker-info': '{"count":3,"ms":9}' } })) });
+  check('client autoSegment: /result が PNG（content-type 付き）なら labels と count', au.labels.size === 8 && au.count === 3);
+  const au2 = await autoSegment(sess, 5, { baseUrl: BASE, fetch: autoJob(() => J({ note: 'json でも落ちない' })) });
+  check('client autoSegment: /result が JSON でも落ちない（Blob として返す・count 0）', au2.labels.size > 0 && au2.count === 0);
 }
 
 // ================================================================== 大きい絵・性能

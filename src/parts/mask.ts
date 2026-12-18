@@ -68,7 +68,9 @@ export function expandMask(pm: PartMask, width: number, height: number): Mask {
 /** 絵の大きさに収まるように切る（収まっていればそのまま返す）。0 でない所だけに切り直す。 */
 export function clipMask(pm: PartMask, width: number, height: number): PartMask {
   if (isEmptyMask(pm)) return EMPTY_MASK;
-  if (pm.x >= 0 && pm.y >= 0 && pm.x + pm.width <= width && pm.y + pm.height <= height) return pm;
+  if (pm.x >= 0 && pm.y >= 0 && pm.x + pm.width <= width && pm.y + pm.height <= height) {
+    return nonZeroBounds(pm.data, pm.width, pm.height) ? pm : EMPTY_MASK;
+  }
   const x0 = Math.max(0, pm.x), y0 = Math.max(0, pm.y);
   const x1 = Math.min(width, pm.x + pm.width), y1 = Math.min(height, pm.y + pm.height);
   if (x1 <= x0 || y1 <= y0) return EMPTY_MASK;

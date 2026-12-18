@@ -103,10 +103,10 @@ export function floodSelect(img: RGBAImage, x: number, y: number, o: RegionOptio
 /**
  * 選んだ面をなめらかにする（sel を書き換える）。窓は選んだ範囲 + 余白。戻りは整えたあとの外接矩形。
  * (a) 細かい抜けを閉じる（半径 = 長辺 / 650・1 以上）、(b) 周りを囲まれた小さな穴を埋める（面積が max(選んだ面積の 2%, 256) 未満）、
- * (c) 1 画素の突起と、離れ小島（選んだ面積の 0.2% 未満・contiguous のときだけ）を落とす。透明な画素は選ばない。
+ * (c) 足した画素のうち 1 画素の突起と、離れ小島（選んだ面積の 0.2% 未満・contiguous のときだけ）を落とす。透明な画素は選ばない。
  */
 function smoothSelection(sel: Uint8Array, w: number, h: number, b: { x0: number; y0: number; x1: number; y1: number }, rgba: Uint8ClampedArray, contiguous: boolean, start: number): { x0: number; y0: number; x1: number; y1: number } {
-  const r = Math.max(1, Math.round(Math.max(w, h) / 650));
+  const r = Math.max(1, Math.min(3, Math.round(Math.max(w, h) / 650)));
   const pad = r + 2;
   const x0 = Math.max(0, b.x0 - pad), y0 = Math.max(0, b.y0 - pad);
   const x1 = Math.min(w - 1, b.x1 + pad), y1 = Math.min(h - 1, b.y1 + pad);
@@ -152,7 +152,7 @@ function smoothSelection(sel: Uint8Array, w: number, h: number, b: { x0: number;
   let area = 0;
   for (let i = 0; i < wn; i++) area += cur[i];
   // (b) 穴を埋める: 窓の縁につながる 0 は外。残りの 0 の塊のうち小さい物を 1 にする（4 近傍）
-  const holeMax = Math.max(0.02 * area, 256);
+  const holeMax = Math.max(0.02 * area, Math.min(256, w * h * 0.0002));
   const seen = new Uint8Array(wn); // 1 = 外、2 = 調べた穴
   let sp = 0;
   const grow = (i: number, mark: number, target: 0 | 1, from: Uint8Array, comp: number[] | null): void => {
@@ -183,7 +183,7 @@ function smoothSelection(sel: Uint8Array, w: number, h: number, b: { x0: number;
       const i = y * ww + x;
       if (!cur[i]) continue;
       const c = (x > 0 ? cur[i - 1] : 0) + (x < ww - 1 ? cur[i + 1] : 0) + (y > 0 ? cur[i - ww] : 0) + (y < wh - 1 ? cur[i + ww] : 0);
-      if (c === 1) spikes.push(i);
+      if (c === 1 && !orig[i]) spikes.push(i); // 選ばれていた画素は落とさない
     }
   }
   for (const i of spikes) cur[i] = 0;
