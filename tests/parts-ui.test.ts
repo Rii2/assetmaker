@@ -3,7 +3,7 @@
 import {
   STORAGE_KEY, UI_DEFAULT, aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, effectiveTool, exportSummary, grayFromRgba, hexRgb,
   installErrorText, isCandidate, loadSettings, mbText, msText, normalizeSettings, opOf, partPngName, progressLine, purposeText, pushLassoPoint,
-  restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
+  polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
 } from '../src/parts/ui-model.ts';
 import { PARTS_MAX, type PartInfo } from '../src/parts/types.ts';
 
@@ -97,6 +97,7 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   check('出す物が 0 なら選べない', !s3.canExport && s3.files === 0);
   const s4 = exportSummary([empty('c', '口', 'mouth')], o);
   check('パーツが 0 なら選べない', !s4.canExport && s4.parts === 0 && s4.files === 0);
+  check('重なりを抜く ON は「最大」・OFF は断定', summaryLine(exportSummary(parts, { ...o, exclusive: true })) === '1 パーツ・最大 4 ファイル' && summaryLine(exportSummary(parts, { ...o, exclusive: false })) === '1 パーツ・4 ファイル');
   check('1 ファイルだけの形（PNG のみ・1 パーツ）', exportSummary(parts, { ...o, psd: false, json: false, csv: false }).files === 1);
 }
 
@@ -117,6 +118,10 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   const pts: number[] = [];
   pushLassoPoint(pts, 0, 0, 2); pushLassoPoint(pts, 1, 0, 2); pushLassoPoint(pts, 5, 0, 2);
   check('囲む: 近い点は入れない', eq(pts, [0, 0, 5, 0]));
+}
+
+{
+  check('囲みの面積: 一直線は 0・正方形は 100', polyArea([0, 0, 10, 0, 20, 0]) === 0 && polyArea([0, 0, 10, 0, 10, 10, 0, 10]) === 100 && polyArea([1, 1, 2, 2]) === 0);
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`);

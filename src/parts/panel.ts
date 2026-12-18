@@ -19,7 +19,7 @@ import {
 } from './types.ts';
 import {
   aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, clamp, effectiveTool, exportSummary, grayFromRgba,
-  hexRgb, isCandidate, isEmptyPart, loadSettings, opOf, partPngName, progressLine, pushLassoPoint, restText, safeFileName, sameBytes,
+  hexRgb, isCandidate, isEmptyPart, loadSettings, opOf, partPngName, polyArea, progressLine, pushLassoPoint, restText, safeFileName, sameBytes,
   saveSettings, shareText, stem, stepBrush, summaryLine, tooLarge, uniqueName, zipName,
   type AiState, type Op, type PartsUiSettings,
 } from './ui-model.ts';
@@ -43,10 +43,10 @@ export interface PartsPanel {
 type Req = PartsRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
 interface Waiter { res: (r: PartsReply) => void; rej: (e: Error) => void; onProgress?: (done: number, total: number, label: string) => void; epoch: number }
 interface Box { x0: number; y0: number; x1: number; y1: number }
-interface Candidate { points: { x: number; y: number; positive: boolean }[]; box: Box | null; mask: Uint8Array | null; ms: number | null }
+interface Candidate { points: { x: number; y: number; positive: boolean }[]; box: Box | null; mask: Uint8Array | null; ms: number | null; order: ('p' | 'b')[] }
 
 const KEEP_NOTE = '絵が変わりました。パーツはそのまま使えます';
-const MOVED_NOTE = '絵の大きさが変わったのでパーツを外しました';
+const MOVED_NOTE = '絵の大きさが変わったので、パーツを作り直してください';
 const OVERLAY_DELAY = 150;
 const CLICK_SLOP = 5;
 const HEALTH_MS = 12_000;
@@ -59,7 +59,7 @@ const I_MORE = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="1
 const I_CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const typing = (t: EventTarget | null) => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
+const typing = (t: EventTarget | null) => t instanceof Element && t.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]') !== null;
 const interactive = (t: EventTarget | null) => t instanceof Element && t.closest('button, a, input, select, textarea, summary, [role="option"], [role="menuitem"]') !== null;
 const cancelled = () => new PartsError('cancelled', '中止しました');
 
@@ -188,7 +188,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   let creating: Promise<string> | null = null;
   let lastStateId = 0;
   let renaming: { id: string; value: string } | null = null;
-  let toolOwned = false;
+  let ownedTool: ViewerTool | null = null;
 
   const op_ = () => opOf(op, altHeld);
   const tool_ = (): PartTool => effectiveTool(S.tool, ai);
@@ -205,14 +205,27 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     const w = new Worker(new URL('./parts-worker.ts', import.meta.url), { type: 'module' });
     w.onmessage = (e: MessageEvent<PartsReply>) => onReply(e.data);
     w.onerror = (e) => {
-      for (const [, x] of waiting) x.rej(new PartsError('internal', e.message || 'パーツの計算が止まりました'));
-      waiting.clear();
-      worker?.terminate();
+      console.error('parts worker', e.message);
+      w.terminate();
+      if (worker !== w) return;
       worker = null;
-      opened = false;
+      void recoverWorker();
     };
     worker = w;
     return w;
+  }
+  /** worker が落ちた: 作り直して今の絵を開き直す（パーツは失われる）。続けて落ちたら諦めて 1 回だけ知らせる。 */
+  let recovering = false;
+  async function recoverWorker(): Promise<void> {
+    const c = cur;
+    opened = false;
+    if (recovering || !c || disposed) { newEpoch(); return; }
+    recovering = true;
+    try {
+      await openImage({ image: c.image, name: c.name, token: c.token }); // resetState が待ち中の呼び出しを「中止」で終える
+      if (opened) host.toast('パーツ分けを読み込み直しました。パーツは作り直してください');
+      else if (el.big.hidden && !disposed) host.toast('パーツ分けが動きません。画像を開き直してください', 'error');
+    } finally { recovering = false; }
   }
   function onReply(r: PartsReply): void {
     if (r.type === 'overlay') {
@@ -285,6 +298,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   function applyState(r: Extract<PartsReply, { type: 'state' }>): void {
     if (r.id < lastStateId) return;
     lastStateId = r.id;
+    dropUndoToast(r.id);
     const prevIdx = snap && activeId ? snap.parts.findIndex((p) => p.id === activeId) : -1;
     snap = r.state;
     if (r.activeId) activeId = r.activeId;
@@ -380,7 +394,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       b.setAttribute('aria-checked', String(k === t));
       const lock = PART_TOOL_META[k].needsAi === true && ai !== 'ok';
       b.disabled = lock;
-      if (lock) b.dataset.tip = aiTip(ai) ?? ''; else b.dataset.tip = PART_TOOL_META[k].sub;
+      if (lock) b.dataset.tip = aiTip(ai) ?? ''; else b.dataset.tip = PART_TOOL_META[k].tip;
     });
     el.modelrow.hidden = ai !== 'nomodel';
     ptRoot.querySelectorAll<HTMLElement>('[data-for]').forEach((s) => { s.hidden = s.dataset.for !== t; });
@@ -445,6 +459,15 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     p.then(done, done);
     return p;
   }
+  // 「消しました」の「元に戻す」: 消した直後の状態から動いたら外す（別の操作を巻き戻さない）
+  let undoToast: { btn: HTMLButtonElement; stateId: number } | null = null;
+  function dropUndoToast(nowId?: number): void {
+    if (!undoToast || (nowId !== undefined && nowId === undoToast.stateId)) return;
+    const t = document.getElementById('toast');
+    if (t && undoToast.btn.parentElement === t) t.hidden = true;
+    undoToast.btn.remove();
+    undoToast = null;
+  }
   async function removePart(id: string): Promise<void> {
     const p = snap?.parts.find((x) => x.id === id);
     if (!p) return;
@@ -457,8 +480,14 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       b.type = 'button';
       b.className = 'pt-toast-undo';
       b.textContent = '元に戻す';
-      b.addEventListener('click', () => { void undo(); t.hidden = true; });
+      const stateId = lastStateId;
+      b.addEventListener('click', () => {
+        if (!undoToast || lastStateId !== stateId) { dropUndoToast(); return; }
+        void undo();
+        t.hidden = true;
+      });
       t.append(' ', b);
+      undoToast = { btn: b, stateId };
     }
   }
   const undo = async () => { if (opened && snap?.canUndo) await run({ type: 'undo' }); };
@@ -724,7 +753,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       const pts = lasso.slice();
       lasso = [];
       touchMarks();
-      if (pts.length < 6) return;
+      if (pts.length < 6 || polyArea(pts) < 1) { if (pts.length) host.toast('囲んでください'); return; } // 点 3 つ未満・面積 0 は頼まない
       void (async () => {
         try {
           const id = await ensureTarget();
@@ -751,12 +780,15 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       if (wasBox) {
         const b: Box = { x0: clamp(Math.min(s.x, pt.x), 0, cur.width), y0: clamp(Math.min(s.y, pt.y), 0, cur.height), x1: clamp(Math.max(s.x, pt.x), 0, cur.width), y1: clamp(Math.max(s.y, pt.y), 0, cur.height) };
         if (b.x1 - b.x0 < 2 || b.y1 - b.y0 < 2) { touchMarks(); return; }
-        cand = cand ?? { points: [], box: null, mask: null, ms: null };
+        cand = cand ?? { points: [], box: null, mask: null, ms: null, order: [] };
         cand.box = b;
+        cand.order = cand.order.filter((k) => k !== 'b');
+        cand.order.push('b');
       } else {
         if (Math.hypot(ev.clientX - s.cx, ev.clientY - s.cy) > CLICK_SLOP || !inImage(pt)) { touchMarks(); return; }
-        cand = cand ?? { points: [], box: null, mask: null, ms: null };
+        cand = cand ?? { points: [], box: null, mask: null, ms: null, order: [] };
         cand.points.push({ x: Math.floor(pt.x), y: Math.floor(pt.y), positive: op_() !== 'subtract' });
+        cand.order.push('p');
       }
       touchMarks();
       renderAi();
@@ -769,8 +801,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   }
   function syncTool(): void {
     const want = active && opened && !!snap ? toolObject(tool_()) : null;
-    if (want) { viewer.setTool(want); toolOwned = true; }
-    else if (toolOwned) { viewer.setTool(null); toolOwned = false; }
+    if (want) { viewer.setTool(want); ownedTool = want; }
+    else if (ownedTool) { viewer.clearTool(ownedTool); ownedTool = null; }
     if (tool_() !== 'brush') brush.clear();
   }
 
@@ -882,6 +914,17 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       }
     })());
   }
+  /** Ctrl+Z: 候補の一番新しい 1 手（点 1 つか枠）を戻す。何も残らなければ候補を捨てる。 */
+  function undoCandStep(): void {
+    const c = cand;
+    if (!c) return;
+    const last = c.order.pop() ?? (c.points.length ? 'p' : 'b');
+    if (last === 'p') c.points.pop(); else c.box = null;
+    if (c.points.length === 0 && !c.box) dropCandidate();
+    else void predictNow();
+    touchMarks();
+    renderAi();
+  }
   async function acceptCandidate(): Promise<void> {
     const c = cand;
     if (!c?.mask || !cur) return;
@@ -921,27 +964,41 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       if (viaAi) {
         stop.hidden = false;
         setNote('AI で候補を出しています…');
-        try {
-          await track((async () => {
-            const sess = await ensureSession();
-            const r = await autoSegment(sess, AUTO_DEFAULT.max, { baseUrl: aiBaseUrl(), signal: ctl.signal, onProgress: (t) => { if (my === epoch) setNote(t ? `AI で候補を出しています（${t}）` : 'AI で候補を出しています…'); } });
-            if (my !== epoch || !cur) return;
-            const labels = await decodeGray(r.labels, cur.width, cur.height);
-            const alpha = new Uint8Array(cur.width * cur.height);
-            for (let i = 0; i < alpha.length; i++) alpha[i] = cur.data[i * 4 + 3];
-            const list = labelsToCandidates(labels, cur.width, cur.height, alpha);
-            const masks = list.map((c) => ({ x: c.mask.x, y: c.mask.y, width: c.mask.width, height: c.mask.height, data: c.mask.data.slice().buffer as ArrayBuffer }));
-            const rep = await call({ type: 'candidates', masks }, undefined, masks.map((m) => m.data));
-            if (rep.type === 'state') applyState(rep);
-          })());
+        let masks: { x: number; y: number; width: number; height: number; data: ArrayBuffer }[] | null = null;
+        for (let attempt = 0; attempt < 2 && !masks; attempt++) {
+          try {
+            masks = await track((async () => {
+              const sess = await ensureSession();
+              const r = await autoSegment(sess, AUTO_DEFAULT.max, { baseUrl: aiBaseUrl(), signal: ctl.signal, onProgress: (t) => { if (my === epoch) setNote(t ? `AI で候補を出しています（${t}）` : 'AI で候補を出しています…'); } });
+              if (my !== epoch || !cur) return null;
+              const labels = await decodeGray(r.labels, cur.width, cur.height);
+              const alpha = new Uint8Array(cur.width * cur.height);
+              for (let i = 0; i < alpha.length; i++) alpha[i] = cur.data[i * 4 + 3];
+              const list = labelsToCandidates(labels, cur.width, cur.height, alpha);
+              return list.map((c) => ({ x: c.mask.x, y: c.mask.y, width: c.mask.width, height: c.mask.height, data: c.mask.data.slice().buffer as ArrayBuffer }));
+            })());
+            if (!masks) return; // 絵が替わった
+          } catch (e) {
+            const code = e instanceof PartsError ? e.code : '';
+            if (code === 'cancelled') { setNote(''); return; }
+            if (my !== epoch) return;
+            if (attempt === 0 && code === 'session_expired') { sessPromise = null; sessCtl?.abort(); continue; } // 道を開き直して 1 回だけ
+            const why = code === 'model_missing' ? 'AI のモデルが要ります'
+              : code === 'busy' ? 'AI が混んでいます'
+              : code === 'session_expired' ? 'AI の準備が切れました'
+              : code === 'ai_unavailable' ? 'AI に届きません'
+              : 'AI がうまく動きませんでした';
+            host.toast(`${why}。色の面から出します`, 'error');
+            viaAi = false;
+            void refreshHealth();
+            break;
+          }
+        }
+        if (masks) {
+          // ここからは AI ではなくパーツ分けの側。失敗は AI のせいにしない
+          const rep = await track(call({ type: 'candidates', masks }, undefined, masks.map((m) => m.data)));
+          if (rep.type === 'state') applyState(rep);
           return;
-        } catch (e) {
-          const code = e instanceof PartsError ? e.code : '';
-          if (code === 'cancelled') { setNote(''); return; }
-          if (my !== epoch) return;
-          host.toast(code === 'model_missing' ? 'AI のモデルが要ります' : code === 'busy' ? 'AI が混んでいます。色の面から出します' : 'AI に届きません。色の面から出します', 'error');
-          viaAi = false;
-          void refreshHealth();
         }
       }
       if (!viaAi) {
@@ -951,9 +1008,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         const onStop = () => sendCancel(idOut.id);
         ctl.signal.addEventListener('abort', onStop, { once: true });
         const r = await run({ type: 'auto', options: { ...AUTO_DEFAULT } }, { idOut });
-        if (!r) setNote('');
-        else if (ctl.signal.aborted && r.type === 'state') { await run({ type: 'undo' }); setNote(''); } // 中止の後に届いた結果は捨てる
+        if (!r) setNote(''); // 中止なら状態は変わっていない。state が返ったら間に合わなかった結果としてそのまま受ける
       }
+    } catch (e) {
+      if (e instanceof PartsError && e.code === 'cancelled') setNote('');
+      else if (my === epoch) fail(e);
     } finally {
       stop.hidden = true;
       candBusy = false;
@@ -994,8 +1053,17 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     host.setBadge(null);
     renderAll();
   }
-  async function openImage(w: { image: RGBAImage; name: string; token: number }): Promise<void> {
-    resetState();
+  /** keep = 同じ大きさならパーツを残して絵だけ差し替える（履歴は空になる）。 */
+  async function openImage(w: { image: RGBAImage; name: string; token: number }, keep = false): Promise<void> {
+    if (keep && snap) {
+      newEpoch();
+      dropCandidate();
+      sessPromise = null;
+      sessCtl?.abort();
+      sessCtl = null;
+      candCtl?.abort();
+      lastStateId = 0;
+    } else resetState();
     cur = { name: w.name, width: w.image.width, height: w.image.height, token: w.token, data: w.image.data, image: w.image };
     mount();
     if (tooLarge(w.image.width, w.image.height, PARTS_MAX_PIXELS)) { el.big.hidden = false; el.body.hidden = true; syncTool(); return; }
@@ -1003,47 +1071,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     el.body.hidden = false;
     const data = w.image.data.slice().buffer as ArrayBuffer;
     try {
-      const r = await call({ type: 'open', image: { data, width: w.image.width, height: w.image.height } }, undefined, [data]);
+      const r = await call({ type: 'open', image: { data, width: w.image.width, height: w.image.height }, ...(keep ? { keep: true } : {}) }, undefined, [data]);
       if (r.type === 'state') { opened = true; applyState(r); }
     } catch (e) { fail(e); return; }
     renderTools();
     if (active) { requestOverlay(); touchMarks(); }
-  }
-  /** 絵が変わったとき、同じ大きさ・同じ名前なら今のパーツを新しい絵へ引き継ぐ（マスクを切り出して入れ直す。履歴は引き継がない）。 */
-  async function carryParts(w: { image: RGBAImage; name: string; token: number }): Promise<void> {
-    const old = snap?.parts ?? [];
-    const oldActive = activeId ? old.findIndex((p) => p.id === activeId) : -1;
-    const cuts: ({ x: number; y: number; width: number; height: number; data: Uint8Array } | null)[] = [];
-    try {
-      for (const p of old) {
-        if (isEmptyPart(p)) { cuts.push(null); continue; }
-        const r = await call({ type: 'cut', partId: p.id, trim: true, exclusive: false });
-        if (r.type !== 'cut') { cuts.push(null); continue; }
-        const px = new Uint8ClampedArray(r.image.data);
-        const a = new Uint8Array(r.image.width * r.image.height);
-        for (let i = 0; i < a.length; i++) a[i] = px[i * 4 + 3];
-        cuts.push({ x: r.x, y: r.y, width: r.image.width, height: r.image.height, data: a });
-      }
-    } catch (e) { fail(e); await openImage(w); return; }
-    await openImage(w);
-    if (!opened) return;
-    // 奥から入れる（候補は先に入れた物が一番奥）。
-    const filled = old.map((p, i) => ({ p, c: cuts[i] })).filter((x) => x.c !== null);
-    const masks = [...filled].reverse().map((x) => ({ x: x.c!.x, y: x.c!.y, width: x.c!.width, height: x.c!.height, data: x.c!.data.buffer as ArrayBuffer }));
-    let created: string[] = [];
-    if (masks.length) {
-      const r = await call({ type: 'candidates', masks }, undefined, masks.map((m) => m.data)).catch((e) => { fail(e); return null; });
-      if (r && r.type === 'state') { applyState(r); created = r.state.parts.map((p) => p.id); }
-    }
-    // created は手前から並んでいる = filled と同じ順。
-    for (let k = 0; k < filled.length && k < created.length; k++) {
-      const { p } = filled[k];
-      await run({ type: 'update-part', partId: created[k], name: p.name, kind: p.kind, visible: p.visible });
-    }
-    for (const p of [...old].reverse().filter((x) => isEmptyPart(x))) await run({ type: 'add-part', name: p.name, kind: p.kind });
-    const idx = oldActive >= 0 ? filled.findIndex((x) => x.p === old[oldActive]) : -1;
-    if (idx >= 0 && created[idx]) selectPart(created[idx]);
-    host.toast(KEEP_NOTE);
   }
   let syncing: Promise<void> = Promise.resolve();
   function syncImage(): void {
@@ -1065,9 +1097,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       const sameSize = cur.width === w.image.width && cur.height === w.image.height;
       const sameName = cur.name === w.name;
       if (sameSize && sameName && sameBytes(cur.data, w.image.data)) { cur.token = w.token; cur.data = w.image.data; cur.image = w.image; return; }
-      if (sameSize && sameName && hadParts) { await carryParts(w); return; }
-      await openImage(w);
-      if (hadParts && !sameSize) host.toast(MOVED_NOTE);
+      await openImage(w, sameSize && hadParts);
+      if (hadParts && opened) host.toast((snap?.parts.length ?? 0) > 0 ? KEEP_NOTE : MOVED_NOTE);
       return;
     }
     await openImage(w);
@@ -1116,7 +1147,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   function refreshExportDialog(): void {
     if (!exportDlg.open && !exporting) return;
     for (const [k, f] of X_KEYS) xin(k).checked = S.export[f];
-    const sum = snap ? exportSummary(snap.parts, S.export) : { parts: 0, files: 0, canExport: false };
+    const sum = snap ? exportSummary(snap.parts, S.export) : { parts: 0, files: 0, canExport: false, approx: false };
     xq('x-sum').textContent = summaryLine(sum);
     xq<HTMLButtonElement>('x-go').disabled = !sum.canExport || !!exporting;
     for (const [k] of X_KEYS) xin(k).disabled = !!exporting;
@@ -1310,7 +1341,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     if (mod && !e.altKey && (k === 'z' || k === 'Z')) {
       e.preventDefault();
       if (e.shiftKey) void redo();
-      else if (cand && cand.points.length > 0 && !cand.box) { cand.points.pop(); if (cand.points.length) void predictNow(); else dropCandidate(); touchMarks(); renderAi(); }
+      else if (cand && (cand.points.length > 0 || cand.box)) { undoCandStep(); }
       else void undo();
       return;
     }
@@ -1384,7 +1415,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       marksRo.disconnect();
       marks.remove();
       brush.dispose();
-      if (toolOwned) viewer.setTool(null);
+      if (ownedTool) viewer.clearTool(ownedTool);
       stage.setOverlay('parts', null);
       stage.setOverlay('parts-ai', null);
       worker?.terminate();

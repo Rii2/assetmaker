@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import sharp from 'sharp';
@@ -24,7 +24,7 @@ const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\
 const FAKE = 'http://127.0.0.1:5199';
 const argv = process.argv.slice(2);
 const opt = { url: 'http://127.0.0.1:5195/', out: join(tmpdir(), 'e2e-parts'), steps: null, aiOff: false, mock: true, aiUrl: '',
-  bear: 'C:\\Users\\kuuso\\AppData\\Local\\Temp\\claude\\s\\225734760665\\scratchpad\\p678\\fx\\bear.png', fallback: join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png') };
+  bear: join(ROOT, 'tests', 'fixtures', 'parts', 'bear.png') };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const next = () => argv[++i];
@@ -37,7 +37,9 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--bear') opt.bear = next();
   else throw new Error(`知らない引数: ${a}`);
 }
-if (!existsSync(opt.bear)) opt.bear = opt.fallback;
+opt.bear = resolve(opt.bear);
+opt.out = resolve(opt.out);
+if (!existsSync(opt.bear)) throw new Error(`素材が無い: ${opt.bear}`);
 mkdirSync(opt.out, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
@@ -499,7 +501,7 @@ async function main() {
     await sleep(500);
     const r = await rows();
     check('候補が 2 つ以上・名前は「候補 n」', r.length >= 2 && r.every((x) => /^候補 \d+$/.test(x.name)), r.map((x) => x.name).join());
-    check('一言「候補を n つ出しました」', /^候補を \d+ つ出しました/.test(await noteText()), await noteText());
+    check('一言「候補を n 個出しました」', /^候補を \d+ 個出しました/.test(await noteText()), await noteText());
     const n0 = r.length;
     await chipByName('髪'); await sleep(500);
     const r2 = await rows();
@@ -547,7 +549,7 @@ async function main() {
       await click(`${P} [data-act="cands"]`);
       await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 4`, 20000, 'AI の候補');
       await sleep(400);
-      check('AI の候補: 番号の絵から 3 つ足される', /候補を 3 つ/.test(await noteText()), await noteText());
+      check('AI の候補: 番号の絵から 3 つ足される', /候補を 3 個/.test(await noteText()), await noteText());
       // 落ちたとき
       mock.down = true;
       await clickImg(300, 300);
@@ -604,6 +606,46 @@ async function main() {
       check('Esc でダイアログが閉じ、フォーカスが戻る', !(await ev(`document.querySelector('#parts-models-dialog').open`)));
       await click(`${P} [data-act="models"]`).catch(() => {});
       await shot('i5-installed');
+    });
+
+    await step('q', 'AI の候補: Ctrl+Z で候補の 1 手を戻す（点・箱）・何も無ければ捨てる', async () => {
+      mock.seg = 'ok'; mock.down = false;
+      await startFresh();
+      await chipByName('頭'); await sleep(200);
+      const line = () => ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`);
+      await clickImg(450, 450);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 15000, '候補');
+      await clickImg(300, 300);
+      await waitFor(`/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 2');
+      const u0 = await ev(`window.__posts.filter((t) => t === 'undo').length`);
+      await pressKey('z', 2);
+      await waitFor(`/点 1/.test(document.querySelector('${P} [data-r="ai-line"]').textContent) && !/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 1 に戻る');
+      check('Ctrl+Z で点が 1 つ減る', true, await line());
+      await dragImg([[100, 100], [250, 200], [350, 300]]);
+      await waitFor(`/箱/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 1 + 箱');
+      await pressKey('z', 2);
+      await waitFor(`!/箱/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '箱が消える');
+      check('箱があっても、Ctrl+Z は箱だけを戻す（点は残る）', /点 1/.test(await line()), await line());
+      await pressKey('z', 2);
+      await sleep(500);
+      check('最後の 1 手を戻すと候補を捨てる', (await overlayCount('parts-ai')) === 0 && (await ev(`document.querySelector('${P} [data-r="ai-btns"]').hidden`)));
+      check('パーツの履歴（undo）は動かない', (await ev(`window.__posts.filter((t) => t === 'undo').length`)) === u0);
+    });
+
+    await step('s', 'モデルのダイアログ 375px: 名前も説明も切れない', async () => {
+      mock.seg = 'missing'; mock.installed = false; mock.install = 'ok'; mock.installBusy = false;
+      await startFresh();
+      await setSize(375, 800); await sleep(500);
+      await click(`${P} [data-act="models"]`);
+      await waitFor(`document.querySelector('#parts-models-dialog').open && document.querySelectorAll('#parts-models-dialog .pt-model').length === 2`, 8000, '一覧');
+      await sleep(300);
+      const bad = await ev(`(() => { const out = []; for (const e of document.querySelectorAll('#parts-models-dialog .pt-m-title b, #parts-models-dialog .pt-m-sub, #parts-models-dialog .pt-m-text, #parts-models-dialog .pt-m-act, #parts-models-dialog .btn')) { if (!e.getClientRects().length) continue; const cs = getComputedStyle(e); if (e.scrollWidth > e.clientWidth + 1 || cs.textOverflow === 'ellipsis') out.push((e.className || e.tagName) + ':' + e.scrollWidth + '/' + e.clientWidth + ':' + e.textContent.slice(0, 12)); } return out; })()`);
+      check('名前・説明・ボタンが切れない（省略記号も出ない）', bad.length === 0, JSON.stringify(bad));
+      const box = await ev(`(() => { const d = document.querySelector('#parts-models-dialog').getBoundingClientRect(); return { l: d.left, r: d.right, w: document.documentElement.clientWidth }; })()`);
+      check('ダイアログが画面からはみ出さない', box.l >= 0 && box.r <= box.w, JSON.stringify(box));
+      await shot('s1-models-375');
+      await pressKey('Escape'); await sleep(300);
+      await setSize(1280, 800);
     });
   }
 
@@ -691,12 +733,13 @@ async function main() {
     await sleep(2500);
     const r = await rows();
     check('同じ大きさの絵の変更: パーツは残る', r.length === 1 && r[0].name === '頭', JSON.stringify(r));
+    check('履歴は空（元に戻すが選べない）', await ev(`document.querySelector('${P} [data-act="undo"]').disabled`));
     check('toast「絵が変わりました。パーツはそのまま使えます」', /パーツはそのまま使えます/.test(await toastText()), await toastText());
     // 違う大きさ
     await ev(`(async () => { const inp = window.__am.getStageInput(); const img = inp.image; const w = Math.floor(img.width / 2), h = Math.floor(img.height / 2); await window.__am.applyCutout({ image: { data: new Uint8ClampedArray(w * h * 4).fill(200), width: w, height: h }, label: '背景なし' }); return true; })()`);
     await sleep(2500);
     check('違う大きさ: パーツを外す', (await rows()).length === 0);
-    check('toast「絵の大きさが変わったのでパーツを外しました」', /大きさが変わったのでパーツを外しました/.test(await toastText()), await toastText());
+    check('toast「絵の大きさが変わったので、パーツを作り直してください」', /大きさが変わったので、パーツを作り直してください/.test(await toastText()), await toastText());
   });
 
   await step('m', '幅 1440・1280・1000・760・375px × ライト・ダーク', async () => {
@@ -714,6 +757,63 @@ async function main() {
       if (w === 1440 || w === 375) await shot(`m-${w}-${dark ? 'dark' : 'light'}`);
     }
     await setSize(1280, 800, false);
+  });
+
+  await step('n', '03 → 08 → 03 で、03 の道具が残る', async () => {
+    await startFresh();
+    await gotoWs('cutout');
+    await click('#cutout-panel [data-m="pick"]'); await sleep(300);
+    const has = () => ev(`document.getElementById('viewport').classList.contains('tool')`);
+    check('03 で色を選ぶ道具が付いている', await has());
+    await gotoWs('parts'); await gotoWs('cutout'); await sleep(700);
+    check('08 を通って戻っても 03 の道具が付いている', await has());
+    await clickImg(450, 450); await sleep(600);
+    check('その道具が実際に効く（色の丸が 1 つ付く）', (await ev(`document.querySelectorAll('#cutout-panel .ct-dot').length`)) === 1);
+    await gotoWs('parts'); await sleep(400);
+    await gotoWs('cutout'); await sleep(500);
+    check('もう一度往復しても残る', await has());
+  });
+
+  await step('o', 'つまみにフォーカスがあっても X と ] が効く・消した後の「元に戻す」は別の操作に効かない', async () => {
+    await startFresh();
+    await chipByName('髪'); await sleep(200);
+    await tool('brush'); await sleep(300);
+    await ev(`document.querySelector('${P} #pt-b-size').focus(); true`);
+    const size0 = await ev(`document.querySelector('${P} #pt-b-size').value`);
+    await pressKey(']'); await sleep(200);
+    const size1 = await ev(`document.querySelector('${P} #pt-b-size').value`);
+    check('つまみにフォーカスがあっても ] で太さが変わる', Number(size1) === Number(size0) + 4, `${size0} → ${size1}`);
+    await pressKey('x'); await sleep(200);
+    check('つまみにフォーカスがあっても X で足す・引くが替わる', (await ev(`document.querySelector('${P} [data-seg="op"] [aria-checked="true"]').dataset.v`)) === 'subtract');
+    await pressKey('x'); await sleep(100);
+    // 消した後に別の操作
+    await chipByName('目'); await sleep(300);
+    await chipByName('口'); await sleep(300);
+    const r = await rows();
+    await ev(`document.querySelector('${P} .pt-row[data-id="${r[0].id}"] [data-a="menu"]').click()`);
+    await ev(`document.querySelector('${P} .pt-menu [data-m="delete"]').click()`);
+    await sleep(500);
+    check('消した直後は「元に戻す」が出る', await ev(`!!document.querySelector('#toast .pt-toast-undo')`));
+    await chipByName('耳'); await sleep(400);
+    check('別の操作をしたら「元に戻す」は消える', !(await ev(`!!document.querySelector('#toast .pt-toast-undo')`)));
+    check('消したパーツは戻っていない（別の操作を巻き戻さない）', (await rows()).length === 3, String((await rows()).length));
+  });
+
+  await step('p', '文字が省略記号で切れていない（札・一覧・ボタン）・囲みの面積 0', async () => {
+    await startFresh();
+    await tool('lasso'); await chipByName('頭'); await sleep(200);
+    const l0 = await ev(`window.__posts.filter((t) => t === 'select-lasso').length`);
+    await dragImg([[200, 300], [300, 300], [400, 300]]); await sleep(500);
+    check('一直線に引いても頼まず「囲んでください」', /囲んでください/.test(await toastText()) && (await ev(`window.__posts.filter((t) => t === 'select-lasso').length`)) === l0, await toastText());
+    await tool('region'); await chipByName('頭'); await sleep(300);
+    for (const w of [1280, 375]) {
+      await setSize(w, 800); await sleep(400);
+      const bad = await ev(`(() => { const out = []; for (const e of document.querySelectorAll('${P} *')) { if (!e.getClientRects().length || !e.textContent.trim()) continue; const cs = getComputedStyle(e); if (cs.textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth) out.push((e.className || e.tagName) + ':' + e.scrollWidth + '/' + e.clientWidth + ':' + e.textContent.trim().slice(0, 14)); } return out; })()`);
+      check(`${w}px: 省略記号で切れた文字が無い`, bad.length === 0, JSON.stringify(bad));
+      const sub = await ev(`[...document.querySelectorAll('${P} .pt-modes .rs-mode-sub')].filter((e) => e.getClientRects().length).map((e) => e.scrollWidth <= e.clientWidth)`);
+      check(`${w}px: 選び方の札の下の文字が全部入る`, sub.length > 0 && sub.every(Boolean), JSON.stringify(sub));
+    }
+    await setSize(1280, 800);
   });
 
   if (opt.aiUrl) await step('r', '本物の AI サーバ（--ai-url）', async () => {
