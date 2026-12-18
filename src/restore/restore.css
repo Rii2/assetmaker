@@ -78,3 +78,8 @@
 .rs-pop dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) { .rs-bar i { transition: none; } }
+
+/* 幅 760px 以下はページ全体が縦に流れるので、下端に固定せず設定の続きに置く */
+@media (max-width: 760px) {
+  .rs-dock { position: static; margin: 4px 0 0; padding: 12px 0 0; }
+}
