@@ -630,7 +630,7 @@ async function main() {
     await ev(`document.querySelector('[data-b="close"]').click()`);
     await click('#color-panel [data-act="batch"]');
     await setFile('[data-b="files"]', F('huge.png'), F('broken.png'), F('col-c.png'));
-    await sleep(150);
+    await waitFor(`(() => { const b = document.querySelector('[data-b="run"]'); return !b.disabled && b.textContent === '3 枚に当てる'; })()`, 10000, '3 枚の登録'); // 固定の待ちだと、登録が画面に出る前に押してしまうことがある
     await click('[data-b="run"]');
     await waitFor(`!document.querySelector('[data-b="sum"]').hidden && /に当てました/.test(document.querySelector('[data-b="sum"]').textContent)`, 90000, '省く・失敗の回');
     const rows = await ev(`[...document.querySelectorAll('[data-b="list"] li')].map((li) => li.querySelector('.lname').textContent + '|' + li.dataset.state + '|' + (li.querySelector('.cb-why')?.textContent ?? ''))`);
