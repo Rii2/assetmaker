@@ -20,20 +20,27 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 
 `config.default.toml`（追跡）→ `config.local.toml`（gitignore・同じキーで上書き）→ 環境変数 `ASSETMAKER_AI_<キー大文字>`。
 主なキー: `port` / `extra_origins`（許可 Origin の追加）/ `realcugan_exe` / `realcugan_models` / `realesrgan_exe` / `realesrgan_models` /
-`oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
+`matte_model`（isnet-anime.onnx の場所。既定は `D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx`。取りに行かない。無ければ health の `matte.available` が false）/ `matte_threads`（0 = コア数の半分）/ `oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
 
 ## 口
 
 | 口 | 内容 |
 |---|---|
-| `GET /api/health` | エンジン・モード・GPU（空き VRAM と Oracle の見張り）・上限・待ち行列 |
+| `GET /api/health` | エンジン・モード・GPU（空き VRAM と Oracle の見張り）・上限・待ち行列・`matte`（`{available, engine, device, reason}`） |
 | `POST /api/restore` | multipart: `image`（PNG/JPEG/WebP）と `params`（JSON）→ 202 `{job_id,state}` |
+| `POST /api/matte` | AI の切り抜き（背景の除去）。multipart: `image`（PNG/JPEG/WebP）と `model`（既定 `isnet-anime`・今はこれだけ）→ 202 `{job_id,state}`。同じ列・同じ中止の仕組み。結果は入力と同じ大きさの 8bit グレー PNG（255 = 被写体）で、ヘッダ `X-Assetmaker-Info`（JSON: `engine`・`device`・`ms`。ASCII のみ。CORS で公開）が付く。入力にアルファがあれば白地に重ねて推論し、結果に元のアルファを掛ける。重みが無ければ 503 `engine_missing`。上限は `max_input_px`（1,600 万画素・超えると 413 `too_large`） |
 | `GET /api/jobs/{id}?wait=秒` | 状態。変化があるまで最大 10 秒待つ |
 | `GET /api/jobs/{id}/result` | 結果の PNG（done のときだけ。他は 409） |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |
 
 エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found`
 （ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。`host`（bind 先）は 127.0.0.1 / ::1 / localhost 以外だと起動しない。`POST` は `Content-Length` 必須（無ければ 411 `bad_params`）。`params` は 4KB まで。
+
+## AI の切り抜き（`/api/matte`）
+
+ISNet（isnet-anime）を onnxruntime の CPU（`CPUExecutionProvider` だけ・GPU は使わない）で動かす。セッションは初回の切り抜きで 1 回だけ作って使い回す。
+前処理・後処理は rembg の isnet-anime と同じ（1024×1024・平均 0.485/0.456/0.406・出力を最小最大で 0..1・Lanczos で元の大きさへ。ただし 255 で割る）。
+モデルの比較とライセンスの調べは `docs/assetmaker/p5-models.md`。
 
 ## GPU の決まり（`device: auto`）
 

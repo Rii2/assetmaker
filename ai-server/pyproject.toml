@@ -8,6 +8,8 @@ dependencies = [
   "uvicorn>=0.30",
   "python-multipart>=0.0.9",
   "pillow>=10.4",
+  "numpy>=1.26",
+  "onnxruntime>=1.18",
 ]
 
 [dependency-groups]

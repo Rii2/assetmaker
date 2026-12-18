@@ -15,10 +15,12 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from . import engines
+from . import matte as matte_mod
 from .config import Config
 from .engines import EnginePlan
 from .errors import ApiError, bad_params, not_found, queue_full, too_large
 from .gpu import Decision, GpuProbe, decide
+from .matte import MatteRunner
 
 STATES_DONE = ("done", "error", "canceled")
 ALLOWED_FORMATS = ("PNG", "JPEG", "MPO", "WEBP")
@@ -55,6 +57,30 @@ def open_input(cfg: Config, data: bytes, scale: int, native_scale: int | None = 
         raise bad_params("画像が壊れています") from e
 
 
+def open_matte_input(cfg: Config, data: bytes) -> Image.Image:
+    """AI の切り抜き用。PNG/JPEG/WebP を読む。アルファは残す（推論の前に白地へ重ね、結果に掛ける）。"""
+    try:
+        im = Image.open(io.BytesIO(data))
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
+        raise bad_params("画像を読めませんでした（PNG / JPEG / WebP のみ）") from e
+    if im.format not in ALLOWED_FORMATS:
+        raise bad_params("画像は PNG / JPEG / WebP のみ使えます")
+    w, h = im.size
+    if w < 1 or h < 1:
+        raise bad_params("画像の大きさが正しくありません")
+    if w * h > cfg.max_input_px:
+        raise too_large(f"入力画像が大きすぎます（{w}×{h}。上限 {cfg.max_input_px // 1_000_000} 百万画素）")
+    try:
+        im.load()
+        return im.convert("RGBA") if matte_mod.has_alpha(im) else im.convert("RGB")
+    except (OSError, ValueError, SyntaxError) as e:
+        raise bad_params("画像が壊れています") from e
+
+
+MATTE_PLAN = EnginePlan(engine=matte_mod.MATTE_ENGINE, mode="matte", model=matte_mod.MATTE_ENGINE,
+                        model_label=matte_mod.MATTE_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
+
+
 @dataclass
 class Job:
     id: str
@@ -71,6 +97,7 @@ class Job:
     tile: int | None = None
     seconds: float | None = None
     error: dict | None = None
+    info: dict | None = None        # 結果の X-Assetmaker-Info（matte のとき）
     created: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     rev: int = 0
@@ -95,8 +122,9 @@ class Job:
 
 
 class JobManager:
-    def __init__(self, cfg: Config, probe: GpuProbe):
+    def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None):
         self.cfg, self.probe = cfg, probe
+        self.matte = matte_runner or MatteRunner(cfg)
         self.cond = threading.Condition()
         self.jobs: dict[str, Job] = {}
         self.queue: deque[Job] = deque()
@@ -158,8 +186,9 @@ class JobManager:
 
     # ---- 投入・取り消し ----------------------------------------------------------
     def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image) -> Job:
-        # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す
-        decide(plan, device, tile, self.probe.smi(), self.probe.lane())
+        # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す（切り抜きは CPU だけなので GPU の判定は無い）
+        if plan is not MATTE_PLAN:
+            decide(plan, device, tile, self.probe.smi(), self.probe.lane())
         with self.cond:               # 満杯なら保存の前に断る
             self._prune_locked()
             if len(self.queue) >= self.cfg.queue_max:
@@ -266,6 +295,8 @@ class JobManager:
     def _run(self, job: Job) -> None:
         cfg, plan = self.cfg, job.plan
         t0 = time.monotonic()
+        if plan is MATTE_PLAN:
+            return self._run_matte(job, t0)
         # キューで待つ間に空きが変わるので、始める直前に測り直す
         self.probe._smi.clear()
         self.probe._lane.clear()
@@ -320,6 +351,39 @@ class JobManager:
             if job.cancel.is_set():
                 return
             job.seconds = round(time.monotonic() - t0, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_matte(self, job: Job, t0: float) -> None:
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason = "cpu", None
+            job.stage = "processing"
+            self._bump(job)
+        try:
+            with Image.open(job.dir / "input.png") as im:
+                im.load()
+                src = im.copy()
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "internal", "一時ファイルを読めませんでした") from e
+        mask = self.matte.predict(src, job.cancel.is_set)
+        if mask is None or job.cancel.is_set():
+            return
+        with self.cond:
+            job.stage = "saving"
+            job.progress = 0.9
+            self._bump(job)
+        try:
+            mask.save(job.result_path, format="PNG", compress_level=3)
+        except OSError as e:
+            raise ApiError(500, "internal", "結果を書けませんでした") from e
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.info = {"engine": matte_mod.MATTE_ENGINE, "device": "cpu", "ms": ms}
+            job.seconds = round(ms / 1000, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")
 

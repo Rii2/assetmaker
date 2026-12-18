@@ -11,9 +11,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import API_VERSION, __version__, engines
 from .config import Config, ensure_loopback, load_config
-from .errors import ApiError, bad_params, forbidden_origin, not_found, too_large
+from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_found, too_large
 from .gpu import GpuProbe
-from .jobs import JobManager, open_input
+from .jobs import MATTE_PLAN, JobManager, open_input, open_matte_input
+from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
 
 PARAM_KEYS = {"mode", "scale", "denoise", "device", "tile", "model"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
@@ -42,6 +43,7 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager) -> dict:
         "limits": {"max_input_px": cfg.max_input_px, "max_output_px": cfg.max_output_px,
                    "max_upload_mb": cfg.max_upload_mb, "max_engine_px": cfg.max_engine_px},
         "queue": manager.counts(),
+        "matte": matte_health(cfg),
     }
 
 
@@ -75,11 +77,12 @@ def parse_params(raw: str) -> dict:
     return {"mode": mode, "scale": scale, "denoise": denoise, "device": device, "tile": tile, "model": model}
 
 
-def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> FastAPI:
+def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
+               matte_runner: MatteRunner | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
-    manager = JobManager(cfg, probe)
+    manager = JobManager(cfg, probe, matte_runner)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -130,6 +133,7 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> Fast
             resp.headers["Access-Control-Allow-Headers"] = request.headers.get(
                 "access-control-request-headers", "content-type")
             resp.headers["Access-Control-Max-Age"] = "600"
+            resp.headers["Access-Control-Expose-Headers"] = "X-Assetmaker-Info"
         return resp
 
     @app.get("/api/health")
@@ -148,6 +152,21 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> Fast
         job = manager.submit(plan, p["device"], p["tile"], img)
         return {"job_id": job.id, "state": job.state}
 
+    @app.post("/api/matte", status_code=202)
+    def matte(image: UploadFile = File(...), model: str = Form(MATTE_MODELS[0])):
+        # 結果 = 入力と同じ大きさの 8bit グレー PNG（255 = 被写体）。CPU だけ・復元と同じ列
+        if model not in MATTE_MODELS:
+            raise bad_params("model は isnet-anime だけです")
+        ok, reason = matte_status(cfg)
+        if not ok:
+            raise engine_missing(reason or "AI の切り抜きは使えません")
+        data = image.file.read(cfg.max_upload_mb * 1024 * 1024 + 1)
+        if len(data) > cfg.max_upload_mb * 1024 * 1024:
+            raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
+        img = open_matte_input(cfg, data)
+        job = manager.submit(MATTE_PLAN, "cpu", 0, img)
+        return {"job_id": job.id, "state": job.state}
+
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str, wait: float = 0.0):
         if wait > 0:
@@ -159,7 +178,10 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> Fast
         job = manager.get(job_id)
         if job.state != "done" or not job.result_path.is_file():
             return err(ApiError(409, "not_ready", "まだ結果がありません"))
-        return FileResponse(job.result_path, media_type="image/png", headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if job.info:
+            headers["X-Assetmaker-Info"] = json.dumps(job.info)     # ASCII だけ（ensure_ascii 既定）
+        return FileResponse(job.result_path, media_type="image/png", headers=headers)
 
     @app.delete("/api/jobs/{job_id}")
     def job_delete(job_id: str):

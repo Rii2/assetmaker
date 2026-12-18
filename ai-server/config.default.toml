@@ -11,6 +11,9 @@ realcugan_exe = 'D:\AI\tools\realcugan\realcugan-ncnn-vulkan-20220728-windows\re
 realcugan_models = 'D:\AI\tools\realcugan\realcugan-ncnn-vulkan-20220728-windows'   # models-se などの親フォルダ
 realesrgan_exe = 'D:\AI\tools\realesrgan\realesrgan-ncnn-vulkan.exe'
 realesrgan_models = 'D:\AI\tools\realesrgan\models'
+# AI の切り抜き（isnet-anime・onnxruntime の CPU）。重みは既にある物だけ使う（取りに行かない）。無ければ health の matte.available が false
+matte_model = 'D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx'
+matte_threads = 0             # 0 = 機械のコア数の半分（Oracle など他の常駐物の邪魔をしない）
 gpu_id = 0                    # RTX 4070。2 は Microsoft Basic Render Driver なので使わない
 
 # GPU の共有（Oracle の見張りは読むだけ: GET /api/gpu）

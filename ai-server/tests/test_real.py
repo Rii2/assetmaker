@@ -5,6 +5,7 @@
 import io
 import os
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -91,3 +92,44 @@ def test_real_esrgan_x4plus_scale2_shrinks_to_2x(real):
     j, res, sec = _run(c, {"mode": "general", "scale": 2, "denoise": "none", "device": "gpu", "tile": 64}, 96)
     assert j["state"] == "done", j
     assert Image.open(io.BytesIO(res.content)).size == (192, 192)
+
+
+# ---- AI の切り抜き（isnet-anime・onnxruntime の CPU。GPU は使わない） ----------------------------
+
+FIXTURE_W = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "restore" / "full-w-cugan2.png"   # 白地のクマ 640×640
+
+
+def _matte(c, data: bytes):
+    import json
+    r = c.post("/api/matte", files={"image": ("a.png", data, "image/png")})
+    assert r.status_code == 202, r.text
+    jid = r.json()["job_id"]
+    t0 = time.monotonic()
+    while True:
+        j = c.get(f"/api/jobs/{jid}?wait=5").json()
+        if j["state"] in ("done", "error", "canceled") or time.monotonic() - t0 > 120:
+            break
+    assert j["state"] == "done", j
+    res = c.get(f"/api/jobs/{jid}/result")
+    c.delete(f"/api/jobs/{jid}")
+    return res, json.loads(res.headers["x-assetmaker-info"]), time.monotonic() - t0
+
+
+def test_real_matte_white_background_illustration(real):
+    import numpy as np
+    cfg, c = real
+    m = c.get("/api/health").json()["matte"]
+    if not m["available"]:
+        pytest.skip(f"重みが無い: {m['reason']}")
+    data = FIXTURE_W.read_bytes()
+    src = Image.open(io.BytesIO(data))
+    res, info, sec = _matte(c, data)
+    mask = Image.open(io.BytesIO(res.content))
+    assert mask.mode == "L" and mask.size == src.size                          # 入力と同じ大きさ・8bit グレー
+    a = np.asarray(mask)
+    w, h = mask.size
+    for x, y in ((2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)):             # 四隅は背景
+        assert a[y, x] < 25, (x, y, a[y, x])
+    assert a[h // 2 - 10:h // 2 + 10, w // 2 - 10:w // 2 + 10].min() > 230     # 絵の中心付近は被写体
+    assert info["engine"] == "isnet-anime" and info["device"] == "cpu"
+    print(f"\n[real] matte {w}x{h} {sec:.2f}s ms={info['ms']} fg={(a > 127).mean():.2f}")

@@ -31,6 +31,8 @@ class Config:
     realcugan_models: str = ""
     realesrgan_exe: str = ""
     realesrgan_models: str = ""
+    matte_model: str = ""               # isnet-anime.onnx の場所（AI の切り抜き。取りに行かない）
+    matte_threads: int = 0              # 0 = 機械のコア数の半分
     gpu_id: int = 0
     nvidia_smi: str = "nvidia-smi"
     oracle_url: str = "http://127.0.0.1:8789"
