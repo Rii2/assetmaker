@@ -32,6 +32,13 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
   const running = new Map<number, AbortController>();
   const tick = () => new Promise<void>((r) => setTimeout(r, 0));
   const cancelled = () => new PartsError('cancelled', '中止しました');
+  /** 頼みごとを始めたときの履歴と状態。待ちのあとにこれと違えば、古い結果は入れない。 */
+  const begin = () => { const h = need().history; return { h, st: h.state }; };
+  /** commit の直前に 1 度手放し（届いている cancel を処理させ）、中止・入れ替わりがあれば cancelled を投げる。 */
+  const settle = async (b: { h: PartsHistory; st: PartsState }, signal: AbortSignal) => {
+    await tick();
+    if (signal.aborted || history !== b.h || b.h.state !== b.st) throw cancelled();
+  };
 
   const need = () => {
     if (!img || !history) throw NOT_OPEN;
@@ -59,14 +66,16 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
     if (masks.length > 0 && room <= 0) throw new PartsError('too_many', `パーツは ${PARTS_MAX} 個までです`);
     const use = masks.slice(0, Math.max(0, room));
     let first: string | undefined;
+    let top = 0;
+    for (const p of s.parts) { const m = /^候補 (\d+)$/.exec(p.name); if (m) top = Math.max(top, Number(m[1])); }
     use.forEach((m, i) => {
-      const r = addPart(s, { name: `候補 ${i + 1}`, kind: 'custom', mask: m });
+      const r = addPart(s, { name: `候補 ${top + i + 1}`, kind: 'custom', mask: m });
       s = r.state;
       if (first === undefined) first = r.id;
     });
     if (use.length === 0) { reply(id, post, { note: `${noun}を出せませんでした` }); return; }
-    const cut = masks.length > use.length ? `（上限のため ${use.length} つだけ入れました）` : '';
-    commit(id, post, s, { activeId: first, note: `候補を ${use.length} つ出しました${cut}` });
+    const cut = masks.length > use.length ? `（上限のため ${use.length} 個だけ入れました）` : '';
+    commit(id, post, s, { activeId: first, note: `候補を ${use.length} 個出しました${cut}` });
   };
 
   const run = async (req: PartsRequest, post: Post, signal: AbortSignal): Promise<void> => {
@@ -75,6 +84,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'cancel': return;
       case 'open': {
         const { width, height } = req.image;
+        const opts = { keep: req.keep === true };
         if (!(width >= 0 && height >= 0) || !Number.isInteger(width) || !Number.isInteger(height)) throw new PartsError('internal', '画像の大きさが正しくありません');
         if (width * height > PARTS_MAX_PIXELS) throw new PartsError('too_large', `画像が大きすぎます（${PARTS_MAX_PIXELS / 10_000} 万画素まで）`);
         const data = new Uint8ClampedArray(req.image.data);
@@ -82,7 +92,8 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         img = { data, width, height };
         alpha = new Uint8Array(width * height);
         for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
-        history = createHistory(createState(width, height));
+        const prev = history?.state;
+        history = createHistory(opts.keep && prev && prev.width === width && prev.height === height ? prev : createState(width, height));
         lines = null;
         reply(id, post);
         return;
@@ -99,10 +110,12 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'select-region': {
         const { img: im, history: h } = need();
         if (!h.state.parts.some((p) => p.id === req.partId)) { reply(id, post, { note: 'パーツが見つかりません' }); return; }
+        const b = begin();
         await tick(); // 合間に cancel を受け取れるように
         if (signal.aborted) throw cancelled();
         if (req.options.includeLines && !lines) lines = lineMask(im);
         const sel = floodSelect(im, req.x, req.y, req.options, req.options.includeLines ? lines ?? undefined : undefined);
+        await settle(b, signal);
         if (isEmptyMask(sel)) { reply(id, post, { note: '選べる所がありませんでした' }); return; }
         commit(id, post, applySelection(h.state, req.partId, sel, req.op), { activeId: req.partId });
         return;
@@ -145,22 +158,25 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       }
       case 'auto': {
         const { img: im } = need();
+        const b = begin();
         post({ id, type: 'progress', done: 0, total: 1, label: '候補を作っています' });
         await tick();
         if (signal.aborted) throw cancelled();
         const cands: Candidate[] = autoCandidates(im, req.options);
-        if (signal.aborted) throw cancelled();
+        await settle(b, signal);
         addCandidates(id, post, cands.map((c) => c.mask), '候補');
         return;
       }
       case 'candidates': {
-        const { history: h } = need();
+        const b = begin();
+        const h = b.h;
         const masks: PartMask[] = [];
         for (const m of req.masks) {
           if (!(m.width > 0 && m.height > 0) || m.data.byteLength !== m.width * m.height) continue;
           const c = clipMask({ x: m.x, y: m.y, width: m.width, height: m.height, data: new Uint8Array(m.data) }, h.state.width, h.state.height);
           if (!isEmptyMask(c)) masks.push(c);
         }
+        await settle(b, signal);
         addCandidates(id, post, masks, '候補');
         return;
       }

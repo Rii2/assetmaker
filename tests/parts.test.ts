@@ -692,12 +692,12 @@ const LM = lineMask(img);
   stateOf(await ask({ type: 'clear' }));
   const autoR = await ask({ type: 'auto', options: AUTO_DEFAULT });
   const autoS = stateOf(autoR);
-  check('handler auto: 候補をパーツにする・note・progress が先に出る', autoS.state.parts.length >= 3 && autoS.state.note === `候補を ${autoS.state.parts.length} つ出しました` && autoR[0].type === 'progress' && autoS.state.parts.every((p) => p.kind === 'custom'), autoS.state.note);
+  check('handler auto: 候補をパーツにする・note・progress が先に出る', autoS.state.parts.length >= 3 && autoS.state.note === `候補を ${autoS.state.parts.length} 個出しました` && autoR[0].type === 'progress' && autoS.state.parts.every((p) => p.kind === 'custom'), autoS.state.note);
   check('handler auto: 名前は候補 1…・先頭の候補が activeId・先頭の候補が一番奥（一番大きい）', autoS.state.parts[autoS.state.parts.length - 1].name === '候補 1' && autoS.activeId === autoS.state.parts[autoS.state.parts.length - 1].id);
   stateOf(await ask({ type: 'clear' }));
   const cb = new Uint8Array(20 * 10).fill(255);
   const candR = stateOf(await ask({ type: 'candidates', masks: [{ x: 10, y: 20, width: 20, height: 10, data: cb.buffer as ArrayBuffer }, { x: 100, y: 100, width: 3, height: 3, data: new Uint8Array(9).fill(255).buffer as ArrayBuffer }, { x: 0, y: 0, width: 2, height: 2, data: new ArrayBuffer(1) }] }));
-  check('handler candidates: それぞれ新しいパーツ（壊れた物は捨てる）', candR.state.parts.length === 2 && candR.state.note === '候補を 2 つ出しました' && candR.state.parts[1].name === '候補 1' && candR.state.parts[1].bbox?.x === 10);
+  check('handler candidates: それぞれ新しいパーツ（壊れた物は捨てる）', candR.state.parts.length === 2 && candR.state.note === '候補を 2 個出しました' && candR.state.parts[1].name === '候補 1' && candR.state.parts[1].bbox?.x === 10);
   // overlay・cut・export
   const ovR = lastOf(await ask({ type: 'overlay', options: { mode: 'tint', opacity: 0.5 }, activeId: null }, (t) => { void t; }));
   check('handler overlay: 絵の返事（履歴に積まない）', ovR.type === 'overlay' && ovR.image !== null && ovR.image.width === 300 && ovR.image.data.byteLength === 300 * 300 * 4);
@@ -927,7 +927,7 @@ const LM = lineMask(img);
   const zeros = { x: 10, y: 10, width: 5, height: 5, data: new ArrayBuffer(25) };
   const ok = { x: 100, y: 100, width: 4, height: 4, data: new Uint8Array(16).fill(255).buffer };
   const c1 = stateR(await call({ type: 'candidates', masks: [zeros, ok] }));
-  check('handler candidates: 全部 0 のマスクは捨てる（note の数も合う）', c1.state.parts.length === 1 && c1.state.note === '候補を 1 つ出しました', c1.state.note);
+  check('handler candidates: 全部 0 のマスクは捨てる（note の数も合う）', c1.state.parts.length === 1 && c1.state.note === '候補を 1 個出しました', c1.state.note);
   await call({ type: 'clear' });
   const c0 = stateR(await call({ type: 'candidates', masks: [zeros] }));
   check('handler candidates: 全部 0 だけなら幽霊パーツを作らない', c0.state.parts.length === 0 && c0.state.note === '候補を出せませんでした', c0.state.note);
@@ -1095,6 +1095,103 @@ const LM = lineMask(img);
     check('実物 bear: 書き出し一式（PNG・PSD・json・csv）', r.files.length === cs.length + 3, r.files.map((f) => f.name).join(','));
     const psd = readPsd(r.files.find((f) => f.name.endsWith('.psd'))!.data, { useImageData: true, skipThumbnail: true });
     check('実物 bear: PSD を読み戻せる', (psd.children?.length ?? 0) === r.manifest.parts.length + 1);
+  }
+}
+
+// ---- UI レビュー追従 E1～E4 ----
+{
+  const mk = (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255).buffer as ArrayBuffer, width: w, height: h });
+  const halfAlpha = (w: number, h: number) => { const d = new Uint8ClampedArray(w * h * 4).fill(255); for (let i = 0; i < w * h; i++) if (i % w >= w / 2) d[i * 4 + 3] = 0; return { data: d.buffer as ArrayBuffer, width: w, height: h }; };
+  const box = (x: number, y: number, w: number, h: number) => ({ x, y, width: w, height: h, data: new Uint8Array(w * h).fill(255).buffer as ArrayBuffer });
+  const mkH = () => {
+    const hnd = createPartsHandler({ encodePng });
+    let rid = 0;
+    const call = async (req: Record<string, unknown>): Promise<PartsReply[]> => { const out: PartsReply[] = []; await hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r)); return out; };
+    const st = (rs: PartsReply[]) => { const r = rs[rs.length - 1]; if (r.type !== 'state') throw new Error('state でない ' + JSON.stringify(r).slice(0, 100)); return r.state; };
+    const send = (req: Record<string, unknown>, out: PartsReply[]) => hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r));
+    return { hnd, call, st, send, last: () => rid };
+  };
+
+  // E1: open keep
+  {
+    const { call, st } = mkH();
+    await call({ type: 'open', image: mk(40, 40) });
+    await call({ type: 'candidates', masks: [box(0, 0, 20, 20), box(20, 20, 10, 10)] });
+    await call({ type: 'add-part', name: '空', kind: 'eye' });
+    const a = st(await call({ type: 'update-part', partId: 'p2', visible: false }));
+    const kept = st(await call({ type: 'open', image: halfAlpha(40, 40), keep: true }));
+    const same = kept.parts.length === a.parts.length && kept.parts.every((p, i) => { const q = a.parts[i]; return p.id === q.id && p.name === q.name && p.kind === q.kind && p.visible === q.visible && p.color === q.color && p.area === q.area || (p.id === q.id && p.name === q.name && p.kind === q.kind && p.visible === q.visible && p.color === q.color); });
+    check('E1 open keep: 同じ大きさならパーツ（名前・種類・表示・色・順）を残す', same && kept.parts.length === 3, kept.parts.map((p) => p.name).join());
+    check('E1 open keep: 履歴は空', !kept.canUndo && !kept.canRedo);
+    check('E1 open keep: 空のパーツも位置を保つ', kept.parts[0].name === '空' && kept.parts[0].bbox === null);
+    const flatBefore = a.rest;
+    check('E1 open keep: rest は新しい絵で数え直す（右半分が透明なので割合が変わる）', Math.abs(kept.rest - flatBefore) > 1e-6 || kept.parts.some((p, i) => p.area !== a.parts[i].area), `${flatBefore} -> ${kept.rest}`);
+    const u = await call({ type: 'undo' });
+    check('E1 open keep: 戻すは何もしない', u[u.length - 1].type === 'state' && st(u).parts.length === 3);
+    const diff = st(await call({ type: 'open', image: mk(30, 40), keep: true }));
+    check('E1 open keep: 大きさが違えば作り直す', diff.parts.length === 0 && !diff.canUndo);
+    const { call: c2, st: s2 } = mkH();
+    const fresh = s2(await c2({ type: 'open', image: mk(10, 10), keep: true }));
+    check('E1 open keep: 状態がなければ普通に開く', fresh.parts.length === 0);
+    const { call: c3, st: s3 } = mkH();
+    await c3({ type: 'open', image: mk(10, 10) });
+    await c3({ type: 'add-part', name: 'x', kind: 'custom' });
+    const noKeep = s3(await c3({ type: 'open', image: mk(10, 10) }));
+    check('E1 keep なしは従来どおり作り直す', noKeep.parts.length === 0);
+  }
+
+  // E2: 候補の番号
+  {
+    const { call, st } = mkH();
+    await call({ type: 'open', image: mk(60, 60) });
+    const r1 = st(await call({ type: 'candidates', masks: [box(0, 0, 10, 10), box(20, 0, 10, 10), box(40, 0, 10, 10)] }));
+    check('E2 note は「個」', r1.note === '候補を 3 個出しました', r1.note);
+    await call({ type: 'remove-part', partId: r1.parts[1].id });
+    const r2 = st(await call({ type: 'candidates', masks: [box(0, 20, 10, 10), box(20, 20, 10, 10)] }));
+    const names = r2.parts.map((p) => p.name);
+    check('E2 候補の名前は重ならず全部「候補 N」', new Set(names).size === names.length && names.every((n) => /^候補 \d+$/.test(n)), names.join());
+    check('E2 番号は今ある最大 + 1 から', names.includes('候補 4') && names.includes('候補 5'), names.join());
+    const r3 = st(await call({ type: 'auto', options: { max: 4, minShare: 0.01 } }).catch(() => [] as PartsReply[]).then((x) => x.length ? x : [{ id: 0, type: 'state', state: r2 } as PartsReply]));
+    const n3 = r3.parts.map((p) => p.name);
+    check('E2 auto 後も名前は重ならない', new Set(n3).size === n3.length);
+  }
+
+  const reqOf = (kind: string, pid: string) => kind === 'select-region'
+    ? { type: kind, partId: pid, x: 5, y: 5, op: 'add', options: { tolerance: 12, contiguous: true, includeLines: false } }
+    : kind === 'auto' ? { type: kind, options: { max: 4, minShare: 0.01 } } : { type: kind, masks: [box(0, 0, 10, 10)] };
+
+  // E3: 待っている間に open が来ても古い結果は入れない
+  for (const kind of ['select-region', 'auto', 'candidates']) {
+    const { call, st, send } = mkH();
+    await call({ type: 'open', image: mk(40, 40) });
+    const pid = st(await call({ type: 'add-part', name: 'A', kind: 'custom' })).parts[0].id;
+    const out: PartsReply[] = [];
+    const p1 = send(reqOf(kind, pid), out);
+    const p2 = send({ type: 'open', image: mk(10, 10) }, out);
+    await Promise.all([p1, p2]);
+    const e = out.find((r) => r.type === 'error');
+    const states = out.filter((r) => r.type === 'state');
+    check(`E3 ${kind}: open と競ったら cancelled を返し、古い結果は入れない`, !!e && e.type === 'error' && e.code === 'cancelled' && states.length === 1 && states[0].type === 'state' && states[0].state.parts.length === 0, JSON.stringify(out.map((r) => r.type)));
+    const u = st(await call({ type: 'undo' }));
+    check(`E3 ${kind}: 新しい履歴は汚れない`, !u.canUndo && u.parts.length === 0);
+  }
+
+  // E4: 計算のあと commit の直前に cancel が届いたら、状態を変えず cancelled を返す
+  for (const kind of ['select-region', 'auto', 'candidates']) {
+    const { hnd, call, st, send, last } = mkH();
+    await call({ type: 'open', image: mk(40, 40) });
+    const pid = st(await call({ type: 'add-part', name: 'A', kind: 'custom' })).parts[0].id;
+    const out: PartsReply[] = [];
+    const p = send(reqOf(kind, pid), out);
+    const target = last();
+    const doCancel = () => { void hnd.handle({ id: 9999, type: 'cancel', target }, () => {}); };
+    if (kind === 'candidates') doCancel(); // 計算の前の待ちが無いので、受け付けた直後が commit 直前の待ちにあたる
+    else setTimeout(doCancel, 0); // 最初の待ちの次に積まれるので、計算が終わった後・commit 直前の待ちに届く
+    await p;
+    const e = out.find((r) => r.type === 'error');
+    check(`E4 ${kind}: 計算のあとの cancel は state を返さず cancelled`, !!e && e.type === 'error' && e.code === 'cancelled' && !out.some((r) => r.type === 'state'), JSON.stringify(out.map((r) => r.type)));
+    const after = st(await call({ type: 'redo' }));
+    check(`E4 ${kind}: 状態は変わらない（パーツ数・面積・履歴）`, after.parts.length === 1 && after.parts[0].area === 0 && after.canUndo && !after.canRedo);
   }
 }
 

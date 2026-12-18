@@ -79,11 +79,11 @@ export interface PartInfo {
 // ---- 選び方 ------------------------------------------------------------------------------
 
 export type PartTool = 'ai' | 'region' | 'brush' | 'lasso';
-export const PART_TOOL_META: Record<PartTool, { title: string; sub: string; needsAi?: boolean }> = {
-  ai: { title: 'AI', sub: 'クリックした物を選ぶ', needsAi: true },
-  region: { title: '色の面', sub: 'クリックした色の面を選ぶ' },
-  brush: { title: 'ブラシ', sub: 'なぞって足す・消す' },
-  lasso: { title: '囲む', sub: '囲んだ中を選ぶ' },
+export const PART_TOOL_META: Record<PartTool, { title: string; sub: string; tip: string; needsAi?: boolean }> = {
+  ai: { title: 'AI', sub: '物を選ぶ', tip: 'クリックした物を選ぶ', needsAi: true },
+  region: { title: '色の面', sub: '同じ色', tip: 'クリックした色の面を選ぶ' },
+  brush: { title: 'ブラシ', sub: 'なぞる', tip: 'なぞって足す・消す' },
+  lasso: { title: '囲む', sub: '中を選ぶ', tip: '囲んだ中を選ぶ' },
 };
 
 /** 選んだ所をパーツにどう入れるか。 */
@@ -207,7 +207,8 @@ export const OVERLAY_DEFAULT: OverlayOptions = { mode: 'tint', opacity: 0.45 };
 
 /** worker への頼みごと。id は呼ぶ側が振る通し番号。 */
 export type PartsRequest =
-  | { id: number; type: 'open'; image: { data: ArrayBuffer; width: number; height: number } }
+  /** keep: true で、今の状態があり新しい絵の幅・高さが同じなら、パーツをそのまま残して絵だけ差し替える（履歴は空・rest は数え直す）。違う大きさ・状態なしなら作り直す。 */
+  | { id: number; type: 'open'; image: { data: ArrayBuffer; width: number; height: number }; keep?: boolean }
   | { id: number; type: 'add-part'; name: string; kind: PartKind }
   | { id: number; type: 'remove-part'; partId: string }
   | { id: number; type: 'update-part'; partId: string; name?: string; kind?: PartKind; visible?: boolean }
@@ -236,7 +237,7 @@ export interface PartsSnapshot {
   rest: number;
   canUndo: boolean;
   canRedo: boolean;
-  /** 一言（「候補を 9 つ出しました」「選べる所がありませんでした」など）。 */
+  /** 一言（「候補を 9 個出しました」「選べる所がありませんでした」など）。 */
   note?: string;
 }
 export type PartsReply =
