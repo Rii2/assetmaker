@@ -74,13 +74,20 @@ function finish(name: string, colors: string[]): { name: string; colors: string[
   return { name: name.trim() || 'パレット', colors };
 }
 
+/** UTF-8 として読めない（不正なバイト列＝置換文字が出る）ときは Shift_JIS で読み直す（日本の古いツールが書いた色名つきの GPL など）。UTF-16 は BOM で決まっているのでそのまま。 */
+export function decodeText(bytes: Uint8Array, enc: 'utf-8' | 'utf-16le' | 'utf-16be'): string {
+  if (enc !== 'utf-8') return new TextDecoder(enc).decode(bytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* 下で Shift_JIS */ }
+  try { return new TextDecoder('shift_jis').decode(bytes); } catch { return new TextDecoder('utf-8').decode(bytes); }
+}
+
 export function parsePalette(bytes: Uint8Array, filename: string): { name: string; colors: string[] } {
   const ext = (/\.([^.\\/]+)$/.exec(filename)?.[1] ?? '').toLowerCase();
   const isAse = bytes.length >= 4 && bytes[0] === 0x41 && bytes[1] === 0x53 && bytes[2] === 0x45 && bytes[3] === 0x46;
   if (isAse) return parseAse(bytes, filename);
   // UTF-16 の BOM（FF FE = LE・FE FF = BE）があれば UTF-16 として読む（Windows のメモ帳などの保存）。無ければ UTF-8。
   const enc = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-  const text = new TextDecoder(enc).decode(bytes).replace(/^\uFEFF/, '');
+  const text = decodeText(bytes, enc).replace(/^\uFEFF/, '');
   const head = text.trimStart();
   if (head.startsWith('GIMP Palette')) return parseGpl(text, filename);
   if (head.startsWith('{') || head.startsWith('[')) return parseJson(head, filename);

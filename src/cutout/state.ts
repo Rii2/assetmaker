@@ -32,8 +32,13 @@ export interface LineSetting {
   background: 'transparent' | 'white';
   outlineWidth: number;
 }
+/** プレビューの下地（#bg-mode の 3 つ: 格子・白・黒）。 */
+export type Backdrop = 'checker' | 'light' | 'dark';
+export const BACKDROPS: Backdrop[] = ['checker', 'light', 'dark'];
 export interface CutoutSettings {
   task: Task;
+  /** 作業ごとに覚える下地。bg が null = まだ選んでいない（入ったときの下地のまま）。線画の既定は白（暗い線が黒で潰れない）。 */
+  backdrop: { bg: Backdrop | null; line: Backdrop };
   /** null = まだ選んでいない（AI が使えれば AI・使えなければ縁の色）。 */
   method: CutoutMethod | null;
   border: RangeSetting;
@@ -46,6 +51,7 @@ export interface CutoutSettings {
 
 export const DEFAULT_SETTINGS: CutoutSettings = {
   task: 'bg',
+  backdrop: { bg: null, line: 'light' },
   method: null,
   border: { tolerance: 12, contiguous: true },
   pick: { tolerance: 12, contiguous: false },
@@ -89,13 +95,16 @@ function normRange(v: unknown, d: RangeSetting): RangeSetting {
   return { tolerance: num(o.tolerance, d.tolerance, 0, 100, 1), contiguous: bool(o.contiguous, d.contiguous) };
 }
 
+const normBackdrop = (v: unknown, d: Backdrop | null): Backdrop | null => (BACKDROPS.includes(v as Backdrop) ? (v as Backdrop) : d);
+
 /** 保存された物（壊れていてもよい）を、範囲内の設定に直す。 */
 export function normalizeSettings(raw: unknown): CutoutSettings {
   const o = obj(raw);
   const d = DEFAULT_SETTINGS;
-  const r = obj(o.refine), b = obj(o.brush), l = obj(o.line);
+  const r = obj(o.refine), b = obj(o.brush), l = obj(o.line), bd = obj(o.backdrop);
   return {
     task: o.task === 'line' ? 'line' : 'bg',
+    backdrop: { bg: normBackdrop(bd.bg, d.backdrop.bg), line: normBackdrop(bd.line, d.backdrop.line) ?? 'light' },
     method: METHODS.includes(o.method as CutoutMethod) ? (o.method as CutoutMethod) : null,
     border: normRange(o.border, d.border),
     pick: normRange(o.pick, d.pick),
