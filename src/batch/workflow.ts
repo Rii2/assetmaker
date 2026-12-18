@@ -351,8 +351,8 @@ function builtin(name: string, on: Partial<Record<StepKind, Record<string, unkno
 }
 
 export const BUILTIN_WORKFLOWS: readonly Workflow[] = [
-  builtin('きれいにする（復元 2×）', { restore: { scale: 2 } }, { png: true }),
+  builtin('きれいにする', { restore: { scale: 2 } }, { png: true }),
   builtin('背景を除く', { cutout: { method: 'ai' } }, { png: true }),
   builtin('32 色にそろえる', { reduce: { colors: 32 } }, { png: true }),
-  builtin('素材にする（4× → 背景 → 32 色 → SVG）', { restore: { scale: 4 }, cutout: { method: 'ai' }, reduce: { colors: 32 }, vectorize: {}, optimize: {} }, { png: true, svg: true, psd: true }),
+  builtin('素材にする', { restore: { scale: 4 }, cutout: { method: 'ai' }, reduce: { colors: 32 }, vectorize: {}, optimize: {} }, { png: true, svg: true, psd: true }),
 ];

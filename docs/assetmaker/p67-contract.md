@@ -240,7 +240,9 @@ export function needsAi(w: Workflow): boolean
 ```
 
 - 既定: 復元 = illustration・2 倍・conservative・auto・`DEFAULT_FINISH`／背景 = ai・範囲 12・つながった所だけ・`REFINE_DEFAULT`／線画 = `LINEART_DEFAULT`／減色 = 32 色・kmeans・保護なし・パレットなし・keepEdges true／ベクター化 = `DEFAULT_OPTIONS`／最適化 = `OPTIMIZE_PRESETS.standard`。
-- 組み込み（名前はこのまま）: 「きれいにする（復元 2×）」= 復元 → PNG／「背景を除く」= 背景（AI）→ PNG／「32 色にそろえる」= 減色 32 → PNG／「素材にする（4× → 背景 → 32 色 → SVG）」= 復元 4× → 背景 → 減色 32 → ベクター化 → 最適化 → PNG・SVG・PSD（計画書の例）。
+- 組み込み（名前はこのまま）: 「きれいにする」= 復元 → PNG／「背景を除く」= 背景（AI）→ PNG／「32 色にそろえる」= 減色 32 → PNG／「素材にする」= 復元 4× → 背景 → 減色 32 → ベクター化 → 最適化 → PNG・SVG・PSD（計画書の例）。
+- PSD の背景（画面側で決める・欄は無い）: 手順に「背景を除く」か「線画を取り出す」が入っていれば透明、どちらも無ければ白（04 の既定と同じ）。
+- 保存先を変えたら（走らせた後に結果がある場合）、全部の行を「待ち」に戻して最初から処理する。復元の拡大後の大きさが 02 の出力上限（MAX_OUTPUT_PX・1 辺 MAX_SIDE_PX）を超える絵は、開く前に「省いた」（too_large）。
 - 点検（`validateWorkflow`）:
   | code | level | とき |
   |---|---|---|

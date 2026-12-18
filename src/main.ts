@@ -686,17 +686,29 @@ if (shell.current === 'parts') loadParts();
 
 // ==== [P7] 一括 ====
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
-import { createBatchPanel } from './batch/panel.ts';
-const batchPanel = createBatchPanel({
-  root: $('batch-panel'),
-  stage: $('batch-stage'),
-  shell,
-  getCurrentSettings: () => stageApi.getCurrentSettings(),
-  toast: (m, kind, ms) => toast(m, kind, ms),
-  save: (blob, name) => save(blob, name),
-});
-shell.onChange((id) => batchPanel.setActive(id === 'batch'));
-batchPanel.setActive(shell.current === 'batch');
+// 画面の JS は、09 を初めて開いたときに読む（最初の画面を重くしない）。読み込みが終わる前に別の画面へ移っていたら、有効にしない。
+import type { BatchPanel } from './batch/panel.ts';
+let batchPanel: BatchPanel | null = null;
+let batchLoading = false;
+function syncBatch(): void {
+  const on = shell.current === 'batch';
+  if (batchPanel) { batchPanel.setActive(on); return; }
+  if (!on || batchLoading) return;
+  batchLoading = true;
+  import('./batch/panel.ts').then((m) => {
+    batchPanel = m.createBatchPanel({
+      root: $('batch-panel'),
+      stage: $('batch-stage'),
+      shell,
+      getCurrentSettings: () => stageApi.getCurrentSettings(),
+      toast: (msg, kind, ms) => toast(msg, kind, ms),
+      save: (blob, name) => save(blob, name),
+    });
+    batchPanel.setActive(shell.current === 'batch');
+  }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
+}
+shell.onChange(() => syncBatch());
+syncBatch();
 // ==== [P7] 一括 ここまで ====
 
 let toastTimer = 0;
