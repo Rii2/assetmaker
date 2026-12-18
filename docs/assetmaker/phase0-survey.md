@@ -1,7 +1,7 @@
 # アセットメーカー Phase 0 — 既存環境の調査と実装計画
 
 2026-12-18 作成。調査中にコードは変更していない（repo の `git status` は空のまま）。
-- 計画書の原文: [assetmaker-plan.md](assetmaker-plan.md)
+- 計画書の原文: [plan.md](plan.md)
 - 計測で作ったファイル: `C:\Users\kuuso\AppData\Local\Temp\claude\s\225734760665\scratchpad\phase0\`（一時領域）
 
 ---
