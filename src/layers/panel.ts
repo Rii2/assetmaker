@@ -575,7 +575,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     try {
       const h = await fetchHealth();
       aiOk = Object.values(h.modes).some((m) => m.available);
-      matteOk = (h as unknown as { matte?: { available?: boolean } }).matte?.available === true;
+      matteOk = h.matte?.available === true;
       aiWhy = aiOk || matteOk ? '' : 'このサーバでは使えません';
     } catch {
       aiOk = false;

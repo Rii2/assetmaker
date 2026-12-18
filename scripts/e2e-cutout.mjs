@@ -388,6 +388,8 @@ async function main() {
     check('比較: 左は元の絵（白地）・右は背景なし', (await stat('img-orig')).a0 === 0 && st.a0 > 100000, `${JSON.stringify(st)}`);
     const note = await noteText();
     check('一言「背景 #ffffff を除きました（NN%）」', /^背景 #[0-9a-f]{6} を除きました（\d+%）$/.test(note), note);
+    const gap = await ev(`(() => { const t = document.querySelector('${R} [data-f="b-con"] .label-text'); const w = t.querySelector('.help-wrap'); const rg = document.createRange(); rg.selectNodeContents(t.firstChild); const a = rg.getBoundingClientRect(); const b = w.getBoundingClientRect(); const t2 = document.querySelector('${R} [data-f="b-tol"] .label-text'); const r2 = document.createRange(); r2.selectNodeContents(t2.firstChild); return { sw: Math.round(b.left - a.right), range: Math.round(t2.querySelector('.help-wrap').getBoundingClientRect().left - r2.getBoundingClientRect().right) }; })()`);
+    check('「つながった所だけ」と「?」の間隔が「範囲」と同じ', gap.sw === gap.range && gap.sw >= 4, JSON.stringify(gap));
     check('範囲は既定 12・つながった所だけ ON', (await getVal('b-tol')) === '12' && (await ev(`document.querySelector('${R} [data-k="b-con"]').checked`)));
     // 範囲を動かす
     await setRange('b-tol', 60);
@@ -733,6 +735,8 @@ async function main() {
     const note = await noteText();
     check('結果の 1 行「線 N.N%」', /^線 [\d.]+%$/.test(note), note);
     const tags = await ev(`({ l: document.getElementById('tag-left').textContent, r: document.getElementById('tag-right').textContent })`);
+    const low = await ev(`(() => { const h = document.querySelector('${R} [data-r="low-help"]'); const pop = h && h.querySelector('.help-pop'); return { shown: !!h && !h.hidden, text: pop ? pop.textContent : '' }; })()`);
+    check('線が 5% 未満のときだけ「?」が出る（「線の濃さ」を上げるか「両方」の案内）', low.shown && /線の濃さ.*両方/.test(low.text), JSON.stringify(low));
     check('札は 左「元」・右「線画」', tags.l === '元' && tags.r === '線画', JSON.stringify(tags));
     const st = await stat('img-vec');
     check('線画は大半が透明（背景 透明）', st.a0 > st.w * st.h * 0.7, JSON.stringify(st));
@@ -908,6 +912,11 @@ async function main() {
     const note = await ev(`document.querySelector('#layers-panel [data-r="note-text"]')?.textContent ?? ''`);
     check('一言「AI で切り抜きました（残り NN%）」', /AI で切り抜きました（残り \d+%）/.test(note), note);
     await shot('n-layers-ai');
+    const fitAi = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); return ins.scrollHeight - ins.clientHeight; })()`);
+    check('レイヤー「背景を除く」AI の設定欄: 1280×800 でスクロールなし', fitAi <= 1, `${fitAi}`);
+    await setSize(1280, 800, true); await sleep(400);
+    await shot('n-layers-ai-dark');
+    await setSize(1280, 800, false); await sleep(300);
     await applyNow(180000);
     const title = await ev(`document.querySelector('#layers-panel [data-r="card-title"]').textContent`);
     check('適用すると結果の札が出る', /適用しました/.test(title), title);

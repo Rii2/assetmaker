@@ -44,14 +44,14 @@ export interface CutoutPanel {
   dispose(): void;
 }
 
-interface Result { image: RGBAImage; note: string; warn: boolean }
-interface MatteHealth { available?: boolean; reason?: string | null }
+interface Result { image: RGBAImage; note: string; warn: boolean; coverage?: number }
 
 const NEED_SERVER = 'AI サーバが必要です';
 const DELAY_MS = 250;
 const POLL_MS = 300;
 const HEALTH_MS = 10_000;
 const MAX_PICKS = 4;
+const LOW_COVERAGE = 0.05; // これ未満なら「線が少ない」の「?」を出す
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 const LABEL = { bg: '背景なし', line: '線画' } as const;
 
@@ -65,7 +65,7 @@ function rangeHtml(id: string, label: string, min: number, max: number, step: nu
   </div>`;
 }
 function switchHtml(id: string, label: string, help?: string): string {
-  return `<label class="switch" data-f="${id}"><span class="switch-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span><input type="checkbox" role="switch" data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
+  return `<label class="switch" data-f="${id}"><span class="switch-text"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span></span><input type="checkbox" role="switch" data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
 }
 function segHtml(id: string, label: string, opts: [string, string][]): string {
   return `<div class="field" data-f="${id}"><div class="label"><span class="label-text">${esc(label)}</span></div><div class="seg" role="radiogroup" aria-label="${esc(label)}" data-seg="${id}">${opts.map(([v, t]) => `<button type="button" role="radio" aria-checked="false" data-v="${v}">${t}</button>`).join('')}</div></div>`;
@@ -169,7 +169,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
         </div>
         ${segHtml('l-bg', '背景', [['transparent', '透明'], ['white', '白']])}
         ${rangeHtml('l-outline', '輪郭の太さ', 1, 12, 1)}
-        <p class="ct-note" data-r="line-note" aria-live="polite"><span class="spinner ct-spin" data-r="line-spin" role="status" aria-label="計算中" hidden></span><span data-r="line-note-text"></span></p>
+        <p class="ct-note" data-r="line-note" aria-live="polite"><span class="spinner ct-spin" data-r="line-spin" role="status" aria-label="計算中" hidden></span><span data-r="line-note-text"></span><span class="ct-low" data-r="low-help" hidden><span data-help="線が少ないときは「線の濃さ」を上げるか「両方」を試してください" data-hl="線が少ないとき"></span></span></p>
       </div>
 
       <div class="rs-dock ct-dock" data-r="dock">
@@ -192,7 +192,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => ctRoot.querySelector<T>(`[data-r="${k}"]`)!;
   const el = {
     body: $('body'), bgBox: $('bg-box'), lineBox: $('line-box'), methods: $('methods'), sources: $('sources'),
-    note: $('note'), noteText: $('note-text'), spin: $('spin'), lineNote: $('line-note'), lineNoteText: $('line-note-text'), lineSpin: $('line-spin'),
+    note: $('note'), noteText: $('note-text'), spin: $('spin'), lineNote: $('line-note'), lineNoteText: $('line-note-text'), lowHelp: $('low-help'), lineSpin: $('line-spin'),
     dots: $('dots'), pickHint: $('pick-hint'),
     refineD: $<HTMLDetailsElement>('refine-d'), brushD: $<HTMLDetailsElement>('brush-d'), brushSum: $('brush-sum'), brushCount: $('brush-count'),
     colorRow: $('color-row'), using: $('using'), usingText: $('using-text'), use: $<HTMLButtonElement>('use'),
@@ -302,7 +302,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       linePending = Math.max(0, linePending - 1);
       if (m.id !== lineLatest) { render(); return; }
       lineResolved = m.resolved;
-      res.line = { image: imgOf(m.image), note: m.note || coverageText(m.coverage), warn: !!m.note };
+      res.line = { image: imgOf(m.image), note: m.note || coverageText(m.coverage), warn: !!m.note, coverage: m.coverage };
       afterResult();
     }
   }
@@ -458,7 +458,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     healthBusy = true;
     const was = aiOk;
     try {
-      const h = (await fetchHealth()) as unknown as { matte?: MatteHealth };
+      const h = await fetchHealth();
       aiOk = h.matte?.available === true;
     } catch {
       aiOk = false;
@@ -670,6 +670,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     el.lineSpin.hidden = linePending === 0;
     noteHtml(el.lineNote, el.lineNoteText, lr ? lr.note : '', !!lr && lr.warn);
     el.lineNote.hidden = !lr && linePending === 0;
+    el.lowHelp.hidden = !(lr && lr.coverage !== undefined && lr.coverage > 0 && lr.coverage < LOW_COVERAGE); // 線が少ないときだけ「?」を出す
 
     // 下端
     const r = bg ? res.bg : res.line;

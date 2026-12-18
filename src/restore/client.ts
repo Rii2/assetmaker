@@ -58,6 +58,8 @@ export interface AiHealth {
   };
   limits: { max_input_px: number; max_output_px: number; max_upload_mb: number; max_engine_px?: number };
   queue: { running: number; queued: number };
+  /** 背景の切り抜き（/api/matte）。古いサーバには無い。 */
+  matte?: { available: boolean; engine?: string; device?: string; reason?: string | null };
 }
 
 export interface ServerParams {
