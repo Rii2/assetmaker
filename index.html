@@ -303,26 +303,9 @@
 
           <section class="ws-panel" data-ws-panel="color" role="tabpanel" aria-labelledby="tab-color">
             <div id="color-panel"></div>
-            <details class="section" data-sec="color" data-fixed open>
-              <summary><span>色</span><span class="summary-value" id="sum-colors"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
+            <details class="section" data-sec="color" open>
+              <summary><span>色の編集</span><span class="summary-value" id="sum-colors"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
               <div class="section-body">
-                <div class="field">
-                  <label class="label" for="opt-colors">パレットの色数</label>
-                  <select id="opt-colors">
-                    <option value="0" selected>自動</option>
-                    <option value="2">2 色（白黒）</option>
-                    <option value="3">3 色</option>
-                    <option value="4">4 色</option>
-                    <option value="6">6 色</option>
-                    <option value="8">8 色</option>
-                    <option value="12">12 色</option>
-                    <option value="16">16 色</option>
-                    <option value="24">24 色</option>
-                    <option value="32">32 色</option>
-                    <option value="48">48 色</option>
-                    <option value="64">64 色</option>
-                  </select>
-                </div>
                 <div class="pal" id="pal" aria-label="色の編集"></div>
               </div>
             </details>
@@ -460,6 +443,7 @@
         </button>
       </div>
     </dialog>
+    <dialog class="dialog" id="color-batch-dialog" aria-labelledby="cb-title"></dialog>
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

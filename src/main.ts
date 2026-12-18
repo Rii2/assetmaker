@@ -8,6 +8,8 @@ import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
 import { createLayersPanel } from './layers/panel.ts';
+import { createColorPanel } from './color/panel.ts';
+import { colorFingerprint, colorOptsOf, currentColors, normalizeColorSettings, type ColorSettings } from './color/ui-model.ts';
 import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
 import { createRestoreUI } from './restore/restore-ui.ts';
@@ -45,6 +47,8 @@ interface Settings {
   rasterScale: number;
   bg: string;
   psd: PsdSettings;
+  /** 当てているパレット（opts.fixedPalette）の名前。パレットを当てていないときは無い。 */
+  paletteName?: string;
 }
 
 const PRESETS: Record<string, Partial<VectorizeOptions> & { method?: Method }> = {
@@ -87,10 +91,20 @@ function loadSettings(): Settings {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const s = JSON.parse(raw) as Partial<Settings>;
-      return { ...DEFAULT_SETTINGS, ...s, opts: { ...DEFAULT_OPTIONS, ...(s.opts ?? {}) }, psd: sanitizePsd(s.psd) };
+      const out: Settings = { ...DEFAULT_SETTINGS, ...s, opts: { ...DEFAULT_OPTIONS, ...(s.opts ?? {}) }, psd: sanitizePsd(s.psd) };
+      writeColorSettings(out, normalizeColorSettings(out.opts, s.paletteName)); // 古い保存値（quantizer などが無い）・壊れた値を正す
+      return out;
     }
   } catch { /* storage unavailable */ }
   return structuredClone(DEFAULT_SETTINGS);
+}
+/** 色まわりの設定（色数・方式・保護・当てているパレット）を設定へ書く。既定の値は opts に鍵を残さない。 */
+function writeColorSettings(target: Settings, c: ColorSettings) {
+  const o = colorOptsOf(c);
+  const opts = target.opts as unknown as Record<string, unknown>;
+  opts.colors = o.colors;
+  for (const k of ['quantizer', 'protect', 'fixedPalette'] as const) { if (o[k] === undefined) delete opts[k]; else opts[k] = o[k]; }
+  if (c.fixedPalette) target.paletteName = c.paletteName; else delete target.paletteName;
 }
 function saveSettings() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ }
@@ -173,7 +187,7 @@ layers.subscribe(() => {
 let sourceSerial = 0;
 const paletteFingerprint = () => {
   const o = settings.opts;
-  return JSON.stringify([sourceSerial, settings.method, o.colors, o.upscale, o.denoise]);
+  return JSON.stringify([sourceSerial, settings.method, o.colors, o.upscale, o.denoise, colorFingerprint(o)]);
 };
 function checkPaletteFingerprint() {
   if (source && pal.sync(paletteFingerprint())) toast('設定が変わったので色の編集を取り消しました');
@@ -302,7 +316,22 @@ async function applyCutout(r: StageResult | null): Promise<void> {
 // shell.onChange での setActive・展開を書く。showCompare・getStageInput・applyCutout・viewer・toast・save は上で使える。
 
 // ==== [P3] 色 ====
-// （T3-UI: #color-panel に src/color/panel.ts を入れる）
+// #color-panel（色数・方式・色の保護・保存したパレット・一括）。設定の持ち主は settings.opts。パネルは get / set でやりとりする。
+const colorPanel = createColorPanel({
+  root: $('color-panel'),
+  dialog: $<HTMLDialogElement>('color-batch-dialog'),
+  get: () => normalizeColorSettings(settings.opts, settings.paletteName),
+  set: (patch) => {
+    const next: ColorSettings = { ...normalizeColorSettings(settings.opts, settings.paletteName), ...patch };
+    if ('fixedPalette' in patch && !patch.fixedPalette) { delete next.fixedPalette; delete next.paletteName; }
+    writeColorSettings(settings, next);
+    changed();
+  },
+  currentColors: () => (result ? currentColors(result.vector.palette, pal.edits()?.recolors) : []),
+  getImage: () => (source ? { image: source.image, name: source.name } : null),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+});
 // ==== [P3] 色 ここまで ====
 
 // ==== [P4] 最適化 ====
@@ -411,7 +440,6 @@ function bindRadio(groupId: string, onChange: (v: string) => void) {
 const speckleIn = $<HTMLInputElement>('opt-speckle');
 const smoothIn = $<HTMLInputElement>('opt-smooth');
 const cornerIn = $<HTMLInputElement>('opt-corner');
-const colorsSel = $<HTMLSelectElement>('opt-colors');
 const psdLight = $<HTMLInputElement>('psd-light');
 const psdLightAuto = $<HTMLInputElement>('psd-light-auto');
 const psdWidth = $<HTMLInputElement>('psd-width');
@@ -433,8 +461,6 @@ function syncControls() {
   $<HTMLInputElement>('opt-denoise').checked = o.denoise;
   $<HTMLInputElement>('opt-bg').checked = o.removeBackground;
   $<HTMLInputElement>('opt-gap').checked = settings.gapFiller;
-  colorsSel.value = String(o.colors);
-  if (colorsSel.value !== String(o.colors)) colorsSel.value = '0';
   speckleIn.value = String(o.speckle);
   smoothIn.value = String(o.smoothness);
   cornerIn.value = String(o.cornerAngle);
@@ -461,7 +487,7 @@ function updateLabels() {
   $('out-psd-width').textContent = ps.widthAuto ? '自動' : `${ps.width} px`;
   for (const r of [speckleIn, smoothIn, cornerIn, psdLight, psdWidth]) rangeFill(r);
   $('sum-upscale').textContent = `${o.upscale ? `${o.upscale}×` : '自動'} · ${settings.method === 'ai' ? 'AI' : '標準'}`;
-  $('sum-colors').textContent = result ? `${result.vector.palette.length} 色` : o.colors ? `最大 ${o.colors} 色` : '自動';
+  $('sum-colors').textContent = result ? `${result.vector.palette.length} 色` : o.fixedPalette ? `${o.fixedPalette.length} 色` : o.colors ? `最大 ${o.colors} 色` : '自動';
   $('sum-output').textContent = `${o.layering === 'stacked' ? '重ねる' : 'くり抜く'}${o.removeBackground ? ' · 背景なし' : ''}`;
   $('method-hint').textContent =
     settings.method === 'ai'
@@ -472,6 +498,7 @@ function updateLabels() {
       ? '図形を上に重ねていきます。つなぎ目が出にくく、編集もしやすい方式です。'
       : '図形が重ならず、パズルのピースのように隣り合います。カット・プロッタ・CAD 向け。';
   updateExportUi();
+  colorPanel.refresh();
 }
 
 /** A setting changed by hand: the preset no longer applies. */
@@ -485,7 +512,10 @@ function changed(rerun = true) {
 
 bindRadio('presets', (v) => {
   const p = PRESETS[v] ?? {};
+  const prev = settings.opts as unknown as Record<string, unknown>;
   settings.opts = { ...DEFAULT_OPTIONS, ...p };
+  // 色の方式・保護・当てているパレットはプリセットで変えない（同じパレットで何枚も作るため）
+  for (const k of ['quantizer', 'protect', 'fixedPalette'] as const) if (prev[k] !== undefined) (settings.opts as unknown as Record<string, unknown>)[k] = prev[k];
   if (p.method) settings.method = p.method;
   settings.preset = v;
   syncControls();
@@ -502,13 +532,13 @@ $<HTMLInputElement>('opt-gap').addEventListener('change', (e) => {
   saveSettings();
   if (result) present(result.vector, result.working);
 });
-colorsSel.addEventListener('change', () => { settings.opts.colors = Number(colorsSel.value); changed(); });
 speckleIn.addEventListener('input', () => { settings.opts.speckle = Number(speckleIn.value); changed(); });
 smoothIn.addEventListener('input', () => { settings.opts.smoothness = Number(smoothIn.value); changed(); });
 cornerIn.addEventListener('input', () => { settings.opts.cornerAngle = Number(cornerIn.value); changed(); });
 $('btn-reset').addEventListener('click', () => {
   const keep = { format: settings.format, rasterScale: settings.rasterScale, bg: settings.bg, psd: settings.psd };
   Object.assign(settings, structuredClone(DEFAULT_SETTINGS), keep);
+  delete settings.paletteName;
   syncControls();
   saveSettings();
   run();
