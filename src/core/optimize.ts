@@ -222,7 +222,7 @@ function loopsEqual(a: Loop, b: Loop, tol: number): boolean {
 function dedupe(shapes: PShape[], rem: Removed): PShape[] {
   const groups = new Map<string, number[]>();
   shapes.forEach((s, i) => {
-    if (s.loops.some((L) => L.raw)) return;
+    if (s.loops.length === 0 || s.loops.some((L) => L.raw)) return;
     let nodes = 0;
     for (const L of s.loops) nodes += L.n;
     const key = `${s.r},${s.g},${s.b},${s.role ?? ''},${s.loops.length},${nodes}`;
@@ -883,7 +883,7 @@ class Simplifier {
     const starts = br.length ? br : [0];
     const loopCap = Math.min(P.tol, cap);
     const outAx: number[] = [], outAy: number[] = [], outKind: number[] = [], outC: number[] = [];
-    let anchorsBefore = this.removedAnchors;
+    const anchorsBefore = this.removedAnchors, straightBefore = this.straightened;
     for (let r = 0; r < starts.length; r++) {
       const s = starts[r];
       const nxt = starts[(r + 1) % starts.length];
@@ -916,13 +916,13 @@ class Simplifier {
         }
       }
     }
-    if (this.removedAnchors === anchorsBefore) return L;
+    if (this.removedAnchors === anchorsBefore && this.straightened === straightBefore) return L;
     const nn = outKind.length;
     const out: Loop = { n: nn, ax: outAx, ay: outAy, kind: outKind, c: outC, area: L.area };
     // 小さくなりすぎた輪は戻す（点が足りない・曲線がない）
     let allLine = true;
     for (let k = 0; k < nn; k++) if (outKind[k]) { allLine = false; break; }
-    if (nn < 2 || (allLine && nn < 3) || !isFiniteLoop(out)) { this.removedAnchors = anchorsBefore; return L; }
+    if (nn < 2 || (allLine && nn < 3) || !isFiniteLoop(out)) { this.removedAnchors = anchorsBefore; this.straightened = straightBefore; return L; }
     return out;
   }
 }
@@ -997,9 +997,8 @@ export function optimizeVector(v: VectorImage, o: OptimizeOptions): { vector: Ve
     removed.repaired = 0;
   }
   if (o.repair) {
-    const keep = shapes.filter((s) => s.loops.length > 0);
-    if (keep.length !== shapes.length) removed.repaired += shapes.length - keep.length;
-    shapes = keep;
+    // 輪が 0 の図形は、輪を除いた時点で repaired に数え済み
+    shapes = shapes.filter((s) => s.loops.length > 0);
   }
 
   if (o.dedupe) shapes = dedupe(shapes, removed);

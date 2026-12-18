@@ -571,5 +571,49 @@ for (const l of stats) console.log('  ' + l);
   check('diffVectors: 0×0 でも落ちない', dz.changed === 0 && dz.warn === null);
 }
 
+// ===== 15. 独立レビューでの追加 ============================================================================
+{
+  // 1. 空の path の図形が 2 つ以上 × dedupe・repair の全部の組み合わせで例外 0
+  const empties = vec([shape([1, 1, 1], []), shape([1, 1, 1], []), shape([1, 1, 1], [CMD_M, 1, 1]), shape([1, 1, 1], [CMD_M, 2, 2]), shape([1, 1, 1], [CMD_Z]), shape([1, 1, 1], [CMD_Z]), shape([2, 2, 2], rect(0, 0, 9, 9))], 10, 10);
+  let threw = 0;
+  for (const dedupe of [false, true]) for (const repair of [false, true]) for (const mergeSameColor of [false, true]) for (const minArea of [0, 5]) {
+    try { const w = opt(empties, { dedupe, repair, mergeSameColor, minArea }).vector; if (!allFinite(w) || w.shapes.length < 1) threw++; } catch { threw++; }
+  }
+  check('空の path の図形が複数あっても例外が出ない（dedupe・repair・mergeSameColor・minArea の全組み合わせ）', threw === 0, `不良 ${threw}`);
+  let st2 = 7;
+  const rnd2 = () => { st2 ^= st2 << 13; st2 >>>= 0; st2 ^= st2 >>> 17; st2 ^= st2 << 5; st2 >>>= 0; return st2 / 4294967296; };
+  let thrown = 0;
+  for (let it = 0; it < 300; it++) {
+    const shapes: VectorShape[] = [];
+    for (let i = 0; i < 1 + Math.floor(rnd2() * 8); i++) {
+      const k = rnd2();
+      const path = k < 0.2 ? [] : k < 0.3 ? [CMD_M, 1, 1] : k < 0.4 ? [CMD_Z] : k < 0.5 ? [CMD_M, 0, 0, CMD_L, NaN, 1, CMD_Z] : k < 0.6 ? [CMD_M, 0, 0, CMD_L, 5, 0, CMD_L, 10, 0, CMD_Z] : rect(rnd2() * 5, 0, 5 + rnd2() * 5, 6);
+      shapes.push(shape([Math.floor(rnd2() * 2), 0, 0], path));
+    }
+    const o: OptimizeOptions = { simplify: rnd2(), smooth: rnd2(), cornerAngle: 90 + rnd2() * 85, minArea: rnd2() < 0.5 ? 0 : 20, precision: 2, dedupe: rnd2() < 0.5, mergeSameColor: rnd2() < 0.5, straighten: rnd2() < 0.5, repair: rnd2() < 0.5 };
+    try { optimizeVector(vec(shapes, 20, 20), o); } catch { thrown++; }
+  }
+  check('壊れた・空の path 入りの乱数入力 300 件（各スイッチの全組み合わせ）で例外 0', thrown === 0, `例外 ${thrown}`);
+
+  // 2. 一直線上の C で出来た正方形: simplify の有無に関わらず L になる・数が実際と合う
+  const cs = (x0: number, y0: number, x1: number, y1: number): number[] => [CMD_C, x0 + (x1 - x0) / 3, y0 + (y1 - y0) / 3, x0 + (2 * (x1 - x0)) / 3, y0 + (2 * (y1 - y0)) / 3, x1, y1];
+  const sqC = vec([shape([5, 5, 5], [CMD_M, 0, 0, ...cs(0, 0, 40, 0), ...cs(40, 0, 40, 40), ...cs(40, 40, 0, 40), ...cs(0, 40, 0, 0), CMD_Z])], 40, 40);
+  const kinds = (w: VectorImage) => { let L = 0, C = 0; walkPath(w.shapes[0].path, { M() {}, L() { L++; }, C() { C++; }, Z() {} }); return [L, C]; };
+  for (const simplify of [0, 0.5]) {
+    const r = opt(sqC, { ...NONE, straighten: true, simplify, smooth: 0 });
+    const [l, c] = kinds(r.vector);
+    check(`straighten: 一直線上の C の正方形は simplify ${simplify} でも L 4 本・数が実際と合う`, l === 4 && c === 0 && r.removed.straightened === 4, `L=${l} C=${c} straightened=${r.removed.straightened}`);
+  }
+
+  // 3. repaired の二重の数え
+  const nanOne = vec([shape([1, 1, 1], [CMD_M, 0, 0, CMD_L, NaN, 0, CMD_L, 5, 5, CMD_Z]), shape([2, 2, 2], rect(0, 0, 9, 9))], 10, 10);
+  check('repaired: NaN の輪を持つ図形 1 つで 1', opt(nanOne, { ...NONE, repair: true }).removed.repaired === 1, `${opt(nanOne, { ...NONE, repair: true }).removed.repaired}`);
+
+  // 4. diffVectors の警告の文
+  const P1 = vec([shape([100, 100, 100], rect(0, 0, 100, 100))], 100, 100), P2 = vec([shape([110, 100, 100], rect(0, 0, 100, 100))], 100, 100);
+  const dm = await diffVectors(P1, P2, renderSharp);
+  check('diffVectors: mean だけがしきい値を超えたら「色合いが変わっています（差 x.x）」', dm.changed === 0 && dm.mean > DIFF_WARN.mean && dm.warn === `色合いが変わっています（差 ${dm.mean.toFixed(1)}）`, `${dm.warn}`);
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
