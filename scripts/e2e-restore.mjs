@@ -601,8 +601,8 @@ async function main() {
       await open({ 'assetmaker.ws': 'vector' });
       await click('#btn-sample');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
-      const labels = await ev(`[...document.querySelectorAll('[data-ws-panel="vector"] .help')].map((b) => b.getAttribute('aria-label'))`);
-      check('「?」が 4 つ（ノイズ除去・角の鋭さ・方式・レイヤー構成）', labels.length === 4, labels.join(' / '));
+      const labels = await ev(`[...document.querySelectorAll('[data-ws-panel="vector"] .help')].filter((b) => !b.closest('#vecopt-panel')).map((b) => b.getAttribute('aria-label'))`); // 最適化の欄（#vecopt-panel）の「?」は e2e-vecopt.mjs が数と名前を見る
+      check('「?」が 4 つ（ノイズ除去・角の鋭さ・方式・レイヤー構成。最適化の欄の外）', labels.length === 4, labels.join(' / '));
       check('旧い .hint（ノイズ除去・角の鋭さ・方式・構成）が残っていない', await ev(`document.querySelectorAll('[data-ws-panel="vector"] .hint').length === 0 && !!document.getElementById('dl-hint')`));
       check('main.ts が書き換える #method-hint / #layering-hint に文がある', (await ev(`document.getElementById('method-hint').textContent.length > 10 && document.getElementById('layering-hint').textContent.length > 10`)));
       // 開く（hover）
@@ -809,9 +809,11 @@ async function main() {
         // 色・ベクターの置き場所が空のあいだ、余白や線が出ない
         for (const [ws, id] of [['color', 'color-panel'], ['vector', 'vecopt-panel']]) {
           await gotoWs(ws);
-          const o = await ev(`(() => { const e = document.getElementById(${JSON.stringify(id)}); const cs = getComputedStyle(e); const prev = e.previousElementSibling; const pcs = prev ? getComputedStyle(prev) : null;
-            return { h: e.getBoundingClientRect().height, m: cs.marginTop + cs.marginBottom, bw: cs.borderTopWidth + cs.borderBottomWidth, prevBorder: pcs ? pcs.borderBottomWidth : null, prevTag: prev ? prev.tagName + '.' + prev.className : null }; })()`);
-          check(`${ws}: ${id} が空のあいだ高さ 0・余白と線なし${ws === 'vector' ? '・直前の区画の下線なし' : ''}`, o.h === 0 && /^0px0px$/.test(o.m) && /^0px0px$/.test(o.bw) && (ws === 'color' || o.prevBorder === '0px'), JSON.stringify(o));
+          // どちらの区画も起動時から中身がある: 中身があり、区画の上下に線・余白が二重に出ていない（直前の下線と自分の上線が重なって 2px に見えない）
+          const o = await ev(`(() => { const e = document.getElementById(${JSON.stringify(id)}); const cs = getComputedStyle(e); const prev = e.previousElementSibling; const pcs = prev ? getComputedStyle(prev) : null; const first = e.firstElementChild; const fcs = first ? getComputedStyle(first) : null;
+            const px = (v) => parseFloat(v) || 0;
+            return { h: e.getBoundingClientRect().height, kids: e.childNodes.length, own: px(cs.borderTopWidth) + px(cs.borderBottomWidth), prevBottom: pcs ? px(pcs.borderBottomWidth) : 0, firstTop: fcs ? px(fcs.borderTopWidth) : 0, ownTop: px(cs.borderTopWidth) }; })()`);
+          check(`${ws}: ${id} は中身があり、上下の線が二重にならない`, o.h > 0 && o.kids > 0 && o.own <= 1 && !(o.prevBottom > 0 && (o.ownTop > 0 || o.firstTop > 0)), JSON.stringify(o));
         }
         await gotoWs('vector');
         await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');

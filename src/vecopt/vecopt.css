@@ -51,3 +51,8 @@
 .vo-prec .btn { align-self: flex-start; }
 /* 警告のあいだは、減った数字を緑にしない */
 .vo-card.vo-warned .vo-delta.vo-down { color: var(--text-2); font-weight: 400; }
+
+/* 強さの札の説明（data-tip）: 右端の札は右に揃えて、欄の外へはみ出さない */
+.vo-main [data-vo="strength"] [data-tip]:last-child::after { left: auto; right: 0; transform: translate(0, -4px); }
+.vo-main [data-vo="strength"] [data-tip]:last-child:hover::after,
+.vo-main [data-vo="strength"] [data-tip]:last-child:focus-visible::after { transform: none; }

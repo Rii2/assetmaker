@@ -45,11 +45,11 @@ export interface VecoptPanel {
 }
 
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
-const STRENGTHS: { id: VecoptPreset; title: string }[] = [
-  { id: 'light', title: OPTIMIZE_PRESET_META.light.title },
-  { id: 'standard', title: OPTIMIZE_PRESET_META.standard.title },
-  { id: 'strong', title: OPTIMIZE_PRESET_META.strong.title },
-  { id: 'custom', title: 'カスタム' },
+const STRENGTHS: { id: VecoptPreset; title: string; sub: string }[] = [
+  { id: 'light', title: OPTIMIZE_PRESET_META.light.title, sub: OPTIMIZE_PRESET_META.light.sub },
+  { id: 'standard', title: OPTIMIZE_PRESET_META.standard.title, sub: OPTIMIZE_PRESET_META.standard.sub },
+  { id: 'strong', title: OPTIMIZE_PRESET_META.strong.title, sub: OPTIMIZE_PRESET_META.strong.sub },
+  { id: 'custom', title: 'カスタム', sub: '細かい設定を手で変えています' },
 ];
 const PRECISIONS = [0, 1, 2, 3];
 const SWITCHES: { key: 'dedupe' | 'mergeSameColor' | 'straighten' | 'repair'; text: string }[] = [
@@ -82,9 +82,8 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
         <div class="field">
           <div class="label"><span class="label-text"><span id="vo-l-strength">強さ</span><span data-help="vo-h-strength|強さの説明|強いほど節点とファイルが減ります。そのぶん形が少し変わるので、下の「形の差」を見て選んでください。"></span></span></div>
           <div class="seg" role="radiogroup" aria-labelledby="vo-l-strength" data-vo="strength">
-            ${STRENGTHS.map((p) => `<button type="button" role="radio" aria-checked="false" data-value="${p.id}">${p.title}</button>`).join('')}
+            ${STRENGTHS.map((p) => `<button type="button" role="radio" aria-checked="false" data-value="${p.id}" aria-label="${p.title}（${p.sub}）" data-tip="${p.sub}">${p.title}</button>`).join('')}
           </div>
-          <p class="hint" data-vo="strength-sub"></p>
         </div>
         <p class="vo-empty" data-vo="empty" hidden>ベクターがまだありません</p>
         <p class="rs-reason vo-error" data-vo="error" hidden role="alert"></p>
@@ -206,7 +205,6 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
     for (const w of SWITCHES) sw[w.key].checked = o[w.key];
     setRadio(q('strength'), s.preset);
     setRadio(q('precision'), String(o.precision));
-    q('strength-sub').textContent = s.preset === 'custom' ? '細かい設定を手で変えています' : OPTIMIZE_PRESET_META[s.preset as OptimizePresetId].sub;
     q('sum').textContent = summaryText(s.on, state.hasShapes, state.report);
     sec.open = s.open;
     fine.open = s.fine;

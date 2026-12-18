@@ -219,6 +219,10 @@ async function main() {
     check('入り切りは既定 OFF', (await ev(`document.querySelector('[data-vo="on"]').checked`)) === false);
     check('見出しの右は「オフ」', (await summary()) === 'オフ');
     await loadLea();
+    const helps = await ev(`[...document.querySelectorAll('#vecopt-panel .help')].map((b) => b.getAttribute('aria-label'))`);
+    console.log('      最適化の欄の「?」: ' + helps.join(' / '));
+    check('最適化の欄の「?」は 7 つ（強さ・節点の削減・曲線の滑らかさ・角の鋭さ・小さな図形を除く・座標の細かさ・処理）', helps.length === 7 && helps.every((h) => /の説明$/.test(h ?? '')), String(helps.length));
+    check('最適化の欄に旧い .hint（説明の 1 行）が無い。強さの札は data-tip で説明する', await ev(`document.querySelectorAll('#vecopt-panel .hint').length === 0 && [...document.querySelectorAll('[data-vo="strength"] [role="radio"]')].every((b) => (b.dataset.tip ?? '').length > 3)`));
     check('OFF のときは細かい設定も札も出ない', await ev(`document.querySelector('[data-vo="main"]').hidden && document.querySelector('[data-vo="card"]').hidden`));
     check('OFF のとき中央の札は「ベクター」', (await tagRight()) === 'ベクター');
     check('OFF のあいだ、最適化の worker は作られない（ベクター化の 1 本だけ）', (await ev(`window.__workers`)) === 1, `${await ev('window.__workers')}`);
@@ -529,12 +533,16 @@ async function main() {
     await radio(VO('strength'), 'standard');
     await waitOpt();
     const before = await card();
-    await ev(`(() => { const s = document.getElementById('opt-colors'); s.value = '4'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`);
+    await gotoWs('color'); // 色数は 05 色の欄（#color-panel）の seg で変える（e2e-color.mjs の setCount と同じやり方）
+    await ev(`(() => { const b = document.querySelector('#color-panel [data-r="seg"] button[data-n="4"]'); b.click(); return true; })()`);
+    await gotoWs('vector');
     await waitFor(`document.querySelector('[data-vo="card"]').dataset.shapesBefore !== ${JSON.stringify(String(before.sb))}`, 60000, '色数を変えたあとの札');
     await waitOpt();
     const colors4 = await card();
     check('ON のまま色数を変えると、札が新しいベクターの数になる', colors4.sb !== before.sb && colors4.na < colors4.nb, `${before.sb} → ${colors4.sb}`);
-    await ev(`(() => { const s = document.getElementById('opt-colors'); s.value = '0'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`);
+    await gotoWs('color'); // 色数は 05 色の欄（#color-panel）の seg で変える（e2e-color.mjs の setCount と同じやり方）
+    await ev(`(() => { const b = document.querySelector('#color-panel [data-r="seg"] button[data-n="0"]'); b.click(); return true; })()`);
+    await gotoWs('vector');
     await waitFor(`document.querySelector('[data-vo="card"]').dataset.shapesBefore === ${JSON.stringify(String(before.sb))}`, 60000, '色数を戻したあとの札');
     await waitOpt();
     check('色数を戻すと元の数字', (await card()).sb === before.sb);
@@ -560,7 +568,9 @@ async function main() {
     check('元に戻すと最初と同じ数字', c2.sb === c0.sb && c2.ba === c0.ba, `${c2.ba}/${c0.ba}`);
     await gotoWs('cutout');
     await sleep(400);
-    check('切り抜きのワークスペースでは中央にベクターを出さない（最適化後も出さない）', await ev(`document.getElementById('viewport').classList.contains('no-vector') && !document.getElementById('img-vec').getAttribute('src')`));
+    // 切り抜きの画面では中央に「元｜背景なし」の比較が出る。守るのは「ベクター（最適化前・後）の絵が出ていない」こと
+    const cv = await ev(`(async () => { const img = document.getElementById('img-vec'); const t = img.getAttribute('src') ? (await fetch(img.src).then((r) => r.blob())).type : ''; return { tag: document.getElementById('tag-right').textContent, type: t }; })()`);
+    check('切り抜きのワークスペースでは中央にベクター（最適化後も）を出さない: 右の絵は SVG ではなく、札も「ベクター」「最適化後」「最適化前」ではない', cv.type !== 'image/svg+xml' && !['ベクター', '最適化後', '最適化前'].includes(cv.tag), JSON.stringify(cv));
     await gotoWs('vector');
     await sleep(300);
     check('ベクターへ戻ると最適化後を出す', (await tagRight()) === '最適化後');
@@ -768,7 +778,7 @@ async function main() {
         const fs2 = readdirSync(dir).filter((x) => !x.endsWith('.crdownload'));
         if (fs2.length) { await sleep(150); got = readFileSync(join(dir, fs2[0])); }
       }
-      if (!(got && got.length === c.ba)) console.log('      toast:', await ev(`document.getElementById('toast').hidden ? '(hidden)' : document.getElementById('toast').textContent`), 'got', got?.length, 'card', c.ba, c.bb);
+      if (!(got && got.length === c.ba)) console.log('      toast:', await ev(`document.getElementById('toast').hidden ? '(hidden)' : document.getElementById('toast').textContent`), 'got', got?.length, 'paths', got ? countPaths(got.toString('utf8')) : null, 'card', c.ba, c.bb, 'cardShapes', c.sb, c.sa, 'i', i);
       if (got && got.length === c.ba) ok++; else bad.push(`${i}: ${got?.length}/${c.ba}`);
     }
     check(`${REPS} 回とも、保存した SVG は札の「後」と同じバイト数（最適化後）`, ok === REPS, bad.join(' | '));
