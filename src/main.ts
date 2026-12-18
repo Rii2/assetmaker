@@ -526,6 +526,20 @@ $('opt-gap').addEventListener('change', () => setTimeout(() => { if (optSettings
 
 // ==== [P5] 切り抜き ====
 // （T5-UI: #cutout-panel に src/cutout/panel.ts を入れる。結果は showCompare('cutout', …)・applyCutout へ）
+import { createCutoutPanel } from './cutout/panel.ts';
+const cutoutPanel = createCutoutPanel({
+  root: $('cutout-panel'),
+  viewer,
+  viewport: $('viewport'),
+  getInput: () => getStageInput(),
+  getApplied: () => appliedCutout,
+  showCompare: (v) => showCompare('cutout', v),
+  apply: (r) => applyCutout(r),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+});
+shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
+cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
 
 let toastTimer = 0;
