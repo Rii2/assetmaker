@@ -49,10 +49,13 @@ export const MAX_INPUT_PX = 16_000_000;
 /** ブラウザ内 AI の出力上限（ai-upscale.ts の MAX_AI_OUTPUT と同じ）。 */
 export const MAX_BROWSER_OUTPUT_PX = 8_000_000;
 
+/** 出力の 1 辺の上限（canvas・PNG の実用上の上限）。面積が収まっても、これを超える細長い出力は断る。 */
+export const MAX_SIDE_PX = 16_384;
+
 export function outputPixels(w: number, h: number, scale: number): number {
   return w * scale * (h * scale);
 }
-/** 出力が上限に収まるか。 */
+/** 出力が上限（面積・1 辺）に収まるか。 */
 export function fitsLimit(w: number, h: number, scale: number, limit = MAX_OUTPUT_PX): boolean {
-  return outputPixels(w, h, scale) <= limit;
+  return outputPixels(w, h, scale) <= limit && w * scale <= MAX_SIDE_PX && h * scale <= MAX_SIDE_PX;
 }

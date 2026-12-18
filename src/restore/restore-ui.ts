@@ -1,10 +1,12 @@
 import { aiFactorFor, aiUpscale } from '../ai-upscale.ts';
 import type { RGBAImage } from '../core/types.ts';
+import { makeHelp } from '../help.ts';
 import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
+import { actionView, finishChanged, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
 import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
 import {
-  DEFAULT_FINISH, fitsLimit, MAX_BROWSER_OUTPUT_PX, MAX_INPUT_PX, MAX_OUTPUT_PX,
+  DEFAULT_FINISH, MAX_BROWSER_OUTPUT_PX, MAX_INPUT_PX, MAX_OUTPUT_PX,
   type Denoise, type Device, type FidelityReport, type FinishParams, type RestoreMode, type RestoreParams, type RestoreResult,
 } from './types.ts';
 
@@ -56,10 +58,13 @@ const HEALTH_INTERVAL_MS = 10_000;
 const FINISH_DEBOUNCE_MS = 60;
 const DETAILS_KEY = 'assetmaker.restore.details';
 const SERVER_TIP = 'ai-server で uv sync を実行してから、アセットメーカーを起動し直してください';
+const FIDELITY_TIP = '復元後を元の大きさに縮めて、元画像と比べています';
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 
 type DeviceInfo = RestoreResult['info']['device'];
 interface Current {
+  /** 仕上げの掛け直しができるか（AI の元が worker に残っている）。ドット絵は不可。 */
+  refinable: boolean;
   res: RestoreResult;
   png: Blob;
   url: string;
@@ -81,7 +86,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     <div class="rs-body" data-r="body" hidden>
       <div class="rs-server" data-r="server" hidden>
         <span class="rs-server-text">AI サーバに接続できません</span>
-        <button type="button" class="rs-q" data-tip="${SERVER_TIP}" aria-label="${SERVER_TIP}">?</button>
+        <span data-r="help-server"></span>
         <button type="button" class="btn btn-secondary btn-sm" data-act="reconnect">再接続</button>
       </div>
       <div class="presets rs-modes" role="radiogroup" aria-label="種類" data-r="modes">
@@ -129,42 +134,47 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
           </div>
         </div>
       </details>
-      <div class="rs-run">
-        <div class="rs-bar" data-r="bar" hidden><i data-r="bar-fill"></i></div>
-        <p class="rs-prog" data-r="prog" hidden></p>
+      <div class="rs-dock" data-r="dock">
+        <div class="rs-run-prog" data-r="progwrap" hidden>
+          <div class="rs-bar"><i data-r="bar-fill"></i></div>
+          <p class="rs-prog" data-r="prog"></p>
+        </div>
+        <div class="rs-card" data-r="card" hidden>
+          <div class="rs-card-head">
+            <span class="rs-card-title">忠実度</span>
+            <span class="rs-verdict" data-r="verdict"></span>
+            <span class="rs-card-badge" data-r="applied-badge" hidden>適用中</span>
+            <span class="rs-q-end" data-r="help-fid"></span>
+          </div>
+          <dl class="rs-rows">
+            <div><dt>色のずれ</dt><dd data-r="row-color"></dd></div>
+            <div><dt>輪郭</dt><dd data-r="row-edge"></dd></div>
+            <div><dt>透明部分</dt><dd data-r="row-alpha"></dd></div>
+          </dl>
+          <p class="rs-reason" data-r="reasons" hidden></p>
+          <p class="rs-meta" data-r="meta"></p>
+          <div class="rs-actions">
+            <button type="button" class="btn btn-sm" data-r="use" data-act="use">この結果を使う</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-r="revert" data-act="revert">元画像に戻す</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-act="save">PNG で保存</button>
+          </div>
+        </div>
         <button type="button" class="btn btn-primary btn-block rs-go" data-r="go" data-act="go">復元する</button>
-      </div>
-      <div class="rs-card" data-r="card" hidden>
-        <div class="rs-card-badge" data-r="applied-badge" hidden>適用中</div>
-        <div class="rs-card-head">
-          <span class="rs-card-title">忠実度</span>
-          <span class="rs-verdict" data-r="verdict"></span>
-          <button type="button" class="rs-q rs-q-end" data-tip="復元後を元の大きさに縮めて、元画像と比べています" aria-label="忠実度の説明">?</button>
-        </div>
-        <dl class="rs-rows">
-          <div><dt>色のずれ</dt><dd data-r="row-color"></dd></div>
-          <div><dt>輪郭</dt><dd data-r="row-edge"></dd></div>
-          <div><dt>透明部分</dt><dd data-r="row-alpha"></dd></div>
-        </dl>
-        <ul class="rs-reasons" data-r="reasons"></ul>
-        <p class="rs-meta" data-r="meta"></p>
-        <div class="rs-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-r="use" data-act="use">この結果を使う</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-act="save">PNG で保存</button>
-        </div>
       </div>
     </div>
   </div>`;
 
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => root.querySelector<T>(`[data-r="${k}"]`)!;
+  $('help-server').replaceWith(makeHelp(SERVER_TIP, 'AI サーバの説明', 'rs-help-server'));
+  $('help-fid').replaceWith(makeHelp(FIDELITY_TIP, '忠実度の説明', 'rs-help-fid'));
   const el = {
     empty: $('empty'), body: $('body'), server: $('server'), modes: $('modes'), size: $('size'), scale: $('scale'),
     denoiseField: $('denoise-field'), denoise: $('denoise'), finish: $('finish'), strength: root.querySelector<HTMLInputElement>('#rs-strength')!,
     sharpen: root.querySelector<HTMLInputElement>('#rs-sharpen')!, strengthOut: $('strength-out'), sharpenOut: $('sharpen-out'),
     lock: $<HTMLInputElement>('lock'), details: $<HTMLDetailsElement>('details'), device: $('device'), modelField: $('model-field'),
-    model: $<HTMLSelectElement>('model'), bar: $('bar'), barFill: $('bar-fill'), prog: $('prog'), go: $<HTMLButtonElement>('go'),
+    model: $<HTMLSelectElement>('model'), progWrap: $('progwrap'), barFill: $('bar-fill'), prog: $('prog'), go: $<HTMLButtonElement>('go'),
     card: $('card'), badge: $('applied-badge'), verdict: $('verdict'), rowColor: $('row-color'), rowEdge: $('row-edge'),
-    rowAlpha: $('row-alpha'), reasons: $('reasons'), meta: $('meta'), use: $<HTMLButtonElement>('use'),
+    rowAlpha: $('row-alpha'), reasons: $('reasons'), meta: $('meta'), use: $<HTMLButtonElement>('use'), revert: $<HTMLButtonElement>('revert'),
   };
   const modeBtns = [...el.modes.querySelectorAll<HTMLButtonElement>('button')];
   const scaleBtns = [...el.scale.querySelectorAll<HTMLButtonElement>('button')];
@@ -190,7 +200,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   let runInfo = { text: '', fraction: 0 };
   let current: Current | null = null;
   let applied: RestoreResult | null = null;
-  let hasWorkerState = false;
+  let browserBusy = false; // ブラウザ内 AI は中止できない。走り終わるまで再実行を止める
   let healthBusy = false;
   let healthTimer = 0;
   let finishTimer = 0;
@@ -230,6 +240,8 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     });
   }
   type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
+  /** 返信を待たない送信（commit / discard）。 */
+  const post = (req: DistributiveOmit<WorkerRequest, 'id'>) => { if (worker) worker.postMessage({ ...req, id: ++reqId }); };
   const rawOf = (img: RGBAImage): RawImage => ({ data: img.data.slice().buffer as ArrayBuffer, width: img.width, height: img.height });
 
   // ---- 派生値 ---------------------------------------------------------------------------------
@@ -244,13 +256,26 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     const m = hl?.modes[params.mode];
     return m ? m.scales : [2, 3, 4];
   }
+  /** この倍率での内部倍率（health の native_scale。モデルを選んでいればそのモデルの値）。 */
+  function nativeFor(scale: number): number | null {
+    const m = hl?.modes[params.mode];
+    if (!m) return null;
+    const table = (params.model ? m.native_scale_by_model?.[params.model] : undefined) ?? m.native_scale;
+    return table?.[String(scale)] ?? null;
+  }
   /** 倍率を選べるか。選べないとき理由を返す。 */
   function scaleProblem(s: number): string | null {
     const o = orig();
     if (!scaleList().includes(s)) return params.mode === 'pixel' ? null : 'この組み合わせでは使えません';
     if (!o) return null;
     const { width: w, height: h } = o.image;
-    if (!fitsLimit(w, h, s, maxOut())) return `出力が ${Math.round(maxOut() / 1e6).toLocaleString('ja-JP')}M 画素の上限を超えます`;
+    const serverMode = params.mode !== 'pixel' && params.device !== 'browser';
+    const lim = scaleLimitProblem({
+      w, h, scale: s, maxOut: maxOut(),
+      maxEngine: serverMode ? (hl?.limits.max_engine_px ?? null) : null,
+      native: serverMode ? nativeFor(s) : null,
+    });
+    if (lim) return lim;
     if (params.device === 'browser' && params.mode !== 'pixel' && w * h * s * s > MAX_BROWSER_OUTPUT_PX) return 'ブラウザ内は出力 800 万画素まで';
     return null;
   }
@@ -358,54 +383,58 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     const want = ['', ...models].join('|');
     if (el.model.dataset.opts !== want + params.mode) {
       el.model.dataset.opts = want + params.mode;
-      el.model.innerHTML = `<option value="">既定</option>${models.map((m) => `<option value="${m}">${m}</option>`).join('')}`;
+      // サーバから来た文字列は DOM で作る（innerHTML に入れない）
+      el.model.replaceChildren(...['', ...models].map((m) => {
+        const op = document.createElement('option');
+        op.value = m;
+        op.textContent = m || '既定';
+        return op;
+      }));
     }
     el.model.value = params.model ?? '';
     el.model.disabled = busy;
     // 実行
     const stale = !!current && aiKey(current.res.params) !== aiKey(params);
     const noScale = scaleProblem(params.scale) !== null;
+    const v = actionView({
+      hasCurrent: !!current, appliedAny: !!applied, appliedIsCurrent: !!current && applied === current.res,
+      stale, busy, uncancelable: browserBusy,
+      cannotRun: noScale || (isAiMode() && params.device !== 'browser' && !serverUp()),
+    });
     el.go.hidden = false;
-    if (busy) {
-      el.go.textContent = '中止';
-      el.go.className = 'btn btn-secondary btn-block rs-go';
-      el.go.disabled = false;
-    } else {
-      el.go.textContent = current && stale ? 'もう一度復元する' : '復元する';
-      el.go.className = 'btn btn-primary btn-block rs-go';
-      el.go.disabled = noScale || (isAiMode() && params.device !== 'browser' && !serverUp());
-    }
-    el.bar.hidden = el.prog.hidden = !busy;
+    el.go.textContent = v.go.label;
+    el.go.className = `btn ${v.go.primary ? 'btn-primary' : 'btn-secondary'} btn-block rs-go`;
+    el.go.disabled = v.go.disabled;
+    if (browserBusy && !busy) el.go.dataset.tip = 'ブラウザ内の処理が終わるまでお待ちください'; else delete el.go.dataset.tip;
+    el.progWrap.hidden = !busy;
     if (busy) {
       el.prog.textContent = runInfo.text;
       el.barFill.style.width = `${Math.round(runInfo.fraction * 100)}%`;
     }
-    renderCard(stale);
+    renderCard(stale, v);
   }
 
-  function renderCard(stale: boolean): void {
+  function renderCard(stale: boolean, v: ReturnType<typeof actionView>): void {
     const c = current;
     el.card.hidden = !c;
     if (!c) return;
     const r = c.res.report;
-    const isApplied = applied === c.res;
-    el.badge.hidden = !isApplied;
+    el.badge.hidden = !v.badge;
     el.verdict.textContent = r.verdict === 'ok' ? '良好' : '注意';
     el.verdict.className = `rs-verdict rs-${r.verdict}`;
     el.rowColor.textContent = `平均 ${num(r.deltaEMean)} ・ 最大域 ${num(r.deltaEP99)}`;
     el.rowEdge.textContent = `欠け ${num(r.edgeMissing * 100)}% ・ 描き足し ${num(r.edgeNew * 100)}%`;
     el.rowAlpha.textContent = r.alphaDiff < 0.0005 ? '一致' : `差 ${num(r.alphaDiff * 100)}%`;
-    el.reasons.innerHTML = '';
-    if (r.verdict === 'warn') for (const t of r.reasons.slice(0, 2)) {
-      const li = document.createElement('li');
-      li.textContent = t;
-      el.reasons.append(li);
-    }
+    const reasons = r.verdict === 'warn' ? r.reasons.slice(0, 2) : [];
+    el.reasons.hidden = reasons.length === 0;
+    el.reasons.textContent = reasons[0] ?? '';
+    el.reasons.title = reasons.join(' / ');
     const i = c.res.info, im = c.res.image;
     const dev = i.device === 'gpu' ? 'GPU' : i.device === 'cpu' ? 'CPU' : i.device === 'browser' ? 'ブラウザ内' : 'AI なし';
     el.meta.textContent = `${im.width}×${im.height} ・ ${dev} ・ ${num(i.seconds)} 秒${stale ? ' ・ 設定が変わりました' : ''}`;
-    el.use.textContent = isApplied ? '元画像に戻す' : 'この結果を使う';
-    el.use.className = `btn btn-sm ${isApplied ? 'btn-secondary' : 'btn-primary'}`;
+    el.use.hidden = !v.use.show;
+    el.use.className = `btn btn-sm ${v.use.primary ? 'btn-primary' : 'btn-secondary'}`;
+    el.revert.hidden = !v.revert.show;
     saveBtn.className = 'btn btn-secondary btn-sm';
   }
 
@@ -439,7 +468,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (pop && !pop.contains(t) && !host.statusChip?.contains(t)) closePop();
   }
   function onPopKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') closePop();
+    if (e.key === 'Escape') { closePop(); e.preventDefault(); } // 吹き出しを閉じるだけ。実行の中止には回さない
   }
   function openPop(): void {
     const chip = host.statusChip;
@@ -514,14 +543,14 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (c.heatUrl) URL.revokeObjectURL(c.heatUrl);
   }
   type Finished = Extract<WorkerReply, { type: 'finished' }>;
-  function setResult(f: Finished, p: RestoreParams, info: RestoreResult['info']): void {
+  function setResult(f: Finished, p: RestoreParams, info: RestoreResult['info'], finish: FinishParams): void {
     const o = orig();
-    if (!o) return;
+    if (!o || disposed) return; // 片付けたあとで返事が来ても URL を作らない
     const image: RGBAImage = { data: new Uint8ClampedArray(f.image.data), width: f.image.width, height: f.image.height };
     const heatmap: RGBAImage = { data: new Uint8ClampedArray(f.heatmap.data), width: f.heatmap.width, height: f.heatmap.height };
-    const res: RestoreResult = { image, params: { ...p }, finish: { ...fin }, report: f.report as FidelityReport, heatmap, info };
+    const res: RestoreResult = { image, params: { ...p }, finish: { ...finish }, report: f.report as FidelityReport, heatmap, info };
     const next: Current = {
-      res, png: f.previewPng, url: URL.createObjectURL(f.previewPng), heatUrl: f.heatmapPng ? URL.createObjectURL(f.heatmapPng) : null,
+      refinable: p.mode !== 'pixel', res, png: f.previewPng, url: URL.createObjectURL(f.previewPng), heatUrl: f.heatmapPng ? URL.createObjectURL(f.heatmapPng) : null,
     };
     const prev = current;
     current = next;
@@ -557,7 +586,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
 
   async function run(): Promise<void> {
     const o = orig();
-    if (!o || running) return;
+    if (!o || running || browserBusy || disposed) return;
     const p: RestoreParams = { ...params };
     if (scaleProblem(p.scale) !== null) return;
     const my = ++serial;
@@ -566,13 +595,16 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     const t0 = performance.now();
     setProgress(p.mode === 'pixel' ? '拡大中' : '準備中', 0);
     render();
-    const alive = () => my === serial && !ac.signal.aborted;
+    const alive = () => my === serial && !ac.signal.aborted && !disposed;
+    const snap: FinishParams = { ...fin }; // この実行に使う仕上げ（途中で動かされたら、終わってから掛け直す）
+    let refinish = false;
     try {
       let info: RestoreResult['info'];
       let f: Finished;
+      let kind: 'pending' | 'pixel' = 'pending';
       if (p.mode === 'pixel') {
+        kind = 'pixel';
         f = await rpc<'finished'>({ type: 'pixel', original: rawOf(o.image), scale: p.scale });
-        hasWorkerState = false;
         info = { engine: 'nearest', model: '最近傍', device: 'none', tile: 0, seconds: (performance.now() - t0) / 1000 };
       } else {
         const browser = p.device === 'browser';
@@ -580,17 +612,25 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
           throw new AiError('too_large', '入力が大きすぎます。ブラウザ内を選ぶか、画像を縮めてください');
         }
         const sigma = (p.mode !== 'illustration' || browser) ? (PREFILTER[p.denoise] ?? 0) : 0;
+        // prepare 以降は worker の「実行中の準備（pending）」に積む。成功して受け取るまで、前の結果（worker の中身も）は変えない。
         const prep = await rpc<'prepared'>({ type: 'prepare', original: rawOf(o.image), scale: p.scale, prefilterSigma: sigma, wantRaw: browser });
-        hasWorkerState = true;
         if (!alive()) return;
         let engine = 'browser', model = 'ESRGAN-slim', device: DeviceInfo = 'browser', tile = 0;
         if (browser) {
           const factor = aiFactorFor(o.image.width, o.image.height, p.scale);
           if (!factor || factor !== p.scale) throw new AiError('too_large', 'ブラウザ内で処理できる大きさを超えています');
-          const out = await aiUpscale({ data: new Uint8ClampedArray(prep.input!.data), width: prep.input!.width, height: prep.input!.height }, factor, (x) => {
-            if (alive()) setProgress(`AI 処理中 ${Math.round(x * 100)}%（ブラウザ内）`, x);
-          });
-          if (!alive()) return;
+          browserBusy = true;
+          render();
+          let out: RGBAImage;
+          try {
+            out = await aiUpscale({ data: new Uint8ClampedArray(prep.input!.data), width: prep.input!.width, height: prep.input!.height }, factor, (x) => {
+              if (alive()) setProgress(`AI 処理中 ${Math.round(x * 100)}%（ブラウザ内）`, x);
+            });
+          } finally {
+            browserBusy = false;
+            if (!disposed) render();
+          }
+          if (!alive()) return; // 中止・片付けの discard は abort() が送っている（ここで送ると、すぐ始めた次の実行の準備を消す）
           await rpc<'aiSet'>({ type: 'setAiRaw', image: { data: out.data.buffer as ArrayBuffer, width: out.width, height: out.height } }, [out.data.buffer]);
         } else {
           const sp: ServerParams = {
@@ -606,22 +646,26 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
               else setProgress(`AI 処理中 ${Math.round(j.progress * 100)}%${d ? `（${d}）` : ''}`, j.progress);
             },
           });
-          if (!alive()) return;
+          if (!alive()) return; // 中止・片付けの discard は abort() が送っている（ここで送ると、すぐ始めた次の実行の準備を消す）
           engine = r.job.engine ?? '';
           model = r.job.model ?? '';
           device = r.job.device ?? 'gpu';
           tile = r.job.tile;
           await rpc<'aiSet'>({ type: 'setAiPng', png: r.png });
         }
-        if (!alive()) return;
+        if (!alive()) return; // 中止・片付けの discard は abort() が送っている（ここで送ると、すぐ始めた次の実行の準備を消す）
         setProgress('仕上げ中', 1);
-        f = await rpc<'finished'>({ type: 'finish', finish: { ...fin } });
+        f = await rpc<'finished'>({ type: 'finish', finish: { ...snap }, target: 'pending' });
         info = { engine, model, device, tile, seconds: (performance.now() - t0) / 1000 };
       }
-      if (!alive()) return;
-      setResult(f, p, info);
+      if (!alive()) return; // 中止・片付けの discard は abort() が送っている（ここで送ると、すぐ始めた次の実行の準備を消す）
+      // 受け取る。worker の確定と画面の更新は同じ tick で行う（間に中止が入らない）
+      post({ type: 'commit', kind });
+      setResult(f, p, info, snap);
+      refinish = !disposed && p.mode !== 'pixel' && finishChanged(snap, fin);
     } catch (e) {
-      if (my !== serial) return;
+      if (my !== serial) return; // 中止・片付け済み（abort() が discard を送っている）
+      if (p.mode !== 'pixel') post({ type: 'discard' }); // 失敗: 前の結果はそのまま残す（worker の中身も）
       const { code, message } = describe(e);
       if (code === 'canceled') return;
       if (code === 'unreachable') {
@@ -634,6 +678,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
         running = null;
         host.progress(null);
         render();
+        if (refinish) scheduleFinish();
       }
     }
   }
@@ -643,13 +688,14 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     running.abort();
     running = null;
     serial++;
+    post({ type: 'discard' }); // 実行中の準備だけ捨てる。前の結果は残る
     host.progress(null);
     render();
   }
 
   // ---- 仕上げの掛け直し -----------------------------------------------------------------------
   function scheduleFinish(): void {
-    if (!current || running || !hasWorkerState || params.mode === 'pixel' || current.res.params.mode === 'pixel') return;
+    if (!current || running || !current.refinable) return;
     clearTimeout(finishTimer);
     finishTimer = window.setTimeout(() => {
       finishDirty = true;
@@ -660,14 +706,15 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (finishBusy) return;
     finishBusy = true;
     try {
-      while (finishDirty && current && !running) {
+      while (finishDirty && current?.refinable && !running && !disposed) {
         finishDirty = false;
         const my = serial;
         const base = current.res;
+        const snap: FinishParams = { ...fin };
         try {
-          const f = await rpc<'finished'>({ type: 'finish', finish: { ...fin } });
+          const f = await rpc<'finished'>({ type: 'finish', finish: snap });
           if (my !== serial || running) break;
-          setResult(f, base.params, base.info);
+          setResult(f, base.params, base.info, snap);
         } catch (e) {
           host.toast(`仕上げに失敗しました: ${describe(e).message}`, 'error', 6000);
           break;
@@ -727,7 +774,8 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     switch (b.dataset.act) {
       case 'go': if (running) abort(); else void run(); break;
       case 'reconnect': void checkHealth(true); break;
-      case 'use': if (applied && current && applied === current.res) doRevert(); else doApply(); break;
+      case 'use': doApply(); break;
+      case 'revert': doRevert(); break;
       case 'save': if (current) {
         const name = (orig()?.name ?? 'image').replace(/\.[^.]+$/, '');
         host.save(current.png, `${name}-restore-${current.res.params.scale}x.png`);
@@ -740,8 +788,12 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (t.closest('button, summary, select, a')) return;
     if (!running && !el.go.disabled && !el.body.hidden) { e.preventDefault(); void run(); }
   });
+  // Esc は、実行中で、吹き出し・ダイアログ・「?」が開いておらず、ほかの処理が使っていないときだけ中止にする。
+  const otherEscOwner = () => !!pop || !!document.querySelector('dialog[open], .about-pop:not([hidden]), .help-wrap.open');
   const onDocKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && running && active) { e.preventDefault(); abort(); }
+    if (e.key !== 'Escape' || !running || !active || e.defaultPrevented || otherEscOwner()) return;
+    e.preventDefault();
+    abort();
   };
   document.addEventListener('keydown', onDocKey);
 
@@ -755,7 +807,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       clearTimeout(finishTimer);
       finishDirty = false;
       clearResult();
-      if (hasWorkerState || worker) { hasWorkerState = false; void rpc<'dropped'>({ type: 'drop' }).catch(() => {}); }
+      if (worker) void rpc<'dropped'>({ type: 'drop' }).catch(() => {});
       render();
     },
     setActive(on) {
@@ -768,6 +820,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     },
     dispose() {
       disposed = true;
+      serial++; // 走っている実行・仕上げの返事は捨てる（片付けたあとにプレビューや URL を出さない）
       running?.abort();
       running = null;
       stopPolling();

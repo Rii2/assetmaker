@@ -3,6 +3,7 @@ import { aiFactorFor, aiUpscale } from './ai-upscale.ts';
 import { autoUpscale } from './core/pipeline.ts';
 import { DEFAULT_OPTIONS, type PaletteEdits, type RGBAImage, type VectorImage, type VectorizeOptions } from './core/types.ts';
 import { decodeFile, encodePng } from './decode.ts';
+import { bindHelp } from './help.ts';
 import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
@@ -568,16 +569,24 @@ async function applyRestore(r: RestoreResult | null) {
 }
 
 // ---- ビューア（ワークスペースごとの表示）---------------------------------------------------
+bindHelp();
 const VIEW_LABELS = {
   vector: ['比較', '元画像', 'ベクター', '輪郭'],
   restore: ['比較', '元画像', '復元後', '差分'],
+} as const;
+// 表示の切替のアイコン（index.html の sprite）。復元ワークスペースではベクター用の絵を使わない。
+const VIEW_ICONS = {
+  vector: ['i-split', 'i-image', 'i-vector', 'i-outline'],
+  restore: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
 } as const;
 function syncViewer(keepView: boolean) {
   if (!source) return;
   const restoreWs = shell.current === 'restore';
   viewer.clickEnabled = !restoreWs;
   const labels = VIEW_LABELS[restoreWs ? 'restore' : 'vector'];
+  const icons = VIEW_ICONS[restoreWs ? 'restore' : 'vector'];
   $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b, i) => {
+    b.querySelector('use')?.setAttribute('href', `#${icons[i]}`);
     b.querySelector('span')!.textContent = labels[i];
     b.dataset.tip = `${labels[i]} (${i + 1})`;
   });

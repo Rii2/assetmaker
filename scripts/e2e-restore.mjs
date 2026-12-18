@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-restore.mjs --url http://127.0.0.1:5192/ --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜i と k を流す（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
+// 通常は a〜i・k・l〜q を流す（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
 // 各手順を PASS/FAIL で出し、失敗が 1 つでもあれば exit 1。スクリーンショットは --out-dir に残す。
 // 素材: --image（既定 D:\AI\outputs\oracle\matte\20260823-114104-TMA-004-Lea-white.png）/ --psd（既定 D:\AI\outputs\vectorize\Lea-layers.psd）
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import { join } from 'node:path';
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
 const opt = { url: 'http://127.0.0.1:5192/', out: join(tmpdir(), 'e2e-restore'), steps: null, aiOff: false,
-  image: 'D:\\AI\\outputs\\oracle\\matte\\20260823-114104-TMA-004-Lea-white.png', psd: 'D:\\AI\\outputs\\vectorize\\Lea-layers.psd' };
+  image: 'D:\\AI\\outputs\\oracle\\matte\\20260823-114104-TMA-004-Lea-white.png', imageAlpha: 'D:\\AI\\outputs\\oracle\\matte\\20260823-114104-TMA-004-Lea.png', psd: 'D:\\AI\\outputs\\vectorize\\Lea-layers.psd' };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const next = () => argv[++i];
@@ -24,6 +24,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--ai-off') opt.aiOff = true;
   else if (a === '--image') opt.image = next();
   else if (a === '--psd') opt.psd = next();
+  else if (a === '--image-alpha') opt.imageAlpha = next();
   else if (a === '--help') { console.log('使い方: ファイル先頭のコメントを見てください'); process.exit(0); }
   else throw new Error(`知らない引数: ${a}`);
 }
@@ -151,6 +152,8 @@ function traceSource(st) {
   const m = /(\d+)×\d+ でトレース \(([\d.]+)×\)/.exec(st);
   return m ? Math.round(Number(m[1]) / Number(m[2]) / 10) * 10 : 0;
 }
+/** 走り切ったあと（go が「中止」でなく・復元後の画像が before と別）。 */
+const restoreDone2 = (beforeSrc, ms = 240000) => waitFor(`document.querySelector('[data-r="go"]').textContent !== '中止' && document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(beforeSrc)}`, ms, '再実行の完了');
 const metaOf = () => text('[data-r="meta"]');
 
 // ---- シナリオ -------------------------------------------------------------------------------
@@ -189,7 +192,9 @@ async function main() {
       check('結果の札（忠実度）が出る', await ev(`!document.querySelector('[data-r="card"]').hidden`));
       check('1300×1300', /1300×1300/.test(meta), meta);
       check('実行先が GPU か CPU', /GPU|CPU/.test(meta), meta);
+      check('紫のボタンは「この結果を使う」だけ（「復元する」は secondary）', await ev(`(() => { const p = [...document.querySelectorAll('.rs-dock .btn-primary')].filter((b) => !b.hidden); return p.length === 1 && p[0].dataset.act === 'use' && document.querySelector('[data-r="go"]').classList.contains('btn-secondary'); })()`));
       console.log(`      忠実度: ${await text('[data-r="verdict"]')} / 色 ${await text('[data-r="row-color"]')} / 輪郭 ${await text('[data-r="row-edge"]')} / 透明 ${await text('[data-r="row-alpha"]')}`);
+      check('(l) 既定（イラスト・2×・控えめ・70%・色を固定）の忠実度が「良好」', (await text('[data-r="verdict"]')) === '良好' && (await ev(`document.querySelectorAll('[data-r="reasons"]:not([hidden])').length`)) === 0);
       check('左の札が「元画像」・右の札が「復元後」', (await text('#tag-left')) === '元画像' && (await text('#tag-right')) === '復元後');
       check('比較の分割線と札が出ている', await ev(`!document.getElementById('viewport').classList.contains('no-vector') && getComputedStyle(document.getElementById('divider')).display !== 'none'`));
       check('状態欄に 復元後 1300×1300', /復元後\s*1300×1300/.test(await text('#stats')), await text('#stats'));
@@ -258,7 +263,8 @@ async function main() {
       await sleep(300);
       const rows = await ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
       check('履歴が 2 行・2 行目が使用中', rows.length === 2 && /復元 2×・イラスト/.test(rows[1]) && /true$/.test(rows[1]) && !/true$/.test(rows[0]), rows.join(' / '));
-      check('復元パネルに「適用中」と「元画像に戻す」', (await ev(`!document.querySelector('[data-r="applied-badge"]').hidden`)) && (await text('[data-r="use"]')) === '元画像に戻す');
+      check('復元パネルに「適用中」と「元画像に戻す」（この結果を使うは出ない）', (await ev(`!document.querySelector('[data-r="applied-badge"]').hidden && !document.querySelector('[data-r="revert"]').hidden && document.querySelector('[data-r="use"]').hidden`)) && (await text('[data-r="revert"]')) === '元画像に戻す');
+      check('紫のボタンが 1 つもない（適用中・結果は新しい）', (await ev(`document.querySelectorAll('.rs-dock .btn-primary:not([hidden])').length`)) === 0);
       await shot('e-applied-restore-ws');
       await gotoWs(3, 'vector');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
@@ -394,6 +400,183 @@ async function main() {
       const rows = await ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent)`);
       check('履歴の 2 行目が ドット絵 4×', rows.length === 2 && /ドット絵 4×/.test(rows[1]), rows.join(' / '));
       await shot('i-pixel');
+    });
+
+    // (m) 透明背景の絵でも「良好」・縁に白や黒のにじみが無い
+    await step('m', '透明背景の絵（Lea.png）でも忠実度が良好・縁ににじみが無い', async () => {
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.imageAlpha);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await sleep(500);
+      await click('[data-r="go"]');
+      await restoreDone();
+      const verdict = await text('[data-r="verdict"]');
+      console.log(`      忠実度: ${verdict} / 色 ${await text('[data-r="row-color"]')} / 輪郭 ${await text('[data-r="row-edge"]')} / 透明 ${await text('[data-r="row-alpha"]')}`);
+      check('(m) 透明背景の結果の忠実度が「良好」', verdict === '良好');
+      // 縁（アルファが中間の画素）の色が、内側の色から離れていないこと = 白・黒のにじみが無い
+      const fr = await ev(`(async () => {
+        const img = document.getElementById('img-vec');
+        const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+        const d = x.getImageData(0, 0, c.width, c.height).data, w = c.width, h = c.height;
+        let n = 0, sum = 0, worst = 0, whitish = 0, blackish = 0;
+        for (let y = 3; y < h - 3; y++) for (let xx = 3; xx < w - 3; xx++) {
+          const i = (y * w + xx) * 4, a = d[i + 3];
+          if (a < 20 || a > 235) continue;
+          // 内側（アルファが高い）の近傍 5×5 の平均色
+          let r = 0, g = 0, b = 0, k = 0;
+          for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const j = ((y + dy) * w + xx + dx) * 4; if (d[j + 3] > 245) { r += d[j]; g += d[j + 1]; b += d[j + 2]; k++; } }
+          if (!k) continue;
+          const e = (Math.abs(d[i] - r / k) + Math.abs(d[i + 1] - g / k) + Math.abs(d[i + 2] - b / k)) / 3;
+          n++; sum += e; worst = Math.max(worst, e);
+          const lum = (d[i] + d[i + 1] + d[i + 2]) / 3, lumIn = (r + g + b) / 3 / k;
+          if (lum > lumIn + 60 && lum > 200) whitish++;
+          if (lum < lumIn - 60 && lum < 40) blackish++;
+        }
+        // 目で見るために、赤紫の地に載せて拡大した画像を画面に出す
+        const z = document.createElement('canvas'); z.width = 640; z.height = 640; const zc = z.getContext('2d');
+        zc.fillStyle = '#d6199e'; zc.fillRect(0, 0, 640, 640); zc.imageSmoothingEnabled = false;
+        zc.drawImage(c, Math.round(w * 0.28), Math.round(h * 0.08), 160, 160, 0, 0, 640, 640);
+        z.id = '__fringe'; z.style.cssText = 'position:fixed;left:200px;top:80px;z-index:99999;border:2px solid #000';
+        document.body.append(z);
+        return { n, mean: n ? sum / n : 0, worst, whitish, blackish, w, h };
+      })()`);
+      console.log(`      縁 ${JSON.stringify(fr)}`);
+      check('(m) 縁の画素の色が内側の色から離れていない（平均差 < 20・白っぽい縁 / 黒っぽい縁が 1% 未満）', fr.n > 1000 && fr.mean < 20 && fr.whitish < fr.n * 0.01 && fr.blackish < fr.n * 0.01, JSON.stringify(fr));
+      await shot('m-alpha-edge-zoom');
+      await ev(`document.getElementById('__fringe').remove(); true`);
+      await shot('m-alpha-result');
+    });
+
+    // (n) 結果あり → 設定を変えて再実行 → 中止 → 強さを動かす
+    await step('n', '結果あり → 設定を変えて再実行 → 中止 → 強さを動かす（前の結果が正しく扱われる）', async () => {
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.image);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await sleep(500);
+      await click('[data-r="go"]');
+      await restoreDone();
+      const before = { meta: await metaOf(), src: await ev(`document.getElementById('img-vec').getAttribute('src')`), row: await text('[data-r="row-color"]') };
+      await click('[data-denoise="none"]'); // AI を走らせ直す設定を変える
+      check('設定が変わると「もう一度復元する」', (await text('[data-r="go"]')) === 'もう一度復元する');
+      check('古い結果なので「もう一度復元する」が紫・「この結果を使う」は secondary', await ev(`(() => { const p = [...document.querySelectorAll('.rs-dock .btn-primary')].filter((b) => !b.hidden); return p.length === 1 && p[0].dataset.r === 'go'; })()`));
+      await shot('n-stale');
+      await click('[data-r="go"]');
+      await waitFor(`document.querySelector('[data-r="go"]').textContent === '中止'`, 5000, '実行中');
+      await click('[data-r="go"]'); // 中止
+      await waitFor(`document.querySelector('[data-r="go"]').textContent !== '中止'`, 10000, '中止の反映');
+      await sleep(800);
+      const after = { meta: await metaOf(), src: await ev(`document.getElementById('img-vec').getAttribute('src')`), card: await ev(`!document.querySelector('[data-r="card"]').hidden`) };
+      check('中止しても前の結果が画面に残る', after.card && after.src === before.src && after.meta.startsWith(before.meta.split('・設定')[0].slice(0, 12)), JSON.stringify({ before: before.meta, after: after.meta }));
+      await ev(`(() => { const r = document.getElementById('rs-strength'); r.value = '30'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await waitFor(`document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(before.src)}`, 15000, '強さを動かすと復元後が差し替わる');
+      await sleep(400);
+      check('強さを動かしてもエラーが出ない（「AI の出力がありません」が出ない）', await ev(`(() => { const t = document.getElementById('toast'); return t.hidden || !t.classList.contains('error'); })()`), await text('#toast'));
+      await ev(`(() => { const r = document.getElementById('rs-strength'); r.value = '70'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await sleep(1200);
+      const back = await text('[data-r="row-color"]');
+      check('70% に戻すと前の結果と同じ数値（前の AI の出力で仕上げ直している）', back === before.row, `${before.row} → ${back}`);
+      // もう一度（今度は走り切る）: 新しい設定の結果に替わる
+      await click('[data-r="go"]');
+      await restoreDone2(before.src);
+      check('走り切ると新しい結果に替わる', (await ev(`document.getElementById('img-vec').getAttribute('src')`)) !== before.src);
+    });
+
+    // (o) 適用 → 強さを動かす → 「元画像に戻す」が出ていて押すと戻る
+    await step('o', '適用 → 強さを動かす →「元画像に戻す」が出ている → 押すと戻る', async () => {
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.image);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await sleep(500);
+      await click('[data-r="go"]');
+      await restoreDone();
+      await click('[data-act="use"]');
+      await waitFor(`!document.querySelector('#tab-restore .ws-dot').hidden`, 15000, '適用');
+      const src0 = await ev(`document.getElementById('img-vec').getAttribute('src')`);
+      await ev(`(() => { const r = document.getElementById('rs-strength'); r.value = '40'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await waitFor(`document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(src0)}`, 15000, '掛け直し');
+      await sleep(500);
+      const st = await ev(`({ badge: !document.querySelector('[data-r="applied-badge"]').hidden, revert: !document.querySelector('[data-r="revert"]').hidden, use: !document.querySelector('[data-r="use"]').hidden, usePrimary: document.querySelector('[data-r="use"]').classList.contains('btn-primary'), purple: [...document.querySelectorAll('.rs-dock .btn-primary')].filter((b) => !b.hidden).length })`);
+      check('適用中でも見えている結果が違うと、「適用中」の札は無く、「元画像に戻す」と「この結果を使う」が出る', !st.badge && st.revert && st.use, JSON.stringify(st));
+      check('紫は「この結果を使う」だけ', st.usePrimary && st.purple === 1, JSON.stringify(st));
+      await shot('o-applied-changed');
+      // 再実行（設定変更）しても「元画像に戻す」は消えない
+      await click('[data-scale="4"]');
+      await sleep(300);
+      check('設定を変えても「元画像に戻す」は出ている', await ev(`!document.querySelector('[data-r="revert"]').hidden`));
+      await click('[data-scale="2"]');
+      await click('[data-r="revert"]');
+      await waitFor(`document.getElementById('img-orig').naturalWidth === 650 && document.querySelector('#tab-restore .ws-dot').hidden`, 15000, '元画像へ戻る');
+      await sleep(400);
+      const st2 = await ev(`({ revert: !document.querySelector('[data-r="revert"]').hidden, badge: !document.querySelector('[data-r="applied-badge"]').hidden })`);
+      check('押すと元画像に戻り、「元画像に戻す」と「適用中」が消える', !st2.revert && !st2.badge, JSON.stringify(st2));
+    });
+
+    // (p) 1280×800 で結果の札と実行ボタンがスクロールなしで見える
+    await step('p', '1280×800 で復元後の札と実行ボタンがスクロールなしで見える', async () => {
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.image);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await sleep(500);
+      await click('[data-r="go"]');
+      await restoreDone();
+      await sleep(400);
+      const m = await ev(`(() => {
+        const sc = document.querySelector('.inspector-scroll'), card = document.querySelector('[data-r="card"]').getBoundingClientRect(), go = document.querySelector('[data-r="go"]').getBoundingClientRect();
+        const dock = document.querySelector('[data-r="dock"]').getBoundingClientRect(), scr = sc.getBoundingClientRect();
+        return { scrollTop: sc.scrollTop, scrollable: sc.scrollHeight > sc.clientHeight, cardTop: card.top, cardBottom: card.bottom, cardH: card.height, goTop: go.top, goBottom: go.bottom, innerH: innerHeight, dockH: dock.height, scrBottom: scr.bottom };
+      })()`);
+      console.log(`      ${JSON.stringify(m)}`);
+      check('(p) スクロールなし（scrollTop 0）で結果の札と実行ボタンが画面内にある', m.scrollTop === 0 && m.cardTop >= 0 && m.goBottom <= m.innerH, JSON.stringify(m));
+      check('結果の札の高さが 150px 以下', m.cardH <= 150, `${m.cardH}px`);
+      // 設定欄をいちばん上へ・下へスクロールしても、札と実行ボタンは同じ位置に残る
+      await ev(`document.querySelector('.inspector-scroll').scrollTop = 9999; true`);
+      await sleep(200);
+      const m2 = await ev(`(() => { const go = document.querySelector('[data-r="go"]').getBoundingClientRect(); return { goBottom: go.bottom, innerH: innerHeight }; })()`);
+      check('設定欄をスクロールしても実行ボタンは画面の下端に残る', m2.goBottom <= m2.innerH && Math.abs(m2.goBottom - m.goBottom) < 14, `${m.goBottom} → ${m2.goBottom}`);
+      await shot('p-restore-scrolled');
+      await ev(`document.querySelector('.inspector-scroll').scrollTop = 0; true`);
+    });
+
+    // (q) ベクターの「?」
+    await step('q', 'ベクターの設定欄の「?」（開いた状態・端で切れない）', async () => {
+      await open({ 'assetmaker.ws': 'vector' });
+      await click('#btn-sample');
+      await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
+      const labels = await ev(`[...document.querySelectorAll('[data-ws-panel="vector"] .help')].map((b) => b.getAttribute('aria-label'))`);
+      check('「?」が 4 つ（ノイズ除去・角の鋭さ・方式・レイヤー構成）', labels.length === 4, labels.join(' / '));
+      check('旧い .hint（ノイズ除去・角の鋭さ・方式・構成）が残っていない', await ev(`document.querySelectorAll('[data-ws-panel="vector"] .hint').length === 0 && !!document.getElementById('dl-hint')`));
+      check('main.ts が書き換える #method-hint / #layering-hint に文がある', (await ev(`document.getElementById('method-hint').textContent.length > 10 && document.getElementById('layering-hint').textContent.length > 10`)));
+      // 開く（hover）
+      const r = await ev(`(() => { const b = [...document.querySelectorAll('.help')].find((x) => x.getAttribute('aria-label') === 'ノイズ除去の説明'); b.scrollIntoView({ block: 'center' }); const q = b.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2, w: q.width, h: q.height }; })()`);
+      await sleep(200);
+      const r2 = await ev(`(() => { const b = [...document.querySelectorAll('.help')].find((x) => x.getAttribute('aria-label') === 'ノイズ除去の説明'); const q = b.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; })()`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r2.x, y: r2.y });
+      await sleep(400);
+      const pop = await ev(`(() => { const p = document.getElementById('hp-speckle'); const q = p.getBoundingClientRect(); const cs = getComputedStyle(p); return { w: q.width, h: q.height, l: q.left, r: q.right, t: q.top, b: q.bottom, vis: cs.visibility, op: cs.opacity, iw: innerWidth, ih: innerHeight }; })()`);
+      console.log(`      ${JSON.stringify(pop)} / 「?」 ${r.w}×${r.h}`);
+      check('ホバーで開く・幅 240px・複数行・画面の内側に収まる', pop.vis === 'visible' && Math.abs(pop.w - 240) < 1 && pop.h > 24 && pop.l >= 0 && pop.r <= pop.iw && pop.b <= pop.ih, JSON.stringify(pop));
+      check('「?」は 16px の丸', r.w === 16 && r.h === 16);
+      await shot('q-vector-help-open');
+      // クリック（ピン留め）→ 別の所をクリックで閉じる / Esc
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+      await sleep(300);
+      check('離れると閉じる', (await ev(`getComputedStyle(document.getElementById('hp-speckle')).visibility`)) === 'hidden');
+      await mouseClick(r2.x, r2.y);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+      await sleep(300);
+      check('クリックで開いたままになる', (await ev(`getComputedStyle(document.getElementById('hp-speckle')).visibility`)) === 'visible');
+      await key('Escape', false);
+      await sleep(250);
+      check('Esc で閉じる', (await ev(`getComputedStyle(document.getElementById('hp-speckle')).visibility`)) === 'hidden');
+      // 右端の方式の「?」（設定欄の端で切れないこと）
+      await ev(`document.querySelector('details[data-sec="upscale"]').open = true; true`);
+      await sleep(200);
+      await ev(`(() => { const b = [...document.querySelectorAll('.help')].find((x) => x.getAttribute('aria-label') === '方式の説明'); b.scrollIntoView({ block: 'center' }); b.focus(); return true; })()`);
+      await sleep(400);
+      const pm = await ev(`(() => { const p = document.getElementById('method-hint'); const q = p.getBoundingClientRect(); return { vis: getComputedStyle(p).visibility, l: q.left, r: q.right, iw: innerWidth }; })()`);
+      check('フォーカスで開く・端で切れない', pm.vis === 'visible' && pm.l >= 0 && pm.r <= pm.iw, JSON.stringify(pm));
+      await shot('q-vector-help-method');
     });
   }
 
