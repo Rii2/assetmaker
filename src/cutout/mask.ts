@@ -153,22 +153,106 @@ export function refineMask(mask: Mask, o: MaskRefine): Mask {
 // ------------------------------------------------------------------------------------------
 // ブラシ
 
+/** 点 (px,py) から線分 A-B までの距離。 */
+function segDist(ax: number, ay: number, bx: number, by: number, px: number, py: number): number {
+  const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+  let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const ex = px - (ax + t * dx), ey = py - (ay + t * dy);
+  return Math.sqrt(ex * ex + ey * ey);
+}
+
+/** 線分 (ax,ay)-(bx,by) を矩形 [lx,hx]×[ly,hy] で切る（Liang–Barsky）。外なら null。 */
+function clipSegment(ax: number, ay: number, bx: number, by: number, lx: number, ly: number, hx: number, hy: number): [number, number, number, number] | null {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const edge = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  if (!edge(-dx, ax - lx) || !edge(dx, hx - ax) || !edge(-dy, ay - ly) || !edge(dy, hy - ay)) return null;
+  return [ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy];
+}
+
+/** 行 py（画素の中心の y）で、半径 R のカプセル（線分 A-B のまわり）が横にかかる範囲 [xl, xr]。かからなければ null。 */
+function capsuleRow(ax: number, ay: number, bx: number, by: number, R: number, py: number, out: [number, number]): boolean {
+  let lo = Infinity, hi = -Infinity;
+  const disc = (cx: number, cy: number) => {
+    const d = py - cy;
+    if (d >= R || d <= -R) return;
+    const hw = Math.sqrt(R * R - d * d);
+    if (cx - hw < lo) lo = cx - hw;
+    if (cx + hw > hi) hi = cx + hw;
+  };
+  disc(ax, ay);
+  const dx = bx - ax, dy = by - ay;
+  const L = Math.hypot(dx, dy);
+  if (L > 1e-9) {
+    disc(bx, by);
+    // 長方形: 0 ≤ s ≤ L, |q| ≤ R（s・q は x の 1 次式）
+    const ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
+    let xl = -Infinity, xr = Infinity, ok = true;
+    const slab = (k: number, c: number, a: number, b: number) => { // a ≤ k·x + c ≤ b
+      if (Math.abs(k) < 1e-12) { if (c < a || c > b) ok = false; return; }
+      const x1 = (a - c) / k, x2 = (b - c) / k;
+      const l = x1 < x2 ? x1 : x2, r = x1 < x2 ? x2 : x1;
+      if (l > xl) xl = l;
+      if (r < xr) xr = r;
+    };
+    slab(ux, -ax * ux + (py - ay) * uy, 0, L);
+    slab(nx, -ax * nx + (py - ay) * ny, -R, R);
+    if (ok && xl <= xr) { if (xl < lo) lo = xl; if (xr > hi) hi = xr; }
+  }
+  if (!(lo <= hi)) return false;
+  out[0] = lo; out[1] = hi;
+  return true;
+}
+
 /** 1 筆ぶんのかぶり具合（0..255）を stroke の外接矩形に描く。 */
 function strokeCoverage(s: BrushStroke, w: number, h: number): { cov: Uint8Array; x0: number; y0: number; bw: number; bh: number } | null {
-  const pts: number[] = [];
+  const raw: number[] = [];
   for (let i = 0; i + 1 < s.points.length; i += 2) {
     const x = s.points[i], y = s.points[i + 1];
-    if (Number.isFinite(x) && Number.isFinite(y)) pts.push(x, y);
+    if (Number.isFinite(x) && Number.isFinite(y)) raw.push(x, y);
   }
-  if (pts.length < 2) return null;
+  if (raw.length < 2) return null;
   const r = Math.max(0.5, Math.min(200, s.radius || 1));
   const hard = Math.max(0, Math.min(1, Number.isFinite(s.hardness) ? s.hardness : 1));
   const inner = r * hard;
   const wdt = Math.max(1, r - inner);
+  const reach = r + 0.5;
+  const soft = wdt >= 6; // 縁がなだらかな筆: 粗い格子で距離を測る。硬い筆: 行ごとの範囲で塗る
+  // 点の間引き: 間の点がすべて、残す点どうしを結ぶ線から eps 以内なら捨てる（eps は縁の幅の 1/64 = かぶり具合で 4/255 ほど）。硬い筆は間引かない
+  const eps = soft ? wdt / 64 : 0;
+  const pts: number[] = [raw[0], raw[1]];
+  if (eps > 0) {
+    const nPts = raw.length / 2;
+    let anchor = 0;
+    for (let j = 2; j < nPts; j++) {
+      const ax = raw[anchor * 2], ay = raw[anchor * 2 + 1], bx = raw[j * 2], by = raw[j * 2 + 1];
+      let bad = false;
+      for (let m = anchor + 1; m < j; m++) {
+        if (segDist(ax, ay, bx, by, raw[m * 2], raw[m * 2 + 1]) > eps) { bad = true; break; }
+      }
+      if (bad || j - anchor > 64) { anchor = j - 1; pts.push(raw[anchor * 2], raw[anchor * 2 + 1]); }
+    }
+    if (nPts > 1) pts.push(raw[(nPts - 1) * 2], raw[(nPts - 1) * 2 + 1]);
+  } else for (let i = 2; i < raw.length; i += 2) pts.push(raw[i], raw[i + 1]);
+  // 画像の範囲 ± 半径で線分を切る（座標が極端でも形は変わらない）
+  const m = reach + 2;
+  const segs: number[] = [];
+  if (pts.length === 2) { if (pts[0] > -m && pts[0] < w + m && pts[1] > -m && pts[1] < h + m) segs.push(pts[0], pts[1], pts[0], pts[1]); }
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const c = clipSegment(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], -m, -m, w + m, h + m);
+    if (c) segs.push(c[0], c[1], c[2], c[3]);
+  }
+  if (segs.length === 0) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (let i = 0; i < pts.length; i += 2) {
-    if (pts[i] < minX) minX = pts[i]; if (pts[i] > maxX) maxX = pts[i];
-    if (pts[i + 1] < minY) minY = pts[i + 1]; if (pts[i + 1] > maxY) maxY = pts[i + 1];
+  for (let i = 0; i < segs.length; i += 2) {
+    if (segs[i] < minX) minX = segs[i]; if (segs[i] > maxX) maxX = segs[i];
+    if (segs[i + 1] < minY) minY = segs[i + 1]; if (segs[i + 1] > maxY) maxY = segs[i + 1];
   }
   const pad = r + 1;
   const x0 = Math.max(0, Math.floor(minX - pad)), y0 = Math.max(0, Math.floor(minY - pad));
@@ -176,39 +260,79 @@ function strokeCoverage(s: BrushStroke, w: number, h: number): { cov: Uint8Array
   if (x1 < x0 || y1 < y0) return null;
   const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
   const cov = new Uint8Array(bw * bh);
-  const stamp = (ax: number, ay: number, bx: number, by: number) => {
-    const sx0 = Math.max(x0, Math.floor(Math.min(ax, bx) - pad)), sx1 = Math.min(x1, Math.ceil(Math.max(ax, bx) + pad));
-    const sy0 = Math.max(y0, Math.floor(Math.min(ay, by) - pad)), sy1 = Math.min(y1, Math.ceil(Math.max(ay, by) + pad));
-    const dx = bx - ax, dy = by - ay;
-    const len2 = dx * dx + dy * dy;
-    const reach = r + 0.5;
-    for (let y = sy0; y <= sy1; y++) {
-      const py = y + 0.5;
-      for (let x = sx0; x <= sx1; x++) {
-        const px = x + 0.5;
-        let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const ex = px - (ax + t * dx), ey = py - (ay + t * dy);
-        const d2 = ex * ex + ey * ey;
-        if (d2 >= reach * reach) continue;
-        let c = (reach - Math.sqrt(d2)) / wdt;
-        if (c > 1) c = 1;
-        if (hard < 1) c = c * c * (3 - 2 * c);
-        const v = Math.round(c * 255);
-        const k = (y - y0) * bw + (x - x0);
-        if (v > cov[k]) cov[k] = v;
+  const level = (d: number): number => {
+    let c = (reach - d) / wdt;
+    if (c > 1) c = 1;
+    if (hard < 1) c = c * c * (3 - 2 * c);
+    return Math.round(c * 255);
+  };
+
+  if (!soft) {
+    // 硬い筆: 各線分について、行ごとに「完全に塗る範囲」を埋め、縁の 1 画素ほどだけ距離を測る
+    const outer: [number, number] = [0, 0], innerR: [number, number] = [0, 0];
+    const R1 = reach - wdt;
+    for (let q = 0; q < segs.length; q += 4) {
+      const ax = segs[q], ay = segs[q + 1], bx = segs[q + 2], by = segs[q + 3];
+      const ya = Math.max(y0, Math.floor(Math.min(ay, by) - reach)), yb = Math.min(y1, Math.ceil(Math.max(ay, by) + reach));
+      for (let y = ya; y <= yb; y++) {
+        const py = y + 0.5;
+        if (!capsuleRow(ax, ay, bx, by, reach, py, outer)) continue;
+        const ox0 = Math.max(x0, Math.ceil(outer[0] - 0.5)), ox1 = Math.min(x1, Math.floor(outer[1] - 0.5));
+        if (ox1 < ox0) continue;
+        let ix0 = ox1 + 1, ix1 = ox1;
+        if (R1 > 0 && capsuleRow(ax, ay, bx, by, R1, py, innerR)) {
+          ix0 = Math.max(ox0, Math.ceil(innerR[0] - 0.5)); ix1 = Math.min(ox1, Math.floor(innerR[1] - 0.5));
+          if (ix1 < ix0) { ix0 = ox1 + 1; ix1 = ox1; }
+        }
+        const row = (y - y0) * bw - x0;
+        if (ix1 >= ix0) cov.fill(255, row + ix0, row + ix1 + 1);
+        for (let x = ox0; x <= ox1; x++) {
+          if (x === ix0 && ix1 >= ix0) { x = ix1; continue; }
+          const k = row + x;
+          if (cov[k] === 255) continue;
+          const d = segDist(ax, ay, bx, by, x + 0.5, py);
+          if (d >= reach) continue;
+          const v = level(d);
+          if (v > cov[k]) cov[k] = v;
+        }
       }
     }
-  };
-  if (pts.length === 2) stamp(pts[0], pts[1], pts[0], pts[1]);
-  const chunk = Math.max(8, r * 2);
-  for (let i = 0; i + 3 < pts.length; i += 2) {
-    const ax = pts[i], ay = pts[i + 1], bx = pts[i + 2], by = pts[i + 3];
-    const len = Math.hypot(bx - ax, by - ay);
-    const pieces = Math.max(1, Math.ceil(len / chunk));
-    for (let k = 0; k < pieces; k++) {
-      const t0 = k / pieces, t1 = (k + 1) / pieces;
-      stamp(ax + (bx - ax) * t0, ay + (by - ay) * t0, ax + (bx - ax) * t1, ay + (by - ay) * t1);
+    return { cov, x0, y0, bw, bh };
+  }
+
+  // なだらかな筆: 距離を粗い格子（sc 画素おき）で測り、間は補間する。sc = 1 なら全画素で測る
+  const sc = Math.max(1, Math.min(8, Math.floor(wdt / 18)));
+  const cw = Math.ceil(bw / sc) + 2, ch = Math.ceil(bh / sc) + 2;
+  const CAP = reach + 2 * sc;
+  const dist = new Float32Array(cw * ch).fill(CAP);
+  const rr = reach + sc;
+  for (let q = 0; q < segs.length; q += 4) {
+    const ax = segs[q], ay = segs[q + 1], bx = segs[q + 2], by = segs[q + 3];
+    const ja = Math.max(0, Math.floor((Math.min(ay, by) - rr - y0) / sc)), jb = Math.min(ch - 1, Math.ceil((Math.max(ay, by) + rr - y0) / sc));
+    const row: [number, number] = [0, 0];
+    for (let j = ja; j <= jb; j++) {
+      const py = y0 + j * sc + 0.5;
+      if (!capsuleRow(ax, ay, bx, by, rr, py, row)) continue;
+      const i0 = Math.max(0, Math.ceil((row[0] - 0.5 - x0) / sc)), i1 = Math.min(cw - 1, Math.floor((row[1] - 0.5 - x0) / sc));
+      for (let i = i0; i <= i1; i++) {
+        const d = segDist(ax, ay, bx, by, x0 + i * sc + 0.5, py);
+        const k = j * cw + i;
+        if (d < dist[k]) dist[k] = d;
+      }
+    }
+  }
+  for (let y = 0; y < bh; y++) {
+    const fy = y / sc, j = Math.floor(fy), ty = fy - j;
+    for (let x = 0; x < bw; x++) {
+      let d: number;
+      if (sc === 1) d = dist[y * cw + x];
+      else {
+        const fx = x / sc, i = Math.floor(fx), tx = fx - i;
+        const k = j * cw + i;
+        d = (dist[k] * (1 - tx) + dist[k + 1] * tx) * (1 - ty) + (dist[k + cw] * (1 - tx) + dist[k + cw + 1] * tx) * ty;
+      }
+      if (d >= reach) continue;
+      cov[y * bw + x] = level(d);
     }
   }
   return { cov, x0, y0, bw, bh };
@@ -218,7 +342,8 @@ function strokeCoverage(s: BrushStroke, w: number, h: number): { cov: Uint8Array
 export function applyStrokes(mask: Mask, strokes: BrushStroke[], limit?: Mask): Mask {
   const { width: w, height: h } = mask;
   const data = new Uint8Array(mask.data);
-  const lim = limit && limit.width === w && limit.height === h ? limit.data : null;
+  if (limit && (limit.width !== w || limit.height !== h)) throw new RangeError(`limit の大きさがマスクと合いません（${limit.width}×${limit.height} と ${w}×${h}）`);
+  const lim = limit ? limit.data : null;
   for (const s of strokes) {
     const c = strokeCoverage(s, w, h);
     if (!c) continue;
@@ -414,11 +539,66 @@ export function compose(img: RGBAImage, mask: Mask, o: { defringe?: boolean; bac
         const bgf = new Uint8ClampedArray(sd);
         const bgKnown = new Uint8Array(n);
         if (!bgc && nRemoved > 0) { for (let i = 0; i < n; i++) bgKnown[i] = removed[i]; spreadColors(bgf, bgKnown, w, h, 10); }
+        // 色を直してよい画素 = 背景が混ざっている画素だけ。
+        //   第 1 層: 元の絵で背景（切り口で消えた画素）に隣り合う縁の画素、と元から半透明の画素。
+        //   次の層: 前の層の画素が「背景寄りの色（背景と内側の色を結ぶ線の背景側）」のときだけ、その隣へ reach 画素まで広げる
+        //   （マスクを広げて戻った背景の帯を直すため）。内側の細部は、間に内側の色の画素があるので届かない。
+        const fix = new Uint8Array(n);
+        const cand = (i: number): boolean => na[i] >= ALPHA_EMPTY && (edge[i] === 1 || (near !== null && near[i] === 1));
+        const adjRemoved = (i: number): boolean => {
+          if (nRemoved === 0) return false;
+          const x = i % w, y = (i - x) / w;
+          for (let dy = -1; dy <= 1; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= h) continue;
+            for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w && removed[yy * w + xx]) return true; }
+          }
+          return false;
+        };
+        for (let i = 0; i < n; i++) if (cand(i) && (sd[i * 4 + 3] < SOLID || adjRemoved(i))) fix[i] = 1;
+        const bgOf = (i: number): [number, number, number] | null => {
+          if (bgc) return bgc;
+          if (bgKnown[i]) return [bgf[i * 4], bgf[i * 4 + 1], bgf[i * 4 + 2]];
+          return null;
+        };
+        const explained = (i: number): boolean => {
+          const b = bgOf(i);
+          if (!b || !fgKnown[i]) return false;
+          const p = i * 4;
+          const vr = fg[p] - b[0], vg = fg[p + 1] - b[1], vb = fg[p + 2] - b[2];
+          const len2 = vr * vr + vg * vg + vb * vb;
+          const cr = sd[p] - b[0], cg = sd[p + 1] - b[1], cb = sd[p + 2] - b[2];
+          if (len2 <= 900) return true;
+          const t = (cr * vr + cg * vg + cb * vb) / len2;
+          if (t >= 0.15) return false;
+          const tc = Math.max(0, t);
+          return Math.hypot(cr - tc * vr, cg - tc * vg, cb - tc * vb) < ON_LINE;
+        };
+        let frontier: number[] = [];
+        for (let i = 0; i < n; i++) if (fix[i]) frontier.push(i);
+        for (let layer = 1; layer < reach && frontier.length > 0; layer++) {
+          const nextF: number[] = [];
+          for (const i of frontier) {
+            if (!explained(i)) continue;
+            const x = i % w, y = (i - x) / w;
+            for (let dy = -1; dy <= 1; dy++) {
+              const yy = y + dy;
+              if (yy < 0 || yy >= h) continue;
+              for (let dx = -1; dx <= 1; dx++) {
+                const xx = x + dx;
+                if (xx < 0 || xx >= w) continue;
+                const j = yy * w + xx;
+                if (!fix[j] && cand(j)) { fix[j] = 1; nextF.push(j); }
+              }
+            }
+          }
+          frontier = nextF;
+        }
         for (let i = 0; i < n; i++) {
           const a8 = na[i];
           if (a8 < ALPHA_EMPTY) continue;
           const partial = edge[i] === 1; // 切り口でアルファが下がった半透明の画素
-          if (!partial && !(near && near[i])) continue;
+          if (!fix[i]) continue;
           if (!fgKnown[i]) continue;
           const p = i * 4;
           const fr = fg[p], fgg = fg[p + 1], fb = fg[p + 2];

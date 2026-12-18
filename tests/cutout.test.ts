@@ -103,6 +103,13 @@ const discImg = make(SZ, SZ, (x, y) => {
   check('keyMask pick: contiguous=false は円を消す', maskAt(encl2.mask, 140, 100) === 0 && maskAt(encl2.mask, 2, 2) === 255 && encl2.removed > 0.1);
   const two = keyMask(src, { colors: [{ r: 255, g: 255, b: 255 }, { r: 30, g: 90, b: 200 }], tolerance: 12, contiguous: false });
   check('keyMask pick: 2 色', maskAt(two.mask, 2, 2) === 0 && maskAt(two.mask, 140, 100) === 0 && two.removed > 0.95 && /2 色/.test(two.note), two.note);
+  {
+    const pal: [number, number, number][] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255]];
+    const bands = make(60, 12, (x) => [...pal[Math.floor(x / 10)], 255]);
+    const k4 = keyMask(bands, { colors: pal.slice(0, 4).map(([r, g, b]) => ({ r, g, b })), tolerance: 12, contiguous: false });
+    const k6 = keyMask(bands, { colors: pal.map(([r, g, b]) => ({ r, g, b })), tolerance: 12, contiguous: false });
+    check('keyMask pick: 色は先頭 4 色まで（5 色目以降は使わない・note に書く）', maskAt(k6.mask, 5, 5) === 0 && maskAt(k6.mask, 35, 5) === 0 && maskAt(k6.mask, 45, 5) === 255 && maskAt(k6.mask, 55, 5) === 255 && k6.note.endsWith('（5 色目以降は使いません）') && !k4.note.includes('5 色目'), `${k6.note} / ${maskAt(k6.mask, 45, 5)},${maskAt(k6.mask, 55, 5)}`);
+  }
   check('keyMask pick: 色が 0 個', keyMask(src, { colors: [], tolerance: 12, contiguous: true }).removed === 0);
 
   // 元から透明な所は 0 のまま・不透明にしない
@@ -262,6 +269,62 @@ const discMask = mk(SZ, SZ, (x, y) => Math.round(discCov(x, y, 100, 100, 70) * 2
   const tr = make(20, 20, (x) => [10, 20, 30, x < 10 ? 0 : 255]);
   const ct = compose(tr, mk(20, 20, () => 255), { defringe: true });
   check('compose: 元から透明な所は透明のまま', ct.data.every((v, i) => i % 4 !== 3 || (i / 4 | 0) % 20 >= 10 || v === 0) && px(ct, 15, 5)[3] === 255);
+  // 内側の細部を潰さない（フリンジ除去は背景が混ざった画素だけ直す）
+  for (const [nm, hl, baseC] of [['灰 90', [90, 90, 90, 255], [40, 40, 40, 255]], ['灰 150', [150, 150, 150, 255], [40, 40, 40, 255]], ['淡いピンクの線', [235, 150, 150, 255], [200, 20, 20, 255]], ['暗い髪の縁取り 200', [200, 200, 200, 255], [20, 20, 20, 255]]] as [string, number[], number[]][]) {
+    const WHT = [255, 255, 255, 255];
+    const fi = make(60, 60, (x, y) => { if (!(x >= 15 && x < 45 && y >= 15 && y < 45)) return WHT; return x === 16 ? hl : baseC; });
+    const fk = keyMask(fi, { colors: 'border', tolerance: 12, contiguous: true });
+    for (const feather of [1, 2]) {
+      const fm = refineMask(fk.mask, { shift: 0, feather, defringe: true });
+      const fo = compose(fi, fm, { defringe: true });
+      const kept = [0, 1, 2].every((c) => Math.abs(px(fo, 16, 30)[c] - hl[c]) <= 8);
+      let changedInside = 0;
+      for (let y = 16; y < 44; y++) for (let x = 16; x < 44; x++) { // 切り口の 1 画素目（縁）より内側
+        const a = px(fi, x, y), b = px(fo, x, y);
+        if (a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2]) changedInside++;
+      }
+      check(`compose defringe: 切り口の内側の細部の色を変えない（${nm}・feather ${feather}）`, kept && changedInside === 0, `line=${px(fo, 16, 30)} changed=${changedInside}`);
+    }
+  }
+  // 筆の見た目: 力ずくの距離計算（元の規則・点を間引かない）との最大の差
+  {
+    const W = 160;
+    const brute = (st: BrushStroke) => {
+      const cov = new Uint8Array(W * W);
+      const r = Math.max(0.5, Math.min(200, st.radius)), inner = r * st.hardness, wdt = Math.max(1, r - inner), reach = r + 0.5;
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        let best = Infinity;
+        const P = st.points;
+        for (let i = 0; i + 1 < P.length; i += 2) {
+          const ax = P[i], ay = P[i + 1], bx = i + 3 < P.length ? P[i + 2] : ax, by = i + 3 < P.length ? P[i + 3] : ay;
+          const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+          let t = l2 > 0 ? ((x + 0.5 - ax) * dx + (y + 0.5 - ay) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
+          best = Math.min(best, Math.hypot(x + 0.5 - ax - t * dx, y + 0.5 - ay - t * dy));
+        }
+        if (best >= reach) continue;
+        let c = Math.min(1, (reach - best) / wdt);
+        if (st.hardness < 1) c = c * c * (3 - 2 * c);
+        cov[y * W + x] = Math.round(c * 255);
+      }
+      return cov;
+    };
+    const pathPts = (n: number, ox: number, oy: number, rad: number) => { const p: number[] = []; for (let i = 0; i < n; i++) { const t = i / (n - 1); p.push(ox + t * 90 + Math.sin(t * 9) * rad, oy + Math.cos(t * 7) * rad + t * 20); } return p; };
+    for (const [hd, rad] of [[1, 6], [0.5, 12], [0, 20], [0.8, 3]] as [number, number][]) {
+      const st: BrushStroke = { mode: 'erase', radius: rad, hardness: hd, points: pathPts(120, 30, 60, 25) };
+      const got = applyStrokes(mk(W, W, () => 255), [st]);
+      const want = brute(st);
+      let maxd = 0; for (let i = 0; i < want.length; i++) maxd = Math.max(maxd, Math.abs((255 - got.data[i]) - want[i]));
+      check(`筆: 半径 ${rad}・硬さ ${hd} の結果が力ずくの計算と 8 以内（間引き・粗い計算をしても見た目が変わらない）`, maxd <= 8, `最大の差 ${maxd}`);
+    }
+    // 画像の外へ大きくはみ出す筆も同じ結果（座標を切り詰めて形を変えていない）
+    const far: BrushStroke = { mode: 'erase', radius: 12, hardness: 0.5, points: [-1e6, 80, 1e6, 90, 80, -1e5, 70, 1e5] };
+    const gf = applyStrokes(mk(W, W, () => 255), [far]);
+    const wf = brute(far);
+    let md = 0; for (let i = 0; i < wf.length; i++) md = Math.max(md, Math.abs((255 - gf.data[i]) - wf[i]));
+    check('筆: 座標が極端に大きくても形が変わらない', md <= 8, `最大の差 ${md}`);
+  }
+  let thrownLim = false; try { applyStrokes(mk(20, 20, () => 255), [{ mode: 'restore', radius: 3, hardness: 1, points: [5, 5] }], mk(10, 10, () => 255)); } catch (e) { thrownLim = e instanceof RangeError; }
+  check('applyStrokes: 大きさが違う limit は RangeError（黙って無視しない）', thrownLim);
   const c0 = compose({ data: new Uint8ClampedArray(0), width: 0, height: 0 }, { data: new Uint8Array(0), width: 0, height: 0 }, { defringe: true });
   const c1 = compose(solid(1, 1, [9, 8, 7, 255]), mk(1, 1, () => 0), { defringe: true });
   const c2 = compose(solid(1, 1, [9, 8, 7, 255]), mk(1, 1, () => 255), { defringe: true });
@@ -388,7 +451,7 @@ function lineImg(): RGBAImage {
 const grayPng = await sharp(Buffer.from([0, 255, 128, 255, 0, 64]), { raw: { width: 3, height: 2, channels: 1 } }).toColourspace('b-w').png().toBuffer();
 {
   const realFetch = globalThis.fetch;
-  type Plan = { post?: { status: number; body: unknown }; states?: string[]; result?: { status: number; body?: unknown; info?: string | null }; };
+  type Plan = { postDelay?: number; post?: { status: number; body: unknown }; states?: string[]; result?: { status: number; body?: unknown; info?: string | null }; };
   let log: string[] = [];
   let plan: Plan = {};
   let posted: FormData | null = null;
@@ -400,6 +463,7 @@ const grayPng = await sharp(Buffer.from([0, 255, 128, 255, 0, 64]), { raw: { wid
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     if (method === 'POST' && u.endsWith('/api/matte')) {
       posted = init!.body as FormData;
+      if (plan.postDelay) await new Promise((res) => setTimeout(res, plan.postDelay));
       const p = plan.post ?? { status: 202, body: { job_id: 'j1', state: 'queued' } };
       return json(p.status, p.body);
     }
@@ -463,6 +527,18 @@ const grayPng = await sharp(Buffer.from([0, 255, 128, 255, 0, 64]), { raw: { wid
     check('matte: 中止で cancelled', (await codeOf(pend)) === 'cancelled');
     await new Promise((res) => setTimeout(res, 20));
     check('matte: ジョブができたあとの中止は DELETE を送る', log.some((l) => l.startsWith('DELETE ') && l.endsWith('/api/jobs/j1')), log.slice(-3).join(' | '));
+    // 中止: POST の応答（job_id）が来る前 → すぐ cancelled・応答が来たら DELETE を必ず送る
+    plan = { postDelay: 60 }; log = [];
+    const acP = new AbortController();
+    const t0p = Date.now();
+    const pendP = matte(new Blob([grayPng]), { baseUrl: BASE, signal: acP.signal, retryDelayMs: 1, waitSeconds: 0 });
+    setTimeout(() => acP.abort(), 15);
+    const codeP = await codeOf(pendP);
+    const quick = Date.now() - t0p < 50;
+    await new Promise((res) => setTimeout(res, 120));
+    check('matte: POST の応答前の中止は、すぐ cancelled（呼び出し側を待たせない）', codeP === 'cancelled' && quick, `${codeP} ${Date.now() - t0p}ms`);
+    check('matte: POST の応答前の中止でも、応答が来たら job に DELETE を送る', log.some((l) => l.startsWith('DELETE ') && l.endsWith('/api/jobs/j1')) && !log.some((l) => l.includes('/api/jobs/j1?')), log.join(' | '));
+    plan = {};
     log = [];
     const ac2 = new AbortController(); ac2.abort();
     check('matte: 最初から中止済みなら何も送らない', (await codeOf(matte(new Blob([grayPng]), { baseUrl: BASE, signal: ac2.signal }))) === 'cancelled' && log.length === 0);
@@ -494,6 +570,11 @@ const grayPng = await sharp(Buffer.from([0, 255, 128, 255, 0, 64]), { raw: { wid
     };
     const r3 = await createMatteFn({ baseUrl: BASE }, sharpCodec)(solid(3, 2, [9, 9, 9, 255]));
     check('createMatteFn: 結果の PNG（8bit グレー）を Mask に戻す', Array.from(r3.mask.data).join() === '0,255,128,255,0,64', Array.from(r3.mask.data).join());
+    // 壊れた結果の PNG（codec が英語の例外を投げる）→ 日本語の 1 行の engine_failed
+    const badCodec: MatteCodec = { encode: codec.encode, async decodeMask() { throw new Error('Input buffer contains unsupported image format'); } };
+    plan = {}; log = [];
+    const badErr = await createMatteFn({ baseUrl: BASE }, badCodec)(solid(3, 2, [1, 2, 3, 255])).catch((e: unknown) => e);
+    check('createMatteFn: 結果の PNG が壊れていたら日本語の文（engine_failed）', badErr instanceof CutoutError && badErr.code === 'engine_failed' && badErr.message === '切り抜きの結果を読めませんでした', badErr instanceof Error ? `${(badErr as CutoutError).code} ${badErr.message}` : String(badErr));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -524,6 +605,13 @@ if (existsSync(LEA)) {
   const cp2 = timeIt(() => compose(lea, refined, { defringe: true }));
   const stroke: BrushStroke = { mode: 'erase', radius: 30, hardness: 0.5, points: Array.from({ length: 100 }, (_, i) => (i % 2 ? 600 + Math.sin(i / 6) * 80 : 400 + i * 6)) };
   const st = timeIt(() => applyStrokes(k.r.mask, [stroke]), 10);
+  const wavy = (n: number, amp: number): number[] => Array.from({ length: n * 2 }, (_, i) => { const j = i >> 1; return i % 2 ? 650 + Math.cos(j / (n / 17)) * amp : 650 + Math.sin(j / (n / 11)) * amp + (j - n / 2) * (300 / n); });
+  const bigStroke = timeIt(() => applyStrokes(k.r.mask, [{ mode: 'erase', radius: 200, hardness: 0.5, points: wavy(1000, 450) }]), 3);
+  const smallStroke = timeIt(() => applyStrokes(k.r.mask, [{ mode: 'erase', radius: 30, hardness: 0.5, points: wavy(3000, 450) }]), 3);
+  const hardStroke = timeIt(() => applyStrokes(k.r.mask, [{ mode: 'erase', radius: 200, hardness: 1, points: wavy(1000, 450) }]), 3);
+  const farStroke = timeIt(() => applyStrokes(k.r.mask, [{ mode: 'erase', radius: 100, hardness: 0.5, points: [-1e9, 100, 1e9, 1200, 650, -1e9, 600, 1e9] }]), 1);
+  console.log(`# 長い筆 1300x1300: 半径 200・1000 点 ${bigStroke.ms.toFixed(0)}ms / 半径 30・3000 点 ${smallStroke.ms.toFixed(0)}ms / 半径 200・硬さ 1・1000 点 ${hardStroke.ms.toFixed(0)}ms / 極端な座標 ${farStroke.ms.toFixed(0)}ms`);
+  check('速さ: 長い筆（半径 200・1000 点 150ms・半径 30・3000 点 50ms が目安・2 倍以内）', bigStroke.ms < 300 && smallStroke.ms < 100 && hardStroke.ms < 300 && farStroke.ms < 300, `${bigStroke.ms.toFixed(0)} / ${smallStroke.ms.toFixed(0)} / ${hardStroke.ms.toFixed(0)} / ${farStroke.ms.toFixed(0)}`);
   const la = timeIt(() => extractLineArt(lea, LA()), 2);
   const lb = timeIt(() => extractLineArt(lea, LA({ source: 'both', closeGaps: 3, thickness: 1 })), 2);
   console.log(`# 1300x1300 keyMask ${Math.round(k.ms)}ms / refineMask ${Math.round(Math.max(rf.ms, rs.ms))}ms / compose ${Math.round(cp2.ms)}ms / 1 筆 ${st.ms.toFixed(1)}ms / extractLineArt(inner) ${Math.round(la.ms)}ms / (both+closeGaps+thickness) ${Math.round(lb.ms)}ms`);
