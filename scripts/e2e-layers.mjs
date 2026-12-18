@@ -247,6 +247,12 @@ const pixels = (id, points) => ev(`(async () => { const img = document.getElemen
 const hash = (id) => ev(`(async () => { const img = document.getElementById(${JSON.stringify(id)}); if (!img.getAttribute('src')) return 'none'; const bm = await createImageBitmap(await (await fetch(img.src)).blob());
   const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bm, 0, 0); const d = x.getImageData(0, 0, bm.width, bm.height).data;
   let h = 0, a = 0; for (let i = 0; i < d.length; i++) { h = (h * 31 + d[i]) >>> 0; a += d[i]; } return bm.width + 'x' + bm.height + ':' + h + ':' + a; })()`);
+/** 中央のプレビューが出るまで最大 ms 待つ（中央への反映は PNG 化を挟むので、札や文字が出た直後には間に合わないことがある）。出た・出ないと待った ms を返す。 */
+async function pvWait(ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (await pvShown()) return { ok: true, ms: Date.now() - t0 }; await sleep(10); }
+  return { ok: false, ms };
+}
 const vzCount = () => ev(`window.__vz`);
 const vecSrc = () => ev(`document.getElementById('img-vec').getAttribute('src')`);
 
@@ -508,7 +514,9 @@ async function main() {
       await waitFor(`!document.querySelector('#layers-panel [data-r="fid"]').hidden`, 180000, '忠実度の札');
       const f = await text('#layers-panel [data-r="fid"]');
       check('忠実度の札（良好・注意）', /良好|注意/.test(f), f);
-      check('プレビュー（加工前・加工後）が出る', await pvShown());
+      const pw = await pvWait();
+      console.log(`      [測定] 忠実度の札が出てから中央にプレビューが出るまで ${pw.ms} ms`);
+      check('プレビュー（加工前・加工後）が出る（最大 10 秒待つ）', pw.ok, `${pw.ms} ms`);
       await shot('h-ai-preview');
       await applyNow(240000);
       check('適用できた・忠実度の行', /1 枚に適用/.test(await text('#layers-panel [data-r="card-title"]')) && /忠実度/.test((await text('#layers-panel [data-r="card-meta"]')) ?? ''), await text('#layers-panel [data-r="card-meta"]'));
@@ -846,7 +854,7 @@ async function main() {
     await focusList();
     await press('KeyZ', { ctrl: true });
     await waitFor(`!document.getElementById('view-mode').parentElement.hidden`, 20000, 'Ctrl+Z でプレビューが戻る');
-    check('Ctrl+Z のあと: 結果の札が消えてプレビューが戻る', !(await cardShown()) && (await pvShown()));
+    check('Ctrl+Z のあと: 結果の札が消えてプレビューが戻る', !(await cardShown()) && (await pvWait()).ok);
   });
 
   console.log('\n==== 結果 ====');
