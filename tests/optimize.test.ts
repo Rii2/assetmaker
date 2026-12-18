@@ -473,7 +473,7 @@ for (const r of REAL) {
     const red = (id: 'light' | 'standard' | 'strong') => 1 - res[id].nodes / before.nodes;
     check(`${tag}: 入力を書き換えない`, same(snap, snapshot(v)));
     check(`${tag}: 標準 — 見た目を守る（changed < 1%・mean < 1.5・警告なし）`, res.standard.diff.changed < 0.01 && res.standard.diff.mean < DIFF_WARN.mean && res.standard.diff.warn === null, `changed=${(res.standard.diff.changed * 100).toFixed(2)}% mean=${res.standard.diff.mean.toFixed(3)}`);
-    check(`${tag}: 標準 — 節点が減る（目安 −25% には届かない。ここでは −${layering === 'stacked' ? 15 : 12}% 以上を確かめる）`, red('standard') >= (layering === 'stacked' ? 0.15 : 0.12), `${(red('standard') * 100).toFixed(1)}%`);
+    check(`${tag}: 標準 — 節点が減る（目安 −25% には届かない。ここでは −${layering === 'stacked' ? 10 : 7}% 以上を確かめる。小さな図形を丸めない上限の引き換えで 15/12 から下げた）`, red('standard') >= (layering === 'stacked' ? 0.10 : 0.07), `${(red('standard') * 100).toFixed(1)}%`);
     check(`${tag}: 弱 — ほぼ見た目が変わらない（changed < 0.1%）`, res.light.diff.changed < 0.001 && red('light') > 0.01, `changed=${(res.light.diff.changed * 100).toFixed(3)}% 節点 −${(red('light') * 100).toFixed(1)}%`);
     check(`${tag}: 強 — 標準より節点が減る・changed < 3%`, red('strong') > red('standard') && res.strong.diff.changed < 0.03, `節点 −${(red('strong') * 100).toFixed(1)}% changed=${(res.strong.diff.changed * 100).toFixed(2)}%`);
     for (const id of ['light', 'standard', 'strong'] as const) {
@@ -569,6 +569,94 @@ for (const l of stats) console.log('  ' + l);
   check('diffVectors: maxSide で小さく描く（3000×3000 でも速い）', db.changed === 0 && performance.now() - t0 < 3000, `${(performance.now() - t0).toFixed(0)}ms`);
   const dz = await diffVectors(vec([], 0, 0), vec([], 0, 0), renderSharp);
   check('diffVectors: 0×0 でも落ちない', dz.changed === 0 && dz.warn === null);
+}
+
+// ===== 15. 独立レビューでの追加 ============================================================================
+{
+  // 1. 空の path の図形が 2 つ以上 × dedupe・repair の全部の組み合わせで例外 0
+  const empties = vec([shape([1, 1, 1], []), shape([1, 1, 1], []), shape([1, 1, 1], [CMD_M, 1, 1]), shape([1, 1, 1], [CMD_M, 2, 2]), shape([1, 1, 1], [CMD_Z]), shape([1, 1, 1], [CMD_Z]), shape([2, 2, 2], rect(0, 0, 9, 9))], 10, 10);
+  let threw = 0;
+  for (const dedupe of [false, true]) for (const repair of [false, true]) for (const mergeSameColor of [false, true]) for (const minArea of [0, 5]) {
+    try { const w = opt(empties, { dedupe, repair, mergeSameColor, minArea }).vector; if (!allFinite(w) || w.shapes.length < 1) threw++; } catch { threw++; }
+  }
+  check('空の path の図形が複数あっても例外が出ない（dedupe・repair・mergeSameColor・minArea の全組み合わせ）', threw === 0, `不良 ${threw}`);
+  let st2 = 7;
+  const rnd2 = () => { st2 ^= st2 << 13; st2 >>>= 0; st2 ^= st2 >>> 17; st2 ^= st2 << 5; st2 >>>= 0; return st2 / 4294967296; };
+  let thrown = 0;
+  for (let it = 0; it < 300; it++) {
+    const shapes: VectorShape[] = [];
+    for (let i = 0; i < 1 + Math.floor(rnd2() * 8); i++) {
+      const k = rnd2();
+      const path = k < 0.2 ? [] : k < 0.3 ? [CMD_M, 1, 1] : k < 0.4 ? [CMD_Z] : k < 0.5 ? [CMD_M, 0, 0, CMD_L, NaN, 1, CMD_Z] : k < 0.6 ? [CMD_M, 0, 0, CMD_L, 5, 0, CMD_L, 10, 0, CMD_Z] : rect(rnd2() * 5, 0, 5 + rnd2() * 5, 6);
+      shapes.push(shape([Math.floor(rnd2() * 2), 0, 0], path));
+    }
+    const o: OptimizeOptions = { simplify: rnd2(), smooth: rnd2(), cornerAngle: 90 + rnd2() * 85, minArea: rnd2() < 0.5 ? 0 : 20, precision: 2, dedupe: rnd2() < 0.5, mergeSameColor: rnd2() < 0.5, straighten: rnd2() < 0.5, repair: rnd2() < 0.5 };
+    try { optimizeVector(vec(shapes, 20, 20), o); } catch { thrown++; }
+  }
+  check('壊れた・空の path 入りの乱数入力 300 件（各スイッチの全組み合わせ）で例外 0', thrown === 0, `例外 ${thrown}`);
+
+  // 2. 一直線上の C で出来た正方形: simplify の有無に関わらず L になる・数が実際と合う
+  const cs = (x0: number, y0: number, x1: number, y1: number): number[] => [CMD_C, x0 + (x1 - x0) / 3, y0 + (y1 - y0) / 3, x0 + (2 * (x1 - x0)) / 3, y0 + (2 * (y1 - y0)) / 3, x1, y1];
+  const sqC = vec([shape([5, 5, 5], [CMD_M, 0, 0, ...cs(0, 0, 40, 0), ...cs(40, 0, 40, 40), ...cs(40, 40, 0, 40), ...cs(0, 40, 0, 0), CMD_Z])], 40, 40);
+  const kinds = (w: VectorImage) => { let L = 0, C = 0; walkPath(w.shapes[0].path, { M() {}, L() { L++; }, C() { C++; }, Z() {} }); return [L, C]; };
+  for (const simplify of [0, 0.5]) {
+    const r = opt(sqC, { ...NONE, straighten: true, simplify, smooth: 0 });
+    const [l, c] = kinds(r.vector);
+    check(`straighten: 一直線上の C の正方形は simplify ${simplify} でも L 4 本・数が実際と合う`, l === 4 && c === 0 && r.removed.straightened === 4, `L=${l} C=${c} straightened=${r.removed.straightened}`);
+  }
+
+  // 3. repaired の二重の数え
+  const nanOne = vec([shape([1, 1, 1], [CMD_M, 0, 0, CMD_L, NaN, 0, CMD_L, 5, 5, CMD_Z]), shape([2, 2, 2], rect(0, 0, 9, 9))], 10, 10);
+  check('repaired: NaN の輪を持つ図形 1 つで 1', opt(nanOne, { ...NONE, repair: true }).removed.repaired === 1, `${opt(nanOne, { ...NONE, repair: true }).removed.repaired}`);
+
+  // 4. diffVectors の警告の文
+  const P1 = vec([shape([100, 100, 100], rect(0, 0, 100, 100))], 100, 100), P2 = vec([shape([110, 100, 100], rect(0, 0, 100, 100))], 100, 100);
+  const dm = await diffVectors(P1, P2, renderSharp);
+  check('diffVectors: mean だけがしきい値を超えたら「色合いが変わっています（差 x.x）」', dm.changed === 0 && dm.mean > DIFF_WARN.mean && dm.warn === `色合いが変わっています（差 ${dm.mean.toFixed(1)}）`, `${dm.warn}`);
+}
+
+
+// ---- 16. 小さな図形（ドット絵・網点）を丸めない -------------------------------------------------------
+{
+  const dotImg = (kind: 'square' | 'circle' | 'tri', d: number): RGBAImage => {
+    const n = 8, p = d * 2.5, W = Math.ceil(p * n + p);
+    const data = new Uint8ClampedArray(W * W * 4).fill(255);
+    for (let gy = 0; gy < n; gy++) for (let gx = 0; gx < n; gx++) {
+      const x0 = Math.round(p / 2 + gx * p), y0 = Math.round(p / 2 + gy * p);
+      for (let y = y0; y < y0 + d; y++) for (let x = x0; x < x0 + d; x++) {
+        const u = (x - x0 + 0.5) / d, v = (y - y0 + 0.5) / d;
+        const ins = kind === 'square' ? true : kind === 'circle' ? (u - 0.5) ** 2 + (v - 0.5) ** 2 <= 0.25 : v >= Math.abs(u - 0.5) * 2;
+        if (ins) { const o = (y * W + x) * 4; data[o] = data[o + 1] = data[o + 2] = 30; }
+      }
+    }
+    return { data, width: W, height: W };
+  };
+  const bboxOf = (path: Float32Array) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    walkPath(path, { M(x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, L(x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, C(_a, _b, _c, _d, x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, Z() {} });
+    return [x0, y0, x1, y1];
+  };
+  for (const layering of ['stacked', 'cutouts'] as const) for (const kind of ['square', 'circle', 'tri'] as const) for (const d of [4, 6, 8]) {
+    const img = dotImg(kind, d);
+    const { vector: v } = vectorize(img, img.width, img.height, { ...DEFAULT_OPTIONS, layering });
+    for (const [id, limit] of [['standard', 1], ['strong', 2]] as const) {
+      const { vector: w } = optimizeVector(v, OPTIMIZE_PRESETS[id]);
+      const df = await diffVectors(v, w, renderSharp);
+      check(`小図形 ${kind}${d}px ${layering} ${id}: changed < ${limit}%`, df.changed * 100 < limit, `${(df.changed * 100).toFixed(2)}%`);
+      if (kind === 'square') {
+        // 四角の角が残る: 各暗い図形の外接矩形の 4 隅に、最適化後も節点がある
+        const dark = w.shapes.filter(sh => sh.r < 100);
+        let ok = dark.length > 0;
+        for (const sh of dark) {
+          const [x0, y0, x1, y1] = bboxOf(sh.path);
+          const pts: [number, number][] = [];
+          walkPath(sh.path, { M(x, y) { pts.push([x, y]); }, L(x, y) { pts.push([x, y]); }, C(_a, _b, _c, _d, x, y) { pts.push([x, y]); }, Z() {} });
+          for (const [cx, cy] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) if (!pts.some(([x, y]) => Math.hypot(x - cx, y - cy) <= 0.5)) ok = false;
+        }
+        check(`小図形 square${d}px ${layering} ${id}: 四角の角の節点が残る`, ok);
+      }
+    }
+  }
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');

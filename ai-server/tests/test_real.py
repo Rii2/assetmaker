@@ -168,5 +168,36 @@ def test_real_matte_portrait_keeps_position_and_size(real):
     assert a[:400].max() < 25 and a[1200:].max() < 25                    # 余白の所は 0
     assert a[800 - 10:800 + 10, 400 - 10:400 + 10].min() > 230          # 被写体の位置が合う
     ys, xs = np.nonzero(a > 127)
-    assert abs((ys.min() + ys.max()) / 2 - 800) < 120 and abs((xs.min() + xs.max()) / 2 - 400) < 60
     print(f"\n[real] portrait 800x1600 {sec:.2f}s fg_bbox=({xs.min()},{ys.min()})-({xs.max()},{ys.max()})")
+
+
+def _centroid(a):
+    import numpy as np
+    w = a.astype(np.float64) / 255.0
+    ys, xs = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+    return (w * xs).sum() / w.sum(), (w * ys).sum() / w.sum()
+
+
+def test_real_matte_position_matches_placement_within_2px(real):
+    """既知の絵（白地 320×320）を、広い白地のキャンバスの任意の場所に置く。マスクの重心は「正方形のときの重心 + 置いた位置」と 2 画素以内で合う。"""
+    import numpy as np
+    cfg, c = real
+    _real_available(c)
+    bear = Image.open(FIXTURE_W).convert("RGB").resize((320, 320), Image.Resampling.LANCZOS)
+    b = io.BytesIO()
+    bear.save(b, "PNG")
+    res, _, _ = _matte(c, b.getvalue())
+    ref = np.asarray(Image.open(io.BytesIO(res.content)))
+    assert ref.shape == (320, 320)
+    rx, ry = _centroid(ref)
+    for size, (ox, oy) in (((700, 420), (130, 60)), ((321, 700), (1, 333)), ((420, 700), (50, 0)), ((700, 700), (380, 380))):
+        canvas = Image.new("RGB", size, (255, 255, 255))
+        canvas.paste(bear, (ox, oy))
+        b = io.BytesIO()
+        canvas.save(b, "PNG")
+        res, _, _ = _matte(c, b.getvalue())
+        a = np.asarray(Image.open(io.BytesIO(res.content)))
+        assert a.shape == (size[1], size[0])
+        cx, cy = _centroid(a)
+        print(f"\n[real] place {size} at {(ox, oy)}: d=({cx - ox - rx:+.2f},{cy - oy - ry:+.2f})")
+        assert abs(cx - ox - rx) <= 2.0 and abs(cy - oy - ry) <= 2.0, (size, ox, oy, cx - ox - rx, cy - oy - ry)

@@ -56,6 +56,6 @@ export async function diffVectors(a: VectorImage, b: VectorImage, render: Render
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) { p99 = v; break; } }
   }
   const frac = n ? changed / n : 0;
-  const warn = mean > DIFF_WARN.mean || frac > DIFF_WARN.changed ? `形が変わっています（${(frac * 100).toFixed(1)}%）` : null;
+  const warn = frac > DIFF_WARN.changed ? `形が変わっています（${(frac * 100).toFixed(1)}%）` : mean > DIFF_WARN.mean ? `色合いが変わっています（差 ${mean.toFixed(1)}）` : null;
   return { mean, p99, changed: frac, warn };
 }

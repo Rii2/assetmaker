@@ -754,7 +754,7 @@ async function main() {
     });
 
     if (normal) {
-      // ---- 枠（契約 p345 §6）: タブ 7 つ・Alt+1〜7・タブの列だけ横スクロール・切り抜きの欄が空でも崩れない ----------------------
+      // ---- 枠（契約 p345 §6）: タブ 7 つ・Alt+1〜7・タブの列だけ横スクロール・切り抜きの欄が画像の有無で崩れない ----------------------
       const WS7 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export'];
       const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const cs = getComputedStyle(tl);
         const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
@@ -768,6 +768,9 @@ async function main() {
         const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
         check('タブが 7 つ・01〜07・切り抜きが 3 番目', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し', tabs);
         check('?e2e=1 が無ければ試験用の口は出ない', (await ev(`typeof window.__am`)) === 'undefined');
+        // 画像が無いとき: 切り抜きの欄は空（:empty）で、枠の「画像を開くと使えます」だけが残る
+        const noImg = await ev(`(() => { const p = document.getElementById('cutout-panel'); const e = document.querySelector('[data-ws-panel="cutout"] .ws-empty'); return { empty: p.childNodes.length === 0, text: e ? e.textContent : null, panelEmptyMatches: p.matches(':empty') }; })()`);
+        check('画像なし: #cutout-panel は :empty・枠の「画像を開くと使えます」がある', noImg.empty && noImg.panelEmptyMatches && noImg.text === '画像を開くと使えます', JSON.stringify(noImg));
         await click('#btn-sample');
         await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
         await sleep(800);
@@ -793,13 +796,13 @@ async function main() {
           if (b.over) check(`${tag} 幅が足りないのでタブの列だけが横スクロールになる`, b.scrolls && b.ox === 'auto', JSON.stringify(b));
           else check(`${tag} 幅が足りているので横スクロールにしない`, !b.scrolls, JSON.stringify(b));
           console.log(`      ${tag}: ${JSON.stringify(b)}`);
-          // 切り抜きの欄（空）: 「画像を開くと使えます」・置き場所は高さ 0・余白や線なし・設定欄が横にずれない
+          // 画像があるとき: 切り抜きの欄に中身があり、枠の空文言（.ws-empty）は見えない・設定欄が横にずれない
           await gotoWs('cutout');
           const c = await ev(`(() => { const ph = (id) => { const e = document.getElementById(id); const cs = getComputedStyle(e); return { h: e.getBoundingClientRect().height, m: cs.marginTop + cs.marginBottom, p: cs.paddingTop + cs.paddingBottom, bw: cs.borderTopWidth + cs.borderBottomWidth }; };
             const em = document.querySelector('[data-ws-panel="cutout"] .ws-empty'); const ins = document.querySelector('.inspector-scroll');
-            return { empty: em && em.getClientRects().length > 0 ? em.textContent : null, panel: ph('cutout-panel'), inner: ins.scrollWidth <= ins.clientWidth + 1, title: document.getElementById('ws-title').textContent }; })()`);
-          check(`${tag} 切り抜きの欄: 「画像を開くと使えます」・見出し「切り抜き」・横にずれない`, c.empty === '画像を開くと使えます' && c.title === '切り抜き' && c.inner && c.panel.h === 0, JSON.stringify(c));
-          await shot(`t-cutout-empty-${w}${dark ? '-dark' : ''}`);
+            return { empty: em && em.getClientRects().length > 0 ? em.textContent : null, panel: ph('cutout-panel'), kids: document.getElementById('cutout-panel').childNodes.length, inner: ins.scrollWidth <= ins.clientWidth + 1, title: document.getElementById('ws-title').textContent }; })()`);
+          check(`${tag} 切り抜きの欄: 中身がある・枠の「画像を開くと使えます」は見えない・見出し「切り抜き」・横にずれない`, c.empty === null && c.panel.h > 0 && c.kids > 0 && c.title === '切り抜き' && c.inner, JSON.stringify(c));
+          await shot(`t-cutout-panel-${w}${dark ? '-dark' : ''}`);
         }
         await setSize(1280, 800, false);
         await sleep(300);

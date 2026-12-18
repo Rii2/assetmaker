@@ -27,7 +27,11 @@ type LeftSec = 'file' | 'layers' | 'history';
 function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw === null ? fallback : (JSON.parse(raw) as T);
+    if (raw === null) return fallback;
+    const v: unknown = JSON.parse(raw);
+    // 設定の入れ物（{}）を期待する所へ null・数・配列が入っていたら、読めなかった扱いにする（TypeError でアプリ全体が止まらないように）
+    if (typeof fallback === 'object' && fallback !== null && !Array.isArray(fallback) && (typeof v !== 'object' || v === null || Array.isArray(v))) return fallback;
+    return v as T;
   } catch {
     return fallback;
   }

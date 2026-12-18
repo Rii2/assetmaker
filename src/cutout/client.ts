@@ -121,6 +121,10 @@ function parseInfo(header: string | null): MatteInfo {
   }
 }
 
+function deleteJob(base: string, jobId: string): void {
+  fetch(`${base}/api/jobs/${jobId}`, { method: 'DELETE', signal: AbortSignal.timeout(3000) }).catch(() => {});
+}
+
 /**
  * 画像（PNG/JPEG/WebP）を送り、ジョブが終わるまで待って、マスクの PNG（8bit グレー・255 = 被写体）を返す。
  * 失敗は CutoutError（cancelled / ai_unavailable / too_large / engine_failed）。
@@ -140,15 +144,33 @@ export async function matte(png: Blob, o: MatteOptions): Promise<{ mask: Blob; i
     const form = new FormData();
     form.append('image', png, 'input.png');
     form.append('model', 'isnet-anime');
-    const res = await call(`${base}/api/matte`, { method: 'POST', body: form }, signal);
-    const body = await readJson(res, signal);
-    if (!res.ok) throw errorFrom(res.status, body);
-    const jobId = (body as { job_id?: string } | null)?.job_id;
-    if (!jobId) throw new ServerFail('bad_server', 'AI サーバの応答が読めません');
+    // POST は中止の信号を渡さずに送る（応答の job_id が無いと DELETE を送れないため）。
+    // 中止されたら呼び出し側にはすぐ cancelled を返し、応答が来た時点で job を DELETE する。
+    const post = (async (): Promise<string> => {
+      const res = await call(`${base}/api/matte`, { method: 'POST', body: form }, undefined, o.timeoutMs ?? 300_000);
+      const body = await readJson(res);
+      if (!res.ok) throw errorFrom(res.status, body);
+      const id = (body as { job_id?: string } | null)?.job_id;
+      if (!id) throw new ServerFail('bad_server', 'AI サーバの応答が読めません');
+      return id;
+    })();
+    post.catch(() => {});
+    let jobId: string;
+    if (!signal) jobId = await post;
+    else {
+      let on!: () => void;
+      const aborted = new Promise<never>((_res, rej) => { on = () => rej(cancelled()); signal.addEventListener('abort', on, { once: true }); });
+      try {
+        jobId = await Promise.race([post, aborted]);
+      } catch (e) {
+        if (signal.aborted) post.then((id) => deleteJob(base, id), () => {});
+        throw e;
+      } finally {
+        signal.removeEventListener('abort', on);
+      }
+    }
 
-    const cancel = () => {
-      fetch(`${base}/api/jobs/${jobId}`, { method: 'DELETE', signal: AbortSignal.timeout(3000) }).catch(() => {});
-    };
+    const cancel = () => deleteJob(base, jobId);
     async function request<T>(fn: () => Promise<T>, retryable: (e: unknown) => boolean): Promise<T> {
       for (let n = 0; ; n++) {
         try {
@@ -226,7 +248,12 @@ export function createMatteFn(cfg: { baseUrl: string }, codec: MatteCodec = canv
       if (input.width * input.height > MATTE_MAX_PIXELS) throw new CutoutError('too_large', `画像が大きすぎます（${MATTE_MAX_PIXELS / 10_000} 万画素まで）`);
       const png = await codec.encode(input);
       const { mask: blob, info } = await matte(png, { baseUrl: cfg.baseUrl, signal });
-      const mask = await codec.decodeMask(blob);
+      let mask: Mask;
+      try {
+        mask = await codec.decodeMask(blob);
+      } catch {
+        throw new CutoutError('engine_failed', '切り抜きの結果を読めませんでした');
+      }
       if (mask.width !== input.width || mask.height !== input.height) {
         throw new CutoutError('engine_failed', `AI の結果の大きさが合いません（${mask.width}×${mask.height}）`);
       }

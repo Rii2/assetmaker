@@ -5,6 +5,9 @@ import type { RGB, RGBAImage } from '../core/types.ts';
 import { ALPHA_EMPTY } from '../restore/alpha.ts';
 import type { KeyOptions, Mask } from './types.ts';
 
+/** 色の指定は先頭 4 色まで（契約 §5.1）。 */
+const MAX_PICK = 4;
+
 const hex2 = (r: number, g: number, b: number): string =>
   '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 
@@ -69,7 +72,7 @@ export function keyField(img: RGBAImage, o: KeyOptions): KeyField {
     bg = b.color;
     targets = [bg];
   } else {
-    targets = o.colors.slice(0, 8).map((c) => [c.r, c.g, c.b] as [number, number, number]);
+    targets = o.colors.slice(0, MAX_PICK).map((c) => [c.r, c.g, c.b] as [number, number, number]);
     if (targets.length === 0) {
       for (let i = 0; i < n; i++) if (sd[i * 4 + 3] < ALPHA_EMPTY) f[i] = 0;
       return { f, bg: null, skipped: '除く色が選ばれていません' };
@@ -136,7 +139,8 @@ export function keyMask(img: RGBAImage, o: KeyOptions): { mask: Mask; note: stri
   if (gone === 0) return { mask, note: '除く色が見つかりませんでした', removed: 0 };
   const pct = Math.round(removed * 100);
   if (bg) return { mask, note: `背景 ${hex2(bg[0], bg[1], bg[2])} を除きました（${pct}%）`, removed };
-  const cols = o.colors as RGB[];
+  const cols = (o.colors as RGB[]).slice(0, MAX_PICK);
   const label = cols.length === 1 ? hex2(cols[0].r, cols[0].g, cols[0].b) : `${cols.length} 色`;
-  return { mask, note: `選んだ色 ${label} を除きました（${pct}%）`, removed };
+  const extra = (o.colors as RGB[]).length > MAX_PICK ? '（5 色目以降は使いません）' : '';
+  return { mask, note: `選んだ色 ${label} を除きました（${pct}%）${extra}`, removed };
 }

@@ -222,7 +222,7 @@ function loopsEqual(a: Loop, b: Loop, tol: number): boolean {
 function dedupe(shapes: PShape[], rem: Removed): PShape[] {
   const groups = new Map<string, number[]>();
   shapes.forEach((s, i) => {
-    if (s.loops.some((L) => L.raw)) return;
+    if (s.loops.length === 0 || s.loops.some((L) => L.raw)) return;
     let nodes = 0;
     for (const L of s.loops) nodes += L.n;
     const key = `${s.r},${s.g},${s.b},${s.role ?? ''},${s.loops.length},${nodes}`;
@@ -549,6 +549,7 @@ interface SimplifyParams {
   straightDev: number;
   /** これより短い腕の折れは角にしない（画素の段差） */
   jag: number;
+  anchorCap: Map<number, number> | null;
 }
 
 /** 1 本の輪の単純化器。作業用の配列を使い回す。 */
@@ -605,11 +606,13 @@ class Simplifier {
     return [L.ax[k1] - sx, L.ay[k1] - sy];
   }
 
-  private isCorner(L: Loop, k: number, cornerCos: number, jag: number): boolean {
+  private isCorner(L: Loop, k: number, cornerCos: number, jagBase: number, anchorCap: Map<number, number> | null, tol: number): boolean {
     const [ix, iy] = this.dirIn(L, k), [ox, oy] = this.dirOut(L, k);
     const li = Math.hypot(ix, iy), lo = Math.hypot(ox, oy);
     if (li < 1e-9 || lo < 1e-9) return true;
     if ((ix * ox + iy * oy) / (li * lo) >= cornerCos) return false;
+    let jag = jagBase;
+    if (anchorCap) { const c = anchorCap.get(qk(L.ax[k], L.ay[k])); if (c !== undefined && c < tol) jag = JAG_FACTOR * c; }
     if (jag > 0) {
       // 腕が短い折れは、角ではなく画素の段差（許す誤差の範囲でならしてよい）
       const n = L.n, p = k === 0 ? n - 1 : k - 1, k1 = k + 1 === n ? 0 : k + 1;
@@ -620,9 +623,9 @@ class Simplifier {
   }
 
   /** 輪を連に分ける。戻り値: 連の始点の節点番号の列（角と接合点）。なければ空。 */
-  breaks(L: Loop, pins: Uint8Array | undefined, cornerCos: number, jag: number): number[] {
+  breaks(L: Loop, pins: Uint8Array | undefined, P: SimplifyParams): number[] {
     const out: number[] = [];
-    for (let k = 0; k < L.n; k++) if ((pins && pins[k]) || this.isCorner(L, k, cornerCos, jag)) out.push(k);
+    for (let k = 0; k < L.n; k++) if ((pins && pins[k]) || this.isCorner(L, k, P.cornerCos, P.jag, P.anchorCap, P.tol)) out.push(k);
     return out;
   }
 
@@ -878,12 +881,12 @@ class Simplifier {
    */
   simplify(L: Loop, pins: Uint8Array | undefined, P: SimplifyParams, cap: number, runCaps: Map<string, number> | null): Loop {
     if (L.n < 3) return L;
-    const br = this.breaks(L, pins, P.cornerCos, P.jag);
+    const br = this.breaks(L, pins, P);
     const n = L.n;
     const starts = br.length ? br : [0];
     const loopCap = Math.min(P.tol, cap);
     const outAx: number[] = [], outAy: number[] = [], outKind: number[] = [], outC: number[] = [];
-    let anchorsBefore = this.removedAnchors;
+    const anchorsBefore = this.removedAnchors, straightBefore = this.straightened;
     for (let r = 0; r < starts.length; r++) {
       const s = starts[r];
       const nxt = starts[(r + 1) % starts.length];
@@ -916,13 +919,13 @@ class Simplifier {
         }
       }
     }
-    if (this.removedAnchors === anchorsBefore) return L;
+    if (this.removedAnchors === anchorsBefore && this.straightened === straightBefore) return L;
     const nn = outKind.length;
     const out: Loop = { n: nn, ax: outAx, ay: outAy, kind: outKind, c: outC, area: L.area };
     // 小さくなりすぎた輪は戻す（点が足りない・曲線がない）
     let allLine = true;
     for (let k = 0; k < nn; k++) if (outKind[k]) { allLine = false; break; }
-    if (nn < 2 || (allLine && nn < 3) || !isFiniteLoop(out)) { this.removedAnchors = anchorsBefore; return L; }
+    if (nn < 2 || (allLine && nn < 3) || !isFiniteLoop(out)) { this.removedAnchors = anchorsBefore; this.straightened = straightBefore; return L; }
     return out;
   }
 }
@@ -932,7 +935,18 @@ function runKey(RX: Float64Array, RY: Float64Array, m: number): string {
   return `${qk(RX[0], RY[0])}|${qk(RX[m], RY[m])}|${qk(RX[1], RY[1])}|${m}`;
 }
 
-/** 薄い図形（線画など）は、線の太さに対して大きすぎる誤差を許さない。太さ ≈ 2 × 面積 / 周長。 */
+/** 小さな輪の誤差の上限 = 外接矩形の短辺 × k。短辺 ≤ S0 で k0、S1 以上で k1、間は線形（実測で決めた値） */
+const SIZE_CAP_K0 = 0.015;
+const SIZE_CAP_K1 = 0.1;
+const SIZE_CAP_S0 = 8;
+const SIZE_CAP_S1 = 20;
+
+function sizeCapK(side: number): number {
+  const t = Math.min(1, Math.max(0, (side - SIZE_CAP_S0) / (SIZE_CAP_S1 - SIZE_CAP_S0)));
+  return SIZE_CAP_K0 + (SIZE_CAP_K1 - SIZE_CAP_K0) * t;
+}
+
+/** 薄い図形（線画など）・小さな図形は、太さ・大きさに対して大きすぎる誤差を許さない。太さ ≈ 2 × 面積 / 周長。 */
 function thinCap(L: Loop): number {
   let per = 0;
   for (let k = 0; k < L.n; k++) {
@@ -943,7 +957,10 @@ function thinCap(L: Loop): number {
   }
   if (!(per > 0)) return 0;
   const t = (2 * Math.abs(L.area)) / per;
-  return Math.max(0.05, 0.25 * t);
+  // 小さな輪は大きさに対しても守る（外接矩形の短辺の SIZE_CAP_K 倍まで）
+  const b = loopBBox(L);
+  const side = Math.min(b.x1 - b.x0, b.y1 - b.y0);
+  return Math.max(0.05, Math.min(0.25 * t, sizeCapK(side) * side));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -997,9 +1014,8 @@ export function optimizeVector(v: VectorImage, o: OptimizeOptions): { vector: Ve
     removed.repaired = 0;
   }
   if (o.repair) {
-    const keep = shapes.filter((s) => s.loops.length > 0);
-    if (keep.length !== shapes.length) removed.repaired += shapes.length - keep.length;
-    shapes = keep;
+    // 輪が 0 の図形は、輪を除いた時点で repaired に数え済み
+    shapes = shapes.filter((s) => s.loops.length > 0);
   }
 
   if (o.dedupe) shapes = dedupe(shapes, removed);
@@ -1008,7 +1024,7 @@ export function optimizeVector(v: VectorImage, o: OptimizeOptions): { vector: Ve
   const tol = o.simplify * o.simplify * 1.5 + o.smooth * 1.0;
   if (o.straighten || tol >= 0.02) {
     const cornerCos = Math.cos(((180 - o.cornerAngle) * Math.PI) / 180);
-    const P: SimplifyParams = { tol: tol >= 0.02 ? tol : 0, cornerCos, straighten: o.straighten, straightDev: Math.max(0.05, tol / 4), jag: JAG_FACTOR * tol };
+    const P: SimplifyParams = { tol: tol >= 0.02 ? tol : 0, cornerCos, straighten: o.straighten, straightDev: Math.max(0.05, tol / 4), jag: JAG_FACTOR * tol, anchorCap: null };
     const simp = new Simplifier();
     if (o.straighten && P.tol === 0) {
       for (const s of shapes) for (const L of s.loops) if (!L.raw) simp.straightened += straightenLoop(L, P.straightDev);
@@ -1027,11 +1043,17 @@ export function optimizeVector(v: VectorImage, o: OptimizeOptions): { vector: Ve
       let runCaps: Map<string, number> | null = null;
       if (anyThin) {
         runCaps = new Map();
+        P.anchorCap = new Map();
+        for (const s of shapes) for (const L of s.loops) {
+          const c = caps.get(L);
+          if (L.raw || c === undefined || c >= P.tol) continue;
+          for (let k = 0; k < L.n; k++) { const key = qk(L.ax[k], L.ay[k]); const prev = P.anchorCap.get(key); if (prev === undefined || c < prev) P.anchorCap.set(key, c); }
+        }
         const probe = new Simplifier();
         for (const s of shapes) for (const L of s.loops) {
           const c = caps.get(L);
           if (L.raw || c === undefined || c >= P.tol || L.n < 3) continue;
-          const br = probe.breaks(L, pins.get(L), cornerCos, P.jag);
+          const br = probe.breaks(L, pins.get(L), P);
           const starts = br.length ? br : [0];
           for (let r = 0; r < starts.length; r++) {
             const st = starts[r], nxt = starts[(r + 1) % starts.length];
