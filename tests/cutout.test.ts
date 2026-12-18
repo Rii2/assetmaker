@@ -493,10 +493,58 @@ function lineImg(): RGBAImage {
       check('extractLineArt: 同上（実物のクマ・太さ auto）', bd.ok, bd.worst);
       const bhi = extractLineArt(bear, LA({ maxLightness: 1 }));
       check('extractLineArt: 濃さ 1.0 でも線が見つかる（従来は見つからなかった）', bhi.coverage > 0.02 && bhi.note === undefined, `coverage=${bhi.coverage.toFixed(4)}`);
+      // 既定（自動）では、インクそのものの暗い面は不透明のまま（灰色のまだらにならない）。縁だけが被覆どおり薄くなる。
+      // 直す前（ce3a539）の値: 不透明（255）の画素 4701・coverage 0.0717。縁の被覆だけを薄くする直し（5d6ebfd）では 3118・0.0523 まで落ちた
+      const bauto = extractLineArt(bear, LA());
+      let b255 = 0;
+      for (const v of bauto.mask.data) if (v === 255) b255++;
+      check('extractLineArt: 既定（自動）で、インクの暗さの画素は不透明のまま（実物のクマ。不透明 ≥ 4466 = 従来 4701 の 95%・coverage ≥ 従来の 85%）', b255 >= 4466 && bauto.coverage >= 0.0717 * 0.85, `不透明 ${b255}・coverage=${bauto.coverage.toFixed(4)}`);
     }
     // 線のない絵（なめらかなグラデーション）は、濃さを最大にしても線にしない
     const grad = make(W200, W200, (x, y) => { const v = Math.round(60 + (x + y) * 0.45); return [v, v, v, 255]; });
     check('extractLineArt: 線のない絵（グラデーション）は濃さ 1.0 でも線を拾わない', extractLineArt(grad, LA({ maxLightness: 1 })).coverage < 0.002, `coverage=${extractLineArt(grad, LA({ maxLightness: 1 })).coverage}`);
+
+    // 濃さを上げても縁が階段状にならない: 塗りの上の斜めの線と円の輪（8×8 の超サンプリングの理想の被覆と比べる）
+    const SS = 8;
+    const ideal = new Float32Array(W200 * W200);
+    for (let y = 0; y < W200; y++) for (let x = 0; x < W200; x++) {
+      let k = 0;
+      for (let sy = 0; sy < SS; sy++) for (let sx = 0; sx < SS; sx++) {
+        const qx = x + (sx + 0.5) / SS, qy = y + (sy + 0.5) / SS;
+        const onLine = Math.abs(0.45 * qx - qy + 20) / Math.sqrt(0.45 * 0.45 + 1) <= 1.25 && qx > 10 && qx < 190; // 斜めの線（太さ 2.5）
+        const onRing = Math.abs(Math.hypot(qx - 100, qy - 120) - 50) <= 1.25; // 円の輪（半径 50・太さ 2.5）
+        if (onLine || onRing) k++;
+      }
+      ideal[y * W200 + x] = k / (SS * SS);
+    }
+    const synth = (fill: number, line: number) => make(W200, W200, (x, y) => { const v = Math.round(fill * (1 - ideal[y * W200 + x]) + line * ideal[y * W200 + x]); return [v, v, v, 255]; });
+    for (const [fill, line] of [[150, 20], [200, 40], [235, 0]] as const) {
+      const img = synth(fill, line);
+      for (const dens of [0.7, 0.85, 1]) {
+        const r = extractLineArt(img, LA({ maxLightness: dens }));
+        let err = 0, nE = 0, midIdeal = 0, midGot = 0, sumA = 0, sumC = 0;
+        for (let i = 0; i < W200 * W200; i++) {
+          const a = r.mask.data[i] / 255, c = ideal[i];
+          sumA += a; sumC += c;
+          if (a > 0 || c > 0) { err += Math.abs(a - c); nE++; }
+          if (c > 0 && c < 1) { midIdeal++; if (r.mask.data[i] > 0 && r.mask.data[i] < 255) midGot++; }
+        }
+        const label = `塗り ${fill}・線 ${line}・濃さ ${dens}`;
+        check(`extractLineArt: 縁になめらかなアルファがある（${label}）`, midGot / midIdeal >= 0.45, `中間のアルファの割合 ${(midGot / midIdeal).toFixed(2)}（理想で縁の ${midIdeal} 画素）`);
+        check(`extractLineArt: 理想の被覆との差が小さい（${label}）`, err / nE <= 0.1 && sumA / sumC > 0.9 && sumA / sumC < 1.2, `平均の絶対差 ${(err / nE).toFixed(3)}・面積の比 ${(sumA / sumC).toFixed(3)}`);
+      }
+    }
+    // 画素ごとのアルファも、濃さを上げて減らない（丸め以外の許容なし）
+    {
+      const img = synth(150, 20);
+      let prev: Mask | null = null, bad = '';
+      for (let l = 1; l <= 20; l++) {
+        const r = extractLineArt(img, LA({ maxLightness: l / 20 }));
+        if (prev && !bad) for (let i = 0; i < r.mask.data.length; i++) if (r.mask.data[i] < prev.data[i]) { bad = `濃さ ${l / 20} で画素 ${i} のアルファが ${prev.data[i]} → ${r.mask.data[i]}`; break; }
+        prev = r.mask;
+      }
+      check('extractLineArt: 画素ごとのアルファが、濃さを 0.05 刻みで上げても減らない（塗りの上の斜めの線と円）', bad === '', bad);
+    }
   }
 
   // 途切れをつなぐ

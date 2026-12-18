@@ -1,6 +1,6 @@
 // 線画を取り出す（Phase 5・契約 §5.3）。DOM なし・Node でも動く。
 // 減色を通さず画素のまま、暗くて細い所を線とみなす（src/core/lineart.ts の splitLineArt と同じ考え）。
-// アンチエイリアスはなめらかなまま残す（アルファ = 暗さから決める。2 値にしない）。
+// アンチエイリアスはなめらかなまま残す（アルファ = 暗さの傾斜と被覆の見積もりから決める。2 値にしない）。
 import { rgbToOklab } from '../core/color.ts';
 import { distanceSq } from '../core/lineart.ts';
 import type { RGBAImage } from '../core/types.ts';
@@ -193,6 +193,9 @@ function blackTopHat(L: Float32Array, w: number, h: number, radius: number): Flo
 }
 
 const TH_ON = 0.07; // top-hat がこれ以上なら「周りより暗い細い所」
+const SOFT_CORE = 0.7; // 近くの一番暗い所までの深さのこの割合で、アルファが 1 になる（芯まで薄くならないように）
+const INK_MARGIN = 0.2; // autoL（インクの暗さ）より明るくなるにつれ、この幅で「インクとして不透明」から「被覆の見積もりだけ」へ移る
+const SOFT_DEPTH = 0.12; // 深さがこれより浅い所は、これを深さとみなす（紙のざらつきなど、浅い凹みが濃い線にならないように）
 
 /**
  * 中の線: 周りより暗い細い所（top-hat ≥ TH_ON）のうち、L ≤ maxL の画素。戻りは 0..1 のなめらかなアルファ。
@@ -239,16 +242,32 @@ function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: numb
   // ベタの角は円盤の closing で丸まって、小さな「細い所」に見える（面積は半径の 2 乗ほど）。それより小さい塊は捨てる
   const lg = long / 300;
   dropSmall(thin, w, h, Math.max(20, Math.round(lg * lg * 0.5)));
-  // 線のまわり 1 画素までを、暗さからなめらかなアルファにする
+  // 線のまわり 1 画素までを、なめらかなアルファにする。アルファ = min(暗さの傾斜 D, 細さの濃淡 S)。
+  //  D: L ≤ maxL なら 1、それより明るい所は紙の明るさへ向けて 1 → 0（maxL を上げると増える一方）。
+  //  S: その画素がどれだけ「周りより暗いか」を、すぐ近く（半径 2）の一番暗い所までの深さに対する比で見る（= 縁の画素の被覆率に近い。maxL に依らない）。
+  //     しきい値で 2 値に切ると、maxL を上げたとき（D が 1 のまま）縁に中間のアルファが残らず階段状になる。
   const zone = dilateMask(thin, w, h, 1);
   const R = Math.max(2, Math.ceil(radius) + 2);
   const pl = paperLevel(L, w, h, R);
   for (let i = 0; i < n; i++) {
     if (!zone[i] || d[i * 4 + 3] < ALPHA_EMPTY) continue;
-    if (thin[i]) { A[i] = 1; continue; }
     const x = i % w, y = (i - x) / w;
-    const top = Math.max(pl.ref[((y / BLOCK) | 0) * pl.bw + ((x / BLOCK) | 0)], maxL + 0.1);
-    A[i] = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
+    // 近くの一番暗い所（十字に半径 2・斜めに 1）。5×5 全部より読む数が少ない
+    let lmin = L[i];
+    const x1 = x > 0 ? i - 1 : i, x2 = x > 1 ? i - 2 : x1, x3 = x < w - 1 ? i + 1 : i, x4 = x < w - 2 ? i + 2 : x3;
+    const y1 = y > 0 ? i - w : i, y2 = y > 1 ? i - 2 * w : y1, y3 = y < h - 1 ? i + w : i, y4 = y < h - 2 ? i + 2 * w : y3;
+    const dy1 = y1 - i, dy3 = y3 - i;
+    lmin = Math.min(lmin, L[x1], L[x2], L[x3], L[x4], L[y1], L[y2], L[y3], L[y4], L[x1 + dy1], L[x3 + dy1], L[x1 + dy3], L[x3 + dy3]);
+    // 周りの明るさ（closing の値）= th + L。そこから、近くの一番暗い所までの深さに対する、この画素の深さの比
+    const depth = th[i] + L[i] - lmin;
+    const s = Math.max(0, Math.min(1, th[i] / (Math.max(depth, SOFT_DEPTH) * SOFT_CORE)));
+    let dk = 1;
+    if (L[i] > maxL) {
+      const top = Math.max(pl.ref[((y / BLOCK) | 0) * pl.bw + ((x / BLOCK) | 0)], maxL + 0.1);
+      dk = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
+    }
+    const ink = Math.max(0, Math.min(1, (autoL + INK_MARGIN - L[i]) / INK_MARGIN)); // インクそのものの暗さ（絵だけから決まる autoL 以下）は薄くしない
+    A[i] = Math.min(dk, Math.max(s, ink));
   }
   return { A, maxW };
 }
