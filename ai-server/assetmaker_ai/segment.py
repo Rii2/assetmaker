@@ -319,10 +319,11 @@ class SegmentRunner:
                 p = [(b[0], b[1], 2), (b[2], b[3], 3)] + p
         elif ld.boxes is not None:
             boxes = np.zeros((1, 0, 4), dtype=np.float32)
-        if not p:
-            p = [(0.0, 0.0, BOX_ONLY_PAD_LABEL)]                       # 箱だけ: 点の欄は「点ではない」で埋める
-        coords = np.array([[[(x, y) for x, y, _ in p]]], dtype=np.float32)
-        labels = np.array([[[lab for _, _, lab in p]]])
+        if not p and ld.boxes is None:
+            p = [(0.0, 0.0, BOX_ONLY_PAD_LABEL)]                       # 箱の入口が無く点も無いときだけ、点の欄を「点ではない」で埋める
+        # 箱だけのときは点 0 個（[1,1,0,2]）。実機では −1 の 1 点で埋めると箱の効きが落ちた（p6-models.md の実測）
+        coords = np.array([[[(x, y) for x, y, _ in p]]], dtype=np.float32).reshape(1, 1, len(p), 2)
+        labels = np.array([[[lab for _, _, lab in p]]], dtype=np.int64).reshape(1, 1, len(p))
         feed[ld.points.name] = _fit(coords, ld.points.rank).astype(ld.points.dtype, copy=False)
         feed[ld.labels.name] = _fit(labels, ld.labels.rank).astype(ld.labels.dtype, copy=False)
         if ld.boxes is not None and boxes is not None:
@@ -343,8 +344,9 @@ class SegmentRunner:
 
     @staticmethod
     def choose(n_points: int, has_box: bool, iou: np.ndarray) -> int:
-        """点が 1 つだけなら自信が一番高い候補。点が 2 つ以上か箱があれば 1 番目（SAM の定石）。"""
-        return int(np.argmax(iou)) if (n_points == 1 and not has_box) else 0
+        """自信（iou）が一番高い候補。実機（SAM 2.1 Small ONNX）では 0 番目は「1 つだけ返す」用の枝で、箱では自信 0.36・
+        顔の点が入らなかった。1 番目が 0.81〜0.86 で頭全体。点が複数・箱でも自信の最大を採るのが一番外れなかった。"""
+        return int(np.argmax(iou))
 
     def predict(self, session_id: str, points: list[tuple[float, float, int]],
                 box: tuple[float, float, float, float] | None, png: bool = False) -> tuple[Image.Image | bytes, dict]:
