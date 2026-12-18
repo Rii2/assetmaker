@@ -168,6 +168,7 @@ let dlCount = 0;
 /** 書き出す。format = svg|pdf|eps|dxf|png。保存されたファイルの中身を返す。 */
 async function download(format) {
   const dir = join(opt.out, `dl-${++dlCount}-${format}`);
+  rmSync(dir, { recursive: true, force: true }); // 前の走行のファイルを読まない
   mkdirSync(dir, { recursive: true });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir }).catch(() => {});
   await click(`#dl-format [role="radio"][data-value="${format}"]`);
@@ -754,6 +755,7 @@ async function main() {
     const layers = ['cutouts', 'stacked'];
     for (let i = 0; i < REPS; i++) {
       const dir = join(opt.out, `race-${i}`);
+      rmSync(dir, { recursive: true, force: true }); // 前の走行のファイルを読まない
       mkdirSync(dir, { recursive: true });
       await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir }).catch(() => {});
       await ev(`window.__amOpt.delay = 0; 0`);
