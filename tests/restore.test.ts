@@ -8,7 +8,7 @@ import type { RGBAImage } from '../src/core/types.ts';
 import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '../src/restore/alpha.ts';
 import { finish } from '../src/restore/blend.ts';
 import { AiError, health, restore, type ServerParams } from '../src/restore/client.ts';
-import { checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
+import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
 import { assertWithinLimit, attachAi, finalize, prepare, SizeLimitError } from '../src/restore/process.ts';
 import { fitsLimit, MAX_OUTPUT_PX } from '../src/restore/types.ts';
@@ -180,6 +180,74 @@ const esrAnime4 = await fixture('esrgan-anime-4x.png');
   for (let i = 3; i < gone.data.length; i += 4) gone.data[i] = 255;
   const ra = checkFidelity(withAlpha, gone).report;
   check('fidelity: 透明部分が合わなければ warn', ra.verdict === 'warn' && ra.alphaDiff > 0.4, `差 ${ra.alphaDiff.toFixed(3)}`);
+}
+
+// ================================================================== fidelity（全体画像・透明背景）
+{
+  // 箱平均: 整数倍の縮小は Float32 の複製を作らずに平均する・透明画素の RGB は縁へ漏れない
+  const src: RGBAImage = { width: 4, height: 2, data: new Uint8ClampedArray([
+    10, 20, 30, 255, 30, 40, 50, 255, 200, 0, 0, 0, 250, 250, 250, 0,
+    50, 60, 70, 255, 70, 80, 90, 255, 200, 0, 0, 0, 250, 250, 250, 0]) };
+  const bx = boxDownscale(src, 2, 1);
+  check('fidelity: 箱平均は 2×2 の平均（不透明）', bx.data[0] === 40 && bx.data[1] === 50 && bx.data[2] === 60 && bx.data[3] === 255, [...bx.data.slice(0, 4)].join(','));
+  check('fidelity: 箱平均は透明画素の RGB を無視する（アルファ 0 の赤・白が混ざらない）', bx.data[7] === 0 && bx.data[8 - 1] === 0 && boxDownscale(src, 4, 2) === src);
+
+  const fullW = await fixture('full-w.png');
+  const fullT = await fixture('full-t.png'); // 透明部分の RGB は黒
+  const fullTWhite = clone(fullT); // 透明部分の RGB が白（レビューで「描き足し 100%」になった素材）
+  for (let i = 0; i < fullTWhite.data.length; i += 4) if (fullTWhite.data[i + 3] === 0) fullTWhite.data[i] = fullTWhite.data[i + 1] = fullTWhite.data[i + 2] = 255;
+  const wCugan = await fixture('full-w-cugan2.png');
+  const tCugan = await fixture('full-t-cugan2.png');
+  const run = (o: RGBAImage, ai: RGBAImage, f: { strength: number; colorLock: boolean; sharpen: number }, degrade?: (img: RGBAImage) => void) => {
+    const { state } = prepare(o, 2, 0);
+    attachAi(state, ai);
+    const img = finish(state.base!, state.ai!, f, { scale: state.scale });
+    degrade?.(img);
+    applyAlpha(img, state.alphaBig);
+    return { img, metrics: computeMetrics(o, img).metrics, report: checkFidelity(o, img).report };
+  };
+  const DEF = { strength: 0.7, colorLock: true, sharpen: 0 };
+  const rows: [string, RGBAImage, RGBAImage, RGBAImage, 'ok' | 'warn', (img: RGBAImage) => void][] = [];
+  const noop = () => {};
+  const rgbOnly = (fn: (v: number, i: number, img: RGBAImage) => number) => (img: RGBAImage) => { for (let i = 0; i < img.data.length; i++) if (i % 4 !== 3) img.data[i] = fn(img.data[i], i, img); };
+  const blurAll = (img: RGBAImage) => { const bl = resize(resize(img, Math.round(img.width / 3), Math.round(img.height / 3)), img.width, img.height); for (let i = 0; i < img.data.length; i++) if (i % 4 !== 3) img.data[i] = bl.data[i]; };
+  let nseed = 1;
+  const noise = rgbOnly((v) => { nseed = (nseed * 1664525 + 1013904223) >>> 0; return v + ((nseed >>> 24) - 128) / 4; });
+  const names: Record<string, [RGBAImage, RGBAImage]> = { '白背景': [fullW, wCugan], '透明（RGB 黒）': [fullT, tCugan], '透明（RGB 白）': [fullTWhite, tCugan] };
+  for (const [nm, [o, ai]] of Object.entries(names)) {
+    rows.push([`${nm}・Real-CUGAN 2× 既定の仕上げ`, o, ai, ai, 'ok', noop]);
+    rows.push([`${nm}・Mitchell のみ`, o, ai, ai, 'ok', noop]);
+    rows.push([`${nm}・色ずらし R+10 B−10`, o, ai, ai, 'warn', rgbOnly((v, i) => (i % 4 === 0 ? v + 10 : i % 4 === 2 ? v - 10 : v))]);
+    rows.push([`${nm}・1/3 に縮めて戻したぼかし`, o, ai, ai, 'warn', blurAll]);
+    rows.push([`${nm}・ノイズ ±32`, o, ai, ai, 'warn', noise]);
+  }
+  console.log('  ' + '全体画像'.padEnd(40) + ' 色平均  色最大域  欠け   描き足し  アルファ差');
+  for (const [name, o, ai, , want, deg] of rows) {
+    const f = name.includes('Mitchell') ? { strength: 0, colorLock: true, sharpen: 0 } : DEF;
+    const r = run(o, ai, f, deg);
+    const m = r.metrics;
+    console.log(`  ${name.padEnd(40)} ${m.deltaEMean.toFixed(2).padStart(6)} ${m.deltaEP99.toFixed(2).padStart(8)} ${(m.edgeMissing * 100).toFixed(1).padStart(5)}% ${(m.edgeNew * 100).toFixed(1).padStart(6)}% ${(m.alphaDiff * 100).toFixed(2).padStart(7)}%  → ${r.report.verdict}`);
+    check(`fidelity(全体): ${name} は ${want === 'ok' ? '良好' : '注意'}`, r.report.verdict === want, r.report.reasons.join(' / '));
+  }
+  // 透明部分の RGB を変えても、同じ絵なら判定・数値は同じ（黒でも白でも）
+  const rb = run(fullT, tCugan, DEF), rw = run(fullTWhite, tCugan, DEF);
+  check('fidelity: 透明部分の RGB が黒でも白でも描き足しは同じ', Math.abs(rb.metrics.edgeNew - rw.metrics.edgeNew) < 0.002 && rw.metrics.edgeNew < FIDELITY_LIMITS.edgeNew, `黒 ${rb.metrics.edgeNew.toFixed(4)} / 白 ${rw.metrics.edgeNew.toFixed(4)}`);
+  // 結果の透明部分の RGB だけ白に差し替えても、元（黒）と比べて良好
+  const resWhite = clone(rb.img);
+  for (let i = 0; i < resWhite.data.length; i += 4) if (resWhite.data[i + 3] === 0) resWhite.data[i] = resWhite.data[i + 1] = resWhite.data[i + 2] = 255;
+  const rm = computeMetrics(fullT, resWhite).metrics;
+  check('fidelity: 結果の透明部分が白い RGB でも描き足し・色ずれは増えない', rm.edgeNew < FIDELITY_LIMITS.edgeNew && rm.deltaEMean < FIDELITY_LIMITS.deltaEMean, `描き足し ${rm.edgeNew.toFixed(4)} 平均 ${rm.deltaEMean.toFixed(2)}`);
+  // 理想的な結果（元そのもの）は透明が白でも「描き足し 0」
+  const ideal = computeMetrics(fullTWhite, fullTWhite).metrics;
+  check('fidelity: 透明が白い元そのものは描き足し 0・欠け 0', ideal.edgeNew === 0 && ideal.edgeMissing === 0);
+  // アルファを失った結果は注意
+  const lost = run(fullT, tCugan, DEF);
+  for (let i = 3; i < lost.img.data.length; i += 4) lost.img.data[i] = 255;
+  check('fidelity(全体): 透明を失った結果は注意（アルファ差）', checkFidelity(fullT, lost.img).report.verdict === 'warn' && computeMetrics(fullT, lost.img).metrics.alphaDiff > 0.3);
+  // 大きい出力でも元画像 1 枚分以上の追加バッファを取らない（ここでは結果 → 元の縮小が箱平均であること）
+  const big = pixelUpscale(fullW, 8);
+  const small = boxDownscale(big, fullW.width, fullW.height);
+  check('fidelity: 8 倍の結果を箱平均で元の大きさへ縮めると元と一致', maxDiff(small, fullW) === 0 && small.data.length === fullW.data.length);
 }
 
 // ================================================================== process（前処理 → 仕上げ → 検査）

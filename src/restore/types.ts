@@ -25,7 +25,7 @@ export interface FidelityReport {
   verdict: 'ok' | 'warn';
   deltaEMean: number; // OKLab の色差 ×100（1 ≒ 見分けがつく最小）
   deltaEP99: number;
-  edgeMissing: number; // 0..1 元にあった輪郭が、結果の 1px 以内に無い割合
+  edgeMissing: number; // 0..1 元にあった輪郭が、結果で消えた・弱まった（1px 以内の最大勾配が 0.7 倍未満）割合
   edgeNew: number; // 0..1 結果にだけある輪郭の割合（描き足し）
   alphaDiff: number; // 0..1 アルファの平均差
   reasons: string[]; // warn の理由（日本語・画面にそのまま出す短い文）
