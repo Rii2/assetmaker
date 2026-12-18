@@ -25,7 +25,7 @@ import {
   serializePrefs, STEP_LABEL, stepSub, tabBadgeText, workflowSig, zipFileName,
 } from './ui-model.ts';
 import type { DestKind, LiveStep, PickedFile } from './ui-model.ts';
-import { BUILTIN_WORKFLOWS, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, serializeWorkflow, validateWorkflow, workflowFromSettings } from './workflow.ts';
+import { BUILTIN_WORKFLOWS, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, needsAi, serializeWorkflow, validateWorkflow, workflowFromSettings } from './workflow.ts';
 
 export interface BatchHost {
   /** #batch-panel（右の手順）。 */
@@ -356,7 +356,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncStage();
     if (aiNeeded()) void checkAi(false);
   }
-  const aiNeeded = (): boolean => wf.steps.some((s) => s.enabled && (s.kind === 'restore' || (s.kind === 'cutout' && s.method === 'ai')));
+  const aiNeeded = (): boolean => needsAi(wf);
 
   function buildSettings(kind: StepKind): Ctl[] {
     const out: Ctl[] = [];
