@@ -17,6 +17,10 @@ import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
+import { createSeq, optionsKey } from './vecopt/model.ts';
+import { createVecoptPanel, type VecoptView } from './vecopt/panel.ts';
+import { createOptimizeRunner } from './vecopt/runner.ts';
+import type { OptimizeDiff, OptimizeReport } from './vecopt/types.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -123,7 +127,7 @@ interface CompareState { before: string; after: string; w: number; h: number; ta
 const compares = new Map<WorkspaceId, CompareState>();
 const compareTokens = new Map<WorkspaceId, number>();
 let restoreBusy = false;
-let result: { vector: VectorImage; working: RGBAImage; svg: string; urls: string[] } | null = null;
+let result: { vector: VectorImage; working: RGBAImage; svg: string; urls: string[]; opt: OptState | null } | null = null;
 const aiCache = new Map<number, Promise<RGBAImage>>();
 
 // =============================================================================================
@@ -306,7 +310,188 @@ async function applyCutout(r: StageResult | null): Promise<void> {
 // ==== [P3] 色 ここまで ====
 
 // ==== [P4] 最適化 ====
-// （T4-UI: #vecopt-panel に src/vecopt/panel.ts を入れる）
+// 04 ベクター の「最適化」。ON のあいだ、書き出し・コピー・中央・状態欄は最適化後のベクターを使う（PSD は対象外）。
+// 計算は専用の worker（vecopt/runner.ts）。要求に番号を振り、最後の物だけ採る。
+/** result.vector から作った最適化後のベクターと、その表示用の SVG・URL。 */
+interface OptState {
+  vector: VectorImage;
+  report: OptimizeReport;
+  diff: OptimizeDiff | null;
+  /** 計算したときの設定の鍵（optionsKey）。 */
+  key: string;
+  /** 計算したときの元のベクターの色の署名。色の編集で変わったら古い。 */
+  sig: number;
+  precision: number;
+  /** svg・urls を作ったときの gapFiller。 */
+  gap: boolean;
+  svg: string;
+  urls: string[];
+}
+const optRunner = createOptimizeRunner();
+const optSeq = createSeq();
+let optTimer = 0;
+let optPending = false; // 予約中か計算中
+let optBusy = false; // 計算中（パネルの回る印）
+let optError: string | null = null;
+let optView: VecoptView = 'after';
+let optWaiters: (() => void)[] = [];
+const vecopt = createVecoptPanel({
+  root: $('vecopt-panel'),
+  change: (s, what) => {
+    optSettings = s;
+    optError = null;
+    if (!s.on) dropOptState(false);
+    else scheduleOpt(what === 'on' ? 0 : 150);
+    syncVecopt();
+    applyVectorView();
+    renderStats();
+    updateExportUi();
+  },
+  view: (v) => { optView = v; applyVectorView(); },
+});
+let optSettings = vecopt.settings();
+
+/** 図形の色の署名（色の編集で最適化の結果が古くなったかを見る）。 */
+function colorSig(v: VectorImage): number {
+  let h = (2166136261 ^ v.shapes.length) >>> 0;
+  for (const s of v.shapes) h = Math.imul(h ^ ((s.r << 16) | (s.g << 8) | s.b), 16777619) >>> 0;
+  return h;
+}
+const optKeyNow = () => optionsKey(optSettings.opts, settings.gapFiller);
+
+function syncVecopt() {
+  const o = result?.opt ?? null;
+  vecopt.setState({
+    hasShapes: !!result && result.vector.shapes.length > 0,
+    busy: optBusy,
+    report: o?.report ?? null,
+    diff: o?.diff ?? null,
+    error: optError,
+  });
+}
+
+function finishOpt() {
+  optPending = false;
+  const w = optWaiters;
+  optWaiters = [];
+  for (const f of w) f();
+}
+/** 予約中・計算中の最適化が終わるまで待つ（書き出しの前に呼ぶ。30 秒で諦めて今ある物を使う）。 */
+function optSettled(): Promise<void> {
+  if (!optPending) return Promise.resolve();
+  return new Promise((res) => {
+    const t = window.setTimeout(res, 30_000);
+    optWaiters.push(() => { clearTimeout(t); res(); });
+  });
+}
+
+function revokeOptViews(o: OptState) {
+  for (const u of o.urls) URL.revokeObjectURL(u);
+  o.urls = [];
+}
+/** 最適化後の SVG と輪郭の URL を作る（書き出しと同じ桁・すき間埋めで）。 */
+function buildOptViews(o: OptState) {
+  revokeOptViews(o);
+  o.gap = settings.gapFiller;
+  o.svg = toSVG(o.vector, { gapFiller: o.gap, precision: o.precision });
+  o.urls = [
+    URL.createObjectURL(new Blob([o.svg], { type: 'image/svg+xml' })),
+    URL.createObjectURL(new Blob([toOutlineSVG(o.vector)], { type: 'image/svg+xml' })),
+  ];
+}
+
+/** 予約・計算を全部やめる。dropResult = result に付いた最適化の結果も捨てる。 */
+function dropOptState(dropResult = true) {
+  clearTimeout(optTimer);
+  optSeq.next();
+  optRunner.cancel();
+  optBusy = false;
+  if (dropResult && result?.opt) { revokeOptViews(result.opt); result.opt = null; }
+  finishOpt();
+}
+
+/** 最適化を delay ms 後に走らせる（連打は最後の 1 回だけ）。同じ設定の新しい結果がもうあれば走らせない。 */
+function scheduleOpt(delay = 150) {
+  clearTimeout(optTimer);
+  optSeq.next(); // 走っている物・予約は古い
+  optRunner.cancel();
+  optBusy = false;
+  const res = result;
+  if (!optSettings.on || !res || res.vector.shapes.length === 0) { finishOpt(); syncVecopt(); return; }
+  const o = res.opt;
+  if (o && o.sig === colorSig(res.vector) && o.key === optKeyNow()) { finishOpt(); syncVecopt(); return; }
+  optPending = true;
+  optBusy = true;
+  syncVecopt();
+  optTimer = window.setTimeout(() => void runOpt(), delay);
+}
+
+async function runOpt() {
+  const res = result;
+  if (!res || !optSettings.on) { optBusy = false; finishOpt(); syncVecopt(); return; }
+  const my = optSeq.current();
+  const vec = res.vector;
+  const sig = colorSig(vec);
+  const key = optKeyNow();
+  const opts = { ...optSettings.opts };
+  try {
+    const out = await optRunner.run(vec, opts, settings.gapFiller);
+    if (!optSeq.isCurrent(my)) return; // もっと新しい要求がある
+    if (!result || result.vector !== vec) return; // ベクター化の結果が差し替わった（showResult が掛け直す）
+    if (colorSig(vec) !== sig) { scheduleOpt(0); return; } // 計算中に色が編集された
+    const o: OptState = { vector: out.vector, report: out.report, diff: out.diff, key, sig, precision: opts.precision, gap: settings.gapFiller, svg: '', urls: [] };
+    buildOptViews(o);
+    if (result.opt) revokeOptViews(result.opt);
+    result.opt = o;
+    optBusy = false;
+    finishOpt();
+    syncVecopt();
+    applyVectorView();
+    renderStats();
+    updateExportUi();
+  } catch (e) {
+    if (!optSeq.isCurrent(my)) return; // 中止・上書き
+    optBusy = false;
+    optError = e instanceof Error ? e.message : String(e);
+    if (result?.opt) { revokeOptViews(result.opt); result.opt = null; }
+    finishOpt();
+    syncVecopt();
+    applyVectorView();
+    renderStats();
+    toast('最適化に失敗しました。そのまま書き出します', 'error', 5000);
+  }
+}
+
+/** 中央・書き出しに使える最適化後の結果（ON で、今のベクター・色・設定で計算した物）。無ければ null。 */
+function activeOpt(): OptState | null {
+  const o = optSettings.on && result ? result.opt : null;
+  return o && result && o.sig === colorSig(result.vector) && o.key === optKeyNow() ? o : null;
+}
+/** 書き出し・コピーが使うベクター・SVG・書き出しの設定。OFF（または最適化できていない）なら今までと同じ。 */
+function exportTarget(): { vector: VectorImage; svg: string; eo: { gapFiller: boolean; precision?: number } } {
+  const o = activeOpt();
+  return o
+    ? { vector: o.vector, svg: o.svg, eo: { gapFiller: settings.gapFiller, precision: o.precision } }
+    : { vector: result!.vector, svg: result!.svg, eo: { gapFiller: settings.gapFiller } };
+}
+/** 中央に出す最適化後（ON で「最適化後」を選んでいるとき。計算し直しの間は前の結果のまま）。 */
+function optShown(): OptState | null {
+  return optSettings.on && optView === 'after' && result?.opt ? result.opt : null;
+}
+const shownUrls = (): string[] => optShown()?.urls ?? result!.urls;
+const vectorTag = (): string => (optSettings.on && result?.opt ? (optView === 'after' ? '最適化後' : '最適化前') : 'ベクター');
+/** 中央のベクターを今の状態に合わせて出し直す（復元・切り抜き・レイヤーでは出さない既存の決まりのまま）。 */
+function applyVectorView() {
+  if (!result) return;
+  const ws = shell.current;
+  if (ws === 'restore' || ws === 'layers' || ws === 'cutout') return;
+  const u = shownUrls();
+  viewer.setVector(u[0], u[1]);
+  $('tag-right').textContent = vectorTag();
+}
+// すき間埋めを変えたら、札のサイズも測り直す（表示用の SVG は present が作り直す）。
+// （既存の change が settings.gapFiller を変えてから動くよう、1 拍置く）
+$('opt-gap').addEventListener('change', () => setTimeout(() => { if (optSettings.on) { scheduleOpt(0); renderStats(); } }, 0));
 // ==== [P4] 最適化 ここまで ====
 
 // ==== [P5] 切り抜き ====
@@ -762,8 +947,8 @@ function syncViewer(keepView: boolean) {
     else viewer.clearVector();
   } else {
     $('tag-left').textContent = appliedCutout ? appliedCutout.label : pristine ? '復元後' : '元画像';
-    $('tag-right').textContent = 'ベクター';
-    if (result) viewer.setVector(result.urls[0], result.urls[1]);
+    $('tag-right').textContent = vectorTag();
+    if (result) viewer.setVector(shownUrls()[0], shownUrls()[1]);
     else viewer.clearVector();
   }
 }
@@ -811,8 +996,10 @@ function showLayerPreview(p: { before: RGBAImage; after: RGBAImage } | null): Pr
 }
 
 function clearResult() {
+  dropOptState(); // [P4] 最適化の予約・計算・結果を捨てる
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
+  syncVecopt();
   if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
@@ -977,7 +1164,9 @@ async function process() {
 }
 
 function showResult(vector: VectorImage, working: RGBAImage, sent?: PaletteEdits) {
+  dropOptState(); // [P4] ベクター化の結果が差し替わった。古い最適化は捨てて掛け直す
   present(vector, working);
+  scheduleOpt(0);
   pal.setResult(vector, sent);
   renderStats();
   updateLabels();
@@ -985,12 +1174,15 @@ function showResult(vector: VectorImage, working: RGBAImage, sent?: PaletteEdits
 
 /** vector から SVG・輪郭を作って表示する（shapes の色を直接差し替えたときの更新にも使う）。 */
 function present(vector: VectorImage, working: RGBAImage) {
+  const prevOpt = result?.opt ?? null; // [P4] 色の編集・すき間埋めの変更で作り直すとき、最適化の結果は持ち越す
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   const svg = toSVG(vector, { gapFiller: settings.gapFiller });
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   const outlineUrl = URL.createObjectURL(new Blob([toOutlineSVG(vector)], { type: 'image/svg+xml' }));
-  result = { vector, working, svg, urls: [svgUrl, outlineUrl] };
-  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
+  result = { vector, working, svg, urls: [svgUrl, outlineUrl], opt: prevOpt };
+  if (prevOpt && prevOpt.gap !== settings.gapFiller) buildOptViews(prevOpt);
+  applyVectorView(); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）。最適化後を出すかもここで決まる
+  if (prevOpt && optSettings.on && prevOpt.sig !== colorSig(vector)) scheduleOpt(150); // 色の編集で変わった。最適化を掛け直す
 }
 
 // =============================================================================================
@@ -1033,12 +1225,14 @@ function renderStats() {
   if (result) {
     const v = result.vector;
     const scale = v.scale % 1 ? v.scale.toFixed(2) : String(v.scale);
+    // [P4] 最適化が ON のあいだは、書き出される最適化後の数（図形・ノード・SVG）。ノードは最適化の札の「節点」と同じ数え方（M も数える）。
+    const so = optSettings.on ? result.opt : null;
     parts.push(
       `<span class="opt"><b>${result.working.width}×${result.working.height}</b> でトレース (${scale}×)</span>`,
       `<span><b>${v.palette.length}</b> 色</span>`,
-      `<span><b>${v.shapes.length.toLocaleString()}</b> 図形</span>`,
-      `<span class="opt"><b>${v.stats.nodes.toLocaleString()}</b> ノード</span>`,
-      `<span>SVG <b>${fmtBytes(result.svg.length)}</b></span>`,
+      `<span><b>${(so ? so.report.after.shapes : v.shapes.length).toLocaleString()}</b> 図形</span>`,
+      `<span class="opt"><b>${(so ? so.report.after.nodes : v.stats.nodes).toLocaleString()}</b> ノード</span>`,
+      `<span>SVG <b>${fmtBytes((so ? so.svg : result.svg).length)}</b></span>`,
       `<span class="opt"><b>${(v.stats.ms / 1000).toFixed(2)}</b> s</span>`,
     );
   } else {
@@ -1087,6 +1281,7 @@ function updateExportUi() {
   } else if (result && f === 'upscaled') {
     hint = `${result.working.width}×${result.working.height} px。トレースに使った拡大後の画像です。`;
   }
+  if (optSettings.on && f === 'psd') hint = `${hint} 最適化の対象外です。`; // [P4]
   $('dl-hint').textContent = hint;
 }
 
@@ -1105,16 +1300,19 @@ async function download() {
   if (!result && pendingRun && source && !psdBusy) { shell.set('export'); return; } // 保留中のベクター化は書き出しワークスペースで走る
   if (!result || !source || psdBusy) return;
   const f = settings.format;
-  const v = result.vector;
   const base = `${source.name.replace(/\.[^.]+$/, '') || 'image'}-vector`;
   const btn = $<HTMLButtonElement>('btn-download');
   btn.disabled = true;
   try {
+    if (optSettings.on && f !== 'psd' && f !== 'upscaled') await optSettled(); // [P4] 最適化の計算が終わってから書き出す
+    if (!result) return;
+    const ex = exportTarget(); // [P4] ON なら最適化後。OFF は今までと同じ
+    const v = ex.vector;
     switch (f) {
-      case 'svg': save(new Blob([result.svg], { type: 'image/svg+xml' }), `${base}.svg`); break;
-      case 'pdf': save(new Blob([(await toPDF(v, { gapFiller: settings.gapFiller })) as BlobPart], { type: 'application/pdf' }), `${base}.pdf`); break;
-      case 'eps': save(new Blob([toEPS(v, { gapFiller: settings.gapFiller })], { type: 'application/postscript' }), `${base}.eps`); break;
-      case 'dxf': save(new Blob([toDXF(v)], { type: 'application/dxf' }), `${base}.dxf`); break;
+      case 'svg': save(new Blob([ex.svg], { type: 'image/svg+xml' }), `${base}.svg`); break;
+      case 'pdf': save(new Blob([(await toPDF(v, ex.eo)) as BlobPart], { type: 'application/pdf' }), `${base}.pdf`); break;
+      case 'eps': save(new Blob([toEPS(v, ex.eo)], { type: 'application/postscript' }), `${base}.eps`); break;
+      case 'dxf': save(new Blob([toDXF(v, ex.eo.precision === undefined ? undefined : { precision: ex.eo.precision })], { type: 'application/dxf' }), `${base}.dxf`); break;
       case 'psd': await downloadPsd(); break;
       case 'png': case 'jpg': case 'webp': {
         const type = f === 'jpg' ? 'image/jpeg' : (`image/${f}` as 'image/png' | 'image/webp');
@@ -1134,7 +1332,8 @@ $('btn-download').addEventListener('click', () => void download());
 $('btn-copy').addEventListener('click', async () => {
   if (!result) return;
   try {
-    await navigator.clipboard.writeText(result.svg);
+    if (optSettings.on) await optSettled(); // [P4]
+    await navigator.clipboard.writeText(exportTarget().svg);
     toast('SVG コードをクリップボードにコピーしました');
   } catch {
     toast('ここではクリップボードを使えません', 'error');
