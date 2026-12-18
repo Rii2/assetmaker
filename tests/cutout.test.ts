@@ -456,6 +456,49 @@ function lineImg(): RGBAImage {
   const gray = make(W200, W200, (_x, y) => (y >= 100 && y < 103 ? [130, 130, 130, 255] : [255, 255, 255, 255]));
   check('extractLineArt: maxLightness（灰色の線は 0.3 では線にならず 0.7 ではなる）', extractLineArt(gray, LA({ maxLightness: 0.3 })).coverage === 0 && extractLineArt(gray, LA({ maxLightness: 0.7 })).coverage > 0.01);
 
+  // 濃さ（maxLightness）を上げても線は減らない（低い濃さの線 ⊆ 高い濃さの線）。中間色のベタと細い黒線が重なる絵で
+  {
+    const fillLine = make(W200, W200, (x, y) => {
+      let v = 245;
+      if (x >= 40 && x < 160 && y >= 40 && y < 160) v = 110 + ((x * 7 + y * 3) % 9); // 中間色のベタ（きれいな無地ではなく少しゆらす）
+      if (y >= 99 && y < 101 && x >= 20 && x < 180) v = 25; // その上を横切る細い黒線（太さ 2）
+      if (x >= 98 && x < 100 && y >= 10 && y < 190) v = 25; // 縦の細い黒線（太さ 2）
+      return [v, v, v, 255];
+    });
+    const check01 = (img: RGBAImage, o: Partial<LineArtOptions>) => {
+      let prev: Mask | null = null, prevCov = -1, subset = true, mono = true, worst = '';
+      for (let l = 1; l <= 10; l++) {
+        const r = extractLineArt(img, LA({ ...o, maxLightness: l / 10 }));
+        if (prev) for (let i = 0; i < r.mask.data.length; i++) if (prev.data[i] > r.mask.data[i] + 2) { subset = false; worst = `濃さ ${l / 10} で画素 ${i} が消えた`; break; }
+        if (r.coverage < prevCov - 1e-9) { mono = false; worst = `濃さ ${l / 10} で coverage が ${prevCov} → ${r.coverage}`; }
+        prev = r.mask; prevCov = r.coverage;
+      }
+      return { ok: subset && mono, worst };
+    };
+    const a = check01(fillLine, { maxWidth: 6 });
+    check('extractLineArt: 濃さを 0.1 刻みで上げても線の面積は減らず、前の線は次の線に含まれる（中間色のベタ＋細い線・太さ固定）', a.ok, a.worst);
+    const b = check01(fillLine, {});
+    check('extractLineArt: 同上（太さ auto）', b.ok, b.worst);
+    const lo = extractLineArt(fillLine, LA({ maxLightness: 0.3, maxWidth: 6 })), hi = extractLineArt(fillLine, LA({ maxLightness: 0.7, maxWidth: 6 }));
+    const alphaHi = (x: number, y: number) => px(hi.image, x, y)[3];
+    check('extractLineArt: 濃さ 0.7 でも中間色のベタの中は線にしない・線は残る', alphaHi(70, 70) === 0 && alphaHi(130, 130) === 0 && alphaHi(130, 99) >= 250 && alphaHi(99, 60) >= 250 && hi.coverage >= lo.coverage, `lo=${lo.coverage.toFixed(4)} hi=${hi.coverage.toFixed(4)}`);
+    // 実物のクマ（320×320・白地）でも
+    const bearPath = fileURLToPath(new URL('./fixtures/restore/full-w.png', import.meta.url));
+    if (existsSync(bearPath)) {
+      const { data, info } = await sharp(bearPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const bear: RGBAImage = { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.length), width: info.width, height: info.height };
+      const bc = check01(bear, { maxWidth: 12 });
+      check('extractLineArt: 同上（実物のクマ 320×320・太さ 12）', bc.ok, bc.worst);
+      const bd = check01(bear, {});
+      check('extractLineArt: 同上（実物のクマ・太さ auto）', bd.ok, bd.worst);
+      const bhi = extractLineArt(bear, LA({ maxLightness: 1 }));
+      check('extractLineArt: 濃さ 1.0 でも線が見つかる（従来は見つからなかった）', bhi.coverage > 0.02 && bhi.note === undefined, `coverage=${bhi.coverage.toFixed(4)}`);
+    }
+    // 線のない絵（なめらかなグラデーション）は、濃さを最大にしても線にしない
+    const grad = make(W200, W200, (x, y) => { const v = Math.round(60 + (x + y) * 0.45); return [v, v, v, 255]; });
+    check('extractLineArt: 線のない絵（グラデーション）は濃さ 1.0 でも線を拾わない', extractLineArt(grad, LA({ maxLightness: 1 })).coverage < 0.002, `coverage=${extractLineArt(grad, LA({ maxLightness: 1 })).coverage}`);
+  }
+
   // 途切れをつなぐ
   const gapImg = make(W200, W200, (x, y) => (y >= 100 && y < 103 && (x < 90 || x >= 94) && x > 20 && x < 170 ? [0, 0, 0, 255] : [255, 255, 255, 255]));
   const g0 = extractLineArt(gapImg, LA()), g4 = extractLineArt(gapImg, LA({ closeGaps: 4 })), g2 = extractLineArt(gapImg, LA({ closeGaps: 2 }));

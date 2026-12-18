@@ -143,41 +143,69 @@ export function estimateLineWidth(dark: Uint8Array, w: number, h: number): numbe
 }
 
 /**
- * 周りより暗い細い所（明るさの black top-hat = 半径が太さの上限の closing − 元）を 0..1 で返す。
- * 半分の大きさで計算する（太さの見積もりは半分の大きさで足りる）。blur_top = closing(L) − L。
+ * 周りより暗い細い所を 0..1 で返す: 明るさの black top-hat = closing（半径 = 太さの上限の半分）− 元。
+ * 暗さのしきい値（maxLightness）には依らない。だから「濃さを上げても線は減らない」が作りから成り立つ。
+ * 太い塗り・ベタの中と縁は 0（closing で埋まらない）。細い線は周りの明るさまで埋まるので、線の上は「周りとの差」になる。
+ * 半径が大きいときは粗い格子（max プーリング → 3×3 の最小）で計算する。プーリングで細い線は消え、周りの明るさだけが残る。
  */
 function blackTopHat(L: Float32Array, w: number, h: number, radius: number): Float32Array {
-  const hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
-  const q = new Uint8Array(hw * hh);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const k = (y >> 1) * hw + (x >> 1);
-    const v = Math.round(L[y * w + x] * 255);
-    if (v > q[k]) q[k] = v;
+  const sc = Math.max(1, Math.min(4, Math.round(radius / 8)));
+  const cw = Math.ceil(w / sc), ch = Math.ceil(h / sc);
+  const q = new Uint8Array(cw * ch);
+  for (let y = 0; y < h; y++) {
+    const r = ((y / sc) | 0) * cw;
+    for (let x = 0; x < w; x++) {
+      const v = Math.round(L[y * w + x] * 255);
+      const k = r + ((x / sc) | 0);
+      if (v > q[k]) q[k] = v;
+    }
   }
-  const r = Math.max(1, radius / 2);
-  const closed = shrinkMask(growMask(q, hw, hh, r), hw, hh, r);
+  const rc = Math.max(1, Math.round(radius / sc));
+  let closed = shrinkMask(growMask(q, cw, ch, rc), cw, ch, rc);
+  if (sc > 1) { // ベタの縁がプーリングで外へずれた分を、周りの最小で打ち消す
+    const m = new Uint8Array(closed);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      let v = closed[y * cw + x];
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= ch) continue;
+        for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < cw) { const t = closed[yy * cw + xx]; if (t < v) v = t; } }
+      }
+      m[y * cw + x] = v;
+    }
+    closed = m;
+  }
   const out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const v = closed[(y >> 1) * hw + (x >> 1)] / 255 - L[y * w + x];
-    out[y * w + x] = v > 0 ? v : 0;
+  for (let y = 0; y < h; y++) {
+    const fy = Math.max(0, (y + 0.5) / sc - 0.5), j0 = Math.min(ch - 1, Math.floor(fy)), j1 = Math.min(ch - 1, j0 + 1), ty = fy - j0;
+    for (let x = 0; x < w; x++) {
+      let c: number;
+      if (sc === 1) c = closed[y * cw + x];
+      else {
+        const fx = Math.max(0, (x + 0.5) / sc - 0.5), i0 = Math.min(cw - 1, Math.floor(fx)), i1 = Math.min(cw - 1, i0 + 1), tx = fx - i0;
+        c = (closed[j0 * cw + i0] * (1 - tx) + closed[j0 * cw + i1] * tx) * (1 - ty) + (closed[j1 * cw + i0] * (1 - tx) + closed[j1 * cw + i1] * tx) * ty;
+      }
+      const v = c / 255 - L[y * w + x];
+      out[y * w + x] = v > 0 ? v : 0;
+    }
   }
   return out;
 }
 
-const TH_ON = 0.2; // top-hat がこれ以上なら「周りより暗い」
-const TH_FULL = 0.3; // これ以上なら線のアルファ 1
+const TH_ON = 0.07; // top-hat がこれ以上なら「周りより暗い細い所」
 
-/** 中の線: 暗くて細い所。戻りは 0..1 のなめらかなアルファ。 */
-function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: number | null): { A: Float32Array; maxW: number } {
+/**
+ * 中の線: 周りより暗い細い所（top-hat ≥ TH_ON）のうち、L ≤ maxL の画素。戻りは 0..1 のなめらかなアルファ。
+ * 細さの判定が maxL に依らないので、maxL を上げて線が減ることは無い（maxW を上げても、太さの見積もり以外は同じ）。
+ * 'auto' の太さは、自動の暗さ（autoL）の暗い所から見積もる（maxL に依らない）。
+ */
+function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: number | null, autoL: number): { A: Float32Array; maxW: number } {
   const { width: w, height: h, data: d } = img;
   const n = w * h;
-  const dark = new Uint8Array(n);
-  let any = false;
-  for (let i = 0; i < n; i++) if (d[i * 4 + 3] >= ALPHA_EMPTY && L[i] <= maxL) { dark[i] = 1; any = true; }
+  const long = Math.max(w, h);
   const A = new Float32Array(n);
-  if (!any) return { A, maxW: maxWReq ?? Math.max(3, Math.round(Math.max(w, h) * 0.012)) };
-  // 大きな絵では太さの見積もりも細さの判定も半分の大きさで行う（誤差は 1 画素ほど。速さのため）
-  const half = Math.max(w, h) >= 900;
+  // 大きな絵では太さの見積もりも back の計算も半分の大きさで行う（誤差は 1 画素ほど。速さのため）
+  const half = long >= 900;
   const hw = half ? (w + 1) >> 1 : w, hh = half ? (h + 1) >> 1 : h;
   const down = (m: Uint8Array): Uint8Array => {
     const q = new Uint8Array(hw * hh);
@@ -185,44 +213,42 @@ function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: numb
     for (let y = 0; y < h; y++) { const r = (y >> 1) * hw; for (let x = 0; x < w; x++) if (m[y * w + x]) q[r + (x >> 1)] = 255; }
     return q;
   };
-  const maxW = maxWReq ?? (half ? 2 * estimateLineWidth(down(dark), hw, hh) : estimateLineWidth(dark, w, h));
-  const radius = maxW / 2;
-  // 絶対的な暗さ（L ≤ maxL）に、周りより暗い細い所（top-hat ≥ TH_ON・L ≤ maxL + 0.25）を足す
-  const th = blackTopHat(L, w, h, radius);
-  const dark2 = new Uint8Array(dark);
-  for (let i = 0; i < n; i++) if (!dark2[i] && d[i * 4 + 3] >= ALPHA_EMPTY && th[i] >= TH_ON && L[i] <= maxL + 0.25) dark2[i] = 1;
-  // 芯 = 暗くない所から radius 以上離れた暗い画素（太い所だけ残る）。それを radius だけ戻した外が細い所。
-  // 円盤に近い八角形の縮め・広げで見る（距離変換より速い。画像の端は暗いとみなす）
-  const darkH = down(dark2);
-  const sc = half ? 2 : 1;
-  const core = shrinkMask(darkH, hw, hh, radius / sc);
-  const reopenH = growMask(core, hw, hh, radius / sc);
-  const thinH = new Uint8Array(hw * hh);
-  for (let i = 0; i < thinH.length; i++) thinH[i] = reopenH[i] < 128 ? 255 : 0;
-  const thin = new Uint8Array(n);
-  for (let y = 0; y < h; y++) {
-    const r = (half ? y >> 1 : y) * hw;
-    for (let x = 0; x < w; x++) { const i = y * w + x; if (dark2[i] && thinH[r + (half ? x >> 1 : x)]) thin[i] = 1; }
+  let maxW: number;
+  if (maxWReq !== null) maxW = maxWReq;
+  else {
+    const est = new Uint8Array(n);
+    let anyEst = false;
+    for (let i = 0; i < n; i++) if (d[i * 4 + 3] >= ALPHA_EMPTY && L[i] <= autoL) { est[i] = 1; anyEst = true; }
+    maxW = anyEst ? (half ? 2 * estimateLineWidth(down(est), hw, hh) : estimateLineWidth(est, w, h)) : Math.max(3, Math.round(long * 0.012));
   }
-  // ベタとの継ぎ目: 縮め・広げで食われた線の端を、ベタの中へ半径の 1/4 だけ戻す（ベタの縁全体は戻らない。細い所に隣り合う所だけ）
+  const radius = maxW / 2;
+  const dark = new Uint8Array(n);
+  let any = false;
+  for (let i = 0; i < n; i++) if (d[i * 4 + 3] >= ALPHA_EMPTY && L[i] <= maxL) { dark[i] = 1; any = true; }
+  if (!any) return { A, maxW };
+  const th = blackTopHat(L, w, h, radius);
+  const thin = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (dark[i] && th[i] >= TH_ON) thin[i] = 1;
+  // ベタとの継ぎ目: closing で食われた線の端を、暗い所へ半径の 1/4 だけ戻す（細い所に隣り合う所だけ）
+  const sc = half ? 2 : 1;
   const backH = dilateMask(down(thin), hw, hh, Math.max(1, Math.round(radius * 0.25 / sc)));
   for (let y = 0; y < h; y++) {
     const r = (half ? y >> 1 : y) * hw;
-    for (let x = 0; x < w; x++) { const i = y * w + x; if (dark2[i] && backH[r + (half ? x >> 1 : x)]) thin[i] = 1; }
+    for (let x = 0; x < w; x++) { const i = y * w + x; if (dark[i] && backH[r + (half ? x >> 1 : x)]) thin[i] = 1; }
   }
-  dropSmall(thin, w, h, Math.max(6, Math.round(maxW * maxW * 0.5)));
+  // ベタの角は円盤の closing で丸まって、小さな「細い所」に見える（面積は半径の 2 乗ほど）。それより小さい塊は捨てる
+  const lg = long / 300;
+  dropSmall(thin, w, h, Math.max(20, Math.round(lg * lg * 0.5)));
   // 線のまわり 1 画素までを、暗さからなめらかなアルファにする
   const zone = dilateMask(thin, w, h, 1);
   const R = Math.max(2, Math.ceil(radius) + 2);
   const pl = paperLevel(L, w, h, R);
   for (let i = 0; i < n; i++) {
     if (!zone[i] || d[i * 4 + 3] < ALPHA_EMPTY) continue;
-    const kTop = Math.min(1, th[i] / TH_FULL);
-    if (thin[i] && dark[i]) { A[i] = 1; continue; }
+    if (thin[i]) { A[i] = 1; continue; }
     const x = i % w, y = (i - x) / w;
     const top = Math.max(pl.ref[((y / BLOCK) | 0) * pl.bw + ((x / BLOCK) | 0)], maxL + 0.1);
-    const kAbs = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
-    A[i] = Math.max(kAbs, thin[i] ? kTop : kTop * 0.6);
+    A[i] = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
   }
   return { A, maxW };
 }
@@ -350,12 +376,14 @@ export function extractLineArt(img: RGBAImage, o: LineArtOptions): LineArtResult
   const needOuter = o.source !== 'inner';
   let L: Float32Array | null = null;
   let maxL = o.maxLightness === 'auto' ? 0.35 : o.maxLightness;
+  let autoL = 0.35;
   if (needInner) {
     L = lightness(img);
-    if (o.maxLightness === 'auto') maxL = autoLightness(L, img.data);
+    autoL = autoLightness(L, img.data);
+    if (o.maxLightness === 'auto') maxL = autoL;
   }
   const A = new Float32Array(n);
-  if (needInner && L) { const r = innerLines(img, L, maxL, o.maxWidth === 'auto' ? null : maxW); A.set(r.A); maxW = r.maxW; }
+  if (needInner && L) { const r = innerLines(img, L, maxL, o.maxWidth === 'auto' ? null : maxW, autoL); A.set(r.A); maxW = r.maxW; }
   let outerNote: string | undefined;
   if (needOuter) {
     const ol = outerLine(img, o.outlineWidth);
