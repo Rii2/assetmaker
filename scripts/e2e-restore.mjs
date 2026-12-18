@@ -772,6 +772,19 @@ async function main() {
         // 画像が無いとき: 切り抜きの欄は空（:empty）で、枠の「画像を開くと使えます」だけが残る
         const noImg = await ev(`(() => { const p = document.getElementById('cutout-panel'); const e = document.querySelector('[data-ws-panel="cutout"] .ws-empty'); return { empty: p.childNodes.length === 0, text: e ? e.textContent : null, panelEmptyMatches: p.matches(':empty') }; })()`);
         check('画像なし: #cutout-panel は :empty・枠の「画像を開くと使えます」がある', noImg.empty && noImg.panelEmptyMatches && noImg.text === '画像を開くと使えます', JSON.stringify(noImg));
+        // 画像が無くても 09 一括は開ける（01 読み込みと 09 一括だけ選べる）
+        const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
+        check('空の状態: 選べるのは 01 読み込みと 09 一括だけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on', dis);
+        await click('#tab-parts');
+        check('空の状態: 08 パーツは選べない', (await wsNow()) === 'import');
+        await key('Digit9');
+        await waitFor(`document.getElementById('app').dataset.ws === 'batch'`, 5000, '空で Alt+9');
+        const eb = await ev(`(() => { const vis = (e) => getComputedStyle(e).display !== 'none'; const st = document.getElementById('batch-stage'), ws = document.getElementById('workspace'), ins = document.querySelector('.inspector'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(), i = ins.getBoundingClientRect(); return { stage: !st.hidden && vis(st) && r.width > 300 && r.height > 300, full: Math.abs(r.width - w.width) < 1, hero: vis(document.getElementById('hero')), rail: vis(document.getElementById('rail')), left: vis(document.getElementById('leftpane')), status: vis(document.querySelector('.statusbar')), exportGo: !document.getElementById('btn-export-go').hidden, panel: vis(document.getElementById('batch-panel')), title: document.getElementById('ws-title').textContent, side: i.left >= w.right - 1, pageSw: document.documentElement.scrollWidth <= innerWidth }; })()`);
+        check('空のまま一括: #batch-stage と右の欄が出る・導入画面・帯・左欄・状態欄・書き出しボタンは出ない・横にはみ出さない', eb.stage && eb.full && !eb.hero && !eb.rail && !eb.left && !eb.status && !eb.exportGo && eb.panel && eb.title === '一括' && eb.side && eb.pageSw, JSON.stringify(eb));
+        await shot('t-empty-batch');
+        await click('#tab-import');
+        await waitFor(`document.getElementById('app').dataset.ws === 'import'`, 5000, '01 へ戻る');
+        check('空の一括から 01 読み込みへ戻ると導入画面に戻る', await ev(`getComputedStyle(document.getElementById('hero')).display !== 'none' && document.getElementById('batch-stage').hidden && getComputedStyle(document.getElementById('workspace')).display === 'none'`));
         // 上の帯の幅を測るので、名前が 30 文字のファイルを開く（契約 p67 §6-2）
         const longName = 'x'.repeat(26) + '.png';
         mkdirSync(opt.out, { recursive: true });

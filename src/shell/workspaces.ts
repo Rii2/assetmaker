@@ -57,7 +57,8 @@ export function createShell(): Shell {
   // ---- ワークスペース --------------------------------------------------------------------
   let stored: unknown = null;
   try { stored = localStorage.getItem(K_WS); } catch { /* ignore */ }
-  let current: WorkspaceId = isWs(stored) ? stored : 'import';
+  // 空のとき保存値が batch でも、再読み込み後は今までどおり import から始める
+  let current: WorkspaceId = isWs(stored) && !(stored === 'batch' && app.dataset.state === 'empty') ? stored : 'import';
   const listeners = new Set<(id: WorkspaceId, prev: WorkspaceId) => void>();
   const isEmpty = () => app.dataset.state === 'empty';
   const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
@@ -76,13 +77,14 @@ export function createShell(): Shell {
 
   function render() {
     const empty = isEmpty();
-    const shown: WorkspaceId = empty ? 'import' : current;
+    // 画像が無くても使えるのは 01 読み込みと 09 一括だけ（一括は編集中の絵とは別の仕事）
+    const shown: WorkspaceId = empty && current !== 'batch' ? 'import' : current;
     app.dataset.ws = shown;
     title.textContent = NAMES[shown];
     for (const t of tabs) {
       const id = t.dataset.ws as WorkspaceId;
       const on = id === shown;
-      const disabled = empty && id !== 'import';
+      const disabled = empty && id !== 'import' && id !== 'batch';
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
       if (on) keepVisible(t);
@@ -96,7 +98,7 @@ export function createShell(): Shell {
 
   function set(id: WorkspaceId) {
     if (!isWs(id)) return;
-    if (isEmpty() && id !== 'import') return;
+    if (isEmpty() && id !== 'import' && id !== 'batch') return;
     if (id === current) { render(); return; }
     const prev = current;
     current = id;
@@ -132,7 +134,7 @@ export function createShell(): Shell {
   });
 
   new MutationObserver(render).observe(app, { attributes: true, attributeFilter: ['data-state'] });
-  new ResizeObserver(() => keepVisible(tabOf(isEmpty() ? 'import' : current))).observe(tablist);
+  new ResizeObserver(() => keepVisible(tabOf(isEmpty() && current !== 'batch' ? 'import' : current))).observe(tablist);
 
   // ---- 左の帯と左欄 -----------------------------------------------------------------------
   const savedLeft = readJson<{ open?: boolean; sec?: string }>(K_LEFT, {});
