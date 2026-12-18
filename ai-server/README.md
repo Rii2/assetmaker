@@ -20,20 +20,25 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 
 `config.default.toml`（追跡）→ `config.local.toml`（gitignore・同じキーで上書き）→ 環境変数 `ASSETMAKER_AI_<キー大文字>`。
 主なキー: `port` / `extra_origins`（許可 Origin の追加）/ `realcugan_exe` / `realcugan_models` / `realesrgan_exe` / `realesrgan_models` /
-`matte_model`（isnet-anime.onnx の場所。既定は `D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx`。取りに行かない。無ければ health の `matte.available` が false）/ `matte_threads`（0 = コア数の半分）/ `oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
+`matte_model`（isnet-anime.onnx の場所。既定は `D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx`。取りに行かない。無ければ health の `matte.available` が false）/ `matte_threads`（0 = コア数の半分）/ `models_dir`（取り込んだモデルの置き場。既定 `D:/AI/models/assetmaker`。空なら `ai-server/.run/models`）/ `segment_model`（切り出しに使うモデルの id。既定 `sam2.1-hiera-small`・次点 `sam2.1-hiera-tiny`）/ `segment_threads`（0 = コア数の半分）/ `oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
 
 ## 口
 
 | 口 | 内容 |
 |---|---|
-| `GET /api/health` | エンジン・モード・GPU（空き VRAM と Oracle の見張り）・上限・待ち行列・`matte`（`{available, engine, device, reason}`） |
+| `GET /api/health` | エンジン・モード・GPU（空き VRAM と Oracle の見張り）・上限・待ち行列・`matte`（`{available, engine, device, reason}`）・`segment`（`{available, engine: "sam2.1", device: "cpu", model, reason}`。重みが無ければ `available: false`・`reason: "model_missing"`。ほかに `onnxruntime_missing`・`unknown_model`） |
 | `POST /api/restore` | multipart: `image`（PNG/JPEG/WebP）と `params`（JSON）→ 202 `{job_id,state}` |
 | `POST /api/matte` | AI の切り抜き（背景の除去）。multipart: `image`（PNG/JPEG/WebP）と `model`（既定 `isnet-anime`・今はこれだけ）→ 202 `{job_id,state}`。同じ列・同じ中止の仕組み。結果は入力と同じ大きさの 8bit グレー PNG（255 = 被写体）で、ヘッダ `X-Assetmaker-Info`（JSON: `engine`・`device`・`ms`。ASCII のみ。CORS で公開）が付く。入力にアルファがあれば白地に重ねて推論し、結果に元のアルファを掛ける。重みが無ければ 503 `engine_missing`。上限は `max_input_px`（1,600 万画素・超えると 413 `too_large`） |
+| `GET /api/models` | 取り込めるモデルの一覧 `{models:[{id,title,purpose:"segment",license,source,bytes,installed,active,files:[{name,bytes,present}]}]}`。`installed` = 全ファイルが在って大きさが合う。`active` = 設定 `segment_model` と同じ |
+| `POST /api/models/{id}/install` | モデルを取り込む → 202 `{job_id,state}`。列には並ばない（復元などを止めない）・同時に 1 件（同じモデルなら今の job を返す・別のモデルは 409 `install_busy`）・中止は `DELETE /api/jobs/{id}`。進み具合は job の `progress` と `text`（「120 / 184 MB」）。登録簿に無い id は 404。既に全部そろっていれば取りに行かず done。結果は `{id, installed:true}`。失敗は job の `error.code`: `download_failed`・`checksum_mismatch`・`disk_full` |
+| `POST /api/segment/session` | パーツの切り出しの準備。multipart: `image`（PNG/JPEG/WebP）→ 202 job（復元・切り抜きと同じ列）。結果は JSON `{session,width,height,engine,model,device,ms}`。エンコーダの結果は 2 件まで・最後に使ってから 20 分覚える。入力は 1,600 万画素まで（413 `too_large`）。重みが無ければ 503 `model_missing` |
+| `POST /api/segment/predict` | JSON `{session, points:[[x,y,1\|0],…], box:[x0,y0,x1,y1]\|null}`（座標は元画像の画素。範囲外は収める）→ 200 の 8bit グレー PNG（元画像と同じ大きさ・255 = 選んだ所・縁は sigmoid でなめらか。入力のアルファ 0 の所は 0）。`X-Assetmaker-Info` = `{engine,device,ms,score}`。点が 1 つだけなら自信が最大の候補・点 2 つ以上か箱があれば 1 番目。点も箱も無ければ 400 `bad_params`・セッションが無い・切れたら 404 `session_expired`。列は待たない（同じセッションの同時呼び出しは順番に） |
+| `POST /api/segment/auto` | JSON `{session, max}`（`max` は 2〜24・既定 12）→ 202 job。結果は 8bit の番号の絵（PNG・0 = なし・1..N = 候補。面積の大きい順）。`X-Assetmaker-Info` = `{count, ms}`。被写体の上に格子（長辺に 12 点）→ 点ごとにデコーダ → 自信 0.7 未満と重なり（IoU 0.8 超）と被写体の 0.5% 未満を捨てる。進み具合を出す・中止できる |
 | `GET /api/jobs/{id}?wait=秒` | 状態。変化があるまで最大 10 秒待つ |
-| `GET /api/jobs/{id}/result` | 結果の PNG（done のときだけ。他は 409） |
+| `GET /api/jobs/{id}/result` | 結果の PNG（`segment/session`・`models/install` の job は JSON）。done のときだけ。他は 409 |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |
 
-エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found`
+エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found` `model_missing`（503）`session_expired`（404）
 （ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。`host`（bind 先）は 127.0.0.1 / ::1 / localhost 以外だと起動しない。`POST` は `Content-Length` 必須（無ければ 411 `bad_params`）。`params` は 4KB まで。
 
 ## AI の切り抜き（`/api/matte`）
@@ -45,6 +50,24 @@ ISNet（isnet-anime）を onnxruntime の CPU（`CPUExecutionProvider` だけ・
 EXIF の向きは見ない（結果はファイルの画素の並びと同じ大きさ・向き）。16bit のグレー PNG は 8bit に落としてから推論する。
 極端に細長い絵（4000×10 など。モデルが見る大きさが 1024×2 になる）では、被写体が取れない。
 モデルの比較とライセンスの調べは `docs/assetmaker/p5-models.md`。
+
+## パーツの切り出し（`/api/segment/*`・`/api/models`）
+
+SAM 2.1（既定 Hiera-Small）を onnxruntime の CPU（`CPUExecutionProvider` だけ。GPU は使わない・Oracle の `POST /api/gpu/*` も呼ばない）で動かす。エンコーダ（`vision_encoder`）は画像ごとに 1 回、デコーダ（`prompt_encoder_mask_decoder`）は点・箱を替えるたびに回す。
+前処理: アルファは白地に重ねる → 縦横比を保たず 1024×1024（bilinear）→ /255 → 平均 (0.485, 0.456, 0.406)・標準偏差 (0.229, 0.224, 0.225)。座標は (x·1024/W, y·1024/H) で 1024 座標へ。
+エンコーダの結果は 1 件 約 17 MB（2 件まで）。ORT のスレッド数は `segment_threads`（0 = コア数の半分）。
+**入出力の名前・次元の対応表は `assetmaker_ai/segment.py` の `IO_TABLE` の 1 か所。** 読み込んだセッションの `get_inputs()`・`get_outputs()` と突き合わせ、点・ラベル・箱の次元数もモデルに合わせる。
+名前が合わなければ job が `engine_failed`（「IO_TABLE を直してください」と実際の名前つき）で終わる。Small の名前は Tiny のカードからの類推を含み、**本物の重みではまだ確かめていない**。
+
+重みは置き場 `<models_dir>/<id>/` に 4 ファイル。取りに行くのは `POST /api/models/{id}/install` だけ。取り込みの安全:
+- URL は `assetmaker_ai/models.py` の登録簿の物だけ（リクエストから URL もパスも受け取らない。id は登録簿の引き当てにだけ使う。登録簿の名前は `[A-Za-z0-9._-]` だけ）。revision はコミットに固定。
+- https だけ。最初の URL もリダイレクトのたびに `FetchPolicy` で検査し、許すホストは `huggingface.co`・`*.huggingface.co`・`*.hf.co` だけ（ユーザー情報つき・別ポートは拒む。リダイレクトは 5 回まで）。
+- 受け取る大きさは登録簿のバイト数まで（`Content-Length` の申告が超えても、実際に超えても止める）。空きは「取る分 + 64MB」を先に確かめる。
+- 同じフォルダの `.part` に書き、大きさと sha256 が合ってから `os.replace`。合わなければ `.part` を消して `checksum_mismatch`・途中で切れたら `download_failed`・空きが無ければ `disk_full`。中止も `.part` を消す。
+- `/api/models*` も Host と Origin の検査の内側（他の口と同じ）。
+- 試験は取得の関数と許すホストを差し替えて行い、本物の URL へは出ない（`tests/test_models.py`）。
+
+本物の重みでの確認（重みを入れた後）: `uv run pytest -q -m real tests/test_real_segment.py -s`（重みが無ければ skip）。モデルの比較は `docs/assetmaker/p6-models.md`。
 
 ## GPU の決まり（`device: auto`）
 
