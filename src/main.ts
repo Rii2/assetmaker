@@ -651,8 +651,20 @@ cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
 
 // ==== [P6] パーツ ====
-// （T6-UI: #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
-//  shell.onChange でワークスペースを離れたら setTool(null)・setOverlay を外し、戻ったら出し直す）
+// #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
+// ワークスペースを離れたら道具（setTool）と重ね絵を外し、戻ったら出し直す（panel.setActive）。
+// 08 を開くまで読み込まない（動的 import。区画の外の import を増やさない）。
+const partsPanelReady = import('./parts/panel.ts').then((m) => m.createPartsPanel({
+  root: $('parts-panel'),
+  viewer,
+  viewport: $('viewport'),
+  stage: stageApi,
+  setBadge: (t) => shell.setBadge('parts', t),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+}));
+partsPanelReady.then((p) => p.setActive(shell.current === 'parts')).catch((e) => console.error(e));
+shell.onChange((id) => { partsPanelReady.then((p) => p.setActive(id === 'parts')).catch((e) => console.error(e)); });
 // ==== [P6] パーツ ここまで ====
 
 // ==== [P7] 一括 ====
