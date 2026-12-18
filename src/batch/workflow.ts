@@ -251,7 +251,8 @@ const indexOfKind = (w: Workflow, kind: StepKind): number => w.steps.findIndex((
 
 /** AI（サーバ）が要る手順があるか。 */
 export function needsAi(w: Workflow): boolean {
-  return w.steps.some((s) => s.enabled && (s.kind === 'restore' || (s.kind === 'cutout' && s.method === 'ai')));
+  // ドット絵の復元（整数倍）と、背景の「縁の色」は AI サーバを呼ばない。
+  return w.steps.some((s) => s.enabled && ((s.kind === 'restore' && s.mode !== 'pixel') || (s.kind === 'cutout' && s.method === 'ai')));
 }
 
 export function validateWorkflow(w: Workflow, env: { ai: boolean }): WorkflowIssue[] {
@@ -262,7 +263,7 @@ export function validateWorkflow(w: Workflow, env: { ai: boolean }): WorkflowIss
   if (o.psd && !isOn(w, 'vectorize')) out.push({ level: 'error', code: 'psd_needs_vectorize', message: 'PSD を出すにはベクター化を入れてください', step: 'vectorize' });
   if (isOn(w, 'optimize') && !isOn(w, 'vectorize')) out.push({ level: 'error', code: 'optimize_needs_vectorize', message: '最適化はベクター化の後に行います。ベクター化を入れてください', step: 'optimize' });
   if (!env.ai && needsAi(w)) {
-    const r = isOn(w, 'restore');
+    const r = w.steps.some((x) => x.enabled && x.kind === 'restore' && x.mode !== 'pixel');
     out.push({ level: 'error', code: 'needs_ai', message: 'AI サーバに届きません。復元と、背景を除く（AI）は使えません', step: r ? 'restore' : 'cutout' });
   }
   const rs = stepOf(w, 'restore');

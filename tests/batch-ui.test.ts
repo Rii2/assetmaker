@@ -9,7 +9,7 @@ import type { PickedFile } from '../src/batch/ui-model.ts';
 import { BatchError } from '../src/batch/types.ts';
 import type { ItemState } from '../src/batch/types.ts';
 import { cleanPath, outputPath } from '../src/batch/files.ts';
-import { BUILTIN_WORKFLOWS } from '../src/batch/workflow.ts';
+import { needsAi, normalizeWorkflow, validateWorkflow, BUILTIN_WORKFLOWS } from '../src/batch/workflow.ts';
 
 let fails = 0;
 const check = (name: string, ok: boolean, extra = ''): void => {
@@ -81,6 +81,24 @@ const st = (status: ItemState['status'], over: Partial<ItemState> = {}): ItemSta
   check('往復', back.dest === 'folder' && back.presetId === 'builtin:1' && workflowSig(back.workflow) === workflowSig(d.workflow));
   check('壊れた中身は既定', parsePrefs('{oops').dest === 'zip' && parsePrefs(null).workflow.outputs.suffix === '-out');
   check('名前は印に入らない', workflowSig({ ...d.workflow, name: 'x' }) === workflowSig(d.workflow));
+}
+
+// ---- AI の要不要（実行役の動きと点検を合わせる） ----
+{
+  const mk = (restore: Record<string, unknown>, cutout: Record<string, unknown>) => {
+    const w = structuredClone(BUILTIN_WORKFLOWS[2]);
+    w.steps = w.steps.map((x) => (x.kind === 'restore' ? { ...x, ...restore } : x.kind === 'cutout' ? { ...x, ...cutout } : x.kind === 'reduce' ? { ...x, enabled: false } : x)) as typeof w.steps;
+    return normalizeWorkflow(w);
+  };
+  const pixel = mk({ enabled: true, mode: 'pixel', scale: 4 }, {});
+  check('ドット絵の復元だけなら AI は要らない（点検に needs_ai が出ない）', !needsAi(pixel) && !validateWorkflow(pixel, { ai: false }).some((i) => i.code === 'needs_ai'));
+  check('ドット絵 1 工程は AI なしで実行できる', runDisabledReason({ items: 1, wf: pixel, ai: false, dest: 'zip', folderChosen: false }) === null);
+  const illust = mk({ enabled: true, mode: 'illustration', scale: 2 }, {});
+  check('イラストの復元は AI が要る', needsAi(illust) && validateWorkflow(illust, { ai: false }).some((i) => i.code === 'needs_ai'));
+  const border = mk({ enabled: false }, { enabled: true, method: 'border' });
+  check('背景の「縁の色」は AI が要らない', !needsAi(border) && runDisabledReason({ items: 1, wf: border, ai: false, dest: 'zip', folderChosen: false }) === null);
+  const ai = mk({ enabled: false }, { enabled: true, method: 'ai' });
+  check('背景の AI は AI が要る・理由は「AI サーバが要ります」', needsAi(ai) && runDisabledReason({ items: 1, wf: ai, ai: false, dest: 'zip', folderChosen: false }) === 'AI サーバが要ります');
 }
 
 // ---- Windows で使えない名前 ----

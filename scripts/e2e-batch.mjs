@@ -702,6 +702,8 @@ async function main() {
     const clear = await psdBg(['lineart']);
     check('PSD の背景: 線画を取り出すが入っていれば透明（隠れている）', !!clear && clear.hidden === true, JSON.stringify(clear));
         const clear2 = await psdBg(['cutout'], 'a.png');
+    const clear3 = await psdBg(['cutout'], 'alpha.png');
+    check('PSD の背景: 透明のある絵＋背景（縁の色）＋ベクター化が止まらず、背景は透明', !!clear3 && clear3.hidden === true, JSON.stringify(clear3));
     check('PSD の背景: 背景（縁の色）が入っていれば透明', !!clear2 && clear2.hidden === true, JSON.stringify(clear2));
 
     // 4 保存先を変えたら待ちに戻る
@@ -737,8 +739,6 @@ async function main() {
     // 7 ドット絵 8× の出力が巨大なら、開く前に「省いた」
     await sharp({ create: { width: 3000, height: 2500, channels: 3, background: '#336699' } }).png().toFile(join(FIX, 'wide.png'));
     await open({});
-    // ドット絵は AI を呼ばないが、手順の点検は復元に AI を求める。健康診断だけ「あり」に見せる。
-    await ev(`const of = window.fetch; window.fetch = (u, ...r) => String(u).includes('/api/health') ? Promise.resolve(new Response(JSON.stringify({ ok: true, name: 'assetmaker-ai' }), { status: 200, headers: { 'content-type': 'application/json' } })) : of(u, ...r); true`);
     await gotoBatch();
     await addFiles(F('wide.png'), F('a.png'));
     for (const kk of ALL_STEPS) await setStep(kk, false);
