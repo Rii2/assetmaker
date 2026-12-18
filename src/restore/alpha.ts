@@ -21,9 +21,9 @@ export function bleed(img: RGBAImage): RGBAImage {
   const out = new Uint8ClampedArray(img.data);
   // 0 = 未確定, 1 = 色が確定, 2 = 今の層で確定, 3 = 次の層の待ち行列に入れた
   const state = new Uint8Array(n);
-  let frontier = new Int32Array(1024);
+  let frontier: Int32Array<ArrayBuffer> = new Int32Array(1024);
   let fn = 0;
-  const push = (arr: Int32Array, len: number, v: number): Int32Array => {
+  const push = (arr: Int32Array<ArrayBuffer>, len: number, v: number): Int32Array<ArrayBuffer> => {
     if (len >= arr.length) {
       const bigger = new Int32Array(arr.length * 2);
       bigger.set(arr);
@@ -66,7 +66,7 @@ export function bleed(img: RGBAImage): RGBAImage {
         frontier = push(frontier, fn++, i);
       }
     }
-    let next = new Int32Array(1024);
+    let next: Int32Array<ArrayBuffer> = new Int32Array(1024);
     while (fn > 0) {
       let nn = 0;
       for (let k = 0; k < fn; k++) {
