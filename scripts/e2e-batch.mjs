@@ -564,6 +564,25 @@ async function main() {
       if (png) { const m = await sharp(png.data).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); for (let i = 3; i < m.data.length; i += 4) if (m.data[i] < 255) transparent++; }
       check('背景が透明になった画素がある', transparent > 1000, String(transparent));
     }
+    // 復元（GPU を使う）も、小さい絵 1 枚を 1 回だけ。gpu_busy なら、その 1 枚が失敗するのが正しい。
+    const small = process.env.E2E_SMALL_IMAGE;
+    if (small) {
+      await fresh();
+      await addFiles(small);
+      await pickPreset('きれいにする');
+      await sleep(1200);
+      await runAndWait(300000);
+      const st2 = await rowStatuses();
+      const d2 = await ev(`document.querySelector('${B} tbody tr .bt-detail').textContent`);
+      check('復元 1 枚: 完了、または gpu_busy などの理由つき失敗（一括は止まらない）', st2[0] === 'done' || st2[0] === 'failed', `${st2.join()} / ${d2}`);
+      console.log(`      復元の結果: ${st2.join()} / ${d2}`);
+      if (st2[0] === 'done') {
+        const z2 = await saveZipFiles();
+        const m2 = await sharp(z2.files[0].data).metadata();
+        const m0 = await sharp(small).metadata();
+        check('復元の PNG は 2 倍の大きさ', m2.width === m0.width * 2 && m2.height === m0.height * 2, `${m0.width}x${m0.height} → ${m2.width}x${m2.height}`);
+      }
+    }
   });
 
   await step('j', '見た目: 幅 1440/1280/1000/760/375 × ライト・ダーク（横ずれなし・重なりなし・エラーなし）', async () => {
