@@ -75,8 +75,8 @@ function toon(): RGBAImage {
     // 頭と体の間: 頭の線が上に載る
     if (inHead) {
       if (headLine || hairLine) return [...BLACK, 255];
-      if (Math.hypot(x - 125, y - 100) < 8) return [...BLACK, 255]; // 目
-      if (Math.hypot(x - 175, y - 100) < 8) return [...BLACK, 255];
+      if (Math.hypot(x - 125, y - 100) < 12) return [...BLACK, 255]; // 目
+      if (Math.hypot(x - 175, y - 100) < 12) return [...BLACK, 255];
       if (Math.hypot(x - 122, y - 97) < 2) return [...WHITE, 255];
       if (y < 68) return [...HAIR, 255];
       if (Math.hypot(x - 170, y - 118) < 22) return [...SHADOW, 255];
@@ -208,8 +208,9 @@ function toon(): RGBAImage {
   const back = addPart(w, { kind: 'body', mask: rect(10, 10, 40, 40) }); w = back.state;
   const front = addPart(w, { kind: 'head', mask: rect(30, 30, 40, 40) }); w = front.state;
   w = updatePart(w, front.id, { visible: false });
-  const w2 = subtractAbove(w, back.id);
-  check('subtractAbove: 手前（非表示でも）と重なる所を抜く', at(w2.parts[1].mask, 35, 35) === 0 && at(w2.parts[1].mask, 20, 20) === 255 && w2.parts[0] === w.parts[0]);
+  check('subtractAbove: 手前の非表示のパーツは「無い物」（抜かれない）', subtractAbove(w, back.id) === w);
+  const w2 = subtractAbove(updatePart(w, front.id, { visible: true }), back.id);
+  check('subtractAbove: 手前の表示中のパーツと重なる所を抜く', at(w2.parts[1].mask, 35, 35) === 0 && at(w2.parts[1].mask, 20, 20) === 255 && w2.parts[0].mask === w.parts[0].mask);
   check('subtractAbove: 一番手前は変わらない', subtractAbove(w, front.id) === w);
   // restMask・partInfo・snapshot
   const al2 = new Uint8Array(100 * 80).fill(0);
@@ -743,6 +744,84 @@ const LM = lineMask(img);
   check('handler: 0×0 でも open・add・auto が落ちない', z.state.parts.length === 0 && stateOf(await ask({ type: 'add-part', name: '', kind: 'eye' })).state.parts.length === 1 && stateOf(await ask({ type: 'auto', options: AUTO_DEFAULT })).state.parts.length === 1);
   const one = stateOf(await open(make(1, 1, () => [9, 9, 9, 255])));
   check('handler: 1×1', one.state.rest === 1 && stateOf(await ask({ type: 'rest-to-part', name: '全部' })).state.parts[0].area === 1);
+}
+
+
+// ================================================================== 手直し（背景・線の壁・なめらかさ・非表示）
+{
+  // 1. 背景: 不透明の絵の外周の半分以上に接する候補は外す
+  const onWhite = make(300, 300, (x, y) => { const p = px(img, x, y); return p[3] === 0 ? [255, 255, 255, 255] : p; });
+  const cw = autoCandidates(onWhite, AUTO_DEFAULT);
+  check('autoCandidates: 白地の絵で背景が候補に入らない', cw.length >= 3 && cw.every((c) => at(c.mask, 3, 3) === 0 && at(c.mask, 296, 296) === 0 && c.share < 0.5), `${cw.length} 個 ${cw.map((c) => (c.share * 100).toFixed(0)).join(',')}%`);
+  const bands = make(120, 120, (x) => (x < 40 ? [200, 30, 30, 255] : x < 80 ? [30, 200, 30, 255] : [30, 30, 200, 255]));
+  const cb = autoCandidates(bands, AUTO_DEFAULT);
+  check('autoCandidates: 画面いっぱいの絵（外周の半分に接する面が無い）は何も外さない', cb.length === 3);
+  const half = make(120, 120, (x) => (x < 60 ? [200, 30, 30, 255] : [30, 30, 200, 255]));
+  check('autoCandidates: 全部が背景扱いになるときは何も外さない', autoCandidates(half, AUTO_DEFAULT).length === 2);
+  check('autoCandidates: 透明の絵では今までどおり（背景を外す処理で何も消えない）', autoCandidates(img, AUTO_DEFAULT).length >= 3);
+
+  // 2. 主線は壁: 同じ色でも線で隔てられていれば別の候補・線と同じ暗さの広い面は面として残る
+  const twin = make(120, 60, (x, y) => {
+    if (y < 10 || y >= 50) return BG;
+    if (x >= 58 && x < 61) return [...BLACK, 255];
+    if (x >= 10 && x < 110) return [210, 60, 60, 255];
+    return BG;
+  });
+  const ct = autoCandidates(twin, { max: 12, minShare: 0.005 });
+  const left = ct.findIndex((c) => at(c.mask, 30, 30) > 0), right = ct.findIndex((c) => at(c.mask, 90, 30) > 0);
+  check('autoCandidates: 同じ色の 2 つの面が線で隔てられていれば別の候補', left >= 0 && right >= 0 && left !== right, `${left} ${right}`);
+  const darkArea = make(120, 60, (x, y) => {
+    if (y < 10 || y >= 50 || x < 10 || x >= 110) return BG;
+    return x < 60 ? [...BLACK, 255] : [40, 120, 220, 255];
+  });
+  const cd = autoCandidates(darkArea, { max: 12, minShare: 0.005 });
+  const dk = cd.find((c) => at(c.mask, 30, 30) > 0);
+  check('autoCandidates: 線と同じ暗さの広い面は面として残る（輪郭だけの候補にならない）', dk !== undefined && dk.share > 0.35 && at(dk.mask, 15, 15) > 0 && at(dk.mask, 55, 45) > 0 && at(dk.mask, 90, 30) === 0, dk ? `share ${dk.share.toFixed(2)}` : '候補なし');
+
+  // 3. 色の面のなめらかさ
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const rough = make(200, 200, (x, y) => {
+    if (Math.hypot(x - 100, y - 100) < 25) return [30, 30, 30, 255]; // 大きい穴（目のような別の面）
+    if (x >= 170 && x < 180 && y >= 20 && y < 30) return [150, 100, 60, 255]; // 同じ色の離れ小島（10×10）
+    if (x >= 150 && x < 190 && y >= 15 && y < 35) return [20, 20, 200, 255]; // 島の背景
+    return rnd() < 0.04 ? [60, 40, 20, 255] : [150, 100, 60, 255];
+  });
+  const raw = floodSelect(rough, 20, 20, { tolerance: 8, contiguous: true, includeLines: false });
+  let pinholes = 0, expectedFilled = 0;
+  for (let y = 5; y < 195; y++) for (let x = 5; x < 145; x++) if (Math.hypot(x - 100, y - 100) > 30) { expectedFilled++; if (at(raw, x, y) === 0) pinholes++; }
+  check('floodSelect: ざらつきの穴が埋まる', pinholes === 0 && expectedFilled > 20000, `残った穴 ${pinholes}`);
+  check('floodSelect: 大きい穴（目のような別の面）は残る', at(raw, 100, 100) === 0 && at(raw, 90, 100) === 0 && at(raw, 100, 80) === 0);
+  const globalSel = floodSelect(rough, 20, 20, { tolerance: 8, contiguous: false, includeLines: false });
+  check('floodSelect: contiguous = false では飛び地（10×10）が残る', at(globalSel, 175, 25) === 255 && at(globalSel, 172, 22) === 255);
+  check('floodSelect: contiguous = true では別の面の中の島は選ばれない', at(raw, 175, 25) === 0);
+  // 1 画素の突起は落ちる（細い 1 画素の線が面から出ている）
+  const spike = make(60, 40, (x, y) => (x >= 10 && x < 40 && y >= 10 && y < 30) || (y === 20 && x === 40) ? [100, 150, 100, 255] : [250, 250, 250, 255]);
+  const sp = floodSelect(spike, 20, 20, { tolerance: 5, contiguous: true, includeLines: false });
+  check('floodSelect: 1 画素の突起は落ちる', at(sp, 45, 20) === 0 && at(sp, 39, 20) === 255 && count(sp) >= 600);
+  // 面の縁は元の面から広がらない（閉じる処理で他の色へはみ出さない）
+  const edge = make(60, 40, (x) => (x < 30 ? [100, 150, 100, 255] : [250, 250, 250, 255]));
+  const es = floodSelect(edge, 10, 20, { tolerance: 5, contiguous: true, includeLines: false });
+  check('floodSelect: なめらかにしても、他の色の画素へはみ出さない', at(es, 29, 20) === 255 && at(es, 30, 20) === 0 && count(es) === 30 * 40);
+
+  // 4. 手前で抜く: 非表示のパーツは無い物（cut）
+  const hnd = createPartsHandler({ encodePng });
+  const rr: PartsReply[] = [];
+  const send = async (req: Record<string, unknown>) => { rr.length = 0; await hnd.handle({ id: rr.length + 1, ...req } as unknown as PartsRequest, (r) => rr.push(r)); return rr[rr.length - 1]; };
+  await send({ type: 'open', image: { data: new Uint8ClampedArray(img.data).buffer, width: 300, height: 300 } });
+  const bid = ((await send({ type: 'add-part', name: '', kind: 'body' })) as { activeId?: string }).activeId!;
+  await send({ type: 'select-lasso', partId: bid, points: [80, 150, 220, 150, 220, 290, 80, 290], op: 'replace' });
+  const hid2 = ((await send({ type: 'add-part', name: '', kind: 'head' })) as { activeId?: string }).activeId!;
+  await send({ type: 'select-lasso', partId: hid2, points: [90, 40, 210, 40, 210, 160, 90, 160], op: 'replace' });
+  const alphaCut = (r: PartsReply, gx: number, gy: number) => (r.type === 'cut' ? new Uint8ClampedArray(r.image.data)[((gy - r.y) * r.image.width + (gx - r.x)) * 4 + 3] : -1);
+  const shown = await send({ type: 'cut', partId: bid, trim: true, exclusive: true });
+  const hidReply = await send({ type: 'update-part', partId: hid2, visible: false });
+  const hiddenFront = await send({ type: 'cut', partId: bid, trim: true, exclusive: true });
+  check('handler cut: 手前が非表示なら抜かない・表示中なら抜く', alphaCut(shown, 150, 155) === 0 && alphaCut(hiddenFront, 150, 155) > 0, `${alphaCut(shown, 150, 155)} / ${alphaCut(hiddenFront, 150, 155)}`);
+  const areaBefore = hidReply.type === 'state' ? hidReply.state.parts.find((p) => p.id === bid)!.area : -1;
+  const sub = await send({ type: 'subtract-above', partId: bid });
+  const areaAfter = sub.type === 'state' ? sub.state.parts.find((p) => p.id === bid)!.area : -2;
+  check('handler subtract-above: 手前が非表示なら何も抜かない', areaBefore > 15000 && areaBefore === areaAfter, `${areaBefore} → ${areaAfter}`);
 }
 
 // ================================================================== 大きい絵・性能

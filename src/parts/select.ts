@@ -92,10 +92,138 @@ export function floodSelect(img: RGBAImage, x: number, y: number, o: RegionOptio
     }
   }
   if (maxX < 0) return EMPTY_MASK;
+  const sb = smoothSelection(sel, w, h, { x0: minX, y0: minY, x1: maxX, y1: maxY }, d, o.contiguous, start);
   if (o.includeLines && lines && lines.width === w && lines.height === h) {
-    includeLines(sel, w, h, lines, { x0: minX, y0: minY, x1: maxX, y1: maxY });
+    includeLines(sel, w, h, lines, sb);
   }
   return cropMask({ data: sel, width: w, height: h });
+}
+
+
+/**
+ * 選んだ面をなめらかにする（sel を書き換える）。窓は選んだ範囲 + 余白。戻りは整えたあとの外接矩形。
+ * (a) 細かい抜けを閉じる（半径 = 長辺 / 650・1 以上）、(b) 周りを囲まれた小さな穴を埋める（面積が max(選んだ面積の 2%, 256) 未満）、
+ * (c) 1 画素の突起と、離れ小島（選んだ面積の 0.2% 未満・contiguous のときだけ）を落とす。透明な画素は選ばない。
+ */
+function smoothSelection(sel: Uint8Array, w: number, h: number, b: { x0: number; y0: number; x1: number; y1: number }, rgba: Uint8ClampedArray, contiguous: boolean, start: number): { x0: number; y0: number; x1: number; y1: number } {
+  const r = Math.max(1, Math.round(Math.max(w, h) / 650));
+  const pad = r + 2;
+  const x0 = Math.max(0, b.x0 - pad), y0 = Math.max(0, b.y0 - pad);
+  const x1 = Math.min(w - 1, b.x1 + pad), y1 = Math.min(h - 1, b.y1 + pad);
+  const ww = x1 - x0 + 1, wh = y1 - y0 + 1, wn = ww * wh;
+  let cur = new Uint8Array(wn);
+  const opaque = new Uint8Array(wn);
+  for (let y = 0; y < wh; y++) {
+    const so = (y0 + y) * w + x0;
+    for (let x = 0; x < ww; x++) {
+      if (sel[so + x]) cur[y * ww + x] = 1;
+      if (rgba[(so + x) * 4 + 3] > 0) opaque[y * ww + x] = 1;
+    }
+  }
+  // (a) 閉じる: 膨らませて縮める（窓の外は 0 とみなす）
+  const dilate = (src: Uint8Array, erode: boolean): Uint8Array => {
+    const tmp = new Uint8Array(wn), out = new Uint8Array(wn);
+    for (let y = 0; y < wh; y++) {
+      let cnt = 0;
+      const row = y * ww;
+      for (let x = -r; x < ww + r; x++) {
+        const add = x + r, rem = x - r - 1;
+        if (add < ww) cnt += src[row + add];
+        if (rem >= 0) cnt -= src[row + rem];
+        if (x >= 0 && x < ww) tmp[row + x] = erode ? (cnt === 2 * r + 1 ? 1 : 0) : (cnt > 0 ? 1 : 0);
+      }
+    }
+    for (let x = 0; x < ww; x++) {
+      let cnt = 0;
+      for (let y = -r; y < wh + r; y++) {
+        const add = y + r, rem = y - r - 1;
+        if (add < wh) cnt += tmp[add * ww + x];
+        if (rem >= 0) cnt -= tmp[rem * ww + x];
+        if (y >= 0 && y < wh) out[y * ww + x] = erode ? (cnt === 2 * r + 1 ? 1 : 0) : (cnt > 0 ? 1 : 0);
+      }
+    }
+    return out;
+  };
+  const closed = dilate(dilate(cur, false), true);
+  for (let i = 0; i < wn; i++) cur[i] = (closed[i] || cur[i]) && opaque[i] ? 1 : 0;
+  const orig = new Uint8Array(wn);
+  for (let y = 0; y < wh; y++) { const so = (y0 + y) * w + x0; for (let x = 0; x < ww; x++) if (sel[so + x]) orig[y * ww + x] = 1; }
+  const stack = new Int32Array(wn);
+  let area = 0;
+  for (let i = 0; i < wn; i++) area += cur[i];
+  // (b) 穴を埋める: 窓の縁につながる 0 は外。残りの 0 の塊のうち小さい物を 1 にする（4 近傍）
+  const holeMax = Math.max(0.02 * area, 256);
+  const seen = new Uint8Array(wn); // 1 = 外、2 = 調べた穴
+  let sp = 0;
+  const grow = (i: number, mark: number, target: 0 | 1, from: Uint8Array, comp: number[] | null): void => {
+    seen[i] = mark; stack[sp++] = i;
+    while (sp > 0) {
+      const p = stack[--sp];
+      if (comp) comp.push(p);
+      const x = p % ww;
+      let j: number;
+      if (x > 0 && from[(j = p - 1)] === target && !seen[j]) { seen[j] = mark; stack[sp++] = j; }
+      if (x < ww - 1 && from[(j = p + 1)] === target && !seen[j]) { seen[j] = mark; stack[sp++] = j; }
+      if (p >= ww && from[(j = p - ww)] === target && !seen[j]) { seen[j] = mark; stack[sp++] = j; }
+      if (p < wn - ww && from[(j = p + ww)] === target && !seen[j]) { seen[j] = mark; stack[sp++] = j; }
+    }
+  };
+  for (let x = 0; x < ww; x++) { if (!cur[x] && !seen[x]) grow(x, 1, 0, cur, null); const k = (wh - 1) * ww + x; if (!cur[k] && !seen[k]) grow(k, 1, 0, cur, null); }
+  for (let y = 0; y < wh; y++) { const k = y * ww; if (!cur[k] && !seen[k]) grow(k, 1, 0, cur, null); const k2 = k + ww - 1; if (!cur[k2] && !seen[k2]) grow(k2, 1, 0, cur, null); }
+  for (let i = 0; i < wn; i++) {
+    if (cur[i] || seen[i]) continue;
+    const comp: number[] = [];
+    grow(i, 2, 0, cur, comp);
+    if (comp.length < holeMax) for (const p of comp) cur[p] = 1;
+  }
+  // (c) 1 画素の突起（4 近傍の選択が 1 つだけ）
+  const spikes: number[] = [];
+  for (let y = 0; y < wh; y++) {
+    for (let x = 0; x < ww; x++) {
+      const i = y * ww + x;
+      if (!cur[i]) continue;
+      const c = (x > 0 ? cur[i - 1] : 0) + (x < ww - 1 ? cur[i + 1] : 0) + (y > 0 ? cur[i - ww] : 0) + (y < wh - 1 ? cur[i + ww] : 0);
+      if (c === 1) spikes.push(i);
+    }
+  }
+  for (const i of spikes) cur[i] = 0;
+  const startIdx = (((start / w) | 0) - y0) * ww + (start % w - x0);
+  cur[startIdx] = opaque[startIdx];
+  // 離れ小島（contiguous のときだけ）: もとの選択につながらない、閉じる・埋めるで出来た小さな塊
+  if (contiguous) {
+    area = 0;
+    for (let i = 0; i < wn; i++) area += cur[i];
+    const islandMax = 0.002 * area;
+    seen.fill(0);
+    for (let i = 0; i < wn; i++) if (cur[i] && orig[i]) seen[i] = 1;
+    for (let i = 0; i < wn; i++) {
+      if (!cur[i] || seen[i]) continue;
+      const comp: number[] = [];
+      grow(i, 2, 1, cur, comp);
+      let attached = false;
+      for (const p of comp) {
+        const x = p % ww;
+        if ((x > 0 && seen[p - 1] === 1) || (x < ww - 1 && seen[p + 1] === 1) || (p >= ww && seen[p - ww] === 1) || (p < wn - ww && seen[p + ww] === 1)) { attached = true; break; }
+      }
+      if (!attached && comp.length < islandMax) for (const p of comp) cur[p] = 0;
+    }
+  }
+  // 書き戻し・外接矩形
+  let nx0 = w, ny0 = h, nx1 = -1, ny1 = -1;
+  for (let y = 0; y < wh; y++) {
+    const so = (y0 + y) * w + x0;
+    for (let x = 0; x < ww; x++) {
+      const v = cur[y * ww + x] ? 255 : 0;
+      sel[so + x] = v;
+      if (v) {
+        if (x0 + x < nx0) nx0 = x0 + x;
+        if (x0 + x > nx1) nx1 = x0 + x;
+        if (y0 + y < ny0) ny0 = y0 + y;
+        if (y0 + y > ny1) ny1 = y0 + y;
+      }
+    }
+  }
+  return nx1 < 0 ? b : { x0: nx0, y0: ny0, x1: nx1, y1: ny1 };
 }
 
 /**
@@ -328,6 +456,11 @@ class RegionGraph {
     this.adj[dst].delete(src);
     this.adj[src].clear();
   }
+  /** 「同じ色」とみなす距離。暗い所は OKLab の差が小さく出るので、暗いほど厳しくする（L 0.6 以上で NEAR_COLOR・L 0.2 で 0.3 倍）。 */
+  nearLimit(a: number, b: number): number {
+    const L = (this.lab[a * 3] + this.lab[b * 3]) / 2;
+    return NEAR_COLOR * Math.max(0.3, Math.min(1, L / 0.6));
+  }
   dist(a: number, b: number): number {
     const dl = this.lab[a * 3] - this.lab[b * 3], da = this.lab[a * 3 + 1] - this.lab[b * 3 + 1], db = this.lab[a * 3 + 2] - this.lab[b * 3 + 2];
     return Math.sqrt(dl * dl + da * da + db * db);
@@ -349,7 +482,7 @@ export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
 
   // 1. 減色 → 主線を別扱いにして、同じ色でつながった面に分ける
   const lines = lineMask(work.img);
-  const q = quantize(work.img, 0);
+  const q = quantize(work.img, 32);
   const index = q.index;
   for (let i = 0; i < n; i++) if (index[i] !== TRANSPARENT && lines.data[i] >= 128) index[i] = LINE;
   const reg = labelRegions(index, w, h);
@@ -371,9 +504,11 @@ export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
   const bySize = faces.slice().sort((a, b) => g.area[a] - g.area[b] || a - b);
   for (const r of bySize) {
     if (g.parent[r] !== r || g.area[r] >= areaMin) continue;
-    let best = -1, bestLen = 0;
+    // 接している面のうち、色がいちばん近い面へ（同じなら境が長い面）
+    let best = -1, bestD = Infinity, bestLen = 0;
     for (const [k, len] of g.adj[r]) {
-      if (len > bestLen || (len === bestLen && best >= 0 && (g.area[k] > g.area[best] || (g.area[k] === g.area[best] && k < best)))) { best = k; bestLen = len; }
+      const d = g.dist(r, k);
+      if (d < bestD - 1e-12 || (Math.abs(d - bestD) <= 1e-12 && (len > bestLen || (len === bestLen && k < best)))) { best = k; bestD = d; bestLen = len; }
     }
     if (best >= 0) g.merge(r, best);
   }
@@ -383,14 +518,14 @@ export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
     const pairs: { a: number; b: number; d: number }[] = [];
     for (const r of faces) {
       if (g.parent[r] !== r) continue;
-      for (const k of g.adj[r].keys()) if (r < k) { const d = g.dist(r, k); if (d <= NEAR_COLOR) pairs.push({ a: r, b: k, d }); }
+      for (const k of g.adj[r].keys()) if (r < k) { const d = g.dist(r, k); if (d <= g.nearLimit(r, k)) pairs.push({ a: r, b: k, d }); }
     }
     if (pairs.length === 0) break;
     pairs.sort((p, s) => p.d - s.d || p.a - s.a || p.b - s.b);
     let merged = 0;
     for (const p of pairs) {
       if (g.parent[p.a] !== p.a || g.parent[p.b] !== p.b) continue;
-      if (!g.adj[p.a].has(p.b) || g.dist(p.a, p.b) > NEAR_COLOR) continue;
+      if (!g.adj[p.a].has(p.b) || g.dist(p.a, p.b) > g.nearLimit(p.a, p.b)) continue;
       if (g.area[p.a] >= g.area[p.b]) g.merge(p.b, p.a); else g.merge(p.a, p.b);
       merged++;
     }
@@ -398,8 +533,22 @@ export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
   }
 
   // 4. 面積の大きい順に max 個
-  const reps: number[] = [];
-  for (const r of faces) if (g.parent[r] === r && g.area[r] >= areaMin) reps.push(r);
+  // 背景: 絵の外周の画素の半分以上に接している面は、候補にしない（外周の大半に接する面が無ければ何も外さない）
+  const perim = new Map<number, number>();
+  let perimTotal = 0;
+  const onPerim = (i: number) => {
+    perimTotal++;
+    if (work.alpha[i] === 0 || !isFace(L[i])) return;
+    const rep = g.find(L[i]);
+    perim.set(rep, (perim.get(rep) ?? 0) + 1);
+  };
+  for (let x = 0; x < w; x++) { onPerim(x); if (h > 1) onPerim((h - 1) * w + x); }
+  for (let y = 1; y < h - 1; y++) { onPerim(y * w); if (w > 1) onPerim(y * w + w - 1); }
+  const all: number[] = [];
+  for (const r of faces) if (g.parent[r] === r && g.area[r] >= areaMin) all.push(r);
+  const bg = new Set(all.filter((r) => (perim.get(r) ?? 0) * 2 >= perimTotal));
+  // 全部が背景扱い（1 色の絵など）なら、何も外さない
+  const reps = bg.size < all.length ? all.filter((r) => !bg.has(r)) : all;
   reps.sort((a, b) => g.area[b] - g.area[a] || a - b);
   const top = reps.slice(0, max);
   const rank = new Int16Array(reg.count).fill(-1);

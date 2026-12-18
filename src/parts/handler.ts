@@ -186,7 +186,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         const { img: im, history: h } = need();
         const idx = h.state.parts.findIndex((p) => p.id === req.partId);
         if (idx < 0) throw new PartsError('internal', 'パーツが見つかりません');
-        const exclude = req.exclusive ? h.state.parts.slice(0, idx).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
+        const exclude = req.exclusive ? h.state.parts.slice(0, idx).filter((p) => p.visible).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
         const r = cutPart(im, h.state.parts[idx], { trim: req.trim, exclude });
         post({ id, type: 'cut', image: { data: r.image.data.buffer as ArrayBuffer, width: r.image.width, height: r.image.height }, x: r.x, y: r.y }, [r.image.data.buffer as ArrayBuffer]);
         return;
