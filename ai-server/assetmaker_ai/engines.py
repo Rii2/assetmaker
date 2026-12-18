@@ -140,7 +140,7 @@ def plan_job(cfg: Config, mode: str, scale: int, denoise: str, model: str | None
         if denoise not in CUGAN_DENOISE[scale]:
             raise bad_params(f"{scale}× では使えないノイズ除去です")
         sub = f"up{scale}x-{CUGAN_SUFFIX[denoise]}"
-        if not (Path(cfg.realcugan_models) / model / sub).is_dir():
+        if not all((Path(cfg.realcugan_models) / model / f"{sub}{ext}").is_file() for ext in (".param", ".bin")):
             raise engine_missing(f"Real-CUGAN のモデル {model}/{sub} が見つかりません")
         return EnginePlan("realcugan", mode, model, f"{model}/{sub}", scale, denoise,
                           "realcugan", scale)

@@ -24,7 +24,9 @@ def make_cfg(tmp: Path) -> Config:
     for sub in ("up2x-conservative", "up2x-no-denoise", "up2x-denoise1x", "up2x-denoise2x", "up2x-denoise3x",
                 "up3x-conservative", "up3x-no-denoise", "up3x-denoise3x",
                 "up4x-conservative", "up4x-no-denoise", "up4x-denoise3x"):
-        (cg / "models-se" / sub).mkdir(parents=True)
+        (cg / "models-se").mkdir(parents=True, exist_ok=True)
+        for ext in (".param", ".bin"):
+            (cg / "models-se" / f"{sub}{ext}").write_bytes(b"x")
     (cg / "realcugan-ncnn-vulkan.exe").write_bytes(b"x")
     es = tmp / "esrgan"
     (es / "models").mkdir(parents=True)
