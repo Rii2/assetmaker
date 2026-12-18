@@ -51,6 +51,7 @@
 3. 2 倍の結果を 2×2 の平均で元の大きさへ戻す（**アルファを掛けた色で平均**してから戻す。縁を暗くしない）。位置は変えない。
 4. `report` = finalize の忠実度。`note` = `良好` のとき「色のずれ 平均 0.4」程度の一言、`warn` のとき理由の先頭。`warn = report.verdict === 'warn'`。
 - `ctx.ai` が無い → `LayerOpError('ai_unavailable', 'AI サーバが必要です')`。
+- AI サーバは `mode` が `illustration` 以外のとき `denoise: 'none'` しか受けない。`illustration` 以外では、`params.denoise` が何であっても `'none'` を渡す。
 
 ### 3.2 `remove-bg` 背景を除く
 1. 縁（外周 1px）の不透明な画素で一番多い色（15bit のヒストグラム）を背景色とする。外周の半分以上がもう透明 → `skipped: '背景は既に透明です'`。
