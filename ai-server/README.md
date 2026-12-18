@@ -20,7 +20,7 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 
 `config.default.toml`（追跡）→ `config.local.toml`（gitignore・同じキーで上書き）→ 環境変数 `ASSETMAKER_AI_<キー大文字>`。
 主なキー: `port` / `extra_origins`（許可 Origin の追加）/ `realcugan_exe` / `realcugan_models` / `realesrgan_exe` / `realesrgan_models` /
-`oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_upload_mb` / `queue_max` / `job_timeout`。
+`oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
 
 ## 口
 
@@ -33,7 +33,7 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |
 
 エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found`
-（ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。
+（ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。`host`（bind 先）は 127.0.0.1 / ::1 / localhost 以外だと起動しない。`POST` は `Content-Length` 必須（無ければ 411 `bad_params`）。`params` は 4KB まで。
 
 ## GPU の決まり（`device: auto`）
 
@@ -42,7 +42,8 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 3. 空きに収まる一番大きいタイル（Real-CUGAN 200/100/64 = 600/450/350MB、ESRGAN anime 200/100/64 = 700/550/500MB、x4plus 100/64 = 900/700MB）で GPU。
    収まらなければ Real-CUGAN は CPU、Real-ESRGAN は `gpu_busy`。
 4. `device: gpu` は Oracle の busy だけ守り、一番小さいタイルで試す。`cpu` は Real-CUGAN だけ。
-5. ジョブは同時 1 本・待ち 8 本・1 本 600 秒まで。結果は 10 分か 8 件で捨てる。
+5. GPU で走らせたエンジンが失敗したとき、Real-CUGAN の `auto` は CPU で 1 回だけやり直す（`device_reason` に理由）。Real-ESRGAN・`gpu` 指定は失敗の文に「GPU の空きが足りない可能性」を添える。
+6. ジョブは同時 1 本・待ち 8 本・1 本 600 秒まで。結果は 10 分か 8 件で捨てる。
 
 ## 試験
 

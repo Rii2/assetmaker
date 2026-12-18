@@ -24,7 +24,7 @@ STATES_DONE = ("done", "error", "canceled")
 ALLOWED_FORMATS = ("PNG", "JPEG", "MPO", "WEBP")
 
 
-def open_input(cfg: Config, data: bytes, scale: int) -> Image.Image:
+def open_input(cfg: Config, data: bytes, scale: int, native_scale: int | None = None) -> Image.Image:
     """PNG/JPEG/WebP を RGB にして返す。壊れていれば bad_params、大きすぎれば too_large。"""
     try:
         im = Image.open(io.BytesIO(data))
@@ -39,6 +39,15 @@ def open_input(cfg: Config, data: bytes, scale: int) -> Image.Image:
         raise too_large(f"入力画像が大きすぎます（{w}×{h}。上限 {cfg.max_input_px // 1_000_000} 百万画素）")
     if w * h * scale * scale > cfg.max_output_px:
         raise too_large(f"出力が大きすぎます（{w * scale}×{h * scale}。上限 {cfg.max_output_px // 1_000_000} 百万画素）")
+    native = native_scale or scale
+    if w * h * native * native > cfg.max_engine_px:
+        if native > scale:
+            raise too_large(
+                f"この AI は中で {native} 倍に拡大してから縮めるため、この大きさの画像には使えません"
+                f"（{w}×{h} → 内部 {w * native}×{h * native}。上限 {cfg.max_engine_px // 1_000_000} 百万画素）。"
+                "イラスト用の AI か、小さい画像でお試しください")
+        raise too_large(f"処理が大きすぎます（内部 {w * native}×{h * native}。上限 {cfg.max_engine_px // 1_000_000} 百万画素）。"
+                        "小さい画像でお試しください")
     try:
         im.load()
         return im.convert("RGB")   # アルファは捨てる（画面側が別に扱う）
@@ -151,23 +160,28 @@ class JobManager:
     def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image) -> Job:
         # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す
         decide(plan, device, tile, self.probe.smi(), self.probe.lane())
-        with self.cond:
+        with self.cond:               # 満杯なら保存の前に断る
             self._prune_locked()
             if len(self.queue) >= self.cfg.queue_max:
                 raise queue_full()
-            job_id = uuid.uuid4().hex
-            d = self.cfg.work_path / job_id
+        # 重い PNG 保存はロックの外（ロックの中は登録だけ）
+        job_id = uuid.uuid4().hex
+        d = self.cfg.work_path / job_id
+        try:
             d.mkdir(parents=True, exist_ok=True)
-            try:
-                image.save(d / "input.png", format="PNG", compress_level=1)
-            except OSError as e:
+            image.save(d / "input.png", format="PNG", compress_level=1)
+        except OSError as e:
+            shutil.rmtree(d, ignore_errors=True)
+            raise ApiError(500, "internal", "一時ファイルを書けませんでした") from e
+        job = Job(job_id, plan, device, tile, image.size, d)
+        with self.cond:
+            if self._stop or len(self.queue) >= self.cfg.queue_max:   # 保存中に埋まった
                 shutil.rmtree(d, ignore_errors=True)
-                raise ApiError(500, "internal", "一時ファイルを書けませんでした") from e
-            job = Job(job_id, plan, device, tile, image.size, d)
+                raise queue_full()
             self.jobs[job_id] = job
             self.queue.append(job)
             self.cond.notify_all()
-            return job
+        return job
 
     def cancel(self, job_id: str) -> None:
         """走っていれば子プロセスごと止める。終わっていれば捨てる。"""
@@ -263,16 +277,41 @@ class JobManager:
             job.stage = "processing"
             self._bump(job)
         out = job.dir / "engine_out.png"
-        cmd = engines.build_command(cfg, plan, job.dir / "input.png", out, dec.device, dec.tile)
-        res = engines.run_process(cmd, str(engines.exe_path(cfg, plan.engine).parent),
-                                  cfg.job_timeout, lambda p: self._progress(job, p), job.cancel)
+        cwd = str(engines.exe_path(cfg, plan.engine).parent)
+
+        def run(device: str, tile: int) -> engines.RunResult:
+            cmd = engines.build_command(cfg, plan, job.dir / "input.png", out, device, tile)
+            return engines.run_process(cmd, cwd, cfg.job_timeout, lambda p: self._progress(job, p), job.cancel)
+
+        res = run(dec.device, dec.tile)
         if res.canceled or job.cancel.is_set():
             return
         if res.timed_out:
             raise ApiError(500, "timeout", f"{int(cfg.job_timeout)} 秒以内に終わらず止めました")
-        if res.returncode != 0 or not out.is_file():
+        failed = res.returncode != 0 or not out.is_file()
+        gpu_hint = ""
+        if failed and dec.device == "gpu":
+            if plan.supports_cpu and job.req_device == "auto":
+                # 測った後に GPU の空きが減ったなど。CPU で 1 回だけやり直す
+                out.unlink(missing_ok=True)
+                with self.cond:
+                    job.device, job.tile = "cpu", job.req_tile
+                    job.device_reason = "GPU で失敗したため CPU でやり直し"
+                    job.progress = 0.0
+                    self._bump(job)
+                res = run("cpu", job.req_tile)
+                if res.canceled or job.cancel.is_set():
+                    return
+                if res.timed_out:
+                    raise ApiError(500, "timeout", f"{int(cfg.job_timeout)} 秒以内に終わらず止めました")
+                failed = res.returncode != 0 or not out.is_file()
+                gpu_hint = "（GPU でも CPU でも失敗しました）"
+            else:
+                gpu_hint = "。GPU の空きが足りない可能性があります。少し待ってからもう一度お試しください"
+        if failed:
             last = (res.stderr_tail.splitlines() or [""])[-1][:120]
-            raise ApiError(500, "engine_failed", f"AI の実行に失敗しました（終了コード {res.returncode}）{last}")
+            raise ApiError(500, "engine_failed",
+                           f"AI の実行に失敗しました（終了コード {res.returncode}）{last}{gpu_hint}")
         with self.cond:
             job.stage = "saving"
             self._bump(job)
