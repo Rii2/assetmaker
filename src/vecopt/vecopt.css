@@ -44,6 +44,15 @@
 .vo-view { margin-top: 0; }
 .vo-view button { min-width: 0; }
 
-/* 結果の札と切替は区画の上端に留める（細かい設定のスライダーを動かしても見える） */
-.vo-stick { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px; padding: 6px 0; background: var(--surface); }
+/* 数字の札は区画の上端に留める（細かい設定のスライダーを動かしても見える）。切替は留めない。 */
+.vo-card { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: 0 -10px 0 var(--surface); }
 .vo-fine { margin-top: 0; }
+.vo-prec { flex-direction: column; align-items: stretch; }
+.vo-prec .btn { align-self: flex-start; }
+/* 警告のあいだは、減った数字を緑にしない */
+.vo-card.vo-warned .vo-delta.vo-down { color: var(--text-2); font-weight: 400; }
+
+/* 強さの札の説明（data-tip）: 右端の札は右に揃えて、欄の外へはみ出さない */
+.vo-main [data-vo="strength"] [data-tip]:last-child::after { left: auto; right: 0; transform: translate(0, -4px); }
+.vo-main [data-vo="strength"] [data-tip]:last-child:hover::after,
+.vo-main [data-vo="strength"] [data-tip]:last-child:focus-visible::after { transform: none; }

@@ -364,7 +364,9 @@ let optPending = false; // 予約中か計算中
 let optBusy = false; // 計算中（パネルの回る印）
 let optError: string | null = null;
 let optView: VecoptView = 'after';
-let optWaiters: (() => void)[] = [];
+// 試験用（?e2e=1 のときだけ window.__amOpt に出す）: 計算を遅らせる・わざと失敗させる。
+const optHook = { delay: 0, fail: false };
+if (new URLSearchParams(location.search).get('e2e') === '1') (window as unknown as { __amOpt: unknown }).__amOpt = optHook;
 const vecopt = createVecoptPanel({
   root: $('vecopt-panel'),
   change: (s, what) => {
@@ -390,7 +392,8 @@ function colorSig(v: VectorImage): number {
 const optKeyNow = () => optionsKey(optSettings.opts, settings.gapFiller);
 
 function syncVecopt() {
-  const o = result?.opt ?? null;
+  // 色を変えた直後（署名が合わない間）は、古い色の数字を札に出さず「計算中」にする
+  const o = result?.opt && result.opt.sig === colorSig(result.vector) ? result.opt : null;
   vecopt.setState({
     hasShapes: !!result && result.vector.shapes.length > 0,
     busy: optBusy,
@@ -402,17 +405,22 @@ function syncVecopt() {
 
 function finishOpt() {
   optPending = false;
-  const w = optWaiters;
-  optWaiters = [];
-  for (const f of w) f();
 }
-/** 予約中・計算中の最適化が終わるまで待つ（書き出しの前に呼ぶ。30 秒で諦めて今ある物を使う）。 */
-function optSettled(): Promise<void> {
-  if (!optPending) return Promise.resolve();
-  return new Promise((res) => {
-    const t = window.setTimeout(res, 30_000);
-    optWaiters.push(() => { clearTimeout(t); res(); });
-  });
+/**
+ * 書き出し・コピーの前に呼ぶ。ON のあいだは「今の設定・今のベクターに合う最適化後」ができるまで待つ
+ * （予約中・計算中・再ベクター化中のどれでも、条件が整うまで待ち直す）。できたら true。
+ * 30 秒で諦めたとき・最適化が失敗したときは false（呼び出し側が「そのまま書き出しました」と知らせる）。
+ */
+async function optReadyForExport(): Promise<boolean> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30_000) {
+    if (!optSettings.on || !result || result.vector.shapes.length === 0) return true;
+    if (activeOpt()) return true;
+    if (optError) return false;
+    if (!optPending && busyJob === 0) scheduleOpt(0); // 誰も計算していなければ始める
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  return false;
 }
 
 function revokeOptViews(o: OptState) {
@@ -446,6 +454,7 @@ function scheduleOpt(delay = 150) {
   optSeq.next(); // 走っている物・予約は古い
   optRunner.cancel();
   optBusy = false;
+  optError = null; // 新しい計算を始めたら、前の失敗の表示は消す
   const res = result;
   if (!optSettings.on || !res || res.vector.shapes.length === 0) { finishOpt(); syncVecopt(); return; }
   const o = res.opt;
@@ -465,6 +474,9 @@ async function runOpt() {
   const key = optKeyNow();
   const opts = { ...optSettings.opts };
   try {
+    if (optHook.delay) await new Promise((r) => setTimeout(r, optHook.delay));
+    if (!optSeq.isCurrent(my)) return;
+    if (optHook.fail) throw new Error('e2e: わざと失敗');
     const out = await optRunner.run(vec, opts, settings.gapFiller);
     if (!optSeq.isCurrent(my)) return; // もっと新しい要求がある
     if (!result || result.vector !== vec) return; // ベクター化の結果が差し替わった（showResult が掛け直す）
@@ -474,6 +486,7 @@ async function runOpt() {
     if (result.opt) revokeOptViews(result.opt);
     result.opt = o;
     optBusy = false;
+    optError = null;
     finishOpt();
     syncVecopt();
     applyVectorView();
@@ -506,10 +519,11 @@ function exportTarget(): { vector: VectorImage; svg: string; eo: { gapFiller: bo
 }
 /** 中央に出す最適化後（ON で「最適化後」を選んでいるとき。計算し直しの間は前の結果のまま）。 */
 function optShown(): OptState | null {
-  return optSettings.on && optView === 'after' && result?.opt ? result.opt : null;
+  // 色を変えた直後（署名が合わない間）は、古い色の最適化後を出さず、今のベクターを出す
+  return optSettings.on && optView === 'after' && result?.opt && result.opt.sig === colorSig(result.vector) ? result.opt : null;
 }
 const shownUrls = (): string[] => optShown()?.urls ?? result!.urls;
-const vectorTag = (): string => (optSettings.on && result?.opt ? (optView === 'after' ? '最適化後' : '最適化前') : 'ベクター');
+const vectorTag = (): string => (optSettings.on && result?.opt && result.opt.sig === colorSig(result.vector) ? (optView === 'after' ? '最適化後' : '最適化前') : 'ベクター');
 /** 中央のベクターを今の状態に合わせて出し直す（復元・切り抜き・レイヤーでは出さない既存の決まりのまま）。 */
 function applyVectorView() {
   if (!result) return;
@@ -522,6 +536,16 @@ function applyVectorView() {
 // すき間埋めを変えたら、札のサイズも測り直す（表示用の SVG は present が作り直す）。
 // （既存の change が settings.gapFiller を変えてから動くよう、1 拍置く）
 $('opt-gap').addEventListener('change', () => setTimeout(() => { if (optSettings.on) { scheduleOpt(0); renderStats(); } }, 0));
+// 「リセット」: 最適化の設定も既定（オフ・標準）に戻す。区画の開閉は変えない。
+$('btn-reset').addEventListener('click', () => {
+  optSettings = vecopt.resetSettings();
+  optError = null;
+  dropOptState(false);
+  syncVecopt();
+  applyVectorView();
+  renderStats();
+  updateExportUi();
+});
 // ==== [P4] 最適化 ここまで ====
 
 // ==== [P5] 切り抜き ====
@@ -825,6 +849,7 @@ async function loadFile(file: File) {
 
 function setSource(s: Source, fromPsd = false) {
   if (!fromPsd) layers.close(); // PSD 以外を開いたら doc worker を終了してレイヤー欄を消す
+  optView = 'after'; vecopt.resetView(); // [P4] 別の画像では「最適化後」に戻す
   dropCutout(); // 切り抜きの適用は復元より先に外す（source が直前の画像へ戻る）
   dropRestore(); // 復元の適用を先に外す（source が元画像へ戻り、下の revoke が元画像の URL を捨てる）
   if (source) URL.revokeObjectURL(source.url);
@@ -1349,7 +1374,7 @@ async function download() {
   const btn = $<HTMLButtonElement>('btn-download');
   btn.disabled = true;
   try {
-    if (optSettings.on && f !== 'psd' && f !== 'upscaled') await optSettled(); // [P4] 最適化の計算が終わってから書き出す
+    if (optSettings.on && f !== 'psd' && f !== 'upscaled' && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4] 最適化後ができてから書き出す
     if (!result) return;
     const ex = exportTarget(); // [P4] ON なら最適化後。OFF は今までと同じ
     const v = ex.vector;
@@ -1377,7 +1402,7 @@ $('btn-download').addEventListener('click', () => void download());
 $('btn-copy').addEventListener('click', async () => {
   if (!result) return;
   try {
-    if (optSettings.on) await optSettled(); // [P4]
+    if (optSettings.on && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4]
     await navigator.clipboard.writeText(exportTarget().svg);
     toast('SVG コードをクリップボードにコピーしました');
   } catch {

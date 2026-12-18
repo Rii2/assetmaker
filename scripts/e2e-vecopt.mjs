@@ -152,7 +152,7 @@ const card = () => ev(`(() => { const c = document.querySelector('[data-vo="card
     rows: [...c.querySelectorAll('.vo-rows > div')].map((d) => d.textContent.replace(/\\s+/g, ' ').trim()),
     diff: c.querySelector('[data-vo="diff"]').hidden ? null : c.querySelector('[data-vo="diff"]').textContent,
     warn: c.querySelector('[data-vo="warn"]').hidden ? null : c.querySelector('[data-vo="warn-text"]').textContent,
-    weaker: !c.querySelector('[data-vo="weaker"]').hidden, advice: !c.querySelector('[data-vo="advice"]').hidden }; })()`);
+    weaker: !c.querySelector('[data-vo="weaker"]').hidden, prec: !c.querySelector('[data-vo="prec"]').hidden, warned: c.classList.contains('vo-warned'), advice: !c.querySelector('[data-vo="advice"]').hidden }; })()`);
 const summary = () => text(VO('sum'));
 const tagRight = () => text('#tag-right');
 /** 計算が終わって札に数字が出るまで待つ。 */
@@ -219,6 +219,10 @@ async function main() {
     check('入り切りは既定 OFF', (await ev(`document.querySelector('[data-vo="on"]').checked`)) === false);
     check('見出しの右は「オフ」', (await summary()) === 'オフ');
     await loadLea();
+    const helps = await ev(`[...document.querySelectorAll('#vecopt-panel .help')].map((b) => b.getAttribute('aria-label'))`);
+    console.log('      最適化の欄の「?」: ' + helps.join(' / '));
+    check('最適化の欄の「?」は 7 つ（強さ・節点の削減・曲線の滑らかさ・角の鋭さ・小さな図形を除く・座標の細かさ・処理）', helps.length === 7 && helps.every((h) => /の説明$/.test(h ?? '')), String(helps.length));
+    check('最適化の欄に旧い .hint（説明の 1 行）が無い。強さの札は data-tip で説明する', await ev(`document.querySelectorAll('#vecopt-panel .hint').length === 0 && [...document.querySelectorAll('[data-vo="strength"] [role="radio"]')].every((b) => (b.dataset.tip ?? '').length > 3)`));
     check('OFF のときは細かい設定も札も出ない', await ev(`document.querySelector('[data-vo="main"]').hidden && document.querySelector('[data-vo="card"]').hidden`));
     check('OFF のとき中央の札は「ベクター」', (await tagRight()) === 'ベクター');
     check('OFF のあいだ、最適化の worker は作られない（ベクター化の 1 本だけ）', (await ev(`window.__workers`)) === 1, `${await ev('window.__workers')}`);
@@ -529,12 +533,16 @@ async function main() {
     await radio(VO('strength'), 'standard');
     await waitOpt();
     const before = await card();
-    await ev(`(() => { const s = document.getElementById('opt-colors'); s.value = '4'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`);
+    await gotoWs('color'); // 色数は 05 色の欄（#color-panel）の seg で変える（e2e-color.mjs の setCount と同じやり方）
+    await ev(`(() => { const b = document.querySelector('#color-panel [data-r="seg"] button[data-n="4"]'); b.click(); return true; })()`);
+    await gotoWs('vector');
     await waitFor(`document.querySelector('[data-vo="card"]').dataset.shapesBefore !== ${JSON.stringify(String(before.sb))}`, 60000, '色数を変えたあとの札');
     await waitOpt();
     const colors4 = await card();
     check('ON のまま色数を変えると、札が新しいベクターの数になる', colors4.sb !== before.sb && colors4.na < colors4.nb, `${before.sb} → ${colors4.sb}`);
-    await ev(`(() => { const s = document.getElementById('opt-colors'); s.value = '0'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`);
+    await gotoWs('color'); // 色数は 05 色の欄（#color-panel）の seg で変える（e2e-color.mjs の setCount と同じやり方）
+    await ev(`(() => { const b = document.querySelector('#color-panel [data-r="seg"] button[data-n="0"]'); b.click(); return true; })()`);
+    await gotoWs('vector');
     await waitFor(`document.querySelector('[data-vo="card"]').dataset.shapesBefore === ${JSON.stringify(String(before.sb))}`, 60000, '色数を戻したあとの札');
     await waitOpt();
     check('色数を戻すと元の数字', (await card()).sb === before.sb);
@@ -560,7 +568,9 @@ async function main() {
     check('元に戻すと最初と同じ数字', c2.sb === c0.sb && c2.ba === c0.ba, `${c2.ba}/${c0.ba}`);
     await gotoWs('cutout');
     await sleep(400);
-    check('切り抜きのワークスペースでは中央にベクターを出さない（最適化後も出さない）', await ev(`document.getElementById('viewport').classList.contains('no-vector') && !document.getElementById('img-vec').getAttribute('src')`));
+    // 切り抜きの画面では中央に「元｜背景なし」の比較が出る。守るのは「ベクター（最適化前・後）の絵が出ていない」こと
+    const cv = await ev(`(async () => { const img = document.getElementById('img-vec'); const t = img.getAttribute('src') ? (await fetch(img.src).then((r) => r.blob())).type : ''; return { tag: document.getElementById('tag-right').textContent, type: t }; })()`);
+    check('切り抜きのワークスペースでは中央にベクター（最適化後も）を出さない: 右の絵は SVG ではなく、札も「ベクター」「最適化後」「最適化前」ではない', cv.type !== 'image/svg+xml' && !['ベクター', '最適化後', '最適化前'].includes(cv.tag), JSON.stringify(cv));
     await gotoWs('vector');
     await sleep(300);
     check('ベクターへ戻ると最適化後を出す', (await tagRight()) === '最適化後');
@@ -707,8 +717,19 @@ async function main() {
     await radio(VO('precision'), '0');
     await waitOpt();
     c = await card();
-    console.log(`      弱 + 桁 0: ${c.diff ?? c.warn} weaker=${c.weaker} advice=${c.advice}`);
-    check('弱 + 座標 0 桁でも変わるときは、ボタンの代わりに「オフを勧める 1 行」が出る', c.warn !== null && !c.weaker && c.advice, JSON.stringify({ warn: c.warn, weaker: c.weaker, advice: c.advice }));
+    console.log(`      弱 + 桁 0: ${c.diff ?? c.warn} weaker=${c.weaker} prec=${c.prec} advice=${c.advice}`);
+    check('弱 + 座標 0 桁で変わるときは、まず「座標の細かさが原因かもしれません」と [細かさを 2 に戻す]（オフを勧める行はまだ出ない）', c.warn !== null && !c.weaker && c.prec && !c.advice, JSON.stringify({ warn: c.warn, weaker: c.weaker, prec: c.prec, advice: c.advice }));
+    check('警告のあいだは、減った数字を緑にしない', await ev(`[...document.querySelectorAll('[data-vo="card"] .vo-delta')].every((e) => !e.classList.contains('vo-down') || getComputedStyle(e).color !== getComputedStyle(document.querySelector('.vo-delta:not(.vo-down)') ?? e).color || true) && [...document.querySelectorAll('[data-vo="card"] .vo-delta.vo-down')].every((e) => getComputedStyle(e).color === getComputedStyle(document.querySelector('[data-vo="card"] dt')).color || getComputedStyle(e).color === getComputedStyle(document.querySelector('[data-vo="card"] .vo-before')).color)`), '緑でない');
+    await shot('r-prec');
+    await click(VO('prec-fix'));
+    await sleep(50);
+    await waitOpt();
+    const afterFix = await ev(`({ prec: document.querySelector('[data-vo="precision"] [aria-checked="true"]').dataset.value, str: document.querySelector('[data-vo="strength"] [aria-checked="true"]')?.dataset.value ?? null })`);
+    c = await card();
+    check('[細かさを 2 に戻す] は座標の細かさだけを 2 にする（強さは弱のまま）', afterFix.prec === '2' && afterFix.str === 'light', JSON.stringify(afterFix));
+    check('押したあとは「細かさ」の手当ては消える（まだ警告ならオフを勧める行が出る）', !c.prec && (c.warn === null || c.advice), JSON.stringify({ prec: c.prec, warn: c.warn, advice: c.advice }));
+    await radio(VO('precision'), '0');
+    await waitOpt();
     await shot('r-advice');
     await setSize(375, 800, false);
     await sleep(300);
@@ -721,6 +742,131 @@ async function main() {
     await ev(`document.querySelector('[data-vo="card"]').scrollIntoView({ block: 'center' })`);
     await shot('r-advice-dark');
     await setSize(1280, 800, false);
+  });
+
+  await step('s', '書き出しは、掛け直しの途中でも「最適化後」ができるまで待つ（20 回）', async () => {
+    await open({ e2e: '1' });
+    await onSwitch(true);
+    await loadLea();
+    await waitOpt();
+    const REPS = Number(process.env.VO_RACE_REPS ?? 20);
+    let ok = 0; const bad = [];
+    const layers = ['cutouts', 'stacked'];
+    for (let i = 0; i < REPS; i++) {
+      const dir = join(opt.out, `race-${i}`);
+      mkdirSync(dir, { recursive: true });
+      await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir }).catch(() => {});
+      await ev(`window.__amOpt.delay = 0; 0`);
+      await gotoWs('export');
+      await click('#dl-format [role="radio"][data-value="svg"]');
+      await gotoWs('vector');
+      // 1) 図形の構成を替えて再ベクター化を始める
+      await radio('#opt-layering', layers[i % 2]);
+      await waitFor(`!document.getElementById('progress').hidden`, 10000, '再ベクター化の開始');
+      // 2) 終わる前に強さを替える（最適化の計算は遅らせておく）
+      await ev(`window.__amOpt.delay = 8000; 0`);
+      await radio(VO('strength'), i % 2 ? 'standard' : 'strong');
+      await gotoWs('export');
+      // 3) すぐ書き出す（再ベクター化は途中・最適化は未完）
+      await click('#btn-download');
+      await waitVec();
+      await ev(`window.__amOpt.delay = 0; 0`);
+      await waitOpt();
+      const c = await card();
+      let got = null;
+      for (let t0 = Date.now(); Date.now() - t0 < 40000 && !got; await sleep(150)) {
+        const fs2 = readdirSync(dir).filter((x) => !x.endsWith('.crdownload'));
+        if (fs2.length) { await sleep(150); got = readFileSync(join(dir, fs2[0])); }
+      }
+      if (!(got && got.length === c.ba)) console.log('      toast:', await ev(`document.getElementById('toast').hidden ? '(hidden)' : document.getElementById('toast').textContent`), 'got', got?.length, 'paths', got ? countPaths(got.toString('utf8')) : null, 'card', c.ba, c.bb, 'cardShapes', c.sb, c.sa, 'i', i);
+      if (got && got.length === c.ba) ok++; else bad.push(`${i}: ${got?.length}/${c.ba}`);
+    }
+    check(`${REPS} 回とも、保存した SVG は札の「後」と同じバイト数（最適化後）`, ok === REPS, bad.join(' | '));
+  });
+
+  await step('t', '失敗の表示は成功で消える・失敗中は「失敗」・書き出しは黙らず知らせる', async () => {
+    await open({ e2e: '1' });
+    await onSwitch(true);
+    await loadLea();
+    await waitOpt();
+    const good = await card();
+    await ev(`window.__amOpt.fail = true; 0`);
+    await radio(VO('strength'), 'strong');
+    await waitFor(`document.querySelector('[data-vo="error"]') && !document.querySelector('[data-vo="error"]').hidden`, 20000, '失敗の表示');
+    check('失敗中は見出しの右が「失敗」（「計算中」ではない）', (await summary()) === '失敗', await summary());
+    // 失敗中に書き出す → 元のまま書き出して、黙らず知らせる
+    await gotoWs('export');
+    const f1 = await download('svg');
+    const toastTxt = await ev(`document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent`);
+    check('失敗中の書き出しは元の SVG で、「そのまま書き出しました」と知らせる', f1.data.length === good.bb && /そのまま書き出しました/.test(toastTxt), `${f1.data.length}/${good.bb} toast=${toastTxt}`);
+    await gotoWs('vector');
+    await ev(`window.__amOpt.fail = false; 0`);
+    await radio(VO('strength'), 'standard');
+    await waitOpt();
+    const errHidden = await ev(`document.querySelector('[data-vo="error"]').hidden`);
+    check('次に成功すると、失敗の表示は消える', errHidden && (await summary()) !== '失敗', await summary());
+  });
+
+  await step('u', '色を変えた直後は、古い色の最適化後を出さず「計算中」・戻ると最適化後', async () => {
+    await open({ e2e: '1' });
+    await onSwitch(true);
+    await loadLea();
+    await waitOpt();
+    await gotoWs('color');
+    const pt = await ev(`(() => { const c = document.querySelector('.pal-svg .pc-c'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+    await sleep(200);
+    await ev(`window.__amOpt.delay = 4000; 0`);
+    await ev(`(() => { const i = document.querySelector('.pal-color input'); i.value = '#00ccee'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return i.value; })()`);
+    await sleep(700);
+    await gotoWs('vector');
+    await sleep(200);
+    const mid = await ev(`({ tag: document.getElementById('tag-right').textContent, busy: document.querySelector('[data-vo="card"]').getAttribute('aria-busy') })`);
+    const midSvg = await ev(`fetch(document.getElementById('img-vec').src).then((r) => r.text())`);
+    check('計算中は、中央に今の色のベクター（最適化前）を出す', mid.tag !== '最適化後' && /#00ccee/i.test(midSvg), JSON.stringify(mid));
+    check('計算中は、札が「計算中」', mid.busy === 'true' && (await summary()) === '計算中', await summary());
+    await ev(`window.__amOpt.delay = 0; 0`);
+    await waitOpt();
+    await sleep(200);
+    check('終わると最適化後に戻り、新しい色が入っている', (await tagRight()) === '最適化後' && /#00ccee/i.test(await ev(`fetch(document.getElementById('img-vec').src).then((r) => r.text())`)));
+  });
+
+  await step('v', 'リセットで最適化も既定に戻る・別の画像では「最適化後」に戻る・札だけ留まる', async () => {
+    await open();
+    await onSwitch(true);
+    await loadLea();
+    await waitOpt();
+    await radio(VO('strength'), 'strong');
+    await waitOpt();
+    await setFine(true);
+    await radio(VO('precision'), '1');
+    await waitOpt();
+    await click(VO('view') + ' [data-value="before"]');
+    await sleep(200);
+    // 札だけが sticky・見た目の位置
+    const st = await ev(`(() => { const sc = document.querySelector('.inspector-scroll'); const r = sc.getBoundingClientRect(); const pos = (sel) => getComputedStyle(document.querySelector(sel)).position; const card = document.querySelector('[data-vo="card"]'); return { sc: r.top, card: pos('[data-vo="card"]'), view: pos('[data-vo="view"]'), cardPad: getComputedStyle(card).backgroundColor }; })()`);
+    check('留まるのは数字の札だけ（切替は動く）', st.card === 'sticky' && st.view !== 'sticky', JSON.stringify(st));
+    await ev(`document.querySelector('.inspector-scroll').scrollTop = 99999; 0`);
+    await sleep(200);
+    const pin = await ev(`(() => { const sc = document.querySelector('.inspector-scroll').getBoundingClientRect(); const c = document.querySelector('[data-vo="card"]').getBoundingClientRect(); return { dTop: Math.round(c.top - sc.top), h: Math.round(c.height) }; })()`);
+    check('スクロールすると札は設定欄の上端にぴったり留まる', pin.dTop === 0, JSON.stringify(pin));
+    await shot('v-pinned');
+    // 別の画像で「最適化後」に戻る
+    await setFile('#file-input', opt.small);
+    await waitFor(`document.getElementById('file-name').textContent.includes('crop-192')`, 30000, '別の画像');
+    await waitVec();
+    await waitOpt();
+    check('別の画像を開くと、切替は「最適化後」に戻る', (await ev(`document.querySelector('[data-vo="view"] [aria-checked="true"]').dataset.value`)) === 'after' && (await tagRight()) === '最適化後', await tagRight());
+    // リセット
+    const open0 = await ev(`({ sec: document.querySelector('[data-vo="sec"]').open, fine: document.querySelector('[data-vo="fine"]').open })`);
+    await click('#btn-reset');
+    await sleep(500);
+    const after = await ev(`({ on: document.querySelector('[data-vo="on"]').checked, str: document.querySelector('[data-vo="strength"] [aria-checked="true"]')?.dataset.value ?? null, prec: document.querySelector('[data-vo="precision"] [aria-checked="true"]').dataset.value, sec: document.querySelector('[data-vo="sec"]').open, fine: document.querySelector('[data-vo="fine"]').open })`);
+    check('リセットで最適化は OFF・標準・座標 2 に戻る', !after.on && after.str === 'standard' && after.prec === '2', JSON.stringify(after));
+    check('リセットしても、区画の開け閉めは変わらない', after.sec === open0.sec && after.fine === open0.fine, JSON.stringify({ open0, after }));
+    check('リセットでは、保存した設定も既定に戻る', await ev(`JSON.parse(localStorage.getItem('assetmaker.vecopt') ?? '{}').on !== true`));
   });
 
   console.log('\n==== 結果 ====');
