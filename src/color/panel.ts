@@ -10,7 +10,7 @@ import {
   type ColorReply, type ColorRequest, type PaletteFormat, type ReduceResult, type SavedPalette,
 } from './types.ts';
 import {
-  appliedLabel, batchOutName, batchSkipReason, batchZipName, CIRCLE_NOTE_FROM, COMPARE_SIDE, compareColors, compareWinner,
+  appliedLabel, BATCH_DECODE_TIMEOUT_MS, batchStateOf, openLimited, batchOutName, batchSkipReason, batchZipName, CIRCLE_NOTE_FROM, COMPARE_SIDE, compareColors, compareWinner,
   COUNT_SEG, defaultPaletteName, fileSafe, fmtBytes, isBatchImage, parseColorsInput, protectSummary, rgbOfHex, hexOf, uniqueHexes, otherInputText, readImageSize, paletteLimitReached, PALETTE_LIMIT_MESSAGE,
   segValueFor, type ColorSettings,
 } from './ui-model.ts';
@@ -722,7 +722,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     }
     return null;
   }
-  const DECODE_TIMEOUT_MS = 30000;
+  const DECODE_TIMEOUT_MS = BATCH_DECODE_TIMEOUT_MS;
   async function decodeToRgba(file: File): Promise<{ image?: RGBAImage; reason?: string; fail?: boolean }> {
     // 大きすぎる絵は、省くためだけに丸ごとデコードしない（96 MB 以上を確保して止まる・メモリを食うのを避ける）
     try {
@@ -730,18 +730,9 @@ export function createColorPanel(host: ColorHost): ColorPanel {
       const why0 = head ? batchSkipReason(head.width, head.height) : null;
       if (why0) return { reason: why0 };
     } catch { /* 読めなければ、従来どおりデコードしてから判定 */ }
-    let bmp: ImageBitmap;
-    const pending = createImageBitmap(file);
-    let timer = 0;
-    try {
-      bmp = await Promise.race([pending, new Promise<never>((_, rej) => { timer = window.setTimeout(() => rej(new Error('timeout')), DECODE_TIMEOUT_MS); })]);
-    } catch (e) {
-      if (e instanceof Error && e.message === 'timeout') {
-        pending.then((late) => late.close(), () => { /* 失敗は無視 */ }); // 後から戻ってきた bitmap は閉じる
-        return { reason: '読み込みに時間が掛かりすぎました', fail: true };
-      }
-      return { reason: '読み込めません（壊れているか、未対応の形式です）' };
-    } finally { clearTimeout(timer); }
+    const opened = await openLimited(() => createImageBitmap(file), DECODE_TIMEOUT_MS, (late) => late.close());
+    if (!opened.bitmap) return { reason: opened.reason, fail: opened.fail };
+    const bmp = opened.bitmap;
     try {
       const why = batchSkipReason(bmp.width, bmp.height);
       if (why) return { reason: why };
@@ -775,7 +766,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
       try {
         const dec = await decodeToRgba(it.file);
         if (epoch !== batchEpoch) break;
-        if (!dec.image) { it.state = dec.fail ? 'fail' : 'skip'; it.note = dec.reason ?? '読み込めません'; continue; }
+        if (!dec.image) { it.state = batchStateOf(dec) === 'fail' ? 'fail' : 'skip'; it.note = dec.reason ?? '読み込めません'; continue; }
         const res = await reduceInWorker(w, dec.image, keepEdges);
         if (epoch !== batchEpoch) break;
         it.blob = await encodePng(res.image);

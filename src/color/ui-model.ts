@@ -193,6 +193,33 @@ export function batchSkipReason(width: number, height: number): string | null {
   return null;
 }
 
+/** 一括の 1 枚のデコードを待つ上限（ms）。 */
+export const BATCH_DECODE_TIMEOUT_MS = 30000;
+export const BATCH_DECODE_TIMEOUT_REASON = '読み込みに時間が掛かりすぎました';
+
+/**
+ * 1 枚のデコード（open）を ms で打ち切る。打ち切ったら「失敗」(fail) として返し、後から届いた物は close で捨てる。
+ * 開けなかった（壊れている・未対応）ときは fail ではなく「省く」。時間は引数なので、試験は短い時間で確かめられる。
+ */
+export async function openLimited<B>(open: () => Promise<B>, ms: number, close: (b: B) => void): Promise<{ bitmap?: B; reason?: string; fail?: boolean }> {
+  const pending = open();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const TIMED_OUT = Symbol('timeout'); // decode 側の例外と取り違えない
+  try {
+    const bitmap = await Promise.race([pending, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(TIMED_OUT), ms); })]);
+    return { bitmap };
+  } catch (e) {
+    if (e === TIMED_OUT) {
+      pending.then((late) => close(late), () => { /* 失敗は無視 */ });
+      return { reason: BATCH_DECODE_TIMEOUT_REASON, fail: true };
+    }
+    return { reason: '読み込めません（壊れているか、未対応の形式です）' };
+  } finally { clearTimeout(timer); }
+}
+
+/** デコードの結果 → 一覧の行の状態。画が無くて fail なら「失敗」、そうでなければ「省く」。 */
+export const batchStateOf = (dec: { image?: unknown; fail?: boolean }): 'ok' | 'fail' | 'skip' => (dec.image ? 'ok' : dec.fail ? 'fail' : 'skip');
+
 /** 一括で受ける形式（拡張子か MIME）。 */
 export function isBatchImage(name: string, type: string): boolean {
   return /^image\/(png|jpeg|webp)$/.test(type) || /\.(png|jpe?g|webp)$/i.test(name);

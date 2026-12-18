@@ -3,7 +3,7 @@ import {
   appliedLabel, batchOutName, batchSkipReason, batchZipName, colorFingerprint, colorOptsOf, compareColors, compareWinner,
   COUNT_SEG, currentColors, defaultPaletteName, downscaleTo, fileSafe, hexOf, isBatchImage, normalizeColorSettings,
   parseColorsInput, protectCount, protectSummary, rgbOfHex, sanitizeColors, sanitizeFixedPalette, sanitizeProtect,
-  sanitizeQuantizer, segValueFor, uniqueHexes, readImageSize, otherInputText, PALETTE_LIMIT, paletteLimitReached,
+  sanitizeQuantizer, segValueFor, uniqueHexes, readImageSize, openLimited, batchStateOf, BATCH_DECODE_TIMEOUT_MS, BATCH_DECODE_TIMEOUT_REASON, otherInputText, PALETTE_LIMIT, paletteLimitReached,
 } from '../src/color/ui-model.ts';
 import sharp from 'sharp';
 import { reduceImage } from '../src/color/reduce.ts';
@@ -160,6 +160,38 @@ check('縮めた絵を 4 方式で減色できる（差は有限で正・4 つ�
     ['WebP の先頭 20 バイトで切れ', x.subarray(0, 20)], ['RIFF だが WEBP でない', Uint8Array.from(x, (v, i) => (i === 8 ? 0x58 : v))], ['JPEG のマーカーがずれた', new Uint8Array([0xff, 0xd8, 0x12, 0x34, 0x56, 0x78, 0x9a])]];
   for (const [name, bytes] of bad) check(`寸法: ${name} は null`, readImageSize(bytes) === null);
   check('寸法: 幅 0 は null', dim(hand(sof(0xc0, 0, 10))) === null);
+}
+
+// ---- 一括のデコード打ち切り（時間は引数。実際は 30 秒・ここでは短く） --------------------------------------
+{
+  check('既定の打ち切りは 30 秒', BATCH_DECODE_TIMEOUT_MS === 30000);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const closed: string[] = [];
+  const close = (b: string) => { closed.push(b); };
+  const hang = (ms: number, v: string) => () => sleep(ms).then(() => v);
+  const t0 = Date.now();
+  const hung = await openLimited(hang(400, 'late'), 40, close);
+  const dt = Date.now() - t0;
+  check('固まったデコードは短い時間で打ち切られる（待たされない）', dt >= 30 && dt < 300 && !hung.bitmap && hung.fail === true && hung.reason === BATCH_DECODE_TIMEOUT_REASON, `${dt}ms ${JSON.stringify(hung)}`);
+  check('打ち切った時点では、まだ何も閉じていない', closed.length === 0);
+  await sleep(500);
+  check('後から届いた物は閉じる（メモリを残さない）', eq(closed, ['late']), JSON.stringify(closed));
+  const fast = await openLimited(hang(5, 'ok'), 200, close);
+  check('間に合えばそのまま返る・閉じない', fast.bitmap === 'ok' && !fast.fail && !fast.reason && closed.length === 1);
+  const broken = await openLimited(() => Promise.reject(new Error('decode')), 200, close);
+  check('開けなかった（壊れている）ときは失敗ではなく「省く」', !broken.bitmap && !broken.fail && /読み込めません/.test(broken.reason ?? ''), JSON.stringify(broken));
+  const instantBad = await openLimited(() => Promise.reject(new Error('timeout')), 200, close);
+  check('打ち切りの判定は時間に限る（decode が「timeout」という文言で落ちても失敗にはしない＝省く）', !instantBad.fail && !!instantBad.reason);
+  // 一覧の流れ: 2 枚目が固まっても 1 枚目は完了・2 枚目は「失敗」・3 枚目へ進む
+  const files = [{ n: 'a', ms: 5 }, { n: 'b', ms: 5000 }, { n: 'c', ms: 5 }, { n: 'd', ms: -1 }];
+  const states: string[] = [];
+  const t1 = Date.now();
+  for (const f of files) {
+    const r = await openLimited(() => (f.ms < 0 ? Promise.reject(new Error('bad')) : sleep(f.ms).then(() => f.n)), 50, () => {});
+    states.push(`${f.n}:${batchStateOf({ image: r.bitmap, fail: r.fail })}`);
+  }
+  check('一覧: 固まった 1 枚だけ「失敗」・前後は処理され、全体も待たされない', eq(states, ['a:ok', 'b:fail', 'c:ok', 'd:skip']) && Date.now() - t1 < 1500, `${states.join()} ${Date.now() - t1}ms`);
+  check('batchStateOf: 画があれば ok・無くて fail なら fail・それ以外は skip', batchStateOf({ image: {} }) === 'ok' && batchStateOf({ fail: true }) === 'fail' && batchStateOf({}) === 'skip' && batchStateOf({ image: {}, fail: true }) === 'ok');
 }
 
 if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
