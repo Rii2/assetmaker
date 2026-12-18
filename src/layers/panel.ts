@@ -125,7 +125,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
   }
 
   root.innerHTML = `
-  <div class="rs-root lp-root">
+  <div class="lp-root">
     <div class="lp-plain" data-r="plain">
       <p class="rs-empty" data-r="empty">PSD を開くと、レイヤーごとに扱えます</p>
       <div data-r="slot-plain"></div>
@@ -165,7 +165,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
           </div>
         </details>
       </div>
-      <div class="rs-dock" data-r="dock" hidden>
+      <div class="lp-dock" data-r="dock" hidden>
         <div class="rs-run-prog" data-r="progwrap" hidden>
           <div class="rs-bar"><i data-r="bar"></i></div>
           <p class="rs-prog" data-r="prog" aria-live="polite"></p>

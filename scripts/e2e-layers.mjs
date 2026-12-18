@@ -1,0 +1,700 @@
+// レイヤーワークスペース（Phase 2）の通し確認（Edge を CDP で動かす・Node 22 だけで動く）。
+//
+//   node scripts/e2e-layers.mjs --url http://127.0.0.1:5192/ --ai-url http://127.0.0.1:5183 --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
+//
+// 通常は a〜n・z を流す（AI サーバが動いていること）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に対して、
+// AI 以外が動き AI の札が選べないことを見る（--ai-url は誰もいない所へ向ける）。
+// 素材: tests/fixtures/layers/painted.psd（640×640）と lea-layers.psd（1300×1300・26 枚）。
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readPsd } from 'ag-psd';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const argv = process.argv.slice(2);
+const opt = { aiUrl: '', url: 'http://127.0.0.1:5192/', out: join(tmpdir(), 'e2e-layers'), steps: null, aiOff: false,
+  psd: join(ROOT, 'tests', 'fixtures', 'layers', 'painted.psd'), lea: join(ROOT, 'tests', 'fixtures', 'layers', 'lea-layers.psd'), png: join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png') };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const next = () => argv[++i];
+  if (a === '--url') opt.url = next();
+  else if (a === '--out-dir') opt.out = next();
+  else if (a === '--steps') opt.steps = next().split(',');
+  else if (a === '--ai-off') opt.aiOff = true;
+  else if (a === '--ai-url') opt.aiUrl = next();
+  else if (a === '--psd') opt.psd = next();
+  else if (a === '--lea') opt.lea = next();
+  else if (a === '--help') { console.log('使い方: ファイル先頭のコメントを見てください'); process.exit(0); }
+  else throw new Error(`知らない引数: ${a}`);
+}
+mkdirSync(opt.out, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
+
+// ---- ブラウザ -------------------------------------------------------------------------------
+const port = await freePort();
+const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+let ws = null;
+let consoleErrors = [];
+let posts = 0;
+const results = [];
+let failed = 0;
+
+async function cleanup() {
+  try { ws?.close(); } catch { /* ignore */ }
+  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+  await sleep(300);
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+}
+
+/** /api/health の応答を書き換える差し替え（null なら素通し）。GPU が無い・デバイスが限られる場合の確認に使う。 */
+let healthPatch = null;
+async function fetchPaused(p) {
+  try {
+    if (!healthPatch) { await send('Fetch.continueRequest', { requestId: p.requestId }); return; }
+    const r = await fetch(p.request.url);
+    const j = await r.json();
+    healthPatch(j);
+    await send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: Buffer.from(JSON.stringify(j)).toString('base64') });
+  } catch { try { await send('Fetch.continueRequest', { requestId: p.requestId }); } catch { /* ignore */ } }
+}
+
+let id = 0;
+const pending = new Map();
+const waiters = [];
+const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(JSON.stringify({ id: n, method, params })); });
+const once = (method) => new Promise((res) => waiters.push({ method, res }));
+
+async function connect() {
+  let target = null;
+  for (let i = 0; i < 100 && !target; i++) {
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* まだ */ }
+    if (!target) await sleep(150);
+  }
+  if (!target) throw new Error('Edge の DevTools に繋がりません');
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('WebSocket エラー')); });
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
+    else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
+    else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Network.requestWillBeSent' && m.params.request.method === 'POST' && /\/api\/restore/.test(m.params.request.url)) posts++;
+    for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
+  };
+  for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
+  // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
+  if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__workers = []; const W = window.Worker; window.Worker = function (u, o) { window.__workers.push(String(u)); return new W(u, o); }; window.Worker.prototype = W.prototype; window.__vz = 0; const pm = W.prototype.postMessage; W.prototype.postMessage = function (m, ...r) { if (m && m.type === 'vectorize') window.__vz++; return pm.call(this, m, ...r); };` });
+}
+
+async function setSize(w, h, dark = false) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
+}
+async function open(initLs = {}) {
+  await setSize(1280, 800);
+  await send('Page.navigate', { url: 'about:blank' });
+  await sleep(200);
+  const l = once('Page.loadEventFired');
+  await send('Page.navigate', { url: opt.url });
+  await Promise.race([l, sleep(20000)]);
+  await ev(`localStorage.clear(); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  const l2 = once('Page.loadEventFired');
+  await send('Page.reload');
+  await Promise.race([l2, sleep(20000)]);
+  await sleep(600);
+}
+async function ev(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitFor(expr, ms = 20000, what = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { if (await ev(expr)) return (Date.now() - t0) / 1000; } catch { /* 続ける */ }
+    await sleep(150);
+  }
+  throw new Error(`タイムアウト（${ms / 1000}s）: ${what}`);
+}
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const p = join(opt.out, `${name}.png`);
+  writeFileSync(p, Buffer.from(r.data, 'base64'));
+  console.log(`      [shot] ${p}`);
+  return p;
+}
+async function setFile(sel, path) {
+  const doc = await send('DOM.getDocument', { depth: 0 });
+  const q = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel });
+  await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: [path] });
+}
+const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ${sel.replace(/'/g, '')}'); e.click(); return true; })()`);
+const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`);
+const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
+const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
+async function gotoWs(n, name) { await key(`Digit${n}`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function mouseClick(x, y) {
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+}
+const workers = () => ev(`window.__workers.filter((u) => /\\/worker-[\\w-]+\\.js/.test(u)).length`);
+
+
+/** 日本語の説明文が語の途中で折り返していないか。折り返し位置の前後が 句読点・中黒・空白・括弧・英数字（英語の語と日本語の境）のどれでもなければ「途中」とみなす。最後の行が 1 文字だけの孤立も拾う。 */
+const WRAP_SELECTORS = '.hint, .hint-line, .lead, .help-pop, .toast, .dialog-summary, .dialog-body p, .dialog-warn li, .lnote, .rs-empty, .rs-server-text, .rs-reason, .rs-pop, .features span, #dl-hint';
+const wrapProbe = (sel = WRAP_SELECTORS) => ev(`(() => {
+  const OKA = /[\\s。、，．,.!?！？)）」』】〕・:：;；]/, OKB = /[\\s(（「『【〔・]/;
+  const bad = [];
+  let n = 0;
+  for (const el of document.querySelectorAll(${JSON.stringify(sel)})) {
+    if (!el.getClientRects().length) continue;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const chars = [];
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      const rg = document.createRange();
+      for (let i = 0; i < t.data.length; i++) {
+        rg.setStart(t, i); rg.setEnd(t, i + 1);
+        const r = rg.getClientRects()[0];
+        if (r && r.width > 0) chars.push({ c: t.data[i], top: r.top, h: r.height });
+      }
+    }
+    if (chars.length < 2) continue;
+    n++;
+    const lines = [[chars[0]]];
+    for (let i = 1; i < chars.length; i++) {
+      const a = chars[i - 1], b = chars[i];
+      if (b.top > a.top + a.h / 2) {
+        lines.push([b]);
+        if (!OKA.test(a.c) && !OKB.test(b.c) && !/[\\x21-\\x7e]/.test(a.c) && !/[\\x21-\\x7e]/.test(b.c)) bad.push({ el: (el.id ? '#' + el.id : '.' + el.className.split(' ')[0]), at: chars.slice(Math.max(0, i - 6), i).map((x) => x.c).join('') + '|' + chars.slice(i, i + 6).map((x) => x.c).join('') });
+      } else lines[lines.length - 1].push(b);
+    }
+    const last = lines[lines.length - 1];
+    if (lines.length > 1 && last.length <= 1) bad.push({ el: (el.id ? '#' + el.id : '.' + el.className.split(' ')[0]), at: '最終行が 1 文字: ' + last.map((x) => x.c).join('') });
+  }
+  return { n, bad };
+})()`);
+
+// ---- 手順の枠 -------------------------------------------------------------------------------
+function check(name, ok, detail = '') {
+  console.log(`    ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (!ok) failed++;
+  return ok;
+}
+async function step(letter, title, fn) {
+  if (opt.steps && !opt.steps.includes(letter)) return;
+  console.log(`[${letter}] ${title}`);
+  const before = failed;
+  try { await fn(); } catch (e) { check('手順が最後まで進む', false, e.message); try { await shot(`${letter}-error`); } catch { /* ignore */ } }
+  results.push({ letter, title, ok: failed === before });
+}
+
+// ---- この画面の道具 -------------------------------------------------------------------------
+const WRAP_ALL = `${WRAP_SELECTORS}, .lp-sel-sub, .lp-prev-note, .lp-prev-target, .lp-e-note, .ly-box, .ly-chain-text, .ly-warn, .ly-blend, .rs-empty, .rs-prog`;
+const KEYS = { ArrowDown: [40, 'ArrowDown'], ArrowUp: [38, 'ArrowUp'], Escape: [27, 'Escape'], F2: [113, 'F2'], Delete: [46, 'Delete'], KeyA: [65, 'a'], KeyZ: [90, 'z'], Enter: [13, 'Enter'], Space: [32, ' '] };
+async function press(code, { ctrl = false, shift = false } = {}) {
+  const [vk, k] = KEYS[code];
+  const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers });
+}
+/** 名前の行を押す。mods: 1 alt / 2 ctrl / 8 shift。 */
+async function clickRow(name, mods = 0, clicks = 1) {
+  const r = await ev(`(() => { const row = [...document.querySelectorAll('.ly-row')].find((r) => !r.hidden && r.querySelector('.ly-name')?.textContent === ${JSON.stringify(name)});
+    if (!row) return null; row.scrollIntoView({ block: 'nearest' }); const q = row.querySelector('.ly-name').getBoundingClientRect(); return { x: q.left + Math.min(40, q.width / 2), y: q.top + q.height / 2 }; })()`);
+  if (!r) throw new Error(`行が無い: ${name}`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y, modifiers: mods });
+  for (let i = 1; i <= clicks; i++) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: r.x, y: r.y, button: 'left', clickCount: i, modifiers: mods });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: r.x, y: r.y, button: 'left', clickCount: i, modifiers: mods });
+  }
+  await sleep(120);
+}
+const focusList = () => ev(`document.querySelector('.ly-list').focus(); true`);
+const selText = () => ev(`document.querySelector('.lp-sel-text').textContent`);
+const selectedNames = () => ev(`[...document.querySelectorAll('.ly-row[aria-selected="true"]')].map((r) => r.querySelector('.ly-name').textContent)`);
+const visibleNames = () => ev(`[...document.querySelectorAll('.ly-row')].filter((r) => !r.hidden).map((r) => r.querySelector('.ly-name').textContent)`);
+const opClick = (id) => click(`[data-op="${id}"]`);
+const setSeg = (key, v) => click(`.lp-block:not([hidden]) [data-k="${key}"][data-v="${v}"]`);
+const cardShown = () => ev(`!document.querySelector('[data-r="card"]').hidden`);
+const pvShown = () => ev(`!document.getElementById('view-mode').parentElement.hidden && !!document.getElementById('img-vec').getAttribute('src')`);
+/** 画像要素（blob）の画素。points は [[x, y], …]。 */
+const pixels = (id, points) => ev(`(async () => { const img = document.getElementById(${JSON.stringify(id)}); const bm = await createImageBitmap(await (await fetch(img.src)).blob());
+  const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bm, 0, 0);
+  return { w: bm.width, h: bm.height, px: ${JSON.stringify(points)}.map(([px, py]) => [...x.getImageData(px, py, 1, 1).data]) }; })()`);
+/** 画像要素の中身の指紋（変わったかを見る）。 */
+const hash = (id) => ev(`(async () => { const img = document.getElementById(${JSON.stringify(id)}); if (!img.getAttribute('src')) return 'none'; const bm = await createImageBitmap(await (await fetch(img.src)).blob());
+  const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bm, 0, 0); const d = x.getImageData(0, 0, bm.width, bm.height).data;
+  let h = 0, a = 0; for (let i = 0; i < d.length; i++) { h = (h * 31 + d[i]) >>> 0; a += d[i]; } return bm.width + 'x' + bm.height + ':' + h + ':' + a; })()`);
+const vzCount = () => ev(`window.__vz`);
+const vecSrc = () => ev(`document.getElementById('img-vec').getAttribute('src')`);
+
+async function openFile(path, ws = 'vector', wait = 'vector') {
+  await open({ 'assetmaker.ws': ws });
+  await setFile('#file-input', path);
+  await waitFor(`document.getElementById('app').dataset.state === 'loaded' && !document.getElementById('layers').hidden && document.querySelectorAll('.ly-row').length > 3`, 90000, 'PSD の読み込み');
+  if (wait === 'vector') await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
+  await sleep(300);
+}
+async function toLayers() { await gotoWs(5, 'layers'); await sleep(300); }
+/** 実行（適用）して結果の札が出るまで待つ。 */
+async function applyNow(ms = 120000) {
+  await waitFor(`!document.querySelector('[data-r="go"]').disabled`, 10000, '適用ボタンが押せる');
+  await click('[data-r="go"]');
+  await waitFor(`!document.querySelector('[data-r="card"]').hidden && document.querySelector('[data-r="go"]').textContent !== '中止'`, ms, '結果の札');
+}
+async function waitPreview(ms = 60000) {
+  await waitFor(`!document.getElementById('view-mode').parentElement.hidden && !document.querySelector('[data-r="spin"]').offsetParent`, ms, 'プレビュー');
+  await sleep(150);
+}
+async function captureDownloads() {
+  await ev(`window.__dl = null; if (!window.__dlHook) { window.__dlHook = true; const o = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return o.call(this); }; } true`);
+}
+const downloaded = async (ms = 60000) => { await waitFor(`window.__dl !== null`, ms, 'ダウンロード'); const d = await ev(`window.__dl`); await ev(`window.__dl = null; true`); return { name: d.name, buf: Buffer.from(d.b64, 'base64') }; };
+const openSave = () => ev(`document.querySelector('[data-r="savebox"]').open = true; true`);
+const rowBox = () => ev(`(() => { const t = document.querySelector('.ly-row[aria-selected="true"] .ly-box')?.textContent ?? ''; const m = /(\\d[\\d,]*)×(\\d[\\d,]*) ・ 位置 (-?\\d[\\d,]*), (-?\\d[\\d,]*)/.exec(t); return m ? m.slice(1).map((x) => Number(x.replace(/,/g, ''))) : null; })()`);
+
+// ---- シナリオ -------------------------------------------------------------------------------
+async function main() {
+  await connect();
+  const normal = !opt.aiOff;
+  let baseHash = '';
+
+  await step('a', 'painted.psd を開く → 左欄にレイヤー → Alt+5 → 合成画像だけ', async () => {
+    await openFile(opt.psd);
+    const n = await ev(`document.querySelectorAll('.ly-row').length`);
+    check('左欄にレイヤーが出る（10 行）', n === 10, `${n} 行`);
+    check('左欄が開いている', await ev(`!document.getElementById('leftpane').hidden`));
+    await toLayers();
+    check('レイヤーワークスペースにいる', (await wsNow()) === 'layers');
+    check('表示の切替が隠れている', await ev(`document.getElementById('view-mode').parentElement.hidden`));
+    check('比較の線・札が出ていない（合成画像だけ）', await ev(`document.getElementById('viewport').classList.contains('no-vector')`));
+    const o = await ev(`({ src: !!document.getElementById('img-orig').getAttribute('src'), w: document.getElementById('img-orig').naturalWidth })`);
+    check('合成画像（640 幅）が出ている', o.src && o.w === 640, JSON.stringify(o));
+    check('レイヤーが選ばれていない・案内が出ている', /レイヤーを選ぶと加工できます/.test(await selText()));
+    check('加工の札が 6 つ・どれも選ばれていない', (await ev(`document.querySelectorAll('[data-op]').length`)) === 6 && (await ev(`document.querySelectorAll('[data-op][aria-checked="true"]').length`)) === 0);
+    check('状態欄: レイヤー 9 枚と 640×640', /レイヤー\s*9\s*枚/.test(await text('#stats')) && /640×640/.test(await text('#stats')), await text('#stats'));
+    check('下端の実行は、加工を選ぶまで出ない', await ev(`document.querySelector('[data-r="dock"]').hidden`));
+    await shot('a-layers-empty');
+    baseHash = await hash('img-orig');
+  });
+
+  await step('b', '選択: クリック・Ctrl・Shift・すべて・解除・キー', async () => {
+    await openFile(opt.psd, 'layers', null);
+    await sleep(500);
+    await clickRow('塗り');
+    check('クリック: 1 枚を選択', (await selText()).startsWith('1 枚を選択') && (await selectedNames()).join() === '塗り', await selText());
+    await clickRow('塗り');
+    check('選ばれている 1 枚をもう一度押すと解除', (await selectedNames()).length === 0);
+    await clickRow('光');
+    await clickRow('ノイズ（JPEG 風）', 2);
+    let sel = await selectedNames();
+    check('Ctrl+クリック: 足す', sel.length === 2 && sel.includes('光') && sel.includes('ノイズ（JPEG 風）'), sel.join());
+    await clickRow('ノイズ（JPEG 風）', 2);
+    check('Ctrl+クリック: 外す', (await selectedNames()).join() === '光');
+    await clickRow('半透明 60%', 8);
+    const names = await visibleNames();
+    const a = names.indexOf('光'), b = names.indexOf('半透明 60%');
+    const want = names.slice(Math.min(a, b), Math.max(a, b) + 1);
+    sel = await selectedNames();
+    check('Shift+クリック: 起点から範囲', sel.length === want.length && want.every((n) => sel.includes(n)), `${sel.join()} / 期待 ${want.join()}`);
+    await click('[data-act="all"]');
+    check('「すべて」: 9 枚・加工できるのは 8 枚（空は加工できない）', /^9 枚を選択 ・ 加工できるのは 8 枚/.test(await selText()), await selText());
+    await click('[data-act="none"]');
+    check('「解除」', (await selectedNames()).length === 0 && /レイヤーを選ぶと/.test(await selText()));
+    await focusList();
+    await press('ArrowDown');
+    check('↓: 1 枚選ばれる', (await selectedNames()).length === 1, (await selectedNames()).join());
+    await press('ArrowDown', { shift: true });
+    await press('ArrowDown', { shift: true });
+    check('Shift+↓ ×2: 3 行', (await selectedNames()).length === 3, (await selectedNames()).join());
+    await press('KeyA', { ctrl: true });
+    check('Ctrl+A: すべて', /^9 枚を選択/.test(await selText()), await selText());
+    await press('Escape');
+    check('Esc: 解除', (await selectedNames()).length === 0);
+    await clickRow('キャラ');
+    check('グループを選ぶと中の 3 枚', /^3 枚を選択$/.test(await selText()), await selText());
+    await clickRow('空');
+    check('空だけ選ぶと「加工できるのは 0 枚」', /^1 枚を選択 ・ 加工できるのは 0 枚/.test(await selText()), await selText());
+    check('空の行に札「空」', (await ev(`[...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '空').querySelector('.ly-kind')?.textContent`)) === '空');
+    await shot('b-selection');
+  });
+
+  await step('c', '減色: プレビュー → 設定を変えると作り直す → 適用 → Ctrl+Z → やり直し', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    baseHash = await hash('img-orig');
+    await clickRow('ノイズ（JPEG 風）');
+    await opClick('reduce');
+    await waitPreview();
+    check('プレビューが出る（比較・加工前・加工後の 3 つ）', (await pvShown()) && (await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|')`)) === '比較|加工前|加工後');
+    check('札「加工前」「加工後」', (await text('#tag-left')) === '加工前' && (await text('#tag-right')) === '加工後');
+    const note1 = await text('[data-r="note-text"]');
+    check('結果の一言（減色）が出る', /色/.test(note1 ?? ''), note1);
+    check('プレビューは加工前と加工後で違う', (await hash('img-orig')) !== (await hash('img-vec')));
+    const h1 = await hash('img-vec');
+    await setSeg('colors', 4);
+    await waitFor(`document.querySelector('[data-r="note-text"]').textContent !== ${JSON.stringify(note1)}`, 30000, '設定変更でプレビューの作り直し');
+    await waitPreview();
+    check('設定を変えるとプレビューが作り直される', (await hash('img-vec')) !== h1, await text('[data-r="note-text"]'));
+    await shot('c-preview');
+    await applyNow();
+    const t = await text('[data-r="card-title"]');
+    check('結果の札「1 枚に適用しました」', /^1 枚に適用しました$/.test(t), t);
+    check('結果の札に「元に戻す」と内訳がある', await ev(`!!document.querySelector('[data-act="undo"]') && !!document.querySelector('.lp-detail summary')`));
+    check('加工済みの印が 1 つ', (await ev(`document.querySelectorAll('.ly-dot:not([hidden])').length`)) === 1);
+    check('タブの印が出る', await ev(`!document.querySelector('#tab-layers .ws-dot').hidden`));
+    check('状態欄に「加工 1 枚」', /加工\s*1\s*枚/.test(await text('#stats')), await text('#stats'));
+    check('プレビューは適用で消える（合成画像だけに戻る）', await ev(`document.getElementById('view-mode').parentElement.hidden`));
+    await sleep(1000);
+    const applied = await hash('img-orig');
+    check('合成画像が変わっている', applied !== baseHash, `${baseHash} → ${applied}`);
+    await shot('c-applied');
+    await press('KeyZ', { ctrl: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, 'Ctrl+Z で印が消える');
+    await sleep(1000);
+    check('Ctrl+Z: タブの印が消える', await ev(`document.querySelector('#tab-layers .ws-dot').hidden`));
+    check('Ctrl+Z: 画素が戻る', (await hash('img-orig')) === baseHash);
+    check('Ctrl+Z: 結果の札が消える', !(await cardShown()));
+    await press('KeyZ', { ctrl: true, shift: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 15000, 'やり直しで印が戻る');
+    await sleep(1000);
+    check('Ctrl+Shift+Z: 加工が戻る', (await hash('img-orig')) === applied);
+  });
+
+  await step('d', '白地つきに「背景を除く」→ 単体で四隅が透明 → 適用', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await clickRow('白地つき');
+    const box = await rowBox();
+    await opClick('remove-bg');
+    await click('[data-act="solo"]');
+    await waitPreview();
+    check('単体のプレビューが出る', await pvShown());
+    const [w, h, l, t] = box ?? [0, 0, 0, 0];
+    check('レイヤーの大きさと位置が詳細に出ている', w > 50 && h > 50, JSON.stringify(box));
+    const pts = [[l, t], [l + w - 1, t], [l, t + h - 1], [l + w - 1, t + h - 1]];
+    const before = await pixels('img-orig', pts);
+    const after = await pixels('img-vec', pts);
+    check('加工前は四隅が不透明（白地）', before.px.every((p) => p[3] === 255), JSON.stringify(before.px));
+    check('加工後は四隅が透明', after.px.every((p) => p[3] < 8), JSON.stringify(after.px));
+    check('結果の一言（背景 … を除きました）', /除きました/.test((await text('[data-r="note-text"]')) ?? ''), await text('[data-r="note-text"]'));
+    await shot('d-removebg');
+    await applyNow();
+    check('適用できた', /1 枚に適用しました/.test(await text('[data-r="card-title"]')));
+  });
+
+  await step('e', '複数選択 + ノイズ除去 → 進捗 → 結果の札の枚数（空は省く）', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await click('[data-act="all"]');
+    await opClick('denoise');
+    await ev(`window.__prog = []; new MutationObserver(() => { const p = document.querySelector('[data-r="prog"]'); if (p && !p.closest('[hidden]') && p.textContent) window.__prog.push(p.textContent); }).observe(document.querySelector('[data-r="dock"]'), { subtree: true, childList: true, characterData: true, attributes: true }); true`);
+    await applyNow();
+    const seen = await ev(`window.__prog`);
+    check('進捗「n / m」が出た', seen.some((s) => /\d+ \/ \d+/.test(s)), seen.slice(-3).join(' | '));
+    const title = await text('[data-r="card-title"]');
+    const meta = await text('[data-r="card-meta"]');
+    check('結果の札: 8 枚に適用', /^8 枚に適用しました$/.test(title), title);
+    check('結果の札: 空は「省いた 1 枚」', /省いた 1 枚/.test(meta ?? ''), meta);
+    await ev(`document.querySelector('.lp-detail').open = true; true`);
+    const entries = await ev(`document.querySelectorAll('.lp-entries li').length`);
+    check('内訳が 9 行', entries === 9, String(entries));
+    await shot('e-result');
+  });
+
+  await step('f', 'グループ「キャラ」を選んで適用 → 中の 3 枚に掛かる', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await clickRow('キャラ');
+    await opClick('reduce');
+    await waitPreview();
+    await applyNow();
+    check('結果の札: 3 枚に適用', /^3 枚に適用しました$/.test(await text('[data-r="card-title"]')), await text('[data-r="card-title"]'));
+    const dots = await ev(`[...document.querySelectorAll('.ly-row')].filter((r) => !r.querySelector('.ly-dot').hidden).map((r) => r.querySelector('.ly-name').textContent)`);
+    check('中の 3 枚（塗り・光・影）に印が付く', dots.length === 3 && ['塗り', '光', '影'].every((n) => dots.includes(n)), dots.join());
+    await press('KeyZ', { ctrl: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, '戻る');
+    await opClick('redraw');
+    await applyNow();
+    const t = await text('[data-r="card-title"]');
+    const m = await text('[data-r="card-meta"]');
+    check('ベクターで描き直す: 塗りは適用・影と光は省かれる', /^1 枚に適用しました$/.test(t) && /省いた 2 枚/.test(m ?? ''), `${t} / ${m}`);
+  });
+
+  await step('g', '名前の変更 → PSD を保存 → ag-psd で読み戻す', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await captureDownloads();
+    await clickRow('背景', 0, 2);
+    await waitFor(`!!document.querySelector('.ly-rename')`, 5000, '名前の入力欄');
+    check('入力欄は今の名前', await ev(`document.querySelector('.ly-rename').value === '背景'`));
+    await ev(`document.querySelector('.ly-rename').select(); true`);
+    await send('Input.insertText', { text: '空のグラデ' });
+    await press('Enter');
+    await waitFor(`[...document.querySelectorAll('.ly-name')].some((n) => n.textContent === '空のグラデ')`, 5000, '名前の確定');
+    check('Enter で確定', true);
+    await clickRow('影');
+    await focusList();
+    await press('F2');
+    await waitFor(`!!document.querySelector('.ly-rename')`, 5000, 'F2 で入力欄');
+    await send('Input.insertText', { text: 'やめる' });
+    await press('Escape');
+    await sleep(200);
+    check('F2 → Esc で取り消し（名前はそのまま）', (await visibleNames()).includes('影') && !(await visibleNames()).includes('やめる'));
+    await press('KeyZ', { ctrl: true });
+    await sleep(600);
+    check('Ctrl+Z で名前が戻る', (await visibleNames()).includes('背景'));
+    await press('KeyZ', { ctrl: true, shift: true });
+    await sleep(600);
+    check('やり直しで名前が戻る', (await visibleNames()).includes('空のグラデ'));
+    await clickRow('ノイズ（JPEG 風）');
+    await opClick('reduce');
+    await setSeg('colors', 4);
+    await waitPreview();
+    await applyNow();
+    await openSave();
+    await click('[data-act="save-psd"]');
+    const d = await downloaded();
+    check('ファイル名 <名前>-edited.psd', /-edited\.psd$/.test(d.name), d.name);
+    writeFileSync(join(opt.out, d.name), d.buf);
+    const out = readPsd(d.buf, { useImageData: true, skipThumbnail: true });
+    const src = readPsd(readFileSync(opt.psd), { useImageData: true, skipThumbnail: true });
+    const names = (ls) => ls.map((l) => l.name);
+    check('名前（変更したもの）が入っている・順序は元のまま', names(out.children).join() === names(src.children).map((n) => (n === '背景' ? '空のグラデ' : n)).join(), names(out.children).join());
+    const grp = out.children.find((l) => l.name === 'キャラ');
+    check('グループ「キャラ」の中身 3 枚', grp?.children?.length === 3, names(grp?.children ?? []).join());
+    const lay = (ls, n) => ls.find((l) => l.name === n);
+    const so = lay(out.children, '半透明 60%'), ss = lay(src.children, '半透明 60%');
+    check('位置・不透明度', so.left === ss.left && so.top === ss.top && Math.abs(so.opacity - ss.opacity) < 0.01, `${so.left},${so.top},${so.opacity}`);
+    check('描画モード（影 = 乗算）・クリッピング（光）', lay(grp.children, '影').blendMode === 'multiply' && lay(grp.children, '光').clipping === true, `${lay(grp.children, '影').blendMode}`);
+    const colors = (l) => { const s = new Set(); const d2 = l.imageData.data; for (let i = 0; i < d2.length; i += 4) if (d2[i + 3] > 200) s.add((d2[i] << 16) | (d2[i + 1] << 8) | d2[i + 2]); return s.size; };
+    const no = lay(out.children, 'ノイズ（JPEG 風）'), ns = lay(src.children, 'ノイズ（JPEG 風）');
+    check('加工後の画素が入っている（色数が減っている）', colors(no) < colors(ns) && colors(no) <= 40, `${colors(ns)} → ${colors(no)}`);
+  });
+
+  await step('h', normal ? 'AI でくっきり: 1 枚で試す → 忠実度 → 適用' : 'AI なし: 札が選べず理由が出る・ほかの加工は動く', async () => {
+    await openFile(opt.psd, 'layers', null);
+    await sleep(800);
+    await clickRow('ノイズ（JPEG 風）');
+    if (normal) {
+      await opClick('ai-clean');
+      check('AI の札が選べる', !(await ev(`document.querySelector('[data-op="ai-clean"]').disabled`)));
+      check('AI は自動ではプレビューしない', !(await pvShown()));
+      await click('[data-r="try"]');
+      await waitFor(`!document.querySelector('[data-r="fid"]').hidden`, 180000, '忠実度の札');
+      const f = await text('[data-r="fid"]');
+      check('忠実度の札（良好・注意）', /良好|注意/.test(f), f);
+      check('プレビュー（加工前・加工後）が出る', await pvShown());
+      await shot('h-ai-preview');
+      await applyNow(240000);
+      check('適用できた・忠実度の行', /1 枚に適用/.test(await text('[data-r="card-title"]')) && /忠実度/.test((await text('[data-r="card-fid"]')) ?? ''), await text('[data-r="card-fid"]'));
+    } else {
+      const o = await ev(`(() => { const b = document.querySelector('[data-op="ai-clean"]'); return { disabled: b.disabled, tip: b.dataset.tip }; })()`);
+      check('AI の札は選べず「AI サーバが必要です」', o.disabled && o.tip === 'AI サーバが必要です', JSON.stringify(o));
+      await opClick('reduce');
+      await waitPreview();
+      await applyNow();
+      check('ほかの加工（減色）は動く', /1 枚に適用/.test(await text('[data-r="card-title"]')));
+      await shot('h-ai-off');
+    }
+  });
+
+  await step('i', '実行中に「中止」→ 何も変わらない・toast', async () => {
+    await openFile(opt.lea, 'vector', null);
+    await toLayers();
+    const h0 = await hash('img-orig');
+    await click('[data-act="all"]');
+    await opClick('redraw');
+    await waitFor(`!document.querySelector('[data-r="go"]').disabled`, 10000);
+    await click('[data-r="go"]');
+    await waitFor(`document.querySelector('[data-r="go"]').textContent === '中止'`, 10000, '実行中');
+    check('実行中は一覧と設定が触れない（inert）', await ev(`document.querySelector('.ly-list').inert && document.querySelector('[data-r="ctl"]').inert`));
+    await shot('i-running');
+    await click('[data-r="go"]');
+    await waitFor(`document.querySelector('[data-r="go"]').textContent !== '中止'`, 60000, '中止の完了');
+    await sleep(600);
+    check('toast「中止しました」', /中止しました/.test((await text('#toast')) ?? ''), await text('#toast'));
+    check('触れるように戻る', await ev(`!document.querySelector('.ly-list').inert && !document.querySelector('[data-r="ctl"]').inert`));
+    check('加工済みの印が付いていない', (await ev(`document.querySelectorAll('.ly-dot:not([hidden])').length`)) === 0);
+    check('合成画像は変わらない', (await hash('img-orig')) === h0);
+    check('結果の札は出ない', !(await cardShown()));
+  });
+
+  await step('j', '詳細の「元の画素に戻す」', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    const h0 = await hash('img-orig');
+    await clickRow('半透明 60%');
+    await opClick('reduce');
+    await setSeg('colors', 2);
+    await waitPreview();
+    await applyNow();
+    await sleep(600);
+    const chain = await text('.ly-row[aria-selected="true"] .ly-chain-text');
+    check('詳細に掛けた加工が出る', /減色 2 色/.test(chain ?? ''), chain);
+    check('加工後は合成が変わる', (await hash('img-orig')) !== h0);
+    await click('.ly-row[aria-selected="true"] [data-act="revert"]');
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 10000, '印が消える');
+    await sleep(1000);
+    check('元の画素に戻ると合成も戻る', (await hash('img-orig')) === h0);
+    check('詳細の加工の行が消える', await ev(`document.querySelector('.ly-row[aria-selected="true"] .ly-chain').hidden`));
+    await press('KeyZ', { ctrl: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 10000, 'Ctrl+Z で加工が戻る');
+    check('Ctrl+Z で加工が戻る', true);
+  });
+
+  await step('k', 'SVG / PNG に書き出す', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await captureDownloads();
+    await openSave();
+    check('何も選んでいないと書き出せない・理由が出る', await ev(`document.querySelector('[data-r="exp-svg"]').disabled && document.querySelector('[data-r="exp-svg"]').dataset.tip === 'レイヤーを選ぶと使えます'`));
+    await clickRow('半透明 60%');
+    await clickRow('ノイズ（JPEG 風）', 2);
+    await click('[data-r="exp-svg"]');
+    const s = await downloaded();
+    const txt = s.buf.toString('utf8');
+    check('ファイル名 <名前>-layers.svg', /-layers\.svg$/.test(s.name), s.name);
+    const g = (txt.match(/<g [^>]*data-name=/g) ?? []).length;
+    check('<g data-name> が選んだ 2 枚ぶん', g === 2 && txt.includes('data-name="半透明 60%"'), `${g} 個`);
+    await click('[data-r="exp-png"]');
+    const p = await downloaded();
+    check('PNG が落ちる', /-layers\.png$/.test(p.name) && p.buf.subarray(1, 4).toString() === 'PNG', p.name);
+    await clickRow('塗り');
+    await click('[data-r="exp-png"]');
+    const q = await downloaded();
+    check('1 枚だけ選ぶとファイル名にレイヤー名', /-塗り\.png$/.test(q.name), q.name);
+    writeFileSync(join(opt.out, 'k-' + p.name), p.buf);
+  });
+
+  if (normal) {
+    await step('l', 'PSD を高解像度化: ぼかしのあるレイヤーを AI で', async () => {
+      await openFile(opt.psd);
+      await toLayers();
+      await click('#btn-psd-upscale');
+      await waitFor(`document.getElementById('psd-dialog').open`, 5000);
+      await waitFor(`!document.querySelector('#psd-up-enlarge [data-value="ai"]').disabled`, 10000, 'AI が選べる');
+      check('行「ぼかしのあるレイヤー」が出る', await ev(`!document.getElementById('psd-blur-row').hidden`));
+      await shot('l-dialog');
+      await click('#psd-up-enlarge [data-value="ai"]');
+      await click('#psd-run');
+      await waitFor(`!document.getElementById('psd-step-result').hidden`, 420000, '高解像度化の完了');
+      const ai = await ev(`document.querySelectorAll('#psd-report .method.ai').length`);
+      check('報告に「AI」', ai > 0 && /AI \d+/.test(await text('#psd-summary')), `${ai} 枚 / ${await text('#psd-summary')}`);
+      await shot('l-result');
+      await ev(`document.getElementById('psd-dialog').close(); true`);
+    });
+  }
+
+  await step('m', '幅 1280 / 1000 / 760 / 375px・ライト/ダーク: 横スクロールなし・重なりなし・折り返し', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await clickRow('白地つき');
+    await opClick('remove-bg');
+    await waitPreview();
+    await click('[data-act="solo"]');
+    await sleep(500);
+    for (const [w, h, dark] of [[1280, 800, false], [1280, 800, true], [1000, 800, false], [760, 800, false], [375, 800, false], [375, 800, true]]) {
+      await setSize(w, h, dark);
+      await sleep(500);
+      const o = await ev(`(() => {
+        const de = document.documentElement; const ins = document.querySelector('.inspector-scroll'); const r = ins.getBoundingClientRect();
+        const over = [...document.querySelectorAll('.lp-root *')].filter((e) => e.getClientRects().length && !e.closest('.help-pop') && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > r.right + 1).slice(0, 5).map((e) => e.className || e.tagName);
+        const kids = [...document.querySelector('.lp-ctl').children].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect());
+        const overlap = kids.some((k, i) => i > 0 && k.top < kids[i - 1].bottom - 1);
+        return { sw: de.scrollWidth, iw: de.clientWidth, over, overlap, inner: ins.scrollWidth <= ins.clientWidth + 1 }; })()`);
+      check(`@${w}px${dark ? ' dark' : ''}: 横スクロールなし・はみ出しなし・重なりなし`, o.sw <= o.iw && o.over.length === 0 && !o.overlap && o.inner, JSON.stringify(o));
+      const wp = await wrapProbe(WRAP_ALL);
+      check(`@${w}px${dark ? ' dark' : ''}: 語の途中の折り返しなし`, wp.bad.length === 0, JSON.stringify(wp.bad));
+      await shot(`m-${w}${dark ? '-dark' : ''}`);
+    }
+    await setSize(1280, 800);
+    await sleep(300);
+    const fit = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); const go = document.querySelector('[data-r="go"]').getBoundingClientRect(); const r = ins.getBoundingClientRect();
+      return { scroll: ins.scrollHeight - ins.clientHeight, goBottom: go.bottom, insBottom: r.bottom }; })()`);
+    check('1280×800: 設定欄がスクロールなしで収まる', fit.scroll <= 1 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
+  });
+
+  await step('n', '回帰: ベクターの目・不透明度・消去／出るとベクター化が 1 回／PSD でない画像', async () => {
+    await openFile(opt.psd);
+    let src = await vecSrc();
+    await click('.ly-row:not([hidden]) .ly-eye');
+    await waitFor(`document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(src)}`, 60000, '目でベクターが作り直される');
+    check('ベクターワークスペース: 目でその場でベクターが作り直される', true);
+    await clickRow('半透明 60%');
+    src = await vecSrc();
+    await ev(`(() => { const r = document.querySelector('.ly-row[aria-selected="true"] input[type="range"]'); r.value = '20'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await waitFor(`document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(src)}`, 60000, '不透明度でベクターが作り直される');
+    check('不透明度でベクターが作り直される', true);
+    src = await vecSrc();
+    await click('.ly-row[aria-selected="true"] .ly-del');
+    await waitFor(`document.getElementById('img-vec').getAttribute('src') !== ${JSON.stringify(src)}`, 60000, '消去でベクターが作り直される');
+    check('消去でベクターが作り直される', true);
+    await sleep(500);
+    await toLayers();
+    const v0 = await vzCount();
+    await click('.ly-row:not([hidden]) .ly-eye');
+    await sleep(2500);
+    check('レイヤーワークスペースではベクター化を走らせない', (await vzCount()) === v0, `${v0} → ${await vzCount()}`);
+    await gotoWs(3, 'vector');
+    await waitFor(`window.__vz > ${v0}`, 30000, '出るとベクター化');
+    await sleep(2500);
+    check('出るときに 1 回だけ走る', (await vzCount()) === v0 + 1, `${v0} → ${await vzCount()}`);
+    await setFile('#file-input', opt.png);
+    await waitFor(`document.getElementById('layers').hidden`, 30000, 'PSD でない画像');
+    await gotoWs(5, 'layers');
+    check('PSD でないとパネルは 1 行になる', await ev(`!document.querySelector('[data-r="empty"]').closest('[hidden]') && document.querySelector('[data-r="body"]').hidden && document.getElementById('btn-psd-upscale').offsetParent !== null`));
+    await shot('n-no-psd');
+  });
+
+  await step('z', '状態の見た目（何も選ばない・選んだだけ・加工を選ぶ・全部省かれた・ダーク）', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await setSize(1280, 800, false);
+    await sleep(300);
+    await shot('z1-none');
+    await clickRow('ノイズ（JPEG 風）');
+    await shot('z2-selected');
+    await opClick('remove-bg');
+    await waitPreview();
+    await shot('z3-remove-bg');
+    await setSize(1280, 800, true);
+    await sleep(400);
+    await shot('z3-remove-bg-dark');
+    await setSize(1280, 800, false);
+    await clickRow('影');
+    await opClick('redraw');
+    await sleep(300);
+    await applyNow().catch(() => {});
+    check('全部省かれたとき「適用できるレイヤーがありませんでした」', /適用できるレイヤーがありませんでした/.test((await text('[data-r="card-title"]')) ?? ''), await text('[data-r="card-title"]'));
+    await shot('z4-none-applied');
+    await setSize(1280, 800, true);
+    await sleep(400);
+    await shot('z4-none-applied-dark');
+    await setSize(1280, 800, false);
+  });
+
+  console.log('\n==== 結果 ====');
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
+  const errs = consoleErrors.filter((e) => !(opt.aiOff && /Failed to load resource|ERR_CONNECTION_REFUSED|127\.0\.0\.1:518\d/.test(e)));
+  console.log(`コンソールのエラー: ${errs.length} 件${opt.aiOff ? `（AI サーバ未接続による通信失敗 ${consoleErrors.length - errs.length} 件は除く）` : ''}`);
+  for (const e of errs.slice(0, 10)) console.log('  ' + e);
+  if (errs.length) failed++;
+  console.log(failed ? `FAIL（${failed} 件）` : 'ALL PASS');
+}
+
+try { await main(); } catch (e) { console.error('e2e-layers 失敗:', e.message); failed++; }
+await cleanup();
+process.exit(failed ? 1 : 0);

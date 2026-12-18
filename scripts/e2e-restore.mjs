@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
-const opt = { url: 'http://127.0.0.1:5192/', out: join(tmpdir(), 'e2e-restore'), steps: null, aiOff: false,
+const opt = { aiUrl: '', url: 'http://127.0.0.1:5192/', out: join(tmpdir(), 'e2e-restore'), steps: null, aiOff: false,
   image: 'D:\\AI\\outputs\\oracle\\matte\\20260823-114104-TMA-004-Lea-white.png', imageAlpha: 'D:\\AI\\outputs\\oracle\\matte\\20260823-114104-TMA-004-Lea.png', psd: 'D:\\AI\\outputs\\vectorize\\Lea-layers.psd' };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -22,6 +22,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--out-dir') opt.out = next();
   else if (a === '--steps') opt.steps = next().split(',');
   else if (a === '--ai-off') opt.aiOff = true;
+  else if (a === '--ai-url') opt.aiUrl = next();
   else if (a === '--image') opt.image = next();
   else if (a === '--psd') opt.psd = next();
   else if (a === '--image-alpha') opt.imageAlpha = next();
@@ -89,6 +90,7 @@ async function connect() {
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
+  if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__workers = []; const W = window.Worker; window.Worker = function (u, o) { window.__workers.push(String(u)); return new W(u, o); }; window.Worker.prototype = W.prototype;` });
 }
 
@@ -103,7 +105,7 @@ async function open(initLs = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
