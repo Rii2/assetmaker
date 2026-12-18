@@ -160,7 +160,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
   let timer = 0;
   let seq = 0; // 最後に送った合成の依頼番号。これ以外の返信は捨てる
 
-  const statesOf = (): StateEntry[] => rows.map((r) => ({ key: r.info.key, hidden: r.hidden, opacity: r.opacity, deleted: r.deleted }));
+  const statesOf = (): StateEntry[] => rows.map((r) => ({ key: r.info.key, hidden: r.hidden, opacity: r.opacity, deleted: r.deleted, name: r.info.name, rev: 0 }));
   const sameStates = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
   // ---- worker への送信 -------------------------------------------------------------------------

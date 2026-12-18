@@ -134,16 +134,33 @@ export async function buildLayeredPsd(vector: VectorImage, o: BuildPsdOptions): 
 
 export type VectorizeFn = (input: RGBAImage, srcW: number, srcH: number, opts: VectorizeOptions) => { vector: VectorImage };
 
+/** 塗りが平らでないレイヤーを AI で拡大する差し込み口（任意）。 */
+export interface UpscaleAi {
+  /**
+   * img を nw×nh へ AI で拡大して返す（scale = キャンバスの倍率）。
+   * null = このレイヤーは AI を使わず補間に回す。失敗は投げる（補間に落として warnings に書く）。
+   */
+  enlarge(img: RGBAImage, nw: number, nh: number, scale: number, signal?: AbortSignal): Promise<RGBAImage | null>;
+}
+
 export interface UpscalePsdOptions {
   scale: number;
   render: Renderer;
   vectorize: VectorizeFn;
+  /** 1 レイヤー（グループを除く）終わるごとに呼ぶ。 */
+  onProgress?: (done: number, total: number, name: string) => void;
+  /** 止める。中止されたら投げる。 */
+  signal?: AbortSignal;
 }
 
 export interface UpscaleReportEntry {
   name: string;
   method: 'vector' | 'smooth' | 'skipped';
   note?: string;
+}
+/** AI で拡大したレイヤーを含む report（ai を渡したときだけ）。 */
+export interface UpscaleReportEntryAi extends Omit<UpscaleReportEntry, 'method'> {
+  method: UpscaleReportEntry['method'] | 'ai';
 }
 
 export interface UpscalePsdResult {
@@ -152,6 +169,13 @@ export interface UpscalePsdResult {
   warnings: string[];
   /** Scale actually applied. */
   scale: number;
+}
+export interface UpscalePsdAiOptions extends UpscalePsdOptions {
+  /** 塗りが平らでないレイヤーは補間の代わりに AI で拡大する（method 'ai'）。 */
+  ai: UpscaleAi;
+}
+export interface UpscalePsdAiResult extends Omit<UpscalePsdResult, 'report'> {
+  report: UpscaleReportEntryAi[];
 }
 
 /** Options used to vectorize flat-colour (illustration) layers. */
@@ -188,16 +212,31 @@ const asRGBA = (p: { data: ArrayLike<number>; width: number; height: number }): 
 });
 
 /** Enlarge a PSD: flat-colour layers are re-traced as vectors, the rest is resampled. */
-export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdOptions): Promise<UpscalePsdResult> {
+export function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdAiOptions): Promise<UpscalePsdAiResult>;
+export function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdOptions): Promise<UpscalePsdResult>;
+export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdOptions & { ai?: UpscaleAi }): Promise<UpscalePsdAiResult> {
   const src = readPsd(bytes, { useImageData: true, skipThumbnail: true });
   const s = rasterSize({ width: src.width, height: src.height } as VectorImage, o.scale).scale;
   const W = Math.max(1, Math.round(src.width * s));
   const H = Math.max(1, Math.round(src.height * s));
-  const report: UpscaleReportEntry[] = [];
+  const report: UpscaleReportEntryAi[] = [];
   const warnings: string[] = [];
   if (s < o.scale) warnings.push(`キャンバスが大きすぎるため倍率を ${o.scale} から ${s.toFixed(3)} に下げました`);
 
+  const countLeaves = (ls: Layer[] | undefined): number => (ls ?? []).reduce((n, l) => n + (l.children ? countLeaves(l.children) : 1), 0);
+  const total = countLeaves(src.children);
+  let done = 0;
+  let aiDead = false; // AI サーバに届かないと分かったら、残りは試さない
+  const abortIfNeeded = () => { if (o.signal?.aborted) throw new DOMException('cancelled', 'AbortError'); };
+
   const convert = async (layer: Layer): Promise<Layer> => {
+    abortIfNeeded();
+    const r = await convertLayer(layer);
+    if (!layer.children) o.onProgress?.(++done, total, layer.name ?? '');
+    return r;
+  };
+
+  const convertLayer = async (layer: Layer): Promise<Layer> => {
     const name = layer.name ?? '';
     const out: Layer = {
       name,
@@ -256,6 +295,20 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
         }
       } catch (e) {
         warnings.push(`${name}: ベクター化に失敗したため補間で拡大しました (${(e as Error).message})`);
+      }
+    }
+    if (o.ai && !aiDead) {
+      try {
+        const big = await o.ai.enlarge(img, nw, nh, s, o.signal);
+        if (big && big.width === nw && big.height === nh) {
+          out.imageData = big;
+          report.push({ name, method: 'ai' });
+          return out;
+        }
+      } catch (e) {
+        if (o.signal?.aborted) throw e;
+        if ((e as { code?: string }).code === 'ai_unavailable') aiDead = true;
+        warnings.push(`${name}: AI で拡大できなかったため補間で拡大しました (${(e as Error).message})`);
       }
     }
     out.imageData = resize(img, nw, nh);

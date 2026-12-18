@@ -130,6 +130,23 @@ check('fillOpacity 0.5', near(px(doc([solid(N, N, B), solid(N, N, S, 0, 0, { fil
   check('overrides: input psd untouched', psd.children![1].hidden === undefined && psd.children![1].opacity === undefined);
 }
 
+// ---- pixel overrides（加工後の画素 rev）----
+{
+  const psd = doc([solid(N, N, B, 0, 0, { name: 'bg' }), solid(2, 2, S, 0, 0, { name: 'top' })]);
+  const red = new Uint8ClampedArray(2 * 2 * 4);
+  for (let i = 0; i < 4; i++) red.set([255, 0, 0, 255], i * 4);
+  const ov = new Map([['1', { data: red, width: 2, height: 2, left: 2, top: 2 }]]);
+  const at = (x: number, y: number) => Array.from(compositePsd(psd, undefined, ov).image.data.subarray((y * N + x) * 4, (y * N + x) * 4 + 4));
+  check('pixels override: 差し替えた画素と位置で描く', near(at(2, 2), [255, 0, 0, 255]) && near(at(3, 3), [255, 0, 0, 255]));
+  check('pixels override: 元の位置には出ない（下の層が見える）', near(at(0, 0), [...B, 255]) && near(at(1, 1), [...B, 255]));
+  check('pixels override: 入力の psd は変わらない', psd.children![1].left === 0 && psd.children![1].imageData!.data[0] === S[0]);
+  const empty = doc([solid(N, N, B), { name: '空' }]);
+  const r = compositePsd(empty, undefined, new Map([['1', { data: red, width: 2, height: 2, left: 0, top: 0 }]]));
+  check('pixels override: 画素の無いレイヤーにも置ける', near(r.image.data.subarray(0, 4), [255, 0, 0, 255]) && r.warnings.length === 0);
+  const hid = compositePsd(psd, new Map([['1', { hidden: true }]]), ov);
+  check('pixels override: 非表示は効く', near(hid.image.data.subarray((2 * N + 2) * 4, (2 * N + 2) * 4 + 4), [...B, 255]));
+}
+
 // ---- listLayers / layerKey ----
 {
   const psd = doc([
