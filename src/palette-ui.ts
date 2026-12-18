@@ -244,7 +244,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   let baseRaw = '';
   let E: PaletteEdits = emptyEdits();
   let model: Model = { groups: new Map(), order: [], topOf: new Map() };
-  let hist: HistoryEntry[] = [];
+  let hist: HistoryEntry[] = [{ palette: emptyEdits() }]; // ベクター化の結果（base）が無い間も、レイヤーの操作は積める・戻せる
   let hi = 0;
   let extra: ExtraHistoryHandler | null = null;
   let tab: 'circle' | 'list' = 'circle';
@@ -269,7 +269,6 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     hi = 0;
   }
   function commit() {
-    if (!base) return;
     const entry: HistoryEntry = { palette: cloneEdits(E), extra: extra?.capture() };
     const cur = hist[hi];
     if (cur && JSON.stringify(cur.palette) === JSON.stringify(entry.palette) && safeJson(cur.extra) === safeJson(entry.extra)) { renderBar(); return; }
@@ -280,12 +279,13 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     renderBar();
   }
   function goto(i: number) {
-    if (!base || i < 0 || i >= hist.length) return;
+    if (i < 0 || i >= hist.length) return;
     hi = i;
     const entry = hist[i];
+    if (extra && entry.extra !== undefined) extra.restore(entry.extra);
+    if (!base) { renderBar(); return; } // 色の編集は結果（base）が要る。レイヤーの操作だけ戻す
     const before = traceSig(E);
     E = cloneEdits(entry.palette);
-    if (extra && entry.extra !== undefined) extra.restore(entry.extra);
     changed(traceSig(E) !== before, false);
   }
   const undo = () => goto(hi - 1);
@@ -450,7 +450,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       selected.clear();
       baseRaw = raw;
       base = buildBase();
-      resetHistory();
+      if (hist.length <= 1 && !hist[0]?.extra) resetHistory(); // 先にレイヤーの操作が積まれていたら、その履歴を残す
     } else if (!samePalette(raw)) {
       // 同じ指紋のまま基準の色だけが少しずれた（PSD のレイヤー操作で合成画像が変わったとき）。
       // 編集は捨てず、新しい基準の近い色へ写し直す。過去の履歴は古い色のまま（戻すと matcher が当てる）。
@@ -594,8 +594,8 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
 
   // ---- 描画 ---------------------------------------------------------------------------------
   function renderBar() {
-    act('undo').disabled = !base || hi <= 0;
-    act('redo').disabled = !base || hi >= hist.length - 1;
+    act('undo').disabled = hi <= 0;
+    act('redo').disabled = hi >= hist.length - 1;
   }
 
   function renderOps() {
@@ -911,17 +911,19 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   simLabel();
 
   window.addEventListener('keydown', (e) => {
-    if (!base || document.querySelector('dialog[open]')) return;
+    if (document.querySelector('dialog[open]')) return;
     const t = e.target as HTMLElement;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
       // 文字入力欄では OS 標準の取り消しに任せる。
       if (t.closest('textarea, [contenteditable], input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"])')) return;
+      const isRedo = e.key.toLowerCase() === 'y' || e.shiftKey;
+      if (!base && (isRedo ? hi >= hist.length - 1 : hi <= 0)) return; // 結果が無い間は、戻す物（レイヤーの操作）があるときだけ
       e.preventDefault();
-      if (e.key.toLowerCase() === 'y' || e.shiftKey) redo(); else undo();
+      if (isRedo) redo(); else undo();
       return;
     }
-    if (mod || e.altKey) return;
+    if (mod || e.altKey || !base) return;
     if (t.closest('input, select, textarea, [contenteditable]')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) {
       e.preventDefault();
@@ -950,7 +952,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       return had;
     },
     setResult,
-    setExtraHandler(h) { extra = h; if (base) resetHistory(); },
+    setExtraHandler(h) { extra = h; resetHistory(); },
     commit,
     undo,
     redo,
@@ -962,8 +964,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     E = emptyEdits();
     model = { groups: new Map(), order: [], topOf: new Map() };
     selected.clear();
-    hist = [];
-    hi = 0;
+    resetHistory(); // いまの状態（レイヤーの操作の段を含む）を履歴の先頭にする
     vec = null;
     hit = null;
     clearTimeout(hitTimer);

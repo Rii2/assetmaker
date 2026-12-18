@@ -97,7 +97,7 @@ async function connect() {
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
   if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__workers = []; const W = window.Worker; window.Worker = function (u, o) { window.__workers.push(String(u)); return new W(u, o); }; window.Worker.prototype = W.prototype; window.__vz = 0; const pm = W.prototype.postMessage; W.prototype.postMessage = function (m, ...r) { if (m && m.type === 'vectorize') window.__vz++; return pm.call(this, m, ...r); };` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__workers = []; const W = window.Worker; window.Worker = function (u, o) { window.__workers.push(String(u)); return new W(u, o); }; window.Worker.prototype = W.prototype; window.__vz = 0; const pm = W.prototype.postMessage; window.__held = []; W.prototype.postMessage = function (m, ...r) { if (m && m.type === 'vectorize') { window.__vz++; if (window.__holdVz) { window.__held.push(() => { try { pm.call(this, m, ...r); } catch { /* 止められた worker */ } }); return; } } return pm.call(this, m, ...r); }; window.__releaseVz = () => { window.__holdVz = false; for (const f of window.__held.splice(0)) f(); };` });
 }
 
 async function setSize(w, h, dark = false) {
@@ -399,6 +399,16 @@ async function main() {
     await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 15000, 'やり直しで印が戻る');
     await sleep(1000);
     check('Ctrl+Shift+Z: 加工が戻る', (await hash('img-orig')) === applied);
+    // 結果の札の「元に戻す」ボタンも、押したら中身が加工前に戻る（在るだけでは見ていなかった）
+    check('「元に戻す」ボタンが押せる', await ev(`!document.querySelector('#layers-panel [data-act="undo"]').disabled`));
+    await click('#layers-panel [data-act="undo"]');
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, '「元に戻す」ボタンで印が消える');
+    await sleep(1000);
+    check('「元に戻す」ボタン: 画素が加工前に戻る', (await hash('img-orig')) === baseHash);
+    await press('KeyZ', { ctrl: true, shift: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 15000, 'やり直しで印が戻る（ボタンのあと）');
+    await sleep(1000);
+    check('やり直しで加工後に戻る（ボタンのあと）', (await hash('img-orig')) === applied);
   });
 
   await step('d', '白地つきに「背景を除く」→ 単体で四隅が透明 → 適用', async () => {
@@ -865,6 +875,88 @@ async function main() {
     await press('KeyZ', { ctrl: true });
     await waitFor(`!document.getElementById('view-mode').parentElement.hidden`, 20000, 'Ctrl+Z でプレビューが戻る');
     check('Ctrl+Z のあと: 結果の札が消えてプレビューが戻る', !(await cardShown()) && (await pvWait()).ok);
+  });
+
+  await step('t', 'PSD を開いた直後（ベクター化を待たずに）適用 → 元に戻す → やり直す（ボタン・Ctrl+Z・結果が届いたあと）', async () => {
+    await open({ 'assetmaker.ws': 'layers' });
+    await ev(`window.__holdVz = true; true`); // ベクター化の結果が出ない状態を作る（出る前に操作する）
+    await setFile('#file-input', opt.psd);
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded' && !document.getElementById('layers').hidden && document.querySelectorAll('.ly-row').length > 3`, 90000, 'PSD の読み込み');
+    await sleep(500);
+    await captureDownloads();
+    const alphaOf = async () => {
+      await openSave();
+      await click('#layers-panel [data-act="save-psd"]');
+      const d = await downloaded();
+      const psd = readPsd(d.buf, { useImageData: true, skipThumbnail: true, skipCompositeImageData: true });
+      const l = psd.children.find((c) => c.name === '白地つき');
+      let a0 = 0, n = 0;
+      for (let i = 3; i < l.imageData.data.length; i += 4) { if (l.imageData.data[i] < 8) a0++; n++; }
+      return +(a0 / n * 100).toFixed(1);
+    };
+    const noBase = () => ev(`document.getElementById('pal').hidden && !/図形/.test(document.getElementById('stats').textContent)`);
+    check('前提: ベクター化の結果はまだ無い', await noBase());
+    await toLayers();
+    const a0 = await alphaOf();
+    await clickRow('白地つき');
+    await opClick('remove-bg');
+    await waitPreview();
+    await applyNow();
+    const a1 = await alphaOf();
+    check('適用で透明の割合が増える', a1 > a0 + 5, `${a0}% → ${a1}%`);
+    check('前提: 適用してもベクター化の結果はまだ無い', await noBase());
+    check('「元に戻す」ボタンが押せる（結果が無くても）', await ev(`!document.querySelector('#layers-panel [data-act="undo"]').disabled`));
+    await click('#layers-panel [data-act="undo"]');
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, '元に戻すで印が消える');
+    await sleep(800);
+    const a2 = await alphaOf();
+    check('元に戻す: 加工前に戻る（保存した PSD の透明の割合）', a2 === a0, `${a0}% → ${a1}% → ${a2}%`);
+    await press('KeyZ', { ctrl: true, shift: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 15000, 'やり直しで印が戻る');
+    await sleep(800);
+    const a3 = await alphaOf();
+    check('やり直す（Ctrl+Shift+Z）: 加工後に戻る', a3 === a1, `${a3}% / ${a1}%`);
+    await press('KeyZ', { ctrl: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, 'Ctrl+Z で印が消える');
+    await sleep(800);
+    check('Ctrl+Z: 加工前に戻る', (await alphaOf()) === a0);
+    await press('KeyZ', { ctrl: true, shift: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 15000, 'やり直し');
+    await sleep(600);
+    // ベクター化の結果が届いたあとも、積んだ履歴は残る（1 本のまま）
+    await ev(`window.__releaseVz(); true`);
+    await gotoWs('vector'); // レイヤーの画面ではベクター化の結果を出さない（結果の取り込みはベクターの画面で）
+    await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 120000, 'ベクター化の結果');
+    await sleep(800);
+    await toLayers();
+    check('結果が届いたあと: 「元に戻す」ボタンが押せる', await ev(`!document.querySelector('#layers-panel [data-act="undo"]').disabled`));
+    await click('#layers-panel [data-act="undo"]');
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 20000, '結果のあとの元に戻す');
+    await sleep(1500);
+    check('結果が届いたあとでも、元に戻すで加工前に戻る', (await alphaOf()) === a0);
+    await press('KeyZ', { ctrl: true, shift: true });
+    await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 1`, 20000, '結果のあとのやり直し');
+    await sleep(1500);
+    check('結果が届いたあとでも、やり直すで加工後に戻る', (await alphaOf()) === a1);
+  });
+
+  await step('u', '07 書き出し: 幅 1280 / 1000 / 760 / 375px × ライト・ダークで横ずれなし（形式ごと・切り抜きの有無）', async () => {
+    await openFile(opt.psd);
+    await gotoWs('export');
+    await sleep(800);
+    for (const fmt of ['svg', 'psd', 'upscaled', 'png']) {
+      await click(`#dl-format [data-value="${fmt}"]`);
+      await sleep(250);
+      for (const [w, h, dark] of [[1280, 800, false], [1280, 800, true], [1000, 800, false], [760, 800, false], [375, 800, false], [375, 800, true]]) {
+        await setSize(w, h, dark);
+        await sleep(350);
+        const hs = await hshift();
+        check(`${fmt} @${w}px${dark ? ' dark' : ''}: 横ずれなし（設定欄）`, hs.length === 0, JSON.stringify(hs));
+        if (fmt === 'psd' && w === 375) await ev(`document.querySelector('.export').scrollIntoView({ block: 'start' }); true`);
+        if (fmt === 'psd' && w === 375) await shot(`u-export-${w}${dark ? '-dark' : ''}`);
+      }
+    }
+    await setSize(1280, 800);
   });
 
   await step('s', '切り抜きの段 × PSD: 切り抜きを適用 → レイヤーへ移っても外れない → 目を切り替えると外れる（toast）→ 別の PSD でも残らない', async () => {
