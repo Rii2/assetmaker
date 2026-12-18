@@ -227,10 +227,10 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     if (r.type === 'error') w.rej(new PartsError(r.code, r.message));
     else w.res(r);
   }
-  /** 動いている頼みごとを止める（worker は止めない）。cancel 自身には返事が無く、止まった頼みごとが code 'cancelled' の error で返る。型が入ったら as を外す。 */
+  /** 動いている頼みごとを止める（worker は止めない）。cancel 自身には返事が無く、止まった頼みごとが code 'cancelled' の error で返る。 */
   function sendCancel(target: number): void {
     if (!worker || !target) return;
-    worker.postMessage({ id: ++seq, type: 'cancel', target } as unknown as PartsRequest);
+    worker.postMessage({ id: ++seq, type: 'cancel', target } satisfies PartsRequest);
   }
   function call(req: Req, onProgress?: Waiter['onProgress'], transfer: Transferable[] = [], idOut?: { id: number }): Promise<PartsReply> {
     const id = ++seq;
@@ -321,7 +321,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       <i class="pt-dot" style="--c:${esc(p.color)}" aria-hidden="true"></i>${name}
       <span class="spinner pt-rspin" role="status" aria-label="計算中" hidden></span>
       <span class="pt-share">${shareText(p)}</span>
-      <button type="button" class="pt-ibtn" data-a="eye" aria-pressed="${p.visible}" aria-label="${esc(p.name)}を表示" data-tip="${p.visible ? '隠す' : '表示する'}">${p.visible ? I_EYE : I_EYE_OFF}</button>
+      <button type="button" class="pt-ibtn" data-a="eye" aria-pressed="${p.visible}" aria-label="${esc(p.name)}を表示" title="${p.visible ? '隠す' : '表示する'}">${p.visible ? I_EYE : I_EYE_OFF}</button>
       <button type="button" class="pt-ibtn" data-a="menu" aria-haspopup="menu" aria-label="${esc(p.name)}のメニュー">${I_MORE}</button>
     </div>`;
   }
@@ -952,6 +952,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         ctl.signal.addEventListener('abort', onStop, { once: true });
         const r = await run({ type: 'auto', options: { ...AUTO_DEFAULT } }, { idOut });
         if (!r) setNote('');
+        else if (ctl.signal.aborted && r.type === 'state') { await run({ type: 'undo' }); setNote(''); } // 中止の後に届いた結果は捨てる
       }
     } finally {
       stop.hidden = true;

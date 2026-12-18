@@ -171,7 +171,7 @@ async function connect() {
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   if (opt.mock) await send('Fetch.enable', { patterns: [{ urlPattern: `${FAKE}/*` }] });
-  const ai = opt.mock ? FAKE : opt.aiUrl || '';
+  const ai = opt.mock ? FAKE : opt.aiUrl || (opt.aiOff ? 'http://127.0.0.1:5198' : '');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `${ai ? `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(ai)}); } catch {}` : ''}
     window.__posts = []; const W = window.Worker; window.Worker = function (u, o) { return new W(u, o); }; window.Worker.prototype = W.prototype;
     const pm = W.prototype.postMessage; W.prototype.postMessage = function (m, ...r) { if (m && typeof m.type === 'string') window.__posts.push(m.type); return pm.call(this, m, ...r); };` });
@@ -189,7 +189,7 @@ async function open(initLs = {}) {
   const u = new URL(opt.url); u.searchParams.set('e2e', '1');
   await send('Page.navigate', { url: u.href });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl)});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -309,7 +309,7 @@ const clearDownloads = () => { for (const f of readdirSync(opt.out)) if (/\.(zip
 // ================================================================================================
 async function main() {
   await connect();
-  const ai = opt.mock || !!opt.aiUrl;
+  const ai = opt.mock || (!!opt.aiUrl && !!(await (await fetch(`${opt.aiUrl}/api/health`)).json()).segment?.available);
 
   await step('a', '空の状態 → 画像を開く → 札と一覧の初期', async () => {
     await open({ 'assetmaker.ws': 'parts' });
@@ -716,9 +716,32 @@ async function main() {
     await setSize(1280, 800, false);
   });
 
+  if (opt.aiUrl) await step('r', '本物の AI サーバ（--ai-url）', async () => {
+    const h = await (await fetch(`${opt.aiUrl}/api/health`)).json();
+    await startFresh();
+    if (!h.segment?.available) {
+      console.log(`    skip  segment.available が false（reason: ${h.segment?.reason}）。モデルが無い状態の画面だけ確かめる`);
+      check('AI の札は選べず理由が出る', (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
+      check('既定は色の面', (await toolOn()) === 'region');
+      if (h.segment?.reason === 'model_missing') check('「AI のモデルを入れる…」が出る（押さない・入れない）', await ev(`!document.querySelector('${P} [data-r="modelrow"]').hidden`));
+      await shot('r1-real-nomodel');
+      return;
+    }
+    await chipByName('顔'); await sleep(200);
+    await clickImg(470, 300);
+    await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 90000, '本物の候補');
+    await pressKey('Enter'); await sleep(1200);
+    const r = await rows();
+    check('クマの顔を 1 クリック → パーツの割合が 1% 以上', pct(r[0].share) >= 1, r[0].share);
+    await click(`${P} [data-act="cands"]`);
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 3`, 180000, '候補');
+    check('候補を出す → 2 つ以上', (await rows()).length >= 3);
+    await shot('r2-real-candidates');
+  });
+
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
-  const errs = consoleErrors.filter((e) => !((opt.aiOff || opt.mock) && /Failed to load resource|ERR_CONNECTION_REFUSED|ERR_FAILED|beforeunload|127\.0\.0\.1:51(8|9)\d\d/.test(e)));
+  const errs = consoleErrors.filter((e) => !/beforeunload/.test(e) && !((opt.aiOff || opt.mock) && /Failed to load resource|ERR_CONNECTION_REFUSED|ERR_FAILED|beforeunload|127\.0\.0\.1:51(8|9)\d\d/.test(e)));
   console.log(`コンソールのエラー: ${errs.length} 件（通信失敗 ${consoleErrors.length - errs.length} 件は除く）`);
   for (const e of errs.slice(0, 10)) console.log('  ' + e);
   if (errs.length) failed++;
