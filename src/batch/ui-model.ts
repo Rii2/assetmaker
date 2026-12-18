@@ -59,6 +59,9 @@ export function addToastText(r: Pick<AddResult, 'unsupported' | 'duplicate' | 'o
   return parts.length ? parts.join('。') : null;
 }
 
+/** 数字に接する空白を改行しない空白（U+00A0）にする。「3.4 MB」「2 枚完了」などが行の途中で分かれない。 */
+export const nb = (s: string): string => s.replace(/(?<=\d) (?=\S)/g, '\u00a0').replace(/(?<=\S) (?=\d)/g, '\u00a0');
+
 export const fmtN = (n: number): string => Math.round(n).toLocaleString('en-US');
 
 /** 「12 枚・34 MB」。 */

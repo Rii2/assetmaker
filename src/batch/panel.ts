@@ -20,7 +20,7 @@ import { createZipSink } from './sink.ts';
 import { BATCH_MAX_ITEMS, BATCH_ZIP_MAX_BYTES, RASTER_STEP_KINDS, STEP_META, WorkflowParseError, WORKFLOWS_MAX } from './types.ts';
 import type { BatchItem, BatchOutputs, BatchSink, BatchStep, BatchSummary, CurrentSettings, ItemState, LogLine, RasterStepKind, StepKind, Workflow } from './types.ts';
 import {
-  addItems, addToastText, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
+  addItems, addToastText, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
   LINE_SOURCE_NAME, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
   serializePrefs, STEP_LABEL, stepSub, tabBadgeText, workflowSig, zipFileName,
 } from './ui-model.ts';
@@ -192,7 +192,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     try { localStorage.setItem(PREFS_KEY, serializePrefs(prefs)); } catch { /* ignore */ }
   };
 
-  const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number) => host.toast(m, kind, ms);
+  const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number) => host.toast(nb(m), kind, ms);
   const isRunning = () => running !== null;
 
   // ---- 土台 -----------------------------------------------------------------------------------
@@ -951,14 +951,14 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     els.tr.dataset.status = v.status;
     els.badge.textContent = v.label;
     els.badge.className = `bt-badge bt-st-${v.status}`;
-    els.run.textContent = v.running;
+    els.run.textContent = nb(v.running);
     els.run.hidden = v.percent === null;
     els.spin.hidden = v.percent === null;
     els.bar.hidden = v.percent === null;
     if (v.percent !== null) els.barFill.style.width = `${v.percent}%`;
-    els.detail.textContent = v.detail;
+    els.detail.textContent = nb(v.detail);
     els.detail.parentElement!.title = v.detail;
-    els.sub.textContent = v.status === 'failed' || v.status === 'skipped' ? v.detail : '';
+    els.sub.textContent = v.status === 'failed' || v.status === 'skipped' ? nb(v.detail) : '';
   }
   function totalBytes(): number { let n = 0; for (const it of items) n += it.bytes; return n; }
   function statesInOrder(): (ItemState | undefined)[] { return items.map((it) => states.get(it.id)); }
@@ -968,7 +968,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const has = items.length > 0;
     S.empty.hidden = has;
     S.main.hidden = !has;
-    S.count.textContent = listHeadText(items.length, totalBytes(), formatBytes);
+    S.count.textContent = nb(listHeadText(items.length, totalBytes(), formatBytes));
     for (const b of S.main.querySelectorAll<HTMLButtonElement>('.bt-head [data-bta]')) b.disabled = running !== null;
     for (const b of S.empty.querySelectorAll<HTMLButtonElement>('[data-bta]')) b.disabled = running !== null;
     syncFoot();
@@ -989,14 +989,14 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       S.gbar.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
       (S.gbar.firstElementChild as HTMLElement).style.width = `${(frac * 100).toFixed(1)}%`;
       const rv = cur ? rowView(states.get(cur.id), lv ?? null) : null;
-      S.runText.textContent = running.cancelling ? '中止しています…' : progressLine(Math.min(total, fin + 1), total, cur?.name ?? '', rv?.running ?? '');
-      S.eta.textContent = etaText(Date.now() - running.startedAt, fin, total);
+      S.runText.textContent = nb(running.cancelling ? '中止しています…' : progressLine(Math.min(total, fin + 1), total, cur?.name ?? '', rv?.running ?? ''));
+      S.eta.textContent = nb(etaText(Date.now() - running.startedAt, fin, total));
       const cancel = S.footRun.querySelector<HTMLButtonElement>('[data-bta="cancel"]')!;
       cancel.disabled = running.cancelling;
       return;
     }
     if (!touched) return;
-    S.sum.textContent = summaryText(sum);
+    S.sum.textContent = nb(summaryText(sum));
     S.retry.hidden = !(sum.failed > 0 || sum.cancelled > 0);
     S.resume.hidden = !(sum.waiting > 0);
     S.zip.hidden = !(sinkDest === 'zip' && sink && (sink.count ?? 0) > 0);
@@ -1009,7 +1009,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     for (let i = logs.length - 1, n = 0; i >= 0 && n < LOG_SHOW; i--, n++) {
       const l = logs[i];
       const li = document.createElement('li');
-      li.textContent = formatLogLine(l);
+      li.textContent = nb(formatLogLine(l));
       if (l.level !== 'info') li.className = 'is-warn';
       frag.append(li);
     }

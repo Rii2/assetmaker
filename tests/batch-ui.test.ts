@@ -2,7 +2,7 @@
 import { createFolderSink } from '../src/batch/fs.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import {
-  addItems, addToastText, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, listHeadText, parsePrefs, progressLine,
+  addItems, addToastText, nb, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, listHeadText, parsePrefs, progressLine,
   rowView, runButtonText, runDisabledReason, sanitizeSuffixInput, serializePrefs, tabBadgeText, workflowSig, zipFileName,
 } from '../src/batch/ui-model.ts';
 import type { PickedFile } from '../src/batch/ui-model.ts';
@@ -81,6 +81,13 @@ const st = (status: ItemState['status'], over: Partial<ItemState> = {}): ItemSta
   check('往復', back.dest === 'folder' && back.presetId === 'builtin:1' && workflowSig(back.workflow) === workflowSig(d.workflow));
   check('壊れた中身は既定', parsePrefs('{oops').dest === 'zip' && parsePrefs(null).workflow.outputs.suffix === '-out');
   check('名前は印に入らない', workflowSig({ ...d.workflow, name: 'x' }) === workflowSig(d.workflow));
+}
+
+// ---- 数字と単位は改行しない ----
+{
+  const t = nb('3 枚中 2 枚が完了・省いた 1（6 ファイル・3.4 MB・1 分 15 秒）');
+  check('数字に接する空白は NBSP・それ以外の空白は残らない', t === '3\u00a0枚中\u00a02\u00a0枚が完了・省いた\u00a01（6\u00a0ファイル・3.4\u00a0MB・1\u00a0分\u00a015\u00a0秒）' && !/ /.test(t), t);
+  check('数字の無い空白はそのまま', nb('a b') === 'a b');
 }
 
 // ---- AI の要不要（実行役の動きと点検を合わせる） ----
