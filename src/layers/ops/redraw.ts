@@ -1,14 +1,33 @@
 // ベクターで描き直す: ベクター化して同じ大きさで描き直す。
 import { vectorize } from '../../core/pipeline.ts';
 import { isFlatColor, LAYER_VECTORIZE_OPTIONS } from '../../export/psd.ts';
-import { bleed } from '../../restore/alpha.ts';
+import { ALPHA_EMPTY, bleed } from '../../restore/alpha.ts';
 import { LayerOpError, type LayerPixels, type OpContext, type OpOutput, type RedrawParams } from '../types.ts';
 import { checkCancel, hasEmptyPixel, isEmptyImage, refillTransparent } from './util.ts';
+
+/** alpha >= ALPHA_EMPTY の画素のうち alpha < 250 の割合（0..1）。影・光のような半透明のぼかしの目印。 */
+export function softAlphaRatio(img: { data: ArrayLike<number> }): number {
+  const d = img.data;
+  let solid = 0, soft = 0;
+  for (let i = 3; i < d.length; i += 4) {
+    const a = d[i];
+    if (a < ALPHA_EMPTY) continue;
+    if (a < 250) soft++; else solid++;
+  }
+  const n = solid + soft;
+  return n ? soft / n : 0;
+}
+
+const SOFT_SKIP = 0.35;
+const SOFT_WARN = 0.1;
 
 export async function redraw(p: RedrawParams, src: LayerPixels, ctx: OpContext): Promise<OpOutput> {
   if (isEmptyImage(src)) return { image: src, left: src.left, top: src.top, skipped: '画素がありません' };
   if (!ctx.render) throw new LayerOpError('internal', '描画の関数がありません');
   const { width: w, height: h } = src;
+  // 半透明のぼかし（影・光）は、ベクターにすると不透明な塊になって絵が壊れる
+  const soft = softAlphaRatio(src);
+  if (soft > SOFT_SKIP) return { image: src, left: src.left, top: src.top, skipped: '半透明のぼかしが多いため描き直せません' };
   checkCancel(ctx);
   // 透明な画素の色（白・黒）を見せない
   let input = src;
@@ -26,6 +45,7 @@ export async function redraw(p: RedrawParams, src: LayerPixels, ctx: OpContext):
   checkCancel(ctx);
   if (img.width !== w || img.height !== h) throw new LayerOpError('internal', `描画の大きさが合いません（${img.width}×${img.height}）`);
   const image = refillTransparent(img);
+  if (soft >= SOFT_WARN) return { image, left: src.left, top: src.top, note: '半透明の部分は不透明になります', warn: true };
   const note = flat
     ? `${vector.palette.length} 色・${vector.shapes.length} 図形で描き直しました`
     : '塗りが平らでないため、色がまとまりました';

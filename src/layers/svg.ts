@@ -41,9 +41,11 @@ export const CSS_BLEND: Readonly<Record<string, string>> = {
   luminosity: 'luminosity',
 };
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** XML 1.0 に書けない制御文字（レイヤー名に混ざると SVG 全体が読めなくなる）。 */
+const XML_BAD = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+const esc = (s: string) => s.replace(XML_BAD, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /** XML コメントに入れてよい文字列（-- を含められない）。 */
-const comment = (s: string) => s.replace(/-{2,}/g, '-').replace(/-$/, '');
+const comment = (s: string) => s.replace(XML_BAD, '').replace(/-{2,}/g, '-').replace(/-$/, '');
 const num = (v: number) => String(Math.round(v * 1000) / 1000);
 const hex = (s: VectorShape) => '#' + [s.r, s.g, s.b].map((v) => v.toString(16).padStart(2, '0')).join('');
 
