@@ -1050,10 +1050,14 @@ async function main() {
         const zKey = (ws) => ev(`(() => { const e = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })()`);
         // 色の履歴そのものを見る（defaultPrevented は 08 のパーツ側も立てるので代わりにならない）
         const palSt = () => ev(`({ u: !document.querySelector('#pal [data-act="undo"]').disabled, r: !document.querySelector('#pal [data-act="redo"]').disabled })`);
+        // ベクター化が落ち着くまで待つ（進み具合が隠れ、結果の札が出ている）。AI ありだと再実行が重い
+        const settleVec = async () => { await sleep(300); await waitFor(`document.getElementById('progress').hidden && /図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化が落ち着く'); await sleep(200); };
         const palEdit = async () => {
+          await settleVec();
           if ((await palSt()).u) return;
           await ev(`(() => { const i = document.querySelector('#pal .pal-sim-in'); i.value = '0.2'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#pal [data-act="similar"]').click(); return true; })()`);
-          await waitFor(`!document.querySelector('#pal [data-act="undo"]').disabled`, 8000, '色の編集が履歴に積まれる');
+          await waitFor(`!document.querySelector('#pal [data-act="undo"]').disabled`, 30000, '色の編集が履歴に積まれる');
+          await settleVec();
         };
         const partsOpened = () => waitFor(`!!document.querySelector('#parts-panel [data-tool][aria-checked="true"]') && !document.querySelector('#parts-panel .pt-body').hidden`, 15000, '08 の画面が絵を開き終える');
         check('04 ベクター: Ctrl+Z は色の履歴が受ける（今までどおり）', (await zKey()) === true);
@@ -1091,6 +1095,7 @@ async function main() {
         await waitFor(`document.getElementById('app').dataset.ws === 'vector'`, 5000, 'Alt+4');
         await sleep(300);
         check('04 に戻って Ctrl+Z を投げると色の編集が戻る', (await zKey()) === true && await (async () => { const q = await palSt(); return !q.u && q.r; })());
+        await settleVec(); // 戻した後のやり直しが終わってから 08 へ移る（08 で新しく走らせていないことを見るため）
         await key('Digit8');
         await waitFor(`document.getElementById('app').dataset.ws === 'parts'`, 5000, 'Alt+8');
         await partsOpened();
