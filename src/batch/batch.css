@@ -39,6 +39,7 @@
 .bt-table td.c-size { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .bt-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font-weight: 600; }
 .bt-name bdi { direction: ltr; unicode-bidi: isolate; }
+.bt-sub { display: none; }
 .bt-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .bt-row[data-status="failed"] .bt-detail, .bt-row[data-status="skipped"] .bt-detail { color: var(--warn); }
 .bt-badge { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 700; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
@@ -173,7 +174,7 @@
 .bt-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-2); }
 
 /* 下端 */
-.bt-dock { gap: 8px; }
+.bt-dock { gap: 8px; bottom: -12px; padding-bottom: 24px; margin-bottom: -12px; } /* スクロール欄の下の余白 12px にも地を敷く */
 .bt-dock .rs-go { white-space: nowrap; }
 
 /* メニュー（color.css の cl-menu をそのまま使い、長い名前だけ折り返す） */
@@ -196,6 +197,10 @@
 
 /* 幅が狭いとき: 大きさと一言の列を隠す（一言は状態の札の title で読める） */
 @media (max-width: 760px) {
+  .bt-table td { height: auto; min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
+  .bt-sub { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--warn); white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+  .bt-sub:empty { display: none; }
+  .bt-runtext { display: block; margin: 2px 0 0; }
   .bt-root { padding: 10px; }
   .bt-table col.k-size, .bt-table col.k-detail, .bt-table th.c-size, .bt-table td.c-size, .bt-table th.c-detail, .bt-table td.c-detail { display: none; }
   .bt-table col.k-st { width: 168px; }
@@ -203,7 +208,10 @@
   .bt-head-actions { flex-wrap: wrap; }
   .bt-head-actions .btn { padding: 0 8px; }
   .bt-foot { flex-wrap: wrap; }
-  .bt-gbar { flex-basis: 90px; }
+  .bt-run { flex-wrap: wrap; row-gap: 6px; }
+  .bt-gbar { flex: 1 0 100%; }
+  .bt-run-text { flex: 1 1 120px; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
   .bt-done { flex-wrap: wrap; }
   .bt-dock { position: static; margin: 4px 0 0; padding: 12px 0 0; }
 }
+@media (max-width: 480px) { .bt-table col.k-st { width: 96px; } }

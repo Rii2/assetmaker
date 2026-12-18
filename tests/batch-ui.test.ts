@@ -8,6 +8,7 @@ import {
 import type { PickedFile } from '../src/batch/ui-model.ts';
 import { BatchError } from '../src/batch/types.ts';
 import type { ItemState } from '../src/batch/types.ts';
+import { cleanPath, outputPath } from '../src/batch/files.ts';
 import { BUILTIN_WORKFLOWS } from '../src/batch/workflow.ts';
 
 let fails = 0;
@@ -67,7 +68,8 @@ const st = (status: ItemState['status'], over: Partial<ItemState> = {}): ItemSta
   check('保存先の理由', runDisabledReason({ items: 1, wf, ai: true, dest: 'folder', folderChosen: false }) === '保存先を選びます');
   check('直す所の理由', runDisabledReason({ items: 1, wf: wfNoOut, ai: true, dest: 'zip', folderChosen: false }) === '手順に直す所があります');
   const okWf = BUILTIN_WORKFLOWS.find((w) => w.outputs.png && !w.steps.some((s) => s.enabled && (s.kind === 'restore' || (s.kind === 'cutout' && s.method === 'ai'))));
-  check('通る手順は理由なし', !okWf || runDisabledReason({ items: 1, wf: okWf, ai: true, dest: 'zip', folderChosen: false }) === null);
+  check('通る手順（組み込みの「32 色にそろえる」）が見つかる', okWf?.name === '32 色にそろえる', okWf?.name);
+  check('通る手順は理由なし', okWf !== undefined && runDisabledReason({ items: 1, wf: okWf, ai: true, dest: 'zip', folderChosen: false }) === null);
   check('ZIP 名', /^batch-\d{8}-\d{4}\.zip$/.test(zipFileName(new Date(2026, 11, 19, 7, 5))), zipFileName(new Date(2026, 11, 19, 7, 5)));
 }
 
@@ -79,6 +81,19 @@ const st = (status: ItemState['status'], over: Partial<ItemState> = {}): ItemSta
   check('往復', back.dest === 'folder' && back.presetId === 'builtin:1' && workflowSig(back.workflow) === workflowSig(d.workflow));
   check('壊れた中身は既定', parsePrefs('{oops').dest === 'zip' && parsePrefs(null).workflow.outputs.suffix === '-out');
   check('名前は印に入らない', workflowSig({ ...d.workflow, name: 'x' }) === workflowSig(d.workflow));
+}
+
+// ---- Windows で使えない名前 ----
+{
+  check('予約名は頭に _（拡張子つきも・大文字小文字を問わない）', cleanPath('CON.png') === '_CON.png' && cleanPath('nul') === '_nul' && cleanPath('a/Com1.txt') === 'a/_Com1.txt' && cleanPath('LPT9.x.png') === '_LPT9.x.png', [cleanPath('CON.png'), cleanPath('nul'), cleanPath('a/Com1.txt')].join());
+  check('予約名に見えても違う名前はそのまま', cleanPath('console.png') === 'console.png' && cleanPath('com10.png') === 'com10.png');
+  check('末尾の「.」と空白は落とす', cleanPath('a. ') === 'a' && cleanPath('x/y.. /z.png') === 'x/y/z.png', cleanPath('x/y.. /z.png'));
+  check('落とすと空なら _', cleanPath('...') === '_' && cleanPath('a/ /b') === 'a/_/b', cleanPath('a/ /b'));
+  const long = `${'あ'.repeat(300)}.png`;
+  const c = cleanPath(long);
+  check('1 つの名前は 200 文字まで・拡張子は残す', c.length === 200 && c.endsWith('.png'), String(c.length));
+  check('フォルダ名も 200 文字まで', cleanPath(`${'d'.repeat(250)}/a.png`).split('/')[0].length === 200);
+  check('出力名にも効く', outputPath('CON.png', '-out', 'png') === '_CON-out.png', outputPath('CON.png', '-out', 'png'));
 }
 
 // ---- 偽のフォルダ ----

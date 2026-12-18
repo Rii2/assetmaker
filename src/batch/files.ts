@@ -16,10 +16,26 @@ export function isSupportedName(name: string): boolean {
 }
 
 /** 保存先での相対パスにする（区切りは /・先頭の / と「.」「..」の段は除く）。 */
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const NAME_MAX = 200;
+
+/** 1 つの名前を Windows で使える形にする: 末尾の「.」と空白を落とす・予約名は頭に「_」・200 文字まで（拡張子は残す）。 */
+function cleanName(n: string): string {
+  let s = n.replace(/[. ]+$/, '');
+  if (s === '') s = '_';
+  if (RESERVED.test(s.split('.')[0])) s = `_${s}`;
+  if (s.length > NAME_MAX) {
+    const dot = s.lastIndexOf('.');
+    const ext = dot > 0 && s.length - dot <= 16 ? s.slice(dot) : '';
+    s = s.slice(0, NAME_MAX - ext.length) + ext;
+  }
+  return s;
+}
+
 export function cleanPath(path: string): string {
   // eslint-disable-next-line no-control-regex
   const bad = /[:*?"<>|\u0000-\u001f]/g; // ドライブ名の「:」・Windows で使えない字・制御文字は _ にする
-  const parts = path.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.' && p !== '..').map((p) => p.replace(bad, '_'));
+  const parts = path.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.' && p !== '..').map((p) => cleanName(p.replace(bad, '_')));
   return parts.join('/') || 'file';
 }
 

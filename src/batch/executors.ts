@@ -115,6 +115,10 @@ function toBatchError(e: unknown, signal: AbortSignal): BatchError {
 export interface ExecutorOptions {
   /** AI サーバの接続先（127.0.0.1 / localhost だけ）。 */
   aiUrl: string;
+  /** 手順の復元の倍率（入れていなければ 1）。絵を開く前に、拡大後の大きさを確かめる。 */
+  restoreScale?: number;
+  /** PSD の背景。背景を除く・線画を取り出すが手順にあれば透明、無ければ白。 */
+  psdBackground?: 'white' | 'transparent';
   /** 試験用: worker の作り方。 */
   makeWorker?: () => Worker;
 }
@@ -130,7 +134,7 @@ export function createExecutors(o: ExecutorOptions): StepExecutors & { dispose()
     async decode(bytes, name, signal) {
       const whole = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer;
       const buf = whole ? (bytes.buffer as ArrayBuffer) : (bytes.buffer as ArrayBuffer).slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      return fromRaw(await host.call<RawImage>({ op: 'decode', bytes: buf, name }, { signal, transfer: [buf] }));
+      return fromRaw(await host.call<RawImage>({ op: 'decode', bytes: buf, name, scale: o.restoreScale ?? 1 }, { signal, transfer: [buf] }));
     },
 
     async restore(img, step: RestoreStep, ctx) {
@@ -224,7 +228,7 @@ export function createExecutors(o: ExecutorOptions): StepExecutors & { dispose()
 
     async toPsd(img, step: VectorizeStep, ctx) {
       const t = toRaw(img, false);
-      return new Uint8Array(await run<ArrayBuffer>(ctx, { op: 'psd', image: t.raw, opts: step.options }, t.transfer));
+      return new Uint8Array(await run<ArrayBuffer>(ctx, { op: 'psd', image: t.raw, opts: step.options, background: o.psdBackground ?? 'white' }, t.transfer));
     },
 
     dispose() { host.dispose(); },

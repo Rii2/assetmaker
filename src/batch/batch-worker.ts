@@ -20,6 +20,7 @@ import { compose, refineMask } from '../cutout/mask.ts';
 import { reachFor } from '../cutout/state.ts';
 import type { LineArtOptions, Mask, MaskRefine } from '../cutout/types.ts';
 import { RestoreSession } from '../restore/process.ts';
+import { fitsLimit, MAX_OUTPUT_PX } from '../restore/types.ts';
 import type { FinishParams } from '../restore/types.ts';
 import type { OptimizeOptions } from '../vecopt/types.ts';
 import { BATCH_INPUT_MAX_PIXELS } from './types.ts';
@@ -27,7 +28,7 @@ import { BATCH_INPUT_MAX_PIXELS } from './types.ts';
 export interface RawImage { data: ArrayBuffer; width: number; height: number }
 
 export type BatchWorkerRequest =
-  | { id: number; op: 'decode'; bytes: ArrayBuffer; name: string }
+  | { id: number; op: 'decode'; bytes: ArrayBuffer; name: string; /** 復元の倍率（開く前に出力の大きさを確かめる）。 */ scale?: number }
   | { id: number; op: 'restore-prepare'; image: RawImage; scale: number; sigma: number }
   | { id: number; op: 'restore-pixel'; image: RawImage; scale: number }
   | { id: number; op: 'restore-finish'; png: Blob; finish: FinishParams }
@@ -39,7 +40,7 @@ export type BatchWorkerRequest =
   | { id: number; op: 'vectorize'; image: RawImage; opts: VectorizeOptions }
   | { id: number; op: 'optimize'; vector: VectorImage; opts: OptimizeOptions }
   | { id: number; op: 'encode-png'; image: RawImage }
-  | { id: number; op: 'psd'; image: RawImage; opts: VectorizeOptions };
+  | { id: number; op: 'psd'; image: RawImage; opts: VectorizeOptions; background: 'white' | 'transparent' };
 
 export type BatchWorkerReply =
   | { id: number; type: 'progress'; fraction: number; text?: string }
@@ -90,7 +91,11 @@ function tooLarge(w: number, h: number): Fail {
 const isPsd = (b: Uint8Array): boolean => b.length >= 26 && b[0] === 0x38 && b[1] === 0x42 && b[2] === 0x50 && b[3] === 0x53;
 
 /** 読み込み。大きさはヘッダで先に確かめ、大きすぎる絵はデコードしない。 */
-async function decode(bytes: Uint8Array, name: string): Promise<RGBAImage> {
+function checkScaled(w: number, h: number, scale: number): void {
+  if (scale > 1 && !fitsLimit(w, h, scale)) throw new Fail('too_large', `拡大後が大きすぎます（${fmt(w * scale)}×${fmt(h * scale)}・${fmt(MAX_OUTPUT_PX / 1e6)}M 画素まで）`);
+}
+
+async function decode(bytes: Uint8Array, name: string, scale = 1): Promise<RGBAImage> {
   if (bytes.length === 0) throw new Fail('unreadable', '空のファイルです');
   if (isPsd(bytes)) {
     const version = (bytes[4] << 8) | bytes[5];
@@ -98,6 +103,7 @@ async function decode(bytes: Uint8Array, name: string): Promise<RGBAImage> {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const h = dv.getUint32(14), w = dv.getUint32(18);
     if (w * h > BATCH_INPUT_MAX_PIXELS) throw tooLarge(w, h);
+    checkScaled(w, h, scale);
     let comp: RGBAImage;
     try {
       const psd = readPsd(bytes, { useImageData: true, skipThumbnail: true });
@@ -110,10 +116,12 @@ async function decode(bytes: Uint8Array, name: string): Promise<RGBAImage> {
   }
   const dims = readImageSize(bytes);
   if (dims && dims.width * dims.height > BATCH_INPUT_MAX_PIXELS) throw tooLarge(dims.width, dims.height);
+  if (dims) checkScaled(dims.width, dims.height, scale);
   try {
     const d = await decodeFile(new File([bytes as BlobPart], name), () => {});
     // 大きさがヘッダで分からない形式だけ、ここで断る（縮めて読んだなら元が大きすぎた）
     if (d.originalSize) throw tooLarge(d.originalSize.width, d.originalSize.height);
+    checkScaled(d.image.width, d.image.height, scale);
     return d.image;
   } catch (e) {
     if (e instanceof Fail) throw e;
@@ -134,7 +142,7 @@ async function handle(m: BatchWorkerRequest, reply: (r: BatchWorkerReply, transf
   const progress = (fraction: number, text?: string) => reply({ id: m.id, type: 'progress', fraction, ...(text ? { text } : {}) });
   switch (m.op) {
     case 'decode': {
-      const img = await decode(new Uint8Array(m.bytes), m.name);
+      const img = await decode(new Uint8Array(m.bytes), m.name, m.scale ?? 1);
       const r = rawTransfer(img);
       done(r.value, r.transfer);
       return;
@@ -224,7 +232,7 @@ async function handle(m: BatchWorkerRequest, reply: (r: BatchWorkerReply, transf
       const { vector } = vectorize(img, img.width, img.height, psdVectorizeOptions(m.opts, DEFAULT_LINE_ART), (_stage, fraction) => progress(fraction * 0.8));
       progress(0.85);
       // 04 ベクターの「PSD で書き出す」と同じ組み立て。大きさは元の絵と同じ（1×）・背景は白。
-      const r = await buildLayeredPsd(vector, { scale: 1, background: 'white', render: renderCanvas });
+      const r = await buildLayeredPsd(vector, { scale: 1, background: m.background, render: renderCanvas });
       const u = r.bytes;
       const buf = u.byteOffset === 0 && u.byteLength === (u.buffer as ArrayBuffer).byteLength ? (u.buffer as ArrayBuffer) : (u.buffer as ArrayBuffer).slice(u.byteOffset, u.byteOffset + u.byteLength);
       done(buf, [buf]);

@@ -144,7 +144,7 @@ function testWorkflow() {
   check('describe: ベクター化・最適化は手順に出さず出力で表す', describeWorkflow(wfOf(['vectorize', 'optimize'], { svg: true })) === 'PNG・SVG に変換' && describeWorkflow(wfOf(['lineart'])) === '線画 → PNG');
 
   // builtin
-  check('BUILTIN: 4 つ・名前', BUILTIN_WORKFLOWS.map((b) => b.name).join('|') === 'きれいにする（復元 2×）|背景を除く|32 色にそろえる|素材にする（4× → 背景 → 32 色 → SVG）');
+  check('BUILTIN: 4 つ・名前', BUILTIN_WORKFLOWS.map((b) => b.name).join('|') === 'きれいにする|背景を除く|32 色にそろえる|素材にする');
   check('BUILTIN: 全部 normalize 済みで、エラーなし（AI あり）', BUILTIN_WORKFLOWS.every((b) => same(normalizeWorkflow(b), b) && !validateWorkflow(b, { ai: true }).some((i) => i.level === 'error')));
   const mat = BUILTIN_WORKFLOWS[3];
   check('BUILTIN: 素材にする = 復元 4× → 背景 → 減色 32 → ベクター化 → 最適化 → PNG・SVG・PSD',

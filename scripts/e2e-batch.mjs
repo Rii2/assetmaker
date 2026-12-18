@@ -5,13 +5,14 @@
 // 手順: a 画像なしで 09 を開く→空の案内→3 枚足す・重複・対応外・×→そのまま PNG に変換 / b プリセットと手順の操作（入れ切り・↑↓・設定の開閉）/
 //       c 点検（SVG にはベクター化・AI なしの理由）/ d 背景（縁の色）→ 32 色 → SVG・PSD / e 壊れた画像が混じる / f 中止→残りを続ける・記録 /
 //       g プリセットの保存・読み込み・書き出し・消す・今の設定から作る / h 画像を開いて、別の画面へ出て戻る（04 の結果が変わらない）/
-//       i AI（--ai-url があるときだけ）/ j 見た目（幅×ライト・ダーク・スクショ）
+//       i AI（--ai-url があるときだけ）/ j 見た目 / k レビューの直し（幅×ライト・ダーク・スクショ）
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { readPsd } from 'ag-psd';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -601,6 +602,10 @@ async function main() {
         await sleep(300);
         const tag = `${w}-${dark ? 'dark' : 'light'}`;
         let p = await probe();
+        if (w > 760) {
+          const gap = await ev(`(() => { const d = document.querySelector('#batch-panel .bt-dock').getBoundingClientRect(), s = document.querySelector('.inspector-scroll').getBoundingClientRect(); return Math.round((s.bottom - d.bottom) * 10) / 10; })()`);
+          check(`dock の下端がスクロール欄の下端と一致する ${w}-${dark ? 'dark' : 'light'}`, Math.abs(gap) <= 1, `差 ${gap}px`);
+        }
         check(`空: 横ずれ・重なりなし ${tag}`, p.length === 0, p.join(' | '));
         if (w === 1440 || w === 375) await shot(`j-empty-${tag}`);
         await addFiles(F('a.png'), F('b.png'), F('c.png'), F('d.jpg'), F('broken.png'));
@@ -628,6 +633,148 @@ async function main() {
         check(`日本語が語の途中で折れない ${tag}`, wr.bad.length === 0, wr.bad.join(' | '));
         if (w === 1440 || w === 375) await shot(`j-finished-${tag}`);
       }
+    }
+    await setSize(1280, 800);
+  });
+
+
+  const truncated = () => ev(`(() => { const out = []; for (const e of document.querySelectorAll('#batch-panel .bt-preset-name, #batch-panel .bt-step-title b, #batch-panel .bt-step-title small, #batch-panel .bt-ex, #batch-stage .bt-run-text, #batch-stage .bt-sum, #batch-stage .bt-count, #batch-panel .bt-issue span')) { if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push((e.className || e.tagName) + ':' + e.textContent.slice(0, 24) + ' ' + e.scrollWidth + '/' + e.clientWidth); } return out; })()`);
+  const overlapBand = () => ev(`(() => { const r = (sel) => document.querySelector(sel)?.getBoundingClientRect(); const out = []; const els = [...document.querySelectorAll('#batch-stage .bt-run > *, #batch-stage .bt-done > *, #batch-stage .bt-done-actions > *')].filter((e) => e.getClientRects().length && !e.hidden); for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) { if (els[i].contains(els[j]) || els[j].contains(els[i])) continue; const a = els[i].getBoundingClientRect(), b = els[j].getBoundingClientRect(); if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(els[i].className + '×' + els[j].className); } return out; })()`);
+
+  await step('k', 'レビューの直し: 二重開始・狭い幅の理由・PSD の背景・保存先の変更・省略記号・dock', async () => {
+    // 1 二重開始: 遅い health（0.8 秒）で「処理する」を 2 回押す → Worker は 1 つ
+    await open({});
+    await ev(`window.__wk = 0; const W = window.Worker; window.Worker = class extends W { constructor(...a) { super(...a); window.__wk++; } }; const of = window.fetch; window.fetch = (u, ...r) => String(u).includes('/api/health') ? new Promise((res) => setTimeout(() => res(new Response(JSON.stringify({ ok: true, name: 'assetmaker-ai' }), { status: 200, headers: { 'content-type': 'application/json' } })), 800)) : of(u, ...r); true`);
+    await gotoBatch();
+    await addFiles(F('a.png'));
+    for (const kk of ALL_STEPS) await setStep(kk, false);
+    await setStep('cutout', true); await openStep('cutout'); await pickSeg('cutout', '方法', 'ai');
+    await sleep(1300);
+    await ev(`window.__wk = 0; true`);
+    await click(`${P} [data-bta="go"]`);
+    await sleep(100);
+    await click(`${P} [data-bta="go"]`);
+    await waitFor(finished, 60000, '二重開始の終わり');
+    await sleep(300);
+    await ev(`document.querySelector('${B} [data-bt="log"]').open = true; true`);
+    await sleep(300);
+    const nStart = await ev(`[...document.querySelectorAll('${B} [data-bt="log-list"] li')].filter((l) => /枚を処理します/.test(l.textContent)).length`);
+    check('二重開始: 2 回押しても Worker は 1 つ', (await ev(`window.__wk`)) <= 1, `Worker ${await ev('window.__wk')}`);
+    check('二重開始: 記録の「N 枚を処理します」は 1 回', nStart === 1, `開始 ${nStart}`);
+
+    // 2 狭い幅で、省いた理由が読める
+    for (const w of [760, 375]) {
+      await open({});
+      await setSize(w, 812);
+      await gotoBatch();
+      await addFiles(F('a.png'), F('broken.png'));
+      for (const kk of ALL_STEPS) await setStep(kk, false);
+      await setOut(0, true);
+      await runAndWait();
+      const sub = await ev(`(() => { const e = document.querySelectorAll('${B} tbody tr')[1].querySelector('.bt-sub'); const r = e.getBoundingClientRect(); return { t: e.textContent, w: r.width, h: r.height, l: r.left, rt: r.right, vw: document.documentElement.clientWidth, clipped: e.scrollHeight > e.clientHeight + 1 }; })()`);
+      check(`${w}px: 省いた理由が名前の下に出る（読める・はみ出さない）`, sub.t.length > 3 && sub.w > 40 && sub.h > 8 && sub.rt <= sub.vw + 1 && sub.l >= 0, JSON.stringify(sub));
+      await shot(`k-narrow-reason-${w}`);
+      const ok = await ev(`(() => { const e = document.querySelectorAll('${B} tbody tr')[0].querySelector('.bt-sub'); return e.textContent === '' || getComputedStyle(e).display === 'none'; })()`);
+      check(`${w}px: 完了の行には一言を出さない`, ok);
+    }
+
+    // 3 PSD の背景（透明のある絵）
+    await sharp({ create: { width: 160, height: 120, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><circle cx="80" cy="60" r="40" fill="#c33" stroke="#222" stroke-width="6"/></svg>'), top: 0, left: 0 }]).png().toFile(join(FIX, 'alpha.png'));
+    const psdBg = async (stepsOn, file = 'alpha.png') => {
+      await open({});
+      await gotoBatch();
+      await addFiles(file === 'alpha.png' ? F('alpha.png') : F(file));
+      for (const kk of ALL_STEPS) await setStep(kk, false);
+      for (const kk of stepsOn) await setStep(kk, true);
+      if (stepsOn.includes('cutout')) { await openStep('cutout'); await pickSeg('cutout', '方法', 'border'); }
+      await setStep('vectorize', true);
+      await setOut(0, false); await setOut(1, false); await setOut(2, true);
+      await runAndWait(120000);
+      const z = await saveZipFiles();
+      const psd = z.files.find((x) => x.name.endsWith('.psd'));
+      if (!psd) return null;
+      const doc = readPsd(psd.data, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+      const bg = (doc.children ?? []).find((c) => c.name === '背景');
+      return bg ? { hidden: !!bg.hidden } : { missing: true };
+    };
+    const white = await psdBg([]);
+    check('PSD の背景: 背景を除く・線画が無ければ白（見える）', !!white && white.hidden === false, JSON.stringify(white));
+    const clear = await psdBg(['lineart']);
+    check('PSD の背景: 線画を取り出すが入っていれば透明（隠れている）', !!clear && clear.hidden === true, JSON.stringify(clear));
+        const clear2 = await psdBg(['cutout'], 'a.png');
+    check('PSD の背景: 背景（縁の色）が入っていれば透明', !!clear2 && clear2.hidden === true, JSON.stringify(clear2));
+
+    // 4 保存先を変えたら待ちに戻る
+    await open({});
+    await gotoBatch();
+    await addFiles(F('a.png'), F('b.png'));
+    for (const kk of ALL_STEPS) await setStep(kk, false);
+    await setOut(0, true);
+    await runAndWait();
+    const destBtn = (v) => click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="${v}"]`);
+    if (await ev(`!document.querySelector('${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="folder"]').disabled`)) {
+      await destBtn('folder');
+      await waitFor(`!!document.querySelector('dialog.bt-confirm[open]')`, 3000, '確認');
+      check('保存していない ZIP があると確認が出る', /まだ保存していない結果があります/.test(await text('dialog.bt-confirm p')));
+      await click('dialog.bt-confirm [data-v="no"]');
+      await sleep(300);
+      check('「やめる」なら変わらない（ZIP のまま・結果も残る）', (await rowStatuses()).every((x) => x === 'done') && (await ev(`document.querySelector('${P} [role="radiogroup"][aria-label="保存先"] [aria-checked="true"]').dataset.bv`)) === 'zip');
+      await destBtn('folder');
+      await waitFor(`!!document.querySelector('dialog.bt-confirm[open]')`, 3000, '確認');
+      await click('dialog.bt-confirm [data-v="yes"]');
+      await sleep(400);
+      check('「変える」なら全部「待ち」に戻る', (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
+      await destBtn('zip');
+      await sleep(300);
+      check('結果が無ければ確認なしで切り替わる', !(await exists('dialog.bt-confirm[open]')));
+      await runAndWait();
+      await saveZipFiles();
+      await destBtn('folder');
+      await sleep(400);
+      check('ZIP を保存した後は確認なしで待ちに戻る', !(await exists('dialog.bt-confirm[open]')) && (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
+    } else check('フォルダへの保存ができないブラウザ（この確認は飛ばす）', true);
+
+    // 6 組み込みの名前が欄で切れない・省略記号で切れた文字・重なりが無い
+    for (const w of [1280, 375]) {
+      await open({});
+      await setSize(w, 800);
+      await gotoBatch();
+      for (const label of ['きれいにする', '背景を除く', '32 色にそろえる', '素材にする']) {
+        await pickPreset(label);
+        const t = await truncated();
+        check(`${w}px: 組み込み「${label}」で名前・一言・点検が省略記号で切れない`, t.length === 0, t.join(' | '));
+      }
+    }
+    for (const w of [1280, 375]) {
+      await open({});
+      await setSize(w, 800);
+      await gotoBatch();
+      await addFiles(...[1, 2, 3, 4, 5, 6].map((i) => F(`big-${i}.png`)));
+      for (const kk of ALL_STEPS) await setStep(kk, false);
+      await setStep('cutout', true); await openStep('cutout'); await pickSeg('cutout', '方法', 'border');
+      await setStep('reduce', true); await setStep('vectorize', true);
+      await setOut(0, true); await setOut(1, true);
+      await click(`${P} [data-bta="go"]`);
+      await waitFor(running, 10000, '実行中');
+      await waitFor(`[...document.querySelectorAll('${B} tbody tr')].some((r) => r.dataset.status === 'done')`, 90000, '1 枚目');
+      const t1 = await truncated(), o1 = await overlapBand();
+      check(`${w}px 実行中: 省略記号で切れた文字・重なりが無い`, t1.length === 0 && o1.length === 0, t1.concat(o1).join(' | '));
+      if (w === 375) await shot('k-running-375');
+      await click(`${B} [data-bta="cancel"]`);
+      await waitFor(finished, 60000, '中止');
+      const t2 = await truncated(), o2 = await overlapBand();
+      check(`${w}px 中止後（完了・待ち混在）: 省略記号で切れた文字・重なりが無い`, t2.length === 0 && o2.length === 0, t2.concat(o2).join(' | '));
+    }
+    for (const w of [1280, 375]) {
+      await open({});
+      await setSize(w, 800);
+      await gotoBatch();
+      await addFiles(F('a.png'), F('broken.png'), F('b.png'));
+      for (const kk of ALL_STEPS) await setStep(kk, false);
+      await setOut(0, true);
+      await runAndWait();
+      const t = await truncated(), o = await overlapBand();
+      check(`${w}px 完了・省いた混在: 省略記号で切れた文字・重なりが無い`, t.length === 0 && o.length === 0, t.concat(o).join(' | '));
     }
     await setSize(1280, 800);
   });
