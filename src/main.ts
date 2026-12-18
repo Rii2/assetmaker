@@ -17,6 +17,7 @@ import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
+import { countNodes } from './core/optimize.ts';
 import { createSeq, optionsKey } from './vecopt/model.ts';
 import { createVecoptPanel, type VecoptView } from './vecopt/panel.ts';
 import { createOptimizeRunner } from './vecopt/runner.ts';
@@ -1225,13 +1226,13 @@ function renderStats() {
   if (result) {
     const v = result.vector;
     const scale = v.scale % 1 ? v.scale.toFixed(2) : String(v.scale);
-    // [P4] 最適化が ON のあいだは、書き出される最適化後の数（図形・ノード・SVG）。ノードは最適化の札の「節点」と同じ数え方（M も数える）。
+    // [P4] 最適化が ON のあいだは、書き出される最適化後の数（図形・ノード・SVG）。ノードは OFF でも ON でも札の「節点」と同じ数え方（countNodes・M も数える）。
     const so = optSettings.on ? result.opt : null;
     parts.push(
       `<span class="opt"><b>${result.working.width}×${result.working.height}</b> でトレース (${scale}×)</span>`,
       `<span><b>${v.palette.length}</b> 色</span>`,
       `<span><b>${(so ? so.report.after.shapes : v.shapes.length).toLocaleString()}</b> 図形</span>`,
-      `<span class="opt"><b>${(so ? so.report.after.nodes : v.stats.nodes).toLocaleString()}</b> ノード</span>`,
+      `<span class="opt"><b>${(so ? so.report.after.nodes : countNodes(v)).toLocaleString()}</b> ノード</span>`,
       `<span>SVG <b>${fmtBytes((so ? so.svg : result.svg).length)}</b></span>`,
       `<span class="opt"><b>${(v.stats.ms / 1000).toFixed(2)}</b> s</span>`,
     );
