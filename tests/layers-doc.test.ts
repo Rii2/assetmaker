@@ -606,5 +606,18 @@ if (existsSync(REAL)) {
   check('lea: 保存した画素は加工後（反転）', j < od.data.length && Math.abs(sd.data[j] - (255 - od.data[j])) <= 1, `orig=${od.data[j]} saved=${sd.data[j]}`);
 } else console.log('SKIP  lea-layers.psd not found');
 
+// ---- 13. 画面確認用の painted.psd（scripts/make-layers-fixture.mjs の出力）-----------------------------------------
+const PAINTED = 'tests/fixtures/layers/painted.psd';
+if (existsSync(PAINTED)) {
+  const d = createDocument(readFileSync(PAINTED), mkDeps());
+  const o = d.open();
+  const by = (n: string) => o.layers.find((l) => l.name === n)!;
+  check('painted: 640×640・レイヤー 10 本（グループ 1 + 子 3 + 6）', o.width === 640 && o.height === 640 && o.layers.length === 10, o.layers.map((l) => l.name).join(','));
+  check('painted: 構成（グループ・クリッピング・乗算・非表示・60%・空）', by('キャラ').isGroup && by('光').clipping && by('影').blendMode === 'multiply' && by('非表示').hidden && Math.abs(by('半透明 60%').opacity - 0.6) < 0.01 && by('空').kind === 'empty');
+  check('painted: 平ら / 平らでない（JPEG 風・グラデは平らでない）', !by('ノイズ（JPEG 風）').flat && !by('背景').flat);
+  const r = await d.process({ keys: [by('キャラ').key], op: OP_INV });
+  check('painted: グループを選ぶと中の 3 枚に掛かる', r.results.length === 3 && r.results.every((e) => e.status === 'done'));
+} else console.log('SKIP  painted.psd not found (node --experimental-strip-types scripts/make-layers-fixture.mjs)');
+
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
