@@ -7,6 +7,8 @@ import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
 import { createPaletteUI } from './palette-ui.ts';
+import { createRestoreUI } from './restore/restore-ui.ts';
+import type { RestoreResult } from './restore/types.ts';
 import { createShell } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
@@ -100,6 +102,15 @@ interface Source {
   originalSize?: { width: number; height: number };
 }
 let source: Source | null = null;
+/** 復元を適用している間だけ、読み込んだままの元画像を退避しておく（source は復元後の画像になる）。 */
+let pristine: { image: RGBAImage; url: string } | null = null;
+/** 適用中の復元の結果（無ければ null）。 */
+let appliedResult: RestoreResult | null = null;
+/** 復元パネルが出している「復元後」のプレビュー。URL の持ち主は restore-ui（main は revoke しない）。 */
+let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null = null;
+/** 復元ワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
+let pendingRun = false;
+let restoreBusy = false;
 let result: { vector: VectorImage; working: RGBAImage; svg: string; urls: string[] } | null = null;
 const aiCache = new Map<number, Promise<RGBAImage>>();
 
@@ -142,6 +153,31 @@ function checkPaletteFingerprint() {
 }
 let psdBusy = false;
 
+// 復元パネル（src/restore）。元画像は pristine ?? source。適用・取り消しは applyRestore が受ける。
+const restoreUI = createRestoreUI({
+  root: $('restore-panel'),
+  statusChip: $('ai-status'),
+  getOriginal: () => (source ? { image: (pristine ?? source).image, name: source.name } : null),
+  showPreview: (p) => {
+    restorePreview = p;
+    renderHistory();
+    if (shell.current === 'restore') { syncViewer(true); renderStats(); }
+  },
+  apply: (r) => void applyRestore(r),
+  progress: (text, f) => {
+    restoreBusy = text !== null;
+    if (text === null) hideProgress(); else showProgress(text, f ?? 0.03);
+  },
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+});
+shell.onChange((id, prev) => {
+  restoreUI.setActive(id === 'restore');
+  if (id === 'restore' || prev === 'restore') { syncViewer(true); renderStats(); }
+  if (prev === 'restore' && pendingRun) { pendingRun = false; run(true); }
+});
+restoreUI.setActive(shell.current === 'restore');
+
 let toastTimer = 0;
 function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
   const t = $('toast');
@@ -158,7 +194,7 @@ function showProgress(text: string, fraction: number) {
   $('progress-fill').style.width = `${Math.round(Math.max(0.03, fraction) * 100)}%`;
 }
 function hideProgress() {
-  if (psdBusy) return; // PSD の書き出し中は、その進捗表示を消さない
+  if (psdBusy || restoreBusy) return; // PSD の書き出し・復元の実行中は、その進捗表示を消さない
   progressEl.hidden = true;
 }
 
@@ -424,6 +460,7 @@ async function loadFile(file: File) {
 
 function setSource(s: Source, fromPsd = false) {
   if (!fromPsd) layers.close(); // PSD 以外を開いたら doc worker を終了してレイヤー欄を消す
+  dropRestore(); // 復元の適用を先に外す（source が元画像へ戻り、下の revoke が元画像の URL を捨てる）
   if (source) URL.revokeObjectURL(source.url);
   source = s;
   sourceSerial++;
@@ -439,10 +476,31 @@ function setSource(s: Source, fromPsd = false) {
   $('file-meta').textContent = `${s.via} · ${s.image.width}×${s.image.height}`;
   shell.setFile({ name: s.name, meta: $('file-meta').textContent!, url: s.url });
   if (shell.current === 'import') shell.set('vector');
-  viewer.setOriginal(s.url, s.image.width, s.image.height);
+  restoreUI.originalChanged();
+  syncViewer(false);
+  renderHistory();
   renderStats();
   if (s.originalSize) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
   run(true);
+}
+
+/** 復元の適用を外して source を読み込んだままの画像へ戻す（同期）。ベクター化の後始末は呼び出し側。 */
+function dropRestore(): void {
+  restoreToken++;
+  if (pristine && source) {
+    URL.revokeObjectURL(source.url);
+    source.image = pristine.image;
+    source.url = pristine.url;
+  }
+  pristine = null;
+  appliedResult = null;
+  shell.setBadge('restore', null);
+}
+
+function updateFileInfo() {
+  if (!source) return;
+  $('file-meta').textContent = `${source.via} · ${source.image.width}×${source.image.height}`;
+  shell.setFile({ name: source.name, meta: $('file-meta').textContent!, url: source.url });
 }
 
 /** レイヤー操作で合成画像が変わった。入力の指紋（sourceSerial）は変えず、元画像だけ差し替えて再ベクター化する。 */
@@ -453,23 +511,122 @@ async function applyLayerComposite(img: RGBAImage) {
   if (!src || !layers.active) return;
   const url = URL.createObjectURL(await encodePng(img));
   if (token !== compositeToken || src !== source) { URL.revokeObjectURL(url); return; }
-  const sameSize = img.width === src.image.width && img.height === src.image.height;
+  const hadRestore = pristine !== null;
+  dropRestore();
+  if (hadRestore) sourceSerial++; // 色の編集は復元後の量子化に紐づいていた
   URL.revokeObjectURL(src.url);
   src.image = img;
   src.url = url;
   aiCache.clear();
-  if (sameSize) viewer.swapOriginal(url);
-  else viewer.setOriginal(url, img.width, img.height);
-  $('file-meta').textContent = `${src.via} · ${img.width}×${img.height}`;
-  shell.setFile({ name: src.name, meta: $('file-meta').textContent!, url });
+  restoreUI.originalChanged(); // 復元の結果は古い元画像のもの。捨てて作り直す
+  if (hadRestore) toast('画像が変わったので復元の適用を外しました');
+  syncViewer(true);
+  updateFileInfo();
+  renderHistory();
   renderStats();
   run(false, 120);
+}
+
+// ---- 復元の適用 -----------------------------------------------------------------------------
+let restoreToken = 0;
+/** 復元パネルの「この結果を使う」（r）／「元画像に戻す」（null）。source の画像を差し替えてベクター化し直す。 */
+async function applyRestore(r: RestoreResult | null) {
+  const token = ++restoreToken;
+  const src = source;
+  if (!src) return;
+  if (r) {
+    const url = URL.createObjectURL(await encodePng(r.image));
+    if (token !== restoreToken || src !== source) { URL.revokeObjectURL(url); return; } // 途中で画像が変わった
+    if (pristine) URL.revokeObjectURL(src.url);
+    else pristine = { image: src.image, url: src.url };
+    src.image = r.image;
+    src.url = url;
+    appliedResult = r;
+  } else {
+    if (!pristine) return;
+    URL.revokeObjectURL(src.url);
+    src.image = pristine.image;
+    src.url = pristine.url;
+    pristine = null;
+    appliedResult = null;
+  }
+  // 走っているベクター化は古い画像のもの。
+  jobCounter++;
+  clearTimeout(debounce);
+  if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
+  hideProgress();
+  sourceSerial++;
+  aiCache.clear();
+  if (pal.reset()) toast('画像が変わったので色の編集を取り消しました');
+  clearResult();
+  updateFileInfo();
+  shell.setBadge('restore', pristine ? '●' : null);
+  syncViewer(true);
+  renderHistory();
+  renderStats();
+  run(true);
+}
+
+// ---- ビューア（ワークスペースごとの表示）---------------------------------------------------
+const VIEW_LABELS = {
+  vector: ['比較', '元画像', 'ベクター', '輪郭'],
+  restore: ['比較', '元画像', '復元後', '差分'],
+} as const;
+function syncViewer(keepView: boolean) {
+  if (!source) return;
+  const restoreWs = shell.current === 'restore';
+  viewer.clickEnabled = !restoreWs;
+  const labels = VIEW_LABELS[restoreWs ? 'restore' : 'vector'];
+  $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b, i) => {
+    b.querySelector('span')!.textContent = labels[i];
+    b.dataset.tip = `${labels[i]} (${i + 1})`;
+  });
+  const o = restoreWs ? (pristine ?? source) : source;
+  viewer.setOriginal(o.url, o.image.width, o.image.height, keepView);
+  if (restoreWs) {
+    $('tag-left').textContent = '元画像';
+    $('tag-right').textContent = '復元後';
+    if (restorePreview) viewer.setVector(restorePreview.url, restorePreview.heatmapUrl ?? '', { raster: restorePreview.scale, overlay: true });
+    else viewer.clearVector();
+  } else {
+    $('tag-left').textContent = pristine ? '復元後' : '元画像';
+    $('tag-right').textContent = 'ベクター';
+    if (result) viewer.setVector(result.urls[0], result.urls[1]);
+    else viewer.clearVector();
+  }
+}
+
+// ---- 履歴（左欄）--------------------------------------------------------------------------
+function renderHistory() {
+  const ol = $('history');
+  ol.replaceChildren();
+  if (!source) return;
+  const o = pristine ?? source;
+  const row = (name: string, size: string, current: boolean, onClick: () => void) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    if (current) b.setAttribute('aria-current', 'true');
+    const n = document.createElement('span');
+    n.className = 'h-name';
+    n.textContent = name;
+    n.title = name;
+    const z = document.createElement('span');
+    z.className = 'h-size';
+    z.textContent = size;
+    b.append(n, z);
+    b.addEventListener('click', onClick);
+    li.append(b);
+    ol.append(li);
+  };
+  row('元画像', `${o.image.width}×${o.image.height}`, !pristine, () => void restoreUI.setApplied(false));
+  if (restorePreview) row(restorePreview.label, `${restorePreview.width}×${restorePreview.height}`, !!pristine, () => void restoreUI.setApplied(true));
 }
 
 function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
-  viewer.clearVector();
+  if (shell.current !== 'restore') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
@@ -530,6 +687,7 @@ function getWorker(): Worker {
 function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
   if (!source) return;
+  if (shell.current === 'restore') { pendingRun = true; return; } // 復元を見ている間は走らせない（出たときに走る）
   checkPaletteFingerprint();
   if (immediate) void process();
   else debounce = window.setTimeout(() => void process(), delay);
@@ -547,6 +705,8 @@ function aiUpscaled(src: Source, f: 2 | 4, onProgress: (p: number) => void): Pro
 
 async function process() {
   if (!source) return;
+  if (shell.current === 'restore') { pendingRun = true; return; }
+  pendingRun = false;
   const src = source;
   const id = ++jobCounter;
   const opts = { ...settings.opts };
@@ -633,7 +793,7 @@ function present(vector: VectorImage, working: RGBAImage) {
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   const outlineUrl = URL.createObjectURL(new Blob([toOutlineSVG(vector)], { type: 'image/svg+xml' }));
   result = { vector, working, svg, urls: [svgUrl, outlineUrl] };
-  viewer.setVector(svgUrl, outlineUrl);
+  if (shell.current !== 'restore') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
 }
 
 // =============================================================================================
@@ -644,6 +804,17 @@ function renderStats() {
   if (!source) { el.replaceChildren(); return; }
   const s = source.image;
   const parts: string[] = [];
+  if (shell.current === 'restore') {
+    const o = (pristine ?? source).image;
+    parts.push(`<span>元画像 <b>${o.width}×${o.height}</b></span>`);
+    if (restorePreview) parts.push(`<span>復元後 <b>${restorePreview.width}×${restorePreview.height}</b></span>`);
+    el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
+    return;
+  }
+  if (pristine && appliedResult) {
+    const p = appliedResult.params;
+    parts.push(`<span><b>${p.mode === 'pixel' ? 'ドット絵' : '復元'} ${p.scale}×</b> 適用中</span>`);
+  }
   if (result) {
     const v = result.vector;
     const scale = v.scale % 1 ? v.scale.toFixed(2) : String(v.scale);
@@ -716,6 +887,7 @@ function save(blob: Blob, filename: string) {
 }
 
 async function download() {
+  if (!result && pendingRun && source && !psdBusy) { shell.set('export'); return; } // 保留中のベクター化は書き出しワークスペースで走る
   if (!result || !source || psdBusy) return;
   const f = settings.format;
   const v = result.vector;
@@ -1019,3 +1191,4 @@ window.addEventListener('keydown', (e) => {
 setRadio('theme', savedTheme);
 setRadio('view-mode', 'compare');
 syncControls();
+viewer.clickEnabled = shell.current !== 'restore';

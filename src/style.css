@@ -298,8 +298,18 @@ kbd {
 .leftpane .ly-head h3 { display: none; }
 .leftpane .ly-count { margin-left: 0; }
 .history { list-style: none; margin: 0; padding: 0; }
-.history li { display: flex; align-items: center; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.history li[aria-current="true"], .history li.is-current { background: var(--accent-soft); color: var(--accent-text); }
+.history li { display: block; }
+.history button {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 6px;
+  background: none; font: inherit; font-size: 12.5px; color: var(--text-2); text-align: left; cursor: pointer;
+}
+.history button:hover { background: var(--surface-2); }
+.history button[aria-current="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.history button:focus-visible { outline: none; box-shadow: var(--ring); }
+.history .h-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history .h-size { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* PSD を開いているときは、レイヤー欄自身の見出し（レイヤー N 枚）だけを残す */
+.app[data-psd="1"] .lp-sec[data-lp="layers"] > .lp-h { display: none; }
 
 /* ================================================================== hero / empty state */
 .hero {
@@ -349,13 +359,14 @@ kbd {
 @keyframes spin { to { transform: rotate(360deg); } }
 .features {
   list-style: none; margin: 0; padding: 0;
-  width: min(640px, 100%);
+  width: min(740px, 100%);
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
 }
 .features li { display: flex; gap: 10px; align-items: flex-start; padding: 4px 8px; }
 .features svg { width: 20px; height: 20px; color: var(--accent-text); margin-top: 1px; }
 .features b { display: block; font-size: 13.5px; }
 .features span { display: block; font-size: 12.5px; color: var(--muted); }
+@media (min-width: 761px) { .features span { white-space: nowrap; } }
 
 /* ================================================================== workspace */
 .workspace { position: relative; min-width: 0; min-height: 0; background: var(--stage); overflow: hidden; }
@@ -383,6 +394,13 @@ kbd {
 .viewport[data-bg="light"] .layer { background: #fff; }
 .viewport[data-bg="dark"] .layer { background: #111214; }
 .layer.pixelated { image-rendering: pixelated; }
+/* 復元の差分表示: 元画像を隠さず、その上に熱の図を重ねる */
+.viewport.overlay[data-mode="outlines"] .orig { visibility: visible; }
+.viewport.overlay[data-mode="outlines"] .layer.vec { background: none; box-shadow: none; }
+/* 復元ワークスペースで結果がまだ無いとき（表示が 復元後/差分 でも）元画像を隠さない */
+#app[data-ws="restore"] .viewport.no-vector .orig { visibility: visible; }
+/* 復元ワークスペースでは色の選択の輪郭を出さない */
+#app[data-ws="restore"] .layer.sel { display: none; }
 .layer.vec:not([src]) { display: none; }
 .clip { position: absolute; inset: 0; pointer-events: none; }
 

@@ -24,6 +24,10 @@ export class Viewer {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch: { dist: number; z: number } | null = null;
   private dragSplit = false;
+  /** 「後」側が元画像に対する何倍のラスター画像か（0 = ベクターなど解像度を持たない）。 */
+  private rasterScale = 0;
+  /** 真のとき、表示 outlines は元画像の上に outlineUrl を重ねる（復元の差分表示）。 */
+  private overlay = false;
   private viewport: HTMLElement;
   private orig: HTMLImageElement;
   private vec: HTMLImageElement;
@@ -32,6 +36,8 @@ export class Viewer {
   private clip: HTMLElement;
   private divider: HTMLElement;
   onZoom: (z: number) => void = () => {};
+  /** 偽のとき onClick を呼ばない（復元ワークスペースでキャンバスのクリックを色の選択にしない）。 */
+  clickEnabled = true;
   /** ほぼ動かないクリック（パン・比較スライダー・ピンチ以外）。 */
   onClick: (e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void = () => {};
 
@@ -73,8 +79,24 @@ export class Viewer {
     return this.w > 0;
   }
 
-  setOriginal(url: string, w: number, h: number): void {
-    this.orig.src = url;
+  /**
+   * keepView: すでに画像があり縦横比がほぼ同じ（1% 以内）なら、見た目の大きさと位置を保つ
+   * （全体表示中なら全体表示のまま）。比較の位置も動かさない。
+   */
+  setOriginal(url: string, w: number, h: number, keepView = false): void {
+    const same = keepView && this.w > 0 && this.h > 0 && Math.abs(w / h / (this.w / this.h) - 1) <= 0.01;
+    if (this.orig.getAttribute('src') !== url) this.orig.src = url;
+    if (same) {
+      const oldW = this.w;
+      this.w = w;
+      this.h = h;
+      if (this.fitted) this.fit();
+      else {
+        this.z *= oldW / w;
+        this.apply();
+      }
+      return;
+    }
     this.w = w;
     this.h = h;
     this.split = 0.5;
@@ -86,9 +108,12 @@ export class Viewer {
     this.orig.src = url;
   }
 
-  setVector(vectorUrl: string, outlineUrl: string): void {
+  setVector(vectorUrl: string, outlineUrl: string, opts: { raster?: number; overlay?: boolean } = {}): void {
     this.vectorUrl = vectorUrl;
     this.outlineUrl = outlineUrl;
+    this.rasterScale = opts.raster && opts.raster > 0 ? opts.raster : 0;
+    this.overlay = opts.overlay === true;
+    this.viewport.classList.toggle('overlay', this.overlay);
     this.viewport.classList.remove('no-vector');
     this.updateVecSrc();
     this.apply();
@@ -117,6 +142,9 @@ export class Viewer {
   clearVector(): void {
     this.setHighlight(null);
     this.vectorUrl = this.outlineUrl = '';
+    this.rasterScale = 0;
+    this.overlay = false;
+    this.viewport.classList.remove('overlay');
     this.viewport.classList.add('no-vector');
     this.vec.removeAttribute('src');
   }
@@ -183,6 +211,9 @@ export class Viewer {
       el.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
     }
     this.orig.classList.toggle('pixelated', this.z >= 2);
+    // 「後」側: 熱の図は元画像と同じ画素なので z>=2 から、ラスターの復元結果は元の raster 倍細かいので z>=2*raster から。
+    const vecPixel = this.overlay && this.mode === 'outlines' ? this.z >= 2 : this.rasterScale > 0 && this.z >= 2 * this.rasterScale;
+    this.vec.classList.toggle('pixelated', vecPixel);
     const vw = this.viewport.clientWidth;
     // The split follows the pointer, but the handle never leaves the viewport.
     const x = Math.max(HANDLE_MARGIN, Math.min(vw - HANDLE_MARGIN, this.split * vw));
@@ -250,7 +281,7 @@ export class Viewer {
     const d = this.down;
     if (d && d.id === e.pointerId) {
       this.down = null;
-      if (e.type === 'pointerup' && !d.moved && !d.multi && !d.onDivider && this.pointers.size === 1) {
+      if (this.clickEnabled && e.type === 'pointerup' && !d.moved && !d.multi && !d.onDivider && this.pointers.size === 1) {
         this.onClick({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
       }
     }

@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
@@ -72,7 +72,10 @@ function assetmakerAi(): Plugin {
   };
 }
 
+const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')) as { version: string };
+
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   // Relative base so the build works on GitHub Pages (https://<user>.github.io/<repo>/) and any sub-path.
   base: './',
   worker: { format: 'es' },

@@ -14,7 +14,7 @@ export interface RestoreHost {
   root: HTMLElement;
   statusChip: HTMLElement | null;
   getOriginal(): { image: RGBAImage; name: string } | null;
-  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null } | null): void;
+  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null): void;
   apply(result: RestoreResult | null): void;
   progress(text: string | null, fraction?: number): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
@@ -65,6 +65,10 @@ interface Current {
   url: string;
   heatUrl: string | null;
 }
+
+/** 履歴・ビューアの札に出す短い名前（例「復元 2×・イラスト」「ドット絵 4×」）。 */
+export const restoreLabel = (p: RestoreParams): string =>
+  p.mode === 'pixel' ? `ドット絵 ${p.scale}×` : `復元 ${p.scale}×・${MODES.find((m) => m.id === p.mode)?.name ?? ''}`;
 
 const aiKey = (p: RestoreParams) => `${p.mode}|${p.scale}|${p.denoise}|${p.device}|${p.model ?? ''}`;
 const num = (v: number, d = 1) => v.toFixed(d);
@@ -469,7 +473,12 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     document.addEventListener('pointerdown', onDocDown, true);
     document.addEventListener('keydown', onPopKey, true);
   }
-  const onChip = () => (pop ? closePop() : openPop());
+  // 開いた時に確かめ直す（復元以外のワークスペースでは定期的な確認はしない）。
+  const onChip = () => {
+    if (pop) { closePop(); return; }
+    openPop();
+    void checkHealth(true).then(() => { if (pop && !disposed) openPop(); });
+  };
   host.statusChip?.addEventListener('click', onChip);
 
   // ---- health ---------------------------------------------------------------------------------
@@ -516,7 +525,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     };
     const prev = current;
     current = next;
-    host.showPreview({ url: next.url, width: image.width, height: image.height, scale: image.width / o.image.width, heatmapUrl: next.heatUrl });
+    host.showPreview({ url: next.url, width: image.width, height: image.height, scale: image.width / o.image.width, heatmapUrl: next.heatUrl, label: restoreLabel(p) });
     revoke(prev);
     render();
   }
@@ -737,6 +746,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   document.addEventListener('keydown', onDocKey);
 
   render();
+  void checkHealth(); // 作られた時に 1 回だけ。下の状態欄のチップはどのワークスペースでも出す
 
   return {
     originalChanged() {

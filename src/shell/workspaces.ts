@@ -15,7 +15,8 @@ export interface Shell {
 
 export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'vector', 'color', 'layers', 'export'];
 const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し' };
-const APP_VERSION = '1.0.0';
+declare const __APP_VERSION__: string;
+const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
 const K_WS = 'assetmaker.ws';
 const K_SECTIONS = 'assetmaker.sections';
