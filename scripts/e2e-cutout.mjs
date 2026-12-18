@@ -1234,6 +1234,37 @@ async function main() {
     await shot('q-focus-ring');
   });
 
+  await step('r', '下地: 「背景を除く」と「線画を取り出す」で別々に覚える（線画の既定は白）・出ると元の下地へ', async () => {
+    await loadImage(fx.bear);
+    const bgNow = () => ev(`document.getElementById('viewport').dataset.bg`);
+    const pickBg = (v) => click(`#bg-mode [role="radio"][data-value="${v}"]`);
+    const bg0 = await bgNow();
+    await pickBg('dark'); await sleep(150);
+    check('背景を除く: 黒を選ぶ', (await bgNow()) === 'dark', String(await bgNow()));
+    await click(`${R} [data-seg="task"] [data-v="line"]`); await sleep(300);
+    check('線画へ → 黒ではなく白', (await bgNow()) === 'light', String(await bgNow()));
+    check('下地の札も白が選ばれている', (await ev(`document.querySelector('#bg-mode [aria-checked="true"]')?.dataset.value`)) === 'light');
+    await pickBg('checker'); await sleep(150);
+    check('線画で格子を選ぶ', (await bgNow()) === 'checker');
+    await click(`${R} [data-seg="task"] [data-v="bg"]`); await sleep(300);
+    check('背景を除くへ戻る → 黒', (await bgNow()) === 'dark', String(await bgNow()));
+    await click(`${R} [data-seg="task"] [data-v="line"]`); await sleep(300);
+    check('線画へ → 格子', (await bgNow()) === 'checker', String(await bgNow()));
+    await click(`${R} [data-seg="task"] [data-v="bg"]`); await sleep(300);
+    await gotoWs('vector'); await sleep(300);
+    check('自動で合わせただけの黒は、出ると入った時の下地へ戻る', (await bgNow()) === bg0, `${await bgNow()} (入る前 ${bg0})`);
+    // 自分で選んだ物は、出てもそのまま（今までどおり）
+    await gotoWs('cutout'); await sleep(200);
+    await pickBg('dark'); await sleep(150);
+    await gotoWs('vector'); await sleep(300);
+    check('切り抜きで自分で選んだ黒は、ほかのワークスペースへ出てもそのまま', (await bgNow()) === 'dark', String(await bgNow()));
+    await pickBg(bg0); await sleep(100);
+    await gotoWs('cutout'); await click(`${R} [data-seg="task"] [data-v="line"]`); await sleep(300);
+    await gotoWs('vector'); await sleep(300);
+    check('線画が自動で合わせた白は、出ると入った時の下地へ戻る', (await bgNow()) === bg0, `${await bgNow()} (入る前 ${bg0})`);
+    await gotoWs('cutout'); await click(`${R} [data-seg="task"] [data-v="bg"]`);
+  });
+
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
   const errs = consoleErrors.filter((e) => !(opt.aiOff && /Failed to load resource|ERR_CONNECTION_REFUSED|127\.0\.0\.1:518\d/.test(e)));

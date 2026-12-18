@@ -13,7 +13,7 @@ import './cutout.css';
 import {
   AI_LOW_KEPT, AI_LOW_TEXT, isNothingLeft, remainNote, replaceLabel, aiNote, autoWidthText, clamp, clearStrokes, coverageText, cutoutFileName, effectiveMethod, errorText,
   keyOptionsFor, leaveAuto, lineOptionsFor, loadSettings, normalizeHex, reachFor, rgbToHex, saveSettings, strokeCountText, undoStroke,
-  addStroke, type CutoutSettings, type SaveKind, type Task,
+  addStroke, BACKDROPS, type Backdrop, type CutoutSettings, type SaveKind, type Task,
 } from './state.ts';
 import {
   CUTOUT_METHOD_META, CutoutError, LINE_SOURCE_META,
@@ -764,6 +764,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     if (S.task === t) return;
     S.task = t;
     persist();
+    if (active) applyBackdrop();
     if (el.brushD.open) el.brushD.open = false;
     if (t === 'line' && !res.line) scheduleLine(0);
     else if (t === 'bg' && !res.bg && !bgPending) ensureAuto();
@@ -778,6 +779,51 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     if (resolveMethod()) onMethodChanged();
     render();
     syncTool();
+  }
+
+  // ---- 下地: 「背景を除く」と「線画を取り出す」で別々に覚える（#bg-mode は main.ts の共有部品なので、押して合わせる） ----
+  const curBackdrop = (): Backdrop => (BACKDROPS.includes(host.viewport.dataset.bg as Backdrop) ? (host.viewport.dataset.bg as Backdrop) : 'checker');
+  let enteredBackdrop: Backdrop = 'checker';
+  let lastBackdrop: Backdrop = 'checker';
+  let backdropTouched = false;
+  let backdropObs: MutationObserver | null = null;
+  // 同じ下地をもう一度押した（値が変わらない）ときも「自分で選んだ」に数える。applyBackdrop の自動の click は lastBackdrop を先に合わせているので除ける。
+  const onBackdropClick = (e: Event) => {
+    const b = (e.target as Element | null)?.closest?.('#bg-mode [role="radio"]') as HTMLElement | null;
+    if (!b || !active) return;
+    const v = b.dataset.value as Backdrop;
+    if (!BACKDROPS.includes(v) || autoClicking) return;
+    backdropTouched = true; lastBackdrop = v; S.backdrop[S.task] = v; persist();
+  };
+  let autoClicking = false;
+  function applyBackdrop(): void {
+    const want = S.backdrop[S.task] ?? enteredBackdrop;
+    lastBackdrop = want;
+    backdropTouched = false;
+    if (curBackdrop() === want) return;
+    clickBackdrop(want);
+  }
+  function clickBackdrop(v: Backdrop): void {
+    autoClicking = true;
+    try { document.querySelector<HTMLButtonElement>(`#bg-mode [role="radio"][data-value="${v}"]`)?.click(); } finally { autoClicking = false; }
+  }
+  function watchBackdrop(on: boolean): void {
+    backdropObs?.disconnect();
+    backdropObs = null;
+    document.removeEventListener('click', onBackdropClick, true);
+    if (!on) return;
+    enteredBackdrop = curBackdrop();
+    lastBackdrop = enteredBackdrop;
+    backdropObs = new MutationObserver(() => {
+      const v = curBackdrop();
+      if (v === lastBackdrop) return;
+      lastBackdrop = v; backdropTouched = true; // 自分で押した（applyBackdrop の分は lastBackdrop が先に合っている）
+      S.backdrop[S.task] = v;
+      persist();
+    });
+    backdropObs.observe(host.viewport, { attributes: true, attributeFilter: ['data-bg'] });
+    document.addEventListener('click', onBackdropClick, true);
+    applyBackdrop();
   }
 
   async function doUse(): Promise<void> {
@@ -918,6 +964,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       if (on === active || disposed) return;
       active = on;
       if (on) {
+        watchBackdrop(true);
         refreshInput();
         void checkHealth();
         healthTimer = window.setInterval(() => { if (!document.hidden) void checkHealth(); }, HEALTH_MS);
@@ -932,11 +979,16 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
         healthTimer = poll = 0;
         syncTool(); // active が false なので道具を外す
         brush.clear();
+        // 切り抜きが自動で合わせた下地は、出るときに入った時の下地へ戻す（自分で選び直した分はそのまま）
+        const restore = !backdropTouched && curBackdrop() !== enteredBackdrop;
+        watchBackdrop(false);
+        if (restore) clickBackdrop(enteredBackdrop);
       }
     },
     dispose() {
       disposed = true;
       active = false;
+      watchBackdrop(false);
       clearInterval(healthTimer);
       clearInterval(poll);
       clearTimeout(timer);
