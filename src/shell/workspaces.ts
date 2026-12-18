@@ -1,7 +1,7 @@
 // 画面の枠: ワークスペースのタブ・左の帯と左欄・設定欄の開閉の記憶・ⓘの吹き出し。
 // 既存の要素（id）は動かさず、置き場所の切替と見た目だけを受け持つ（契約 5.1 / 5.3）。
 
-export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export';
+export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch';
 
 export interface Shell {
   readonly current: WorkspaceId;
@@ -13,8 +13,8 @@ export interface Shell {
   setFile(f: { name: string; meta: string; url: string } | null): void;
 }
 
-export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export'];
-const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し' };
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch'];
+const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括' };
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
@@ -48,6 +48,7 @@ export function createShell(): Shell {
   const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"][data-ws]')];
   const title = $('ws-title');
   const exportGo = $<HTMLButtonElement>('btn-export-go');
+  const batchStage = $('batch-stage');
   const leftpane = $('leftpane');
   const rail = $('rail');
   const railBtns = [...rail.querySelectorAll<HTMLButtonElement>('[data-lp]')];
@@ -89,6 +90,8 @@ export function createShell(): Shell {
       else t.removeAttribute('aria-disabled');
     }
     exportGo.hidden = empty;
+    // 09 一括は、中央をビューアの代わりに #batch-stage へ差し替える（ほかへ戻ればビューアは元の拡大率・位置のまま）
+    batchStage.hidden = shown !== 'batch';
   }
 
   function set(id: WorkspaceId) {
@@ -119,10 +122,10 @@ export function createShell(): Shell {
   });
   exportGo.addEventListener('click', () => set('export'));
 
-  // Alt+1〜7
+  // Alt+1〜9
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const m = /^Digit([1-7])$/.exec(e.code);
+    const m = /^Digit([1-9])$/.exec(e.code);
     if (!m || document.querySelector('dialog[open]')) return;
     e.preventDefault();
     set(WORKSPACE_IDS[Number(m[1]) - 1]);

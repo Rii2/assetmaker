@@ -40,6 +40,8 @@ export interface CutoutHost {
   save(blob: Blob, filename: string): void;
 }
 export interface CutoutPanel {
+  /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。method = 今使っている方法。 */
+  settings(): { settings: CutoutSettings; method: CutoutMethod };
   setActive(on: boolean): void;
   dispose(): void;
 }
@@ -960,6 +962,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   resolveMethod();
   render();
   return {
+    settings: () => ({ settings: structuredClone(S), method }),
     setActive(on) {
       if (on === active || disposed) return;
       active = on;

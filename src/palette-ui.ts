@@ -158,6 +158,8 @@ export interface PaletteHost {
   onEdits(trace: boolean): void;
   /** result.vector.shapes の色を直接差し替えたので、表示（SVG・書き出し用の文字列）を作り直してください。 */
   refresh(): void;
+  /** 偽を返す間は Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z を受けない（08 パーツ・09 一括は自分の履歴を持つ）。省くと常に受ける。 */
+  historyKeys?(): boolean;
 }
 
 export interface PaletteUI {
@@ -915,6 +917,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     const t = e.target as HTMLElement;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+      if (host.historyKeys && !host.historyKeys()) return;
       // 文字入力欄では OS 標準の取り消しに任せる。
       if (t.closest('textarea, [contenteditable], input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"])')) return;
       const isRedo = e.key.toLowerCase() === 'y' || e.shiftKey;
