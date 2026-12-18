@@ -436,6 +436,26 @@ function paletteIo() {
     check(`HEX: UTF-16 ${le ? 'LE' : 'BE'}（BOM つき）も読める`, !(r instanceof Error) && JSON.stringify(parsePalette(u16('#FF0000\r\n#00ff00\r\n', le), 'u.hex').colors) === JSON.stringify(['#ff0000', '#00ff00']), r?.message);
   }
   check('GPL: UTF-16 も読める', JSON.stringify(parsePalette(u16('GIMP Palette\n255 0 0 a\n0 0 255 b\n', true), 'a.gpl').colors) === JSON.stringify(['#ff0000', '#0000ff']));
+  // Shift_JIS（色名が日本語の古い GPL・HEX・JSON）。UTF-8 として読めないときだけ Shift_JIS で読み直す。バイト列は手で組む（赤=90 D4・青=90 C2・テスト=83 65 83 58 83 67）。
+  const SJ = { aka: [0x90, 0xd4], ao: [0x90, 0xc2], test: [0x83, 0x65, 0x83, 0x58, 0x83, 0x67] };
+  const bytesOf = (...parts: (string | number[])[]) => Uint8Array.from(parts.flatMap((p) => (typeof p === 'string' ? [...new TextEncoder().encode(p)] : p)));
+  {
+    const gpl = bytesOf('GIMP Palette\r\nName: ', SJ.test, '\r\nColumns: 2\r\n255 0 0 ', SJ.aka, '\r\n0 0 255 ', SJ.ao, '\r\n');
+    const r = parsePalette(gpl, 'sj.gpl');
+    check('GPL: Shift_JIS の色名・パレット名でも読める（名前が化けない）', r.colors.join() === '#ff0000,#0000ff' && r.name === 'テスト', JSON.stringify(r));
+    check('GPL: Shift_JIS でも拡張子が違っても読める', parsePalette(gpl, 'sj.txt').colors.join() === '#ff0000,#0000ff');
+    check('HEX: Shift_JIS のコメント行（; の行）があっても読める', parsePalette(bytesOf('; ', SJ.aka, '\r\n#ff0000\r\n#0000ff\r\n'), 'sj.hex').colors.join() === '#ff0000,#0000ff');
+    const js = parsePalette(bytesOf('{"name":"', SJ.test, '","colors":["#fff","#000"]}'), 'sj.json');
+    check('JSON: Shift_JIS の name でも読める', js.name === 'テスト' && js.colors.join() === '#ffffff,#000000', JSON.stringify(js));
+    // 今までの動き: UTF-8（BOM あり・なし）は変えない
+    const utf = 'GIMP Palette\nName: 赤と青\n255 0 0 赤\n0 0 255 青\n';
+    const noBom = parsePalette(new TextEncoder().encode(utf), 'u.gpl');
+    const bom = parsePalette(bytesOf([0xef, 0xbb, 0xbf], utf), 'u.gpl');
+    check('GPL: UTF-8（BOM なし）は今までどおり', noBom.name === '赤と青' && noBom.colors.join() === '#ff0000,#0000ff', JSON.stringify(noBom));
+    check('GPL: UTF-8（BOM あり）は今までどおり（BOM は名前に混ざらない）', bom.name === '赤と青' && bom.colors.join() === '#ff0000,#0000ff', JSON.stringify(bom));
+    check('HEX: UTF-8（BOM あり）の先頭行が読める', parsePalette(bytesOf([0xef, 0xbb, 0xbf], '#ff0000\n#00ff00\n'), 'b.hex').colors.join() === '#ff0000,#00ff00');
+    check('ASCII だけの物は変わらない', parsePalette(enc('#112233\n'), 'a.hex').colors.join() === '#112233');
+  }
   // ASE の他の色モデル（手で組む）
   const mk = (model: string, vals: number[]) => {
     const nameLen = 2, body = 2 + nameLen * 2 + 4 + vals.length * 4 + 2;
