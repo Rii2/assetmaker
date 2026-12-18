@@ -384,6 +384,7 @@ async function main() {
     await sleep(300);
     check('OFF の見出しは「オフ」・札は消える', (await summary()) === 'オフ' && (await ev(`document.querySelector('[data-vo="card"]').hidden`)));
     check('中央の札は「ベクター」へ戻る', (await tagRight()) === 'ベクター');
+    check('OFF の状態欄のノード = 札の「前」の節点（OFF→ON で基準が変わらない）', (await text('#stats')).replace(/,/g, '').includes(`${leaCard.nb} ノード`), (await text('#stats')).replace(/\s+/g, ' '));
     await gotoWs('export');
     const f = await download('svg');
     check('OFF に戻した SVG は最初の OFF の SVG と同じ（バイト一致）', Buffer.compare(f.data, baselineSvg) === 0, `${f.data.length} / ${baselineSvg.length}`);

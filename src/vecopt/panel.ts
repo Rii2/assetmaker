@@ -52,7 +52,7 @@ const SWITCHES: { key: 'dedupe' | 'mergeSameColor' | 'straighten' | 'repair'; te
   { key: 'dedupe', text: '重なった図形を除く' },
   { key: 'mergeSameColor', text: '同じ色をまとめる' },
   { key: 'straighten', text: 'ほぼ直線を直線に' },
-  { key: 'repair', text: 'path を直す' },
+  { key: 'repair', text: '壊れた形を直す' },
 ];
 
 export function createVecoptPanel(host: VecoptHost): VecoptPanel {
@@ -78,6 +78,24 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
           </div>
           <p class="hint" data-vo="strength-sub"></p>
         </div>
+        <p class="vo-empty" data-vo="empty" hidden>ベクターがまだありません</p>
+        <p class="rs-reason vo-error" data-vo="error" hidden role="alert"></p>
+        <div class="vo-stick" data-vo="stick">
+        <div class="rs-card vo-card" data-vo="card" hidden aria-live="polite">
+          <div class="rs-card-head"><span class="rs-card-title">最適化の結果</span><span class="vo-spin" data-vo="spin" hidden role="status" aria-label="計算中"></span></div>
+          <dl class="vo-rows" data-vo="rows"></dl>
+          <p class="vo-diff" data-vo="diff"></p>
+          <div class="vo-warn" data-vo="warn" hidden>
+            <span class="vo-warn-text" data-vo="warn-text"></span>
+            <button type="button" class="btn btn-secondary btn-sm" data-vo="weaker">弱くする</button>
+          </div>
+          <p class="vo-advice" data-vo="advice" hidden>弱くしても変わるときは、最適化をオフにしてください</p>
+        </div>
+        <div class="seg vo-view" role="radiogroup" aria-label="中央に出すベクター" data-vo="view">
+          <button type="button" role="radio" aria-checked="true" data-value="after">最適化後</button>
+          <button type="button" role="radio" aria-checked="false" data-value="before">最適化前</button>
+        </div>
+        </div>
         <details class="section vo-fine" data-vo="fine">
           <summary><span>細かく設定</span>${CHEV}</summary>
           <div class="section-body">
@@ -94,7 +112,7 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
               <input type="range" id="vo-corner" min="90" max="175" step="5" data-vo="corner" />
             </div>
             <div class="field">
-              <div class="label"><span class="label-text"><label for="vo-minarea">小さな図形を除く</label><span data-help="vo-h-minarea|小さな図形を除くの説明|この面積（元画像の画素²）より小さい図形を除きます。0 は除きません。穴にならない図形だけ除きます。"></span></span><output data-vo="out-minarea"></output></div>
+              <div class="label"><span class="label-text"><label for="vo-minarea">小さな図形を除く</label><span data-help="vo-h-minarea|小さな図形を除くの説明|この面積（元画像の画素²）より小さい図形を除きます。0 は除きません。重ね方が「切り抜き」のときは、穴が空く物は除きません。"></span></span><output data-vo="out-minarea"></output></div>
               <input type="range" id="vo-minarea" min="0" max="50" step="1" data-vo="minarea" />
             </div>
             <div class="field">
@@ -104,27 +122,11 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
               </div>
             </div>
             <div class="field vo-switches">
-              <div class="label"><span class="label-text"><span>処理</span><span data-help="vo-h-steps|処理の説明|重なった図形を除く: 同じ色・同じ形の重複を 1 つにします。同じ色をまとめる: 隣り合う同じ色を 1 つの path にします。ほぼ直線を直線に: ほぼまっすぐな曲線を直線にします。path を直す: 閉じていない・点が足りない path を直します。"></span></span></div>
+              <div class="label"><span class="label-text"><span>処理</span><span data-help="vo-h-steps|処理の説明|重なった図形を除く: 同じ色・同じ形の重複を 1 つにします。同じ色をまとめる: 隣り合う同じ色を 1 つの path にします。ほぼ直線を直線に: ほぼまっすぐな曲線を直線にします。壊れた形を直す: 閉じていない・点が足りない path を直します。"></span></span></div>
               ${SWITCHES.map((w) => `<label class="switch"><span class="switch-text">${w.text}</span><input type="checkbox" role="switch" data-vo="sw-${w.key}" /><span class="track" aria-hidden="true"></span></label>`).join('')}
             </div>
           </div>
         </details>
-        <p class="vo-empty" data-vo="empty" hidden>ベクターがまだありません</p>
-        <p class="rs-reason vo-error" data-vo="error" hidden role="alert"></p>
-        <div class="rs-card vo-card" data-vo="card" hidden aria-live="polite">
-          <div class="rs-card-head"><span class="rs-card-title">最適化の結果</span><span class="vo-spin" data-vo="spin" hidden role="status" aria-label="計算中"></span></div>
-          <dl class="vo-rows" data-vo="rows"></dl>
-          <p class="vo-diff" data-vo="diff"></p>
-          <div class="vo-warn" data-vo="warn" hidden>
-            <span class="vo-warn-text" data-vo="warn-text"></span>
-            <button type="button" class="btn btn-secondary btn-sm" data-vo="weaker">弱くする</button>
-          </div>
-          <p class="vo-advice" data-vo="advice" hidden>弱くしても変わるときは、最適化をオフにしてください</p>
-        </div>
-        <div class="seg vo-view" role="radiogroup" aria-label="中央に出すベクター" data-vo="view" hidden>
-          <button type="button" role="radio" aria-checked="true" data-value="after">最適化後</button>
-          <button type="button" role="radio" aria-checked="false" data-value="before">最適化前</button>
-        </div>
       </div>
     </div>
   </details>`;
@@ -261,7 +263,7 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
     const showCard = on && hasShapes && !error;
     const card = q('card');
     card.hidden = !showCard;
-    q('view').hidden = !showCard;
+    q('stick').hidden = !(showCard);
     card.classList.toggle('vo-busy', busy);
     card.setAttribute('aria-busy', String(busy));
     q('spin').hidden = !busy;
