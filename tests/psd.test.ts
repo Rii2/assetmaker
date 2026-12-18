@@ -184,5 +184,26 @@ const um = U('マスク付き').mask;
 check('up: mask scaled & kept', !!um && um.imageData!.width === 20 && um.imageData!.height === 20 && um.left === 4 && um.top === 6, JSON.stringify({ l: um?.left, t: um?.top, w: um?.imageData?.width }));
 check('up: composite resized', u.imageData!.width === 240 && u.imageData!.height === 200);
 
+// ---- 3. upscalePsd: 進み具合・中止・AI の差し込み口（引数を足さない呼び出しは今までどおり）----------------------
+{
+  const prog: string[] = [];
+  const up2 = await upscalePsd(src, { scale: 2, render: renderSharp, vectorize, onProgress: (n, t, nm) => prog.push(`${n}/${t}:${nm}`) });
+  check('upscale: onProgress は画素レイヤー 1 枚ごと（グループを数えない）', prog.length === 6 && prog[0].startsWith('1/6:') && prog.at(-1)!.startsWith('6/6:'), prog.join('|'));
+  check('upscale: 引数を足さなければ結果は同じ', Buffer.compare(Buffer.from(up2.bytes), Buffer.from(up.bytes)) === 0);
+  check('upscale: AI を渡さなければ method に ai は出ない', !up2.report.some((r) => (r.method as string) === 'ai'));
+  const ctl = new AbortController(); ctl.abort();
+  let aborted = false;
+  try { await upscalePsd(src, { scale: 2, render: renderSharp, vectorize, signal: ctl.signal }); } catch { aborted = true; }
+  check('upscale: signal が中止済みなら投げる', aborted);
+  const seen: string[] = [];
+  const upAi = await upscalePsd(src, {
+    scale: 2, render: renderSharp, vectorize,
+    ai: { enlarge: async (img, nw, nh) => { seen.push(`${img.width}x${img.height}->${nw}x${nh}`); return { data: new Uint8ClampedArray(nw * nh * 4).fill(7), width: nw, height: nh }; } },
+  });
+  check('upscale: ai は塗りが平らでないレイヤーだけ（グラデ）', seen.join() === '64x64->128x128' && upAi.report.find((r) => r.name === 'グラデ')?.method === 'ai' && upAi.report.find((r) => r.name === 'ベタ面')?.method === 'vector', seen.join());
+  const upNull = await upscalePsd(src, { scale: 2, render: renderSharp, vectorize, ai: { enlarge: async () => null } });
+  check('upscale: ai が null を返したら補間', upNull.report.find((r) => r.name === 'グラデ')?.method === 'smooth' && upNull.warnings.length === 0);
+}
+
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

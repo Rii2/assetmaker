@@ -10,6 +10,9 @@ export type LayerKey = string;
 /** 画面からの上書き（元ファイルは変えない）。 */
 export interface LayerState { hidden: boolean; opacity: number; deleted: boolean }
 
+/** 加工で差し替えた画素（rev）。レイヤー自身の imageData / left / top の代わりに使う。 */
+export interface PixelOverride { data: ArrayLike<number>; width: number; height: number; left: number; top: number }
+
 export interface CompositeImage { data: Uint8ClampedArray; width: number; height: number }
 export interface CompositeResult { image: CompositeImage; warnings: string[] }
 
@@ -137,7 +140,7 @@ function maskOf(l: Layer): MaskInfo | null {
   return { data: id.data, w: id.width, h: id.height, left: m.left ?? 0, top: m.top ?? 0, def: m.defaultColor ?? 0 };
 }
 
-export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerState>>): CompositeResult {
+export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerState>>, pixels?: Map<LayerKey, PixelOverride>): CompositeResult {
   const W = psd.width, H = psd.height;
   const warnings: string[] = [];
   const warnedModes = new Set<string>();
@@ -151,6 +154,7 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
       const layer = children[i];
       const path = [...prefix, i];
       const ov = overrides?.get(layerKey(path));
+      const po = pixels?.get(layerKey(path));
       const name = layer.name ?? layerKey(path);
       const clipped = !!layer.clipping;
       const hidden = ov?.hidden ?? !!layer.hidden;
@@ -192,15 +196,15 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
         continue;
       }
 
-      if (!hasPixels(layer)) {
+      if (!po && !hasPixels(layer)) {
         if (layer.adjustment) warnings.push(`${name}: 調整レイヤーは合成に入れていません`);
         else if (layer.text || layer.vectorFill || layer.vectorMask) warnings.push(`${name}: ラスタ画素が無いため合成に入れていません`);
         if (!clipped && nextClipped) clipBase = new Uint8Array(W * H);
         continue;
       }
-      const id = layer.imageData!;
+      const id = po ?? layer.imageData!;
       const fn = blendFor(layer.blendMode, name, warnings, warnedModes);
-      const left = layer.left ?? 0, top = layer.top ?? 0;
+      const left = po ? po.left : (layer.left ?? 0), top = po ? po.top : (layer.top ?? 0);
       blendInto(target, W, H, id.data, id.width, id.height, left, top, params(fn));
       if (!clipped && nextClipped) clipBase = alphaPlane(id.data, W, H, left, top, id.width, id.height, mask);
     }
