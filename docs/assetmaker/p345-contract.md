@@ -176,8 +176,10 @@ export function applyStrokes(mask: Mask, strokes: BrushStroke[], limit?: Mask): 
 export function compose(img: RGBAImage, mask: Mask, o?: { defringe?: boolean; background?: RGB; reach?: number }): RGBAImage   // reach = 切り口から色を直す幅（既定 2・2..8）。縁を広げた（shift > 0）ときは shift + 2 を渡す
 ```
 
-- `compose`: アルファ = min(元のアルファ, マスク)。`defringe` は、縁（半透明の画素）の色から背景の色（`background`。無ければ縁の外側の色から推定）を引いて戻す（アルファは変えない）。
-  アルファ 0 の画素の RGB は、近くの不透明な色で埋める（縁に白や黒がにじまないように）。
+- `compose`: アルファ = min(元のアルファ, マスク)。`defringe` は、切り口の帯（背景の色 B と内側の色 F が混ざった画素）を「F と B の混ざり具合 t」に解き直す:
+  色は F に戻し、アルファは min(今のアルファ, (1 − t) × 255) に下げる（**上げることは無い**。切り口から 8 画素より内側は色もアルファも触らない。元の背景の上に重ねると元の絵に戻る）。
+  背景の色は `background`（無ければ、除いた側の縁の色から推定）。やわらかい縁の絵で、暗い下地に重ねたときに明るい線が残るのを防ぐための作り（12-18・48cf45b）。
+  `defringe: false` はアルファを変えない。アルファ 0 の画素の RGB は、近くの不透明な色で埋める（縁に白や黒がにじまないように）。
 - ブラシ: 点と点の間を半径で塗りつぶす。`hardness` 1 でくっきり、0 で半径いっぱいのぼかし。`erase` は 0 へ、`restore` は `limit` へ近づける。
 - 目安: 1300×1300 で `refineMask` 150ms・`compose` 200ms・1 筆 20ms 以内。
 
@@ -187,8 +189,11 @@ export function compose(img: RGBAImage, mask: Mask, o?: { defringe?: boolean; ba
 export function extractLineArt(img: RGBAImage, o: LineArtOptions): LineArtResult
 ```
 
-- **中の線**: 暗くて細い所。今の `src/core/lineart.ts`（`splitLineArt`・`distanceSq`）と同じ考え（暗さ ≤ maxLightness・太さ ≤ maxWidth。太いベタは線にしない）を、
-  減色を通さずに画素で行う。`'auto'`: 暗さ = min(0.35, 一番暗いまとまりの L + 0.06)・太さ = 長辺 × 1.2%。使った値を `resolved` に入れる。
+- **中の線**: 周りより暗くて細い所。細さは「明るさ L の black top-hat（closing − 元。半径 = 太さの上限の半分）が 0.07 以上」で決め、そのうち L ≤ maxLightness の画素を線にする（減色を通さず画素で行う）。
+  細さの判定が暗さのしきい値に依らないので、**ほかの設定が同じなら maxLightness を上げて線が減ることは無い**（低い値の線 ⊆ 高い値の線。試験で確かめている）。塗りの上の線（茶色の上の焦げ茶）も拾える。
+  太いベタの中と縁は線にしない。maxWidth を上げたときは「ほぼ」増える一方だが、交点の復元と縁の 1 画素が揺れるので厳密な包含ではない（12-18・30a5495）。
+  `'auto'`: 暗さ = min(0.35, 暗い側から不透明な画素の 0.5% に届く L + 0.06)。太さ = 暗い所の芯線の半幅の分布（97 パーセンタイル）× 2（上限は長辺の 3%。山が無ければ長辺 × 1.2%）。
+  太さの自動は自動の暗さから見積もる（手で動かした暗さに依らない）。使った値を `resolved` に入れる。
   アンチエイリアスの縁はなめらかなまま残す（2 値にしない。線のアルファ = 暗さから決める）。
 - **外の輪郭**: 絵の外形（アルファ ≥ 128 の所。全面が不透明な絵は、縁の色を背景とみなして除いた残り）の境目に、太さ `outlineWidth` の線を引く（内側に）。
 - **太さの調整**: `thickness` 画素ぶん、線のマスクを広げる／縮める（なめらかさを保つ）。**途切れをつなぐ**: `closeGaps` 画素以下のすき間を、線の向きに沿ってつなぐ（べったり埋めない。closing で太らせて元の太さへ戻す）。
