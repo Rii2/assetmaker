@@ -11,7 +11,7 @@ import {
 } from './types.ts';
 import {
   appliedLabel, batchOutName, batchSkipReason, batchZipName, CIRCLE_NOTE_FROM, COMPARE_SIDE, compareColors, compareWinner,
-  COUNT_SEG, defaultPaletteName, fileSafe, fmtBytes, isBatchImage, parseColorsInput, protectSummary, rgbOfHex, hexOf,
+  COUNT_SEG, defaultPaletteName, fileSafe, fmtBytes, isBatchImage, parseColorsInput, protectSummary, rgbOfHex, hexOf, uniqueHexes, otherInputText, paletteLimitReached, PALETTE_LIMIT_MESSAGE,
   segValueFor, type ColorSettings,
 } from './ui-model.ts';
 
@@ -55,7 +55,7 @@ interface CompareState {
   winner: QuantizerId | null;
 }
 type ItemState = 'ready' | 'run' | 'done' | 'skip' | 'fail' | 'cancel';
-interface BatchItem { file: File; name: string; size: number; state: ItemState; note: string; blob?: Blob; outName?: string }
+interface BatchItem { file: File; name: string; size: number; state: ItemState; note: string; blob?: Blob; outName?: string; edges?: boolean }
 
 export function createColorPanel(host: ColorHost): ColorPanel {
   const root = host.root;
@@ -141,7 +141,12 @@ export function createColorPanel(host: ColorHost): ColorPanel {
   }
 
   // <details> の開閉を覚える（shell が起動時に読むのは、この時点で在る物だけ）
-  const readSections = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? '{}') as Record<string, boolean>; } catch { return {}; } };
+  const readSections = (): Record<string, boolean> => {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, boolean>) : {}; // null・数・配列などは捨てる
+    } catch { return {}; }
+  };
   const savedSec = readSections();
   for (const d of $all<HTMLDetailsElement>('details.section[data-sec]')) {
     const key = d.dataset.sec!;
@@ -178,10 +183,12 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     if (b && !b.disabled) pickCount(Number(b.dataset.n));
   });
   roving(segEl, segBtns, (b) => pickCount(Number(b.dataset.n)));
+  const syncOther = () => { otherIn.value = otherInputText(host.get().colors); };
   const commitOther = () => {
     const n = parseColorsInput(otherIn.value);
-    if (n === null) { render(); return; } // 空・数でない値は元に戻す
-    pickCount(n);
+    if (n !== null) pickCount(n);
+    else render();
+    syncOther(); // 確定したら、欄も補正後の値（257 → 256 は seg の側・0 → 2）か今の値に書き直す。入力の途中では触らない
   };
   otherIn.addEventListener('change', commitOther);
   otherIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitOther(); } });
@@ -210,7 +217,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     render();
   });
   function applyPalette(p: { name: string; colors: string[] }) {
-    const rgb = p.colors.map((c) => rgbOfHex(c)).filter((c): c is RGB => c !== null);
+    const rgb = uniqueHexes(p.colors).map((c) => rgbOfHex(c)).filter((c): c is RGB => c !== null);
     if (rgb.length < 2) { host.toast('2 色以上のパレットだけ当てられます', 'error'); return; }
     host.set({ fixedPalette: rgb, paletteName: p.name });
     render();
@@ -323,11 +330,13 @@ export function createColorPanel(host: ColorHost): ColorPanel {
 
   function renderList(s: ColorSettings) {
     const items = lib.list();
-    const sig = JSON.stringify([items.map((p) => [p.id, p.name, p.colors.length, p.colors.slice(0, 12).join('')]), s.fixedPalette ? s.fixedPalette.length : 0, s.fixedPalette ? hexOf(s.fixedPalette[0]) : '']);
+    const sig = JSON.stringify(items.map((p) => [p.id, p.name, p.colors.length, p.colors.slice(0, 12).join('')]));
     $r('sum-pal').textContent = `${items.length} 件`;
     $r('pempty').hidden = items.length > 0;
     plist.hidden = items.length === 0;
-    if (sig === plistSig) return;
+    // 当てている行の印は、一覧を作り直さずに付け替える（作り直すと、スクロールの位置や開いた… メニューが飛ぶ）
+    const markOn = () => { for (const li of plist.querySelectorAll<HTMLElement>('.cl-prow')) { const p = items.find((x) => x.id === li.dataset.id); li.classList.toggle('on', !!p && sameColors(p, s.fixedPalette)); } };
+    if (sig === plistSig) { markOn(); return; }
     plistSig = sig;
     closeMenu();
     plist.replaceChildren(
@@ -344,7 +353,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
         const name = document.createElement('span');
         name.className = 'cl-pname';
         name.textContent = p.name;
-        name.title = `${p.name}（ダブルクリックで名前を変える）`;
+        name.title = p.name;
         const n = document.createElement('span');
         n.className = 'cl-pn';
         n.textContent = `${p.colors.length} 色`;
@@ -371,12 +380,6 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     if (t.closest('[data-act="menu"]')) { openMenu(li.querySelector<HTMLElement>('.cl-more')!, p); return; }
     if (t.closest('input')) return;
     if (t.closest('[data-act="apply"]')) applyPalette(p);
-  });
-  plist.addEventListener('dblclick', (e) => {
-    const nameEl = (e.target as Element).closest<HTMLElement>('.cl-pname');
-    const li = nameEl?.closest<HTMLElement>('.cl-prow');
-    const p = li && lib.list().find((x) => x.id === li.dataset.id);
-    if (nameEl && p) startRename(nameEl, p);
   });
   function startRename(nameEl: HTMLElement, p: SavedPalette) {
     const input = document.createElement('input');
@@ -435,6 +438,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     const head = (t: string) => { const h = document.createElement('div'); h.className = 'cl-mh'; h.textContent = t; return h; };
     m.append(
       item('当てる', () => applyPalette(p)),
+      item('名前を変える', () => { const el = plist.querySelector<HTMLElement>(`.cl-prow[data-id="${p.id}"] .cl-pname`); if (el) startRename(el, p); }),
       head('書き出す'),
       ...(Object.keys(PALETTE_FORMAT_META) as PaletteFormat[]).map((f) => item(PALETTE_FORMAT_META[f].title, () => exportPalette(p, f))),
       item('消す', () => {
@@ -485,6 +489,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
   root.querySelector('[data-act="save"]')!.addEventListener('click', () => {
     const colors = host.currentColors();
     if (colors.length < 2) { host.toast(colors.length ? '色が 1 色だけなので保存できません' : 'まだ色がありません（ベクター化の結果が出てから）', 'error'); return; }
+    if (paletteLimitReached(lib.list().length)) { host.toast(PALETTE_LIMIT_MESSAGE, 'error', 5000); return; }
     saveForm.hidden = false;
     saveName.value = defaultPaletteName(host.getImage()?.name);
     saveName.focus();
@@ -496,6 +501,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     e.preventDefault();
     const colors = host.currentColors();
     if (colors.length < 2) { saveForm.hidden = true; host.toast('保存できる色がありません', 'error'); return; }
+    if (paletteLimitReached(lib.list().length)) { saveForm.hidden = true; host.toast(PALETTE_LIMIT_MESSAGE, 'error', 5000); return; }
     try {
       const p = lib.save(saveName.value, colors);
       saveForm.hidden = true;
@@ -515,8 +521,10 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     try {
       if (f.size > 2_000_000) throw new PaletteParseError('パレットのファイルとして大きすぎます（2 MB まで）');
       const parsed = parsePalette(new Uint8Array(await f.arrayBuffer()), f.name);
-      if (parsed.colors.length < 2) throw new PaletteParseError('色が 1 色だけです（2 色以上が必要です）');
-      const p = lib.save(parsed.name || defaultPaletteName(f.name), parsed.colors);
+      const uniq = uniqueHexes(parsed.colors); // 同じ色の繰り返しは数えない
+      if (uniq.length < 2) throw new PaletteParseError(`色が ${uniq.length} 色だけです（2 色以上が必要です）`);
+      if (paletteLimitReached(lib.list().length)) throw new PaletteParseError(PALETTE_LIMIT_MESSAGE);
+      const p = lib.save(parsed.name || defaultPaletteName(f.name), uniq);
       plistSig = '';
       applyPalette(p);
       host.toast(`『${p.name}』を読み込んで当てました（${p.colors.length} 色）`);
@@ -543,11 +551,14 @@ export function createColorPanel(host: ColorHost): ColorPanel {
       </div>
       <ul class="dialog-list cb-files" data-b="list" aria-label="画像の一覧"></ul>
       <p class="cb-empty" data-b="empty">画像を選ぶと、ここに並びます</p>
-      <label class="switch cb-switch">
-        <span class="switch-text">縁をなめらかに</span>
-        <input type="checkbox" role="switch" data-b="smooth" checked />
-        <span class="track" aria-hidden="true"></span>
-      </label>
+      <div class="cb-switch-row">
+        <label class="switch-text" for="cb-smooth">縁をなめらかに</label>
+        <span data-b="smooth-help"></span>
+        <label class="switch cb-switch">
+          <input type="checkbox" role="switch" id="cb-smooth" data-b="smooth" />
+          <span class="track" aria-hidden="true"></span>
+        </label>
+      </div>
       <div class="cb-prog" data-b="prog" hidden>
         <div class="rs-bar"><i data-b="bar"></i></div>
         <p class="rs-prog" data-b="prog-text" aria-live="polite"></p>
@@ -561,6 +572,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     </div>`;
   dlg.setAttribute('aria-labelledby', 'cb-title');
   const $b = <T extends HTMLElement = HTMLElement>(k: string) => dlg.querySelector<T>(`[data-b="${k}"]`)!;
+  $b('smooth-help').replaceWith(makeHelp('縁にだけ、混ざった中間の色が入ります。パレットの色だけにはなりません', '縁をなめらかにの説明', 'cb-help-smooth'));
   let items: BatchItem[] = [];
   let batchState: 'setup' | 'running' | 'done' = 'setup';
   let batchEpoch = 0;
@@ -604,6 +616,11 @@ export function createColorPanel(host: ColorHost): ColorPanel {
           why.className = 'cb-why';
           why.textContent = it.note;
           li.append(why);
+        } else if (it.state === 'done' && it.edges) {
+          const info = document.createElement('span');
+          info.className = 'cb-why cb-info';
+          info.textContent = '縁に中間の色あり';
+          li.append(info);
         }
         return li;
       }),
@@ -738,6 +755,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
         it.outName = batchOutName(it.name);
         it.state = 'done';
         it.note = `${res.image.width}×${res.image.height}`;
+        it.edges = keepEdges;
       } catch (e) {
         if (epoch !== batchEpoch) break;
         it.state = 'fail';
@@ -804,7 +822,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
       b.tabIndex = v === tabbable ? 0 : -1;
       b.disabled = locked;
     }
-    if (document.activeElement !== otherIn) otherIn.value = segV === null && s.colors ? String(s.colors) : '';
+    if (document.activeElement !== otherIn) otherIn.value = otherInputText(s.colors);
     otherIn.disabled = locked;
     const count = $r('count');
     if (locked) count.dataset.tip = LOCK_TIP; else delete count.dataset.tip;

@@ -130,7 +130,10 @@
 .cb-st-skip, .cb-st-fail { color: var(--warn); }
 .cb-why { flex: 1 0 100%; padding-bottom: 5px; font-size: 12px; line-height: 1.4; color: var(--warn); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .cb-empty { margin: 0; font-size: 12.5px; color: var(--muted); text-align: center; padding: 10px 0; }
-.cb-switch { margin-top: 0; }
+.cb-switch-row { display: flex; align-items: center; gap: 6px; }
+.cb-switch-row .switch-text { flex: none; cursor: pointer; }
+.cb-switch { margin: 0 0 0 auto; flex: none; }
+.cb-info { color: var(--muted); }
 .cb-prog { display: flex; flex-direction: column; gap: 6px; }
 .cb-sum { margin: 0; font-size: 13px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .cb-prog .rs-bar { height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }

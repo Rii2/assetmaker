@@ -429,6 +429,13 @@ function paletteIo() {
   check('GPL: # の行・空行・名前つきの行を読む', JSON.stringify(parsePalette(enc('GIMP Palette\nName: テスト\nColumns: 4\n# memo\n\n  0   0   0\tblack\n255 128   0 orange peel\n'), 'a.gpl').colors) === JSON.stringify(['#000000', '#ff8000']));
   check('HEX: # は有っても無くても・3 桁も', JSON.stringify(parsePalette(enc('#FF0000\r\n00ff00\n\nabc\n'), 'p.hex').colors) === JSON.stringify(['#ff0000', '#00ff00', '#aabbcc']));
   check('JSON: 配列だけでも読む・名前はファイル名', (() => { const r = parsePalette(enc('["#fff","#000"]'), 'dir/mine.json'); return r.name === 'mine' && r.colors.join() === '#ffffff,#000000'; })());
+  // UTF-16（BOM つき）の .hex（Windows のメモ帳などが保存する）
+  const u16 = (str: string, le: boolean) => { const b = new Uint8Array(2 + str.length * 2); b[0] = le ? 0xff : 0xfe; b[1] = le ? 0xfe : 0xff; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); b[2 + i * 2 + (le ? 0 : 1)] = c & 255; b[2 + i * 2 + (le ? 1 : 0)] = c >> 8; } return b; };
+  for (const le of [true, false]) {
+    const r = raises(() => parsePalette(u16('#FF0000\r\n#00ff00\r\n', le), 'u.hex'));
+    check(`HEX: UTF-16 ${le ? 'LE' : 'BE'}（BOM つき）も読める`, !(r instanceof Error) && JSON.stringify(parsePalette(u16('#FF0000\r\n#00ff00\r\n', le), 'u.hex').colors) === JSON.stringify(['#ff0000', '#00ff00']), r?.message);
+  }
+  check('GPL: UTF-16 も読める', JSON.stringify(parsePalette(u16('GIMP Palette\n255 0 0 a\n0 0 255 b\n', true), 'a.gpl').colors) === JSON.stringify(['#ff0000', '#0000ff']));
   // ASE の他の色モデル（手で組む）
   const mk = (model: string, vals: number[]) => {
     const nameLen = 2, body = 2 + nameLen * 2 + 4 + vals.length * 4 + 2;
@@ -487,6 +494,13 @@ function library() {
   }
   const s3 = mem(); s3.m.set('assetmaker.palettes', JSON.stringify([{ id: 'ok', name: 'n', colors: ['#fff', '#000'], createdAt: 1 }, 5, { id: 1 }]));
   check('壊れた項目だけ捨てる', createPaletteLibrary(s3).list().length === 1);
+  const s4 = mem(); s4.m.set('assetmaker.palettes', JSON.stringify([
+    { id: 'a', name: '', colors: ['#fff', '#000'], createdAt: 1 },
+    { id: 'a', name: '2 件目', colors: ['#f00', '#0f0'], createdAt: 2 },
+    { id: 'b', name: '   ', colors: ['#f00', '#0f0'], createdAt: 3 },
+  ]));
+  const l4 = createPaletteLibrary(s4).list();
+  check('読み込み: 名前が空の物は「パレット」・同じ id の 2 件目以降は捨てる', l4.length === 2 && l4.every((p) => p.name === 'パレット') && l4.filter((p) => p.id === 'a').length === 1 && l4.find((p) => p.id === 'a')?.colors[0] === '#ffffff', JSON.stringify(l4.map((p) => [p.id, p.name])));
   const full = { getItem: () => null, setItem: () => { throw new Error('quota'); } };
   const msg = raises(() => createPaletteLibrary(full).save('x', ['#000000', '#ffffff']))?.message ?? '';
   check('保存の失敗は日本語の Error', /保存できません/.test(msg), msg);
