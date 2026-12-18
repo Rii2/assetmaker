@@ -3,7 +3,7 @@
 import {
   STORAGE_KEY, UI_DEFAULT, aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, effectiveTool, exportSummary, grayFromRgba, hexRgb,
   installErrorText, isCandidate, loadSettings, mbText, msText, normalizeSettings, opOf, partPngName, progressLine, purposeText, pushLassoPoint,
-  polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
+  installStageText, polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
 } from '../src/parts/ui-model.ts';
 import { PARTS_MAX, type PartInfo } from '../src/parts/types.ts';
 
@@ -122,6 +122,16 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
 
 {
   check('囲みの面積: 一直線は 0・正方形は 100', polyArea([0, 0, 10, 0, 20, 0]) === 0 && polyArea([0, 0, 10, 0, 10, 10, 0, 10]) === 100 && polyArea([1, 1, 2, 2]) === 0);
+}
+
+{
+  const N = '\u00a0';
+  check('取得中: 割合と MB', installStageText('downloading', 0.42, 184_000_000) === `取得中 42%（77${N}/${N}184${N}MB）`, installStageText('downloading', 0.42, 184_000_000));
+  check('割合が無ければ「取得中…」', installStageText('downloading', undefined, 184_000_000) === '取得中…');
+  check('大きさが分からなければ割合だけ', installStageText('downloading', 0.5, 0) === '取得中 50%');
+  check('照合・保存は「確かめています」', installStageText('saving', 1, 1) === '確かめています' && installStageText('verifying', 1, 1) === '確かめています');
+  check('知らない stage は日本語の既定', installStageText('weird_stage', 0.3, 1) === '入れています…' && installStageText('loading', 0, 1) === '入れています…');
+  check('どの出力も英字の語だけにならない', ['downloading', 'loading', 'processing', 'saving', 'done', 'queued', 'running', 'x'].every((k) => !/^[A-Za-z_ ]+$/.test(installStageText(k, 0.5, 1_000_000))));
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`);

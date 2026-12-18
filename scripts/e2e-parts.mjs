@@ -121,9 +121,9 @@ async function fetchPaused(p) {
         await sleep(200);
         j.n++;
         if (j.cancelled) return void (await fulfill(p, 200, jobBody(jid, { state: 'canceled' })));
-        if (mock.install === 'hold') return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: 0.3, stage: '55 / 184 MB' })));
+        if (mock.install === 'hold') return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: 0.3, stage: 'downloading', text: '55 / 184 MB' })));
         if (mock.install === 'fail') return void (await fulfill(p, 200, jobBody(jid, { state: 'error', error: { code: 'checksum_mismatch', message: 'ファイルが壊れています（照合が合いません）' } })));
-        if (j.n < 4) return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: j.n / 4, stage: `${Math.round(184 * j.n / 4)} / 184 MB` })));
+        if (j.n < 4) return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: j.n / 4, stage: 'downloading', text: `${Math.round(184 * j.n / 4)} / 184 MB` })));
         mock.installed = true; mock.seg = 'ok';
         return void (await fulfill(p, 200, jobBody(jid, { state: 'done' })));
       }
@@ -583,7 +583,16 @@ async function main() {
       await click('#parts-models-dialog [data-act="install"]');
       await waitFor(`!!document.querySelector('#parts-models-dialog .pt-m-bar')`, 5000, '進み具合');
       await sleep(900);
-      check('進み具合の棒と「n / 184 MB」', /\d+ \/ 184 MB/.test(await ev(`document.querySelector('#parts-models-dialog .pt-m-ptext').textContent`)));
+      const ptext = await ev(`document.querySelector('#parts-models-dialog .pt-m-ptext').textContent`);
+      check('進み具合の棒と「取得中 n%（n / 184 MB）」', /^取得中 \d+%（\d+\s\/\s184\sMB）$/.test(ptext), ptext);
+      check('進み具合の文字に英字だけの語が出ていない・日本語の文', !/\b(downloading|loading|processing|saving|running|queued)\b/i.test(ptext) && /[぀-ヿ一-鿿]/.test(ptext), ptext);
+      const pbox = await ev(`(() => { const e = document.querySelector('#parts-models-dialog .pt-m-ptext'); const a = document.querySelector('#parts-models-dialog .pt-m-act'); const r = e.getBoundingClientRect(), d = document.querySelector('#parts-models-dialog').getBoundingClientRect(); return { clip: e.scrollWidth > e.clientWidth + 1, out: r.right > d.right || r.left < d.left, lines: Math.round(r.height / parseFloat(getComputedStyle(e).lineHeight || '16')) }; })()`);
+      check('進み具合の文字が切れず、ダイアログからはみ出さず、1 行', !pbox.clip && !pbox.out && pbox.lines <= 1, JSON.stringify(pbox));
+      await setSize(375, 800); await sleep(400);
+      const pbox2 = await ev(`(() => { const e = document.querySelector('#parts-models-dialog .pt-m-ptext'); const r = e.getBoundingClientRect(), d = document.querySelector('#parts-models-dialog').getBoundingClientRect(); const b = document.querySelector('#parts-models-dialog [data-act="cancel"]')?.getBoundingClientRect(); return { clip: e.scrollWidth > e.clientWidth + 1, out: r.right > d.right || r.left < d.left, overlap: !!b && r.left < b.right - 1 && b.left < r.right - 1 && r.top < b.bottom - 1 && b.top < r.bottom - 1 }; })()`);
+      check('375px でも切れ・はみ出し・ボタンとの重なりが無い', !pbox2.clip && !pbox2.out && !pbox2.overlap, JSON.stringify(pbox2));
+      await shot('i4b-installing-375');
+      await setSize(1280, 800); await sleep(300);
       await shot('i4-installing');
       await click('#parts-models-dialog [data-act="cancel"]');
       await waitFor(`!!document.querySelector('#parts-models-dialog [data-act="install"]')`, 8000, '中止後');
@@ -841,7 +850,9 @@ async function main() {
 
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
-  const errs = consoleErrors.filter((e) => !/beforeunload/.test(e) && !((opt.aiOff || opt.mock) && /Failed to load resource|ERR_CONNECTION_REFUSED|ERR_FAILED|beforeunload|127\.0\.0\.1:51(8|9)\d\d/.test(e)));
+  // わざと止まった口（127.0.0.1:5198）へ向けた通信失敗は、どの走らせ方でも除く。ほかの番号・ほかのエラーは数える
+  const deadPort = (e) => /^log: .*(Failed to load resource|ERR_CONNECTION_REFUSED)/.test(e) && /127\.0\.0\.1:5198\//.test(e);
+  const errs = consoleErrors.filter((e) => !/beforeunload/.test(e) && !deadPort(e) && !((opt.aiOff || opt.mock) && /Failed to load resource|ERR_CONNECTION_REFUSED|ERR_FAILED|beforeunload|127\.0\.0\.1:51(8|9)\d\d/.test(e)));
   console.log(`コンソールのエラー: ${errs.length} 件（通信失敗 ${consoleErrors.length - errs.length} 件は除く）`);
   for (const e of errs.slice(0, 10)) console.log('  ' + e);
   if (errs.length) failed++;
