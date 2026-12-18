@@ -1,5 +1,6 @@
 // 文書 worker から AI サーバ（restore API）を呼ぶ口。DOM なし（OffscreenCanvas は worker にもある）。
 // 契約: docs/assetmaker/p2-contract.md §4。画像 → PNG → restore() → PNG → 画素。
+import { CutoutError } from '../cutout/types.ts';
 import { resize } from '../core/resample.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { AiError, isLocalAiUrl, restore, type ServerParams } from '../restore/client.ts';
@@ -41,6 +42,7 @@ export const canvasCodec: AiCodec = {
 /** client.ts の AiError / RangeError などを LayerOpError の code にそろえる。 */
 export function toLayerOpError(e: unknown): LayerOpError {
   if (e instanceof LayerOpError) return e;
+  if (e instanceof CutoutError) return new LayerOpError(e.code, e.message);
   if (e instanceof AiError) {
     switch (e.code) {
       case 'canceled': return new LayerOpError('cancelled', e.message);

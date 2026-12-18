@@ -10,6 +10,8 @@ import type { RGBAImage, VectorShape } from './core/types.ts';
 import { isFlatColor, LAYER_VECTORIZE_OPTIONS, upscalePsd, type UpscaleAi, type VectorizeFn } from './export/psd.ts';
 import { renderCanvas, type Renderer } from './export/render.ts';
 import { baseState, compositePsd, isGroup, layerKey, listLayers, type CompositeImage, type LayerEntry, type LayerState, type PixelOverride } from './export/psd-composite.ts';
+import { createMatteFn } from './cutout/client.ts';
+import type { MatteFn } from './cutout/types.ts';
 import { canvasCodec, createAiFn, enlargeWithAi } from './layers/ai.ts';
 import { runOp as defaultRunOp } from './layers/ops.ts';
 import { buildLayersSvg, type SvgNode } from './layers/svg.ts';
@@ -54,6 +56,8 @@ export interface DocumentDeps {
   runOp?: RunOp;
   /** AI サーバを呼ぶ AiFn を作る。既定は src/layers/ai.ts の createAiFn。試験では偽物を渡す。 */
   ai?: (cfg: AiConfig) => AiFn;
+  /** AI の切り抜き（remove-bg の mode 'ai'）を呼ぶ MatteFn を作る。既定は src/cutout/client.ts の createMatteFn。試験では偽物を渡す。 */
+  matte?: (cfg: AiConfig) => MatteFn;
   /** rev（加工後の画素）の合計の上限（バイト）。既定は REV_BUDGET_BYTES。 */
   revBudgetBytes?: number;
   /** PNG の書き出し。既定は OffscreenCanvas。Node の試験では sharp などを渡す。 */
@@ -193,6 +197,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const vectorize: VectorizeFn = deps.vectorize ?? ((input, w, h, opts) => coreVectorize(input, w, h, opts));
   const runOp: RunOp = deps.runOp ?? defaultRunOp;
   const makeAi = deps.ai ?? ((cfg: AiConfig) => createAiFn(cfg));
+  const makeMatte = deps.matte ?? ((cfg: AiConfig) => createMatteFn(cfg));
   const budget = deps.revBudgetBytes ?? REV_BUDGET_BYTES;
   const encodePng = deps.encodePng ?? defaultEncodePng;
   const maxStaged = deps.maxStagedBytes ?? MAX_STAGED_BYTES;
@@ -309,9 +314,10 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   /** 直前の preview。同じ key・op・元の rev の process はこの結果を使い回す。 */
   let lastPreview: { key: LayerKey; srcRev: number; opJson: string; out: OpOutput } | null = null;
 
-  const opContext = (ai: AiConfig | undefined, signal: AbortSignal | undefined) => ({
+  const opContext = (ai: AiConfig | undefined, signal: AbortSignal | undefined, op?: LayerOp) => ({
     canvas: { width: psd.width, height: psd.height },
     ai: ai ? makeAi(ai) : undefined,
+    matte: ai && op?.id === 'remove-bg' && op.params.mode === 'ai' ? makeMatte(ai) : undefined,
     render: (shapes: unknown, w: number, h: number, scale: number) => render(shapes as VectorShape[], w, h, scale),
     signal,
   });
@@ -448,7 +454,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
         } else add(k);
       }
 
-      const ctx = opContext(req.ai, signal);
+      const ctx = opContext(req.ai, signal, req.op);
       const staged: { key: LayerKey; srcRev: number; out: OpOutput }[] = [];
       let stagedBytes = 0;
       const total = targets.length;
@@ -510,7 +516,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
         const before = px && req.view === 'solo' ? view() : composite().image;
         return { before, after: cloneImg(before), skipped: KIND_REASON[kinds.get(req.key)!] };
       }
-      const ctx = opContext(req.ai, signal);
+      const ctx = opContext(req.ai, signal, req.op);
       let out: OpOutput;
       try {
         out = await runOne(req.key, c.rev, req.op, ctx);

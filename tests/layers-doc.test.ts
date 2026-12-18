@@ -11,7 +11,9 @@ import { vectorize } from '../src/core/pipeline.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 import { renderSharp } from '../src/export/render-node.ts';
 import { compositePsd, listLayers } from '../src/export/psd-composite.ts';
+import { CutoutError, type MatteFn } from '../src/cutout/types.ts';
 import { createAiFn, enlargeWithAi, type AiCodec } from '../src/layers/ai.ts';
+import { runOp as realRunOp } from '../src/layers/ops.ts';
 import { buildLayersSvg } from '../src/layers/svg.ts';
 import { LayerOpError, OP_DEFAULTS, opLabel, type AiFn, type DocReply, type DocRequest, type LayerOp, type OpOutput, type RunOp } from '../src/layers/types.ts';
 import { createDocServer, createDocument, type DocumentDeps } from '../src/psd-doc-worker.ts';
@@ -744,6 +746,66 @@ if (existsSync('tests/fixtures/layers/lea-layers.psd')) {
       await dump('lea-line-after.png', r.composite);
     }
   }
+}
+
+// ---- 17. 背景を除く（AI）: DocumentDeps.matte → ctx.matte（Phase 5）------------------------------------------------
+{
+  const OP_BG_AI: LayerOp = { id: 'remove-bg', params: { ...OP_DEFAULTS['remove-bg'], mode: 'ai', feather: 0 } };
+  const OP_BG_COLOR: LayerOp = { id: 'remove-bg', params: OP_DEFAULTS['remove-bg'] };
+  const AI_CFG = { baseUrl: 'http://127.0.0.1:5181' };
+  const seen: string[] = [];
+  // 左半分だけ残す偽の AI
+  const halfMatte = (cfg: { baseUrl: string }): MatteFn => async (img) => {
+    seen.push(`${cfg.baseUrl}|${img.width}x${img.height}`);
+    const d = new Uint8Array(img.width * img.height);
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width / 2; x++) d[y * img.width + x] = 255;
+    return { mask: { data: d, width: img.width, height: img.height }, info: { engine: 'fake', device: 'cpu', ms: 1 } };
+  };
+  const mkReal = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), mkDeps({ runOp: realRunOp, ...extra }));
+  const d = mkReal({ matte: halfMatte });
+  const o = d.open();
+  const fill = o.layers.find((l) => l.name === '塗り')!;
+  const pv = await d.preview({ key: fill.key, op: OP_BG_AI, view: 'solo', ai: AI_CFG });
+  check('remove-bg ai: preview は ai の設定から matte を作って使う', !pv.skipped && /^AI で切り抜きました（残り 50%）$/.test(pv.note ?? '') && seen.join() === 'http://127.0.0.1:5181|20x20', `${pv.note} ${seen.join()}`);
+  check('remove-bg ai: preview の前後（before は不透明・after は右半分が透明）', pv.before.data[(10 * 40 + 20) * 4 + 3] === 255 && pv.after.data[(10 * 40 + 10) * 4 + 3] === 255 && pv.after.data[(10 * 40 + 20) * 4 + 3] === 0, `${pv.after.data[(10 * 40 + 20) * 4 + 3]}`);
+  seen.length = 0;
+  const pr = await d.process({ keys: [fill.key], op: OP_BG_AI, ai: AI_CFG });
+  check('remove-bg ai: process は done・rev が進む（preview の結果は使い回さない = matte を 1 回呼ぶ）', pr.results[0].status === 'done' && pr.updates.length === 1 && pr.updates[0].chain.join() === '背景を除く（AI）' && seen.length === 0, `${pr.updates[0]?.chain.join()} seen=${seen.length}`);
+  // 色で抜く・ほかの加工では matte を作らない
+  let made = 0;
+  const d2 = mkReal({ matte: () => { made++; return halfMatte(AI_CFG); } });
+  const o2 = d2.open();
+  const f2 = o2.layers.find((l) => l.name === '塗り')!;
+  await d2.process({ keys: [f2.key], op: OP_BG_COLOR, ai: AI_CFG });
+  await d2.process({ keys: [f2.key], op: { id: 'denoise', params: OP_DEFAULTS.denoise }, ai: AI_CFG });
+  check("remove-bg: mode 'color' やほかの加工では matte を作らない", made === 0);
+  // ai の設定が無い → ai_unavailable で全体 error・何も変わらない
+  const d3 = mkReal({ matte: halfMatte });
+  const o3 = d3.open();
+  const e3 = await d3.process({ keys: [o3.layers.find((l) => l.name === '塗り')!.key], op: OP_BG_AI }).then(() => 'ok', (e: LayerOpError) => e.code);
+  check('remove-bg ai: ai の設定が無いと ai_unavailable で全体 error・状態は元のまま', e3 === 'ai_unavailable' && d3.states().every((s) => s.rev === 0), String(e3));
+  const e3p = await d3.preview({ key: o3.layers.find((l) => l.name === '塗り')!.key, op: OP_BG_AI, view: 'solo' }).then(() => 'ok', (e: LayerOpError) => e.code);
+  check('remove-bg ai: preview も ai の設定が無いと ai_unavailable', e3p === 'ai_unavailable');
+  // matte の失敗: ai_unavailable は全体・too_large / engine_failed は 1 枚の failed で続行
+  for (const code of ['ai_unavailable', 'too_large', 'engine_failed']) {
+    let n = 0;
+    const dd = mkReal({ matte: (cfg) => { const ok = halfMatte(cfg); return async (img, sig) => { if (++n === 1) throw new CutoutError(code, `${code} です`); return ok(img, sig); }; } });
+    const oo = dd.open();
+    const keys = oo.layers.filter((l) => l.hasPixels && ['塗り', '影', '光'].includes(l.name)).map((l) => l.key);
+    const rr = await dd.process({ keys, op: OP_BG_AI, ai: AI_CFG }).then((x) => x.results.map((e) => e.status).join(), (e: LayerOpError) => `error:${e.code}`);
+    if (code === 'ai_unavailable') check('remove-bg ai: matte の ai_unavailable は全体 error', rr === 'error:ai_unavailable' && dd.states().every((s) => s.rev === 0), rr);
+    else check(`remove-bg ai: matte の ${code} は 1 枚の failed で続行`, rr === 'failed,done,done', rr);
+  }
+  // サーバ経由: ai_unavailable の code がそのまま返る
+  const out: DocReply[] = [];
+  const sv = createDocServer((m) => { out.push(m); }, mkDeps({ runOp: realRunOp, matte: halfMatte }));
+  sv.handle({ id: 1, type: 'open', bytes: new Uint8Array(makePsd()).buffer as ArrayBuffer });
+  sv.handle({ id: 2, type: 'process', keys: ['1/0'], op: OP_BG_AI });
+  sv.handle({ id: 3, type: 'process', keys: ['1/0'], op: OP_BG_AI, ai: AI_CFG });
+  await sv.idle();
+  const r2 = out.find((m) => m.id === 2 && m.type !== 'progress')!, r3 = out.find((m) => m.id === 3 && m.type !== 'progress')!;
+  check('server: remove-bg ai の ai 設定なしは error ai_unavailable・ありは ok', r2.type === 'error' && r2.code === 'ai_unavailable' && r3.type === 'ok' && r3.op === 'process', `${r2.type} ${r3.type}`);
+  check('opLabel: 背景を除く（AI）', opLabel(OP_BG_AI) === '背景を除く（AI）' && opLabel(OP_BG_COLOR) === '背景を除く');
 }
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
