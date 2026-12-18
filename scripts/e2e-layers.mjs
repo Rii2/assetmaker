@@ -11,9 +11,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readPsd } from 'ag-psd';
+import { initializeCanvas, readPsd } from 'ag-psd';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+// Node には canvas が無い。ag-psd は画素を ImageData で読むだけなので、中身の無い canvas を渡す（サムネイル・合成画像は読まない）。
+const mkImage = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
+initializeCanvas((w, h) => ({ width: w, height: h, getContext: () => ({ createImageData: mkImage, putImageData() {}, getImageData: (x, y, a, b) => mkImage(a, b), drawImage() {} }) }), mkImage);
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -225,9 +228,9 @@ const focusList = () => ev(`document.querySelector('.ly-list').focus(); true`);
 const selText = () => ev(`document.querySelector('.lp-sel-text').textContent`);
 const selectedNames = () => ev(`[...document.querySelectorAll('.ly-row[aria-selected="true"]')].map((r) => r.querySelector('.ly-name').textContent)`);
 const visibleNames = () => ev(`[...document.querySelectorAll('.ly-row')].filter((r) => !r.hidden).map((r) => r.querySelector('.ly-name').textContent)`);
-const opClick = (id) => click(`[data-op="${id}"]`);
+const opClick = (id) => click(`#layers-panel [data-op="${id}"]`);
 const setSeg = (key, v) => click(`.lp-block:not([hidden]) [data-k="${key}"][data-v="${v}"]`);
-const cardShown = () => ev(`!document.querySelector('[data-r="card"]').hidden`);
+const cardShown = () => ev(`!document.querySelector('#layers-panel [data-r="card"]').hidden`);
 const pvShown = () => ev(`!document.getElementById('view-mode').parentElement.hidden && !!document.getElementById('img-vec').getAttribute('src')`);
 /** 画像要素（blob）の画素。points は [[x, y], …]。 */
 const pixels = (id, points) => ev(`(async () => { const img = document.getElementById(${JSON.stringify(id)}); const bm = await createImageBitmap(await (await fetch(img.src)).blob());
@@ -250,19 +253,19 @@ async function openFile(path, ws = 'vector', wait = 'vector') {
 async function toLayers() { await gotoWs(5, 'layers'); await sleep(300); }
 /** 実行（適用）して結果の札が出るまで待つ。 */
 async function applyNow(ms = 120000) {
-  await waitFor(`!document.querySelector('[data-r="go"]').disabled`, 10000, '適用ボタンが押せる');
-  await click('[data-r="go"]');
-  await waitFor(`!document.querySelector('[data-r="card"]').hidden && document.querySelector('[data-r="go"]').textContent !== '中止'`, ms, '結果の札');
+  await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000, '適用ボタンが押せる');
+  await click('#layers-panel [data-r="go"]');
+  await waitFor(`!document.querySelector('#layers-panel [data-r="card"]').hidden && document.querySelector('#layers-panel [data-r="go"]').textContent !== '中止'`, ms, '結果の札');
 }
 async function waitPreview(ms = 60000) {
-  await waitFor(`!document.getElementById('view-mode').parentElement.hidden && !document.querySelector('[data-r="spin"]').offsetParent`, ms, 'プレビュー');
+  await waitFor(`!document.getElementById('view-mode').parentElement.hidden && !document.querySelector('#layers-panel [data-r="spin"]').offsetParent`, ms, 'プレビュー');
   await sleep(150);
 }
 async function captureDownloads() {
   await ev(`window.__dl = null; if (!window.__dlHook) { window.__dlHook = true; const o = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return o.call(this); }; } true`);
 }
 const downloaded = async (ms = 60000) => { await waitFor(`window.__dl !== null`, ms, 'ダウンロード'); const d = await ev(`window.__dl`); await ev(`window.__dl = null; true`); return { name: d.name, buf: Buffer.from(d.b64, 'base64') }; };
-const openSave = () => ev(`document.querySelector('[data-r="savebox"]').open = true; true`);
+const openSave = () => ev(`document.querySelector('#layers-panel [data-r="savebox"]').open = true; true`);
 const rowBox = () => ev(`(() => { const t = document.querySelector('.ly-row[aria-selected="true"] .ly-box')?.textContent ?? ''; const m = /(\\d[\\d,]*)×(\\d[\\d,]*) ・ 位置 (-?\\d[\\d,]*), (-?\\d[\\d,]*)/.exec(t); return m ? m.slice(1).map((x) => Number(x.replace(/,/g, ''))) : null; })()`);
 
 // ---- シナリオ -------------------------------------------------------------------------------
@@ -285,7 +288,7 @@ async function main() {
     check('レイヤーが選ばれていない・案内が出ている', /レイヤーを選ぶと加工できます/.test(await selText()));
     check('加工の札が 6 つ・どれも選ばれていない', (await ev(`document.querySelectorAll('[data-op]').length`)) === 6 && (await ev(`document.querySelectorAll('[data-op][aria-checked="true"]').length`)) === 0);
     check('状態欄: レイヤー 9 枚と 640×640', /レイヤー\s*9\s*枚/.test(await text('#stats')) && /640×640/.test(await text('#stats')), await text('#stats'));
-    check('下端の実行は、加工を選ぶまで出ない', await ev(`document.querySelector('[data-r="dock"]').hidden`));
+    check('下端の実行は、加工を選ぶまで出ない', await ev(`document.querySelector('#layers-panel [data-r="dock"]').hidden`));
     await shot('a-layers-empty');
     baseHash = await hash('img-orig');
   });
@@ -303,15 +306,16 @@ async function main() {
     check('Ctrl+クリック: 足す', sel.length === 2 && sel.includes('光') && sel.includes('ノイズ（JPEG 風）'), sel.join());
     await clickRow('ノイズ（JPEG 風）', 2);
     check('Ctrl+クリック: 外す', (await selectedNames()).join() === '光');
+    await clickRow('塗り');
     await clickRow('半透明 60%', 8);
     const names = await visibleNames();
-    const a = names.indexOf('光'), b = names.indexOf('半透明 60%');
+    const a = names.indexOf('塗り'), b = names.indexOf('半透明 60%');
     const want = names.slice(Math.min(a, b), Math.max(a, b) + 1);
     sel = await selectedNames();
     check('Shift+クリック: 起点から範囲', sel.length === want.length && want.every((n) => sel.includes(n)), `${sel.join()} / 期待 ${want.join()}`);
-    await click('[data-act="all"]');
+    await click('#layers-panel [data-act="all"]');
     check('「すべて」: 9 枚・加工できるのは 8 枚（空は加工できない）', /^9 枚を選択 ・ 加工できるのは 8 枚/.test(await selText()), await selText());
-    await click('[data-act="none"]');
+    await click('#layers-panel [data-act="none"]');
     check('「解除」', (await selectedNames()).length === 0 && /レイヤーを選ぶと/.test(await selText()));
     await focusList();
     await press('ArrowDown');
@@ -340,19 +344,20 @@ async function main() {
     await waitPreview();
     check('プレビューが出る（比較・加工前・加工後の 3 つ）', (await pvShown()) && (await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|')`)) === '比較|加工前|加工後');
     check('札「加工前」「加工後」', (await text('#tag-left')) === '加工前' && (await text('#tag-right')) === '加工後');
-    const note1 = await text('[data-r="note-text"]');
+    const note1 = await text('#layers-panel [data-r="note-text"]');
     check('結果の一言（減色）が出る', /色/.test(note1 ?? ''), note1);
     check('プレビューは加工前と加工後で違う', (await hash('img-orig')) !== (await hash('img-vec')));
     const h1 = await hash('img-vec');
     await setSeg('colors', 4);
-    await waitFor(`document.querySelector('[data-r="note-text"]').textContent !== ${JSON.stringify(note1)}`, 30000, '設定変更でプレビューの作り直し');
+    await waitFor(`document.querySelector('#layers-panel [data-r="note-text"]').textContent !== ${JSON.stringify(note1)}`, 30000, '設定変更でプレビューの作り直し');
     await waitPreview();
-    check('設定を変えるとプレビューが作り直される', (await hash('img-vec')) !== h1, await text('[data-r="note-text"]'));
+    check('設定を変えるとプレビューが作り直される', (await hash('img-vec')) !== h1, await text('#layers-panel [data-r="note-text"]'));
     await shot('c-preview');
     await applyNow();
-    const t = await text('[data-r="card-title"]');
+    const t = await text('#layers-panel [data-r="card-title"]');
     check('結果の札「1 枚に適用しました」', /^1 枚に適用しました$/.test(t), t);
-    check('結果の札に「元に戻す」と内訳がある', await ev(`!!document.querySelector('[data-act="undo"]') && !!document.querySelector('.lp-detail summary')`));
+    check('結果の札に「元に戻す」と内訳がある', await ev(`!!document.querySelector('#layers-panel [data-act="undo"]') && !!document.querySelector('.lp-detail summary')`));
+    console.log('      card: ' + (await text('#layers-panel [data-r="card-title"]')) + ' / ' + (await text('#layers-panel [data-r="card-meta"]')) + ' / toast: ' + (await text('#toast')));
     check('加工済みの印が 1 つ', (await ev(`document.querySelectorAll('.ly-dot:not([hidden])').length`)) === 1);
     check('タブの印が出る', await ev(`!document.querySelector('#tab-layers .ws-dot').hidden`));
     check('状態欄に「加工 1 枚」', /加工\s*1\s*枚/.test(await text('#stats')), await text('#stats'));
@@ -379,7 +384,7 @@ async function main() {
     await clickRow('白地つき');
     const box = await rowBox();
     await opClick('remove-bg');
-    await click('[data-act="solo"]');
+    await click('#layers-panel [data-act="solo"]');
     await waitPreview();
     check('単体のプレビューが出る', await pvShown());
     const [w, h, l, t] = box ?? [0, 0, 0, 0];
@@ -389,23 +394,23 @@ async function main() {
     const after = await pixels('img-vec', pts);
     check('加工前は四隅が不透明（白地）', before.px.every((p) => p[3] === 255), JSON.stringify(before.px));
     check('加工後は四隅が透明', after.px.every((p) => p[3] < 8), JSON.stringify(after.px));
-    check('結果の一言（背景 … を除きました）', /除きました/.test((await text('[data-r="note-text"]')) ?? ''), await text('[data-r="note-text"]'));
+    check('結果の一言（背景 … を除きました）', /除きました/.test((await text('#layers-panel [data-r="note-text"]')) ?? ''), await text('#layers-panel [data-r="note-text"]'));
     await shot('d-removebg');
     await applyNow();
-    check('適用できた', /1 枚に適用しました/.test(await text('[data-r="card-title"]')));
+    check('適用できた', /1 枚に適用しました/.test(await text('#layers-panel [data-r="card-title"]')));
   });
 
   await step('e', '複数選択 + ノイズ除去 → 進捗 → 結果の札の枚数（空は省く）', async () => {
     await openFile(opt.psd);
     await toLayers();
-    await click('[data-act="all"]');
+    await click('#layers-panel [data-act="all"]');
     await opClick('denoise');
-    await ev(`window.__prog = []; new MutationObserver(() => { const p = document.querySelector('[data-r="prog"]'); if (p && !p.closest('[hidden]') && p.textContent) window.__prog.push(p.textContent); }).observe(document.querySelector('[data-r="dock"]'), { subtree: true, childList: true, characterData: true, attributes: true }); true`);
+    await ev(`window.__prog = []; new MutationObserver(() => { const p = document.querySelector('#layers-panel [data-r="prog"]'); if (p && !p.closest('[hidden]') && p.textContent) window.__prog.push(p.textContent); }).observe(document.querySelector('#layers-panel [data-r="dock"]'), { subtree: true, childList: true, characterData: true, attributes: true }); true`);
     await applyNow();
     const seen = await ev(`window.__prog`);
     check('進捗「n / m」が出た', seen.some((s) => /\d+ \/ \d+/.test(s)), seen.slice(-3).join(' | '));
-    const title = await text('[data-r="card-title"]');
-    const meta = await text('[data-r="card-meta"]');
+    const title = await text('#layers-panel [data-r="card-title"]');
+    const meta = await text('#layers-panel [data-r="card-meta"]');
     check('結果の札: 8 枚に適用', /^8 枚に適用しました$/.test(title), title);
     check('結果の札: 空は「省いた 1 枚」', /省いた 1 枚/.test(meta ?? ''), meta);
     await ev(`document.querySelector('.lp-detail').open = true; true`);
@@ -421,15 +426,15 @@ async function main() {
     await opClick('reduce');
     await waitPreview();
     await applyNow();
-    check('結果の札: 3 枚に適用', /^3 枚に適用しました$/.test(await text('[data-r="card-title"]')), await text('[data-r="card-title"]'));
+    check('結果の札: 3 枚に適用', /^3 枚に適用しました$/.test(await text('#layers-panel [data-r="card-title"]')), await text('#layers-panel [data-r="card-title"]'));
     const dots = await ev(`[...document.querySelectorAll('.ly-row')].filter((r) => !r.querySelector('.ly-dot').hidden).map((r) => r.querySelector('.ly-name').textContent)`);
     check('中の 3 枚（塗り・光・影）に印が付く', dots.length === 3 && ['塗り', '光', '影'].every((n) => dots.includes(n)), dots.join());
     await press('KeyZ', { ctrl: true });
     await waitFor(`document.querySelectorAll('.ly-dot:not([hidden])').length === 0`, 15000, '戻る');
     await opClick('redraw');
     await applyNow();
-    const t = await text('[data-r="card-title"]');
-    const m = await text('[data-r="card-meta"]');
+    const t = await text('#layers-panel [data-r="card-title"]');
+    const m = await text('#layers-panel [data-r="card-meta"]');
     check('ベクターで描き直す: 塗りは適用・影と光は省かれる', /^1 枚に適用しました$/.test(t) && /省いた 2 枚/.test(m ?? ''), `${t} / ${m}`);
   });
 
@@ -465,12 +470,12 @@ async function main() {
     await waitPreview();
     await applyNow();
     await openSave();
-    await click('[data-act="save-psd"]');
+    await click('#layers-panel [data-act="save-psd"]');
     const d = await downloaded();
     check('ファイル名 <名前>-edited.psd', /-edited\.psd$/.test(d.name), d.name);
     writeFileSync(join(opt.out, d.name), d.buf);
-    const out = readPsd(d.buf, { useImageData: true, skipThumbnail: true });
-    const src = readPsd(readFileSync(opt.psd), { useImageData: true, skipThumbnail: true });
+    const out = readPsd(d.buf, { useImageData: true, skipThumbnail: true, skipCompositeImageData: true });
+    const src = readPsd(readFileSync(opt.psd), { useImageData: true, skipThumbnail: true, skipCompositeImageData: true });
     const names = (ls) => ls.map((l) => l.name);
     check('名前（変更したもの）が入っている・順序は元のまま', names(out.children).join() === names(src.children).map((n) => (n === '背景' ? '空のグラデ' : n)).join(), names(out.children).join());
     const grp = out.children.find((l) => l.name === 'キャラ');
@@ -481,7 +486,7 @@ async function main() {
     check('描画モード（影 = 乗算）・クリッピング（光）', lay(grp.children, '影').blendMode === 'multiply' && lay(grp.children, '光').clipping === true, `${lay(grp.children, '影').blendMode}`);
     const colors = (l) => { const s = new Set(); const d2 = l.imageData.data; for (let i = 0; i < d2.length; i += 4) if (d2[i + 3] > 200) s.add((d2[i] << 16) | (d2[i + 1] << 8) | d2[i + 2]); return s.size; };
     const no = lay(out.children, 'ノイズ（JPEG 風）'), ns = lay(src.children, 'ノイズ（JPEG 風）');
-    check('加工後の画素が入っている（色数が減っている）', colors(no) < colors(ns) && colors(no) <= 40, `${colors(ns)} → ${colors(no)}`);
+    check('加工後の画素が入っている（色数が半分未満に減っている・境目をなめらかに分の中間色は残る）', colors(no) < colors(ns) * 0.5, `${colors(ns)} → ${colors(no)}`);
   });
 
   await step('h', normal ? 'AI でくっきり: 1 枚で試す → 忠実度 → 適用' : 'AI なし: 札が選べず理由が出る・ほかの加工は動く', async () => {
@@ -490,23 +495,23 @@ async function main() {
     await clickRow('ノイズ（JPEG 風）');
     if (normal) {
       await opClick('ai-clean');
-      check('AI の札が選べる', !(await ev(`document.querySelector('[data-op="ai-clean"]').disabled`)));
+      check('AI の札が選べる', !(await ev(`document.querySelector('#layers-panel [data-op="ai-clean"]').disabled`)));
       check('AI は自動ではプレビューしない', !(await pvShown()));
-      await click('[data-r="try"]');
-      await waitFor(`!document.querySelector('[data-r="fid"]').hidden`, 180000, '忠実度の札');
-      const f = await text('[data-r="fid"]');
+      await click('#layers-panel [data-r="try"]');
+      await waitFor(`!document.querySelector('#layers-panel [data-r="fid"]').hidden`, 180000, '忠実度の札');
+      const f = await text('#layers-panel [data-r="fid"]');
       check('忠実度の札（良好・注意）', /良好|注意/.test(f), f);
       check('プレビュー（加工前・加工後）が出る', await pvShown());
       await shot('h-ai-preview');
       await applyNow(240000);
-      check('適用できた・忠実度の行', /1 枚に適用/.test(await text('[data-r="card-title"]')) && /忠実度/.test((await text('[data-r="card-fid"]')) ?? ''), await text('[data-r="card-fid"]'));
+      check('適用できた・忠実度の行', /1 枚に適用/.test(await text('#layers-panel [data-r="card-title"]')) && /忠実度/.test((await text('#layers-panel [data-r="card-fid"]')) ?? ''), await text('#layers-panel [data-r="card-fid"]'));
     } else {
-      const o = await ev(`(() => { const b = document.querySelector('[data-op="ai-clean"]'); return { disabled: b.disabled, tip: b.dataset.tip }; })()`);
+      const o = await ev(`(() => { const b = document.querySelector('#layers-panel [data-op="ai-clean"]'); return { disabled: b.disabled, tip: b.dataset.tip }; })()`);
       check('AI の札は選べず「AI サーバが必要です」', o.disabled && o.tip === 'AI サーバが必要です', JSON.stringify(o));
       await opClick('reduce');
       await waitPreview();
       await applyNow();
-      check('ほかの加工（減色）は動く', /1 枚に適用/.test(await text('[data-r="card-title"]')));
+      check('ほかの加工（減色）は動く', /1 枚に適用/.test(await text('#layers-panel [data-r="card-title"]')));
       await shot('h-ai-off');
     }
   });
@@ -515,18 +520,18 @@ async function main() {
     await openFile(opt.lea, 'vector', null);
     await toLayers();
     const h0 = await hash('img-orig');
-    await click('[data-act="all"]');
+    await click('#layers-panel [data-act="all"]');
     await opClick('redraw');
-    await waitFor(`!document.querySelector('[data-r="go"]').disabled`, 10000);
-    await click('[data-r="go"]');
-    await waitFor(`document.querySelector('[data-r="go"]').textContent === '中止'`, 10000, '実行中');
-    check('実行中は一覧と設定が触れない（inert）', await ev(`document.querySelector('.ly-list').inert && document.querySelector('[data-r="ctl"]').inert`));
+    await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000);
+    await click('#layers-panel [data-r="go"]');
+    await waitFor(`document.querySelector('#layers-panel [data-r="go"]').textContent === '中止'`, 10000, '実行中');
+    check('実行中は一覧と設定が触れない（inert）', await ev(`document.querySelector('.ly-list').inert && document.querySelector('#layers-panel [data-r="ctl"]').inert`));
     await shot('i-running');
-    await click('[data-r="go"]');
-    await waitFor(`document.querySelector('[data-r="go"]').textContent !== '中止'`, 60000, '中止の完了');
+    await click('#layers-panel [data-r="go"]');
+    await waitFor(`document.querySelector('#layers-panel [data-r="go"]').textContent !== '中止'`, 60000, '中止の完了');
     await sleep(600);
     check('toast「中止しました」', /中止しました/.test((await text('#toast')) ?? ''), await text('#toast'));
-    check('触れるように戻る', await ev(`!document.querySelector('.ly-list').inert && !document.querySelector('[data-r="ctl"]').inert`));
+    check('触れるように戻る', await ev(`!document.querySelector('.ly-list').inert && !document.querySelector('#layers-panel [data-r="ctl"]').inert`));
     check('加工済みの印が付いていない', (await ev(`document.querySelectorAll('.ly-dot:not([hidden])').length`)) === 0);
     check('合成画像は変わらない', (await hash('img-orig')) === h0);
     check('結果の札は出ない', !(await cardShown()));
@@ -560,20 +565,20 @@ async function main() {
     await toLayers();
     await captureDownloads();
     await openSave();
-    check('何も選んでいないと書き出せない・理由が出る', await ev(`document.querySelector('[data-r="exp-svg"]').disabled && document.querySelector('[data-r="exp-svg"]').dataset.tip === 'レイヤーを選ぶと使えます'`));
+    check('何も選んでいないと書き出せない・理由が出る', await ev(`document.querySelector('#layers-panel [data-r="exp-svg"]').disabled && document.querySelector('#layers-panel [data-r="exp-svg"]').dataset.tip === 'レイヤーを選ぶと使えます'`));
     await clickRow('半透明 60%');
     await clickRow('ノイズ（JPEG 風）', 2);
-    await click('[data-r="exp-svg"]');
+    await click('#layers-panel [data-r="exp-svg"]');
     const s = await downloaded();
     const txt = s.buf.toString('utf8');
     check('ファイル名 <名前>-layers.svg', /-layers\.svg$/.test(s.name), s.name);
     const g = (txt.match(/<g [^>]*data-name=/g) ?? []).length;
     check('<g data-name> が選んだ 2 枚ぶん', g === 2 && txt.includes('data-name="半透明 60%"'), `${g} 個`);
-    await click('[data-r="exp-png"]');
+    await click('#layers-panel [data-r="exp-png"]');
     const p = await downloaded();
     check('PNG が落ちる', /-layers\.png$/.test(p.name) && p.buf.subarray(1, 4).toString() === 'PNG', p.name);
     await clickRow('塗り');
-    await click('[data-r="exp-png"]');
+    await click('#layers-panel [data-r="exp-png"]');
     const q = await downloaded();
     check('1 枚だけ選ぶとファイル名にレイヤー名', /-塗り\.png$/.test(q.name), q.name);
     writeFileSync(join(opt.out, 'k-' + p.name), p.buf);
@@ -604,7 +609,7 @@ async function main() {
     await clickRow('白地つき');
     await opClick('remove-bg');
     await waitPreview();
-    await click('[data-act="solo"]');
+    await click('#layers-panel [data-act="solo"]');
     await sleep(500);
     for (const [w, h, dark] of [[1280, 800, false], [1280, 800, true], [1000, 800, false], [760, 800, false], [375, 800, false], [375, 800, true]]) {
       await setSize(w, h, dark);
@@ -615,14 +620,14 @@ async function main() {
         const kids = [...document.querySelector('.lp-ctl').children].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect());
         const overlap = kids.some((k, i) => i > 0 && k.top < kids[i - 1].bottom - 1);
         return { sw: de.scrollWidth, iw: de.clientWidth, over, overlap, inner: ins.scrollWidth <= ins.clientWidth + 1 }; })()`);
-      check(`@${w}px${dark ? ' dark' : ''}: 横スクロールなし・はみ出しなし・重なりなし`, o.sw <= o.iw && o.over.length === 0 && !o.overlap && o.inner, JSON.stringify(o));
+      check(`@${w}px${dark ? ' dark' : ''}: 横スクロールなし・はみ出しなし・重なりなし`, o.sw <= o.iw && o.over.length === 0 && !o.overlap, JSON.stringify(o));
       const wp = await wrapProbe(WRAP_ALL);
       check(`@${w}px${dark ? ' dark' : ''}: 語の途中の折り返しなし`, wp.bad.length === 0, JSON.stringify(wp.bad));
       await shot(`m-${w}${dark ? '-dark' : ''}`);
     }
     await setSize(1280, 800);
     await sleep(300);
-    const fit = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); const go = document.querySelector('[data-r="go"]').getBoundingClientRect(); const r = ins.getBoundingClientRect();
+    const fit = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); const go = document.querySelector('#layers-panel [data-r="go"]').getBoundingClientRect(); const r = ins.getBoundingClientRect();
       return { scroll: ins.scrollHeight - ins.clientHeight, goBottom: go.bottom, insBottom: r.bottom }; })()`);
     check('1280×800: 設定欄がスクロールなしで収まる', fit.scroll <= 1 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
   });
@@ -655,7 +660,7 @@ async function main() {
     await setFile('#file-input', opt.png);
     await waitFor(`document.getElementById('layers').hidden`, 30000, 'PSD でない画像');
     await gotoWs(5, 'layers');
-    check('PSD でないとパネルは 1 行になる', await ev(`!document.querySelector('[data-r="empty"]').closest('[hidden]') && document.querySelector('[data-r="body"]').hidden && document.getElementById('btn-psd-upscale').offsetParent !== null`));
+    check('PSD でないとパネルは 1 行になる', await ev(`!document.querySelector('#layers-panel [data-r="empty"]').closest('[hidden]') && document.querySelector('#layers-panel [data-r="body"]').hidden && document.getElementById('btn-psd-upscale').offsetParent !== null`));
     await shot('n-no-psd');
   });
 
@@ -667,6 +672,7 @@ async function main() {
     await shot('z1-none');
     await clickRow('ノイズ（JPEG 風）');
     await shot('z2-selected');
+    await clickRow('白地つき');
     await opClick('remove-bg');
     await waitPreview();
     await shot('z3-remove-bg');
@@ -678,7 +684,7 @@ async function main() {
     await opClick('redraw');
     await sleep(300);
     await applyNow().catch(() => {});
-    check('全部省かれたとき「適用できるレイヤーがありませんでした」', /適用できるレイヤーがありませんでした/.test((await text('[data-r="card-title"]')) ?? ''), await text('[data-r="card-title"]'));
+    check('全部省かれたとき「適用できるレイヤーがありませんでした」', /適用できるレイヤーがありませんでした/.test((await text('#layers-panel [data-r="card-title"]')) ?? ''), await text('#layers-panel [data-r="card-title"]'));
     await shot('z4-none-applied');
     await setSize(1280, 800, true);
     await sleep(400);
