@@ -53,7 +53,10 @@
   color: var(--muted); background: var(--surface-2); white-space: nowrap;
 }
 .ly-row.is-selected .ly-kind { background: var(--surface); }
-.ly-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 0 0 0 4px; }
+.ly-tpos { position: relative; flex: none; display: inline-flex; }
+/* 加工済みの印: サムネイルの右上の角に重ねる（行の幅は使わない）。縁取りは行の地色に合わせる */
+.ly-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; box-sizing: content-box; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--surface); pointer-events: none; }
+.ly-row.is-selected .ly-dot { border-color: var(--accent-soft); }
 .ly-main .ly-del { color: var(--muted); }
 .ly-main .ly-del:hover { color: var(--danger); }
 .ly-row.is-hidden .ly-thumb, .ly-row.is-hidden .ly-name { opacity: .45; }

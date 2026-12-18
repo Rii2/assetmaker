@@ -467,10 +467,9 @@ export function createLayersUI(host: LayersHost): LayersUI {
         <div class="ly-main" style="padding-left:${Math.min(info.depth, 8) * 14 + 4}px">
           <button type="button" class="ly-tw" tabindex="-1" aria-label="開閉" ${info.isGroup ? '' : 'disabled'}>${info.isGroup ? ICON.chev : ''}</button>
           <button type="button" class="ly-eye" tabindex="-1"></button>
-          <span class="ly-thumb"></span>
+          <span class="ly-tpos"><span class="ly-thumb"></span><i class="ly-dot" hidden></i></span>
           <span class="ly-name"></span>
           ${tag ? `<span class="ly-kind">${tag}</span>` : ''}
-          <i class="ly-dot" hidden></i>
           <button type="button" class="ly-del" tabindex="-1" title="このレイヤーを消去" aria-label="消去">${ICON.trash}</button>
         </div>
         <div class="ly-detail" hidden>

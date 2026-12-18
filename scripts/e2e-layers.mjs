@@ -711,7 +711,10 @@ async function main() {
     check('複数選択: 横ずれなし', (await hshift()).length === 0);
     await opClick('reduce');
     await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000);
+    const nameW = () => ev(`[...document.querySelectorAll('.ly-row')].map((r) => r.querySelector('.ly-name').offsetWidth)`);
+    const w0 = await nameW();
     await applyNow();
+    check('印が付いても名前の欄の幅が変わらない（付く前と同じ px）', JSON.stringify(w0) === JSON.stringify(await nameW()), JSON.stringify([w0, await nameW()]));
     check('結果の札: 横ずれなし', (await hshift()).length === 0);
     // 結果の札を 1 行低く: 見出し行 + 概要行（内訳の開閉と同じ行）
     const ch = await ev(`(() => { const c = document.querySelector('#layers-panel [data-r="card"]'); const rows = [...c.children].filter((e) => e.getClientRects().length); const sm = c.querySelector('summary'); return { rows: rows.length, h: Math.round(c.getBoundingClientRect().height), sumH: Math.round(sm.getBoundingClientRect().height), sumText: sm.textContent.replace(/\\s+/g, ' ') }; })()`);
@@ -727,9 +730,10 @@ async function main() {
     check('保存欄を開いた状態: 横ずれなし', (await hshift()).length === 0);
     await shot('p-save-open');
     await shot('p-result-card');
-    // 加工済みの印: 幅 14px 以内・名前は title に全文
-    const dot = await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => !r.querySelector('.ly-dot').hidden); const d = r.querySelector('.ly-dot'); const cs = getComputedStyle(d); const n = r.querySelector('.ly-name'); return { w: d.offsetWidth + parseFloat(cs.marginLeft) + parseFloat(cs.marginRight) + 4, title: n.title === n.textContent && n.title.length > 0 }; })()`);
-    check('加工済みの印が占める幅は 14px 以内・名前の title に全文', dot.w <= 14 && dot.title, JSON.stringify(dot));
+    // 加工済みの印はサムネイルの右上の角に重なる（行の幅を使わない・札と重ならない）
+    const dot = await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => !r.querySelector('.ly-dot').hidden); const d = r.querySelector('.ly-dot').getBoundingClientRect(); const t = r.querySelector('.ly-thumb').getBoundingClientRect(); const n = r.querySelector('.ly-name'); const k = r.querySelector('.ly-kind')?.getBoundingClientRect();
+      return { dx: Math.round(d.right - t.right), dy: Math.round(t.top - d.top), title: n.title === n.textContent && n.title.length > 0, label: r.querySelector('.ly-dot').getAttribute('aria-label'), kindOverlap: !!k && d.right > k.left && d.left < k.right }; })()`);
+    check('印はサムネイルの右上の角（3px はみ出す）・読み上げ名あり・名前の title に全文', Math.abs(dot.dx - 3) <= 1 && Math.abs(dot.dy - 3) <= 1 && dot.title && dot.label === '加工済み' && !dot.kindOverlap, JSON.stringify(dot));
   });
 
   await step('z', '状態の見た目（何も選ばない・選んだだけ・加工を選ぶ・全部省かれた・ダーク）', async () => {
@@ -757,6 +761,32 @@ async function main() {
     await setSize(1280, 800, true);
     await sleep(400);
     await shot('z4-none-applied-dark');
+    await setSize(1280, 800, false);
+  });
+
+  await step('q', '26 枚（lea-layers.psd）全部に加工 → 名前が切れていない行が 26 行中 26 行', async () => {
+    await openFile(opt.lea, 'layers', null);
+    await sleep(800);
+    await click('#layers-panel [data-act="all"]');
+    await opClick('reduce');
+    await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000);
+    await applyNow(240000);
+    await sleep(500);
+    const r = await ev(`(() => { const rows = [...document.querySelectorAll('.ly-row')].filter((r) => !r.hidden); return { n: rows.length, ok: rows.filter((r) => { const n = r.querySelector('.ly-name'); return n.scrollWidth <= n.clientWidth; }).length, dots: rows.filter((r) => !r.querySelector('.ly-dot').hidden).length }; })()`);
+    check('名前が切れていない行が 26 行中 26 行（幅 1280）', r.n === 26 && r.ok === 26, JSON.stringify(r));
+    // 印の拡大画像（ライト・ダーク × 通常・選択中）
+    await ev(`document.querySelector('.ly-list').scrollTop = 0; true`);
+    await click('#layers-panel [data-act="none"]');
+    await clickRow(await ev(`[...document.querySelectorAll('.ly-row')].filter((r) => !r.hidden)[3].querySelector('.ly-name').textContent`));
+    for (const dark of [false, true]) {
+      await setSize(1280, 800, dark);
+      await sleep(400);
+      const clip = await ev(`(() => { const l = document.querySelector('.ly-list').getBoundingClientRect(); return { x: l.left, y: l.top, width: l.width, height: 140, scale: 3 }; })()`);
+      const rr = await send('Page.captureScreenshot', { format: 'png', clip });
+      const p = join(opt.out, `q-dots-${dark ? 'dark' : 'light'}.png`);
+      writeFileSync(p, Buffer.from(rr.data, 'base64'));
+      console.log(`      [shot] ${p}`);
+    }
     await setSize(1280, 800, false);
   });
 
