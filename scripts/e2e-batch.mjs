@@ -220,15 +220,15 @@ const toastText = () => ev(`document.getElementById('toast').hidden ? '' : docum
 const rowCount = () => count(`${B} tbody tr`);
 const rowStatuses = () => ev(`[...document.querySelectorAll('${B} tbody tr')].map((r) => r.dataset.status)`);
 const rowNames = () => ev(`[...document.querySelectorAll('${B} tbody tr .c-name')].map((r) => r.title)`);
-const goText = () => ev(`document.querySelector('${P} [data-act="go"]').textContent`);
-const goDisabled = () => ev(`document.querySelector('${P} [data-act="go"]').disabled`);
-const goTip = () => ev(`document.querySelector('${P} [data-act="go"]').dataset.tip ?? ''`);
-const summaryLine = () => ev(`document.querySelector('${B} [data-b="sum"]').textContent`);
-const finished = `!document.querySelector('${B} [data-b="foot-done"]').hidden && document.querySelector('${B} [data-b="foot-run"]').hidden`;
-const running = `!document.querySelector('${B} [data-b="foot-run"]').hidden`;
+const goText = () => ev(`document.querySelector('${P} [data-bta="go"]').textContent`);
+const goDisabled = () => ev(`document.querySelector('${P} [data-bta="go"]').disabled`);
+const goTip = () => ev(`document.querySelector('${P} [data-bta="go"]').dataset.tip ?? ''`);
+const summaryLine = () => ev(`document.querySelector('${B} [data-bt="sum"]').textContent`);
+const finished = `!document.querySelector('${B} [data-bt="foot-done"]').hidden && document.querySelector('${B} [data-bt="foot-run"]').hidden`;
+const running = `!document.querySelector('${B} [data-bt="foot-run"]').hidden`;
 async function addFiles(...paths) {
   const n0 = await rowCount();
-  await setFile(`${B} [data-b="in-files"]`, ...paths);
+  await setFile(`${B} [data-bt="in-files"]`, ...paths);
   await sleep(300);
   return (await rowCount()) - n0;
 }
@@ -236,29 +236,29 @@ async function gotoBatch() { await gotoWs('batch'); await sleep(300); }
 const stepSwitch = (k) => `${P} .bt-step[data-kind="${k}"] .bt-sw input`;
 const setStep = async (k, on) => { if ((await ev(`document.querySelector('${stepSwitch(k)}').checked`)) !== on) await click(stepSwitch(k)); };
 const openStep = async (k) => { if ((await ev(`document.querySelector('${P} .bt-step[data-kind="${k}"] .bt-step-title').getAttribute('aria-expanded')`)) !== 'true') await click(`${P} .bt-step[data-kind="${k}"] .bt-step-title`); };
-const pickSeg = (k, label, v) => click(`${P} .bt-step[data-kind="${k}"] [role="radiogroup"][aria-label="${label}"] button[data-v="${v}"]`);
+const pickSeg = (k, label, v) => click(`${P} .bt-step[data-kind="${k}"] [role="radiogroup"][aria-label="${label}"] button[data-bv="${v}"]`);
 const stepOrder = () => ev(`[...document.querySelectorAll('${P} .bt-step')].map((e) => e.dataset.kind)`);
 const outSwitch = (i) => `${P} .bt-out-sw:nth-child(${i + 1}) input`;
 const setOut = async (i, on) => { if ((await ev(`document.querySelector('${outSwitch(i)}').checked`)) !== on) await click(outSwitch(i)); };
-const setSuffix = (v) => ev(`(() => { const i = document.querySelector('${P} [data-s="suffix"]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return i.value; })()`);
+const setSuffix = (v) => ev(`(() => { const i = document.querySelector('${P} [data-bts="suffix"]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return i.value; })()`);
 async function pickPreset(label) {
-  await click(`${P} [data-act="preset-menu"]`);
+  await click(`${P} [data-bta="preset-menu"]`);
   await waitFor(`!!document.querySelector('.bt-menu')`, 3000, 'メニュー');
   await ev(`(() => { const b = [...document.querySelectorAll('.bt-menu .cl-mi')].find((x) => x.textContent.startsWith(${JSON.stringify(label)})); if (!b) throw new Error('項目が無い: ' + ${JSON.stringify(label)}); b.click(); return true; })()`);
   await sleep(250);
 }
 async function moreMenu(label) {
-  await click(`${P} [data-act="preset-more"]`);
+  await click(`${P} [data-bta="preset-more"]`);
   await waitFor(`!!document.querySelector('.bt-menu')`, 3000, 'メニュー');
   await ev(`(() => { const b = [...document.querySelectorAll('.bt-menu .cl-mi')].find((x) => x.textContent.startsWith(${JSON.stringify(label)})); if (!b) throw new Error('項目が無い: ' + ${JSON.stringify(label)}); if (b.disabled) return false; b.click(); return true; })()`);
   await sleep(250);
 }
-const presetName = () => text(`${P} [data-s="preset-name"]`);
-const descLine = () => text(`${P} [data-s="desc"]`);
-const runAndWait = async (ms = 120000) => { await click(`${P} [data-act="go"]`); await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
+const presetName = () => text(`${P} [data-bts="preset-name"]`);
+const descLine = () => text(`${P} [data-bts="desc"]`);
+const runAndWait = async (ms = 120000) => { await click(`${P} [data-bta="go"]`); await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
 async function saveZipFiles() {
   await ev(`window.__dl = null; true`);
-  await click(`${B} [data-act="zip"]`);
+  await click(`${B} [data-bta="zip"]`);
   const d = await downloaded();
   return { name: d.name, files: readZip(d.buf) };
 }
@@ -282,7 +282,7 @@ async function main() {
     await shot('a1-empty');
     const n = await addFiles(F('a.png'), F('b.png'), F('c.png'));
     check('3 枚足せる', n === 3 && (await rowCount()) === 3);
-    check('見出しの「3 枚・…」', /^3 枚・/.test(await text(`${B} [data-b="count"]`)), await text(`${B} [data-b="count"]`));
+    check('見出しの「3 枚・…」', /^3 枚・/.test(await text(`${B} [data-bt="count"]`)), await text(`${B} [data-bt="count"]`));
     check('全部「待ち」', (await rowStatuses()).every((s) => s === 'waiting'));
     await shot('a2-added3');
     const n2 = await addFiles(F('a.png'), F('note.txt'));
@@ -294,7 +294,7 @@ async function main() {
     for (const k of ALL_STEPS) await setStep(k, false);
     await setOut(0, true); await setOut(1, false); await setOut(2, false);
     await setSuffix('-out');
-    check('末尾は -out・例は a-out.png', (await text(`${P} [data-s="ex"]`)) === 'a-out.png');
+    check('末尾は -out・例は a-out.png', (await text(`${P} [data-bts="ex"]`)) === 'a-out.png');
     check('実行ボタン「3 枚を処理する」・押せる', (await goText()) === '3 枚を処理する' && !(await goDisabled()), (await goText()) + ' / ' + (await goTip()));
     await runAndWait();
     check('3 枚とも完了', (await rowStatuses()).every((s) => s === 'done'), (await rowStatuses()).join());
@@ -311,7 +311,7 @@ async function main() {
     await fresh();
     const names = [];
     for (const label of ['きれいにする', '背景を除く', '32 色にそろえる', '素材にする']) {
-      if (!names.length) { await click(`${P} [data-act="preset-menu"]`); await waitFor(`!!document.querySelector('.bt-menu')`, 3000); await shot('b1-preset-menu'); await press('Escape', 'Escape', 27); await sleep(150); }
+      if (!names.length) { await click(`${P} [data-bta="preset-menu"]`); await waitFor(`!!document.querySelector('.bt-menu')`, 3000); await shot('b1-preset-menu'); await press('Escape', 'Escape', 27); await sleep(150); }
       await pickPreset(label);
       names.push(`${await presetName()} | ${await descLine()}`);
     }
@@ -324,7 +324,7 @@ async function main() {
     check('設定は閉じている', await ev(`document.querySelector('${body}').hidden`));
     await openStep('reduce');
     check('設定が開く', !(await ev(`document.querySelector('${body}').hidden`)));
-    check('色数は 32', (await ev(`document.querySelector('${body} .bt-count-seg [aria-checked="true"]')?.dataset.v`)) === '32');
+    check('色数は 32', (await ev(`document.querySelector('${body} .bt-count-seg [aria-checked="true"]')?.dataset.bv`)) === '32');
     await shot('b2-step-open');
     await click(`${P} .bt-step[data-kind="reduce"] .bt-step-title`);
     check('設定が閉じる', await ev(`document.querySelector('${body}').hidden`));
@@ -336,16 +336,16 @@ async function main() {
     await click(`${P} .bt-step[data-kind="reduce"] .bt-ud button:last-child`);
     check('↓ で戻る', (await stepOrder()).join() === o0.join());
     check('先頭の ↑ は押せない', await ev(`document.querySelector('${P} .bt-step:first-child .bt-ud button:first-child').disabled`));
-    check('組み込みのまま触らなければ「変更あり」は出ない', await ev(`document.querySelector('${P} [data-s="dirty"]').hidden`));
+    check('組み込みのまま触らなければ「変更あり」は出ない', await ev(`document.querySelector('${P} [data-bts="dirty"]').hidden`));
     await setStep('lineart', true);
-    check('手順を入れると「変更あり」', !(await ev(`document.querySelector('${P} [data-s="dirty"]').hidden`)));
+    check('手順を入れると「変更あり」', !(await ev(`document.querySelector('${P} [data-bts="dirty"]').hidden`)));
     await openStep('restore');
     await pickSeg('restore', '倍率', '4');
-    check('倍率 4× が選ばれる', (await ev(`document.querySelector('${P} .bt-step[data-kind="restore"] [aria-label="倍率"] [aria-checked="true"]').dataset.v`)) === '4');
-    const scales = () => ev(`[...document.querySelectorAll('${P} .bt-step[data-kind="restore"] [aria-label="倍率"] button')].filter((b) => !b.disabled).map((b) => b.dataset.v).join()`);
-    await click(`${P} .bt-step[data-kind="restore"] .rs-modes button[data-v="pixel"]`);
+    check('倍率 4× が選ばれる', (await ev(`document.querySelector('${P} .bt-step[data-kind="restore"] [aria-label="倍率"] [aria-checked="true"]').dataset.bv`)) === '4');
+    const scales = () => ev(`[...document.querySelectorAll('${P} .bt-step[data-kind="restore"] [aria-label="倍率"] button')].filter((b) => !b.disabled).map((b) => b.dataset.bv).join()`);
+    await click(`${P} .bt-step[data-kind="restore"] .rs-modes button[data-bv="pixel"]`);
     check('ドット絵では倍率に 6・8 が出る', (await scales()) === '2,3,4,6,8', await scales());
-    await click(`${P} .bt-step[data-kind="restore"] .rs-modes button[data-v="illustration"]`);
+    await click(`${P} .bt-step[data-kind="restore"] .rs-modes button[data-bv="illustration"]`);
     check('イラストでは 6・8 は選べない', (await scales()) === '2,3,4', await scales());
   });
 
@@ -353,13 +353,13 @@ async function main() {
     await fresh();
     await addFiles(F('a.png'));
     await setOut(1, true);
-    const issues = await text(`${P} [data-s="issues"]`);
+    const issues = await text(`${P} [data-bts="issues"]`);
     check('SVG を出すのにベクター化が無いと誤り・「入れる」が出る', /ベクター/.test(issues) && (await count(`${P} .bt-fix`)) >= 1, issues);
     check('実行できない理由が出る', (await goDisabled()) && (await goTip()) === '手順に直す所があります', await goTip());
     await shot('c1-issue');
     await click(`${P} .bt-fix`);
     await sleep(250);
-    check('「入れる」でベクター化が入り、誤りが消える', (await ev(`document.querySelector('${stepSwitch('vectorize')}').checked`)) && !(await goDisabled()), await text(`${P} [data-s="issues"]`));
+    check('「入れる」でベクター化が入り、誤りが消える', (await ev(`document.querySelector('${stepSwitch('vectorize')}').checked`)) && !(await goDisabled()), await text(`${P} [data-bts="issues"]`));
     await setStep('cutout', true);
     await openStep('cutout');
     await pickSeg('cutout', '方法', 'ai');
@@ -384,7 +384,7 @@ async function main() {
     check('実行できる', !(await goDisabled()), await goTip());
     await runAndWait(180000);
     const st = await rowStatuses();
-    check('2 枚とも完了', st.every((s) => s === 'done'), st.join() + ' / ' + (await ev(`document.querySelector('${B} [data-b="log-list"]').textContent`)).slice(0, 300));
+    check('2 枚とも完了', st.every((s) => s === 'done'), st.join() + ' / ' + (await ev(`document.querySelector('${B} [data-bt="log-list"]').textContent`)).slice(0, 300));
     const z = await saveZipFiles();
     const names = z.files.map((x) => x.name).sort();
     check('3 種類 × 2 枚 = 6 ファイル', names.length === 6, names.join());
@@ -427,7 +427,7 @@ async function main() {
     await setStep('cutout', true); await openStep('cutout'); await pickSeg('cutout', '方法', 'border');
     await setStep('reduce', true); await setStep('vectorize', true);
     await setOut(0, true); await setOut(1, true); await setOut(2, false);
-    await click(`${P} [data-act="go"]`);
+    await click(`${P} [data-bta="go"]`);
     await waitFor(running, 10000, '実行中');
     check('実行中は手順の欄が触れない（fieldset disabled）', await ev(`document.querySelector('${P} fieldset').disabled`));
     check('実行中は「中止」', (await goText()) === '中止');
@@ -435,26 +435,26 @@ async function main() {
     check('実行中は一覧の × が押せない', await ev(`[...document.querySelectorAll('${B} .bt-x')].every((b) => b.disabled)`));
     await waitFor(`[...document.querySelectorAll('${B} tbody tr')].some((r) => r.dataset.status === 'done')`, 90000, '1 枚目の完了');
     await shot('f1-running');
-    await click(`${B} [data-act="cancel"]`);
+    await click(`${B} [data-bta="cancel"]`);
     await waitFor(finished, 60000, '中止の終わり');
     const st = await rowStatuses();
     check('中止後: 完了済みはそのまま・残りは待ちか中止', st.includes('done') && st.some((s) => s === 'waiting' || s === 'cancelled'), st.join());
-    const resumeHidden = await ev(`document.querySelector('${B} [data-act="resume"]').hidden`);
-    const retryHidden = await ev(`document.querySelector('${B} [data-act="retry"]').hidden`);
+    const resumeHidden = await ev(`document.querySelector('${B} [data-bta="resume"]').hidden`);
+    const retryHidden = await ev(`document.querySelector('${B} [data-bta="retry"]').hidden`);
     check('「残りを続ける」か「失敗をやり直す」が出る', !resumeHidden || !retryHidden, `resume hidden=${resumeHidden} retry hidden=${retryHidden}`);
-    check('記録に行がある', /行/.test(await text(`${B} [data-b="log-n"]`)), await text(`${B} [data-b="log-n"]`));
-    await ev(`document.querySelector('${B} [data-b="log"]').open = true; true`);
+    check('記録に行がある', /行/.test(await text(`${B} [data-bt="log-n"]`)), await text(`${B} [data-bt="log-n"]`));
+    await ev(`document.querySelector('${B} [data-bt="log"]').open = true; true`);
     await sleep(250);
-    check('記録を開くと中身が出る', (await count(`${B} [data-b="log-list"] li`)) > 0);
+    check('記録を開くと中身が出る', (await count(`${B} [data-bt="log-list"] li`)) > 0);
     await shot('f2-cancelled-log');
     await ev(`window.__dl = null; true`);
-    await click(`${B} [data-act="save-log"]`);
+    await click(`${B} [data-bta="save-log"]`);
     const lg = await downloaded();
     check('「記録を保存」で txt が落ちる', /\.txt$/.test(lg.name) && lg.buf.length > 10, lg.name);
-    if (!resumeHidden) await click(`${B} [data-act="resume"]`);
+    if (!resumeHidden) await click(`${B} [data-bta="resume"]`);
     if (!resumeHidden) { await sleep(300); await waitFor(finished, 240000, '続きの終わり'); }
     let st2 = await rowStatuses();
-    if (st2.some((s) => s === 'cancelled' || s === 'failed')) { await click(`${B} [data-act="retry"]`); await sleep(300); await waitFor(finished, 240000, 'やり直しの終わり'); st2 = await rowStatuses(); }
+    if (st2.some((s) => s === 'cancelled' || s === 'failed')) { await click(`${B} [data-bta="retry"]`); await sleep(300); await waitFor(finished, 240000, 'やり直しの終わり'); st2 = await rowStatuses(); }
     check('続きとやり直しで全部完了', st2.every((s) => s === 'done'), st2.join());
     const z = await saveZipFiles();
     check('出力が積み上がる（6 枚 × PNG・SVG = 12）', z.files.length === 12, String(z.files.length));
@@ -464,16 +464,16 @@ async function main() {
     await fresh();
     await setStep('reduce', true);
     await moreMenu('名前を付けて保存');
-    await ev(`document.querySelector('${P} [data-s="name-in"]').value = 'マイ手順'; true`);
-    await click(`${P} [data-act="name-ok"]`);
+    await ev(`document.querySelector('${P} [data-bts="name-in"]').value = 'マイ手順'; true`);
+    await click(`${P} [data-bta="name-ok"]`);
     await sleep(300);
-    check('保存すると名前が出て「変更あり」は消える', (await presetName()) === 'マイ手順' && (await ev(`document.querySelector('${P} [data-s="dirty"]').hidden`)), await presetName());
+    check('保存すると名前が出て「変更あり」は消える', (await presetName()) === 'マイ手順' && (await ev(`document.querySelector('${P} [data-bts="dirty"]').hidden`)), await presetName());
     await reload(); await gotoBatch();
     check('再読み込みしても選んだまま', (await presetName()) === 'マイ手順', await presetName());
     await setStep('lineart', true);
     await reload(); await gotoBatch();
-    check('保存せず直した手順もそのまま戻る（変更あり）', (await ev(`document.querySelector('${stepSwitch('lineart')}').checked`)) && !(await ev(`document.querySelector('${P} [data-s="dirty"]').hidden`)));
-    await click(`${P} [data-act="preset-menu"]`);
+    check('保存せず直した手順もそのまま戻る（変更あり）', (await ev(`document.querySelector('${stepSwitch('lineart')}').checked`)) && !(await ev(`document.querySelector('${P} [data-bts="dirty"]').hidden`)));
+    await click(`${P} [data-bta="preset-menu"]`);
     const listed = await ev(`[...document.querySelectorAll('.bt-menu .cl-mi')].map((b) => b.textContent)`);
     check('メニューに組み込み 4 つと保存した物', listed.length === 5 && listed.includes('マイ手順'), listed.join());
     await press('Escape', 'Escape', 27); await sleep(150);
@@ -485,26 +485,26 @@ async function main() {
     await pickPreset('マイ手順');
     await moreMenu('消す');
     await sleep(250);
-    await click(`${P} [data-act="preset-menu"]`);
+    await click(`${P} [data-bta="preset-menu"]`);
     const listed2 = await ev(`[...document.querySelectorAll('.bt-menu .cl-mi')].map((b) => b.textContent)`);
     check('消した後は「まだありません」', listed2.includes('まだありません') && !listed2.includes('マイ手順'), listed2.join());
     await press('Escape', 'Escape', 27); await sleep(150);
     const jp = join(opt.out, 'exported.json');
     writeFileSync(jp, ex.buf);
-    await setFile(`${P} [data-s="in-json"]`, jp);
+    await setFile(`${P} [data-bts="in-json"]`, jp);
     await sleep(600);
     check('読み込むと戻る', (await presetName()) === 'マイ手順', await presetName());
     await moreMenu('名前を変える');
-    await ev(`document.querySelector('${P} [data-s="name-in"]').value = 'べつの名前'; true`);
-    await click(`${P} [data-act="name-ok"]`);
+    await ev(`document.querySelector('${P} [data-bts="name-in"]').value = 'べつの名前'; true`);
+    await click(`${P} [data-bta="name-ok"]`);
     await sleep(300);
     check('名前を変えられる', (await presetName()) === 'べつの名前', await presetName());
     await pickPreset('素材にする');
-    await click(`${P} [data-act="preset-more"]`);
+    await click(`${P} [data-bta="preset-more"]`);
     const dis = await ev(`[...document.querySelectorAll('.bt-menu .cl-mi')].map((x) => x.textContent + ':' + x.disabled).join()`);
     await press('Escape', 'Escape', 27); await sleep(150);
     check('組み込みは名前を変えられず、消せない', /名前を変える:true/.test(dis) && /消す:true/.test(dis), dis);
-    await click(`${P} [data-act="from-settings"]`);
+    await click(`${P} [data-bta="from-settings"]`);
     await sleep(300);
     check('「今の設定から作る」で手順が作られる（toast）', /今の設定/.test(await toastText()), await toastText());
     check('名前が「今の設定」', (await presetName()) === '今の設定', await presetName());
@@ -525,7 +525,7 @@ async function main() {
     await setStep('cutout', true); await openStep('cutout'); await pickSeg('cutout', '方法', 'border');
     await setStep('reduce', true); await setStep('vectorize', true);
     await setOut(0, true); await setOut(1, true); await setOut(2, false);
-    await click(`${P} [data-act="go"]`);
+    await click(`${P} [data-bta="go"]`);
     await waitFor(running, 10000, '実行中');
     await gotoWs('vector');
     await sleep(800);
@@ -614,7 +614,7 @@ async function main() {
           await setStep('cutout', true); await setStep('reduce', true); await setStep('vectorize', true);
           await setOut(1, true); await setOut(2, true);
           await shot('j-steps-open-1440-light');
-          await click(`${P} [data-act="preset-menu"]`);
+          await click(`${P} [data-bta="preset-menu"]`);
           await sleep(200);
           await shot('j-preset-menu-1440-light');
           await press('Escape', 'Escape', 27); await sleep(150);

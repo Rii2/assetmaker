@@ -97,7 +97,7 @@ function segment(label: string, opts: { v: string; t: string }[], pick: (v: stri
     b.type = 'button';
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', 'false');
-    b.dataset.v = o.v;
+    b.dataset.bv = o.v;
     b.textContent = o.t;
     b.addEventListener('click', () => pick(o.v));
     return b;
@@ -106,7 +106,7 @@ function segment(label: string, opts: { v: string; t: string }[], pick: (v: stri
   return {
     el: seg,
     set(v, off = false) {
-      for (const b of btns) { b.setAttribute('aria-checked', String(b.dataset.v === v)); b.disabled = off; }
+      for (const b of btns) { b.setAttribute('aria-checked', String(b.dataset.bv === v)); b.disabled = off; }
     },
   };
 }
@@ -195,119 +195,119 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
 
   // ---- 土台 -----------------------------------------------------------------------------------
   stage.innerHTML = `
-  <div class="bt-root" data-b="root">
-    <div class="bt-empty" data-b="empty">
-      <div class="bt-drop" data-b="drop" role="group" aria-label="画像やフォルダを落とす場所">
+  <div class="bt-root" data-bt="root">
+    <div class="bt-empty" data-bt="empty">
+      <div class="bt-drop" data-bt="drop" role="group" aria-label="画像やフォルダを落とす場所">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-upload" /></svg>
         <p>画像やフォルダをここへ落とす</p>
       </div>
       <div class="bt-pick">
-        <button type="button" class="btn btn-secondary" data-act="add-files">画像を選ぶ…</button>
-        <button type="button" class="btn btn-secondary" data-act="add-folder">フォルダを選ぶ…</button>
+        <button type="button" class="btn btn-secondary" data-bta="add-files">画像を選ぶ…</button>
+        <button type="button" class="btn btn-secondary" data-bta="add-folder">フォルダを選ぶ…</button>
       </div>
       <p class="bt-limit">PNG・JPEG・WebP・PSD・${BATCH_MAX_ITEMS} 枚まで</p>
     </div>
-    <div class="bt-main" data-b="main" hidden>
+    <div class="bt-main" data-bt="main" hidden>
       <div class="bt-head">
-        <span class="bt-count" data-b="count" aria-live="polite"></span>
+        <span class="bt-count" data-bt="count" aria-live="polite"></span>
         <span class="bt-head-actions">
-          <button type="button" class="btn btn-ghost btn-sm" data-act="add-files">画像を足す…</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-act="add-folder">フォルダを足す…</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-act="clear">すべて外す</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-bta="add-files">画像を足す…</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-bta="add-folder">フォルダを足す…</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-bta="clear">すべて外す</button>
         </span>
       </div>
-      <div class="bt-scroll" data-b="scroll">
-        <table class="bt-table" data-b="table">
+      <div class="bt-scroll" data-bt="scroll">
+        <table class="bt-table" data-bt="table">
           <caption class="bt-sr">一括にかける画像</caption>
           <colgroup><col class="k-name"><col class="k-size"><col class="k-st"><col class="k-detail"><col class="k-x"></colgroup>
           <thead><tr><th scope="col">名前</th><th scope="col" class="c-size">大きさ</th><th scope="col">状態</th><th scope="col" class="c-detail">一言</th><th scope="col"><span class="bt-sr">外す</span></th></tr></thead>
-          <tbody data-b="rows"></tbody>
+          <tbody data-bt="rows"></tbody>
         </table>
       </div>
-      <details class="bt-log" data-b="log">
-        <summary><span>記録</span><span class="bt-log-n" data-b="log-n"></span>${CHEV}</summary>
-        <ol class="bt-log-list" data-b="log-list" tabindex="0" aria-label="記録（新しい順）"></ol>
+      <details class="bt-log" data-bt="log">
+        <summary><span>記録</span><span class="bt-log-n" data-bt="log-n"></span>${CHEV}</summary>
+        <ol class="bt-log-list" data-bt="log-list" tabindex="0" aria-label="記録（新しい順）"></ol>
       </details>
-      <div class="bt-foot" data-b="foot" hidden>
-        <div class="bt-run" data-b="foot-run" hidden>
-          <div class="bt-gbar" role="progressbar" aria-label="一括の進み具合" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-b="gbar"><i></i></div>
-          <span class="bt-run-text" data-b="run-text"></span>
-          <span class="bt-eta" data-b="eta"></span>
-          <button type="button" class="btn btn-secondary btn-sm" data-act="cancel">中止</button>
+      <div class="bt-foot" data-bt="foot" hidden>
+        <div class="bt-run" data-bt="foot-run" hidden>
+          <div class="bt-gbar" role="progressbar" aria-label="一括の進み具合" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-bt="gbar"><i></i></div>
+          <span class="bt-run-text" data-bt="run-text"></span>
+          <span class="bt-eta" data-bt="eta"></span>
+          <button type="button" class="btn btn-secondary btn-sm" data-bta="cancel">中止</button>
         </div>
-        <div class="bt-done" data-b="foot-done" hidden>
-          <span class="bt-sum" data-b="sum"></span>
+        <div class="bt-done" data-bt="foot-done" hidden>
+          <span class="bt-sum" data-bt="sum"></span>
           <span class="bt-done-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-act="retry" hidden>失敗をやり直す</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-act="resume" hidden>残りを続ける</button>
-            <button type="button" class="btn btn-primary btn-sm" data-act="zip" hidden>ZIP で保存</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-act="save-log">記録を保存</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-bta="retry" hidden>失敗をやり直す</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-bta="resume" hidden>残りを続ける</button>
+            <button type="button" class="btn btn-primary btn-sm" data-bta="zip" hidden>ZIP で保存</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-bta="save-log">記録を保存</button>
           </span>
         </div>
       </div>
     </div>
-    <div class="bt-over" data-b="over" hidden><div>ここへ落とす</div></div>
-    <input type="file" hidden multiple accept=".png,.jpg,.jpeg,.webp,.psd,image/png,image/jpeg,image/webp,image/vnd.adobe.photoshop" data-b="in-files" />
-    <input type="file" hidden webkitdirectory data-b="in-dir" />
+    <div class="bt-over" data-bt="over" hidden><div>ここへ落とす</div></div>
+    <input type="file" hidden multiple accept=".png,.jpg,.jpeg,.webp,.psd,image/png,image/jpeg,image/webp,image/vnd.adobe.photoshop" data-bt="in-files" />
+    <input type="file" hidden webkitdirectory data-bt="in-dir" />
   </div>`;
 
-  const sb = <T extends HTMLElement = HTMLElement>(k: string): T => stage.querySelector<T>(`[data-b="${k}"]`)!;
+  const sb = <T extends HTMLElement = HTMLElement>(k: string): T => stage.querySelector<T>(`[data-bt="${k}"]`)!;
   const S = {
     root: sb('root'), empty: sb('empty'), drop: sb('drop'), main: sb('main'), count: sb('count'), scroll: sb('scroll'), rows: sb('rows'),
     log: sb<HTMLDetailsElement>('log'), logN: sb('log-n'), logList: sb('log-list'), foot: sb('foot'), footRun: sb('foot-run'), footDone: sb('foot-done'),
     gbar: sb('gbar'), runText: sb('run-text'), eta: sb('eta'), sum: sb('sum'), over: sb('over'),
     inFiles: sb<HTMLInputElement>('in-files'), inDir: sb<HTMLInputElement>('in-dir'),
-    retry: stage.querySelector<HTMLButtonElement>('[data-act="retry"]')!, resume: stage.querySelector<HTMLButtonElement>('[data-act="resume"]')!,
-    zip: stage.querySelector<HTMLButtonElement>('[data-act="zip"]')!,
+    retry: stage.querySelector<HTMLButtonElement>('[data-bta="retry"]')!, resume: stage.querySelector<HTMLButtonElement>('[data-bta="resume"]')!,
+    zip: stage.querySelector<HTMLButtonElement>('[data-bta="zip"]')!,
   };
 
   root.innerHTML = `
-  <div class="bt-side" data-s="side">
-    <fieldset class="bt-lock" data-s="lock">
+  <div class="bt-side" data-bts="side">
+    <fieldset class="bt-lock" data-bts="lock">
       <section class="bt-sec bt-preset" aria-label="プリセット">
         <div class="bt-preset-row">
-          <button type="button" class="bt-preset-btn" data-act="preset-menu" aria-haspopup="menu" aria-expanded="false"><span class="bt-preset-name" data-s="preset-name"></span>${CHEV}</button>
-          <span class="bt-dirty" data-s="dirty" hidden>変更あり</span>
-          <button type="button" class="btn btn-ghost btn-sm bt-more" data-act="preset-more" aria-haspopup="menu" aria-expanded="false" aria-label="プリセットの操作" data-tip="プリセットの操作">…</button>
+          <button type="button" class="bt-preset-btn" data-bta="preset-menu" aria-haspopup="menu" aria-expanded="false"><span class="bt-preset-name" data-bts="preset-name"></span>${CHEV}</button>
+          <span class="bt-dirty" data-bts="dirty" hidden>変更あり</span>
+          <button type="button" class="btn btn-ghost btn-sm bt-more" data-bta="preset-more" aria-haspopup="menu" aria-expanded="false" aria-label="プリセットの操作" data-tip="プリセットの操作">…</button>
         </div>
-        <div class="bt-name-row" data-s="name-row" hidden>
-          <input type="text" class="bt-name-in" data-s="name-in" maxlength="60" aria-label="プリセットの名前" />
-          <button type="button" class="btn btn-primary btn-sm" data-act="name-ok">保存</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-act="name-cancel">やめる</button>
+        <div class="bt-name-row" data-bts="name-row" hidden>
+          <input type="text" class="bt-name-in" data-bts="name-in" maxlength="60" aria-label="プリセットの名前" />
+          <button type="button" class="btn btn-primary btn-sm" data-bta="name-ok">保存</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-bta="name-cancel">やめる</button>
         </div>
-        <p class="bt-desc" data-s="desc"></p>
-        <div class="bt-from" data-s="from"><button type="button" class="btn btn-secondary btn-sm btn-block" data-act="from-settings">今の設定から作る</button></div>
+        <p class="bt-desc" data-bts="desc"></p>
+        <div class="bt-from" data-bts="from"><button type="button" class="btn btn-secondary btn-sm btn-block" data-bta="from-settings">今の設定から作る</button></div>
       </section>
       <section class="bt-sec" aria-label="手順">
         <div class="bt-sec-title">手順</div>
-        <ol class="bt-steps" data-s="steps"></ol>
-        <div class="bt-issues" data-s="issues" aria-live="polite"></div>
+        <ol class="bt-steps" data-bts="steps"></ol>
+        <div class="bt-issues" data-bts="issues" aria-live="polite"></div>
       </section>
       <section class="bt-sec" aria-label="出力">
         <div class="bt-sec-title">出力</div>
-        <div class="bt-outs" data-s="outs"></div>
+        <div class="bt-outs" data-bts="outs"></div>
         <div class="field bt-suffix-f">
           <label class="label" for="bt-suffix"><span>末尾に足す文字</span></label>
-          <div class="bt-suffix-row"><input type="text" id="bt-suffix" class="bt-suffix" data-s="suffix" maxlength="40" autocomplete="off" spellcheck="false" /><span class="bt-ex" data-s="ex"></span></div>
+          <div class="bt-suffix-row"><input type="text" id="bt-suffix" class="bt-suffix" data-bts="suffix" maxlength="40" autocomplete="off" spellcheck="false" /><span class="bt-ex" data-bts="ex"></span></div>
         </div>
         <div class="field">
-          <div class="label"><span class="label-text">保存先<span data-s="help-dest"></span></span></div>
-          <div data-s="dest-seg"></div>
-          <div class="bt-folder" data-s="folder-row" hidden>
-            <button type="button" class="btn btn-secondary btn-sm" data-act="pick-folder">保存先を選ぶ…</button>
-            <span class="bt-folder-name" data-s="folder-name"></span>
+          <div class="label"><span class="label-text">保存先<span data-bts="help-dest"></span></span></div>
+          <div data-bts="dest-seg"></div>
+          <div class="bt-folder" data-bts="folder-row" hidden>
+            <button type="button" class="btn btn-secondary btn-sm" data-bta="pick-folder">保存先を選ぶ…</button>
+            <span class="bt-folder-name" data-bts="folder-name"></span>
           </div>
         </div>
       </section>
     </fieldset>
-    <div class="rs-dock bt-dock"><button type="button" class="btn btn-primary btn-block rs-go" data-act="go" data-s="go"></button></div>
+    <div class="rs-dock bt-dock"><button type="button" class="btn btn-primary btn-block rs-go" data-bta="go" data-bts="go"></button></div>
   </div>`;
-  const rb = <T extends HTMLElement = HTMLElement>(k: string): T => root.querySelector<T>(`[data-s="${k}"]`)!;
+  const rb = <T extends HTMLElement = HTMLElement>(k: string): T => root.querySelector<T>(`[data-bts="${k}"]`)!;
   const R = {
     lock: rb<HTMLFieldSetElement>('lock'), presetName: rb('preset-name'), dirty: rb('dirty'), nameRow: rb('name-row'), nameIn: rb<HTMLInputElement>('name-in'),
     desc: rb('desc'), steps: rb('steps'), issues: rb('issues'), outs: rb('outs'), suffix: rb<HTMLInputElement>('suffix'), ex: rb('ex'),
     destSeg: rb('dest-seg'), folderRow: rb('folder-row'), folderName: rb('folder-name'), go: rb<HTMLButtonElement>('go'),
-    presetBtn: root.querySelector<HTMLButtonElement>('[data-act="preset-menu"]')!, moreBtn: root.querySelector<HTMLButtonElement>('[data-act="preset-more"]')!,
+    presetBtn: root.querySelector<HTMLButtonElement>('[data-bta="preset-menu"]')!, moreBtn: root.querySelector<HTMLButtonElement>('[data-bta="preset-more"]')!,
     from: rb('from'),
   };
   rb('help-dest').replaceWith(makeHelp(
@@ -321,7 +321,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   jsonInput.type = 'file';
   jsonInput.hidden = true;
   jsonInput.accept = '.json,application/json';
-  jsonInput.dataset.s = 'in-json';
+  jsonInput.dataset.bts = 'in-json';
   root.append(jsonInput);
 
   // ---- 手順の行 ---------------------------------------------------------------------------------
@@ -370,7 +370,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
           b.type = 'button';
           b.setAttribute('role', 'radio');
           b.setAttribute('aria-checked', 'false');
-          b.dataset.v = m.id;
+          b.dataset.bv = m.id;
           b.innerHTML = `<span class="rs-mode-name">${m.name}</span><span class="rs-mode-sub">${m.sub}</span>`;
           b.addEventListener('click', () => edit('restore', (s) => { s.mode = m.id; }));
           return b;
@@ -378,7 +378,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
         modes.append(...mbtn);
         const scale = segment('倍率', [2, 3, 4, 6, 8].map((n) => ({ v: String(n), t: `${n}×` })), (v) => edit('restore', (s) => { s.scale = Number(v); }));
         const dn = segment('ノイズ', DENOISES.map((d) => ({ v: d.id, t: d.name })), (v) => edit('restore', (s) => { s.denoise = v; }));
-        add({ el: modes, sync: (s) => { if (s.kind === 'restore') for (const b of mbtn) b.setAttribute('aria-checked', String(b.dataset.v === s.mode)); } });
+        add({ el: modes, sync: (s) => { if (s.kind === 'restore') for (const b of mbtn) b.setAttribute('aria-checked', String(b.dataset.bv === s.mode)); } });
         add({
           el: field('倍率', scale.el),
           sync: (s) => {
@@ -386,7 +386,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
             const allowed = s.mode === 'pixel' ? [2, 3, 4, 6, 8] : [2, 3, 4];
             scale.set(String(s.scale));
             for (const b of scale.el.querySelectorAll<HTMLButtonElement>('button')) {
-              const ok = allowed.includes(Number(b.dataset.v));
+              const ok = allowed.includes(Number(b.dataset.bv));
               b.disabled = !ok;
               if (!ok) b.dataset.tip = 'この種類では使えません'; else delete b.dataset.tip;
             }
@@ -649,13 +649,13 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   }
   type MenuItem = { label: string; fn: () => void; cls?: string; checked?: boolean; disabled?: boolean; tip?: string } | { head: string };
   function openMenu(anchor: HTMLElement, entries: MenuItem[], align: 'left' | 'right'): void {
-    const same = menu?.dataset.anchor === anchor.dataset.act;
+    const same = menu?.dataset.anchor === anchor.dataset.bta;
     closeMenu();
     if (same) return;
     const m = document.createElement('div');
     m.className = 'cl-menu bt-menu';
     m.setAttribute('role', 'menu');
-    m.dataset.anchor = anchor.dataset.act ?? '';
+    m.dataset.anchor = anchor.dataset.bta ?? '';
     for (const e of entries) {
       if ('head' in e) {
         const h = document.createElement('div');
@@ -880,7 +880,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     // 保存先
     const folderOk = canWriteFolder();
     destSeg.set(dest);
-    const fbtn = destSeg.el.querySelector<HTMLButtonElement>('[data-v="folder"]');
+    const fbtn = destSeg.el.querySelector<HTMLButtonElement>('[data-bv="folder"]');
     if (fbtn) {
       fbtn.disabled = !folderOk;
       if (!folderOk) fbtn.dataset.tip = 'このブラウザではフォルダへ保存できません'; else delete fbtn.dataset.tip;
@@ -966,8 +966,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     S.empty.hidden = has;
     S.main.hidden = !has;
     S.count.textContent = listHeadText(items.length, totalBytes(), formatBytes);
-    for (const b of S.main.querySelectorAll<HTMLButtonElement>('.bt-head [data-act]')) b.disabled = running !== null;
-    for (const b of S.empty.querySelectorAll<HTMLButtonElement>('[data-act]')) b.disabled = running !== null;
+    for (const b of S.main.querySelectorAll<HTMLButtonElement>('.bt-head [data-bta]')) b.disabled = running !== null;
+    for (const b of S.empty.querySelectorAll<HTMLButtonElement>('[data-bta]')) b.disabled = running !== null;
     syncFoot();
   }
 
@@ -988,7 +988,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       const rv = cur ? rowView(states.get(cur.id), lv ?? null) : null;
       S.runText.textContent = running.cancelling ? '中止しています…' : progressLine(Math.min(total, fin + 1), total, cur?.name ?? '', rv?.running ?? '');
       S.eta.textContent = etaText(Date.now() - running.startedAt, fin, total);
-      const cancel = S.footRun.querySelector<HTMLButtonElement>('[data-act="cancel"]')!;
+      const cancel = S.footRun.querySelector<HTMLButtonElement>('[data-bta="cancel"]')!;
       cancel.disabled = running.cancelling;
       return;
     }
@@ -1275,9 +1275,9 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const t = e.target as Element;
     const x = t.closest<HTMLButtonElement>('.bt-x');
     if (x) { const id = x.closest<HTMLElement>('tr')?.dataset.id; if (id) removeItem(id); return; }
-    const a = t.closest<HTMLButtonElement>('[data-act]');
+    const a = t.closest<HTMLButtonElement>('[data-bta]');
     if (!a || a.disabled) return;
-    switch (a.dataset.act) {
+    switch (a.dataset.bta) {
       case 'add-files': void chooseFiles(false); break;
       case 'add-folder': void chooseFiles(true); break;
       case 'clear': clearAll(); break;
@@ -1289,9 +1289,9 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     }
   });
   root.addEventListener('click', (e) => {
-    const a = (e.target as Element).closest<HTMLButtonElement>('[data-act]');
+    const a = (e.target as Element).closest<HTMLButtonElement>('[data-bta]');
     if (!a || a.disabled) return;
-    switch (a.dataset.act) {
+    switch (a.dataset.bta) {
       case 'preset-menu': openPresetMenu(); break;
       case 'preset-more': openMoreMenu(); break;
       case 'name-ok': commitName(); break;
