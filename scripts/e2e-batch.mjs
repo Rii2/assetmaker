@@ -737,6 +737,30 @@ async function main() {
       check('ZIP を保存した後は確認なしで待ちに戻る', !(await exists('dialog.bt-confirm[open]')) && (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
     } else check('フォルダへの保存ができないブラウザ（この確認は飛ばす）', true);
 
+    // 終わった直後（1000px）に toast が帯のボタンを隠さない・ほかの画面で終わったときは toast が出る
+    await open({});
+    await setSize(1000, 800);
+    await gotoBatch();
+    await addFiles(F('a.png'), F('broken.png'));
+    for (const kk of ALL_STEPS) await setStep(kk, false);
+    await setOut(0, true);
+    await runAndWait();
+    check('1000px 09 で終わった直後: toast が出ておらず、要約に終わりの文が出ている', (await toastText()) === '' && /枚中/.test(await summaryLine()), `toast=${await toastText()}`);
+    await shot('k-finished-now-1000');
+    check('要約は role=status', (await ev(`document.querySelector('${B} [data-bt="sum"]').getAttribute('role')`)) === 'status');
+    await open({});
+    await setSize(1280, 800);
+    await setFile('#file-input', F('a.png'));
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '画像の読み込み');
+    await gotoBatch();
+    await addFiles(F('a.png'), F('b.png'), F('c.png'));
+    for (const kk of ALL_STEPS) await setStep(kk, false);
+    await setOut(0, true);
+    await click(`${P} [data-bta="go"]`);
+    await gotoWs('import');
+    await waitFor(`/一括が終わりました/.test(document.getElementById('toast').textContent) && !document.getElementById('toast').hidden`, 60000, 'ほかの画面での終了 toast');
+    check('ほかの画面を見ている間に終わったときは toast が出る', true, await toastText());
+
     // 7 ドット絵 8× の出力が巨大なら、開く前に「省いた」
     await sharp({ create: { width: 3000, height: 2500, channels: 3, background: '#336699' } }).png().toFile(join(FIX, 'wide.png'));
     await open({});
@@ -792,6 +816,8 @@ async function main() {
       await setOut(0, true);
       await runAndWait();
       const t = await truncated(), o = await overlapBand();
+      check(`${w}px 09 で終わった直後: toast が出ておらず、要約に終わりの文が出ている`, (await toastText()) === '' && /枚中/.test(await summaryLine()), `toast=${await toastText()} sum=${await summaryLine()}`);
+      if (w === 375) await shot('k-finished-now-375');
       if (w === 375) {
         await ev(`document.getElementById('toast').hidden = false; document.getElementById('toast').textContent = '一括が終わりました（2\\u00a0枚完了・省いた\\u00a01）'; true`);
         const sp = await nbSplit(`${B} .bt-sum, ${B} .bt-count, ${B} .bt-detail, ${B} .bt-sub, #toast`);

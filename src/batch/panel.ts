@@ -238,7 +238,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
           <button type="button" class="btn btn-secondary btn-sm" data-bta="cancel">中止</button>
         </div>
         <div class="bt-done" data-bt="foot-done" hidden>
-          <span class="bt-sum" data-bt="sum"></span>
+          <span class="bt-sum" data-bt="sum" role="status" aria-live="polite"></span>
           <span class="bt-done-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-bta="retry" hidden>失敗をやり直す</button>
             <button type="button" class="btn btn-secondary btn-sm" data-bta="resume" hidden>残りを続ける</button>
@@ -1247,7 +1247,9 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const sum = summary ? currentSummary() : null;
     if (sum) {
       const zipFull = [...states.values()].some((s) => s.code === 'zip_full');
-      toast(zipFull ? '大きすぎるので、保存先をフォルダにしてください' : finishToastText(sum), zipFull || (sum.failed > 0 && sum.done === 0) ? 'error' : 'info', 6000);
+      // 09 を見ている間は toast を出さない（下の帯の要約が同じことを言い、toast は「ZIP で保存」を隠す）。ZIP の満杯だけは大事なので出す。
+      if (zipFull) toast('大きすぎるので、保存先をフォルダにしてください', 'error', 6000);
+      else if (!active) toast(finishToastText(sum), sum.failed > 0 && sum.done === 0 ? 'error' : 'info', 6000);
     }
   }
 
@@ -1274,7 +1276,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     flush();
     syncStage();
     syncSide();
-    toast('保存先を変えたので、最初から処理し直します');
   }
 
   function confirmDialog(message: string, okText: string, cancelText: string): Promise<boolean> {
