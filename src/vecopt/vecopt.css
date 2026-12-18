@@ -1,0 +1,45 @@
+/* 最適化パネル（src/vecopt/panel.ts）。クラスは vo- で始める。色・間隔は style.css の変数と既存の部品だけ。 */
+.vo-sec .vo-first { margin-top: 0; }
+.vo-main { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+.vo-main[hidden], .vo-main [hidden] { display: none !important; }
+.vo-main > .field + .field { margin-top: 0; }
+
+/* 細かく設定（入れ子の <details>。区切り線は付けない） */
+.vo-fine { border-bottom: 0; margin: -6px 0 -2px; }
+.vo-fine > summary { padding: 8px 0; }
+.vo-fine .section-body { padding-top: 2px; padding-bottom: 4px; }
+.vo-switches .switch { margin-top: 10px; }
+.vo-switches .label { margin-bottom: 0; }
+
+.vo-empty { margin: 0; font-size: 12px; color: var(--muted); }
+.vo-error { margin: 0; }
+
+/* 結果の札（.rs-card と同じ見た目）。計算中は数字を前の結果のまま薄く出し、右上に回る印。 */
+.vo-card .rs-card-head { justify-content: space-between; }
+.vo-rows { margin: 4px 0 0; display: flex; flex-direction: column; font-size: 12.5px; line-height: 18px; }
+.vo-rows > div { display: grid; grid-template-columns: 3.4em minmax(0, 1fr) auto; align-items: baseline; gap: 8px; min-height: 22px; }
+.vo-rows dt { color: var(--text-2); white-space: nowrap; }
+.vo-rows dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vo-vals { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.vo-before { color: var(--muted); }
+.vo-arrow { color: var(--muted); }
+.vo-after { font-weight: 650; color: var(--text); }
+.vo-delta { text-align: right; min-width: 3.4em; color: var(--text-2); }
+.vo-delta.vo-down { color: var(--ok, #12805c); font-weight: 650; }
+.vo-card.vo-busy .vo-rows, .vo-card.vo-busy .vo-diff { opacity: .5; }
+.vo-diff { margin: 2px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.vo-warn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px;
+  padding: 6px 8px; border-radius: 8px; background: var(--warn-soft, #fff4e5); color: var(--warn, #b54708);
+}
+.vo-warn-text { font-size: 12.5px; font-weight: 650; line-height: 18px; white-space: nowrap; }
+.vo-warn .btn { flex: none; }
+.vo-advice { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn, #b54708); }
+
+.vo-spin {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+.vo-view { margin-top: 0; }
+.vo-view button { min-width: 0; }
