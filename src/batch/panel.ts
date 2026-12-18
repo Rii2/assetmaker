@@ -186,6 +186,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   let active = false;
   let starting = false;
   let zipSaved = false;
+  /** 保存先を変えて待ちに戻したときの一文（下の帯の要約に出す。次の操作まで）。 */
+  let destNote = '';
 
   const persist = () => {
     prefs = { workflow: wf, dest, presetId };
@@ -351,6 +353,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     changed();
   }
   function changed(): void {
+    destNote = '';
     persist();
     syncSide();
     syncStage();
@@ -977,9 +980,11 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   function syncFoot(): void {
     const sum = currentSummary();
     const touched = ranAny && items.length > 0;
-    S.foot.hidden = !running && !touched;
+    const note = !running && !touched && destNote !== '' && items.length > 0;
+    S.foot.hidden = !running && !touched && !note;
     S.footRun.hidden = !running;
-    S.footDone.hidden = !!running || !touched;
+    S.footDone.hidden = !!running || (!touched && !note);
+    for (const b of S.footDone.querySelectorAll<HTMLButtonElement>('.bt-done-actions button')) if (note) b.hidden = true;
     if (running) {
       const fin = finishedCount(statesInOrder());
       const total = items.length;
@@ -995,6 +1000,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       cancel.disabled = running.cancelling;
       return;
     }
+    if (note) { S.sum.textContent = destNote; return; }
+    stage.querySelector<HTMLButtonElement>('[data-bta="save-log"]')!.hidden = false;
     if (!touched) return;
     S.sum.textContent = nb(summaryText(sum));
     S.retry.hidden = !(sum.failed > 0 || sum.cancelled > 0);
@@ -1034,6 +1041,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     if (running || files.length === 0) return;
     const r = addItems(items, files, () => `i${++itemSeq}`);
     items = r.items;
+    if (r.added.length) destNote = '';
     if (r.added.length) {
       const frag = document.createDocumentFragment();
       for (const it of r.added) {
@@ -1053,6 +1061,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     if (running) return;
     const at = items.findIndex((i) => i.id === id);
     if (at < 0) return;
+    destNote = '';
     items = items.filter((i) => i.id !== id);
     states.delete(id);
     live.delete(id);
@@ -1073,6 +1082,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   }
   function clearAll(): void {
     if (running) return;
+    destNote = '';
     items = [];
     rowEls.clear();
     S.rows.replaceChildren();
@@ -1182,6 +1192,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     if (which === 'all') { states.clear(); live.clear(); }
     ranAny = true;
     zipSaved = false;
+    destNote = '';
     const ac = new AbortController();
     const runItems = items.slice();
     running = { ac, startedAt: Date.now(), total: runItems.length, cancelling: false, index: 0 };
@@ -1264,6 +1275,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
 
   /** 保存先を変える。走らせた後で結果があれば、前の分は新しい保存先に無いので、全部を待ちに戻す（最初から）。 */
   async function changeDestination(apply: () => void): Promise<void> {
+    destNote = '';
     const hasResults = ranAny && items.some((it) => { const st = states.get(it.id); return !!st && st.status !== 'waiting'; });
     if (!hasResults) { apply(); return; }
     if (sinkDest === 'zip' && sink && (sink.count ?? 0) > 0 && !zipSaved) {
@@ -1272,6 +1284,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     }
     apply();
     resetRun();
+    destNote = '保存先を変えたので、最初から処理し直します';
     for (const id of rowEls.keys()) dirtyRows.add(id);
     flush();
     syncStage();

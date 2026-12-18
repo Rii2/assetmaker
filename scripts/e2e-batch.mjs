@@ -727,6 +727,7 @@ async function main() {
       await click('dialog.bt-confirm [data-v="yes"]');
       await sleep(400);
       check('「変える」なら全部「待ち」に戻る', (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
+      check('下の帯にその文が出ている・toast は出ていない', /保存先を変えたので、最初から処理し直します/.test(await summaryLine()) && (await toastText()) === '', `sum=${await summaryLine()} toast=${await toastText()}`);
       await destBtn('zip');
       await sleep(300);
       check('結果が無ければ確認なしで切り替わる', !(await exists('dialog.bt-confirm[open]')));
@@ -734,6 +735,10 @@ async function main() {
       await saveZipFiles();
       await destBtn('folder');
       await sleep(400);
+      check('確認なしで戻ったときも、帯に文が出る', /保存先を変えたので/.test(await summaryLine()));
+      await setSize(375, 812); await sleep(300);
+      check('375px: 帯の文がボタンと重ならず読める', (await overlapBand()).length === 0 && (await ev(`(() => { const e = document.querySelector('${B} [data-bt="sum"]'); return e.scrollWidth <= e.clientWidth + 1; })()`)));
+      await shot('k-destnote-375'); await setSize(1280, 800);
       check('ZIP を保存した後は確認なしで待ちに戻る', !(await exists('dialog.bt-confirm[open]')) && (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
     } else check('フォルダへの保存ができないブラウザ（この確認は飛ばす）', true);
 
