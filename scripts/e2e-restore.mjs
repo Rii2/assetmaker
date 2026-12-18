@@ -1068,9 +1068,10 @@ async function main() {
         // 08 パーツ
         await key('Digit8');
         await waitFor(`document.getElementById('app').dataset.ws === 'parts'`, 5000, 'Alt+8');
-        await sleep(400);
-        const pv = await ev(`({ hidden: document.getElementById('view-mode').parentElement.hidden, title: document.getElementById('ws-title').textContent, noVec: document.getElementById('viewport').classList.contains('no-vector'), panel: !!document.getElementById('parts-panel'), empty: getComputedStyle(document.querySelector('[data-ws-panel="parts"] .ws-empty')).display, stats: document.getElementById('stats').textContent })`);
-        check('08 パーツ: 見出し・比較の切替は隠れる・作業画像だけ（ベクターを重ねない）・欄が空でも「画像を開くと使えます」', pv.title === 'パーツ' && pv.hidden && pv.noVec && pv.panel && pv.empty !== 'none' && /作業画像\s*650×650/.test(pv.stats), JSON.stringify(pv));
+        await waitFor(`!!document.querySelector('#parts-panel .pt-body')`, 15000, '08 の画面が入る（初めて開くときに読み込む）');
+        await sleep(300);
+        const pv = await ev(`({ hidden: document.getElementById('view-mode').parentElement.hidden, title: document.getElementById('ws-title').textContent, noVec: document.getElementById('viewport').classList.contains('no-vector'), panel: !!document.querySelector('#parts-panel .pt-body'), empty: getComputedStyle(document.querySelector('[data-ws-panel="parts"] .ws-empty')).display, stats: document.getElementById('stats').textContent })`);
+        check('08 パーツ: 見出し・比較の切替は隠れる・作業画像だけ（ベクターを重ねない）・08 を開くとパーツの画面が入り、空の案内は隠れる', pv.title === 'パーツ' && pv.hidden && pv.noVec && pv.panel && pv.empty === 'none' && /作業画像\s*650×650/.test(pv.stats), JSON.stringify(pv));
         check('08 パーツ: Ctrl+Z は色の履歴を動かさない', (await zKey()) === false);
         check('08 パーツを見ている間はベクター化を走らせない', (await workers()) >= 0 && !(await ev(`!document.getElementById('progress').hidden`)));
         // 作業画像の token と変更の通知
