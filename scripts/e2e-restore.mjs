@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-restore.mjs --url http://127.0.0.1:5192/ --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜i・k・l〜q を流す（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
+// 通常は a〜i・k・l〜v を流す（t = 枠: タブ 7 つ・Alt+1〜7・幅 375px、u = 切り抜きの段、v = 中央の道具の口。u・v は URL に ?e2e=1 を付けて window.__am を出す）（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
 // 各手順を PASS/FAIL で出し、失敗が 1 つでもあれば exit 1。スクリーンショットは --out-dir に残す。
 // 素材: --image（既定 D:\AI\outputs\oracle\matte\20260823-114104-TMA-004-Lea-white.png）/ --psd（既定 D:\AI\outputs\vectorize\Lea-layers.psd）
 import { spawn, spawnSync } from 'node:child_process';
@@ -98,12 +98,19 @@ async function setSize(w, h, dark = false) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
 }
-async function open(initLs = {}) {
+/** opt.url に query（{ e2e: '1' } など）を足した URL。 */
+function pageUrl(query) {
+  if (!query) return opt.url;
+  const u = new URL(opt.url);
+  for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+  return u.href;
+}
+async function open(initLs = {}, query = null) {
   await setSize(1280, 800);
   await send('Page.navigate', { url: 'about:blank' });
   await sleep(200);
   const l = once('Page.loadEventFired');
-  await send('Page.navigate', { url: opt.url });
+  await send('Page.navigate', { url: pageUrl(query) });
   await Promise.race([l, sleep(20000)]);
   await ev(`localStorage.clear(); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
@@ -140,7 +147,8 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`);
 const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
 const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
-async function gotoWs(n, name) { await key(`Digit${n}`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+/** ワークスペースへ移る（番号に頼らず、タブの data-ws で選ぶ）。 */
+async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -212,11 +220,11 @@ async function main() {
   const normal = !opt.aiOff;
 
   if (normal) {
-    await step('a', '画像を開く → 復元へ（Alt+2）', async () => {
+    await step('a', '画像を開く → 復元へ', async () => {
       await open({ 'assetmaker.ws': 'restore' }); // 復元ワークスペースのまま開く（ベクター化が走らないことを見る）
       await setFile('#file-input', opt.image);
       await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
-      await key('Digit2');
+      await gotoWs('restore');
       await sleep(1500);
       check('復元ワークスペースにいる', (await wsNow()) === 'restore');
       check('復元パネルが出ている', await ev(`!document.querySelector('[data-r="body"]').hidden`));
@@ -226,10 +234,10 @@ async function main() {
       check('状態欄は 元画像 650×650 だけ', /元画像\s*650×650/.test(await text('#stats')) && !/ベクター化中/.test(await text('#stats')), await text('#stats'));
       await shot('a-restore-panel');
       // 出たら走る
-      await gotoWs(3, 'vector');
+      await gotoWs('vector');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
       check('ベクターへ移ると保留していたベクター化が走る', (await workers()) >= 1);
-      await gotoWs(2, 'restore');
+      await gotoWs('restore');
     });
 
     await step('b', '「復元する」（イラスト・2×）', async () => {
@@ -316,7 +324,7 @@ async function main() {
       check('復元パネルに「適用中」と「元画像に戻す」（この結果を使うは出ない）', (await ev(`!document.querySelector('[data-r="applied-badge"]').hidden && !document.querySelector('[data-r="revert"]').hidden && document.querySelector('[data-r="use"]').hidden`)) && (await text('[data-r="revert"]')) === '元画像に戻す');
       check('紫のボタンが 1 つもない（適用中・結果は新しい）', (await ev(`document.querySelectorAll('.rs-dock .btn-primary:not([hidden])').length`)) === 0);
       await shot('e-applied-restore-ws');
-      await gotoWs(3, 'vector');
+      await gotoWs('vector');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
       const st = await text('#stats');
       const size = await ev(`({ nw: document.getElementById('img-orig').naturalWidth, meta: document.getElementById('file-meta').textContent })`);
@@ -341,7 +349,7 @@ async function main() {
     });
 
     await step('g', '色ワークスペースで選んだ色が、復元でキャンバスをクリックしても変わらない', async () => {
-      await gotoWs(4, 'color');
+      await gotoWs('color');
       const rect = await ev(`(() => { const r = document.getElementById('viewport').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
       const A = [rect.x + rect.w / 2 - 60, rect.y + rect.h / 2 - 80];
       const B = [rect.x + rect.w / 2 + rect.h * 0.28, rect.y + rect.h / 2 - rect.h * 0.28];
@@ -353,12 +361,12 @@ async function main() {
       check('（対照）色ワークスペースではクリックで選択が動く', sA !== '' && sB !== '' && sA !== sB, `A=${sA} B=${sB}`);
       await mouseClick(...A); await sleep(300);
       const keep = await sel();
-      await gotoWs(2, 'restore');
+      await gotoWs('restore');
       await mouseClick(...B); await sleep(300);
       const after = await sel();
       check('復元でクリックしても選択が変わらない', after === keep && keep !== '', `${keep} → ${after}`);
       check('色の選択の輪郭は復元で隠れる', await ev(`getComputedStyle(document.querySelector('#viewport .layer.sel')).display === 'none'`));
-      await gotoWs(3, 'vector');
+      await gotoWs('vector');
     });
 
     await step('r', '既存機能の回帰（プリセット・色の消去と Ctrl+Z・書き出し形式・SVG の保存）', async () => {
@@ -379,7 +387,7 @@ async function main() {
       await click('#presets [data-value="auto"]');
       await sleep(1800);
       await ready();
-      await gotoWs(4, 'color');
+      await gotoWs('color');
       await sleep(500);
       const c = await ev(`(() => { const e = document.querySelector('.pc-c'); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
       await mouseClick(c.x, c.y);
@@ -397,7 +405,7 @@ async function main() {
       await ready();
       const sUndo = await sig();
       check('Ctrl+Z で消去が戻る', sUndo === base, `${sRemoved}  →  ${sUndo}`);
-      await gotoWs(6, 'export');
+      await gotoWs('export');
       await click('#dl-format [data-value="pdf"]');
       check('書き出し形式を PDF にすると文言が変わる', /PDF/.test(await text('#btn-download-label')), await text('#btn-download-label'));
       await click('#dl-format [data-value="svg"]');
@@ -643,7 +651,7 @@ async function main() {
         if (src === 'sample') {
           await click('#btn-sample');
           await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
-          await gotoWs(3, 'vector');
+          await gotoWs('vector');
           await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
         } else {
           await setFile('#file-input', opt.psd);
@@ -654,9 +662,9 @@ async function main() {
           await setSize(width, 800);
           await sleep(300);
           await ev(`document.querySelectorAll('details[data-sec]').forEach((d) => { d.open = true; }); true`);
-          for (const [n, ws] of [[2, 'restore'], [3, 'vector'], [4, 'color'], [5, 'layers'], [6, 'export']]) {
+          for (const ws of ['restore', 'cutout', 'vector', 'color', 'layers', 'export']) {
             if (src === 'psd' && (ws === 'vector' || ws === 'export')) continue;
-            await gotoWs(n, ws);
+            await gotoWs(ws);
             const fmts = ws === 'export' ? ['svg', 'pdf', 'eps', 'dxf', 'psd', 'png', 'upscaled'] : [null];
             for (const f of fmts) {
               if (f) { await click(`#dl-format [data-value="${f}"]`); await sleep(150); }
@@ -736,7 +744,7 @@ async function main() {
       healthPatch = null;
       await send('Fetch.disable');
       // PSD を高解像度化のダイアログ
-      await gotoWs(5, 'layers');
+      await gotoWs('layers');
       await click('#btn-psd-upscale');
       await sleep(500);
       w = await wrapProbe();
@@ -744,6 +752,260 @@ async function main() {
       await shot('s-psd-dialog');
       await ev(`document.getElementById('psd-dialog').close(); true`);
     });
+
+    if (normal) {
+      // ---- 枠（契約 p345 §6）: タブ 7 つ・Alt+1〜7・タブの列だけ横スクロール・切り抜きの欄が空でも崩れない ----------------------
+      const WS7 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export'];
+      const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const cs = getComputedStyle(tl);
+        const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
+        const next = document.querySelector('.topbar-actions').getBoundingClientRect();
+        const de = document.documentElement; const bs = [...tl.querySelectorAll('button')]; const last = bs[bs.length - 1];
+        return { over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, sw: tl.scrollWidth, cw: tl.clientWidth, ox: cs.overflowX, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null,
+          pageSw: de.scrollWidth, iw: innerWidth, sameRow: next.top < r.bottom && next.bottom > r.top, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top,
+          cut: [...tl.querySelectorAll('.ws-name')].filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: [...tl.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 40).length }; })()`);
+      await step('t', '枠: タブ 7 つ・Alt+1〜7・幅 375px でタブの列だけ横スクロール・切り抜きの欄が空でも崩れない', async () => {
+        await open();
+        const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
+        check('タブが 7 つ・01〜07・切り抜きが 3 番目', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し', tabs);
+        check('?e2e=1 が無ければ試験用の口は出ない', (await ev(`typeof window.__am`)) === 'undefined');
+        await click('#btn-sample');
+        await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
+        await sleep(800);
+        for (let i = 0; i < 7; i++) {
+          await key(`Digit${i + 1}`);
+          await waitFor(`document.getElementById('app').dataset.ws === '${WS7[i]}'`, 5000, `Alt+${i + 1} → ${WS7[i]}`);
+        }
+        check('Alt+1〜7 で 7 つのワークスペースへ移れる', true);
+        await key('Digit8');
+        check('Alt+8 は何も起こさない', (await wsNow()) === 'export');
+        for (const [w, dark] of [[1280, false], [1280, true], [1000, false], [760, false], [375, false], [375, true]]) {
+          await setSize(w, 800, dark);
+          await sleep(500);
+          const tag = `@${w}px${dark ? ' dark' : ''}`;
+          for (const id of WS7) {
+            await gotoWs(id);
+            const b = await tabBox();
+            check(`${tag} ${id}: 選んだタブが見える位置・ページは横スクロールしない`, b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
+            if (id === 'cutout' || id === 'export' || id === 'import') await shot(`t-tabs-${w}${dark ? '-dark' : ''}-${id}`);
+          }
+          const b = await tabBox();
+          check(`${tag} タブの名前が切れず・折り返さず・次の欄と重ならない`, b.cut === 0 && b.tall === 0 && !b.overlapNext, JSON.stringify(b));
+          if (b.over) check(`${tag} 幅が足りないのでタブの列だけが横スクロールになる`, b.scrolls && b.ox === 'auto', JSON.stringify(b));
+          else check(`${tag} 幅が足りているので横スクロールにしない`, !b.scrolls, JSON.stringify(b));
+          console.log(`      ${tag}: ${JSON.stringify(b)}`);
+          // 切り抜きの欄（空）: 「画像を開くと使えます」・置き場所は高さ 0・余白や線なし・設定欄が横にずれない
+          await gotoWs('cutout');
+          const c = await ev(`(() => { const ph = (id) => { const e = document.getElementById(id); const cs = getComputedStyle(e); return { h: e.getBoundingClientRect().height, m: cs.marginTop + cs.marginBottom, p: cs.paddingTop + cs.paddingBottom, bw: cs.borderTopWidth + cs.borderBottomWidth }; };
+            const em = document.querySelector('[data-ws-panel="cutout"] .ws-empty'); const ins = document.querySelector('.inspector-scroll');
+            return { empty: em && em.getClientRects().length > 0 ? em.textContent : null, panel: ph('cutout-panel'), inner: ins.scrollWidth <= ins.clientWidth + 1, title: document.getElementById('ws-title').textContent }; })()`);
+          check(`${tag} 切り抜きの欄: 「画像を開くと使えます」・見出し「切り抜き」・横にずれない`, c.empty === '画像を開くと使えます' && c.title === '切り抜き' && c.inner && c.panel.h === 0, JSON.stringify(c));
+          await shot(`t-cutout-empty-${w}${dark ? '-dark' : ''}`);
+        }
+        await setSize(1280, 800, false);
+        await sleep(300);
+        // 色・ベクターの置き場所が空のあいだ、余白や線が出ない
+        for (const [ws, id] of [['color', 'color-panel'], ['vector', 'vecopt-panel']]) {
+          await gotoWs(ws);
+          const o = await ev(`(() => { const e = document.getElementById(${JSON.stringify(id)}); const cs = getComputedStyle(e); const prev = e.previousElementSibling; const pcs = prev ? getComputedStyle(prev) : null;
+            return { h: e.getBoundingClientRect().height, m: cs.marginTop + cs.marginBottom, bw: cs.borderTopWidth + cs.borderBottomWidth, prevBorder: pcs ? pcs.borderBottomWidth : null, prevTag: prev ? prev.tagName + '.' + prev.className : null }; })()`);
+          check(`${ws}: ${id} が空のあいだ高さ 0・余白と線なし${ws === 'vector' ? '・直前の区画の下線なし' : ''}`, o.h === 0 && /^0px0px$/.test(o.m) && /^0px0px$/.test(o.bw) && (ws === 'color' || o.prevBorder === '0px'), JSON.stringify(o));
+        }
+        await gotoWs('vector');
+        await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
+      });
+
+      // ---- 切り抜きの段・比較・道具の口（?e2e=1 の window.__am。パネル本体は第 2 波）-----------------------------------------
+      const am = (expr) => ev(`(async () => { const am = window.__am; ${expr} })()`);
+      const mkCut = `(() => { const i = window.__am.getStageInput().image; const d = new Uint8ClampedArray(i.data); for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width / 2; x++) d[(y * i.width + x) * 4 + 3] = 0; return { image: { data: d, width: i.width, height: i.height }, label: '背景なし' }; })()`;
+      /** 結果の SVG（img-vec）を画像と同じ大きさで描いて、(x, y) のアルファを返す。 */
+      const vecAlpha = (x, y) => ev(`(async () => { const img = document.getElementById('img-vec'); await img.decode().catch(() => {}); const w = document.getElementById('img-orig').naturalWidth; const c = document.createElement('canvas'); c.width = c.height = w; const g = c.getContext('2d'); g.drawImage(img, 0, 0, w, w); return g.getImageData(${x}, ${y}, 1, 1).data[3]; })()`);
+      const histRows = () => ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      const dot = (ws) => ev(`!document.querySelector('#tab-${ws} .ws-dot').hidden`);
+      await step('u', '切り抜きの段: 適用 → 履歴・タブの印・ベクターが新しい絵で走る → 戻す／復元を掛け直す／別の画像で外れる／比較・道具の口', async () => {
+        await open({ 'assetmaker.ws': 'cutout' }, { e2e: '1' });
+        await setFile('#file-input', opt.image);
+        await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+        await sleep(1200);
+        check('試験用の口（?e2e=1）が出ている', await ev(`typeof window.__am === 'object' && ['applyCutout', 'showCompare', 'getStageInput', 'viewer'].every((k) => k in window.__am)`));
+        check('切り抜きワークスペースでベクター化が走らない', (await workers()) === 0 && /作業前\s*650×650/.test(await text('#stats')), `${await workers()} / ${await text('#stats')}`);
+        check('切り抜きの入力は読み込んだ画像（650×650・不透明）', await am(`const i = am.getStageInput(); return i.image.width === 650 && i.image.data[3] === 255 && /Lea/.test(i.name);`));
+        check('比較が無いあいだ切替は隠れている', await ev(`document.getElementById('view-mode').parentElement.hidden`));
+        await click('[data-lp="history"]');
+        await shot('u-1-before');
+        // 適用
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(600);
+        check('タブ 03 に印が付く', await dot('cutout'));
+        let rows = await histRows();
+        check('履歴が 2 行（元画像・背景なし）・2 行目が使用中', rows.length === 2 && /^元画像/.test(rows[0]) && /^背景なし/.test(rows[1]) && /true$/.test(rows[1]) && !/true$/.test(rows[0]), rows.join(' / '));
+        check('状態欄に「背景なし 適用中」', /背景なし\s*適用中/.test(await text('#stats')), await text('#stats'));
+        check('切り抜きワークスペースのままならベクター化は走らない', (await workers()) === 0);
+        check('入力は適用の前の画像のまま（不透明）', await am(`return am.getStageInput().image.data[3] === 255;`));
+        // 比較（showCompare）
+        await am(`const i = am.getStageInput().image; const cut = ${mkCut}; await am.showCompare('cutout', { before: i, after: cut.image, tagLeft: '元画像', tagRight: '背景なし', labels: ['比較', '元', '結果'] }); return 1;`);
+        await sleep(500);
+        const v1 = await ev(`({ hidden: document.getElementById('view-mode').parentElement.hidden, labels: [...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()), l: document.getElementById('tag-left').textContent, r: document.getElementById('tag-right').textContent, noVec: document.getElementById('viewport').classList.contains('no-vector') })`);
+        check('比較が出る: 切替は 比較/元/結果・札は 元画像 | 背景なし', !v1.hidden && v1.labels.join() === '比較,元,結果' && v1.l === '元画像' && v1.r === '背景なし' && !v1.noVec, JSON.stringify(v1));
+        await key('Digit2', false);
+        check('キー 2 で「元」だけの表示になる', (await ev(`document.getElementById('viewport').dataset.mode`)) === 'original');
+        await key('Digit1', false);
+        await shot('u-2-compare');
+        await gotoWs('vector');
+        const v2 = await ev(`({ labels: [...document.querySelectorAll('#view-mode button')].map((b) => b.textContent.trim()), hidden: document.getElementById('view-mode').parentElement.hidden })`);
+        check('ベクターへ移ると比較は出ない（切替は 比較/元画像/ベクター/輪郭）', !v2.hidden && v2.labels.join() === '比較,元画像,ベクター,輪郭', JSON.stringify(v2));
+        await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
+        check('ベクター化は切り抜き後の絵で走った（左の札「背景なし」・状態欄に適用中）', (await text('#tag-left')) === '背景なし' && /背景なし\s*適用中/.test(await text('#stats')), `${await text('#tag-left')} / ${await text('#stats')}`);
+        const aL = await vecAlpha(20, 325), aR = await vecAlpha(600, 325);
+        check('ベクターの左半分は透明・右半分は不透明（新しい絵でトレースされた）', aL < 10 && aR > 200, `左 ${aL} / 右 ${aR}`);
+        await gotoWs('cutout');
+        await sleep(300);
+        check('切り抜きへ戻ると比較が残っている', await ev(`!document.getElementById('view-mode').parentElement.hidden && document.getElementById('tag-right').textContent === '背景なし'`));
+        await am(`await am.showCompare('cutout', null); return 1;`);
+        await sleep(300);
+        check('showCompare(null) で比較が消える（切替は隠れる・ベクターは空）', await ev(`document.getElementById('view-mode').parentElement.hidden && document.getElementById('viewport').classList.contains('no-vector')`));
+        // 戻す（null）
+        await ev(`window.__am.applyCutout(null)`);
+        await sleep(500);
+        check('applyCutout(null): 印が消え・履歴 1 行', !(await dot('cutout')) && (await histRows()).length === 1, (await histRows()).join(' / '));
+        await gotoWs('vector');
+        await waitFor(`/図形/.test(document.getElementById('stats').textContent) && !/適用中/.test(document.getElementById('stats').textContent)`, 90000, '元の絵でのベクター化');
+        check('元に戻すとベクターが元の絵に戻る（左半分も不透明）', (await vecAlpha(20, 325)) > 200 && (await text('#tag-left')) === '元画像');
+        // 履歴の「元画像」で外す
+        await gotoWs('cutout');
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(500);
+        await click('#history li:nth-child(1) button');
+        await sleep(500);
+        check('履歴の「元画像」を押すと切り抜きが外れる', !(await dot('cutout')) && (await histRows()).length === 1);
+        // 復元を適用 → 切り抜き → 復元を掛け直す → 外れて toast
+        await gotoWs('restore');
+        await click('[data-r="go"]');
+        await restoreDone();
+        await click('[data-act="use"]');
+        await waitFor(`!document.querySelector('#tab-restore .ws-dot').hidden`, 30000, '復元の適用');
+        await gotoWs('cutout');
+        check('復元を適用していれば切り抜きの入力は復元後（1300×1300）', await am(`return am.getStageInput().image.width === 1300;`));
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(600);
+        rows = await histRows();
+        check('履歴が 3 行（元画像・復元・背景なし）・3 行目が使用中', rows.length === 3 && /^元画像/.test(rows[0]) && /^復元/.test(rows[1]) && /^背景なし/.test(rows[2]) && /true$/.test(rows[2]), rows.join(' / '));
+        check('復元・切り抜きの両方の印', (await dot('restore')) && (await dot('cutout')));
+        await gotoWs('restore');
+        check('復元ワークスペースでも復元の元画像は 650×650 のまま', /元画像\s*650×650/.test(await text('#stats')), await text('#stats'));
+        await click('[data-r="go"]');
+        await restoreDone();
+        await click('[data-act="use"]');
+        await waitFor(`!document.getElementById('toast').hidden && /切り抜きを外しました/.test(document.getElementById('toast').textContent)`, 30000, '切り抜きを外す toast');
+        check('復元を適用し直すと切り抜きが外れて toast「画像が変わったので切り抜きを外しました」', !(await dot('cutout')) && (await dot('restore')) && (await text('#toast')) === '画像が変わったので切り抜きを外しました', await text('#toast'));
+        // 復元後の上に切り抜き → 履歴の「復元」で切り抜きだけ外す → 「元画像」で全部外す
+        await gotoWs('cutout');
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(500);
+        await click('#history li:nth-child(2) button');
+        await sleep(800);
+        check('履歴の「復元」を押すと切り抜きだけ外れて復元は残る', !(await dot('cutout')) && (await dot('restore')) && (await histRows()).length === 2);
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(500);
+        await click('#history li:nth-child(1) button');
+        await waitFor(`document.querySelector('#tab-restore .ws-dot').hidden && document.querySelector('#tab-cutout .ws-dot').hidden`, 30000, '全部外れる');
+        check('履歴の「元画像」で復元と切り抜きが両方外れる', (await histRows()).length >= 1 && /true$/.test((await histRows())[0]), (await histRows()).join(' / '));
+        // 別の画像を開く → 残らない
+        await ev(`window.__am.applyCutout(${mkCut})`);
+        await sleep(500);
+        check('（別の画像の前）切り抜きが付いている', await dot('cutout'));
+        await setFile('#file-input', opt.imageAlpha);
+        await waitFor(`document.getElementById('file-name').textContent.includes('Lea.png')`, 30000, '別の画像');
+        await sleep(800);
+        check('別の画像を開くと切り抜きは残らない（印なし・履歴 1 行・状態欄に出ない）', !(await dot('cutout')) && (await histRows()).length === 1 && !/適用中/.test(await text('#stats')), `${(await histRows()).join(' / ')} / ${await text('#stats')}`);
+        await shot('u-3-after-new-image');
+      });
+
+      await step('v', '中央の道具の口: setTool・imageToClient・scale（ドラッグは道具へ・Space/中ボタンは移動・仕切りは動く・外すと今までどおり）', async () => {
+        await open({ 'assetmaker.ws': 'cutout' }, { e2e: '1' });
+        await setFile('#file-input', opt.image);
+        await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+        await sleep(1200);
+        await am(`const i = am.getStageInput().image; const cut = ${mkCut}; await am.showCompare('cutout', { before: i, after: cut.image, tagLeft: '元画像', tagRight: '背景なし' }); return 1;`);
+        await sleep(500);
+        const geo = await ev(`(() => { const v = window.__am.viewer; const a = v.imageToClient(0, 0), b = v.imageToClient(650, 650); return { a, b, scale: v.scale, w: b.x - a.x }; })()`);
+        check('imageToClient と scale が整合（650 画素 = 650 × scale px）', geo.scale > 0 && Math.abs(geo.w - 650 * geo.scale) < 0.5 && Math.abs(geo.b.y - geo.a.y - 650 * geo.scale) < 0.5, JSON.stringify(geo));
+        await ev(`window.__log = []; window.__am.viewer.setTool({ cursor: 'crosshair', down: (p, e) => window.__log.push(['down', p.x, p.y, e.button]), move: (p) => window.__log.push(['move', p.x, p.y]), up: (p) => window.__log.push(['up', p.x, p.y]), hover: (p) => window.__log.push(['hover', p ? p.x : null, p ? p.y : null]) }); true`);
+        const cur = await ev(`getComputedStyle(document.getElementById('viewport')).cursor`);
+        check('道具のカーソルが出る（crosshair）', cur === 'crosshair', cur);
+        const toC = (x, y) => ev(`window.__am.viewer.imageToClient(${x}, ${y})`);
+        const org0 = await toC(0, 0);
+        const p0 = await toC(100, 200), p1 = await toC(160, 230);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p0.x, y: p0.y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p0.x, y: p0.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p1.x, y: p1.y, button: 'left', buttons: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p1.x, y: p1.y, button: 'left', buttons: 0, clickCount: 1 });
+        await sleep(200);
+        let log = await ev(`window.__log`);
+        const near = (e, k, x, y) => e && e[0] === k && Math.abs(e[1] - x) < 0.8 && Math.abs(e[2] - y) < 0.8;
+        const dn = log.find((e) => e[0] === 'down'), mv = log.filter((e) => e[0] === 'move'), up = log.find((e) => e[0] === 'up');
+        check('左ドラッグ: down(100,200)・move・up(160,230) が元画像の画素で届く', near(dn, 'down', 100, 200) && dn[3] === 0 && mv.length >= 1 && near(up, 'up', 160, 230), JSON.stringify(log));
+        check('hover が届く（down の前の mouseMoved）', log.some((e) => e[0] === 'hover'), JSON.stringify(log.slice(0, 3)));
+        const org1 = await toC(0, 0);
+        check('道具があるあいだ左ドラッグでは絵が動かない', Math.abs(org1.x - org0.x) < 0.5 && Math.abs(org1.y - org0.y) < 0.5, JSON.stringify([org0, org1]));
+        check('道具のドラッグのあと click（色の選択）は出ない・比較のモードは変わらない', (await ev(`document.getElementById('viewport').dataset.mode`)) === 'compare');
+        // 絵の外でも値を返す
+        await ev(`window.__log.length = 0; true`);
+        const out = await toC(-30, -20);
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: out.x, y: out.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: out.x, y: out.y, button: 'left', buttons: 0, clickCount: 1 });
+        log = await ev(`window.__log`);
+        check('絵の外でも負の座標が届く', near(log.find((e) => e[0] === 'down'), 'down', -30, -20), JSON.stringify(log));
+        // 中ボタンは移動
+        await ev(`window.__log.length = 0; true`);
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p0.x, y: p0.y, button: 'middle', buttons: 4, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p0.x + 40, y: p0.y + 25, button: 'middle', buttons: 4 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p0.x + 40, y: p0.y + 25, button: 'middle', buttons: 0, clickCount: 1 });
+        await sleep(150);
+        const org2 = await toC(0, 0);
+        log = await ev(`window.__log.filter((e) => e[0] !== 'hover')`);
+        check('中ボタンのドラッグは移動（+40, +25）で、道具には届かない', Math.abs(org2.x - org1.x - 40) < 1 && Math.abs(org2.y - org1.y - 25) < 1 && log.length === 0, JSON.stringify({ org1, org2, log }));
+        // Space+左ドラッグも移動
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p0.x, y: p0.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p0.x - 30, y: p0.y - 10, button: 'left', buttons: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p0.x - 30, y: p0.y - 10, button: 'left', buttons: 0, clickCount: 1 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+        await sleep(150);
+        const org3 = await toC(0, 0);
+        log = await ev(`window.__log.filter((e) => e[0] !== 'hover')`);
+        check('Space+左ドラッグは移動（−30, −10）で、道具には届かない', Math.abs(org3.x - org2.x + 30) < 1 && Math.abs(org3.y - org2.y + 10) < 1 && log.length === 0, JSON.stringify({ org2, org3, log }));
+        // ホイールは拡大のまま
+        const z0 = await ev(`window.__am.viewer.scale`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: p0.x, y: p0.y, deltaX: 0, deltaY: -120 });
+        await sleep(150);
+        check('ホイールで拡大できる', (await ev(`window.__am.viewer.scale`)) > z0 * 1.05);
+        // 比較の仕切りは道具があっても動く
+        await ev(`window.__am.viewer.fit(); true`);
+        await sleep(200);
+        const dv = await ev(`(() => { const r = document.getElementById('divider').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left }; })()`);
+        await ev(`window.__log.length = 0; true`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dv.x, y: dv.y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dv.x, y: dv.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dv.x + 120, y: dv.y, button: 'left', buttons: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dv.x + 120, y: dv.y, button: 'left', buttons: 0, clickCount: 1 });
+        await sleep(200);
+        const dv2 = await ev(`document.getElementById('divider').getBoundingClientRect().left`);
+        log = await ev(`window.__log.filter((e) => e[0] !== 'hover')`);
+        check('道具があっても仕切りの線はドラッグで動く（+120px）・道具には届かない', Math.abs(dv2 - dv.left - 120) < 3 && log.length === 0, JSON.stringify({ before: dv.left, after: dv2, log }));
+        // 外す
+        await ev(`window.__am.viewer.setTool(null); window.__log.length = 0; true`);
+        const cur2 = await ev(`getComputedStyle(document.getElementById('viewport')).cursor`);
+        const q0 = await toC(0, 0);
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p0.x, y: p0.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p0.x + 33, y: p0.y + 12, button: 'left', buttons: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p0.x + 33, y: p0.y + 12, button: 'left', buttons: 0, clickCount: 1 });
+        await sleep(150);
+        const q1 = await toC(0, 0);
+        log = await ev(`window.__log`);
+        check('setTool(null) で左ドラッグは今までどおり移動・カーソルは grab に戻る', Math.abs(q1.x - q0.x - 33) < 1 && Math.abs(q1.y - q0.y - 12) < 1 && log.length === 0 && cur2 === 'grab', JSON.stringify({ q0, q1, log, cur2 }));
+        await shot('v-tool');
+      });
+    }
 
   if (opt.aiOff) {
     await step('j', 'AI サーバなし（ASSETMAKER_AI=off）', async () => {

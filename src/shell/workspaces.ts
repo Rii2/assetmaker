@@ -1,7 +1,7 @@
 // 画面の枠: ワークスペースのタブ・左の帯と左欄・設定欄の開閉の記憶・ⓘの吹き出し。
 // 既存の要素（id）は動かさず、置き場所の切替と見た目だけを受け持つ（契約 5.1 / 5.3）。
 
-export type WorkspaceId = 'import' | 'restore' | 'vector' | 'color' | 'layers' | 'export';
+export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export';
 
 export interface Shell {
   readonly current: WorkspaceId;
@@ -13,8 +13,8 @@ export interface Shell {
   setFile(f: { name: string; meta: string; url: string } | null): void;
 }
 
-export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'vector', 'color', 'layers', 'export'];
-const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し' };
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export'];
+const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し' };
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
@@ -57,6 +57,18 @@ export function createShell(): Shell {
   const isEmpty = () => app.dataset.state === 'empty';
   const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
 
+  /** タブの列が幅に収まらないか（収まらないときだけ、その場で横スクロールにする）。 */
+  const tabsOverflow = () => { const last = tabs[tabs.length - 1]; return last.offsetLeft + last.offsetWidth > tablist.clientWidth + 1; };
+  /** 選んだタブが見える位置に来るようにする（タブの列の中だけ動かす。ページは動かさない）。 */
+  function keepVisible(t: HTMLElement) {
+    const over = tabsOverflow();
+    tablist.classList.toggle('scrolls', over);
+    if (!over) return;
+    const pad = 8;
+    if (t.offsetLeft - pad < tablist.scrollLeft) tablist.scrollLeft = Math.max(0, t.offsetLeft - pad);
+    else if (t.offsetLeft + t.offsetWidth + pad > tablist.scrollLeft + tablist.clientWidth) tablist.scrollLeft = t.offsetLeft + t.offsetWidth + pad - tablist.clientWidth;
+  }
+
   function render() {
     const empty = isEmpty();
     const shown: WorkspaceId = empty ? 'import' : current;
@@ -68,6 +80,7 @@ export function createShell(): Shell {
       const disabled = empty && id !== 'import';
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
+      if (on) keepVisible(t);
       if (disabled) t.setAttribute('aria-disabled', 'true');
       else t.removeAttribute('aria-disabled');
     }
@@ -102,16 +115,17 @@ export function createShell(): Shell {
   });
   exportGo.addEventListener('click', () => set('export'));
 
-  // Alt+1〜6
+  // Alt+1〜7
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const m = /^Digit([1-6])$/.exec(e.code);
+    const m = /^Digit([1-7])$/.exec(e.code);
     if (!m || document.querySelector('dialog[open]')) return;
     e.preventDefault();
     set(WORKSPACE_IDS[Number(m[1]) - 1]);
   });
 
   new MutationObserver(render).observe(app, { attributes: true, attributeFilter: ['data-state'] });
+  new ResizeObserver(() => keepVisible(tabOf(isEmpty() ? 'import' : current))).observe(tablist);
 
   // ---- 左の帯と左欄 -----------------------------------------------------------------------
   const savedLeft = readJson<{ open?: boolean; sec?: string }>(K_LEFT, {});

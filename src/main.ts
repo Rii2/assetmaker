@@ -12,7 +12,8 @@ import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
 import { createRestoreUI } from './restore/restore-ui.ts';
 import type { RestoreResult } from './restore/types.ts';
-import { createShell } from './shell/workspaces.ts';
+import type { CompareView, StageResult } from './shell/stage.ts';
+import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
@@ -109,13 +110,18 @@ let source: Source | null = null;
 let pristine: { image: RGBAImage; url: string } | null = null;
 /** 適用中の復元の結果（無ければ null）。 */
 let appliedResult: RestoreResult | null = null;
+/** 切り抜きを適用している間だけ、その直前の画像（復元後、無ければ読み込んだままの元画像）を退避しておく（source は切り抜き後の画像になる）。 */
+let preCutout: { image: RGBAImage; url: string } | null = null;
+/** 適用中の切り抜きの結果（無ければ null）。 */
+let appliedCutout: StageResult | null = null;
 /** 復元パネルが出している「復元後」のプレビュー。URL の持ち主は restore-ui（main は revoke しない）。 */
 let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null = null;
-/** 復元・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
+/** 復元・切り抜き・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
 let pendingRun = false;
-/** レイヤーワークスペースの「加工前・加工後」の確認（パネルが作る）。 */
-let layerPreview: { before: string; after: string; w: number; h: number } | null = null;
-let layerPreviewToken = 0;
+/** ワークスペースごとの比較の表示（showCompare。URL の持ち主は main）。owner を見ている間だけ出る。 */
+interface CompareState { before: string; after: string; w: number; h: number; tagLeft: string; tagRight: string; labels: [string, string, string] }
+const compares = new Map<WorkspaceId, CompareState>();
+const compareTokens = new Map<WorkspaceId, number>();
 let restoreBusy = false;
 let result: { vector: VectorImage; working: RGBAImage; svg: string; urls: string[] } | null = null;
 const aiCache = new Map<number, Promise<RGBAImage>>();
@@ -178,7 +184,7 @@ let psdBusy = false;
 const restoreUI = createRestoreUI({
   root: $('restore-panel'),
   statusChip: $('ai-status'),
-  getOriginal: () => (source ? { image: (pristine ?? source).image, name: source.name } : null),
+  getOriginal: () => (source ? { image: originalBase().image, name: source.name } : null),
   showPreview: (p) => {
     restorePreview = p;
     renderHistory();
@@ -195,7 +201,7 @@ const restoreUI = createRestoreUI({
 shell.onChange((id, prev) => {
   restoreUI.setActive(id === 'restore');
   layersPanel.setActive(id === 'layers');
-  if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers') { syncViewer(true); renderStats(); }
+  if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers' || id === 'cutout' || prev === 'cutout') { syncViewer(true); renderStats(); }
   if (id === 'layers' && layers.active) {
     // PSD があれば左欄の「レイヤー」を開く（閉じていたら）。
     const rail = document.querySelector<HTMLButtonElement>('#rail [data-lp="layers"]');
@@ -205,6 +211,107 @@ shell.onChange((id, prev) => {
 });
 restoreUI.setActive(shell.current === 'restore');
 layersPanel.setActive(shell.current === 'layers');
+
+// =============================================================================================
+// 共通の口（第 2 波のパネルが呼ぶ）: 比較の表示・切り抜きの段（型は shell/stage.ts）
+
+/** 読み込んだままの元画像（復元を適用していればその前の画像。切り抜きだけ適用していればその前の画像）。 */
+const originalBase = (): { image: RGBAImage; url: string } => pristine ?? preCutout ?? source!;
+
+/** 中央に「前｜後」の比較を出す（owner のワークスペースを見ている間だけ。null で外す）。 */
+async function showCompare(owner: WorkspaceId, view: CompareView | null): Promise<void> {
+  const my = (compareTokens.get(owner) ?? 0) + 1;
+  compareTokens.set(owner, my);
+  const old = compares.get(owner);
+  if (!view) {
+    compares.delete(owner);
+    syncViewer(true);
+  } else {
+    const [b, a] = await Promise.all([encodePng(view.before), encodePng(view.after)]);
+    if (my !== compareTokens.get(owner)) return;
+    compares.set(owner, {
+      before: URL.createObjectURL(b), after: URL.createObjectURL(a), w: view.before.width, h: view.before.height,
+      tagLeft: view.tagLeft, tagRight: view.tagRight, labels: view.labels ?? ['比較', '加工前', '加工後'],
+    });
+    syncViewer(true);
+  }
+  if (old) { URL.revokeObjectURL(old.before); URL.revokeObjectURL(old.after); }
+}
+
+/** 切り抜きの入力: 復元を適用していればその結果、していなければ元画像（PSD なら合成画像）。 */
+function getStageInput(): { image: RGBAImage; name: string } | null {
+  if (!source) return null;
+  return { image: (preCutout ?? source).image, name: source.name };
+}
+
+/** 切り抜きの適用を外して source を直前の画像へ戻す（同期）。外れていたら true。ベクター化の後始末は呼び出し側。 */
+let cutoutToken = 0;
+function dropCutout(): boolean {
+  cutoutToken++;
+  const had = preCutout !== null;
+  if (preCutout && source) {
+    URL.revokeObjectURL(source.url);
+    source.image = preCutout.image;
+    source.url = preCutout.url;
+  }
+  preCutout = null;
+  appliedCutout = null;
+  shell.setBadge('cutout', null);
+  return had;
+}
+
+/** 切り抜きの結果を作業画像にする（r）／外す（null）。source の画像を差し替えてベクター化し直す。 */
+async function applyCutout(r: StageResult | null): Promise<void> {
+  const token = ++cutoutToken;
+  const src = source;
+  if (!src) return;
+  if (r) {
+    const url = URL.createObjectURL(await encodePng(r.image));
+    if (token !== cutoutToken || src !== source) { URL.revokeObjectURL(url); return; } // 途中で画像が変わった
+    if (preCutout) URL.revokeObjectURL(src.url);
+    else preCutout = { image: src.image, url: src.url };
+    src.image = r.image;
+    src.url = url;
+    appliedCutout = r;
+  } else {
+    if (!preCutout) return;
+    URL.revokeObjectURL(src.url);
+    src.image = preCutout.image;
+    src.url = preCutout.url;
+    preCutout = null;
+    appliedCutout = null;
+  }
+  // 走っているベクター化は古い画像のもの。
+  jobCounter++;
+  clearTimeout(debounce);
+  if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
+  hideProgress();
+  sourceSerial++;
+  aiCache.clear();
+  if (pal.reset()) toast('画像が変わったので色の編集を取り消しました');
+  clearResult();
+  updateFileInfo();
+  shell.setBadge('cutout', appliedCutout ? '●' : null);
+  syncViewer(true);
+  renderHistory();
+  renderStats();
+  run(true);
+}
+
+// 第 2 波のパネルの置き場。各担当は自分の区画の中にだけ、パネルの生成（createXxxPanel）と
+// shell.onChange での setActive・展開を書く。showCompare・getStageInput・applyCutout・viewer・toast・save は上で使える。
+
+// ==== [P3] 色 ====
+// （T3-UI: #color-panel に src/color/panel.ts を入れる）
+// ==== [P3] 色 ここまで ====
+
+// ==== [P4] 最適化 ====
+// （T4-UI: #vecopt-panel に src/vecopt/panel.ts を入れる）
+// ==== [P4] 最適化 ここまで ====
+
+// ==== [P5] 切り抜き ====
+// （T5-UI: #cutout-panel に src/cutout/panel.ts を入れる。結果は showCompare('cutout', …)・applyCutout へ）
+// ==== [P5] 切り抜き ここまで ====
 
 let toastTimer = 0;
 function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
@@ -488,6 +595,7 @@ async function loadFile(file: File) {
 
 function setSource(s: Source, fromPsd = false) {
   if (!fromPsd) layers.close(); // PSD 以外を開いたら doc worker を終了してレイヤー欄を消す
+  dropCutout(); // 切り抜きの適用は復元より先に外す（source が直前の画像へ戻る）
   dropRestore(); // 復元の適用を先に外す（source が元画像へ戻り、下の revoke が元画像の URL を捨てる）
   if (source) URL.revokeObjectURL(source.url);
   source = s;
@@ -540,14 +648,15 @@ async function applyLayerComposite(img: RGBAImage) {
   const url = URL.createObjectURL(await encodePng(img));
   if (token !== compositeToken || src !== source) { URL.revokeObjectURL(url); return; }
   const hadRestore = pristine !== null;
+  const hadCutout = dropCutout();
   dropRestore();
-  if (hadRestore) sourceSerial++; // 色の編集は復元後の量子化に紐づいていた
+  if (hadRestore || hadCutout) sourceSerial++; // 色の編集は復元後・切り抜き後の量子化に紐づいていた
   URL.revokeObjectURL(src.url);
   src.image = img;
   src.url = url;
   aiCache.clear();
   restoreUI.originalChanged(); // 復元の結果は古い元画像のもの。捨てて作り直す
-  if (hadRestore) toast('画像が変わったので復元の適用を外しました');
+  if (hadRestore || hadCutout) toast(`画像が変わったので${hadRestore && hadCutout ? '復元と切り抜き' : hadRestore ? '復元の適用' : '切り抜き'}を外しました`);
   syncViewer(true);
   updateFileInfo();
   renderHistory();
@@ -560,11 +669,13 @@ let restoreToken = 0;
 /** 復元パネルの「この結果を使う」（r）／「元画像に戻す」（null）。source の画像を差し替えてベクター化し直す。 */
 async function applyRestore(r: RestoreResult | null) {
   const token = ++restoreToken;
+  let hadCutout = false;
   const src = source;
   if (!src) return;
   if (r) {
     const url = URL.createObjectURL(await encodePng(r.image));
     if (token !== restoreToken || src !== source) { URL.revokeObjectURL(url); return; } // 途中で画像が変わった
+    hadCutout = dropCutout(); // 復元を掛け直すと切り抜きは外れる（source が復元前の画像へ戻る）
     if (pristine) URL.revokeObjectURL(src.url);
     else pristine = { image: src.image, url: src.url };
     src.image = r.image;
@@ -572,6 +683,7 @@ async function applyRestore(r: RestoreResult | null) {
     appliedResult = r;
   } else {
     if (!pristine) return;
+    hadCutout = dropCutout();
     URL.revokeObjectURL(src.url);
     src.image = pristine.image;
     src.url = pristine.url;
@@ -589,6 +701,7 @@ async function applyRestore(r: RestoreResult | null) {
   clearResult();
   updateFileInfo();
   shell.setBadge('restore', pristine ? '●' : null);
+  if (hadCutout) toast('画像が変わったので切り抜きを外しました');
   syncViewer(true);
   renderHistory();
   renderStats();
@@ -601,42 +714,46 @@ const VIEW_LABELS = {
   vector: ['比較', '元画像', 'ベクター', '輪郭'],
   restore: ['比較', '元画像', '復元後', '差分'],
   layers: ['比較', '加工前', '加工後', ''],
+  cutout: ['比較', '元', '結果', ''],
 } as const;
 // 表示の切替のアイコン（index.html の sprite）。復元ワークスペースではベクター用の絵を使わない。
 const VIEW_ICONS = {
   vector: ['i-split', 'i-image', 'i-vector', 'i-outline'],
   restore: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
   layers: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
+  cutout: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
 } as const;
 function syncViewer(keepView: boolean) {
   if (!source) return;
   const restoreWs = shell.current === 'restore';
   const layersWs = shell.current === 'layers';
-  viewer.clickEnabled = !restoreWs && !layersWs;
-  const kind = restoreWs ? 'restore' : layersWs ? 'layers' : 'vector';
-  const labels = VIEW_LABELS[kind];
+  const cutoutWs = shell.current === 'cutout';
+  const cmpWs = layersWs || cutoutWs; // 比較（showCompare）を出せるワークスペース
+  viewer.clickEnabled = !restoreWs && !cmpWs;
+  const kind = restoreWs ? 'restore' : layersWs ? 'layers' : cutoutWs ? 'cutout' : 'vector';
+  const cp = cmpWs ? (compares.get(shell.current) ?? null) : null;
+  const labels: readonly string[] = cp ? [...cp.labels, ''] : VIEW_LABELS[kind];
   const icons = VIEW_ICONS[kind];
-  const lp = layersWs ? layerPreview : null;
-  // レイヤーワークスペースは合成画像だけ（切替は隠す）。プレビュー中だけ 比較 / 加工前 / 加工後（4 つ目は隠す）。
-  $('view-mode').parentElement!.hidden = layersWs && !lp;
+  // 比較のワークスペースは作業前の絵だけ（切替は隠す）。比較が出ているあいだだけ 比較 / 前 / 後（4 つ目は隠す）。
+  $('view-mode').parentElement!.hidden = cmpWs && !cp;
   $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b, i) => {
     b.querySelector('use')?.setAttribute('href', `#${icons[i]}`);
     b.querySelector('span')!.textContent = labels[i];
     b.dataset.tip = `${labels[i]} (${i + 1})`;
-    b.hidden = layersWs && i === 3;
+    b.hidden = cmpWs && i === 3;
   });
-  if (layersWs) {
+  if (cmpWs) {
     const cur = $('view-mode').querySelector<HTMLButtonElement>('[aria-checked="true"]')?.dataset.value;
-    if (!lp || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); }
-    const base = pristine ?? source;
-    viewer.setOriginal(lp ? lp.before : base.url, lp ? lp.w : base.image.width, lp ? lp.h : base.image.height, keepView);
-    $('tag-left').textContent = '加工前';
-    $('tag-right').textContent = '加工後';
-    if (lp) viewer.setVector(lp.after, '', { raster: 1 });
+    if (!cp || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); }
+    const base = layersWs ? originalBase() : (preCutout ?? source);
+    viewer.setOriginal(cp ? cp.before : base.url, cp ? cp.w : base.image.width, cp ? cp.h : base.image.height, keepView);
+    $('tag-left').textContent = cp ? cp.tagLeft : layersWs ? '加工前' : '元画像';
+    $('tag-right').textContent = cp ? cp.tagRight : layersWs ? '加工後' : '結果';
+    if (cp) viewer.setVector(cp.after, '', { raster: 1 });
     else viewer.clearVector();
     return;
   }
-  const o = restoreWs ? (pristine ?? source) : source;
+  const o = restoreWs ? originalBase() : source;
   viewer.setOriginal(o.url, o.image.width, o.image.height, keepView);
   if (restoreWs) {
     $('tag-left').textContent = '元画像';
@@ -644,7 +761,7 @@ function syncViewer(keepView: boolean) {
     if (restorePreview) viewer.setVector(restorePreview.url, restorePreview.heatmapUrl ?? '', { raster: restorePreview.scale, overlay: true });
     else viewer.clearVector();
   } else {
-    $('tag-left').textContent = pristine ? '復元後' : '元画像';
+    $('tag-left').textContent = appliedCutout ? appliedCutout.label : pristine ? '復元後' : '元画像';
     $('tag-right').textContent = 'ベクター';
     if (result) viewer.setVector(result.urls[0], result.urls[1]);
     else viewer.clearVector();
@@ -656,7 +773,7 @@ function renderHistory() {
   const ol = $('history');
   ol.replaceChildren();
   if (!source) return;
-  const o = pristine ?? source;
+  const o = originalBase();
   const row = (name: string, size: string, current: boolean, onClick: () => void) => {
     const li = document.createElement('li');
     const b = document.createElement('button');
@@ -674,30 +791,29 @@ function renderHistory() {
     li.append(b);
     ol.append(li);
   };
-  row('元画像', `${o.image.width}×${o.image.height}`, !pristine, () => void restoreUI.setApplied(false));
-  if (restorePreview) row(restorePreview.label, `${restorePreview.width}×${restorePreview.height}`, !!pristine, () => void restoreUI.setApplied(true));
+  // 元画像 → 復元後（あれば）→ 切り抜き後（あれば）。行を押すとその段へ戻る（復元を外すと切り抜きも外れる）
+  row('元画像', `${o.image.width}×${o.image.height}`, !pristine && !appliedCutout, () => {
+    if (pristine) void restoreUI.setApplied(false);
+    else if (appliedCutout) void applyCutout(null);
+  });
+  if (restorePreview) {
+    row(restorePreview.label, `${restorePreview.width}×${restorePreview.height}`, !!pristine && !appliedCutout, () => {
+      if (appliedCutout) void applyCutout(null).then(() => { if (!pristine) void restoreUI.setApplied(true); });
+      else void restoreUI.setApplied(true);
+    });
+  }
+  if (appliedCutout) row(appliedCutout.label, `${source.image.width}×${source.image.height}`, true, () => {});
 }
 
-/** パネルの「加工前・加工後」を中央に出す（null で合成画像だけへ戻す）。 */
-async function showLayerPreview(p: { before: RGBAImage; after: RGBAImage } | null) {
-  const my = ++layerPreviewToken;
-  const old = layerPreview;
-  if (!p) {
-    layerPreview = null;
-    syncViewer(true);
-  } else {
-    const [b, a] = await Promise.all([encodePng(p.before), encodePng(p.after)]);
-    if (my !== layerPreviewToken) return;
-    layerPreview = { before: URL.createObjectURL(b), after: URL.createObjectURL(a), w: p.before.width, h: p.before.height };
-    syncViewer(true);
-  }
-  if (old) { URL.revokeObjectURL(old.before); URL.revokeObjectURL(old.after); }
+/** レイヤーのパネルの「加工前・加工後」を中央に出す（null で合成画像だけへ戻す）。 */
+function showLayerPreview(p: { before: RGBAImage; after: RGBAImage } | null): Promise<void> {
+  return showCompare('layers', p ? { before: p.before, after: p.after, tagLeft: '加工前', tagRight: '加工後' } : null);
 }
 
 function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
-  if (shell.current !== 'restore' && shell.current !== 'layers') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
+  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
@@ -756,19 +872,19 @@ function getWorker(): Worker {
 }
 
 /**
- * 復元を見ている間と、レイヤーを見ている間は、ベクター化を走らせない（出るときに 1 回走る）。
+ * 復元・切り抜きを見ている間と、レイヤーを見ている間は、ベクター化を走らせない（出るときに 1 回走る）。
  * ただしレイヤーでは、色の履歴の土台（ベクター化の結果）がまだ無いときだけ 1 回走らせる
  * （palette-ui の履歴は結果が出るまで積めず、Ctrl+Z でレイヤーの加工が戻せなくなるため）。
  */
 function deferRun(): boolean {
   const ws = shell.current;
-  return ws === 'restore' || (ws === 'layers' && result !== null);
+  return ws === 'restore' || ws === 'cutout' || (ws === 'layers' && result !== null);
 }
 
 function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
   if (!source) return;
-  if (deferRun()) { pendingRun = true; return; } // 復元・レイヤーを見ている間は走らせない（出たときに走る）
+  if (deferRun()) { pendingRun = true; return; } // 復元・切り抜き・レイヤーを見ている間は走らせない（出たときに走る）
   checkPaletteFingerprint();
   if (immediate) void process();
   else debounce = window.setTimeout(() => void process(), delay);
@@ -874,12 +990,13 @@ function present(vector: VectorImage, working: RGBAImage) {
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   const outlineUrl = URL.createObjectURL(new Blob([toOutlineSVG(vector)], { type: 'image/svg+xml' }));
   result = { vector, working, svg, urls: [svgUrl, outlineUrl] };
-  if (shell.current !== 'restore' && shell.current !== 'layers') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
+  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
 }
 
 // =============================================================================================
 // Info
 
+const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function renderStats() {
   const el = $('stats');
   if (!source) { el.replaceChildren(); return; }
@@ -894,8 +1011,15 @@ function renderStats() {
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
   }
+  if (shell.current === 'cutout') {
+    const o = (preCutout ?? source).image;
+    parts.push(`<span>作業前 <b>${o.width}×${o.height}</b></span>`);
+    if (appliedCutout) parts.push(`<span><b>${escapeHtml(appliedCutout.label)}</b> 適用中</span>`);
+    el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
+    return;
+  }
   if (shell.current === 'restore') {
-    const o = (pristine ?? source).image;
+    const o = originalBase().image;
     parts.push(`<span>元画像 <b>${o.width}×${o.height}</b></span>`);
     if (restorePreview) parts.push(`<span>復元後 <b>${restorePreview.width}×${restorePreview.height}</b></span>`);
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
@@ -905,6 +1029,7 @@ function renderStats() {
     const p = appliedResult.params;
     parts.push(`<span><b>${p.mode === 'pixel' ? 'ドット絵' : '復元'} ${p.scale}×</b> 適用中</span>`);
   }
+  if (appliedCutout) parts.push(`<span><b>${escapeHtml(appliedCutout.label)}</b> 適用中</span>`);
   if (result) {
     const v = result.vector;
     const scale = v.scale % 1 ? v.scale.toFixed(2) : String(v.scale);
@@ -1284,7 +1409,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
   if (typing || mod || e.altKey || !source) return;
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines'];
-  if (shell.current === 'layers' && e.key >= '1' && e.key <= '4' && (!layerPreview || e.key === '4')) return; // 加工前・加工後の確認中だけ切り替える
+  if ((shell.current === 'layers' || shell.current === 'cutout') && e.key >= '1' && e.key <= '4' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
   if (e.key >= '1' && e.key <= '4') {
     const m = modes[Number(e.key) - 1];
     setRadio('view-mode', m);
@@ -1301,4 +1426,9 @@ window.addEventListener('keydown', (e) => {
 setRadio('theme', savedTheme);
 setRadio('view-mode', 'compare');
 syncControls();
-viewer.clickEnabled = shell.current !== 'restore';
+viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
+
+// 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
+if (new URLSearchParams(location.search).get('e2e') === '1') {
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer };
+}

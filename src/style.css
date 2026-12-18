@@ -210,7 +210,11 @@ kbd {
 }
 .brand { display: flex; align-items: center; gap: 8px; flex: none; color: inherit; text-decoration: none; font-weight: 650; font-size: 14px; letter-spacing: -.01em; white-space: nowrap; }
 .brand-mark { width: 24px; height: 24px; stroke: none; }
-.ws-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; margin-left: 4px; }
+.ws-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; margin-left: 4px; position: relative; }
+/* 幅が足りないとき（JS が付ける）: その場で横スクロール。吹き出しは切れるので出さない */
+.ws-tabs.scrolls { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.ws-tabs.scrolls::-webkit-scrollbar { display: none; }
+.ws-tabs.scrolls [data-tip]::after { display: none; }
 .ws-tabs button {
   position: relative; flex: none;
   display: inline-flex; align-items: center; gap: 6px;
@@ -373,6 +377,7 @@ kbd {
   background-size: 18px 18px;
 }
 .viewport:focus-visible { box-shadow: inset var(--ring); }
+.viewport.tool { cursor: var(--tool-cursor, crosshair); }
 .viewport.panning { cursor: grabbing; }
 .layer {
   position: absolute; left: 0; top: 0; max-width: none;
@@ -498,6 +503,7 @@ kbd {
 .inspector-scroll > .ws-panel { flex: none; }
 .app[data-ws="import"] .ws-panel:not([data-ws-panel="import"]),
 .app[data-ws="restore"] .ws-panel:not([data-ws-panel="restore"]),
+.app[data-ws="cutout"] .ws-panel:not([data-ws-panel="cutout"]),
 .app[data-ws="vector"] .ws-panel:not([data-ws-panel="vector"]),
 .app[data-ws="color"] .ws-panel:not([data-ws-panel="color"]),
 .app[data-ws="layers"] .ws-panel:not([data-ws-panel="layers"]),
@@ -513,6 +519,11 @@ kbd {
 .ws-foot { margin: auto 0 0; padding-top: 12px; font-size: 12px; color: var(--muted); }
 .ws-empty { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
 .app[data-psd="1"] .ws-empty { display: none; }
+/* 切り抜きの欄: 中身（第 2 波）が入ったら消す。PSD でも出す */
+.app[data-psd="1"] [data-ws-panel="cutout"] .ws-empty { display: block; }
+#cutout-panel:not(:empty) + .ws-empty { display: none !important; }
+/* ベクターの欄の最後の置き場が空のあいだ、直前の区画の下線を出さない */
+.section:has(+ #vecopt-panel:empty) { border-bottom: 0; }
 .ws-panel[data-ws-panel="vector"] .presets { margin-top: 0; }
 .section[data-fixed] > summary { cursor: default; pointer-events: none; }
 .section[data-fixed] > summary .chev, .section[data-fixed] > summary > span:first-child { display: none; }
@@ -770,7 +781,7 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 }
 @media (max-width: 1100px) {
   .ws-num { display: none; }
-  .ws-tabs button { padding: 0 10px; }
+  .ws-tabs button { padding: 0 8px; }
 }
 @media (max-width: 760px) {
   body { overflow: auto; height: auto; min-height: 100%; }
