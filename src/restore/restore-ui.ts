@@ -1,0 +1,778 @@
+import { aiFactorFor, aiUpscale } from '../ai-upscale.ts';
+import type { RGBAImage } from '../core/types.ts';
+import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
+import './restore.css';
+import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
+import {
+  DEFAULT_FINISH, fitsLimit, MAX_BROWSER_OUTPUT_PX, MAX_INPUT_PX, MAX_OUTPUT_PX,
+  type Denoise, type Device, type FidelityReport, type FinishParams, type RestoreMode, type RestoreParams, type RestoreResult,
+} from './types.ts';
+
+// 復元パネル（ui-spec §6）。契約 §3.1。
+
+export interface RestoreHost {
+  root: HTMLElement;
+  statusChip: HTMLElement | null;
+  getOriginal(): { image: RGBAImage; name: string } | null;
+  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null } | null): void;
+  apply(result: RestoreResult | null): void;
+  progress(text: string | null, fraction?: number): void;
+  toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
+  save(blob: Blob, filename: string): void;
+}
+export interface RestoreUI {
+  originalChanged(): void;
+  setActive(active: boolean): void;
+  applied(): RestoreResult | null;
+  /** 左欄「履歴」から。on=true で適用（パネルの「この結果を使う」と同じ）、false で元に戻す。変わらなければ false。 */
+  setApplied(on: boolean): boolean;
+  dispose(): void;
+}
+
+const MODES: { id: RestoreMode; name: string; sub: string }[] = [
+  { id: 'illustration', name: 'イラスト', sub: '塗りと線を保つ' },
+  { id: 'anime', name: 'アニメ', sub: 'セル塗りをくっきり' },
+  { id: 'general', name: '写真・一般', sub: '質感を残す' },
+  { id: 'pixel', name: 'ドット絵', sub: 'AI なし・整数倍' },
+];
+const SCALES = [2, 3, 4, 6, 8];
+const PIXEL_SCALES = [2, 3, 4, 6, 8];
+const DENOISE: { id: Denoise; name: string }[] = [
+  { id: 'conservative', name: '控えめ' },
+  { id: 'none', name: 'なし' },
+  { id: 'denoise1', name: '弱' },
+  { id: 'denoise2', name: '中' },
+  { id: 'denoise3', name: '強' },
+];
+const DEVICES: { id: Device; name: string }[] = [
+  { id: 'auto', name: '自動' },
+  { id: 'gpu', name: 'GPU' },
+  { id: 'cpu', name: 'CPU' },
+  { id: 'browser', name: 'ブラウザ内' },
+];
+/** 送る前のノイズ軽減（bilateral の sigmaRange）。 */
+const PREFILTER: Partial<Record<Denoise, number>> = { denoise1: 18, denoise2: 24, denoise3: 34 };
+const HEALTH_INTERVAL_MS = 10_000;
+const FINISH_DEBOUNCE_MS = 60;
+const DETAILS_KEY = 'assetmaker.restore.details';
+const SERVER_TIP = 'ai-server で uv sync を実行してから、アセットメーカーを起動し直してください';
+const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
+
+type DeviceInfo = RestoreResult['info']['device'];
+interface Current {
+  res: RestoreResult;
+  png: Blob;
+  url: string;
+  heatUrl: string | null;
+}
+
+const aiKey = (p: RestoreParams) => `${p.mode}|${p.scale}|${p.denoise}|${p.device}|${p.model ?? ''}`;
+const num = (v: number, d = 1) => v.toFixed(d);
+
+export function createRestoreUI(host: RestoreHost): RestoreUI {
+  const root = host.root;
+  root.innerHTML = `
+  <div class="rs-root">
+    <p class="rs-empty" data-r="empty">画像を開くと復元できます</p>
+    <div class="rs-body" data-r="body" hidden>
+      <div class="rs-server" data-r="server" hidden>
+        <span class="rs-server-text">AI サーバに接続できません</span>
+        <button type="button" class="rs-q" data-tip="${SERVER_TIP}" aria-label="${SERVER_TIP}">?</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="reconnect">再接続</button>
+      </div>
+      <div class="presets rs-modes" role="radiogroup" aria-label="種類" data-r="modes">
+        ${MODES.map((m) => `<button type="button" role="radio" aria-checked="false" data-mode="${m.id}"><span class="rs-mode-name">${m.name}</span><span class="rs-mode-sub">${m.sub}</span></button>`).join('')}
+      </div>
+      <div class="field">
+        <div class="label"><span>倍率</span><output class="rs-size" data-r="size"></output></div>
+        <div class="seg" role="radiogroup" aria-label="倍率" data-r="scale">
+          ${SCALES.map((s) => `<button type="button" role="radio" aria-checked="false" data-scale="${s}">${s}×</button>`).join('')}
+        </div>
+      </div>
+      <div class="field" data-r="denoise-field">
+        <div class="label"><span>ノイズ除去</span></div>
+        <div class="seg" role="radiogroup" aria-label="ノイズ除去" data-r="denoise">
+          ${DENOISE.map((d) => `<button type="button" role="radio" aria-checked="false" data-denoise="${d.id}">${d.name}</button>`).join('')}
+        </div>
+      </div>
+      <div class="rs-finish" data-r="finish">
+        <div class="field">
+          <label class="label" for="rs-strength"><span>強さ</span><output data-r="strength-out">70%</output></label>
+          <input type="range" id="rs-strength" min="0" max="100" step="1" value="70" />
+        </div>
+        <div class="field">
+          <label class="label" for="rs-sharpen"><span>シャープ</span><output data-r="sharpen-out">0%</output></label>
+          <input type="range" id="rs-sharpen" min="0" max="100" step="1" value="0" />
+        </div>
+        <label class="switch">
+          <span class="switch-text">色を固定<small>色と形は元画像に合わせる</small></span>
+          <input type="checkbox" role="switch" data-r="lock" checked />
+          <span class="track" aria-hidden="true"></span>
+        </label>
+      </div>
+      <details class="section rs-details" data-r="details">
+        <summary><span>詳細</span>${CHEV}</summary>
+        <div class="section-body">
+          <div class="field">
+            <div class="label"><span>実行先</span></div>
+            <div class="seg" role="radiogroup" aria-label="実行先" data-r="device">
+              ${DEVICES.map((d) => `<button type="button" role="radio" aria-checked="false" data-device="${d.id}">${d.name}</button>`).join('')}
+            </div>
+          </div>
+          <div class="field" data-r="model-field">
+            <label class="label" for="rs-model"><span>モデル</span></label>
+            <select id="rs-model" data-r="model"></select>
+          </div>
+        </div>
+      </details>
+      <div class="rs-run">
+        <div class="rs-bar" data-r="bar" hidden><i data-r="bar-fill"></i></div>
+        <p class="rs-prog" data-r="prog" hidden></p>
+        <button type="button" class="btn btn-primary btn-block rs-go" data-r="go" data-act="go">復元する</button>
+      </div>
+      <div class="rs-card" data-r="card" hidden>
+        <div class="rs-card-badge" data-r="applied-badge" hidden>適用中</div>
+        <div class="rs-card-head">
+          <span class="rs-card-title">忠実度</span>
+          <span class="rs-verdict" data-r="verdict"></span>
+          <button type="button" class="rs-q rs-q-end" data-tip="復元後を元の大きさに縮めて、元画像と比べています" aria-label="忠実度の説明">?</button>
+        </div>
+        <dl class="rs-rows">
+          <div><dt>色のずれ</dt><dd data-r="row-color"></dd></div>
+          <div><dt>輪郭</dt><dd data-r="row-edge"></dd></div>
+          <div><dt>透明部分</dt><dd data-r="row-alpha"></dd></div>
+        </dl>
+        <ul class="rs-reasons" data-r="reasons"></ul>
+        <p class="rs-meta" data-r="meta"></p>
+        <div class="rs-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-r="use" data-act="use">この結果を使う</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-act="save">PNG で保存</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  const $ = <T extends HTMLElement = HTMLElement>(k: string) => root.querySelector<T>(`[data-r="${k}"]`)!;
+  const el = {
+    empty: $('empty'), body: $('body'), server: $('server'), modes: $('modes'), size: $('size'), scale: $('scale'),
+    denoiseField: $('denoise-field'), denoise: $('denoise'), finish: $('finish'), strength: root.querySelector<HTMLInputElement>('#rs-strength')!,
+    sharpen: root.querySelector<HTMLInputElement>('#rs-sharpen')!, strengthOut: $('strength-out'), sharpenOut: $('sharpen-out'),
+    lock: $<HTMLInputElement>('lock'), details: $<HTMLDetailsElement>('details'), device: $('device'), modelField: $('model-field'),
+    model: $<HTMLSelectElement>('model'), bar: $('bar'), barFill: $('bar-fill'), prog: $('prog'), go: $<HTMLButtonElement>('go'),
+    card: $('card'), badge: $('applied-badge'), verdict: $('verdict'), rowColor: $('row-color'), rowEdge: $('row-edge'),
+    rowAlpha: $('row-alpha'), reasons: $('reasons'), meta: $('meta'), use: $<HTMLButtonElement>('use'),
+  };
+  const modeBtns = [...el.modes.querySelectorAll<HTMLButtonElement>('button')];
+  const scaleBtns = [...el.scale.querySelectorAll<HTMLButtonElement>('button')];
+  const denoiseBtns = [...el.denoise.querySelectorAll<HTMLButtonElement>('button')];
+  const deviceBtns = [...el.device.querySelectorAll<HTMLButtonElement>('button')];
+  const saveBtn = root.querySelector<HTMLButtonElement>('[data-act="save"]')!;
+
+  try { el.details.open = localStorage.getItem(DETAILS_KEY) === '1'; } catch { /* 無視 */ }
+  el.details.addEventListener('toggle', () => {
+    try { localStorage.setItem(DETAILS_KEY, el.details.open ? '1' : '0'); } catch { /* 無視 */ }
+  });
+
+  // ---- 状態 -----------------------------------------------------------------------------------
+  let params: RestoreParams = { mode: 'illustration', scale: 2, denoise: 'conservative', device: 'auto', model: null };
+  const fin: FinishParams = { ...DEFAULT_FINISH };
+  let hl: AiHealth | null = null; // 最後に取れた health（null = 未接続）
+  let healthChecked = false;
+  let forcedBrowser = false; // サーバが落ちたので実行先を「ブラウザ内」に寄せた
+  let active = false;
+  let disposed = false;
+  let serial = 0; // 実行・元画像の世代。これ以外の返信は捨てる
+  let running: AbortController | null = null;
+  let runInfo = { text: '', fraction: 0 };
+  let current: Current | null = null;
+  let applied: RestoreResult | null = null;
+  let hasWorkerState = false;
+  let healthBusy = false;
+  let healthTimer = 0;
+  let finishTimer = 0;
+  let finishBusy = false;
+  let finishDirty = false;
+
+  // ---- worker ---------------------------------------------------------------------------------
+  let worker: Worker | null = null;
+  let reqId = 0;
+  const waiting = new Map<number, { res: (r: WorkerReply) => void; rej: (e: Error) => void }>();
+  function getWorker(): Worker {
+    if (worker) return worker;
+    const w = new Worker(new URL('./restore-worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (e: MessageEvent<WorkerReply>) => {
+      const m = e.data;
+      const p = waiting.get(m.id);
+      if (!p) return;
+      waiting.delete(m.id);
+      if (m.type === 'error') {
+        const err = new Error(m.message) as Error & { code?: string };
+        err.code = m.code;
+        p.rej(err);
+      } else p.res(m);
+    };
+    w.onerror = (e) => {
+      for (const p of waiting.values()) p.rej(new Error(e.message || 'ワーカーのエラー'));
+      waiting.clear();
+    };
+    worker = w;
+    return w;
+  }
+  function rpc<T extends WorkerReply['type']>(req: DistributiveOmit<WorkerRequest, 'id'>, transfer: Transferable[] = []): Promise<Extract<WorkerReply, { type: T }>> {
+    const id = ++reqId;
+    return new Promise((res, rej) => {
+      waiting.set(id, { res: res as (r: WorkerReply) => void, rej });
+      getWorker().postMessage({ ...req, id }, transfer);
+    });
+  }
+  type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
+  const rawOf = (img: RGBAImage): RawImage => ({ data: img.data.slice().buffer as ArrayBuffer, width: img.width, height: img.height });
+
+  // ---- 派生値 ---------------------------------------------------------------------------------
+  const orig = () => host.getOriginal();
+  const serverUp = () => hl !== null;
+  const isAiMode = () => params.mode !== 'pixel';
+  const maxOut = () => (hl ? Math.min(MAX_OUTPUT_PX, hl.limits.max_output_px) : MAX_OUTPUT_PX);
+
+  function scaleList(): number[] {
+    if (params.mode === 'pixel') return PIXEL_SCALES;
+    if (params.device === 'browser') return [2, 4];
+    const m = hl?.modes[params.mode];
+    return m ? m.scales : [2, 3, 4];
+  }
+  /** 倍率を選べるか。選べないとき理由を返す。 */
+  function scaleProblem(s: number): string | null {
+    const o = orig();
+    if (!scaleList().includes(s)) return params.mode === 'pixel' ? null : 'この組み合わせでは使えません';
+    if (!o) return null;
+    const { width: w, height: h } = o.image;
+    if (!fitsLimit(w, h, s, maxOut())) return `出力が ${Math.round(maxOut() / 1e6).toLocaleString('ja-JP')}M 画素の上限を超えます`;
+    if (params.device === 'browser' && params.mode !== 'pixel' && w * h * s * s > MAX_BROWSER_OUTPUT_PX) return 'ブラウザ内は出力 800 万画素まで';
+    return null;
+  }
+  const usesLocalDenoise = () => params.mode === 'anime' || params.mode === 'general' || (params.mode === 'illustration' && params.device === 'browser');
+  function denoiseAllowed(d: Denoise): boolean {
+    if (usesLocalDenoise()) return d === 'none' || d === 'denoise1' || d === 'denoise3';
+    const m = hl?.modes[params.mode];
+    if (!m) return d === 'conservative' || d === 'none';
+    return (m.denoise[String(params.scale)] ?? []).includes(d);
+  }
+  function deviceAllowed(d: Device): boolean {
+    if (params.mode === 'pixel') return false;
+    if (d === 'browser') return true;
+    if (!hl) return false;
+    if (d === 'auto') return !!hl.modes[params.mode]?.available;
+    const m = hl.modes[params.mode];
+    return !!m && m.available && m.devices.includes(d);
+  }
+  function modeAllowed(m: RestoreMode): boolean {
+    if (m === 'pixel') return true;
+    if (hl) return !!hl.modes[m]?.available || params.device === 'browser';
+    return !healthChecked || params.device === 'browser';
+  }
+
+  /** 設定を今の条件（health・画像の大きさ）に合わせて直す。 */
+  function normalize(): void {
+    if (healthChecked && !hl && isAiMode() && params.device !== 'browser') {
+      params.device = 'browser';
+      forcedBrowser = true;
+    } else if (hl && forcedBrowser) {
+      params.device = 'auto';
+      forcedBrowser = false;
+    }
+    if (isAiMode() && !deviceAllowed(params.device)) params.device = deviceAllowed('auto') ? 'auto' : 'browser';
+    if (scaleProblem(params.scale) !== null) {
+      const ok = scaleList().filter((s) => scaleProblem(s) === null);
+      const below = ok.filter((s) => s <= params.scale);
+      params.scale = below.length ? below[below.length - 1] : (ok[0] ?? params.scale);
+    }
+    if (isAiMode() && !denoiseAllowed(params.denoise)) {
+      params.denoise = usesLocalDenoise() ? 'none' : denoiseAllowed('conservative') ? 'conservative' : 'none';
+    }
+    const models = hl?.modes[params.mode]?.models ?? [];
+    if (params.model && !models.includes(params.model)) params.model = null;
+  }
+
+  // ---- 描画 -----------------------------------------------------------------------------------
+
+  function render(): void {
+    if (disposed) return;
+    const o = orig();
+    el.empty.hidden = !!o;
+    el.body.hidden = !o;
+    renderChip();
+    if (!o) return;
+    normalize();
+    const busy = !!running;
+    el.server.hidden = !(healthChecked && !hl);
+
+    modeBtns.forEach((b) => {
+      const m = b.dataset.mode as RestoreMode;
+      b.setAttribute('aria-checked', String(m === params.mode));
+      b.disabled = busy || !modeAllowed(m);
+    });
+    // 倍率
+    const pix = params.mode === 'pixel';
+    scaleBtns.forEach((b) => {
+      const s = Number(b.dataset.scale);
+      const show = pix ? PIXEL_SCALES.includes(s) : s <= 4;
+      b.hidden = !show;
+      b.setAttribute('aria-checked', String(s === params.scale));
+      const why = show ? scaleProblem(s) : null;
+      b.disabled = busy || (show && why !== null);
+      if (why) b.dataset.tip = why; else delete b.dataset.tip;
+    });
+    el.size.textContent = `${o.image.width}×${o.image.height} → ${o.image.width * params.scale}×${o.image.height * params.scale}`;
+    // ノイズ除去・仕上げ
+    el.denoiseField.hidden = pix;
+    const local = usesLocalDenoise();
+    denoiseBtns.forEach((b) => {
+      const d = b.dataset.denoise as Denoise;
+      const visible = local ? d === 'none' || d === 'denoise1' || d === 'denoise3' : true;
+      b.hidden = !visible;
+      b.setAttribute('aria-checked', String(d === params.denoise));
+      b.disabled = busy || !denoiseAllowed(d);
+    });
+    el.finish.hidden = pix;
+    el.strength.disabled = el.sharpen.disabled = el.lock.disabled = false;
+    el.strength.value = String(Math.round(fin.strength * 100));
+    el.sharpen.value = String(Math.round(fin.sharpen * 100));
+    el.strength.style.setProperty('--fill', `${el.strength.value}%`);
+    el.sharpen.style.setProperty('--fill', `${el.sharpen.value}%`);
+    el.strengthOut.textContent = `${el.strength.value}%`;
+    el.sharpenOut.textContent = `${el.sharpen.value}%`;
+    el.lock.checked = fin.colorLock;
+    // 詳細
+    el.details.hidden = pix;
+    deviceBtns.forEach((b) => {
+      const d = b.dataset.device as Device;
+      b.setAttribute('aria-checked', String(d === params.device));
+      b.disabled = busy || !deviceAllowed(d);
+    });
+    const models = hl?.modes[params.mode]?.models ?? [];
+    el.modelField.hidden = params.device === 'browser' || models.length === 0;
+    const want = ['', ...models].join('|');
+    if (el.model.dataset.opts !== want + params.mode) {
+      el.model.dataset.opts = want + params.mode;
+      el.model.innerHTML = `<option value="">既定</option>${models.map((m) => `<option value="${m}">${m}</option>`).join('')}`;
+    }
+    el.model.value = params.model ?? '';
+    el.model.disabled = busy;
+    // 実行
+    const stale = !!current && aiKey(current.res.params) !== aiKey(params);
+    const noScale = scaleProblem(params.scale) !== null;
+    el.go.hidden = false;
+    if (busy) {
+      el.go.textContent = '中止';
+      el.go.className = 'btn btn-secondary btn-block rs-go';
+      el.go.disabled = false;
+    } else {
+      el.go.textContent = current && stale ? 'もう一度復元する' : '復元する';
+      el.go.className = 'btn btn-primary btn-block rs-go';
+      el.go.disabled = noScale || (isAiMode() && params.device !== 'browser' && !serverUp());
+    }
+    el.bar.hidden = el.prog.hidden = !busy;
+    if (busy) {
+      el.prog.textContent = runInfo.text;
+      el.barFill.style.width = `${Math.round(runInfo.fraction * 100)}%`;
+    }
+    renderCard(stale);
+  }
+
+  function renderCard(stale: boolean): void {
+    const c = current;
+    el.card.hidden = !c;
+    if (!c) return;
+    const r = c.res.report;
+    const isApplied = applied === c.res;
+    el.badge.hidden = !isApplied;
+    el.verdict.textContent = r.verdict === 'ok' ? '良好' : '注意';
+    el.verdict.className = `rs-verdict rs-${r.verdict}`;
+    el.rowColor.textContent = `平均 ${num(r.deltaEMean)} ・ 最大域 ${num(r.deltaEP99)}`;
+    el.rowEdge.textContent = `欠け ${num(r.edgeMissing * 100)}% ・ 描き足し ${num(r.edgeNew * 100)}%`;
+    el.rowAlpha.textContent = r.alphaDiff < 0.0005 ? '一致' : `差 ${num(r.alphaDiff * 100)}%`;
+    el.reasons.innerHTML = '';
+    if (r.verdict === 'warn') for (const t of r.reasons.slice(0, 2)) {
+      const li = document.createElement('li');
+      li.textContent = t;
+      el.reasons.append(li);
+    }
+    const i = c.res.info, im = c.res.image;
+    const dev = i.device === 'gpu' ? 'GPU' : i.device === 'cpu' ? 'CPU' : i.device === 'browser' ? 'ブラウザ内' : 'AI なし';
+    el.meta.textContent = `${im.width}×${im.height} ・ ${dev} ・ ${num(i.seconds)} 秒${stale ? ' ・ 設定が変わりました' : ''}`;
+    el.use.textContent = isApplied ? '元画像に戻す' : 'この結果を使う';
+    el.use.className = `btn btn-sm ${isApplied ? 'btn-secondary' : 'btn-primary'}`;
+    saveBtn.className = 'btn btn-secondary btn-sm';
+  }
+
+  function renderChip(): void {
+    const chip = host.statusChip;
+    if (!chip) return;
+    chip.hidden = false;
+    chip.classList.add('rs-chip');
+    let dot = 'rs-dot-off', text = 'AI: 未接続';
+    if (hl) {
+      const gpuOk = hl.gpu.present && !hl.gpu.lane.busy && hl.gpu.free_mb >= 350 && Object.values(hl.engines).some((e) => e.available && e.gpu);
+      const cpuOk = Object.values(hl.engines).some((e) => e.available && e.cpu);
+      if (gpuOk) { dot = 'rs-dot-ok'; text = 'AI: GPU'; }
+      else if (cpuOk) { dot = 'rs-dot-warn'; text = 'AI: CPU'; }
+      else { dot = 'rs-dot-off'; text = 'AI: 使えません'; }
+    } else if (!healthChecked) text = 'AI: 未確認';
+    chip.innerHTML = `<span class="rs-dot ${dot}" aria-hidden="true"></span><span>${text}</span>`;
+    chip.setAttribute('aria-haspopup', 'dialog');
+  }
+
+  // ---- 状態欄の吹き出し -----------------------------------------------------------------------
+  let pop: HTMLElement | null = null;
+  function closePop(): void {
+    pop?.remove();
+    pop = null;
+    document.removeEventListener('pointerdown', onDocDown, true);
+    document.removeEventListener('keydown', onPopKey, true);
+  }
+  function onDocDown(e: Event): void {
+    const t = e.target as Node;
+    if (pop && !pop.contains(t) && !host.statusChip?.contains(t)) closePop();
+  }
+  function onPopKey(e: KeyboardEvent): void {
+    if (e.key === 'Escape') closePop();
+  }
+  function openPop(): void {
+    const chip = host.statusChip;
+    if (!chip) return;
+    closePop();
+    const p = document.createElement('div');
+    p.className = 'rs-pop';
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', 'AI の状態');
+    const rows: [string, string][] = [];
+    if (hl) {
+      for (const [k, e] of Object.entries(hl.engines)) {
+        rows.push([k === 'realcugan' ? 'Real-CUGAN' : k === 'realesrgan' ? 'Real-ESRGAN' : k, e.available ? '使えます' : (e.reason ?? '使えません')]);
+      }
+      rows.push(['GPU', hl.gpu.present ? `${hl.gpu.name ?? '不明'} ・ 空き ${hl.gpu.free_mb.toLocaleString('ja-JP')}MB` : 'なし']);
+      const lane = hl.gpu.lane;
+      rows.push(['Oracle の GPU', !lane.reachable ? '不明' : lane.busy ? '使用中' : '空き']);
+      rows.push(['サーバ', `v${hl.version}`]);
+    } else rows.push(['状態', '未接続']);
+    p.innerHTML = `<dl>${rows.map(() => `<div><dt></dt><dd></dd></div>`).join('')}</dl><button type="button" class="btn btn-secondary btn-sm">再接続</button>`;
+    p.querySelectorAll('dl > div').forEach((d, i) => {
+      d.querySelector('dt')!.textContent = rows[i][0];
+      d.querySelector('dd')!.textContent = rows[i][1];
+    });
+    p.querySelector('button')!.addEventListener('click', () => void checkHealth(true).then(openPop));
+    document.body.append(p);
+    const r = chip.getBoundingClientRect();
+    p.style.left = `${Math.max(8, Math.min(window.innerWidth - 268, r.right - 260))}px`;
+    p.style.bottom = `${Math.max(8, window.innerHeight - r.top + 8)}px`;
+    pop = p;
+    document.addEventListener('pointerdown', onDocDown, true);
+    document.addEventListener('keydown', onPopKey, true);
+  }
+  const onChip = () => (pop ? closePop() : openPop());
+  host.statusChip?.addEventListener('click', onChip);
+
+  // ---- health ---------------------------------------------------------------------------------
+  async function checkHealth(force = false): Promise<void> {
+    if (disposed || healthBusy || (running && !force)) return;
+    healthBusy = true;
+    try {
+      hl = await fetchHealth();
+    } catch {
+      hl = null;
+    } finally {
+      healthBusy = false;
+      healthChecked = true;
+    }
+    render();
+  }
+  function startPolling(): void {
+    stopPolling();
+    void checkHealth();
+    healthTimer = window.setInterval(() => {
+      if (!document.hidden) void checkHealth();
+    }, HEALTH_INTERVAL_MS);
+  }
+  function stopPolling(): void {
+    clearInterval(healthTimer);
+    healthTimer = 0;
+  }
+
+  // ---- 結果 -----------------------------------------------------------------------------------
+  function revoke(c: Current | null): void {
+    if (!c) return;
+    URL.revokeObjectURL(c.url);
+    if (c.heatUrl) URL.revokeObjectURL(c.heatUrl);
+  }
+  type Finished = Extract<WorkerReply, { type: 'finished' }>;
+  function setResult(f: Finished, p: RestoreParams, info: RestoreResult['info']): void {
+    const o = orig();
+    if (!o) return;
+    const image: RGBAImage = { data: new Uint8ClampedArray(f.image.data), width: f.image.width, height: f.image.height };
+    const heatmap: RGBAImage = { data: new Uint8ClampedArray(f.heatmap.data), width: f.heatmap.width, height: f.heatmap.height };
+    const res: RestoreResult = { image, params: { ...p }, finish: { ...fin }, report: f.report as FidelityReport, heatmap, info };
+    const next: Current = {
+      res, png: f.previewPng, url: URL.createObjectURL(f.previewPng), heatUrl: f.heatmapPng ? URL.createObjectURL(f.heatmapPng) : null,
+    };
+    const prev = current;
+    current = next;
+    host.showPreview({ url: next.url, width: image.width, height: image.height, scale: image.width / o.image.width, heatmapUrl: next.heatUrl });
+    revoke(prev);
+    render();
+  }
+
+  function clearResult(): void {
+    revoke(current);
+    current = null;
+    if (applied) applied = null;
+    host.showPreview(null);
+  }
+
+  // ---- 実行 -----------------------------------------------------------------------------------
+  function setProgress(text: string, fraction: number): void {
+    runInfo = { text, fraction };
+    host.progress(text, fraction);
+    if (running) {
+      el.prog.textContent = text;
+      el.barFill.style.width = `${Math.round(fraction * 100)}%`;
+    }
+  }
+  function devLabel(d: string | null | undefined): string {
+    return d === 'gpu' ? 'GPU' : d === 'cpu' ? 'CPU' : '';
+  }
+  function describe(e: unknown): { code: string; message: string } {
+    if (e instanceof AiError) return { code: e.code, message: e.message };
+    const code = (e as { code?: string })?.code ?? 'error';
+    return { code, message: e instanceof Error ? e.message : String(e) };
+  }
+
+  async function run(): Promise<void> {
+    const o = orig();
+    if (!o || running) return;
+    const p: RestoreParams = { ...params };
+    if (scaleProblem(p.scale) !== null) return;
+    const my = ++serial;
+    const ac = new AbortController();
+    running = ac;
+    const t0 = performance.now();
+    setProgress(p.mode === 'pixel' ? '拡大中' : '準備中', 0);
+    render();
+    const alive = () => my === serial && !ac.signal.aborted;
+    try {
+      let info: RestoreResult['info'];
+      let f: Finished;
+      if (p.mode === 'pixel') {
+        f = await rpc<'finished'>({ type: 'pixel', original: rawOf(o.image), scale: p.scale });
+        hasWorkerState = false;
+        info = { engine: 'nearest', model: '最近傍', device: 'none', tile: 0, seconds: (performance.now() - t0) / 1000 };
+      } else {
+        const browser = p.device === 'browser';
+        if (!browser && o.image.width * o.image.height > (hl?.limits.max_input_px ?? MAX_INPUT_PX)) {
+          throw new AiError('too_large', '入力が大きすぎます。ブラウザ内を選ぶか、画像を縮めてください');
+        }
+        const sigma = (p.mode !== 'illustration' || browser) ? (PREFILTER[p.denoise] ?? 0) : 0;
+        const prep = await rpc<'prepared'>({ type: 'prepare', original: rawOf(o.image), scale: p.scale, prefilterSigma: sigma, wantRaw: browser });
+        hasWorkerState = true;
+        if (!alive()) return;
+        let engine = 'browser', model = 'ESRGAN-slim', device: DeviceInfo = 'browser', tile = 0;
+        if (browser) {
+          const factor = aiFactorFor(o.image.width, o.image.height, p.scale);
+          if (!factor || factor !== p.scale) throw new AiError('too_large', 'ブラウザ内で処理できる大きさを超えています');
+          const out = await aiUpscale({ data: new Uint8ClampedArray(prep.input!.data), width: prep.input!.width, height: prep.input!.height }, factor, (x) => {
+            if (alive()) setProgress(`AI 処理中 ${Math.round(x * 100)}%（ブラウザ内）`, x);
+          });
+          if (!alive()) return;
+          await rpc<'aiSet'>({ type: 'setAiRaw', image: { data: out.data.buffer as ArrayBuffer, width: out.width, height: out.height } }, [out.data.buffer]);
+        } else {
+          const sp: ServerParams = {
+            mode: p.mode as ServerParams['mode'], scale: p.scale, denoise: p.mode === 'illustration' ? p.denoise : 'none',
+            device: p.device as ServerParams['device'], tile: 0, model: p.model,
+          };
+          const r = await callRestore(prep.png, sp, {
+            signal: ac.signal,
+            onProgress: (j: JobStatus) => {
+              if (!alive()) return;
+              const d = devLabel(j.device);
+              if (j.state === 'queued') setProgress('順番待ち', 0);
+              else setProgress(`AI 処理中 ${Math.round(j.progress * 100)}%${d ? `（${d}）` : ''}`, j.progress);
+            },
+          });
+          if (!alive()) return;
+          engine = r.job.engine ?? '';
+          model = r.job.model ?? '';
+          device = r.job.device ?? 'gpu';
+          tile = r.job.tile;
+          await rpc<'aiSet'>({ type: 'setAiPng', png: r.png });
+        }
+        if (!alive()) return;
+        setProgress('仕上げ中', 1);
+        f = await rpc<'finished'>({ type: 'finish', finish: { ...fin } });
+        info = { engine, model, device, tile, seconds: (performance.now() - t0) / 1000 };
+      }
+      if (!alive()) return;
+      setResult(f, p, info);
+    } catch (e) {
+      if (my !== serial) return;
+      const { code, message } = describe(e);
+      if (code === 'canceled') return;
+      if (code === 'unreachable') {
+        hl = null;
+        healthChecked = true;
+      }
+      host.toast(code === 'too_large' ? message : `復元に失敗しました: ${message}`, 'error', 7000);
+    } finally {
+      if (my === serial) {
+        running = null;
+        host.progress(null);
+        render();
+      }
+    }
+  }
+
+  function abort(): void {
+    if (!running) return;
+    running.abort();
+    running = null;
+    serial++;
+    host.progress(null);
+    render();
+  }
+
+  // ---- 仕上げの掛け直し -----------------------------------------------------------------------
+  function scheduleFinish(): void {
+    if (!current || running || !hasWorkerState || params.mode === 'pixel' || current.res.params.mode === 'pixel') return;
+    clearTimeout(finishTimer);
+    finishTimer = window.setTimeout(() => {
+      finishDirty = true;
+      void pump();
+    }, FINISH_DEBOUNCE_MS);
+  }
+  async function pump(): Promise<void> {
+    if (finishBusy) return;
+    finishBusy = true;
+    try {
+      while (finishDirty && current && !running) {
+        finishDirty = false;
+        const my = serial;
+        const base = current.res;
+        try {
+          const f = await rpc<'finished'>({ type: 'finish', finish: { ...fin } });
+          if (my !== serial || running) break;
+          setResult(f, base.params, base.info);
+        } catch (e) {
+          host.toast(`仕上げに失敗しました: ${describe(e).message}`, 'error', 6000);
+          break;
+        }
+      }
+    } finally {
+      finishBusy = false;
+    }
+  }
+
+  // ---- 適用 -----------------------------------------------------------------------------------
+  function doApply(): boolean {
+    if (!current || applied === current.res) return false;
+    applied = current.res;
+    host.apply(current.res);
+    render();
+    return true;
+  }
+  function doRevert(): boolean {
+    if (!applied) return false;
+    applied = null;
+    host.apply(null);
+    render();
+    return true;
+  }
+
+  // ---- 操作 -----------------------------------------------------------------------------------
+  const onSeg = (btns: HTMLButtonElement[], key: string, fn: (v: string) => void) => (e: Event) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!b || b.disabled || !btns.includes(b)) return;
+    fn(b.dataset[key]!);
+  };
+  el.modes.addEventListener('click', onSeg(modeBtns, 'mode', (v) => {
+    params.mode = v as RestoreMode;
+    params.model = null;
+    if (params.mode === 'illustration') params.denoise = 'conservative';
+    else if (params.mode !== 'pixel') params.denoise = 'none';
+    if (params.mode === 'pixel' && !PIXEL_SCALES.includes(params.scale)) params.scale = 4;
+    render();
+  }));
+  el.scale.addEventListener('click', onSeg(scaleBtns, 'scale', (v) => { params.scale = Number(v); render(); }));
+  el.denoise.addEventListener('click', onSeg(denoiseBtns, 'denoise', (v) => { params.denoise = v as Denoise; render(); }));
+  el.device.addEventListener('click', onSeg(deviceBtns, 'device', (v) => {
+    params.device = v as Device;
+    forcedBrowser = false;
+    if (params.device === 'browser' && params.mode === 'illustration' && !usesLocalDenoise()) params.denoise = 'none';
+    render();
+  }));
+  el.model.addEventListener('change', () => { params.model = el.model.value || null; render(); });
+  el.strength.addEventListener('input', () => { fin.strength = Number(el.strength.value) / 100; render(); scheduleFinish(); });
+  el.sharpen.addEventListener('input', () => { fin.sharpen = Number(el.sharpen.value) / 100; render(); scheduleFinish(); });
+  el.lock.addEventListener('change', () => { fin.colorLock = el.lock.checked; render(); scheduleFinish(); });
+
+  root.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-act]');
+    if (!b || b.disabled) return;
+    switch (b.dataset.act) {
+      case 'go': if (running) abort(); else void run(); break;
+      case 'reconnect': void checkHealth(true); break;
+      case 'use': if (applied && current && applied === current.res) doRevert(); else doApply(); break;
+      case 'save': if (current) {
+        const name = (orig()?.name ?? 'image').replace(/\.[^.]+$/, '');
+        host.save(current.png, `${name}-restore-${current.res.params.scale}x.png`);
+      } break;
+    }
+  });
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    const t = e.target as HTMLElement;
+    if (t.closest('button, summary, select, a')) return;
+    if (!running && !el.go.disabled && !el.body.hidden) { e.preventDefault(); void run(); }
+  });
+  const onDocKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && running && active) { e.preventDefault(); abort(); }
+  };
+  document.addEventListener('keydown', onDocKey);
+
+  render();
+
+  return {
+    originalChanged() {
+      abort();
+      serial++;
+      clearTimeout(finishTimer);
+      finishDirty = false;
+      clearResult();
+      if (hasWorkerState || worker) { hasWorkerState = false; void rpc<'dropped'>({ type: 'drop' }).catch(() => {}); }
+      render();
+    },
+    setActive(on) {
+      active = on;
+      if (on) startPolling(); else { stopPolling(); closePop(); }
+    },
+    applied: () => applied,
+    setApplied(on) {
+      return on ? doApply() : doRevert();
+    },
+    dispose() {
+      disposed = true;
+      running?.abort();
+      running = null;
+      stopPolling();
+      closePop();
+      clearTimeout(finishTimer);
+      revoke(current);
+      current = null;
+      applied = null;
+      worker?.terminate();
+      worker = null;
+      waiting.clear();
+      document.removeEventListener('keydown', onDocKey);
+      host.statusChip?.removeEventListener('click', onChip);
+      host.showPreview(null);
+      host.progress(null);
+    },
+  };
+}

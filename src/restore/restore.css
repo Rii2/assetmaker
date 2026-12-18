@@ -1,0 +1,78 @@
+/* 復元パネル。クラスは rs- で始める。色は style.css の変数（新しい変数は予備の値つき）。 */
+.rs-root { padding: 14px 0 16px; display: flex; flex-direction: column; gap: 14px; }
+.rs-root [hidden] { display: none !important; }
+.rs-body { display: flex; flex-direction: column; gap: 14px; }
+.rs-body > .field + .field { margin-top: 0; }
+.rs-empty { margin: 0; padding: 24px 0; text-align: center; font-size: 13px; color: var(--muted); }
+
+.rs-server {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+  background: var(--warn-soft, #fff4e5); color: var(--warn, #b54708); font-size: 13px; font-weight: 600;
+}
+.rs-server-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-q {
+  flex: none; width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  border: 1px solid currentColor; background: transparent; color: inherit; opacity: .8;
+  font-size: 11px; font-weight: 700; line-height: 1; cursor: help;
+}
+.rs-q-end { margin-left: auto; color: var(--muted); }
+.rs-q:focus-visible { box-shadow: var(--ring); outline: none; }
+
+.rs-modes { grid-template-columns: repeat(2, 1fr); margin: 0; }
+.rs-modes button { height: 56px; padding: 6px 8px; gap: 2px; justify-content: center; align-items: flex-start; text-align: left; }
+.rs-modes button:disabled { opacity: .45; cursor: not-allowed; }
+.rs-mode-name { font-size: 13px; font-weight: 650; white-space: nowrap; }
+.rs-mode-sub { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+.rs-modes button[aria-checked="true"] .rs-mode-sub { color: var(--accent-text); opacity: .8; }
+
+.rs-size { font-size: 12px; font-weight: 500 !important; color: var(--muted) !important; white-space: nowrap; }
+.rs-root .seg button:disabled { opacity: .4; cursor: not-allowed; }
+.rs-finish { display: flex; flex-direction: column; gap: 14px; }
+.rs-finish .field + .field, .rs-finish .switch { margin-top: 0; }
+.rs-details { border-bottom: 0; margin: -6px 0 -2px; }
+.rs-details > summary { padding: 8px 0; }
+.rs-details .section-body { padding-bottom: 4px; }
+
+.rs-run { display: flex; flex-direction: column; gap: 8px; }
+.rs-go { height: 40px; white-space: nowrap; }
+.rs-bar { height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.rs-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+.rs-prog { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+.rs-card { position: relative; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.rs-card-badge {
+  align-self: flex-start; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 700;
+  background: var(--accent-soft); color: var(--accent-text); white-space: nowrap;
+}
+.rs-card-head { display: flex; align-items: center; gap: 8px; }
+.rs-card-title { font-size: 13px; font-weight: 650; }
+.rs-verdict { padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.rs-ok { background: var(--ok-soft, #e6f6ef); color: var(--ok, #12805c); }
+.rs-warn { background: var(--warn-soft, #fff4e5); color: var(--warn, #b54708); }
+.rs-rows { margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.rs-rows > div { display: flex; justify-content: space-between; gap: 8px; }
+.rs-rows dt { color: var(--text-2); white-space: nowrap; }
+.rs-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.rs-reasons { margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--warn, #b54708); }
+.rs-reasons:empty { display: none; }
+.rs-meta { margin: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rs-actions { display: flex; gap: 8px; }
+.rs-actions .btn { flex: 1; white-space: nowrap; padding: 0 8px; }
+
+/* 下の状態欄の AI チップと吹き出し */
+.rs-chip { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; }
+.rs-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.rs-dot-ok { background: var(--ok, #12805c); }
+.rs-dot-warn { background: var(--warn, #b54708); }
+.rs-dot-off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.rs-pop {
+  position: fixed; z-index: 60; width: 260px; padding: 10px 12px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg); font-size: 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.rs-pop dl { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.rs-pop dl > div { display: flex; justify-content: space-between; gap: 8px; }
+.rs-pop dt { color: var(--muted); white-space: nowrap; }
+.rs-pop dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) { .rs-bar i { transition: none; } }
