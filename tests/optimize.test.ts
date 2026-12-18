@@ -473,7 +473,7 @@ for (const r of REAL) {
     const red = (id: 'light' | 'standard' | 'strong') => 1 - res[id].nodes / before.nodes;
     check(`${tag}: 入力を書き換えない`, same(snap, snapshot(v)));
     check(`${tag}: 標準 — 見た目を守る（changed < 1%・mean < 1.5・警告なし）`, res.standard.diff.changed < 0.01 && res.standard.diff.mean < DIFF_WARN.mean && res.standard.diff.warn === null, `changed=${(res.standard.diff.changed * 100).toFixed(2)}% mean=${res.standard.diff.mean.toFixed(3)}`);
-    check(`${tag}: 標準 — 節点が減る（目安 −25% には届かない。ここでは −${layering === 'stacked' ? 15 : 12}% 以上を確かめる）`, red('standard') >= (layering === 'stacked' ? 0.15 : 0.12), `${(red('standard') * 100).toFixed(1)}%`);
+    check(`${tag}: 標準 — 節点が減る（目安 −25% には届かない。ここでは −${layering === 'stacked' ? 10 : 7}% 以上を確かめる。小さな図形を丸めない上限の引き換えで 15/12 から下げた）`, red('standard') >= (layering === 'stacked' ? 0.10 : 0.07), `${(red('standard') * 100).toFixed(1)}%`);
     check(`${tag}: 弱 — ほぼ見た目が変わらない（changed < 0.1%）`, res.light.diff.changed < 0.001 && red('light') > 0.01, `changed=${(res.light.diff.changed * 100).toFixed(3)}% 節点 −${(red('light') * 100).toFixed(1)}%`);
     check(`${tag}: 強 — 標準より節点が減る・changed < 3%`, red('strong') > red('standard') && res.strong.diff.changed < 0.03, `節点 −${(red('strong') * 100).toFixed(1)}% changed=${(res.strong.diff.changed * 100).toFixed(2)}%`);
     for (const id of ['light', 'standard', 'strong'] as const) {
@@ -613,6 +613,50 @@ for (const l of stats) console.log('  ' + l);
   const P1 = vec([shape([100, 100, 100], rect(0, 0, 100, 100))], 100, 100), P2 = vec([shape([110, 100, 100], rect(0, 0, 100, 100))], 100, 100);
   const dm = await diffVectors(P1, P2, renderSharp);
   check('diffVectors: mean だけがしきい値を超えたら「色合いが変わっています（差 x.x）」', dm.changed === 0 && dm.mean > DIFF_WARN.mean && dm.warn === `色合いが変わっています（差 ${dm.mean.toFixed(1)}）`, `${dm.warn}`);
+}
+
+
+// ---- 16. 小さな図形（ドット絵・網点）を丸めない -------------------------------------------------------
+{
+  const dotImg = (kind: 'square' | 'circle' | 'tri', d: number): RGBAImage => {
+    const n = 8, p = d * 2.5, W = Math.ceil(p * n + p);
+    const data = new Uint8ClampedArray(W * W * 4).fill(255);
+    for (let gy = 0; gy < n; gy++) for (let gx = 0; gx < n; gx++) {
+      const x0 = Math.round(p / 2 + gx * p), y0 = Math.round(p / 2 + gy * p);
+      for (let y = y0; y < y0 + d; y++) for (let x = x0; x < x0 + d; x++) {
+        const u = (x - x0 + 0.5) / d, v = (y - y0 + 0.5) / d;
+        const ins = kind === 'square' ? true : kind === 'circle' ? (u - 0.5) ** 2 + (v - 0.5) ** 2 <= 0.25 : v >= Math.abs(u - 0.5) * 2;
+        if (ins) { const o = (y * W + x) * 4; data[o] = data[o + 1] = data[o + 2] = 30; }
+      }
+    }
+    return { data, width: W, height: W };
+  };
+  const bboxOf = (path: Float32Array) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    walkPath(path, { M(x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, L(x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, C(_a, _b, _c, _d, x, y) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }, Z() {} });
+    return [x0, y0, x1, y1];
+  };
+  for (const layering of ['stacked', 'cutouts'] as const) for (const kind of ['square', 'circle', 'tri'] as const) for (const d of [4, 6, 8]) {
+    const img = dotImg(kind, d);
+    const { vector: v } = vectorize(img, img.width, img.height, { ...DEFAULT_OPTIONS, layering });
+    for (const [id, limit] of [['standard', 1], ['strong', 2]] as const) {
+      const { vector: w } = optimizeVector(v, OPTIMIZE_PRESETS[id]);
+      const df = await diffVectors(v, w, renderSharp);
+      check(`小図形 ${kind}${d}px ${layering} ${id}: changed < ${limit}%`, df.changed * 100 < limit, `${(df.changed * 100).toFixed(2)}%`);
+      if (kind === 'square') {
+        // 四角の角が残る: 各暗い図形の外接矩形の 4 隅に、最適化後も節点がある
+        const dark = w.shapes.filter(sh => sh.r < 100);
+        let ok = dark.length > 0;
+        for (const sh of dark) {
+          const [x0, y0, x1, y1] = bboxOf(sh.path);
+          const pts: [number, number][] = [];
+          walkPath(sh.path, { M(x, y) { pts.push([x, y]); }, L(x, y) { pts.push([x, y]); }, C(_a, _b, _c, _d, x, y) { pts.push([x, y]); }, Z() {} });
+          for (const [cx, cy] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) if (!pts.some(([x, y]) => Math.hypot(x - cx, y - cy) <= 0.5)) ok = false;
+        }
+        check(`小図形 square${d}px ${layering} ${id}: 四角の角の節点が残る`, ok);
+      }
+    }
+  }
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
