@@ -1,64 +1,52 @@
 // 背景を除く: 縁に一番多い色を背景とみなして透明にする。
-import { rgbToOklab } from '../../core/color.ts';
+import { keyField } from '../../cutout/key.ts';
+import { compose, refineMask } from '../../cutout/mask.ts';
+import { CutoutError, MATTE_MAX_PIXELS } from '../../cutout/types.ts';
 import { ALPHA_EMPTY, bleed } from '../../restore/alpha.ts';
-import type { LayerPixels, OpContext, OpOutput, RemoveBgParams } from '../types.ts';
+import { AI_MIN_SIDE, LayerOpError, type LayerPixels, type OpContext, type OpOutput, type RemoveBgParams } from '../types.ts';
 import { checkCancel, dilateMask, gaussBlur, hex, isEmptyImage, refillTransparent } from './util.ts';
 
+/** AI で被写体を切り抜く（mode 'ai'）。マスクは AI サーバから、仕上げと合成は src/cutout/mask.ts。 */
+async function removeBgAi(p: RemoveBgParams, src: LayerPixels, ctx: OpContext): Promise<OpOutput> {
+  const { width: w, height: h } = src;
+  const skip = (why: string): OpOutput => ({ image: src, left: src.left, top: src.top, skipped: why });
+  if (!ctx.matte) throw new LayerOpError('ai_unavailable', 'AI サーバが必要です');
+  if (w < AI_MIN_SIDE || h < AI_MIN_SIDE) return skip('小さすぎます（16px 未満）');
+  if (w * h > MATTE_MAX_PIXELS) return skip('大きすぎます');
+  if (isEmptyImage(src)) return skip('画素がありません');
+  checkCancel(ctx);
+  let mask;
+  try {
+    mask = (await ctx.matte({ data: src.data, width: w, height: h }, ctx.signal)).mask;
+  } catch (e) {
+    if (e instanceof CutoutError) throw new LayerOpError(e.code, e.message);
+    throw e;
+  }
+  checkCancel(ctx);
+  if (mask.width !== w || mask.height !== h) throw new LayerOpError('engine_failed', 'AI の結果の大きさが合いません');
+  const refined = refineMask(mask, { shift: 0, feather: Math.max(0, Math.min(3, p.feather || 0)), defringe: true });
+  const image = compose({ data: src.data, width: w, height: h }, refined, { defringe: true });
+  let content = 0, kept = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (src.data[i * 4 + 3] >= ALPHA_EMPTY) { content++; if (image.data[i * 4 + 3] >= ALPHA_EMPTY) kept++; }
+  }
+  const ratio = content ? kept / content : 0;
+  return { image, left: src.left, top: src.top, note: `AI で切り抜きました（残り ${Math.round(ratio * 100)}%）` };
+}
+
 export async function removeBg(p: RemoveBgParams, src: LayerPixels, ctx: OpContext): Promise<OpOutput> {
+  if (p.mode === 'ai') return removeBgAi(p, src, ctx);
   const { width: w, height: h, data: sd } = src;
   const skip = (why: string): OpOutput => ({ image: src, left: src.left, top: src.top, skipped: why });
   if (isEmptyImage(src)) return skip('画素がありません');
   const n = w * h;
 
-  // 1. 外周 1px の不透明な画素で一番多い色
-  const ring: number[] = [];
-  for (let x = 0; x < w; x++) { ring.push(x); if (h > 1) ring.push((h - 1) * w + x); }
-  for (let y = 1; y < h - 1; y++) { ring.push(y * w); if (w > 1) ring.push(y * w + w - 1); }
-  let transparentRing = 0;
-  const hist = new Map<number, { c: number; r: number; g: number; b: number }>();
-  for (const i of ring) {
-    const o = i * 4;
-    if (sd[o + 3] < ALPHA_EMPTY) { transparentRing++; continue; }
-    const k = ((sd[o] >> 3) << 10) | ((sd[o + 1] >> 3) << 5) | (sd[o + 2] >> 3);
-    const e = hist.get(k);
-    if (e) { e.c++; e.r += sd[o]; e.g += sd[o + 1]; e.b += sd[o + 2]; } else hist.set(k, { c: 1, r: sd[o], g: sd[o + 1], b: sd[o + 2] });
-  }
-  if (transparentRing * 2 >= ring.length || hist.size === 0) return skip('背景は既に透明です');
-  let top = null as { c: number; r: number; g: number; b: number } | null;
-  for (const e of hist.values()) if (!top || e.c > top.c) top = e;
-  const bg = [Math.round(top!.r / top!.c), Math.round(top!.g / top!.c), Math.round(top!.b / top!.c)];
-  checkCancel(ctx);
-
-  // 2. OKLab の距離からなだらかな alpha 係数 f（1 = 残す）
-  const T = Math.max(1e-6, (Math.max(0, Math.min(100, p.tolerance)) / 100) * 0.35);
-  const lab = new Float32Array(3), bgLab = new Float32Array(3);
-  rgbToOklab(bg[0], bg[1], bg[2], bgLab, 0);
-  const f = new Float32Array(n).fill(1);
-  const near = new Uint8Array(n); // d < 1.5T（背景らしい。既に透明も含む）
-  let pk = -1, pd = 0;
-  for (let i = 0; i < n; i++) {
-    const o = i * 4;
-    if (sd[o + 3] < ALPHA_EMPTY) { near[i] = 1; f[i] = 0; continue; }
-    const k = (sd[o] << 16) | (sd[o + 1] << 8) | sd[o + 2];
-    if (k !== pk) { rgbToOklab(sd[o], sd[o + 1], sd[o + 2], lab, 0); pd = Math.hypot(lab[0] - bgLab[0], lab[1] - bgLab[1], lab[2] - bgLab[2]); pk = k; }
-    if (pd < 1.5 * T) { near[i] = 1; f[i] = pd < T ? 0 : (pd - T) / (0.5 * T); }
-  }
-  // 3. contiguous: 外周から 4 近傍でつながる物だけ
-  if (p.contiguous) {
-    const vis = new Uint8Array(n);
-    const stack = new Int32Array(n);
-    let sp = 0;
-    for (const i of ring) if (near[i] && !vis[i]) { vis[i] = 1; stack[sp++] = i; }
-    while (sp > 0) {
-      const i = stack[--sp];
-      const x = i % w;
-      if (x > 0 && near[i - 1] && !vis[i - 1]) { vis[i - 1] = 1; stack[sp++] = i - 1; }
-      if (x < w - 1 && near[i + 1] && !vis[i + 1]) { vis[i + 1] = 1; stack[sp++] = i + 1; }
-      if (i >= w && near[i - w] && !vis[i - w]) { vis[i - w] = 1; stack[sp++] = i - w; }
-      if (i < n - w && near[i + w] && !vis[i + w]) { vis[i + w] = 1; stack[sp++] = i + w; }
-    }
-    for (let i = 0; i < n; i++) if (!vis[i]) f[i] = 1;
-  }
+  // 1〜3. 背景色（外周で一番多い色）→ OKLab の距離からなだらかな alpha 係数 f（1 = 残す）→ contiguous
+  // （規則の本体は src/cutout/key.ts。keyMask と同じ f になる）
+  const kf = keyField(src, { colors: 'border', tolerance: p.tolerance, contiguous: p.contiguous });
+  if (kf.skipped || !kf.bg) return skip(kf.skipped ?? '背景は既に透明です');
+  const bg = kf.bg;
+  const f = kf.f;
   checkCancel(ctx);
 
   // 4. 縁のにじみ: 切り口の近くで、背景と内側の色を結ぶ線上にある画素は、混ざり具合を alpha にする

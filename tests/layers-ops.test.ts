@@ -478,6 +478,67 @@ const ALL_IDS: LayerOp['id'][] = ['remove-bg', 'reduce', 'edges', 'denoise', 're
   }
 }
 
+// ================================================================== remove-bg: mode 'ai'（Phase 5・偽の matte）
+{
+  const { CutoutError } = await import('../src/cutout/types.ts');
+  type MatteFn = NonNullable<OpContext['matte']>;
+  const BLUE = [30, 90, 200];
+  const sz = 200;
+  // 白地に青い円（AA）。偽の AI は「円の中 = 255」のマスクを返す
+  const img = make(sz, sz, (x, y) => {
+    let hit = 0;
+    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) if (Math.hypot(x + (sx + 0.5) / 4 - 100, y + (sy + 0.5) / 4 - 100) <= 70) hit++;
+    const t = hit / 16;
+    return [0, 1, 2].map((k) => Math.round(255 * (1 - t) + BLUE[k] * t)).concat(255);
+  });
+  const fakeMask = (i: RGBAImage) => { const d = new Uint8Array(i.width * i.height); for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width; x++) d[y * i.width + x] = Math.hypot(x + 0.5 - i.width / 2, y + 0.5 - i.height / 2) <= 70 ? 255 : 0; return { data: d, width: i.width, height: i.height }; };
+  const seen: string[] = [];
+  const matteOk: MatteFn = async (i) => { seen.push(`${i.width}x${i.height}`); return { mask: fakeMask(i), info: { engine: 'fake', device: 'cpu', ms: 1 } }; };
+  const OPAI = P('remove-bg', { mode: 'ai', feather: 1 });
+  const src = layer(img, 7, 9);
+  const snap = new Uint8ClampedArray(src.data);
+  const r = await run(OPAI, src, { ...ctxBase, matte: matteOk });
+  check('remove-bg ai: 入力を書き換えない・位置と大きさが同じ', sameBytes(src.data, snap) && r.left === 7 && r.top === 9 && r.image.width === sz && seen.join() === '200x200');
+  check('remove-bg ai: 外側が透明・円の中は残る', px(r.image, 3, 3)[3] === 0 && px(r.image, 197, 100)[3] === 0 && px(r.image, 100, 100)[3] === 255 && px(r.image, 100, 100).slice(0, 3).join() === BLUE.join());
+  check('remove-bg ai: note', /^AI で切り抜きました（残り \d+%）$/.test(r.note ?? '') && !r.skipped, r.note);
+  const be = badEdge(r.image);
+  check('remove-bg ai: 縁に白が出ない（フリンジ除去）', be.bad === 0 && be.edge > 100 && maxEdgeDiff(r.image, BLUE) < 40, `bad=${be.bad} edge=${be.edge} maxDiff=${maxEdgeDiff(r.image, BLUE)}`);
+  let leakW = 0; for (let i = 0; i < sz * sz; i++) if (r.image.data[i * 4 + 3] < ALPHA_EMPTY && [0, 1, 2].every((k) => r.image.data[i * 4 + k] >= 235)) leakW++;
+  check('remove-bg ai: 透明画素の RGB に白が残らない', leakW === 0, `leak=${leakW}`);
+  const f0 = await run(P('remove-bg', { mode: 'ai', feather: 0 }), src, { ...ctxBase, matte: matteOk });
+  const f3 = await run(P('remove-bg', { mode: 'ai', feather: 3 }), src, { ...ctxBase, matte: matteOk });
+  check('remove-bg ai: feather でアルファが増えない', opaqueArea(f3.image) <= opaqueArea(f0.image) + 1e-6 && opaqueArea(f3.image) > opaqueArea(f0.image) * 0.9);
+  // 元から透明な所は不透明にならない
+  const holey = layer(make(sz, sz, (x, y) => (x < 40 ? [255, 255, 255, 0] : px(img, x, y))));
+  const rh = await run(OPAI, holey, { ...ctxBase, matte: async (i) => ({ mask: { data: new Uint8Array(i.width * i.height).fill(255), width: i.width, height: i.height }, info: { engine: 'f', device: 'cpu', ms: 0 } }) });
+  check('remove-bg ai: 元から透明な所は透明のまま（マスクが全部 255 でも）', px(rh.image, 10, 100)[3] === 0 && px(rh.image, 100, 100)[3] === 255);
+  // ctx.matte が無い・小さい・空・マスクの失敗
+  let code = '';
+  try { await run(OPAI, src); } catch (e) { code = (e as { code?: string }).code ?? ''; }
+  check('remove-bg ai: ctx.matte が無いと ai_unavailable', code === 'ai_unavailable');
+  seen.length = 0;
+  const small = await run(OPAI, layer(make(15, 40, () => [10, 20, 30, 255])), { ...ctxBase, matte: matteOk });
+  check('remove-bg ai: 16 画素未満の辺は skipped（AI を呼ばない）', small.skipped === '小さすぎます（16px 未満）' && seen.length === 0);
+  const emptyAi = await run(OPAI, layer(make(32, 32, () => [255, 255, 255, 3])), { ...ctxBase, matte: matteOk });
+  check('remove-bg ai: 空のレイヤーは skipped', emptyAi.skipped === '画素がありません' && seen.length === 0);
+  for (const c of ['too_large', 'engine_failed', 'ai_unavailable', 'cancelled']) {
+    let got = '';
+    try { await run(OPAI, src, { ...ctxBase, matte: async () => { throw new CutoutError(c, c + ' です'); } }); } catch (e) { got = (e as { code?: string }).code ?? ''; }
+    check(`remove-bg ai: matte の CutoutError(${c}) は同じ code の LayerOpError`, got === c);
+  }
+  let bad = '';
+  try { await run(OPAI, src, { ...ctxBase, matte: async () => ({ mask: { data: new Uint8Array(4), width: 2, height: 2 }, info: { engine: 'f', device: 'cpu' as const, ms: 0 } }) }); } catch (e) { bad = (e as { code?: string }).code ?? ''; }
+  check('remove-bg ai: 結果の大きさが違うと engine_failed', bad === 'engine_failed');
+  const ac = new AbortController(); ac.abort();
+  let cc = ''; try { await run(OPAI, src, { ...ctxBase, matte: matteOk, signal: ac.signal }); } catch (e) { cc = (e as { code?: string }).code ?? ''; }
+  check('remove-bg ai: 中止で cancelled', cc === 'cancelled');
+  // 既定（mode 未指定・'color'）は今までと同じ
+  const old = await run(P('remove-bg', {}), src, { ...ctxBase, matte: matteOk });
+  const oldC = await run(P('remove-bg', { mode: 'color' }), src);
+  check("remove-bg: mode 未指定・'color' は今までどおり（matte を呼ばない・同じ結果）", sameBytes(old.image.data, oldC.image.data) && /^背景 #ffffff を除きました/.test(old.note ?? ''));
+  await savePair('remove-bg-ai-synth', src, r);
+}
+
 // ================================================================== 速さ（1300×1300）
 {
   const base = await fixture('full-t.png');
