@@ -52,7 +52,7 @@ def open_input(cfg: Config, data: bytes, scale: int, native_scale: int | None = 
                         "小さい画像でお試しください")
     try:
         im.load()
-        return im.convert("RGB")   # アルファは捨てる（画面側が別に扱う）
+        return matte_mod.to_8bit(im).convert("RGB")   # 16bit グレーは先に 8bit へ（そのまま RGB にすると全面 255）。アルファは捨てる（画面側が別に扱う）
     except (OSError, ValueError, SyntaxError) as e:
         raise bad_params("画像が壊れています") from e
 
@@ -72,6 +72,7 @@ def open_matte_input(cfg: Config, data: bytes) -> Image.Image:
         raise too_large(f"入力画像が大きすぎます（{w}×{h}。上限 {cfg.max_input_px // 1_000_000} 百万画素）")
     try:
         im.load()
+        im = matte_mod.to_8bit(im)
         return im.convert("RGBA") if matte_mod.has_alpha(im) else im.convert("RGB")
     except (OSError, ValueError, SyntaxError) as e:
         raise bad_params("画像が壊れています") from e
