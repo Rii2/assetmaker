@@ -322,6 +322,28 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (params.model && !models.includes(params.model)) params.model = null;
   }
 
+  /** 選べない理由（選べるなら null）。選べないボタンの data-tip に出す。 */
+  const NEED_SERVER = 'AI サーバが必要です';
+  function modeProblem(m: RestoreMode): string | null {
+    if (modeAllowed(m)) return null;
+    return hl ? 'このサーバでは使えません' : NEED_SERVER;
+  }
+  function denoiseProblem(d: Denoise): string | null {
+    if (denoiseAllowed(d)) return null;
+    if (!usesLocalDenoise() && !hl) return NEED_SERVER;
+    return 'この倍率では使えません';
+  }
+  function deviceProblem(d: Device): string | null {
+    if (deviceAllowed(d)) return null;
+    if (!hl) return NEED_SERVER;
+    const m = hl.modes[params.mode];
+    if (!m || !m.available) return 'このモードは使えません';
+    return d === 'cpu' ? 'この AI は GPU でしか動きません' : 'GPU が見つかりません';
+  }
+  function setTip(b: HTMLElement, why: string | null): void {
+    if (why) b.dataset.tip = why; else delete b.dataset.tip;
+  }
+
   // ---- 描画 -----------------------------------------------------------------------------------
 
   function render(): void {
@@ -339,6 +361,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       const m = b.dataset.mode as RestoreMode;
       b.setAttribute('aria-checked', String(m === params.mode));
       b.disabled = busy || !modeAllowed(m);
+      setTip(b, busy ? null : modeProblem(m));
     });
     // 倍率
     const pix = params.mode === 'pixel';
@@ -349,7 +372,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       b.setAttribute('aria-checked', String(s === params.scale));
       const why = show ? scaleProblem(s) : null;
       b.disabled = busy || (show && why !== null);
-      if (why) b.dataset.tip = why; else delete b.dataset.tip;
+      setTip(b, why);
     });
     el.size.textContent = `${o.image.width}×${o.image.height} → ${o.image.width * params.scale}×${o.image.height * params.scale}`;
     // ノイズ除去・仕上げ
@@ -361,6 +384,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       b.hidden = !visible;
       b.setAttribute('aria-checked', String(d === params.denoise));
       b.disabled = busy || !denoiseAllowed(d);
+      setTip(b, busy ? null : denoiseProblem(d));
     });
     el.finish.hidden = pix;
     el.strength.disabled = el.sharpen.disabled = el.lock.disabled = false;
@@ -377,6 +401,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       const d = b.dataset.device as Device;
       b.setAttribute('aria-checked', String(d === params.device));
       b.disabled = busy || !deviceAllowed(d);
+      setTip(b, busy ? null : deviceProblem(d));
     });
     const models = hl?.modes[params.mode]?.models ?? [];
     el.modelField.hidden = params.device === 'browser' || models.length === 0;

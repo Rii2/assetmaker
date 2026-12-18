@@ -12,13 +12,16 @@
 .rs-server-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rs-modes { grid-template-columns: repeat(2, 1fr); margin: 0; }
 .rs-modes button { height: 56px; padding: 6px 8px; gap: 2px; justify-content: center; align-items: flex-start; text-align: left; }
-.rs-modes button:disabled { opacity: .45; cursor: not-allowed; }
+.rs-modes button:disabled { cursor: not-allowed; border-color: color-mix(in srgb, var(--border) 55%, transparent); }
+/* 吹き出し（::after）は button の子なので、button 全体に opacity をかけると吹き出しまで薄くなる。中身だけ薄くする。 */
+.rs-modes button:disabled > span { opacity: .45; }
 .rs-mode-name { font-size: 13px; font-weight: 650; white-space: nowrap; }
 .rs-mode-sub { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
 .rs-modes button[aria-checked="true"] .rs-mode-sub { color: var(--accent-text); opacity: .8; }
 
 .rs-size { font-size: 12px; font-weight: 500 !important; color: var(--muted) !important; white-space: nowrap; }
-.rs-root .seg button:disabled { opacity: .4; cursor: not-allowed; }
+.rs-root .seg button:disabled { color: color-mix(in srgb, var(--muted) 55%, transparent); cursor: not-allowed; }
+.rs-root .seg button:disabled[aria-checked="true"] { color: color-mix(in srgb, var(--text) 45%, transparent); }
 .rs-finish { display: flex; flex-direction: column; gap: 14px; }
 .rs-finish .field + .field, .rs-finish .switch { margin-top: 0; }
 .rs-details { border-bottom: 0; margin: -6px 0 -2px; }
@@ -56,7 +59,7 @@
 .rs-rows > div { display: flex; justify-content: space-between; gap: 8px; height: 18px; }
 .rs-rows dt { color: var(--text-2); white-space: nowrap; }
 .rs-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.rs-reason { margin: 0; font-size: 12px; line-height: 18px; color: var(--warn, #b54708); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-reason { margin: 0; font-size: 12px; line-height: 18px; color: var(--warn, #b54708); }
 .rs-meta { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rs-actions { display: flex; gap: 6px; margin-top: 3px; }
 .rs-actions .btn { flex: 1 1 0; min-width: 0; height: 28px; white-space: nowrap; padding: 0 6px; }
@@ -83,3 +86,11 @@
 @media (max-width: 760px) {
   .rs-dock { position: static; margin: 4px 0 0; padding: 12px 0 0; }
 }
+
+/* 選べないボタンの理由（data-tip）。設定欄の端で切れないよう、左の列は左端・右の列は右端に合わせて出す。 */
+.rs-modes [data-tip]:nth-child(odd)::after,
+.rs-root .seg [data-tip]:first-child::after { left: 0; right: auto; transform: translate(0, -4px); }
+.rs-modes [data-tip]:nth-child(even)::after,
+.rs-root .seg [data-tip]:last-child::after { left: auto; right: 0; transform: translate(0, -4px); }
+.rs-modes [data-tip]:nth-child(odd):hover::after, .rs-modes [data-tip]:nth-child(even):hover::after,
+.rs-root .seg [data-tip]:first-child:hover::after, .rs-root .seg [data-tip]:last-child:hover::after { transform: none; }

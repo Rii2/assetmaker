@@ -49,6 +49,18 @@ async function cleanup() {
   try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
 }
 
+/** /api/health の応答を書き換える差し替え（null なら素通し）。GPU が無い・デバイスが限られる場合の確認に使う。 */
+let healthPatch = null;
+async function fetchPaused(p) {
+  try {
+    if (!healthPatch) { await send('Fetch.continueRequest', { requestId: p.requestId }); return; }
+    const r = await fetch(p.request.url);
+    const j = await r.json();
+    healthPatch(j);
+    await send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: Buffer.from(JSON.stringify(j)).toString('base64') });
+  } catch { try { await send('Fetch.continueRequest', { requestId: p.requestId }); } catch { /* ignore */ } }
+}
+
 let id = 0;
 const pending = new Map();
 const waiters = [];
@@ -68,6 +80,7 @@ async function connect() {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
+    else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
     else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     else if (m.method === 'Network.requestWillBeSent' && m.params.request.method === 'POST' && /\/api\/restore/.test(m.params.request.url)) posts++;
@@ -132,6 +145,41 @@ async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
 const workers = () => ev(`window.__workers.filter((u) => /\\/worker-[\\w-]+\\.js/.test(u)).length`);
+
+
+/** 日本語の説明文が語の途中で折り返していないか。折り返し位置の前後が 句読点・中黒・空白・括弧・英数字（英語の語と日本語の境）のどれでもなければ「途中」とみなす。最後の行が 1 文字だけの孤立も拾う。 */
+const WRAP_SELECTORS = '.hint, .hint-line, .lead, .help-pop, .toast, .dialog-summary, .dialog-body p, .dialog-warn li, .lnote, .rs-empty, .rs-server-text, .rs-reason, .rs-pop, .features span, #dl-hint';
+const wrapProbe = (sel = WRAP_SELECTORS) => ev(`(() => {
+  const OKA = /[\\s。、，．,.!?！？)）」』】〕・:：;；]/, OKB = /[\\s(（「『【〔・]/;
+  const bad = [];
+  let n = 0;
+  for (const el of document.querySelectorAll(${JSON.stringify(sel)})) {
+    if (!el.getClientRects().length) continue;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const chars = [];
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      const rg = document.createRange();
+      for (let i = 0; i < t.data.length; i++) {
+        rg.setStart(t, i); rg.setEnd(t, i + 1);
+        const r = rg.getClientRects()[0];
+        if (r && r.width > 0) chars.push({ c: t.data[i], top: r.top, h: r.height });
+      }
+    }
+    if (chars.length < 2) continue;
+    n++;
+    const lines = [[chars[0]]];
+    for (let i = 1; i < chars.length; i++) {
+      const a = chars[i - 1], b = chars[i];
+      if (b.top > a.top + a.h / 2) {
+        lines.push([b]);
+        if (!OKA.test(a.c) && !OKB.test(b.c) && !/[\\x21-\\x7e]/.test(a.c) && !/[\\x21-\\x7e]/.test(b.c)) bad.push({ el: (el.id ? '#' + el.id : '.' + el.className.split(' ')[0]), at: chars.slice(Math.max(0, i - 6), i).map((x) => x.c).join('') + '|' + chars.slice(i, i + 6).map((x) => x.c).join('') });
+      } else lines[lines.length - 1].push(b);
+    }
+    const last = lines[lines.length - 1];
+    if (lines.length > 1 && last.length <= 1) bad.push({ el: (el.id ? '#' + el.id : '.' + el.className.split(' ')[0]), at: '最終行が 1 文字: ' + last.map((x) => x.c).join('') });
+  }
+  return { n, bad };
+})()`);
 
 // ---- 手順の枠 -------------------------------------------------------------------------------
 function check(name, ok, detail = '') {
@@ -580,6 +628,121 @@ async function main() {
     });
   }
 
+    if (normal) // (s) 説明文の折り返しと、選べないボタンの理由
+    await step('s', '説明文が語の途中で折り返さない・選べない項目に理由が出る', async () => {
+      // 導入画面
+      await open();
+      let w = await wrapProbe();
+      check('導入画面: 語の途中の折り返しなし', w.n > 0 && w.bad.length === 0, JSON.stringify(w));
+      // サンプル（ベクター化まで終わる）と PSD（左欄のレイヤー欄が出る）で、全ワークスペースを 1280（設定欄 348px）と 1000（304px）で
+      let probed = 0;
+      for (const src of ['sample', 'psd']) {
+        await open({ 'assetmaker.ws': 'restore' });
+        if (src === 'sample') {
+          await click('#btn-sample');
+          await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
+          await gotoWs(3, 'vector');
+          await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
+        } else {
+          await setFile('#file-input', opt.psd);
+          await waitFor(`document.getElementById('app').dataset.state === 'loaded' && !document.getElementById('layers').hidden`, 60000, 'PSD の読み込み');
+          await sleep(800);
+        }
+        for (const [width, name] of [[1280, '348'], [1000, '304']]) {
+          await setSize(width, 800);
+          await sleep(300);
+          await ev(`document.querySelectorAll('details[data-sec]').forEach((d) => { d.open = true; }); true`);
+          for (const [n, ws] of [[2, 'restore'], [3, 'vector'], [4, 'color'], [5, 'layers'], [6, 'export']]) {
+            if (src === 'psd' && (ws === 'vector' || ws === 'export')) continue;
+            await gotoWs(n, ws);
+            const fmts = ws === 'export' ? ['svg', 'pdf', 'eps', 'dxf', 'psd', 'png', 'upscaled'] : [null];
+            for (const f of fmts) {
+              if (f) { await click(`#dl-format [data-value="${f}"]`); await sleep(150); }
+              w = await wrapProbe();
+              check(`${src}/${ws}${f ? '/' + f : ''} @${width}px(設定欄${name}): 語の途中の折り返しなし`, w.bad.length === 0, JSON.stringify(w.bad));
+              probed += w.n;
+              if (width === 1280 && (!f || f === 'svg')) await shot(`s-${src}-${ws}-${name}`);
+            }
+          }
+          await ev(`(() => { const t = document.getElementById('toast'); t.textContent = '大きな画像のため 4096×3072 から 2048×1536 に縮小しました。'; t.className = 'toast'; t.hidden = false; return true; })()`);
+          w = await wrapProbe('.toast');
+          check(`toast @${width}px: 語の途中の折り返しなし`, w.bad.length === 0, JSON.stringify(w.bad));
+          await ev(`document.getElementById('toast').hidden = true; true`);
+        }
+      }
+      check('測った説明文が 30 個以上ある（測れていないだけで通っていない）', probed >= 30, `${probed} 個`);
+      await setSize(1280, 800);
+
+      // 選べない項目に理由（data-tip）が出る: 実際にマウスを載せて ::after が見えること・設定欄の端で切れないこと
+      await open({ 'assetmaker.ws': 'restore' });
+      await click('#btn-sample');
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
+      await sleep(1200);
+      await click('[data-mode="anime"]');
+      await sleep(300);
+      const hoverTip = async (sel) => {
+        await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'center' }); true`);
+        await sleep(150);
+        const r = await ev(`(() => { const q = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2, l: q.left, r: q.right }; })()`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y });
+        await sleep(800);
+        return ev(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); const cs = getComputedStyle(b, '::after'); const ins = document.querySelector('.inspector-scroll').getBoundingClientRect(); const q = b.getBoundingClientRect();
+          const w = parseFloat(cs.width), left = cs.left === 'auto' ? q.right - w : cs.left.endsWith('px') && cs.right === 'auto' ? q.left + parseFloat(cs.left) : q.left + q.width / 2 - w / 2;
+          return { disabled: b.disabled, tip: b.dataset.tip, op: cs.opacity, w, left, right: left + w, insL: ins.left, insR: ins.right, hovered: b.matches(':hover') }; })()`);
+      };
+      const checkTip = async (label, sel, want) => {
+        const t = await hoverTip(sel);
+        console.log(`      ${label}: ${JSON.stringify(t)}`);
+        check(`${label}: 選べない・理由は「${want}」`, t.disabled && t.tip === want, JSON.stringify(t));
+        check(`${label}: マウスを載せると吹き出しが見える（opacity 1）`, t.hovered && t.op === '1', JSON.stringify(t));
+        check(`${label}: 設定欄の端で切れない`, t.left >= t.insL && t.right <= t.insR, JSON.stringify(t));
+        return t;
+      };
+      await ev(`document.querySelector('[data-r="details"]')?.setAttribute('open', ''); true`);
+      await checkTip('アニメで CPU', '[data-r="device"] [data-device="cpu"]', 'この AI は GPU でしか動きません');
+      await shot('s-tip-cpu');
+      await setSize(1280, 800, true);
+      await sleep(500);
+      await shot('s-tip-cpu-dark');
+      await setSize(1280, 800, false);
+      await sleep(300);
+      // 選べない物（GPU が無い・倍率でノイズ除去が使えない）は、health を差し替えて理由を確かめる（実機は GPU 有り）
+      const gpuTip = await ev(`(() => { const b = document.querySelector('[data-r="device"] [data-device="gpu"]'); return { disabled: b.disabled, tip: b.dataset.tip ?? null }; })()`);
+      check('GPU があるときは GPU が選べて、理由は出ない', !gpuTip.disabled && gpuTip.tip === null, JSON.stringify(gpuTip));
+      const dn = await ev(`[...document.querySelectorAll('[data-r="denoise"] button')].filter((b) => !b.hidden).map((b) => b.textContent + ':' + (b.disabled ? 'off:' + b.dataset.tip : 'on')).join(' ')`);
+      console.log(`      ノイズ除去: ${dn}`);
+      const noTipOnEnabled = await ev(`[...document.querySelectorAll('.rs-root [data-tip]')].every((b) => b.disabled || b.dataset.tip === undefined || b.dataset.act === 'go')`);
+      check('選べるボタンには理由が付かない', noTipOnEnabled);
+
+      // 倍率でノイズ除去が使えない（イラスト 3×）
+      await click('[data-mode="illustration"]');
+      await click('[data-scale="3"]');
+      await sleep(300);
+      await checkTip('イラスト 3× のノイズ除去「弱」', '[data-r="denoise"] [data-denoise="denoise1"]', 'この倍率では使えません');
+      await shot('s-tip-denoise');
+      // GPU が見つからない（health を差し替える）
+      await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/health*' }] });
+      healthPatch = (j) => { j.gpu.present = false; for (const m of Object.values(j.modes)) m.devices = m.devices.filter((d) => d !== 'gpu'); j.modes.anime.available = true; };
+      await open({ 'assetmaker.ws': 'restore' });
+      await click('#btn-sample');
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, 'サンプルの読み込み');
+      await sleep(1500);
+      await ev(`document.querySelector('[data-r="details"]')?.setAttribute('open', ''); true`);
+      await checkTip('GPU なしで GPU', '[data-r="device"] [data-device="gpu"]', 'GPU が見つかりません');
+      await shot('s-tip-gpu');
+      healthPatch = null;
+      await send('Fetch.disable');
+      // PSD を高解像度化のダイアログ
+      await gotoWs(5, 'layers');
+      await click('#btn-psd-upscale');
+      await sleep(500);
+      w = await wrapProbe();
+      check('PSD 高解像度化ダイアログ: 語の途中の折り返しなし', w.bad.length === 0, JSON.stringify(w.bad));
+      await shot('s-psd-dialog');
+      await ev(`document.getElementById('psd-dialog').close(); true`);
+    });
+
   if (opt.aiOff) {
     await step('j', 'AI サーバなし（ASSETMAKER_AI=off）', async () => {
       await open({ 'assetmaker.ws': 'restore' });
@@ -591,6 +754,8 @@ async function main() {
       check('AI チップが 未接続', /未接続/.test(chip ?? ''), `「${chip}」`);
       const dev = await ev(`[...document.querySelectorAll('[data-r="device"] button')].map((b) => b.textContent + ':' + (b.disabled ? 'off' : 'on') + ':' + b.getAttribute('aria-checked')).join(' ')`);
       check('AI の実行先は選べない（ブラウザ内だけ）', /GPU:off/.test(dev) && /CPU:off/.test(dev) && /自動:off/.test(dev) && /ブラウザ内:on/.test(dev), dev);
+      const tips = await ev(`[...document.querySelectorAll('[data-r="device"] button:disabled')].map((b) => b.dataset.tip).join('|')`);
+      check('サーバなし: 選べない実行先の理由は「AI サーバが必要です」', tips === 'AI サーバが必要です|AI サーバが必要です|AI サーバが必要です', tips);
       await shot('j-ai-off');
       await click('[data-mode="pixel"]');
       await click('[data-scale="4"]');

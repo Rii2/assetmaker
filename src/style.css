@@ -858,3 +858,11 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 .ly-warn ul { margin: 2px 0 0; padding-left: 16px; }
 .ly-warn-title, .ly-warn summary { font-weight: 600; color: var(--text-2); cursor: default; }
 .ly-warn summary { cursor: pointer; }
+
+/* ================================================================== 日本語の折り返し
+   説明文は句読点・中黒・空白の所でだけ折り返す（語の途中で切らない）。長い英数字・ファイル名は anywhere ではみ出さない。 */
+.hint, .hint-line, .lead, .help-pop, .toast, .dialog-summary, .dialog-body p, .dialog-warn li, .lnote,
+.rs-empty, .rs-server-text, .rs-reason, .rs-pop, .rs-prog, .features span {
+  word-break: keep-all; overflow-wrap: anywhere; line-break: strict;
+}
+.pre-line { white-space: pre-line; }
