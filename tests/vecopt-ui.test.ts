@@ -2,7 +2,7 @@
 // 最適化パネルの「画面に依存しない」部分（src/vecopt/model.ts）: 設定の正規化・プリセットの判定・弱くする・表の書式・要求の番号。
 import {
   createSeq, detectPreset, diffText, fmtDelta, fmtInt, fmtSize, loadVecopt, optionsKey, reportRows, sanitizeOptions, sanitizeVecopt,
-  saveVecopt, strengthScore, summaryText, weakerPreset, VECOPT_KEY,
+  saveVecopt, strengthScore, summaryText, warnPlan, weakerPreset, VECOPT_KEY,
 } from '../src/vecopt/model.ts';
 import { OPTIMIZE_PRESETS, type OptimizeReport } from '../src/vecopt/types.ts';
 
@@ -100,9 +100,19 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   check('見出しの右: OFF は「オフ」', summaryText(false, true, rep) === 'オフ');
   check('見出しの右: 計算前は「計算中」・図形なしは「オン」', summaryText(true, true, null) === '計算中' && summaryText(true, false, null) === 'オン');
   check('見出しの右: できたら「サイズ −32%」（バイトの減り）', summaryText(true, true, rep) === 'サイズ −32%', summaryText(true, true, rep));
+  check('見出しの右: 失敗のときは「失敗」（計算中ではない）', summaryText(true, true, null, true) === '失敗' && summaryText(true, true, rep, true) === '失敗' && summaryText(false, true, null, true) === 'オフ');
   check('形の差「形の差 0.4%」', eq(diffText({ mean: 0.1, p99: 3, changed: 0.004, warn: null }), { text: '形の差 0.4%', warn: false }));
   check('警告は diff.warn をそのまま', eq(diffText({ mean: 2, p99: 30, changed: 0.024, warn: '形が変わっています（2.4%）' }), { text: '形が変わっています（2.4%）', warn: true }));
   check('diff が無いときは「形の差 —」', eq(diffText(null), { text: '形の差 —', warn: false }));
+}
+
+// ---- 5b. 警告の手当て ---------------------------------------------------------------------------
+{
+  const std = OPTIMIZE_PRESETS.standard;
+  check('細かさ 2 以上・弱くできる → 「弱くする」だけ', eq(warnPlan(std), { precision: false, weaker: true, advice: false }));
+  check('細かさ 2 以上・弱くできない（弱） → 「オフを勧める」', eq(warnPlan(OPTIMIZE_PRESETS.light), { precision: false, weaker: false, advice: true }));
+  check('細かさ 0・1 → 先に「細かさを 2 に戻す」（オフを勧める行は出さない）', warnPlan({ ...OPTIMIZE_PRESETS.light, precision: 0 }).precision && !warnPlan({ ...OPTIMIZE_PRESETS.light, precision: 0 }).advice && warnPlan({ ...std, precision: 1 }).precision);
+  check('強（細かさ 1）は「細かさ」と「弱くする」の両方', eq(warnPlan(OPTIMIZE_PRESETS.strong), { precision: true, weaker: true, advice: false }));
 }
 
 // ---- 6. 要求の番号（連打しても古い結果を出さない）---------------------------------------------------

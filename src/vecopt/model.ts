@@ -142,9 +142,10 @@ export function reportRows(r: OptimizeReport): ReportRow[] {
 }
 
 /** 見出しの右。OFF は「オフ」、計算前は「計算中」、できたら「サイズ −19%」（節点より効果が分かるのでバイトの減り）。 */
-export function summaryText(on: boolean, hasShapes: boolean, report: OptimizeReport | null): string {
+export function summaryText(on: boolean, hasShapes: boolean, report: OptimizeReport | null, failed = false): string {
   if (!on) return 'オフ';
   if (!hasShapes) return 'オン';
+  if (failed) return '失敗';
   if (!report) return '計算中';
   return `サイズ ${fmtDelta(report.before.bytes, report.after.bytes)}`;
 }
@@ -167,4 +168,15 @@ export function createSeq(): Seq {
 /** 最適化の設定 + 書き出しの設定が同じかを見る鍵（同じ鍵なら計算し直さない）。 */
 export function optionsKey(o: OptimizeOptions, gapFiller: boolean): string {
   return JSON.stringify([o.simplify, o.smooth, o.cornerAngle, o.minArea, o.precision, o.dedupe, o.mergeSameColor, o.straighten, o.repair, gapFiller]);
+}
+
+/**
+ * 警告が出ているときの手当て。座標の細かさが 2 未満なら、まず「細かさを 2 に戻す」（形が変わる原因かもしれない）。
+ * 弱くできるなら「弱くする」。どちらも無ければ「最適化をオフに」を勧める。
+ */
+export interface WarnPlan { precision: boolean; weaker: boolean; advice: boolean }
+export function warnPlan(o: OptimizeOptions): WarnPlan {
+  const precision = o.precision < 2;
+  const weaker = weakerPreset(o) !== null;
+  return { precision, weaker, advice: !precision && !weaker };
 }

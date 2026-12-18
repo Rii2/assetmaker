@@ -1,6 +1,6 @@
 import { makeHelp } from '../help.ts';
 import {
-  detectPreset, diffText, loadVecopt, reportRows, saveVecopt, summaryText, weakerPreset,
+  detectPreset, diffText, loadVecopt, reportRows, sanitizeVecopt, saveVecopt, summaryText, warnPlan, weakerPreset,
   type VecoptPreset, type VecoptSettings,
 } from './model.ts';
 import { OPTIMIZE_PRESETS, OPTIMIZE_PRESET_META, type OptimizeDiff, type OptimizeOptions, type OptimizePresetId, type OptimizeReport } from './types.ts';
@@ -36,6 +36,10 @@ export interface VecoptPanel {
   settings(): VecoptSettings;
   setState(s: VecoptState): void;
   view(): VecoptView;
+  /** 中央の切替を「最適化後」に戻す（別の画像を開いたとき）。 */
+  resetView(): void;
+  /** 最適化の設定を既定（オフ・標準）に戻す。区画の開閉は変えない。戻した設定を返す。 */
+  resetSettings(): VecoptSettings;
   /** 試験・統合用: 設定を外から変える（画面も直す）。 */
   apply(s: VecoptSettings): void;
 }
@@ -60,6 +64,10 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
   const s: VecoptSettings = loadVecopt(localStorage);
   let state: VecoptState = { hasShapes: false, busy: false, report: null, diff: null, error: null };
   let view: VecoptView = 'after';
+  let hadReport = false;
+  let lastUserScroll = 0;
+  const scroller = root.closest('.inspector-scroll');
+  for (const t of ['wheel', 'touchmove', 'keydown', 'pointerdown']) scroller?.addEventListener(t, () => { lastUserScroll = Date.now(); }, { passive: true });
 
   root.innerHTML = `
   <details class="section vo-sec" data-sec="optimize" data-vo="sec">
@@ -80,7 +88,6 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
         </div>
         <p class="vo-empty" data-vo="empty" hidden>ベクターがまだありません</p>
         <p class="rs-reason vo-error" data-vo="error" hidden role="alert"></p>
-        <div class="vo-stick" data-vo="stick">
         <div class="rs-card vo-card" data-vo="card" hidden aria-live="polite">
           <div class="rs-card-head"><span class="rs-card-title">最適化の結果</span><span class="vo-spin" data-vo="spin" hidden role="status" aria-label="計算中"></span></div>
           <dl class="vo-rows" data-vo="rows"></dl>
@@ -89,12 +96,15 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
             <span class="vo-warn-text" data-vo="warn-text"></span>
             <button type="button" class="btn btn-secondary btn-sm" data-vo="weaker">弱くする</button>
           </div>
+          <div class="vo-warn vo-prec" data-vo="prec" hidden>
+            <span class="vo-warn-text">座標の細かさが原因かもしれません</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-vo="prec-fix">細かさを 2 に戻す</button>
+          </div>
           <p class="vo-advice" data-vo="advice" hidden>弱くしても変わるときは、最適化をオフにしてください</p>
         </div>
-        <div class="seg vo-view" role="radiogroup" aria-label="中央に出すベクター" data-vo="view">
+        <div class="seg vo-view" role="radiogroup" aria-label="中央に出すベクター" data-vo="view" hidden>
           <button type="button" role="radio" aria-checked="true" data-value="after">最適化後</button>
           <button type="button" role="radio" aria-checked="false" data-value="before">最適化前</button>
-        </div>
         </div>
         <details class="section vo-fine" data-vo="fine">
           <summary><span>細かく設定</span>${CHEV}</summary>
@@ -242,6 +252,7 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
   sec.addEventListener('toggle', () => { s.open = sec.open; save(); });
   fine.addEventListener('toggle', () => { s.fine = fine.open; save(); });
   bindRadio(q('view'), (v) => { view = v === 'before' ? 'before' : 'after'; host.view(view); });
+  q('prec-fix').addEventListener('click', () => edited({ precision: 2 }));
   q('weaker').addEventListener('click', () => {
     const id = weakerPreset(s.opts);
     if (!id) return;
@@ -256,14 +267,14 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
   function renderState() {
     const { hasShapes, busy, report, diff, error } = state;
     const on = s.on;
-    q('sum').textContent = summaryText(on, hasShapes, report);
+    q('sum').textContent = summaryText(on, hasShapes, report, !!error);
     q('empty').hidden = !(on && !hasShapes);
     q('error').hidden = !(on && hasShapes && !!error);
     q('error').textContent = error ? `最適化できませんでした（${error}）。そのまま書き出します。` : '';
     const showCard = on && hasShapes && !error;
     const card = q('card');
     card.hidden = !showCard;
-    q('stick').hidden = !(showCard);
+    q('view').hidden = !showCard;
     card.classList.toggle('vo-busy', busy);
     card.setAttribute('aria-busy', String(busy));
     q('spin').hidden = !busy;
@@ -306,10 +317,15 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
       const warn = report && d.warn;
       q('warn').hidden = !warn;
       q('warn-text').textContent = warn ? d.text : '';
-      const weaker = weakerPreset(s.opts);
-      q('weaker').hidden = !weaker;
-      q('advice').hidden = !(warn && !weaker);
+      card.classList.toggle('vo-warned', !!warn);
+      const plan = warnPlan(s.opts);
+      q('prec').hidden = !(warn && plan.precision);
+      q('weaker').hidden = !plan.weaker;
+      q('advice').hidden = !(warn && plan.advice);
+      // 結果が最初に出たとき、札が画面の下端で見切れていたら静かに送る（利用者がスクロールしている最中は動かさない）
+      if (report && !hadReport && Date.now() - lastUserScroll > 800) card.scrollIntoView({ block: 'nearest' });
     }
+    hadReport = showCard && !!report;
   }
 
   syncControls();
@@ -319,6 +335,15 @@ export function createVecoptPanel(host: VecoptHost): VecoptPanel {
     settings: () => structuredClone(s),
     setState(next) { state = next; renderState(); },
     view: () => view,
+    resetView() { view = 'after'; setRadio(q('view'), 'after'); },
+    resetSettings() {
+      const keep = { open: s.open, fine: s.fine };
+      Object.assign(s, structuredClone(sanitizeVecopt(null)), keep);
+      syncControls();
+      renderState();
+      save();
+      return structuredClone(s);
+    },
     apply(next) {
       Object.assign(s, structuredClone(next));
       syncControls();
