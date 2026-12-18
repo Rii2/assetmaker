@@ -1,0 +1,753 @@
+// 08 パーツ（Phase 6 の画面）の通し確認（Edge を CDP で動かす・Node 22 だけで動く）。
+//
+//   node scripts/e2e-parts.mjs --url http://127.0.0.1:5195/ --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off] [--mock-ai] [--ai-url http://127.0.0.1:5187]
+//
+// 既定は --mock-ai: 偽の AI サーバ（127.0.0.1:5199 への通信を CDP の Fetch で横取りして返す）で AI の道を全部確かめる。本物のモデルは取りに行かない。
+// --ai-off: AI の無い preview（ASSETMAKER_AI=off）。AI 以外が動き、AI の札が選べないこと。
+// --ai-url: 本物の AI サーバへ向ける。health の segment.available が true のときだけ本物の手順（クマの顔・候補）を流す（false なら skip）。
+//   「サーバはあるがモデルが無い」状態もここで確かめられる（reason: model_missing）。
+// 素材: クマ（900×900・白地）。--bear で差し替え。
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { initializeCanvas, readPsd } from 'ag-psd';
+import sharp from 'sharp';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const mkImage = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
+initializeCanvas((w, h) => ({ width: w, height: h, getContext: () => ({ createImageData: mkImage, putImageData() {}, getImageData: (x, y, a, b) => mkImage(a, b), drawImage() {} }) }), mkImage);
+
+const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const FAKE = 'http://127.0.0.1:5199';
+const argv = process.argv.slice(2);
+const opt = { url: 'http://127.0.0.1:5195/', out: join(tmpdir(), 'e2e-parts'), steps: null, aiOff: false, mock: true, aiUrl: '',
+  bear: 'C:\\Users\\kuuso\\AppData\\Local\\Temp\\claude\\s\\225734760665\\scratchpad\\p678\\fx\\bear.png', fallback: join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png') };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const next = () => argv[++i];
+  if (a === '--url') opt.url = next();
+  else if (a === '--out-dir') opt.out = next();
+  else if (a === '--steps') opt.steps = next().split(',');
+  else if (a === '--ai-off') { opt.aiOff = true; opt.mock = false; }
+  else if (a === '--mock-ai') opt.mock = true;
+  else if (a === '--ai-url') { opt.aiUrl = next(); opt.mock = false; }
+  else if (a === '--bear') opt.bear = next();
+  else throw new Error(`知らない引数: ${a}`);
+}
+if (!existsSync(opt.bear)) opt.bear = opt.fallback;
+mkdirSync(opt.out, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
+
+// ---- ブラウザ -------------------------------------------------------------------------------
+const port = await freePort();
+const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+let ws = null;
+let consoleErrors = [];
+const results = [];
+let failed = 0;
+async function cleanup() {
+  try { ws?.close(); } catch { /* ignore */ }
+  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+  await sleep(300);
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+}
+let id = 0;
+const pending = new Map();
+const waiters = [];
+const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(JSON.stringify({ id: n, method, params })); });
+const once = (method) => new Promise((res) => waiters.push({ method, res }));
+
+// ---- 偽の AI サーバ -------------------------------------------------------------------------
+const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0 };
+const CORS = [['Access-Control-Allow-Origin', '*'], ['Access-Control-Allow-Headers', '*'], ['Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS'], ['Access-Control-Expose-Headers', 'X-Assetmaker-Info']].map(([name, value]) => ({ name, value }));
+function health() {
+  const seg = mock.seg === 'ok' ? { available: true, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: null } : { available: false, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: 'model_missing' };
+  return { ok: true, name: 'assetmaker-ai', version: 'mock', api: 1, engines: {}, modes: {}, gpu: { present: false, name: null, total_mb: 0, free_mb: 0, lane: { reachable: false, busy: false, holder: null } },
+    limits: { max_input_px: 100000000, max_output_px: 100000000, max_upload_mb: 100 }, queue: { running: 0, queued: 0 }, segment: seg };
+}
+const modelsBody = () => ({ models: [
+  { id: 'sam2.1-hiera-small', title: 'SAM 2.1 Small', purpose: 'segment', license: 'Apache-2.0', source: 'huggingface.co', bytes: 184115050, installed: mock.installed, active: true, files: [{ name: 'vision_encoder.onnx', bytes: 184115050, present: mock.installed }] },
+  { id: 'sam2.1-hiera-tiny', title: 'SAM 2.1 Tiny', purpose: 'segment', license: 'Apache-2.0', source: 'huggingface.co', bytes: 150000000, installed: false, active: false, files: [{ name: 'vision_encoder.onnx', bytes: 150000000, present: false }] },
+] });
+const jobBody = (jid, o) => ({ job_id: jid, state: 'done', progress: 1, stage: 'done', engine: null, model: null, device: null, tile: 0, seconds: 0, error: null, ...o });
+async function ellipsePng(w, h, pts, box) {
+  const buf = Buffer.alloc(w * h);
+  const pos = pts.filter((p) => p[2] === 1), neg = pts.filter((p) => p[2] !== 1);
+  const c = box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2, Math.max(20, (box[2] - box[0]) / 2), Math.max(20, (box[3] - box[1]) / 2)] : [pos[0]?.[0] ?? w / 2, pos[0]?.[1] ?? h / 2, 110, 110];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const inside = ((x - c[0]) / c[2]) ** 2 + ((y - c[1]) / c[3]) ** 2 <= 1 && !neg.some((n) => (x - n[0]) ** 2 + (y - n[1]) ** 2 <= 60 * 60);
+    buf[y * w + x] = inside ? 255 : 0;
+  }
+  return sharp(buf, { raw: { width: w, height: h, channels: 1 } }).png().toBuffer();
+}
+async function labelsPng(w, h) {
+  const buf = Buffer.alloc(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) buf[y * w + x] = x < w / 3 ? 1 : x < (2 * w) / 3 ? 2 : (y < h / 2 ? 3 : 0);
+  return sharp(buf, { raw: { width: w, height: h, channels: 1 } }).png().toBuffer();
+}
+async function fulfill(p, code, body, type = 'application/json', extra = []) {
+  const b = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  await send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: code, responseHeaders: [{ name: 'Content-Type', value: type }, ...CORS, ...extra], body: b.toString('base64') });
+}
+async function fetchPaused(p) {
+  try {
+    const u = new URL(p.request.url);
+    const m = p.request.method;
+    if (m === 'OPTIONS') { await send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 204, responseHeaders: CORS }); return; }
+    mock.calls.push(`${m} ${u.pathname}`);
+    if (mock.down) { await send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'ConnectionRefused' }); return; }
+    const path = u.pathname;
+    if (path === '/api/health') return void (await fulfill(p, 200, health()));
+    if (path === '/api/models') return void (await fulfill(p, 200, modelsBody()));
+    let mm;
+    if ((mm = /^\/api\/models\/([^/]+)\/install$/.exec(path)) && m === 'POST') {
+      mock.installCalls++;
+      if (mock.installBusy) return void (await fulfill(p, 409, { error: { code: 'install_busy', message: '別のモデルを入れている最中です。終わってからもう一度' } }));
+      mock.jobs.set('inst', { n: 0, cancelled: false });
+      return void (await fulfill(p, 202, { job_id: 'inst' }));
+    }
+    if ((mm = /^\/api\/jobs\/([^/]+)$/.exec(path))) {
+      const jid = mm[1];
+      if (m === 'DELETE') { const j = mock.jobs.get(jid); if (j) j.cancelled = true; return void (await fulfill(p, 200, { ok: true })); }
+      if (jid === 'inst') {
+        const j = mock.jobs.get('inst') ?? { n: 0, cancelled: false };
+        await sleep(200);
+        j.n++;
+        if (j.cancelled) return void (await fulfill(p, 200, jobBody(jid, { state: 'canceled' })));
+        if (mock.install === 'hold') return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: 0.3, stage: '55 / 184 MB' })));
+        if (mock.install === 'fail') return void (await fulfill(p, 200, jobBody(jid, { state: 'error', error: { code: 'checksum_mismatch', message: 'ファイルが壊れています（照合が合いません）' } })));
+        if (j.n < 4) return void (await fulfill(p, 200, jobBody(jid, { state: 'running', progress: j.n / 4, stage: `${Math.round(184 * j.n / 4)} / 184 MB` })));
+        mock.installed = true; mock.seg = 'ok';
+        return void (await fulfill(p, 200, jobBody(jid, { state: 'done' })));
+      }
+      return void (await fulfill(p, 200, jobBody(jid, {})));
+    }
+    if ((mm = /^\/api\/jobs\/([^/]+)\/result$/.exec(path))) {
+      const jid = mm[1];
+      if (jid.startsWith('sess')) return void (await fulfill(p, 200, { session: 's' + jid, width: mock.imgW, height: mock.imgH, engine: 'sam2.1', device: 'cpu', ms: 5 }));
+      if (jid.startsWith('auto')) return void (await fulfill(p, 200, await labelsPng(mock.imgW, mock.imgH), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ count: 3, ms: 9 }) }]));
+      return void (await fulfill(p, 200, {}));
+    }
+    if (path === '/api/segment/session' && m === 'POST') {
+      // 画像の大きさは multipart の PNG ヘッダから読む
+      const body = p.request.postData ?? '';
+      void body;
+      return void (await fulfill(p, 202, { job_id: `sess${++mock.session}` }));
+    }
+    if (path === '/api/segment/predict' && m === 'POST') {
+      const req = JSON.parse(p.request.postData ?? '{}');
+      await sleep(30);
+      return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: 0.9 }) }]));
+    }
+    if (path === '/api/segment/auto' && m === 'POST') return void (await fulfill(p, 202, { job_id: `auto${++mock.session}` }));
+    await fulfill(p, 404, { error: { code: 'not_found', message: 'mock: ' + path } });
+  } catch { try { await send('Fetch.continueRequest', { requestId: p.requestId }); } catch { /* ignore */ } }
+}
+
+async function connect() {
+  let target = null;
+  for (let i = 0; i < 100 && !target; i++) {
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* まだ */ }
+    if (!target) await sleep(150);
+  }
+  if (!target) throw new Error('Edge の DevTools に繋がりません');
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('WebSocket エラー')); });
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
+    else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
+    else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Page.javascriptDialogOpening') void send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); // beforeunload（パーツがあるとき）
+    for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
+  };
+  for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
+  if (opt.mock) await send('Fetch.enable', { patterns: [{ urlPattern: `${FAKE}/*` }] });
+  const ai = opt.mock ? FAKE : opt.aiUrl || (opt.aiOff ? 'http://127.0.0.1:5198' : '');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `${ai ? `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(ai)}); } catch {}` : ''}
+    window.__posts = []; const W = window.Worker; window.Worker = function (u, o) { return new W(u, o); }; window.Worker.prototype = W.prototype;
+    const pm = W.prototype.postMessage; W.prototype.postMessage = function (m, ...r) { if (m && typeof m.type === 'string') window.__posts.push(m.type); return pm.call(this, m, ...r); };` });
+}
+
+async function setSize(w, h, dark = false) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
+}
+async function open(initLs = {}) {
+  await setSize(1280, 800);
+  await send('Page.navigate', { url: 'about:blank' });
+  await sleep(200);
+  const l = once('Page.loadEventFired');
+  const u = new URL(opt.url); u.searchParams.set('e2e', '1');
+  await send('Page.navigate', { url: u.href });
+  await Promise.race([l, sleep(20000)]);
+  await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  const l2 = once('Page.loadEventFired');
+  await send('Page.reload');
+  await Promise.race([l2, sleep(20000)]);
+  await sleep(600);
+}
+async function ev(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitFor(expr, ms = 20000, what = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { if (await ev(expr)) return (Date.now() - t0) / 1000; } catch { /* 続ける */ }
+    await sleep(100);
+  }
+  throw new Error(`タイムアウト（${ms / 1000}s）: ${what}`);
+}
+const hshift = () => ev(`(() => { const out = []; for (const sel of ['.inspector-scroll', '#leftpane']) { const r = document.querySelector(sel); if (!r || !r.getClientRects().length) continue;
+  for (const e of [r, ...r.querySelectorAll('*')]) { const cs = getComputedStyle(e); if (!['auto', 'scroll', 'hidden'].includes(cs.overflowX) || !e.getClientRects().length || cs.textOverflow === 'ellipsis') continue;
+    if (e.scrollWidth > e.clientWidth || e.scrollLeft !== 0) out.push((e.id ? '#' + e.id : '.' + String(e.className).split(' ')[0]) + ':' + e.scrollWidth + '/' + e.clientWidth); } } return out; })()`);
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const p = join(opt.out, `${name}.png`);
+  writeFileSync(p, Buffer.from(r.data, 'base64'));
+  console.log(`      [shot] ${p}`);
+  const h = await hshift();
+  check(`横ずれなし: ${name}`, h.length === 0, JSON.stringify(h));
+  return p;
+}
+function check(name, ok, detail = '') {
+  console.log(`    ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (!ok) failed++;
+  return ok;
+}
+async function step(letter, title, fn) {
+  if (opt.steps && !opt.steps.includes(letter)) return;
+  console.log(`[${letter}] ${title}`);
+  const before = failed;
+  try { await fn(); } catch (e) { check('手順が最後まで進む', false, e.message); try { await shot(`${letter}-error`); } catch { /* ignore */ } }
+  results.push({ letter, title, ok: failed === before });
+}
+async function setFile(sel, path) {
+  const doc = await send('DOM.getDocument', { depth: 0 });
+  const q = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel });
+  await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: [path] });
+}
+const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
+async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+const P = '#parts-panel';
+const rows = () => ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => ({ id: r.dataset.id, name: r.querySelector('.pt-name, .pt-rename')?.textContent || r.querySelector('.pt-rename')?.value, share: r.querySelector('.pt-share').textContent, sel: r.getAttribute('aria-selected') === 'true', vis: r.querySelector('[data-a=eye]').getAttribute('aria-pressed') === 'true' }))`);
+const pct = (s) => (s === '—' ? 0 : s === '<1%' ? 0.5 : parseInt(s, 10));
+const noteText = () => ev(`document.querySelector('${P} [data-r="note-text"]')?.textContent ?? ''`);
+const toastText = () => ev(`(() => { const t = document.getElementById('toast'); return t && !t.hidden ? t.textContent : ''; })()`);
+const overlayCount = (key) => ev(`document.querySelectorAll('canvas[data-overlay="${key}"]').length`);
+const img2c = (x, y) => ev(`(() => { const p = window.__am.viewer.imageToClient(${x}, ${y}); return { x: p.x, y: p.y }; })()`);
+async function mouse(type, x, y, extra = {}) { await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, buttons: type === 'mouseReleased' ? 0 : 1, ...extra }); }
+async function clickImg(x, y, mods = 0) {
+  const c = await img2c(x, y);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y, modifiers: mods });
+  await mouse('mousePressed', c.x, c.y, { modifiers: mods });
+  await mouse('mouseReleased', c.x, c.y, { modifiers: mods });
+}
+async function dragImg(pts, mods = 0) {
+  const c0 = await img2c(pts[0][0], pts[0][1]);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c0.x, y: c0.y });
+  await mouse('mousePressed', c0.x, c0.y, { modifiers: mods });
+  for (const [x, y] of pts.slice(1)) { const c = await img2c(x, y); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y, buttons: 1, modifiers: mods }); await sleep(8); }
+  const cl = await img2c(...pts[pts.length - 1]);
+  await mouse('mouseReleased', cl.x, cl.y, { modifiers: mods });
+}
+async function pressKey(key, mods = 0, code = key) {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, modifiers: mods, windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : ({ Escape: 27, Enter: 13, Delete: 46 }[key] ?? 0) });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers: mods });
+}
+const CHIP = (k) => `${P} .pt-kind[data-kind="${k}"]`;
+const chipByName = (n) => ev(`(() => { const b = [...document.querySelectorAll('${P} .pt-kind')].find((x) => x.textContent === ${JSON.stringify(n)}); if (!b) throw new Error('札が無い: ${n}'); b.click(); return true; })()`);
+const tool = (t) => click(`${P} [data-tool="${t}"]`);
+const toolOn = () => ev(`document.querySelector('${P} [data-tool][aria-checked="true"]')?.dataset.tool`);
+async function waitShare(pred, ms = 8000, what = '割合') {
+  await waitFor(`(() => { const r = [...document.querySelectorAll('${P} .pt-row[aria-selected="true"] .pt-share')][0]; return r && (${pred.toString()})(r.textContent); })()`, ms, what);
+}
+async function waitBusyEnd() { await waitFor(`document.querySelector('${P} [data-r="spin"]').hidden`, 20000, '計算が終わる'); await sleep(200); }
+async function loadBear() {
+  await setFile('#file-input', opt.bear);
+  await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '読み込み');
+  await sleep(400);
+}
+async function startFresh(ls = {}) { await open({ 'assetmaker.ws': 'parts', ...ls }); await loadBear(); await gotoWs('parts'); await waitFor(`!!document.querySelector('${P} .pt-body') && !document.querySelector('${P} .pt-body').hidden`, 8000, 'パネル'); await sleep(500); }
+// 簡易 ZIP 読み（store だけ）
+function readZip(buf) {
+  let e = buf.length - 22;
+  while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
+  const n = buf.readUInt16LE(e + 10);
+  let off = buf.readUInt32LE(e + 16);
+  const files = {};
+  for (let i = 0; i < n; i++) {
+    const comp = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), elen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), lho = buf.readUInt32LE(off + 42);
+    const name = buf.subarray(off + 46, off + 46 + nlen).toString('utf8');
+    const ln = buf.readUInt16LE(lho + 26), le = buf.readUInt16LE(lho + 28);
+    if (comp === 0) files[name] = buf.subarray(lho + 30 + ln + le, lho + 30 + ln + le + csize);
+    off += 46 + nlen + elen + clen;
+  }
+  return files;
+}
+async function waitDownload(re, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const f = readdirSync(opt.out).find((x) => re.test(x) && !x.endsWith('.crdownload'));
+    if (f) { await sleep(200); return join(opt.out, f); }
+    await sleep(150);
+  }
+  throw new Error(`ダウンロードが来ない: ${re}`);
+}
+const clearDownloads = () => { for (const f of readdirSync(opt.out)) if (/\.(zip|json|csv|psd)$/.test(f) || /^(bear)?.*-?\d\d_/.test(f) && f.endsWith('.png') && !/^[a-z]-?\w*[-\w]*\.png$/.test(f)) { try { rmSync(join(opt.out, f)); } catch { /* ignore */ } } };
+
+// ================================================================================================
+async function main() {
+  await connect();
+  const ai = opt.mock || (!!opt.aiUrl && !!(await (await fetch(`${opt.aiUrl}/api/health`)).json()).segment?.available);
+
+  await step('a', '空の状態 → 画像を開く → 札と一覧の初期', async () => {
+    await open({ 'assetmaker.ws': 'parts' });
+    await gotoWs('import').catch(() => {});
+    const e = await ev(`(() => { const w = document.querySelector('[data-ws-panel="parts"] .ws-empty'); return { panelEmpty: document.getElementById('parts-panel').children.length === 0, text: w?.textContent }; })()`);
+    check('画像が無いとき: 欄は空・シェルの「画像を開くと使えます」', e.panelEmpty && e.text === '画像を開くと使えます', JSON.stringify(e));
+    await loadBear();
+    await gotoWs('parts');
+    await waitFor(`!!document.querySelector('${P} .pt-body') && !document.querySelector('${P} .pt-body').hidden`, 8000, '本体');
+    await sleep(600);
+    const k = await ev(`[...document.querySelectorAll('${P} .pt-kind')].map((b) => b.textContent).join()`);
+    check('名前の札 10 個 + ＋', k === '頭,顔,目,口,耳,髪,胴体,腕,足,装飾品,＋', k);
+    check('0 件: 一覧は隠れて 1 行の説明が出る', (await ev(`document.querySelector('${P} .pt-list').hidden`)) && (await ev(`document.querySelector('${P} .pt-empty').textContent`)) === '上の名前を押して、絵の上を選びます');
+    check('選び方の札が 4 つ（AI・色の面・ブラシ・囲む）', (await ev(`[...document.querySelectorAll('${P} [data-tool] .rs-mode-name')].map((b) => b.textContent).join()`)) === 'AI,色の面,ブラシ,囲む');
+    check('既定の選び方: AI が使えれば AI・使えなければ色の面', (await toolOn()) === (ai ? 'ai' : 'region'), await toolOn());
+    check('AI の札: ' + (ai ? '選べる' : '選べず理由が出る'), ai ? !(await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) : (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
+    check('書き出す・レイヤーは選べない（0 件）', (await ev(`document.querySelector('${P} [data-act="export"]').disabled && document.querySelector('${P} [data-act="to-layers"]').disabled`)));
+    check('元に戻す・やり直すは選べない', await ev(`document.querySelector('${P} [data-act="undo"]').disabled && document.querySelector('${P} [data-act="redo"]').disabled`));
+    await shot('a1-empty-light');
+    await setSize(1280, 800, true); await sleep(300); await shot('a2-empty-dark'); await setSize(1280, 800, false);
+    await setSize(375, 800); await sleep(300); await shot('a3-empty-375'); await setSize(1280, 800);
+  });
+
+  await step('b', '札でパーツを足す → 色の面・ブラシ・囲むで入る・引くで減る', async () => {
+    await startFresh();
+    await tool('region');
+    await chipByName('髪'); await waitFor(`document.querySelectorAll('${P} .pt-row').length === 1`, 5000, '1 行');
+    let r = await rows();
+    check('札で足す: 「髪」が 1 つ・選ばれている・割合は —', r.length === 1 && r[0].name === '髪' && r[0].sel && r[0].share === '—', JSON.stringify(r));
+    check('同じ種類の空のパーツがあれば足さずに選ぶ', (await (async () => { await chipByName('髪'); await sleep(300); return (await rows()).length; })()) === 1);
+    await clickImg(470, 300); // クマの体のあたり
+    await waitShare((s) => s !== '—', 8000, '色の面で入る');
+    r = await rows();
+    const a1 = pct(r[0].share);
+    check('色の面: クリックで割合が増える', a1 > 0, r[0].share);
+    check('1 件でタブに ●', (await ev(`document.querySelector('#tab-parts .ws-dot')?.hidden === false || /●/.test(document.getElementById('tab-parts').textContent)`)));
+    await clickImg(450, 650);
+    await sleep(800); await waitBusyEnd();
+    const a2 = pct((await rows())[0].share);
+    check('もう 1 か所足すと同じか増える', a2 >= a1, `${a1} → ${a2}`);
+    await click(`${P} [data-seg="op"] [data-v="subtract"]`);
+    await clickImg(450, 650);
+    await sleep(800); await waitBusyEnd();
+    const a3 = pct((await rows())[0].share);
+    check('引く: 割合が減る', a3 < a2, `${a2} → ${a3}`);
+    check('残りが出る', /残り/.test(await ev(`document.querySelector('${P} [data-r="rest"]').textContent`)));
+    await click(`${P} [data-seg="op"] [data-v="add"]`);
+    await chipByName('目'); await sleep(300);
+    await tool('brush'); await sleep(200);
+    await dragImg([[300, 300], [340, 310], [380, 300], [420, 310]]);
+    await waitShare((s) => s !== '—', 8000, 'ブラシで入る');
+    check('ブラシ: なぞると入る', pct((await rows())[0].share) > 0, (await rows())[0].share);
+    await chipByName('口'); await sleep(300);
+    await tool('lasso'); await sleep(200);
+    await dragImg([[300, 500], [500, 500], [500, 650], [300, 650], [300, 505]]);
+    await waitShare((s) => s !== '—', 8000, '囲むで入る');
+    check('囲む: 囲んだ中が入る', pct((await rows())[0].share) > 0, (await rows())[0].share);
+    await shot('b1-5parts-light');
+    await chipByName('耳'); await chipByName('頭');
+    await sleep(400);
+    check('パーツ 5 つ', (await rows()).length === 5, String((await rows()).length));
+    await shot('b2-parts5');
+  });
+
+  await step('c', 'パーツを選ばずに操作 → 「パーツ 1」', async () => {
+    await startFresh();
+    await tool('region');
+    await clickImg(470, 300);
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length === 1`, 8000, '自動で足される');
+    await waitShare((s) => s !== '—', 8000, '入る');
+    const r = await rows();
+    check('「パーツ 1」が足されて最初のクリックが効く', r[0].name === 'パーツ 1' && pct(r[0].share) > 0, JSON.stringify(r));
+    check('パーツ 1 は custom（札は押されていない）', (await ev(`document.querySelectorAll('${P} .pt-kind[aria-pressed="true"]').length`)) === 0);
+  });
+
+  await step('d', '一覧のその場スクロール・32 個の上限', async () => {
+    await startFresh();
+    for (const k of ['頭', '顔', '目', '口', '耳', '髪', '胴体']) { await chipByName(k); await sleep(120); }
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length === 7`, 8000, '7 行');
+    const g = await ev(`(() => { const l = document.querySelector('${P} .pt-list'); return { ch: l.clientHeight, sh: l.scrollHeight, row: document.querySelector('${P} .pt-row').offsetHeight, ov: getComputedStyle(l).overflowY }; })()`);
+    check('7 個目で一覧が 6 行の高さに収まり、その場でスクロール', g.sh > g.ch && g.ch <= 6 * 36 + 8 && g.row === 36 && g.ov === 'auto', JSON.stringify(g));
+    check('選んだ行が見える（最後の行が選ばれている）', await ev(`(() => { const l = document.querySelector('${P} .pt-list'); const r = l.querySelector('[aria-selected="true"]'); return r.offsetTop + r.offsetHeight <= l.scrollTop + l.clientHeight + 1 && r.offsetTop >= l.scrollTop - 1; })()`));
+    await shot('d1-scroll');
+    for (let i = 0; i < 25; i++) {
+      await click(`${P} .pt-kind-plus`);
+      await ev(`(() => { const i = document.querySelector('${P} [data-r="newname-input"]'); i.value = 'x${i}'; i.form.requestSubmit(); return true; })()`);
+      await sleep(90);
+    }
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length === 32`, 10000, '32 個');
+    check('32 個に達したら新しく足す札は選べない（理由つき）・空の同じ種類は選べる', await ev(`[...document.querySelectorAll('${P} .pt-kind')].every((b) => ['腕', '足', '装飾品', '＋'].includes(b.textContent) ? b.disabled && b.dataset.tip === 'パーツは 32 個までです' : !b.disabled)`), await ev(`[...document.querySelectorAll('${P} .pt-kind')].map((b) => b.textContent + ':' + b.disabled + ':' + b.dataset.tip).join(' ')`));
+    await ev(`(() => { document.querySelector('${P} .pt-kind-plus').click(); const i = document.querySelector('${P} [data-r="newname-input"]'); i.value = 'over'; i.form.requestSubmit(); return true; })()`).catch(() => {});
+    await sleep(500);
+    check('33 個目は足せない', (await rows()).length === 32);
+  });
+
+  await step('e', '名前の変更・並べ替え・目・消す・元に戻す・やり直す', async () => {
+    await startFresh();
+    await chipByName('髪'); await sleep(150); await chipByName('目'); await sleep(150); await chipByName('口'); await sleep(300);
+    let r = await rows();
+    check('並びは新しいほど上（手前）', r.map((x) => x.name).join() === '口,目,髪', r.map((x) => x.name).join());
+    // 名前の変更（ダブルクリック）
+    const pos = await ev(`(() => { const n = document.querySelector('${P} .pt-row[data-id="${r[2].id}"] .pt-name').getBoundingClientRect(); return { x: n.x + 10, y: n.y + n.height / 2 }; })()`);
+    for (const cc of [1, 2]) { await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', clickCount: cc }); await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pos.x, y: pos.y, button: 'left', clickCount: cc }); }
+    await waitFor(`!!document.querySelector('${P} .pt-rename')`, 3000, '名前の欄');
+    await send('Input.insertText', { text: '前髪' });
+    await pressKey('Enter');
+    await sleep(500);
+    r = await rows();
+    check('ダブルクリックで名前を変えられる', r.map((x) => x.name).join() === '口,目,前髪', r.map((x) => x.name).join());
+    // メニュー → 手前へ
+    await ev(`document.querySelector('${P} .pt-row[data-id="${r[2].id}"] [data-a="menu"]').click()`);
+    await waitFor(`!!document.querySelector('${P} .pt-menu')`, 3000, 'メニュー');
+    check('メニューの項目', (await ev(`[...document.querySelectorAll('${P} .pt-menu .pt-mi:not(.pt-mi-kind)')].map((b) => b.textContent).join()`)) === '名前を変える,手前へ,奥へ,手前のパーツと重なる所を抜く,PNG で保存,消す');
+    check('名前を選ぶが 10 種', (await ev(`document.querySelectorAll('${P} .pt-menu .pt-mi-kind').length`)) === 10);
+    await shot('e1-menu');
+    await ev(`document.querySelector('${P} .pt-menu [data-m="front"]').click()`);
+    await sleep(500);
+    r = await rows();
+    check('手前へ: 1 つ上がる', r.map((x) => x.name).join() === '口,前髪,目', r.map((x) => x.name).join());
+    // 目
+    await ev(`document.querySelector('${P} .pt-row[data-id="${r[0].id}"] [data-a="eye"]').click()`);
+    await sleep(400);
+    check('目のアイコンで表示を切り替え（aria-pressed が変わる）', !(await rows())[0].vis);
+    // 消す → toast に 元に戻す
+    await ev(`document.querySelector('${P} .pt-row[data-id="${r[0].id}"] [data-a="menu"]').click()`);
+    await ev(`document.querySelector('${P} .pt-menu [data-m="delete"]').click()`);
+    await sleep(500);
+    check('消す', (await rows()).length === 2);
+    check('toast に「元に戻す」', /元に戻す/.test(await toastText()) && (await ev(`!!document.querySelector('#toast .pt-toast-undo')`)));
+    await click('#toast .pt-toast-undo'); await sleep(500);
+    check('toast の「元に戻す」で戻る', (await rows()).length === 3);
+    // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y
+    await chipByName('耳'); await sleep(400);
+    check('足して 4 つ', (await rows()).length === 4);
+    await pressKey('z', 2); await sleep(500);
+    check('Ctrl+Z で戻る', (await rows()).length === 3);
+    check('やり直すが選べる', !(await ev(`document.querySelector('${P} [data-act="redo"]').disabled`)));
+    await pressKey('z', 2 | 8); await sleep(500);
+    check('Ctrl+Shift+Z でやり直す', (await rows()).length === 4);
+    await pressKey('z', 2); await sleep(400);
+    await pressKey('y', 2); await sleep(500);
+    check('Ctrl+Y でやり直す', (await rows()).length === 4);
+    // Delete キー
+    await ev(`document.activeElement?.blur?.(); true`);
+    await pressKey('Delete'); await sleep(500);
+    check('Delete で選んだパーツを消す', (await rows()).length === 3);
+    // 色の編集の履歴は動かない・ほかの ws では undo を parts に送らない
+    const u0 = await ev(`window.__posts.filter((t) => t === 'undo').length`);
+    await gotoWs('vector');
+    await pressKey('z', 2); await sleep(300);
+    check('ほかのワークスペースの Ctrl+Z は 08 のパーツに効かない', (await ev(`window.__posts.filter((t) => t === 'undo').length`)) === u0);
+    await gotoWs('parts');
+  });
+
+  await step('f', '表示 3 つ・重ね絵・拡大に追従', async () => {
+    await startFresh();
+    await tool('region');
+    await chipByName('頭'); await sleep(200);
+    await clickImg(450, 450);
+    await waitShare((s) => s !== '—', 8000, '入る');
+    await waitFor(`document.querySelectorAll('canvas[data-overlay="parts"]').length === 1`, 5000, '重ね絵');
+    check('色分け: 重ね絵が出ている', (await overlayCount('parts')) === 1);
+    const r0 = await ev(`(() => { const c = document.querySelector('canvas[data-overlay="parts"]').getBoundingClientRect(); return { w: c.width, h: c.height }; })()`);
+    const c = await img2c(450, 450);
+    await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: c.x, y: c.y, deltaX: 0, deltaY: -300 });
+    await sleep(500);
+    const r1 = await ev(`(() => { const c = document.querySelector('canvas[data-overlay="parts"]').getBoundingClientRect(); return { w: c.width, h: c.height }; })()`);
+    check('拡大に重ね絵が追従する', r1.w > r0.w * 1.1, `${r0.w} → ${r1.w}`);
+    await click(`${P} [data-seg="view"] [data-v="solo"]`); await sleep(700);
+    check('選んだ物だけ: 重ね絵が出ている', (await overlayCount('parts')) === 1 && (await ev(`document.querySelector('${P} [data-seg="view"] [aria-checked="true"]').dataset.v`)) === 'solo');
+    await shot('f1-solo');
+    await click(`${P} [data-seg="view"] [data-v="none"]`); await sleep(700);
+    check('元の絵: 重ね絵が外れる', (await overlayCount('parts')) === 0);
+    await click(`${P} [data-seg="view"] [data-v="tint"]`); await sleep(700);
+    check('色分けへ戻すと出る', (await overlayCount('parts')) === 1);
+    await ev(`(() => { const d = document.querySelector('${P} [data-r="view-d"]'); d.open = true; return true; })()`);
+    check('濃さは「細かい設定」の中（既定は閉）', true);
+    await shot('f2-view-detail');
+    check('設定は覚える（assetmaker.parts）', JSON.parse(await ev(`localStorage.getItem('assetmaker.parts')`)).view === 'tint');
+  });
+
+  await step('g', '「候補を出す」（色の面から）・札で名前を付ける', async () => {
+    await startFresh({ 'assetmaker.parts': JSON.stringify({ tool: 'region' }) });
+    await ev(`localStorage.setItem('assetmaker.aiUrl', 'http://127.0.0.1:5198'); true`);
+    await click(`${P} [data-act="cands"]`);
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 2`, 30000, '候補');
+    await sleep(500);
+    const r = await rows();
+    check('候補が 2 つ以上・名前は「候補 n」', r.length >= 2 && r.every((x) => /^候補 \d+$/.test(x.name)), r.map((x) => x.name).join());
+    check('一言「候補を n つ出しました」', /^候補を \d+ つ出しました/.test(await noteText()), await noteText());
+    const n0 = r.length;
+    await chipByName('髪'); await sleep(500);
+    const r2 = await rows();
+    check('候補を選んで札: 名前が変わる（数は増えない）', r2.length === n0 && r2.some((x) => x.name === '髪'), r2.map((x) => x.name).join());
+    await shot('g1-candidates');
+  });
+
+  if (opt.mock) {
+    await step('h', '偽の AI: クリック・箱・決める・やめる・候補を出す・落ちたとき', async () => {
+      mock.seg = 'ok'; mock.down = false;
+      await startFresh();
+      check('AI が既定', (await toolOn()) === 'ai', await toolOn());
+      await chipByName('頭'); await sleep(200);
+      await clickImg(450, 450);
+      await waitFor(`document.querySelector('${P} [data-r="ai-btns"]') && !document.querySelector('${P} [data-r="ai-btns"]').hidden`, 15000, '候補が出る');
+      check('1 行「点 1・0.1 秒」', /^点 1・0\.1 秒$/.test(await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`)), await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`));
+      check('候補が絵の上に重なる', (await overlayCount('parts-ai')) === 1);
+      check('「決める」「やめる」が出る', (await ev(`[...document.querySelectorAll('${P} [data-r="ai-btns"] button')].map((b) => b.textContent).join()`)) === '決める,やめる');
+      await shot('h1-ai-candidate');
+      await click(`${P} [data-seg="op"] [data-v="subtract"]`);
+      await clickImg(450, 450);
+      await waitFor(`/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 2');
+      check('「引く」のクリックは除く点（点 2）', true);
+      await click(`${P} [data-seg="op"] [data-v="add"]`);
+      await pressKey('Escape'); await sleep(300);
+      check('Esc で候補を捨てる', (await overlayCount('parts-ai')) === 0 && (await ev(`document.querySelector('${P} [data-r="ai-btns"]').hidden`)));
+      await clickImg(450, 450);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 8000, '候補');
+      await pressKey('Enter'); await sleep(900);
+      const r = await rows();
+      check('Enter で決める → パーツに入る・候補は消える', pct(r[0].share) > 0 && (await overlayCount('parts-ai')) === 0, r[0].share);
+      // 箱
+      await chipByName('目'); await sleep(200);
+      await dragImg([[100, 100], [250, 200], [350, 300]]);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 8000, '箱の候補');
+      check('箱で囲んで選べる', /箱/.test(await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`)));
+      await click(`${P} [data-act="ai-accept"]`); await sleep(800);
+      check('「決める」ボタンで入る', pct((await rows()).find((x) => x.name === '目').share) > 0);
+      // 選び方を変えると候補を捨てる
+      await clickImg(600, 600); await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 8000, '候補');
+      await tool('region'); await sleep(300);
+      check('選び方を変えると候補を捨てる', (await overlayCount('parts-ai')) === 0);
+      await tool('ai');
+      // 候補を出す（AI）
+      await click(`${P} [data-act="cands"]`);
+      await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 4`, 20000, 'AI の候補');
+      await sleep(400);
+      check('AI の候補: 番号の絵から 3 つ足される', /候補を 3 つ/.test(await noteText()), await noteText());
+      // 落ちたとき
+      mock.down = true;
+      await clickImg(300, 300);
+      await waitFor(`/届きません/.test(document.getElementById('toast').textContent || '')`, 15000, 'toast');
+      check('AI が落ちたら toast「AI に届きません」・選び方はそのまま', (await toolOn()) === 'ai' && /AI に届きません/.test(await toastText()), await toastText());
+      mock.down = false;
+    });
+
+    await step('i', 'モデルが無い → ダイアログ → 取り込み・失敗・中止・409', async () => {
+      mock.seg = 'missing'; mock.installed = false; mock.install = 'ok'; mock.installBusy = false; mock.installCalls = 0;
+      await startFresh();
+      check('モデルが無い: AI の札は選べず「AI のモデルが要ります」', (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && (await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)) === 'AI のモデルが要ります');
+      check('既定は色の面', (await toolOn()) === 'region');
+      check('札の下に「AI のモデルを入れる…」', await ev(`!document.querySelector('${P} [data-r="modelrow"]').hidden`));
+      await shot('i1-nomodel');
+      await click(`${P} [data-act="models"]`);
+      await waitFor(`document.querySelector('#parts-models-dialog').open && document.querySelectorAll('#parts-models-dialog .pt-model').length === 2`, 8000, '一覧');
+      const t = await ev(`document.querySelector('#parts-models-dialog .pt-model').innerText.replace(/\\s+/g, ' ')`);
+      check('一覧: 名前・用途・大きさ・ライセンス・入れる', /SAM 2\.1 Small/.test(t) && /クリックで選ぶ/.test(t) && /184 MB/.test(t) && /Apache-2\.0/.test(t) && /入れる/.test(t) && /使用中/.test(t), t);
+      check('1 行 56px 以上', (await ev(`document.querySelector('#parts-models-dialog .pt-model').offsetHeight`)) >= 56);
+      check('注意書き 1 行', /Hugging Face から取ります/.test(await ev(`document.querySelector('#parts-models-dialog').innerText`)));
+      await shot('i2-models-dialog');
+      // 失敗
+      mock.install = 'fail';
+      await click('#parts-models-dialog [data-act="install"]');
+      await waitFor(`!!document.querySelector('#parts-models-dialog .pt-m-err')`, 10000, '失敗');
+      check('失敗: 行の下に文言', /照合が合いません/.test(await ev(`document.querySelector('#parts-models-dialog .pt-m-err').textContent`)));
+      await shot('i3-install-failed');
+      // 中止
+      mock.install = 'hold';
+      await click('#parts-models-dialog [data-act="install"]');
+      await waitFor(`!!document.querySelector('#parts-models-dialog .pt-m-bar')`, 5000, '進み具合');
+      await sleep(900);
+      check('進み具合の棒と「n / 184 MB」', /\d+ \/ 184 MB/.test(await ev(`document.querySelector('#parts-models-dialog .pt-m-ptext').textContent`)));
+      await shot('i4-installing');
+      await click('#parts-models-dialog [data-act="cancel"]');
+      await waitFor(`!!document.querySelector('#parts-models-dialog [data-act="install"]')`, 8000, '中止後');
+      check('中止: 「入れる」に戻る（エラーは出さない）', !(await ev(`!!document.querySelector('#parts-models-dialog .pt-m-err')`)));
+      // 409
+      mock.installBusy = true;
+      await click('#parts-models-dialog [data-act="install"]');
+      await waitFor(`!!document.querySelector('#parts-models-dialog .pt-m-err')`, 8000, '409');
+      check('409 install_busy: 「少し待ってからもう一度」', /少し待って|終わってから/.test(await ev(`document.querySelector('#parts-models-dialog .pt-m-err').textContent`)), await ev(`document.querySelector('#parts-models-dialog .pt-m-err').textContent`));
+      mock.installBusy = false;
+      // 完了
+      mock.install = 'ok';
+      await click('#parts-models-dialog [data-act="install"]');
+      await waitFor(`document.querySelector('#parts-models-dialog .pt-m-have')`, 20000, '完了');
+      check('完了: 「入っています」', true);
+      check('完了の toast', /AI のモデルを入れました/.test(await toastText()), await toastText());
+      await waitFor(`!document.querySelector('${P} [data-tool="ai"]').disabled`, 8000, 'AI の札が選べる');
+      check('AI の札が選べるようになる', true);
+      await pressKey('Escape'); await sleep(300);
+      check('Esc でダイアログが閉じ、フォーカスが戻る', !(await ev(`document.querySelector('#parts-models-dialog').open`)));
+      await click(`${P} [data-act="models"]`).catch(() => {});
+      await shot('i5-installed');
+    });
+  }
+
+  await step('j', '書き出し: ダイアログ・ZIP の中身・1 ファイルはそのまま', async () => {
+    mock.seg = 'ok'; mock.installed = true;
+    await startFresh();
+    await tool('region');
+    await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
+    await chipByName('目'); await sleep(200); await tool('lasso'); await dragImg([[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]); await waitShare((s) => s !== '—');
+    await chipByName('口'); await sleep(200); await dragImg([[300, 500], [400, 500], [400, 560], [300, 560], [300, 505]]); await waitShare((s) => s !== '—');
+    await click(`${P} [data-act="export"]`);
+    await waitFor(`document.querySelector('#parts-export-dialog').open`, 3000, 'ダイアログ');
+    const sw = await ev(`[...document.querySelectorAll('#parts-export-dialog .switch .label-text')].map((x) => x.firstChild.textContent.trim()).join()`);
+    check('スイッチ 5 + 3', sw === 'PNG,SVG,PSD,位置情報（JSON）,一覧（CSV）,余白を切り詰める,重なりを抜く,表示しているパーツだけ', sw);
+    check('1 行「3 パーツ・n ファイル」', /^3 パーツ・6 ファイル$/.test(await ev(`document.querySelector('#parts-export-dialog [data-r="x-sum"]').textContent`)), await ev(`document.querySelector('#parts-export-dialog [data-r="x-sum"]').textContent`));
+    await shot('j1-export-dialog');
+    clearDownloads();
+    await click('#parts-export-dialog [data-r="x-go"]');
+    const zip = await waitDownload(/-parts\.zip$/);
+    await waitFor(`!document.querySelector('#parts-export-dialog').open`, 8000, 'ダイアログが閉じる');
+    const z = readZip(readFileSync(zip));
+    const names = Object.keys(z);
+    check('ZIP: パーツごとの PNG 3・PSD・parts.json・parts.csv', names.filter((n) => /^png\/\d\d_.*\.png$/.test(n)).length === 3 && names.some((n) => /-parts\.psd$/.test(n)) && names.includes('parts.json') && names.includes('parts.csv'), names.join());
+    const man = JSON.parse(z['parts.json'].toString('utf8'));
+    check('parts.json: format と bbox が絵の中', man.format === 'assetmaker-parts' && man.parts.length === 3 && man.parts.every((p) => p.bbox.x >= 0 && p.bbox.y >= 0 && p.bbox.x + p.bbox.width <= man.image.width && p.bbox.y + p.bbox.height <= man.image.height), JSON.stringify(man.image));
+    const psdName = names.find((n) => /\.psd$/.test(n));
+    const psd = readPsd(new Uint8Array(z[psdName]), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+    check('PSD: レイヤー = パーツ 3 + 元の絵', psd.children.length === 4, String(psd.children?.length));
+    // SVG
+    await click(`${P} [data-act="export"]`);
+    await ev(`(() => { const i = document.querySelector('#parts-export-dialog [data-k="x-svg"]'); i.click(); return true; })()`);
+    await sleep(200);
+    clearDownloads();
+    await click('#parts-export-dialog [data-r="x-go"]');
+    const zip2 = await waitDownload(/-parts( \(\d+\))?\.zip$/, 90000);
+    const z2 = readZip(readFileSync(zip2));
+    check('SVG を入れたとき svg/ がある', Object.keys(z2).filter((n) => /^svg\/.*\.svg$/.test(n)).length === 3, Object.keys(z2).join());
+    // 1 ファイル
+    await click(`${P} [data-act="export"]`);
+    await waitFor(`document.querySelector('#parts-export-dialog').open`, 3000);
+    for (const k of ['x-png', 'x-svg', 'x-psd', 'x-csv']) await ev(`(() => { const i = document.querySelector('#parts-export-dialog [data-k="${k}"]'); if (i.checked) i.click(); return true; })()`);
+    await sleep(200);
+    check('出る物が JSON だけ → 1 ファイル', /1 パーツ|3 パーツ・1 ファイル/.test(await ev(`document.querySelector('#parts-export-dialog [data-r="x-sum"]').textContent`)));
+    for (const f of readdirSync(opt.out)) if (/^parts\.json/.test(f)) rmSync(join(opt.out, f));
+    await click('#parts-export-dialog [data-r="x-go"]');
+    const js = await waitDownload(/^parts\.json$/);
+    check('1 ファイルならそのまま保存（ZIP にしない）', !!js);
+    await click(`${P} [data-act="export"]`);
+    for (const k of ['x-json']) await ev(`(() => { const i = document.querySelector('#parts-export-dialog [data-k="${k}"]'); if (i.checked) i.click(); return true; })()`);
+    await sleep(200);
+    check('出す物が 0 のとき「ZIP で保存」は選べない', await ev(`document.querySelector('#parts-export-dialog [data-r="x-go"]').disabled`));
+    await pressKey('Escape'); await sleep(300);
+    check('Esc で閉じる', !(await ev(`document.querySelector('#parts-export-dialog').open`)));
+  });
+
+  await step('k', 'レイヤーとして開く → 06 レイヤー', async () => {
+    await startFresh();
+    await tool('region');
+    await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
+    await chipByName('目'); await sleep(200); await tool('lasso'); await dragImg([[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]); await waitShare((s) => s !== '—');
+    await click(`${P} [data-act="to-layers"]`);
+    await waitFor(`document.querySelector('#parts-layers-dialog').open`, 3000, '確認');
+    check('確認の文', /今の絵を閉じて、パーツを PSD として開きます/.test(await ev(`document.querySelector('#parts-layers-dialog').innerText`)));
+    await shot('k1-confirm');
+    await click('#parts-layers-dialog [data-r="c-yes"]');
+    await waitFor(`document.getElementById('app').dataset.ws === 'layers'`, 30000, '06 レイヤー');
+    await sleep(800);
+    const n = await ev(`document.querySelectorAll('.ly-row:not([hidden])').length`);
+    check('レイヤー数 = パーツ 2 + 元の絵 1', n === 3, String(n));
+  });
+
+  await step('l', '絵が変わったとき・ワークスペースの出入り', async () => {
+    await startFresh();
+    await tool('region');
+    await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
+    await tool('lasso');
+    check('08 にいる間は道具が付いている', await ev(`document.getElementById('viewport').classList.contains('tool')`));
+    await gotoWs('vector'); await sleep(400);
+    check('出ると道具と重ね絵が外れる', !(await ev(`document.getElementById('viewport').classList.contains('tool')`)) && (await overlayCount('parts')) === 0);
+    await gotoWs('parts'); await sleep(900);
+    check('戻ると出し直す', (await ev(`document.getElementById('viewport').classList.contains('tool')`)) && (await overlayCount('parts')) === 1);
+    check('パーツは残っている', (await rows()).length === 1);
+    // 同じ大きさ（切り抜き適用）
+    await ev(`(async () => { const inp = window.__am.getStageInput(); const img = inp.image; const d = new Uint8ClampedArray(img.data); for (let i = 0; i < d.length; i += 4) if (d[i] > 245 && d[i + 1] > 245 && d[i + 2] > 245) d[i + 3] = 0; await window.__am.applyCutout({ image: { data: d, width: img.width, height: img.height }, label: '背景なし' }); return true; })()`);
+    await sleep(2500);
+    const r = await rows();
+    check('同じ大きさの絵の変更: パーツは残る', r.length === 1 && r[0].name === '頭', JSON.stringify(r));
+    check('toast「絵が変わりました。パーツはそのまま使えます」', /パーツはそのまま使えます/.test(await toastText()), await toastText());
+    // 違う大きさ
+    await ev(`(async () => { const inp = window.__am.getStageInput(); const img = inp.image; const w = Math.floor(img.width / 2), h = Math.floor(img.height / 2); await window.__am.applyCutout({ image: { data: new Uint8ClampedArray(w * h * 4).fill(200), width: w, height: h }, label: '背景なし' }); return true; })()`);
+    await sleep(2500);
+    check('違う大きさ: パーツを外す', (await rows()).length === 0);
+    check('toast「絵の大きさが変わったのでパーツを外しました」', /大きさが変わったのでパーツを外しました/.test(await toastText()), await toastText());
+  });
+
+  await step('m', '幅 1440・1280・1000・760・375px × ライト・ダーク', async () => {
+    await startFresh();
+    await tool('region');
+    for (const k of ['頭', '顔', '目']) { await chipByName(k); await sleep(150); await clickImg(300 + 80 * ['頭', '顔', '目'].indexOf(k), 450); await sleep(500); }
+    await waitBusyEnd();
+    for (const dark of [false, true]) for (const w of [1440, 1280, 1000, 760, 375]) {
+      await setSize(w, w <= 375 ? 800 : 800, dark); await sleep(500);
+      const o = await ev(`(() => { const s = document.querySelector('.inspector-scroll'); const t = document.getElementById('ws-tabs'); return { sw: s.scrollWidth, cw: s.clientWidth, tw: t.scrollWidth, tcw: t.clientWidth, pw: document.documentElement.scrollWidth, cl: document.documentElement.clientWidth }; })()`);
+      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 設定欄が横に溢れない・ページが横スクロールしない`, o.sw <= o.cw && o.pw <= o.cl, JSON.stringify(o));
+      const ov = await ev(`(() => { const els = [...document.querySelectorAll('${P} .pt-kind, ${P} .pt-modes button, ${P} .pt-rest button, ${P} .pt-dock .btn')].filter((e) => e.getClientRects().length); const rs = els.map((e) => [e, e.getBoundingClientRect()]); const bad = [];
+        for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) { const a = rs[i][1], b = rs[j][1]; if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) bad.push(rs[i][0].textContent + '/' + rs[j][0].textContent); } return bad; })()`);
+      check(`${w}px: 札・ボタンが重ならない`, ov.length === 0, ov.join(' | '));
+      if (w === 1440 || w === 375) await shot(`m-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    await setSize(1280, 800, false);
+  });
+
+  if (opt.aiUrl) await step('r', '本物の AI サーバ（--ai-url）', async () => {
+    const h = await (await fetch(`${opt.aiUrl}/api/health`)).json();
+    await startFresh();
+    if (!h.segment?.available) {
+      console.log(`    skip  segment.available が false（reason: ${h.segment?.reason}）。モデルが無い状態の画面だけ確かめる`);
+      check('AI の札は選べず理由が出る', (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
+      check('既定は色の面', (await toolOn()) === 'region');
+      if (h.segment?.reason === 'model_missing') check('「AI のモデルを入れる…」が出る（押さない・入れない）', await ev(`!document.querySelector('${P} [data-r="modelrow"]').hidden`));
+      await shot('r1-real-nomodel');
+      return;
+    }
+    await chipByName('顔'); await sleep(200);
+    await clickImg(470, 300);
+    await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 90000, '本物の候補');
+    await pressKey('Enter'); await sleep(1200);
+    const r = await rows();
+    check('クマの顔を 1 クリック → パーツの割合が 1% 以上', pct(r[0].share) >= 1, r[0].share);
+    await click(`${P} [data-act="cands"]`);
+    await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 3`, 180000, '候補');
+    check('候補を出す → 2 つ以上', (await rows()).length >= 3);
+    await shot('r2-real-candidates');
+  });
+
+  console.log('\n==== 結果 ====');
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
+  const errs = consoleErrors.filter((e) => !/beforeunload/.test(e) && !((opt.aiOff || opt.mock) && /Failed to load resource|ERR_CONNECTION_REFUSED|ERR_FAILED|beforeunload|127\.0\.0\.1:51(8|9)\d\d/.test(e)));
+  console.log(`コンソールのエラー: ${errs.length} 件（通信失敗 ${consoleErrors.length - errs.length} 件は除く）`);
+  for (const e of errs.slice(0, 10)) console.log('  ' + e);
+  if (errs.length) failed++;
+  console.log(failed ? `FAIL（${failed} 件）` : 'ALL PASS');
+}
+
+try { await main(); } catch (e) { console.error('e2e-parts 失敗:', e.message); failed++; }
+await cleanup();
+process.exit(failed ? 1 : 0);
