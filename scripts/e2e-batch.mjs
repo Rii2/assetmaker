@@ -798,6 +798,14 @@ async function main() {
         check('375px 終わった後: 数字と単位が別の行に分かれていない', sp.length === 0, sp.join(' | '));
         await shot('k-finished-375');
       }
+      if (w === 1280) for (const vw of [1440, 1000, 761]) {
+        await setSize(vw, 800);
+        await sleep(300);
+        const cut = await ev(`[...document.querySelectorAll('${B} .bt-detail')].filter((e) => e.getClientRects().length && e.textContent && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 || e.closest('td').scrollHeight > e.closest('td').clientHeight + 1)).map((e) => e.textContent)`);
+        check(`${vw}px: 一覧の一言が切れていない（省いた理由が全文読める）`, cut.length === 0, cut.join(' | '));
+        await shot(`k-detail-${vw}`);
+      }
+      await setSize(w, 800);
       check(`${w}px 完了・省いた混在: 省略記号で切れた文字・重なりが無い`, t.length === 0 && o.length === 0, t.concat(o).join(' | '));
     }
     await setSize(1280, 800);
