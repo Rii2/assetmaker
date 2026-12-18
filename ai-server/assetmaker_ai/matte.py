@@ -1,8 +1,10 @@
 """AI の切り抜き（背景の除去）。ISNet（isnet-anime）を onnxruntime の CPU で動かす。
 
-前処理・後処理は rembg の isnet-anime のセッション（rembg/sessions/dis_anime.py と base.py の normalize）に合わせる:
-1024×1024 に Lanczos で縮める → 255 で割る → 平均 (0.485, 0.456, 0.406)・標準偏差 (1,1,1) → 出力の 1 枚目を最小最大で 0..1
-→ 8bit にして元の大きさへ Lanczos。違い: rembg は「縮めた画像の最大値」で割る（暗い絵が明るく補正される）。ここは 255 で割る。
+前処理・後処理は重みの配布元（SkyTNT/anime-segmentation）の inference.py の get_mask と、HF Space skytnt/anime-remove-background の app.py に合わせる:
+255 で割るだけ（平均は引かない）→ 縦横比を保って長辺を 1024 に縮め、余りを 0 で埋める（letterbox）→ 出力（sigmoid 済みの 0..1）をそのままマスクに
+→ 絵の部分を切り出して元の大きさへ。rembg の isnet-anime は「つぶして 1024×1024 に縮める・平均を引く・出力を最小最大で引き伸ばす」で、
+被写体の無い絵で小さな点が 220 超に伸び、暗い絵では輪郭だけの幽霊のマスクになる（rembg 本物は最大値で割って持ち直す）。縦横比のゆがみの差は比較では見えなかった。
+比較の数字は docs/assetmaker/p5-models.md。
 重みは設定のパスにある物だけ使う（取りに行かない）。GPU は使わない（CPUExecutionProvider だけ）。
 """
 
@@ -24,8 +26,6 @@ from .errors import ApiError, engine_missing
 MATTE_ENGINE = "isnet-anime"
 MATTE_MODELS = (MATTE_ENGINE,)
 MATTE_SIZE = 1024
-MEAN = np.array((0.485, 0.456, 0.406), dtype=np.float32)
-STD = np.array((1.0, 1.0, 1.0), dtype=np.float32)
 
 
 def matte_status(cfg: Config) -> tuple[bool, str | None]:
@@ -46,19 +46,25 @@ def has_alpha(im: Image.Image) -> bool:
     return im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info) or "A" in im.getbands()
 
 
-def preprocess(rgb: Image.Image) -> np.ndarray:
-    small = rgb.convert("RGB").resize((MATTE_SIZE, MATTE_SIZE), Image.Resampling.LANCZOS)
-    x = (np.asarray(small, dtype=np.float32) / 255.0 - MEAN) / STD
-    return np.ascontiguousarray(x.transpose(2, 0, 1)[None], dtype=np.float32)
+def preprocess(rgb: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """配布元（SkyTNT）の get_mask と同じ: 255 で割るだけ（平均は引かない）・縦横比を保って長辺を 1024 に・余りは 0 で埋める（中央寄せ）。
+    返す箱 (上, 左, 高さ, 幅) は、1024 の中で絵が占める所。"""
+    s = MATTE_SIZE
+    w0, h0 = rgb.size
+    h, w = (s, max(1, int(s * w0 / h0))) if h0 > w0 else (max(1, int(s * h0 / w0)), s)
+    ph, pw = s - h, s - w
+    small = np.asarray(rgb.convert("RGB").resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    x = np.zeros((s, s, 3), dtype=np.float32)
+    x[ph // 2:ph // 2 + h, pw // 2:pw // 2 + w] = small
+    return np.ascontiguousarray(x.transpose(2, 0, 1)[None]), (ph // 2, pw // 2, h, w)
 
 
-def postprocess(out: np.ndarray, size: tuple[int, int]) -> Image.Image:
-    pred = np.asarray(out)[:, 0, :, :]
-    mi, ma = float(pred.min()), float(pred.max())
-    pred = (pred - mi) / (ma - mi) if ma > mi else np.zeros_like(pred)
-    pred = np.squeeze(pred)
-    mask = Image.fromarray((pred * 255).astype("uint8"), mode="L")
-    return mask.resize(size, Image.Resampling.LANCZOS)
+def postprocess(out: np.ndarray, size: tuple[int, int], box: tuple[int, int, int, int]) -> Image.Image:
+    """出力は sigmoid 済みの 0..1。そのまま使う（最小最大で引き伸ばさない）。絵の部分だけ切り出して元の大きさへ。0..1 を外れたら切り詰める。"""
+    top, left, h, w = box
+    pred = np.clip(np.asarray(out, dtype=np.float32)[0, 0, top:top + h, left:left + w], 0.0, 1.0)
+    big = Image.fromarray(pred, mode="F").resize(size, Image.Resampling.BILINEAR)
+    return Image.fromarray(np.rint(np.clip(np.asarray(big), 0.0, 1.0) * 255).astype("uint8"), mode="L")
 
 
 def flatten_on_white(im: Image.Image) -> tuple[Image.Image, np.ndarray | None]:
@@ -120,14 +126,14 @@ class MatteRunner:
         sess = self.session()
         if canceled():
             return None
-        x = preprocess(rgb)
+        x, box = preprocess(rgb)
         try:
             out = sess.run(None, {self._input_name: x})[0]
         except Exception as e:  # noqa: BLE001
             raise ApiError(500, "engine_failed", f"切り抜きの推論に失敗しました（{type(e).__name__}）") from e
         if canceled():
             return None
-        mask = postprocess(out, rgb.size)
+        mask = postprocess(out, rgb.size, box)
         if alpha is not None:
             m = np.asarray(mask).astype(np.uint16) * alpha.astype(np.uint16)
             mask = Image.fromarray(((m + 127) // 255).astype("uint8"), mode="L")

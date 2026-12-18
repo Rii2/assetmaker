@@ -39,7 +39,9 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 ## AI の切り抜き（`/api/matte`）
 
 ISNet（isnet-anime）を onnxruntime の CPU（`CPUExecutionProvider` だけ・GPU は使わない）で動かす。セッションは初回の切り抜きで 1 回だけ作って使い回す。
-前処理・後処理は rembg の isnet-anime と同じ（1024×1024・平均 0.485/0.456/0.406・出力を最小最大で 0..1・Lanczos で元の大きさへ。ただし 255 で割る）。
+前処理・後処理は重みの配布元（SkyTNT/anime-segmentation の `inference.py` の `get_mask`・HF Space `skytnt/anime-remove-background` の `app.py`）と同じ:
+255 で割るだけ（平均は引かない）・縦横比を保って長辺を 1024 に縮め余りを 0 で埋める（letterbox）・出力（sigmoid 済みの 0..1）をそのままマスクに
+（0..1 を外れたら切り詰め）・絵の部分を切り出して元の大きさへ。rembg 式（つぶして縮める・平均を引く・最小最大で引き伸ばす）は採らない。
 モデルの比較とライセンスの調べは `docs/assetmaker/p5-models.md`。
 
 ## GPU の決まり（`device: auto`）

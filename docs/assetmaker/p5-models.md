@@ -41,8 +41,17 @@
 
 ## 実装の根拠（rembg との突き合わせ）
 
-- https://github.com/danielgatis/rembg/blob/main/rembg/sessions/dis_anime.py : 1024×1024 → 平均 (0.485, 0.456, 0.406)・標準偏差 (1,1,1) → `ort_outs[0][:, 0]` を最小最大で 0..1 → ×255 を uint8 → 元の大きさへ Lanczos。
-- https://github.com/danielgatis/rembg/blob/main/rembg/sessions/base.py の `normalize`: 縮めた画像を **画像の最大画素値**で割る（255 ではない）。
-  この実装は 255 で割る（DIS の公式の前処理と同じ）。白地の絵では最大が 255 なので同じ。暗い絵では rembg のほうが明るく補正される。差は出力に効くので、
-  Oracle の rembg と完全に同じ結果が要る場面では注意。
-- CPU の `CPUExecutionProvider` だけ。スレッド数は既定で機械のコア数の半分。
+- 採った前処理・後処理は**配布元（SkyTNT）の実装**。確かめた URL:
+  - https://github.com/SkyTNT/anime-segmentation/blob/main/inference.py（`get_mask`）
+  - https://huggingface.co/spaces/skytnt/anime-remove-background/blob/main/app.py（`get_mask(img, s=1024)`・onnx の入力名 `img`）
+  - https://github.com/SkyTNT/anime-segmentation/blob/main/export.py（入力名 `img`・出力名 `mask`・opset 11）と train.py の `forward`（`.sigmoid()` 済みを返す）
+  手順: 255 で割るだけ・長辺を 1024 に縮めて余りを 0 で埋める（中央寄せ）・出力をそのまま 0..1 のマスクに・絵の部分を切り出して元の大きさへ（cv2.resize＝双一次）。
+  この機械の onnx は入力 `img` が `[1,3,1024,1024]` 固定・出力 `mask` が `[1,1,1024,1024]`。
+- rembg の isnet-anime（https://github.com/danielgatis/rembg/blob/main/rembg/sessions/dis_anime.py と base.py の `normalize`）は、つぶして 1024×1024・平均 (0.485,0.456,0.406) を引く・
+  縮めた画像の**最大画素値**で割る・出力を最小最大で引き伸ばす。配布元と違う。
+- 比較（正方形・縦長 800×1600・横長 1600×800・単色・グラデーション・ノイズ・画面いっぱい・暗い絵。数字は p5-srv のコミットメッセージと報告）:
+  - 縦長・横長: 前景の割合は同じ（0.163）。つぶす方式でも見た目の差は出なかった（この 1 枚では「ゆがみで精度が落ちる」は再現せず）。
+  - 被写体の無い絵: rembg 式は最小最大の引き伸ばしで小さな点が最大 223〜229 になる（平均 0.1〜0.4・前景 0%）。配布元式は最大 1〜2（実質ゼロ）。
+  - 暗い絵（明るさ 25%）: 平均を引く＋255 で割る式は輪郭だけの幽霊のマスクになる（前景 2%・中間値 27%）。rembg 本物は最大値で割るので持ち直す（前景 32.6%）。配布元式は何もせず同じ 32.6%。
+  - 縁: 配布元式のほうが中間値がやや多い（正方形 1.3% 対 0.6%）。双一次でマスクを戻すため縁が少し柔らかい。
+  → 配布元式を採用。被写体が無い絵・暗い絵・縦横比で、rembg 式に頼る理由がない。

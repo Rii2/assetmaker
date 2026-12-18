@@ -96,15 +96,15 @@ def test_matte_result_gray_same_size_and_info_header(matte_env):
     assert a[60, 100] == 255 and a[0, 0] == 0 and a[119, 199] == 0
 
 
-def test_matte_uses_1024_normalized_input(matte_env):
+def test_matte_uses_letterboxed_1024_input_divided_by_255(matte_env):
     c, _, _ = matte_env
-    j = finish(c, run_matte(c, png(50, 70)).json()["job_id"])
+    j = finish(c, run_matte(c, png(50, 70)).json()["job_id"])     # 縦長
     assert j["state"] == "done"
     shape, dtype, lo, hi = FakeSession.calls[-1]
     assert shape == (1, 3, 1024, 1024) and dtype == np.float32
-    # 255 で割って平均を引く: 一様色 (200,100,50) → R は 200/255-0.485
-    assert lo == pytest.approx(50 / 255 - 0.406, abs=1e-3)
-    assert hi == pytest.approx(200 / 255 - 0.485, abs=1e-3)
+    # 255 で割るだけ（平均は引かない）: 絵の部分の最大は 200/255。余白は 0 のまま
+    assert hi == pytest.approx(200 / 255, abs=1e-3)
+    assert lo == 0.0
 
 
 def test_matte_session_reused(matte_env):
@@ -142,11 +142,26 @@ def test_flatten_on_white_keeps_alpha():
     assert flatten_on_white(Image.new("RGB", (2, 2)))[1] is None
 
 
-def test_pre_and_post_shapes():
-    x = preprocess(Image.new("RGB", (7, 5), (255, 255, 255)))
-    assert x.shape == (1, 3, 1024, 1024) and x[0, 0, 0, 0] == pytest.approx(1 - 0.485, abs=1e-4)
-    flat = postprocess(np.full((1, 1, 1024, 1024), 0.3, dtype=np.float32), (9, 4))
-    assert flat.size == (9, 4) and flat.mode == "L" and np.asarray(flat).max() == 0   # 一様 → 0（割り算の 0 除け）
+def test_preprocess_letterbox_box_and_padding():
+    x, box = preprocess(Image.new("RGB", (50, 100), (255, 255, 255)))       # 縦長: 高さ 1024・幅 512・左右に 256 ずつ余白
+    assert x.shape == (1, 3, 1024, 1024) and box == (0, 256, 1024, 512)
+    assert x[0, 0, 500, 100] == 0.0 and x[0, 0, 500, 900] == 0.0            # 余白は 0
+    assert x[0, 0, 500, 512] == pytest.approx(1.0, abs=1e-4)                # 平均は引かない
+    x, box = preprocess(Image.new("RGB", (100, 50), (255, 255, 255)))       # 横長
+    assert box == (256, 0, 512, 1024) and x[0, 1, 100, 500] == 0.0
+    x, box = preprocess(Image.new("RGB", (7, 7), (0, 0, 0)))                # 正方形: 余白なし
+    assert box == (0, 0, 1024, 1024)
+
+
+def test_postprocess_uses_raw_output_clipped_and_cropped():
+    out = np.full((1, 1, 1024, 1024), 0.3, dtype=np.float32)
+    out[0, 0, :, :256] = 5.0                                               # 余白側（切り捨てられる）
+    flat = postprocess(out, (9, 4), (0, 256, 1024, 512))
+    assert flat.size == (9, 4) and flat.mode == "L"
+    assert np.asarray(flat).min() == np.asarray(flat).max() in (76, 77)          # 0.3 × 255 をそのまま（最小最大で引き伸ばさない）
+    hi = postprocess(np.full((1, 1, 1024, 1024), 3.0, dtype=np.float32), (4, 4), (0, 0, 1024, 1024))
+    lo = postprocess(np.full((1, 1, 1024, 1024), -2.0, dtype=np.float32), (4, 4), (0, 0, 1024, 1024))
+    assert np.asarray(hi).min() == 255 and np.asarray(lo).max() == 0       # 0..1 を外れたら切り詰める
 
 
 def test_matte_too_large(matte_env):

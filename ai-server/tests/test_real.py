@@ -133,3 +133,40 @@ def test_real_matte_white_background_illustration(real):
     assert a[h // 2 - 10:h // 2 + 10, w // 2 - 10:w // 2 + 10].min() > 230     # 絵の中心付近は被写体
     assert info["engine"] == "isnet-anime" and info["device"] == "cpu"
     print(f"\n[real] matte {w}x{h} {sec:.2f}s ms={info['ms']} fg={(a > 127).mean():.2f}")
+
+
+def _real_available(c):
+    m = c.get("/api/health").json()["matte"]
+    if not m["available"]:
+        pytest.skip(f"重みが無い: {m['reason']}")
+
+
+def test_real_matte_blank_white_is_empty(real):
+    import numpy as np
+    cfg, c = real
+    _real_available(c)
+    b = io.BytesIO()
+    Image.new("RGB", (800, 800), (255, 255, 255)).save(b, "PNG")
+    res, info, sec = _matte(c, b.getvalue())
+    a = np.asarray(Image.open(io.BytesIO(res.content)))
+    assert a.shape == (800, 800) and a.mean() / 255 < 0.05              # 被写体が無ければほぼ空
+    print(f"\n[real] blank white mean={a.mean():.2f} max={a.max()} {sec:.2f}s")
+
+
+def test_real_matte_portrait_keeps_position_and_size(real):
+    import numpy as np
+    cfg, c = real
+    _real_available(c)
+    bear = Image.open(FIXTURE_W).convert("RGB")                          # 640×640
+    canvas = Image.new("RGB", (800, 1600), (255, 255, 255))
+    canvas.paste(bear, (80, 480))                                        # 縦長の中央（上下に 480 の余白）
+    b = io.BytesIO()
+    canvas.save(b, "PNG")
+    res, info, sec = _matte(c, b.getvalue())
+    a = np.asarray(Image.open(io.BytesIO(res.content)))
+    assert a.shape == (1600, 800)                                        # 入力と同じ大きさ
+    assert a[:400].max() < 25 and a[1200:].max() < 25                    # 余白の所は 0
+    assert a[800 - 10:800 + 10, 400 - 10:400 + 10].min() > 230          # 被写体の位置が合う
+    ys, xs = np.nonzero(a > 127)
+    assert abs((ys.min() + ys.max()) / 2 - 800) < 120 and abs((xs.min() + xs.max()) / 2 - 400) < 60
+    print(f"\n[real] portrait 800x1600 {sec:.2f}s fg_bbox=({xs.min()},{ys.min()})-({xs.max()},{ys.max()})")
