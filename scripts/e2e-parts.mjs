@@ -501,7 +501,7 @@ async function main() {
     await sleep(500);
     const r = await rows();
     check('候補が 2 つ以上・名前は「候補 n」', r.length >= 2 && r.every((x) => /^候補 \d+$/.test(x.name)), r.map((x) => x.name).join());
-    check('一言「候補を n つ出しました」', /^候補を \d+ つ出しました/.test(await noteText()), await noteText());
+    check('一言「候補を n 個出しました」', /^候補を \d+ 個出しました/.test(await noteText()), await noteText());
     const n0 = r.length;
     await chipByName('髪'); await sleep(500);
     const r2 = await rows();
@@ -549,7 +549,7 @@ async function main() {
       await click(`${P} [data-act="cands"]`);
       await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 4`, 20000, 'AI の候補');
       await sleep(400);
-      check('AI の候補: 番号の絵から 3 つ足される', /候補を 3 つ/.test(await noteText()), await noteText());
+      check('AI の候補: 番号の絵から 3 つ足される', /候補を 3 個/.test(await noteText()), await noteText());
       // 落ちたとき
       mock.down = true;
       await clickImg(300, 300);
@@ -733,12 +733,13 @@ async function main() {
     await sleep(2500);
     const r = await rows();
     check('同じ大きさの絵の変更: パーツは残る', r.length === 1 && r[0].name === '頭', JSON.stringify(r));
+    check('履歴は空（元に戻すが選べない）', await ev(`document.querySelector('${P} [data-act="undo"]').disabled`));
     check('toast「絵が変わりました。パーツはそのまま使えます」', /パーツはそのまま使えます/.test(await toastText()), await toastText());
     // 違う大きさ
     await ev(`(async () => { const inp = window.__am.getStageInput(); const img = inp.image; const w = Math.floor(img.width / 2), h = Math.floor(img.height / 2); await window.__am.applyCutout({ image: { data: new Uint8ClampedArray(w * h * 4).fill(200), width: w, height: h }, label: '背景なし' }); return true; })()`);
     await sleep(2500);
     check('違う大きさ: パーツを外す', (await rows()).length === 0);
-    check('toast「絵の大きさが変わったのでパーツを外しました」', /大きさが変わったのでパーツを外しました/.test(await toastText()), await toastText());
+    check('toast「絵の大きさが変わったので、パーツを作り直してください」', /大きさが変わったので、パーツを作り直してください/.test(await toastText()), await toastText());
   });
 
   await step('m', '幅 1440・1280・1000・760・375px × ライト・ダーク', async () => {
@@ -798,8 +799,12 @@ async function main() {
     check('消したパーツは戻っていない（別の操作を巻き戻さない）', (await rows()).length === 3, String((await rows()).length));
   });
 
-  await step('p', '文字が省略記号で切れていない（札・一覧・ボタン）', async () => {
+  await step('p', '文字が省略記号で切れていない（札・一覧・ボタン）・囲みの面積 0', async () => {
     await startFresh();
+    await tool('lasso'); await chipByName('頭'); await sleep(200);
+    const l0 = await ev(`window.__posts.filter((t) => t === 'select-lasso').length`);
+    await dragImg([[200, 300], [300, 300], [400, 300]]); await sleep(500);
+    check('一直線に引いても頼まず「囲んでください」', /囲んでください/.test(await toastText()) && (await ev(`window.__posts.filter((t) => t === 'select-lasso').length`)) === l0, await toastText());
     await tool('region'); await chipByName('頭'); await sleep(300);
     for (const w of [1280, 375]) {
       await setSize(w, 800); await sleep(400);

@@ -268,3 +268,15 @@ export function pushLassoPoint(points: number[], x: number, y: number, minDist: 
   points.push(x, y);
   return true;
 }
+
+/** 囲みの点（x0,y0,x1,y1,…）の面積（靴ひも公式・閉じた多角形として）。点が 3 つ未満なら 0。 */
+export function polyArea(pts: readonly number[]): number {
+  const n = Math.floor(pts.length / 2);
+  if (n < 3) return 0;
+  let a = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    a += pts[i * 2] * pts[j * 2 + 1] - pts[j * 2] * pts[i * 2 + 1];
+  }
+  return Math.abs(a) / 2;
+}

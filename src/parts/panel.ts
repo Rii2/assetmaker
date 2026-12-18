@@ -19,7 +19,7 @@ import {
 } from './types.ts';
 import {
   aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, clamp, effectiveTool, exportSummary, grayFromRgba,
-  hexRgb, isCandidate, isEmptyPart, loadSettings, opOf, partPngName, progressLine, pushLassoPoint, restText, safeFileName, sameBytes,
+  hexRgb, isCandidate, isEmptyPart, loadSettings, opOf, partPngName, polyArea, progressLine, pushLassoPoint, restText, safeFileName, sameBytes,
   saveSettings, shareText, stem, stepBrush, summaryLine, tooLarge, uniqueName, zipName,
   type AiState, type Op, type PartsUiSettings,
 } from './ui-model.ts';
@@ -46,7 +46,7 @@ interface Box { x0: number; y0: number; x1: number; y1: number }
 interface Candidate { points: { x: number; y: number; positive: boolean }[]; box: Box | null; mask: Uint8Array | null; ms: number | null; order: ('p' | 'b')[] }
 
 const KEEP_NOTE = '絵が変わりました。パーツはそのまま使えます';
-const MOVED_NOTE = '絵の大きさが変わったのでパーツを外しました';
+const MOVED_NOTE = '絵の大きさが変わったので、パーツを作り直してください';
 const OVERLAY_DELAY = 150;
 const CLICK_SLOP = 5;
 const HEALTH_MS = 12_000;
@@ -394,7 +394,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       b.setAttribute('aria-checked', String(k === t));
       const lock = PART_TOOL_META[k].needsAi === true && ai !== 'ok';
       b.disabled = lock;
-      if (lock) b.dataset.tip = aiTip(ai) ?? ''; else b.dataset.tip = PART_TOOL_META[k].sub;
+      if (lock) b.dataset.tip = aiTip(ai) ?? ''; else b.dataset.tip = PART_TOOL_META[k].tip;
     });
     el.modelrow.hidden = ai !== 'nomodel';
     ptRoot.querySelectorAll<HTMLElement>('[data-for]').forEach((s) => { s.hidden = s.dataset.for !== t; });
@@ -753,7 +753,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       const pts = lasso.slice();
       lasso = [];
       touchMarks();
-      if (pts.length < 6) return;
+      if (pts.length < 6 || polyArea(pts) < 1) { if (pts.length) host.toast('囲んでください'); return; } // 点 3 つ未満・面積 0 は頼まない
       void (async () => {
         try {
           const id = await ensureTarget();
@@ -1008,8 +1008,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         const onStop = () => sendCancel(idOut.id);
         ctl.signal.addEventListener('abort', onStop, { once: true });
         const r = await run({ type: 'auto', options: { ...AUTO_DEFAULT } }, { idOut });
-        if (!r) setNote('');
-        else if (ctl.signal.aborted && r.type === 'state') { await run({ type: 'undo' }); setNote(''); } // 中止の後に届いた結果は捨てる
+        if (!r) setNote(''); // 中止なら状態は変わっていない。state が返ったら間に合わなかった結果としてそのまま受ける
       }
     } catch (e) {
       if (e instanceof PartsError && e.code === 'cancelled') setNote('');
@@ -1054,8 +1053,17 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     host.setBadge(null);
     renderAll();
   }
-  async function openImage(w: { image: RGBAImage; name: string; token: number }): Promise<void> {
-    resetState();
+  /** keep = 同じ大きさならパーツを残して絵だけ差し替える（履歴は空になる）。 */
+  async function openImage(w: { image: RGBAImage; name: string; token: number }, keep = false): Promise<void> {
+    if (keep && snap) {
+      newEpoch();
+      dropCandidate();
+      sessPromise = null;
+      sessCtl?.abort();
+      sessCtl = null;
+      candCtl?.abort();
+      lastStateId = 0;
+    } else resetState();
     cur = { name: w.name, width: w.image.width, height: w.image.height, token: w.token, data: w.image.data, image: w.image };
     mount();
     if (tooLarge(w.image.width, w.image.height, PARTS_MAX_PIXELS)) { el.big.hidden = false; el.body.hidden = true; syncTool(); return; }
@@ -1063,47 +1071,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     el.body.hidden = false;
     const data = w.image.data.slice().buffer as ArrayBuffer;
     try {
-      const r = await call({ type: 'open', image: { data, width: w.image.width, height: w.image.height } }, undefined, [data]);
+      const r = await call({ type: 'open', image: { data, width: w.image.width, height: w.image.height }, ...(keep ? { keep: true } : {}) }, undefined, [data]);
       if (r.type === 'state') { opened = true; applyState(r); }
     } catch (e) { fail(e); return; }
     renderTools();
     if (active) { requestOverlay(); touchMarks(); }
-  }
-  /** 絵が変わったとき、同じ大きさ・同じ名前なら今のパーツを新しい絵へ引き継ぐ（マスクを切り出して入れ直す。履歴は引き継がない）。 */
-  async function carryParts(w: { image: RGBAImage; name: string; token: number }): Promise<void> {
-    const old = snap?.parts ?? [];
-    const oldActive = activeId ? old.findIndex((p) => p.id === activeId) : -1;
-    const cuts: ({ x: number; y: number; width: number; height: number; data: Uint8Array } | null)[] = [];
-    try {
-      for (const p of old) {
-        if (isEmptyPart(p)) { cuts.push(null); continue; }
-        const r = await call({ type: 'cut', partId: p.id, trim: true, exclusive: false });
-        if (r.type !== 'cut') { cuts.push(null); continue; }
-        const px = new Uint8ClampedArray(r.image.data);
-        const a = new Uint8Array(r.image.width * r.image.height);
-        for (let i = 0; i < a.length; i++) a[i] = px[i * 4 + 3];
-        cuts.push({ x: r.x, y: r.y, width: r.image.width, height: r.image.height, data: a });
-      }
-    } catch (e) { fail(e); await openImage(w); return; }
-    await openImage(w);
-    if (!opened) return;
-    // 奥から入れる（候補は先に入れた物が一番奥）。
-    const filled = old.map((p, i) => ({ p, c: cuts[i] })).filter((x) => x.c !== null);
-    const masks = [...filled].reverse().map((x) => ({ x: x.c!.x, y: x.c!.y, width: x.c!.width, height: x.c!.height, data: x.c!.data.buffer as ArrayBuffer }));
-    let created: string[] = [];
-    if (masks.length) {
-      const r = await call({ type: 'candidates', masks }, undefined, masks.map((m) => m.data)).catch((e) => { fail(e); return null; });
-      if (r && r.type === 'state') { applyState(r); created = r.state.parts.map((p) => p.id); }
-    }
-    // created は手前から並んでいる = filled と同じ順。
-    for (let k = 0; k < filled.length && k < created.length; k++) {
-      const { p } = filled[k];
-      await run({ type: 'update-part', partId: created[k], name: p.name, kind: p.kind, visible: p.visible });
-    }
-    for (const p of [...old].reverse().filter((x) => isEmptyPart(x))) await run({ type: 'add-part', name: p.name, kind: p.kind });
-    const idx = oldActive >= 0 ? filled.findIndex((x) => x.p === old[oldActive]) : -1;
-    if (idx >= 0 && created[idx]) selectPart(created[idx]);
-    host.toast(KEEP_NOTE);
   }
   let syncing: Promise<void> = Promise.resolve();
   function syncImage(): void {
@@ -1125,9 +1097,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       const sameSize = cur.width === w.image.width && cur.height === w.image.height;
       const sameName = cur.name === w.name;
       if (sameSize && sameName && sameBytes(cur.data, w.image.data)) { cur.token = w.token; cur.data = w.image.data; cur.image = w.image; return; }
-      if (sameSize && sameName && hadParts) { await carryParts(w); return; }
-      await openImage(w);
-      if (hadParts && !sameSize) host.toast(MOVED_NOTE);
+      await openImage(w, sameSize && hadParts);
+      if (hadParts && opened) host.toast((snap?.parts.length ?? 0) > 0 ? KEEP_NOTE : MOVED_NOTE);
       return;
     }
     await openImage(w);

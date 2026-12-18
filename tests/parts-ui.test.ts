@@ -3,7 +3,7 @@
 import {
   STORAGE_KEY, UI_DEFAULT, aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, effectiveTool, exportSummary, grayFromRgba, hexRgb,
   installErrorText, isCandidate, loadSettings, mbText, msText, normalizeSettings, opOf, partPngName, progressLine, purposeText, pushLassoPoint,
-  restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
+  polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
 } from '../src/parts/ui-model.ts';
 import { PARTS_MAX, type PartInfo } from '../src/parts/types.ts';
 
@@ -118,6 +118,10 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   const pts: number[] = [];
   pushLassoPoint(pts, 0, 0, 2); pushLassoPoint(pts, 1, 0, 2); pushLassoPoint(pts, 5, 0, 2);
   check('囲む: 近い点は入れない', eq(pts, [0, 0, 5, 0]));
+}
+
+{
+  check('囲みの面積: 一直線は 0・正方形は 100', polyArea([0, 0, 10, 0, 20, 0]) === 0 && polyArea([0, 0, 10, 0, 10, 10, 0, 10]) === 100 && polyArea([1, 1, 2, 2]) === 0);
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`);
