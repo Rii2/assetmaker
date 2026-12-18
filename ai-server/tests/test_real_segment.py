@@ -81,10 +81,36 @@ def test_real_one_click_on_face(real, session):
     print(f"[real] 1 click {sec:.3f}s ms={info['ms']} score={info['score']} fg={(a > 127).mean():.2f}")
 
 
+EAR = (237, 175)                 # 左の耳（頭の箱の中）
+FOREHEAD = (330, 170)            # 額（頭の箱の中・顔の点の上）
+SUIT = (375, 475)                # 服の右下（頭の箱の外）
+
+
 def test_real_box(real, session):
+    """箱だけ。実機の ONNX は 3 候補を返し 0 番目は自信が低く顔が入らない（iou 0.36）。自信の最大（1 番目・0.83）を採る。"""
     _, c = real
     a, info, _ = _predict(c, session, box=list(HEAD_BOX))
-    assert a[FACE[1], FACE[0]] > 200
+    assert a[FACE[1], FACE[0]] > 200 and a[EAR[1], EAR[0]] > 150 and a[FOREHEAD[1], FOREHEAD[0]] > 150   # 頭の中
+    assert a[SUIT[1], SUIT[0]] < 60                     # 箱の外（服）は入らない
+    _corners_zero(a)
+    assert info["score"] > 0.6
+    assert 0.05 < (a > 127).mean() < 0.3
+
+
+def test_real_box_with_point(real, session):
+    _, c = real
+    a, _, _ = _predict(c, session, box=list(HEAD_BOX), points=[[*FACE, 1]])
+    assert a[FACE[1], FACE[0]] > 200 and a[FOREHEAD[1], FOREHEAD[0]] > 150
+    assert a[SUIT[1], SUIT[0]] < 60
+    _corners_zero(a)
+
+
+def test_real_box_with_negative_point(real, session):
+    _, c = real
+    a, _, _ = _predict(c, session, box=list(HEAD_BOX), points=[[*FACE, 0]])       # 箱の中の顔を除く
+    assert a[FACE[1], FACE[0]] < 128                                              # 除いた点は入らない
+    assert a[FOREHEAD[1], FOREHEAD[0]] > 150                                      # 頭の他の所は残る
+    assert a[SUIT[1], SUIT[0]] < 60
     _corners_zero(a)
 
 
@@ -92,6 +118,14 @@ def test_real_two_points_positive_and_negative(real, session):
     _, c = real
     a, _, _ = _predict(c, session, points=[[*FACE, 1], [60, 60, 0]])         # 背景（左上）を除く点
     assert a[FACE[1], FACE[0]] > 200
+    _corners_zero(a)
+
+
+def test_real_negative_point_on_body_excludes_body(real, session):
+    _, c = real
+    a, _, _ = _predict(c, session, points=[[*FACE, 1], [*SUIT, 0]])
+    assert a[FACE[1], FACE[0]] > 200
+    assert a[SUIT[1], SUIT[0]] < 60 and a[EAR[1], EAR[0]] < 60                     # 除いた服と、顔と別の部位の耳は入らない
     _corners_zero(a)
 
 

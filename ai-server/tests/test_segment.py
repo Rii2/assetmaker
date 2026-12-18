@@ -268,11 +268,11 @@ def test_predict_single_point_picks_highest_iou_and_converts_coordinates(env):
     assert 0 < int(a[25, 61]) < 255 or a[25, 56] in range(1, 255)
 
 
-def test_predict_two_points_uses_first_candidate(env):
+def test_predict_two_points_uses_best_candidate(env):
     s = env.session()
     r = env.predict({"session": s["session"], "points": [[50, 25, 1], [60, 25, 0]]})
     assert r.status_code == 200
-    assert json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.6)      # 1 番目（自信 0.6）
+    assert json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.9)      # 自信が最大の候補（実機では 0 番目が外れる）
     c = FakeDecoder.calls[-1]
     assert c["points"].shape == (1, 1, 2, 2) and c["labels"].reshape(-1).tolist() == [1, 0]
     assert c["points"].reshape(-1, 2)[1].tolist() == pytest.approx([60 * 1024 / 200, 25 * 1024 / 100])
@@ -282,15 +282,15 @@ def test_predict_box_only_and_box_with_point(env):
     s = env.session()
     r = env.predict({"session": s["session"], "points": [], "box": [100, 20, 20, 80]})        # 角の順は問わない
     assert r.status_code == 200
-    assert json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.8)         # 箱 → 1 番目
+    assert json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.9)         # 箱でも自信が最大の候補
     c = FakeDecoder.calls[-1]
     assert c["boxes"].shape == (1, 1, 4)
     assert c["boxes"].reshape(-1).tolist() == pytest.approx([20 * 1024 / 200, 20 * 1024 / 100, 100 * 1024 / 200, 80 * 1024 / 100])
-    assert c["labels"].reshape(-1).tolist() == [-1]                                           # 点の欄は「点ではない」で埋める
+    assert c["points"].shape == (1, 1, 0, 2) and c["labels"].shape == (1, 1, 0)               # 箱だけは点 0 個（−1 の埋めは実機で箱が効かなくなる）
     a = np.asarray(Image.open(io.BytesIO(r.content)))
     assert a[50, 60] > 250 and a[5, 5] < 5 and a[95, 190] < 5
     r = env.predict({"session": s["session"], "points": [[60, 50, 1]], "box": [20, 20, 100, 80]})
-    assert r.status_code == 200 and json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.8)
+    assert r.status_code == 200 and json.loads(r.headers["x-assetmaker-info"])["score"] == pytest.approx(0.9)
     assert FakeDecoder.calls[-1]["labels"].reshape(-1).tolist() == [1]
 
 
