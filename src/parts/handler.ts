@@ -28,6 +28,10 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
   let history: PartsHistory | null = null;
   let lines: Mask | null = null;
   let latestOverlay = -1;
+  /** 走っている頼みごと（cancel の相手）。 */
+  const running = new Map<number, AbortController>();
+  const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+  const cancelled = () => new PartsError('cancelled', '中止しました');
 
   const need = () => {
     if (!img || !history) throw NOT_OPEN;
@@ -65,9 +69,10 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
     commit(id, post, s, { activeId: first, note: `候補を ${use.length} つ出しました${cut}` });
   };
 
-  const run = async (req: PartsRequest, post: Post): Promise<void> => {
+  const run = async (req: PartsRequest, post: Post, signal: AbortSignal): Promise<void> => {
     const id = req.id;
     switch (req.type) {
+      case 'cancel': return;
       case 'open': {
         const { width, height } = req.image;
         if (!(width >= 0 && height >= 0) || !Number.isInteger(width) || !Number.isInteger(height)) throw new PartsError('internal', '画像の大きさが正しくありません');
@@ -94,6 +99,8 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'select-region': {
         const { img: im, history: h } = need();
         if (!h.state.parts.some((p) => p.id === req.partId)) { reply(id, post, { note: 'パーツが見つかりません' }); return; }
+        await tick(); // 合間に cancel を受け取れるように
+        if (signal.aborted) throw cancelled();
         if (req.options.includeLines && !lines) lines = lineMask(im);
         const sel = floodSelect(im, req.x, req.y, req.options, req.options.includeLines ? lines ?? undefined : undefined);
         if (isEmptyMask(sel)) { reply(id, post, { note: '選べる所がありませんでした' }); return; }
@@ -139,7 +146,10 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'auto': {
         const { img: im } = need();
         post({ id, type: 'progress', done: 0, total: 1, label: '候補を作っています' });
+        await tick();
+        if (signal.aborted) throw cancelled();
         const cands: Candidate[] = autoCandidates(im, req.options);
+        if (signal.aborted) throw cancelled();
         addCandidates(id, post, cands.map((c) => c.mask), '候補');
         return;
       }
@@ -196,21 +206,30 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         const r = await exportParts(im, req.name, h.state, req.options, {
           encodePng: deps.encodePng,
           onProgress: (done, total, label) => post({ id, type: 'progress', done, total, label }),
+          signal,
         });
+        if (signal.aborted) throw cancelled();
         const files = r.files.map((f) => ({ name: f.name, data: toBuffer(f.data) }));
         post({ id, type: 'export', files, manifest: r.manifest }, files.map((f) => f.data));
         return;
       }
+      default:
+        throw new PartsError('internal', `知らない頼みごとです（${String((req as { type?: unknown }).type)}）`);
     }
   };
 
   return {
     async handle(req, post) {
+      if (req.type === 'cancel') { running.get(req.target)?.abort(); return; }
+      const ac = new AbortController();
+      running.set(req.id, ac);
       try {
-        await run(req, post);
+        await run(req, post, ac.signal);
       } catch (e) {
         const err = e instanceof PartsError ? e : null;
         post({ id: req.id, type: 'error', code: err ? err.code : 'internal', message: e instanceof Error ? e.message : String(e) });
+      } finally {
+        if (running.get(req.id) === ac) running.delete(req.id);
       }
     },
   };

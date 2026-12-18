@@ -31,7 +31,7 @@ function uniqueName(parts: readonly Part[], base: string): string {
 
 export function addPart(s: PartsState, init: { name?: string; kind: PartKind; mask?: PartMask }): { state: PartsState; id: string } {
   if (s.parts.length >= PARTS_MAX) throw new PartsError('too_many', `パーツは ${PARTS_MAX} 個までです`);
-  const kind = init.kind in PART_KIND_META ? init.kind : 'custom';
+  const kind = Object.hasOwn(PART_KIND_META, init.kind) ? init.kind : 'custom';
   const name = uniqueName(s.parts, cleanName(init.name) ?? PART_KIND_META[kind].title);
   const id = `p${s.nextId}`;
   const part: Part = {
@@ -62,7 +62,7 @@ export function updatePart(s: PartsState, id: string, patch: { name?: string; ki
   if (i < 0) return s;
   const p = s.parts[i];
   const name = patch.name === undefined ? p.name : (cleanName(patch.name) ?? p.name);
-  const kind = patch.kind !== undefined && patch.kind in PART_KIND_META ? patch.kind : p.kind;
+  const kind = patch.kind !== undefined && Object.hasOwn(PART_KIND_META, patch.kind) ? patch.kind : p.kind;
   const visible = patch.visible ?? p.visible;
   if (name === p.name && kind === p.kind && visible === p.visible) return s;
   return replacePart(s, i, { ...p, name, kind, visible });
@@ -144,6 +144,7 @@ function expandWindow(pm: PartMask, x0: number, y0: number, w: number, h: number
   if (isEmptyMask(pm)) return out;
   const ix0 = Math.max(x0, pm.x), iy0 = Math.max(y0, pm.y);
   const ix1 = Math.min(x0 + w, pm.x + pm.width), iy1 = Math.min(y0 + h, pm.y + pm.height);
+  if (ix1 <= ix0 || iy1 <= iy0) return out;
   for (let y = iy0; y < iy1; y++) {
     const so = (y - pm.y) * pm.width + (ix0 - pm.x);
     out.set(pm.data.subarray(so, so + (ix1 - ix0)), (y - y0) * w + (ix0 - x0));
