@@ -1,0 +1,164 @@
+"""HTTP の口（FastAPI）。契約 4.1・4.2。"""
+
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from . import API_VERSION, __version__, engines
+from .config import Config, load_config
+from .errors import ApiError, bad_params, forbidden_origin, not_found, too_large
+from .gpu import GpuProbe
+from .jobs import JobManager, open_input
+
+PARAM_KEYS = {"mode", "scale", "denoise", "device", "tile", "model"}
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _hostname(h: str) -> str:
+    h = h.strip().lower()
+    if h.startswith("["):
+        return h.split("]")[0] + "]"
+    return h.rsplit(":", 1)[0] if ":" in h else h
+
+
+def build_health(cfg: Config, probe: GpuProbe, manager: JobManager) -> dict:
+    engs = {}
+    for name in ("realcugan", "realesrgan"):
+        ok, reason = engines.engine_status(cfg, name)
+        engs[name] = {"available": ok, "cpu": name == "realcugan", "gpu": True, "reason": reason}
+    modes = {m: engines.mode_info(cfg, m) for m in engines.MODE_NAMES}
+    snap = probe.snapshot()
+    return {
+        "ok": True, "name": "assetmaker-ai", "version": __version__, "api": API_VERSION,
+        "engines": engs, "modes": modes,
+        "gpu": {"present": snap["present"], "name": snap["name"], "total_mb": snap["total_mb"],
+                "free_mb": snap["free_mb"], "lane": snap["lane"]},
+        "limits": {"max_input_px": cfg.max_input_px, "max_output_px": cfg.max_output_px,
+                   "max_upload_mb": cfg.max_upload_mb},
+        "queue": manager.counts(),
+    }
+
+
+def parse_params(raw: str) -> dict:
+    try:
+        p = json.loads(raw)
+    except (ValueError, TypeError) as e:
+        raise bad_params("params が JSON ではありません") from e
+    if not isinstance(p, dict) or set(p) - PARAM_KEYS:
+        raise bad_params("params の項目が正しくありません")
+    mode = p.get("mode")
+    if not isinstance(mode, str) or mode not in engines.MODES:
+        raise bad_params("mode は illustration / anime / general のどれかです")
+    scale = p.get("scale")
+    if isinstance(scale, bool) or not isinstance(scale, int) or scale not in engines.SCALES:
+        raise bad_params("scale は 2・3・4 のどれかです")
+    denoise = p.get("denoise", "conservative" if mode == "illustration" else "none")
+    if not isinstance(denoise, str):
+        raise bad_params("denoise が正しくありません")
+    device = p.get("device", "auto")
+    if not isinstance(device, str) or device not in ("auto", "gpu", "cpu"):
+        raise bad_params("device は auto / gpu / cpu のどれかです")
+    tile = p.get("tile", 0)
+    if isinstance(tile, bool) or not isinstance(tile, int) or (tile != 0 and not 32 <= tile <= 2048):
+        raise bad_params("tile は 0（自動）か 32〜2048 です")
+    model = p.get("model")
+    if model is not None and not isinstance(model, str):
+        raise bad_params("model が正しくありません")
+    return {"mode": mode, "scale": scale, "denoise": denoise, "device": device, "tile": tile, "model": model}
+
+
+def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> FastAPI:
+    cfg = cfg or load_config()
+    probe = probe or GpuProbe(cfg)
+    manager = JobManager(cfg, probe)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        manager.start()
+        yield
+        manager.shutdown()
+
+    app = FastAPI(title="assetmaker-ai", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.cfg, app.state.probe, app.state.manager = cfg, probe, manager
+
+    def err(e: ApiError) -> JSONResponse:
+        return JSONResponse(e.body(), status_code=e.status)
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, e: ApiError):
+        return err(e)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, __: RequestValidationError):
+        return err(bad_params("リクエストの形が正しくありません（image と params が必要です）"))
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        # DNS リバインディング避け: Host は自分のループバックだけ
+        host = _hostname(request.headers.get("host") or "")
+        if host not in LOCAL_HOSTS:
+            return err(forbidden_origin("この Host では使えません"))
+        origin = request.headers.get("origin")
+        if origin is not None and origin.rstrip("/") not in cfg.origins:
+            return err(forbidden_origin())
+        if request.method == "OPTIONS" and origin is not None:
+            resp: Response = Response(status_code=204)
+        else:
+            clen = request.headers.get("content-length")
+            if clen and clen.isdigit() and int(clen) > cfg.max_upload_mb * 1024 * 1024 + 4096:
+                resp = err(too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）"))
+            else:
+                resp = await call_next(request)
+        if origin is not None:
+            resp.headers["Access-Control-Allow-Origin"] = origin.rstrip("/")
+            resp.headers["Vary"] = "Origin"
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = request.headers.get(
+                "access-control-request-headers", "content-type")
+            resp.headers["Access-Control-Max-Age"] = "600"
+        return resp
+
+    @app.get("/api/health")
+    def health():
+        return build_health(cfg, probe, manager)
+
+    @app.post("/api/restore", status_code=202)
+    async def restore(image: UploadFile = File(...), params: str = Form(...)):
+        p = parse_params(params)
+        data = await image.read(cfg.max_upload_mb * 1024 * 1024 + 1)
+        if len(data) > cfg.max_upload_mb * 1024 * 1024:
+            raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
+        plan = engines.plan_job(cfg, p["mode"], p["scale"], p["denoise"], p["model"])
+        img = open_input(cfg, data, p["scale"])
+        job = manager.submit(plan, p["device"], p["tile"], img)
+        return {"job_id": job.id, "state": job.state}
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str, wait: float = 0.0):
+        if wait > 0:
+            return manager.wait(job_id, wait).to_json()
+        return manager.get(job_id).to_json()
+
+    @app.get("/api/jobs/{job_id}/result")
+    def job_result(job_id: str):
+        job = manager.get(job_id)
+        if job.state != "done" or not job.result_path.is_file():
+            return err(ApiError(409, "not_ready", "まだ結果がありません"))
+        return FileResponse(job.result_path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/jobs/{job_id}")
+    def job_delete(job_id: str):
+        manager.cancel(job_id)
+        return {"ok": True}
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "DELETE"], include_in_schema=False)
+    async def _unknown(path: str):
+        return err(not_found("その口はありません"))
+
+    return app

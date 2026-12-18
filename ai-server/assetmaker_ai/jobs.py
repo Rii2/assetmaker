@@ -1,0 +1,304 @@
+"""ジョブ（同時 1 本・待ち 8 本・結果は 10 分か 8 件で捨てる）と入力画像の下ごしらえ。"""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import threading
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, UnidentifiedImageError
+
+from . import engines
+from .config import Config
+from .engines import EnginePlan
+from .errors import ApiError, bad_params, not_found, queue_full, too_large
+from .gpu import Decision, GpuProbe, decide
+
+STATES_DONE = ("done", "error", "canceled")
+ALLOWED_FORMATS = ("PNG", "JPEG", "MPO", "WEBP")
+
+
+def open_input(cfg: Config, data: bytes, scale: int) -> Image.Image:
+    """PNG/JPEG/WebP を RGB にして返す。壊れていれば bad_params、大きすぎれば too_large。"""
+    try:
+        im = Image.open(io.BytesIO(data))
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
+        raise bad_params("画像を読めませんでした（PNG / JPEG / WebP のみ）") from e
+    if im.format not in ALLOWED_FORMATS:
+        raise bad_params("画像は PNG / JPEG / WebP のみ使えます")
+    w, h = im.size
+    if w < 1 or h < 1:
+        raise bad_params("画像の大きさが正しくありません")
+    if w * h > cfg.max_input_px:
+        raise too_large(f"入力画像が大きすぎます（{w}×{h}。上限 {cfg.max_input_px // 1_000_000} 百万画素）")
+    if w * h * scale * scale > cfg.max_output_px:
+        raise too_large(f"出力が大きすぎます（{w * scale}×{h * scale}。上限 {cfg.max_output_px // 1_000_000} 百万画素）")
+    try:
+        im.load()
+        return im.convert("RGB")   # アルファは捨てる（画面側が別に扱う）
+    except (OSError, ValueError, SyntaxError) as e:
+        raise bad_params("画像が壊れています") from e
+
+
+@dataclass
+class Job:
+    id: str
+    plan: EnginePlan
+    req_device: str
+    req_tile: int
+    size_in: tuple[int, int]
+    dir: Path
+    state: str = "queued"
+    stage: str = "queued"
+    progress: float = 0.0
+    device: str | None = None
+    device_reason: str | None = None
+    tile: int | None = None
+    seconds: float | None = None
+    error: dict | None = None
+    created: float = field(default_factory=time.monotonic)
+    finished_at: float | None = None
+    rev: int = 0
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def size_out(self) -> tuple[int, int]:
+        return self.size_in[0] * self.plan.scale, self.size_in[1] * self.plan.scale
+
+    @property
+    def result_path(self) -> Path:
+        return self.dir / "result.png"
+
+    def to_json(self) -> dict:
+        return {
+            "job_id": self.id, "state": self.state, "progress": round(self.progress, 3), "stage": self.stage,
+            "engine": self.plan.engine, "model": self.plan.model_label, "device": self.device,
+            "device_reason": self.device_reason, "tile": self.tile, "seconds": self.seconds,
+            "input": {"w": self.size_in[0], "h": self.size_in[1]},
+            "output": {"w": self.size_out[0], "h": self.size_out[1]}, "error": self.error,
+        }
+
+
+class JobManager:
+    def __init__(self, cfg: Config, probe: GpuProbe):
+        self.cfg, self.probe = cfg, probe
+        self.cond = threading.Condition()
+        self.jobs: dict[str, Job] = {}
+        self.queue: deque[Job] = deque()
+        self.running: Job | None = None
+        self._stop = False
+        self._thread: threading.Thread | None = None
+        cfg.work_path.mkdir(parents=True, exist_ok=True)
+
+    # ---- 起動と終了 --------------------------------------------------------------
+    def start(self) -> None:
+        self.sweep_work_dir()
+        self._thread = threading.Thread(target=self._loop, name="assetmaker-worker", daemon=True)
+        self._thread.start()
+
+    def sweep_work_dir(self) -> None:
+        """前回の取り残し（落ちたときの一時フォルダ）を消す。"""
+        root = self.cfg.work_path
+        if root.is_dir():
+            for p in root.iterdir():
+                if p.is_dir() and p.name not in self.jobs:
+                    shutil.rmtree(p, ignore_errors=True)
+
+    def shutdown(self) -> None:
+        with self.cond:
+            self._stop = True
+            for j in list(self.jobs.values()):
+                j.cancel.set()
+            self.cond.notify_all()
+        if self._thread:
+            self._thread.join(timeout=15)
+        with self.cond:
+            for j in list(self.jobs.values()):
+                shutil.rmtree(j.dir, ignore_errors=True)
+            self.jobs.clear()
+            self.queue.clear()
+
+    # ---- 状態の読み出し ----------------------------------------------------------
+    def counts(self) -> dict:
+        with self.cond:
+            return {"running": 1 if self.running else 0, "queued": len(self.queue)}
+
+    def get(self, job_id: str) -> Job:
+        with self.cond:
+            self._prune_locked()
+            job = self.jobs.get(job_id)
+            if not job:
+                raise not_found()
+            return job
+
+    def wait(self, job_id: str, seconds: float) -> Job:
+        """状態か進捗が変わる（または終わっている）まで最大 seconds 秒待つ。"""
+        seconds = max(0.0, min(10.0, seconds))
+        job = self.get(job_id)
+        with self.cond:
+            rev0 = job.rev
+            if job.state not in STATES_DONE and seconds > 0:
+                self.cond.wait_for(lambda: job.rev != rev0 or job.state in STATES_DONE or self._stop, timeout=seconds)
+            return job
+
+    # ---- 投入・取り消し ----------------------------------------------------------
+    def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image) -> Job:
+        # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す
+        decide(plan, device, tile, self.probe.smi(), self.probe.lane())
+        with self.cond:
+            self._prune_locked()
+            if len(self.queue) >= self.cfg.queue_max:
+                raise queue_full()
+            job_id = uuid.uuid4().hex
+            d = self.cfg.work_path / job_id
+            d.mkdir(parents=True, exist_ok=True)
+            try:
+                image.save(d / "input.png", format="PNG", compress_level=1)
+            except OSError as e:
+                shutil.rmtree(d, ignore_errors=True)
+                raise ApiError(500, "internal", "一時ファイルを書けませんでした") from e
+            job = Job(job_id, plan, device, tile, image.size, d)
+            self.jobs[job_id] = job
+            self.queue.append(job)
+            self.cond.notify_all()
+            return job
+
+    def cancel(self, job_id: str) -> None:
+        """走っていれば子プロセスごと止める。終わっていれば捨てる。"""
+        with self.cond:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise not_found()
+            if job.state in ("queued", "running"):
+                job.cancel.set()
+                if job in self.queue:
+                    self.queue.remove(job)
+                    shutil.rmtree(job.dir, ignore_errors=True)
+                self._finish_locked(job, "canceled")
+            else:
+                self.jobs.pop(job_id, None)
+                if job is not self.running:
+                    shutil.rmtree(job.dir, ignore_errors=True)
+
+    # ---- 内部 --------------------------------------------------------------------
+    def _bump(self, job: Job) -> None:
+        job.rev += 1
+        self.cond.notify_all()
+
+    def _finish_locked(self, job: Job, state: str, error: dict | None = None) -> None:
+        job.state = state
+        job.error = error
+        job.finished_at = time.monotonic()
+        self._bump(job)
+
+    def _prune_locked(self) -> None:
+        now = time.monotonic()
+        finished = [j for j in self.jobs.values() if j.state in STATES_DONE and j is not self.running]
+        for j in finished:
+            if j.finished_at is not None and now - j.finished_at > self.cfg.result_ttl:
+                self._drop_locked(j)
+        done = sorted((j for j in self.jobs.values() if j.state == "done"), key=lambda j: j.finished_at or 0)
+        for j in done[: max(0, len(done) - self.cfg.result_keep)]:
+            self._drop_locked(j)
+
+    def _drop_locked(self, job: Job) -> None:
+        self.jobs.pop(job.id, None)
+        shutil.rmtree(job.dir, ignore_errors=True)
+
+    def _loop(self) -> None:
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.queue or self._stop)
+                if self._stop:
+                    return
+                job = self.queue.popleft()
+                self.running = job
+                job.state, job.stage = "running", "loading"
+                self._bump(job)
+            try:
+                self._run(job)
+            except ApiError as e:
+                self._fail(job, e.code, e.message)
+            except Exception as e:  # noqa: BLE001 - 常駐のワーカーは落とさない
+                self._fail(job, "internal", f"内部エラー: {type(e).__name__}")
+            finally:
+                with self.cond:
+                    self.running = None
+                    for name in ("input.png", "engine_out.png"):
+                        (job.dir / name).unlink(missing_ok=True)
+                    if job.id not in self.jobs:      # 走っている間に DELETE された
+                        shutil.rmtree(job.dir, ignore_errors=True)
+                    elif job.state in ("error", "canceled"):
+                        shutil.rmtree(job.dir, ignore_errors=True)
+                    self.cond.notify_all()
+
+    def _fail(self, job: Job, code: str, message: str) -> None:
+        with self.cond:
+            if job.state == "running":
+                self._finish_locked(job, "error", {"code": code, "message": message})
+
+    def _progress(self, job: Job, p: float) -> None:
+        with self.cond:
+            if job.state == "running" and p - job.progress >= 0.005:
+                job.progress = p
+                self._bump(job)
+
+    def _run(self, job: Job) -> None:
+        cfg, plan = self.cfg, job.plan
+        t0 = time.monotonic()
+        # キューで待つ間に空きが変わるので、始める直前に測り直す
+        self.probe._smi.clear()
+        self.probe._lane.clear()
+        dec: Decision = decide(plan, job.req_device, job.req_tile, self.probe.smi(), self.probe.lane())
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason, job.tile = dec.device, dec.reason, dec.tile
+            job.stage = "processing"
+            self._bump(job)
+        out = job.dir / "engine_out.png"
+        cmd = engines.build_command(cfg, plan, job.dir / "input.png", out, dec.device, dec.tile)
+        res = engines.run_process(cmd, str(engines.exe_path(cfg, plan.engine).parent),
+                                  cfg.job_timeout, lambda p: self._progress(job, p), job.cancel)
+        if res.canceled or job.cancel.is_set():
+            return
+        if res.timed_out:
+            raise ApiError(500, "timeout", f"{int(cfg.job_timeout)} 秒以内に終わらず止めました")
+        if res.returncode != 0 or not out.is_file():
+            last = (res.stderr_tail.splitlines() or [""])[-1][:120]
+            raise ApiError(500, "engine_failed", f"AI の実行に失敗しました（終了コード {res.returncode}）{last}")
+        with self.cond:
+            job.stage = "saving"
+            self._bump(job)
+        self._finalize_output(job, out)
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.seconds = round(time.monotonic() - t0, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _finalize_output(self, job: Job, out: Path) -> None:
+        """出力が 入力×倍率 か確かめる。x4plus 系で 2/3 倍を頼まれたときは縮める。"""
+        want = job.size_out
+        native = (job.size_in[0] * job.plan.native_scale, job.size_in[1] * job.plan.native_scale)
+        try:
+            with Image.open(out) as im:
+                im.load()
+                got = im.size
+                if got == want:
+                    final = im.convert("RGB") if im.mode != "RGB" else im
+                elif got == native:
+                    final = im.convert("RGB").resize(want, Image.Resampling.LANCZOS)
+                else:
+                    raise ApiError(500, "engine_failed",
+                                   f"出力の大きさが想定と違います（{got[0]}×{got[1]}。期待 {want[0]}×{want[1]}）")
+                final.save(job.result_path, format="PNG", compress_level=3)
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "engine_failed", "AI の出力画像を読めませんでした") from e

@@ -1,0 +1,84 @@
+"""設定: config.default.toml → config.local.toml → 環境変数 ASSETMAKER_AI_*。"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent          # ai-server/
+DEFAULT_ORIGINS = (
+    "http://127.0.0.1:5180", "http://localhost:5180",
+    "http://127.0.0.1:5173", "http://localhost:5173",
+)
+ENV_PREFIX = "ASSETMAKER_AI_"
+
+
+@dataclass
+class Config:
+    host: str = "127.0.0.1"
+    port: int = 5181
+    extra_origins: list[str] = field(default_factory=list)
+    realcugan_exe: str = ""
+    realcugan_models: str = ""
+    realesrgan_exe: str = ""
+    realesrgan_models: str = ""
+    gpu_id: int = 0
+    nvidia_smi: str = "nvidia-smi"
+    oracle_url: str = "http://127.0.0.1:8789"
+    oracle_timeout: float = 0.5
+    oracle_check: bool = True
+    max_input_px: int = 16_000_000
+    max_output_px: int = 36_000_000
+    max_upload_mb: int = 64
+    queue_max: int = 8
+    job_timeout: float = 600.0
+    result_ttl: float = 600.0
+    result_keep: int = 8
+    work_dir: str = ""
+    # 試験用: エンジンの前に付ける起動コマンド（例: [python, fake_engine.py]）。通常は空。
+    launch_prefix: list[str] = field(default_factory=list)
+
+    @property
+    def origins(self) -> set[str]:
+        return set(DEFAULT_ORIGINS) | {o.rstrip("/") for o in self.extra_origins}
+
+    @property
+    def work_path(self) -> Path:
+        return Path(self.work_dir) if self.work_dir else ROOT / ".run" / "jobs"
+
+
+def _coerce(name: str, current, raw):
+    """環境変数の文字列を、既定値の型に合わせる。"""
+    if not isinstance(raw, str):
+        return raw
+    if isinstance(current, bool):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(current, int):
+        return int(raw)
+    if isinstance(current, float):
+        return float(raw)
+    if isinstance(current, list):
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return raw
+
+
+def load_config(root: Path | None = None, env: dict | None = None) -> Config:
+    root = root or ROOT
+    env = os.environ if env is None else env
+    cfg = Config()
+    known = {f.name for f in fields(Config)}
+    for fname in ("config.default.toml", "config.local.toml"):
+        p = root / fname
+        if p.is_file():
+            with p.open("rb") as f:
+                data = tomllib.load(f)
+            for k, v in data.items():
+                if k in known:
+                    setattr(cfg, k, _coerce(k, getattr(cfg, k), v))
+    for k in known:
+        raw = env.get(ENV_PREFIX + k.upper())
+        if raw is not None and raw != "":
+            setattr(cfg, k, _coerce(k, getattr(cfg, k), raw))
+    return cfg
