@@ -11,7 +11,7 @@ import { createBrush, createPickTool, type Brush } from './brush.ts';
 import { createMatteFn } from './client.ts';
 import './cutout.css';
 import {
-  aiNote, autoWidthText, clamp, clearStrokes, coverageText, cutoutFileName, effectiveMethod, errorText,
+  AI_LOW_KEPT, AI_LOW_TEXT, isNothingLeft, remainNote, replaceLabel, aiNote, autoWidthText, clamp, clearStrokes, coverageText, cutoutFileName, effectiveMethod, errorText,
   keyOptionsFor, leaveAuto, lineOptionsFor, loadSettings, normalizeHex, reachFor, rgbToHex, saveSettings, strokeCountText, undoStroke,
   addStroke, type CutoutSettings, type SaveKind, type Task,
 } from './state.ts';
@@ -44,7 +44,7 @@ export interface CutoutPanel {
   dispose(): void;
 }
 
-interface Result { image: RGBAImage; note: string; warn: boolean; coverage?: number }
+interface Result { image: RGBAImage; note: string; warn: boolean; coverage?: number; kept?: number }
 
 const NEED_SERVER = 'AI サーバが必要です';
 const DELAY_MS = 250;
@@ -91,6 +91,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
         </div>
         <div class="ct-set" data-for="ai">
           <button type="button" class="btn btn-secondary btn-block" data-act="ai-run">切り抜く</button>
+          <p class="ct-note is-warn" data-r="ai-down" hidden>AI サーバに繋がりません</p>
         </div>
         <div class="ct-set" data-for="border">
           ${rangeHtml('b-tol', '範囲', 0, 100, 1, { help: '縁の色からどれだけ離れた色まで除くか' })}
@@ -192,7 +193,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => ctRoot.querySelector<T>(`[data-r="${k}"]`)!;
   const el = {
     body: $('body'), bgBox: $('bg-box'), lineBox: $('line-box'), methods: $('methods'), sources: $('sources'),
-    note: $('note'), noteText: $('note-text'), spin: $('spin'), lineNote: $('line-note'), lineNoteText: $('line-note-text'), lowHelp: $('low-help'), lineSpin: $('line-spin'),
+    note: $('note'), noteText: $('note-text'), spin: $('spin'), lineNote: $('line-note'), lineNoteText: $('line-note-text'), lowHelp: $('low-help'), aiDown: $('ai-down'), lineSpin: $('line-spin'),
     dots: $('dots'), pickHint: $('pick-hint'),
     refineD: $<HTMLDetailsElement>('refine-d'), brushD: $<HTMLDetailsElement>('brush-d'), brushSum: $('brush-sum'), brushCount: $('brush-count'),
     colorRow: $('color-row'), using: $('using'), usingText: $('using-text'), use: $<HTMLButtonElement>('use'),
@@ -222,6 +223,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   let lineResolved: { maxLightness: number; maxWidth: number } | null = null;
   let aiOk = false;
   let healthChecked = false;
+  let aiDown = false; // AI の方法のままサーバが落ちている（結果は残す）
   let healthBusy = false;
   let aiMask: Mask | null = null;
   let aiMs = 0;
@@ -245,6 +247,10 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   let lineLatest = 0;
   let bgPending = 0;
   let linePending = 0;
+  // worker への依頼は「実行中 1 つ + 待ち 1 つ（最新の設定で上書き）」。返事が来たら待ちを送る
+  let bgBusy = false, bgQueued = false, lineBusy = false, lineQueued = false;
+  const flushBg = () => { bgBusy = false; if (bgQueued) { bgQueued = false; runBg(); } };
+  const flushLine = () => { lineBusy = false; if (lineQueued) { lineQueued = false; runLine(); } };
   const bgInfo = new Map<number, { epoch: number; strokes: number; method: CutoutMethod }>();
   const waiting = new Map<number, { res: (r: CutoutReply) => void; rej: (e: Error) => void }>();
   function getWorker(): Worker {
@@ -255,6 +261,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       for (const p of waiting.values()) p.rej(new Error(e.message || 'ワーカーのエラー'));
       waiting.clear();
       bgPending = linePending = 0;
+      bgBusy = lineBusy = bgQueued = lineQueued = false;
       render();
       host.toast(`切り抜きの計算に失敗しました: ${e.message || 'ワーカーのエラー'}`, 'error', 6000);
       worker = null;
@@ -276,8 +283,8 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     if (m.type === 'error') {
       const p = waiting.get(m.id);
       if (p) { waiting.delete(m.id); p.rej(new Error(m.message)); return; }
-      if (bgInfo.has(m.id)) { bgInfo.delete(m.id); bgPending = Math.max(0, bgPending - 1); }
-      else linePending = Math.max(0, linePending - 1);
+      if (bgInfo.has(m.id)) { bgInfo.delete(m.id); bgPending = Math.max(0, bgPending - 1); bgBusy = false; bgQueued = false; }
+      else { linePending = Math.max(0, linePending - 1); lineBusy = false; lineQueued = false; }
       render();
       host.toast(`切り抜きの計算に失敗しました: ${m.message}`, 'error', 6000);
       return;
@@ -286,24 +293,27 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       const info = bgInfo.get(m.id);
       bgInfo.delete(m.id);
       bgPending = Math.max(0, bgPending - 1);
-      if (!info || info.epoch !== epoch || m.id !== bgLatest || info.method !== method) { render(); return; }
+      if (!info || info.epoch !== epoch || m.id !== bgLatest || info.method !== method) { render(); flushBg(); return; }
       if (!m.image) { res.bg = null; setBgNote(m.note, m.removed === 0 && !!m.note); }
       else {
         setBgNote('', false);
-        const warn = info.method !== 'ai' && m.removed === 0;
-        const note = info.method === 'ai' ? aiNote(m.kept, aiMs) : m.note;
-        res.bg = { image: imgOf(m.image), note, warn };
+        const lowAi = info.method === 'ai' && m.kept < AI_LOW_KEPT;
+        const warn = lowAi || (info.method !== 'ai' && m.removed === 0);
+        const note = info.method === 'ai' ? (lowAi ? AI_LOW_TEXT : aiNote(m.kept, aiMs)) : remainNote(m.note, m.kept);
+        res.bg = { image: imgOf(m.image), note, warn, kept: m.kept };
       }
       if (info.strokes === strokes.length) brush.settle(Infinity);
       afterResult();
+      flushBg();
       return;
     }
     if (m.type === 'line') {
       linePending = Math.max(0, linePending - 1);
-      if (m.id !== lineLatest) { render(); return; }
+      if (m.id !== lineLatest) { render(); flushLine(); return; }
       lineResolved = m.resolved;
       res.line = { image: imgOf(m.image), note: m.note || coverageText(m.coverage), warn: !!m.note, coverage: m.coverage };
       afterResult();
+      flushLine();
     }
   }
   let bgNoteOverride: { text: string; warn: boolean } | null = null;
@@ -366,6 +376,8 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       afterResult();
       return;
     }
+    if (bgBusy) { bgQueued = true; render(); return; } // 実行中の返事を待つ。そのときの最新の設定で 1 回だけ送る
+    bgBusy = true;
     const key = keyOptionsFor(S, method, picks);
     const id = ++reqId;
     bgLatest = id;
@@ -379,6 +391,8 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   function runLine(): void {
     clearTimeout(lineTimer);
     if (!curInput || disposed) return;
+    if (lineBusy) { lineQueued = true; render(); return; }
+    lineBusy = true;
     const id = ++reqId;
     lineLatest = id;
     linePending++;
@@ -413,7 +427,10 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
 
   /** 設定から今の方法を決める。変わっていたら true。 */
   function resolveMethod(): boolean {
-    const m = effectiveMethod(S.method, aiOk);
+    let m = effectiveMethod(S.method, aiOk);
+    // 見えている結果・適用している物・利用者が選んだ AI は、サーバが落ちても勝手に「縁の色」へ替えない
+    if (method === 'ai' && !aiOk && m !== 'ai' && (res.bg || host.getApplied() || S.method === 'ai')) m = 'ai';
+    aiDown = m === 'ai' && !aiOk;
     if (m === method) return false;
     method = m;
     return true;
@@ -615,6 +632,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     aiBtn.textContent = aiBusy ? '中止' : aiMask ? '切り抜き直す' : '切り抜く';
     aiBtn.className = `btn ${aiBusy ? 'btn-secondary' : 'btn-secondary'} btn-block`;
     aiBtn.disabled = !aiBusy && !aiOk;
+    el.aiDown.hidden = !(aiDown && method === 'ai');
     // 範囲・つながった所
     setRange('b-tol', S.border.tolerance, String(S.border.tolerance));
     input('b-con').checked = S.border.contiguous;
@@ -622,7 +640,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     input('p-con').checked = S.pick.contiguous;
     renderDots();
     // 一言
-    const spinning = bgPending > 0 || aiBusy;
+    const spinning = bgPending > 0 || bgQueued || aiBusy;
     el.spin.hidden = !spinning;
     let text = '', warn = false;
     if (aiBusy) text = 'AI が切り抜いています…';
@@ -667,9 +685,9 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     setRange('l-outline', L.outlineWidth, `${L.outlineWidth} px`);
     fieldOf('l-outline').hidden = L.source === 'inner';
     const lr = res.line;
-    el.lineSpin.hidden = linePending === 0;
+    el.lineSpin.hidden = linePending === 0 && !lineQueued;
     noteHtml(el.lineNote, el.lineNoteText, lr ? lr.note : '', !!lr && lr.warn);
-    el.lineNote.hidden = !lr && linePending === 0;
+    el.lineNote.hidden = !lr && linePending === 0 && !lineQueued;
     el.lowHelp.hidden = !(lr && lr.coverage !== undefined && lr.coverage > 0 && lr.coverage < LOW_COVERAGE); // 線が少ないときだけ「?」を出す
 
     // 下端
@@ -681,8 +699,10 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     const sameTask = using && used?.task === S.task;
     const changed = !!r && !(using && used?.image === r.image);
     el.use.hidden = !!ap && !changed && sameTask;
-    el.use.disabled = !r;
-    el.use.textContent = ap && using && sameTask ? 'この結果に更新' : 'この結果を使う';
+    const nothing = bg && !!res.bg && isNothingLeft(res.bg.kept ?? 1);
+    el.use.disabled = !r || nothing;
+    if (nothing) el.use.dataset.tip = '残っている所が無いので使えません'; else delete el.use.dataset.tip;
+    el.use.textContent = ap && using ? (sameTask ? 'この結果に更新' : replaceLabel(S.task)) : 'この結果を使う';
     for (const b of ctRoot.querySelectorAll<HTMLButtonElement>('.ct-save button')) b.disabled = !r;
     el.saveSvg.hidden = bg;
     el.savePsd.hidden = bg;
@@ -720,8 +740,8 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       case 'r-feather': S.refine.feather = v; scheduleBg(); break;
       case 'br-size': S.brush.size = v; brush.redraw(); break;
       case 'br-hard': S.brush.hardness = v; break;
-      case 'l-light': S.line.lightness = v; scheduleLine(); break;
-      case 'l-width': S.line.width = v; scheduleLine(); break;
+      case 'l-light': S.line.lightness = v; delete S.line.lightExact; scheduleLine(); break;
+      case 'l-width': S.line.width = v; delete S.line.widthExact; scheduleLine(); break;
       case 'l-thick': S.line.thickness = v; scheduleLine(); break;
       case 'l-gap': S.line.closeGaps = v; scheduleLine(); break;
       case 'l-outline': S.line.outlineWidth = v; scheduleLine(); break;
@@ -878,6 +898,17 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     aiCtl?.abort();
   };
   document.addEventListener('keydown', onEsc);
+  // Ctrl+Z: 切り抜きを開いていて筆があるとき、1 筆戻す（入力欄にいるときは効かせない・ほかの Ctrl+Z より先に受ける）
+  const onUndoKey = (e: KeyboardEvent) => {
+    if (!active || disposed || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+    if (S.task !== 'bg' || strokes.length === 0) return;
+    if (e.target instanceof Element && e.target.closest('input:not([type="range"]):not([type="checkbox"]), textarea, select, [contenteditable]')) return;
+    if (document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    strokes = undoStroke(strokes); brush.clear(); runBg(); render();
+  };
+  window.addEventListener('keydown', onUndoKey, true);
 
   // ---- 外とのやりとり -------------------------------------------------------------------------
   resolveMethod();
@@ -912,6 +943,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       clearTimeout(lineTimer);
       aiCtl?.abort();
       document.removeEventListener('keydown', onEsc);
+      window.removeEventListener('keydown', onUndoKey, true);
       if (toolOwned) host.viewer.setTool(null);
       brush.dispose();
       worker?.terminate();

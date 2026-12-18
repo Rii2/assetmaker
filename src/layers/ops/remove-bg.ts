@@ -31,6 +31,7 @@ async function removeBgAi(p: RemoveBgParams, src: LayerPixels, ctx: OpContext): 
     if (src.data[i * 4 + 3] >= ALPHA_EMPTY) { content++; if (image.data[i * 4 + 3] >= ALPHA_EMPTY) kept++; }
   }
   const ratio = content ? kept / content : 0;
+  if (content > 0 && ratio < 0.02) return { image, left: src.left, top: src.top, note: `ほとんど消えました（残り ${Math.round(ratio * 100)}%）`, warn: true }; // 98% 以上が透明
   return { image, left: src.left, top: src.top, note: `AI で切り抜きました（残り ${Math.round(ratio * 100)}%）` };
 }
 

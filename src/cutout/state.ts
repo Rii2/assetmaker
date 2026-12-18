@@ -18,9 +18,12 @@ export interface LineSetting {
   lightAuto: boolean;
   /** 0..100（OKLab の L × 100）。 */
   lightness: number;
+  /** 自動を切った直後だけ持つ、決まっていた正確な値（保存しない）。スライダーの値と丸めて同じなら計算にはこちらを使い、結果を変えない。 */
+  lightExact?: number;
   widthAuto: boolean;
   /** 1..40 px。 */
   width: number;
+  widthExact?: number;
   thickness: number;
   closeGaps: number;
   colorMode: LineColorMode;
@@ -136,8 +139,8 @@ export const reachFor = (shift: number): number => (shift > 0 ? shift + 2 : 2);
 export function lineOptionsFor(l: LineSetting): LineArtOptions {
   return {
     source: l.source,
-    maxLightness: l.lightAuto ? 'auto' : l.lightness / 100,
-    maxWidth: l.widthAuto ? 'auto' : l.width,
+    maxLightness: l.lightAuto ? 'auto' : l.lightExact !== undefined && Math.round(l.lightExact * 100) === l.lightness ? l.lightExact : l.lightness / 100,
+    maxWidth: l.widthAuto ? 'auto' : l.widthExact !== undefined && clamp(Math.round(l.widthExact), 1, 40) === l.width ? l.widthExact : l.width,
     thickness: l.thickness,
     closeGaps: l.closeGaps,
     color: l.colorMode === 'original' ? 'original' : l.colorMode === 'black' ? { r: 0, g: 0, b: 0 } : hexToRgb(l.customColor),
@@ -149,9 +152,9 @@ export function lineOptionsFor(l: LineSetting): LineArtOptions {
 /** 自動を切ったとき、決まっていた値からスライダーを始める。 */
 export function leaveAuto(l: LineSetting, which: 'light' | 'width', resolved: { maxLightness: number; maxWidth: number } | null): LineSetting {
   if (which === 'light') {
-    return { ...l, lightAuto: false, lightness: resolved ? clamp(Math.round(resolved.maxLightness * 100), 0, 100) : l.lightness };
+    return { ...l, lightAuto: false, lightness: resolved ? clamp(Math.round(resolved.maxLightness * 100), 0, 100) : l.lightness, lightExact: resolved?.maxLightness };
   }
-  return { ...l, widthAuto: false, width: resolved ? clamp(Math.round(resolved.maxWidth), 1, 40) : l.width };
+  return { ...l, widthAuto: false, width: resolved ? clamp(Math.round(resolved.maxWidth), 1, 40) : l.width, widthExact: resolved?.maxWidth };
 }
 
 /** 線の幅が「自動」で 40px を超えたとき、スライダーの上限へ丸めた値の表示。 */
@@ -159,6 +162,9 @@ export const autoWidthText = (w: number): string => `${Math.round(w * 10) / 10} 
 
 // ---- 筆の一覧 -------------------------------------------------------------------------------
 export const MAX_STROKES = 500;
+/** 「色を選ぶ」: 押した所から（画面の px で）これを超えて動いたらドラッグ。拾わない。 */
+export const PICK_MOVE_LIMIT = 4;
+export const isPickClick = (a: { x: number; y: number }, b: { x: number; y: number }): boolean => Math.hypot(b.x - a.x, b.y - a.y) <= PICK_MOVE_LIMIT;
 /** 筆を足す（元の一覧は変えない）。点が無い筆は足さない。 */
 export function addStroke(list: readonly BrushStroke[], s: BrushStroke): BrushStroke[] {
   if (s.points.length < 2) return [...list];
@@ -195,6 +201,15 @@ export const cutoutFileName = (name: string, kind: SaveKind, ext: 'png' | 'svg' 
 
 export const aiNote = (kept: number, ms: number): string =>
   `AI で切り抜きました（残り ${Math.round(kept * 100)}%）・${(Math.max(0, ms) / 1000).toFixed(1)} 秒`;
+/** AI の結果で残りがこれ未満なら警告（ほとんど消えた）。 */
+export const AI_LOW_KEPT = 0.02;
+export const AI_LOW_TEXT = 'ほとんど残りませんでした。『縁の色』か『色を選ぶ』を試してください';
+/** 残りがほぼ 0%（四捨五入で 0%）。「この結果を使う」を押せなくする。 */
+export const isNothingLeft = (kept: number): boolean => kept < 0.005;
+/** 縁の色・色を選ぶの一言の「（NN%）」（除いた割合）を「（残り NN%）」に揃える。 */
+export const remainNote = (note: string, kept: number): string => note.replace(/（\d+%）/, `（残り ${Math.round(kept * 100)}%）`);
+/** 使っている種類と見ている種類が違うときの主ボタン。 */
+export const replaceLabel = (task: 'bg' | 'line'): string => (task === 'bg' ? '背景なしに置き換える' : '線画に置き換える');
 export const coverageText = (c: number): string => `線 ${(c * 100).toFixed(1)}%`;
 
 /** CutoutError の code → 日本語の 1 行。 */

@@ -526,6 +526,10 @@ const ALL_IDS: LayerOp['id'][] = ['remove-bg', 'reduce', 'edges', 'denoise', 're
     try { await run(OPAI, src, { ...ctxBase, matte: async () => { throw new CutoutError(c, c + ' です'); } }); } catch (e) { got = (e as { code?: string }).code ?? ''; }
     check(`remove-bg ai: matte の CutoutError(${c}) は同じ code の LayerOpError`, got === c);
   }
+  // ほぼ全部（98% 以上）が透明になったら warn と「ほとんど消えました」
+  const gone = await run(OPAI, src, { ...ctxBase, matte: async (i) => ({ mask: { data: new Uint8Array(i.width * i.height), width: i.width, height: i.height }, info: { engine: 'f', device: 'cpu', ms: 0 } }) });
+  check('remove-bg ai: 98% 以上が透明なら warn と「ほとんど消えました」', gone.warn === true && /^ほとんど消えました/.test(gone.note ?? ''), `${gone.warn} ${gone.note}`);
+  check('remove-bg ai: 普通の結果には warn が付かない', r.warn !== true);
   let bad = '';
   try { await run(OPAI, src, { ...ctxBase, matte: async () => ({ mask: { data: new Uint8Array(4), width: 2, height: 2 }, info: { engine: 'f', device: 'cpu' as const, ms: 0 } }) }); } catch (e) { bad = (e as { code?: string }).code ?? ''; }
   check('remove-bg ai: 結果の大きさが違うと engine_failed', bad === 'engine_failed');
