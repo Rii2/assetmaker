@@ -194,6 +194,7 @@ function blackTopHat(L: Float32Array, w: number, h: number, radius: number): Flo
 
 const TH_ON = 0.07; // top-hat がこれ以上なら「周りより暗い細い所」
 const SOFT_CORE = 0.7; // 近くの一番暗い所までの深さのこの割合で、アルファが 1 になる（芯まで薄くならないように）
+const INK_MARGIN = 0.2; // autoL（インクの暗さ）より明るくなるにつれ、この幅で「インクとして不透明」から「被覆の見積もりだけ」へ移る
 const SOFT_DEPTH = 0.12; // 深さがこれより浅い所は、これを深さとみなす（紙のざらつきなど、浅い凹みが濃い線にならないように）
 
 /**
@@ -265,7 +266,8 @@ function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: numb
       const top = Math.max(pl.ref[((y / BLOCK) | 0) * pl.bw + ((x / BLOCK) | 0)], maxL + 0.1);
       dk = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
     }
-    A[i] = Math.min(dk, s);
+    const ink = Math.max(0, Math.min(1, (autoL + INK_MARGIN - L[i]) / INK_MARGIN)); // インクそのものの暗さ（絵だけから決まる autoL 以下）は薄くしない
+    A[i] = Math.min(dk, Math.max(s, ink));
   }
   return { A, maxW };
 }
