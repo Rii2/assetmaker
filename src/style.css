@@ -293,11 +293,6 @@ kbd {
 .fc-text { display: flex; flex-direction: column; min-width: 0; }
 .fc-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc-meta { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.leftpane .layers { padding: 0; border: 0; margin: 0; }
-.leftpane .ly-head { margin-bottom: 6px; }
-.leftpane .ly-head h3 { display: none; }
-.leftpane .ly-count { margin-left: 0; font-size: 12px; font-weight: 650; color: var(--text-2); }
-.leftpane .ly-count::before { content: "レイヤー "; }
 .history { list-style: none; margin: 0; padding: 0; }
 .history li { display: block; }
 .history button {
@@ -800,69 +795,12 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
   .brand span { display: none; }
 }
 
-/* ---- PSD layers panel (layers-ui.ts) ---- */
-.layers { padding: 10px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
-.layers[hidden] { display: none; }
-.ly-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
-.ly-head h3 { margin: 0; font-size: 13.5px; font-weight: 650; }
-.ly-count { margin-left: auto; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.ly-list {
-  max-height: 300px; overflow-y: auto; overscroll-behavior: contain;
-  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
-}
-.ly-row { border-bottom: 1px solid var(--border); }
-.ly-row:last-child { border-bottom: 0; }
-.ly-row[hidden] { display: none; }
-.ly-row.is-selected { background: var(--accent-soft); }
-.ly-main { display: flex; align-items: center; gap: 4px; padding: 3px 4px; min-width: 0; }
-.ly-main button {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text-2); cursor: pointer;
-}
-.ly-main button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.ly-main button:disabled { cursor: default; }
-.ly-tw svg { width: 14px; height: 14px; transition: transform .12s; }
-.ly-row.is-open > .ly-main .ly-tw svg { transform: rotate(90deg); }
-.ly-eye { color: var(--text-2); }
-.ly-row.is-hidden .ly-eye { color: var(--muted); }
-.ly-thumb {
-  flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; overflow: hidden;
-  border-radius: 4px; border: 1px solid var(--border);
-  background: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface) 0 50%) 0 0 / 8px 8px;
-  cursor: pointer;
-}
-.ly-thumb canvas { max-width: 100%; max-height: 100%; display: block; }
-.ly-thumb.folder { background: var(--surface-2); color: var(--text-2); }
-.ly-thumb.folder svg { width: 18px; height: 18px; }
-.ly-main .ly-name {
-  flex: 1; width: auto; min-width: 0; justify-content: flex-start; height: 26px; padding: 0 6px;
-  font-size: 13px; text-align: left; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; line-height: 26px;
-}
-.ly-main .ly-del { color: var(--muted); }
-.ly-main .ly-del:hover { color: var(--danger); }
-.ly-row.is-hidden .ly-thumb, .ly-row.is-hidden .ly-name { opacity: .45; }
-.ly-row.is-dim .ly-main { opacity: .45; filter: grayscale(1); }
-.ly-row.is-dim .ly-eye { opacity: 1; }
-.ly-detail { padding: 2px 10px 10px 36px; }
-.ly-detail[hidden] { display: none; }
-.ly-op { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
-.ly-op output { color: var(--text); font-variant-numeric: tabular-nums; }
-.ly-blend { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
-.ly-foot { margin-top: 10px; }
-.ly-foot .btn { width: 100%; justify-content: center; }
-.ly-hint { margin-top: 8px; }
-.ly-warn { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.4; }
-.ly-warn[hidden] { display: none; }
-.ly-warn ul { margin: 2px 0 0; padding-left: 16px; }
-.ly-warn-title, .ly-warn summary { font-weight: 600; color: var(--text-2); cursor: default; }
-.ly-warn summary { cursor: pointer; }
-
 /* ================================================================== 日本語の折り返し
    説明文は句読点・中黒・空白の所でだけ折り返す（語の途中で切らない）。長い英数字・ファイル名は anywhere ではみ出さない。 */
 .hint, .hint-line, .lead, .help-pop, .toast, .dialog-summary, .dialog-body p, .dialog-warn li, .lnote,
-.rs-empty, .rs-server-text, .rs-reason, .rs-pop, .rs-prog, .features span {
+.rs-empty, .rs-server-text, .rs-reason, .rs-pop, .rs-prog, .features span,
+.lp-sel-sub, .lp-prev-note, .lp-prev-target, .lp-e-note, .ly-box, .ly-chain-text, .ly-warn, .ly-blend {
   word-break: keep-all; overflow-wrap: anywhere; line-break: strict;
 }
 .pre-line { white-space: pre-line; }
+.method.ai { background: var(--ok-soft); color: var(--ok); }

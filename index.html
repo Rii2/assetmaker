@@ -322,10 +322,10 @@
           </section>
 
           <section class="ws-panel" data-ws-panel="layers" role="tabpanel" aria-labelledby="tab-layers">
+            <div id="layers-panel"></div>
             <button id="btn-psd-upscale" class="btn btn-secondary btn-block" data-tip="PSD ファイルを高解像度化 (レイヤーを保持)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers" /></svg>PSD を高解像度化…
             </button>
-            <p class="ws-empty">PSD を開くと、レイヤーごとに扱えます</p>
           </section>
 
           <section class="ws-panel" data-ws-panel="export" role="tabpanel" aria-labelledby="tab-export">
@@ -411,6 +411,13 @@
             <div class="seg" role="radiogroup" aria-label="高解像度化する PSD" id="psd-up-src">
               <button role="radio" data-value="doc" aria-checked="true">開いている PSD（編集後）</button>
               <button role="radio" data-value="file" aria-checked="false">別のファイル…</button>
+            </div>
+          </div>
+          <div class="field" id="psd-blur-row" hidden>
+            <span class="label"><span class="label-text">ぼかしのあるレイヤー<span class="help-wrap"><button type="button" class="help" aria-label="ぼかしのあるレイヤーの説明" aria-describedby="psd-blur-help">?</button><span class="help-pop" role="tooltip" id="psd-blur-help">塗りの平らなレイヤーはどちらでもベクターで描き直します</span></span></span></span>
+            <div class="seg" role="radiogroup" aria-label="ぼかしのあるレイヤーの拡大" id="psd-up-enlarge">
+              <button role="radio" data-value="smooth" aria-checked="true">補間（速い）</button>
+              <button role="radio" data-value="ai" aria-checked="false">AI（きれい）</button>
             </div>
           </div>
           <div class="field">

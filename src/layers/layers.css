@@ -1,0 +1,147 @@
+/* レイヤーワークスペース: 左欄の一覧（ly-*）と設定欄のパネル（lp-*）。色は style.css の変数だけを使う。
+   札・結果の札・下端固定・進捗は restore.css の rs-* をそのまま使う。 */
+
+/* ================================================================ 左欄の一覧 */
+.layers { padding: 0; border: 0; margin: 0; }
+.layers[hidden] { display: none; }
+.ly-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; min-height: 20px; }
+.ly-head h3 { display: none; margin: 0; }
+.ly-count { margin: 0; font-size: 12px; font-weight: 650; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ly-count::before { content: "レイヤー "; }
+.ly-list {
+  max-height: 300px; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+}
+.ly-list:focus { outline: none; }
+.ly-list:focus-visible { box-shadow: var(--ring); border-color: var(--accent); }
+.ly-row { border-bottom: 1px solid var(--border); position: relative; }
+.ly-row:last-child { border-bottom: 0; }
+.ly-row[hidden] { display: none; }
+.ly-row.is-selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.ly-list:focus-visible .ly-row.is-cursor > .ly-main { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.ly-main { display: flex; align-items: center; gap: 4px; padding: 4px 4px; min-width: 0; min-height: 32px; box-sizing: border-box; cursor: default; user-select: none; }
+.ly-main button {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-2); cursor: pointer;
+}
+.ly-main button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.ly-main button:disabled { cursor: default; }
+.ly-tw svg { width: 14px; height: 14px; transition: transform .12s; }
+.ly-row.is-open > .ly-main .ly-tw svg { transform: rotate(90deg); }
+.ly-eye { color: var(--text-2); }
+.ly-row.is-hidden .ly-eye { color: var(--muted); }
+.ly-thumb {
+  flex: none; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  border-radius: 4px; border: 1px solid var(--border); box-sizing: border-box;
+  background: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface) 0 50%) 0 0 / 8px 8px;
+}
+.ly-thumb canvas { max-width: 100%; max-height: 100%; display: block; }
+.ly-thumb.folder { background: var(--surface-2); color: var(--text-2); }
+.ly-thumb.folder svg { width: 16px; height: 16px; }
+.ly-name {
+  flex: 1; min-width: 0; padding: 0 4px; font-size: 13px; line-height: 24px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ly-rename {
+  flex: 1; min-width: 0; height: 24px; padding: 0 4px; margin: 0; box-sizing: border-box;
+  font: inherit; font-size: 13px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--accent); border-radius: 4px; outline: none; box-shadow: var(--ring); user-select: text;
+}
+.ly-kind {
+  flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 600;
+  color: var(--muted); background: var(--surface-2); white-space: nowrap;
+}
+.ly-row.is-selected .ly-kind { background: var(--surface); }
+.ly-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 0 3px; }
+.ly-main .ly-del { color: var(--muted); }
+.ly-main .ly-del:hover { color: var(--danger); }
+.ly-row.is-hidden .ly-thumb, .ly-row.is-hidden .ly-name { opacity: .45; }
+.ly-row.is-dim .ly-main { opacity: .45; filter: grayscale(1); }
+.ly-row.is-dim .ly-eye { opacity: 1; }
+.ly-detail { padding: 2px 10px 10px 36px; }
+.ly-detail[hidden] { display: none; }
+.ly-op { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.ly-op output { color: var(--text); font-variant-numeric: tabular-nums; }
+.ly-box { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ly-blend { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.ly-chain { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-2); }
+.ly-chain-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-chain .btn { flex: none; height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.ly-warn { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.ly-warn[hidden] { display: none; }
+.ly-warn ul { margin: 2px 0 0; padding-left: 16px; }
+.ly-warn-title, .ly-warn summary { font-weight: 600; color: var(--text-2); cursor: default; }
+.ly-warn summary { cursor: pointer; }
+.layers.is-busy .ly-list { opacity: .6; }
+
+/* レイヤーワークスペースでは、一覧が左欄の残りの高さいっぱいに伸びる（最小 300px） */
+.app[data-ws="layers"][data-psd="1"] .leftpane:not([hidden]) { display: flex; flex-direction: column; }
+.app[data-ws="layers"][data-psd="1"] .lp-sec[data-lp="layers"] { flex: 1 0 auto; display: flex; flex-direction: column; }
+.app[data-ws="layers"][data-psd="1"] .lp-sec[data-lp="layers"] > .layers { flex: 1 0 auto; display: flex; flex-direction: column; }
+.app[data-ws="layers"][data-psd="1"] .layers .ly-list { flex: 1 1 300px; min-height: 300px; max-height: none; }
+.app[data-ws="layers"][data-psd="1"] .lp-sec:not([data-lp="layers"]) { flex: none; }
+
+/* ================================================================ 設定欄のパネル */
+.ws-panel[data-ws-panel="layers"] { flex: 1 0 auto; display: flex; flex-direction: column; }
+.ws-panel[data-ws-panel="layers"] > #layers-panel { flex: 1 0 auto; display: flex; flex-direction: column; }
+.lp-root { padding-top: 14px; }
+.lp-plain { display: flex; flex-direction: column; gap: 12px; }
+.lp-plain .rs-empty { padding: 0; text-align: left; }
+.lp-ctl { display: flex; flex-direction: column; gap: 14px; }
+.lp-ctl.is-busy { opacity: .6; }
+.lp-sel { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 28px; }
+.lp-sel-text { min-width: 0; display: flex; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lp-sel-text.is-muted { color: var(--muted); font-weight: 500; }
+.lp-sel-main { flex: none; }
+.lp-sel-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--text-2); font-weight: 500; }
+.lp-sel-btns { display: flex; gap: 2px; flex: none; }
+.lp-sel-btns .btn { height: 28px; padding: 0 8px; font-size: 12px; }
+
+.lp-ops.presets { grid-template-columns: repeat(2, 1fr); margin: 0; }
+.lp-set, .lp-block { display: flex; flex-direction: column; gap: 14px; }
+.lp-set[hidden], .lp-block[hidden] { display: none; }
+.lp-block .field + .field { margin-top: 0; }
+.lp-block .switch { margin-top: 0; }
+.lp-block .label { margin-bottom: 6px; }
+
+.lp-prev { display: flex; flex-direction: column; gap: 6px; }
+.lp-prev-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.lp-pv-switch { margin-top: 0; flex: 1; min-width: 0; }
+.lp-try { flex: 1; min-width: 0; white-space: nowrap; }
+.lp-solo { flex: none; white-space: nowrap; }
+.lp-solo[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.lp-spin { width: 14px; height: 14px; border-width: 2px; flex: none; }
+.lp-prev-target { margin: 0; display: flex; min-width: 0; font-size: 12px; color: var(--muted); }
+.lp-t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-t-suffix { flex: none; white-space: pre; }
+.lp-prev-note { margin: 0; display: flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 18px; color: var(--text-2); }
+.lp-prev-note.is-warn { color: var(--warn); }
+.lp-prev-note.is-muted { color: var(--muted); }
+.lp-prev-note .rs-verdict { flex: none; }
+
+.lp-save { border-bottom: 0; border-top: 1px solid var(--border); }
+.lp-save > summary { padding: 10px 0; font-size: 12px; font-weight: 650; color: var(--text-2); }
+.lp-save-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+.lp-save-body .btn-block { width: 100%; }
+.lp-export { display: flex; gap: 6px; }
+.lp-export .btn { flex: 1 1 0; min-width: 0; padding: 0 6px; white-space: nowrap; }
+
+.lp-card .lp-undo { margin-left: auto; height: 24px; padding: 0 8px; font-size: 12px; }
+.lp-card .rs-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-card .rs-meta { overflow: visible; white-space: normal; }
+.lp-bad { color: var(--warn); }
+.lp-detail { margin-top: 2px; }
+.lp-detail > summary { font-size: 12px; color: var(--text-2); cursor: pointer; padding: 2px 0; border-radius: 4px; }
+.lp-detail > summary:focus-visible { outline: none; box-shadow: var(--ring); }
+.lp-entries { list-style: none; margin: 4px 0 0; padding: 0; max-height: 110px; overflow-y: auto; font-size: 12px; overscroll-behavior: contain; }
+.lp-entries li { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 22px; }
+.lp-e-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-e-note { min-width: 0; flex: 1 1 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.lp-e-failed { color: var(--warn); }
+
+@media (max-width: 760px) {
+  .ly-list { max-height: 300px; }
+  .app[data-ws="layers"][data-psd="1"] .layers .ly-list { flex: none; min-height: 0; max-height: 300px; }
+  .app[data-ws="layers"][data-psd="1"] .leftpane:not([hidden]) { display: block; }
+}

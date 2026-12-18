@@ -7,6 +7,8 @@ import { bindHelp } from './help.ts';
 import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
+import { createLayersPanel } from './layers/panel.ts';
+import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
 import { createRestoreUI } from './restore/restore-ui.ts';
 import type { RestoreResult } from './restore/types.ts';
@@ -109,8 +111,11 @@ let pristine: { image: RGBAImage; url: string } | null = null;
 let appliedResult: RestoreResult | null = null;
 /** 復元パネルが出している「復元後」のプレビュー。URL の持ち主は restore-ui（main は revoke しない）。 */
 let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null = null;
-/** 復元ワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
+/** 復元・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
 let pendingRun = false;
+/** レイヤーワークスペースの「加工前・加工後」の確認（パネルが作る）。 */
+let layerPreview: { before: string; after: string; w: number; h: number } | null = null;
+let layerPreviewToken = 0;
 let restoreBusy = false;
 let result: { vector: VectorImage; working: RGBAImage; svg: string; urls: string[] } | null = null;
 const aiCache = new Map<number, Promise<RGBAImage>>();
@@ -143,6 +148,21 @@ const layers = createLayersUI({
 });
 // 色の編集とレイヤー操作を 1 本の履歴で戻す。
 pal.setExtraHandler(layers.history);
+// レイヤーワークスペースの設定欄（加工の選択・プレビュー・実行・保存と書き出し）。
+const layersPanel = createLayersPanel({
+  root: $('layers-panel'),
+  layers,
+  upscaleBtn: $('btn-psd-upscale'),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+  showPreview: (p) => void showLayerPreview(p),
+  undo: () => pal.undo(),
+});
+layers.subscribe(() => {
+  const n = layers.active ? layers.processedCount : 0;
+  shell.setBadge('layers', n > 0 ? `加工済み ${n} 枚` : null);
+  if (shell.current === 'layers') renderStats();
+});
 /** 量子化の結果（基準パレット）を決める入力: 入力画像・方式・色数・拡大・ノイズ軽減。変わったら色の編集は合わなくなる。 */
 let sourceSerial = 0;
 const paletteFingerprint = () => {
@@ -174,10 +194,17 @@ const restoreUI = createRestoreUI({
 });
 shell.onChange((id, prev) => {
   restoreUI.setActive(id === 'restore');
-  if (id === 'restore' || prev === 'restore') { syncViewer(true); renderStats(); }
-  if (prev === 'restore' && pendingRun) { pendingRun = false; run(true); }
+  layersPanel.setActive(id === 'layers');
+  if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers') { syncViewer(true); renderStats(); }
+  if (id === 'layers' && layers.active) {
+    // PSD があれば左欄の「レイヤー」を開く（閉じていたら）。
+    const rail = document.querySelector<HTMLButtonElement>('#rail [data-lp="layers"]');
+    if (rail && rail.getAttribute('aria-pressed') !== 'true') rail.click();
+  }
+  if (pendingRun && !deferRun()) { pendingRun = false; run(true); }
 });
 restoreUI.setActive(shell.current === 'restore');
+layersPanel.setActive(shell.current === 'layers');
 
 let toastTimer = 0;
 function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
@@ -573,23 +600,42 @@ bindHelp();
 const VIEW_LABELS = {
   vector: ['比較', '元画像', 'ベクター', '輪郭'],
   restore: ['比較', '元画像', '復元後', '差分'],
+  layers: ['比較', '加工前', '加工後', ''],
 } as const;
 // 表示の切替のアイコン（index.html の sprite）。復元ワークスペースではベクター用の絵を使わない。
 const VIEW_ICONS = {
   vector: ['i-split', 'i-image', 'i-vector', 'i-outline'],
   restore: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
+  layers: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
 } as const;
 function syncViewer(keepView: boolean) {
   if (!source) return;
   const restoreWs = shell.current === 'restore';
-  viewer.clickEnabled = !restoreWs;
-  const labels = VIEW_LABELS[restoreWs ? 'restore' : 'vector'];
-  const icons = VIEW_ICONS[restoreWs ? 'restore' : 'vector'];
+  const layersWs = shell.current === 'layers';
+  viewer.clickEnabled = !restoreWs && !layersWs;
+  const kind = restoreWs ? 'restore' : layersWs ? 'layers' : 'vector';
+  const labels = VIEW_LABELS[kind];
+  const icons = VIEW_ICONS[kind];
+  const lp = layersWs ? layerPreview : null;
+  // レイヤーワークスペースは合成画像だけ（切替は隠す）。プレビュー中だけ 比較 / 加工前 / 加工後（4 つ目は隠す）。
+  $('view-mode').parentElement!.hidden = layersWs && !lp;
   $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b, i) => {
     b.querySelector('use')?.setAttribute('href', `#${icons[i]}`);
     b.querySelector('span')!.textContent = labels[i];
     b.dataset.tip = `${labels[i]} (${i + 1})`;
+    b.hidden = layersWs && i === 3;
   });
+  if (layersWs) {
+    const cur = $('view-mode').querySelector<HTMLButtonElement>('[aria-checked="true"]')?.dataset.value;
+    if (!lp || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); }
+    const base = pristine ?? source;
+    viewer.setOriginal(lp ? lp.before : base.url, lp ? lp.w : base.image.width, lp ? lp.h : base.image.height, keepView);
+    $('tag-left').textContent = '加工前';
+    $('tag-right').textContent = '加工後';
+    if (lp) viewer.setVector(lp.after, '', { raster: 1 });
+    else viewer.clearVector();
+    return;
+  }
   const o = restoreWs ? (pristine ?? source) : source;
   viewer.setOriginal(o.url, o.image.width, o.image.height, keepView);
   if (restoreWs) {
@@ -630,6 +676,22 @@ function renderHistory() {
   };
   row('元画像', `${o.image.width}×${o.image.height}`, !pristine, () => void restoreUI.setApplied(false));
   if (restorePreview) row(restorePreview.label, `${restorePreview.width}×${restorePreview.height}`, !!pristine, () => void restoreUI.setApplied(true));
+}
+
+/** パネルの「加工前・加工後」を中央に出す（null で合成画像だけへ戻す）。 */
+async function showLayerPreview(p: { before: RGBAImage; after: RGBAImage } | null) {
+  const my = ++layerPreviewToken;
+  const old = layerPreview;
+  if (!p) {
+    layerPreview = null;
+    syncViewer(true);
+  } else {
+    const [b, a] = await Promise.all([encodePng(p.before), encodePng(p.after)]);
+    if (my !== layerPreviewToken) return;
+    layerPreview = { before: URL.createObjectURL(b), after: URL.createObjectURL(a), w: p.before.width, h: p.before.height };
+    syncViewer(true);
+  }
+  if (old) { URL.revokeObjectURL(old.before); URL.revokeObjectURL(old.after); }
 }
 
 function clearResult() {
@@ -693,10 +755,20 @@ function getWorker(): Worker {
   return worker;
 }
 
+/**
+ * 復元を見ている間と、レイヤーを見ている間は、ベクター化を走らせない（出るときに 1 回走る）。
+ * ただしレイヤーでは、色の履歴の土台（ベクター化の結果）がまだ無いときだけ 1 回走らせる
+ * （palette-ui の履歴は結果が出るまで積めず、Ctrl+Z でレイヤーの加工が戻せなくなるため）。
+ */
+function deferRun(): boolean {
+  const ws = shell.current;
+  return ws === 'restore' || (ws === 'layers' && result !== null);
+}
+
 function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
   if (!source) return;
-  if (shell.current === 'restore') { pendingRun = true; return; } // 復元を見ている間は走らせない（出たときに走る）
+  if (deferRun()) { pendingRun = true; return; } // 復元・レイヤーを見ている間は走らせない（出たときに走る）
   checkPaletteFingerprint();
   if (immediate) void process();
   else debounce = window.setTimeout(() => void process(), delay);
@@ -714,7 +786,7 @@ function aiUpscaled(src: Source, f: 2 | 4, onProgress: (p: number) => void): Pro
 
 async function process() {
   if (!source) return;
-  if (shell.current === 'restore') { pendingRun = true; return; }
+  if (deferRun()) { pendingRun = true; return; }
   pendingRun = false;
   const src = source;
   const id = ++jobCounter;
@@ -813,6 +885,15 @@ function renderStats() {
   if (!source) { el.replaceChildren(); return; }
   const s = source.image;
   const parts: string[] = [];
+  if (shell.current === 'layers' && layers.active) {
+    const n = (v: number) => v.toLocaleString('en-US');
+    parts.push(`<span>レイヤー <b>${n(layers.layerCount)}</b> 枚</span>`);
+    if (layers.processedCount > 0) parts.push(`<span>加工 <b>${n(layers.processedCount)}</b> 枚</span>`);
+    const c = layers.size ?? s;
+    parts.push(`<span><b>${c.width}×${c.height}</b></span>`);
+    el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
+    return;
+  }
   if (shell.current === 'restore') {
     const o = (pristine ?? source).image;
     parts.push(`<span>元画像 <b>${o.width}×${o.height}</b></span>`);
@@ -1029,13 +1110,29 @@ let psdScale = 2;
 let psdOut: { blob: Blob; name: string } | null = null;
 let psdJob: { cancel: () => void } | null = null;
 
-const METHOD_JA = { vector: 'ベクター化', smooth: 'なめらか拡大', skipped: '対象外' } as const;
+const METHOD_JA = { vector: 'ベクター化', smooth: 'なめらか拡大', ai: 'AI', skipped: '対象外' } as const;
 
 /** 高解像度化の対象: 開いている PSD（編集後）か、別に選んだファイルか。 */
 let psdTarget: 'doc' | 'file' = 'file';
 let psdFileLabel = '';
+/** 開いている PSD を高解像度化するとき、ぼかしのあるレイヤーを AI で拡大するか。 */
+let psdEnlarge: 'smooth' | 'ai' = 'smooth';
+let psdAiOk = false;
+function psdBlurUi() {
+  $('psd-blur-row').hidden = !(psdTarget === 'doc' && layers.active);
+  const ai = $('psd-up-enlarge').querySelector<HTMLButtonElement>('[data-value="ai"]')!;
+  ai.disabled = !psdAiOk;
+  if (psdAiOk) delete ai.dataset.tip; else ai.dataset.tip = 'AI サーバが必要です';
+  if (!psdAiOk && psdEnlarge === 'ai') psdEnlarge = 'smooth';
+  setRadio('psd-up-enlarge', psdEnlarge);
+}
+bindRadio('psd-up-enlarge', (v) => { psdEnlarge = v === 'ai' ? 'ai' : 'smooth'; });
+function psdCheckAi() {
+  void aiHealth().then((h) => Object.values(h.modes).some((m) => m.available), () => false).then((ok) => { psdAiOk = ok; psdBlurUi(); });
+}
 function psdTargetUi() {
   $('psd-src-row').hidden = !layers.active;
+  psdBlurUi();
   setRadio('psd-up-src', psdTarget);
   $('psd-file').textContent = psdTarget === 'doc' ? `${layers.baseName}.psd（開いている PSD・編集後）` : psdFileLabel;
 }
@@ -1054,9 +1151,11 @@ $('btn-psd-upscale').addEventListener('click', () => {
   psdTarget = 'doc';
   psdFile = null;
   psdOut = null;
+  psdEnlarge = 'smooth';
   psdTargetUi();
   psdStep('setup');
   if (!psdDialog.open) psdDialog.showModal();
+  psdCheckAi();
 });
 psdInput.addEventListener('change', async () => {
   const f = psdInput.files?.[0];
@@ -1093,11 +1192,12 @@ $('psd-run').addEventListener('click', async () => {
     // 開いている PSD（編集後）。doc worker が持つ状態をそのまま拡大する。中止は結果を捨てるだけ（worker は止めない）。
     $('psd-busy-text').textContent = '編集後の PSD を高解像度化中…';
     outBase = layers.baseName || 'image';
-    let cancelled = false;
-    job = { cancel: () => { cancelled = true; } };
-    promise = layers.upscale(scale).then((m) => {
-      if (cancelled) throw new Error('cancelled');
-      return m;
+    const ctl = new AbortController();
+    job = { cancel: () => ctl.abort() };
+    promise = layers.upscale(scale, {
+      enlarge: psdEnlarge,
+      signal: ctl.signal,
+      onProgress: (done, total, name) => { if (psdJob === job) $('psd-busy-text').textContent = `${done.toLocaleString('en-US')} / ${total.toLocaleString('en-US')}　${name}`; },
     });
   } else {
     $('psd-busy-text').textContent = 'PSD を読み込み中…';
@@ -1130,7 +1230,7 @@ function showPsdResult(report: { name: string; method: keyof typeof METHOD_JA; n
   const count = (m: keyof typeof METHOD_JA) => report.filter((r) => r.method === m).length;
   const scaleText = Math.abs(actual - wanted) > 1e-6 ? `${+actual.toFixed(3)}×（${wanted}× から調整）` : `${wanted}×`;
   $('psd-summary').textContent =
-    `${scaleText} に拡大しました。レイヤー ${report.length} 枚（ベクター化 ${count('vector')}・なめらか拡大 ${count('smooth')}・対象外 ${count('skipped')}）`;
+    `${scaleText} に拡大しました。レイヤー ${report.length} 枚（ベクター化 ${count('vector')}・なめらか拡大 ${count('smooth')}${count('ai') ? `・AI ${count('ai')}` : ''}・対象外 ${count('skipped')}）`;
   $('psd-report').replaceChildren(
     ...report.map((r) => {
       const li = document.createElement('li');
@@ -1184,6 +1284,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
   if (typing || mod || e.altKey || !source) return;
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines'];
+  if (shell.current === 'layers' && e.key >= '1' && e.key <= '4' && (!layerPreview || e.key === '4')) return; // 加工前・加工後の確認中だけ切り替える
   if (e.key >= '1' && e.key <= '4') {
     const m = modes[Number(e.key) - 1];
     setRadio('view-mode', m);
