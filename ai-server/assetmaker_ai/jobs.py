@@ -16,11 +16,14 @@ from PIL import Image, UnidentifiedImageError
 
 from . import engines
 from . import matte as matte_mod
+from . import segment as segment_mod
 from .config import Config
 from .engines import EnginePlan
 from .errors import ApiError, bad_params, not_found, queue_full, too_large
 from .gpu import Decision, GpuProbe, decide
 from .matte import MatteRunner
+from .models import ModelSpec, ModelStore
+from .segment import SegmentRunner
 
 STATES_DONE = ("done", "error", "canceled")
 ALLOWED_FORMATS = ("PNG", "JPEG", "MPO", "WEBP")
@@ -82,6 +85,21 @@ MATTE_PLAN = EnginePlan(engine=matte_mod.MATTE_ENGINE, mode="matte", model=matte
                         model_label=matte_mod.MATTE_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
 
 
+def _segment_plan(mode: str) -> EnginePlan:
+    return EnginePlan(engine=segment_mod.SEGMENT_ENGINE, mode=mode, model=segment_mod.SEGMENT_ENGINE,
+                      model_label=segment_mod.SEGMENT_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
+
+
+SEGMENT_SESSION_PLAN = _segment_plan("segment-session")
+SEGMENT_AUTO_PLAN = _segment_plan("segment-auto")
+CPU_ONLY_PLANS = (MATTE_PLAN, SEGMENT_SESSION_PLAN, SEGMENT_AUTO_PLAN)
+
+
+def install_plan(model_id: str) -> EnginePlan:
+    return EnginePlan(engine="download", mode="install", model=model_id, model_label=model_id,
+                      scale=1, denoise="none", tile_key="", native_scale=1)
+
+
 @dataclass
 class Job:
     id: str
@@ -98,7 +116,10 @@ class Job:
     tile: int | None = None
     seconds: float | None = None
     error: dict | None = None
-    info: dict | None = None        # 結果の X-Assetmaker-Info（matte のとき）
+    info: dict | None = None        # 結果の X-Assetmaker-Info（matte・segment/auto のとき）
+    result_json: dict | None = None  # 結果が JSON の job（segment/session・install）
+    text: str | None = None         # 進み具合の文（install: 「120 / 184 MB」）
+    params: dict | None = None      # 画像のほかに渡す物（segment/auto の session と max）
     created: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     rev: int = 0
@@ -119,13 +140,17 @@ class Job:
             "device_reason": self.device_reason, "tile": self.tile, "seconds": self.seconds,
             "input": {"w": self.size_in[0], "h": self.size_in[1]},
             "output": {"w": self.size_out[0], "h": self.size_out[1]}, "error": self.error,
+            **({"text": self.text} if self.text is not None else {}),
         }
 
 
 class JobManager:
-    def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None):
+    def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None,
+                 segment_runner: SegmentRunner | None = None, store: ModelStore | None = None):
         self.cfg, self.probe = cfg, probe
         self.matte = matte_runner or MatteRunner(cfg)
+        self.store = store or (segment_runner.store if segment_runner else ModelStore(cfg))
+        self.segment = segment_runner or SegmentRunner(cfg, self.store)
         self.cond = threading.Condition()
         self.jobs: dict[str, Job] = {}
         self.queue: deque[Job] = deque()
@@ -186,9 +211,11 @@ class JobManager:
             return job
 
     # ---- 投入・取り消し ----------------------------------------------------------
-    def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image) -> Job:
-        # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す（切り抜きは CPU だけなので GPU の判定は無い）
-        if plan is not MATTE_PLAN:
+    def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image | None,
+               params: dict | None = None, size: tuple[int, int] | None = None) -> Job:
+        # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す（切り抜き・切り出しは CPU だけなので GPU の判定は無い）
+        # image が None の job（segment/auto）は、覚えているセッションだけで走る（size = 絵の大きさ）
+        if not any(plan is p for p in CPU_ONLY_PLANS):
             decide(plan, device, tile, self.probe.smi(), self.probe.lane())
         with self.cond:               # 満杯なら保存の前に断る
             self._prune_locked()
@@ -199,11 +226,12 @@ class JobManager:
         d = self.cfg.work_path / job_id
         try:
             d.mkdir(parents=True, exist_ok=True)
-            image.save(d / "input.png", format="PNG", compress_level=1)
+            if image is not None:
+                image.save(d / "input.png", format="PNG", compress_level=1)
         except OSError as e:
             shutil.rmtree(d, ignore_errors=True)
             raise ApiError(500, "internal", "一時ファイルを書けませんでした") from e
-        job = Job(job_id, plan, device, tile, image.size, d)
+        job = Job(job_id, plan, device, tile, image.size if image is not None else (size or (0, 0)), d, params=params)
         with self.cond:
             if self._stop or len(self.queue) >= self.cfg.queue_max:   # 保存中に埋まった
                 shutil.rmtree(d, ignore_errors=True)
@@ -211,6 +239,28 @@ class JobManager:
             self.jobs[job_id] = job
             self.queue.append(job)
             self.cond.notify_all()
+        return job
+
+    def submit_install(self, spec: ModelSpec) -> Job:
+        """モデルの取り込み。列には並ばず（復元などを止めない）、自分の線で走る。同時に 1 件（同じモデルなら今の job を返す）。"""
+        with self.cond:
+            self._prune_locked()
+            for j in self.jobs.values():
+                if j.plan.mode == "install" and j.state == "running":
+                    if j.plan.model == spec.id:
+                        return j
+                    raise ApiError(409, "install_busy", "別のモデルを入れている最中です。終わってからもう一度")
+            job_id = uuid.uuid4().hex
+            d = self.cfg.work_path / job_id
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                raise ApiError(500, "internal", "一時フォルダを作れませんでした") from e
+            job = Job(job_id, install_plan(spec.id), "cpu", 0, (0, 0), d, state="running", stage="downloading",
+                      device="cpu", text=f"0 / {spec.bytes // 1_000_000} MB")
+            self.jobs[job_id] = job
+            self._bump(job)
+        threading.Thread(target=self._run_install, args=(job, spec), name="assetmaker-install", daemon=True).start()
         return job
 
     def cancel(self, job_id: str) -> None:
@@ -298,6 +348,10 @@ class JobManager:
         t0 = time.monotonic()
         if plan is MATTE_PLAN:
             return self._run_matte(job, t0)
+        if plan is SEGMENT_SESSION_PLAN:
+            return self._run_segment_session(job, t0)
+        if plan is SEGMENT_AUTO_PLAN:
+            return self._run_segment_auto(job, t0)
         # キューで待つ間に空きが変わるので、始める直前に測り直す
         self.probe._smi.clear()
         self.probe._lane.clear()
@@ -385,6 +439,86 @@ class JobManager:
                 return
             job.info = {"engine": matte_mod.MATTE_ENGINE, "device": "cpu", "ms": ms}
             job.seconds = round(ms / 1000, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_segment_session(self, job: Job, t0: float) -> None:
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason = "cpu", None
+            job.stage = "processing"
+            self._bump(job)
+        try:
+            with Image.open(job.dir / "input.png") as im:
+                im.load()
+                src = im.copy()
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "internal", "一時ファイルを読めませんでした") from e
+        res = self.segment.create_session(src, job.cancel.is_set)
+        if res is None or job.cancel.is_set():
+            return
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.result_json = res
+            job.seconds = round(time.monotonic() - t0, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_segment_auto(self, job: Job, t0: float) -> None:
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason = "cpu", None
+            job.stage = "processing"
+            self._bump(job)
+        p = job.params or {}
+        res = self.segment.auto(p["session"], p["max"], job.cancel.is_set, lambda f: self._progress(job, f))
+        if res is None or job.cancel.is_set():
+            return
+        label, count = res
+        with self.cond:
+            job.stage = "saving"
+            self._bump(job)
+        try:
+            label.save(job.result_path, format="PNG", compress_level=3)
+        except OSError as e:
+            raise ApiError(500, "internal", "結果を書けませんでした") from e
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.info = {"count": count, "ms": ms}
+            job.seconds = round(ms / 1000, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_install(self, job: Job, spec: ModelSpec) -> None:
+        total = spec.bytes
+        t0 = time.monotonic()
+
+        def prog(done: int, tot: int) -> None:
+            with self.cond:
+                if job.state == "running" and (done - job.progress * tot >= tot * 0.005 or done >= tot):
+                    job.progress = done / tot if tot else 1.0
+                    job.text = f"{done // 1_000_000} / {tot // 1_000_000} MB"
+                    self._bump(job)
+
+        try:
+            finished = self.store.install(spec, job.cancel.is_set, prog)
+        except ApiError as e:
+            self._fail(job, e.code, e.message)
+            return
+        except Exception as e:  # noqa: BLE001
+            self._fail(job, "internal", f"内部エラー: {type(e).__name__}")
+            return
+        with self.cond:
+            if not finished or job.cancel.is_set() or job.state != "running":
+                return
+            job.result_json = {"id": spec.id, "installed": True}
+            job.text = f"{total // 1_000_000} / {total // 1_000_000} MB"
+            job.seconds = round(time.monotonic() - t0, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")
 

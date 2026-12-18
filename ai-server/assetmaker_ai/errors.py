@@ -44,3 +44,11 @@ def queue_full(msg: str = "待ちが一杯です。少し待ってからもう�
 
 def not_found(msg: str = "そのジョブはありません") -> ApiError:
     return ApiError(404, "not_found", msg)
+
+
+def model_missing(msg: str = "切り出しのモデルが入っていません") -> ApiError:
+    return ApiError(503, "model_missing", msg)
+
+
+def session_expired(msg: str = "切り出しの準備が切れました。もう一度開き直してください") -> ApiError:
+    return ApiError(404, "session_expired", msg)

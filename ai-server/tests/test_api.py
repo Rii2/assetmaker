@@ -12,7 +12,7 @@ from conftest import png_bytes
 def test_health_shape(env):
     h = env.client.get("/api/health").json()
     assert h["ok"] and h["name"] == "assetmaker-ai" and h["api"] == 1 and h["version"] == "0.1.0"
-    assert set(h) == {"ok", "name", "version", "api", "engines", "modes", "gpu", "limits", "queue", "matte"}
+    assert set(h) == {"ok", "name", "version", "api", "engines", "modes", "gpu", "limits", "queue", "matte", "segment"}
     assert h["engines"]["realesrgan"] == {"available": True, "cpu": False, "gpu": True, "reason": None}
     assert h["modes"]["illustration"]["denoise"]["3"] == ["conservative", "none", "denoise3"]
     assert h["modes"]["anime"]["models"] == ["realesrgan-x4plus-anime", "realesr-animevideov3"]

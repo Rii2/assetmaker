@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import io
 import json
+import math
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from . import API_VERSION, __version__, engines
 from .config import Config, ensure_loopback, load_config
 from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_found, too_large
 from .gpu import GpuProbe
-from .jobs import MATTE_PLAN, JobManager, open_input, open_matte_input
+from .jobs import (MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager, open_input,
+                   open_matte_input)
 from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
+from .models import ModelStore
+from .segment import MAX_POINTS, AUTO_MAX_RANGE, SegmentRunner, segment_health
 
 PARAM_KEYS = {"mode", "scale", "denoise", "device", "tile", "model"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_PARAMS_BYTES = 4096
+MAX_JSON_BYTES = 65536
 
 
 def _hostname(h: str) -> str:
@@ -28,7 +35,7 @@ def _hostname(h: str) -> str:
     return h.rsplit(":", 1)[0] if ":" in h else h
 
 
-def build_health(cfg: Config, probe: GpuProbe, manager: JobManager) -> dict:
+def build_health(cfg: Config, probe: GpuProbe, manager: JobManager, store: ModelStore | None = None) -> dict:
     engs = {}
     for name in ("realcugan", "realesrgan"):
         ok, reason = engines.engine_status(cfg, name)
@@ -44,6 +51,7 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager) -> dict:
                    "max_upload_mb": cfg.max_upload_mb, "max_engine_px": cfg.max_engine_px},
         "queue": manager.counts(),
         "matte": matte_health(cfg),
+        "segment": segment_health(cfg, store or manager.store),
     }
 
 
@@ -77,12 +85,60 @@ def parse_params(raw: str) -> dict:
     return {"mode": mode, "scale": scale, "denoise": denoise, "device": device, "tile": tile, "model": model}
 
 
+def _num(v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise bad_params("座標は数で指定してください")
+    return float(v)
+
+
+def parse_prompt(body: dict, w: int, h: int) -> tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]:
+    """predict の points と box を検査して、元画像の範囲に収める。"""
+    pts_raw = body.get("points") or []
+    if not isinstance(pts_raw, list) or len(pts_raw) > MAX_POINTS:
+        raise bad_params(f"points は {MAX_POINTS} 個までの配列です")
+    pts = []
+    for p in pts_raw:
+        if not isinstance(p, (list, tuple)) or len(p) != 3:
+            raise bad_params("points の各要素は [x, y, 1|0] です")
+        lab = p[2]
+        if isinstance(lab, bool) or lab not in (0, 1):
+            raise bad_params("points のラベルは 1（含める）か 0（除く）です")
+        pts.append((min(max(_num(p[0]), 0.0), float(w)), min(max(_num(p[1]), 0.0), float(h)), int(lab)))
+    box = body.get("box")
+    if box is not None:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise bad_params("box は [x0, y0, x1, y1] です")
+        x0, y0, x1, y1 = (_num(v) for v in box)
+        x0, x1 = sorted((min(max(x0, 0.0), float(w)), min(max(x1, 0.0), float(w))))
+        y0, y1 = sorted((min(max(y0, 0.0), float(h)), min(max(y1, 0.0), float(h))))
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            raise bad_params("box が小さすぎます")
+        box = (x0, y0, x1, y1)
+    return pts, box
+
+
+async def read_json(request: Request) -> dict:
+    data = await request.body()
+    if len(data) > MAX_JSON_BYTES:
+        raise bad_params("リクエストが長すぎます")
+    try:
+        body = json.loads(data or b"null")
+    except (ValueError, RecursionError) as e:
+        raise bad_params("リクエストが JSON ではありません") from e
+    if not isinstance(body, dict):
+        raise bad_params("リクエストは JSON のオブジェクトです")
+    return body
+
+
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
-               matte_runner: MatteRunner | None = None) -> FastAPI:
+               matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
+               model_store: ModelStore | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
-    manager = JobManager(cfg, probe, matte_runner)
+    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store)
+    segment = manager.segment
+    store = manager.store
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -140,6 +196,63 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
     def health():
         return build_health(cfg, probe, manager)
 
+    # ---- モデルの置き場と取り込み（契約 p67 §4.1）-------------------------------------
+    @app.get("/api/models")
+    def models_list():
+        return {"models": store.listing()}
+
+    @app.post("/api/models/{model_id}/install", status_code=202)
+    def models_install(model_id: str):
+        spec = store.get(model_id)                  # id は登録簿の引き当てだけに使う（パスにも URL にも使わない）
+        if spec is None:
+            raise not_found("そのモデルはありません")
+        job = manager.submit_install(spec)
+        return {"job_id": job.id, "state": job.state}
+
+    # ---- 切り出し（契約 p67 §4.2）-----------------------------------------------------
+    @app.post("/api/segment/session", status_code=202)
+    def segment_session(image: UploadFile = File(...)):
+        segment.require()
+        data = image.file.read(cfg.max_upload_mb * 1024 * 1024 + 1)
+        if len(data) > cfg.max_upload_mb * 1024 * 1024:
+            raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
+        img = open_matte_input(cfg, data)
+        job = manager.submit(SEGMENT_SESSION_PLAN, "cpu", 0, img)
+        return {"job_id": job.id, "state": job.state}
+
+    @app.post("/api/segment/predict")
+    async def segment_predict(request: Request):
+        body = await read_json(request)
+        sid = body.get("session")
+        if not isinstance(sid, str) or not sid or len(sid) > 64:
+            raise bad_params("session が必要です")
+        segment.require()
+        entry = segment.get_entry(sid)
+        pts, box = parse_prompt(body, entry.width, entry.height)
+        if not pts and box is None:
+            raise bad_params("点か箱が必要です")
+        mask, info = await run_in_threadpool(segment.predict, sid, pts, box)
+        buf = io.BytesIO()
+        mask.save(buf, format="PNG", compress_level=1)
+        return Response(buf.getvalue(), media_type="image/png",
+                        headers={"Cache-Control": "no-store", "X-Assetmaker-Info": json.dumps(info)})
+
+    @app.post("/api/segment/auto", status_code=202)
+    async def segment_auto(request: Request):
+        body = await read_json(request)
+        sid = body.get("session")
+        mx = body.get("max", 12)
+        if not isinstance(sid, str) or not sid or len(sid) > 64:
+            raise bad_params("session が必要です")
+        lo, hi = AUTO_MAX_RANGE
+        if isinstance(mx, bool) or not isinstance(mx, int) or not lo <= mx <= hi:
+            raise bad_params(f"max は {lo}〜{hi} の整数です")
+        segment.require()
+        entry = segment.get_entry(sid)
+        job = await run_in_threadpool(manager.submit, SEGMENT_AUTO_PLAN, "cpu", 0, None,
+                                      {"session": sid, "max": mx}, (entry.width, entry.height))
+        return {"job_id": job.id, "state": job.state}
+
     @app.post("/api/restore", status_code=202)
     def restore(image: UploadFile = File(...), params: str = Form(...)):
         # 同期関数（スレッドプール）。画像の展開・nvidia-smi・PNG 保存でイベントループを止めない
@@ -176,9 +289,11 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
     @app.get("/api/jobs/{job_id}/result")
     def job_result(job_id: str):
         job = manager.get(job_id)
-        if job.state != "done" or not job.result_path.is_file():
+        if job.state != "done" or (job.result_json is None and not job.result_path.is_file()):
             return err(ApiError(409, "not_ready", "まだ結果がありません"))
         headers = {"Cache-Control": "no-store"}
+        if job.result_json is not None:
+            return JSONResponse(job.result_json, headers=headers)
         if job.info:
             headers["X-Assetmaker-Info"] = json.dumps(job.info)     # ASCII だけ（ensure_ascii 既定）
         return FileResponse(job.result_path, media_type="image/png", headers=headers)

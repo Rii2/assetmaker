@@ -33,6 +33,9 @@ class Config:
     realesrgan_models: str = ""
     matte_model: str = ""               # isnet-anime.onnx の場所（AI の切り抜き。取りに行かない）
     matte_threads: int = 0              # 0 = 機械のコア数の半分
+    models_dir: str = ""                # 取り込んだモデル（SAM 2.1 など）の置き場。空なら ai-server/.run/models
+    segment_model: str = "sam2.1-hiera-small"   # 切り出しに使うモデルの id（models.py の登録簿）
+    segment_threads: int = 0            # 0 = 機械のコア数の半分
     gpu_id: int = 0
     nvidia_smi: str = "nvidia-smi"
     oracle_url: str = "http://127.0.0.1:8789"
@@ -53,6 +56,10 @@ class Config:
     @property
     def origins(self) -> set[str]:
         return set(DEFAULT_ORIGINS) | {o.rstrip("/") for o in self.extra_origins}
+
+    @property
+    def models_path(self) -> Path:
+        return Path(self.models_dir) if self.models_dir else ROOT / ".run" / "models"
 
     @property
     def work_path(self) -> Path:
