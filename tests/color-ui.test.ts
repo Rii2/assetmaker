@@ -3,8 +3,9 @@ import {
   appliedLabel, batchOutName, batchSkipReason, batchZipName, colorFingerprint, colorOptsOf, compareColors, compareWinner,
   COUNT_SEG, currentColors, defaultPaletteName, downscaleTo, fileSafe, hexOf, isBatchImage, normalizeColorSettings,
   parseColorsInput, protectCount, protectSummary, rgbOfHex, sanitizeColors, sanitizeFixedPalette, sanitizeProtect,
-  sanitizeQuantizer, segValueFor, uniqueHexes, otherInputText, PALETTE_LIMIT, paletteLimitReached,
+  sanitizeQuantizer, segValueFor, uniqueHexes, readImageSize, otherInputText, PALETTE_LIMIT, paletteLimitReached,
 } from '../src/color/ui-model.ts';
+import sharp from 'sharp';
 import { reduceImage } from '../src/color/reduce.ts';
 import { zipStore } from '../src/util/zip.ts';
 
@@ -126,6 +127,40 @@ const grad = (() => { const w = 600, h = 300, d = new Uint8ClampedArray(w * h * 
 const gs = downscaleTo(grad, 128);
 const errs = (['kmeans', 'median-cut', 'octree', 'wu'] as const).map((q) => reduceImage(gs, { colors: 8, quantizer: q }).error);
 check('縮めた絵を 4 方式で減色できる（差は有限で正・4 つとも同じではない）', errs.every((e) => Number.isFinite(e) && e > 0) && new Set(errs.map((e) => e.toFixed(4))).size >= 2, errs.map((e) => e.toFixed(2)).join(' / '));
+
+// ---- 画像ヘッダから寸法 -----------------------------------------------------------------------
+{
+  const W = 123, H = 45;
+  const raw = Buffer.alloc(W * H * 4);
+  for (let i = 0; i < raw.length; i += 4) { raw[i] = (i / 4) % 256; raw[i + 1] = 90; raw[i + 2] = 200; raw[i + 3] = 255; }
+  const mk = () => sharp(raw, { raw: { width: W, height: H, channels: 4 } });
+  const dim = (b: Uint8Array) => { const r = readImageSize(b); return r ? `${r.width}x${r.height}` : null; };
+  const want = `${W}x${H}`;
+  check('寸法: PNG（IHDR）', dim(await mk().png().toBuffer()) === want);
+  check('寸法: JPEG ベースライン', dim(await mk().removeAlpha().jpeg().toBuffer()) === want);
+  check('寸法: JPEG プログレッシブ（SOF2）', dim(await mk().removeAlpha().jpeg({ progressive: true }).toBuffer()) === want);
+  const exifJpg = await mk().removeAlpha().jpeg().withExif({ IFD0: { Copyright: 'x'.repeat(30000), Artist: 'y'.repeat(20000) } }).toBuffer();
+  check('寸法: EXIF が長い JPEG（SOF が 50KB より後ろ）は先頭 64KB では null・1MB まで広げれば読める', exifJpg.length > 50000 && dim(exifJpg.subarray(0, 4096)) === null && dim(exifJpg) === want, `${exifJpg.length} B`);
+  check('寸法: WebP 非可逆（VP8）', dim(await mk().removeAlpha().webp({ lossless: false }).toBuffer()) === want);
+  check('寸法: WebP 可逆（VP8L）', dim(await mk().webp({ lossless: true }).toBuffer()) === want);
+  const rawA = Buffer.from(raw); for (let i = 3; i < rawA.length; i += 4) rawA[i] = (i >> 2) % 200 + 30;
+  const x = await sharp(rawA, { raw: { width: W, height: H, channels: 4 } }).webp({ lossless: false }).toBuffer();
+  check('寸法: WebP 拡張（VP8X。アルファつき非可逆）', Buffer.from(x.subarray(12, 16)).toString() === 'VP8X' && dim(x) === want, Buffer.from(x.subarray(12, 16)).toString());
+  // 手で組んだ JPEG: SOF の前に寸法の無いマーカー（DHT C4・JPG C8・DAC CC・APP0・COM）が並ぶ。取り違えない
+  const seg = (m: number, body: number[]) => [0xff, m, (body.length + 2) >> 8, (body.length + 2) & 255, ...body];
+  const sof = (m: number, w: number, h: number) => seg(m, [8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0]);
+  const hand = (...parts: number[][]) => new Uint8Array([0xff, 0xd8, ...parts.flat()]);
+  check('寸法: DHT・JPG・DAC・APP・COM を SOF と取り違えない', dim(hand(seg(0xe0, [1, 2, 3]), seg(0xfe, [65, 66]), seg(0xc4, [0, 1, 2, 3, 4]), seg(0xc8, [9, 9, 9, 9, 9, 9, 9, 9, 9]), seg(0xcc, [1, 2]), sof(0xc0, 7000, 3500))) === '7000x3500');
+  for (const m of [0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]) check(`寸法: SOF 0x${m.toString(16)} を読む`, dim(hand(sof(m, 5000, 6000))) === '5000x6000');
+  check('寸法: 詰め物の 0xFF が挟まっても読める', dim(new Uint8Array([0xff, 0xd8, 0xff, 0xff, 0xff, ...sof(0xc0, 11, 22).slice(1)])) === '11x22');
+  check('寸法: SOF より先に SOS が来たら null（画像データへ入り込まない）', dim(hand(seg(0xda, [1, 2, 3, 4]), sof(0xc0, 9, 9))) === null);
+  const png = await mk().png().toBuffer();
+  const bad: [string, Uint8Array][] = [['空', new Uint8Array(0)], ['1 バイト', new Uint8Array([0xff])], ['ごみ', new Uint8Array(200).fill(7)], ['テキスト', new TextEncoder().encode('これは画像ではありません')],
+    ['PNG の先頭 20 バイトで切れ', png.subarray(0, 20)], ['PNG で IHDR でない', Uint8Array.from(png, (v, i) => (i === 13 ? 0x58 : v))], ['JPEG の SOF の途中で切れ', hand(sof(0xc0, 100, 100)).subarray(0, 10)], ['JPEG が SOI だけ', new Uint8Array([0xff, 0xd8])],
+    ['WebP の先頭 20 バイトで切れ', x.subarray(0, 20)], ['RIFF だが WEBP でない', Uint8Array.from(x, (v, i) => (i === 8 ? 0x58 : v))], ['JPEG のマーカーがずれた', new Uint8Array([0xff, 0xd8, 0x12, 0x34, 0x56, 0x78, 0x9a])]];
+  for (const [name, bytes] of bad) check(`寸法: ${name} は null`, readImageSize(bytes) === null);
+  check('寸法: 幅 0 は null', dim(hand(sof(0xc0, 0, 10))) === null);
+}
 
 if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
 console.log('\nすべて通りました');

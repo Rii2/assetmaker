@@ -241,3 +241,42 @@ export function downscaleTo(img: RGBAImage, maxSide: number): RGBAImage {
   }
   return { data: out, width: nw, height: nh };
 }
+
+// ---- 画像ファイルのヘッダだけから寸法を読む（一括で、大きすぎる絵をデコードせずに省くため）---------------------------
+
+/** 先頭の bytes から幅・高さを読む。PNG（IHDR）・JPEG（SOF0〜15。DHT=C4・JPG=C8・DAC=CC は寸法が無いので飛ばす）・WebP（VP8・VP8L・VP8X）。読めない・途中で切れている・知らない形式は null。 */
+export function readImageSize(b: Uint8Array): { width: number; height: number } | null {
+  const n = b.length;
+  const u16 = (o: number) => (b[o] << 8) | b[o + 1];
+  const u32 = (o: number) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const ok = (w: number, h: number) => (w > 0 && h > 0 ? { width: w, height: h } : null);
+  const tag = (o: number, s: string) => { for (let i = 0; i < s.length; i++) if (b[o + i] !== s.charCodeAt(i)) return false; return true; };
+  // PNG
+  if (n >= 24 && b[0] === 0x89 && tag(1, 'PNG') && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return tag(12, 'IHDR') ? ok(u32(16), u32(20)) : null;
+  // JPEG
+  if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let o = 2;
+    while (o + 4 <= n) {
+      if (b[o] !== 0xff) return null; // マーカーの境目がずれた（壊れている）
+      let m = b[o + 1];
+      while (m === 0xff && o + 2 < n) { o++; m = b[o + 1]; } // 詰め物の 0xFF
+      if (m === 0xd9 || m === 0xda) return null; // 寸法より先に画像データ・終わり
+      if (m === 0x01 || (m >= 0xd0 && m <= 0xd8) || m === 0x00) { o += 2; continue; } // 長さの無いマーカー
+      const len = u16(o + 2);
+      if (len < 2) return null;
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        if (o + 9 > n) return null;
+        return ok(u16(o + 7), u16(o + 5));
+      }
+      o += 2 + len;
+    }
+    return null;
+  }
+  // WebP
+  if (n >= 30 && tag(0, 'RIFF') && tag(8, 'WEBP')) {
+    if (tag(12, 'VP8 ')) return b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a ? ok((b[26] | (b[27] << 8)) & 0x3fff, (b[28] | (b[29] << 8)) & 0x3fff) : null;
+    if (tag(12, 'VP8L')) return b[20] === 0x2f ? ok(1 + (b[21] | ((b[22] & 0x3f) << 8)), 1 + ((b[22] >> 6) | (b[23] << 2) | ((b[24] & 0x0f) << 10))) : null;
+    if (tag(12, 'VP8X')) return ok(1 + (b[24] | (b[25] << 8) | (b[26] << 16)), 1 + (b[27] | (b[28] << 8) | (b[29] << 16)));
+  }
+  return null;
+}

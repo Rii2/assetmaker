@@ -626,13 +626,22 @@ async function main() {
     const one = await downloaded();
     const u1 = await uniqueColors(one.buf);
     check('1 枚の保存は PNG そのまま（col-b.png）で、色は使う色の数以内（縁をなめらかに OFF）', one.name === 'col-b.png' && u1.n <= nColors && u1.n >= 2, `${one.name}: ${u1.n} 色 / ${nColors}`);
-    // 省く・失敗
-    await ev(`document.querySelector('[data-b="close"]').click()`);
-    await click('#color-panel [data-act="batch"]');
+    // 省く・失敗。閉じてすぐ開き直す（'close' は遅れて届く。新しい回を壊さない）
+    await ev(`(() => { document.querySelector('[data-b="close"]').click(); document.querySelector('#color-panel [data-act="batch"]').click(); return true; })()`);
+    await sleep(300);
+    check('閉じてすぐ開き直しても、遅れて届く close で閉じられない', await ev(`document.getElementById('color-batch-dialog').open`));
     await setFile('[data-b="files"]', F('huge.png'), F('broken.png'), F('col-c.png'));
     await waitFor(`(() => { const b = document.querySelector('[data-b="run"]'); return !b.disabled && b.textContent === '3 枚に当てる'; })()`, 10000, '3 枚の登録'); // 固定の待ちだと、登録が画面に出る前に押してしまうことがある
+    // 大きすぎる絵はデコードせずに（ヘッダの寸法で）省く: createImageBitmap を包んで、huge.png で呼ばれないことと、省くまでの時間を見る
+    await ev(`window.__cib = []; if (!window.__cibHook) { window.__cibHook = true; const o = window.createImageBitmap; window.createImageBitmap = function (src, ...a) { window.__cib.push(src && src.name ? src.name : String(src)); return o.call(this, src, ...a); }; } true`);
     await click('[data-b="run"]');
+    const tSkip0 = Date.now();
+    await waitFor(`document.querySelector('[data-b="list"] li').dataset.state === 'skip'`, 90000, 'huge.png が省かれる');
+    const tSkip = Date.now() - tSkip0;
     await waitFor(`!document.querySelector('[data-b="sum"]').hidden && /に当てました/.test(document.querySelector('[data-b="sum"]').textContent)`, 90000, '省く・失敗の回');
+    const cib = await ev(`window.__cib`);
+    check('huge.png は実行から 2 秒以内に省かれる', tSkip <= 2000, `${tSkip} ms`);
+    check('huge.png はデコードされない（createImageBitmap が huge.png で呼ばれていない）。broken.png・col-c.png は呼ばれる', !cib.includes('huge.png') && cib.includes('broken.png') && cib.includes('col-c.png'), JSON.stringify(cib));
     const rows = await ev(`[...document.querySelectorAll('[data-b="list"] li')].map((li) => li.querySelector('.lname').textContent + '|' + li.dataset.state + '|' + (li.querySelector('.cb-why')?.textContent ?? ''))`);
     check('2,400 万画素超は省く（理由つき）', /^huge\.png\|skip\|大きすぎます/.test(rows[0]), rows[0]);
     check('読めない画像は省く（理由つき）', /^broken\.png\|skip\|読み込めません/.test(rows[1]), rows[1]);

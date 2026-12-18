@@ -11,7 +11,7 @@ import {
 } from './types.ts';
 import {
   appliedLabel, batchOutName, batchSkipReason, batchZipName, CIRCLE_NOTE_FROM, COMPARE_SIDE, compareColors, compareWinner,
-  COUNT_SEG, defaultPaletteName, fileSafe, fmtBytes, isBatchImage, parseColorsInput, protectSummary, rgbOfHex, hexOf, uniqueHexes, otherInputText, paletteLimitReached, PALETTE_LIMIT_MESSAGE,
+  COUNT_SEG, defaultPaletteName, fileSafe, fmtBytes, isBatchImage, parseColorsInput, protectSummary, rgbOfHex, hexOf, uniqueHexes, otherInputText, readImageSize, paletteLimitReached, PALETTE_LIMIT_MESSAGE,
   segValueFor, type ColorSettings,
 } from './ui-model.ts';
 
@@ -650,6 +650,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
   function openBatch() {
     batchPalette = batchColors();
     if (batchPalette.colors.length < 2) { host.toast('まだ使える色がありません（結果が出てから、またはパレットを当ててから）', 'error'); return; }
+    stopBatch(); // 前の回が残っていたら止める（閉じたあとの 'close' は非同期で届くので、開き直しの方で先に片付ける）
     items = [];
     batchState = 'setup';
     renderBatch();
@@ -711,9 +712,36 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     });
   }
 
-  async function decodeToRgba(file: File): Promise<{ image?: RGBAImage; reason?: string }> {
+  /** ファイルの先頭だけから寸法を読む（デコードしない）。JPEG は EXIF が長いと SOF が後ろなので、見つからなければ 1 回だけ 1 MB まで広げる。読めなければ null。 */
+  async function headSize(file: File): Promise<{ width: number; height: number } | null> {
+    for (const len of [65536, 1 << 20]) {
+      const b = new Uint8Array(await file.slice(0, len).arrayBuffer());
+      const r = readImageSize(b);
+      if (r) return r;
+      if (file.size <= len || !(b[0] === 0xff && b[1] === 0xd8)) break; // 広げて見つかり得るのは JPEG だけ
+    }
+    return null;
+  }
+  const DECODE_TIMEOUT_MS = 30000;
+  async function decodeToRgba(file: File): Promise<{ image?: RGBAImage; reason?: string; fail?: boolean }> {
+    // 大きすぎる絵は、省くためだけに丸ごとデコードしない（96 MB 以上を確保して止まる・メモリを食うのを避ける）
+    try {
+      const head = await headSize(file);
+      const why0 = head ? batchSkipReason(head.width, head.height) : null;
+      if (why0) return { reason: why0 };
+    } catch { /* 読めなければ、従来どおりデコードしてから判定 */ }
     let bmp: ImageBitmap;
-    try { bmp = await createImageBitmap(file); } catch { return { reason: '読み込めません（壊れているか、未対応の形式です）' }; }
+    const pending = createImageBitmap(file);
+    let timer = 0;
+    try {
+      bmp = await Promise.race([pending, new Promise<never>((_, rej) => { timer = window.setTimeout(() => rej(new Error('timeout')), DECODE_TIMEOUT_MS); })]);
+    } catch (e) {
+      if (e instanceof Error && e.message === 'timeout') {
+        pending.then((late) => late.close(), () => { /* 失敗は無視 */ }); // 後から戻ってきた bitmap は閉じる
+        return { reason: '読み込みに時間が掛かりすぎました', fail: true };
+      }
+      return { reason: '読み込めません（壊れているか、未対応の形式です）' };
+    } finally { clearTimeout(timer); }
     try {
       const why = batchSkipReason(bmp.width, bmp.height);
       if (why) return { reason: why };
@@ -747,7 +775,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
       try {
         const dec = await decodeToRgba(it.file);
         if (epoch !== batchEpoch) break;
-        if (!dec.image) { it.state = 'skip'; it.note = dec.reason ?? '読み込めません'; continue; }
+        if (!dec.image) { it.state = dec.fail ? 'fail' : 'skip'; it.note = dec.reason ?? '読み込めません'; continue; }
         const res = await reduceInWorker(w, dec.image, keepEdges);
         if (epoch !== batchEpoch) break;
         it.blob = await encodePng(res.image);
@@ -792,6 +820,7 @@ export function createColorPanel(host: ColorHost): ColorPanel {
     })();
   });
   dlg.addEventListener('close', () => {
+    if (dlg.open) return; // 閉じる直後に開き直された。'close' は遅れて届くので、新しい回を壊さない
     // 閉じたら止める。持っていた PNG も捨てる。
     stopBatch();
     items = [];
