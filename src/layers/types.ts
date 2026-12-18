@@ -21,6 +21,8 @@ export interface AiCleanParams {
 }
 /** 背景を除く: 縁に一番多い色を背景とみなして透明にする。 */
 export interface RemoveBgParams {
+  /** 'color' = 縁の色を透明に（未指定はこれ）。'ai' = AI で被写体を切り抜く（Phase 5・AI サーバが要る。tolerance と contiguous は使わない）。 */
+  mode?: 'color' | 'ai';
   /** 0..100。背景色からどれだけ離れた色まで除くか。 */
   tolerance: number;
   /** true = 縁からつながっている所だけ除く。false = 絵の中の同じ色も除く。 */
@@ -89,7 +91,7 @@ const DENOISE_LEVEL = ['', '弱', '中', '強'];
 export function opLabel(op: LayerOp): string {
   switch (op.id) {
     case 'ai-clean': return OP_META['ai-clean'].title;
-    case 'remove-bg': return OP_META['remove-bg'].title;
+    case 'remove-bg': return op.params.mode === 'ai' ? `${OP_META['remove-bg'].title}（AI）` : OP_META['remove-bg'].title;
     case 'reduce': return `減色 ${op.params.colors} 色`;
     case 'edges': return OP_META.edges.title;
     case 'denoise': return `ノイズ除去 ${DENOISE_LEVEL[op.params.level] ?? ''}`.trim();
@@ -122,6 +124,8 @@ export interface OpContext {
   canvas: { width: number; height: number };
   /** 無いときに 'ai-clean' を頼まれたら code 'ai_unavailable' の Error。 */
   ai?: AiFn;
+  /** 'remove-bg' の mode 'ai' が使う（Phase 5）。無いときに頼まれたら code 'ai_unavailable' の Error。 */
+  matte?: import('../cutout/types.ts').MatteFn;
   /** 'redraw' が使う。既定は worker が渡す（renderCanvas / 試験では renderSharp）。 */
   render?: OpRenderer;
   signal?: AbortSignal;

@@ -6,12 +6,29 @@ export const CMD_Z = 3; // Z
 
 export type Layering = 'stacked' | 'cutouts';
 
+/** パレットの作り方（Phase 3）。'kmeans' が今までの方式。 */
+export type QuantizerId = 'kmeans' | 'median-cut' | 'octree' | 'wu';
+
+/**
+ * 色の保護（Phase 3）。減色でまとめられやすい色に、パレットの枠を先に取っておく。
+ * outline = 輪郭の色 / skin = 肌の色 / shadow = 影の色 / highlight = ハイライト /
+ * alpha = 半透明の縁の色を学習に使わない / gradient = グラデーションに多めに色を割く。
+ */
+export interface ColorProtect {
+  outline?: boolean;
+  skin?: boolean;
+  shadow?: boolean;
+  highlight?: boolean;
+  alpha?: boolean;
+  gradient?: boolean;
+}
+
 export interface VectorizeOptions {
   /** Requested upscale factor; 0 = automatic. */
   upscale: number;
   /** Edge-preserving denoise before tracing (helps photos / JPEG artifacts). */
   denoise: boolean;
-  /** Number of colors; 0 = automatic. */
+  /** Number of colors; 0 = automatic. 2..256 (Phase 3 で上限を 64 から 256 へ). */
   colors: number;
   /** Regions smaller than this many source pixels are merged into a neighbour. */
   speckle: number;
@@ -29,6 +46,12 @@ export interface VectorizeOptions {
    * 'auto' is resolved per image (see VectorImage.lineArt for the values used).
    */
   lineArt?: { maxLightness: number | 'auto'; maxWidth: number | 'auto' };
+  /** パレットの作り方。未指定 = 'kmeans'（出力は今までと 1 バイトも変わらない）。 */
+  quantizer?: QuantizerId;
+  /** 色の保護。未指定・全部 false = 保護なし（出力は今までと同じ）。 */
+  protect?: ColorProtect;
+  /** 保存したパレットを当てる: 学習せず、この色だけで減色する（colors・quantizer・protect は無視）。2..256 色。 */
+  fixedPalette?: RGB[];
   /** User edits of the quantised palette (merge / remove / recolor). Undefined = none. */
   paletteEdits?: PaletteEdits;
 }
