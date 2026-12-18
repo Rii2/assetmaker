@@ -394,16 +394,39 @@ export function lineMask(img: RGBAImage): Mask {
 // 候補
 
 const WORK_MAX_PIXELS = 2_400_000;
+/** 被写体（一色の背景を除く）の判定に使う作業の画素数。open のたびに走るので候補より小さくする。 */
+const SUBJECT_MAX_PIXELS = 250_000;
 const NEAR_COLOR = 0.08;
 
 interface Work { img: RGBAImage; alpha: Uint8Array }
 
-function workImage(img: RGBAImage): Work {
+/** 箱の平均で縮める（速い。縮小の質より速さがほしい被写体の判定用）。 */
+function boxShrink(img: RGBAImage, nw: number, nh: number): RGBAImage {
+  const { width: W, height: H, data } = img;
+  const out = new Uint8ClampedArray(nw * nh * 4);
+  for (let y = 0; y < nh; y++) {
+    const y0 = Math.floor((y * H) / nh), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * H) / nh));
+    for (let x = 0; x < nw; x++) {
+      const x0 = Math.floor((x * W) / nw), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * W) / nw));
+      let r = 0, g = 0, b = 0, a = 0, c = 0;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) {
+        const i = (yy * W + xx) * 4;
+        r += data[i]; g += data[i + 1]; b += data[i + 2]; a += data[i + 3]; c++;
+      }
+      const o = (y * nw + x) * 4;
+      out[o] = r / c; out[o + 1] = g / c; out[o + 2] = b / c; out[o + 3] = a / c;
+    }
+  }
+  return { data: out, width: nw, height: nh };
+}
+
+function workImage(img: RGBAImage, maxPixels = WORK_MAX_PIXELS, fast = false): Work {
   const n = img.width * img.height;
   let w = img;
-  if (n > WORK_MAX_PIXELS) {
-    const f = Math.sqrt(WORK_MAX_PIXELS / n);
-    w = resize(img, Math.max(1, Math.round(img.width * f)), Math.max(1, Math.round(img.height * f)));
+  if (n > maxPixels) {
+    const f = Math.sqrt(maxPixels / n);
+    const nw = Math.max(1, Math.round(img.width * f)), nh = Math.max(1, Math.round(img.height * f));
+    w = fast ? boxShrink(img, nw, nh) : resize(img, nw, nh);
   }
   const alpha = new Uint8Array(w.width * w.height);
   for (let i = 0; i < alpha.length; i++) alpha[i] = w.data[i * 4 + 3];
@@ -468,16 +491,13 @@ class RegionGraph {
 }
 
 /** 色の面から候補を出す（AI なし）。決定的。完璧な分け方は目指さない。 */
-export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
-  const W = img.width, H = img.height;
-  if (W <= 0 || H <= 0) return [];
-  const max = Math.max(2, Math.min(24, Math.floor(o.max)));
-  const minShare = Math.max(0, Math.min(0.5, o.minShare));
-  const work = workImage(img);
+/** 面の分け方（1〜3）と背景の判定（外周の半分以上に接する面）。autoCandidates と backgroundMask が共有する。 */
+function analyze(img: RGBAImage, minShare: number, maxPixels: number) {
+  const work = workImage(img, maxPixels, maxPixels !== WORK_MAX_PIXELS);
   const w = work.img.width, h = work.img.height, n = w * h;
   let subject = 0;
   for (let i = 0; i < n; i++) if (work.alpha[i] > 0) subject++;
-  if (subject === 0) return [];
+  if (subject === 0) return null;
   const areaMin = Math.max(1, Math.round(minShare * subject));
 
   // 1. 減色 → 主線を別扱いにして、同じ色でつながった面に分ける
@@ -546,9 +566,59 @@ export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
   for (let y = 1; y < h - 1; y++) { onPerim(y * w); if (w > 1) onPerim(y * w + w - 1); }
   const all: number[] = [];
   for (const r of faces) if (g.parent[r] === r && g.area[r] >= areaMin) all.push(r);
-  const bg = new Set(all.filter((r) => (perim.get(r) ?? 0) * 2 >= perimTotal));
+  let bg = new Set(all.filter((r) => (perim.get(r) ?? 0) * 2 >= perimTotal));
   // 全部が背景扱い（1 色の絵など）なら、何も外さない
-  const reps = bg.size < all.length ? all.filter((r) => !bg.has(r)) : all;
+  if (bg.size >= all.length) bg = new Set();
+  return { work, w, h, n, L, g, isFace, reg, areaMin, all, bg };
+}
+
+/**
+ * 一色の背景の画素の印（1 = 背景）。autoCandidates が候補から外す背景と同じ判定。無ければ null。
+ * 大きい絵は小さくして判定し、最近傍で全面に戻す。
+ */
+export function backgroundMask(img: RGBAImage): Uint8Array | null {
+  const W = img.width, H = img.height;
+  if (W <= 0 || H <= 0) return null;
+  const a = analyze(img, 0.01, SUBJECT_MAX_PIXELS);
+  if (!a || a.bg.size === 0) return null;
+  const { work, w, h, L, g, isFace, bg } = a;
+  const small = new Uint8Array(w * h);
+  let any = false;
+  for (let i = 0; i < small.length; i++) {
+    if (work.alpha[i] === 0 || !isFace(L[i])) continue;
+    if (bg.has(g.find(L[i]))) { small[i] = 1; any = true; }
+  }
+  if (!any) return null;
+  if (w === W && h === H) return small;
+  // 背景の色（小さい絵の背景画素の平均）。縮小で境がずれた帯では、この色に近い画素だけを背景にする。
+  let sr = 0, sg = 0, sb = 0, sc = 0;
+  for (let i = 0; i < small.length; i++) if (small[i]) { sr += work.img.data[i * 4]; sg += work.img.data[i * 4 + 1]; sb += work.img.data[i * 4 + 2]; sc++; }
+  const br = sr / sc, bgc = sg / sc, bb = sb / sc;
+  const near = (i: number) => Math.abs(img.data[i * 4] - br) <= 40 && Math.abs(img.data[i * 4 + 1] - bgc) <= 40 && Math.abs(img.data[i * 4 + 2] - bb) <= 40 && img.data[i * 4 + 3] > 0;
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const wy = Math.min(h - 1, Math.floor(((y + 0.5) * h) / H));
+    for (let x = 0; x < W; x++) {
+      const wx = Math.min(w - 1, Math.floor(((x + 0.5) * w) / W));
+      const c = wy * w + wx;
+      const here = small[c] === 1;
+      const edge = (wx > 0 && (small[c - 1] === 1) !== here) || (wx < w - 1 && (small[c + 1] === 1) !== here) || (wy > 0 && (small[c - w] === 1) !== here) || (wy < h - 1 && (small[c + w] === 1) !== here);
+      const i = y * W + x;
+      out[i] = edge ? (near(i) ? 1 : 0) : here ? 1 : 0;
+    }
+  }
+  return out;
+}
+
+export function autoCandidates(img: RGBAImage, o: AutoOptions): Candidate[] {
+  const W = img.width, H = img.height;
+  if (W <= 0 || H <= 0) return [];
+  const max = Math.max(2, Math.min(24, Math.floor(o.max)));
+  const minShare = Math.max(0, Math.min(0.5, o.minShare));
+  const a = analyze(img, minShare, WORK_MAX_PIXELS);
+  if (!a) return [];
+  const { work, w, h, n, L, g, isFace, reg, areaMin, all, bg } = a;
+  const reps = bg.size > 0 ? all.filter((r) => !bg.has(r)) : all;
   reps.sort((a, b) => g.area[b] - g.area[a] || a - b);
   const top = reps.slice(0, max);
   const rank = new Int16Array(reg.count).fill(-1);

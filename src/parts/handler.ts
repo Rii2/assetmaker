@@ -5,7 +5,7 @@ import { exportParts, cutPart } from './export.ts';
 import { createHistory, type PartsHistory } from './history.ts';
 import { clipMask, cropMask, isEmptyMask } from './mask.ts';
 import { renderOverlay } from './overlay.ts';
-import { autoCandidates, floodSelect, lassoSelect, lineMask } from './select.ts';
+import { autoCandidates, backgroundMask, floodSelect, lassoSelect, lineMask } from './select.ts';
 import { addPart, applySelection, brushPart, createState, movePart, removePart, restMask, snapshot, subtractAbove, updatePart } from './state.ts';
 import {
   PARTS_MAX, PARTS_MAX_PIXELS, PartsError,
@@ -25,6 +25,8 @@ const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLe
 export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
   let img: RGBAImage | null = null;
   let alpha = new Uint8Array(0);
+  /** 被写体のアルファ（alpha から一色の背景を 0 にした物）。割合・残りの分母はこちら。open で 1 度だけ求める。 */
+  let subj = new Uint8Array(0);
   let history: PartsHistory | null = null;
   let lines: Mask | null = null;
   let latestOverlay = -1;
@@ -53,7 +55,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
   };
   const reply = (id: number, post: Post, o: { activeId?: string; note?: string } = {}) => {
     const h = need().history;
-    const r: PartsReply = { id, type: 'state', state: snapshot(h.state, alpha, { canUndo: h.canUndo, canRedo: h.canRedo }, o.note) };
+    const r: PartsReply = { id, type: 'state', state: snapshot(h.state, subj, { canUndo: h.canUndo, canRedo: h.canRedo }, o.note) };
     if (o.activeId) r.activeId = o.activeId;
     post(r);
   };
@@ -92,6 +94,9 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         img = { data, width, height };
         alpha = new Uint8Array(width * height);
         for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+        subj = alpha;
+        const bgm = backgroundMask(img);
+        if (bgm) { subj = alpha.slice(); for (let i = 0; i < subj.length; i++) if (bgm[i]) subj[i] = 0; }
         const prev = history?.state;
         history = createHistory(opts.keep && prev && prev.width === width && prev.height === height ? prev : createState(width, height));
         lines = null;
@@ -150,7 +155,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'subtract-above': commit(id, post, subtractAbove(need().history.state, req.partId), { activeId: req.partId }); return;
       case 'rest-to-part': {
         const { history: h } = need();
-        const rest = restMask(h.state, alpha);
+        const rest = restMask(h.state, subj);
         if (isEmptyMask(rest)) { reply(id, post, { note: 'どのパーツにも入っていない所はありません' }); return; }
         const added = addPart(h.state, { name: req.name, kind: 'custom', mask: rest });
         commit(id, post, movePart(added.state, added.id, added.state.parts.length - 1), { activeId: added.id });

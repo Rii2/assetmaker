@@ -233,7 +233,7 @@ export type PartsRequest =
 /** 状態が変わる頼みごとの返事は、どれも state を返す。 */
 export interface PartsSnapshot {
   parts: PartInfo[];
-  /** どのパーツにも入っていない被写体の割合 0..1。 */
+  /** どのパーツにも入っていない被写体の割合 0..1。被写体 = 透明でない画素から、縁の半分以上に接する一色の背景（autoCandidates が外す物と同じ判定）を除いた物。 */
   rest: number;
   canUndo: boolean;
   canRedo: boolean;
