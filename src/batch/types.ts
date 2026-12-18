@@ -115,7 +115,7 @@ export const BATCH_MAX_ITEMS = 500;
 /** 1 枚の入力の上限（画素）。超える絵は省く。 */
 export const BATCH_INPUT_MAX_PIXELS = 24_000_000;
 /** ZIP にまとめるときの出力の合計の上限（バイト）。超えそうならフォルダへの保存を案内する。 */
-export const BATCH_ZIP_MAX_BYTES = 1_000_000_000;
+export const BATCH_ZIP_MAX_BYTES = 500_000_000;
 
 export type ItemStatus = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled';
 export const ITEM_STATUS_TITLE: Record<ItemStatus, string> = {
