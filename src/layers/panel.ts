@@ -175,10 +175,8 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
             <span class="rs-card-title" data-r="card-title"></span>
             <button type="button" class="btn btn-ghost btn-sm lp-undo" data-act="undo">元に戻す</button>
           </div>
-          <p class="rs-meta" data-r="card-meta" hidden></p>
-          <p class="rs-meta" data-r="card-fid" hidden></p>
           <details class="lp-detail">
-            <summary>内訳</summary>
+            <summary><span class="lp-sum" data-r="card-meta"></span><span class="lp-sum-end">内訳<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg></span></summary>
             <ul class="lp-entries" data-r="entries"></ul>
           </details>
         </div>
@@ -195,7 +193,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     note: $('note'), fid: $('fid'), noteText: $('note-text'), savebox: $<HTMLDetailsElement>('savebox'), savePsd: $<HTMLButtonElement>('save-psd'),
     expSvg: $<HTMLButtonElement>('exp-svg'), expPng: $<HTMLButtonElement>('exp-png'), slotSave: $('slot-save'),
     dock: $('dock'), progWrap: $('progwrap'), bar: $('bar'), prog: $('prog'), card: $('card'), cardTitle: $('card-title'),
-    cardMeta: $('card-meta'), cardFid: $('card-fid'), entries: $('entries'), go: $<HTMLButtonElement>('go'),
+    cardMeta: $('card-meta'), entries: $('entries'), go: $<HTMLButtonElement>('go'),
   };
   const opBtns = [...el.ops.querySelectorAll<HTMLButtonElement>('button')];
   const allBtn = root.querySelector<HTMLButtonElement>('[data-act="all"]')!;
@@ -209,7 +207,27 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
   }
   host.upscaleBtn.classList.add('btn-block');
   try { el.savebox.open = localStorage.getItem(SAVE_KEY) === '1'; } catch { /* 無視 */ }
-  el.savebox.addEventListener('toggle', () => { try { localStorage.setItem(SAVE_KEY, el.savebox.open ? '1' : '0'); } catch { /* 無視 */ } });
+  const scroller = () => root.closest<HTMLElement>('.inspector-scroll');
+  /** 固定欄（実行ボタン）の裏に隠れないよう、保存欄の全体が固定欄の上端より上に見える位置までスクロールする。 */
+  function revealSave() {
+    const sc = scroller();
+    if (!sc || !active || !el.savebox.open) return;
+    const bottom = (el.dock.hidden ? sc.getBoundingClientRect().bottom : el.dock.getBoundingClientRect().top) - 8;
+    const box = el.savebox.getBoundingClientRect();
+    const over = box.bottom - bottom;
+    if (over > 0) sc.scrollTop += Math.min(over, Math.max(0, box.top - sc.getBoundingClientRect().top - 4));
+  }
+  el.savebox.addEventListener('toggle', () => {
+    try { localStorage.setItem(SAVE_KEY, el.savebox.open ? '1' : '0'); } catch { /* 無視 */ }
+    if (el.savebox.open) requestAnimationFrame(revealSave);
+  });
+  // キーボードのフォーカスが固定欄の裏へ行かないよう、スクロールの余白を固定欄の高さに合わせる
+  const dockRo = new ResizeObserver(() => {
+    const sc = scroller();
+    if (sc) sc.style.scrollPaddingBottom = active && !el.dock.hidden ? `${el.dock.offsetHeight + 8}px` : '';
+    if (el.savebox.open) revealSave();
+  });
+  dockRo.observe(el.dock);
 
   // ---- 派生値 ---------------------------------------------------------------------------------
   const setTip = (b: HTMLElement, why: string | null) => { if (why) b.dataset.tip = why; else delete b.dataset.tip; };
@@ -258,10 +276,10 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (!result) return;
     el.cardTitle.textContent = result.title;
     el.cardTitle.classList.toggle('lp-bad', result.bad);
-    el.cardMeta.hidden = !result.meta;
-    el.cardMeta.textContent = result.meta;
-    el.cardFid.hidden = !result.fid;
-    el.cardFid.textContent = result.fid;
+    // 忠実度を先に、省いた・失敗は 0 のときは出さない（1 行にまとめる）
+    const sum = [result.fid, result.meta].filter(Boolean).join(' ・ ');
+    el.cardMeta.textContent = sum;
+    el.cardMeta.title = sum;
     el.entries.replaceChildren(...result.entries.map((e) => {
       const li = document.createElement('li');
       const n = document.createElement('span');
@@ -480,7 +498,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       result = {
         title: none ? '適用できるレイヤーがありませんでした' : `${fmtN(done.length)} 枚に適用しました`,
         bad: none,
-        meta: skipped || failed ? `省いた ${fmtN(skipped)} 枚 ・ 失敗 ${fmtN(failed)} 枚` : '',
+        meta: [skipped ? `省いた ${fmtN(skipped)} 枚` : '', failed ? `失敗 ${fmtN(failed)} 枚` : ''].filter(Boolean).join(' ・ '),
         fid: operation.id === 'ai-clean' && done.length ? `忠実度　良好 ${fmtN(fidOk)} ・ 注意 ${fmtN(fidWarn)}` : '',
         entries: r.results.map((e) => ({
           name: e.name,
@@ -653,8 +671,12 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
         void checkHealth();
         healthTimer = window.setInterval(() => { if (!document.hidden) void checkHealth(); }, HEALTH_MS);
         suppress = false;
+        const sc = scroller();
+        if (sc && !el.dock.hidden) sc.style.scrollPaddingBottom = `${el.dock.offsetHeight + 8}px`;
         touch();
       } else {
+        const sc = scroller();
+        if (sc) sc.style.scrollPaddingBottom = '';
         clearInterval(healthTimer);
         healthTimer = 0;
         clearPreview();

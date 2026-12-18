@@ -697,7 +697,7 @@ async function showLayerPreview(p: { before: RGBAImage; after: RGBAImage } | nul
 function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
-  if (shell.current !== 'restore') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
+  if (shell.current !== 'restore' && shell.current !== 'layers') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
@@ -874,7 +874,7 @@ function present(vector: VectorImage, working: RGBAImage) {
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   const outlineUrl = URL.createObjectURL(new Blob([toOutlineSVG(vector)], { type: 'image/svg+xml' }));
   result = { vector, working, svg, urls: [svgUrl, outlineUrl] };
-  if (shell.current !== 'restore') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
+  if (shell.current !== 'restore' && shell.current !== 'layers') viewer.setVector(svgUrl, outlineUrl); // 復元ワークスペースでは出さない（結果は持っておき、出たときに出す）
 }
 
 // =============================================================================================

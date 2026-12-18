@@ -135,8 +135,15 @@ async function shot(name) {
   const p = join(opt.out, `${name}.png`);
   writeFileSync(p, Buffer.from(r.data, 'base64'));
   console.log(`      [shot] ${p}`);
+  if (!/error/.test(name)) { const h = await hshift(); check(`横ずれなし（設定欄・左欄）: ${name}`, h.length === 0, JSON.stringify(h)); }
   return p;
 }
+/** 設定欄（.inspector-scroll）と左欄のスクロール領域が、横に溢れず・ずれていないか。 */
+const hshift = () => ev(`(() => { const out = []; const roots = ['.inspector-scroll', '#leftpane'];
+  for (const sel of roots) { const r = document.querySelector(sel); if (!r || !r.getClientRects().length) continue;
+    for (const e of [r, ...r.querySelectorAll('*')]) { const ox = getComputedStyle(e).overflowX; if (!['auto', 'scroll', 'hidden'].includes(ox) || !e.getClientRects().length || getComputedStyle(e).textOverflow === 'ellipsis') continue;
+      if (e.scrollWidth > e.clientWidth || e.scrollLeft !== 0) out.push((e.id ? '#' + e.id : '.' + String(e.className).split(' ')[0]) + ':' + e.scrollWidth + '/' + e.clientWidth + '@' + e.scrollLeft); } }
+  return out; })()`);
 async function setFile(sel, path) {
   const doc = await send('DOM.getDocument', { depth: 0 });
   const q = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel });
@@ -504,7 +511,7 @@ async function main() {
       check('プレビュー（加工前・加工後）が出る', await pvShown());
       await shot('h-ai-preview');
       await applyNow(240000);
-      check('適用できた・忠実度の行', /1 枚に適用/.test(await text('#layers-panel [data-r="card-title"]')) && /忠実度/.test((await text('#layers-panel [data-r="card-fid"]')) ?? ''), await text('#layers-panel [data-r="card-fid"]'));
+      check('適用できた・忠実度の行', /1 枚に適用/.test(await text('#layers-panel [data-r="card-title"]')) && /忠実度/.test((await text('#layers-panel [data-r="card-meta"]')) ?? ''), await text('#layers-panel [data-r="card-meta"]'));
     } else {
       const o = await ev(`(() => { const b = document.querySelector('#layers-panel [data-op="ai-clean"]'); return { disabled: b.disabled, tip: b.dataset.tip }; })()`);
       check('AI の札は選べず「AI サーバが必要です」', o.disabled && o.tip === 'AI サーバが必要です', JSON.stringify(o));
@@ -662,6 +669,67 @@ async function main() {
     await gotoWs(5, 'layers');
     check('PSD でないとパネルは 1 行になる', await ev(`!document.querySelector('#layers-panel [data-r="empty"]').closest('[hidden]') && document.querySelector('#layers-panel [data-r="body"]').hidden && document.getElementById('btn-psd-upscale').offsetParent !== null`));
     await shot('n-no-psd');
+    await openFile(opt.psd, 'vector', null);
+    await gotoWs(2, 'restore');
+    await sleep(500);
+    const hr = await hshift();
+    check('復元ワークスペースの設定欄・左欄も横に溢れずずれていない', hr.length === 0, JSON.stringify(hr));
+    await shot('n-restore-ws');
+  });
+
+  await step('o', '開いてすぐレイヤーへ → ベクター化が終わっても比較にならない', async () => {
+    await openFile(opt.psd, 'vector', null);
+    await toLayers();
+    await waitFor(`window.__vz >= 1`, 30000, 'ベクター化の開始');
+    await waitFor(`document.getElementById('progress').hidden`, 90000, 'ベクター化の完了');
+    await sleep(1500);
+    await clickRow('塗り');
+    await sleep(500);
+    const st = await ev(`({ sw: document.getElementById('view-mode').parentElement.hidden, nov: document.getElementById('viewport').classList.contains('no-vector'), vec: document.getElementById('img-vec').getAttribute('src'), tl: getComputedStyle(document.getElementById('tag-left')).display, tr: getComputedStyle(document.getElementById('tag-right')).display, prog: getComputedStyle(document.getElementById('progress')).display })`);
+    check('切替が隠れている・比較の札が出ていない・右半分に絵が出ていない', st.sw && (st.nov || (st.tl === 'none' && st.tr === 'none')) && !st.vec, JSON.stringify(st));
+    check('ベクター化の進み具合を中央に出さない', st.prog === 'none', st.prog);
+    await shot('o-after-vectorize');
+    await gotoWs(3, 'vector');
+    await sleep(600);
+    check('ベクターに移ると結果が出る', !!(await vecSrc()));
+  });
+
+  await step('p', '各状態で横ずれなし・結果の札があっても保存欄が見える', async () => {
+    await openFile(opt.psd);
+    await toLayers();
+    await clickRow('白地つき');
+    for (const id of ['reduce', 'remove-bg', 'edges', 'denoise', 'redraw', ...(normal ? ['ai-clean'] : [])]) {
+      const b = await ev(`!!document.querySelector('#layers-panel [data-op="${id}"]')`);
+      if (!b) continue;
+      await opClick(id);
+      await sleep(500);
+      const h = await hshift();
+      check(`1 枚選択・${id}: 横ずれなし`, h.length === 0, JSON.stringify(h));
+    }
+    await click('#layers-panel [data-act="all"]');
+    await sleep(300);
+    check('複数選択: 横ずれなし', (await hshift()).length === 0);
+    await opClick('reduce');
+    await waitFor(`!document.querySelector('#layers-panel [data-r="go"]').disabled`, 10000);
+    await applyNow();
+    check('結果の札: 横ずれなし', (await hshift()).length === 0);
+    // 結果の札を 1 行低く: 見出し行 + 概要行（内訳の開閉と同じ行）
+    const ch = await ev(`(() => { const c = document.querySelector('#layers-panel [data-r="card"]'); const rows = [...c.children].filter((e) => e.getClientRects().length); const sm = c.querySelector('summary'); return { rows: rows.length, h: Math.round(c.getBoundingClientRect().height), sumH: Math.round(sm.getBoundingClientRect().height), sumText: sm.textContent.replace(/\\s+/g, ' ') }; })()`);
+    check('結果の札は 2 行（見出し・概要+内訳）', ch.rows === 2 && ch.sumH < 26, JSON.stringify(ch));
+    // 保存と書き出しを開く（クリック）→ 3 つのボタンが固定欄の上端より上に全部見える
+    await ev(`document.querySelector('#layers-panel [data-r="savebox"]').open = false; true`);
+    await sleep(200);
+    await click('#layers-panel [data-r="savebox"] summary');
+    await sleep(500);
+    const vis = await ev(`(() => { const dock = document.querySelector('#layers-panel [data-r="dock"]').getBoundingClientRect(); const sc = document.querySelector('.inspector-scroll').getBoundingClientRect();
+      return ['save-psd', 'exp-svg', 'exp-png'].map((k) => { const b = document.querySelector('#layers-panel [data-r="' + k + '"]').getBoundingClientRect(); return { k, ok: b.bottom <= dock.top + 0.5 && b.top >= sc.top - 0.5 }; }); })()`);
+    check('保存と書き出しの 3 つのボタンが固定欄の上端より上に見える', vis.every((v) => v.ok), JSON.stringify(vis));
+    check('保存欄を開いた状態: 横ずれなし', (await hshift()).length === 0);
+    await shot('p-save-open');
+    await shot('p-result-card');
+    // 加工済みの印: 幅 14px 以内・名前は title に全文
+    const dot = await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => !r.querySelector('.ly-dot').hidden); const d = r.querySelector('.ly-dot'); const cs = getComputedStyle(d); const n = r.querySelector('.ly-name'); return { w: d.offsetWidth + parseFloat(cs.marginLeft) + parseFloat(cs.marginRight) + 4, title: n.title === n.textContent && n.title.length > 0 }; })()`);
+    check('加工済みの印が占める幅は 14px 以内・名前の title に全文', dot.w <= 14 && dot.title, JSON.stringify(dot));
   });
 
   await step('z', '状態の見た目（何も選ばない・選んだだけ・加工を選ぶ・全部省かれた・ダーク）', async () => {

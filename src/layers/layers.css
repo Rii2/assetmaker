@@ -53,7 +53,7 @@
   color: var(--muted); background: var(--surface-2); white-space: nowrap;
 }
 .ly-row.is-selected .ly-kind { background: var(--surface); }
-.ly-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 0 3px; }
+.ly-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 0 0 0 4px; }
 .ly-main .ly-del { color: var(--muted); }
 .ly-main .ly-del:hover { color: var(--danger); }
 .ly-row.is-hidden .ly-thumb, .ly-row.is-hidden .ly-name { opacity: .45; }
@@ -145,7 +145,12 @@
 .lp-card .rs-meta { overflow: visible; white-space: normal; }
 .lp-bad { color: var(--warn); }
 .lp-detail { margin-top: 2px; }
-.lp-detail > summary { font-size: 12px; color: var(--text-2); cursor: pointer; padding: 2px 0; border-radius: 4px; }
+.lp-detail > summary { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); cursor: pointer; padding: 2px 0; border-radius: 4px; list-style: none; }
+.lp-detail > summary::-webkit-details-marker { display: none; }
+.lp-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lp-sum-end { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.lp-sum-end .chev { width: 14px; height: 14px; transition: transform .12s; transform: rotate(-90deg); }
+.lp-detail[open] > summary .lp-sum-end .chev { transform: none; }
 .lp-detail > summary:focus-visible { outline: none; box-shadow: var(--ring); }
 .lp-entries { list-style: none; margin: 4px 0 0; padding: 0; max-height: 110px; overflow-y: auto; font-size: 12px; overscroll-behavior: contain; }
 .lp-entries li { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 22px; }
@@ -158,3 +163,15 @@
   .app[data-ws="layers"][data-psd="1"] .layers .ly-list { flex: none; min-height: 0; max-height: 300px; }
   .app[data-ws="layers"][data-psd="1"] .leftpane:not([hidden]) { display: block; }
 }
+
+/* 右端に来る部品の吹き出しは右端合わせ（中央寄せだと設定欄の右へはみ出して横にずれる）。 */
+.lp-root .lp-prev-row [data-tip]::after,
+.lp-root .lp-sel-btns [data-tip]::after,
+.lp-root .lp-export [data-tip]::after,
+.lp-root .lp-undo[data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.lp-root .lp-prev-row [data-tip]:hover::after, .lp-root .lp-prev-row [data-tip]:focus-visible::after,
+.lp-root .lp-sel-btns [data-tip]:hover::after, .lp-root .lp-sel-btns [data-tip]:focus-visible::after,
+.lp-root .lp-export [data-tip]:hover::after, .lp-root .lp-export [data-tip]:focus-visible::after,
+.lp-root .lp-undo[data-tip]:hover::after { transform: none; }
+/* レイヤーワークスペースでは、ベクター化の進み具合を中央に出さない（確認の邪魔になる） */
+#app[data-ws="layers"] #progress { display: none !important; }
