@@ -1,3 +1,5 @@
+import type { RGBAImage } from './core/types.ts';
+
 export type ViewMode = 'compare' | 'original' | 'vector' | 'outlines';
 
 /** Keeps the compare handle this many pixels inside the viewport edges. */
@@ -43,6 +45,8 @@ export class Viewer {
   private orig: HTMLImageElement;
   private vec: HTMLImageElement;
   private sel: HTMLImageElement;
+  /** 作業画像の上に重ねる絵（setOverlay）。key ごとに 1 枚・足した順（DOM の順）に重なる。 */
+  private overlays = new Map<string, HTMLCanvasElement>();
   private tool: ViewerTool | null = null;
   /** 道具がドラッグを受けているポインタ。 */
   private toolPointer: number | null = null;
@@ -190,6 +194,36 @@ export class Viewer {
     else this.sel.removeAttribute('src');
   }
 
+  /**
+   * 作業画像の上に重ねる絵（08 パーツの色分けなど）。元画像と同じ位置・大きさに引き伸ばす（image は縮めた大きさでもよい）。
+   * 拡大・移動に追従し、道具（setTool）・比較の表示と両立する。key ごとに 1 枚。null で外す。
+   */
+  setOverlay(key: string, image: RGBAImage | null): void {
+    let cv = this.overlays.get(key);
+    if (!image || image.width <= 0 || image.height <= 0) {
+      if (cv) { cv.remove(); this.overlays.delete(key); }
+      return;
+    }
+    if (!cv) {
+      cv = document.createElement('canvas');
+      cv.className = 'layer ovl';
+      cv.setAttribute('aria-hidden', 'true');
+      cv.dataset.overlay = key;
+      this.divider.before(cv); // 比較の仕切り・札より下、ベクターの層より上
+      this.overlays.set(key, cv);
+    }
+    cv.width = image.width;
+    cv.height = image.height;
+    cv.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0);
+    this.apply();
+  }
+
+  /** 重ね絵を全部外す（画像を開き直したとき）。 */
+  clearOverlays(): void {
+    for (const cv of this.overlays.values()) cv.remove();
+    this.overlays.clear();
+  }
+
   clearVector(): void {
     this.setHighlight(null);
     this.vectorUrl = this.outlineUrl = '';
@@ -262,6 +296,13 @@ export class Viewer {
       el.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
     }
     this.orig.classList.toggle('pixelated', this.z >= 2);
+    for (const cv of this.overlays.values()) {
+      cv.style.width = `${W}px`;
+      cv.style.height = `${H}px`;
+      cv.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
+      // 重ね絵の 1 画素が画面の 2 px 以上なら、作業画像と同じくにじませない
+      cv.classList.toggle('pixelated', this.w > 0 && (this.z * this.w) / cv.width >= 2);
+    }
     // 「後」側: 熱の図は元画像と同じ画素なので z>=2 から、ラスターの復元結果は元の raster 倍細かいので z>=2*raster から。
     const vecPixel = this.overlay && this.mode === 'outlines' ? this.z >= 2 : this.rasterScale > 0 && this.z >= 2 * this.rasterScale;
     this.vec.classList.toggle('pixelated', vecPixel);

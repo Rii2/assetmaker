@@ -24,6 +24,8 @@ export interface RestoreHost {
 }
 export interface RestoreUI {
   originalChanged(): void;
+  /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。 */
+  settings(): { params: RestoreParams; finish: FinishParams };
   setActive(active: boolean): void;
   applied(): RestoreResult | null;
   /** 左欄「履歴」から。on=true で適用（パネルの「この結果を使う」と同じ）、false で元に戻す。変わらなければ false。 */
@@ -826,6 +828,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   void checkHealth(); // 作られた時に 1 回だけ。下の状態欄のチップはどのワークスペースでも出す
 
   return {
+    settings: () => ({ params: { ...params }, finish: { ...fin } }),
     originalChanged() {
       abort();
       serial++;

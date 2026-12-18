@@ -14,7 +14,10 @@ import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
 import { createRestoreUI } from './restore/restore-ui.ts';
 import type { RestoreResult } from './restore/types.ts';
-import type { CompareView, StageResult } from './shell/stage.ts';
+import type { CompareView, StageApi, StageResult } from './shell/stage.ts';
+import type { CurrentSettings } from './batch/types.ts';
+import { lineOptionsFor } from './cutout/state.ts';
+import { createSvgRunner } from './shell/svg-runner.ts';
 import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
@@ -162,6 +165,7 @@ const pal = createPaletteUI({
   toast: (m) => toast(m),
   onEdits: (trace) => { if (trace) run(false, 150); },
   refresh: () => { if (result) { present(result.vector, result.working); renderStats(); updateLabels(); } },
+  historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch', // 08 パーツ・09 一括は自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
 });
 // PSD のレイヤー欄。開いた PSD は doc worker が持ち、操作のたびに合成画像を返す（layers-ui.ts）。
 const layers = createLayersUI({
@@ -220,7 +224,8 @@ const restoreUI = createRestoreUI({
 shell.onChange((id, prev) => {
   restoreUI.setActive(id === 'restore');
   layersPanel.setActive(id === 'layers');
-  if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers' || id === 'cutout' || prev === 'cutout') { syncViewer(true); renderStats(); }
+  if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers' || id === 'cutout' || prev === 'cutout' || id === 'parts' || prev === 'parts') { syncViewer(true); renderStats(); }
+  else if (id === 'batch' || prev === 'batch') renderStats();
   if (id === 'layers' && layers.active) {
     // PSD があれば左欄の「レイヤー」を開く（閉じていたら）。
     const rail = document.querySelector<HTMLButtonElement>('#rail [data-lp="layers"]');
@@ -314,8 +319,87 @@ async function applyCutout(r: StageResult | null): Promise<void> {
   syncViewer(true);
   renderHistory();
   renderStats();
+  workingChanged();
   run(true);
 }
+
+// ---- 作業画像・重ね絵・SVG・設定の写し（Phase 6・7 の口。型は shell/stage.ts） -------------------
+let workingToken = 0;
+const workingListeners = new Set<() => void>();
+/** 作業画像（source.image）が変わった。token を進めて、onWorkingImageChange の受け手へ知らせる。 */
+function workingChanged(): void {
+  workingToken++;
+  for (const cb of [...workingListeners]) {
+    try { cb(); } catch (e) { console.error(e); }
+  }
+}
+/** 作業画像（切り抜き後 > 復元後 > 元画像。PSD なら合成画像）。source.image がそのまま作業画像。 */
+function getWorkingImage(): { image: RGBAImage; name: string; token: number } | null {
+  return source ? { image: source.image, name: source.name, token: workingToken } : null;
+}
+function onWorkingImageChange(cb: () => void): () => void {
+  workingListeners.add(cb);
+  return () => { workingListeners.delete(cb); };
+}
+/** 作業画像の上に重ねる絵（viewer.setOverlay）。key ごとに 1 枚・null で外す。 */
+function setOverlay(key: string, image: RGBAImage | null): void {
+  viewer.setOverlay(key, image);
+}
+/** 絵を SVG にする専用の worker。編集中のベクター化・最適化・中央の表示・進み具合には触れない。 */
+const svgRunner = createSvgRunner();
+async function vectorizeToSvg(image: RGBAImage, signal?: AbortSignal): Promise<string> {
+  // 今のベクターの設定（paletteEdits は付けない）。AI 拡大は重いので使わず、標準の拡大で走らせる。
+  const opts = { ...settings.opts };
+  const gapFiller = settings.gapFiller;
+  const o = optSettings.on ? { opts: { ...optSettings.opts }, gapFiller } : null;
+  const v = await svgRunner.run({ image, opts, optimize: o }, signal);
+  return toSVG(v, o ? { gapFiller, precision: o.opts.precision } : { gapFiller });
+}
+/** PSD を開いて 06 レイヤーへ移る（ファイルを開いたのと同じ扱い）。開けなかったら Error。 */
+async function openPsdInLayers(bytes: Uint8Array, name: string): Promise<void> {
+  const file = new File([bytes as BlobPart], name || 'parts.psd', { type: 'image/vnd.adobe.photoshop' });
+  await loadFile(file);
+  if (!layers.active || source?.name !== file.name) throw new Error('PSD をレイヤーとして開けませんでした');
+  shell.set('layers');
+}
+/** 一括の「今の設定から作る」用。各画面の今の設定の写し（applied = その画面の結果を作業画像に使っているか）。 */
+function getCurrentSettings(): CurrentSettings {
+  const rs = restoreUI.settings();
+  const cs = cutoutPanel.settings();
+  const cut = appliedCutout?.label;
+  const c = normalizeColorSettings(settings.opts, settings.paletteName);
+  const hex = (x: { r: number; g: number; b: number }) => '#' + [x.r, x.g, x.b].map((n) => n.toString(16).padStart(2, '0')).join('');
+  return {
+    restore: {
+      step: { mode: rs.params.mode, scale: rs.params.scale, denoise: rs.params.denoise, device: rs.params.device === 'browser' ? 'auto' : rs.params.device, finish: { ...rs.finish } },
+      applied: pristine !== null,
+    },
+    cutout: {
+      step: {
+        method: cs.method === 'ai' ? 'ai' : 'border',
+        tolerance: cs.settings.border.tolerance,
+        contiguous: cs.settings.border.contiguous,
+        refine: { ...cs.settings.refine },
+      },
+      applied: cut === '背景なし',
+    },
+    lineart: { step: { options: lineOptionsFor(cs.settings.line) }, applied: cut === '線画' },
+    reduce: {
+      colors: c.colors >= 2 ? c.colors : 32,
+      quantizer: c.quantizer,
+      protect: { ...c.protect },
+      palette: c.fixedPalette ? c.fixedPalette.map(hex) : null,
+      keepEdges: true,
+    },
+    vectorize: structuredClone(settings.opts),
+    optimize: { options: { ...optSettings.opts }, enabled: optSettings.on },
+  };
+}
+/** 第 2 波 b のパネルへ渡す口の束（切り抜きのパネルが host で受け取っているのと同じ関数を、型のとおりに 1 つにまとめた物）。 */
+const stageApi: StageApi = {
+  showCompare, getStageInput, applyCutout,
+  getWorkingImage, onWorkingImageChange, setOverlay, vectorizeToSvg, openPsdInLayers, getCurrentSettings,
+};
 
 // 第 2 波のパネルの置き場。各担当は自分の区画の中にだけ、パネルの生成（createXxxPanel）と
 // shell.onChange での setActive・展開を書く。showCompare・getStageInput・applyCutout・viewer・toast・save は上で使える。
@@ -528,7 +612,7 @@ const vectorTag = (): string => (optSettings.on && result?.opt && result.opt.sig
 function applyVectorView() {
   if (!result) return;
   const ws = shell.current;
-  if (ws === 'restore' || ws === 'layers' || ws === 'cutout') return;
+  if (ws === 'restore' || ws === 'layers' || ws === 'cutout' || ws === 'parts' || ws === 'batch') return;
   const u = shownUrls();
   viewer.setVector(u[0], u[1]);
   $('tag-right').textContent = vectorTag();
@@ -565,6 +649,15 @@ const cutoutPanel = createCutoutPanel({
 shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
 cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
+
+// ==== [P6] パーツ ====
+// （T6-UI: #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
+//  shell.onChange でワークスペースを離れたら setTool(null)・setOverlay を外し、戻ったら出し直す）
+// ==== [P6] パーツ ここまで ====
+
+// ==== [P7] 一括 ====
+// （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
+// ==== [P7] 一括 ここまで ====
 
 let toastTimer = 0;
 function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
@@ -863,15 +956,18 @@ function setSource(s: Source, fromPsd = false) {
   $('btn-new').hidden = false;
   $('file-chip').hidden = false;
   $('file-name').textContent = s.name;
-  $('file-chip').title = s.name;
+  $('file-chip').removeAttribute('title');
+  $('file-chip').dataset.tip = s.name; // 帯が狭いとき名前は省略される。全部は吹き出しで読める
   $('file-meta').textContent = `${s.via} · ${s.image.width}×${s.image.height}`;
   shell.setFile({ name: s.name, meta: $('file-meta').textContent!, url: s.url });
   if (shell.current === 'import') shell.set('vector');
   restoreUI.originalChanged();
+  viewer.clearOverlays(); // 別の画像: 古い重ね絵は外す（受け手は onWorkingImageChange で出し直す）
   syncViewer(false);
   renderHistory();
   renderStats();
   if (s.originalSize) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
+  workingChanged();
   run(true);
 }
 
@@ -916,6 +1012,7 @@ async function applyLayerComposite(img: RGBAImage) {
   updateFileInfo();
   renderHistory();
   renderStats();
+  workingChanged();
   run(false, 120);
 }
 
@@ -960,6 +1057,7 @@ async function applyRestore(r: RestoreResult | null) {
   syncViewer(true);
   renderHistory();
   renderStats();
+  workingChanged();
   run(true);
 }
 
@@ -983,7 +1081,8 @@ function syncViewer(keepView: boolean) {
   const restoreWs = shell.current === 'restore';
   const layersWs = shell.current === 'layers';
   const cutoutWs = shell.current === 'cutout';
-  const cmpWs = layersWs || cutoutWs; // 比較（showCompare）を出せるワークスペース
+  const partsWs = shell.current === 'parts'; // 作業画像だけを出す（比較の切替は出さない。重ね絵は setOverlay）
+  const cmpWs = layersWs || cutoutWs || partsWs; // 比較（showCompare）を出せるワークスペース（parts は出さない）
   viewer.clickEnabled = !restoreWs && !cmpWs;
   const kind = restoreWs ? 'restore' : layersWs ? 'layers' : cutoutWs ? 'cutout' : 'vector';
   const cp = cmpWs ? (compares.get(shell.current) ?? null) : null;
@@ -1000,7 +1099,7 @@ function syncViewer(keepView: boolean) {
   if (cmpWs) {
     const cur = $('view-mode').querySelector<HTMLButtonElement>('[aria-checked="true"]')?.dataset.value;
     if (!cp || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); }
-    const base = layersWs ? originalBase() : (preCutout ?? source);
+    const base = layersWs ? originalBase() : partsWs ? source : (preCutout ?? source);
     viewer.setOriginal(cp ? cp.before : base.url, cp ? cp.w : base.image.width, cp ? cp.h : base.image.height, keepView);
     $('tag-left').textContent = cp ? cp.tagLeft : layersWs ? '加工前' : '元画像';
     $('tag-right').textContent = cp ? cp.tagRight : layersWs ? '加工後' : '結果';
@@ -1070,7 +1169,7 @@ function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
   syncVecopt();
-  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
+  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout' && shell.current !== 'parts' && shell.current !== 'batch') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
@@ -1097,19 +1196,22 @@ $('btn-sample').addEventListener('click', async (e) => {
 const overlay = $('drop-overlay');
 let dragDepth = 0;
 const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
-window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; overlay.classList.add('show'); } });
+const inBatch = () => shell.current === 'batch' && app.dataset.state !== 'empty';
+window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch()) { dragDepth++; overlay.classList.add('show'); } });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.classList.remove('show'); } });
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   overlay.classList.remove('show');
+  if (inBatch()) return; // 09 一括の一覧が自分で受ける（開いている絵は替えない）
   const f = e.dataTransfer?.files?.[0];
   if (f) loadFile(f);
 });
 
 // Paste from clipboard.
 window.addEventListener('paste', (e) => {
+  if (inBatch()) return;
   const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file');
   const f = item?.getAsFile();
   if (f) { e.preventDefault(); loadFile(f); }
@@ -1135,7 +1237,7 @@ function getWorker(): Worker {
  */
 function deferRun(): boolean {
   const ws = shell.current;
-  return ws === 'restore' || ws === 'cutout' || (ws === 'layers' && result !== null);
+  return ws === 'restore' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || (ws === 'layers' && result !== null);
 }
 
 function run(immediate = false, delay = 280) {
@@ -1270,6 +1372,11 @@ function renderStats() {
     if (layers.processedCount > 0) parts.push(`<span>加工 <b>${n(layers.processedCount)}</b> 枚</span>`);
     const c = layers.size ?? s;
     parts.push(`<span><b>${c.width}×${c.height}</b></span>`);
+    el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
+    return;
+  }
+  if (shell.current === 'parts' || shell.current === 'batch') {
+    parts.push(`<span>作業画像 <b>${s.width}×${s.height}</b></span>`);
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
   }
@@ -1678,7 +1785,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
   if (typing || mod || e.altKey || !source) return;
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines'];
-  if ((shell.current === 'layers' || shell.current === 'cutout') && e.key >= '1' && e.key <= '4' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
+  if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '4' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
   if (e.key >= '1' && e.key <= '4') {
     const m = modes[Number(e.key) - 1];
     setRadio('view-mode', m);
@@ -1699,5 +1806,5 @@ viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
 
 // 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
 if (new URLSearchParams(location.search).get('e2e') === '1') {
-  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer };
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi };
 }

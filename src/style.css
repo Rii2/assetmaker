@@ -218,6 +218,9 @@ kbd {
 .ws-tabs.scrolls { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .ws-tabs.scrolls::-webkit-scrollbar { display: none; }
 .ws-tabs.scrolls [data-tip]::after { display: none; }
+/* 最後のタブの吹き出しは右端をそろえる（中央寄せだと帯の右へはみ出して、タブの列の scrollWidth が実寸より大きくなる） */
+.ws-tabs button:last-of-type[data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.ws-tabs button:last-of-type[data-tip]:hover::after, .ws-tabs button:last-of-type[data-tip]:focus-visible::after { transform: none; }
 .ws-tabs button {
   position: relative; flex: none;
   display: inline-flex; align-items: center; gap: 6px;
@@ -226,6 +229,9 @@ kbd {
   color: var(--text-2); white-space: nowrap;
   transition: background-color .12s, color .12s;
 }
+/* 08・09 は「作業画像 → ベクター → 書き出し」の本線から外れた出口。07 との間に細い区切り */
+.ws-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--border-strong); }
+@media (min-width: 761px) { .ws-tabs { flex: none; } } /* タブは縮めない（足りないときはファイルの札が先に縮む） */
 .ws-num { font: 500 10.5px/1 var(--font-mono); color: var(--muted); }
 .ws-name { font-size: 13px; font-weight: 600; }
 .ws-tabs button:hover:not([aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
@@ -234,7 +240,7 @@ kbd {
 .ws-tabs button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .ws-dot { position: absolute; top: 5px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .file-chip {
-  display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 240px;
+  display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 240px; flex: 0 1 auto;
   padding: 4px 12px 4px 10px; border-radius: 999px;
   background: var(--surface-2); border: 1px solid var(--border);
   font-size: 12.5px;
@@ -243,6 +249,10 @@ kbd {
 .file-chip .muted { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.topbar-actions > :not(.file-chip) { flex: none; }
+.file-chip svg { flex: none; }
+.file-chip[data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.file-chip[data-tip]:hover::after { transform: none; }
 .about { position: relative; }
 .about-pop {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 45; width: 292px;
@@ -510,7 +520,9 @@ kbd {
 .app[data-ws="vector"] .ws-panel:not([data-ws-panel="vector"]),
 .app[data-ws="color"] .ws-panel:not([data-ws-panel="color"]),
 .app[data-ws="layers"] .ws-panel:not([data-ws-panel="layers"]),
-.app[data-ws="export"] .ws-panel:not([data-ws-panel="export"]) { display: none; }
+.app[data-ws="export"] .ws-panel:not([data-ws-panel="export"]),
+.app[data-ws="parts"] .ws-panel:not([data-ws-panel="parts"]),
+.app[data-ws="batch"] .ws-panel:not([data-ws-panel="batch"]) { display: none; }
 .app:not([data-ws="vector"]):not([data-ws="color"]) #btn-reset { display: none; }
 .ws-panel .btn-block { width: 100%; flex: none; }
 .ws-panel .export-actions .btn-block { width: auto; flex: 1; }
@@ -525,6 +537,8 @@ kbd {
 /* 切り抜きの欄: 中身（第 2 波）が入ったら消す。PSD でも出す */
 .app[data-psd="1"] [data-ws-panel="cutout"] .ws-empty { display: block; }
 #cutout-panel:not(:empty) + .ws-empty { display: none !important; }
+.app[data-psd="1"] [data-ws-panel="parts"] .ws-empty { display: block; }
+#parts-panel:not(:empty) + .ws-empty { display: none !important; }
 /* ベクターの欄の最後の置き場が空のあいだ、直前の区画の下線を出さない */
 .section:has(+ #vecopt-panel:empty) { border-bottom: 0; }
 .ws-panel[data-ws-panel="vector"] .presets { margin-top: 0; }
@@ -687,6 +701,12 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 /* selected-colour outline laid over the vector (inside .clip, so it follows the compare split) */
 .viewport .layer.sel, .viewport[data-bg] .layer.sel { background: none; box-shadow: none; }
 .layer.sel:not([src]) { display: none; }
+/* 08 パーツなどの重ね絵（viewer.setOverlay）: 下地・影は作業画像だけに付ける */
+.viewport .layer.ovl, .viewport[data-bg] .layer.ovl { background: none; box-shadow: none; }
+/* 09 一括を見ている間は、中央のビューアと浮かぶ操作を隠して #batch-stage に差し替える（ビューアの拡大率・位置は残る） */
+.batch-stage { position: absolute; inset: 0; overflow: auto; background: var(--stage); }
+.batch-stage[hidden] { display: none; }
+.app[data-ws="batch"] .workspace > :not(.batch-stage) { display: none; }
 
 /* export footer */
 .export { padding: 4px 0 0; }
@@ -782,9 +802,12 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
   #view-mode button span { display: none; }
   #view-mode button { flex: none; width: 34px; padding: 0; }
 }
-@media (max-width: 1100px) {
-  .ws-num { display: none; }
+/* 上の帯の縮め方（契約 p67 §6-2）: ①ファイルの札が先に縮む（名前を省略 → 1280 未満で大きさの行を隠す → 1100 未満でアイコンだけ）②1440 未満でタブの番号を隠す ③1100 未満でタブの左右の余白を 8px に */
+@media (max-width: 1439px) { .ws-num { display: none; } }
+@media (max-width: 1279px) { .file-chip .muted { display: none; } .file-chip { padding-right: 10px; } }
+@media (max-width: 1099px) {
   .ws-tabs button { padding: 0 8px; }
+  .file-chip .file-name { display: none; }
 }
 @media (max-width: 760px) {
   body { overflow: auto; height: auto; min-height: 100%; }
