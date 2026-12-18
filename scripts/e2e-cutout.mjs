@@ -764,13 +764,13 @@ async function main() {
       check('「濃さ」の自動を切っても「太さ」の自動の値は変わらない', wNow === widthOut, `${wNow} vs ${widthOut}`);
       check('自動を切っただけでは結果の割合が変わらない', covOf(await noteText()) === cov0, `${covOf(await noteText())} vs ${cov0}`);
     }
-    await setRange('l-light', 10); h = await changed(h);
+    await setRange('l-light', 20); h = await changed(h);
     const covLow = covOf(await noteText()), lowL = await lowNow();
-    check('濃さ 10 で割合が 5% 未満 → 「?」が出る', covLow < 5 && lowL.shown && /線の濃さ.*両方/.test(lowL.text), `${covLow}% ${JSON.stringify(lowL)}`);
+    check('濃さ 20 で割合が 5% 未満 → 「?」が出る', covLow < 5 && lowL.shown && /線の濃さ.*両方/.test(lowL.text), `${covLow}% ${JSON.stringify(lowL)}`);
     await setRange('l-light', 24); h = await changed(h);
     const covHi = covOf(await noteText()), hiL = await lowNow();
     check('濃さ 24 で割合が 5% 以上 → 「?」は出ない', covHi >= 5 && !hiL.shown, `${covHi}% ${JSON.stringify(hiL)}`);
-    check('線の濃さを動かすと結果が変わる（10 → 24 で割合が変わった）', covLow !== covHi);
+    check('線の濃さを上げると線が増える（20 → 24 で割合が増えた）', covLow < covHi, `${covLow}% → ${covHi}%`);
     await setRange('l-width', 3); h = await changed(h);
     await setRange('l-thick', 2); h = await changed(h);
     const thick = await stat('img-vec');
