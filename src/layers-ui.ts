@@ -42,7 +42,12 @@ export interface UpscaleOut {
 
 export type LayersEvent = 'open' | 'close' | 'select' | 'state';
 
-export interface LayerTarget { key: LayerKey; name: string }
+export interface LayerTarget {
+  key: LayerKey;
+  name: string;
+  /** 自分か親が非表示（合成画像には出ていない）。 */
+  hidden: boolean;
+}
 
 /** 今の選択（グループは中身に開いた後の数）。 */
 export interface SelectionInfo {
@@ -249,6 +254,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
   const pending = new Map<string, Pending>();
   let timer = 0;
   let seq = 0; // 最後に送った合成の依頼番号。これ以外の返信の合成は捨てる
+  let compositeStale = false; // 見た目に効く依頼を送ったが、その合成をまだ中央へ渡していない（名前だけの依頼が追い越しても最新の合成を渡す）
   const listeners = new Set<(ev: LayersEvent) => void>();
   const emit = (ev: LayersEvent) => { for (const cb of [...listeners]) cb(ev); };
 
@@ -299,11 +305,12 @@ export function createLayersUI(host: LayersHost): LayersUI {
     if (!mine) return;
     const my = ++seq;
     const serial = docSerial;
+    if (withComposite) compositeStale = true;
     try {
       const r = await mine.start<Reply>(req).promise;
       if (serial !== docSerial || mine !== rpc) return;
       applyDelta(r, my === seq);
-      if (withComposite && my === seq) applyComposite(r);
+      if (my === seq && (withComposite || compositeStale)) { compositeStale = false; applyComposite(r); }
     } catch (e) {
       if (serial !== docSerial) return;
       host.toast(`レイヤーの反映に失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 6000);
@@ -341,7 +348,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
       rows: live.length,
       layers: layers.length,
       processable: targets.length,
-      targets: targets.map((i) => ({ key: rows[i].key, name: rows[i].name })),
+      targets: targets.map((i) => ({ key: rows[i].key, name: rows[i].name, hidden: rows[i].hidden || ancestorHidden(rows[i]) })),
       keys: layers.map((i) => rows[i].key),
       single: live.length === 1 && !rows[live[0]].isGroup ? rows[live[0]].name : null,
     };
@@ -726,8 +733,11 @@ export function createLayersUI(host: LayersHost): LayersUI {
         rpc = next;
         docSerial++;
         seq++;
+        compositeStale = false;
         busy = false;
         listEl.inert = false;
+        root.classList.remove('is-busy');
+        listEl.removeAttribute('aria-busy');
         fileBase = fileName.replace(/\.[^.]+$/, '') || 'image';
         canvas = { width: r.width || r.composite.width, height: r.height || r.composite.height };
         build(r.layers);
@@ -749,12 +759,15 @@ export function createLayersUI(host: LayersHost): LayersUI {
       rpc = null;
       docSerial++;
       seq++;
+      compositeStale = false;
       rows = [];
       byKey.clear();
       sel = { sel: [], anchor: -1 };
       cursor = -1;
       busy = false;
       listEl.inert = false;
+      root.classList.remove('is-busy');
+      listEl.removeAttribute('aria-busy');
       canvas = null;
       fileBase = '';
       listEl.replaceChildren();
@@ -781,6 +794,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
       busy = on;
       listEl.inert = on;
       root.classList.toggle('is-busy', on);
+      listEl.setAttribute('aria-busy', String(on));
       if (on) renaming?.finish(true);
     },
     async process(op, keys, o = {}) {
@@ -792,6 +806,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
       if (serial !== docSerial) throw stale();
       // 成功: 行を更新 → 合成を反映 → 履歴に 1 つ積む（1 回の適用 = 履歴 1 つ）。
       seq++;
+      compositeStale = false;
       applyDelta(r, true);
       applyComposite(r);
       host.commit();

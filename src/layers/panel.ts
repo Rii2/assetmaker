@@ -309,7 +309,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (first) {
       el.tName.textContent = first.name || '(名前なし)';
       el.tName.title = first.name;
-      el.tSuffix.textContent = isAi() ? (pv.shown || pv.running ? ' で確認中' : ' で試せます') : (pvOn ? ' で確認中' : ' で確認できます');
+      el.tSuffix.textContent = (isAi() ? (pv.shown || pv.running ? ' で確認中' : ' で試せます') : (pvOn ? ' で確認中' : ' で確認できます')) + (first.hidden ? '（非表示なので単体で表示）' : '');
     }
     // 一言
     const text = pv.error || (pv.skipped ? `このレイヤーには掛けられません（${pv.skipped}）` : pv.note);
@@ -379,6 +379,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     // 実行
     el.dock.hidden = !op;
     el.ctl.inert = busy;
+    el.ctl.setAttribute('aria-busy', String(busy));
     el.ctl.classList.toggle('is-busy', busy);
     el.progWrap.hidden = !busy;
     if (busy) {
@@ -422,7 +423,8 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     pv.error = '';
     render();
     try {
-      const r = await layers.preview(first.key, buildOp(), solo ? 'solo' : 'composite', { signal: ctl.signal, ai: isAi() });
+      // 非表示のレイヤーは合成画像に出ていないので、そのまま比べても変わって見えない。単体で出す。
+      const r = await layers.preview(first.key, buildOp(), solo || first.hidden ? 'solo' : 'composite', { signal: ctl.signal, ai: isAi() });
       if (my !== pv.token || epoch !== docEpoch) return;
       pv.running = false;
       pv.note = r.note ?? '';
@@ -658,7 +660,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     }
     if (ev === 'select') { touch(true); return; }
     // 'state': 加工の状態が外から変わった（Ctrl+Z など）ら結果の札は古い。自分の適用の直後は残す。
-    if (result && layers.revSignature() !== sigAfter) result = null;
+    if (result && layers.revSignature() !== sigAfter) { result = null; suppress = false; }
     if (!busy && op && !isAi() && !suppress) touch(); else render();
   });
 

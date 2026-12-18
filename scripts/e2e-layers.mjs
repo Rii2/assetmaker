@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-layers.mjs --url http://127.0.0.1:5192/ --ai-url http://127.0.0.1:5183 --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜n・z を流す（AI サーバが動いていること）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に対して、
+// 通常は a〜r・z を流す（AI サーバが動いていること）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に対して、
 // AI 以外が動き AI の札が選べないことを見る（--ai-url は誰もいない所へ向ける）。
 // 素材: tests/fixtures/layers/painted.psd（640×640）と lea-layers.psd（1300×1300・26 枚）。
 import { spawn, spawnSync } from 'node:child_process';
@@ -788,6 +788,65 @@ async function main() {
       console.log(`      [shot] ${p}`);
     }
     await setSize(1280, 800, false);
+  });
+
+  await step('r', '意地悪な操作: 実行中に別の PSD／返信が遅いときの目→名前／非表示のレイヤーのプレビュー／加工のあとの Ctrl+Z', async () => {
+    const busyCls = () => ev(`({ cls: document.getElementById('layers').className, aria: document.querySelector('.ly-list').getAttribute('aria-busy'), inert: document.querySelector('.ly-list').inert })`);
+    // 1) 適用の実行中に別の PSD を開く → 一覧が薄いまま・触れないままにならない
+    await openFile(opt.lea);
+    await toLayers();
+    await click('#layers-panel [data-act="all"]');
+    await opClick('reduce');
+    await sleep(300);
+    await click('#layers-panel [data-r="go"]');
+    await waitFor(`document.querySelector('#layers-panel [data-r="go"]').textContent === '中止'`, 5000, '実行中');
+    const b = await busyCls();
+    check('実行中: 一覧に aria-busy・触れない', b.aria === 'true' && b.inert && /is-busy/.test(b.cls), JSON.stringify(b));
+    check('実行中: 設定欄にも aria-busy', (await ev(`document.querySelector('#layers-panel [data-r="ctl"]').getAttribute('aria-busy')`)) === 'true');
+    await setFile('#file-input', opt.psd);
+    await waitFor(`document.getElementById('file-name').textContent.includes('painted')`, 60000, '開き直し');
+    await sleep(1200);
+    const a = await busyCls();
+    check('別の PSD を開いたあと: is-busy・aria-busy・inert が残らない', !/is-busy/.test(a.cls) && a.aria === null && !a.inert, JSON.stringify(a));
+    check('別の PSD を開いたあと: 実行ボタンが「中止」のまま残らない', (await text('#layers-panel [data-r="go"]')) !== '中止');
+
+    // 2) 目を消したあと、返信が遅れている間に名前を変える → 中央の合成に目の変更が出る
+    await open({ 'assetmaker.ws': 'layers' });
+    await ev(`window.__delayN = 0; Object.defineProperty(Worker.prototype, 'onmessage', { configurable: true, set(fn) { this.addEventListener('message', (e) => { if (e.data && e.data.op === 'set' && window.__delayN > 0) { window.__delayN--; setTimeout(() => fn.call(this, e), 700); } else fn.call(this, e); }); }, get() { return null; } }); true`);
+    await setFile('#file-input', opt.psd);
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded' && document.querySelectorAll('.ly-row').length > 3`, 90000, 'PSD の読み込み');
+    await sleep(1500);
+    const h0 = await hash('img-orig');
+    await ev(`window.__delayN = 1; true`);
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '背景'); r.querySelector('.ly-eye').click(); return true; })()`);
+    await sleep(250);
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '光'); r.querySelector('.ly-name').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); const i = document.querySelector('.ly-rename'); i.value = '光2'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await waitFor(`document.querySelector('.ly-list').textContent.includes('光2')`, 5000, '名前の反映');
+    await sleep(3500);
+    check('目→名前（返信が遅い）でも、中央の合成に目の変更が出る', (await hash('img-orig')) !== h0);
+
+    // 3) 非表示のレイヤーのプレビューは単体で出す（合成画像には出ていないので、そのままでは変わって見えない）
+    await openFile(opt.psd);
+    await toLayers();
+    await clickRow('ノイズ（JPEG 風）');
+    await click('.ly-row.is-selected .ly-eye');
+    await sleep(1500);
+    await opClick('reduce');
+    await waitPreview();
+    check('非表示のレイヤー: 対象の行に「単体で表示」の注記', /非表示なので単体で表示/.test((await text('#layers-panel [data-r="target"]')) ?? ''), await text('#layers-panel [data-r="target"]'));
+    check('非表示のレイヤー: 加工前と加工後が違って見える', (await hash('img-orig')) !== (await hash('img-vec')));
+    await shot('r-hidden-preview');
+    await click('.ly-row.is-selected .ly-eye'); // 表示へ戻す
+    await waitFor(`!/非表示なので単体で表示/.test(document.querySelector('#layers-panel [data-r="target"]').textContent)`, 10000, '表示に戻すと注記が消える');
+
+    // 4) 適用のあとの Ctrl+Z → 加工を選んだままなら、プレビューが戻る
+    await waitPreview();
+    await applyNow();
+    check('適用でプレビューが消える', await ev(`document.getElementById('view-mode').parentElement.hidden`));
+    await focusList();
+    await press('KeyZ', { ctrl: true });
+    await waitFor(`!document.getElementById('view-mode').parentElement.hidden`, 20000, 'Ctrl+Z でプレビューが戻る');
+    check('Ctrl+Z のあと: 結果の札が消えてプレビューが戻る', !(await cardShown()) && (await pvShown()));
   });
 
   console.log('\n==== 結果 ====');
