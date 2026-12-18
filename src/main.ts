@@ -657,6 +657,17 @@ cutoutPanel.setActive(shell.current === 'cutout');
 
 // ==== [P7] 一括 ====
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
+import { createBatchPanel } from './batch/panel.ts';
+const batchPanel = createBatchPanel({
+  root: $('batch-panel'),
+  stage: $('batch-stage'),
+  shell,
+  getCurrentSettings: () => stageApi.getCurrentSettings(),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+});
+shell.onChange((id) => batchPanel.setActive(id === 'batch'));
+batchPanel.setActive(shell.current === 'batch');
 // ==== [P7] 一括 ここまで ====
 
 let toastTimer = 0;
