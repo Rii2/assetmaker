@@ -156,12 +156,15 @@ class JobManager:
         self.queue: deque[Job] = deque()
         self.running: Job | None = None
         self._stop = False
+        self._install_threads: dict[str, threading.Thread] = {}
         self._thread: threading.Thread | None = None
         cfg.work_path.mkdir(parents=True, exist_ok=True)
 
     # ---- 起動と終了 --------------------------------------------------------------
     def start(self) -> None:
         self.sweep_work_dir()
+        for spec in self.store.registry.values():       # 落ちたときに残った古い .part
+            self.store.sweep_parts(spec)
         self._thread = threading.Thread(target=self._loop, name="assetmaker-worker", daemon=True)
         self._thread.start()
 
@@ -250,6 +253,10 @@ class JobManager:
                     if j.plan.model == spec.id:
                         return j
                     raise ApiError(409, "install_busy", "別のモデルを入れている最中です。終わってからもう一度")
+            # 中止した古いスレッドが本当に終わるまでは、新しい取り込みを始めない（job の state ではなくスレッドの生死）
+            self._install_threads = {k: t for k, t in self._install_threads.items() if t.is_alive()}
+            if self._install_threads:
+                raise ApiError(409, "install_busy", "前の取り込みを止めている最中です。少し待ってからもう一度")
             job_id = uuid.uuid4().hex
             d = self.cfg.work_path / job_id
             try:
@@ -260,7 +267,9 @@ class JobManager:
                       device="cpu", text=f"0 / {spec.bytes // 1_000_000} MB")
             self.jobs[job_id] = job
             self._bump(job)
-        threading.Thread(target=self._run_install, args=(job, spec), name="assetmaker-install", daemon=True).start()
+            th = threading.Thread(target=self._run_install, args=(job, spec), name="assetmaker-install", daemon=True)
+            self._install_threads[job_id] = th
+            th.start()
         return job
 
     def cancel(self, job_id: str) -> None:
@@ -506,7 +515,8 @@ class JobManager:
                     self._bump(job)
 
         try:
-            finished = self.store.install(spec, job.cancel.is_set, prog)
+            self.store.sweep_parts(spec)      # 古いスレッドは居ない（submit_install が確かめた）
+            finished = self.store.install(spec, job.cancel.is_set, prog, tag=job.id[:12])
         except ApiError as e:
             self._fail(job, e.code, e.message)
             return

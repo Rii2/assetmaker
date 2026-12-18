@@ -339,7 +339,13 @@ def test_install_cancel_removes_part(tmp_path):
         assert not any((e.dir / n).exists() for n in BLOBS)
         # 中止のあと、もう一度入れられる
         e.fetcher.kw["gate"] = None
-        assert e.finish(e.install())["state"] == "done"
+        for _ in range(100):                                                         # 古いスレッドが終わるまでは 409
+            r = e.client.post("/api/models/sam2.1-hiera-small/install")
+            if r.status_code == 202:
+                break
+            assert r.status_code == 409 and r.json()["error"]["code"] == "install_busy"
+            time.sleep(0.05)
+        assert e.finish(r.json()["job_id"])["state"] == "done"
 
 
 # ---- 本物の取得の関数（urllib）を 127.0.0.1 の偽サーバで ----------------------------------------
@@ -423,3 +429,65 @@ def test_install_end_to_end_with_urllib_against_local_server(tmp_path, server):
         j = e2.finish(e2.install(spec.id))
         assert j["state"] == "error" and j["error"]["code"] == "download_failed"
         assert not any(e2.dir.glob("*"))
+
+
+# ---- レビュー指摘の追加分 ------------------------------------------------------------------
+def test_policy_review_cases():
+    p = FetchPolicy()
+    for bad in ("https://evilhf.co/a", "https://hf.co.evil.com/a", "https://evil.com\\.hf.co/a", "https://huggingface.co./a",
+                "https://evil.com\\huggingface.co/a", "https://hf.co./a"):
+        with pytest.raises(ApiError):
+            p.check(bad)
+    for ok in ("https://cdn-lfs.hf.co/a", "https://CDN-LFS.HF.CO/a", "https://HUGGINGFACE.CO/a"):
+        assert p.check(ok) == ok
+    assert not p.host_ok("evil.com\\.hf.co")
+
+
+def test_install_part_names_carry_job_id(tmp_path):
+    gate = threading.Event()
+    e = Env(tmp_path, FakeFetcher(chunk=100, gate=gate))
+    with e.client:
+        jid = e.install()
+        time.sleep(0.3)
+        parts = [p.name for p in e.dir.glob("*.part")]
+        gate.set()
+        e.finish(jid)
+        assert parts and all(jid[:12] in n and n.startswith("vision_encoder.onnx.") for n in parts)
+        assert not list(e.dir.glob("*.part"))
+
+
+def test_reinstall_after_cancel_waits_for_old_thread(tmp_path):
+    gate = threading.Event()
+    e = Env(tmp_path, FakeFetcher(chunk=100, gate=gate))
+    with e.client:
+        jid = e.install()
+        time.sleep(0.3)
+        e.client.delete(f"/api/jobs/{jid}")
+        r = e.client.post("/api/models/sam2.1-hiera-small/install")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "install_busy"        # 古いスレッドが生きている
+        gate.set()
+        for _ in range(200):
+            r = e.client.post("/api/models/sam2.1-hiera-small/install")
+            if r.status_code == 202:
+                break
+            time.sleep(0.05)
+        assert r.status_code == 202
+        assert e.finish(r.json()["job_id"])["state"] == "done"
+        assert not list(e.dir.glob("*.part"))
+        assert all((e.dir / n).read_bytes() == b for n, b in BLOBS.items())
+
+
+def test_stale_parts_are_swept_at_startup_and_install(tmp_path):
+    e = Env(tmp_path)
+    d = e.dir
+    d.mkdir(parents=True)
+    stale = [d / "vision_encoder.onnx.part", d / "vision_encoder.onnx_data.deadbeef.part"]
+    keep = [d / "other.part", d / "notes.txt"]
+    for p in stale + keep:
+        p.write_bytes(b"x")
+    with e.client:                                                       # 起動で掃除
+        assert not any(p.exists() for p in stale) and all(p.exists() for p in keep)
+        (d / "prompt_encoder_mask_decoder.onnx.old.part").write_bytes(b"x")
+        assert e.finish(e.install())["state"] == "done"                  # 取り込みの開始でも掃除
+        assert not list(d.glob("*.part")) or [p.name for p in d.glob("*.part")] == ["other.part"]
+        assert all(p.exists() for p in keep)

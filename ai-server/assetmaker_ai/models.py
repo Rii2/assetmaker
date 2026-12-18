@@ -26,6 +26,9 @@ from .errors import ApiError
 ALLOWED_HOSTS = ("huggingface.co", "*.huggingface.co", "*.hf.co")
 CHUNK = 1 << 20
 DISK_MARGIN = 64 * 1024 * 1024          # 空きは「これから取る分 + 64MB」以上あること
+CHUNK_READ = 64 * 1024                   # 1 回に読む大きさ（遅い回線でも中止が早く効く）
+PROGRESS_STEP = 1 << 20                  # 進み具合の通知の間引き
+_HOST_OK = re.compile(r"^[a-z0-9.-]+$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -99,6 +102,8 @@ class FetchPolicy:
 
     def host_ok(self, host: str) -> bool:
         host = host.lower()
+        if not _HOST_OK.match(host):
+            return False
         for h in self.hosts:
             if h.startswith("*."):
                 if host.endswith(h[1:]) and len(host) > len(h) - 1:
@@ -119,7 +124,7 @@ class FetchPolicy:
             raise download_failed("取得先の URL が正しくありません")
         if self.https_only and port not in (None, 443):
             raise download_failed("取得先のポートが許されていません")
-        if not parts.hostname or not self.host_ok(parts.hostname):
+        if not parts.hostname or not _HOST_OK.match(parts.hostname.lower()) or not self.host_ok(parts.hostname):
             raise download_failed(f"許されていない取得先です（{parts.hostname}）")
         return url
 
@@ -206,8 +211,23 @@ class ModelStore:
                 h.update(chunk)
         return h.hexdigest() == f.sha256
 
+    def sweep_parts(self, spec: ModelSpec) -> int:
+        """置き場に残った古い .part を消す（モデルのフォルダの直下で、登録簿のファイル名で始まり .part で終わる物だけ）。"""
+        d = self.model_dir(spec)
+        n = 0
+        if not d.is_dir():
+            return 0
+        for p in d.iterdir():
+            if p.is_file() and p.name.endswith(".part") and any(p.name.startswith(f.name) for f in spec.files):
+                try:
+                    p.unlink()
+                    n += 1
+                except OSError:
+                    pass
+        return n
+
     def install(self, spec: ModelSpec, cancelled: Callable[[], bool],
-                progress: Callable[[int, int], None]) -> bool:
+                progress: Callable[[int, int], None], tag: str = "") -> bool:
         """全ファイルをそろえる。中止されたら False。失敗は ApiError（download_failed / checksum_mismatch / disk_full）。"""
         total = spec.bytes
         d = self.model_dir(spec)
@@ -235,16 +255,16 @@ class ModelStore:
         if free < need:
             raise ApiError(507, "disk_full", f"空きが足りません（あと {need // 1_000_000} MB 必要です）")
         for f in todo:
-            if not self._download(spec, f, done, total, cancelled, progress):
+            if not self._download(spec, f, done, total, cancelled, progress, tag):
                 return False
             done += f.bytes
             progress(done, total)
         return True
 
     def _download(self, spec: ModelSpec, f: ModelFile, base: int, total: int,
-                  cancelled: Callable[[], bool], progress: Callable[[int, int], None]) -> bool:
+                  cancelled: Callable[[], bool], progress: Callable[[int, int], None], tag: str = "") -> bool:
         dest = self.file_path(spec, f)
-        part = dest.with_name(dest.name + ".part")
+        part = dest.with_name(f"{dest.name}.{tag}.part" if tag else dest.name + ".part")   # job ごとの名前（古いスレッドと衝突しない）
         self.policy.check(f.url)
         ok = False
         resp = None
@@ -256,11 +276,12 @@ class ModelStore:
                     raise download_failed("取得先のファイルが想定より大きいので止めました")
                 h = hashlib.sha256()
                 got = 0
+                last = 0
                 with part.open("wb") as out:
                     while True:
                         if cancelled():
                             return False
-                        chunk = resp.read(CHUNK)
+                        chunk = resp.read(CHUNK_READ)
                         if not chunk:
                             break
                         got += len(chunk)
@@ -268,7 +289,9 @@ class ModelStore:
                             raise download_failed("想定より大きく届いたので止めました")
                         h.update(chunk)
                         out.write(chunk)
-                        progress(base + got, total)
+                        if got - last >= PROGRESS_STEP:
+                            last = got
+                            progress(base + got, total)
             except ApiError:
                 raise
             except OSError as e:           # URLError・タイムアウト・接続切れ・書き込み失敗を含む

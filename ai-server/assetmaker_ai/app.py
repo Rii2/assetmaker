@@ -86,9 +86,15 @@ def parse_params(raw: str) -> dict:
 
 
 def _num(v) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise bad_params("座標は数で指定してください")
-    return float(v)
+    try:
+        f = float(v)                      # 巨大な整数は OverflowError
+    except OverflowError:
+        raise bad_params("座標が大きすぎます") from None
+    if not math.isfinite(f):
+        raise bad_params("座標は数で指定してください")
+    return f
 
 
 def parse_prompt(body: dict, w: int, h: int) -> tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]:
@@ -231,10 +237,8 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
         pts, box = parse_prompt(body, entry.width, entry.height)
         if not pts and box is None:
             raise bad_params("点か箱が必要です")
-        mask, info = await run_in_threadpool(segment.predict, sid, pts, box)
-        buf = io.BytesIO()
-        mask.save(buf, format="PNG", compress_level=1)
-        return Response(buf.getvalue(), media_type="image/png",
+        data, info = await run_in_threadpool(segment.predict, sid, pts, box, True)
+        return Response(data, media_type="image/png",
                         headers={"Cache-Control": "no-store", "X-Assetmaker-Info": json.dumps(info)})
 
     @app.post("/api/segment/auto", status_code=202)

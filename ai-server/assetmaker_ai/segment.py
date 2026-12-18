@@ -192,6 +192,7 @@ class SegmentRunner:
         self.clock = clock
         self.max_sessions, self.ttl = max_sessions, ttl
         self._lock = threading.Lock()
+        self._predict_gate = threading.Lock()      # predict は全体（拡大・PNG 前まで）を同時に 1 本。待つ側は順番待ち
         self._sessions: OrderedDict[str, Entry] = OrderedDict()
         self._loaded: dict[str, Loaded] = {}
         self.load_ms: float | None = None
@@ -346,16 +347,23 @@ class SegmentRunner:
         return int(np.argmax(iou)) if (n_points == 1 and not has_box) else 0
 
     def predict(self, session_id: str, points: list[tuple[float, float, int]],
-                box: tuple[float, float, float, float] | None) -> tuple[Image.Image, dict]:
-        """元画像と同じ大きさの 'L'（255 = 選んだ所）と info。"""
+                box: tuple[float, float, float, float] | None, png: bool = False) -> tuple[Image.Image | bytes, dict]:
+        """元画像と同じ大きさの 'L'（255 = 選んだ所）と info。png=True なら PNG のバイト列（保存まで同じ 1 本の中で行う）。"""
         t0 = time.monotonic()
         self.require()
         e = self.get_entry(session_id)
         if not points and box is None:
             raise bad_params("点か箱が必要です")
-        logits, iou = self._decode(e, points, box)
-        i = self.choose(len(points), box is not None, iou)
-        mask = self._to_mask(logits[i], e)
+        with self._predict_gate:
+            logits, iou = self._decode(e, points, box)
+            i = self.choose(len(points), box is not None, iou)
+            mask = self._to_mask(logits[i], e)
+            if png:
+                import io
+                buf = io.BytesIO()
+                mask.save(buf, format="PNG", compress_level=1)
+                mask = buf.getvalue()
+                del buf
         info = {"engine": SEGMENT_ENGINE, "device": "cpu", "ms": int(round((time.monotonic() - t0) * 1000)),
                 "score": round(float(iou[i]), 4)}
         return mask, info

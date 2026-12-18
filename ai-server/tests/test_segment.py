@@ -53,7 +53,9 @@ class FakeDecoder:
     箱があるとき: 全候補が箱の中。mode='halves' では左右の半分（自動の試験用）。"""
     calls: list = []
 
-    def __init__(self, names=None, point_rank=4, label_rank=3, box_rank=3, delay=0.0, halves=False, track=False):
+    def __init__(self, names=None, point_rank=4, label_rank=3, box_rank=3, delay=0.0, halves=False, track=False,
+                 nested=False):
+        self.nested = nested
         self.names = names or {"points": "input_points", "labels": "input_labels", "boxes": "input_boxes",
                                "embeds": ("image_embeddings.0", "image_embeddings.1", "image_embeddings.2"),
                                "masks": "pred_masks", "iou": "iou_scores"}
@@ -91,7 +93,13 @@ class FakeDecoder:
                                       "boxes": feed[n["boxes"]] if n.get("boxes") else None})
             yy, xx = np.mgrid[0:256, 0:256]
             gx, gy = (xx + 0.5) * 4, (yy + 0.5) * 4
-            if self.halves:
+            if self.nested:                              # 中央の小さい四角が、全面の大きい物の中に入る
+                px, py = pts[0]
+                small = ((abs(gx - 512) < 128) & (abs(gy - 512) < 128)).astype(np.float32) * 2 - 1
+                lg = small if (abs(px - 512) < 128 and abs(py - 512) < 128) else np.full_like(small, 1.0)
+                masks = np.stack([lg * 5] * 3)
+                iou = np.array([0.3, 0.95, 0.2], np.float32)
+            elif self.halves:
                 left = ((gx < 512).astype(np.float32) * 2 - 1) * 5
                 right = -left
                 lg = left if pts[0][0] < 512 else right
@@ -558,3 +566,71 @@ def _png(w, h):
     b = io.BytesIO()
     Image.new("RGB", (w, h), (255, 255, 255)).save(b, "PNG")
     return b.getvalue()
+
+
+# ---- レビュー指摘の追加分 ------------------------------------------------------------------
+def test_predict_huge_numbers_are_400_not_500(env):
+    s = env.session()["session"]
+    for body in ({"session": s, "points": [[10**400, 1, 1]]}, {"session": s, "points": [[1, -10**400, 1]]},
+                 {"session": s, "box": [0, 0, 10**400, 5]}, {"session": s, "box": [-10**400, 0, 5, 5]}):
+        r = env.client.post("/api/segment/predict", content=json.dumps(body), headers={"content-type": "application/json"})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_params", body
+    r = env.client.post("/api/segment/predict", content=b'{"session":"%s","points":[[1e999,1,1]]}' % s.encode(),
+                        headers={"content-type": "application/json"})
+    assert r.status_code == 400
+
+
+def test_predict_to_mask_runs_one_at_a_time(env):
+    s = env.session()["session"]
+    active, peak, lk = [0], [0], threading.Lock()
+    orig = env.runner._to_mask
+
+    def counted(logit, e):
+        with lk:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.05)
+        try:
+            return orig(logit, e)
+        finally:
+            with lk:
+                active[0] -= 1
+    env.runner._to_mask = counted
+    codes = []
+    ts = [threading.Thread(target=lambda: codes.append(env.predict({"session": s, "points": [[5, 5, 1]]}).status_code))
+          for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert codes == [200] * 8 and peak[0] == 1
+
+
+def test_portrait_predict_orientation_and_auto_coordinates(tmp_path):
+    e = Env(tmp_path)
+    with e.client:
+        s = e.session(w=200, h=300)
+        assert (s["width"], s["height"]) == (200, 300)
+        r = e.predict({"session": s["session"], "points": [[50, 225, 1]]})
+        c = FakeDecoder.calls[-1]["points"].reshape(-1)
+        assert c.tolist() == pytest.approx([50 * 1024 / 200, 225 * 1024 / 300])
+        a = np.asarray(Image.open(io.BytesIO(r.content)))
+        assert a.shape == (300, 200) and a[225, 50] > 250 and a[50, 150] < 5 and a[0, 0] < 5
+    e2 = Env(tmp_path / "h", dec=FakeDecoder(halves=True))
+    with e2.client:
+        s = e2.session(w=200, h=300)["session"]
+        j = e2.finish(e2.client.post("/api/segment/auto", json={"session": s, "max": 8}).json()["job_id"])
+        a = np.asarray(Image.open(io.BytesIO(e2.client.get(f"/api/jobs/{j['job_id']}/result").content)))
+        assert a.shape == (300, 200) and a[150, 10] != a[150, 190] and set(np.unique(a).tolist()) == {1, 2}
+        pts = np.array([p.reshape(-1)[:2] for p in [c["points"] for c in FakeDecoder.calls[-72:]]])
+        assert pts[:, 0].max() < 1024 and pts[:, 1].max() < 1024 and len(set(map(tuple, pts.round(3)))) == len(pts)
+
+
+def test_auto_nested_objects_through_the_png(tmp_path):
+    e = Env(tmp_path, dec=FakeDecoder(nested=True))
+    with e.client:
+        s = e.session(w=240, h=240)["session"]
+        j = e.finish(e.client.post("/api/segment/auto", json={"session": s, "max": 8}).json()["job_id"])
+        res = e.client.get(f"/api/jobs/{j['job_id']}/result")
+        assert json.loads(res.headers["x-assetmaker-info"])["count"] == 2
+        a = np.asarray(Image.open(io.BytesIO(res.content)))
+        assert a[120, 120] == 2 and a[5, 5] == 1 and a[235, 235] == 1       # 大きい物が 1・中の小さい物は 2 で上に残る
+        assert (a == 2).sum() < (a == 1).sum()
