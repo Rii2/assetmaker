@@ -182,6 +182,11 @@ export class Viewer {
     else this.viewport.style.removeProperty('--tool-cursor');
   }
 
+  /** 今の道具が tool のときだけ外す（ほかのワークスペースが付けた道具を巻き込まない）。 */
+  clearTool(tool: ViewerTool): void {
+    if (this.tool === tool) this.setTool(null);
+  }
+
   /** ポインタの位置 → 元画像の画素（絵の外でも値を返す）。 */
   private toImage(e: { clientX: number; clientY: number }): { x: number; y: number } {
     const r = this.viewport.getBoundingClientRect();

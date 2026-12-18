@@ -653,18 +653,35 @@ cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P6] パーツ ====
 // #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
 // ワークスペースを離れたら道具（setTool）と重ね絵を外し、戻ったら出し直す（panel.setActive）。
-// 08 を開くまで読み込まない（動的 import。区画の外の import を増やさない）。
-const partsPanelReady = import('./parts/panel.ts').then((m) => m.createPartsPanel({
-  root: $('parts-panel'),
-  viewer,
-  viewport: $('viewport'),
-  stage: stageApi,
-  setBadge: (t) => shell.setBadge('parts', t),
-  toast: (m, kind, ms) => toast(m, kind, ms),
-  save: (blob, name) => save(blob, name),
-}));
-partsPanelReady.then((p) => p.setActive(shell.current === 'parts')).catch((e) => console.error(e));
-shell.onChange((id) => { partsPanelReady.then((p) => p.setActive(id === 'parts')).catch((e) => console.error(e)); });
+// 08 を初めて開いたときに読み込む（動的 import。区画の外の import を増やさない）。読み込み中は shell の「画像を開くと使えます」の欄のまま。
+let partsPanel: Awaited<ReturnType<typeof import('./parts/panel.ts').createPartsPanel>> | null = null;
+let partsLoading = false;
+function loadParts(): void {
+  if (partsPanel || partsLoading) return;
+  partsLoading = true;
+  const note = document.createElement('p');
+  note.className = 'pt-loading';
+  note.textContent = '読み込み中…';
+  $('parts-panel').append(note);
+  import('./parts/panel.ts').then((m) => {
+    note.remove();
+    partsPanel = m.createPartsPanel({
+      root: $('parts-panel'),
+      viewer,
+      viewport: $('viewport'),
+      stage: stageApi,
+      setBadge: (t) => shell.setBadge('parts', t),
+      toast: (m2, kind, ms) => toast(m2, kind, ms),
+      save: (blob, name) => save(blob, name),
+    });
+    if (shell.current === 'parts') partsPanel.setActive(true); // 読み込み中に別へ移っていたら有効にしない
+  }).catch((e) => { note.textContent = '読み込めませんでした。ページを開き直してください'; partsLoading = false; console.error(e); });
+}
+shell.onChange((id) => {
+  if (id === 'parts') { if (partsPanel) partsPanel.setActive(true); else loadParts(); }
+  else partsPanel?.setActive(false); // 離れるときは同期（遅れて走ると 03 の道具を外す）
+});
+if (shell.current === 'parts') loadParts();
 // ==== [P6] パーツ ここまで ====
 
 // ==== [P7] 一括 ====

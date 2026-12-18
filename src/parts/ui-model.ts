@@ -164,14 +164,15 @@ export const stepBrush = (size: number, dir: 1 | -1): number => clamp(Math.round
 
 // ---- 書き出し ----------------------------------------------------------------------------
 
-export interface ExportSummary { parts: number; files: number; canExport: boolean }
+/** approx = 重なりを抜く ON のとき、全部隠れたパーツは出ないので数は「最大」。 */
+export interface ExportSummary { parts: number; files: number; canExport: boolean; approx: boolean }
 /** 出るパーツの数とファイルの数（中身の無いパーツと、onlyVisible のときの非表示は出さない）。 */
 export function exportSummary(parts: readonly PartInfo[], o: PartsExportOptions): ExportSummary {
   const n = parts.filter((p) => !isEmptyPart(p) && (!o.onlyVisible || p.visible)).length;
   const files = n === 0 ? 0 : (o.png ? n : 0) + (o.svg ? n : 0) + (o.psd ? 1 : 0) + (o.json ? 1 : 0) + (o.csv ? 1 : 0);
-  return { parts: n, files, canExport: n > 0 && files > 0 };
+  return { parts: n, files, canExport: n > 0 && files > 0, approx: o.exclusive && n > 0 };
 }
-export const summaryLine = (s: ExportSummary): string => `${s.parts} パーツ・${s.files} ファイル`;
+export const summaryLine = (s: ExportSummary): string => `${s.parts} パーツ・${s.approx ? '最大 ' : ''}${s.files} ファイル`;
 /** 進み具合「3 / 5　髪」（全角の空き 1 つ）。 */
 export const progressLine = (done: number, total: number, label: string): string => `${done} / ${total}${label ? `　${label}` : ''}`;
 

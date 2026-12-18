@@ -97,6 +97,7 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   check('出す物が 0 なら選べない', !s3.canExport && s3.files === 0);
   const s4 = exportSummary([empty('c', '口', 'mouth')], o);
   check('パーツが 0 なら選べない', !s4.canExport && s4.parts === 0 && s4.files === 0);
+  check('重なりを抜く ON は「最大」・OFF は断定', summaryLine(exportSummary(parts, { ...o, exclusive: true })) === '1 パーツ・最大 4 ファイル' && summaryLine(exportSummary(parts, { ...o, exclusive: false })) === '1 パーツ・4 ファイル');
   check('1 ファイルだけの形（PNG のみ・1 パーツ）', exportSummary(parts, { ...o, psd: false, json: false, csv: false }).files === 1);
 }
 
