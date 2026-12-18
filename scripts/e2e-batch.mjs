@@ -144,7 +144,7 @@ async function setFile(sel, ...paths) {
   await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: paths });
 }
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ${sel.replace(/['\\]/g, '')}'); e.click(); return true; })()`);
-const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`);
+const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
 async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
@@ -217,14 +217,14 @@ async function step(letter, title, fn) {
 
 // ---- 一括の道具 -----------------------------------------------------------------------------
 const B = '#batch-stage', P = '#batch-panel';
-const toastText = () => ev(`document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent`);
+const toastText = () => ev(`document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent.replace(/\\u00a0/g, ' ')`);
 const rowCount = () => count(`${B} tbody tr`);
 const rowStatuses = () => ev(`[...document.querySelectorAll('${B} tbody tr')].map((r) => r.dataset.status)`);
 const rowNames = () => ev(`[...document.querySelectorAll('${B} tbody tr .c-name')].map((r) => r.title)`);
 const goText = () => ev(`document.querySelector('${P} [data-bta="go"]').textContent`);
 const goDisabled = () => ev(`document.querySelector('${P} [data-bta="go"]').disabled`);
 const goTip = () => ev(`document.querySelector('${P} [data-bta="go"]').dataset.tip ?? ''`);
-const summaryLine = () => ev(`document.querySelector('${B} [data-bt="sum"]').textContent`);
+const summaryLine = () => ev(`document.querySelector('${B} [data-bt="sum"]').textContent.replace(/\\u00a0/g, ' ')`);
 const finished = `!document.querySelector('${B} [data-bt="foot-done"]').hidden && document.querySelector('${B} [data-bt="foot-run"]').hidden`;
 const running = `!document.querySelector('${B} [data-bt="foot-run"]').hidden`;
 async function addFiles(...paths) {
@@ -638,6 +638,7 @@ async function main() {
   });
 
 
+  const nbSplit = (sel) => ev(`(() => { const bad = []; for (const el of document.querySelectorAll(${JSON.stringify(sel)})) { if (!el.getClientRects().length) continue; const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); for (let t = w.nextNode(); t; t = w.nextNode()) { const rg = document.createRange(); for (let i = 1; i < t.data.length - 1; i++) { if (t.data[i] !== '\\u00a0') continue; const top = (k) => { rg.setStart(t, k); rg.setEnd(t, k + 1); return rg.getClientRects()[0]?.top; }; const a = top(i - 1), b = top(i + 1); if (a !== undefined && b !== undefined && Math.abs(a - b) > 3) bad.push(t.data.slice(Math.max(0, i - 6), i + 6)); } } } return bad; })()`);
   const truncated = () => ev(`(() => { const out = []; for (const e of document.querySelectorAll('#batch-panel .bt-preset-name, #batch-panel .bt-step-title b, #batch-panel .bt-step-title small, #batch-panel .bt-ex, #batch-stage .bt-run-text, #batch-stage .bt-sum, #batch-stage .bt-count, #batch-panel .bt-issue span')) { if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push((e.className || e.tagName) + ':' + e.textContent.slice(0, 24) + ' ' + e.scrollWidth + '/' + e.clientWidth); } return out; })()`);
   const overlapBand = () => ev(`(() => { const r = (sel) => document.querySelector(sel)?.getBoundingClientRect(); const out = []; const els = [...document.querySelectorAll('#batch-stage .bt-run > *, #batch-stage .bt-done > *, #batch-stage .bt-done-actions > *')].filter((e) => e.getClientRects().length && !e.hidden); for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) { if (els[i].contains(els[j]) || els[j].contains(els[i])) continue; const a = els[i].getBoundingClientRect(), b = els[j].getBoundingClientRect(); if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(els[i].className + '×' + els[j].className); } return out; })()`);
 
@@ -791,6 +792,12 @@ async function main() {
       await setOut(0, true);
       await runAndWait();
       const t = await truncated(), o = await overlapBand();
+      if (w === 375) {
+        await ev(`document.getElementById('toast').hidden = false; document.getElementById('toast').textContent = '一括が終わりました（2\\u00a0枚完了・省いた\\u00a01）'; true`);
+        const sp = await nbSplit(`${B} .bt-sum, ${B} .bt-count, ${B} .bt-detail, ${B} .bt-sub, #toast`);
+        check('375px 終わった後: 数字と単位が別の行に分かれていない', sp.length === 0, sp.join(' | '));
+        await shot('k-finished-375');
+      }
       check(`${w}px 完了・省いた混在: 省略記号で切れた文字・重なりが無い`, t.length === 0 && o.length === 0, t.concat(o).join(' | '));
     }
     await setSize(1280, 800);
