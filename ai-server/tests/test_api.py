@@ -492,3 +492,21 @@ def test_submit_saves_png_outside_lock(env):
     job = mgr.submit(plan, "auto", 0, SlowImage(Image.new("RGB", (4, 4))))
     assert SlowImage.free is True
     assert env.wait_done(job.id)["state"] == "done"
+
+
+def test_restore_16bit_gray_reaches_engine_like_8bit(env):
+    import numpy as np
+    rng = np.random.default_rng(5)
+    v8 = rng.integers(0, 256, (6, 8), dtype=np.uint8)
+    b8, b16 = io.BytesIO(), io.BytesIO()
+    Image.fromarray(v8, "L").save(b8, "PNG")
+    Image.fromarray(v8.astype(np.uint16) * 257).save(b16, "PNG")
+    assert Image.open(io.BytesIO(b16.getvalue())).mode.startswith("I")
+    outs = []
+    for data in (b8.getvalue(), b16.getvalue()):
+        r = env.post(data=data)
+        assert r.status_code == 202
+        jid = r.json()["job_id"]
+        assert env.wait_done(jid)["state"] == "done"
+        outs.append(np.asarray(Image.open(io.BytesIO(env.client.get(f"/api/jobs/{jid}/result").content))))
+    assert np.array_equal(outs[0], outs[1]) and outs[0].min() < 255      # 全面 255 に頭打ちされない

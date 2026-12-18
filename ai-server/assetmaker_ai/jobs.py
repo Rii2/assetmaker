@@ -52,7 +52,7 @@ def open_input(cfg: Config, data: bytes, scale: int, native_scale: int | None = 
                         "小さい画像でお試しください")
     try:
         im.load()
-        return im.convert("RGB")   # アルファは捨てる（画面側が別に扱う）
+        return matte_mod.to_8bit(im).convert("RGB")   # 16bit グレーは先に 8bit へ（そのまま RGB にすると全面 255）。アルファは捨てる（画面側が別に扱う）
     except (OSError, ValueError, SyntaxError) as e:
         raise bad_params("画像が壊れています") from e
 
