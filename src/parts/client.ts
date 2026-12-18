@@ -51,6 +51,8 @@ function toPartsError(e: unknown, signal?: AbortSignal): PartsError {
       case 'canceled': case 'cancelled': return cancelled();
       case 'too_large': return new PartsError('too_large', e.message);
       case 'model_missing': return new PartsError('model_missing', e.message);
+      case 'install_busy': return new PartsError('install_busy', e.message);
+      case 'queue_full': return new PartsError('busy', e.message);
       case 'session_expired': return new PartsError('session_expired', e.message);
       case 'job_failed': case 'engine_failed': case 'internal': case 'bad_params': case 'unsupported':
       case 'checksum_mismatch': case 'download_failed': case 'disk_full': case 'bad_request':
@@ -66,6 +68,7 @@ function toPartsError(e: unknown, signal?: AbortSignal): PartsError {
 function errorFrom(status: number, body: unknown): ServerFail {
   const e = (body as { error?: { code?: string; message?: string } } | null)?.error;
   if (e && typeof e.code === 'string') return new ServerFail(e.code, e.message || `AI サーバのエラー (${e.code})`);
+  if (status === 409) return new ServerFail('install_busy', '別のモデルを入れている途中です');
   if (status === 404) return new ServerFail('http_404', 'AI サーバが古いようです（パーツ分けの口がありません）');
   return new ServerFail(`http_${status}`, `AI サーバが ${status} を返しました`);
 }

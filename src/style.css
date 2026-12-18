@@ -282,6 +282,11 @@ kbd {
 .app[data-state="empty"] .rail, .app[data-state="empty"] .leftpane, .app[data-state="empty"] .workspace,
 .app[data-state="empty"] .inspector, .app[data-state="empty"] .statusbar { display: none; }
 .app:not([data-state="empty"]) .hero { display: none; }
+/* 画像が無くても 09 一括は使える: 導入画面の代わりに、中央（#batch-stage）と右の欄（#batch-panel）だけ出す。帯・左欄・状態欄は空のまま */
+.app[data-state="empty"][data-ws="batch"] { grid-template-columns: minmax(0, 1fr) var(--inspector-w); }
+.app[data-state="empty"][data-ws="batch"] .hero { display: none; }
+.app[data-state="empty"][data-ws="batch"] .workspace { display: block; grid-column: 1; }
+.app[data-state="empty"][data-ws="batch"] .inspector { display: flex; grid-column: 2; }
 
 /* ---- 左の帯と左欄 ---- */
 .rail {

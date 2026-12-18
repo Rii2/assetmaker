@@ -225,7 +225,9 @@ export type PartsRequest =
   | { id: number; type: 'overlay'; options: OverlayOptions; activeId: string | null }
   | { id: number; type: 'cut'; partId: string; trim: boolean; exclusive: boolean }
   | { id: number; type: 'export'; name: string; options: PartsExportOptions }
-  | { id: number; type: 'clear' };
+  | { id: number; type: 'clear' }
+  /** 走っている頼みごと（export・auto・select-region など時間のかかる物）を止める。target = 止めたい頼みごとの id。止まった頼みごとは error（code 'cancelled'）で返る。この頼みごと自身には返事を出さない。 */
+  | { id: number; type: 'cancel'; target: number };
 
 /** 状態が変わる頼みごとの返事は、どれも state を返す。 */
 export interface PartsSnapshot {
@@ -246,7 +248,7 @@ export type PartsReply =
   | { id: number; type: 'export'; files: { name: string; data: ArrayBuffer }[]; manifest: PartsManifest }
   | { id: number; type: 'error'; code: string; message: string };
 
-/** code: 'cancelled' | 'ai_unavailable' | 'model_missing' | 'session_expired' | 'too_large' | 'too_many' | 'engine_failed' | 'internal' */
+/** code: 'cancelled' | 'ai_unavailable' | 'model_missing' | 'session_expired' | 'too_large' | 'too_many' | 'engine_failed' | 'install_busy' | 'busy' | 'internal' */
 export class PartsError extends Error {
   code: string;
   constructor(code: string, message: string) {
