@@ -43,6 +43,7 @@ AUTO_MIN_SCORE = 0.7
 AUTO_DUP_IOU = 0.8
 AUTO_MIN_AREA = 0.005                # 被写体に対する割合
 AUTO_MAX_RANGE = (2, 24)
+AUTO_MIN_VISIBLE = 0.05              # 重ねて塗った後、元の面積の 5% 未満しか見えない候補は落とす（他の候補に取って代わられた物）
 BOX_ONLY_PAD_LABEL = -1              # 箱だけのとき、点の欄を埋める「点ではない」印（SAM の定石）
 
 # ==== 入出力の対応表（ここだけ直す）===================================================
@@ -407,16 +408,31 @@ class SegmentRunner:
                 cands.append((float(iou[i]), logits[i]))
             progress(0.85 * (n + 1) / max(1, len(grid)))
         picked = self._select(cands, subject, max_n)
-        label = np.zeros((h, w), dtype=np.uint8)
-        for rank, lg in enumerate(picked, start=1):                       # 大きい物から塗る（小さい物が上に残る）
+        sels = []
+        for lg in picked:
             if canceled():
                 return None
             sel = self._upsample(lg, e) > 0
             if e.alpha is not None:
                 sel &= e.alpha > 0
+            sels.append(sel)
+        sels = self._drop_hidden(sels)                                   # 大きい物から塗る（小さい物が上に残る）→ ほぼ隠れた物は落とす
+        label = np.zeros((h, w), dtype=np.uint8)
+        for rank, sel in enumerate(sels, start=1):
             label[sel] = rank
-            progress(0.85 + 0.15 * rank / max(1, len(picked)))
-        return Image.fromarray(label, mode="L"), len(picked)
+            progress(0.85 + 0.15 * rank / max(1, len(sels)))
+        return Image.fromarray(label, mode="L"), len(sels)
+
+    @staticmethod
+    def _drop_hidden(sels: list[np.ndarray]) -> list[np.ndarray]:
+        """番号順（後ほど上）に塗ったとき、元の面積に対して見える面積が AUTO_MIN_VISIBLE 未満の候補を落とす。残りは詰めて返す。"""
+        if not sels:
+            return sels
+        top = np.full(sels[0].shape, -1, dtype=np.int16)
+        for i, sel in enumerate(sels):
+            top[sel] = i
+        return [sel for i, sel in enumerate(sels)
+                if int(sel.sum()) > 0 and int((top == i).sum()) >= AUTO_MIN_VISIBLE * int(sel.sum())]
 
     @staticmethod
     def _subject256(e: Entry) -> np.ndarray:

@@ -140,3 +140,34 @@ def test_real_auto_gives_two_or_more_candidates(real, session):
     lab = np.asarray(Image.open(io.BytesIO(res.content)))
     assert lab.shape == (640, 640) and info["count"] >= 2 and int(lab.max()) == info["count"]
     print(f"[real] auto {sec:.1f}s count={info['count']} sizes={[(int((lab == i).sum())) for i in range(1, info['count'] + 1)]}")
+
+
+def test_real_auto_candidates_stay_visible(real, session):
+    """他の候補に塗りつぶされてほぼ残らない候補は返さない（見える面積 ÷ 元の面積 ≥ 5%・候補は 2 個以上）。"""
+    from assetmaker_ai import segment as sg
+    from assetmaker_ai.models import ModelStore
+    cfg, c = real
+    r = sg.SegmentRunner(cfg, ModelStore(cfg))
+    e = r.get_entry(r.create_session(Image.open(FIXTURE))["session"])
+    step = 640 / sg.AUTO_GRID
+    cands = []
+    for y in range(sg.AUTO_GRID):
+        for x in range(sg.AUTO_GRID):
+            lg, iou = r._decode(e, [((x + .5) * step, (y + .5) * step, 1)], None)
+            i = r.choose(1, False, iou)
+            if iou[i] >= sg.AUTO_MIN_SCORE:
+                cands.append((float(iou[i]), lg[i]))
+    picked = r._select(cands, r._subject256(e), 12)
+    orig = [int((r._upsample(lg, e) > 0).sum()) for lg in picked]
+    lab, n = r.auto(e.id, 12)
+    a = np.asarray(lab)
+    vis = [int((a == i).sum()) for i in range(1, n + 1)]
+    print(f"[real] picked {len(picked)} orig={orig}  ->  kept {n} visible={vis}")
+    assert n >= 2 and int(a.max()) == n and n <= len(picked)
+    # 残った候補の元の面積は picked の部分列（順序を保つ）。見える面積 ≤ 元の面積なので、順に突き合わせる
+    j = 0
+    for k, v in enumerate(vis):
+        while j < len(orig) and orig[j] < v:      # 見える ≤ 元の面積
+            j += 1
+        assert j < len(orig) and v >= sg.AUTO_MIN_VISIBLE * orig[j], (k, v, orig)
+        j += 1
