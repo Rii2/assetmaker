@@ -3,7 +3,8 @@
 //   node scripts/e2e-color.mjs --url http://127.0.0.1:5195/ --out-dir C:\tmp\e2e-color [--steps a,b,c]
 //
 // 手順: a 既定 / b 色数 / c 方式 / d 4 つを比べる / e 保護 / f 保存 / g 6 件・名前の変更 / h 書き出し→読み込み /
-//       i 当てる・外す / j 一括 / k HEX の欄 / l 256 色 / m 見た目の点検（幅×ライト・ダーク）/ n 意地悪な操作 / o 一括のダイアログの見た目
+//       i 当てる・外す / j 一括 / k HEX の欄 / l 256 色 / m 見た目の点検（幅×ライト・ダーク）/ n 意地悪な操作 / o 一括のダイアログの見た目 /
+//       p 独立レビューの指摘（縁の既定・ほかの数の確定・名前の変更・消去直後の保存・51 件目・同じ色だけ・壊れた保存値）
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -69,6 +70,8 @@ async function makeFixtures() {
   writeFileSync(f('zero.hex'), '\n\n');
   writeFileSync(f('one.hex'), '#112233\n');
   writeFileSync(f('broken.json'), '{oops');
+  writeFileSync(f('same.hex'), ['#336699', '#336699', '#336699', '#369'].join('\n'));
+  writeFileSync(f('utf16.hex'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('#ff0000\r\n#00ff00\r\n#0000ff\r\n', 'utf16le')]));
   writeFileSync(f('notpal.hex'), 'これは色ではありません\nzzzzzz');
   return (n) => f(n);
 }
@@ -479,15 +482,16 @@ async function main() {
     check('1 行は 36px・5 行ぶん（約 184px）で止まり内側でスクロール', m.h === 36 && m.ch >= 178 && m.ch <= 186 && m.sh > m.ch && m.ox === 'auto', JSON.stringify(m));
     check('色の帯は先頭 12 色・幅 96px・高さ 14px', await ev(`(() => { const b = document.querySelector('.cl-prow .cl-band'); const r = b.getBoundingClientRect(); return b.children.length <= 12 && Math.round(r.width) === 96 && Math.round(r.height) === 14; })()`));
     await shotChecked('g-six-light');
-    // 名前の変更（ダブルクリック）
-    await ev(`(() => { const n = document.querySelector('.cl-prow .cl-pname'); n.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
-    check('ダブルクリックで名前の欄になる', await exists('.cl-prow .cl-rename'));
+    // 名前の変更（… メニューの「名前を変える」）
+    await ev(`document.querySelector('.cl-prow .cl-more').click()`);
+    await ev(`[...document.querySelectorAll('.cl-mi')].find((b) => b.textContent === '名前を変える').click()`);
+    check('「名前を変える」で名前の欄になる', await exists('.cl-prow .cl-rename'));
     await ev(`(() => { const i = document.querySelector('.cl-rename'); i.value = '改名ずみ'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
     await sleep(200);
     check('Enter で名前が変わる', (await lib0()).some((p) => p.name === '改名ずみ') && (await text('.cl-prow .cl-pname')) === '改名ずみ');
     // 消す
     await ev(`document.querySelector('.cl-prow .cl-more').click()`);
-    check('… でメニュー（当てる・書き出す 4 形式・消す）', (await count('.cl-menu .cl-mi')) === 6, `${await count('.cl-menu .cl-mi')}`);
+    check('… でメニュー（当てる・名前を変える・書き出す 4 形式・消す）', (await count('.cl-menu .cl-mi')) === 7, `${await count('.cl-menu .cl-mi')}`);
     await shot('g-menu');
     await ev(`[...document.querySelectorAll('.cl-mi')].find((b) => b.textContent === '消す').click()`);
     await sleep(200);
@@ -523,7 +527,7 @@ async function main() {
     check('読み込んだ 4 つは一覧に足される（rt・rt 2〜5）', (await count('.cl-prow')) === 5);
     // 外部の素材（12 色の .hex）
     await setFile('[data-r="file"]', F('evening.hex'));
-    await waitFor(`/読み込んで当てました（12 色）/.test(document.getElementById('toast').textContent)`, 8000, 'evening.hex');
+    await waitFor(`/『evening』/.test(document.querySelector('[data-r="applied-text"]')?.textContent ?? '')`, 8000, 'evening.hex'); // 前の読み込みの toast と取り違えない
     check('evening.hex は「evening」の名前で当たる', /パレット『evening』を適用中（12 色）/.test(await text('[data-r="applied-text"]')), await text('[data-r="applied-text"]'));
     await click('#color-panel [data-act="unapply"]');
   });
@@ -605,11 +609,13 @@ async function main() {
     check('ZIP の名前は …-reduced.zip・中は 3 枚の PNG（<元の名前>.png）', /-reduced\.zip$/.test(z.name) && files.map((f) => f.name).sort().join(',') === 'col-a.png,col-b.png,col-c.png', `${z.name}: ${files.map((f) => f.name)}`);
     const u0 = await uniqueColors(files[0].data);
     check('PNG は元と同じ大きさ（480×360）', u0.w === 480 && u0.h === 360, `${u0.w}×${u0.h}`);
-    // 縁をなめらかに OFF → パレットの色だけ
+    const uAll = await Promise.all(files.map((f) => uniqueColors(f.data)));
+    check('既定（縁をなめらか OFF）の一括は、色の種類がパレットの色数以内（3 枚とも）', uAll.every((u) => u.n <= nColors && u.n >= 2), `${uAll.map((u) => u.n)} / ${nColors}`);
+    check('「縁をなめらかに」は既定で OFF', (await ev(`document.querySelector('[data-b="smooth"]').checked`)) === false);
+    // 縁をなめらかに OFF（既定）→ パレットの色だけ
     await ev(`document.querySelector('[data-b="close"]').click()`);
     await waitFor(`!document.getElementById('color-batch-dialog').open`, 3000);
     check('閉じたあとにもう一度開くと空', await (async () => { await click('#color-panel [data-act="batch"]'); await sleep(200); return (await count('[data-b="list"] li')) === 0; })());
-    await ev(`document.querySelector('[data-b="smooth"]').click()`);
     await setFile('[data-b="files"]', F('col-b.png'));
     await sleep(150);
     check('1 枚なら「1 枚に当てる」', (await text('[data-b="run"]')) === '1 枚に当てる');
@@ -918,6 +924,134 @@ async function main() {
       if (w !== 760) await shot(`o-dialog-${tag}`);
     }
     await ev(`document.getElementById('color-batch-dialog').close(); true`);
+  });
+
+  await step('p', '独立レビューの指摘: 縁の既定・ほかの数・名前の変更・消去直後の保存・51 件目・同じ色だけ・UTF-16・壊れた保存値', async () => {
+    // --- 1 一括の「縁をなめらかに」: ON のときだけ中間の色が入り、行に注記が出る
+    await open({ 'assetmaker.ws': 'color' });
+    await loadImage(F('col-a.png'));
+    await gotoWs('color');
+    await settle(() => setCount(8));
+    await openSec('palettes');
+    const nCol = await resultColors();
+    await click('#color-panel [data-act="batch"]');
+    await waitFor(`document.getElementById('color-batch-dialog').open`, 3000, 'ダイアログ');
+    check('「縁をなめらかに」は既定 OFF・欄の ? がある', (await ev(`document.querySelector('[data-b="smooth"]').checked`)) === false && (await exists('#color-batch-dialog .help-wrap .help')));
+    check('? の説明に「縁にだけ、混ざった中間の色が入ります。パレットの色だけにはなりません」', /縁にだけ、混ざった中間の色が入ります。パレットの色だけにはなりません/.test(await ev(`document.querySelector('#color-batch-dialog .help-pop').textContent`)));
+    await ev(`document.querySelector('[data-b="smooth"]').click()`);
+    await setFile('[data-b="files"]', F('col-a.png'));
+    await sleep(150);
+    await click('[data-b="run"]');
+    await waitFor(`/1 枚に当てました/.test(document.querySelector('[data-b="sum"]').textContent)`, 60000, 'ON の一括');
+    check('ON の結果の行に「縁に中間の色あり」', (await text('[data-b="list"] li .cb-info')) === '縁に中間の色あり');
+    await click('[data-b="save"]');
+    const on = await downloaded();
+    const uOn = await uniqueColors(on.buf);
+    check('ON だと色の種類はパレットより多い（注記が本当）', uOn.n > nCol, `${uOn.n} / ${nCol}`);
+    await shot('p-batch-on');
+    await ev(`document.querySelector('[data-b="close"]').click()`);
+
+    // --- 2 「ほかの数」の確定
+    const other = (v, how) => ev(`(() => { const i = document.getElementById('cl-other-in'); i.focus(); i.value = ${JSON.stringify(v)}; ${how === 'enter' ? "i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))" : "i.dispatchEvent(new Event('change', { bubbles: true }))"}; return true; })()`);
+    const otherState = () => ev(`({ v: document.getElementById('cl-other-in').value, on: document.querySelector('[data-r="seg"] [aria-checked="true"], [data-r="seg"] [aria-pressed="true"], [data-r="seg"] .on')?.dataset.n ?? null, c: JSON.parse(localStorage.getItem('vectorize.settings') || '{}').opts?.colors })`);
+    await settle(() => other('24', 'enter'));
+    check('24 → 欄は 24 のまま', (await otherState()).v === '24');
+    await settle(() => other('257', 'enter'));
+    let st = await otherState();
+    check('257（Enter）→ 256 に直り、欄は空（256 は seg の側）', st.v === '' && st.c === 256, JSON.stringify(st));
+    await settle(() => other('0', 'change'));
+    st = await otherState();
+    check('0（change）→ 2 に直り、欄は 2', st.v === '2' && st.c === 2, JSON.stringify(st));
+    await settle(() => other('16', 'enter'));
+    st = await otherState();
+    check('16（seg にある数）→ 欄は空', st.v === '' && st.c === 16, JSON.stringify(st));
+    for (const bad of ['-3', '3.7', '1e2', 'abc']) {
+      await other('24', 'enter'); await sleep(400);
+      await other(bad, 'enter');
+      await sleep(300);
+      st = await otherState();
+      check(`読めない入力「${bad}」→ 確定で今の値（24）へ戻る`, st.v === '24' && st.c === 24, JSON.stringify(st));
+    }
+    await ev(`(() => { const i = document.getElementById('cl-other-in'); i.focus(); i.value = '1'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await sleep(300);
+    check('入力の途中（input）では書き換えない', (await ev(`document.getElementById('cl-other-in').value`)) === '1');
+    await ev(`document.getElementById('cl-other-in').blur()`);
+
+    // --- 3 名前の変更（当てていない行でも・… メニューからも）
+    await settle(() => setCount(12));
+    for (const nm of ['一', '二', '三']) {
+      await click('#color-panel [data-act="save"]');
+      await ev(`document.querySelector('[data-r="save-name"]').value = ${JSON.stringify(nm)}`);
+      await pressEnter();
+      await sleep(200);
+    }
+    check('3 件（新しい順: 三・二・一）で、どれも当てていない', (await text('.cl-prow .cl-pname')) === '三' && (await count('.cl-prow.on')) === 0);
+    check('ダブルクリックでは名前の欄にならない（効かない動作は残さない）・名前の title に「ダブルクリック」と書かない', await ev(`(() => { const t = document.querySelectorAll('.cl-prow .cl-pname')[1]; t.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return !document.querySelector('.cl-rename') && !/ダブルクリック/.test(t.title); })()`));
+    await ev(`[...document.querySelectorAll('.cl-prow')][1].querySelector('.cl-more').click()`);
+    await ev(`[...document.querySelectorAll('.cl-mi')].find((b) => b.textContent === '名前を変える').click()`);
+    await sleep(150);
+    check('当てていない行（二）でも、メニューの「名前を変える」で欄になり、フォーカスが入る', (await exists('.cl-prow .cl-rename')) && (await ev(`document.activeElement.classList.contains('cl-rename')`)));
+    await ev(`(() => { const i = document.querySelector('.cl-rename'); i.value = '二改'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await sleep(200);
+    check('Enter で名前が変わる（二改）', (await lib0()).some((x) => x.name === '二改'));
+    await ev(`[...document.querySelectorAll('.cl-prow')][2].querySelector('.cl-more').click()`);
+    check('… メニューに「名前を変える」がある', await ev(`[...document.querySelectorAll('.cl-mi')].some((b) => b.textContent === '名前を変える')`));
+    await ev(`[...document.querySelectorAll('.cl-mi')].find((b) => b.textContent === '名前を変える').click()`);
+    await sleep(150);
+    check('メニューから名前の欄になり、フォーカスが入っている', (await exists('.cl-prow .cl-rename')) && (await ev(`document.activeElement.classList.contains('cl-rename')`)));
+    await ev(`(() => { const i = document.querySelector('.cl-rename'); i.value = '一改'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await sleep(200);
+    check('一改に変わる', (await lib0()).some((x) => x.name === '一改'));
+
+    // --- 4 消去の直後に保存しても、消した色が入らない
+    await settle(() => setCount(8));
+    await ev(`document.querySelector('.inspector-scroll').scrollTop = 0; document.querySelector('#pal').scrollIntoView({ block: 'center' })`);
+    const pt = await ev(`(() => { const c = document.querySelector('#pal .pc-c'); const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await mouseClick(pt.x, pt.y);
+    await sleep(250);
+    const gone = await text('.pal-hex');
+    const before = await resultColors();
+    const saved = await ev(`(async () => { document.querySelector('#pal [data-act="remove"]').click(); document.querySelector('#color-panel [data-act="save"]').click(); const i = document.querySelector('[data-r="save-name"]'); i.value = '消去後'; document.querySelector('[data-r="save-form"]').requestSubmit(); await new Promise((r) => setTimeout(r, 100)); return JSON.parse(localStorage.getItem('assetmaker.palettes') || '[]').find((p) => p.name === '消去後') ?? null; })()`);
+    check('消去の直後（再ベクター化の前）に保存しても、消した色は入らず、色数は 1 つ減る', !!saved && !saved.colors.includes(gone) && saved.colors.length === before - 1, `${gone} / ${saved?.colors.length} / ${before}`);
+
+    // --- 5 51 件目は保存しない（黙って消さない）
+    const fifty = Array.from({ length: 50 }, (_, i) => ({ id: 'id' + i, name: 'p' + i, colors: ['#000000', '#' + (i + 1).toString(16).padStart(6, '0')], createdAt: i + 1 }));
+    await open({ 'assetmaker.ws': 'color', 'assetmaker.palettes': JSON.stringify(fifty) });
+    await loadImage(F('col-a.png'));
+    await gotoWs('color');
+    await settle(() => setCount(8));
+    await openSec('palettes');
+    await click('#color-panel [data-act="save"]');
+    await sleep(200);
+    check('50 件のとき保存は断り、「保存は 50 件までです。使わない物を消してください」と知らせる（欄は開かない）', /保存は 50 件までです。使わない物を消してください/.test(await toastText()) && (await ev(`document.querySelector('[data-r="save-form"]').hidden`)), await toastText());
+    await setFile('#color-panel [data-r="file"]', F('evening.hex'));
+    await sleep(400);
+    const l50 = await lib0();
+    check('ファイルの読み込みでも同じ（50 件のまま・いちばん古い p0 が残る・当たらない）', l50.length === 50 && l50.some((x) => x.id === 'id0') && /保存は 50 件までです/.test(await toastText()) && !(await ev(`!!JSON.parse(localStorage.getItem('vectorize.settings') || '{}').opts?.fixedPalette`)), `${l50.length}: ${await toastText()}`);
+
+    // --- 7 同じ色だけのパレット / UTF-16
+    await open({ 'assetmaker.ws': 'color' });
+    await loadImage(F('col-a.png'));
+    await gotoWs('color');
+    await settle(() => setCount(8));
+    await openSec('palettes');
+    await setFile('#color-panel [data-r="file"]', F('same.hex'));
+    await sleep(400);
+    check('同じ色だけ（4 行が 1 色）は「色が 1 色だけ」で断る・保存しない', /色が 1 色だけです（2 色以上が必要です）/.test(await toastText()) && (await lib0()).length === 0, await toastText());
+    await setFile('#color-panel [data-r="file"]', F('utf16.hex'));
+    await waitFor(`/読み込んで当てました（3 色）/.test(document.getElementById('toast').textContent)`, 8000, 'UTF-16 の読み込み');
+    check('UTF-16（BOM つき）の .hex が読めて 3 色', (await lib0())[0]?.colors.join() === '#ff0000,#00ff00,#0000ff');
+
+    // --- 8 壊れた保存値（assetmaker.sections）
+    for (const bad of ['null', '5', '[1,2]', '"x"', '{oops']) {
+      const n0 = consoleErrors.length;
+      await open({ 'assetmaker.ws': 'color', 'assetmaker.sections': bad });
+      await sleep(500);
+      const errs = consoleErrors.slice(n0).filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184/.test(e));
+      check(`assetmaker.sections = ${bad} でもアプリが動く（エラーなし・色のパネルが出る・開閉を保存できる）`, errs.length === 0 && (await exists('#color-panel details[data-sec="quantizer"]')) && (await ev(`(() => { const d = document.querySelector('details[data-sec="quantizer"]'); d.open = !d.open; return true; })()`)) && (await sleep(150), await ev(`typeof JSON.parse(localStorage.getItem('assetmaker.sections')) === 'object'`)), errs.join(' | ').slice(0, 200));
+    }
+    await open({ 'assetmaker.ws': 'color', 'assetmaker.left': 'null' });
+    check('assetmaker.left = null でもアプリが動く', (await exists('#color-panel details[data-sec="quantizer"]')));
   });
 
   console.log('\n==== 結果 ====');

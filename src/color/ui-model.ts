@@ -115,21 +115,58 @@ export function rgbOfHex(hex: string): RGB | null {
   return h ? { r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) } : null;
 }
 
-/** 今の結果のパレット（share の多い順）から「今の色」の #rrggbb を取り出す。同じ色は 1 つ。recolors は色の編集で変えた色（まだ再ベクター化されていない分）。 */
-export function currentColors(palette: { r: number; g: number; b: number }[], recolors?: [RGB, RGB][]): string[] {
-  const map = new Map<string, string>();
-  for (const [a, b] of recolors ?? []) map.set(hexOf(a), hexOf(b));
+/**
+ * 今の結果のパレット（share の多い順）から「今の色」の #rrggbb を取り出す。同じ色は 1 つ。
+ * 色の編集（まだ再ベクター化されていない分も）を反映する: merges は元 → 先へ寄せ（連鎖は先まで追う）、
+ * removes は（寄せた先で）消し、recolors は変えた色にする。
+ */
+export function currentColors(palette: { r: number; g: number; b: number }[], recolors?: [RGB, RGB][], merges?: [RGB, RGB][], removes?: RGB[]): string[] {
+  const recolor = new Map<string, string>();
+  for (const [a, b] of recolors ?? []) recolor.set(hexOf(a), hexOf(b));
+  const into = new Map<string, string>();
+  for (const [a, b] of merges ?? []) into.set(hexOf(a), hexOf(b));
+  const gone = new Set((removes ?? []).map(hexOf));
+  const dest = (h: string): string => {
+    for (let i = 0; i < 64; i++) {
+      const n = into.get(h);
+      if (n === undefined || n === h) break;
+      h = n;
+    }
+    return h;
+  };
   const seen = new Set<string>();
   const out: string[] = [];
   for (const c of palette) {
-    const h0 = hexOf(c);
-    const h = map.get(h0) ?? h0;
+    const top = dest(hexOf(c));
+    if (gone.has(top)) continue;
+    const h = recolor.get(top) ?? top;
     if (seen.has(h)) continue;
     seen.add(h);
     out.push(h);
   }
   return out.slice(0, MAX_COLORS);
 }
+
+/** 重複を除く（順は保つ。#rrggbb にそろえてから比べる）。 */
+export function uniqueHexes(colors: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const c of colors) {
+    const h = normalizeHex(c) ?? c;
+    if (seen.has(h)) continue;
+    seen.add(h);
+    out.push(h);
+  }
+  return out;
+}
+
+/** 「ほかの数」の欄に出す文字: seg にある数（自動を含む）は空、無い数はその数。 */
+export const otherInputText = (colors: number): string => (segValueFor(colors) === null && colors ? String(colors) : '');
+
+/** 保存したパレットは 50 件まで（library と同じ数）。 */
+export const PALETTE_LIMIT = 50;
+export const paletteLimitReached = (n: number): boolean => n >= PALETTE_LIMIT;
+export const PALETTE_LIMIT_MESSAGE = `保存は ${PALETTE_LIMIT} 件までです。使わない物を消してください`;
 
 export const appliedLabel = (name: string, n: number): string => `パレット『${name}』を適用中（${n} 色）`;
 

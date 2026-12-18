@@ -16,13 +16,16 @@ export interface PaletteLibrary {
 function sanitize(raw: unknown): SavedPalette[] {
   if (!Array.isArray(raw)) return [];
   const out: SavedPalette[] = [];
+  const ids = new Set<string>();
   for (const e of raw) {
     if (!e || typeof e !== 'object') continue;
     const { id, name, colors, createdAt } = e as Record<string, unknown>;
     if (typeof id !== 'string' || typeof name !== 'string' || !Array.isArray(colors) || typeof createdAt !== 'number') continue;
     const cs = colors.map((c) => (typeof c === 'string' ? normalizeHex(c) : null));
     if (cs.length < 1 || cs.length > 256 || cs.some((c) => c === null)) continue;
-    out.push({ id, name, colors: cs as string[], createdAt });
+    if (ids.has(id)) continue; // 同じ id は先の 1 件だけ（改名・削除が取り違えないように）
+    ids.add(id);
+    out.push({ id, name: name.trim().slice(0, 60) || 'パレット', colors: cs as string[], createdAt });
   }
   return out;
 }

@@ -327,7 +327,7 @@ const colorPanel = createColorPanel({
     writeColorSettings(settings, next);
     changed();
   },
-  currentColors: () => (result ? currentColors(result.vector.palette, pal.edits()?.recolors) : []),
+  currentColors: () => { const e = pal.edits(); return result ? currentColors(result.vector.palette, e?.recolors, e?.merges, e?.removes) : []; },
   getImage: () => (source ? { image: source.image, name: source.name } : null),
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),

@@ -3,7 +3,7 @@ import {
   appliedLabel, batchOutName, batchSkipReason, batchZipName, colorFingerprint, colorOptsOf, compareColors, compareWinner,
   COUNT_SEG, currentColors, defaultPaletteName, downscaleTo, fileSafe, hexOf, isBatchImage, normalizeColorSettings,
   parseColorsInput, protectCount, protectSummary, rgbOfHex, sanitizeColors, sanitizeFixedPalette, sanitizeProtect,
-  sanitizeQuantizer, segValueFor,
+  sanitizeQuantizer, segValueFor, uniqueHexes, otherInputText, PALETTE_LIMIT, paletteLimitReached,
 } from '../src/color/ui-model.ts';
 import { reduceImage } from '../src/color/reduce.ts';
 import { zipStore } from '../src/util/zip.ts';
@@ -64,6 +64,18 @@ check('currentColors: 色の編集で変えた色（再ベクター化前）を�
 const cur3 = currentColors([{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }], [[{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }]]);
 check('currentColors: 変えた先が他と同じ色になったら 1 つにまとめる', eq(cur3, ['#00ff00']));
 check('currentColors: 空は空・256 色で切る', eq(currentColors([]), []) && currentColors(Array.from({ length: 300 }, (_, i) => ({ r: i % 256, g: Math.floor(i / 256), b: 7 }))).length === 256);
+
+// 消去・結合の直後（まだ再ベクター化されていない結果）でも、無くなった色を「今の色」に入れない
+const R = { r: 255, g: 0, b: 0 }, G = { r: 0, g: 255, b: 0 }, B = { r: 0, g: 0, b: 255 }, Y = { r: 255, g: 255, b: 0 };
+check('currentColors: 消した色（removes）は入れない', eq(currentColors([R, G, B], undefined, undefined, [G]), ['#ff0000', '#0000ff']));
+check('currentColors: 結合（merges: 元 → 先）で元の色は先に寄る（先が既に在れば 1 つ）', eq(currentColors([R, G, B], undefined, [[G, R]]), ['#ff0000', '#0000ff']));
+check('currentColors: 結合の連鎖（G→R→B）も先まで追う', eq(currentColors([R, G, B, Y], undefined, [[G, R], [R, B]]), ['#0000ff', '#ffff00']));
+check('currentColors: 結合先を消したら、寄せた色も消える', eq(currentColors([R, G, B], undefined, [[G, R]], [R]), ['#0000ff']));
+check('currentColors: 結合したあとに色を変えた（recolors）なら、先の変えた色で 1 つ', eq(currentColors([R, G, B], [[R, Y]], [[G, R]]), ['#ffff00', '#0000ff']));
+check('currentColors: 結合の輪（A→B→A）でも止まる', currentColors([R, G], undefined, [[R, G], [G, R]]).length <= 2);
+check('uniqueHexes: 重複を除き、順は保つ（大文字・3 桁は同じ色）', eq(uniqueHexes(['#FF0000', '#00ff00', '#ff0000', '#f00']), ['#ff0000', '#00ff00']) && eq(uniqueHexes(['#111111', '#111111', '#111111']), ['#111111']) && eq(uniqueHexes([]), []));
+check('otherInputText: seg にある数・自動は空、ほかの数はその数', otherInputText(0) === '' && otherInputText(16) === '' && otherInputText(256) === '' && otherInputText(2) === '2' && otherInputText(24) === '24' && otherInputText(255) === '255');
+check('保存は 50 件まで（50 件で満杯）', PALETTE_LIMIT === 50 && !paletteLimitReached(49) && paletteLimitReached(50) && paletteLimitReached(51));
 
 // ---- 文言・名前 -------------------------------------------------------------------------------
 check('appliedLabel', appliedLabel('夕方', 12) === 'パレット『夕方』を適用中（12 色）');
