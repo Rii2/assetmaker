@@ -1207,7 +1207,7 @@ $('btn-sample').addEventListener('click', async (e) => {
 const overlay = $('drop-overlay');
 let dragDepth = 0;
 const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
-const inBatch = () => shell.current === 'batch' && app.dataset.state !== 'empty';
+const inBatch = () => shell.current === 'batch'; // 画像が無くても同じ（一覧が自分で受ける）
 window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch()) { dragDepth++; overlay.classList.add('show'); } });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.classList.remove('show'); } });
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
