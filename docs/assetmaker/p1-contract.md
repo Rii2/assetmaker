@@ -121,7 +121,7 @@ export interface RestoreHost {
   /** 元画像（読み込んだまま。復元前）。無ければ null。 */
   getOriginal(): { image: RGBAImage; name: string } | null;
   /** ビューアの「後」側に出す。null で消す。heatmapUrl は差分表示用（元画像と同じ大きさ）。 */
-  showPreview(p: { url: string; width: number; height: number; heatmapUrl: string | null } | null): void;
+  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null } | null): void;
   /** 「この結果を使う」= 作業画像にする。null = 元画像に戻す。 */
   apply(result: RestoreResult | null): void;
   progress(text: string | null, fraction?: number): void;   // null で隠す
@@ -135,6 +135,8 @@ export interface RestoreUI {
   setActive(active: boolean): void;
   /** いま適用中の結果（無ければ null）。 */
   applied(): RestoreResult | null;
+  /** 履歴欄から呼ぶ。true = 結果を適用（「この結果を使う」と同じ）、false = 元画像に戻す。変化が無ければ false を返す。 */
+  setApplied(on: boolean): boolean;
   dispose(): void;
 }
 export function createRestoreUI(host: RestoreHost): RestoreUI;
