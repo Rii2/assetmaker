@@ -1,0 +1,46 @@
+"""API のエラー（契約 4.2: {"error":{"code","message"}}）。"""
+
+from __future__ import annotations
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+    def body(self) -> dict:
+        return {"error": {"code": self.code, "message": self.message}}
+
+
+def bad_params(msg: str) -> ApiError:
+    return ApiError(400, "bad_params", msg)
+
+
+def unsupported(msg: str) -> ApiError:
+    return ApiError(400, "unsupported", msg)
+
+
+def too_large(msg: str) -> ApiError:
+    return ApiError(413, "too_large", msg)
+
+
+def engine_missing(msg: str) -> ApiError:
+    return ApiError(503, "engine_missing", msg)
+
+
+def gpu_busy(msg: str) -> ApiError:
+    return ApiError(409, "gpu_busy", msg)
+
+
+def forbidden_origin(msg: str = "この Origin からは使えません") -> ApiError:
+    return ApiError(403, "forbidden_origin", msg)
+
+
+def queue_full(msg: str = "待ちが一杯です。少し待ってからもう一度") -> ApiError:
+    return ApiError(429, "queue_full", msg)
+
+
+def not_found(msg: str = "そのジョブはありません") -> ApiError:
+    return ApiError(404, "not_found", msg)
