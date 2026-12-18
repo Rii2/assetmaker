@@ -736,7 +736,10 @@ async function main() {
     check('結果の 1 行「線 N.N%」', /^線 [\d.]+%$/.test(note), note);
     const tags = await ev(`({ l: document.getElementById('tag-left').textContent, r: document.getElementById('tag-right').textContent })`);
     const low = await ev(`(() => { const h = document.querySelector('${R} [data-r="low-help"]'); const pop = h && h.querySelector('.help-pop'); return { shown: !!h && !h.hidden, text: pop ? pop.textContent : '' }; })()`);
-    check('線が 5% 未満のときだけ「?」が出る（「線の濃さ」を上げるか「両方」の案内）', low.shown && /線の濃さ.*両方/.test(low.text), JSON.stringify(low));
+    const covOf = (t) => Number(/線 ([\d.]+)%/.exec(t)?.[1] ?? NaN);
+    const lowNow = () => ev(`(() => { const h = document.querySelector('${R} [data-r="low-help"]'); const pop = h && h.querySelector('.help-pop'); return { shown: !!h && !h.hidden, text: pop ? pop.textContent : '' }; })()`);
+    const cov0 = covOf(await noteText());
+    check('「?」は表示された割合が 5% 未満のときだけ出る（今の割合で一致）', Number.isFinite(cov0) && low.shown === (cov0 < 5) && (!low.shown || /線の濃さ.*両方/.test(low.text)), `${cov0}% ${JSON.stringify(low)}`);
     check('札は 左「元」・右「線画」', tags.l === '元' && tags.r === '線画', JSON.stringify(tags));
     const st = await stat('img-vec');
     check('線画は大半が透明（背景 透明）', st.a0 > st.w * st.h * 0.7, JSON.stringify(st));
@@ -750,8 +753,19 @@ async function main() {
     await sleep(500);
     check('太さも同じ（決まっていた値から始まる）', Math.abs(Number(await getVal('l-width')) - Math.round(parseFloat(widthOut))) <= 1, `${await getVal('l-width')} vs ${widthOut}`);
     h = await hash('img-vec');
-    await setRange('l-light', 60); h = await changed(h);
-    check('線の濃さを上げると結果が変わる（線が増える）', true);
+    {
+      // 自動を切っただけでは、結果も、もう一方の自動の値も変わらない
+      const wNow = await outText('l-width');
+      check('「濃さ」の自動を切っても「太さ」の自動の値は変わらない', wNow === widthOut, `${wNow} vs ${widthOut}`);
+      check('自動を切っただけでは結果の割合が変わらない', covOf(await noteText()) === cov0, `${covOf(await noteText())} vs ${cov0}`);
+    }
+    await setRange('l-light', 10); h = await changed(h);
+    const covLow = covOf(await noteText()), lowL = await lowNow();
+    check('濃さ 10 で割合が 5% 未満 → 「?」が出る', covLow < 5 && lowL.shown && /線の濃さ.*両方/.test(lowL.text), `${covLow}% ${JSON.stringify(lowL)}`);
+    await setRange('l-light', 24); h = await changed(h);
+    const covHi = covOf(await noteText()), hiL = await lowNow();
+    check('濃さ 24 で割合が 5% 以上 → 「?」は出ない', covHi >= 5 && !hiL.shown, `${covHi}% ${JSON.stringify(hiL)}`);
+    check('線の濃さを動かすと結果が変わる（10 → 24 で割合が変わった）', covLow !== covHi);
     await setRange('l-width', 3); h = await changed(h);
     await setRange('l-thick', 2); h = await changed(h);
     const thick = await stat('img-vec');

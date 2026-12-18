@@ -75,7 +75,15 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const l2 = leaveAuto(l1, 'width', { maxLightness: 0.3278, maxWidth: 14.6 });
   check('太さの自動を切ると、決まった値（四捨五入）から始める', !l2.widthAuto && l2.width === 15);
   const o2 = lineOptionsFor(l2);
-  check('自動を切ると数値で渡す', o2.maxLightness === 0.33 && o2.maxWidth === 15);
+  check('自動を切ると数値で渡す（動かしていなければ決まっていた正確な値）', o2.maxLightness === 0.3278 && o2.maxWidth === 14.6);
+  {
+    const r = { maxLightness: 0.2349, maxWidth: 26.4 };
+    const lx = leaveAuto(leaveAuto(l0, 'light', r), 'width', r);
+    const o = lineOptionsFor(lx);
+    check('自動を切っただけなら、計算には決まっていた正確な値を使う（丸めない）', o.maxLightness === 0.2349 && o.maxWidth === 26.4);
+    const moved = lineOptionsFor({ ...lx, lightness: 30, width: 9 });
+    check('スライダーを動かしたら、動かした値を使う', moved.maxLightness === 0.3 && moved.maxWidth === 9);
+  }
   check('決まった値が無いときは今の値のまま', leaveAuto(l0, 'light', null).lightness === l0.lightness);
   check('太さが範囲外でも丸める', leaveAuto(l0, 'width', { maxLightness: 0.3, maxWidth: 99 }).width === 40 && leaveAuto(l0, 'width', { maxLightness: 0.3, maxWidth: 0.2 }).width === 1);
   check('黒・色…の色', eq(lineOptionsFor({ ...l0, colorMode: 'black' }).color, { r: 0, g: 0, b: 0 }) && eq(lineOptionsFor({ ...l0, colorMode: 'custom', customColor: '#336699' }).color, { r: 51, g: 102, b: 153 }));

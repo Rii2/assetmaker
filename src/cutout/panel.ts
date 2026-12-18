@@ -720,8 +720,8 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       case 'r-feather': S.refine.feather = v; scheduleBg(); break;
       case 'br-size': S.brush.size = v; brush.redraw(); break;
       case 'br-hard': S.brush.hardness = v; break;
-      case 'l-light': S.line.lightness = v; scheduleLine(); break;
-      case 'l-width': S.line.width = v; scheduleLine(); break;
+      case 'l-light': S.line.lightness = v; delete S.line.lightExact; scheduleLine(); break;
+      case 'l-width': S.line.width = v; delete S.line.widthExact; scheduleLine(); break;
       case 'l-thick': S.line.thickness = v; scheduleLine(); break;
       case 'l-gap': S.line.closeGaps = v; scheduleLine(); break;
       case 'l-outline': S.line.outlineWidth = v; scheduleLine(); break;

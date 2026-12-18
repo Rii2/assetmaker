@@ -18,9 +18,12 @@ export interface LineSetting {
   lightAuto: boolean;
   /** 0..100（OKLab の L × 100）。 */
   lightness: number;
+  /** 自動を切った直後だけ持つ、決まっていた正確な値（保存しない）。スライダーの値と丸めて同じなら計算にはこちらを使い、結果を変えない。 */
+  lightExact?: number;
   widthAuto: boolean;
   /** 1..40 px。 */
   width: number;
+  widthExact?: number;
   thickness: number;
   closeGaps: number;
   colorMode: LineColorMode;
@@ -136,8 +139,8 @@ export const reachFor = (shift: number): number => (shift > 0 ? shift + 2 : 2);
 export function lineOptionsFor(l: LineSetting): LineArtOptions {
   return {
     source: l.source,
-    maxLightness: l.lightAuto ? 'auto' : l.lightness / 100,
-    maxWidth: l.widthAuto ? 'auto' : l.width,
+    maxLightness: l.lightAuto ? 'auto' : l.lightExact !== undefined && Math.round(l.lightExact * 100) === l.lightness ? l.lightExact : l.lightness / 100,
+    maxWidth: l.widthAuto ? 'auto' : l.widthExact !== undefined && clamp(Math.round(l.widthExact), 1, 40) === l.width ? l.widthExact : l.width,
     thickness: l.thickness,
     closeGaps: l.closeGaps,
     color: l.colorMode === 'original' ? 'original' : l.colorMode === 'black' ? { r: 0, g: 0, b: 0 } : hexToRgb(l.customColor),
@@ -149,9 +152,9 @@ export function lineOptionsFor(l: LineSetting): LineArtOptions {
 /** 自動を切ったとき、決まっていた値からスライダーを始める。 */
 export function leaveAuto(l: LineSetting, which: 'light' | 'width', resolved: { maxLightness: number; maxWidth: number } | null): LineSetting {
   if (which === 'light') {
-    return { ...l, lightAuto: false, lightness: resolved ? clamp(Math.round(resolved.maxLightness * 100), 0, 100) : l.lightness };
+    return { ...l, lightAuto: false, lightness: resolved ? clamp(Math.round(resolved.maxLightness * 100), 0, 100) : l.lightness, lightExact: resolved?.maxLightness };
   }
-  return { ...l, widthAuto: false, width: resolved ? clamp(Math.round(resolved.maxWidth), 1, 40) : l.width };
+  return { ...l, widthAuto: false, width: resolved ? clamp(Math.round(resolved.maxWidth), 1, 40) : l.width, widthExact: resolved?.maxWidth };
 }
 
 /** 線の幅が「自動」で 40px を超えたとき、スライダーの上限へ丸めた値の表示。 */
