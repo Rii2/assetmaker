@@ -486,6 +486,215 @@ function sweepFill(rgb: Uint8ClampedArray, known: Uint8Array, w: number, h: numb
 const SOLID = 250;
 const ON_LINE = 24;
 
+const clamp8 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
+const DELTA = 10; // 色の距離でこれ以上増えていれば「まだ内側へ向かっている」
+const BG_LIKE = 24; // 背景色にこれ以内なら、残っていても背景とみなして歩き続ける
+const MIN_CONTRAST = 30; // 背景と内側の色がこれ未満しか違わないときは直さない
+
+/**
+ * 元から半透明の縁の色を内側の色へ寄せる（アルファは変えない）。以前からの処理で、切り口に隣り合う画素は unmixEdges が受け持つ。
+ * 対象は元のアルファが SOLID 未満で、切り口でアルファが下がった画素と、その reach 画素以内。
+ */
+function legacySemiTransparent(
+  sd: Uint8ClampedArray, out: Uint8ClampedArray, na: Uint8Array, removed: Uint8Array, edge: Uint8Array, nRemoved: number,
+  w: number, h: number, reach: number, background?: { r: number; g: number; b: number },
+): void {
+  const n = w * h;
+  const near = nRemoved > 0 ? dilateMask(removed, w, h, reach) : null;
+  const fix = new Uint8Array(n);
+  let any = false;
+  for (let i = 0; i < n; i++) if (na[i] >= ALPHA_EMPTY && sd[i * 4 + 3] < SOLID && (edge[i] === 1 || (near !== null && near[i] === 1))) { fix[i] = 1; any = true; }
+  if (!any) return;
+  const unsafe = dilateMask(edge, w, h, reach + 1);
+  const fg = new Uint8ClampedArray(sd);
+  const fgKnown = new Uint8Array(n);
+  let nCore = 0;
+  for (let i = 0; i < n; i++) if (na[i] >= SOLID && !unsafe[i]) { fgKnown[i] = 1; nCore++; }
+  if (nCore === 0) for (let i = 0; i < n; i++) if (na[i] >= SOLID && !edge[i]) { fgKnown[i] = 1; nCore++; }
+  if (nCore === 0) return;
+  spreadColors(fg, fgKnown, w, h, 12);
+  let bgc: [number, number, number] | null = null;
+  if (background) bgc = [background.r, background.g, background.b];
+  const bgf = new Uint8ClampedArray(sd);
+  const bgKnown = new Uint8Array(n);
+  if (!bgc && nRemoved > 0) { for (let i = 0; i < n; i++) bgKnown[i] = removed[i]; spreadColors(bgf, bgKnown, w, h, 10); }
+  for (let i = 0; i < n; i++) {
+    if (!fix[i] || !fgKnown[i]) continue;
+    const a8 = na[i];
+    const partial = edge[i] === 1;
+    const p = i * 4;
+    const fr = fg[p], fgg = fg[p + 1], fb = fg[p + 2];
+    let br: number, bgg: number, bb: number;
+    if (bgc) { br = bgc[0]; bgg = bgc[1]; bb = bgc[2]; }
+    else if (bgKnown[i]) { br = bgf[p]; bgg = bgf[p + 1]; bb = bgf[p + 2]; }
+    else {
+      if (partial && a8 < 250) { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; }
+      continue;
+    }
+    const vr = fr - br, vg = fgg - bgg, vb = fb - bb;
+    const len2 = vr * vr + vg * vg + vb * vb;
+    const cr = sd[p] - br, cg = sd[p + 1] - bgg, cb = sd[p + 2] - bb;
+    const a = a8 / 255;
+    if (len2 > 900) {
+      const t = Math.max(0, Math.min(1, (cr * vr + cg * vg + cb * vb) / len2));
+      if (Math.hypot(cr - t * vr, cg - t * vg, cb - t * vb) < ON_LINE) { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; continue; }
+    }
+    if (partial && a < 0.98) {
+      if (a >= 0.25) {
+        out[p] = (sd[p] - (1 - a) * br) / a;
+        out[p + 1] = (sd[p + 1] - (1 - a) * bgg) / a;
+        out[p + 2] = (sd[p + 2] - (1 - a) * bb) / a;
+      } else { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; }
+    }
+  }
+}
+
+/**
+ * 切り口（消えた画素）から内側へ歩いて、背景色 B と内側の色 F が混ざった縁の画素をほどく。
+ * 各画素は「消えた画素からの距離 k」の層に分ける。層 k の画素は、次の条件を満たすあいだ「混ざり」とみなす:
+ *   前の層に混ざりの隣がある（k = 1 は無条件）、かつ（B にほぼ等しい色、または内側の層の色が B からさらに離れている）。
+ * 内側の色が平ら・近づく所で止まる（その画素が F）。だから縁から 1 画素内側の明るい線や、2 画素以上の縁取りは残る。
+ * 混ざりの画素は、色を F にして、アルファを min(今のアルファ, B→F の線上の位置 s) にする（元の背景に重ねると元に戻る）。
+ * B は背景の指定か、消えた画素のうち切り口から 3 画素以上離れた所の色を縁へ広げたもの。戻りは「アルファが ALPHA_EMPTY 未満になった画素がある」。
+ */
+function unmixEdges(
+  sd: Uint8ClampedArray, out: Uint8ClampedArray, na: Uint8Array, removed: Uint8Array,
+  w: number, h: number, depth: number, background?: { r: number; g: number; b: number },
+): boolean {
+  const n = w * h;
+  const kept = (i: number): boolean => na[i] >= ALPHA_EMPTY && removed[i] === 0;
+  // 層（切り口からの距離）。255 = 未到達
+  const layer = new Uint8Array(n).fill(255);
+  let lists: number[][] = [[]];
+  const L1 = lists[0];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!kept(i)) continue;
+      let adj = false;
+      for (let dy = -1; dy <= 1 && !adj; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w && removed[yy * w + xx]) { adj = true; break; } }
+      }
+      if (adj) { layer[i] = 1; L1.push(i); }
+    }
+  }
+  if (L1.length === 0) return false;
+  for (let k = 1; k <= depth; k++) {
+    const next: number[] = [];
+    for (const q of lists[k - 1]) {
+      const x = q % w, y = (q - x) / w;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          if (layer[j] === 255 && kept(j)) { layer[j] = k + 1; next.push(j); }
+        }
+      }
+    }
+    lists.push(next);
+    if (next.length === 0) break;
+  }
+  // 背景色 B
+  const bgc: [number, number, number] | null = background ? [background.r, background.g, background.b] : null;
+  const bgf = new Uint8ClampedArray(sd);
+  const bgKnown = new Uint8Array(n);
+  if (!bgc) {
+    const keptMask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) keptMask[i] = kept(i) ? 255 : 0;
+    const near = growMask(keptMask, w, h, 2);
+    let deep = 0;
+    for (let i = 0; i < n; i++) if (removed[i] && near[i] < 128) { bgKnown[i] = 1; deep++; }
+    if (deep === 0) for (let i = 0; i < n; i++) bgKnown[i] = removed[i];
+    spreadColors(bgf, bgKnown, w, h, depth + 4);
+  }
+  const bOf = (i: number, c: number): number => (bgc ? bgc[c] : bgf[i * 4 + c]);
+  // 混ざりの判定（外側の層から）
+  const mixed = new Uint8Array(n);
+  const dist = (r: number, g: number, b: number, i: number): number => Math.hypot(r - bOf(i, 0), g - bOf(i, 1), b - bOf(i, 2));
+  const members: number[][] = [];
+  for (let k = 1; k < lists.length; k++) {
+    const mem: number[] = [];
+    members.push(mem);
+    for (const q of lists[k - 1]) {
+      if (!bgc && !bgKnown[q]) continue;
+      const x = q % w, y = (q - x) / w;
+      let reached = k === 1, ir = 0, ig = 0, ib = 0, ic = 0, orr = 0, og = 0, ob = 0, oc = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          const lj = layer[j];
+          if (lj === k + 1) { ir += sd[j * 4]; ig += sd[j * 4 + 1]; ib += sd[j * 4 + 2]; ic++; }
+          else if (lj === k - 1) { orr += sd[j * 4]; og += sd[j * 4 + 1]; ob += sd[j * 4 + 2]; oc++; if (mixed[j]) reached = true; }
+        }
+      }
+      if (!reached || ic === 0) continue;
+      const p = q * 4;
+      const dq = dist(sd[p], sd[p + 1], sd[p + 2], q);
+      const din = dist(ir / ic, ig / ic, ib / ic, q);
+      // 外側の層より B に近づく向き（外側 → この画素 → 内側の順に B から離れる）のときだけ。細い線のように外側の方が離れているなら止まる
+      if (k > 1 && oc > 0 && dq < dist(orr / oc, og / oc, ob / oc, q) - DELTA) continue;
+      if (dq < BG_LIKE || din > dq + DELTA) { mixed[q] = 1; mem.push(q); }
+    }
+  }
+  // 内側の色 F（内側の層から）
+  const F = new Float32Array(n * 3);
+  for (let k = members.length; k >= 1; k--) {
+    for (const q of members[k - 1]) {
+      const x = q % w, y = (q - x) / w;
+      let r = 0, g = 0, b = 0, c = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          if (layer[j] !== k + 1) continue;
+          if (mixed[j]) { r += F[j * 3]; g += F[j * 3 + 1]; b += F[j * 3 + 2]; } else { r += sd[j * 4]; g += sd[j * 4 + 1]; b += sd[j * 4 + 2]; }
+          c++;
+        }
+      }
+      if (c > 0) { F[q * 3] = r / c; F[q * 3 + 1] = g / c; F[q * 3 + 2] = b / c; } else mixed[q] = 0;
+    }
+  }
+  // 色を F に・アルファを下げる
+  let lowered = false;
+  for (const mem of members) {
+    for (const q of mem) {
+      if (!mixed[q]) continue;
+      const p = q * 4;
+      const br = bOf(q, 0), bgg = bOf(q, 1), bb = bOf(q, 2);
+      const fr = F[q * 3], fgg = F[q * 3 + 1], fb = F[q * 3 + 2];
+      const vr = fr - br, vg = fgg - bgg, vb = fb - bb;
+      const len2 = vr * vr + vg * vg + vb * vb;
+      if (len2 < MIN_CONTRAST * MIN_CONTRAST) continue;
+      const cr = sd[p] - br, cg = sd[p + 1] - bgg, cb = sd[p + 2] - bb;
+      const s = (cr * vr + cg * vg + cb * vb) / len2;
+      const sc = s < 0 ? 0 : s > 1 ? 1 : s;
+      if (Math.hypot(cr - sc * vr, cg - sc * vg, cb - sc * vb) > ON_LINE) continue;
+      // 色は F。アルファが大きい画素は、元の背景に重ねたとき元の色に戻るよう、混ざりをほどいた色（F からのずれは線の外れ分だけ）にする
+      const wu = Math.max(0, Math.min(1, (sc - 0.25) / 0.25));
+      if (wu > 0) {
+        out[p] = fr + (clamp8((sd[p] - (1 - sc) * br) / sc) - fr) * wu;
+        out[p + 1] = fgg + (clamp8((sd[p + 1] - (1 - sc) * bgg) / sc) - fgg) * wu;
+        out[p + 2] = fb + (clamp8((sd[p + 2] - (1 - sc) * bb) / sc) - fb) * wu;
+      } else { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; }
+      const a = Math.round(sc * 255);
+      if (a < out[p + 3]) { out[p + 3] = a; if (a < ALPHA_EMPTY) lowered = true; }
+    }
+  }
+  return lowered;
+}
+
 /**
  * 絵にマスクを掛ける。アルファ = min(元のアルファ, マスク)。
  * defringe: 切り口でできた縁（半透明・切り口の 2 画素以内）の色から、背景の色を引いて内側の色へ戻す（アルファは変えない）。
@@ -522,120 +731,17 @@ export function compose(img: RGBAImage, mask: Mask, o: { defringe?: boolean; bac
       if (na[i] < ALPHA_EMPTY) { if (sd[i * 4 + 3] >= ALPHA_EMPTY) { removed[i] = 1; edge[i] = 1; nRemoved++; nEdge++; } }
       else if (na[i] < SOLID) { edge[i] = 1; nEdge++; }
     }
-    if (nEdge > 0) {
-      const unsafe = dilateMask(edge, w, h, reach + 1);
-      const near = nRemoved > 0 ? dilateMask(removed, w, h, reach) : null;
-      // 内側の色
-      const fg = new Uint8ClampedArray(sd);
-      const fgKnown = new Uint8Array(n);
-      let nCore = 0;
-      for (let i = 0; i < n; i++) if (na[i] >= SOLID && !unsafe[i]) { fgKnown[i] = 1; nCore++; }
-      if (nCore === 0) for (let i = 0; i < n; i++) if (na[i] >= SOLID && !edge[i]) { fgKnown[i] = 1; nCore++; }
-      if (nCore > 0) {
-        spreadColors(fg, fgKnown, w, h, 12);
-        // 背景の色（切り口の外側の元の色を縁へ広げる）
-        let bgc: [number, number, number] | null = null;
-        if (o.background) bgc = [o.background.r, o.background.g, o.background.b];
-        const bgf = new Uint8ClampedArray(sd);
-        const bgKnown = new Uint8Array(n);
-        if (!bgc && nRemoved > 0) { for (let i = 0; i < n; i++) bgKnown[i] = removed[i]; spreadColors(bgf, bgKnown, w, h, 10); }
-        // 色を直してよい画素 = 背景が混ざっている画素だけ。
-        //   第 1 層: 元の絵で背景（切り口で消えた画素）に隣り合う縁の画素、と元から半透明の画素。
-        //   次の層: 前の層の画素が「背景寄りの色（背景と内側の色を結ぶ線の背景側）」のときだけ、その隣へ reach 画素まで広げる
-        //   （マスクを広げて戻った背景の帯を直すため）。内側の細部は、間に内側の色の画素があるので届かない。
-        const fix = new Uint8Array(n);
-        const cand = (i: number): boolean => na[i] >= ALPHA_EMPTY && (edge[i] === 1 || (near !== null && near[i] === 1));
-        const adjRemoved = (i: number): boolean => {
-          if (nRemoved === 0) return false;
-          const x = i % w, y = (i - x) / w;
-          for (let dy = -1; dy <= 1; dy++) {
-            const yy = y + dy;
-            if (yy < 0 || yy >= h) continue;
-            for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w && removed[yy * w + xx]) return true; }
-          }
-          return false;
-        };
-        for (let i = 0; i < n; i++) if (cand(i) && (sd[i * 4 + 3] < SOLID || adjRemoved(i))) fix[i] = 1;
-        const bgOf = (i: number): [number, number, number] | null => {
-          if (bgc) return bgc;
-          if (bgKnown[i]) return [bgf[i * 4], bgf[i * 4 + 1], bgf[i * 4 + 2]];
-          return null;
-        };
-        const explained = (i: number): boolean => {
-          const b = bgOf(i);
-          if (!b || !fgKnown[i]) return false;
-          const p = i * 4;
-          const vr = fg[p] - b[0], vg = fg[p + 1] - b[1], vb = fg[p + 2] - b[2];
-          const len2 = vr * vr + vg * vg + vb * vb;
-          const cr = sd[p] - b[0], cg = sd[p + 1] - b[1], cb = sd[p + 2] - b[2];
-          if (len2 <= 900) return true;
-          const t = (cr * vr + cg * vg + cb * vb) / len2;
-          if (t >= 0.15) return false;
-          const tc = Math.max(0, t);
-          return Math.hypot(cr - tc * vr, cg - tc * vg, cb - tc * vb) < ON_LINE;
-        };
-        let frontier: number[] = [];
-        for (let i = 0; i < n; i++) if (fix[i]) frontier.push(i);
-        for (let layer = 1; layer < reach && frontier.length > 0; layer++) {
-          const nextF: number[] = [];
-          for (const i of frontier) {
-            if (!explained(i)) continue;
-            const x = i % w, y = (i - x) / w;
-            for (let dy = -1; dy <= 1; dy++) {
-              const yy = y + dy;
-              if (yy < 0 || yy >= h) continue;
-              for (let dx = -1; dx <= 1; dx++) {
-                const xx = x + dx;
-                if (xx < 0 || xx >= w) continue;
-                const j = yy * w + xx;
-                if (!fix[j] && cand(j)) { fix[j] = 1; nextF.push(j); }
-              }
-            }
-          }
-          frontier = nextF;
-        }
-        for (let i = 0; i < n; i++) {
-          const a8 = na[i];
-          if (a8 < ALPHA_EMPTY) continue;
-          const partial = edge[i] === 1; // 切り口でアルファが下がった半透明の画素
-          if (!fix[i]) continue;
-          if (!fgKnown[i]) continue;
-          const p = i * 4;
-          const fr = fg[p], fgg = fg[p + 1], fb = fg[p + 2];
-          let br: number, bgg: number, bb: number;
-          if (bgc) { br = bgc[0]; bgg = bgc[1]; bb = bgc[2]; }
-          else if (bgKnown[i]) { br = bgf[p]; bgg = bgf[p + 1]; bb = bgf[p + 2]; }
-          else {
-            // 背景が分からない: 半透明の縁は内側の色にする
-            if (partial && a8 < 250) { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; }
-            continue;
-          }
-          const vr = fr - br, vg = fgg - bgg, vb = fb - bb;
-          const len2 = vr * vr + vg * vg + vb * vb;
-          const cr = sd[p] - br, cg = sd[p + 1] - bgg, cb = sd[p + 2] - bb;
-          const a = a8 / 255;
-          if (len2 > 900) {
-            const t = Math.max(0, Math.min(1, (cr * vr + cg * vg + cb * vb) / len2));
-            const er = cr - t * vr, eg = cg - t * vg, eb = cb - t * vb;
-            if (Math.hypot(er, eg, eb) < ON_LINE) { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; continue; }
-          }
-          if (partial && a < 0.98) {
-            if (a >= 0.25) {
-              out[p] = (sd[p] - (1 - a) * br) / a;
-              out[p + 1] = (sd[p + 1] - (1 - a) * bgg) / a;
-              out[p + 2] = (sd[p + 2] - (1 - a) * bb) / a;
-            } else { out[p] = fr; out[p + 1] = fgg; out[p + 2] = fb; }
-          }
-        }
-      }
-    }
+    // 元から半透明の縁（背景が最初から混ざっている画素）: 色だけ直す（アルファは変えない）
+    if (nEdge > 0) legacySemiTransparent(sd, out, na, removed, edge, nRemoved, w, h, reach, o.background);
+    // 切り口の外側から内側へ歩いて、背景との混ざりをほどく（色を内側の色に・アルファを下げる）
+    if (nRemoved > 0 && unmixEdges(sd, out, na, removed, w, h, Math.max(reach, 8), o.background)) anyTransparent = true;
   }
 
   // アルファが小さい画素の色を、近くの色で埋める
   if (anyTransparent) {
     const known = new Uint8Array(n);
     let any = false;
-    for (let i = 0; i < n; i++) if (na[i] >= ALPHA_EMPTY) { known[i] = 1; any = true; }
+    for (let i = 0; i < n; i++) if (out[i * 4 + 3] >= ALPHA_EMPTY) { known[i] = 1; any = true; }
     if (any) {
       spreadColors(out, known, w, h, 16);
       sweepFill(out, known, w, h);

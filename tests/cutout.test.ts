@@ -212,12 +212,21 @@ const discMask = mk(SZ, SZ, (x, y) => Math.round(discCov(x, y, 100, 100, 70) * 2
   const plain = compose(discImg, m, { defringe: false });
   const fixed = compose(discImg, m, { defringe: true });
   check('compose: 入力を書き換えない', sameBytes(discImg.data, snapI) && sameBytes(m.data, snapM));
-  let alphaDiff = 0, alphaMin = 0;
+  let alphaDiff = 0;
+  const ALPHA_EMPTY_T = 8;
+  const alphaMinOf = (img: RGBAImage, i: number) => img.data[i * 4 + 3];
+  // 契約: defringe なしは min(元のアルファ, マスク) そのもの（色も触らない）。defringe ありは縁の混ざりをほどくのでアルファを下げうる（上げない・縁の帯の外は変えない）
+  let plainRgb = 0, raised = 0, farChanged = 0;
+  const gone0 = new Uint8Array(SZ * SZ); for (let i = 0; i < SZ * SZ; i++) gone0[i] = m.data[i] < ALPHA_EMPTY_T ? 1 : 0;
+  const nearGone = growMask(gone0.map((v) => v * 255), SZ, SZ, 8);
   for (let i = 0; i < SZ * SZ; i++) {
-    if (plain.data[i * 4 + 3] !== fixed.data[i * 4 + 3]) alphaDiff++;
-    if (fixed.data[i * 4 + 3] !== Math.min(discImg.data[i * 4 + 3], m.data[i])) alphaMin++;
+    if (alphaMinOf(plain, i) !== Math.min(discImg.data[i * 4 + 3], m.data[i])) alphaDiff++;
+    if (plain.data[i * 4 + 3] >= ALPHA_EMPTY_T && (plain.data[i * 4] !== discImg.data[i * 4] || plain.data[i * 4 + 1] !== discImg.data[i * 4 + 1] || plain.data[i * 4 + 2] !== discImg.data[i * 4 + 2])) plainRgb++;
+    if (fixed.data[i * 4 + 3] > Math.min(discImg.data[i * 4 + 3], m.data[i])) raised++;
+    if (nearGone[i] < 128 && fixed.data[i * 4 + 3] >= ALPHA_EMPTY_T && (fixed.data[i * 4] !== discImg.data[i * 4] || fixed.data[i * 4 + 3] !== discImg.data[i * 4 + 3])) farChanged++;
   }
-  check('compose: アルファ = min(元のアルファ, マスク)・defringe でアルファは変わらない', alphaDiff === 0 && alphaMin === 0, `diff=${alphaDiff} notMin=${alphaMin}`);
+  check('compose: defringe なしはアルファ = min(元のアルファ, マスク)・色も 1 画素も変えない', alphaDiff === 0 && plainRgb === 0, `alphaDiff=${alphaDiff} rgb=${plainRgb}`);
+  check('compose: defringe ありでもアルファを上げない・切り口から 8 画素より内側は 1 画素も変えない', raised === 0 && farChanged === 0, `raised=${raised} farChanged=${farChanged}`);
   // 縁の画素（円の縁 ±2 画素）の色の円の色からのずれ
   const edgeErr = (img: RGBAImage) => {
     let sum = 0, n = 0, worst = 0;
@@ -269,6 +278,68 @@ const discMask = mk(SZ, SZ, (x, y) => Math.round(discCov(x, y, 100, 100, 70) * 2
   const tr = make(20, 20, (x) => [10, 20, 30, x < 10 ? 0 : 255]);
   const ct = compose(tr, mk(20, 20, () => 255), { defringe: true });
   check('compose: 元から透明な所は透明のまま', ct.data.every((v, i) => i % 4 !== 3 || (i / 4 | 0) % 20 >= 10 || v === 0) && px(ct, 15, 5)[3] === 255);
+  // ぼけた輪郭（塗りの絵・拡大・JPEG・AI で復元した絵）: 縁の帯の混ざりをほどく（色 = 内側の色・アルファ = 下げる）
+  {
+    const S = 140, RAD = 45, BLUR = 6;
+    const smooth = (t: number) => { const c = Math.max(0, Math.min(1, t)); return c * c * (3 - 2 * c); };
+    const sOf = (x: number, y: number) => smooth((RAD + BLUR / 2 - Math.hypot(x + 0.5 - 70, y + 0.5 - 70)) / BLUR);
+    const lum = (c: number[]) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    type Case = { name: string; B: (x: number, y: number) => number[]; F: number[]; masks: ('key' | 'key1' | 'soft')[] };
+    const cases: Case[] = [
+      { name: '白地・暗い絵', B: () => [255, 255, 255], F: [30, 20, 15], masks: ['key', 'key1', 'soft'] },
+      { name: '青い背景・黄色い絵', B: () => [40, 90, 200], F: [230, 200, 60], masks: ['key', 'key1', 'soft'] },
+      { name: '緑の背景・赤い絵', B: () => [30, 160, 60], F: [200, 40, 40], masks: ['key', 'key1', 'soft'] },
+      { name: '黒い背景・白い服', B: () => [10, 10, 10], F: [250, 250, 250], masks: ['key', 'key1', 'soft'] },
+      { name: 'グラデーションの背景（白 → 灰）・暗い絵', B: (x) => { const v = Math.round(255 - (x / S) * 70); return [v, v, v]; }, F: [30, 20, 15], masks: ['soft'] },
+    ];
+    for (const cs of cases) {
+      const img = make(S, S, (x, y) => { const t = sOf(x, y), b = cs.B(x, y); return [0, 1, 2].map((c) => Math.round(t * cs.F[c] + (1 - t) * b[c])).concat(255); });
+      const under = lum(cs.B(0, 0)) > 128 ? [17, 17, 17] : [238, 238, 238];
+      for (const mk of cs.masks) {
+        let m: Mask;
+        if (mk === 'soft') m = { data: Uint8Array.from({ length: S * S }, (_, i) => Math.round(255 * smooth(((sOf(i % S, (i / S) | 0)) - 0.2) / 0.6))), width: S, height: S };
+        else m = refineMask(keyMask(img, { colors: 'border', tolerance: 12, contiguous: true }).mask, { shift: 0, feather: mk === 'key1' ? 1 : 0, defringe: true });
+        const gone = new Uint8Array(S * S).map((_, i) => (m.data[i] < ALPHA_EMPTY_T ? 255 : 0));
+        const band = growMask(gone, S, S, 6);
+        const plain = compose(img, m, { defringe: false }), fx = compose(img, m, { defringe: true });
+        const fringe = (o: RGBAImage) => {
+          let bad = 0, nb = 0;
+          for (let i = 0; i < S * S; i++) {
+            const a = o.data[i * 4 + 3];
+            if (band[i] < 128 || gone[i] || a < ALPHA_EMPTY_T) continue;
+            nb++;
+            const c = [0, 1, 2].map((k) => (o.data[i * 4 + k] * a + under[k] * (255 - a)) / 255);
+            // 下地 U と内側の色 F を結ぶ線分から 40 以上離れていれば、背景の色が混ざって見える（縁が目立つ）
+            const vr = cs.F[0] - under[0], vg = cs.F[1] - under[1], vb = cs.F[2] - under[2];
+            const t = Math.max(0, Math.min(1, ((c[0] - under[0]) * vr + (c[1] - under[1]) * vg + (c[2] - under[2]) * vb) / (vr * vr + vg * vg + vb * vb)));
+            if (Math.hypot(c[0] - under[0] - t * vr, c[1] - under[1] - t * vg, c[2] - under[2] - t * vb) > 40) bad++;
+          }
+          return { bad, nb };
+        };
+        const f0 = fringe(plain), f1 = fringe(fx);
+        check(`compose ぼけた輪郭 ${cs.name}・${mk}: 下地を ${under[0]} に替えても縁の帯に、内側の色と下地の間から 40 以上外れた（背景の色が混ざった）画素が出ない`, f1.nb > 100 && f1.bad <= f1.nb * 0.01, `ほどく前 ${f0.bad}/${f0.nb} → 後 ${f1.bad}/${f1.nb}`);
+        if (mk === 'key') {
+          let nb = 0, worst = 0, over4 = 0;
+          for (let i = 0; i < S * S; i++) {
+            const a = fx.data[i * 4 + 3];
+            if (band[i] < 128 || gone[i] || a < ALPHA_EMPTY_T) continue;
+            nb++;
+            const b = cs.B(i % S, (i / S) | 0);
+            let d = 0; for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs((fx.data[i * 4 + k] * a + b[k] * (255 - a)) / 255 - img.data[i * 4 + k]));
+            if (d > 4) over4++; if (d > worst) worst = d;
+          }
+          check(`compose ぼけた輪郭 ${cs.name}: 元の背景に重ね直すと元の絵に戻る（縁の帯で各チャンネルの差 ≤ 4）`, nb > 100 && over4 <= nb * 0.03 && worst <= 10, `（keyMask の許容の外縁でマスク自身がアルファを下げた画素が残りを占める）差 > 4 は ${over4}/${nb}・最大 ${worst.toFixed(1)}`);
+        }
+      }
+    }
+    // 1 画素だけの明るい縁取りが背景にじかに接している: ぼけた輪郭と見分けがつかないので「ほどく」側。元の背景に重ねれば元どおり
+    const rimImg = make(60, 60, (x, y) => (x >= 15 && x < 45 && y >= 15 && y < 45 ? (x === 15 ? [200, 200, 200, 255] : [20, 20, 20, 255]) : [255, 255, 255, 255]));
+    const rimM = keyMask(rimImg, { colors: 'border', tolerance: 12, contiguous: true }).mask;
+    const rimO = compose(rimImg, rimM, { defringe: true });
+    const rp = px(rimO, 15, 30), ra = rp[3] / 255;
+    const backOnWhite = [0, 1, 2].map((k) => rp[k] * ra + 255 * (1 - ra));
+    check('compose: 背景にじかに接する 1 画素の明るい縁取りは「ほどく」側（元の背景に重ねると元の色・暗い下地に重ねても明るく残らない）', backOnWhite.every((v) => Math.abs(v - 200) <= 4) && rp[0] * ra + 17 * (1 - ra) < 120, `out=${rp} 白に重ねる=${backOnWhite.map(Math.round)}`);
+  }
   // 内側の細部を潰さない（フリンジ除去は背景が混ざった画素だけ直す）
   for (const [nm, hl, baseC] of [['灰 90', [90, 90, 90, 255], [40, 40, 40, 255]], ['灰 150', [150, 150, 150, 255], [40, 40, 40, 255]], ['淡いピンクの線', [235, 150, 150, 255], [200, 20, 20, 255]], ['暗い髪の縁取り 200', [200, 200, 200, 255], [20, 20, 20, 255]]] as [string, number[], number[]][]) {
     const WHT = [255, 255, 255, 255];
