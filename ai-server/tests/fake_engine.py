@@ -1,6 +1,7 @@
 """偽のエンジン。実行ファイルの代わりに `python fake_engine.py <exe> -i .. -o ..` として呼ばれる。
 
 環境変数 FAKE_MODE: ok（既定）| slow（10% を出して長く眠る）| fail（exit 1）| wrongsize（半分の大きさで出す）
+            | gpufail（GPU（-g が -1 以外）のときだけ exit 1。CPU なら成功）
 FAKE_LOG があれば、引数と PID を JSON の 1 行で追記する。
 """
 import json
@@ -26,6 +27,9 @@ im = Image.open(opts["-i"])
 if mode == "slow":
     print("10.00%", file=sys.stderr, flush=True)
     time.sleep(60)
+if mode == "gpufail" and opts.get("-g") != "-1":
+    print("vkAllocateMemory failed", file=sys.stderr, flush=True)
+    sys.exit(1)
 if mode == "fail":
     print("vkQueueSubmit failed", file=sys.stderr, flush=True)
     sys.exit(1)

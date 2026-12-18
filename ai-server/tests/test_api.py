@@ -306,3 +306,189 @@ def test_sequential_one_at_a_time(env, monkeypatch):
 def test_unknown_route(env):
     r = env.client.get("/nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+# ---- 内部倍率の上限（x4plus 系は 2/3 倍でも中は 4 倍） --------------------------------
+def test_engine_px_limit_uses_native_scale(env):
+    env.cfg.max_engine_px = 1000
+    r = env.post({"mode": "general", "scale": 2, "denoise": "none"}, data=png_bytes(10, 10))   # 内部 1600 > 1000
+    assert r.status_code == 413 and r.json()["error"]["code"] == "too_large"
+    msg = r.json()["error"]["message"]
+    assert "中で 4 倍" in msg and "イラスト用の AI" in msg and "小さい画像" in msg
+    assert env.post({"mode": "anime", "scale": 3, "denoise": "none"}, data=png_bytes(10, 10)).status_code == 413
+    # Real-CUGAN は頼んだ倍率のまま（10x10x4 = 400 <= 1000）、animevideov3 の 2 倍も内部 2 倍
+    assert env.post({"scale": 2}, data=png_bytes(10, 10)).status_code == 202
+    r = env.post({"mode": "anime", "scale": 2, "denoise": "none", "model": "realesr-animevideov3"}, data=png_bytes(10, 10))
+    assert r.status_code == 202
+    assert env.post({"mode": "general", "scale": 2, "denoise": "none"}, data=png_bytes(5, 5)).status_code == 202  # 400
+
+
+def test_engine_px_default_and_health_keys(env):
+    assert env.cfg.max_engine_px == 64_000_000
+    h = env.client.get("/api/health").json()
+    assert h["limits"]["max_engine_px"] == 64_000_000
+    assert h["limits"]["max_upload_mb"] == 64 and h["limits"]["max_input_px"] == 16_000_000
+    assert h["modes"]["anime"]["native_scale"] == {"2": 4, "3": 4, "4": 4}
+    assert h["modes"]["general"]["native_scale"] == {"2": 4, "3": 4, "4": 4}
+    assert h["modes"]["illustration"]["native_scale"] == {"2": 2, "3": 3, "4": 4}
+    assert h["modes"]["anime"]["native_scale_by_model"]["realesr-animevideov3"] == {"2": 2, "3": 3, "4": 4}
+
+
+def test_engine_px_9m_input_2x_is_refused():
+    from assetmaker_ai.config import Config
+    from assetmaker_ai.errors import ApiError
+    from assetmaker_ai.jobs import open_input
+    b = io.BytesIO()
+    Image.new("L", (3000, 3000)).save(b, format="PNG")        # 900 万画素
+    cfg = Config()
+    with pytest.raises(ApiError) as e:
+        open_input(cfg, b.getvalue(), 2, 4)                    # 内部 1.44 億画素
+    assert e.value.status == 413 and e.value.code == "too_large"
+    open_input(cfg, b.getvalue(), 2, 2)                        # Real-CUGAN なら 3600 万で通る
+
+
+# ---- Content-Length 無し・params の形 ------------------------------------------------
+def test_chunked_post_is_411(env):
+    def gen():
+        yield b"--x\r\n"
+    r = env.client.post("/api/restore", content=gen(), headers={"Content-Type": "multipart/form-data; boundary=x"})
+    assert r.status_code == 411 and r.json()["error"]["code"] == "bad_params"
+    assert env.calls() == []
+
+
+def test_params_too_long_and_deeply_nested(env):
+    for raw in ("[" * 3000, '{"mode":"illustration","scale":2,"pad":"' + "x" * 5000 + '"}', "[" * 100000):
+        r = env.client.post("/api/restore", files={"image": ("a.png", png_bytes(), "image/png")}, data={"params": raw})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_params", raw[:20]
+    from assetmaker_ai.app import parse_params
+    from assetmaker_ai.errors import ApiError
+    with pytest.raises(ApiError) as e:
+        parse_params("[" * 3000)              # 4KB 未満でも RecursionError を 400 にする
+    assert e.value.status == 400
+
+
+# ---- Origin 付きの POST・null・プリフライト --------------------------------------------
+def test_post_restore_with_allowed_origin(env):
+    r = env.post(headers={"Origin": "http://127.0.0.1:5180"})
+    assert r.status_code == 202 and r.headers["access-control-allow-origin"] == "http://127.0.0.1:5180"
+    assert r.headers["vary"] == "Origin"
+    assert env.wait_done(r.json()["job_id"])["state"] == "done"
+
+
+def test_post_restore_with_forbidden_origin_runs_nothing(env):
+    for origin in ("https://evil.example", "null", "http://127.0.0.1:5180.evil.example", "http://127.0.0.1"):
+        r = env.post(headers={"Origin": origin})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden_origin", origin
+        assert "access-control-allow-origin" not in r.headers
+    assert env.calls() == []
+    assert env.client.get("/api/health").json()["queue"] == {"running": 0, "queued": 0}
+
+
+def test_origin_null_rejected_everywhere(env):
+    for method in ("get", "delete"):
+        r = getattr(env.client, method)("/api/health", headers={"Origin": "null"})
+        assert r.status_code == 403
+    p = env.client.options("/api/restore", headers={"Origin": "null", "Access-Control-Request-Method": "POST"})
+    assert p.status_code == 403 and "access-control-allow-origin" not in p.headers
+
+
+def test_preflight_echoes_requested_headers_and_cache(env):
+    p = env.client.options("/api/restore", headers={
+        "Origin": "http://127.0.0.1:5180", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type, x-foo"})
+    assert p.status_code == 204 and p.content == b""
+    assert p.headers["access-control-allow-origin"] == "http://127.0.0.1:5180"
+    assert p.headers["access-control-allow-methods"] == "GET, POST, DELETE, OPTIONS"
+    assert p.headers["access-control-allow-headers"] == "content-type, x-foo"
+    assert p.headers["access-control-max-age"] == "600"
+    assert env.calls() == []
+    # Host が違えば、Origin が許可でもプリフライトは通さない
+    q = env.client.options("/api/restore", headers={"Origin": "http://127.0.0.1:5180", "Host": "evil.example"})
+    assert q.status_code == 403
+
+
+# ---- 実行直前に GPU が使えなくなった -------------------------------------------------
+def test_gpu_failure_retries_on_cpu_for_cugan_auto(env, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "gpufail")
+    j = env.wait_done(env.post({"scale": 2}).json()["job_id"])
+    assert j["state"] == "done", j
+    assert j["device"] == "cpu" and j["device_reason"] == "GPU で失敗したため CPU でやり直し"
+    gs = [c["opts"]["-g"] for c in env.calls()]
+    assert gs[0] != "-1" and gs[1:] == ["-1"]                 # GPU 1 回 → CPU 1 回だけ
+    assert env.client.get(f"/api/jobs/{j['job_id']}/result").status_code == 200
+
+
+def test_gpu_failure_cpu_also_fails_stops_after_one_retry(env, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "fail")
+    j = env.wait_done(env.post({"scale": 2}).json()["job_id"])
+    assert j["state"] == "error" and j["error"]["code"] == "engine_failed"
+    assert len(env.calls()) == 2
+
+
+@pytest.mark.parametrize("params", [
+    {"mode": "anime", "denoise": "none"},                       # Real-ESRGAN は CPU が無い
+    {"scale": 2, "device": "gpu"},                              # GPU 指定は勝手に変えない
+])
+def test_gpu_failure_not_retried_adds_hint(env, monkeypatch, params):
+    monkeypatch.setenv("FAKE_MODE", "gpufail")
+    j = env.wait_done(env.post(params).json()["job_id"])
+    assert j["state"] == "error" and j["error"]["code"] == "engine_failed"
+    assert "GPU の空きが足りない可能性があります。少し待ってからもう一度お試しください" in j["error"]["message"]
+    assert len(env.calls()) == 1
+
+
+def test_cpu_failure_has_no_gpu_hint(env, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "fail")
+    j = env.wait_done(env.post({"device": "cpu"}).json()["job_id"])
+    assert j["state"] == "error" and "GPU の空き" not in j["error"]["message"]
+
+
+# ---- イベントループとロック --------------------------------------------------------------
+def test_restore_is_sync_endpoint(env):
+    import inspect
+    route = next(r for r in env.app.routes if getattr(r, "path", "") == "/api/restore")
+    assert not inspect.iscoroutinefunction(route.endpoint)
+
+
+def test_event_loop_not_blocked_by_slow_restore(env):
+    import threading
+
+    def slow_smi():
+        time.sleep(1.5)
+        return dict(env.smi)
+    env.probe._smi.fetch = slow_smi
+    env.probe._smi.clear()
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=env.post()))
+    t.start()
+    time.sleep(0.4)
+    t0 = time.monotonic()
+    r = env.client.get("/nope")           # async の口（イベントループ上で動く）
+    dt = time.monotonic() - t0
+    t.join()
+    assert r.status_code == 404 and dt < 1.0, dt
+    assert out["r"].status_code == 202
+    env.wait_done(out["r"].json()["job_id"])
+
+
+def test_submit_saves_png_outside_lock(env):
+    from assetmaker_ai import engines
+
+    class SlowImage:
+        size = (4, 4)
+
+        def __init__(self, real):
+            self.real = real
+
+        def save(self, path, **kw):
+            got = env.app.state.manager.cond.acquire(blocking=False)   # 保存中にロックが取れること
+            if got:
+                env.app.state.manager.cond.release()
+            SlowImage.free = got
+            self.real.save(path, **kw)
+
+    mgr = env.app.state.manager
+    plan = engines.plan_job(env.cfg, "illustration", 2, "conservative", None)
+    job = mgr.submit(plan, "auto", 0, SlowImage(Image.new("RGB", (4, 4))))
+    assert SlowImage.free is True
+    assert env.wait_done(job.id)["state"] == "done"

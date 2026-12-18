@@ -22,6 +22,7 @@ oracle_check = true           # false で Oracle を見ない（届かない扱�
 # 上限
 max_input_px = 16000000
 max_output_px = 36000000
+max_engine_px = 64000000      # エンジンが中で作る画素数（x4plus 系は 2・3 倍でも中は 4 倍）
 max_upload_mb = 64
 queue_max = 8                 # 待ちの数（実行中は別）
 job_timeout = 600             # 秒

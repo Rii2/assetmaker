@@ -10,13 +10,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import API_VERSION, __version__, engines
-from .config import Config, load_config
+from .config import Config, ensure_loopback, load_config
 from .errors import ApiError, bad_params, forbidden_origin, not_found, too_large
 from .gpu import GpuProbe
 from .jobs import JobManager, open_input
 
 PARAM_KEYS = {"mode", "scale", "denoise", "device", "tile", "model"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+MAX_PARAMS_BYTES = 4096
 
 
 def _hostname(h: str) -> str:
@@ -39,15 +40,17 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager) -> dict:
         "gpu": {"present": snap["present"], "name": snap["name"], "total_mb": snap["total_mb"],
                 "free_mb": snap["free_mb"], "lane": snap["lane"]},
         "limits": {"max_input_px": cfg.max_input_px, "max_output_px": cfg.max_output_px,
-                   "max_upload_mb": cfg.max_upload_mb},
+                   "max_upload_mb": cfg.max_upload_mb, "max_engine_px": cfg.max_engine_px},
         "queue": manager.counts(),
     }
 
 
 def parse_params(raw: str) -> dict:
+    if len(raw.encode("utf-8", "replace")) > MAX_PARAMS_BYTES:
+        raise bad_params("params が長すぎます")
     try:
         p = json.loads(raw)
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError, RecursionError) as e:
         raise bad_params("params が JSON ではありません") from e
     if not isinstance(p, dict) or set(p) - PARAM_KEYS:
         raise bad_params("params の項目が正しくありません")
@@ -74,6 +77,7 @@ def parse_params(raw: str) -> dict:
 
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> FastAPI:
     cfg = cfg or load_config()
+    ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
     manager = JobManager(cfg, probe)
 
@@ -111,7 +115,11 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> Fast
             resp: Response = Response(status_code=204)
         else:
             clen = request.headers.get("content-length")
-            if clen and clen.isdigit() and int(clen) > cfg.max_upload_mb * 1024 * 1024 + 4096:
+            if request.method == "POST" and (clen is None or not clen.isdigit()
+                                             or "transfer-encoding" in request.headers):
+                # chunked などの長さ不明の本体は受けない（ブラウザの FormData は長さを付ける）
+                resp = err(ApiError(411, "bad_params", "リクエストに Content-Length が必要です"))
+            elif clen and clen.isdigit() and int(clen) > cfg.max_upload_mb * 1024 * 1024 + 4096:
                 resp = err(too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）"))
             else:
                 resp = await call_next(request)
@@ -129,13 +137,14 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None) -> Fast
         return build_health(cfg, probe, manager)
 
     @app.post("/api/restore", status_code=202)
-    async def restore(image: UploadFile = File(...), params: str = Form(...)):
+    def restore(image: UploadFile = File(...), params: str = Form(...)):
+        # 同期関数（スレッドプール）。画像の展開・nvidia-smi・PNG 保存でイベントループを止めない
         p = parse_params(params)
-        data = await image.read(cfg.max_upload_mb * 1024 * 1024 + 1)
+        data = image.file.read(cfg.max_upload_mb * 1024 * 1024 + 1)
         if len(data) > cfg.max_upload_mb * 1024 * 1024:
             raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
         plan = engines.plan_job(cfg, p["mode"], p["scale"], p["denoise"], p["model"])
-        img = open_input(cfg, data, p["scale"])
+        img = open_input(cfg, data, p["scale"], plan.native_scale)
         job = manager.submit(plan, p["device"], p["tile"], img)
         return {"job_id": job.id, "state": job.state}
 

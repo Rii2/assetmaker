@@ -63,6 +63,11 @@ def read_nvidia_smi(cfg: Config) -> dict:
         return none
 
 
+def _oracle_open(req: urllib.request.Request, timeout: float):
+    """システムのプロキシは通さない（ループバックの Oracle を直接読む）。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+
+
 def read_oracle_lane(cfg: Config) -> dict:
     """{"reachable","busy","holder"}。届かない・読めないときは reachable:false, busy:false。"""
     down = {"reachable": False, "busy": False, "holder": None}
@@ -71,7 +76,7 @@ def read_oracle_lane(cfg: Config) -> dict:
     try:
         req = urllib.request.Request(cfg.oracle_url.rstrip("/") + "/api/gpu", method="GET",
                                      headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=cfg.oracle_timeout) as r:
+        with _oracle_open(req, cfg.oracle_timeout) as r:
             data = json.loads(r.read(1_000_000).decode("utf-8"))
         holders = [str(h) for h in data.get("holders") or []]
         return {"reachable": True, "busy": bool(data.get("busy")),

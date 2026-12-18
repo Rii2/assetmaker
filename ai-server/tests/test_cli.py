@@ -41,3 +41,59 @@ def test_zip_slip_rejected(tmp_path):
     with pytest.raises(RuntimeError):
         cli.safe_extract(z, tmp_path / "out")
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_loopback_only_bind(tmp_path):
+    from assetmaker_ai.app import create_app
+    from assetmaker_ai.config import Config, ensure_loopback
+    for h in ("127.0.0.1", "::1", "localhost", "LOCALHOST"):
+        ensure_loopback(h)
+    for h in ("0.0.0.0", "::", "192.168.0.5", "", "example.com"):
+        with pytest.raises(ValueError):
+            ensure_loopback(h)
+    with pytest.raises(ValueError):
+        create_app(Config(host="0.0.0.0", work_dir=str(tmp_path / "w")))
+    # 環境変数でも 0.0.0.0 にはできない
+    cfg = load_config(tmp_path, env={"ASSETMAKER_AI_HOST": "0.0.0.0"})
+    assert cfg.host == "0.0.0.0"
+    with pytest.raises(ValueError):
+        ensure_loopback(cfg.host)
+
+
+def test_serve_refuses_non_loopback(monkeypatch, capsys):
+    monkeypatch.setenv("ASSETMAKER_AI_HOST", "0.0.0.0")
+    assert cli.main(["serve", "--port", "5999"]) == 2
+    assert "起動しません" in capsys.readouterr().err
+
+
+def test_max_engine_px_default():
+    assert load_config(env={}).max_engine_px == 64_000_000
+
+
+def test_parent_watch_stops_running_engine_then_exits(env, monkeypatch):
+    import threading
+    import time
+
+    from assetmaker_ai.engines import pid_alive
+    from conftest import png_bytes
+
+    monkeypatch.setenv("FAKE_MODE", "slow")
+    jid = env.post(data=png_bytes()).json()["job_id"]
+    for _ in range(100):
+        if env.calls():
+            break
+        time.sleep(0.1)
+    pid = env.calls()[0]["pid"]
+    assert pid_alive(pid)
+    alive = {"v": True}
+    exited = threading.Event()
+    codes = []
+    t = cli._watch_parent(12345, env.app.state.manager, poll=0.05, alive=lambda _: alive["v"],
+                          exit_fn=lambda c: (codes.append(c), exited.set()))
+    time.sleep(0.2)
+    assert pid_alive(pid) and not exited.is_set()          # 親が居る間は何もしない
+    alive["v"] = False                                     # 親が死んだ
+    assert exited.wait(20) and codes == [0]
+    assert not pid_alive(pid)                              # 子（エンジン）が止まっている
+    assert not (env.cfg.work_path / jid).exists()          # 作業フォルダも片付いた
+    t.join(2)

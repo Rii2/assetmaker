@@ -99,13 +99,13 @@ def test_read_oracle_lane_parses_and_survives_errors(monkeypatch):
         def __exit__(self, *a): return False
 
     cfg = Config(oracle_url="http://127.0.0.1:1")
-    monkeypatch.setattr(gpu.urllib.request, "urlopen",
+    monkeypatch.setattr(gpu, "_oracle_open",
                         lambda req, timeout: R(json.dumps({"busy": True, "holders": ["Ollama", "夜勤"]}).encode()))
     assert gpu.read_oracle_lane(cfg) == {"reachable": True, "busy": True, "holder": "Ollama・夜勤"}
 
     def boom(req, timeout):
         raise OSError("refused")
-    monkeypatch.setattr(gpu.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(gpu, "_oracle_open", boom)
     assert gpu.read_oracle_lane(cfg) == {"reachable": False, "busy": False, "holder": None}
 
 
@@ -123,6 +123,40 @@ def test_oracle_read_only_get(monkeypatch):
     def fake(req, timeout):
         seen.append((req.get_method(), req.full_url))
         return R(b"{}")
-    monkeypatch.setattr(gpu.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(gpu, "_oracle_open", fake)
     gpu.read_oracle_lane(Config())
     assert seen == [("GET", "http://127.0.0.1:8789/api/gpu")]
+
+
+def test_oracle_lane_ignores_system_proxy(monkeypatch):
+    """HTTP_PROXY が壊れていても、ループバックの Oracle を直接読める。"""
+    import http.server
+    import threading
+
+    from assetmaker_ai.config import Config
+    from assetmaker_ai.gpu import read_oracle_lane
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"busy": true, "holders": ["ComfyUI"]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        for k in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(k, "http://127.0.0.1:9")      # 誰も居ない
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        cfg = Config(oracle_url=f"http://127.0.0.1:{srv.server_address[1]}", oracle_timeout=2.0)
+        assert read_oracle_lane(cfg) == {"reachable": True, "busy": True, "holder": "ComfyUI"}
+    finally:
+        srv.shutdown()
+        srv.server_close()

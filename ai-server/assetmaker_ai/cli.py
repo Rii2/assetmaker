@@ -13,23 +13,31 @@ import zipfile
 from pathlib import Path
 
 from . import engines
-from .config import ROOT, Config, load_config
+from .config import ROOT, Config, ensure_loopback, load_config
 
 REALCUGAN_URL = "https://github.com/nihui/realcugan-ncnn-vulkan/releases/download/20220728/realcugan-ncnn-vulkan-20220728-windows.zip"
 REALCUGAN_SHA256 = "c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01"
 REALCUGAN_SIZE = 45_977_449
 
 
-def _watch_parent(pid: int) -> None:
-    """親（vite）が居なくなったら自分も終わる。Windows の venv 起動では親が先に消えても子が残るため。"""
+def _watch_parent(pid: int, manager=None, *, poll: float = 2.0, alive=engines.pid_alive,
+                  exit_fn=os._exit) -> threading.Thread:
+    """親（vite）が居なくなったら自分も終わる。Windows の venv 起動では親が先に消えても子が残るため。
+    終わる前に走っているエンジン（子プロセス）を木ごと止め、作業フォルダも片付ける。"""
     import time
 
     def loop() -> None:
-        while engines.pid_alive(pid):
-            time.sleep(2)
-        os._exit(0)
+        while alive(pid):
+            time.sleep(poll)
+        try:
+            if manager is not None:
+                manager.shutdown()      # 全ジョブに中止を立て、子プロセスの木を止めて、フォルダを消す
+        finally:
+            exit_fn(0)
 
-    threading.Thread(target=loop, name="parent-watch", daemon=True).start()
+    t = threading.Thread(target=loop, name="parent-watch", daemon=True)
+    t.start()
+    return t
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -40,9 +48,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_config()
     if args.port:
         cfg.port = args.port
+    try:
+        ensure_loopback(cfg.host)
+    except ValueError as e:
+        print("起動しません:", e, file=sys.stderr)
+        return 2
+    app = create_app(cfg)
     if args.parent_pid:
-        _watch_parent(args.parent_pid)
-    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port, log_level="info", access_log=False)
+        _watch_parent(args.parent_pid, app.state.manager)
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False)
     return 0
 
 

@@ -13,6 +13,13 @@ DEFAULT_ORIGINS = (
     "http://127.0.0.1:5173", "http://localhost:5173",
 )
 ENV_PREFIX = "ASSETMAKER_AI_"
+LOOPBACK_BINDS = ("127.0.0.1", "::1", "localhost")
+
+
+def ensure_loopback(host: str) -> None:
+    """bind 先はループバックだけ。0.0.0.0 などは設定や環境変数でも通さない。"""
+    if str(host).strip().lower() not in LOOPBACK_BINDS:
+        raise ValueError(f"host は {' / '.join(LOOPBACK_BINDS)} のどれかだけです（{host!r} では起動しません）")
 
 
 @dataclass
@@ -31,6 +38,7 @@ class Config:
     oracle_check: bool = True
     max_input_px: int = 16_000_000
     max_output_px: int = 36_000_000
+    max_engine_px: int = 64_000_000     # エンジンが中で作る画素数の上限（x4plus 系は 2/3 倍でも中は 4 倍）
     max_upload_mb: int = 64
     queue_max: int = 8
     job_timeout: float = 600.0

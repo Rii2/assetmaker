@@ -113,8 +113,15 @@ def mode_info(cfg: Config, mode: str) -> dict:
             models.append(m)
         if ok and not models:
             ok, reason = False, "Real-ESRGAN のモデルが見つかりません"
+    def native(model: str) -> dict:
+        if spec["engine"] == "realcugan":
+            return {str(s): s for s in scales}
+        return {str(s): (s if model == "realesr-animevideov3" else 4) for s in scales}
+
     info = {"available": ok and bool(models), "engine": spec["engine"], "model": spec["model"],
-            "scales": scales, "denoise": denoise, "devices": devices, "models": models}
+            "scales": scales, "denoise": denoise, "devices": devices, "models": models,
+            "native_scale": native(spec["model"]),
+            "native_scale_by_model": {m: native(m) for m in spec["models"]}}
     if reason:
         info["reason"] = reason
     return info
