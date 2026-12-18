@@ -1,6 +1,6 @@
 // AI のモデルのダイアログ（仕様 p67-ui-spec.md §1.6）。一覧は GET /api/models・入れるのは POST /api/models/{id}/install（サーバが決まった URL から取る）。
 import { installModel, listModels, type ModelEntry } from './client.ts';
-import { installErrorText, mbText, purposeText } from './ui-model.ts';
+import { installErrorText, installStageText, mbText, purposeText } from './ui-model.ts';
 
 export interface ModelsDialogHost {
   /** 今の AI サーバの接続先。 */
@@ -103,9 +103,10 @@ export function createModelsDialog(host: ModelsDialogHost): ModelsDialog {
     try {
       await installModel(id, {
         baseUrl: host.baseUrl(), signal: ctl.signal,
-        onProgress: (text, fraction) => {
-          ins.text = text;
+        onProgress: (stage, fraction) => {
           if (fraction !== undefined) ins.fraction = fraction;
+          const text = installStageText(stage, ins.fraction, models?.find((x) => x.id === id)?.bytes ?? 0);
+          ins.text = text;
           const li = list.querySelector<HTMLElement>(`.pt-model[data-id="${CSS.escape(id)}"]`);
           const bar = li?.querySelector<HTMLElement>('.pt-m-bar');
           if (!li || !bar) return;

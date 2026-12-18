@@ -280,3 +280,22 @@ export function polyArea(pts: readonly number[]): number {
   }
   return Math.abs(a) / 2;
 }
+
+/**
+ * 取り込みの進み具合の文。サーバの仕事の stage（jobs.py: downloading / loading / processing / saving、
+ * 状態 queued / running / done / canceled）を日本語に。英字の生の値は出さない。数字と単位の間は折り返さない（NBSP）。
+ */
+export function installStageText(stage: string, fraction: number | null | undefined, totalBytes: number): string {
+  const key = stage.trim().toLowerCase();
+  if (key === 'downloading') {
+    if (fraction === null || fraction === undefined || !Number.isFinite(fraction)) return '取得中…';
+    const f = Math.max(0, Math.min(1, fraction));
+    const total = Math.floor(totalBytes / 1_000_000);
+    const pct = `取得中 ${Math.round(f * 100)}%`;
+    return total > 0 ? `${pct}（${Math.floor(f * total)}\u00a0/\u00a0${total}\u00a0MB）` : pct;
+  }
+  if (key === 'verifying' || key === 'checking' || key === 'saving') return '確かめています';
+  if (key === 'done') return '入れ終わりました';
+  if (key === 'queued') return '順番を待っています…';
+  return '入れています…';
+}
