@@ -33,8 +33,8 @@ type Params = { [K in LayerOpId]: Extract<LayerOp, { id: K }>['params'] };
 type Val = string | number | boolean;
 
 interface SegCtl { t: 'seg'; key: string; label: string; opts: [Val, string][]; help?: string; when?: (p: Record<string, Val>) => boolean }
-interface RangeCtl { t: 'range'; key: string; label: string; min: number; max: number; to: (v: number) => number; from: (ui: number) => number; fmt: (ui: number) => string; help?: string }
-interface SwitchCtl { t: 'switch'; key: string; label: string; small?: string }
+interface RangeCtl { t: 'range'; key: string; label: string; min: number; max: number; to: (v: number) => number; from: (ui: number) => number; fmt: (ui: number) => string; help?: string; when?: (p: Record<string, Val>) => boolean }
+interface SwitchCtl { t: 'switch'; key: string; label: string; small?: string; when?: (p: Record<string, Val>) => boolean }
 type Ctl = SegCtl | RangeCtl | SwitchCtl;
 
 const OPS: LayerOpId[] = ['ai-clean', 'remove-bg', 'reduce', 'edges', 'denoise', 'redraw'];
@@ -50,8 +50,9 @@ const CTLS: Record<LayerOpId, Ctl[]> = {
     { t: 'range', key: 'strength', label: '強さ', min: 0, max: 100, to: (v) => v * 100, from: (u) => u / 100, fmt: (u) => `${Math.round(u)}%` },
   ],
   'remove-bg': [
-    { t: 'range', key: 'tolerance', label: '範囲', min: 0, max: 100, to: (v) => v, from: (u) => u, fmt: (u) => String(Math.round(u)), help: '背景の色からどれだけ離れた色まで除くか' },
-    { t: 'switch', key: 'contiguous', label: 'つながった所だけ', small: '絵の中の同じ色は残す' },
+    { t: 'seg', key: 'mode', label: '方法', opts: [['color', '縁の色'], ['ai', 'AI']] },
+    { t: 'range', key: 'tolerance', label: '範囲', min: 0, max: 100, to: (v) => v, from: (u) => u, fmt: (u) => String(Math.round(u)), help: '背景の色からどれだけ離れた色まで除くか', when: (p) => p.mode !== 'ai' },
+    { t: 'switch', key: 'contiguous', label: 'つながった所だけ', small: '絵の中の同じ色は残す', when: (p) => p.mode !== 'ai' },
     { t: 'seg', key: 'feather', label: '切り口のぼかし', opts: [[0, '0'], [1, '1'], [2, '2'], [3, '3']] },
   ],
   reduce: [
@@ -87,9 +88,11 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
   const layers = host.layers;
 
   const params: Params = JSON.parse(JSON.stringify(OP_DEFAULTS)) as Params;
+  params['remove-bg'].mode ??= 'color';
   let op: LayerOpId | null = null;
   let active = false;
   let aiOk: boolean | null = null;
+  let matteOk: boolean | null = null; // 「背景を除く」の AI（/api/matte）が使えるか
   let aiWhy = NEED_SERVER;
   let healthTimer = 0;
   let healthBusy = false;
@@ -238,8 +241,8 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (id === 'ai-clean' && p.mode !== 'illustration') p.denoise = 'none';
     return { id, params: p } as unknown as LayerOp;
   }
-  const isAi = () => op === 'ai-clean';
-  const aiBlock = () => (isAi() && aiOk !== true ? aiWhy : null);
+  const isAi = () => op === 'ai-clean' || (op === 'remove-bg' && params['remove-bg'].mode === 'ai');
+  const aiBlock = () => (isAi() && (op === 'ai-clean' ? aiOk : matteOk) !== true ? (aiWhy || NEED_SERVER) : null);
 
   /** 実行（適用）できない理由。できるなら null。 */
   function goProblem(s: SelectionInfo): string | null {
@@ -258,14 +261,21 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       const f = el.settings.querySelector<HTMLElement>(`[data-block="${op}"] [data-ctl="${c.key}"]`)!;
       if (c.t === 'seg') {
         f.hidden = c.when ? !c.when(p) : false;
-        f.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === String(p[c.key]))));
+        f.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+          b.setAttribute('aria-checked', String(b.dataset.v === String(p[c.key])));
+          const noAi = op === 'remove-bg' && c.key === 'mode' && b.dataset.v === 'ai' && matteOk !== true; // サーバが無ければ AI は選べない
+          b.disabled = noAi;
+          setTip(b, noAi ? (aiWhy || NEED_SERVER) : null);
+        });
       } else if (c.t === 'range') {
+        f.hidden = c.when ? !c.when(p) : false;
         const inp = f.querySelector<HTMLInputElement>('input')!;
         const ui = c.to(p[c.key] as number);
         inp.value = String(Math.round(ui));
         inp.style.setProperty('--fill', `${((ui - c.min) / (c.max - c.min)) * 100}%`);
         f.querySelector('output')!.textContent = c.fmt(ui);
       } else {
+        f.hidden = c.when ? !c.when(p) : false;
         f.querySelector<HTMLInputElement>('input')!.checked = p[c.key] === true;
       }
     });
@@ -444,7 +454,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       const code = e instanceof DocError ? e.code : undefined;
       if (code === 'cancelled') { pv.error = ''; }
       else {
-        if (code === 'ai_unavailable') { aiOk = false; aiWhy = NEED_SERVER; }
+        if (code === 'ai_unavailable') { aiOk = false; matteOk = false; aiWhy = NEED_SERVER; }
         pv.error = code === 'gpu_busy' ? 'GPU が使用中です。少し待ってからもう一度' : code === 'ai_unavailable' ? NEED_SERVER : e instanceof Error ? e.message : String(e);
         if (pv.shown) host.showPreview(null);
         pv.shown = false;
@@ -487,7 +497,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     try {
       const r = await layers.process(operation, s.keys, {
         signal: ctl.signal,
-        ai: operation.id === 'ai-clean',
+        ai: isAi(),
         onProgress: (done, total, name) => { prog = { done, total, name }; render(); },
       });
       if (epoch !== docEpoch) return;
@@ -513,7 +523,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       if (epoch !== docEpoch) return;
       const code = e instanceof DocError ? e.code : undefined;
       if (code === 'cancelled') host.toast('中止しました');
-      else if (code === 'ai_unavailable') { aiOk = false; aiWhy = NEED_SERVER; host.toast(NEED_SERVER, 'error', 6000); }
+      else if (code === 'ai_unavailable') { aiOk = false; matteOk = false; aiWhy = NEED_SERVER; host.toast(NEED_SERVER, 'error', 6000); }
       else if (code === 'gpu_busy') host.toast('GPU が使用中です。少し待ってからもう一度', 'error', 6000);
       else if (code === 'too_large') host.toast(e instanceof Error ? e.message : '一度に加工する枚数が多すぎます', 'error', 7000);
       else host.toast(`加工に失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 7000);
@@ -561,17 +571,20 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (healthBusy) return;
     healthBusy = true;
     const was = aiOk;
+    const wasM = matteOk;
     try {
       const h = await fetchHealth();
       aiOk = Object.values(h.modes).some((m) => m.available);
-      aiWhy = aiOk ? '' : 'このサーバでは使えません';
+      matteOk = (h as unknown as { matte?: { available?: boolean } }).matte?.available === true;
+      aiWhy = aiOk || matteOk ? '' : 'このサーバでは使えません';
     } catch {
       aiOk = false;
+      matteOk = false;
       aiWhy = NEED_SERVER;
     } finally {
       healthBusy = false;
     }
-    if (was !== aiOk) render();
+    if (was !== aiOk || wasM !== matteOk) render();
   }
 
   // ---- 操作 -----------------------------------------------------------------------------------

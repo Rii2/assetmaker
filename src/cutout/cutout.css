@@ -1,0 +1,90 @@
+/* 切り抜きの画面（ct-*）。色・角丸・影は style.css の変数だけ。札・結果・下端固定は restore.css の rs-* を使う。 */
+.ws-panel[data-ws-panel="cutout"] { flex: 1 0 auto; display: flex; flex-direction: column; }
+.ws-panel[data-ws-panel="cutout"] > #cutout-panel { flex: 1 0 auto; display: flex; flex-direction: column; }
+.ct-root { padding: 14px 0 0; display: flex; flex-direction: column; gap: 14px; flex: 1 0 auto; }
+.ct-root [hidden] { display: none !important; }
+.ct-body { display: flex; flex-direction: column; gap: 14px; flex: 1 0 auto; }
+.ct-block { display: flex; flex-direction: column; gap: 14px; }
+.ct-set { display: flex; flex-direction: column; gap: 14px; }
+.ct-block .field + .field, .ct-set .switch, .ct-sec-body .switch { margin-top: 0; }
+.ct-block .label { margin-bottom: 6px; }
+.ct-root .seg button:disabled, .ct-root .presets button:disabled { cursor: not-allowed; }
+.ct-root .seg button:disabled { color: color-mix(in srgb, var(--muted) 55%, transparent); }
+.ct-root .seg button:disabled[aria-checked="true"] { color: color-mix(in srgb, var(--text) 45%, transparent); }
+
+/* 方法の札（3 列 × 1 段・高さ 56px） */
+.ct-modes { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+.ct-modes button { min-width: 0; height: 56px; padding: 6px 4px; gap: 2px; justify-content: center; align-items: center; text-align: center; }
+.ct-modes .rs-mode-sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ct-modes button:disabled { border-color: color-mix(in srgb, var(--border) 55%, transparent); }
+.ct-modes button:disabled > span { opacity: .45; }
+.ct-task button { padding: 0 6px; }
+
+.ct-ends { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.ct-hint { margin: 0; font-size: 12px; color: var(--muted); }
+.ct-pick { display: flex; flex-direction: column; gap: 8px; }
+.ct-dots { display: flex; gap: 8px; flex-wrap: wrap; }
+.ct-dot { position: relative; width: 22px; height: 22px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 22%), 0 0 0 1px var(--border); }
+.ct-dot-x {
+  position: absolute; top: -6px; right: -6px; width: 14px; height: 14px; padding: 0; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font-size: 11px; line-height: 1; cursor: pointer;
+}
+.ct-dot-x:hover { background: var(--surface-2); color: var(--text); }
+.ct-dot-x:focus-visible { outline: none; box-shadow: var(--ring); }
+
+/* 一言（12px）。--warn は警告 */
+.ct-note { margin: 0; display: flex; align-items: center; gap: 6px; min-height: 18px; font-size: 12px; line-height: 18px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ct-note.is-warn { color: var(--warn); }
+.ct-spin { width: 14px; height: 14px; border-width: 2px; flex: none; }
+
+/* 区画（仕上げ・ブラシ） */
+.ct-sec { border-bottom: 0; border-top: 1px solid var(--border); margin-top: -2px; }
+.ct-sec + .ct-sec { margin-top: 0; }
+.ct-sec > summary { padding: 10px 0; font-size: 13px; }
+.ct-sec > summary[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
+.ct-sec-body { display: flex; flex-direction: column; gap: 14px; padding-bottom: 6px; }
+.ct-sec-body .field + .field { margin-top: 0; }
+.ct-row { display: flex; gap: 6px; }
+.ct-row .btn { flex: 1 1 0; min-width: 0; white-space: nowrap; padding: 0 6px; }
+
+/* 線画: 自動つきのスライダー・色 */
+.ct-auto-row { display: flex; align-items: center; gap: 12px; }
+.ct-auto-row input[type="range"] { flex: 1; min-width: 0; }
+.ct-auto-row input[type="range"]:disabled { opacity: .55; cursor: default; }
+.ct-auto { margin: 0; flex: none; gap: 8px; }
+.ct-auto .switch-text { flex: none; font-size: 12px; }
+.ct-color { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.ct-color input[type="color"] { width: 36px; height: 32px; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; flex: none; }
+.ct-hex {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px; box-sizing: border-box; font: inherit; font-family: var(--font-mono); font-size: 13px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+}
+.ct-hex:focus-visible { outline: none; box-shadow: var(--ring); border-color: var(--accent); }
+.ct-hex.is-bad { border-color: var(--warn); }
+
+/* 下端（復元の .rs-dock と同じ固定） */
+.ct-dock { gap: 8px; bottom: -12px; padding-bottom: 24px; margin-bottom: -12px; } /* スクロール欄の下の余白 12px にも地を敷く（背後の文字が漏れない） */
+.ct-using { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.ct-using-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.ct-using .btn { flex: none; white-space: nowrap; }
+.ct-save { display: flex; gap: 4px; justify-content: center; }
+.ct-save .btn { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+
+/* 中央の上に重ねる跡と輪（画面の座標） */
+.ct-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+
+/* 右端の部品の吹き出しは右寄せ（中央寄せだと設定欄が横にずれる） */
+.ct-root .seg [data-tip]:first-child::after, .ct-modes [data-tip]:nth-child(3n+1)::after { left: 0; right: auto; transform: translate(0, -4px); }
+.ct-root .seg [data-tip]:last-child::after, .ct-modes [data-tip]:nth-child(3n)::after, .ct-root .ct-using [data-tip]::after, .ct-root .ct-save [data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.ct-root .seg [data-tip]:first-child:hover::after, .ct-modes [data-tip]:nth-child(3n+1):hover::after,
+.ct-root .seg [data-tip]:last-child:hover::after, .ct-modes [data-tip]:nth-child(3n):hover::after,
+.ct-root .ct-using [data-tip]:hover::after, .ct-root .ct-save [data-tip]:hover::after { transform: none; }
+.ct-modes [data-tip]:nth-child(3n+2)::after { left: 50%; right: auto; }
+.ct-sec > summary[data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); }
+.ct-sec > summary[data-tip]:hover::after { transform: none; }
+
+/* 幅 760px 以下はページ全体が縦に流れるので、下端に固定せず設定の続きに置く */
+@media (max-width: 760px) {
+  .ct-dock { position: static; margin: 4px 0 0; padding: 12px 0 0; }
+}
