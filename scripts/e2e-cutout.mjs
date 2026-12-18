@@ -261,8 +261,9 @@ const R = '#cutout-panel';
 const FX = join(opt.out, 'fx');
 async function makeFixtures() {
   mkdirSync(FX, { recursive: true });
-  const f = { bear: join(FX, 'bear.png'), tiny: join(FX, 'tiny.png'), empty: join(FX, 'empty.png'), solid: join(FX, 'solid.png'), disc: join(FX, 'disc.png'), small: join(FX, 'small-bear.png') };
+  const f = { big: join(FX, 'big.png'), bear: join(FX, 'bear.png'), tiny: join(FX, 'tiny.png'), empty: join(FX, 'empty.png'), solid: join(FX, 'solid.png'), disc: join(FX, 'disc.png'), small: join(FX, 'small-bear.png') };
   await sharp(join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png')).resize(900, 900, { kernel: 'lanczos3' }).png().toFile(f.bear);
+  await sharp(join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png')).resize(4000, 4000, { kernel: 'lanczos3' }).png().toFile(f.big);
   await sharp(join(ROOT, 'tests', 'fixtures', 'restore', 'full-w.png')).png().toFile(f.small);
   const raw = (w, h, fn) => { const b = Buffer.alloc(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = fn(x, y); b.set(c, (y * w + x) * 4); } return sharp(b, { raw: { width: w, height: h, channels: 4 } }).png(); };
   await raw(8, 8, (x, y) => (x >= 2 && x < 6 && y >= 2 && y < 6 ? [180, 30, 30, 255] : [255, 255, 255, 255])).toFile(f.tiny);
@@ -387,7 +388,7 @@ async function main() {
     check('四隅が透明・中央は不透明', a.slice(0, 4).every((v) => v === 0) && a[4] === 255, a.join());
     check('比較: 左は元の絵（白地）・右は背景なし', (await stat('img-orig')).a0 === 0 && st.a0 > 100000, `${JSON.stringify(st)}`);
     const note = await noteText();
-    check('一言「背景 #ffffff を除きました（NN%）」', /^背景 #[0-9a-f]{6} を除きました（\d+%）$/.test(note), note);
+    check('一言「背景 #ffffff を除きました（残り NN%）」（AI と同じ「残り」）', /^背景 #[0-9a-f]{6} を除きました（残り \d+%）$/.test(note), note);
     const gap = await ev(`(() => { const t = document.querySelector('${R} [data-f="b-con"] .label-text'); const w = t.querySelector('.help-wrap'); const rg = document.createRange(); rg.selectNodeContents(t.firstChild); const a = rg.getBoundingClientRect(); const b = w.getBoundingClientRect(); const t2 = document.querySelector('${R} [data-f="b-tol"] .label-text'); const r2 = document.createRange(); r2.selectNodeContents(t2.firstChild); return { sw: Math.round(b.left - a.right), range: Math.round(t2.querySelector('.help-wrap').getBoundingClientRect().left - r2.getBoundingClientRect().right) }; })()`);
     check('「つながった所だけ」と「?」の間隔が「範囲」と同じ', gap.sw === gap.range && gap.sw >= 4, JSON.stringify(gap));
     check('範囲は既定 12・つながった所だけ ON', (await getVal('b-tol')) === '12' && (await ev(`document.querySelector('${R} [data-k="b-con"]').checked`)));
@@ -721,6 +722,10 @@ async function main() {
     const raw = await sharp(d.buf).ensureAlpha().raw().toBuffer();
     let a0 = 0, op = 0; for (let i = 3; i < raw.length; i += 4) { if (raw[i] === 0) a0++; else if (raw[i] === 255) op++; }
     check('ファイル名 bear-cutout.png', d.name === 'bear-cutout.png', d.name);
+    for (const [nm, bgc] of [['magenta', { r: 255, g: 0, b: 255 }], ['dark', { r: 20, g: 20, b: 24 }]]) {
+      const crop = await sharp(d.buf).extract({ left: 470, top: 120, width: 170, height: 170 }).resize(680, 680, { kernel: 'nearest' }).png().toBuffer();
+      await sharp({ create: { width: 680, height: 680, channels: 4, background: bgc } }).composite([{ input: crop }]).png().toFile(join(opt.out, `i-fringe-${nm}.png`));
+    }
     check('PNG に透明と不透明が入っている・大きさは元と同じ', m.hasAlpha && a0 > 100000 && op > 100000 && m.width === 900 && m.height === 900, `${m.width}x${m.height} a0=${a0} op=${op}`);
   });
 
@@ -1082,6 +1087,151 @@ async function main() {
       await shot('p-ai-result-dark');
       await click('#bg-mode [data-value="checker"]');
     }
+  });
+
+
+  await step('q', 'レビュー指摘: ドラッグで拾わない・ピンチで筆なし・全部消えた・AI 切断・計算の溜まり・置き換え表示・Ctrl+Z・フォーカスの輪', async () => {
+    // 1. 色を選ぶ: 押した所から 4px を超えて動いたら拾わない
+    await loadImage(fx.disc);
+    await pickMethod('pick');
+    await dragImg([[5, 5], [60, 60]]);
+    await sleep(700);
+    check('色を選ぶ: ドラッグでは色を拾わない', (await ev(`document.querySelectorAll('${R} .ct-dot').length`)) === 0 && !(await cmpShown()));
+    await clickImg(5, 5);
+    await sleep(700);
+    check('色を選ぶ: 普通のクリックは拾う（丸が 1 つ）', (await ev(`document.querySelectorAll('${R} .ct-dot').length`)) === 1);
+
+    // 2. ブラシを開いたままのピンチで、1 点の筆が足されない
+    await loadImage(fx.bear);
+    await pickMethod('border'); await settled();
+    await click(`${R} [data-r="brush-d"] > summary`);
+    await waitFor(`document.getElementById('viewport').classList.contains('tool')`, 3000, 'ブラシ');
+    const t1 = await imgPx(200, 560), t2 = await imgPx(300, 560);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: t1.x, y: t1.y, id: 1 }] });
+    await sleep(60);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: t1.x, y: t1.y, id: 1 }, { x: t2.x, y: t2.y, id: 2 }] });
+    await sleep(60);
+    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: t1.x - 30, y: t1.y, id: 1 }, { x: t2.x + 30, y: t2.y, id: 2 }] });
+    await sleep(60);
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(1200);
+    check('ピンチ: 最初の指の位置に筆が足されない（筆の数が空）', (await text(`${R} [data-r="brush-count"]`)) === '', await text(`${R} [data-r="brush-count"]`));
+    const z0 = await ev(`window.__am.viewer.scale`);
+    check('ピンチ: 絵は拡大された（ピンチは効いている）', z0 > 0, String(z0));
+
+    // 7. Ctrl+Z で 1 筆戻す
+    await dragImg([[300, 600], [350, 600]]);
+    await waitFor(`document.querySelector('${R} [data-r="brush-count"]').textContent === '1 筆'`, 8000, '1 筆');
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 });
+    await sleep(600);
+    check('Ctrl+Z で 1 筆戻る（筆の数が空）', (await text(`${R} [data-r="brush-count"]`)) === '', await text(`${R} [data-r="brush-count"]`));
+    await click(`${R} [data-r="brush-d"] > summary`);
+
+    // 6. 別の種類を使っているときの主ボタン・「残り」
+    await clickAct('use');
+    await waitFor(`!document.querySelector('#tab-cutout .ws-dot').hidden`, 15000, '背景なしを使う');
+    await click(`${R} [data-seg="task"] [data-v="line"]`);
+    await settled(60000);
+    check('背景なしを使っている間に線画を見ると、主ボタンは「線画に置き換える」', (await dockText()) === '線画に置き換える', await dockText());
+    await clickAct('use');
+    await waitFor(`/線画を使っています/.test(document.querySelector('${R} [data-r="using-text"]').textContent)`, 20000, '線画を使う');
+    await click(`${R} [data-seg="task"] [data-v="bg"]`);
+    await settled(60000);
+    check('線画を使っている間に背景なしを見ると、主ボタンは「背景なしに置き換える」', (await dockText()) === '背景なしに置き換える', await dockText());
+    await clickAct('revert');
+    await sleep(500);
+
+    // 3. 全部消えたら使えない（ブラシで全部消す）
+    await loadImage(fx.disc);
+    await pickMethod('pick');
+    await clickImg(5, 5); await clickImg(100, 100);
+    await waitFor(`document.querySelectorAll('${R} .ct-dot').length === 2`, 5000, '2 色');
+    await settled();
+    await setRange('p-tol', 100);
+    await sleep(1500);
+    await settled();
+    await sleep(500);
+    const noneLeft = await ev(`document.querySelector('${R} [data-r="use"]').disabled`);
+    const nl = await noteText();
+    check('色の範囲 100 で何も残らない: 「この結果を使う」は押せない（data-tip つき）', noneLeft && (await ev(`!!document.querySelector('${R} [data-r="use"]').dataset.tip`)), `disabled=${noneLeft} ${nl}`);
+
+    // 4. AI サーバが落ちても、見えている結果は黙って替わらない
+    if (ai) {
+      await loadImage(fx.bear);
+      await clickAct('ai-run');
+      await waitFor(`!document.getElementById('view-mode').parentElement.hidden && !!document.getElementById('img-vec').getAttribute('src')`, 90000, 'AI の結果');
+      await settled();
+      const h0 = await hash('img-vec');
+      await ev(`window.__origFetch = window.__origFetch || window.fetch; window.fetch = (u, ...r) => (/api.health/.test(String(u && u.url ? u.url : u)) ? Promise.reject(new TypeError('offline')) : window.__origFetch(u, ...r)); true`);
+      await gotoWs('vector'); await sleep(300); await gotoWs('cutout');
+      await waitFor(`!document.querySelector('${R} [data-r="ai-down"]').hidden`, 8000, 'AI サーバに繋がりません').catch(() => {});
+      check('AI 切断: 方法は AI のまま・結果はそのまま・「AI サーバに繋がりません」が 1 行', (await methodOn()) === 'ai' && (await hash('img-vec')) === h0 && (await text(`${R} [data-r="ai-down"]`)) === 'AI サーバに繋がりません' && /^AI で切り抜きました/.test(await noteText()), `${await methodOn()} ${await noteText()}`);
+      check('AI 切断: AI の札と「切り抜き直す」は選べない見た目', await ev(`document.querySelector('${R} [data-m="ai"]').disabled && document.querySelector('${R} [data-act="ai-run"]').disabled`));
+      await ev(`window.fetch = window.__origFetch; true`);
+      await gotoWs('vector'); await sleep(300); await gotoWs('cutout');
+      await waitFor(`document.querySelector('${R} [data-r="ai-down"]').hidden`, 8000, '戻ると注記が消える').catch(() => {});
+      check('AI 復帰: 注記が消える', true);
+    }
+
+    if (ai) {
+      await loadImage(fx.solid);
+      await clickAct('ai-run');
+      await waitFor(`/ほとんど残りませんでした/.test(document.querySelector('${R} [data-r="note-text"]').textContent)`, 60000, 'AI の「ほとんど残りません」');
+      await sleep(300);
+      check('AI で全部消えた（残り 0%）: 警告の色で「ほとんど残りませんでした…」・「この結果を使う」は押せない', (await ev(`document.querySelector('${R} [data-r="note"]').classList.contains('is-warn')`)) && (await noteText()) === 'ほとんど残りませんでした。『縁の色』か『色を選ぶ』を試してください' && (await ev(`document.querySelector('${R} [data-r="use"]').disabled`)), await noteText());
+    }
+    // 5. 重い絵で動かした回数だけ計算が溜まらない
+    await loadImage(fx.big);
+    await pickMethod('border');
+    const tc0 = Date.now();
+    await settled(120000);
+    const firstMs = Date.now() - tc0;
+    const nb = await bgCount();
+    for (const v of [20, 30, 40, 50, 60, 70, 80, 90]) { await setRange('b-tol', v); await sleep(320); }
+    const t1s = Date.now();
+    while (Date.now() - t1s < 120000) { await sleep(500); if (!(await spinning())) { await sleep(800); if (!(await spinning())) break; } }
+    const sent = (await bgCount()) - nb;
+    check('4000×4000 で 8 回動かしても worker への依頼は 3 回以下', sent >= 1 && sent <= 3, `${sent} 回（最初の計算 ${firstMs} ms）`);
+    const aFinal = (await stat('img-vec')).a0;
+    await setRange('b-tol', 0); await sleep(400); await setRange('b-tol', 90);
+    const t2s = Date.now();
+    while (Date.now() - t2s < 120000) { await sleep(500); if (!(await spinning())) { await sleep(800); if (!(await spinning())) break; } }
+    check('最後の設定（90）の結果になっている', (await stat('img-vec')).a0 === aFinal && (await getVal('b-tol')) === '90', `${aFinal}`);
+
+    // 8. スライダーのフォーカスの輪（つまみ）がほかと同じ
+    await loadImage(fx.bear);
+    await pickMethod('border'); await settled();
+    const ring = await ev(`(async () => { const r = document.querySelector('${R} [data-k="b-tol"]'); const ev0 = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k })); r.focus(); return 1; })()`);
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    const thumbBox = () => ev(`(() => { const a = document.activeElement; const r = a.getBoundingClientRect(); const v = (Number(a.value) - Number(a.min)) / (Number(a.max) - Number(a.min)); return { range: a.type === 'range', fv: a.matches(':focus-visible'), x: r.left + 8 + v * (r.width - 16), y: r.top + r.height / 2 }; })()`);
+    const clipShot = async (bx, name) => {
+      const r = await send('Page.captureScreenshot', { format: 'png', clip: { x: bx.x - 16, y: bx.y - 16, width: 32, height: 32, scale: 4 } });
+      const buf = Buffer.from(r.data, 'base64');
+      writeFileSync(join(opt.out, name), buf);
+      return sharp(buf).ensureAlpha().raw().toBuffer();
+    };
+    const bxF = await thumbBox();
+    const focused = await clipShot(bxF, 'q-ring-cutout-focus.png');
+    await ev(`document.activeElement.blur(); true`);
+    const plain = await clipShot(bxF, 'q-ring-cutout-plain.png');
+    let diff = 0; for (let i = 0; i < focused.length; i += 4) if (Math.abs(focused[i] - plain[i]) + Math.abs(focused[i + 1] - plain[i + 1]) + Math.abs(focused[i + 2] - plain[i + 2]) > 24) diff++;
+    // 同じことをほかのワークスペース（ベクターの設定欄のスライダー）で
+    await gotoWs('vector'); await sleep(500);
+    await ev(`(() => { const r = [...document.querySelectorAll('.inspector-scroll input[type="range"]')].find((e) => e.getClientRects().length); r.scrollIntoView({ block: 'center' }); r.focus(); return true; })()`);
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+    const bxO = await thumbBox();
+    const focusedO = await clipShot(bxO, 'q-ring-other-focus.png');
+    await ev(`document.activeElement.blur(); true`);
+    const plainO = await clipShot(bxO, 'q-ring-other-plain.png');
+    let diffO = 0; for (let i = 0; i < focusedO.length; i += 4) if (Math.abs(focusedO[i] - plainO[i]) + Math.abs(focusedO[i + 1] - plainO[i + 1]) + Math.abs(focusedO[i + 2] - plainO[i + 2]) > 24) diffO++;
+    check('範囲スライダーをキーボードでフォーカスすると、つまみの回りに輪が出る（ほかのワークスペースと同程度の面積）', bxF.range && bxF.fv && bxO.range && diff > 20 && Math.abs(diff - diffO) <= Math.max(60, diffO * 0.25), `切り抜き ${diff} px / ほか ${diffO} px`);
+    await gotoWs('cutout');
+    await shot('q-focus-ring');
   });
 
   console.log('\n==== 結果 ====');

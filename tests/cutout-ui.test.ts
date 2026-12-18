@@ -2,7 +2,7 @@
 // 切り抜きの画面（src/cutout/state.ts）の、DOM に頼らない部分の試験。
 import {
   DEFAULT_SETTINGS, STORAGE_KEY, addStroke, aiNote, autoWidthText, baseName, clearStrokes, coverageText, cutoutFileName, effectiveMethod,
-  errorText, hexToRgb, keptRatio, keyOptionsFor, leaveAuto, lineOptionsFor, loadSettings, makeStroke, normalizeHex, normalizeSettings,
+  errorText, hexToRgb, isNothingLeft, isPickClick, remainNote, replaceLabel, keptRatio, keyOptionsFor, leaveAuto, lineOptionsFor, loadSettings, makeStroke, normalizeHex, normalizeSettings,
   pushPoint, reachFor, rgbToHex, saveSettings, stepBrushSize, strokeCountText, undoStroke, MAX_STROKES,
 } from '../src/cutout/state.ts';
 import { CutoutError, type BrushStroke } from '../src/cutout/types.ts';
@@ -139,6 +139,14 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const before = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 10]);
   const after = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0]);
   check('残った割合（透明に近い元は数えない）', Math.abs(keptRatio(before, after) - 2 / 3) < 1e-9 && keptRatio(new Uint8ClampedArray(4), new Uint8ClampedArray(4)) === 0);
+}
+
+// ---- レビュー指摘の純関数 ---------------------------------------------------------------------
+{
+  check('色を選ぶ: 4px 以内はクリック・超えたらドラッグ', isPickClick({ x: 10, y: 10 }, { x: 13, y: 12 }) && !isPickClick({ x: 10, y: 10 }, { x: 15, y: 10 }) && !isPickClick({ x: 0, y: 0 }, { x: 3, y: 3 }));
+  check('残り 0% の判定（0.5% 未満）', isNothingLeft(0) && isNothingLeft(0.004) && !isNothingLeft(0.005) && !isNothingLeft(0.3));
+  check('縁の色の一言も「残り NN%」にそろえる', remainNote('背景 #ffffff を除きました（67%）', 0.331) === '背景 #ffffff を除きました（残り 33%）' && remainNote('選んだ色 #fff を除きました（68%）', 0.004) === '選んだ色 #fff を除きました（残り 0%）');
+  check('別の種類を使っているときの主ボタン', replaceLabel('bg') === '背景なしに置き換える' && replaceLabel('line') === '線画に置き換える');
 }
 
 console.log(failed ? `\n${failed} 件 FAIL` : '\n全部 PASS');

@@ -76,7 +76,7 @@ interface Result {
   bad: boolean;
   meta: string;
   fid: string;
-  entries: { name: string; note: string; status: ProcessEntry['status'] }[];
+  entries: { name: string; note: string; status: ProcessEntry['status']; warn?: boolean }[];
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
@@ -297,7 +297,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       n.textContent = e.name || '(名前なし)';
       n.title = e.name;
       const t = document.createElement('span');
-      t.className = `lp-e-note lp-e-${e.status}`;
+      t.className = `lp-e-note lp-e-${e.status}${e.warn ? ' lp-e-failed' : ''}`;
       t.textContent = e.note;
       t.title = e.note;
       li.append(n, t);
@@ -515,7 +515,8 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
         entries: r.results.map((e) => ({
           name: e.name,
           status: e.status,
-          note: e.status === 'done' ? (e.note ?? label) : e.status === 'skipped' ? `省いた: ${e.note ?? ''}` : `失敗: ${e.note ?? ''}`,
+          warn: e.status === 'done' && e.warn === true,
+          note: e.status === 'done' ? (e.warn ? `注意: ${e.note ?? label}` : (e.note ?? label)) : e.status === 'skipped' ? `省いた: ${e.note ?? ''}` : `失敗: ${e.note ?? ''}`,
         })),
       };
       sigAfter = layers.revSignature();

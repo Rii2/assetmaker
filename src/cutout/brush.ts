@@ -1,7 +1,7 @@
 // 中央の絵の上の道具: ブラシ（消す・戻す）と「色を選ぶ」。viewer.setTool の口を使う。
 // 跡と輪のカーソルは、中央の上に重ねた canvas（画面の座標）に描く。位置と太さは viewer.imageToClient / viewer.scale に合わせる。
 import type { Viewer, ViewerTool } from '../viewer.ts';
-import { makeStroke, pushPoint, stepBrushSize, type BrushMode } from './state.ts';
+import { isPickClick, makeStroke, pushPoint, stepBrushSize, type BrushMode } from './state.ts';
 import type { BrushStroke } from './types.ts';
 
 export interface BrushHost {
@@ -124,6 +124,11 @@ export function createBrush(host: BrushHost): Brush {
       host.onStroke(c.stroke);
       redraw();
     },
+    cancel() {
+      // 2 本目の指（ピンチ）・pointercancel: 描きかけの筆は確定せずに捨てる
+      current = null;
+      redraw();
+    },
   };
 
   const typing = (t: EventTarget | null) => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
@@ -182,12 +187,14 @@ export function createPickTool(onPick: (pt: { x: number; y: number }) => void): 
   let start: { x: number; y: number } | null = null;
   return {
     cursor: 'crosshair',
-    down(pt) { start = pt; },
-    up(pt) {
+    down(_pt, ev) { start = { x: ev.clientX, y: ev.clientY }; },
+    up(pt, ev) {
       const s = start;
       start = null;
       if (!s) return;
+      if (!isPickClick(s, { x: ev.clientX, y: ev.clientY })) return; // 押した所から動いたらドラッグ。拾わない
       onPick(pt);
     },
+    cancel() { start = null; },
   };
 }

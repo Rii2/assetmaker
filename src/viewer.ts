@@ -12,6 +12,8 @@ export interface ViewerTool {
   move?(pt: { x: number; y: number }, ev: PointerEvent): void;
   up?(pt: { x: number; y: number }, ev: PointerEvent): void;
   hover?(pt: { x: number; y: number } | null, ev: PointerEvent | null): void;
+  /** 2 本目の指が来た・pointercancel: 描きかけを確定せずに捨てる。無い道具は今までどおり up を呼ぶ。 */
+  cancel?(): void;
 }
 
 /**
@@ -304,7 +306,8 @@ export class Viewer {
       // 道具のドラッグ中に 2 本目の指が来た: 道具の筆はそこで終え、ピンチへ移る
       this.toolPointer = null;
       this.down = null;
-      this.tool?.up?.(this.toImage(e), e);
+      if (this.tool?.cancel) this.tool.cancel();
+      else this.tool?.up?.(this.toImage(e), e);
     }
     if (!onDivider) this.viewport.focus({ preventScroll: true });
     this.viewport.setPointerCapture(e.pointerId);
@@ -357,7 +360,8 @@ export class Viewer {
       this.toolPointer = null;
       this.down = null;
       this.pointers.delete(e.pointerId);
-      this.tool?.up?.(this.toImage(e), e);
+      if (e.type === 'pointercancel' && this.tool?.cancel) this.tool.cancel();
+      else this.tool?.up?.(this.toImage(e), e);
       return;
     }
     const d = this.down;
