@@ -199,6 +199,8 @@
   .bt-root { padding: 10px; }
   .bt-table col.k-size, .bt-table col.k-detail, .bt-table th.c-size, .bt-table td.c-size, .bt-table th.c-detail, .bt-table td.c-detail { display: none; }
   .bt-table col.k-st { width: 168px; }
+  .bt-head { height: auto; min-height: 44px; flex-wrap: wrap; padding: 4px 6px 4px 12px; row-gap: 0; }
+  .bt-head-actions { flex-wrap: wrap; }
   .bt-head-actions .btn { padding: 0 8px; }
   .bt-foot { flex-wrap: wrap; }
   .bt-gbar { flex-basis: 90px; }

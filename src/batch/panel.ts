@@ -847,7 +847,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const cur = presetById(presetId);
     R.presetName.textContent = cur ? cur.workflow.name : wf.name;
     R.presetName.title = R.presetName.textContent;
-    R.dirty.hidden = !(cur && workflowSig(cur.workflow) !== workflowSig(wf));
+    R.dirty.hidden = !(cur && workflowSig({ ...cur.workflow, outputs: { ...cur.workflow.outputs, suffix: wf.outputs.suffix } }) !== workflowSig(wf));
     R.desc.textContent = describeWorkflow(wf);
     const editable = !!cur && !cur.builtin;
     void editable;
