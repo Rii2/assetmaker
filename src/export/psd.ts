@@ -307,8 +307,12 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
         }
       } catch (e) {
         if (o.signal?.aborted) throw e;
-        if ((e as { code?: string }).code === 'ai_unavailable') aiDead = true;
-        warnings.push(`${name}: AI で拡大できなかったため補間で拡大しました (${(e as Error).message})`);
+        const code = (e as { code?: string }).code;
+        if (code === 'ai_unavailable' || code === 'gpu_busy') {
+          // 残りのレイヤーでも同じ失敗になる。AI は呼ばず、警告は 1 行だけ
+          aiDead = true;
+          warnings.push(`AI が使えないため補間で拡大しました（${(e as Error).message}）`);
+        } else warnings.push(`${name}: AI で拡大できなかったため補間で拡大しました (${(e as Error).message})`);
       }
     }
     out.imageData = resize(img, nw, nh);

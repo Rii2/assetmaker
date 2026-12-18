@@ -416,8 +416,18 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   const bytes2 = writePsdUint8Array({ ...src, children: [{ name: 'a', imageData: grad }, { name: 'b', imageData: mk(32, 32, (x, y) => [y * 8, x * 8, 50, 255]) }], imageData: mk(64, 64, () => [0, 0, 0, 0]) }, { noBackground: true });
   const d2 = createDocument(bytes2, mkDeps({ ai: () => dead }));
   const up2 = await d2.upscale(2, { enlarge: 'ai', ai: { baseUrl: 'http://127.0.0.1:5181' } });
-  check('upscale ai: 失敗は補間に落ちて warnings に書く', up2.report.every((r) => r.method === 'smooth') && up2.warnings.some((w) => w.includes('AI で拡大できなかった') && w.includes('つながりません')), up2.warnings.join(' / '));
-  check('upscale ai: ai_unavailable のあとは AI を試さない', tries === 1 && up2.warnings.filter((w) => w.includes('AI で拡大できなかった')).length === 1, `tries=${tries}`);
+  check('upscale ai: 失敗は補間に落ちて warnings に書く', up2.report.every((r) => r.method === 'smooth') && up2.warnings.some((w) => w === 'AI が使えないため補間で拡大しました（つながりません）'), up2.warnings.join(' / '));
+  check('upscale ai: ai_unavailable のあとは AI を試さない', tries === 1 && up2.warnings.filter((w) => w.includes('AI が使えない')).length === 1, `tries=${tries}`);
+  // gpu_busy も同じ（以降は AI を呼ばず警告 1 行）・その 1 枚だけの失敗（engine_failed）は 1 枚ごと
+  for (const code of ['gpu_busy', 'engine_failed']) {
+    let n = 0;
+    const f: AiFn = async () => { n++; throw new LayerOpError(code, '理由X'); };
+    const dd = createDocument(bytes2, mkDeps({ ai: () => f }));
+    const ur = await dd.upscale(2, { enlarge: 'ai', ai: { baseUrl: 'http://127.0.0.1:5181' } });
+    const aiWarn = ur.warnings.filter((w) => w.includes('AI '));
+    if (code === 'gpu_busy') check('upscale ai: gpu_busy も 1 枚目で打ち切り・警告は 1 行', n === 1 && aiWarn.length === 1 && aiWarn[0] === 'AI が使えないため補間で拡大しました（理由X）', `n=${n} ${aiWarn.join(' / ')}`);
+    else check('upscale ai: その 1 枚だけの失敗は 1 枚ごと', n === 2 && aiWarn.length === 2 && aiWarn.every((w) => w.includes('AI で拡大できなかった')), `n=${n}`);
+  }
   let e1: unknown = null;
   try { await d2.upscale(2, { enlarge: 'ai' }); } catch (e) { e1 = e; }
   check("upscale ai: ai の設定が無ければ ai_unavailable", e1 instanceof LayerOpError && e1.code === 'ai_unavailable');
@@ -713,6 +723,27 @@ if (existsSync(PAINTED)) {
   for (let i = 0; i < back.data.length; i++) maxDiff = Math.max(maxDiff, Math.abs(back.data[i] - r3.composite.data[i]));
   check('painted 実物: 保存して読み戻した合成が今の合成と同じ', maxDiff <= 2, `maxDiff=${maxDiff}`);
   await dump('painted-4-reloaded.png', back);
+}
+
+// ---- 16. 線画の描き直し（lea-layers.psd の「線画」・アンチエイリアスの細い線は skipped にしない）----------------------------
+if (existsSync('tests/fixtures/layers/lea-layers.psd')) {
+  const d = createDocument(readFileSync('tests/fixtures/layers/lea-layers.psd'), { render: renderSharp, vectorize: (i, w, h, o) => vectorize(i, w, h, o), encodePng });
+  const o = d.open();
+  const line = o.layers.find((l) => l.name === '線画');
+  if (!line) check('lea 線画: レイヤーがある', false);
+  else {
+    const before = d.set([]).composite;
+    const r = await d.process({ keys: [line.key], op: { id: 'redraw', params: OP_DEFAULTS.redraw } });
+    const e = r.results[0];
+    check('lea 線画: 描き直しは done（skipped でも warn でもない）', e.status === 'done' && !e.warn, `${e.status} warn=${e.warn} ${e.note}`);
+    const OUT = process.env.TEST_OUT;
+    if (OUT) {
+      mkdirSync(OUT, { recursive: true });
+      const dump = (n: string, img: { data: ArrayLike<number>; width: number; height: number }) => sharp(Buffer.from(new Uint8Array(img.data as Uint8ClampedArray)), { raw: { width: img.width, height: img.height, channels: 4 } }).extract({ left: Math.max(0, line.left), top: Math.max(0, line.top), width: Math.min(line.width, 700), height: Math.min(line.height, 700) }).png().toFile(join(OUT, n));
+      await dump('lea-line-before.png', before);
+      await dump('lea-line-after.png', r.composite);
+    }
+  }
 }
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
