@@ -2,6 +2,7 @@ import { hierarchy, pack } from 'd3-hierarchy';
 import { rgbToOklab } from './core/color.ts';
 import { makePaletteMatcher } from './core/palette-edits.ts';
 import type { PaletteEdits, RGB, VectorImage } from './core/types.ts';
+import { normalizeHex } from './color/palette-io.ts';
 import { svgPathData } from './export/vector.ts';
 import type { Viewer } from './viewer.ts';
 
@@ -182,6 +183,8 @@ const S = 300; // 円タブの viewBox
 const MIN_VALUE = 0.012; // 面積がごく小さい色も潰れないよう、円の面積に下駄をはかせる
 const DRAG_SLOP = 4;
 const MAX_HIST = 200;
+/** 円のタブに出す色の上限（面積の大きい順）。pack は色が多いと重い。一覧は全部出す。 */
+const CIRCLE_MAX = 64;
 
 function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
   const el = document.createElementNS(NS, tag);
@@ -202,16 +205,17 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       </div>
     </div>
     <div class="pal-ops" hidden>
-      <div class="pal-sel"><span class="pal-chips"></span><span class="pal-hex"></span></div>
+      <div class="pal-sel"><span class="pal-chips"></span><button type="button" class="pal-hex" data-tip="押すとコピー"></button></div>
       <div class="pal-btns">
         <button type="button" class="btn btn-secondary btn-sm" data-act="remove" title="消去 (Delete)">消去</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="restore">消去を取り消す</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="join" title="面積が最大の色にまとめます">結合</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="unjoin">結合を解く</button>
         <label class="btn btn-secondary btn-sm pal-color" data-act="recolor">色を変更<input type="color" aria-label="色を変更" /></label>
+        <input type="text" class="pal-hex-in" aria-label="色の HEX 値（#rrggbb）" placeholder="#rrggbb" maxlength="12" spellcheck="false" autocomplete="off" />
       </div>
     </div>
-    <div class="pal-view" data-view="circle"><svg class="pal-svg" viewBox="0 0 ${S} ${S}" role="img" aria-label="色の円。ドラッグで結合"></svg></div>
+    <div class="pal-view" data-view="circle"><svg class="pal-svg" viewBox="0 0 ${S} ${S}" role="img" aria-label="色の円。ドラッグで結合"></svg><p class="hint pal-more" hidden></p></div>
     <div class="pal-view pal-list" data-view="list" hidden></div>
     <p class="hint pal-hint">円をドラッグして別の円に重ねると結合、子の円を外へ出すと解除。画像上のクリックでも色を選べます（Shift / Ctrl で追加）。</p>
     <div class="pal-sim">
@@ -226,7 +230,9 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   const listEl = q<HTMLElement>('.pal-list');
   const opsEl = q<HTMLElement>('.pal-ops');
   const chipsEl = q<HTMLElement>('.pal-chips');
-  const hexEl = q<HTMLElement>('.pal-hex');
+  const hexEl = q<HTMLButtonElement>('.pal-hex');
+  const hexIn = q<HTMLInputElement>('.pal-hex-in');
+  const moreEl = q<HTMLElement>('.pal-more');
   const colorIn = q<HTMLInputElement>('.pal-color input');
   const simIn = q<HTMLInputElement>('.pal-sim-in');
   const simOut = q<HTMLElement>('.pal-sim-out');
@@ -606,19 +612,29 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       }),
     );
     hexEl.textContent = all.length === 1 ? `${hexOf(all[0].display)}${all[0].removed ? '（消去済み）' : ''}` : `${all.length} 色を選択`;
+    hexEl.disabled = all.length !== 1;
+    if (all.length === 1) hexEl.dataset.hex = hexOf(all[0].display); else delete hexEl.dataset.hex;
     act('remove').hidden = kept.length === 0;
     act('restore').hidden = removed.length === 0;
     act('join').hidden = kept.length < 2;
     act('unjoin').hidden = !kept.some((g) => g.members.length);
     q<HTMLElement>('.pal-color').hidden = kept.length === 0;
-    if (kept.length) colorIn.value = hexOf(kept[0].display);
+    hexIn.hidden = kept.length === 0;
+    if (kept.length) {
+      colorIn.value = hexOf(kept[0].display);
+      if (document.activeElement !== hexIn) { hexIn.value = hexOf(kept[0].display); hexIn.classList.remove('invalid'); }
+    }
   }
 
   interface Circ { g: Group; x: number; y: number; r: number; kids: { key: Key; x: number; y: number; r: number }[] }
   let circs: Circ[] = [];
 
   function layout(): Circ[] {
-    const gs = model.order.filter((g) => !g.removed);
+    const all = model.order.filter((g) => !g.removed);
+    const gs = all.slice(0, CIRCLE_MAX);
+    const more = all.length - gs.length;
+    moreEl.hidden = more <= 0;
+    if (more > 0) moreEl.textContent = `ほか ${more} 色は一覧に出ます（円は上位 ${CIRCLE_MAX} 色まで）`;
     if (!gs.length) return [];
     const shareOf = new Map(base!.map((b) => [b.key, b.share]));
     const root = hierarchy<{ g?: Group; value?: number; children?: unknown[] }>({
@@ -843,6 +859,52 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     cancelAnimationFrame(colorRaf);
     setRecolor(parseInt(colorIn.value.slice(1), 16), false);
     commit();
+  });
+  // HEX の欄: 正しい値だけ当てる（だめな値は枠を警告色にして当てない）。確定（change / Enter）で履歴に 1 件。
+  const hexValue = () => normalizeHex(hexIn.value);
+  hexIn.addEventListener('input', () => {
+    const h = hexValue();
+    hexIn.classList.toggle('invalid', h === null && hexIn.value.trim() !== '');
+    if (h === null) return;
+    colorIn.value = h;
+    cancelAnimationFrame(colorRaf);
+    colorRaf = requestAnimationFrame(() => setRecolor(parseInt(h.slice(1), 16), false));
+  });
+  const commitHex = () => {
+    cancelAnimationFrame(colorRaf);
+    const h = hexValue();
+    if (h === null) {
+      // だめな値は捨てて、今の色に戻す。
+      hexIn.classList.remove('invalid');
+      const kept = selTops('kept');
+      hexIn.value = kept.length ? hexOf(kept[0].display) : '';
+      return;
+    }
+    hexIn.classList.remove('invalid');
+    hexIn.value = h;
+    setRecolor(parseInt(h.slice(1), 16), false);
+    commit();
+  };
+  hexIn.addEventListener('change', commitHex);
+  hexIn.addEventListener('blur', () => { if (hexValue() === null) commitHex(); }); // だめな値のまま離れたら今の色へ戻す
+  hexIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); commitHex(); hexIn.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hexIn.classList.remove('invalid'); const kept = selTops('kept'); hexIn.value = kept.length ? hexOf(kept[0].display) : ''; hexIn.blur(); }
+  });
+  hexEl.addEventListener('click', () => {
+    const h = hexEl.dataset.hex;
+    if (!h) return;
+    const done = () => host.toast(`${h} をコピーしました`);
+    const fallback = () => {
+      const t = document.createElement('textarea');
+      t.value = h;
+      t.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      document.body.append(t);
+      t.select();
+      try { document.execCommand('copy'); done(); } catch { host.toast('コピーできませんでした'); }
+      t.remove();
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(h).then(done, fallback); else fallback();
   });
   const simLabel = () => (simOut.textContent = `ΔE ${Number(simIn.value).toFixed(3)}`);
   simIn.addEventListener('input', simLabel);

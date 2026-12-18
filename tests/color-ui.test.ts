@@ -1,0 +1,119 @@
+// 05 色の画面（DOM に依存しない部分）の試験。node --experimental-strip-types --no-warnings tests/color-ui.test.ts
+import {
+  appliedLabel, batchOutName, batchSkipReason, batchZipName, colorFingerprint, colorOptsOf, compareColors, compareWinner,
+  COUNT_SEG, currentColors, defaultPaletteName, downscaleTo, fileSafe, hexOf, isBatchImage, normalizeColorSettings,
+  parseColorsInput, protectCount, protectSummary, rgbOfHex, sanitizeColors, sanitizeFixedPalette, sanitizeProtect,
+  sanitizeQuantizer, segValueFor,
+} from '../src/color/ui-model.ts';
+import { reduceImage } from '../src/color/reduce.ts';
+import { zipStore } from '../src/util/zip.ts';
+
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (!ok) failures++;
+}
+const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// ---- 色数 ------------------------------------------------------------------------------------
+check('色数の seg は 自動(0)・4〜256 の 8 つ', eq(COUNT_SEG, [0, 4, 8, 16, 32, 64, 128, 256]));
+check('sanitizeColors: 0・2..256 の整数だけ。それ以外は 0（自動）', eq([0, 1, 2, 24, 256, 257, 300, -5, NaN, Infinity, 12.4].map(sanitizeColors), [0, 0, 2, 24, 256, 256, 256, 0, 0, 0, 12]) && sanitizeColors('8') === 0 && sanitizeColors(undefined) === 0);
+check('parseColorsInput: 数・全角の数・範囲外は 2..256 にそろえる', eq(['24', ' 24 ', '２４', '1', '0', '999', '256', '2'].map(parseColorsInput), [24, 24, 24, 2, 2, 256, 256, 2]));
+check('parseColorsInput: 空・数でない・小数・負は null（無視）', ['', '  ', 'abc', '1.5', '-3', '12a', '1e2'].every((s) => parseColorsInput(s) === null));
+check('segValueFor: seg にある数はその数、無い数（24 など）は null', segValueFor(0) === 0 && segValueFor(16) === 16 && segValueFor(256) === 256 && segValueFor(24) === null && segValueFor(2) === null && segValueFor(3) === null);
+
+// ---- 方式・保護・パレットの正規化 --------------------------------------------------------------
+check('sanitizeQuantizer: 知らない方式・型違いは kmeans', eq(['kmeans', 'median-cut', 'octree', 'wu', 'nope', 3, undefined, null].map(sanitizeQuantizer), ['kmeans', 'median-cut', 'octree', 'wu', 'kmeans', 'kmeans', 'kmeans', 'kmeans']));
+check('sanitizeProtect: 知っている鍵の true だけ残す', eq(sanitizeProtect({ outline: true, skin: false, shadow: 'yes', bogus: true, alpha: true }), { outline: true, alpha: true }) && eq(sanitizeProtect(null), {}) && eq(sanitizeProtect('x'), {}) && eq(sanitizeProtect([true]), {}));
+check('protectCount・protectSummary: なし / n つ', protectCount(undefined) === 0 && protectCount({}) === 0 && protectCount({ outline: true, gradient: true, skin: false }) === 2 && protectSummary({}) === 'なし' && protectSummary(undefined) === 'なし' && protectSummary({ outline: true, skin: true }) === '2 つ' && protectSummary({ outline: true, skin: true, shadow: true, highlight: true, alpha: true, gradient: true }) === '6 つ');
+const pal12 = Array.from({ length: 12 }, (_, i) => ({ r: i * 20, g: 255 - i * 20, b: i }));
+check('sanitizeFixedPalette: 2..256 色の整数の RGB だけ', sanitizeFixedPalette(pal12)?.length === 12 && sanitizeFixedPalette([{ r: 1, g: 2, b: 3 }]) === undefined && sanitizeFixedPalette([]) === undefined && sanitizeFixedPalette('x') === undefined
+  && sanitizeFixedPalette([{ r: 1, g: 2, b: 3 }, { r: 1, g: 2, b: 256 }]) === undefined && sanitizeFixedPalette([{ r: 1, g: 2, b: 3 }, { r: 1.5, g: 2, b: 3 }]) === undefined && sanitizeFixedPalette([{ r: 1, g: 2, b: 3 }, 5]) === undefined
+  && sanitizeFixedPalette(Array.from({ length: 257 }, () => ({ r: 0, g: 0, b: 0 }))) === undefined && sanitizeFixedPalette(Array.from({ length: 256 }, () => ({ r: 0, g: 0, b: 0 })))?.length === 256);
+
+// 古い保存設定（quantizer などが無い）・壊れた保存設定
+const old = normalizeColorSettings({ colors: 12 });
+check('古い保存設定: 色数だけ・方式 kmeans・保護なし・パレットなし', eq(old, { colors: 12, quantizer: 'kmeans', protect: {} }), JSON.stringify(old));
+const broken = normalizeColorSettings({ colors: 'many', quantizer: 'zzz', protect: { outline: 1 }, fixedPalette: [1, 2, 3] }, 'x');
+check('壊れた保存設定: すべて既定に戻る（paletteName だけあっても fixedPalette が無ければ捨てる）', eq(broken, { colors: 0, quantizer: 'kmeans', protect: {} }), JSON.stringify(broken));
+const withPal = normalizeColorSettings({ colors: 8, quantizer: 'wu', protect: { skin: true }, fixedPalette: pal12 }, '  夕方  ');
+check('正しい設定はそのまま（名前は前後の空白を落とす）', withPal.colors === 8 && withPal.quantizer === 'wu' && eq(withPal.protect, { skin: true }) && withPal.fixedPalette?.length === 12 && withPal.paletteName === '夕方');
+check('名前が無い・空のときは「パレット」', normalizeColorSettings({ fixedPalette: pal12 }).paletteName === 'パレット' && normalizeColorSettings({ fixedPalette: pal12 }, '  ').paletteName === 'パレット' && normalizeColorSettings({ fixedPalette: pal12 }, 5).paletteName === 'パレット');
+check('名前は 60 字まで', normalizeColorSettings({ fixedPalette: pal12 }, 'あ'.repeat(100)).paletteName?.length === 60);
+
+// opts へ書き戻す値: 既定は undefined（鍵を作らない）
+const dflt = colorOptsOf({ colors: 0, quantizer: 'kmeans', protect: {} });
+check('colorOptsOf: 既定（kmeans・保護なし・パレットなし）は quantizer・protect・fixedPalette が undefined', dflt.colors === 0 && dflt.quantizer === undefined && dflt.protect === undefined && dflt.fixedPalette === undefined);
+const nd = colorOptsOf({ colors: 16, quantizer: 'octree', protect: { outline: true }, fixedPalette: pal12 });
+check('colorOptsOf: 既定でない値はそのまま（コピーを返す）', nd.quantizer === 'octree' && eq(nd.protect, { outline: true }) && nd.fixedPalette?.length === 12 && nd.fixedPalette !== pal12);
+check('colorOptsOf: 1 色のパレットは当てない', colorOptsOf({ colors: 0, quantizer: 'kmeans', protect: {}, fixedPalette: [{ r: 1, g: 2, b: 3 }] }).fixedPalette === undefined);
+
+// 色の編集の指紋: 新しい設定を入れ忘れると古い結果が残る（main.ts の paletteFingerprint が使う）
+const fpBase = colorFingerprint({});
+check('指紋: 既定は固定の文字列（kmeans を明示しても同じ）', fpBase === colorFingerprint({ quantizer: 'kmeans', protect: {}, fixedPalette: undefined }) && fpBase === colorFingerprint({ protect: { outline: false } }));
+const fps = [fpBase, colorFingerprint({ quantizer: 'wu' }), colorFingerprint({ quantizer: 'octree' }), colorFingerprint({ protect: { outline: true } }), colorFingerprint({ protect: { outline: true, skin: true } }), colorFingerprint({ protect: { skin: true } }), colorFingerprint({ fixedPalette: pal12 }), colorFingerprint({ fixedPalette: pal12.slice(0, 11) }), colorFingerprint({ fixedPalette: pal12.map((c, i) => (i === 0 ? { ...c, r: c.r + 1 } : c)) })];
+check('指紋: 方式・保護・パレットのどれが変わっても別の値', new Set(fps).size === fps.length, `${new Set(fps).size} / ${fps.length}`);
+check('指紋: 保護の鍵の並び順に依らない', colorFingerprint({ protect: { skin: true, outline: true } }) === colorFingerprint({ protect: { outline: true, skin: true } }));
+
+// ---- 色の変換・今の色 -------------------------------------------------------------------------
+check('hexOf・rgbOfHex の往復・3 桁・大文字・だめな値', hexOf({ r: 63, g: 60, b: 57 }) === '#3f3c39' && eq(rgbOfHex('#3F3C39'), { r: 63, g: 60, b: 57 }) && eq(rgbOfHex('f0a'), { r: 255, g: 0, b: 170 }) && rgbOfHex('zz') === null && rgbOfHex('#12') === null && hexOf({ r: 300, g: -4, b: 0.6 }) === '#ff0001');
+const cur = currentColors([{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 255, g: 0, b: 0 }, { r: 0, g: 0, b: 255 }]);
+check('currentColors: 多い順を保ち、同じ色は 1 つ', eq(cur, ['#ff0000', '#00ff00', '#0000ff']));
+const cur2 = currentColors([{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }], [[{ r: 255, g: 0, b: 0 }, { r: 1, g: 2, b: 3 }]]);
+check('currentColors: 色の編集で変えた色（再ベクター化前）を反映する', eq(cur2, ['#010203', '#00ff00']));
+const cur3 = currentColors([{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }], [[{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }]]);
+check('currentColors: 変えた先が他と同じ色になったら 1 つにまとめる', eq(cur3, ['#00ff00']));
+check('currentColors: 空は空・256 色で切る', eq(currentColors([]), []) && currentColors(Array.from({ length: 300 }, (_, i) => ({ r: i % 256, g: Math.floor(i / 256), b: 7 }))).length === 256);
+
+// ---- 文言・名前 -------------------------------------------------------------------------------
+check('appliedLabel', appliedLabel('夕方', 12) === 'パレット『夕方』を適用中（12 色）');
+check('defaultPaletteName: 画像の名前（拡張子なし）・空なら「パレット」', defaultPaletteName('col-a.png') === 'col-a' && defaultPaletteName('a.b.jpeg') === 'a.b' && defaultPaletteName('noext') === 'noext' && defaultPaletteName('') === 'パレット' && defaultPaletteName(undefined) === 'パレット' && defaultPaletteName('.png') === 'パレット' && defaultPaletteName('あ'.repeat(80) + '.png').length === 60);
+check('fileSafe: 使えない文字を _ に・末尾の空白とドットを落とす・空は既定', fileSafe('a/b:c*d?.png') === 'a_b_c_d_.png' && fileSafe('x. ') === 'x' && fileSafe('') === 'palette' && fileSafe('///') === '___' && fileSafe('', 'image') === 'image');
+check('batchOutName: <元の名前>.png（拡張子を .png に）', batchOutName('photo.JPG') === 'photo.png' && batchOutName('a.b.webp') === 'a.b.png' && batchOutName('x.png') === 'x.png' && batchOutName('noext') === 'noext.png' && batchOutName('dir/sub\\file.jpeg') === 'file.png' && batchOutName('a:b.png') === 'a_b.png' && batchOutName('.png') === 'image.png');
+check('batchZipName: <パレットの名前>-reduced.zip', batchZipName('夕方') === '夕方-reduced.zip' && batchZipName('a/b') === 'a_b-reduced.zip' && batchZipName('') === 'palette-reduced.zip');
+// 同名の元ファイル（別のフォルダ・拡張子違い）は ZIP 側で「名前 (2)」になる
+const zipped = zipStore(['a.png', 'a.png', 'a.png'].map((n) => ({ name: n, data: new Uint8Array([1]) })));
+const names: string[] = [];
+{
+  const e = zipped.length - 22;
+  const dv = new DataView(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+  let off = dv.getUint32(e + 16, true);
+  for (let i = 0; i < dv.getUint16(e + 10, true); i++) {
+    const nl = dv.getUint16(off + 28, true), xl = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true);
+    names.push(new TextDecoder().decode(zipped.subarray(off + 46, off + 46 + nl)));
+    off += 46 + nl + xl + cl;
+  }
+}
+check('同じ名前が並んでも ZIP の中は重ならない', new Set(names).size === 3 && names[0] === 'a.png', names.join(' / '));
+
+// ---- 一括の入口 -------------------------------------------------------------------------------
+check('batchSkipReason: 2,400 万画素まで通る・超えると理由・大きさ不明も省く', batchSkipReason(6000, 4000) === null && batchSkipReason(6000, 4001) !== null && /大きすぎます/.test(batchSkipReason(6000, 4200) ?? '') && batchSkipReason(0, 100) !== null && batchSkipReason(NaN, 5) !== null && batchSkipReason(1, 1) === null);
+check('isBatchImage: PNG・JPEG・WebP だけ（MIME か拡張子）', isBatchImage('a.png', '') && isBatchImage('a.JPG', '') && isBatchImage('a.jpeg', 'image/jpeg') && isBatchImage('a.webp', '') && isBatchImage('noext', 'image/png') && !isBatchImage('a.gif', 'image/gif') && !isBatchImage('a.psd', '') && !isBatchImage('a.svg', 'image/svg+xml') && !isBatchImage('a.txt', 'text/plain'));
+
+// ---- 4 つを比べる -----------------------------------------------------------------------------
+check('compareWinner: 差がいちばん小さい方式（同点は並びの早い方・空は null）', compareWinner([{ quantizer: 'kmeans', result: { error: 1.2 } }, { quantizer: 'median-cut', result: { error: 0.9 } }, { quantizer: 'octree', result: { error: 0.9 } }, { quantizer: 'wu', result: { error: 2 } }]) === 'median-cut' && compareWinner([]) === null);
+check('compareColors: 自動(0) は今の結果の色数・無ければ 16・2..256 にそろえる', compareColors(0, 14) === 14 && compareColors(0, 0) === 16 && compareColors(24, 14) === 24 && compareColors(0, 1) === 2 && compareColors(0, 999) === 256);
+
+// 縮小
+function solid(w: number, h: number, c: [number, number, number, number]) {
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) { d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = c[3]; }
+  return { data: d, width: w, height: h };
+}
+const small = solid(100, 80, [1, 2, 3, 255]);
+check('downscaleTo: 小さければそのまま（同じ物）', downscaleTo(small, 512) === small);
+const big = solid(2000, 1000, [10, 20, 30, 255]);
+const ds = downscaleTo(big, 512);
+check('downscaleTo: 長辺 512・縦横比を保ち、色は同じ', ds.width === 512 && ds.height === 256 && ds.data.length === 512 * 256 * 4 && ds.data[0] === 10 && ds.data[1] === 20 && ds.data[2] === 30 && ds.data[3] === 255);
+// 半分が赤・半分が透明 → 透明側は色を引きずらない
+const half = (() => { const w = 1000, h = 4, d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4; if (x < 500) { d[o] = 255; d[o + 3] = 255; } else { d[o + 2] = 255; d[o + 3] = 0; } } return { data: d, width: w, height: h }; })();
+const dh = downscaleTo(half, 100);
+check('downscaleTo: 透明な所の色を、不透明な所へ混ぜない', dh.data[0] === 255 && dh.data[1] === 0 && dh.data[2] === 0 && dh.data[3] === 255 && dh.data[(dh.width - 1) * 4 + 3] === 0);
+// 縮めた絵を reduceImage（worker が呼ぶのと同じ）に通すと、方式ごとの結果と差が出る
+const grad = (() => { const w = 600, h = 300, d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4; d[o] = (x * 255) / w; d[o + 1] = (y * 255) / h; d[o + 2] = ((x + y) * 255) / (w + h); d[o + 3] = 255; } return { data: d, width: w, height: h }; })();
+const gs = downscaleTo(grad, 128);
+const errs = (['kmeans', 'median-cut', 'octree', 'wu'] as const).map((q) => reduceImage(gs, { colors: 8, quantizer: q }).error);
+check('縮めた絵を 4 方式で減色できる（差は有限で正・4 つとも同じではない）', errs.every((e) => Number.isFinite(e) && e > 0) && new Set(errs.map((e) => e.toFixed(4))).size >= 2, errs.map((e) => e.toFixed(2)).join(' / '));
+
+if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
+console.log('\nすべて通りました');
