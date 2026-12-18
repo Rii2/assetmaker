@@ -14,6 +14,10 @@ realesrgan_models = 'D:\AI\tools\realesrgan\models'
 # AI の切り抜き（isnet-anime・onnxruntime の CPU）。重みは既にある物だけ使う（取りに行かない）。無ければ health の matte.available が false
 matte_model = 'D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx'
 matte_threads = 0             # 0 = 機械のコア数の半分（Oracle など他の常駐物の邪魔をしない）
+# パーツの切り出し（SAM 2.1・onnxruntime の CPU）。重みは画面から入れる（POST /api/models/{id}/install）。入れるまで health の segment.available は false
+models_dir = "D:/AI/models/assetmaker"
+segment_model = "sam2.1-hiera-small"   # 登録簿の id（次点: sam2.1-hiera-tiny）
+segment_threads = 0           # 0 = 機械のコア数の半分
 gpu_id = 0                    # RTX 4070。2 は Microsoft Basic Render Driver なので使わない
 
 # GPU の共有（Oracle の見張りは読むだけ: GET /api/gpu）
