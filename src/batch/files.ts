@@ -17,7 +17,9 @@ export function isSupportedName(name: string): boolean {
 
 /** 保存先での相対パスにする（区切りは /・先頭の / と「.」「..」の段は除く）。 */
 export function cleanPath(path: string): string {
-  const parts = path.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
+  // eslint-disable-next-line no-control-regex
+  const bad = /[:*?"<>|\u0000-\u001f]/g; // ドライブ名の「:」・Windows で使えない字・制御文字は _ にする
+  const parts = path.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.' && p !== '..').map((p) => p.replace(bad, '_'));
   return parts.join('/') || 'file';
 }
 
@@ -27,7 +29,7 @@ export function outputPath(itemPath: string, suffix: string, ext: string): strin
   const slash = p.lastIndexOf('/');
   const dot = p.lastIndexOf('.');
   const stem = dot > slash + 1 ? p.slice(0, dot) : p;
-  return `${stem}${suffix}.${ext}`;
+  return cleanPath(`${stem}${suffix}.${ext}`);
 }
 
 /** 使用済みの中になければそのまま、あれば 'a (2).png'・'a (3).png'。大文字小文字は同じとみなす。used には小文字で入れる。 */

@@ -102,7 +102,9 @@ function sanitizeReduce(r: Record<string, unknown>): ReduceStep {
   let palette: string[] | null = null;
   if (Array.isArray(r.palette)) {
     const hs = r.palette.map((c) => (typeof c === 'string' ? normalizeHex(c) : null));
-    if (hs.length >= 2 && hs.length <= 256 && hs.every((h) => h !== null)) palette = hs as string[];
+    // 不正な色だけ捨て、残りが 2 色以上ならそれを使う（256 色まで）。
+    const ok = hs.filter((h): h is string => h !== null);
+    if (hs.length <= 256 && ok.length >= 2) palette = ok;
   }
   return {
     kind: 'reduce',
