@@ -7,11 +7,12 @@ import { resize } from '../src/core/resample.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '../src/restore/alpha.ts';
 import { finish } from '../src/restore/blend.ts';
-import { AiError, health, restore, type ServerParams } from '../src/restore/client.ts';
+import { aiBaseUrl, AiError, health, isLocalAiUrl, restore, type ServerParams } from '../src/restore/client.ts';
+import { actionView, finishChanged, scaleLimitProblem } from '../src/restore/panel-state.ts';
 import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
-import { assertWithinLimit, attachAi, finalize, prepare, SizeLimitError } from '../src/restore/process.ts';
-import { fitsLimit, MAX_OUTPUT_PX } from '../src/restore/types.ts';
+import { assertWithinLimit, attachAi, finalize, prepare, RestoreSession, SizeLimitError } from '../src/restore/process.ts';
+import { fitsLimit, MAX_OUTPUT_PX, MAX_SIDE_PX } from '../src/restore/types.ts';
 
 let failures = 0;
 let passes = 0;
@@ -296,10 +297,15 @@ const esrAnime4 = await fixture('esrgan-anime-4x.png');
   err = null;
   try { prepare({ width: 3000, height: 3000, data: new Uint8ClampedArray(3000 * 3000 * 4) }, 4, 0); } catch (e) { err = e; }
   check('limit: prepare は重い処理の前に断る', err instanceof SizeLimitError);
+  check('limit: 面積が収まっても 1 辺が 16,384px を超えれば断る', MAX_SIDE_PX === 16384 && fitsLimit(8192, 8, 2) && !fitsLimit(8193, 8, 2) && !fitsLimit(4, 8193, 2));
+  err = null;
+  try { assertWithinLimit(9000, 100, 2); } catch (e) { err = e; }
+  check('limit: 細長い出力は「1 辺」の理由で断る（面積は 3,600 万以下）', err instanceof SizeLimitError && /1 辺/.test((err as Error).message) && 9000 * 2 * 100 * 2 < MAX_OUTPUT_PX, (err as Error | null)?.message ?? '');
 }
 
 // ================================================================== client（契約どおりの偽サーバ）
-interface FakeState { deleted: string[]; jobs: Map<string, { polls: number; mode: string; cancelWait: boolean }>; posted: { params: ServerParams | null; bytes: number }[] }
+interface FakeJob { polls: number; mode: string; cancelWait: boolean; cuts: number; hangs: number; nr: number }
+interface FakeState { deleted: string[]; jobs: Map<string, FakeJob>; posted: { params: ServerParams | null; bytes: number }[] }
 async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>): Promise<T> {
   const st: FakeState = { deleted: [], jobs: new Map(), posted: [] };
   const pngBytes = readFileSync(new URL('cugan-2x-conservative.png', FIX));
@@ -328,7 +334,7 @@ async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>
         return send(res, codes[e[1]], { error: { code: e[1], message: `日本語のメッセージ ${e[1]}` } });
       }
       const id = `job${st.jobs.size + 1}`;
-      st.jobs.set(id, { polls: 0, mode: params?.model ?? 'ok', cancelWait: params?.model === 'hold' });
+      st.jobs.set(id, { polls: 0, mode: params?.model ?? 'ok', cancelWait: params?.model === 'hold', cuts: 0, hangs: 0, nr: 0 });
       return send(res, 202, { job_id: id, state: 'queued' });
     }
     const jm = /^\/api\/jobs\/(\w+)(\/result)?$/.exec(url.pathname);
@@ -336,8 +342,16 @@ async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>
       const job = st.jobs.get(jm[1]);
       if (!job) return send(res, 404, { error: { code: 'not_found', message: '見つかりません' } });
       if (req.method === 'DELETE') { st.deleted.push(jm[1]); return send(res, 200, { ok: true }); }
-      if (jm[2]) return send(res, 200, pngBytes, 'image/png');
+      if (jm[2]) {
+        if (job.mode === 'nr2' || job.mode === 'nr9') { if (job.mode === 'nr9' || job.nr++ < 2) return send(res, 409, { error: { code: 'not_ready', message: 'まだ結果がありません' } }); }
+        if (job.mode === 'res500') { res.writeHead(500, { 'Content-Type': 'text/html' }); return res.end('<html>boom</html>'); }
+        if (job.mode === 'stall') { res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': pngBytes.length }); res.write(pngBytes.subarray(0, 1000)); return; } // 本文の途中で止まる
+        return send(res, 200, pngBytes, 'image/png');
+      }
       job.polls++;
+      if (job.mode === 'badjson') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('<html>not json</html>'); }
+      if (job.mode === 'cut1' || job.mode === 'cut9') { if (job.cuts < (job.mode === 'cut1' ? 1 : 99)) { job.cuts++; req.socket.destroy(); return; } }
+      if (job.mode === 'hang1' || job.mode === 'hang9') { if (job.hangs < (job.mode === 'hang1' ? 1 : 99)) { job.hangs++; return; } }
       const base = { job_id: jm[1], stage: 'processing', engine: 'realcugan', model: 'models-se/up2x-conservative', device: 'gpu', tile: 64, seconds: 1.9, error: null };
       if (job.cancelWait) { await new Promise((r) => setTimeout(r, 150)); return send(res, 200, { ...base, state: 'running', progress: 0.3 }); }
       if (job.mode === 'fail' && job.polls >= 2) return send(res, 200, { ...base, state: 'error', progress: 0.3, error: { code: 'engine_failed', message: 'エンジンが失敗しました' } });
@@ -385,6 +399,65 @@ await withFakeServer(async (base, st) => {
   e = null;
   try { await restore(png, sp(), { baseUrl: base, signal: pre.signal }); } catch (x) { e = x; }
   check('client: 開始前に中止済みなら何も送らない', e instanceof AiError && e.code === 'canceled' && st.posted.length === 10);
+
+  // JSON でない本文は bad_server（TypeError にしない）
+  const settle = () => new Promise((r) => setTimeout(r, 120)); // DELETE は待たずに送る後始末なので、届くのを待ってから数える
+  const nDel = () => st.deleted.length;
+  await settle();
+  let d0 = nDel();
+  e = null;
+  try { await restore(png, sp('badjson'), { baseUrl: base, waitSeconds: 1 }); } catch (x) { e = x; }
+  await settle();
+  check('client: JSON でない本文は bad_server・DELETE を送る', e instanceof AiError && e.code === 'bad_server' && nDel() === d0 + 1, e instanceof AiError ? e.code : String(e));
+
+  // done の直後の 409 not_ready は 2 回までやり直す
+  await settle();
+  d0 = nDel();
+  const rnr = await restore(png, sp('nr2'), { baseUrl: base, waitSeconds: 1, retryDelayMs: 10 });
+  await settle();
+  check('client: 結果の 409 not_ready を 2 回やり直して受け取る', rnr.png.size > 1000 && nDel() === d0);
+  e = null;
+  try { await restore(png, sp('nr9'), { baseUrl: base, waitSeconds: 1, retryDelayMs: 10 }); } catch (x) { e = x; }
+  await settle();
+  check('client: not_ready が続けばあきらめ（not_ready）・DELETE を送る', e instanceof AiError && e.code === 'not_ready' && nDel() === d0 + 1, e instanceof AiError ? e.code : String(e));
+
+  // 待ちの問い合わせが 1 回つながらなくても、やり直して終わる
+  await settle();
+  d0 = nDel();
+  const rc = await restore(png, sp('cut1'), { baseUrl: base, waitSeconds: 1, retryDelayMs: 10 });
+  await settle();
+  check('client: 待ちの問い合わせが 1 回切れてもやり直して成功する（DELETE は送らない）', rc.png.size > 1000 && nDel() === d0);
+  e = null;
+  try { await restore(png, sp('cut9'), { baseUrl: base, waitSeconds: 1, retryDelayMs: 10 }); } catch (x) { e = x; }
+  await settle();
+  check('client: つながらない状態が続けば 3 回目で unreachable・DELETE を試みる', e instanceof AiError && e.code === 'unreachable' && nDel() === d0 + 1, e instanceof AiError ? e.code : String(e));
+
+  // 問い合わせ 1 回ごとの時間切れ（wait + 5 秒が既定。試験では 300ms に縮める）
+  await settle();
+  d0 = nDel();
+  const rh = await restore(png, sp('hang1'), { baseUrl: base, waitSeconds: 0, retryDelayMs: 10, pollTimeoutMs: 300 });
+  await settle();
+  check('client: 応答しない問い合わせは時間で切ってやり直す', rh.png.size > 1000 && nDel() === d0);
+  const t1 = Date.now();
+  e = null;
+  try { await restore(png, sp('hang9'), { baseUrl: base, waitSeconds: 0, retryDelayMs: 10, pollTimeoutMs: 200 }); } catch (x) { e = x; }
+  await settle();
+  check('client: 応答しない状態が続けば timeout・DELETE を試みる', e instanceof AiError && e.code === 'timeout' && nDel() === d0 + 1 && Date.now() - t1 < 4000, e instanceof AiError ? `${e.code} ${Date.now() - t1}ms` : String(e));
+
+  // 結果の PNG を受け取っている最中の中止
+  await settle();
+  d0 = nDel();
+  const acb = new AbortController();
+  setTimeout(() => acb.abort(), 350);
+  const tb = Date.now();
+  e = null;
+  try { await restore(png, sp('stall'), { baseUrl: base, waitSeconds: 1, signal: acb.signal }); } catch (x) { e = x; }
+  await new Promise((r) => setTimeout(r, 100));
+  await settle();
+  check('client: 結果の本文を受け取り中に中止すると canceled・DELETE を送る', e instanceof AiError && e.code === 'canceled' && nDel() === d0 + 1, e instanceof AiError ? `${e.code} ${Date.now() - tb}ms` : String(e));
+  e = null;
+  try { await restore(png, sp('res500'), { baseUrl: base, waitSeconds: 1, retryDelayMs: 10 }); } catch (x) { e = x; }
+  check('client: 5xx（HTML の本文）は http_500 に（やり直したあとで）', e instanceof AiError && e.code === 'http_500', e instanceof AiError ? e.code : String(e));
 });
 {
   const dead = await new Promise<string>((res) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => res(`http://127.0.0.1:${p}`)); }); });
@@ -406,6 +479,108 @@ await withFakeServer(async (base, st) => {
   const ms = Date.now() - t0;
   check('client: health は 1.5 秒で切る', e instanceof AiError && ms >= 1400 && ms < 2500, `${ms}ms`);
   hang.closeAllConnections(); hang.close();
+}
+
+// ================================================================== 接続先（画像を外へ送らない）
+{
+  const ok = ['http://127.0.0.1:5181', 'http://localhost:5181', 'http://127.0.0.1:5181/', 'http://localhost:8080'];
+  const ng = ['http://evil.example:5181', 'https://127.0.0.1:5181', 'http://127.0.0.1', 'http://127.0.0.1:5181/api', 'http://127.0.0.1.evil.com:5181', 'http://user@127.0.0.1:5181', 'http://127.0.0.1:5181@evil.com', 'http://0.0.0.0:5181', 'http://[::1]:5181', 'ftp://127.0.0.1:21'];
+  check('url: 127.0.0.1 / localhost の http:ポート だけ受け付ける', ok.every(isLocalAiUrl) && ng.every((u) => !isLocalAiUrl(u)), ng.filter(isLocalAiUrl).join(','));
+  const setLs = (v: string | null) => Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => v }, configurable: true });
+  setLs('http://localhost:6000/');
+  const a = aiBaseUrl();
+  setLs('http://evil.example:5181');
+  const b = aiBaseUrl();
+  setLs(null);
+  const c = aiBaseUrl();
+  check('url: aiUrl の保存値は検証する（外のホストは既定に戻す）', a === 'http://localhost:6000' && b === 'http://127.0.0.1:5181' && c === 'http://127.0.0.1:5181', `${a} / ${b} / ${c}`);
+}
+{
+  const txt = createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'text/plain' }); r.end('hello'); });
+  await new Promise<void>((r) => txt.listen(0, '127.0.0.1', r));
+  let e: unknown = null;
+  try { await health({ baseUrl: `http://127.0.0.1:${(txt.address() as AddressInfo).port}` }); } catch (x) { e = x; }
+  check('client: health が JSON でない本文なら bad_server', e instanceof AiError && e.code === 'bad_server', e instanceof AiError ? e.code : String(e));
+  txt.closeAllConnections(); txt.close();
+  const hdr = createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 5000 }); r.write('{"ok":'); /* 途中で止まる */ });
+  await new Promise<void>((r) => hdr.listen(0, '127.0.0.1', r));
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  e = null;
+  try { await health({ baseUrl: `http://127.0.0.1:${(hdr.address() as AddressInfo).port}`, signal: ac.signal }); } catch (x) { e = x; }
+  check('client: health の本文の受信中に中止すると canceled（null を返さない）', e instanceof AiError && e.code === 'canceled', e instanceof AiError ? e.code : String(e));
+  hdr.closeAllConnections(); hdr.close();
+}
+
+// ================================================================== panel-state（ボタンの出し分け・倍率の上限）
+{
+  const base = { hasCurrent: false, appliedAny: false, appliedIsCurrent: false, stale: false, busy: false, uncancelable: false, cannotRun: false };
+  const v = (o: Partial<typeof base>) => actionView({ ...base, ...o });
+  const purple = (x: ReturnType<typeof actionView>) => (x.go.primary ? 1 : 0) + (x.use.show && x.use.primary ? 1 : 0);
+  const a0 = v({});
+  check('panel: 結果なし → 「復元する」が紫・使う/戻すは出ない', a0.go.label === '復元する' && a0.go.primary && !a0.use.show && !a0.revert.show && !a0.badge);
+  const a1 = v({ hasCurrent: true });
+  check('panel: 新しい結果・未適用 → 「この結果を使う」が紫・「復元する」は secondary', a1.use.show && a1.use.primary && !a1.go.primary && a1.go.label === '復元する' && !a1.revert.show);
+  const a2 = v({ hasCurrent: true, stale: true });
+  check('panel: 結果が古い → 「もう一度復元する」が紫・「この結果を使う」は secondary', a2.go.label === 'もう一度復元する' && a2.go.primary && a2.use.show && !a2.use.primary);
+  const a3 = v({ hasCurrent: true, appliedAny: true, appliedIsCurrent: true });
+  check('panel: 適用中（同じ結果）→ 紫なし・「適用中」の札・「元画像に戻す」・使うは出ない', purple(a3) === 0 && a3.badge && a3.revert.show && !a3.use.show);
+  const a4 = v({ hasCurrent: true, appliedAny: true, appliedIsCurrent: false });
+  check('panel: 適用中でも見えている結果が違う → 札なし・「元画像に戻す」と「この結果を使う」（紫）', !a4.badge && a4.revert.show && a4.use.show && a4.use.primary && purple(a4) === 1);
+  const a5 = v({ hasCurrent: true, appliedAny: true, appliedIsCurrent: true, stale: true });
+  check('panel: 適用中で設定を変えても「元画像に戻す」は出る・紫は「もう一度復元する」だけ', a5.revert.show && a5.go.primary && purple(a5) === 1 && a5.badge);
+  const a6 = v({ hasCurrent: true, busy: true });
+  check('panel: 実行中は「中止」（secondary・押せる）', a6.go.label === '中止' && !a6.go.primary && !a6.go.disabled);
+  const a7 = v({ uncancelable: true });
+  check('panel: ブラウザ内 AI が走っている間は再実行できない', a7.go.disabled);
+  check('panel: 紫は常に 1 つ以下（全組み合わせ）', [false, true].every((hc) => [false, true].every((ap) => [false, true].every((ac) => [false, true].every((st) => [false, true].every((bz) => {
+    const x = v({ hasCurrent: hc, appliedAny: ap || ac, appliedIsCurrent: hc && ac, stale: st, busy: bz });
+    return purple(x) <= 1;
+  }))))));
+  check('panel: 適用中は常に「元画像に戻す」（全組み合わせ）', [false, true].every((hc) => [false, true].every((ac) => [false, true].every((st) => [false, true].every((bz) => v({ hasCurrent: hc, appliedAny: true, appliedIsCurrent: hc && ac, stale: st, busy: bz }).revert.show)))));
+  check('panel: finishChanged', !finishChanged({ strength: 0.7, colorLock: true, sharpen: 0 }, { strength: 0.7, colorLock: true, sharpen: 0 }) && finishChanged({ strength: 0.7, colorLock: true, sharpen: 0 }, { strength: 0.6, colorLock: true, sharpen: 0 }));
+
+  const sl = (o: Partial<Parameters<typeof scaleLimitProblem>[0]>) => scaleLimitProblem({ w: 650, h: 650, scale: 2, maxOut: 36_000_000, maxEngine: 64_000_000, native: 4, ...o });
+  check('scale: 650×650・内部 4 倍は通る', sl({}) === null && sl({ scale: 4, native: 4 }) === null);
+  const why = sl({ w: 2001, h: 2000, scale: 2, native: 4 });
+  check('scale: 幅×高さ×内部倍率² が max_engine_px を超えると、中で 4 倍にする旨で選べない', !!why && /中で 4 倍にしてから縮めるため、この大きさでは使えません/.test(why) && sl({ w: 2000, h: 2000, scale: 2, native: 4 }) === null, why ?? '');
+  check('scale: 出力面積・1 辺の上限', /36M/.test(sl({ w: 1501, h: 1500, scale: 4, native: 4, maxEngine: null }) ?? '') && /1 辺/.test(sl({ w: 9000, h: 100, scale: 2, native: null, maxEngine: null }) ?? ''));
+  check('scale: 古いサーバ（native_scale / max_engine_px なし）では余計な制限をしない', sl({ w: 2001, h: 2000, scale: 2, native: null, maxEngine: null }) === null);
+}
+
+// ================================================================== RestoreSession（再実行の失敗・中止で前の結果を壊さない）
+{
+  const DEFF = { strength: 0.7, colorLock: true, sharpen: 0 };
+  const s = new RestoreSession();
+  const r0 = (() => { s.prepare(crop, 2, 0); s.attachAi(cugan2); const r = s.finish(DEFF, 'pending'); s.commit(); return r; })();
+  check('session: 準備 → AI → 仕上げ → 確定で今の結果になる', s.hasResult() && !s.hasPending() && r0.image.width === 384);
+  // 再実行（4×）を準備して中止
+  s.prepare(crop, 4, 0);
+  const mid = s.finish(DEFF, 'current');
+  check('session: 再実行を準備している間も、仕上げの掛け直しは前の結果の AI の出力で動く', s.hasPending() && mid.image.width === 384 && maxDiff(mid.image, r0.image) === 0);
+  s.discard();
+  const after = s.finish({ ...DEFF, strength: 0.3 }, 'current');
+  check('session: 中止（discard）しても前の結果は残る（強さを動かせる）', !s.hasPending() && s.hasResult() && after.image.width === 384);
+  // 準備が失敗（大きすぎ）しても前の結果は残る
+  let threw = false;
+  try { s.prepare({ width: 3000, height: 3000, data: new Uint8ClampedArray(3000 * 3000 * 4) }, 4, 0); } catch { threw = true; }
+  check('session: 準備が失敗しても前の結果は残る', threw && s.hasResult() && s.finish(DEFF).image.width === 384 && !s.hasPending());
+  // 成功して確定すると、結果が入れ替わる
+  s.prepare(crop, 4, 0);
+  s.attachAi(esrAnime4);
+  const fin = s.finish(DEFF, 'pending');
+  check('session: 確定する前は、まだ前の結果のまま', s.finish(DEFF, 'current').image.width === 384 && fin.image.width === 768);
+  s.commit();
+  check('session: 確定すると新しい結果（4×）に替わる', s.finish(DEFF, 'current').image.width === 768 && !s.hasPending());
+  // ドット絵: 確定するまで AI の元を捨てない
+  const px = s.pixel(crop, 2);
+  check('session: ドット絵の結果を出しても、確定するまで AI の元は残る', px.image.width === 384 && s.hasResult() && s.finish(DEFF).image.width === 768);
+  s.commitPixel();
+  let t2 = false;
+  try { s.finish(DEFF); } catch { t2 = true; }
+  check('session: ドット絵を確定すると AI の元は無い（掛け直しは断る）', t2 && !s.hasResult());
+  s.prepare(crop, 2, 0); s.drop();
+  check('session: drop で準備も結果も捨てる', !s.hasPending() && !s.hasResult());
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

@@ -97,6 +97,8 @@ export interface RestoreOptions extends ClientOptions {
   timeoutMs?: number;
   /** 一時的な失敗のやり直しの前の待ち（ms・既定 400 × 回数）。 */
   retryDelayMs?: number;
+  /** 待ちの問い合わせ 1 回の時間切れ（ms・既定 (waitSeconds + 5) 秒）。 */
+  pollTimeoutMs?: number;
 }
 
 const HEALTH_TIMEOUT_MS = 1500;
@@ -204,7 +206,7 @@ export async function restore(png: Blob, params: ServerParams, opts: RestoreOpti
   const wait = Math.min(10, Math.max(0, opts.waitSeconds ?? 5));
   const deadline = Date.now() + (opts.timeoutMs ?? 660_000);
   const retryDelay = opts.retryDelayMs ?? 400;
-  const pollTimeout = (wait + 5) * 1000;
+  const pollTimeout = opts.pollTimeoutMs ?? (wait + 5) * 1000;
   if (signal?.aborted) throw canceled();
 
   const form = new FormData();

@@ -96,7 +96,7 @@ export interface FidelityReport {
   verdict: 'ok' | 'warn';
   deltaEMean: number;     // OKLab の色差 ×100（1 ≒ 見分けがつく最小）
   deltaEP99: number;
-  edgeMissing: number;    // 0..1 元にあった輪郭が、結果の 1px 以内に無い割合
+  edgeMissing: number;    // 0..1 元にあった輪郭が、結果で消えた・弱まった（1px 以内の最大勾配が元の 0.7 倍未満）割合
   edgeNew: number;        // 0..1 結果にだけある輪郭の割合（描き足し）
   alphaDiff: number;      // 0..1 アルファの平均差
   reasons: string[];      // warn の理由（日本語・画面にそのまま出す短い文）
@@ -169,21 +169,29 @@ export function createRestoreUI(host: RestoreHost): RestoreUI;
   "modes": {
     "illustration": { "available": true, "engine": "realcugan", "model": "models-se", "scales": [2,3,4],
                       "denoise": { "2": ["conservative","none","denoise1","denoise2","denoise3"], "3": ["conservative","none","denoise3"], "4": ["conservative","none","denoise3"] },
-                      "devices": ["gpu","cpu"], "models": ["models-se"] },
+                      "devices": ["gpu","cpu"], "models": ["models-se"],
+                      "native_scale": { "2": 2, "3": 3, "4": 4 },
+                      "native_scale_by_model": { "models-se": { "2": 2, "3": 3, "4": 4 } } },
     "anime":   { "available": true, "engine": "realesrgan", "model": "realesrgan-x4plus-anime", "scales": [2,3,4],
                  "denoise": { "2": ["none"], "3": ["none"], "4": ["none"] },
-                 "devices": ["gpu"], "models": ["realesrgan-x4plus-anime","realesr-animevideov3"] },
+                 "devices": ["gpu"], "models": ["realesrgan-x4plus-anime","realesr-animevideov3"],
+                 "native_scale": { "2": 4, "3": 4, "4": 4 },
+                 "native_scale_by_model": { "realesrgan-x4plus-anime": { "2": 4, "3": 4, "4": 4 }, "realesr-animevideov3": { "2": 2, "3": 3, "4": 4 } } },
     "general": { "available": true, "engine": "realesrgan", "model": "realesrgan-x4plus", "scales": [2,3,4],
                  "denoise": { "2": ["none"], "3": ["none"], "4": ["none"] },
-                 "devices": ["gpu"], "models": ["realesrgan-x4plus"] }
+                 "devices": ["gpu"], "models": ["realesrgan-x4plus"],
+                 "native_scale": { "2": 4, "3": 4, "4": 4 },
+                 "native_scale_by_model": { "realesrgan-x4plus": { "2": 4, "3": 4, "4": 4 } } }
   },
   "gpu": { "present": true, "name": "NVIDIA GeForce RTX 4070", "total_mb": 12282, "free_mb": 800,
            "lane": { "reachable": true, "busy": false, "holder": null } },
-  "limits": { "max_input_px": 16000000, "max_output_px": 36000000, "max_upload_mb": 64 },
+  "limits": { "max_input_px": 16000000, "max_output_px": 36000000, "max_upload_mb": 64, "max_engine_px": 64000000 },
   "queue": { "running": 0, "queued": 0 }
 }
 ```
 - エンジンが無いときは `available:false` と `reason`（日本語の短い文・例「Real-CUGAN の実行ファイルが見つかりません」）。そのモードも `available:false`。
+- `modes[*].native_scale` = 倍率ごとの内部倍率（エンジンが実際に出す倍率。x4plus 系は 2・3 倍でも 4 を返し、出力を縮める）。`native_scale_by_model` はモデルごとの同じ表。
+  `limits.max_engine_px` = エンジンが内部で作る画素数の上限。画面は `幅 × 高さ × 内部倍率² > max_engine_px` になる倍率を選べなくする（古いサーバでこれらが無いときは制限しない）。
 - `gpu.lane` は Oracle の GPU の見張り（読むだけ）。Oracle に届かないときは `reachable:false, busy:false`。
 
 `POST /api/restore`（multipart/form-data）
@@ -191,6 +199,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI;
 - `params`: JSON 文字列 `{"mode":"illustration","scale":2,"denoise":"conservative","device":"auto","tile":0,"model":null}`
   - `mode`: `illustration` | `anime` | `general`（`pixel` と `browser` は画面側だけで処理するので来ない）
   - `device`: `auto` | `gpu` | `cpu`。`tile`: 0 = 自動、または 32 以上。
+- `Content-Length` が無い POST は 411 `bad_params`。
 - → 202 `{"job_id":"<hex>","state":"queued"}`
 - 失敗は 4xx/5xx `{"error":{"code":"...","message":"日本語の短い文"}}`。code:
   `bad_params`(400)・`unsupported`(400・例: cpu で realesrgan)・`too_large`(413)・`engine_missing`(503)・`gpu_busy`(409・GPU しか使えないモードで GPU が使えない)・`forbidden_origin`(403)・`queue_full`(429)
@@ -202,10 +211,11 @@ export function createRestoreUI(host: RestoreHost): RestoreUI;
   "device":"gpu", "device_reason":"空き VRAM 800MB・タイル 64", "tile":64, "seconds":1.9,
   "input":{"w":650,"h":650}, "output":{"w":1300,"h":1300}, "error":null }
 ```
+- `error`: 失敗（`state:"error"`）のときは `{"code":"engine_failed|timeout|internal","message":"日本語の短い文"}`、それ以外は `null`。
 - `progress` は実行ファイルの標準エラー出力（`12.50%` の行）から取る。
 - 知らない id は 404 `{"error":{"code":"not_found",...}}`。
 
-`GET /api/jobs/{id}/result` → 200 `image/png`（done のときだけ。それ以外は 409）。結果は 10 分か、次の 8 件までで捨てる。
+`GET /api/jobs/{id}/result` → 200 `image/png`（done のときだけ。それ以外は 409 `{"error":{"code":"not_ready",...}}`。画面は done の直後の 409 を 2 回までやり直す）。結果は 10 分か、次の 8 件までで捨てる。
 
 `DELETE /api/jobs/{id}` → 200 `{"ok":true}`。走っていれば子プロセスごと止める。結果も捨てる。
 
