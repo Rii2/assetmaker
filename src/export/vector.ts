@@ -3,12 +3,23 @@ import { CMD_C, CMD_L, CMD_M, type VectorImage, type VectorShape } from '../core
 export interface ExportOptions {
   /** Add a hairline stroke in the fill colour to hide anti-aliasing seams between shapes. */
   gapFiller: boolean;
+  /** 座標の小数の桁 0..3。未指定 = 2（出力は今までと 1 バイトも変わらない）。SVG・EPS・PDF・DXF の座標に効く（色には効かない）。 */
+  precision?: number;
 }
 
-const fmt = (v: number) => {
-  const s = (Math.round(v * 100) / 100).toString();
+/** 0..3 に丸めた桁数。未指定・範囲外・NaN は 2。 */
+function digits(o?: { precision?: number }): number {
+  const p = o?.precision;
+  return p === undefined || !Number.isFinite(p) ? 2 : Math.max(0, Math.min(3, Math.round(p)));
+}
+
+/** 座標を p 桁に丸めて文字にする（p = 2 は今までと同じ）。 */
+const fmtP = (v: number, p = 2) => {
+  const f = p === 2 ? 100 : 10 ** p;
+  const s = (Math.round(v * f) / f).toString();
   return s === '-0' ? '0' : s;
 };
+const fmt = (v: number) => fmtP(v, 2);
 
 const hex = (s: VectorShape) => '#' + [s.r, s.g, s.b].map((v) => v.toString(16).padStart(2, '0')).join('');
 
@@ -31,22 +42,29 @@ export function walkPath(
   }
 }
 
-/** Compact SVG path data using relative commands. */
-export function svgPathData(p: Float32Array): string {
+/** Compact SVG path data using relative commands. precision = 座標の小数の桁（既定 2）。 */
+export function svgPathData(p: Float32Array, precision = 2): string {
   const out: string[] = [];
+  const f = (v: number) => fmtP(v, precision);
+  const q = precision === 2 ? null : 10 ** precision;
+  // 既定の桁（2）は今までどおり、正確な直前の点からの差を丸めて出す（出力を変えない）。
+  // それ以外の桁では、読み手が差を足していくときに丸めの誤差がたまらないよう、
+  // 丸めた後の位置を基準に差を取る。
+  const rq = (v: number) => (q === null ? v : Math.round(v * q) / q);
+  const eps = 0.5 / (q ?? 100);
   let cx = 0, cy = 0, sx = 0, sy = 0;
   walkPath(p, {
-    M(x, y) { out.push(`M${fmt(x)} ${fmt(y)}`); cx = sx = x; cy = sy = y; },
+    M(x, y) { out.push(`M${f(x)} ${f(y)}`); cx = sx = rq(x); cy = sy = rq(y); },
     L(x, y) {
       const dx = x - cx, dy = y - cy;
-      if (Math.abs(dy) < 0.005) out.push(`h${fmt(dx)}`);
-      else if (Math.abs(dx) < 0.005) out.push(`v${fmt(dy)}`);
-      else out.push(`l${fmt(dx)} ${fmt(dy)}`);
-      cx = x; cy = y;
+      if (Math.abs(dy) < eps) out.push(`h${f(dx)}`);
+      else if (Math.abs(dx) < eps) out.push(`v${f(dy)}`);
+      else out.push(`l${f(dx)} ${f(dy)}`);
+      if (q === null) { cx = x; cy = y; } else { cx = rq(cx + rq(dx)); cy = rq(cy + rq(dy)); }
     },
     C(x1, y1, x2, y2, x, y) {
-      out.push(`c${fmt(x1 - cx)} ${fmt(y1 - cy)} ${fmt(x2 - cx)} ${fmt(y2 - cy)} ${fmt(x - cx)} ${fmt(y - cy)}`);
-      cx = x; cy = y;
+      out.push(`c${f(x1 - cx)} ${f(y1 - cy)} ${f(x2 - cx)} ${f(y2 - cy)} ${f(x - cx)} ${f(y - cy)}`);
+      if (q === null) { cx = x; cy = y; } else { cx = rq(cx + rq(x - cx)); cy = rq(cy + rq(y - cy)); }
     },
     Z() { out.push('z'); cx = sx; cy = sy; },
   });
@@ -54,13 +72,14 @@ export function svgPathData(p: Float32Array): string {
 }
 
 export function toSVG(v: VectorImage, o: ExportOptions): string {
+  const pr = digits(o);
   const sw = ` stroke-width=".5" stroke-linejoin="round"`;
   const lines = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${v.width} ${v.height}" width="${v.width}" height="${v.height}">`,
   ];
   for (const s of v.shapes) {
     const c = hex(s);
-    lines.push(`<path fill="${c}"${o.gapFiller ? ` stroke="${c}"${sw}` : ''} d="${svgPathData(s.path)}"/>`);
+    lines.push(`<path fill="${c}"${o.gapFiller ? ` stroke="${c}"${sw}` : ''} d="${svgPathData(s.path, pr)}"/>`);
   }
   lines.push('</svg>');
   return lines.join('\n');
@@ -78,9 +97,8 @@ export function toOutlineSVG(v: VectorImage): string {
   return lines.join('\n');
 }
 
-const pdfNum = (v: number) => fmt(v);
-
-function psPath(p: Float32Array, H: number, ops: { m: string; l: string; c: string; h: string }, out: string[]) {
+function psPath(p: Float32Array, H: number, ops: { m: string; l: string; c: string; h: string }, out: string[], precision = 2) {
+  const pdfNum = (v: number) => fmtP(v, precision);
   // Flip y here so the output is y-up as both PDF and PostScript expect.
   walkPath(p, {
     M: (x, y) => out.push(`${pdfNum(x)} ${pdfNum(H - y)} ${ops.m}`),
@@ -102,12 +120,13 @@ async function deflate(data: Uint8Array): Promise<Uint8Array | null> {
 /** Single-page PDF; 1 image pixel = 1 pt. */
 export async function toPDF(v: VectorImage, o: ExportOptions): Promise<Uint8Array> {
   const W = v.width, H = v.height;
+  const pr = digits(o);
   const content: string[] = [];
   if (o.gapFiller) content.push('1 j 0.5 w');
   for (const s of v.shapes) {
     const col = `${unit(s.r)} ${unit(s.g)} ${unit(s.b)}`;
     content.push(o.gapFiller ? `${col} rg ${col} RG` : `${col} rg`);
-    psPath(s.path, H, { m: 'm', l: 'l', c: 'c', h: 'h' }, content);
+    psPath(s.path, H, { m: 'm', l: 'l', c: 'c', h: 'h' }, content, pr);
     content.push(o.gapFiller ? 'B' : 'f');
   }
   const enc = new TextEncoder();
@@ -147,6 +166,7 @@ export async function toPDF(v: VectorImage, o: ExportOptions): Promise<Uint8Arra
 
 export function toEPS(v: VectorImage, o: ExportOptions): string {
   const W = v.width, H = v.height;
+  const pr = digits(o);
   const out = [
     '%!PS-Adobe-3.0 EPSF-3.0',
     `%%BoundingBox: 0 0 ${Math.ceil(W)} ${Math.ceil(H)}`,
@@ -165,7 +185,7 @@ export function toEPS(v: VectorImage, o: ExportOptions): string {
   if (o.gapFiller) out.push('1 setlinejoin 0.5 setlinewidth');
   for (const s of v.shapes) {
     out.push(`newpath ${unit(s.r)} ${unit(s.g)} ${unit(s.b)} rgb`);
-    psPath(s.path, H, { m: 'm', l: 'l', c: 'c', h: 'h' }, out);
+    psPath(s.path, H, { m: 'm', l: 'l', c: 'c', h: 'h' }, out, pr);
     out.push(o.gapFiller ? 'fs' : 'f');
   }
   out.push('grestore', 'showpage', '%%EOF');
@@ -196,8 +216,9 @@ function aci(r: number, g: number, b: number): number {
 }
 
 /** DXF (R12, widely compatible) with closed polylines; curves are flattened. */
-export function toDXF(v: VectorImage): string {
+export function toDXF(v: VectorImage, o?: Pick<ExportOptions, 'precision'>): string {
   const H = v.height;
+  const pr = digits(o);
   const out: string[] = [];
   const g = (code: number, value: string | number) => out.push(String(code), String(value));
   g(0, 'SECTION'); g(2, 'HEADER');
@@ -225,7 +246,7 @@ export function toDXF(v: VectorImage): string {
       if (poly.length >= 6) {
         g(0, 'POLYLINE'); g(8, layer); g(66, 1); g(70, 1);
         for (let i = 0; i < poly.length; i += 2) {
-          g(0, 'VERTEX'); g(8, layer); g(10, fmt(poly[i])); g(20, fmt(H - poly[i + 1]));
+          g(0, 'VERTEX'); g(8, layer); g(10, fmtP(poly[i], pr)); g(20, fmtP(H - poly[i + 1], pr));
         }
         g(0, 'SEQEND'); g(8, layer);
       }
