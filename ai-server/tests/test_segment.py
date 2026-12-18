@@ -456,6 +456,22 @@ def test_auto_select_rules():
     assert SegmentRunner._select([], sub, 5) == []
 
 
+def test_auto_drops_candidates_that_are_painted_over():
+    def box(y0, y1, x0, x1):
+        m = np.zeros((100, 100), bool)
+        m[y0:y1, x0:x1] = True
+        return m
+    big = box(0, 100, 0, 100)                       # 全面。後の 3 つに塗りつぶされ、見えるのは 2%
+    a, b, c = box(0, 100, 0, 40), box(0, 100, 40, 80), box(0, 100, 80, 99)
+    kept = SegmentRunner._drop_hidden([big, a, b, c])
+    assert len(kept) == 3 and kept[0] is a and kept[2] is c                 # 落として番号を詰める
+    # 半分が残る候補は落ちない（全面でも、半分しか塗りつぶされなければ残る）
+    half = box(0, 100, 0, 50)
+    kept = SegmentRunner._drop_hidden([big, half])
+    assert len(kept) == 2 and kept[0] is big
+    assert SegmentRunner._drop_hidden([]) == []
+
+
 def test_auto_respects_alpha_subject(tmp_path):
     e = Env(tmp_path, dec=FakeDecoder(halves=True))
     with e.client:
