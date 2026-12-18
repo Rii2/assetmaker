@@ -1,0 +1,217 @@
+// パーツ分けの頼みごとの処理（Phase 6・契約 §3.8）。DOM なし・Node で直接呼べる。parts-worker.ts が onmessage につなぐ。
+import type { RGBAImage } from '../core/types.ts';
+import type { Mask } from '../cutout/types.ts';
+import { exportParts, cutPart } from './export.ts';
+import { createHistory, type PartsHistory } from './history.ts';
+import { clipMask, cropMask, isEmptyMask } from './mask.ts';
+import { renderOverlay } from './overlay.ts';
+import { autoCandidates, floodSelect, lassoSelect, lineMask } from './select.ts';
+import { addPart, applySelection, brushPart, createState, movePart, removePart, restMask, snapshot, subtractAbove, updatePart } from './state.ts';
+import {
+  PARTS_MAX, PARTS_MAX_PIXELS, PartsError,
+  type Candidate, type PartMask, type PartsReply, type PartsRequest, type PartsState,
+} from './types.ts';
+
+export interface HandlerDeps {
+  encodePng(img: RGBAImage): Promise<Uint8Array>;
+}
+
+type Post = (r: PartsReply, transfer?: Transferable[]) => void;
+
+const NOT_OPEN = new PartsError('internal', '画像が開かれていません');
+
+const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer) as ArrayBuffer;
+
+export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
+  let img: RGBAImage | null = null;
+  let alpha = new Uint8Array(0);
+  let history: PartsHistory | null = null;
+  let lines: Mask | null = null;
+  let latestOverlay = -1;
+
+  const need = () => {
+    if (!img || !history) throw NOT_OPEN;
+    return { img, history };
+  };
+
+  /** 状態を積んで state の返事を出す。 */
+  const commit = (id: number, post: Post, next: PartsState, o: { activeId?: string; note?: string } = {}) => {
+    const h = need().history;
+    h.push(next);
+    reply(id, post, o);
+  };
+  const reply = (id: number, post: Post, o: { activeId?: string; note?: string } = {}) => {
+    const h = need().history;
+    const r: PartsReply = { id, type: 'state', state: snapshot(h.state, alpha, { canUndo: h.canUndo, canRedo: h.canRedo }, o.note) };
+    if (o.activeId) r.activeId = o.activeId;
+    post(r);
+  };
+
+  /** 候補（部分マスク）をそれぞれ新しいパーツにする。奥（大きい候補）から入れるので、先頭の候補が一番奥になる。 */
+  const addCandidates = (id: number, post: Post, masks: PartMask[], noun: string) => {
+    const { history: h } = need();
+    let s = h.state;
+    const room = PARTS_MAX - s.parts.length;
+    if (masks.length > 0 && room <= 0) throw new PartsError('too_many', `パーツは ${PARTS_MAX} 個までです`);
+    const use = masks.slice(0, Math.max(0, room));
+    let first: string | undefined;
+    use.forEach((m, i) => {
+      const r = addPart(s, { name: `候補 ${i + 1}`, kind: 'custom', mask: m });
+      s = r.state;
+      if (first === undefined) first = r.id;
+    });
+    if (use.length === 0) { reply(id, post, { note: `${noun}を出せませんでした` }); return; }
+    const cut = masks.length > use.length ? `（上限のため ${use.length} つだけ入れました）` : '';
+    commit(id, post, s, { activeId: first, note: `候補を ${use.length} つ出しました${cut}` });
+  };
+
+  const run = async (req: PartsRequest, post: Post): Promise<void> => {
+    const id = req.id;
+    switch (req.type) {
+      case 'open': {
+        const { width, height } = req.image;
+        if (!(width >= 0 && height >= 0) || !Number.isInteger(width) || !Number.isInteger(height)) throw new PartsError('internal', '画像の大きさが正しくありません');
+        if (width * height > PARTS_MAX_PIXELS) throw new PartsError('too_large', `画像が大きすぎます（${PARTS_MAX_PIXELS / 10_000} 万画素まで）`);
+        const data = new Uint8ClampedArray(req.image.data);
+        if (data.length !== width * height * 4) throw new PartsError('internal', '画像のデータの長さが大きさと合いません');
+        img = { data, width, height };
+        alpha = new Uint8Array(width * height);
+        for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+        history = createHistory(createState(width, height));
+        lines = null;
+        reply(id, post);
+        return;
+      }
+      case 'add-part': {
+        const { history: h } = need();
+        const r = addPart(h.state, { name: req.name, kind: req.kind });
+        commit(id, post, r.state, { activeId: r.id });
+        return;
+      }
+      case 'remove-part': commit(id, post, removePart(need().history.state, req.partId)); return;
+      case 'update-part': commit(id, post, updatePart(need().history.state, req.partId, { name: req.name, kind: req.kind, visible: req.visible })); return;
+      case 'move-part': commit(id, post, movePart(need().history.state, req.partId, req.toIndex)); return;
+      case 'select-region': {
+        const { img: im, history: h } = need();
+        if (!h.state.parts.some((p) => p.id === req.partId)) { reply(id, post, { note: 'パーツが見つかりません' }); return; }
+        if (req.options.includeLines && !lines) lines = lineMask(im);
+        const sel = floodSelect(im, req.x, req.y, req.options, req.options.includeLines ? lines ?? undefined : undefined);
+        if (isEmptyMask(sel)) { reply(id, post, { note: '選べる所がありませんでした' }); return; }
+        commit(id, post, applySelection(h.state, req.partId, sel, req.op), { activeId: req.partId });
+        return;
+      }
+      case 'select-lasso': {
+        const { history: h } = need();
+        if (!h.state.parts.some((p) => p.id === req.partId)) { reply(id, post, { note: 'パーツが見つかりません' }); return; }
+        const sel = lassoSelect(h.state.width, h.state.height, req.points);
+        if (isEmptyMask(sel)) { reply(id, post, { note: '選べる所がありませんでした' }); return; }
+        commit(id, post, applySelection(h.state, req.partId, sel, req.op), { activeId: req.partId });
+        return;
+      }
+      case 'select-mask': {
+        const { history: h } = need();
+        if (!h.state.parts.some((p) => p.id === req.partId)) { reply(id, post, { note: 'パーツが見つかりません' }); return; }
+        const { width, height } = req.mask;
+        if (width !== h.state.width || height !== h.state.height) throw new PartsError('engine_failed', `AI のマスクの大きさが合いません（${width}×${height}）`);
+        const data = new Uint8Array(req.mask.data);
+        if (data.length !== width * height) throw new PartsError('engine_failed', 'AI のマスクのデータの長さが合いません');
+        const sel = cropMask({ data, width, height });
+        if (isEmptyMask(sel)) { reply(id, post, { note: '選べる所がありませんでした' }); return; }
+        commit(id, post, applySelection(h.state, req.partId, sel, req.op), { activeId: req.partId });
+        return;
+      }
+      case 'brush': {
+        const { history: h } = need();
+        const next = brushPart(h.state, req.partId, req.stroke, alpha);
+        if (next === h.state) { reply(id, post); return; }
+        commit(id, post, next, { activeId: req.partId });
+        return;
+      }
+      case 'subtract-above': commit(id, post, subtractAbove(need().history.state, req.partId), { activeId: req.partId }); return;
+      case 'rest-to-part': {
+        const { history: h } = need();
+        const rest = restMask(h.state, alpha);
+        if (isEmptyMask(rest)) { reply(id, post, { note: 'どのパーツにも入っていない所はありません' }); return; }
+        const added = addPart(h.state, { name: req.name, kind: 'custom', mask: rest });
+        commit(id, post, movePart(added.state, added.id, added.state.parts.length - 1), { activeId: added.id });
+        return;
+      }
+      case 'auto': {
+        const { img: im } = need();
+        post({ id, type: 'progress', done: 0, total: 1, label: '候補を作っています' });
+        const cands: Candidate[] = autoCandidates(im, req.options);
+        addCandidates(id, post, cands.map((c) => c.mask), '候補');
+        return;
+      }
+      case 'candidates': {
+        const { history: h } = need();
+        const masks: PartMask[] = [];
+        for (const m of req.masks) {
+          if (!(m.width > 0 && m.height > 0) || m.data.byteLength !== m.width * m.height) continue;
+          const c = clipMask({ x: m.x, y: m.y, width: m.width, height: m.height, data: new Uint8Array(m.data) }, h.state.width, h.state.height);
+          if (!isEmptyMask(c)) masks.push(c);
+        }
+        addCandidates(id, post, masks, '候補');
+        return;
+      }
+      case 'undo': {
+        const { history: h } = need();
+        h.undo();
+        reply(id, post);
+        return;
+      }
+      case 'redo': {
+        const { history: h } = need();
+        h.redo();
+        reply(id, post);
+        return;
+      }
+      case 'clear': {
+        const { history: h } = need();
+        commit(id, post, createState(h.state.width, h.state.height));
+        return;
+      }
+      case 'overlay': {
+        const { history: h } = need();
+        latestOverlay = id;
+        // あとから来た頼みごと（連打）があれば、古い方は飛ばす。受け取りの順を進めるため 1 度だけ手放す。
+        await new Promise<void>((r) => setTimeout(r, 0));
+        if (latestOverlay !== id) return;
+        const image = renderOverlay(h.state, alpha, req.options, req.activeId);
+        if (!image) { post({ id, type: 'overlay', image: null }); return; }
+        post({ id, type: 'overlay', image: { data: image.data.buffer as ArrayBuffer, width: image.width, height: image.height } }, [image.data.buffer as ArrayBuffer]);
+        return;
+      }
+      case 'cut': {
+        const { img: im, history: h } = need();
+        const idx = h.state.parts.findIndex((p) => p.id === req.partId);
+        if (idx < 0) throw new PartsError('internal', 'パーツが見つかりません');
+        const exclude = req.exclusive ? h.state.parts.slice(0, idx).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
+        const r = cutPart(im, h.state.parts[idx], { trim: req.trim, exclude });
+        post({ id, type: 'cut', image: { data: r.image.data.buffer as ArrayBuffer, width: r.image.width, height: r.image.height }, x: r.x, y: r.y }, [r.image.data.buffer as ArrayBuffer]);
+        return;
+      }
+      case 'export': {
+        const { img: im, history: h } = need();
+        const r = await exportParts(im, req.name, h.state, req.options, {
+          encodePng: deps.encodePng,
+          onProgress: (done, total, label) => post({ id, type: 'progress', done, total, label }),
+        });
+        const files = r.files.map((f) => ({ name: f.name, data: toBuffer(f.data) }));
+        post({ id, type: 'export', files, manifest: r.manifest }, files.map((f) => f.data));
+        return;
+      }
+    }
+  };
+
+  return {
+    async handle(req, post) {
+      try {
+        await run(req, post);
+      } catch (e) {
+        const err = e instanceof PartsError ? e : null;
+        post({ id: req.id, type: 'error', code: err ? err.code : 'internal', message: e instanceof Error ? e.message : String(e) });
+      }
+    },
+  };
+}
