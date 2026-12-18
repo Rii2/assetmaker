@@ -9,7 +9,7 @@ import { renderSharp } from '../src/export/render-node.ts';
 import { createMatteFn, matte, type MatteCodec } from '../src/cutout/client.ts';
 import { borderColor, keyMask } from '../src/cutout/key.ts';
 import { extractLineArt } from '../src/cutout/lineart.ts';
-import { applyStrokes, compose, maskFromAlpha, refineMask } from '../src/cutout/mask.ts';
+import { applyStrokes, compose, growMask, maskFromAlpha, refineMask, shrinkMask } from '../src/cutout/mask.ts';
 import { CutoutError, LINEART_DEFAULT, MATTE_MAX_PIXELS, type BrushStroke, type LineArtOptions, type Mask } from '../src/cutout/types.ts';
 import { runOp } from '../src/layers/ops.ts';
 import { createDocument } from '../src/psd-doc-worker.ts';
@@ -586,11 +586,45 @@ if (existsSync(LEA)) {
     await writePng(`lea-line-${nm}.png`, nm === 'colored-white' ? results[nm].image : over(results[nm].image, WH));
   }
   const lr = results.inner;
-  check('lea 線画: 線が取れる（0.5〜8%・太さ auto = 16）', lr.coverage > 0.005 && lr.coverage < 0.08 && lr.resolved.maxWidth === 16 && lr.note === undefined, `coverage=${lr.coverage.toFixed(4)} ${JSON.stringify(lr.resolved)}`);
+  check('lea 線画: 線が取れる（0.5〜8%・太さ auto は絵から見積もる = 固定の 16 より太く 40 以下）', lr.coverage > 0.005 && lr.coverage < 0.08 && lr.resolved.maxWidth > 16 && lr.resolved.maxWidth <= 40 && lr.note === undefined, `coverage=${lr.coverage.toFixed(4)} ${JSON.stringify(lr.resolved)}`);
   check('lea 線画: 太い髪のベタを線にしない（毛の中心 (520,330) は線でない）', px(lr.image, 520, 330)[3] === 0 && px(lr.image, 380, 360)[3] === 0);
   check('lea 線画: 太さ ±2 の面積の順序', results['thick-m2'].coverage < lr.coverage && lr.coverage < results['thick-p2'].coverage);
   check('lea 線画: 途切れをつなぐ（3px）でも面積が 5% 以上は増えない', results.gaps3.coverage >= lr.coverage && results.gaps3.coverage < lr.coverage * 1.05, `${lr.coverage.toFixed(4)} → ${results.gaps3.coverage.toFixed(4)}（×${(results.gaps3.coverage / lr.coverage).toFixed(3)}）`);
   check('lea 線画: 外の輪郭（シルエットの外には出さない）', results.outer.coverage > 0.002 && px(results.outer.image, 10, 10)[3] === 0 && px(results.outer.image, 650, 900)[3] === 0);
+  // 物差し: 本物の線画レイヤー（「線画」= 手で描いた線）と、既定（自動）の取り出しを比べる。
+  // 再現率 = 本物の線のうち取れた割合（1〜2 画素のずれは許す）。精度 = 取れた線のうち本物の近くにあった割合
+  // （本物の線画レイヤーは主線・眼鏡の縁・服の線の一部しか持たない。それらは取れるべきなので精度は 0.5 前後までしか出ない）
+  {
+    const gdoc = createDocument(readFileSync(LEA), { render: renderSharp });
+    const gopen = gdoc.open();
+    const lineKey = gopen.layers.find((l) => l.name === '線画')?.key;
+    check('lea 物差し: 「線画」レイヤーがある', lineKey !== undefined);
+    if (lineKey !== undefined) {
+      const solo = gdoc.set(gopen.layers.map((l) => ({ key: l.key, hidden: l.key !== lineKey }))).composite;
+      const n = lea.width * lea.height;
+      const gt = new Uint8Array(n);
+      for (let i = 0; i < n; i++) gt[i] = solo.data[i * 4 + 3] >= 128 ? 255 : 0;
+      const near = (m: Uint8Array, r: number) => growMask(m, lea.width, lea.height, r);
+      const bin = new Uint8Array(n);
+      for (let i = 0; i < n; i++) bin[i] = lr.mask.data[i] >= 128 ? 255 : 0;
+      const dm = near(bin, 2), dg = near(gt, 2);
+      let g = 0, gHit = 0, m = 0, mHit = 0;
+      for (let i = 0; i < n; i++) { if (gt[i]) { g++; if (dm[i]) gHit++; } if (bin[i]) { m++; if (dg[i]) mHit++; } }
+      const recall = gHit / g, precision = mHit / m;
+      check('lea 物差し: 本物の線画の再現率 ≥ 0.95（従来 1.00・自動で太さを上げても落とさない）', recall >= 0.95, `recall=${recall.toFixed(3)}`);
+      check('lea 物差し: 精度 ≥ 0.35（ベタを大量に線にしていない。従来 0.85 だが主線を落としていた）', precision >= 0.35, `precision=${precision.toFixed(3)}`);
+      // 外形の縁の帯（内側 14px）にある暗いインク（明るさ 0.18 未満）のうち、線として取れた割合。従来 0.36
+      const sil = keyMask(lea, { colors: 'border', tolerance: 12, contiguous: true }).mask.data;
+      const innerCore = shrinkMask(sil, lea.width, lea.height, 14);
+      let ring = 0, ringHit = 0;
+      for (let i = 0; i < n; i++) {
+        if (sil[i] < 128 || innerCore[i] >= 128) continue;
+        if ((lea.data[i * 4] + lea.data[i * 4 + 1] + lea.data[i * 4 + 2]) / 765 >= 0.18) continue;
+        ring++; if (bin[i]) ringHit++;
+      }
+      check('lea 物差し: 外形の縁の暗いインクの 5 割以上が線として取れる（主線がつながる。従来 0.36）', ring > 10000 && ringHit / ring >= 0.5, `${(ringHit / ring).toFixed(3)} of ${ring}`);
+    }
+  }
   const LR: [number, number, number, number] = [540, 430, 200, 140];
   await writePng('lea-line-zoom.png', side(crop(lea, ...LR, 4), crop(over(lr.image, WH), ...LR, 4)));
   await writePng('lea-line-zoom-thick.png', side(crop(over(results['thick-m2'].image, WH), ...LR, 4), crop(over(results['thick-p2'].image, WH), ...LR, 4)));
@@ -600,7 +634,7 @@ if (existsSync(LEA)) {
 if (existsSync(PAINTED)) {
   const painted = composite(PAINTED);
   const pl = extractLineArt(painted, LA({ source: 'both' }));
-  check('painted 線画: 640×640 から線が取れる', pl.coverage > 0.005 && pl.resolved.maxWidth === 8, `coverage=${pl.coverage.toFixed(4)} ${JSON.stringify(pl.resolved)}`);
+  check('painted 線画: 640×640 から線が取れる', pl.coverage > 0.005 && pl.resolved.maxWidth > 8 && pl.resolved.maxWidth <= 20, `coverage=${pl.coverage.toFixed(4)} ${JSON.stringify(pl.resolved)}`);
   await writePng('painted-lines.png', over(pl.image, [255, 255, 255]));
 } else console.log('SKIP  painted.psd not found');
 
