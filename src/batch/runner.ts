@@ -73,10 +73,12 @@ export async function runBatch(
   let stoppedBy: 'cancel' | 'ai' | 'zip' | null = null;
 
   // 1 枚ぶん。絵はこの関数の中だけで持ち、戻ったら手放す。
-  const processItem = async (index: number): Promise<ItemState> => {
+  const processItem = async (index: number, carried: ItemState['outputs']): Promise<ItemState> => {
     const item = items[index];
     const started = now();
-    const outputs: ItemState['outputs'] = [];
+    // やり直しでは前の回に書けた出力を引き継ぎ、同じ種類（拡張子）は書き直さない。
+    const outputs: ItemState['outputs'] = carried.map((c) => ({ ...c }));
+    const have = (ext: string): boolean => carried.some((c) => c.path.slice(c.path.lastIndexOf('.') + 1).toLowerCase() === ext);
     let step: ItemState['step'] = null;
     const setState = (status: ItemState['status'], message: string, code?: string): ItemState => ({
       id: item.id, status, step, message, ...(code ? { code } : {}), outputs: outputs.slice(), ms: now() - started,
@@ -108,6 +110,7 @@ export async function runBatch(
         actual = await sink.write(outputPath(item.path, w.outputs.suffix, ext), data);
       } catch (e) {
         if (e instanceof BatchError) throw e;
+        if (signal.aborted) throw new BatchError('cancelled', '中止しました');
         throw new BatchError('write_failed', `書き込めませんでした: ${e instanceof Error ? e.message : String(e)}`);
       }
       outputs.push({ path: actual, bytes: data.length });
@@ -145,11 +148,11 @@ export async function runBatch(
         img = await timed(kind, stepText(s), () => runRaster(exec, input, s, ctxFor(kind)));
       }
 
-      if (w.outputs.png) {
+      if (w.outputs.png && !have('png')) {
         const png = await timed('write', 'PNG に書き出し', () => exec.encodePng(img as RGBAImage, signal));
         await write('png', png);
       }
-      if (w.outputs.svg && vecOn) {
+      if (w.outputs.svg && vecOn && !have('svg')) {
         const vstep = vecStep as VectorizeStep;
         let v = await timed('vectorize', 'ベクター化', () => exec.vectorize(img as RGBAImage, vstep, ctxFor('vectorize')));
         if (optOn) {
@@ -160,7 +163,7 @@ export async function runBatch(
         const svg = exec.toSvg(v, optOn ? (optStep as OptimizeStep).options.precision : undefined);
         await write('svg', svg);
       }
-      if (w.outputs.psd && vecOn) {
+      if (w.outputs.psd && vecOn && !have('psd')) {
         const vstep = vecStep as VectorizeStep;
         const psd = await timed('write', 'PSD を作成', () => exec.toPsd(img as RGBAImage, vstep, ctxFor('vectorize')));
         await write('psd', psd);
@@ -181,7 +184,7 @@ export async function runBatch(
 
   for (const index of todo) {
     if (signal.aborted) { stoppedBy = 'cancel'; break; }
-    const st = await processItem(index);
+    const st = await processItem(index, which === 'all' ? [] : states[index].outputs);
     states[index] = st;
     emit({ type: 'item', index, state: st });
     if (st.status === 'cancelled') { stoppedBy = 'cancel'; break; }

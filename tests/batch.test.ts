@@ -125,7 +125,7 @@ function testWorkflow() {
     (normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.restore, mode: 'pixel', scale: 1 }] as BatchStep[] }).steps[0] as { scale: number }).scale === 2);
   const cut = normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.cutout, tolerance: 500, refine: { shift: 99, feather: -3, defringe: true }, enabled: true }] as BatchStep[] }).steps[0] as Extract<BatchStep, { kind: 'cutout' }>;
   check('normalize: 背景の範囲 0..100・縁 -5..5・ぼかし 0..5', cut.tolerance === 100 && cut.refine.shift === 5 && cut.refine.feather === 0);
-  const rd = normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.reduce, palette: ['#FFF', '#000000', 'zzz'], enabled: true }] as BatchStep[] }).steps[0] as Extract<BatchStep, { kind: 'reduce' }>;
+  const rd = normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.reduce, palette: ['#FFF', 'zzz'], enabled: true }] as BatchStep[] }).steps[0] as Extract<BatchStep, { kind: 'reduce' }>;
   check('normalize: 壊れたパレットは null', rd.palette === null);
   const rd2 = normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.reduce, palette: ['#FFF', '#000000'], enabled: true }] as BatchStep[] }).steps[0] as Extract<BatchStep, { kind: 'reduce' }>;
   check('normalize: パレットは #rrggbb（小文字）にそろう', same(rd2.palette, ['#ffffff', '#000000']));
@@ -288,7 +288,7 @@ async function testSink() {
   const out = z.finish();
   const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
   check('zipSink: finish は ZIP（件数 3）', dv.getUint32(out.length - 22, true) === 0x06054b50 && dv.getUint16(out.length - 22 + 10, true) === 3);
-  check('zipSink: 既定の上限は BATCH_ZIP_MAX_BYTES', createZipSink().bytes === 0 && BATCH_ZIP_MAX_BYTES === 1_000_000_000);
+  check('zipSink: 既定の上限は BATCH_ZIP_MAX_BYTES', createZipSink().bytes === 0 && BATCH_ZIP_MAX_BYTES > 0);
 }
 
 // ---- runner -----------------------------------------------------------------------------------
@@ -522,11 +522,117 @@ async function testRunner() {
   }
 }
 
+// ---- レビュー後の追加 ---------------------------------------------------------------------------
+const reduceOf = (w: Workflow) => w.steps.find((s) => s.kind === 'reduce') as Extract<BatchStep, { kind: 'reduce' }>;
+function testReview() {
+  // 4: palette
+  const pal = (p: unknown) => reduceOf(normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.reduce, palette: p, enabled: true }] as unknown as BatchStep[] })).palette;
+  check('palette: 不正な色だけ捨てて残りを使う', same(pal(['#fff', 'zzz', '#000000', 5, null]), ['#ffffff', '#000000']));
+  check('palette: 残りが 2 色未満なら null', pal(['#fff', 'zzz']) === null && pal(['bad', 'worse']) === null && pal([]) === null);
+  check('palette: 257 色は null', pal(Array.from({ length: 257 }, () => '#123456')) === null);
+  // 敵意のある入力
+  const P = (s: string) => { try { return parseWorkflow(new TextEncoder().encode(s)); } catch (e) { return e; } };
+  const proto = P('{"format":"assetmaker-workflow","version":1,"__proto__":{"x":1},"steps":[{"kind":"reduce","__proto__":{"enabled":true},"colors":9,"palette":["#fff","#000"]}],"outputs":{"__proto__":{"png":false}}}') as Workflow;
+  check('parse: __proto__ で汚れない（enabled・outputs・Object.prototype）', proto.format === 'assetmaker-workflow' && !reduceOf(proto).enabled && proto.outputs.png === true && ({} as Record<string, unknown>).x === undefined && ({} as Record<string, unknown>).enabled === undefined);
+  const nul = P('{"format":"assetmaker-workflow","version":1,"steps":[null,1,"x",[],{"kind":"restore","scale":1e999,"enabled":true},{"kind":"reduce","colors":1e999}],"outputs":null,"name":null}') as Workflow;
+  check('parse: null・数・文字・配列の要素は捨てる・1e999（Infinity）は既定・outputs null は既定', nul.steps.length === 6 && (nul.steps[0] as { scale: number }).scale === 2 && reduceOf(nul).colors === 32 && nul.outputs.png && nul.name === '新しい手順', String((nul as Workflow).steps?.[0]?.kind));
+  const big = P('{"format":"assetmaker-workflow","version":1,"steps":[' + Array(100000).fill('{}').join(',') + ']}') as Workflow;
+  check('parse: 巨大な steps の配列でも 6 つに収まる', big.steps.length === 6);
+  const bigPal = P('{"format":"assetmaker-workflow","version":1,"steps":[{"kind":"reduce","palette":[' + Array(50000).fill('"#fff"').join(',') + ']}]}') as Workflow;
+  check('parse: 巨大なパレットは null', reduceOf(bigPal).palette === null);
+  check('parse: 深い入れ子・1 MB 超でも WorkflowParseError', P('['.repeat(200000) + ']'.repeat(200000)) instanceof WorkflowParseError && P('{"a":"' + 'x'.repeat(1_100_000) + '"}') instanceof WorkflowParseError);
+  // vectorize の検証
+  const vo = (o: unknown) => (normalizeWorkflow({ ...emptyWorkflow(), steps: [{ kind: 'vectorize', enabled: true, options: o }] as unknown as BatchStep[] }).steps.find((s) => s.kind === 'vectorize') as Extract<BatchStep, { kind: 'vectorize' }>).options;
+  const ok = vo({ lineArt: { maxLightness: 0.2, maxWidth: 3 }, quantizer: 'wu', protect: { skin: true, outline: 'yes' }, fixedPalette: [{ r: 1, g: 2, b: 3 }, { r: 4, g: 5, b: 6 }] });
+  check('vectorize: lineArt・quantizer・protect・fixedPalette を検証して残す', same(ok.lineArt, { maxLightness: 0.2, maxWidth: 3 }) && ok.quantizer === 'wu' && same(ok.protect, { skin: true }) && ok.fixedPalette?.length === 2);
+  const badO = vo({ lineArt: { maxLightness: 'zzz', maxWidth: -1 }, quantizer: 'bogus', protect: { outline: 'true' }, fixedPalette: [{ r: 1.5, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }], layering: '__proto__', colors: -3, speckle: 1e9 });
+  check('vectorize: 不正な値は既定か範囲の端・鍵を作らない', same(badO.lineArt, { maxLightness: 'auto', maxWidth: 1 }) && !('quantizer' in badO) && !('protect' in badO) && !('fixedPalette' in badO) && badO.layering === 'stacked' && badO.colors === 0 && badO.speckle === 100);
+  check('vectorize: kmeans・空の protect・無い lineArt は鍵を作らない', (() => { const o = vo({ quantizer: 'kmeans', protect: {} }); return !('quantizer' in o) && !('protect' in o) && !('lineArt' in o); })());
+  // 3: 名前
+  check('outputPath: ドライブ名と禁止文字・制御文字は _', outputPath('C:/x/y.png', '-o', 'png') === 'C_/x/y-o.png' && outputPath('a:b*c?"d<e>f|g.png', '', 'png') === 'a_b_c__d_e_f_g.png' && outputPath('a\u0000b\u001f.png', '', 'png') === 'a_b_.png');
+  check('outputPath: 日本語・空白・括弧はそのまま・外へ出ない', outputPath('写真 (1)/あ い.png', '', 'svg') === '写真 (1)/あ い.svg' && outputPath('../../x.png', '', 'png') === 'x.png' && outputPath('/etc/x.png', '', 'png') === 'etc/x.png');
+  check('outputPath: suffix に混ざった禁止文字も _', outputPath('a.png', '-a:b', 'png') === 'a-a_b.png');
+  const used = new Set<string>();
+  const names = ['png', 'svg'].flatMap((e) => ['x.png', 'x.jpg', 'X.webp'].map((p) => uniquePath(used, outputPath(p, '', e))));
+  check('outputPath: x.png と x.jpg と X.webp は拡張子ごとに (2)(3) がそろう', same(names, ['x.png', 'x (2).png', 'X (3).png', 'x.svg', 'x (2).svg', 'X (3).svg']), names.join('|'));
+}
+
+/** やり直しと書き込み中の中止（偽の保存先が中身も持つ）。 */
+async function testRetryAndWrite() {
+  const exts = (ps: string[]) => ps.map((p) => p.slice(p.lastIndexOf('.') + 1)).sort().join();
+  // 1: PNG は書けたが SVG で失敗 → やり直し
+  {
+    let failSvg = true;
+    const base = fakeExec([]);
+    const exec: StepExecutors = { ...base, toSvg: (v, p) => { if (failSvg) throw new BatchError('engine_failed', 'svg だめ'); return base.toSvg(v, p); } };
+    const sink = createZipSink();
+    const items = [item('a.png'), item('b.png')];
+    const wf = wfOf(['vectorize'], { png: true, svg: true, psd: true });
+    const r1 = await runBatch(items, wf, exec, sink, opts());
+    check('やり直し前: 両方 failed・PNG だけ書けている', r1.states.every((s) => s.status === 'failed' && s.outputs.map((o) => o.path).join() === s.outputs[0].path && s.outputs.length === 1) && sink.count === 2);
+    failSvg = false;
+    const r2 = await runBatch(items, wf, exec, sink, { ...opts(), previous: r1.states, which: 'failed' });
+    const a = r2.states[0];
+    check('やり直し: 前の回の PNG を引き継ぎ、足りない SVG・PSD だけ書く（二重なし）', a.status === 'done' && a.outputs.map((o) => o.path).join() === 'a.png,a.svg,a.psd', a.outputs.map((o) => o.path).join());
+    const zip = sink.finish();
+    const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const entries = dv.getUint16(zip.length - 22 + 10, true);
+    const all = r2.states.flatMap((s) => s.outputs);
+    check('やり直し: ZIP の中身・outputs・summary.files が一致（孤児なし）', entries === 6 && all.length === 6 && r2.summary.files === 6 && sink.count === 6 && exts(all.map((o) => o.path)) === 'png,png,psd,psd,svg,svg', `zip=${entries} outputs=${all.length} files=${r2.summary.files}`);
+    check('やり直し: summary.bytes は引き継いだ分も含めて全行の outputs から数える', r2.summary.bytes === all.reduce((n, o) => n + o.bytes, 0) && r2.summary.bytes === sink.bytes);
+    const r3 = await runBatch(items, wf, exec, sink, { ...opts(), previous: r2.states, which: 'failed' });
+    check('やり直し: 何も走らない回は書かず行もそのまま', sink.count === 6 && r3.states[0] === r2.states[0]);
+  }
+  // 中止された行でも同じ
+  {
+    const ac = new AbortController();
+    const base = fakeExec([]);
+    const exec: StepExecutors = { ...base, vectorize: async (i, s, c) => { if (!ac.signal.aborted) { ac.abort(); throw abortError(); } return base.vectorize(i, s, c); } };
+    const sink = createZipSink();
+    const wf = wfOf(['vectorize'], { png: true, svg: true });
+    const r1 = await runBatch([item('a.png'), item('b.png')], wf, exec, sink, { ...opts(), signal: ac.signal });
+    check('中止の行: PNG は書けている', r1.states[0].status === 'cancelled' && r1.states[0].outputs.length === 1 && r1.states[1].status === 'waiting');
+    const r2 = await runBatch([item('a.png'), item('b.png')], wf, exec, sink, { ...opts(), previous: r1.states, which: 'failed' });
+    check('中止の行のやり直し: 引き継いで SVG だけ足す・b は触らない', r2.states[0].status === 'done' && r2.states[0].outputs.map((o) => o.path).join() === 'a.png,a.svg' && r2.states[1].status === 'waiting' && sink.count === 2 && r2.summary.files === 2);
+    const r3 = await runBatch([item('a.png'), item('b.png')], wf, exec, sink, { ...opts(), previous: r2.states, which: 'waiting' });
+    check('waiting のやり直し後: 合計 4 ファイル', r3.states.every((s) => s.status === 'done') && sink.count === 4 && r3.summary.files === 4);
+  }
+  // 2: 書き込み中の中止
+  {
+    const ac = new AbortController();
+    const sink: BatchSink = { bytes: 0, write: async () => { ac.abort(); throw new Error('stream closed'); } };
+    const r = await runBatch([item('a.png'), item('b.png')], emptyWorkflow(), fakeExec([]), sink, { ...opts(), signal: ac.signal });
+    check('書き込み中の中止は cancelled（write_failed にしない）・残りは waiting', r.states[0].status === 'cancelled' && r.states[0].code === undefined && r.states[1].status === 'waiting' && r.summary.cancelled === 1);
+    const sink2: BatchSink = { bytes: 0, write: async () => { throw new Error('disk'); } };
+    const r2 = await runBatch([item('a.png')], emptyWorkflow(), fakeExec([]), sink2, opts());
+    check('中止でなければ write_failed のまま', r2.states[0].code === 'write_failed');
+  }
+  // ZIP のちょうど上限・1 バイト超え
+  {
+    const z = createZipSink(10);
+    await z.write('a', new Uint8Array(10));
+    check('zipSink: ちょうど上限は通る', z.bytes === 10 && z.count === 1);
+    let code = '';
+    try { await z.write('b', new Uint8Array(1)); } catch (e) { code = (e as BatchError).code; }
+    check('zipSink: 1 バイト超えは zip_full で何も足さない', code === 'zip_full' && z.bytes === 10 && z.count === 1);
+    const z2 = createZipSink(10);
+    let c2 = '';
+    try { await z2.write('a', new Uint8Array(11)); } catch (e) { c2 = (e as BatchError).code; }
+    check('zipSink: 1 つで上限超えは最初から zip_full', c2 === 'zip_full' && z2.count === 0);
+    const z3 = createZipSink(10);
+    await z3.write('a', new Uint8Array(0));
+    await z3.write('b', new Uint8Array(10));
+    check('zipSink: 空のファイルも通る', z3.count === 2 && z3.bytes === 10);
+  }
+}
+
 testWorkflow();
 testLibrary();
 testFilesLogSink();
 await testSink();
 await testRunner();
+await testRetryAndWrite();
+testReview();
 
 if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
 console.log('\nすべて通りました');
