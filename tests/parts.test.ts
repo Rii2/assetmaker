@@ -1195,5 +1195,43 @@ const LM = lineMask(img);
   }
 }
 
+// ---- 被写体 = 透明でない画素から一色の背景を除いた物 ----
+{
+  const W = 100;
+  const pix = (f: (x: number, y: number) => number[]) => { const d = new Uint8ClampedArray(W * W * 4); for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) d.set(f(x, y), (y * W + x) * 4); return { data: d.buffer as ArrayBuffer, width: W, height: W }; };
+  const inBox = (x: number, y: number) => x >= 30 && x < 70 && y >= 30 && y < 70;
+  const onWhite = pix((x, y) => (inBox(x, y) ? [30, 60, 200, 255] : [255, 255, 255, 255]));
+  const onClear = pix((x, y) => (inBox(x, y) ? [30, 60, 200, 255] : [255, 255, 255, 0]));
+  const stripes = pix((x) => (x < 33 ? [200, 30, 30, 255] : x < 67 ? [30, 200, 30, 255] : [30, 30, 200, 255]));
+  const hnd = createPartsHandler({ encodePng });
+  let rid = 0;
+  const call = async (req: Record<string, unknown>): Promise<PartsReply[]> => { const out: PartsReply[] = []; await hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r)); return out; };
+  const st = (rs: PartsReply[]) => { const r = rs[rs.length - 1]; if (r.type !== 'state') throw new Error('state でない ' + JSON.stringify(r).slice(0, 100)); return r.state; };
+  const rest = async (image: unknown, keep = false) => {
+    st(await call({ type: 'open', image, keep }));
+    return st(await call({ type: 'rest-to-part', name: '残り' }));
+  };
+
+  const w1 = await rest({ ...onWhite, data: onWhite.data.slice(0) });
+  check('被写体: 白地の絵は「残りをパーツに」が被写体（背景を除く）の面積', w1.parts[0].area === 1600 && w1.parts[0].share === 1 && w1.rest === 0, `${w1.parts[0]?.area} ${w1.rest}`);
+  check('被写体: 残りのパーツに背景の画素が入らない（bbox が図形と同じ）', JSON.stringify(w1.parts[0].bbox) === JSON.stringify({ x: 30, y: 30, width: 40, height: 40 }), JSON.stringify(w1.parts[0].bbox));
+  const w0 = st(await call({ type: 'open', image: { ...onWhite, data: onWhite.data.slice(0) } }));
+  check('被写体: 白地の絵は open 直後の rest が 1（分母が被写体）', w0.rest === 1);
+  const t1 = await rest({ ...onClear, data: onClear.data.slice(0) });
+  check('被写体: 透明背景の絵は今までと同じ（図形だけ）', t1.parts[0].area === 1600 && t1.parts[0].share === 1);
+  const e1 = await rest({ ...stripes, data: stripes.data.slice(0) });
+  check('被写体: 縁まで描き込まれた絵は何も除かれない', e1.parts[0].area === W * W && e1.parts[0].share === 1, String(e1.parts[0].area));
+  // 背景そのものをパーツにできる
+  await call({ type: 'open', image: { ...onWhite, data: onWhite.data.slice(0) } });
+  const ap = st(await call({ type: 'add-part', name: '背景', kind: 'custom' }));
+  const sel = st(await call({ type: 'select-region', partId: ap.parts[0].id, x: 2, y: 2, op: 'add', options: { tolerance: 12, contiguous: true, includeLines: false } }));
+  const bp = sel.parts[0];
+  check('被写体: 背景を色の面で選んでパーツにできる（割合は 100% を超えない）', !!bp.bbox && bp.bbox.width === W && bp.bbox.height === W && bp.share >= 0 && bp.share <= 1 && sel.rest <= 1, JSON.stringify(bp.bbox));
+  // keep で絵が変われば被写体も求め直す
+  await call({ type: 'open', image: { ...onWhite, data: onWhite.data.slice(0) } });
+  const kp = await rest({ ...stripes, data: stripes.data.slice(0) }, true);
+  check('被写体: keep で絵が変わったら被写体も求め直す', kp.parts[0].area === W * W, String(kp.parts[0].area));
+}
+
 console.log(`\n${passes} 件成功・${failures} 件失敗`);
 process.exit(failures ? 1 : 0);

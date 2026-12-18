@@ -82,7 +82,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     <div class="pt-warn" data-r="big" role="status" hidden>大きすぎてパーツ分けに使えません（1,600 万画素まで）</div>
     <div class="pt-body" data-r="body">
       <div class="pt-head">
-        <h3 class="pt-title"><span data-r="title-text">パーツ</span><span data-help="先に 03 切り抜きで背景を除くと、パーツの縁がきれいになります" data-hl="パーツ"></span><span class="pt-count" data-r="count" aria-label="パーツの数">0</span></h3>
+        <h3 class="pt-title"><span data-r="title-text">パーツ</span><span data-help="先に 03 切り抜きで背景を除くと、パーツの縁がきれいになります。一色の背景は「残り」に数えません" data-hl="パーツ"></span><span class="pt-count" data-r="count" aria-label="パーツの数">0</span></h3>
         <div class="pt-hbtns">
           <button type="button" class="icon-btn" data-act="undo" data-tip="元に戻す（Ctrl+Z）" aria-label="元に戻す" disabled>${I_UNDO}</button>
           <button type="button" class="icon-btn" data-act="redo" data-tip="やり直す（Ctrl+Shift+Z）" aria-label="やり直す" disabled>${I_REDO}</button>

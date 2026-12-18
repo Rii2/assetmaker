@@ -76,7 +76,7 @@ export function movePart(s: PartsState, id: string, toIndex: number): PartsState
 export function applySelection(s: PartsState, id: string, sel: PartMask, op: SelectOp): PartsState
 export function brushPart(s: PartsState, id: string, stroke: BrushStroke, alpha: Uint8Array): PartsState   // restore = 足す・erase = 消す。足すのは alpha > 0 の所まで
 export function subtractAbove(s: PartsState, id: string): PartsState     // 手前にあるパーツ（表示・非表示を問わない）と重なる所を抜く
-export function restMask(s: PartsState, alpha: Uint8Array): PartMask      // どのパーツ（≥ 128）にも入っていない被写体（alpha > 0）
+export function restMask(s: PartsState, alpha: Uint8Array): PartMask      // どのパーツ（≥ 128）にも入っていない被写体。被写体 = alpha > 0 から、縁の半分以上に接する一色の背景（autoCandidates が外す物と同じ判定・open で 1 度だけ求める）を除いた物。割合・「残りをパーツに」の分母はこの被写体
 export function partInfo(p: Part, alpha: Uint8Array, width: number, subject: number): PartInfo
 export function snapshot(s: PartsState, alpha: Uint8Array, h: { canUndo: boolean; canRedo: boolean }, note?: string): PartsSnapshot
 ```
