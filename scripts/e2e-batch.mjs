@@ -734,6 +734,23 @@ async function main() {
       check('ZIP を保存した後は確認なしで待ちに戻る', !(await exists('dialog.bt-confirm[open]')) && (await rowStatuses()).every((x) => x === 'waiting'), (await rowStatuses()).join());
     } else check('フォルダへの保存ができないブラウザ（この確認は飛ばす）', true);
 
+    // 7 ドット絵 8× の出力が巨大なら、開く前に「省いた」
+    await sharp({ create: { width: 3000, height: 2500, channels: 3, background: '#336699' } }).png().toFile(join(FIX, 'wide.png'));
+    await open({});
+    // ドット絵は AI を呼ばないが、手順の点検は復元に AI を求める。健康診断だけ「あり」に見せる。
+    await ev(`const of = window.fetch; window.fetch = (u, ...r) => String(u).includes('/api/health') ? Promise.resolve(new Response(JSON.stringify({ ok: true, name: 'assetmaker-ai' }), { status: 200, headers: { 'content-type': 'application/json' } })) : of(u, ...r); true`);
+    await gotoBatch();
+    await addFiles(F('wide.png'), F('a.png'));
+    for (const kk of ALL_STEPS) await setStep(kk, false);
+    await setStep('restore', true); await openStep('restore');
+    await click(`${P} .bt-step[data-kind="restore"] .rs-modes button[data-bv="pixel"]`);
+    await pickSeg('restore', '倍率', '8');
+    await setOut(0, true);
+    await runAndWait(120000);
+    const st7 = await rowStatuses();
+    const d7 = await ev(`document.querySelectorAll('${B} tbody tr')[0].querySelector('.bt-detail').textContent`);
+    check('ドット絵 8× で出力が大きすぎる絵は「省いた」（拡大後が大きすぎます）・ほかは進む', st7[0] === 'skipped' && /拡大後が大きすぎます/.test(d7) && st7[1] === 'done', `${st7.join()} / ${d7}`);
+
     // 6 組み込みの名前が欄で切れない・省略記号で切れた文字・重なりが無い
     for (const w of [1280, 375]) {
       await open({});
