@@ -1048,6 +1048,14 @@ async function main() {
         check('stageApi に 6 つの新しい口と 3 つの既存の口が揃っている', await ev(`(() => { const a = window.__am.stageApi; return ${JSON.stringify(api)}.every((k) => typeof a[k] === 'function'); })()`));
         // Ctrl+Z: ベクターでは色の履歴が受ける（既定のまま）。08・09 では受けない
         const zKey = (ws) => ev(`(() => { const e = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })()`);
+        // 色の履歴そのものを見る（defaultPrevented は 08 のパーツ側も立てるので代わりにならない）
+        const palSt = () => ev(`({ u: !document.querySelector('#pal [data-act="undo"]').disabled, r: !document.querySelector('#pal [data-act="redo"]').disabled })`);
+        const palEdit = async () => {
+          if ((await palSt()).u) return;
+          await ev(`(() => { const i = document.querySelector('#pal .pal-sim-in'); i.value = '0.2'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#pal [data-act="similar"]').click(); return true; })()`);
+          await waitFor(`!document.querySelector('#pal [data-act="undo"]').disabled`, 8000, '色の編集が履歴に積まれる');
+        };
+        const partsOpened = () => waitFor(`!!document.querySelector('#parts-panel [data-tool][aria-checked="true"]') && !document.querySelector('#parts-panel .pt-body').hidden`, 15000, '08 の画面が絵を開き終える');
         check('04 ベクター: Ctrl+Z は色の履歴が受ける（今までどおり）', (await zKey()) === true);
         // SVG: 編集中の結果・中央の表示・進み具合の表示を変えない
         const snap = () => ev(`({ stats: document.getElementById('stats').textContent, vec: document.getElementById('img-vec').getAttribute('src'), orig: document.getElementById('img-orig').getAttribute('src'), tag: document.getElementById('tag-right').textContent })`);
@@ -1065,14 +1073,27 @@ async function main() {
         // 設定の写し
         const cs = await ev(`(() => { const c = window.__am.stageApi.getCurrentSettings(); return { keys: Object.keys(c).sort().join(), ra: c.restore?.applied, ca: c.cutout?.applied, la: c.lineart?.applied, rcol: c.reduce.colors, opt: c.optimize.enabled, mode: c.restore?.step.mode, meth: c.cutout?.step.method, vc: typeof c.vectorize.colors, pe: 'paletteEdits' in c.vectorize }; })()`);
         check('getCurrentSettings: 6 つの項目・まだ何も使っていない・既定の値', cs.keys === 'cutout,lineart,optimize,reduce,restore,vectorize' && cs.ra === false && cs.ca === false && cs.la === false && cs.rcol >= 2 && cs.opt === false && cs.mode === 'illustration' && (cs.meth === 'ai' || cs.meth === 'border') && cs.vc === 'number' && !cs.pe, JSON.stringify(cs));
-        // 08 パーツ
+        // 08 パーツ（先に 04 で色の編集を 1 つ積んでおく）
+        await palEdit();
+        const pal0 = await palSt();
+        check('色の編集を 1 つ積んだ（元に戻すが押せる・やり直すは押せない）', pal0.u && !pal0.r, JSON.stringify(pal0));
         await key('Digit8');
         await waitFor(`document.getElementById('app').dataset.ws === 'parts'`, 5000, 'Alt+8');
         await waitFor(`!!document.querySelector('#parts-panel .pt-body')`, 15000, '08 の画面が入る（初めて開くときに読み込む）');
         await sleep(300);
         const pv = await ev(`({ hidden: document.getElementById('view-mode').parentElement.hidden, title: document.getElementById('ws-title').textContent, noVec: document.getElementById('viewport').classList.contains('no-vector'), panel: !!document.querySelector('#parts-panel .pt-body'), empty: getComputedStyle(document.querySelector('[data-ws-panel="parts"] .ws-empty')).display, stats: document.getElementById('stats').textContent })`);
         check('08 パーツ: 見出し・比較の切替は隠れる・作業画像だけ（ベクターを重ねない）・08 を開くとパーツの画面が入り、空の案内は隠れる', pv.title === 'パーツ' && pv.hidden && pv.noVec && pv.panel && pv.empty === 'none' && /作業画像\s*650×650/.test(pv.stats), JSON.stringify(pv));
-        check('08 パーツ: Ctrl+Z は色の履歴を動かさない', (await zKey()) === false);
+        await partsOpened();
+        await zKey();
+        const pal1 = await palSt();
+        check('08 パーツ: Ctrl+Z は色の履歴を動かさない（元に戻すは押せたまま・やり直すは押せないまま）', pal1.u && !pal1.r, JSON.stringify(pal1));
+        await key('Digit4');
+        await waitFor(`document.getElementById('app').dataset.ws === 'vector'`, 5000, 'Alt+4');
+        await sleep(300);
+        check('04 に戻って Ctrl+Z を投げると色の編集が戻る', (await zKey()) === true && await (async () => { const q = await palSt(); return !q.u && q.r; })());
+        await key('Digit8');
+        await waitFor(`document.getElementById('app').dataset.ws === 'parts'`, 5000, 'Alt+8');
+        await partsOpened();
         check('08 パーツを見ている間はベクター化を走らせない', (await workers()) >= 0 && !(await ev(`!document.getElementById('progress').hidden`)));
         // 作業画像の token と変更の通知
         const wi = (expr) => ev(`(async () => { const a = window.__am.stageApi; ${expr} })()`);
@@ -1119,6 +1140,11 @@ async function main() {
         await ev(`window.__am.viewer.setTool(null); true`);
         await shot('w-overlay');
         // 09 一括: 中央がビューアの代わりに #batch-stage へ。戻ると拡大率・位置が元のまま。重ね絵は残る
+        await key('Digit4');
+        await waitFor(`document.getElementById('app').dataset.ws === 'vector'`, 5000, 'Alt+4');
+        await sleep(500);
+        await palEdit();
+        const palB0 = await palSt();
         const nameBefore = await text('#file-name');
         const view0 = await ev(`({ z: document.getElementById('zoom-label').textContent, a: window.__am.viewer.imageToClient(0, 0), s: window.__am.viewer.scale })`);
         await key('Digit9');
@@ -1126,7 +1152,9 @@ async function main() {
         await sleep(400);
         const bs = await ev(`(() => { const st = document.getElementById('batch-stage'), ws = document.getElementById('workspace'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(); const vis = (e) => getComputedStyle(e).display !== 'none'; return { shown: !st.hidden && vis(st), full: Math.abs(r.width - w.width) < 1 && Math.abs(r.height - w.height) < 1, viewport: vis(document.getElementById('viewport')), floats: [...document.querySelectorAll('.workspace .float')].some(vis), title: document.getElementById('ws-title').textContent, stats: document.getElementById('stats').textContent, panel: vis(document.getElementById('batch-panel')) }; })()`);
         check('09 一括: #batch-stage が中央を占め、ビューアと浮かぶ操作は隠れる・見出し「一括」・中身が空でも崩れない', bs.shown && bs.full && !bs.viewport && !bs.floats && bs.title === '一括' && /作業画像\s*650×650/.test(bs.stats), JSON.stringify(bs));
-        check('09 一括: Ctrl+Z は色の履歴を動かさない', (await zKey()) === false);
+        await zKey();
+        const palB1 = await palSt();
+        check('09 一括: Ctrl+Z は色の履歴を動かさない（元に戻す・やり直すの押せる状態が同じ）', palB0.u && palB1.u === palB0.u && palB1.r === palB0.r, JSON.stringify({ palB0, palB1 }));
         await shot('w-batch');
         // 一括の中で画像をドロップ・貼り付けしても、開いている絵は替わらない（一覧が自分で受ける）
         const dropped = await ev(`(async () => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([1, 2, 3])], 'dropped-in-batch.png', { type: 'image/png' })); window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); const pe = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); window.dispatchEvent(pe); await new Promise((r) => setTimeout(r, 600)); return { name: document.getElementById('file-name').textContent, overlay: document.getElementById('drop-overlay').classList.contains('show') }; })()`);
