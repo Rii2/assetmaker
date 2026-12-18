@@ -151,13 +151,13 @@ function expandWindow(pm: PartMask, x0: number, y0: number, w: number, h: number
   return out;
 }
 
-/** 手前にあるパーツ（表示・非表示を問わない）と重なる所を、このパーツから抜く。 */
+/** 手前にある、表示中のパーツと重なる所を、このパーツから抜く（非表示のパーツは「無い物」）。 */
 export function subtractAbove(s: PartsState, id: string): PartsState {
   const i = indexOf(s, id);
   if (i < 0) return s;
   const p = s.parts[i];
   let mask = p.mask;
-  for (let k = 0; k < i; k++) mask = combine(mask, s.parts[k].mask, 'subtract');
+  for (let k = 0; k < i; k++) if (s.parts[k].visible) mask = combine(mask, s.parts[k].mask, 'subtract');
   if (mask === p.mask) return s;
   return replacePart(s, i, { ...p, mask });
 }
