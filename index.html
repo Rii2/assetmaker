@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Vectorize — 画像をブラウザでベクターに変換</title>
-    <meta name="description" content="あらゆる画像（PNG・JPG・WebP・HEIC・TIFF・PSD など）を拡大して、きれいなベクター（SVG・PDF・EPS・DXF）に変換します。無料で、処理はすべてブラウザ内で完結します。" />
+    <title>アセットメーカー — イラストの復元・ベクター化・PSD</title>
+    <meta name="description" content="イラストの復元・高画質化・ベクター化・PSD のレイヤー分けまで。処理はすべてこの PC の中で行います。" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <script>
       // Apply the saved theme before first paint (no flash).
@@ -50,49 +50,62 @@
       <symbol id="i-photo" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4V8Z" /><circle cx="12" cy="13" r="3.5" /></symbol>
       <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 13 9 5 9-5" /></symbol>
       <symbol id="i-checker" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 4h8v8H4zM12 12h8v8h-8z" fill="currentColor" stroke="none" opacity=".4" /></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></symbol>
     </svg>
 
     <header class="topbar">
-      <a class="brand" href="./" aria-label="Vectorize ホーム">
+      <a class="brand" href="./" aria-label="アセットメーカー ホーム">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#i-logo" /></svg>
-        <span>Vectorize</span>
+        <span>アセットメーカー</span>
       </a>
-      <div class="file-chip" id="file-chip" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-image" /></svg>
-        <span class="file-name" id="file-name">image.png</span>
-        <span class="muted" id="file-meta"></span>
-      </div>
+      <nav class="ws-tabs" id="ws-tabs" role="tablist" aria-label="ワークスペース">
+        <button role="tab" id="tab-import" data-ws="import" aria-selected="false" tabindex="-1" data-tip="読み込み (Alt+1)"><span class="ws-num">01</span><span class="ws-name">読み込み</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-restore" data-ws="restore" aria-selected="false" tabindex="-1" data-tip="復元 (Alt+2)"><span class="ws-num">02</span><span class="ws-name">復元</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-vector" data-ws="vector" aria-selected="false" tabindex="-1" data-tip="ベクター (Alt+3)"><span class="ws-num">03</span><span class="ws-name">ベクター</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-color" data-ws="color" aria-selected="false" tabindex="-1" data-tip="色 (Alt+4)"><span class="ws-num">04</span><span class="ws-name">色</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-layers" data-ws="layers" aria-selected="false" tabindex="-1" data-tip="レイヤー (Alt+5)"><span class="ws-num">05</span><span class="ws-name">レイヤー</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-export" data-ws="export" aria-selected="false" tabindex="-1" data-tip="書き出し (Alt+6)"><span class="ws-num">06</span><span class="ws-name">書き出し</span><i class="ws-dot" hidden></i></button>
+      </nav>
       <div class="topbar-actions">
-        <button id="btn-psd-upscale" class="btn btn-secondary btn-sm" data-tip="PSD ファイルを高解像度化 (レイヤーを保持)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers" /></svg>
-          <span class="hide-sm">PSD を高解像度化</span>
-        </button>
-        <button id="btn-new" class="btn btn-secondary btn-sm" hidden data-tip="別の画像を開く (Ctrl+O)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-upload" /></svg>
-          <span class="hide-sm">新しい画像</span>
+        <div class="file-chip" id="file-chip" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-image" /></svg>
+          <span class="file-name" id="file-name">image.png</span>
+          <span class="muted" id="file-meta"></span>
+        </div>
+        <button id="btn-export-go" class="btn btn-primary btn-sm" type="button" hidden data-tip="書き出し (Ctrl+S)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download" /></svg>書き出し
         </button>
         <div class="seg seg-icons" role="radiogroup" aria-label="テーマ" id="theme">
           <button role="radio" data-value="light" aria-checked="false" aria-label="ライトテーマ" data-tip="ライト"><svg viewBox="0 0 24 24"><use href="#i-sun" /></svg></button>
           <button role="radio" data-value="system" aria-checked="true" aria-label="システムのテーマ" data-tip="システム"><svg viewBox="0 0 24 24"><use href="#i-monitor" /></svg></button>
           <button role="radio" data-value="dark" aria-checked="false" aria-label="ダークテーマ" data-tip="ダーク"><svg viewBox="0 0 24 24"><use href="#i-moon" /></svg></button>
         </div>
-        <a class="icon-btn" href="https://github.com/WakifRajin/vectorize" target="_blank" rel="noopener" aria-label="GitHub のソースコード" data-tip="GitHub">
-          <svg viewBox="0 0 24 24"><use href="#i-github" /></svg>
-        </a>
+        <div class="about">
+          <button id="btn-about" class="icon-btn" type="button" aria-label="このアプリについて" aria-expanded="false" aria-controls="about-pop" data-tip="このアプリについて">
+            <svg viewBox="0 0 24 24"><use href="#i-info" /></svg>
+          </button>
+          <div class="about-pop" id="about-pop" role="dialog" aria-label="このアプリについて" hidden>
+            <b>アセットメーカー</b>
+            <span class="muted">版 <span id="about-ver"></span></span>
+            <span class="about-src">Vectorize（WakifRajin・MIT）を元にしています</span>
+            <a href="https://github.com/WakifRajin/vectorize" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-github" /></svg>GitHub</a>
+          </div>
+        </div>
       </div>
     </header>
 
-    <main class="app" id="app" data-state="empty">
+    <main class="app" id="app" data-state="empty" data-ws="import">
       <!-- ============ Empty state ============ -->
       <section class="hero" id="hero" aria-labelledby="hero-title">
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="画像をアップロード: クリック、ファイルのドロップ、または貼り付け">
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="画像を開く: クリック、ファイルのドロップ、または貼り付け">
           <div class="dz-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-upload" /></svg></div>
-          <h1 id="hero-title">どんな画像も、くっきりベクターに</h1>
-          <p class="lead">PNG・JPG・HEIC など100以上の形式を拡大・トレースして、きれいな SVG・PDF・EPS・DXF にします。</p>
+          <h1 id="hero-title">イラストを、使える素材に</h1>
+          <p class="lead">復元・高画質化・ベクター化・PSD のレイヤー分けまで。<br />処理はすべてこの PC の中で行います。</p>
           <div class="hero-actions">
             <button class="btn btn-primary btn-lg" id="btn-upload">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-upload" /></svg>
-              画像をアップロード
+              画像を開く
             </button>
             <button class="btn btn-secondary btn-lg" id="btn-sample">サンプルで試す</button>
           </div>
@@ -100,12 +113,37 @@
           <div class="dz-loading" id="dz-loading" hidden><span class="spinner" aria-hidden="true"></span><span id="dz-loading-text">画像を読み込み中…</span></div>
         </div>
         <ul class="features">
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield" /></svg><div><b>プライベート</b><span>ブラウザ内で処理。アップロードはされません。</span></div></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sparkle" /></svg><div><b>AI 拡大</b><span>小さい・ぼやけた画像からも、より鮮明な曲線に。</span></div></li>
-          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-files" /></svg><div><b>あらゆる形式</b><span>HEIC・TIFF・PSD・RAW を入力、SVG・PDF・EPS・DXF で出力。</span></div></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield" /></svg><div><b>プライベート</b><span>画像は外に送りません。AI もこの PC で動きます。</span></div></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sparkle" /></svg><div><b>AI 復元</b><span>小さい・荒い絵を、絵柄を変えずに 2〜4 倍へ。</span></div></li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-files" /></svg><div><b>あらゆる形式</b><span>HEIC・TIFF・PSD を入力、SVG・PDF・PSD で出力。</span></div></li>
         </ul>
         <input type="file" id="file-input" accept="image/*,.heic,.heif,.avif,.jxl,.tif,.tiff,.psd,.xcf,.tga,.dds,.pcx,.qoi,.exr,.hdr,.jp2,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.raw,.ico,.svg" hidden />
       </section>
+
+      <!-- ============ Left rail / left pane ============ -->
+      <nav class="rail" id="rail" aria-label="左欄">
+        <button type="button" class="icon-btn" data-lp="file" aria-pressed="false" aria-label="ファイル" data-tip="ファイル"><svg viewBox="0 0 24 24"><use href="#i-image" /></svg></button>
+        <button type="button" class="icon-btn" data-lp="layers" aria-pressed="false" aria-label="レイヤー" data-tip="レイヤー"><svg viewBox="0 0 24 24"><use href="#i-layers" /></svg></button>
+        <button type="button" class="icon-btn" data-lp="history" aria-pressed="false" aria-label="履歴" data-tip="履歴"><svg viewBox="0 0 24 24"><use href="#i-history" /></svg></button>
+      </nav>
+      <aside class="leftpane" id="leftpane" aria-label="ファイルとレイヤー" hidden>
+        <section class="lp-sec" id="file-card" data-lp="file">
+          <h3 class="lp-h">ファイル</h3>
+          <div class="fc-row" hidden>
+            <span class="fc-thumb"><img alt="" draggable="false" /></span>
+            <span class="fc-text"><b class="fc-name"></b><span class="fc-meta"></span></span>
+          </div>
+        </section>
+        <section class="lp-sec" data-lp="layers">
+          <h3 class="lp-h">レイヤー</h3>
+          <p class="lp-empty">PSD を開くとレイヤーが出ます</p>
+          <section class="layers" id="layers" aria-label="PSD のレイヤー" hidden></section>
+        </section>
+        <section class="lp-sec" data-lp="history">
+          <h3 class="lp-h">履歴</h3>
+          <ol class="history" id="history" aria-label="履歴"></ol>
+        </section>
+      </aside>
 
       <!-- ============ Editor ============ -->
       <section class="workspace" id="workspace" aria-label="プレビュー">
@@ -115,8 +153,8 @@
           <div class="divider" id="divider" role="slider" tabindex="0" aria-label="比較位置" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
             <span class="divider-handle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 7-5 5 5 5M15 7l5 5-5 5" /></svg></span>
           </div>
-          <span class="tag tag-left">元画像</span>
-          <span class="tag tag-right">ベクター</span>
+          <span class="tag tag-left" id="tag-left">元画像</span>
+          <span class="tag tag-right" id="tag-right">ベクター</span>
         </div>
 
         <div class="float float-top">
@@ -150,181 +188,215 @@
             <button class="icon-btn" id="zoom-fit" aria-label="画面に合わせる" data-tip="全体表示 (0)"><svg viewBox="0 0 24 24"><use href="#i-fit" /></svg></button>
           </div>
         </div>
-
-        <footer class="statusbar" id="stats" aria-live="polite"></footer>
       </section>
 
       <!-- ============ Inspector ============ -->
       <aside class="inspector" aria-label="設定">
         <div class="inspector-head">
-          <h2>設定</h2>
+          <h2 id="ws-title">ベクター</h2>
           <button class="btn btn-ghost btn-sm" id="btn-reset" data-tip="初期値に戻す">
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>リセット
           </button>
         </div>
         <div class="inspector-scroll">
-          <section class="layers" id="layers" aria-label="PSD のレイヤー" hidden></section>
-          <div class="presets" role="radiogroup" aria-label="プリセット" id="presets">
-            <button role="radio" data-value="auto" aria-checked="true"><svg viewBox="0 0 24 24"><use href="#i-wand" /></svg><span>自動</span></button>
-            <button role="radio" data-value="logo" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-logo-preset" /></svg><span>ロゴ</span></button>
-            <button role="radio" data-value="lineart" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-text" /></svg><span>線画・文字</span></button>
-            <button role="radio" data-value="illustration" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-palette" /></svg><span>イラスト</span></button>
-            <button role="radio" data-value="photo" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-photo" /></svg><span>写真</span></button>
-          </div>
+          <section class="ws-panel" data-ws-panel="import" role="tabpanel" aria-labelledby="tab-import">
+            <button id="btn-new" class="btn btn-secondary btn-block" hidden data-tip="別の画像を開く (Ctrl+O)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-upload" /></svg>別の画像を開く
+            </button>
+            <dl class="info-table">
+              <div><dt>名前</dt><dd data-info="name">—</dd></div>
+              <div><dt>形式</dt><dd data-info="format">—</dd></div>
+              <div><dt>大きさ</dt><dd data-info="size">—</dd></div>
+            </dl>
+            <p class="ws-foot">貼り付け: <kbd>Ctrl</kbd>+<kbd>V</kbd> ・ ドロップ: どこでも</p>
+          </section>
 
-          <details class="section" open>
-            <summary><span>拡大</span><span class="summary-value" id="sum-upscale"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
-            <div class="section-body">
-              <div class="field">
-                <span class="label">倍率</span>
-                <div class="seg" role="radiogroup" aria-label="拡大倍率" id="opt-upscale">
-                  <button role="radio" data-value="0" aria-checked="true">自動</button>
-                  <button role="radio" data-value="1" aria-checked="false">1×</button>
-                  <button role="radio" data-value="2" aria-checked="false">2×</button>
-                  <button role="radio" data-value="4" aria-checked="false">4×</button>
-                </div>
-              </div>
-              <div class="field">
-                <span class="label">方式</span>
-                <div class="seg" role="radiogroup" aria-label="拡大方式" id="opt-method">
-                  <button role="radio" data-value="classic" aria-checked="true">標準</button>
-                  <button role="radio" data-value="ai" aria-checked="false">AI <span class="badge">ESRGAN</span></button>
-                </div>
-                <p class="hint" id="method-hint"></p>
-              </div>
-              <label class="switch">
-                <span class="switch-text">ノイズ軽減<small>写真や JPEG のブロックノイズ向け</small></span>
-                <input type="checkbox" id="opt-denoise" role="switch" />
-                <span class="track" aria-hidden="true"></span>
-              </label>
+          <section class="ws-panel" data-ws-panel="restore" role="tabpanel" aria-labelledby="tab-restore">
+            <div id="restore-panel"></div>
+          </section>
+
+          <section class="ws-panel" data-ws-panel="vector" role="tabpanel" aria-labelledby="tab-vector">
+            <div class="presets" role="radiogroup" aria-label="プリセット" id="presets">
+              <button role="radio" data-value="auto" aria-checked="true"><svg viewBox="0 0 24 24"><use href="#i-wand" /></svg><span>自動</span></button>
+              <button role="radio" data-value="logo" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-logo-preset" /></svg><span>ロゴ</span></button>
+              <button role="radio" data-value="lineart" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-text" /></svg><span>線画・文字</span></button>
+              <button role="radio" data-value="illustration" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-palette" /></svg><span>イラスト</span></button>
+              <button role="radio" data-value="photo" aria-checked="false"><svg viewBox="0 0 24 24"><use href="#i-photo" /></svg><span>写真</span></button>
             </div>
-          </details>
 
-          <details class="section" open>
-            <summary><span>色</span><span class="summary-value" id="sum-colors"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
-            <div class="section-body">
-              <div class="field">
-                <label class="label" for="opt-colors">パレットの色数</label>
-                <select id="opt-colors">
-                  <option value="0" selected>自動</option>
-                  <option value="2">2 色（白黒）</option>
-                  <option value="3">3 色</option>
-                  <option value="4">4 色</option>
-                  <option value="6">6 色</option>
-                  <option value="8">8 色</option>
-                  <option value="12">12 色</option>
-                  <option value="16">16 色</option>
-                  <option value="24">24 色</option>
-                  <option value="32">32 色</option>
-                  <option value="48">48 色</option>
-                  <option value="64">64 色</option>
+            <details class="section" data-sec="upscale">
+              <summary><span>トレース前の拡大</span><span class="summary-value" id="sum-upscale"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
+              <div class="section-body">
+                <div class="field">
+                  <span class="label">倍率</span>
+                  <div class="seg" role="radiogroup" aria-label="拡大倍率" id="opt-upscale">
+                    <button role="radio" data-value="0" aria-checked="true">自動</button>
+                    <button role="radio" data-value="1" aria-checked="false">1×</button>
+                    <button role="radio" data-value="2" aria-checked="false">2×</button>
+                    <button role="radio" data-value="4" aria-checked="false">4×</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <span class="label">方式</span>
+                  <div class="seg" role="radiogroup" aria-label="拡大方式" id="opt-method">
+                    <button role="radio" data-value="classic" aria-checked="true">標準</button>
+                    <button role="radio" data-value="ai" aria-checked="false">AI <span class="badge">ESRGAN</span></button>
+                  </div>
+                  <p class="hint" id="method-hint"></p>
+                </div>
+                <label class="switch">
+                  <span class="switch-text">ノイズ軽減<small>写真や JPEG のブロックノイズ向け</small></span>
+                  <input type="checkbox" id="opt-denoise" role="switch" />
+                  <span class="track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </details>
+
+            <details class="section" data-sec="detail" open>
+              <summary><span>ディテール</span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
+              <div class="section-body">
+                <div class="field">
+                  <label class="label" for="opt-speckle">ノイズ除去 <output id="out-speckle"></output></label>
+                  <input type="range" id="opt-speckle" min="0" max="60" step="1" />
+                  <p class="hint">これより小さい点を周囲に統合します。ノイズの多い画像では上げてください。</p>
+                </div>
+                <div class="field">
+                  <label class="label" for="opt-smooth">なめらかさ <output id="out-smooth"></output></label>
+                  <input type="range" id="opt-smooth" min="0.2" max="3" step="0.05" />
+                </div>
+                <div class="field">
+                  <label class="label" for="opt-corner">角の鋭さ <output id="out-corner"></output></label>
+                  <input type="range" id="opt-corner" min="90" max="170" step="5" />
+                  <p class="hint">この角度より急な曲がりは、角として鋭く残します。</p>
+                </div>
+              </div>
+            </details>
+
+            <details class="section" data-sec="output">
+              <summary><span>図形の構成</span><span class="summary-value" id="sum-output"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
+              <div class="section-body">
+                <div class="field">
+                  <span class="label">レイヤー構成</span>
+                  <div class="seg" role="radiogroup" aria-label="レイヤー構成" id="opt-layering">
+                    <button role="radio" data-value="stacked" aria-checked="true">重ねる</button>
+                    <button role="radio" data-value="cutouts" aria-checked="false">くり抜く</button>
+                  </div>
+                  <p class="hint" id="layering-hint"></p>
+                </div>
+                <label class="switch">
+                  <span class="switch-text">背景を消す<small>縁まわりの背景色を取り除きます</small></span>
+                  <input type="checkbox" id="opt-bg" role="switch" />
+                  <span class="track" aria-hidden="true"></span>
+                </label>
+                <label class="switch">
+                  <span class="switch-text">すき間埋め<small>図形どうしの細いすき間を隠します</small></span>
+                  <input type="checkbox" id="opt-gap" role="switch" />
+                  <span class="track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </details>
+
+          </section>
+
+          <section class="ws-panel" data-ws-panel="color" role="tabpanel" aria-labelledby="tab-color">
+            <details class="section" data-sec="color" data-fixed open>
+              <summary><span>色</span><span class="summary-value" id="sum-colors"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
+              <div class="section-body">
+                <div class="field">
+                  <label class="label" for="opt-colors">パレットの色数</label>
+                  <select id="opt-colors">
+                    <option value="0" selected>自動</option>
+                    <option value="2">2 色（白黒）</option>
+                    <option value="3">3 色</option>
+                    <option value="4">4 色</option>
+                    <option value="6">6 色</option>
+                    <option value="8">8 色</option>
+                    <option value="12">12 色</option>
+                    <option value="16">16 色</option>
+                    <option value="24">24 色</option>
+                    <option value="32">32 色</option>
+                    <option value="48">48 色</option>
+                    <option value="64">64 色</option>
+                  </select>
+                </div>
+                <div class="pal" id="pal" aria-label="色の編集"></div>
+              </div>
+            </details>
+
+          </section>
+
+          <section class="ws-panel" data-ws-panel="layers" role="tabpanel" aria-labelledby="tab-layers">
+            <button id="btn-psd-upscale" class="btn btn-secondary btn-block" data-tip="PSD ファイルを高解像度化 (レイヤーを保持)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-layers" /></svg>PSD を高解像度化…
+            </button>
+            <p class="ws-empty">PSD を開くと、レイヤーごとに扱えます</p>
+          </section>
+
+          <section class="ws-panel" data-ws-panel="export" role="tabpanel" aria-labelledby="tab-export">
+            <div class="export">
+              <div class="formats" role="radiogroup" aria-label="ダウンロード形式" id="dl-format">
+                <button role="radio" data-value="svg" aria-checked="true">SVG</button>
+                <button role="radio" data-value="pdf" aria-checked="false">PDF</button>
+                <button role="radio" data-value="eps" aria-checked="false">EPS</button>
+                <button role="radio" data-value="dxf" aria-checked="false">DXF</button>
+                <button role="radio" data-value="psd" aria-checked="false" data-tip="線画・色・下塗り・背景のレイヤー付き">PSD</button>
+                <button role="radio" data-value="png" aria-checked="false">PNG</button>
+                <button role="radio" data-value="jpg" aria-checked="false">JPG</button>
+                <button role="radio" data-value="webp" aria-checked="false">WebP</button>
+                <button role="radio" data-value="upscaled" aria-checked="false" data-tip="トレースに使った拡大後のラスター画像">拡大後</button>
+              </div>
+              <div class="psd-opts" id="psd-opts" hidden>
+                <div class="field">
+                  <label class="label" for="psd-light">線画の暗さ <output id="out-psd-light"></output></label>
+                  <div class="auto-row">
+                    <label class="chk"><input type="checkbox" id="psd-light-auto" />自動</label>
+                    <input type="range" id="psd-light" min="0.05" max="0.6" step="0.01" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="label" for="psd-width">線画の太さ <output id="out-psd-width"></output></label>
+                  <div class="auto-row">
+                    <label class="chk"><input type="checkbox" id="psd-width-auto" />自動</label>
+                    <input type="range" id="psd-width" min="1" max="40" step="1" />
+                  </div>
+                </div>
+                <div class="field">
+                  <span class="label">背景</span>
+                  <div class="seg" role="radiogroup" aria-label="PSD の背景" id="psd-bg">
+                    <button role="radio" data-value="white" aria-checked="true">白</button>
+                    <button role="radio" data-value="transparent" aria-checked="false">透過</button>
+                  </div>
+                </div>
+              </div>
+              <div class="export-row" id="dl-size-row" hidden>
+                <label class="label" for="dl-scale">サイズ</label>
+                <select id="dl-scale">
+                  <option value="1">1×</option>
+                  <option value="2" selected>2×</option>
+                  <option value="4">4×</option>
+                  <option value="8">8×</option>
                 </select>
               </div>
-              <div class="pal" id="pal" aria-label="色の編集"></div>
+              <p class="hint" id="dl-hint"></p>
+              <div class="export-actions">
+                <button class="btn btn-primary btn-block" id="btn-download" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download" /></svg>
+                  <span id="btn-download-label">SVG をダウンロード</span>
+                </button>
+                <button class="btn btn-secondary btn-square" id="btn-copy" disabled aria-label="SVG をクリップボードにコピー" data-tip="SVG コードをコピー">
+                  <svg viewBox="0 0 24 24"><use href="#i-copy" /></svg>
+                </button>
+              </div>
             </div>
-          </details>
 
-          <details class="section" open>
-            <summary><span>ディテール</span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
-            <div class="section-body">
-              <div class="field">
-                <label class="label" for="opt-speckle">ノイズ除去 <output id="out-speckle"></output></label>
-                <input type="range" id="opt-speckle" min="0" max="60" step="1" />
-                <p class="hint">これより小さい点を周囲に統合します。ノイズの多い画像では上げてください。</p>
-              </div>
-              <div class="field">
-                <label class="label" for="opt-smooth">なめらかさ <output id="out-smooth"></output></label>
-                <input type="range" id="opt-smooth" min="0.2" max="3" step="0.05" />
-              </div>
-              <div class="field">
-                <label class="label" for="opt-corner">角の鋭さ <output id="out-corner"></output></label>
-                <input type="range" id="opt-corner" min="90" max="170" step="5" />
-                <p class="hint">この角度より急な曲がりは、角として鋭く残します。</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="section" open>
-            <summary><span>出力</span><span class="summary-value" id="sum-output"></span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chevron" /></svg></summary>
-            <div class="section-body">
-              <div class="field">
-                <span class="label">レイヤー構成</span>
-                <div class="seg" role="radiogroup" aria-label="レイヤー構成" id="opt-layering">
-                  <button role="radio" data-value="stacked" aria-checked="true">重ねる</button>
-                  <button role="radio" data-value="cutouts" aria-checked="false">くり抜く</button>
-                </div>
-                <p class="hint" id="layering-hint"></p>
-              </div>
-              <label class="switch">
-                <span class="switch-text">背景を消す<small>縁まわりの背景色を取り除きます</small></span>
-                <input type="checkbox" id="opt-bg" role="switch" />
-                <span class="track" aria-hidden="true"></span>
-              </label>
-              <label class="switch">
-                <span class="switch-text">すき間埋め<small>図形どうしの細いすき間を隠します</small></span>
-                <input type="checkbox" id="opt-gap" role="switch" />
-                <span class="track" aria-hidden="true"></span>
-              </label>
-            </div>
-          </details>
-        </div>
-
-        <div class="export">
-          <div class="formats" role="radiogroup" aria-label="ダウンロード形式" id="dl-format">
-            <button role="radio" data-value="svg" aria-checked="true">SVG</button>
-            <button role="radio" data-value="pdf" aria-checked="false">PDF</button>
-            <button role="radio" data-value="eps" aria-checked="false">EPS</button>
-            <button role="radio" data-value="dxf" aria-checked="false">DXF</button>
-            <button role="radio" data-value="psd" aria-checked="false" data-tip="線画・色・下塗り・背景のレイヤー付き">PSD</button>
-            <button role="radio" data-value="png" aria-checked="false">PNG</button>
-            <button role="radio" data-value="jpg" aria-checked="false">JPG</button>
-            <button role="radio" data-value="webp" aria-checked="false">WebP</button>
-            <button role="radio" data-value="upscaled" aria-checked="false" data-tip="トレースに使った拡大後のラスター画像">拡大後</button>
-          </div>
-          <div class="psd-opts" id="psd-opts" hidden>
-            <div class="field">
-              <label class="label" for="psd-light">線画の暗さ <output id="out-psd-light"></output></label>
-              <div class="auto-row">
-                <label class="chk"><input type="checkbox" id="psd-light-auto" />自動</label>
-                <input type="range" id="psd-light" min="0.05" max="0.6" step="0.01" />
-              </div>
-            </div>
-            <div class="field">
-              <label class="label" for="psd-width">線画の太さ <output id="out-psd-width"></output></label>
-              <div class="auto-row">
-                <label class="chk"><input type="checkbox" id="psd-width-auto" />自動</label>
-                <input type="range" id="psd-width" min="1" max="40" step="1" />
-              </div>
-            </div>
-            <div class="field">
-              <span class="label">背景</span>
-              <div class="seg" role="radiogroup" aria-label="PSD の背景" id="psd-bg">
-                <button role="radio" data-value="white" aria-checked="true">白</button>
-                <button role="radio" data-value="transparent" aria-checked="false">透過</button>
-              </div>
-            </div>
-          </div>
-          <div class="export-row" id="dl-size-row" hidden>
-            <label class="label" for="dl-scale">サイズ</label>
-            <select id="dl-scale">
-              <option value="1">1×</option>
-              <option value="2" selected>2×</option>
-              <option value="4">4×</option>
-              <option value="8">8×</option>
-            </select>
-          </div>
-          <p class="hint" id="dl-hint"></p>
-          <div class="export-actions">
-            <button class="btn btn-primary btn-block" id="btn-download" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download" /></svg>
-              <span id="btn-download-label">SVG をダウンロード</span>
-            </button>
-            <button class="btn btn-secondary btn-square" id="btn-copy" disabled aria-label="SVG をクリップボードにコピー" data-tip="SVG コードをコピー">
-              <svg viewBox="0 0 24 24"><use href="#i-copy" /></svg>
-            </button>
-          </div>
+          </section>
         </div>
       </aside>
+
+      <footer class="statusbar">
+        <div class="stats" id="stats" aria-live="polite"></div>
+        <button id="ai-status" class="status-chip" type="button" hidden></button>
+      </footer>
     </main>
 
     <div class="drop-overlay" id="drop-overlay" aria-hidden="true">

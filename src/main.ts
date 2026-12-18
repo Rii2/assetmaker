@@ -7,6 +7,7 @@ import { rasterSize, toRaster } from './export/raster.ts';
 import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
 import { createPaletteUI } from './palette-ui.ts';
+import { createShell } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
@@ -106,6 +107,7 @@ const aiCache = new Map<number, Promise<RGBAImage>>();
 // Elements & helpers
 
 const app = $('app');
+const shell = createShell();
 const viewer = new Viewer($('viewport'), $<HTMLImageElement>('img-orig'), $<HTMLImageElement>('img-vec'), $('clip'), $('divider'));
 viewer.onZoom = (z) => ($('zoom-label').textContent = `${z >= 10 ? Math.round(z * 100) : Math.round(z * 1000) / 10}%`);
 const fileInput = $<HTMLInputElement>('file-input');
@@ -435,6 +437,8 @@ function setSource(s: Source, fromPsd = false) {
   $('file-name').textContent = s.name;
   $('file-chip').title = s.name;
   $('file-meta').textContent = `${s.via} · ${s.image.width}×${s.image.height}`;
+  shell.setFile({ name: s.name, meta: $('file-meta').textContent!, url: s.url });
+  if (shell.current === 'import') shell.set('vector');
   viewer.setOriginal(s.url, s.image.width, s.image.height);
   renderStats();
   if (s.originalSize) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
@@ -457,6 +461,7 @@ async function applyLayerComposite(img: RGBAImage) {
   if (sameSize) viewer.swapOriginal(url);
   else viewer.setOriginal(url, img.width, img.height);
   $('file-meta').textContent = `${src.via} · ${img.width}×${img.height}`;
+  shell.setFile({ name: src.name, meta: $('file-meta').textContent!, url });
   renderStats();
   run(false, 120);
 }

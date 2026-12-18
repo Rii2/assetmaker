@@ -1,0 +1,229 @@
+// 画面の枠: ワークスペースのタブ・左の帯と左欄・設定欄の開閉の記憶・ⓘの吹き出し。
+// 既存の要素（id）は動かさず、置き場所の切替と見た目だけを受け持つ（契約 5.1 / 5.3）。
+
+export type WorkspaceId = 'import' | 'restore' | 'vector' | 'color' | 'layers' | 'export';
+
+export interface Shell {
+  readonly current: WorkspaceId;
+  set(id: WorkspaceId): void;
+  onChange(cb: (id: WorkspaceId, prev: WorkspaceId) => void): () => void;
+  /** タブの右肩の小さな印。null で消す。 */
+  setBadge(id: WorkspaceId, text: string | null): void;
+  /** 左欄「ファイル」の札を更新する。null で空にする。url は縮小画像に使う（持ち主は呼ぶ側）。 */
+  setFile(f: { name: string; meta: string; url: string } | null): void;
+}
+
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'vector', 'color', 'layers', 'export'];
+const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し' };
+const APP_VERSION = '1.0.0';
+
+const K_WS = 'assetmaker.ws';
+const K_SECTIONS = 'assetmaker.sections';
+const K_LEFT = 'assetmaker.left';
+
+type LeftSec = 'file' | 'layers' | 'history';
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+}
+function writeJson(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+}
+const isWs = (v: unknown): v is WorkspaceId => typeof v === 'string' && (WORKSPACE_IDS as readonly string[]).includes(v);
+
+export function createShell(): Shell {
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const app = $('app');
+  const tablist = $('ws-tabs');
+  const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"][data-ws]')];
+  const title = $('ws-title');
+  const exportGo = $<HTMLButtonElement>('btn-export-go');
+  const leftpane = $('leftpane');
+  const rail = $('rail');
+  const railBtns = [...rail.querySelectorAll<HTMLButtonElement>('[data-lp]')];
+  const layersRoot = $('layers');
+
+  // ---- ワークスペース --------------------------------------------------------------------
+  let stored: unknown = null;
+  try { stored = localStorage.getItem(K_WS); } catch { /* ignore */ }
+  let current: WorkspaceId = isWs(stored) ? stored : 'import';
+  const listeners = new Set<(id: WorkspaceId, prev: WorkspaceId) => void>();
+  const isEmpty = () => app.dataset.state === 'empty';
+  const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
+
+  function render() {
+    const empty = isEmpty();
+    const shown: WorkspaceId = empty ? 'import' : current;
+    app.dataset.ws = shown;
+    title.textContent = NAMES[shown];
+    for (const t of tabs) {
+      const id = t.dataset.ws as WorkspaceId;
+      const on = id === shown;
+      const disabled = empty && id !== 'import';
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      if (disabled) t.setAttribute('aria-disabled', 'true');
+      else t.removeAttribute('aria-disabled');
+    }
+    exportGo.hidden = empty;
+  }
+
+  function set(id: WorkspaceId) {
+    if (!isWs(id)) return;
+    if (isEmpty() && id !== 'import') return;
+    if (id === current) { render(); return; }
+    const prev = current;
+    current = id;
+    try { localStorage.setItem(K_WS, id); } catch { /* ignore */ }
+    render();
+    for (const cb of [...listeners]) cb(id, prev);
+  }
+
+  for (const t of tabs) t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') set(t.dataset.ws as WorkspaceId); });
+  tablist.addEventListener('keydown', (e) => {
+    const enabled = tabs.filter((t) => t.getAttribute('aria-disabled') !== 'true');
+    const at = enabled.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (at + 1) % enabled.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (at - 1 + enabled.length) % enabled.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = enabled.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    enabled[next].focus();
+    set(enabled[next].dataset.ws as WorkspaceId);
+  });
+  exportGo.addEventListener('click', () => set('export'));
+
+  // Alt+1〜6
+  window.addEventListener('keydown', (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const m = /^Digit([1-6])$/.exec(e.code);
+    if (!m || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    set(WORKSPACE_IDS[Number(m[1]) - 1]);
+  });
+
+  new MutationObserver(render).observe(app, { attributes: true, attributeFilter: ['data-state'] });
+
+  // ---- 左の帯と左欄 -----------------------------------------------------------------------
+  const savedLeft = readJson<{ open?: boolean; sec?: string }>(K_LEFT, {});
+  let leftOpen = savedLeft.open === true;
+  let leftSec: LeftSec = savedLeft.sec === 'layers' || savedLeft.sec === 'history' ? savedLeft.sec : 'file';
+
+  function renderLeft(scroll: boolean) {
+    leftpane.hidden = !leftOpen;
+    for (const b of railBtns) b.setAttribute('aria-pressed', String(leftOpen && b.dataset.lp === leftSec));
+    if (leftOpen && scroll) {
+      const target = leftpane.querySelector<HTMLElement>(`.lp-sec[data-lp="${leftSec}"]`);
+      if (target) leftpane.scrollTo({ top: target.offsetTop - leftpane.offsetTop, behavior: 'auto' });
+    }
+  }
+  function setLeft(open: boolean, sec: LeftSec) {
+    leftOpen = open;
+    leftSec = sec;
+    writeJson(K_LEFT, { open, sec });
+    renderLeft(true);
+  }
+  for (const b of railBtns) {
+    b.addEventListener('click', () => {
+      const sec = b.dataset.lp as LeftSec;
+      setLeft(!(leftOpen && leftSec === sec), sec);
+    });
+  }
+
+  // PSD を開いたら（#layers が表示されたら）左欄を開いてレイヤーを見せる。
+  let psd = !layersRoot.hidden;
+  app.dataset.psd = psd ? '1' : '0';
+  new MutationObserver(() => {
+    const now = !layersRoot.hidden;
+    if (now === psd) return;
+    psd = now;
+    app.dataset.psd = now ? '1' : '0';
+    if (now) setLeft(true, 'layers');
+  }).observe(layersRoot, { attributes: true, attributeFilter: ['hidden'] });
+
+  // ---- 設定欄の <details> の開閉 -----------------------------------------------------------
+  const savedSections = readJson<Record<string, boolean>>(K_SECTIONS, {});
+  for (const d of document.querySelectorAll<HTMLDetailsElement>('details.section[data-sec]')) {
+    const key = d.dataset.sec!;
+    if (d.hasAttribute('data-fixed')) {
+      d.open = true;
+      d.addEventListener('toggle', () => { if (!d.open) d.open = true; });
+      continue;
+    }
+    if (typeof savedSections[key] === 'boolean') d.open = savedSections[key];
+    d.addEventListener('toggle', () => {
+      const all = readJson<Record<string, boolean>>(K_SECTIONS, {});
+      all[key] = d.open;
+      writeJson(K_SECTIONS, all);
+    });
+  }
+
+  // ---- ⓘ ---------------------------------------------------------------------------------
+  const aboutBtn = $<HTMLButtonElement>('btn-about');
+  const aboutPop = $('about-pop');
+  $('about-ver').textContent = APP_VERSION;
+  const closeAbout = () => { aboutPop.hidden = true; aboutBtn.setAttribute('aria-expanded', 'false'); };
+  aboutBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = aboutPop.hidden;
+    aboutPop.hidden = !open;
+    aboutBtn.setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('click', (e) => { if (!aboutPop.hidden && !aboutPop.contains(e.target as Node)) closeAbout(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !aboutPop.hidden) { closeAbout(); aboutBtn.focus(); }
+  });
+
+  // ---- ファイルの札 -----------------------------------------------------------------------
+  const fcRow = leftpane.querySelector<HTMLElement>('.fc-row')!;
+  const fcImg = fcRow.querySelector<HTMLImageElement>('img')!;
+  const fcName = fcRow.querySelector<HTMLElement>('.fc-name')!;
+  const fcMeta = fcRow.querySelector<HTMLElement>('.fc-meta')!;
+  const info = (k: string) => document.querySelector<HTMLElement>(`[data-info="${k}"]`)!;
+
+  function setFile(f: { name: string; meta: string; url: string } | null) {
+    fcRow.hidden = f === null;
+    if (!f) {
+      fcImg.removeAttribute('src');
+      fcName.textContent = fcMeta.textContent = '';
+      for (const k of ['name', 'format', 'size']) info(k).textContent = '—';
+      return;
+    }
+    fcImg.src = f.url;
+    fcName.textContent = f.name;
+    fcName.title = f.name;
+    fcMeta.textContent = f.meta;
+    const [format, size] = f.meta.split(' · ');
+    info('name').textContent = f.name;
+    info('name').title = f.name;
+    info('format').textContent = format || '—';
+    info('size').textContent = size || '—';
+  }
+
+  // ---- バッジ -----------------------------------------------------------------------------
+  function setBadge(id: WorkspaceId, text: string | null) {
+    const dot = tabOf(id).querySelector<HTMLElement>('.ws-dot')!;
+    dot.hidden = text === null;
+    if (text === null) { dot.removeAttribute('aria-label'); dot.removeAttribute('role'); }
+    else { dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', text); dot.title = text; }
+  }
+
+  render();
+  renderLeft(false);
+
+  return {
+    get current() { return current; },
+    set,
+    onChange(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
+    setBadge,
+    setFile,
+  };
+}
