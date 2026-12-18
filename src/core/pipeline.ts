@@ -54,7 +54,11 @@ export function vectorize(input: RGBAImage, srcW: number, srcH: number, opts: Ve
   }
 
   progress('Finding colours', 0.15);
-  const q = quantize(img, opts.colors, s, base !== img ? base : undefined);
+  // Phase 3: 方式・色の保護・固定パレット（どれも未指定なら今までと同じ呼び方）
+  const qopts = opts.quantizer || opts.protect || opts.fixedPalette?.length
+    ? { method: opts.quantizer, protect: opts.protect, fixed: opts.fixedPalette?.length ? opts.fixedPalette : undefined }
+    : undefined;
+  const q = quantize(img, opts.fixedPalette?.length ? 0 : opts.colors, s, base !== img ? base : undefined, qopts);
 
   const basePalette = basePaletteOf(q);
   const editStats = opts.paletteEdits ? applyPaletteEdits(q, w, h, opts.paletteEdits) : undefined;

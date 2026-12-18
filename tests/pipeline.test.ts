@@ -281,6 +281,23 @@ for (const layering of ['cutouts', 'stacked'] as const) {
   check('noisy gradient: palette ≤ 12', vector.palette.length <= 12, `${vector.palette.length} colours, ${vector.stats.nodes} nodes, ${Math.round(ms)} ms`);
 }
 
+// --- Phase 3: quantizer / protect / fixedPalette are passed through ------------------------------
+{
+  const base = vectorize(logo, W, H, { ...DEFAULT_OPTIONS, colors: 8 }).vector;
+  const same = vectorize(logo, W, H, { ...DEFAULT_OPTIONS, colors: 8, quantizer: 'kmeans', protect: {} }).vector;
+  check('quantizer kmeans + empty protect = default output', toSVG(base, { gapFiller: false }) === toSVG(same, { gapFiller: false }));
+  for (const quantizer of ['median-cut', 'octree', 'wu'] as const) {
+    const v = vectorize(logo, W, H, { ...DEFAULT_OPTIONS, colors: 8, quantizer }).vector;
+    check(`quantizer ${quantizer}: runs, ≤ 8 colours, draws shapes`, v.palette.length >= 2 && v.palette.length <= 8 && v.shapes.length > 0, `${v.palette.length} colours`);
+  }
+  const fixed = [{ r: 255, g: 255, b: 255 }, { r: 0, g: 0, b: 0 }, { r: 200, g: 30, b: 30 }];
+  const fv = vectorize(logo, W, H, { ...DEFAULT_OPTIONS, colors: 64, fixedPalette: fixed }).vector;
+  const inFixed = fv.palette.every((c) => fixed.some((f) => f.r === c.r && f.g === c.g && f.b === c.b));
+  check('fixedPalette: palette ⊆ given colours (colors ignored)', inFixed && fv.palette.length <= 3 && fv.palette.length >= 1, JSON.stringify(fv.palette.map((c) => [c.r, c.g, c.b])));
+  const pv = vectorize(logo, W, H, { ...DEFAULT_OPTIONS, colors: 8, protect: { outline: true, skin: true, shadow: true, highlight: true, alpha: true, gradient: true } }).vector;
+  check('protect (all six): runs and keeps ≤ 8 colours', pv.shapes.length > 0 && pv.palette.length <= 8, `${pv.palette.length} colours`);
+}
+
 // --- Exporters produce well-formed output -------------------------------------------------------
 {
   const { vector } = vectorize(logo, W, H, DEFAULT_OPTIONS);
