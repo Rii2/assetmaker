@@ -234,6 +234,8 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (range.max !== max) range.max = max;
     const val = String(dur > 0 ? Math.min(clock.t, dur) : 0);
     if (!isScrubbing() && range.value !== val) range.value = val;
+    const fill = `${dur > 0 ? Math.min(100, Math.max(0, (clock.t / dur) * 100)).toFixed(2) : '0'}%`;
+    if (range.style.getPropertyValue('--fill') !== fill) range.style.setProperty('--fill', fill);
   }
 
   function syncUi(): void {
