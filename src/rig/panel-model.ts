@@ -1,0 +1,152 @@
+// 10 アニメの枠の、画面を触らない部分（拡張子の判定・失敗の文・ファイル名・絵を足す位置など）。Node で試験する（tests/rig-panel.test.ts）。
+import type { RGBAImage } from '../core/types.ts';
+import { RIG_NAME_MAX } from './types.ts';
+import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigView } from './types.ts';
+
+export type FileKind = 'psd' | 'amchar' | 'png' | 'other';
+
+/** 拡張子（小文字）で分ける。 */
+export function fileKind(name: string): FileKind {
+  const m = /\.([A-Za-z0-9]+)$/.exec(name.trim());
+  const ext = m ? m[1].toLowerCase() : '';
+  if (ext === 'psd') return 'psd';
+  if (ext === 'amchar') return 'amchar';
+  if (ext === 'png') return 'png';
+  return 'other';
+}
+
+export const UNSUPPORTED_FILE_TEXT = 'PSD・.amchar・PNG を入れられます';
+
+const ERROR_TEXT: Record<RigErrorCode, string> = {
+  cancelled: '中止しました',
+  bad_file: 'この PSD は開けませんでした',
+  too_large: '大きすぎます',
+  empty: '絵のあるレイヤーがありません',
+  unsupported: '新しい版で作られたファイルです',
+  internal: '失敗しました。もう一度試してください',
+};
+const CODES = Object.keys(ERROR_TEXT) as RigErrorCode[];
+
+/** 失敗の code を取り出す（RigError でなければ internal）。 */
+export function errorCodeOf(err: unknown): RigErrorCode {
+  if (typeof err === 'object' && err !== null) {
+    const c = (err as { code?: unknown }).code;
+    if (typeof c === 'string' && (CODES as string[]).includes(c)) return c as RigErrorCode;
+  }
+  return 'internal';
+}
+/** 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。 */
+export function errorText(code: RigErrorCode, context?: 'psd' | 'amchar' | 'png' | 'save'): string {
+  if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
+  if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
+  if (code === 'empty' && context === 'png') return '絵のある部分がありません';
+  return ERROR_TEXT[code];
+}
+
+/** 名前の長さを整える（前後の空白を除き、40 字まで。サロゲートを割らない）。 */
+export function clampName(s: string, max = RIG_NAME_MAX): string {
+  return [...s.trim()].slice(0, max).join('');
+}
+
+/** ファイル名の使えない字を _ にする。 */
+export function safeFileBase(name: string): string {
+  const s = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim();
+  return s === '' ? 'character' : s;
+}
+export function amcharFileName(characterName: string): string {
+  return `${safeFileBase(clampName(characterName))}.amchar`;
+}
+/** 拡張子を除いた名前（バリエーションの名前に使う）。 */
+export function baseName(file: string): string {
+  return clampName(file.replace(/^.*[\\/]/, '').replace(/\.[A-Za-z0-9]+$/, ''));
+}
+
+// ---- 取り込みの設定（localStorage） -----------------------------------------------------------
+
+export const PREFS_KEY = 'assetmaker.rig.prefs';
+export const PREFS_DEFAULT: Readonly<BuildOptions> = { splitLimbs: true, fillHidden: true, joints: 'auto' };
+export function cleanPrefs(v: unknown): BuildOptions {
+  const o = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
+  return {
+    splitLimbs: typeof o.splitLimbs === 'boolean' ? o.splitLimbs : PREFS_DEFAULT.splitLimbs,
+    fillHidden: typeof o.fillHidden === 'boolean' ? o.fillHidden : PREFS_DEFAULT.fillHidden,
+    joints: o.joints === 'template' || o.joints === 'fit' || o.joints === 'auto' ? o.joints : PREFS_DEFAULT.joints,
+  };
+}
+export function readPrefs(storage: Pick<Storage, 'getItem'> | null): BuildOptions {
+  try {
+    const raw = storage?.getItem(PREFS_KEY);
+    return cleanPrefs(raw ? JSON.parse(raw) : null);
+  } catch { return { ...PREFS_DEFAULT }; }
+}
+/** PSD から取り込むときは「隠れた所を埋める」を使わない。 */
+export function psdOptions(p: BuildOptions): BuildOptions { return { ...p, fillHidden: false }; }
+
+// ---- 取り込んだ後の行き先 ---------------------------------------------------------------------
+
+/** その向きの「待機」のアニメーション id。 */
+export function idleIdFor(view: RigView): string { return view === 'side' ? 'side-idle' : 'idle'; }
+/** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。 */
+export function stepAfterLoad(c: RigCharacter): 2 | 3 { return c.loose.length > 0 ? 2 : 3; }
+
+// ---- 元に戻す・やり直す --------------------------------------------------------------------------
+
+export function undoTip(label: string | null): string { return label ? `元に戻す: ${label}（Ctrl+Z）` : '元に戻す（Ctrl+Z）'; }
+export function redoTip(): string { return 'やり直す（Ctrl+Shift+Z）'; }
+
+export interface KeyLike { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }
+/** Ctrl+Z = undo・Ctrl+Shift+Z / Ctrl+Y = redo。それ以外は null。 */
+export function historyKey(e: KeyLike): 'undo' | 'redo' | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const k = e.key.toLowerCase();
+  if (k === 'z') return e.shiftKey ? 'redo' : 'undo';
+  if (k === 'y' && !e.shiftKey) return 'redo';
+  return null;
+}
+
+// ---- 絵を足す位置 -------------------------------------------------------------------------------
+
+/** α > 0 の画素の外接（無ければ null）。 */
+export function alphaBounds(img: RGBAImage): Rect | null {
+  const { data, width: w, height: h } = img;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[row + x * 4 + 3] === 0) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      y1 = y;
+    }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+export function cropImage(img: RGBAImage, r: Rect): RGBAImage {
+  if (r.x === 0 && r.y === 0 && r.w === img.width && r.h === img.height) return img;
+  const out = new Uint8ClampedArray(r.w * r.h * 4);
+  for (let y = 0; y < r.h; y++) {
+    const s = ((r.y + y) * img.width + r.x) * 4;
+    out.set(img.data.subarray(s, s + r.w * 4), y * r.w * 4);
+  }
+  return { data: out, width: r.w, height: r.h };
+}
+
+export interface VariantPlacement { image: RGBAImage; x: number; y: number }
+/**
+ * PNG をバリエーションとして足す位置。透明の余白は切る。
+ * キャンバスと同じ大きさならその位置のまま。違えば、切った絵の中心を target（今の絵の中心）に合わせる（target が無ければキャンバスの中心）。
+ * 全部透明なら null。
+ */
+export function placeVariant(canvas: { width: number; height: number }, img: RGBAImage, target: { x: number; y: number } | null): VariantPlacement | null {
+  const b = alphaBounds(img);
+  if (!b) return null;
+  const image = cropImage(img, b);
+  if (img.width === canvas.width && img.height === canvas.height) return { image, x: b.x, y: b.y };
+  const c = target ?? { x: canvas.width / 2, y: canvas.height / 2 };
+  return { image, x: Math.round(c.x - b.w / 2), y: Math.round(c.y - b.h / 2) };
+}
+
+/** 確かめの文。 */
+export const CLOSE_MESSAGE = '今のキャラクターを閉じますか。保存していない変更は消えます';
+export const REPLACE_MESSAGE = '今のキャラクターを入れ替えますか。保存していない変更は消えます';
