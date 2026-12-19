@@ -523,13 +523,16 @@ async function main() {
         const parts = rows.find((x) => /狭く・広く/.test(x.querySelector('dd').textContent));
         const bad = rows.flatMap((x) => lines(x.querySelector('dd'))).filter((l, i, a) => /^[）・、。]/.test(l)).length;
         const tails = rows.map((x) => lines(x.querySelector('dd'))).filter((l) => l.length > 1 && l[l.length - 1].replace(/[\s\u00a0]/g, '').length <= 2).map((l) => l.join('|'));
-        return { tails, dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
+        const WORDS = ['切り替える', '貼り付ける', '取り消す', '取り出す', '書き出す', 'やり直す'];
+        const split = rows.flatMap((x) => { const ls = lines(x.querySelector('dd')).map((l) => l.replace(/[\s\u00a0]/g, '')); const hits = []; for (let i = 0; i + 1 < ls.length; i++) for (const wd of WORDS) for (let k = 1; k < wd.length; k++) if (ls[i].endsWith(wd.slice(0, k)) && ls[i + 1].startsWith(wd.slice(k))) hits.push(ls[i] + '|' + ls[i + 1]); return hits; });
+        return { split, tails, dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
       })()`);
       check(`${w}px「表示を切り替える（比較・元・結果・輪郭）」が括弧の中で折れない（括弧が 1 行に収まる）`, r.dl.some((l) => l.includes('（比較・元・結果・輪郭）')), JSON.stringify(r.dl));
       check(`${w}px キーの札は 1 つの札の中で折り返さない`, r.kb.length === 0, JSON.stringify(r.kb));
       check(`${w}px パーツの [ ] に「狭く・広く」が載っている`, r.parts === '[]', String(r.parts));
       check(`${w}px 全 ${await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`)} 行: 折り返した最後の行が 2 文字以下の物が無い`, r.tails.length === 0, JSON.stringify(r.tails));
       check(`${w}px 行が「）」「・」で始まらない`, r.bad === 0, String(r.bad));
+      check(`${w}px 行の切れ目が「切り替える」「貼り付ける」「取り消す」「取り出す」「書き出す」「やり直す」の途中に来ない`, r.split.length === 0, JSON.stringify(r.split));
       await shot(`f-shortcuts-wrap-${w}`);
       await pressEsc();
       await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');

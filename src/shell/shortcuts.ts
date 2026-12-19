@@ -55,7 +55,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: 'パーツ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
   { group: 'パーツ', keys: ['↑', '↓'], label: '一覧: 前後のパーツへ' },
   { group: 'パーツ', keys: ['Space'], label: '一覧: パーツを選ぶ' },
-  { group: 'パーツ', keys: ['F2'], label: '一覧: 名前を変える（一覧にフォーカス中は Enter でも）' },
+  { group: 'パーツ', keys: ['F2'], label: '一覧: 名前を変える（一覧では Enter でも）' },
   // ---- 一括 ----
   { group: '一括', keys: ['Enter'], label: '手順の名前を決める' },
   { group: '一括', keys: ['Esc'], label: '名前の入力を取りやめる・メニューを閉じる' },
