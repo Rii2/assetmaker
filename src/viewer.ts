@@ -1,6 +1,12 @@
 import type { RGBAImage } from './core/types.ts';
+import './viewer-extra.css';
+import {
+  clipInset, fitView, formatCursor, layoutFor, paneIndexAt, paneToImage, pixelAt, recenter, shouldPixelate, showGrid,
+  type PaneKind, type PaneLayout, type Rect,
+} from './viewer-layout.ts';
 
-export type ViewMode = 'compare' | 'original' | 'vector' | 'outlines';
+/** compare = 前後を 1 枚で仕切り線の左右・side = 前後を並べて同じ所を見る（比較の仲間）。 */
+export type ViewMode = 'compare' | 'side' | 'original' | 'vector' | 'outlines';
 
 /** Keeps the compare handle this many pixels inside the viewport edges. */
 const HANDLE_MARGIN = 22;
@@ -37,6 +43,19 @@ export class Viewer {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch: { dist: number; z: number } | null = null;
   private dragSplit = false;
+  /** 画素表示（手で入れる）。入のとき 1 画素が画面の 1 px 以上でにじませず、8 倍以上で格子を出す。 */
+  private pixelMode = false;
+  /** 直前の apply の面の並べ方（並べる／戻すで見ている所を保つ）。 */
+  private kind: PaneKind = 'single';
+  private lastPane: Rect | null = null;
+  private gridA: HTMLElement;
+  private gridB: HTMLElement;
+  /** 道具のドラッグが始まった面（0 = 前・1 = 後）。 */
+  private dragPane: 0 | 1 = 0;
+  /** 最後に見たポインタ（クライアント座標）。離れたら null。 */
+  private lastPtr: { x: number; y: number } | null = null;
+  private hoverRaf = 0;
+  private hoverKey = '';
   /** 「後」側が元画像に対する何倍のラスター画像か（0 = ベクターなど解像度を持たない）。 */
   private rasterScale = 0;
   /** 真のとき、表示 outlines は元画像の上に outlineUrl を重ねる（復元の差分表示）。 */
@@ -55,6 +74,8 @@ export class Viewer {
   private clip: HTMLElement;
   private divider: HTMLElement;
   onZoom: (z: number) => void = () => {};
+  /** 絵の上を動いたとき整数の画素・絵の外と離れたとき null（ドラッグ中は呼ばない・描画 1 回につき 1 回まで）。 */
+  onHover: (pt: { x: number; y: number } | null) => void = () => {};
   /** 偽のとき onClick を呼ばない（復元ワークスペースでキャンバスのクリックを色の選択にしない）。 */
   clickEnabled = true;
   /** ほぼ動かないクリック（パン・比較スライダー・ピンチ以外）。 */
@@ -72,6 +93,14 @@ export class Viewer {
     this.sel.alt = '';
     this.sel.draggable = false;
     clip.append(this.sel);
+    // 画素の格子（前の面・後の面）。比較・単独では前の面の 1 枚だけ使う
+    this.gridA = document.createElement('div');
+    this.gridB = document.createElement('div');
+    for (const g of [this.gridA, this.gridB]) {
+      g.className = 'pixel-grid';
+      g.setAttribute('aria-hidden', 'true');
+      divider.before(g);
+    }
     viewport.dataset.mode = this.mode;
     viewport.classList.add('no-vector');
 
@@ -80,7 +109,11 @@ export class Viewer {
     viewport.addEventListener('pointermove', (e) => this.onMove(e));
     viewport.addEventListener('pointerup', (e) => this.onUp(e));
     viewport.addEventListener('pointercancel', (e) => this.onUp(e));
-    viewport.addEventListener('pointerleave', (e) => { if (this.tool && this.toolPointer === null) this.tool.hover?.(null, e); });
+    viewport.addEventListener('pointerleave', (e) => {
+      if (this.tool && this.toolPointer === null) this.tool.hover?.(null, e);
+      this.lastPtr = null;
+      this.emitHover();
+    });
     // 道具があるあいだ、Space を押している間は左ドラッグが移動になる（入力欄の中の Space は無視）
     window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !(e.target as HTMLElement | null)?.closest?.('input, select, textarea, [contenteditable]')) this.spaceDown = true; });
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.spaceDown = false; });
@@ -151,10 +184,8 @@ export class Viewer {
   /** クライアント座標 → 元画像の画素座標。画像の外なら null。 */
   clientToImage(clientX: number, clientY: number): { x: number; y: number } | null {
     if (!this.w || !this.z) return null;
-    const r = this.viewport.getBoundingClientRect();
-    const x = (clientX - r.left - this.tx) / this.z;
-    const y = (clientY - r.top - this.ty) / this.z;
-    return x >= 0 && y >= 0 && x < this.w && y < this.h ? { x, y } : null;
+    const p = this.toImage({ clientX, clientY });
+    return p.x >= 0 && p.y >= 0 && p.x < this.w && p.y < this.h ? p : null;
   }
 
   /** 元画像 1 画素が画面の何 px か（読むだけ）。 */
@@ -162,10 +193,11 @@ export class Viewer {
     return this.z;
   }
 
-  /** 元画像の画素座標 → クライアント座標（絵の外でも値を返す）。 */
+  /** 元画像の画素座標 → クライアント座標（絵の外でも値を返す）。並べる表示では後の面の座標。 */
   imageToClient(x: number, y: number): { x: number; y: number } {
     const r = this.viewport.getBoundingClientRect();
-    return { x: r.left + this.tx + x * this.z, y: r.top + this.ty + y * this.z };
+    const B = this.layoutNow().panes[1];
+    return { x: r.left + B.x + this.tx + x * this.z, y: r.top + B.y + this.ty + y * this.z };
   }
 
   /**
@@ -187,10 +219,30 @@ export class Viewer {
     if (this.tool === tool) this.setTool(null);
   }
 
-  /** ポインタの位置 → 元画像の画素（絵の外でも値を返す）。 */
-  private toImage(e: { clientX: number; clientY: number }): { x: number; y: number } {
+  /** ポインタの位置 → 元画像の画素（絵の外でも値を返す）。並べる表示では指している面（pane があればその面）の原点で測る。 */
+  private toImage(e: { clientX: number; clientY: number }, pane?: 0 | 1): { x: number; y: number } {
     const r = this.viewport.getBoundingClientRect();
-    return { x: (e.clientX - r.left - this.tx) / (this.z || 1), y: (e.clientY - r.top - this.ty) / (this.z || 1) };
+    const L = this.layoutNow();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const P = L.panes[pane ?? paneIndexAt(L, px, py)];
+    return paneToImage({ z: this.z, tx: this.tx, ty: this.ty }, px - P.x, py - P.y);
+  }
+
+  /** 並べる（結果があるとき）なら 2 面・それ以外は表示部ぜんぶの 1 面。 */
+  private layoutNow(): PaneLayout {
+    const side = this.mode === 'side' && !this.viewport.classList.contains('no-vector');
+    return layoutFor(this.viewport.clientWidth, this.viewport.clientHeight, side);
+  }
+
+  /** 画素表示の入／切。 */
+  setPixelMode(on: boolean): void {
+    if (this.pixelMode === on) return;
+    this.pixelMode = on;
+    this.apply();
+  }
+
+  get pixel(): boolean {
+    return this.pixelMode;
   }
 
   /** 選択色の輪郭 SVG（元画像と同じ座標系）を重ねる。null で消す。 */
@@ -237,6 +289,7 @@ export class Viewer {
     this.viewport.classList.remove('overlay');
     this.viewport.classList.add('no-vector');
     this.vec.removeAttribute('src');
+    this.apply(); // 並べる表示は結果が無くなると 1 面へ戻る
   }
 
   setMode(mode: ViewMode): void {
@@ -264,13 +317,16 @@ export class Viewer {
   fit(): void {
     const r = this.viewport.getBoundingClientRect();
     if (!this.w || !r.width || !r.height) return;
-    // leave room for the floating toolbars
-    const padX = 32, padTop = 64, padBottom = 64;
-    const z = Math.min((r.width - padX * 2) / this.w, (r.height - padTop - padBottom) / this.h, 8);
-    this.z = Math.max(z, 0.01);
-    this.tx = (r.width - this.w * this.z) / 2;
-    this.ty = padTop + (r.height - padTop - padBottom - this.h * this.z) / 2;
+    // 浮いている道具の分を空けて、1 面に収める（並べるときは左右 16 px ずつ）
+    const L = this.layoutNow();
+    const v = fitView(L.panes[0], { w: this.w, h: this.h }, L.kind);
+    if (!v) return;
+    this.z = v.z;
+    this.tx = v.tx;
+    this.ty = v.ty;
     this.fitted = true;
+    this.kind = L.kind;
+    this.lastPane = L.panes[0];
     this.apply();
   }
 
@@ -280,10 +336,10 @@ export class Viewer {
 
   setZoom(z: number, cx?: number, cy?: number): void {
     if (!this.w) return;
-    const r = this.viewport.getBoundingClientRect();
-    cx ??= r.width / 2;
-    cy ??= r.height / 2;
-    const minZ = Math.min(0.05, (r.width / this.w) * 0.25);
+    const A = this.layoutNow().panes[0]; // cx, cy は面の左上が原点
+    cx ??= A.w / 2;
+    cy ??= A.h / 2;
+    const minZ = Math.min(0.05, (A.w / this.w) * 0.25);
     z = Math.max(minZ, Math.min(64, z));
     // keep the image point under the cursor fixed
     this.tx = cx - ((cx - this.tx) * z) / this.z;
@@ -294,31 +350,88 @@ export class Viewer {
   }
 
   private apply(): void {
+    const vw = this.viewport.clientWidth, vh = this.viewport.clientHeight;
+    if (!vw || !vh) return; // 隠れているあいだは何もしない（戻ったとき ResizeObserver が呼ぶ）
+    const L = this.layoutNow();
+    const [A, B] = L.panes;
+    if (L.kind !== this.kind) {
+      // 並べる／戻す: 全体表示中は全体表示のまま・そうでなければ面の中央にある画素と拡大率を保つ
+      if (this.w) {
+        if (this.fitted) {
+          const v = fitView(A, { w: this.w, h: this.h }, L.kind);
+          if (v) { this.z = v.z; this.tx = v.tx; this.ty = v.ty; }
+        } else if (this.lastPane) {
+          const v = recenter({ z: this.z, tx: this.tx, ty: this.ty }, this.lastPane, A);
+          this.tx = v.tx;
+          this.ty = v.ty;
+        }
+      }
+      this.kind = L.kind;
+    }
+    this.lastPane = A;
+    const side = L.kind !== 'single';
     const W = this.w * this.z, H = this.h * this.z;
-    for (const el of [this.orig, this.vec, this.sel]) {
+    const place = (el: HTMLElement, P: Rect, clipped: boolean) => {
+      const ox = this.tx + P.x, oy = this.ty + P.y;
       el.style.width = `${W}px`;
       el.style.height = `${H}px`;
-      el.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
-    }
-    this.orig.classList.toggle('pixelated', this.z >= 2);
+      el.style.transform = `translate(${ox}px, ${oy}px)`;
+      if (clipped) {
+        const [t, r, b, l] = clipInset(P, ox, oy, W, H);
+        el.style.clipPath = `inset(${t}px ${r}px ${b}px ${l}px)`;
+      } else el.style.clipPath = '';
+    };
+    place(this.orig, A, side);
+    for (const el of [this.vec, this.sel]) place(el, B, false); // 後の面は .clip の clip-path で面の中だけに切る
+    const pm = this.pixelMode;
+    this.orig.classList.toggle('pixelated', shouldPixelate(this.z, pm));
     for (const cv of this.overlays.values()) {
-      cv.style.width = `${W}px`;
-      cv.style.height = `${H}px`;
-      cv.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
-      // 重ね絵の 1 画素が画面の 2 px 以上なら、作業画像と同じくにじませない
-      cv.classList.toggle('pixelated', this.w > 0 && (this.z * this.w) / cv.width >= 2);
+      place(cv, B, side);
+      // 重ね絵の 1 画素が画面の 2 px 以上（画素表示が入なら 1 px 以上）なら、作業画像と同じくにじませない
+      cv.classList.toggle('pixelated', this.w > 0 && cv.width > 0 && shouldPixelate((this.z * this.w) / cv.width, pm));
     }
-    // 「後」側: 熱の図は元画像と同じ画素なので z>=2 から、ラスターの復元結果は元の raster 倍細かいので z>=2*raster から。
-    const vecPixel = this.overlay && this.mode === 'outlines' ? this.z >= 2 : this.rasterScale > 0 && this.z >= 2 * this.rasterScale;
-    this.vec.classList.toggle('pixelated', vecPixel);
-    const vw = this.viewport.clientWidth;
+    // 「後」側: 熱の図は元画像と同じ画素・ラスターの復元結果は元の raster 倍細かい（SVG はにじませる対象ではない）。
+    const vecPx = this.overlay && this.mode === 'outlines' ? this.z : this.rasterScale > 0 ? this.z / this.rasterScale : 0;
+    this.vec.classList.toggle('pixelated', vecPx > 0 && shouldPixelate(vecPx, pm));
+    // 画素の格子（元の絵の画素の境）。絵の外には描かない
+    const grid = this.w > 0 && showGrid(this.z, pm);
+    for (const [g, P, on] of [[this.gridA, A, grid], [this.gridB, B, grid && side]] as const) {
+      g.style.display = on ? 'block' : 'none';
+      if (!on) continue;
+      place(g, P, side);
+      g.style.backgroundSize = `${this.z}px ${this.z}px`;
+    }
+    this.viewport.dataset.pane = L.kind;
+    this.viewport.style.setProperty('--pane-b-x', `${B.x}px`);
+    this.viewport.style.setProperty('--pane-b-y', `${B.y}px`);
+    this.viewport.style.setProperty('--pane-gap-x', `${A.x + A.w}px`);
+    this.viewport.style.setProperty('--pane-gap-y', `${A.y + A.h}px`);
     // The split follows the pointer, but the handle never leaves the viewport.
     const x = Math.max(HANDLE_MARGIN, Math.min(vw - HANDLE_MARGIN, this.split * vw));
     const compare = this.mode === 'compare' && !this.viewport.classList.contains('no-vector');
-    this.clip.style.clipPath = compare ? `inset(0 0 0 ${x}px)` : 'none';
+    this.clip.style.clipPath = side ? `inset(${B.y}px ${vw - B.x - B.w}px ${vh - B.y - B.h}px ${B.x}px)` : compare ? `inset(0 0 0 ${x}px)` : 'none';
     this.divider.style.left = `${x}px`;
     this.divider.setAttribute('aria-valuenow', String(Math.round(this.split * 100)));
     this.onZoom(this.z);
+    if (this.lastPtr && this.pointers.size === 0) this.scheduleHover(); // 動かさなくても、拡大・移動で指の下の画素が変わる
+  }
+
+  /** 次の描画で 1 回だけ onHover を呼ぶ。 */
+  private scheduleHover(): void {
+    if (this.hoverRaf) return;
+    this.hoverRaf = requestAnimationFrame(() => { this.hoverRaf = 0; this.emitHover(); });
+  }
+
+  private emitHover(): void {
+    let pt: { x: number; y: number } | null = null;
+    if (this.lastPtr) {
+      const p = this.clientToImage(this.lastPtr.x, this.lastPtr.y);
+      if (p) pt = { x: Math.floor(p.x), y: Math.floor(p.y) };
+    }
+    const key = pt ? `${pt.x},${pt.y}` : '';
+    if (key === this.hoverKey) return;
+    this.hoverKey = key;
+    this.onHover(pt);
   }
 
   private local(e: PointerEvent | WheelEvent) {
@@ -326,14 +439,22 @@ export class Viewer {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
+  /** 表示部の中の点 → 指している面の中の点（面の左上が原点）。 */
+  private inPane(p: { x: number; y: number }, pane?: 0 | 1): { x: number; y: number } {
+    const L = this.layoutNow();
+    const P = L.panes[pane ?? paneIndexAt(L, p.x, p.y)];
+    return { x: p.x - P.x, y: p.y - P.y };
+  }
+
   private onWheel(e: WheelEvent) {
     e.preventDefault();
-    const p = this.local(e);
+    const p = this.inPane(this.local(e));
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     this.zoomBy(Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0018)), p.x, p.y);
   }
 
   private onDown(e: PointerEvent) {
+    this.lastPtr = null; // ドラッグ中は onHover を呼ばない（離したあと、次に動いたときから再開）
     // 道具があるあいだは中ボタンでも移動できる（道具が無いときは今までどおり左ボタンだけ）
     const middle = this.tool !== null && e.button === 1 && e.pointerType === 'mouse';
     if (e.button !== 0 && e.pointerType === 'mouse' && !middle) return;
@@ -344,8 +465,11 @@ export class Viewer {
       this.viewport.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, this.local(e));
       this.toolPointer = e.pointerId;
+      const L = this.layoutNow();
+      const lp = this.local(e);
+      this.dragPane = paneIndexAt(L, lp.x, lp.y);
       this.down = { id: e.pointerId, x: e.clientX, y: e.clientY, onDivider: false, moved: false, multi: false };
-      this.tool.down?.(this.toImage(e), e);
+      this.tool.down?.(this.toImage(e, this.dragPane), e);
       return;
     }
     if (this.toolPointer !== null && this.pointers.size === 1) {
@@ -372,13 +496,14 @@ export class Viewer {
 
   private onMove(e: PointerEvent) {
     if (this.tool && this.toolPointer === null && e.buttons === 0) this.tool.hover?.(this.toImage(e), e);
+    if (e.buttons === 0 && this.pointers.size === 0) { this.lastPtr = { x: e.clientX, y: e.clientY }; this.scheduleHover(); }
     const prev = this.pointers.get(e.pointerId);
     if (!prev) return;
     if (this.toolPointer === e.pointerId) {
       this.pointers.set(e.pointerId, this.local(e));
       const d = this.down;
       if (d && d.id === e.pointerId && !d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > CLICK_SLOP) d.moved = true;
-      this.tool?.move?.(this.toImage(e), e);
+      this.tool?.move?.(this.toImage(e, this.dragPane), e);
       return;
     }
     const p = this.local(e);
@@ -392,7 +517,8 @@ export class Viewer {
     if (this.pinch && this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      this.setZoom((this.pinch.z * d) / this.pinch.dist, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      const m = this.inPane({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      this.setZoom((this.pinch.z * d) / this.pinch.dist, m.x, m.y);
       return;
     }
     this.tx += p.x - prev.x;
@@ -407,7 +533,7 @@ export class Viewer {
       this.down = null;
       this.pointers.delete(e.pointerId);
       if (e.type === 'pointercancel' && this.tool?.cancel) this.tool.cancel();
-      else this.tool?.up?.(this.toImage(e), e);
+      else this.tool?.up?.(this.toImage(e, this.dragPane), e);
       return;
     }
     const d = this.down;
@@ -425,4 +551,21 @@ export class Viewer {
       this.viewport.classList.remove('panning');
     }
   }
+}
+
+/**
+ * 下の帯の「x 123  y 45  #AABBCC」。getImage は前の面に出している絵（RGBAImage を持っていないときは null → 位置だけ）。
+ * 表示部の幅が 760 px 未満のときは隠す。読み上げない（aria-hidden）。
+ */
+export function bindCursorInfo(viewer: Viewer, el: HTMLElement, viewport: HTMLElement, getImage: () => RGBAImage | null): void {
+  el.setAttribute('aria-hidden', 'true');
+  let last = '';
+  viewer.onHover = (pt) => {
+    const text = formatCursor(pt, pt ? pixelAt(getImage(), pt.x, pt.y) : null);
+    if (text === last) return;
+    last = text;
+    el.textContent = text;
+  };
+  new ResizeObserver(() => { el.hidden = viewport.clientWidth < 760; }).observe(viewport);
+  el.hidden = viewport.clientWidth < 760;
 }

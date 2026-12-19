@@ -365,7 +365,7 @@ async function main() {
     await clickRow('ノイズ（JPEG 風）');
     await opClick('reduce');
     await waitPreview();
-    check('プレビューが出る（比較・加工前・加工後の 3 つ）', (await pvShown()) && (await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|')`)) === '比較|加工前|加工後');
+    check('プレビューが出る（比較・並べる・加工前・加工後の 4 つ）', (await pvShown()) && (await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|')`)) === '比較|並べる|加工前|加工後'); // Phase 8: 並べる が 比較 の次に入った
     check('札「加工前」「加工後」', (await text('#tag-left')) === '加工前' && (await text('#tag-right')) === '加工後');
     const note1 = await text('#layers-panel [data-r="note-text"]');
     check('結果の一言（減色）が出る', /色/.test(note1 ?? ''), note1);

@@ -261,7 +261,7 @@ async function main() {
 
     await step('c', '表示の切替（差分・元画像・復元後）と拡大', async () => {
       const labels = await ev(`[...document.querySelectorAll('#view-mode button span')].map((s) => s.textContent).join('/')`);
-      check('切替の文言が 比較/元画像/復元後/差分', labels === '比較/元画像/復元後/差分', labels);
+      check('切替の文言が 比較/並べる/元画像/復元後/差分（Phase 8 で並べるが 比較 の次に入った）', labels === '比較/並べる/元画像/復元後/差分', labels);
       await click('#view-mode [data-value="outlines"]');
       await sleep(400);
       const diff = await ev(`({ orig: getComputedStyle(document.getElementById('img-orig')).visibility, vecSrc: !!document.getElementById('img-vec').getAttribute('src'), ov: document.getElementById('viewport').classList.contains('overlay') })`);
@@ -876,14 +876,14 @@ async function main() {
         await am(`const i = am.getStageInput().image; const cut = ${mkCut}; await am.showCompare('cutout', { before: i, after: cut.image, tagLeft: '元画像', tagRight: '背景なし', labels: ['比較', '元', '結果'] }); return 1;`);
         await sleep(500);
         const v1 = await ev(`({ hidden: document.getElementById('view-mode').parentElement.hidden, labels: [...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()), l: document.getElementById('tag-left').textContent, r: document.getElementById('tag-right').textContent, noVec: document.getElementById('viewport').classList.contains('no-vector') })`);
-        check('比較が出る: 切替は 比較/元/結果・札は 元画像 | 背景なし', !v1.hidden && v1.labels.join() === '比較,元,結果' && v1.l === '元画像' && v1.r === '背景なし' && !v1.noVec, JSON.stringify(v1));
+        check('比較が出る: 切替は 比較/並べる/元/結果・札は 元画像 | 背景なし', !v1.hidden && v1.labels.join() === '比較,並べる,元,結果' && v1.l === '元画像' && v1.r === '背景なし' && !v1.noVec, JSON.stringify(v1));
         await key('Digit2', false);
         check('キー 2 で「元」だけの表示になる', (await ev(`document.getElementById('viewport').dataset.mode`)) === 'original');
         await key('Digit1', false);
         await shot('u-2-compare');
         await gotoWs('vector');
         const v2 = await ev(`({ labels: [...document.querySelectorAll('#view-mode button')].map((b) => b.textContent.trim()), hidden: document.getElementById('view-mode').parentElement.hidden })`);
-        check('ベクターへ移ると比較は出ない（切替は 比較/元画像/ベクター/輪郭）', !v2.hidden && v2.labels.join() === '比較,元画像,ベクター,輪郭', JSON.stringify(v2));
+        check('ベクターへ移ると比較は出ない（切替は 比較/並べる/元画像/ベクター/輪郭）', !v2.hidden && v2.labels.join() === '比較,並べる,元画像,ベクター,輪郭', JSON.stringify(v2));
         await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 90000, 'ベクター化の完了');
         check('ベクター化は切り抜き後の絵で走った（左の札「背景なし」・状態欄に適用中）', (await text('#tag-left')) === '背景なし' && /背景なし\s*適用中/.test(await text('#stats')), `${await text('#tag-left')} / ${await text('#stats')}`);
         const aL = await vecAlpha(20, 325), aR = await vecAlpha(600, 325);

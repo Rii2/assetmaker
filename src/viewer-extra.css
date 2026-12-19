@@ -1,0 +1,33 @@
+/* 表示部の足し物（Phase 8 T8-VIEW）: 並べる・画素表示と格子・カーソルの位置と色。色と大きさは style.css の変数を使う。 */
+
+/* ---- 並べる（data-mode="side"・結果があるとき data-pane が h / v になる） ---- */
+.viewport[data-pane="h"]::after,
+.viewport[data-pane="v"]::after {
+  content: ""; position: absolute; z-index: 4; pointer-events: none; background: var(--border);
+}
+.viewport[data-pane="h"]::after { left: var(--pane-gap-x); top: 0; bottom: 0; width: 1px; }
+.viewport[data-pane="v"]::after { top: var(--pane-gap-y); left: 0; right: 0; height: 1px; }
+/* 札は各面の左上。比較以外では隠す既存の決まりを、並べるのときだけ外す */
+.viewport[data-mode="side"]:not(.no-vector) .tag { display: block; }
+.viewport[data-pane="h"] .tag-right { right: auto; left: calc(var(--pane-b-x) + 14px); }
+.viewport[data-pane="v"] .tag-left { top: 52px; }
+.viewport[data-pane="v"] .tag-right { right: auto; left: 14px; top: calc(var(--pane-b-y) + 10px); }
+
+/* ---- 画素の格子（元の絵の画素の境・8 倍以上） ---- */
+.pixel-grid {
+  display: none; position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgb(128 128 128 / .35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(128 128 128 / .35) 1px, transparent 1px);
+}
+
+/* ---- 左下: 背景の切替の右に画素表示 ---- */
+.float-bl { display: flex; align-items: center; gap: 8px; }
+.seg-float button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); box-shadow: none; }
+
+/* ---- 下の帯: カーソルの位置と色 ---- */
+#cursor-info {
+  flex: none; margin-left: auto; min-width: 25ch; text-align: right; white-space: pre;
+  font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12px;
+}
+#cursor-info[hidden], .app[data-ws="batch"] #cursor-info { display: none; }

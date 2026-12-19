@@ -645,7 +645,7 @@ async function main() {
     await loadImage(fx.bear);
     await pickMethod('border'); await settled();
     const labels = await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.querySelector('span').textContent)`);
-    check('切替は 比較・元・結果 の 3 つ', labels.join() === '比較,元,結果', labels.join());
+    check('切替は 比較・並べる・元・結果 の 4 つ（Phase 8 で並べるが 比較 の次に入った）', labels.join() === '比較,並べる,元,結果', labels.join());
     const tags = await ev(`({ l: document.getElementById('tag-left').textContent, r: document.getElementById('tag-right').textContent })`);
     check('札は 左「元」・右「背景なし」', tags.l === '元' && tags.r === '背景なし', JSON.stringify(tags));
     await click('#view-mode [data-value="original"]');
