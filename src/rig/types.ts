@@ -289,6 +289,8 @@ export interface RigAnimation {
   loop: boolean;
   tracks: BoneTrack[];
   slotTracks?: SlotTrack[];
+  /** 'lock' = 各コマで、見えている絵の一番低い点を基準の姿勢の一番低い点（足の裏）と同じ高さにそろえる（倒れる）。省略 = そろえない。 */
+  ground?: 'lock';
   builtin: boolean;
 }
 
@@ -296,7 +298,7 @@ export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy:
 export const REST_BONE: Readonly<BonePose> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
 export interface SlotPose { alpha?: number; tag?: VariantTag | null }
 /** 1 コマの姿勢。無い骨は基準のまま。 */
-export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose> }
+export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose>; /** アニメーションの ground: 'lock' が写る。stepAuto が最後に接地をそろえる。 */ ground?: boolean }
 
 /** 自動の動きの強さ（0 = 切・1 = 標準・2 まで）。 */
 export interface AutoMotion { breath: number; blink: number; sway: number }

@@ -2,6 +2,7 @@
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, boneDir, boneOrder, slotDef, slotsBackToFront, unitOf } from './family.ts';
+import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 
 /** 骨ごとの寄せの角度。δ_b = テンプレートの向き − キャラクターの向き（aim の無い骨は親の δ を継ぐ）。 */
@@ -68,4 +69,55 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
   }
   return { bones, items };
+}
+
+/** 不透明な画素（α > 0）の凸包の頂点（画素の四隅・画像の左上が原点）。絵ごとに 1 回だけ求めて覚える。 */
+const hullCache = new WeakMap<RGBAImage, readonly (readonly [number, number])[]>();
+function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
+  const hit = hullCache.get(img);
+  if (hit) return hit;
+  const { width: w, height: h, data } = img;
+  const pts: [number, number][] = [];
+  for (let y = 0; y < h; y++) {
+    let l = -1; let r = -1;
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) if (data[row + x * 4 + 3] > 0) { l = x; break; }
+    if (l < 0) continue;
+    for (let x = w - 1; x >= l; x--) if (data[row + x * 4 + 3] > 0) { r = x; break; }
+    pts.push([l, y], [l, y + 1], [r + 1, y], [r + 1, y + 1]);
+  }
+  pts.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const cross = (o: readonly number[], p: readonly number[], q: readonly number[]) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const lower: [number, number][] = [];
+  for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop(); lower.push(p); }
+  const upper: [number, number][] = [];
+  for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop(); upper.push(p); }
+  const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+  hullCache.set(img, hull);
+  return hull;
+}
+
+/** 見えている絵の一番低い点（不透明な画素の凸包の頂点を、そのコマの行列で移した y の最大）。無ければ null。 */
+export function lowestPoint(items: readonly DrawItem[]): number | null {
+  let low = -Infinity;
+  for (const it of items) {
+    const m = it.m;
+    const ox = it.attachment.x; const oy = it.attachment.y;
+    for (const p of opaqueHull(it.attachment.image)) low = Math.max(low, m[1] * (ox + p[0]) + m[3] * (oy + p[1]) + m[5]);
+  }
+  return Number.isFinite(low) ? low : null;
+}
+
+/**
+ * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
+ * stepAuto が最後に 1 回だけ掛ける（ステージの再生も書き出しもここを通る）。pose を書き換えず新しい物を返す。
+ */
+export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
+  const rest = lowestPoint(solve(c, t, null).items);
+  const now = lowestPoint(solve(c, t, pose).items);
+  if (rest === null || now === null) return pose;
+  const dy = rest - now;
+  if (Math.abs(dy) < 1e-9) return pose;
+  const rb = pose.bones.root ?? { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
+  return { ...pose, bones: { ...pose.bones, root: { ...rb, ty: rb.ty + dy / unitOf(c.joints) } } };
 }

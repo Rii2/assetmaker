@@ -65,13 +65,17 @@ export function assembleApng(pngs: readonly Uint8Array[], opt: { delayMs: number
   adv.setUint32(0, pngs.length); adv.setUint32(4, opt.loop ? 0 : 1);
   out.push(chunkBytes('acTL', act));
 
-  const delay = Math.max(0, Math.min(65535, Math.round(opt.delayMs)));
+  // fps が整数なら delay_num = 1・delay_den = fps で正確に。そうでなければミリ秒（1/1000）に丸める
+  const fpsExact = opt.delayMs > 0 ? 1000 / opt.delayMs : 0;
+  const intFps = fpsExact >= 1 && fpsExact <= 65535 && Math.abs(fpsExact - Math.round(fpsExact)) < 1e-6;
+  const delayNum = intFps ? 1 : Math.max(0, Math.min(65535, Math.round(opt.delayMs)));
+  const delayDen = intFps ? Math.round(fpsExact) : 1000;
   let seq = 0;
   all.forEach((cs, i) => {
     const fc = new Uint8Array(26);
     const fv = new DataView(fc.buffer);
     fv.setUint32(0, seq++); fv.setUint32(4, w); fv.setUint32(8, h); fv.setUint32(12, 0); fv.setUint32(16, 0);
-    fv.setUint16(20, delay); fv.setUint16(22, 1000);
+    fv.setUint16(20, delayNum); fv.setUint16(22, delayDen);
     fc[24] = 1; // dispose: 背景（透明）に戻す
     fc[25] = 0; // blend: 上書き
     out.push(chunkBytes('fcTL', fc));

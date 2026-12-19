@@ -182,7 +182,7 @@ function down(): RigAnimation {
   // 進み: 0 → .2 ひざが落ちる → .75 横へ倒れる → 1 横たわって止まる
   const T = (pts: Pt[]) => (b: string, p: 'rot' | 'tx' | 'ty' | 'sx' | 'sy') => once(b, p, d, pts, { hold: true });
   const hipRot = T([[0, 0], [0.22, 3, 'out'], [0.78, 88, 'in'], [1, 88, 'out']]);
-  const hipTy = T([[0, 0], [0.22, 0.28, 'out'], [0.78, 0.3, 'in'], [1, 0.3]]);
+  const hipTy = T([[0, 0], [0.22, 0.28, 'out'], [0.78, 1.12, 'in'], [1, 1.12]]);
   const hipTx = T([[0, 0], [0.22, 0.02], [0.78, -0.42, 'in'], [1, -0.42]]);
   const tracks: BoneTrack[] = [
     hipRot('hip', 'rot'), hipTy('hip', 'ty'), hipTx('hip', 'tx'),
@@ -198,8 +198,11 @@ function down(): RigAnimation {
     once('armLowerL', 'rot', d, [[0, 0], [0.22, -10], [0.78, -6], [1, -6]], { hold: true }),
     once('armLowerR', 'rot', d, [[0, 0], [0.22, 10], [0.78, 6], [1, 6]], { hold: true }),
   ];
-  return make('down', '倒れる', ['front'], d, false, tracks,
+  const a = make('down', '倒れる', ['front'], d, false, tracks,
     [tagSpan('eyeL', d, 'closed', 0.2, null), tagSpan('eyeR', d, 'closed', 0.2, null)]);
+  // 素体ごとに体の厚みが違うので、腰の沈みでなく接地（一番低い点を足の裏の高さに）で地面に付ける
+  a.ground = 'lock';
+  return a;
 }
 
 // ---- 喜ぶ（繰り返し）-------------------------------------------------------------------------

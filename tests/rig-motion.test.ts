@@ -252,13 +252,50 @@ check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長�
   for (const t of BUILTIN_TEMPLATES.slice(0, 2)) {
     const c = mannequins.get(t.id)!;
     const u = t.joints.hip.y - t.joints.neck.y;
-    const last = sampleAnimation(dn, dn.duration);
+    const last = bakeFrames(c, t, dn, 12, { breath: 0, blink: 0, sway: 0 }).at(-1)!;
     for (const it of solve(c, t, last).items) {
       const ab = alphaBounds(renderFrame([it], { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
       if (ab && ab.y + ab.h - 400 > t.joints.root.y + 0.06 * u) bad.push(`${t.id}/${it.slot} ${(ab.y + ab.h - 400 - t.joints.root.y).toFixed(1)}px`);
     }
   }
   check('倒れる: 終わりの姿勢でどの絵も足もとの線より下（腰首の 6%）を超えない（標準・SD）', bad.length === 0, bad.slice(0, 4).join(', '));
+}
+{
+  // 倒れる（接地 lock）: 全コマで、絵の一番低い点（画素）が基準の一番低い点 ±2px
+  const dn = byId('down');
+  check('倒れる: ground = lock・validate が通る', dn.ground === 'lock' && validateAnimation(dn).length === 0 && PRESET_ANIMATIONS.filter((a) => a.ground).length === 1);
+  const lowOf = (t: RigTemplate, items: ReturnType<typeof solve>['items']): number => {
+    const ab = alphaBounds(renderFrame(items, { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
+    return ab ? ab.y + ab.h - 400 : NaN;
+  };
+  fs.mkdirSync('tests/out/rig', { recursive: true });
+  for (const t of BUILTIN_TEMPLATES.slice(0, 2)) {
+    const c = mannequins.get(t.id)!;
+    const restLow = lowOf(t, solve(c, t, null).items);
+    const bad: string[] = [];
+    const frames = [...bakeFrames(c, t, dn, 12, AUTO_DEFAULT), ...bakeFrames(c, t, dn, 24, { breath: 0, blink: 0, sway: 0 })];
+    frames.forEach((f, i) => {
+      const low = lowOf(t, solve(c, t, f).items);
+      if (!(Math.abs(low - restLow) <= 2)) bad.push(`#${i} ${(low - restLow).toFixed(1)}px`);
+    });
+    check(`倒れる（${t.id}）: ${frames.length} コマすべてで一番低い点が基準（${restLow}）±2px`, bad.length === 0, bad.slice(0, 4).join(', '));
+    // コマ並び（主が目で見る）
+    const fr = bakeFrames(c, t, dn, 8, AUTO_DEFAULT);
+    const reg = { x: -100, y: 0, w: t.width + 200, h: t.height };
+    const sc = 0.4;
+    const imgs = fr.map((p) => {
+      const r = renderFrame(solve(c, t, p).items, reg, { scale: sc, background: [236, 236, 242] });
+      const gy = Math.round(restLow * sc);
+      for (let x = 0; x < r.width; x++) r.data.set([255, 0, 0, 255], (gy * r.width + x) * 4);
+      return r;
+    });
+    const cw = imgs[0].width; const ch = imgs[0].height; const cols = 5; const rows = Math.ceil(imgs.length / cols);
+    const out = new Uint8ClampedArray(cw * cols * ch * rows * 4).fill(255);
+    imgs.forEach((im, k) => { for (let y = 0; y < ch; y++) out.set(im.data.subarray(y * cw * 4, (y + 1) * cw * 4), ((Math.floor(k / cols) * ch + y) * cw * cols + (k % cols) * cw) * 4); });
+    await sharp(Buffer.from(out.buffer), { raw: { width: cw * cols, height: ch * rows, channels: 4 } }).png().toFile(`tests/out/rig/down-${t.id}.png`);
+  }
+  const ja = byId('jump');
+  check('ジャンプには ground を付けない・接地なしの動きは今までどおり（pose.ground なし）', !ja.ground && sampleAnimation(ja, 0.3).ground === undefined && sampleAnimation(dn, 0.3).ground === true);
 }
 check('どの動きも 24・30 コマ/秒で作れて空でない', PRESET_ANIMATIONS.every((a) => [24, 30].every((fps) => {
   const t = a.views.includes('front') ? FS : SS;
