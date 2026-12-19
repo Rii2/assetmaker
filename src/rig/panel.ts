@@ -17,7 +17,7 @@ import { mountMotion } from './ui-motion.ts';
 import { mountExport } from './ui-export.ts';
 import {
   CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, UNSUPPORTED_FILE_TEXT, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind,
-  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, stepAfterLoad, undoTip,
+  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
 } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
 import type { BuildOptions, RigAnimation, RigCharacter, RigErrorCode, RigReply, RigSource } from './types.ts';
@@ -360,6 +360,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       try {
         const kind = fileKind(file.name);
         if (kind !== 'psd' && kind !== 'amchar') { host.toast(UNSUPPORTED_FILE_TEXT); return; }
+        if (tooLargeFile(kind, file.size)) { showErrorAt(stepOfAction(), new RigError('too_large', 'ファイルが大きすぎます'), kind); return; }
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
         if (kind === 'psd') await openPsd(file); else await openAmchar(file);
@@ -389,8 +390,14 @@ export function createRigPanel(host: RigHost): RigPanel {
         const c = store.character;
         if (!c) { host.toast('先に絵を入れます'); return; }
         if (c.slots[slotId] && c.slots[slotId].variants.length >= RIG_MAX_VARIANTS) { host.toast(`1 つのスロットに足せるのは ${RIG_MAX_VARIANTS} 枚までです`, 'error'); return; }
+        if (tooLargeFile('png', file.size)) { showErrorAt(step, new RigError('too_large', 'ファイルが大きすぎます')); return; }
         let img: RGBAImage;
-        try { img = await png.decode(new Uint8Array(await file.arrayBuffer())); } catch (e) { showErrorAt(step, new RigError('bad_file', String(e)), 'png'); return; }
+        // 4096 角の復号は main thread で約 1.1 秒かかる（実測）ので、先に進みの帯を描いてから復号する
+        setBusy(step, { text: 'PNG を読んでいます' });
+        await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+        try { img = await png.decode(new Uint8Array(await file.arrayBuffer())); } catch (e) { setBusy(step, null); showErrorAt(step, errorCodeOf(e) === 'too_large' ? e : new RigError('bad_file', String(e)), 'png'); return; }
+        setBusy(step, null);
+        if (tooLargeImage(img)) { showErrorAt(step, new RigError('too_large', '長辺が 4096 を超えています'), 'png'); return; }
         const cur = c.slots[slotId];
         const att = cur && cur.active >= 0 ? cur.variants[cur.active] : cur?.variants[0];
         const target = att ? { x: att.x + att.image.width / 2, y: att.y + att.image.height / 2 } : null;

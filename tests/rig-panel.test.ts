@@ -2,6 +2,7 @@
 // 10 アニメの枠の、画面を触らない部分（src/rig/panel-model.ts）の試験。
 import {
   CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, alphaBounds, amcharFileName, baseName, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
+  MAX_PACKAGE_BYTES, MAX_PNG_BYTES, tooLargeFile, tooLargeImage,
   historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
 } from '../src/rig/panel-model.ts';
 import { RigError } from '../src/rig/types.ts';
@@ -73,6 +74,9 @@ check('historyKey: 修飾なし・Alt 付き・Ctrl+Shift+Y・別のキーは nu
   check('placeVariant: 全部透明は null', placeVariant(canvas, img(10, 8), null) === null && placeVariant({ width: 3, height: 3 }, img(6, 6), null) === null);
 }
 
+check('errorText: PNG の too_large は「大きすぎます（長辺 4096px まで）」・ほかは「大きすぎます」', errorText('too_large', 'png') === '大きすぎます（長辺 4096px まで）' && errorText('too_large') === '大きすぎます' && errorText('too_large', 'psd') === '大きすぎます');
+check('tooLargeFile: PNG は 64 MB・.psd と .amchar は 512 MB を超えたら断る（ちょうどは通す）', MAX_PNG_BYTES === 64 * 1024 * 1024 && MAX_PACKAGE_BYTES === 512 * 1024 * 1024 && !tooLargeFile('png', MAX_PNG_BYTES) && tooLargeFile('png', MAX_PNG_BYTES + 1) && !tooLargeFile('psd', 100 * 1024 * 1024) && !tooLargeFile('amchar', MAX_PACKAGE_BYTES) && tooLargeFile('psd', MAX_PACKAGE_BYTES + 1));
+check('tooLargeImage: 長辺 4096 まで通し、4097 から断る', !tooLargeImage({ width: 4096, height: 4096 }) && tooLargeImage({ width: 4097, height: 10 }) && tooLargeImage({ width: 10, height: 5000 }));
 check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じますか。保存していない変更は消えます');
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

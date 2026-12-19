@@ -4,7 +4,7 @@
 export interface Shortcut { group: string; keys: string[]; label: string }
 
 /** 組の並び。 */
-export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き', 'パーツ', '一括', '10 アニメ'] as const;
+export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き', 'パーツ', '一括', 'アニメ'] as const;
 
 // keys は 1 つの操作に使う「同じ意味の別のキー」の並び（どれか 1 つでよい）。「+」でつなぐ物は同時押し。
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -61,11 +61,11 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: '一括', keys: ['Enter'], label: '手順の名前を決める' },
   { group: '一括', keys: ['Esc'], label: '名前の入力を取りやめる・メニューを閉じる' },
   // ---- 10 アニメ ----
-  { group: '10 アニメ', keys: ['Space'], label: '再生／停止' },
-  { group: '10 アニメ', keys: ['B'], label: '骨の表示の入／切' },
-  { group: '10 アニメ', keys: ['Ctrl+Z'], label: '元に戻す' },
-  { group: '10 アニメ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
-  { group: '10 アニメ', keys: ['←', '→', '↑', '↓'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）' },
+  { group: 'アニメ', keys: ['Space'], label: '再生／停止' },
+  { group: 'アニメ', keys: ['B'], label: '骨の表示の入／切' },
+  { group: 'アニメ', keys: ['Ctrl+Z'], label: '元に戻す' },
+  { group: 'アニメ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
+  { group: 'アニメ', keys: ['←', '→', '↑', '↓'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）' },
 ];
 
 /** 表の検査（組の外の組名・空の文言・同じ組で同じキーの重なり）。問題の文を返す。 */
