@@ -20,7 +20,7 @@ import { lineOptionsFor } from './cutout/state.ts';
 import { createSvgRunner } from './shell/svg-runner.ts';
 import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
-import { Viewer, type ViewMode } from './viewer.ts';
+import { Viewer, bindCursorInfo, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
 import { countNodes } from './core/optimize.ts';
 import { createSeq, optionsKey } from './vecopt/model.ts';
@@ -141,7 +141,7 @@ let restorePreview: { url: string; width: number; height: number; scale: number;
 /** 復元・切り抜き・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
 let pendingRun = false;
 /** ワークスペースごとの比較の表示（showCompare。URL の持ち主は main）。owner を見ている間だけ出る。 */
-interface CompareState { before: string; after: string; w: number; h: number; tagLeft: string; tagRight: string; labels: [string, string, string] }
+interface CompareState { before: string; after: string; beforeImage: RGBAImage; w: number; h: number; tagLeft: string; tagRight: string; labels: [string, string, string] }
 const compares = new Map<WorkspaceId, CompareState>();
 const compareTokens = new Map<WorkspaceId, number>();
 let restoreBusy = false;
@@ -254,7 +254,7 @@ async function showCompare(owner: WorkspaceId, view: CompareView | null): Promis
     const [b, a] = await Promise.all([encodePng(view.before), encodePng(view.after)]);
     if (my !== compareTokens.get(owner)) return;
     compares.set(owner, {
-      before: URL.createObjectURL(b), after: URL.createObjectURL(a), w: view.before.width, h: view.before.height,
+      before: URL.createObjectURL(b), after: URL.createObjectURL(a), beforeImage: view.before, w: view.before.width, h: view.before.height,
       tagLeft: view.tagLeft, tagRight: view.tagRight, labels: view.labels ?? ['比較', '加工前', '加工後'],
     });
     syncViewer(true);
@@ -916,6 +916,27 @@ $('btn-reset').addEventListener('click', () => {
 
 bindRadio('theme', (v) => applyTheme(v as Theme));
 bindRadio('view-mode', (v) => viewer.setMode(v as ViewMode));
+// 画素表示（手で切り替える）。入／切は localStorage に残す
+const PIXEL_KEY = 'assetmaker.view.pixel';
+function setPixelMode(on: boolean, save = true) {
+  viewer.setPixelMode(on);
+  $('pixel-mode').setAttribute('aria-pressed', String(on));
+  if (save) { try { localStorage.setItem(PIXEL_KEY, on ? '1' : '0'); } catch { /* 保存できなくても動く */ } }
+}
+$('pixel-mode').addEventListener('click', () => setPixelMode(!viewer.pixel));
+try { if (localStorage.getItem(PIXEL_KEY) === '1') setPixelMode(true, false); } catch { /* 読めなければ切 */ }
+// カーソルの位置と色（色は前の面に出している絵。RGBAImage を持っているときだけ）
+function frontImage(): RGBAImage | null {
+  if (!source) return null;
+  const ws = shell.current;
+  if (ws === 'layers' || ws === 'cutout' || ws === 'parts') {
+    const cp = compares.get(ws);
+    if (cp) return cp.beforeImage;
+    return (ws === 'layers' ? originalBase() : ws === 'parts' ? source : (preCutout ?? source)).image;
+  }
+  return (ws === 'restore' ? originalBase() : source).image;
+}
+bindCursorInfo(viewer, $('cursor-info'), $('viewport'), frontImage);
 bindRadio('bg-mode', (v) => { settings.bg = v; viewer.setBackground(v); saveSettings(); });
 
 // PSD 書き出しの設定（プレビューには影響しないので再ベクター化はしない）。
@@ -1128,6 +1149,8 @@ const VIEW_ICONS = {
   layers: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
   cutout: ['i-split', 'i-image', 'i-sparkle', 'i-layers'],
 } as const;
+/** VIEW_LABELS / VIEW_ICONS の並び（並べる = side は別に持つ）。 */
+const VIEW_ORDER: readonly ViewMode[] = ['compare', 'original', 'vector', 'outlines'];
 function syncViewer(keepView: boolean) {
   if (!source) return;
   const restoreWs = shell.current === 'restore';
@@ -1142,7 +1165,9 @@ function syncViewer(keepView: boolean) {
   const icons = VIEW_ICONS[kind];
   // 比較のワークスペースは作業前の絵だけ（切替は隠す）。比較が出ているあいだだけ 比較 / 前 / 後（4 つ目は隠す）。
   $('view-mode').parentElement!.hidden = cmpWs && !cp;
-  $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b, i) => {
+  $('view-mode').querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+    const i = VIEW_ORDER.indexOf(b.dataset.value as ViewMode);
+    if (i < 0) return; // 並べる（side）は文言・アイコン・キー（5）が固定。比較と同じ条件で出る
     b.querySelector('use')?.setAttribute('href', `#${icons[i]}`);
     b.querySelector('span')!.textContent = labels[i];
     b.dataset.tip = `${labels[i]} (${i + 1})`;
@@ -1150,7 +1175,7 @@ function syncViewer(keepView: boolean) {
   });
   if (cmpWs) {
     const cur = $('view-mode').querySelector<HTMLButtonElement>('[aria-checked="true"]')?.dataset.value;
-    if (!cp || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); }
+    if ((!cp && cur !== 'side') || cur === 'outlines') { setRadio('view-mode', 'compare'); viewer.setMode('compare'); } // 並べる（side）は比較の仲間: 戻さない
     const base = layersWs ? originalBase() : partsWs ? source : (preCutout ?? source);
     viewer.setOriginal(cp ? cp.before : base.url, cp ? cp.w : base.image.width, cp ? cp.h : base.image.height, keepView);
     $('tag-left').textContent = cp ? cp.tagLeft : layersWs ? '加工前' : '元画像';
@@ -1835,10 +1860,13 @@ window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicker(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
-  if (typing || mod || e.altKey || !source) return;
-  const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines'];
-  if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '4' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
-  if (e.key >= '1' && e.key <= '4') {
+  if (typing || mod || e.altKey || !source || document.querySelector('dialog[open]')) return; // 入力中・dialog が開いている間は 1 文字のキーを効かせない
+  const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines', 'side']; // キー 1〜4 と 5（並べる）
+  if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '5' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
+  if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
+    if ($('app').dataset.ws === 'batch') return; // 一括は画面が別（表示部は隠れている）
+    $('pixel-mode').click();
+  } else if (e.key >= '1' && e.key <= '5') {
     const m = modes[Number(e.key) - 1];
     setRadio('view-mode', m);
     viewer.setMode(m);
