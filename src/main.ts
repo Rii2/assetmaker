@@ -9,7 +9,8 @@ import { toDXF, toEPS, toOutlineSVG, toPDF, toSVG } from './export/vector.ts';
 import { createLayersUI } from './layers-ui.ts';
 import { createLayersPanel } from './layers/panel.ts';
 import { createColorPanel } from './color/panel.ts';
-import { colorFingerprint, colorOptsOf, currentColors, normalizeColorSettings, type ColorSettings } from './color/ui-model.ts';
+import { colorFingerprint, colorOptsOf, currentColors, normalizeColorSettings, rgbOfHex, type ColorSettings } from './color/ui-model.ts';
+import { createPaletteLibrary } from './color/library.ts';
 import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
 import { createRestoreUI } from './restore/restore-ui.ts';
@@ -17,13 +18,19 @@ import type { RestoreResult } from './restore/types.ts';
 import type { CompareView, StageApi, StageResult } from './shell/stage.ts';
 import type { CurrentSettings } from './batch/types.ts';
 import { lineOptionsFor } from './cutout/state.ts';
+import { createSettingsLibrary } from './presets/library.ts';
+import {
+  PRESET_KEYS, cutoutPresetOf, sanitizeCutoutPreset, sanitizeRestorePreset, sanitizeVectorPreset, summarizeCutout, summarizeRestore, summarizeVector,
+  type CutoutPresetValue, type RestorePresetValue, type VectorPresetValue,
+} from './presets/places.ts';
+import { createPresetUI } from './presets/ui.ts';
 import { createSvgRunner } from './shell/svg-runner.ts';
 import { createShell, type WorkspaceId } from './shell/workspaces.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
 import { countNodes } from './core/optimize.ts';
-import { createSeq, optionsKey } from './vecopt/model.ts';
+import { createSeq, optionsKey, type VecoptSettings } from './vecopt/model.ts';
 import { createVecoptPanel, type VecoptView } from './vecopt/panel.ts';
 import { createOptimizeRunner } from './vecopt/runner.ts';
 import type { OptimizeDiff, OptimizeReport } from './vecopt/types.ts';
@@ -621,7 +628,9 @@ function applyVectorView() {
 // （既存の change が settings.gapFiller を変えてから動くよう、1 拍置く）
 $('opt-gap').addEventListener('change', () => setTimeout(() => { if (optSettings.on) { scheduleOpt(0); renderStats(); } }, 0));
 // 「リセット」: 最適化の設定も既定（オフ・標準）に戻す。区画の開閉は変えない。
+let resetPrev: ReturnType<typeof vectorSnapshot> | null = null; // 「リセット」の直前の設定（「元に戻す」用。設定本体のリセットの前に取る）
 $('btn-reset').addEventListener('click', () => {
+  resetPrev = vectorSnapshot();
   optSettings = vecopt.resetSettings();
   optError = null;
   dropOptState(false);
@@ -649,6 +658,115 @@ const cutoutPanel = createCutoutPanel({
 shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
 cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
+
+// ==== [P8] 名前付きプリセット（02 復元・03 切り抜き・04 ベクター） ====
+// 入れ物は presets/library.ts・中身と丸めは presets/places.ts・吹き出しは presets/ui.ts。ここは「今の設定を取る／当てる」の口だけ。
+const paletteLib = createPaletteLibrary(localStorage);
+/** 04 の設定のうち「リセット」が戻す範囲（format・rasterScale・bg・psd 以外）と、最適化の設定。 */
+function vectorSnapshot() {
+  return { settings: structuredClone(settings), opt: structuredClone(optSettings) };
+}
+/** 04 の最適化の設定を当てる（区画の開閉は変えない）。パネルの「変えた」と同じ後始末。 */
+function applyOptSettings(next: Pick<VecoptSettings, 'on' | 'preset' | 'opts'>) {
+  vecopt.apply({ ...vecopt.settings(), on: next.on, preset: next.preset, opts: { ...next.opts } });
+  optSettings = vecopt.settings();
+  optError = null;
+  if (!optSettings.on) dropOptState(false);
+  else scheduleOpt(150);
+  syncVecopt();
+  applyVectorView();
+  renderStats();
+  updateExportUi();
+}
+function vectorRestore(snap: ReturnType<typeof vectorSnapshot>): boolean {
+  const s = structuredClone(snap.settings);
+  settings.opts = s.opts;
+  settings.method = s.method;
+  settings.gapFiller = s.gapFiller;
+  settings.preset = s.preset;
+  if (s.paletteName) settings.paletteName = s.paletteName; else delete settings.paletteName;
+  applyOptSettings(snap.opt);
+  syncControls();
+  saveSettings();
+  run();
+  return true;
+}
+function vectorCapture(): VectorPresetValue {
+  const c = normalizeColorSettings(settings.opts, settings.paletteName);
+  const co = colorOptsOf(c);
+  const o = optSettings;
+  return sanitizeVectorPreset({
+    opts: { ...settings.opts, colors: co.colors, quantizer: co.quantizer, protect: co.protect },
+    method: settings.method,
+    gapFiller: settings.gapFiller,
+    preset: settings.preset,
+    palette: c.fixedPalette ? c.paletteName : undefined,
+    optimize: { on: o.on, preset: o.preset, opts: o.opts },
+  })!;
+}
+function vectorApply(v: VectorPresetValue): boolean {
+  const o: VectorizeOptions = { ...DEFAULT_OPTIONS, ...v.opts };
+  // 固定パレットは名前で持つ。保存したパレットが在れば当て直し、無ければ固定を外す
+  let paletteName: string | undefined;
+  if (v.palette) {
+    const p = paletteLib.list().find((x) => x.name === v.palette);
+    const cols = p?.colors.map((h) => rgbOfHex(h)) ?? [];
+    if (p && cols.length >= 2 && cols.every((c) => c !== null)) {
+      o.fixedPalette = cols as NonNullable<(typeof cols)[number]>[];
+      paletteName = p.name;
+    }
+  }
+  settings.opts = o;
+  settings.method = v.method;
+  settings.gapFiller = v.gapFiller;
+  settings.preset = v.preset;
+  writeColorSettings(settings, normalizeColorSettings(o, paletteName));
+  applyOptSettings(v.optimize);
+  syncControls();
+  saveSettings();
+  run();
+  return true;
+}
+const presetUI = createPresetUI({
+  button: $<HTMLButtonElement>('btn-presets'),
+  current: () => {
+    const ws = $('app').dataset.ws;
+    return ws === 'restore' || ws === 'cutout' || ws === 'vector' ? ws : null;
+  },
+  places: {
+    restore: {
+      id: 'restore',
+      lib: createSettingsLibrary<RestorePresetValue>({ key: PRESET_KEYS.restore, sanitize: sanitizeRestorePreset }),
+      capture: () => sanitizeRestorePreset(restoreUI.settings())!,
+      apply: (v) => restoreUI.apply(v),
+      snapshot: () => restoreUI.settings(),
+      restoreSnapshot: (s) => restoreUI.apply(s as ReturnType<typeof restoreUI.settings>),
+      summarize: summarizeRestore,
+    },
+    cutout: {
+      id: 'cutout',
+      lib: createSettingsLibrary<CutoutPresetValue>({ key: PRESET_KEYS.cutout, sanitize: sanitizeCutoutPreset }),
+      capture: () => { const c = cutoutPanel.settings(); return cutoutPresetOf({ ...c.settings, method: c.method }); },
+      apply: (v) => cutoutPanel.apply(v),
+      snapshot: () => cutoutPresetOf(cutoutPanel.settings().settings),
+      restoreSnapshot: (s) => cutoutPanel.apply(s as CutoutPresetValue),
+      summarize: summarizeCutout,
+    },
+    vector: {
+      id: 'vector',
+      lib: createSettingsLibrary<VectorPresetValue>({ key: PRESET_KEYS.vector, sanitize: sanitizeVectorPreset }),
+      capture: vectorCapture,
+      apply: vectorApply,
+      snapshot: vectorSnapshot,
+      restoreSnapshot: (s) => vectorRestore(s as ReturnType<typeof vectorSnapshot>),
+      summarize: summarizeVector,
+    },
+  },
+  toast: (m, kind, ms, action) => toast(m, kind, ms, action),
+  save: (blob, name) => save(blob, name),
+});
+shell.onChange(() => presetUI.sync());
+// ==== [P8] 名前付きプリセット ここまで ====
 
 // ==== [P6] パーツ ====
 // #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
@@ -712,14 +830,42 @@ syncBatch();
 // ==== [P7] 一括 ここまで ====
 
 let toastTimer = 0;
-function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.className = `toast${kind === 'error' ? ' error' : ''}`;
-  t.hidden = false;
+let toastMs = 3200;
+function armToast(ms: number) {
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.hidden = true), ms);
+  toastTimer = window.setTimeout(() => ($('toast').hidden = true), ms);
 }
+/** action = 知らせの中のボタン（「元に戻す」など）。押すと知らせを閉じて run する。キーボードで届く。ボタンに触れている間は消えない。 */
+function toast(msg: string, kind: 'info' | 'error' = 'info', ms = 3200, action?: { label: string; run(): void }) {
+  const t = $('toast');
+  t.className = `toast${kind === 'error' ? ' error' : ''}${action ? ' has-action' : ''}`;
+  if (action) {
+    const text = document.createElement('span');
+    text.className = 'toast-text';
+    text.textContent = msg;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-action';
+    b.textContent = action.label;
+    b.addEventListener('click', () => {
+      clearTimeout(toastTimer);
+      t.hidden = true;
+      t.replaceChildren();
+      action.run();
+    });
+    t.replaceChildren(text, b);
+  } else {
+    t.textContent = msg;
+  }
+  t.hidden = false;
+  toastMs = ms;
+  armToast(ms);
+}
+// 「元に戻す」に触れている・focus している間は消さない（離れたら少し置いて消す）
+$('toast').addEventListener('pointerenter', () => clearTimeout(toastTimer));
+$('toast').addEventListener('focusin', () => clearTimeout(toastTimer));
+$('toast').addEventListener('pointerleave', () => { if (!$('toast').hidden && !$('toast').contains(document.activeElement)) armToast(Math.min(toastMs, 2500)); });
+$('toast').addEventListener('focusout', () => { if (!$('toast').hidden) armToast(Math.min(toastMs, 2500)); });
 
 function showProgress(text: string, fraction: number) {
   progressEl.hidden = false;
@@ -905,13 +1051,15 @@ speckleIn.addEventListener('input', () => { settings.opts.speckle = Number(speck
 smoothIn.addEventListener('input', () => { settings.opts.smoothness = Number(smoothIn.value); changed(); });
 cornerIn.addEventListener('input', () => { settings.opts.cornerAngle = Number(cornerIn.value); changed(); });
 $('btn-reset').addEventListener('click', () => {
+  const prev = resetPrev ?? vectorSnapshot();
+  resetPrev = null;
   const keep = { format: settings.format, rasterScale: settings.rasterScale, bg: settings.bg, psd: settings.psd };
   Object.assign(settings, structuredClone(DEFAULT_SETTINGS), keep);
   delete settings.paletteName;
   syncControls();
   saveSettings();
   run();
-  toast('設定を初期値に戻しました');
+  toast('設定を初期値に戻しました', 'info', 6000, { label: '元に戻す', run: () => vectorRestore(prev) });
 });
 
 bindRadio('theme', (v) => applyTheme(v as Theme));

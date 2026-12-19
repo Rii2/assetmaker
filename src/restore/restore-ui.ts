@@ -26,6 +26,8 @@ export interface RestoreUI {
   originalChanged(): void;
   /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。 */
   settings(): { params: RestoreParams; finish: FinishParams };
+  /** 設定を外から当てる（名前付きプリセット・元に戻す）。手で同じ値にしたのと同じ（実行はしない・結果が在れば仕上げだけ掛け直す）。実行中は当てずに false。 */
+  apply(v: { params: RestoreParams; finish: FinishParams }): boolean;
   setActive(active: boolean): void;
   applied(): RestoreResult | null;
   /** 左欄「履歴」から。on=true で適用（パネルの「この結果を使う」と同じ）、false で元に戻す。変わらなければ false。 */
@@ -829,6 +831,16 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
 
   return {
     settings: () => ({ params: { ...params }, finish: { ...fin } }),
+    apply(v) {
+      if (running || disposed) return false;
+      const finishWas = { ...fin };
+      params = { ...v.params };
+      Object.assign(fin, v.finish);
+      forcedBrowser = false;
+      render();
+      if (finishChanged(finishWas, fin)) scheduleFinish();
+      return true;
+    },
     originalChanged() {
       abort();
       serial++;

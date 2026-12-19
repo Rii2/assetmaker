@@ -20,6 +20,7 @@ import {
   type BrushStroke, type CutoutMethod, type LineSource, type Mask,
 } from './types.ts';
 import type { CutoutReply, CutoutRequest, RawImage } from './cutout-worker.ts';
+import type { CutoutPresetValue } from '../presets/places.ts';
 
 // =============================================================================================
 // 03 切り抜き（#cutout-panel の中身）。仕様: docs/assetmaker/p345-ui-spec.md §1
@@ -42,6 +43,8 @@ export interface CutoutHost {
 export interface CutoutPanel {
   /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。method = 今使っている方法。 */
   settings(): { settings: CutoutSettings; method: CutoutMethod };
+  /** 設定を外から当てる（名前付きプリセット・元に戻す）。手で同じ値にしたのと同じ（AI の実行はしない・色で抜く方法と線画は計算し直す）。AI の実行中は当てずに false。 */
+  apply(v: CutoutPresetValue): boolean;
   setActive(on: boolean): void;
   dispose(): void;
 }
@@ -963,6 +966,26 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
   render();
   return {
     settings: () => ({ settings: structuredClone(S), method }),
+    apply(v) {
+      if (disposed || aiBusy) return false;
+      const lineChanged = JSON.stringify(S.line) !== JSON.stringify(v.line);
+      const taskChanged = S.task !== v.task;
+      S.border = { ...v.border };
+      S.pick = { ...v.pick };
+      S.refine = { ...v.refine };
+      S.line = { ...v.line };
+      S.method = v.method;
+      dirtyKey = true;
+      if (lineChanged) { res.line = null; lineLatest = ++reqId; } // 古い設定の線画は捨てる（開き直したとき・切り替えたときに計算し直す）
+      if (resolveMethod()) onMethodChanged();
+      else if (method !== 'ai') scheduleBg(0);
+      else if (aiMask) runBg();
+      if (taskChanged) setTask(v.task);
+      else if (S.task === 'line') scheduleLine(0);
+      persist();
+      render();
+      return true;
+    },
     setActive(on) {
       if (on === active || disposed) return;
       active = on;
