@@ -1,0 +1,109 @@
+/* 10 アニメ ① 素体・② パーツと骨（ra-*）。色・角丸・影は style.css の変数だけ。 */
+.ra-root { display: flex; flex-direction: column; gap: 12px; padding: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.ra-root [hidden] { display: none !important; }
+.ra-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.ra-root .field + .field { margin-top: 0; }
+
+/* 吹き出しは左に揃える（右の列の部品だけ右寄せ）。欄の外へはみ出して横スクロールにしない */
+.inspector-scroll .ra-root [data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 220px; }
+.inspector-scroll .ra-root [data-tip]:hover::after, .inspector-scroll .ra-root [data-tip]:focus-visible::after { transform: none; }
+.inspector-scroll .ra-root .ra-ibtn[data-tip]::after, .inspector-scroll .ra-root .ra-tools [data-tip]:last-child::after { left: auto; right: 0; }
+
+/* 素体の札（3 列・高さ 76px） */
+.ra-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 4px 0 8px; }
+.ra-cards button { height: 76px; box-sizing: border-box; justify-content: center; padding: 6px 2px; gap: 4px; min-width: 0; }
+.ra-cards button:disabled { opacity: .55; cursor: not-allowed; }
+.ra-card-slot { display: flex; align-items: center; justify-content: center; height: 44px; width: 100%; }
+.ra-card-img { display: inline-flex; height: 44px; }
+.ra-card-img img { height: 44px; width: auto; max-width: 100%; object-fit: contain; }
+.ra-card-name { white-space: nowrap; font-size: 11px; }
+
+/* 自分の素体（1 行 32px・3 行まで） */
+.ra-users { max-height: 98px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-bottom: 8px; }
+.ra-urow { display: flex; align-items: center; gap: 6px; height: 32px; box-sizing: border-box; padding: 0 4px 0 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.ra-urow:last-child { border-bottom: 0; }
+.ra-urow:hover:not([aria-disabled="true"]) { background: var(--surface-2); }
+.ra-urow[aria-checked="true"] { background: var(--accent-soft); }
+.ra-urow[aria-checked="true"] .ra-uname { color: var(--accent-text); }
+.ra-urow[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.ra-urow:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.ra-uname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); }
+.ra-userbar { display: flex; }
+
+/* 絵を入れるボタン（縦・高さ 36px・間 8px） */
+.ra-imports { display: flex; flex-direction: column; gap: 8px; }
+.ra-imports .btn { width: 100%; }
+
+/* 取り込みの設定 */
+.ra-details { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.ra-details > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 10px 0; cursor: pointer; user-select: none; font-weight: 650; font-size: 13px; border-radius: 6px; }
+.ra-details > summary::-webkit-details-marker { display: none; }
+.ra-details > summary .chev { margin-left: auto; width: 16px; height: 16px; color: var(--muted); transition: transform .15s; }
+.ra-details:not([open]) > summary .chev { transform: rotate(-90deg); }
+.ra-details > summary:focus-visible { outline: none; box-shadow: var(--ring); }
+.ra-details-body { padding: 0 0 12px; display: flex; flex-direction: column; gap: 12px; }
+.ra-details-body .switch { margin-top: 0; }
+.ra-joints .label { margin-bottom: 6px; }
+.ra-joints .seg button { padding: 0 4px; font-size: 12px; min-width: 0; }
+
+.ra-sep { height: 0; }
+.ra-psdrow { display: flex; align-items: center; gap: 8px; }
+.ra-after { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+
+/* ② */
+.ra-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.ra-block { display: flex; flex-direction: column; gap: 6px; }
+.ra-subhead { display: flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 650; color: var(--text-2); }
+.ra-count { font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ra-list { overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.ra-row { display: flex; align-items: center; gap: 8px; height: 36px; box-sizing: border-box; padding: 0 4px 0 8px; border-bottom: 1px solid var(--border); min-width: 0; }
+.ra-list > :last-child, .ra-list > .ra-lwrap:last-child .ra-row:last-child { border-bottom: 0; }
+.ra-prow { cursor: pointer; }
+.ra-prow:hover { background: var(--surface-2); }
+.ra-prow[aria-selected="true"] { background: var(--accent-soft); }
+.ra-prow[aria-selected="true"] .ra-name { color: var(--accent-text); }
+.ra-prow:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.ra-g { flex: none; width: 14px; font-size: 10px; font-weight: 600; color: var(--muted); text-align: center; white-space: nowrap; }
+.ra-thumb { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.ra-thumb img { max-width: 28px; max-height: 28px; display: block; }
+.ra-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); }
+.ra-badge { flex: none; min-width: 18px; padding: 1px 5px; border-radius: 9px; box-sizing: border-box; text-align: center; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ra-ibtn { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); }
+.ra-ibtn svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.ra-ibtn[data-a="loose-del"] svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.ra-ibtn:hover { background: var(--surface-3); color: var(--text); }
+.ra-ibtn:focus-visible { outline: none; box-shadow: var(--ring); }
+.ra-empty { margin: 0; padding: 12px; font-size: 12px; color: var(--muted); }
+.ra-sel { flex: none; width: 132px; height: 28px; padding: 0 26px 0 8px; font-size: 12px; background-position: right 6px center; min-width: 0; }
+.ra-lwrap { border-bottom: 1px solid var(--border); }
+.ra-lwrap:last-child { border-bottom: 0; }
+.ra-lwrap .ra-row { border-bottom: 0; }
+.ra-custom { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px 8px 8px; }
+.ra-custom .ra-input { flex: 1 1 100px; }
+.ra-custom .ra-sel-bone { flex: 1 1 100px; width: auto; }
+.ra-input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; box-sizing: border-box; font: inherit; font-size: 13px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.ra-input:focus-visible, .ra-jfield input:focus-visible { outline: none; box-shadow: var(--ring); border-color: var(--accent); }
+
+.ra-joint { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ra-jname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); }
+.ra-jfield { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.ra-jfield input { width: 64px; height: 28px; padding: 0 6px; box-sizing: border-box; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.ra-saverow { display: flex; gap: 6px; }
+
+/* メニュー（body 直下に出す） */
+.ra-menu {
+  position: fixed; z-index: 60; box-sizing: border-box; max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-md);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.ra-mi { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; }
+.ra-mi:hover:not(:disabled), .ra-mi:focus-visible { background: var(--surface-2); outline: none; }
+.ra-mi:focus-visible { box-shadow: var(--ring); }
+.ra-mi:disabled { color: var(--muted); opacity: .6; cursor: not-allowed; }
+.ra-mi.is-danger { color: var(--danger); }
+.ra-mi-sep { height: 1px; margin: 4px 0; background: var(--border); }
+
+@media (max-width: 400px) {
+  .ra-sel { width: 112px; }
+  .ra-jfield input { width: 56px; }
+}

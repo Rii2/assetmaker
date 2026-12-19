@@ -1,0 +1,101 @@
+/* 10 アニメの中央（src/rig/stage.ts）。クラスは rg- で始める。色・角丸・影は style.css の変数だけ。 */
+.rg-root { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; color: var(--text); }
+.rg-root [hidden] { display: none !important; }
+.rg-view { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.rg-canvas { position: absolute; left: 0; top: 0; display: block; outline: none; touch-action: none; user-select: none; cursor: default; }
+.rg-canvas:focus-visible { box-shadow: inset var(--ring); }
+.rg-canvas.rg-space, .rg-canvas.rg-panning { cursor: grab; }
+.rg-canvas.rg-panning { cursor: grabbing; }
+.rg-canvas.rg-over-joint { cursor: pointer; }
+
+/* 左上の 1 行 */
+.rg-info {
+  position: absolute; left: 12px; top: 10px; max-width: calc(100% - 96px);
+  font-size: 12px; line-height: 1.4; color: var(--muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+
+/* 右上の下地の見本（丸 20 px） */
+.rg-bgs { position: absolute; right: 10px; top: 8px; display: flex; gap: 6px; }
+.rg-bg {
+  box-sizing: border-box; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--border-strong); cursor: pointer;
+  transition: box-shadow .12s, border-color .12s;
+}
+.rg-bg:hover { border-color: var(--muted); }
+.rg-bg[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3.5px var(--accent); }
+.rg-bg:focus-visible { box-shadow: var(--ring); }
+.rg-bg-checker {
+  background-color: #fff;
+  background-image:
+    linear-gradient(45deg, #d6d9e0 25%, transparent 25%, transparent 75%, #d6d9e0 75%),
+    linear-gradient(45deg, #d6d9e0 25%, transparent 25%, transparent 75%, #d6d9e0 75%);
+  background-size: 8px 8px; background-position: 0 0, 4px 4px;
+}
+.rg-bg-dark { background: #111214; }
+.rg-bg-light { background: #fff; }
+.rg-bg-green { background: #00b140; }
+/* 下地の見本は上端にあるので、吹き出しは下へ・右端に合わせる */
+.rg-bgs [data-tip]::after { bottom: auto; top: calc(100% + 6px); left: auto; right: -4px; transform: translate(0, -4px); }
+.rg-bgs [data-tip]:hover::after, .rg-bgs [data-tip]:focus-visible::after { transform: none; }
+
+/* 空のとき */
+.rg-empty {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  box-sizing: border-box; width: min(320px, calc(100% - 32px));
+  display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;
+}
+.rg-empty-title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rg-empty-text { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rg-empty-btns { display: flex; gap: 8px; margin-top: 8px; justify-content: center; }
+@media (max-width: 375px) { .rg-empty-btns { flex-direction: column; align-self: stretch; } .rg-empty-btns .btn { width: 100%; } }
+
+/* ドロップ */
+.rg-drop-hint {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: none;
+  padding: 5px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--accent); color: var(--accent-text);
+  font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: var(--shadow-md); pointer-events: none;
+}
+.rg-over .rg-view { outline: 2px dashed var(--accent); outline-offset: -6px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.rg-over .rg-drop-hint { display: block; }
+
+/* 下の帯（44 px） */
+.rg-band {
+  flex: none; box-sizing: border-box; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  background: var(--surface); border-top: 1px solid var(--border); min-width: 0; container-type: inline-size; container-name: rgband;
+}
+.rg-ibtn {
+  flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.rg-ibtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rg-ibtn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.rg-ibtn:focus-visible, .rg-pct:focus-visible, .rg-fit:focus-visible, .rg-speed:focus-visible { outline: none; box-shadow: var(--ring); }
+.rg-ibtn:disabled, .rg-locked { opacity: .45; cursor: not-allowed; }
+.rg-ibtn.on { background: var(--accent-soft); color: var(--accent-text); }
+.rg-scrub { flex: 1 1 auto; min-width: 120px; margin: 0; accent-color: var(--accent); }
+.rg-time { flex: none; width: 96px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); text-align: right; white-space: nowrap; }
+.rg-speed {
+  flex: none; box-sizing: border-box; height: 28px; width: 68px; padding: 0 4px; font-size: 12px; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--border-strong);
+}
+.rg-sep { flex: none; width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+.rg-zoom { flex: none; display: flex; align-items: center; gap: 2px; }
+.rg-pct, .rg-fit {
+  flex: none; height: 30px; padding: 0 6px; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.rg-pct { min-width: 50px; }
+.rg-pct:hover, .rg-fit:hover { background: var(--surface-2); color: var(--text); }
+/* 帯の幅（viewport が狭いとき + 帯そのものが狭いとき）: 拡大の 4 つ → 時刻の文の順に隠す */
+@media (max-width: 760px) { .rg-zoom, .rg-sep { display: none; } }
+@media (max-width: 375px) { .rg-time { display: none; } }
+@container rgband (max-width: 600px) { .rg-zoom, .rg-sep { display: none; } }
+@container rgband (max-width: 380px) { .rg-time { display: none; } }
+@container rgband (max-width: 300px) { .rg-speed { display: none; } }
+
+/* 760 px 以下: ステージが上・欄が下。ステージの高さ */
+@media (max-width: 760px) {
+  .app[data-ws="rig"] .workspace { height: min(56vh, 420px); min-height: 0; }
+}
