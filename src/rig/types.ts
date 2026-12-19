@@ -1,0 +1,420 @@
+/**
+ * Phase 9・10（キャラクターを動かす = 10 アニメ）の契約。正本は docs/assetmaker/p9-contract.md、考え方は rig-design.md。
+ * このファイルは主（設計）が持つ。担当は編集しない（直したい所は報告）。
+ *
+ * 座標: 画素・左上が原点・y は下向き。角度は度で、正の回転は画面で時計回り。
+ * 左右: 正面のテンプレートでは「画面で見た左／右」。横向きでは L = 奥・R = 手前（キャラクターは右を向く）。
+ */
+import type { RGBAImage } from '../core/types.ts';
+import type { PartKind } from '../parts/types.ts';
+
+// ---- 数 ----------------------------------------------------------------------------------
+
+export interface Vec2 { x: number; y: number }
+/** アフィン行列 [a, b, c, d, e, f]: x' = a·x + c·y + e・y' = b·x + d·y + f（Canvas の setTransform と同じ並び）。 */
+export type Mat = readonly [number, number, number, number, number, number];
+export interface Rect { x: number; y: number; w: number; h: number }
+
+/** 取り込むキャンバスの長辺の上限（画素）。これより大きい絵は取り込むときに縮める（元のファイルは変えない）。 */
+export const RIG_MAX_SIDE = 4096;
+/** 1 キャラクターのスロットの上限（標準 + 自由なパーツ）と、1 スロットのバリエーションの上限。 */
+export const RIG_MAX_SLOTS = 64;
+export const RIG_MAX_VARIANTS = 24;
+export const RIG_MAX_SKINS = 32;
+export const RIG_NAME_MAX = 40;
+
+// ---- 骨格の型（family）: 骨とスロットの決まり -----------------------------------------------
+
+export type RigFamily = 'humanoid';
+export type RigView = 'front' | 'side';
+
+/** 揺れ物のばね（髪・スカート・しっぽ）。k = 戻る強さ・c = 止まる強さ・inertia = 親の動きの受けやすさ・max = 振れ幅の上限（度）。 */
+export interface SwayDef { k: number; c: number; inertia: number; max: number }
+
+export interface BoneDef {
+  id: string;
+  /** 画面に出す名前（正面のとき）。 */
+  name: string;
+  parent: string | null;
+  /** 向きを決める相手の骨（この骨の関節 → 相手の関節が「骨の向き」）。無ければ親の向きを継ぐ。 */
+  aim?: string;
+  sway?: SwayDef;
+}
+
+export type SlotGroup = 'head' | 'face' | 'hair' | 'body' | 'arm' | 'leg' | 'other';
+export const SLOT_GROUP_TITLE: Record<SlotGroup, string> = { head: '頭', face: '顔', hair: '髪', body: '胴', arm: '腕', leg: '脚', other: 'その他' };
+
+export interface SlotDef {
+  id: string;
+  name: string;
+  /** 付く骨。 */
+  bone: string;
+  group: SlotGroup;
+  /** 重なり順（小さいほど奥）。正面の既定。テンプレートとキャラクターが上書きできる。 */
+  z: number;
+  /** 08 パーツの種類との対応（自動の割り当てに使う）。 */
+  kinds?: readonly PartKind[];
+  side?: 'L' | 'R';
+  /** 左右の対の相手。 */
+  pair?: string;
+  /** 利用者が足した自由なパーツ。 */
+  custom?: boolean;
+}
+
+export interface RigFamilyDef {
+  id: RigFamily;
+  bones: readonly BoneDef[];
+  slots: readonly SlotDef[];
+}
+
+/** 人型の骨（親が先に来る順）。 */
+export const HUMANOID_BONES: readonly BoneDef[] = [
+  { id: 'root', name: '足もと', parent: null },
+  { id: 'hip', name: '腰', parent: 'root', aim: 'chest' },
+  { id: 'chest', name: '胸', parent: 'hip', aim: 'neck' },
+  { id: 'neck', name: '首', parent: 'chest', aim: 'head' },
+  { id: 'head', name: '頭', parent: 'neck' },
+  { id: 'eyeL', name: '目（左）', parent: 'head' },
+  { id: 'eyeR', name: '目（右）', parent: 'head' },
+  { id: 'browL', name: '眉（左）', parent: 'head' },
+  { id: 'browR', name: '眉（右）', parent: 'head' },
+  { id: 'mouth', name: '口', parent: 'head' },
+  { id: 'hairBack', name: '後ろ髪', parent: 'head', sway: { k: 40, c: 4, inertia: 1.0, max: 26 } },
+  { id: 'hairSideL', name: '横髪（左）', parent: 'head', sway: { k: 55, c: 4.5, inertia: 0.9, max: 22 } },
+  { id: 'hairSideR', name: '横髪（右）', parent: 'head', sway: { k: 55, c: 4.5, inertia: 0.9, max: 22 } },
+  { id: 'hairFront', name: '前髪', parent: 'head', sway: { k: 75, c: 5.5, inertia: 0.6, max: 14 } },
+  { id: 'armUpperL', name: '上腕（左）', parent: 'chest', aim: 'armLowerL' },
+  { id: 'armLowerL', name: '前腕（左）', parent: 'armUpperL', aim: 'handL' },
+  { id: 'handL', name: '手（左）', parent: 'armLowerL' },
+  { id: 'armUpperR', name: '上腕（右）', parent: 'chest', aim: 'armLowerR' },
+  { id: 'armLowerR', name: '前腕（右）', parent: 'armUpperR', aim: 'handR' },
+  { id: 'handR', name: '手（右）', parent: 'armLowerR' },
+  { id: 'legUpperL', name: '太もも（左）', parent: 'hip', aim: 'legLowerL' },
+  { id: 'legLowerL', name: 'すね（左）', parent: 'legUpperL', aim: 'footL' },
+  { id: 'footL', name: '足（左）', parent: 'legLowerL' },
+  { id: 'legUpperR', name: '太もも（右）', parent: 'hip', aim: 'legLowerR' },
+  { id: 'legLowerR', name: 'すね（右）', parent: 'legUpperR', aim: 'footR' },
+  { id: 'footR', name: '足（右）', parent: 'legLowerR' },
+  { id: 'skirt', name: 'スカート', parent: 'hip', sway: { k: 60, c: 4.5, inertia: 0.5, max: 12 } },
+  { id: 'tail', name: 'しっぽ', parent: 'hip', sway: { k: 30, c: 3, inertia: 1.2, max: 30 } },
+  { id: 'cape', name: 'マント', parent: 'chest', sway: { k: 35, c: 3.5, inertia: 1.0, max: 18 } },
+];
+
+/** 人型のスロット（奥 → 手前の順。z は並びの番号 × 10）。 */
+const S = (id: string, name: string, bone: string, group: SlotGroup, extra: Partial<SlotDef> = {}): Omit<SlotDef, 'z'> => ({ id, name, bone, group, ...extra });
+const HUMANOID_SLOT_ORDER: readonly Omit<SlotDef, 'z'>[] = [
+  S('hairBack', '後ろ髪', 'hairBack', 'hair'),
+  S('cape', 'マント', 'cape', 'other'),
+  S('tail', 'しっぽ', 'tail', 'other'),
+  S('legUpperL', '太もも（左）', 'legUpperL', 'leg', { kinds: ['leg'], side: 'L', pair: 'legUpperR' }),
+  S('legLowerL', 'すね（左）', 'legLowerL', 'leg', { side: 'L', pair: 'legLowerR' }),
+  S('footL', '足（左）', 'footL', 'leg', { side: 'L', pair: 'footR' }),
+  S('legUpperR', '太もも（右）', 'legUpperR', 'leg', { kinds: ['leg'], side: 'R', pair: 'legUpperL' }),
+  S('legLowerR', 'すね（右）', 'legLowerR', 'leg', { side: 'R', pair: 'legLowerL' }),
+  S('footR', '足（右）', 'footR', 'leg', { side: 'R', pair: 'footL' }),
+  S('neck', '首', 'neck', 'body'),
+  S('hips', '腰', 'hip', 'body'),
+  S('body', '胴体', 'chest', 'body', { kinds: ['body'] }),
+  S('skirt', 'スカート', 'skirt', 'body'),
+  S('bodyAcc', '体の飾り', 'chest', 'other', { kinds: ['accessory'] }),
+  S('armUpperL', '上腕（左）', 'armUpperL', 'arm', { kinds: ['arm'], side: 'L', pair: 'armUpperR' }),
+  S('armLowerL', '前腕（左）', 'armLowerL', 'arm', { side: 'L', pair: 'armLowerR' }),
+  S('handL', '手（左）', 'handL', 'arm', { side: 'L', pair: 'handR' }),
+  S('itemL', '持ち物（左）', 'handL', 'other', { side: 'L', pair: 'itemR' }),
+  S('armUpperR', '上腕（右）', 'armUpperR', 'arm', { kinds: ['arm'], side: 'R', pair: 'armUpperL' }),
+  S('armLowerR', '前腕（右）', 'armLowerR', 'arm', { side: 'R', pair: 'armLowerL' }),
+  S('handR', '手（右）', 'handR', 'arm', { side: 'R', pair: 'handL' }),
+  S('itemR', '持ち物（右）', 'handR', 'other', { side: 'R', pair: 'itemL' }),
+  S('earL', '耳（左）', 'head', 'head', { kinds: ['ear'], side: 'L', pair: 'earR' }),
+  S('earR', '耳（右）', 'head', 'head', { kinds: ['ear'], side: 'R', pair: 'earL' }),
+  S('head', '頭', 'head', 'head', { kinds: ['head'] }),
+  S('face', '顔', 'head', 'face', { kinds: ['face'] }),
+  S('mouth', '口', 'mouth', 'face', { kinds: ['mouth'] }),
+  S('nose', '鼻', 'head', 'face'),
+  S('eyeL', '目（左）', 'eyeL', 'face', { kinds: ['eye'], side: 'L', pair: 'eyeR' }),
+  S('eyeR', '目（右）', 'eyeR', 'face', { kinds: ['eye'], side: 'R', pair: 'eyeL' }),
+  S('browL', '眉（左）', 'browL', 'face', { side: 'L', pair: 'browR' }),
+  S('browR', '眉（右）', 'browR', 'face', { side: 'R', pair: 'browL' }),
+  S('hairSideL', '横髪（左）', 'hairSideL', 'hair', { side: 'L', pair: 'hairSideR' }),
+  S('hairSideR', '横髪（右）', 'hairSideR', 'hair', { side: 'R', pair: 'hairSideL' }),
+  S('hairFront', '前髪', 'hairFront', 'hair', { kinds: ['hair'] }),
+  S('headAcc', '頭の飾り', 'head', 'other'),
+];
+export const HUMANOID_SLOTS: readonly SlotDef[] = HUMANOID_SLOT_ORDER.map((s, i) => ({ ...s, z: (i + 1) * 10 }));
+export const HUMANOID: RigFamilyDef = { id: 'humanoid', bones: HUMANOID_BONES, slots: HUMANOID_SLOTS };
+
+// ---- テンプレート（素体）--------------------------------------------------------------------
+
+/**
+ * 素体テンプレート。骨とスロットは family が決め、テンプレートは「関節の位置」と向きだけを持つ。
+ * 同じ family のテンプレートどうしは、アニメーションをそのまま共有できる。
+ */
+export interface RigTemplate {
+  version: 1;
+  /** 組み込み: 'front-standard'・'front-sd'・'side-standard'。自分の物は 'user-…'。 */
+  id: string;
+  name: string;
+  family: RigFamily;
+  view: RigView;
+  width: number;
+  height: number;
+  /** 全部の骨の関節（基準の姿勢）。 */
+  joints: Record<string, Vec2>;
+  /** このテンプレートだけの重なり順（横向きは奥の手足を胴の後ろへ）。 */
+  z?: Record<string, number>;
+  /** このテンプレートだけの呼び名（横向きは「腕（手前）」「腕（奥）」）。 */
+  slotNames?: Record<string, string>;
+  builtin: boolean;
+}
+
+// ---- キャラクター ---------------------------------------------------------------------------
+
+/** スロットに入る 1 枚の絵（バリエーション）。書き換えない（変えるときは新しい物を作る。履歴が同じ画像を共有する）。 */
+export interface Attachment {
+  readonly id: string;
+  /** バリエーションの名前（「基本」「笑顔」「閉じ目」…）。 */
+  readonly name: string;
+  /** 切り詰めた絵。 */
+  readonly image: RGBAImage;
+  /** 基準の姿勢でのキャンバス上の左上。 */
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface SlotContent {
+  readonly variants: readonly Attachment[];
+  /** 出しているバリエーションの番号。-1 = 出さない。 */
+  readonly active: number;
+}
+
+/** 着せ替えの組。pick に無いスロットは変えない。null = そのスロットを出さない。 */
+export interface Skin {
+  readonly id: string;
+  readonly name: string;
+  readonly pick: Readonly<Record<string, string | null>>;
+}
+
+/** キャラクター。書き換えない（編集は src/rig/character.ts の関数が新しい物を返す）。 */
+export interface RigCharacter {
+  readonly version: 1;
+  readonly name: string;
+  readonly family: RigFamily;
+  readonly templateId: string;
+  readonly view: RigView;
+  readonly width: number;
+  readonly height: number;
+  /** 全部の骨の関節（このキャラクターの絵に合わせた位置）。 */
+  readonly joints: Readonly<Record<string, Vec2>>;
+  /** 絵が入っているスロットだけ。 */
+  readonly slots: Readonly<Record<string, SlotContent>>;
+  /** 利用者が足した自由なパーツ（標準の骨のどれかに付く）。 */
+  readonly customSlots: readonly SlotDef[];
+  /** 上書きした重なり順。 */
+  readonly z: Readonly<Record<string, number>>;
+  readonly skins: readonly Skin[];
+  /** まだどのスロットにも入れていない絵（取り込んだときの名前のまま）。 */
+  readonly loose: readonly Attachment[];
+  /** アニメーションのとき、骨の向きをテンプレートの姿勢へ寄せる強さ（0 = 描いた姿勢のまま・1 = テンプレートどおり）。 */
+  readonly poseMatch: number;
+  /** 次に振る絵の id の番号（'a1'・'a2'…。消しても戻さない）。 */
+  readonly nextId: number;
+}
+
+/** バリエーションの名前から読む印。アニメーションと自動の動きが使う。 */
+export type VariantTag = 'closed' | 'open';
+export const VARIANT_TAG_WORDS: Record<VariantTag, readonly string[]> = {
+  closed: ['閉じ', 'とじ', 'closed', 'close', 'blink'],
+  open: ['開き', '開け', 'あ', 'open'],
+};
+
+// ---- 取り込みの元（08 のパーツ・レイヤー分けの PSD に共通の形）-------------------------------
+
+export interface RigSourceLayer {
+  name: string;
+  /** 入っているグループの名前（外 → 内）。 */
+  path: string[];
+  /** 切り詰めた絵。 */
+  image: RGBAImage;
+  x: number;
+  y: number;
+  hidden: boolean;
+  /** 08 から来たときの種類。 */
+  kind?: PartKind;
+}
+/** layers は上（手前）から順。 */
+export interface RigSource {
+  name: string;
+  width: number;
+  height: number;
+  layers: RigSourceLayer[];
+  /** 取り込むときに縮めた倍率（縮めていなければ 1）。 */
+  scale: number;
+  /** 読み飛ばした物（空のレイヤー・ガイド・調整レイヤーなど）の数。 */
+  skipped: number;
+}
+
+export interface BuildOptions {
+  /** 腕・脚が 1 枚のとき、ひじ・ひざで 2 枚に分ける。 */
+  splitLimbs: boolean;
+  /** 重なりで隠れていた所を、周りの色を広げて埋める（08 から来たときの既定 = true・PSD の既定 = false）。 */
+  fillHidden: boolean;
+  /** 関節を絵の形から合わせる（false = テンプレートの位置を全体の大きさに合わせるだけ）。 */
+  fitJoints: boolean;
+}
+
+// ---- アニメーション ---------------------------------------------------------------------------
+
+export type Ease = 'linear' | 'in' | 'out' | 'inOut' | 'step';
+/** t = 秒・v = 値・ease = 次のキーまでの変わり方（既定 inOut）。 */
+export interface Key { t: number; v: number; ease?: Ease }
+/** rot = 度（基準の姿勢から）・tx / ty = 体の大きさ（腰 → 首の長さ）の比・sx / sy = 倍率（基準 1）。 */
+export type BoneProp = 'rot' | 'tx' | 'ty' | 'sx' | 'sy';
+export interface BoneTrack { bone: string; prop: BoneProp; keys: Key[] }
+/** alpha = 0〜1・tag = その時刻から出すバリエーションの印（無ければ今のまま）。 */
+export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[] }
+
+export interface RigAnimation {
+  version: 1;
+  id: string;
+  name: string;
+  family: RigFamily;
+  /** 使える向き。 */
+  views: readonly RigView[];
+  /** 長さ（秒）。 */
+  duration: number;
+  loop: boolean;
+  tracks: BoneTrack[];
+  slotTracks?: SlotTrack[];
+  builtin: boolean;
+}
+
+export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
+export const REST_BONE: Readonly<BonePose> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
+export interface SlotPose { alpha?: number; tag?: VariantTag | null }
+/** 1 コマの姿勢。無い骨は基準のまま。 */
+export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose> }
+
+/** 自動の動きの強さ（0 = 切・1 = 標準・2 まで）。 */
+export interface AutoMotion { breath: number; blink: number; sway: number }
+export const AUTO_DEFAULT: Readonly<AutoMotion> = { breath: 1, blink: 1, sway: 1 };
+
+/** 描く 1 枚。m は「基準の姿勢のキャンバス座標 → 動かした後のキャンバス座標」。 */
+export interface DrawItem { slot: string; attachment: Attachment; m: Mat; alpha: number }
+export interface SolvedPose {
+  /** 骨ごとの m（上と同じ意味）。 */
+  bones: Record<string, Mat>;
+  /** 奥 → 手前の順。 */
+  items: DrawItem[];
+}
+
+// ---- 書き出し --------------------------------------------------------------------------------
+
+export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'package' | 'psd' | 'template-psd';
+export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
+export interface RigExportJob {
+  kind: RigExportKind;
+  /** sheet・frames・gif・apng で書き出すアニメーション。 */
+  animIds: string[];
+  /** 空 = 今の見た目だけ。入っていればスキンごとに書き出す。 */
+  skinIds: string[];
+  fps: number;
+  /** 0.25〜2。 */
+  scale: number;
+  /** コマの周りの余白（画素）。 */
+  padding: number;
+  /** null = 透明。 */
+  background: [number, number, number] | null;
+  flipX: boolean;
+  auto: AutoMotion;
+  /** sheet: アニメーションごとに 1 枚／全部を 1 枚に。 */
+  sheetLayout: 'per-anim' | 'all-in-one';
+  /** sheet の 1 辺の上限（画素）。 */
+  maxSheet: number;
+}
+export const RIG_EXPORT_DEFAULT: Readonly<RigExportJob> = {
+  kind: 'sheet', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false,
+  auto: AUTO_DEFAULT, sheetLayout: 'per-anim', maxSheet: 4096,
+};
+export interface RigExportFile { name: string; data: Uint8Array }
+/** 書き出す前に出す見積もり。 */
+export interface RigExportMeasure { frames: number; cellW: number; cellH: number; sheets: { name: string; w: number; h: number }[]; files: number; tooBig: boolean }
+/** PNG の読み書き（ブラウザは OffscreenCanvas・試験は sharp を渡す）。 */
+export interface PngCodec { encode(img: RGBAImage): Promise<Uint8Array>; decode(bytes: Uint8Array): Promise<RGBAImage> }
+
+// ---- 画面の状態（store）----------------------------------------------------------------------
+
+export type RigStageBg = 'checker' | 'dark' | 'light' | 'green';
+export interface RigViewState {
+  /** 開いている段（1 素体・2 パーツと骨・3 動きと着せ替え・4 書き出し）。 */
+  step: 1 | 2 | 3 | 4;
+  /** 再生するアニメーション。null = 基準の姿勢（骨を直すときはこれ）。 */
+  animId: string | null;
+  playing: boolean;
+  /** 0.25〜2。 */
+  speed: number;
+  auto: AutoMotion;
+  showBones: boolean;
+  selectedSlot: string | null;
+  selectedBone: string | null;
+  bg: RigStageBg;
+}
+export const RIG_VIEW_DEFAULT: Readonly<RigViewState> = {
+  step: 1, animId: null, playing: true, speed: 1, auto: AUTO_DEFAULT, showBones: false, selectedSlot: null, selectedBone: null, bg: 'checker',
+};
+export type RigStoreEvent = 'character' | 'view' | 'template';
+
+/** 画面の状態の置き場（DOM を触らない。Node で試験できる）。実装は src/rig/store.ts。 */
+export interface RigStore {
+  readonly character: RigCharacter | null;
+  readonly template: RigTemplate;
+  readonly view: RigViewState;
+  /** 組み込み + 自分のテンプレート。 */
+  readonly templates: readonly RigTemplate[];
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  /** 次に元へ戻す手の名前（無ければ null）。 */
+  readonly undoLabel: string | null;
+  /** キャラクターを置き換える（取り込み・開く）。履歴は空にする。 */
+  load(character: RigCharacter | null): void;
+  /** 編集を 1 手として積む。 */
+  commit(next: RigCharacter, label: string): void;
+  /** 積まずに差し替える（関節をドラッグしている間）。離したら commit する。 */
+  preview(next: RigCharacter): void;
+  undo(): void;
+  redo(): void;
+  setView(patch: Partial<RigViewState>): void;
+  /** テンプレートを選ぶ（キャラクターが居ないとき用。居るときはキャラクターの templateId が勝つ）。 */
+  setTemplate(id: string): void;
+  addTemplate(t: RigTemplate): void;
+  removeTemplate(id: string): void;
+  subscribe(cb: (what: RigStoreEvent) => void): () => void;
+}
+
+// ---- worker とのやりとり ----------------------------------------------------------------------
+
+export type RigRequest =
+  | { id: number; type: 'psd'; bytes: Uint8Array; name: string }
+  | { id: number; type: 'build'; source: RigSource; template: RigTemplate; options: BuildOptions }
+  | { id: number; type: 'add-variants'; character: RigCharacter; template: RigTemplate; source: RigSource; label: string }
+  | { id: number; type: 'fit'; character: RigCharacter; template: RigTemplate }
+  | { id: number; type: 'split'; character: RigCharacter; template: RigTemplate }
+  | { id: number; type: 'fill'; character: RigCharacter; template: RigTemplate }
+  | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
+  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
+  | { id: number; type: 'unpack'; bytes: Uint8Array }
+  | { id: number; type: 'cancel'; target: number };
+
+export type RigReply =
+  | { id: number; type: 'progress'; done: number; total: number; label: string }
+  | { id: number; type: 'source'; source: RigSource }
+  | { id: number; type: 'character'; character: RigCharacter; notes: string[] }
+  | { id: number; type: 'measure'; measure: RigExportMeasure }
+  | { id: number; type: 'files'; files: RigExportFile[] }
+  | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null }
+  | { id: number; type: 'error'; code: RigErrorCode; message: string };
+
+export type RigErrorCode = 'cancelled' | 'bad_file' | 'too_large' | 'empty' | 'unsupported' | 'internal';
+export class RigError extends Error {
+  code: RigErrorCode;
+  constructor(code: RigErrorCode, message: string) { super(message); this.code = code; this.name = 'RigError'; }
+}
