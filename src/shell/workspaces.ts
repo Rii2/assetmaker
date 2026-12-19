@@ -3,6 +3,7 @@
 
 import './shell.css';
 import { createShortcuts } from './shortcuts.ts';
+import { fitStatusbar } from './statusbar-fit.ts';
 
 export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch';
 
@@ -301,6 +302,9 @@ export function createShell(): Shell {
     closeAbout();
     shortcuts.open(aboutBtn);
   });
+
+  const bar = document.querySelector<HTMLElement>('.statusbar');
+  if (bar) fitStatusbar(bar);
 
   render();
   renderLeft(false);

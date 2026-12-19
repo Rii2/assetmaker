@@ -39,6 +39,8 @@ export interface CutoutHost {
   apply(r: StageResult | null): Promise<void>;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 下の帯の仕事の札。AI の切り抜きが動いている間だけ {text}・終わったら（成功・失敗・中止・入力が変わった）null。 */
+  setJob?: (j: { text: string; ratio?: number } | null) => void;
 }
 export interface CutoutPanel {
   /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。method = 今使っている方法。 */
@@ -450,6 +452,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     aiCtl = ctl;
     aiBusy = true;
     aiError = '';
+    host.setJob?.({ text: '切り抜き' });
     render();
     try {
       const r = await createMatteFn({ baseUrl: aiBaseUrl() })(curInput.image, ctl.signal);
@@ -470,7 +473,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
         if (e instanceof CutoutError && e.code === 'ai_unavailable') void checkHealth();
       }
     } finally {
-      if (aiCtl === ctl) { aiCtl = null; aiBusy = false; }
+      if (aiCtl === ctl) { aiCtl = null; aiBusy = false; host.setJob?.(null); }
       if (my === epoch) render();
     }
   }
@@ -506,6 +509,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     epoch++;
     aiCtl?.abort();
     aiCtl = null;
+    if (aiBusy) host.setJob?.(null);
     aiBusy = false;
     aiMask = null;
     aiError = '';
@@ -836,7 +840,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     if (!r || !curInput) return;
     const my = epoch;
     used = { image: r.image, task: S.task };
-    await host.apply({ image: r.image, label: LABEL[S.task] });
+    await host.apply({ image: r.image, label: LABEL[S.task], detail: S.task === 'bg' ? CUTOUT_METHOD_META[method].title : '線画を取り出す' });
     if (my !== epoch) return;
     sawApplied = host.getApplied();
     render();
@@ -1020,6 +1024,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       clearTimeout(timer);
       clearTimeout(lineTimer);
       aiCtl?.abort();
+      if (aiBusy) host.setJob?.(null);
       document.removeEventListener('keydown', onEsc);
       window.removeEventListener('keydown', onUndoKey, true);
       if (toolOwned) host.viewer.setTool(null);

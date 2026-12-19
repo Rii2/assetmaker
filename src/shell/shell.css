@@ -52,6 +52,11 @@
 /* 帯が狭いときは、仕事が動いている間だけ数字の欄を譲る（札と数字を重ねない・字を切らない） */
 @media (max-width: 900px) { .statusbar:has(.jobs:not([hidden])) .stats { display: none; } }
 
+/* 足りないときの譲り方（statusbar-fit.ts が data-fit を付ける）: カーソル → 統計の .opt → 統計 */
+.statusbar[data-fit~="cur"] #cursor-info { display: none; }
+.statusbar[data-fit~="opt"] .stats .opt { display: none; }
+.statusbar[data-fit~="stats"] .stats { display: none; }
+
 /* ---- ⓘ の吹き出しの「ショートカット」 ---- */
 .about-pop .about-act {
   display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 0; border: 0; background: none;

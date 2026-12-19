@@ -53,6 +53,7 @@ export class Viewer {
   /** 道具のドラッグが始まった面（0 = 前・1 = 後）。 */
   private dragPane: 0 | 1 = 0;
   /** 最後に見たポインタ（クライアント座標）。離れたら null。 */
+  private pointerPaneNow: 0 | 1 = 1;
   private lastPtr: { x: number; y: number } | null = null;
   private hoverRaf = 0;
   private hoverKey = '';
@@ -193,10 +194,15 @@ export class Viewer {
     return this.z;
   }
 
-  /** 元画像の画素座標 → クライアント座標（絵の外でも値を返す）。並べる表示では後の面の座標。 */
-  imageToClient(x: number, y: number): { x: number; y: number } {
+  /** 道具のポインタがある面（0 前・1 後）。並べる表示以外は常に 1。筆の輪をその面に出すのに使う。 */
+  get pointerPane(): 0 | 1 {
+    return this.pointerPaneNow;
+  }
+
+  /** 元画像の画素座標 → クライアント座標（絵の外でも値を返す）。pane を省くと後の面（1）。並べる表示では面ごとに原点が違う。 */
+  imageToClient(x: number, y: number, pane: 0 | 1 = 1): { x: number; y: number } {
     const r = this.viewport.getBoundingClientRect();
-    const B = this.layoutNow().panes[1];
+    const B = this.layoutNow().panes[pane];
     return { x: r.left + B.x + this.tx + x * this.z, y: r.top + B.y + this.ty + y * this.z };
   }
 
@@ -413,7 +419,14 @@ export class Viewer {
     this.divider.style.left = `${x}px`;
     this.divider.setAttribute('aria-valuenow', String(Math.round(this.split * 100)));
     this.onZoom(this.z);
-    if (this.lastPtr && this.pointers.size === 0) this.scheduleHover(); // 動かさなくても、拡大・移動で指の下の画素が変わる
+    this.refreshHover(); // 動かさなくても、拡大・移動・絵や表示の切り替えで指の下の画素・色が変わる
+  }
+
+  /** 同じ画素でも onHover を呼び直す（下の帯の色が前の絵のまま残らないように）。ポインタが絵の上に居なければ空で呼ぶ。 */
+  refreshHover(): void {
+    if (this.pointers.size !== 0) return;
+    this.hoverKey = '\u0000';
+    this.scheduleHover();
   }
 
   /** 次の描画で 1 回だけ onHover を呼ぶ。 */
@@ -468,6 +481,7 @@ export class Viewer {
       const L = this.layoutNow();
       const lp = this.local(e);
       this.dragPane = paneIndexAt(L, lp.x, lp.y);
+      this.pointerPaneNow = this.dragPane;
       this.down = { id: e.pointerId, x: e.clientX, y: e.clientY, onDivider: false, moved: false, multi: false };
       this.tool.down?.(this.toImage(e, this.dragPane), e);
       return;
@@ -495,6 +509,7 @@ export class Viewer {
   }
 
   private onMove(e: PointerEvent) {
+    if (this.toolPointer === null) { const lp = this.local(e); this.pointerPaneNow = paneIndexAt(this.layoutNow(), lp.x, lp.y); }
     if (this.tool && this.toolPointer === null && e.buttons === 0) this.tool.hover?.(this.toImage(e), e);
     if (e.buttons === 0 && this.pointers.size === 0) { this.lastPtr = { x: e.clientX, y: e.clientY }; this.scheduleHover(); }
     const prev = this.pointers.get(e.pointerId);
@@ -555,9 +570,9 @@ export class Viewer {
 
 /**
  * 下の帯の「x 123  y 45  #AABBCC」。getImage は前の面に出している絵（RGBAImage を持っていないときは null → 位置だけ）。
- * 表示部の幅が 760 px 未満のときは隠す。読み上げない（aria-hidden）。
+ * 下の帯（bar）の幅が 761 px 未満のときは隠す。読み上げない（aria-hidden）。
  */
-export function bindCursorInfo(viewer: Viewer, el: HTMLElement, viewport: HTMLElement, getImage: () => RGBAImage | null): void {
+export function bindCursorInfo(viewer: Viewer, el: HTMLElement, bar: HTMLElement, getImage: () => RGBAImage | null): void {
   el.setAttribute('aria-hidden', 'true');
   let last = '';
   viewer.onHover = (pt) => {
@@ -566,6 +581,6 @@ export function bindCursorInfo(viewer: Viewer, el: HTMLElement, viewport: HTMLEl
     last = text;
     el.textContent = text;
   };
-  new ResizeObserver(() => { el.hidden = viewport.clientWidth < 760; }).observe(viewport);
-  el.hidden = viewport.clientWidth < 760;
+  new ResizeObserver(() => { el.hidden = bar.clientWidth < 761; }).observe(bar);
+  el.hidden = bar.clientWidth < 761;
 }

@@ -5,8 +5,9 @@
 // 手順: a 並べる 1440（左右・2 面とも絵が見える・同じ大きさ・札・仕切り線） / b 並べる 375（上下・はみ出さない） /
 //       c 拡大・移動・全体表示が両面一緒 / d キー 1〜5・P / e 画素表示と格子 / f カーソルの位置と色 / g 05 色で両面の同じ所が同じ色 /
 //       h 03 切り抜きの筆が両面で同じ所に描かれる / i 比較は今までどおり / j 切り替えても見ている所と拡大率を保つ・09 から戻る /
+//       m 上の帯・下の帯（窓幅 1440〜761・375 の横スクロール・下の帯の重なり・譲る順） / n 知らせ（toast）が浮き部品と重ならない / p 並べる表示の筆の輪（03・08）
 //       k ワークスペースごとの出方（結果が無いときの並べる・パーツ・切り抜き） / l 見た目（ライト・ダーク・1440・1000・761・375）
-// --ai-off は AI の無い preview（ASSETMAKER_AI=off）に向ける。AI サーバには繋がない。
+// --ai-url は AI サーバの宛先（--ai-off が優先・どちらも無いときは誰もいない所へ向ける）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に向ける。AI サーバには繋がない。
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -18,13 +19,14 @@ import sharp from 'sharp';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
-const opt = { url: 'http://127.0.0.1:5194/', out: join(tmpdir(), 'e2e-view'), steps: null, aiOff: false };
+const opt = { url: 'http://127.0.0.1:5194/', out: join(tmpdir(), 'e2e-view'), steps: null, aiUrl: null, aiOff: false };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const next = () => argv[++i];
   if (a === '--url') opt.url = next();
   else if (a === '--out-dir') opt.out = next();
   else if (a === '--steps') opt.steps = next().split(',');
+  else if (a === '--ai-url') opt.aiUrl = next();
   else if (a === '--ai-off') opt.aiOff = true;
   else if (a === '--help') { console.log('使い方: ファイル先頭のコメントを見てください'); process.exit(0); }
   else throw new Error(`知らない引数: ${a}`);
@@ -34,6 +36,8 @@ const FX = join(opt.out, 'fx');
 mkdirSync(FX, { recursive: true });
 /** AI サーバには繋がない（本番 5181 を叩かない）。誰もいない所へ向ける。 */
 const DEAD_AI = 'http://127.0.0.1:5184';
+/** AI サーバに繋ぐのは --ai-url があるときだけ（--ai-off が優先）。 */
+const AI_URL = opt.aiUrl && !opt.aiOff ? opt.aiUrl : DEAD_AI;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 
@@ -79,6 +83,8 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  // 最初の読み込み（localStorage を入れる前）から AI の宛先を決める（既定の 5181 へ health を取りに行かない）
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
 }
 
 async function setSize(w, h, dark = false) {
@@ -93,7 +99,7 @@ async function open(initLs = {}, w = 1440, h = 900, dark = false) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: pageUrl() });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); ${Object.entries({ 'assetmaker.aiUrl': DEAD_AI, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -485,13 +491,16 @@ async function main() {
     await mouse('mouseMoved', 5, 5);
     await expect('', '表示部の外へ出ると空');
     await setMode('compare');
-    // 幅が足りないとき（表示部 760 px 未満）は隠す
-    const vw = await ev(`document.getElementById('viewport').clientWidth`);
-    check('1440 px の表示部は 760 px 以上で #cursor-info が出ている', vw >= 760 && !(await ev(`document.getElementById('cursor-info').hidden`)), `${vw}`);
+    // 幅が足りないとき（下の帯 .statusbar が 761 px 未満）だけ隠す。表示部の幅では隠さない（左の欄を開いて表示部が狭くなっても出る）
+    const bw = await ev(`document.querySelector('.statusbar').clientWidth`);
+    check('1440 px の下の帯は 761 px 以上で #cursor-info が出ている', bw >= 761 && !(await ev(`document.getElementById('cursor-info').hidden`)), `${bw}`);
     await setSize(1000, 800);
-    await waitFor(`document.getElementById('viewport').clientWidth < 760`, 3000, '表示部が 760 未満');
+    await sleep(300);
+    const vw1000 = await ev(`document.getElementById('viewport').clientWidth`);
+    check('窓 1000 px: 表示部は 760 未満でも、下の帯が 761 以上なので #cursor-info は出る', vw1000 < 760 && !(await ev(`document.getElementById('cursor-info').hidden`)), `表示部 ${vw1000}`);
+    await setSize(700, 800);
     await waitFor(`document.getElementById('cursor-info').hidden`, 3000, '隠れる');
-    check('表示部が 760 px 未満なら隠れる（display:none）', (await ev(`getComputedStyle(document.getElementById('cursor-info')).display`)) === 'none', `${await ev(`document.getElementById('viewport').clientWidth`)}`);
+    check('下の帯が 761 px 未満なら隠れる（display:none）', (await ev(`getComputedStyle(document.getElementById('cursor-info')).display`)) === 'none', `${await ev(`document.querySelector('.statusbar').clientWidth`)}`);
     check('帯が溢れない', await ev(`document.querySelector('.statusbar').scrollWidth <= document.querySelector('.statusbar').clientWidth`));
     await setSize(1440, 900);
     await waitFor(`!document.getElementById('cursor-info').hidden`, 3000, '戻る');
@@ -722,15 +731,225 @@ async function main() {
       const s = await snap();
       const [A, B] = panes(s);
       const tag = `${w}${dark ? '-dark' : ''}`;
-      // 幅 761 px では上の帯（#theme）が元から画面の外へ出る（表示部の外・既存）。そこでは表示部と下の帯だけを見る
+      // 窓幅 761 px でも上の帯を含めたページ全体で横スクロールなし（直しの回で上の帯の縮め方を早めた）
       const own = await ev(`[...document.querySelectorAll('.workspace *, .statusbar, .statusbar *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > document.documentElement.clientWidth + 1 && !e.closest('[data-tip]::after')).map((e) => (e.id ? '#' + e.id : e.tagName + '.' + String(e.className).split(' ')[0]) + ':' + Math.round(e.getBoundingClientRect().right))`);
-      check(`${tag}: 表示部と下の帯が横にはみ出さない${w === 761 ? '（上の帯は既存のため除く）' : '・ページに横スクロールなし'}`, own.length === 0 && (w === 761 || s.scrollW <= s.clientW), `${s.scrollW}/${s.clientW} ${JSON.stringify(own)}`);
+      check(`${tag}: 表示部と下の帯が横にはみ出さない・ページに横スクロールなし`, own.length === 0 && s.scrollW <= s.clientW, `${s.scrollW}/${s.clientW} ${JSON.stringify(own)}`);
       check(`${tag}: 2 面とも絵が見える`, visibleIn(s.orig, A).w > 40 && visibleIn(s.vec, B).w > 40);
       check(`${tag}: 札が各面の中・重ならない`, !!s.tagL && !!s.tagR && s.tagL.r <= A.x + A.w + 0.5 && s.tagR.x >= B.x - 0.5 && s.tagR.r <= B.x + B.w + 0.5 && (s.tagL.r < s.tagR.x || s.tagL.b <= s.tagR.y || s.tagR.b <= s.tagL.y), JSON.stringify([s.tagL, s.tagR]));
       const ov = await ev(`(() => { const out = []; for (const e of document.querySelectorAll('.float-top button span, #pixel-mode, .float-bl button')) { if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible') out.push(e.className || e.id); } const t = document.querySelector('.float-top').getBoundingClientRect(), vp = document.getElementById('viewport').getBoundingClientRect(); return { out, tl: t.left - vp.left, tr: vp.right - t.right }; })()`);
       check(`${tag}: 表示の切替・左下の道具が切れず表示部に収まる`, ov.out.length === 0 && ov.tl >= 0 && ov.tr >= 0, JSON.stringify(ov));
       await shot(`l-${tag}`);
     }
+  });
+
+  await step('m', '上の帯・下の帯: 画像を開いた状態で窓幅 1440〜761・375 のどこでも横にはみ出さず、下の帯の部品が重ならない・切れない', async () => {
+    for (const w of [1440, 1060, 1000, 900, 860, 800, 761, 375]) {
+      await loadImage(fx.bear, 'vector', w, 800);
+      await waitResult();
+      const d = await ev(`[document.documentElement.scrollWidth, document.documentElement.clientWidth]`);
+      check(`${w}: ページに横スクロールなし（scrollWidth <= clientWidth）`, d[0] <= d[1], `${d[0]} / ${d[1]}`);
+    }
+    // 下の帯: 統計がいちばん長い（切り抜き適用中 + 結果）＋札 2 個＋カーソルを同時に出す
+    for (const w of [1440, 1060, 1000, 761]) {
+      await loadImage(fx.bear, 'vector', w, 800);
+      await waitResult();
+      await ev(`(async () => { const a = window.__am; const inp = a.getStageInput(); await a.applyCutout({ image: inp.image, label: '背景なし', detail: 'AI' }); return true; })()`);
+      await waitResult();
+      await ev(`window.__am.shell.setJob('restore', { text: '復元', ratio: 0.4 }); window.__am.shell.setJob('export', { text: 'PSD 書き出し', ratio: 0.3 }); true`);
+      const vp = await ev(`(() => { const q = document.getElementById('viewport').getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; })()`);
+      await mouse('mouseMoved', vp.x - 7, vp.y - 3);
+      await mouse('mouseMoved', vp.x, vp.y);
+      await sleep(250);
+      const m = await ev(`(() => {
+        const bar = document.querySelector('.statusbar'); const br = bar.getBoundingClientRect();
+        const R = (e) => { const q = e.getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; };
+        const vis = (e) => e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0;
+        const kids = [...bar.children].filter(vis).map((e) => ({ id: e.id || e.className, ...R(e) }));
+        const jobs = [...document.querySelectorAll('#jobs .job')].filter(vis).map(R);
+        const stats = document.getElementById('stats');
+        const cur = document.getElementById('cursor-info');
+        return { br: R(bar), kids, jobs, stats: { vis: vis(stats), sw: stats.scrollWidth, cw: stats.clientWidth }, cur: { vis: vis(cur), text: cur.textContent, sw: cur.scrollWidth, cw: cur.clientWidth }, barW: bar.clientWidth,
+          jobsR: vis(document.getElementById('jobs')) ? R(document.getElementById('jobs')) : null, curR: vis(cur) ? R(cur) : null, statsR: vis(stats) ? R(stats) : null, docs: [document.documentElement.scrollWidth, document.documentElement.clientWidth], barOver: [bar.scrollWidth, bar.clientWidth] };
+      })()`);
+      let overlap = 0;
+      for (let i = 0; i < m.kids.length; i++) for (let j = i + 1; j < m.kids.length; j++) {
+        const a = m.kids[i], b = m.kids[j];
+        if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5) overlap++;
+      }
+      const inside = m.kids.every((k) => k.l >= m.br.l - 0.5 && k.r <= m.br.r + 0.5);
+      check(`${w}: 下の帯の子どうしの矩形の交差 0・帯の外へ出ない`, overlap === 0 && inside, `交差 ${overlap}・${m.kids.map((k) => `${k.id}[${Math.round(k.l)}-${Math.round(k.r)}]`).join(' ')}`);
+      check(`${w}: 帯・ページに横スクロールなし`, m.docs[0] <= m.docs[1] && m.barOver[0] <= m.barOver[1], `${m.docs} / ${m.barOver}`);
+      check(`${w}: 札 2 個が出ていて切れていない`, m.jobs.length === 2 && m.jobs.every((j) => j.r - j.l > 40), `${m.jobs.length} 個`);
+      const fitNow = await ev(`document.querySelector('.statusbar').dataset.fit ?? ''`);
+      check(`${w}: カーソルは「出て切れない」か「統計に譲って隠れた（data-fit に cur）」`, m.cur.vis ? (m.cur.text.length > 0 && m.cur.sw <= m.cur.cw + 1) : fitNow.includes('cur'), `${m.barW}px・出ている=${m.cur.vis}・data-fit="${fitNow}"・${m.cur.text}`);
+      check(`${w}: 譲る順は カーソル → .opt → 統計（.opt が隠れているならカーソルも隠れている）`, !fitNow.includes('opt') || fitNow.includes('cur'), fitNow);
+      if (w === 1440) check('1440: 余裕があるので何も譲らず、カーソルも出ている', fitNow === '' && m.cur.vis, fitNow);
+      if (m.statsR) check(`${w}: 統計は切れない（scrollWidth <= clientWidth）`, m.stats.sw <= m.stats.cw + 1, `${m.stats.sw} / ${m.stats.cw}`);
+      if (m.jobsR && m.curR) check(`${w}: 札とカーソルの間は 12 px・札はカーソルの左`, near(m.curR.l - m.jobsR.r, 12, 1.5), `${(m.curR.l - m.jobsR.r).toFixed(1)}`);
+      if (m.jobsR && m.statsR) check(`${w}: 統計は左・札は右（札が統計より右）`, m.jobsR.l >= m.statsR.r - 0.5);
+      check(`${w}: 札とカーソルは右に寄る（右端から AI の状態の分だけ離れる）`, m.br.r - (m.curR ? m.curR.r : m.jobsR.r) < 160, `${(m.br.r - (m.curR ? m.curR.r : m.jobsR.r)).toFixed(0)}`);
+      await shot(`m-bar-${w}`);
+      await ev(`window.__am.shell.setJob('restore', null); window.__am.shell.setJob('export', null); true`);
+    }
+    // 窓幅 1060・左の欄を開いている（表示部 408 px）でも、帯が 761 以上ならカーソルが出る
+    await loadImage(fx.bear, 'vector', 1060, 800);
+    await waitResult();
+    const vw = await ev(`document.getElementById('viewport').clientWidth`);
+    const vp2 = await ev(`(() => { const q = document.getElementById('viewport').getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; })()`);
+    await mouse('mouseMoved', vp2.x - 5, vp2.y);
+    await mouse('mouseMoved', vp2.x, vp2.y);
+    await sleep(250);
+    check('1060: 表示部が狭くても（760 未満）下の帯が 761 以上ならカーソルが出る', vw < 760 && !(await ev(`document.getElementById('cursor-info').hidden`)), `表示部 ${vw}px`);
+    // 761 未満は隠す
+    await setSize(700, 800);
+    await sleep(300);
+    check('700: 下の帯が 761 未満なのでカーソルは隠れる', await ev(`document.getElementById('cursor-info').hidden`));
+    // 09 一括では隠す（今のまま）
+    await setSize(1440, 900);
+    await gotoWs('batch');
+    check('09 一括: カーソルは出さない', await ev(`getComputedStyle(document.getElementById('cursor-info')).display === 'none'`));
+  });
+
+  await step('n', '知らせ（toast）: 窓幅 1440・1060・1000・761・375 で、短い知らせも最長の知らせも浮き部品・表示の切替・下の帯・進み具合と重ならない', async () => {
+    const LONG = `『${'あ'.repeat(16)}』を当てました（固定パレットは無いため外しました）`;
+    const probe = (msg, withAction) => ev(`(() => {
+      window.__am.toast(${JSON.stringify(msg)}, 'info', 60000, ${withAction ? `{ label: '元に戻す', run() {} }` : 'undefined'});
+      const R = (e) => { const q = e.getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; };
+      const vis = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+      const t = document.getElementById('toast');
+      const others = {};
+      for (const [k, sel] of [['float-bl', '.float-bl'], ['float-br', '.float-br'], ['view-mode', '#view-mode'], ['statusbar', '.statusbar'], ['progress', '#progress']]) {
+        const e = document.querySelector(sel); if (e && vis(e)) others[k] = R(e);
+      }
+      return { t: R(t), W: document.documentElement.clientWidth, H: document.documentElement.clientHeight, others };
+    })()`);
+    const hit = (a, b) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5;
+    for (const w of [1440, 1060, 1000, 761, 375]) {
+      for (const phase of ['最初の画面', '画像を開いた後']) {
+        if (phase === '最初の画面') await open({}, w, 800);
+        else { await loadImage(fx.bear, 'vector', w, 800); await waitResult(); }
+        await sleep(200);
+        for (const [name, msg, act] of [['短い', 'コピーしました', false], ['最長', LONG, true]]) {
+          await ev(`document.getElementById('toast').hidden = true; true`);
+          await probe(msg, act);
+          await sleep(350); // 出る動き（.18 s）が終わってから測る
+          const p = await probe(msg, act);
+          const bad = Object.entries(p.others).filter(([, r]) => hit(p.t, r)).map(([k]) => k);
+          check(`${w} ${phase}・${name}知らせ: 浮き部品・表示の切替・下の帯と重ならない（交差 0）・画面の中`, bad.length === 0 && p.t.l >= -0.5 && p.t.r <= p.W + 0.5 && p.t.t >= 0 && p.t.b <= p.H + 0.5, `toast ${Math.round(p.t.l)}-${Math.round(p.t.r)}×${Math.round(p.t.t)}-${Math.round(p.t.b)}・重なり [${bad}]・相手 ${Object.keys(p.others)}`);
+          if (name === '最長' && phase === '画像を開いた後') await shot(`n-toast-${w}`);
+        }
+        await ev(`document.getElementById('toast').hidden = true; true`);
+      }
+    }
+  });
+
+  await step('p', '並べる表示の筆の輪: 前の面でも後の面でも輪の中心がポインタの下（差 2 px 以内）・03 切り抜きと 08 パーツ', async () => {
+    const ring = () => ev(`(() => { const cs = [...document.querySelectorAll('#viewport canvas.ct-overlay')].filter((e) => e.width > 0);
+      let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+      for (const c of cs) { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+      const vr = document.getElementById('viewport').getBoundingClientRect();
+      return x1 < 0 ? null : { cx: (x0 + x1) / 2 + vr.left, cy: (y0 + y1) / 2 + vr.top, w: x1 - x0 + 1, n: cs.length }; })()`);
+    const hoverCheck = async (label) => {
+      const s = await snap();
+      const [A, B] = panes(s);
+      for (const [name, P] of [['前の面', A], ['後の面', B]]) {
+        for (const [fx2, fy2] of [[0.5, 0.5], [0.3, 0.6]]) {
+          const x = P.x + P.w * fx2, y = P.y + P.h * fy2;
+          await mouse('mouseMoved', x - 9, y - 4);
+          await mouse('mouseMoved', x, y);
+          await sleep(120);
+          const r = await ring();
+          check(`${label} ${name}（${fx2},${fy2}）: 輪の中心とポインタの差が 2 px 以内`, !!r && Math.abs(r.cx - x) <= 2 && Math.abs(r.cy - y) <= 2, r ? `ポインタ ${x.toFixed(0)},${y.toFixed(0)}・輪 ${r.cx.toFixed(1)},${r.cy.toFixed(1)}（幅 ${r.w}）` : '輪が無い');
+        }
+      }
+      await shot(`p-ring-${label.replace(/\s/g, '')}`);
+    };
+    // 03 切り抜き
+    await loadImage(fx.bear, 'cutout');
+    await click('#cutout-panel [data-m="border"]');
+    await waitCompare();
+    await sleep(600);
+    await setMode('side');
+    await paneIs('h');
+    await click('#cutout-panel [data-r="brush-d"] > summary');
+    await waitFor(`document.getElementById('viewport').classList.contains('tool')`, 3000, '道具が付く');
+    await hoverCheck('03 切り抜き 1440');
+    // 比較・1 面は今までどおり（輪はポインタの下）
+    await setMode('compare');
+    await sleep(200);
+    {
+      const s = await snap();
+      const x = s.vp.x + s.vp.w * 0.5, y = s.vp.y + s.vp.h * 0.5;
+      await mouse('mouseMoved', x - 9, y - 4); await mouse('mouseMoved', x, y); await sleep(120);
+      const r = await ring();
+      check('03 切り抜き 比較: 輪の中心がポインタの下（差 2 px 以内）', !!r && Math.abs(r.cx - x) <= 2 && Math.abs(r.cy - y) <= 2, r ? `${r.cx.toFixed(1)},${r.cy.toFixed(1)} / ${x.toFixed(0)},${y.toFixed(0)}` : '輪が無い');
+    }
+    // 上下に並ぶ幅（375）でも
+    await loadImage(fx.bear, 'cutout', 375, 800);
+    await click('#cutout-panel [data-m="border"]');
+    await waitCompare();
+    await sleep(600);
+    await setMode('side');
+    await paneIs('v');
+    await click('#cutout-panel [data-r="brush-d"] > summary');
+    await waitFor(`document.getElementById('viewport').classList.contains('tool')`, 3000, '道具が付く');
+    await hoverCheck('03 切り抜き 375');
+    // 08 パーツ（結果のあるベクターを並べるにして移る）
+    await loadImage(fx.bear, 'vector');
+    await waitResult();
+    await setMode('side');
+    await paneIs('h');
+    await gotoWs('parts');
+    await waitFor(`document.querySelectorAll('#parts-panel .pt-kind').length > 0`, 20000, 'パーツの札');
+    await ev(`(() => { const b = [...document.querySelectorAll('#parts-panel .pt-kind')].find((x) => x.textContent === '髪'); b.click(); return true; })()`);
+    await sleep(500);
+    await click('#parts-panel [data-tool="brush"]');
+    await waitFor(`document.getElementById('viewport').classList.contains('tool')`, 3000, '道具が付く');
+    const pp = await snap();
+    check('08 パーツ: 結果を出さないので、並べるが選ばれていても 1 面（輪は 1 面の座標のまま）', pp.pane === 'single', pp.pane);
+    await hoverCheck('08 パーツ 1440');
+  });
+
+  await step('q', 'カーソルの色: ポインタを動かさないまま絵や表示が変わっても読み直す・09 一括ではキー 1〜5・0・＋・− を効かせない', async () => {
+    await loadImage(fx.px);
+    await waitResult();
+    const c = await imgToClientA(3, 5);
+    const z = await ev(`window.__am.viewer.scale`);
+    await mouse('mouseMoved', c.x + z * 0.4, c.y + z * 0.4);
+    await mouse('mouseMoved', c.x + z * 0.5, c.y + z * 0.5);
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #1A2B3C'`, 3000, '(3,5)');
+    check('動かす前: (3,5) は #1A2B3C', true);
+    // 切り抜きを作業画像にする（(3,5) だけ赤）: 前の面の絵が変わる。ポインタは動かさない
+    await ev(`(async () => { const a = window.__am; const inp = a.getStageInput(); const img = inp.image; const d = new Uint8ClampedArray(img.data); const o = (5 * img.width + 3) * 4; d[o] = 255; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 255; await a.applyCutout({ image: { width: img.width, height: img.height, data: d }, label: '背景なし', detail: 'AI' }); return true; })()`);
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #FF0000'`, 3000, '赤');
+    check('ポインタを動かさずに作業画像が変わると、下の帯の色が新しい絵の値（#FF0000）に変わる', true);
+    // 元に戻す（履歴の元画像）: 色が前の値へ
+    await ev(`window.__am.applyCutout(null)`);
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #1A2B3C'`, 3000, '元の色');
+    check('作業画像を外すと元の色（#1A2B3C）へ戻る', true);
+    // ワークスペースを移る（復元の前の面は復元前の元画像）。ポインタは同じ所
+    await ev(`window.__am.applyCutout({ image: (() => { const img = window.__am.getStageInput().image; const d = new Uint8ClampedArray(img.data); const o = (5 * img.width + 3) * 4; d[o] = 0; d[o + 1] = 255; d[o + 2] = 0; return { width: img.width, height: img.height, data: d }; })(), label: '背景なし' })`);
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #00FF00'`, 3000, '緑');
+    await gotoWs('restore');
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #1A2B3C'`, 3000, '復元では元画像の色');
+    check('ワークスペースを移る（04 → 02）と、そこの前の面の絵の色に読み直す', true);
+    await gotoWs('vector');
+    await waitFor(`document.getElementById('cursor-info').textContent === 'x 3  y 5  #00FF00'`, 3000, '戻ると緑');
+    check('04 へ戻ると作業画像の色（#00FF00）', true);
+    // 09 一括: 表示のキーを効かせない。戻ったら表示が押す前のまま
+    await ev(`window.__am.applyCutout(null)`);
+    await setMode('compare');
+    await gotoWs('batch');
+    const m0 = await ev(`window.__am.viewer.mode ?? document.getElementById('viewport').dataset.mode`);
+    const z0 = await ev(`window.__am.viewer.scale`);
+    for (const k of ['5', '2', '0', '+', '-']) await keyPress(k);
+    await sleep(200);
+    await gotoWs('vector');
+    await sleep(300);
+    const m1 = await ev(`window.__am.viewer.mode ?? document.getElementById('viewport').dataset.mode`);
+    const z1 = await ev(`window.__am.viewer.scale`);
+    check('09 で 5・2・0・＋・− を押しても、04 へ戻ると表示モードも拡大率も押す前のまま', m0 === m1 && Math.abs(z0 - z1) < 1e-6 && (await ev(`document.getElementById('viewport').dataset.mode`)) === 'compare', `${m0}→${m1}・${z0}→${z1}`);
   });
 
   console.log('\n==== 結果 ====');

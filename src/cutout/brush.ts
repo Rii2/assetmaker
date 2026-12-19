@@ -53,9 +53,11 @@ export function createBrush(host: BrushHost): Brush {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  function path(points: number[], r: number): void {
+  /** 筆を描き始めた面（並べる表示で、跡を描いた面に出す）。 */
+  const strokePane = new WeakMap<BrushStroke, 0 | 1>();
+  function path(points: number[], r: number, pane: 0 | 1 = 1): void {
     const vr = viewport.getBoundingClientRect();
-    const to = (x: number, y: number) => { const p = viewer.imageToClient(x, y); return { x: p.x - vr.left, y: p.y - vr.top }; };
+    const to = (x: number, y: number) => { const p = viewer.imageToClient(x, y, pane); return { x: p.x - vr.left, y: p.y - vr.top }; };
     ctx.lineWidth = Math.max(1, r * 2 * viewer.scale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -74,12 +76,12 @@ export function createBrush(host: BrushHost): Brush {
     // 跡: 硬さに関わらず、半径いっぱいの薄い帯（結果が出るまでの目印）
     for (const s of all) {
       ctx.strokeStyle = TRACE[s.mode];
-      path(s.points, s.radius);
+      path(s.points, s.radius, strokePane.get(s) ?? 1);
     }
     if (hover) {
       const set = host.settings();
       const vr = viewport.getBoundingClientRect();
-      const c = viewer.imageToClient(hover.x, hover.y);
+      const c = viewer.imageToClient(hover.x, hover.y, viewer.pointerPane); // ポインタのある面に輪を出す（並べる表示）
       const rad = Math.max(1, (set.size / 2) * viewer.scale);
       const css = getComputedStyle(viewport).getPropertyValue('--accent').trim() || '#5046e5';
       ctx.lineWidth = 1;
@@ -103,6 +105,7 @@ export function createBrush(host: BrushHost): Brush {
     down(pt) {
       const s = host.settings();
       const st = makeStroke(s.mode, s.size, s.hardness, [pt.x, pt.y]);
+      strokePane.set(st, viewer.pointerPane);
       current = { stroke: st, points: st.points, cancelled: false };
       hover = pt;
       redraw();

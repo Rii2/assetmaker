@@ -137,5 +137,14 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   check('どの出力も英字の語だけにならない', ['downloading', 'loading', 'processing', 'saving', 'done', 'queued', 'running', 'x'].every((k) => !/^[A-Za-z_ ]+$/.test(installStageText(k, 0.5, 1_000_000))));
 }
 
+// ---- 点・箱の依頼の返事を待っている間は「狭く／広く」（と [ ]）を効かせない（古い choices を基準にした choice が新しい依頼に付くと 422） ----
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/parts/panel.ts', import.meta.url), 'utf8');
+  check('依頼の返事待ちの印（predPending）を predictNow の始めに立て、最新の依頼の finally で解く', /predPending = true;\s*renderAi\(\);/.test(src) && /if \(my === predSeq\) \{ predPending = false; renderAi\(\); \}/.test(src));
+  check('待っている間は stepSize が何もせず、ボタンは disabled', /c\.choices <= 1 \|\| predPending\) return/.test(src) && /ai-narrow'\)\.disabled = predPending \|\|/.test(src) && /ai-wide'\)\.disabled = predPending \|\|/.test(src));
+  check('候補を捨てたとき（dropCandidate）も待ちを解く', /predSeq\+\+;\s*predPending = false;/.test(src));
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

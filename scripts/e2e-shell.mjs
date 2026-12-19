@@ -489,6 +489,49 @@ async function main() {
     check('閉じた直後に ? で開き直すと開いたまま（遅れた close に止められない）', await isOpen());
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    // key が / で shiftKey（配列によっては ? がこう届く）でも開く。Ctrl 付きは開かない
+    await ev(`document.getElementById('btn-upload').focus(); true`);
+    await pressKey('/', 'Slash', 191, { shift: true, text: '/' });
+    await sleep(300);
+    check('key が / ・ code が Slash ・ Shift 付きでも開く', await isOpen());
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    await ev(`document.getElementById('btn-upload').focus(); true`);
+    await pressKey('/', 'Slash', 191, { ctrl: true, shift: true, text: '/' });
+    await sleep(300);
+    check('Ctrl 付き（/）は開かない', !(await isOpen()));
+    await pressKey('/', 'Slash', 191, { text: '/' });
+    await sleep(300);
+    check('Shift 無しの / は開かない', !(await isOpen()));
+    // 折り返し: 「表示を切り替える（比較・元・結果・輪郭）」は括弧の中・語の途中で折れない（1440・1060・375）。キーの札は札の中で折れない。パーツの [ ] は 狭く・広く も載る
+    const scWrap = (w, h) => (async () => {
+      await setSize(w, h);
+      await sleep(200);
+      await ev(`document.getElementById('btn-upload').focus(); true`);
+      await pressQuestion();
+      await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, `${w} で開く`);
+      const r = await ev(`(() => {
+        const rows = [...document.querySelectorAll('#shortcuts-dialog .sc-row')];
+        const lines = (el) => { const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const out = []; for (let t = w2.nextNode(); t; t = w2.nextNode()) { const rg = document.createRange(); for (let i = 0; i < t.data.length; i++) { rg.setStart(t, i); rg.setEnd(t, i + 1); const q = rg.getClientRects()[0]; if (!q || q.width === 0) continue; const last = out[out.length - 1]; if (last && Math.abs(last.top - q.top) < 4) last.s += t.data[i]; else out.push({ top: q.top, s: t.data[i] }); } } return out.map((x) => x.s); };
+        const row = rows.find((x) => /表示を切り替える/.test(x.querySelector('dd').textContent));
+        const dl = lines(row.querySelector('dd'));
+        const kb = [...document.querySelectorAll('#shortcuts-dialog kbd')].filter((k) => lines(k).length > 1).map((k) => k.textContent);
+        const parts = rows.find((x) => /狭く・広く/.test(x.querySelector('dd').textContent));
+        const bad = rows.flatMap((x) => lines(x.querySelector('dd'))).filter((l, i, a) => /^[）・、。]/.test(l)).length;
+        return { dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
+      })()`);
+      check(`${w}px「表示を切り替える（比較・元・結果・輪郭）」が括弧の中で折れない（括弧が 1 行に収まる）`, r.dl.some((l) => l.includes('（比較・元・結果・輪郭）')), JSON.stringify(r.dl));
+      check(`${w}px キーの札は 1 つの札の中で折り返さない`, r.kb.length === 0, JSON.stringify(r.kb));
+      check(`${w}px パーツの [ ] に「狭く・広く」が載っている`, r.parts === '[]', String(r.parts));
+      check(`${w}px 行が「）」「・」で始まらない`, r.bad === 0, String(r.bad));
+      await shot(`f-shortcuts-wrap-${w}`);
+      await pressEsc();
+      await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    })();
+    await scWrap(1440, 900);
+    await scWrap(1060, 800);
+    await scWrap(375, 800);
+    await setSize(1440, 900);
     // 入力中は開かない
     await ev(`(() => { const i = document.createElement('input'); i.id = 'tmp-in'; document.body.append(i); i.focus(); return true; })()`);
     await pressQuestion();

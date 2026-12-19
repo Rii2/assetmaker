@@ -16,6 +16,8 @@ export interface CompareView {
 export interface StageResult {
   image: RGBAImage;
   label: string;
+  /** 履歴の 2 行目に出す短い説明（方法など・24 字まで）。無ければ 2 行目なし。 */
+  detail?: string;
 }
 
 export interface StageApi {

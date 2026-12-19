@@ -5,7 +5,7 @@
 // AI サーバには繋がない（誰もいない所へ向ける）。--ai-off は他の通しと引数をそろえるためだけの印（いつも AI なしで流す）。
 // 手順: a 04 ベクター（保存→変える→当てる→元に戻す・図形の数）/ b 04 のリセットと消す・元に戻す・再読み込み・書き出し／読み込み
 //       c 02 復元 / d 03 切り抜き / e 吹き出しの操作（Esc・focus・Enter・7 行目からのスクロール・16 字・同じ名前）
-//       f 壊れた保存値 / g 見た目（1440 と 375・ライト／ダーク・はみ出し）
+//       f 壊れた保存値 / g 見た目（1440 と 375・ライト／ダーク・はみ出し） / h 状態行で行が動かない・最長の知らせ・固定パレットが無いとき
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -577,6 +577,78 @@ async function main() {
       const b3 = await popBox();
       check(`${tag}: 03 の吹き出しも画面の中`, !!b3 && b3.l >= 0 && b3.r <= b3.vw && (await pageOverflow()) <= 0);
       await closePop();
+    }
+    await setSize(1440, 900);
+  });
+
+  await step('h', '吹き出しの状態行で行が動かない・最長の知らせが浮き部品と重ならない・固定パレットが無いとき知らせに添える', async () => {
+    const NAME16 = '一二三四五六七八九十一二三四五六';
+    const mk = (id, name, extra = {}) => ({ id, name, savedAt: 100, value: { opts: { colors: 24 }, preset: 'illustration', optimize: { on: false }, ...extra } });
+    const LS = { 'assetmaker.ws': 'vector', 'assetmaker.presets.vector': JSON.stringify({ v: 1, items: [mk('p1', 'ふつう'), mk('p2', NAME16, { palette: '存在しないパレット' })] }) };
+    for (const [w, h] of [[1440, 900], [375, 812]]) {
+      await open(LS, w, h);
+      await loadAndGo('vector');
+      await openPop();
+      await sleep(200);
+      const tops = () => ev(`(() => { const t = (e) => e ? Math.round(e.getBoundingClientRect().top * 100) / 100 : null; const b = document.querySelector('#preset-pop [data-pr="save"]'); const pp = document.getElementById('preset-pop').getBoundingClientRect(); return { ph: Math.round(pp.height), pt: Math.round(pp.top), nrows: document.querySelectorAll('#preset-pop .pr-row').length, save: b.hidden ? null : t(b), row: t(document.querySelector('#preset-pop .pr-row')), msgHidden: document.querySelector('#preset-pop .pr-msg').classList.contains('is-empty'), md: getComputedStyle(document.querySelector('#preset-pop .pr-msg')).display + '/' + document.querySelector('#preset-pop .pr-msg').getBoundingClientRect().height, msg: document.querySelector('#preset-pop .pr-msg').textContent, vis: getComputedStyle(document.querySelector('#preset-pop .pr-msg')).visibility }; })()`);
+      const T0 = await tops();
+      await click('#preset-pop [data-pr="save"]');
+      await waitFor(`!document.querySelector('#preset-pop .pr-form').hidden`, 3000, '名前の入力欄');
+      await ev(`(() => { const i = document.querySelector('#preset-pop .pr-name'); i.focus(); i.value = ''; return true; })()`);
+      await typeText('ふつう'); // 同じ名前は上書き（行の数が変わらない）
+      await pressEnter();
+      await waitFor(`document.querySelector('#preset-pop .pr-form').hidden`, 3000, '保存の完了');
+      const T1 = await tops();
+      await click('#preset-pop [data-pr="save"]');
+      await pressEsc(); // 入力を取りやめる（状態行は消える）
+      await waitFor(`document.querySelector('#preset-pop .pr-form').hidden`, 3000, '入力欄が閉じる');
+      const T2 = await tops();
+      check(`${w}: 状態行が出ている間（${T1.msg}）は本当に出ている`, !T1.msgHidden && /上書きしました/.test(T1.msg) && T1.vis === 'visible', JSON.stringify(T1));
+      check(`${w}: 「今の設定を保存…」と 1 行目のプリセットの top が 出る前・出ている間・消えた後で同じ（差 0）`, T0.save === T1.save && T1.save === T2.save && T0.row === T1.row && T1.row === T2.row, `保存 ${T0.save}/${T1.save}/${T2.save}・行 ${T0.row}/${T1.row}/${T2.row}・${JSON.stringify([T0, T1, T2].map((x) => [x.ph, x.pt, x.nrows, x.md, x.vis]))}`);
+      await shot(`h-bubble-${w}`);
+      await closePop();
+      // 最長の知らせ: 16 字の名前＋固定パレットが無い（実際の吹き出しから）
+      await settle(() => applyRow(NAME16));
+      await sleep(350);
+      const note = await toastText();
+      check(`${w}: 固定パレットが無いと知らせに添える（『名前』を当てました（固定パレットは無いため外しました））`, note.includes(`『${NAME16}』を当てました（固定パレットは無いため外しました）`), note);
+      const g = await ev(`(() => { const R = (e) => { const q = e.getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; }; const vis = (e) => e && e.getClientRects().length > 0; const t = R(document.getElementById('toast')); const o = {}; for (const [k, s] of [['float-bl', '.float-bl'], ['float-br', '.float-br'], ['view-mode', '#view-mode'], ['statusbar', '.statusbar'], ['progress', '#progress']]) { const e = document.querySelector(s); if (e && vis(e)) o[k] = R(e); } return { t, o, W: document.documentElement.clientWidth }; })()`);
+      const hit = Object.entries(g.o).filter(([, r]) => Math.min(g.t.r, r.r) - Math.max(g.t.l, r.l) > 0.5 && Math.min(g.t.b, r.b) - Math.max(g.t.t, r.t) > 0.5).map(([k]) => k);
+      check(`${w}: 本物の最長の知らせが浮き部品・表示の切替・下の帯と重ならない（交差 0）`, hit.length === 0 && g.t.l >= 0 && g.t.r <= g.W, `重なり [${hit}]・toast ${Math.round(g.t.l)}-${Math.round(g.t.r)}×${Math.round(g.t.t)}-${Math.round(g.t.b)}`);
+      await shot(`h-toast-${w}`);
+      // 固定パレットがあるものには添えない
+      await settle(() => applyRow('ふつう'));
+      check(`${w}: 固定パレットが無関係なプリセットには添えない`, !(await toastText()).includes('固定パレット'), await toastText());
+    }
+    await setSize(1440, 900);
+  });
+
+  await step('i', '色の編集が外れたことを、当てた知らせに添える（固定パレットの件と両方起きたら 1 つの知らせ）', async () => {
+    const NAME16 = '一二三四五六七八九十一二三四五六';
+    const mk = (id, name, colors, extra = {}) => ({ id, name, savedAt: 100, value: { opts: { colors }, preset: 'illustration', optimize: { on: false }, ...extra } });
+    const LS = { 'assetmaker.ws': 'vector', 'assetmaker.presets.vector': JSON.stringify({ v: 1, items: [mk('p3', NAME16, 6, { palette: '存在しないパレット' }), mk('p4', '色だけ', 5)] }) };
+    for (const [w, h] of [[1440, 900], [1060, 800], [375, 812]]) {
+      await open(LS, w, h);
+      await loadAndGo('vector');
+      const edit = async () => {
+        await settle(() => ev(`document.querySelector('#pal .pal-sim-in').value = '0.2'; document.querySelector('#pal .pal-sim-in').dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#pal [data-act="similar"]').click(); true`));
+      };
+      await edit();
+      await settle(() => applyRow('色だけ'));
+      await sleep(350);
+      const t1 = await toastText();
+      check(`${w}: 色の編集をしてから色数の違うプリセットを当てると、知らせに「色の編集は外れました」が付く`, /『色だけ』を当てました（色の編集は外れました）/.test(t1) && !/取り消しました/.test(t1), t1);
+      await open(LS, w, h);
+      await loadAndGo('vector');
+      await edit();
+      await settle(() => applyRow(NAME16));
+      await sleep(350);
+      const t2 = await toastText();
+      check(`${w}: 両方起きたら 1 つの知らせ（固定パレットは無いため外しました・色の編集は外れました）`, t2.includes(`『${NAME16}』を当てました（固定パレットは無いため外しました・色の編集は外れました）`), t2);
+      const g = await ev(`(() => { const R = (e) => { const q = e.getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; }; const vis = (e) => e && e.getClientRects().length > 0; const t = R(document.getElementById('toast')); const o = {}; for (const [k, s] of [['float-bl', '.float-bl'], ['float-br', '.float-br'], ['view-mode', '#view-mode'], ['statusbar', '.statusbar'], ['progress', '#progress']]) { const e = document.querySelector(s); if (e && vis(e)) o[k] = R(e); } const tx = document.querySelector('#toast .toast-text'); return { t, o, W: document.documentElement.clientWidth, clip: tx.scrollWidth > tx.clientWidth + 1 }; })()`);
+      const hit = Object.entries(g.o).filter(([, r]) => Math.min(g.t.r, r.r) - Math.max(g.t.l, r.l) > 0.5 && Math.min(g.t.b, r.b) - Math.max(g.t.t, r.t) > 0.5).map(([k]) => k);
+      check(`${w}: その知らせは画面の中・切れず・浮き部品と重ならない`, hit.length === 0 && !g.clip && g.t.l >= 0 && g.t.r <= g.W, `重なり [${hit}]・toast ${Math.round(g.t.l)}-${Math.round(g.t.r)}`);
+      await shot(`i-toast-${w}`);
     }
     await setSize(1440, 900);
   });
