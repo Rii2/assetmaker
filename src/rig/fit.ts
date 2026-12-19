@@ -147,7 +147,7 @@ function junction(a: Attachment[], p: Attachment[]): Vec2 | null {
 }
 
 /** 絵の長い軸の両端のうち ref に近い方（far なら遠い方）。端から長さの 8% 内側。 */
-function axisEnd(list: Attachment[], ref: Vec2, far = false): Vec2 | null {
+function axisEnd(list: Attachment[], ref: Vec2, far = false, halfWidth = false): Vec2 | null {
   const box = artBox(list);
   if (!box) return null;
   const step = Math.max(1, Math.ceil(Math.sqrt((box.w * box.h) / 200_000)));
@@ -172,9 +172,22 @@ function axisEnd(list: Attachment[], ref: Vec2, far = false): Vec2 | null {
   }
   const cx = box.x + mx * step + (step - 1) / 2, cy = box.y + my * step + (step - 1) / 2;
   const len = (hi - lo) * step;
-  const inset = len * 0.08;
-  const a: Vec2 = { x: cx + ux * (lo * step + inset), y: cy + uy * (lo * step + inset) };
-  const b: Vec2 = { x: cx + ux * (hi * step - inset), y: cy + uy * (hi * step - inset) };
+  let insetA = len * 0.08, insetB = len * 0.08;
+  if (halfWidth) {
+    // 端での絵の幅（線に直角）の半分だけ内側
+    const span = (hi - lo) * 0.1;
+    let aLo = Infinity, aHi = -Infinity, bLo = Infinity, bHi = -Infinity;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (m[j * nx + i]) {
+      const tt = (i - mx) * ux + (j - my) * uy;
+      const pp = -(i - mx) * uy + (j - my) * ux;
+      if (tt <= lo + span) { if (pp < aLo) aLo = pp; if (pp > aHi) aHi = pp; }
+      if (tt >= hi - span) { if (pp < bLo) bLo = pp; if (pp > bHi) bHi = pp; }
+    }
+    insetA = ((aHi - aLo + 1) * step) / 2;
+    insetB = ((bHi - bLo + 1) * step) / 2;
+  }
+  const a: Vec2 = { x: cx + ux * (lo * step + insetA), y: cy + uy * (lo * step + insetA) };
+  const b: Vec2 = { x: cx + ux * (hi * step - insetB), y: cy + uy * (hi * step - insetB) };
   const aNear = Math.hypot(a.x - ref.x, a.y - ref.y) <= Math.hypot(b.x - ref.x, b.y - ref.y);
   return aNear !== far ? a : b;
 }
@@ -187,12 +200,19 @@ const LIMBS: readonly (readonly [string, string, string])[] = [
 const CENTER_BONES = new Set(['eyeL', 'eyeR', 'browL', 'browR', 'mouth']);
 const HAIR_BONES = new Set(['hairBack', 'hairSideL', 'hairSideR', 'hairFront']);
 
-/** 絵のある骨の関節を、絵の形から直す。絵の無い骨は c.joints のまま。引数は書き換えない。 */
+/**
+ * 絵のある骨の関節を、絵の形から直す。引数は書き換えない。c.joints（fitGlobal の結果）が土台。
+ * 絵の無い骨は、いちばん近い「合わせた」親の骨のずれを足す。
+ */
 export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2> {
+  const g: Record<string, Vec2> = {};
+  for (const b of boneOrder()) g[b.id] = { ...(c.joints[b.id] ?? t.joints[b.id] ?? { x: c.width / 2, y: c.height / 2 }) };
   const out: Record<string, Vec2> = {};
-  for (const b of boneOrder()) out[b.id] = { ...(c.joints[b.id] ?? t.joints[b.id] ?? { x: c.width / 2, y: c.height / 2 }) };
+  for (const b of boneOrder()) out[b.id] = { ...g[b.id] };
+  const fitted = new Set<string>();
   const art = new Map<string, Attachment[]>();
   for (const b of boneOrder()) art.set(b.id, boneArt(c, b.id));
+  const has = (id: string): boolean => (art.get(id) ?? []).length > 0;
   const parentArt = (boneId: string): { list: Attachment[]; bone: string } | null => {
     let p = boneDef(boneId)?.parent ?? null;
     while (p) {
@@ -203,58 +223,94 @@ export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2>
     return null;
   };
   const all = [...art.values()].flat();
+  const center = (list: Attachment[]): Vec2 | null => { const b = artBox(list); return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : null; };
+  const set = (id: string, p: Vec2): void => { out[id] = p; fitted.add(id); };
+  const upperLimb = new Map(LIMBS.map(([u, l, e]) => [u, [l, e] as const]));
 
+  // 1. 絵のある骨（胸・髪・手足の付け根は後で決める）
   for (const b of boneOrder()) {
-    const mine = art.get(b.id) ?? [];
-    if (mine.length === 0) continue;
+    const id = b.id;
+    const mine = art.get(id) ?? [];
+    if (mine.length === 0 || id === 'root' || id === 'chest' || HAIR_BONES.has(id) || upperLimb.has(id)) continue;
     const box = artBox(mine);
     if (!box) continue;
-    const id = b.id;
-    if (id === 'root') continue;
-    if (CENTER_BONES.has(id)) { out[id] = { x: box.x + box.w / 2, y: box.y + box.h / 2 }; continue; }
-    if (HAIR_BONES.has(id)) { out[id] = { x: box.x + box.w / 2, y: box.y }; continue; }
+    if (CENTER_BONES.has(id)) { set(id, { x: box.x + box.w / 2, y: box.y + box.h / 2 }); continue; }
     const par = parentArt(id);
-    if (id === 'hip' && !par) { out[id] = { x: box.x + box.w / 2, y: box.y + box.h / 2 }; continue; }
+    if (id === 'hip' && !par) { set(id, { x: box.x + box.w / 2, y: box.y + box.h / 2 }); continue; }
     const jn = par ? junction(mine, par.list) : null;
-    if (jn) { out[id] = jn; continue; }
+    if (jn) { set(id, jn); continue; }
     const pb = par ? artBox(par.list) : null;
     const ref = pb ? { x: pb.x + pb.w / 2, y: pb.y + pb.h / 2 } : (par ? out[par.bone] : out[b.parent ?? 'root']);
     const end = axisEnd(mine, ref);
-    if (end) out[id] = end;
+    if (end) set(id, end);
   }
 
-  // 足もと = 両足の絵の下端の中央（無ければ全体の下端の中央）
+  // 2. 手足の付け根 = 上腕・太ももの絵の長い軸の両端のうち、先の絵から遠い方（端での幅の半分だけ内側）
+  const bodyCenter = center(art.get('chest') ?? []) ?? center(art.get('hip') ?? []);
+  for (const [up, [lo, end]] of upperLimb) {
+    const upArt = art.get(up) ?? [];
+    if (upArt.length === 0) continue;
+    const tipArt = has(lo) ? art.get(lo)! : has(end) ? art.get(end)! : null;
+    const tc = tipArt ? center(tipArt) : null;
+    const p = tc ? axisEnd(upArt, tc, true, true) : axisEnd(upArt, bodyCenter ?? out[boneDef(up)?.parent ?? 'hip'], false, true);
+    if (p) set(up, p);
+  }
+
+  // 3. 足もと = 両足の絵の下端の中央（無ければ全体の下端の中央）
   const feet = [...(art.get('footL') ?? []), ...(art.get('footR') ?? [])];
   const fb = artBox(feet.length ? feet : all);
-  if (fb) out.root = { x: fb.x + fb.w / 2, y: fb.y + fb.h };
+  if (fb) set('root', { x: fb.x + fb.w / 2, y: fb.y + fb.h });
 
-  // 腕・脚が 1 枚（前腕・すねの絵が無い）のとき、ひじ・ひざは「肩 → 手首」の線の上に、テンプレートと同じ割合で置く
+  // 4. 腕・脚が 1 枚（前腕・すねの絵が無い）のとき、ひじ・ひざは「付け根 → 手首」の線の上にテンプレートと同じ割合で置く
   for (const [up, lo, end] of LIMBS) {
     const upArt = art.get(up) ?? [];
-    if (upArt.length === 0 || (art.get(lo) ?? []).length > 0) continue;
+    if (upArt.length === 0 || has(lo)) continue;
     const sh = out[up];
-    const hasEnd = (art.get(end) ?? []).length > 0;
-    const tip = hasEnd ? out[end] : axisEnd(upArt, sh, true);
+    const tip = has(end) ? out[end] : axisEnd(upArt, sh, true);
     const ts = t.joints[up], te = t.joints[lo], tw = t.joints[end];
     if (!tip || !ts || !te || !tw) continue;
     const dx = tw.x - ts.x, dy = tw.y - ts.y;
     const len2 = dx * dx + dy * dy;
     const f = len2 > 0 ? Math.min(0.9, Math.max(0.1, ((te.x - ts.x) * dx + (te.y - ts.y) * dy) / len2)) : 0.5;
-    out[lo] = { x: sh.x + (tip.x - sh.x) * f, y: sh.y + (tip.y - sh.y) * f };
-    if (!hasEnd) out[end] = tip;
+    set(lo, { x: sh.x + (tip.x - sh.x) * f, y: sh.y + (tip.y - sh.y) * f });
+    if (!has(end)) set(end, tip);
   }
 
-  // 首の絵が無いときは、テンプレートでの「胸 → 頭」の何割の所かを写す
-  if ((art.get('neck') ?? []).length === 0) {
-    const ch = t.joints.chest, nk = t.joints.neck, hd = t.joints.head;
-    if (ch && nk && hd) {
-      const dx = hd.x - ch.x, dy = hd.y - ch.y;
-      const len2 = dx * dx + dy * dy;
-      const f = len2 > 0 ? Math.min(1, Math.max(0, ((nk.x - ch.x) * dx + (nk.y - ch.y) * dy) / len2)) : 0;
-      const hasHead = (art.get('head') ?? []).length > 0;
-      const hasChest = (art.get('chest') ?? []).length > 0;
-      if (hasHead || hasChest) out.neck = { x: out.chest.x + (out.head.x - out.chest.x) * f, y: out.chest.y + (out.head.y - out.chest.y) * f };
-    }
+  // 親のずれを足す（いちばん近い「合わせた」親）
+  const viaParent = (id: string): Vec2 => {
+    let p = boneDef(id)?.parent ?? null;
+    while (p && !fitted.has(p)) p = boneDef(p)?.parent ?? null;
+    return p ? { x: g[id].x + (out[p].x - g[p].x), y: g[id].y + (out[p].y - g[p].y) } : g[id];
+  };
+
+  // 5. 腰: 絵が無ければ、合わせた太ももの付け根の平均に、fitGlobal での関係を足す
+  if (!fitted.has('hip')) {
+    const legs = ['legUpperL', 'legUpperR'].filter((b) => fitted.has(b));
+    if (legs.length) {
+      const mx = legs.reduce((n, b) => n + out[b].x, 0) / legs.length, my = legs.reduce((n, b) => n + out[b].y, 0) / legs.length;
+      const gx = legs.reduce((n, b) => n + g[b].x, 0) / legs.length, gy = legs.reduce((n, b) => n + g[b].y, 0) / legs.length;
+      set('hip', { x: g.hip.x + (mx - gx), y: g.hip.y + (my - gy) });
+    } else set('hip', viaParent('hip'));
+  }
+  // 首: 絵が無ければ頭（合わせていれば）とのずれ
+  if (!fitted.has('neck')) {
+    if (fitted.has('head')) set('neck', { x: g.neck.x + (out.head.x - g.head.x), y: g.neck.y + (out.head.y - g.head.y) });
+    else set('neck', viaParent('neck'));
+  }
+  // 6. 胸 = 合わせた腰 → 首の線の上に、テンプレートと同じ割合で置く
+  {
+    const th = t.joints.hip, tc = t.joints.chest, tn = t.joints.neck;
+    const dx = tn.x - th.x, dy = tn.y - th.y;
+    const len2 = dx * dx + dy * dy;
+    const f = len2 > 0 ? Math.min(1, Math.max(0, Math.hypot(tc.x - th.x, tc.y - th.y) / Math.sqrt(len2))) : 0.5;
+    set('chest', { x: out.hip.x + (out.neck.x - out.hip.x) * f, y: out.hip.y + (out.neck.y - out.hip.y) * f });
+  }
+
+  // 7. 残り（絵の無い骨・髪の骨）は親のずれを足す
+  for (const b of boneOrder()) {
+    if (fitted.has(b.id)) continue;
+    out[b.id] = viaParent(b.id);
+    if (HAIR_BONES.has(b.id) || has(b.id)) fitted.add(b.id);
   }
   return out;
 }

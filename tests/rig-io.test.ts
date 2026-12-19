@@ -15,6 +15,11 @@ import { splitLimbs } from '../src/rig/split.ts';
 import { HUMANOID_BONES, RIG_MAX_SIDE, RIG_MAX_VARIANTS, RigError } from '../src/rig/types.ts';
 import type { Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, Vec2 } from '../src/rig/types.ts';
 import type { PartKind } from '../src/parts/types.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { buildRigPsd } from '../src/rig/psd-out.ts';
+import { usedBones } from '../src/rig/family.ts';
+import { scaleLayerImage } from '../src/rig/source.ts';
 
 let passes = 0;
 let failures = 0;
@@ -493,14 +498,14 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   check('fitJoints: 肩・股も絵の長辺の 20% 以内', roots.every(([b, e]) => e <= 0.2 * lenOfBone(b)), roots.map(([b, e]) => `${b} ${e.toFixed(1)}`).join(' '));
   const head = fj.eyeL, mouth = fj.mouth;
   check('fitJoints: 目・口は絵の中心', dist(head, J.eyeL) < 2 && dist(mouth, J.mouth) < 2 && dist(fj.browR, J.browR) < 2);
-  check('fitJoints: 髪は絵の上端の中央', Math.abs(fj.hairFront.y - art.hairFront.y) <= 1 && Math.abs(fj.hairFront.x - (art.hairFront.x + art.hairFront.image.width / 2)) <= 1);
+  check('fitJoints: 髪は頭の関節との位置関係をテンプレートのまま保つ', (['hairFront', 'hairBack', 'hairSideL', 'hairSideR'] as const).every((h) => dist(fj[h], { x: g[h].x + fj.head.x - g.head.x, y: g[h].y + fj.head.y - g.head.y }) < 1e-6));
   const feet = [art.footL, art.footR];
   const fy = Math.max(...feet.map((s) => s.y + s.image.height));
   check('fitJoints: 足もと = 両足の絵の下端の中央', Math.abs(fj.root.y - fy) <= 1 && Math.abs(fj.root.x - (Math.min(art.footL.x, art.footR.x) + Math.max(art.footL.x + art.footL.image.width, art.footR.x + art.footR.image.width)) / 2) <= 1);
   // 絵の無い骨は元のまま
   const part = { ...c0, slots: { armUpperL: c0.slots.armUpperL, armLowerL: c0.slots.armLowerL } };
   const fp = fitJoints(part, T);
-  check('fitJoints: 絵の無い骨は fitGlobal のまま', fp.legLowerL.x === g.legLowerL.x && fp.legLowerL.y === g.legLowerL.y && fp.skirt.x === g.skirt.x);
+  check('fitJoints: 絵の無い骨は、いちばん近い合わせた親のずれを足す', Math.abs(fp.legLowerL.x - g.legLowerL.x - (fp.hip.x - g.hip.x)) < 1e-6 && Math.abs(fp.legLowerL.y - g.legLowerL.y - (fp.hip.y - g.hip.y)) < 1e-6 && Math.abs(fp.skirt.x - g.skirt.x - (fp.hip.x - g.hip.x)) < 1e-6);
   // 重ならないとき（パーツが離れている）は長い軸の端
   const sep = { ...c0, slots: { armUpperL: c0.slots.armUpperL, armLowerL: { variants: [{ ...c0.slots.armLowerL.variants[0], x: c0.slots.armLowerL.variants[0].x - 60, y: c0.slots.armLowerL.variants[0].y }], active: 0 } } };
   const fs = fitJoints(sep, T);
@@ -828,6 +833,42 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   const ms2 = performance.now() - t1;
   console.log(`      4096 角・パーツ ${src2.layers.length} 枚: buildCharacter ${ms2.toFixed(0)} ms  notes: ${r2.notes.join(' / ')}`);
   check('速度: 4096 角・パーツ 30 枚超が 10 秒以内', ms2 < 10000 && src2.layers.length >= 30, `${ms2.toFixed(0)} ms`);
+}
+
+// ======================================================================================
+// 9. 本物の人形で測る（人形 → buildRigPsd → sourceFromPsd → buildCharacter(fit)）
+// ======================================================================================
+{
+  const median = (a: number[]): number => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 0; };
+  const rows: Record<string, Record<string, number>> = {};
+  for (const t of BUILTIN_TEMPLATES) {
+    const man = buildMannequin(t);
+    const src = sourceFromPsd(buildRigPsd(man, t), t.id);
+    const { character: c } = buildCharacter(src, t, { joints: 'fit', splitLimbs: false, fillHidden: false });
+    const used = [...usedBones(c)];
+    const errs = used.map((b) => [b, dist(c.joints[b], t.joints[b])] as const);
+    const long = Math.max(src.width, src.height);
+    const front = t.view === 'front';
+    const lim = long * (front ? 0.025 : 0.04), medLim = front ? 4 : 8;
+    const worst = errs.reduce((a, b) => (b[1] > a[1] ? b : a));
+    rows[t.id] = Object.fromEntries(errs.map(([b, e]) => [b, +e.toFixed(1)]));
+    console.log(`      ${t.id} ${src.width}x${src.height}: 最大 ${worst[0]} ${worst[1].toFixed(1)} px（上限 ${lim.toFixed(1)}）中央値 ${median(errs.map((e) => e[1])).toFixed(1)}（上限 ${medLim}） 絵のある骨 ${used.length}`);
+    console.log('        ' + errs.filter((e) => e[1] > 4).map(([b, e]) => `${b} ${e.toFixed(0)}`).join(' '));
+    check(`人形(${t.id}): 絵のある骨の関節が全部 ${front ? '2.5' : '4'}% 以内`, errs.every((e) => e[1] <= lim), errs.filter((e) => e[1] > lim).map((e) => `${e[0]} ${e[1].toFixed(1)}`).join(' '));
+    check(`人形(${t.id}): 中央値 ${medLim} px 以内`, median(errs.map((e) => e[1])) <= medLim, median(errs.map((e) => e[1])).toFixed(1));
+    check(`人形(${t.id}): 絵の無い骨も有限`, HUMANOID_BONES.every((b) => Number.isFinite(c.joints[b.id].x)));
+  }
+  // 0.7 倍・1.4 倍・ずらし
+  const t = BUILTIN_TEMPLATES[0];
+  const src0 = sourceFromPsd(buildRigPsd(buildMannequin(t), t), 'm');
+  for (const [k, ox, oy] of [[0.7, 37, 21], [1.4, 100, 60]] as const) {
+    const layers = src0.layers.map((l) => { const sc = scaleLayerImage(l.image, l.x, l.y, k); return { ...l, image: sc.image, x: sc.x + ox, y: sc.y + oy }; });
+    const src: RigSource = { ...src0, width: Math.round(src0.width * k) + ox * 2, height: Math.round(src0.height * k) + oy * 2, layers };
+    const { character: c } = buildCharacter(src, t, { joints: 'fit', splitLimbs: false, fillHidden: false });
+    const errs = [...usedBones(c)].map((b) => dist(c.joints[b], { x: t.joints[b].x * k + ox, y: t.joints[b].y * k + oy }));
+    const lim = Math.max(src.width, src.height) * 0.025;
+    check(`人形(${t.id}) ${k} 倍・ずらしでも 2.5% 以内・中央値 4 px×倍率`, Math.max(...errs) <= lim && median(errs) <= 4 * Math.max(1, k), `最大 ${Math.max(...errs).toFixed(1)}/${lim.toFixed(1)} 中央値 ${median(errs).toFixed(1)}`);
+  }
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
