@@ -22,7 +22,8 @@ export function itemsBounds(items: readonly DrawItem[]): Rect | null {
   if (!Number.isFinite(x0)) return null;
   const fx = Math.floor(x0 + 1e-6);
   const fy = Math.floor(y0 + 1e-6);
-  return { x: fx, y: fy, w: Math.max(1, Math.ceil(x1 - 1e-6) - fx), h: Math.max(1, Math.ceil(y1 - 1e-6) - fy) };
+  // 縁のなじみ（0.5 画素）が出る分、上下左右へ 1 画素広げる
+  return { x: fx - 1, y: fy - 1, w: Math.max(1, Math.ceil(x1 - 1e-6) - fx) + 2, h: Math.max(1, Math.ceil(y1 - 1e-6) - fy) + 2 };
 }
 
 /** α > 0 の外接。全部透明なら null。 */
@@ -81,52 +82,109 @@ export function renderFrame(items: readonly DrawItem[], region: Rect,
     const inv = invert(m);
     const data = image.data;
     const ga = it.alpha;
-    const k0 = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]) * sx * sy);
+    // 縮小（出力 1 画素が元の 1 画素より大きい）ときは、出力 1 画素を n×n 点で引いて平均する（細い線が消えない）
+    const kOut = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]) * sx * sy);
+    const n = kOut < 1 ? Math.min(16, Math.ceil(1 / kOut - 1e-9)) : 1;
+    const k0 = kOut * n;
+    const inv_n2 = 1 / (n * n);
+    if (n === 1) {
+      // 等倍以上: 1 画素 1 点（速い道）
+      for (let j = j0; j <= j1; j++) {
+        const cy = region.y + (j + 0.5) / sy;
+        for (let i = i0; i <= i1; i++) {
+          const oi = flip ? W - 1 - i : i;
+          const cx = region.x + (oi + 0.5) / sx;
+          const u = inv[0] * cx + inv[2] * cy + inv[4] - ax - 0.5;
+          const v = inv[1] * cx + inv[3] * cy + inv[5] - ay - 0.5;
+          const su = u + 0.5;
+          const sv = v + 0.5;
+          const edge = Math.min(su, iw - su, sv, ih - sv);
+          const cvg = Math.min(1, 0.5 + edge * k0);
+          if (cvg <= 0) continue;
+          const fu = Math.floor(u);
+          const fv = Math.floor(v);
+          const tu = u - fu;
+          const tv = v - fv;
+          let r = 0; let g = 0; let b = 0; let a = 0;
+          for (let dv = 0; dv < 2; dv++) {
+            const yy = Math.min(ih - 1, Math.max(0, fv + dv));
+            const wv = dv ? tv : 1 - tv;
+            for (let du = 0; du < 2; du++) {
+              const xx = Math.min(iw - 1, Math.max(0, fu + du));
+              const wgt = wv * (du ? tu : 1 - tu);
+              if (wgt <= 0) continue;
+              const o = (yy * iw + xx) * 4;
+              const pa = data[o + 3] * wgt;
+              if (pa <= 0) continue;
+              r += data[o] * pa;
+              g += data[o + 1] * pa;
+              b += data[o + 2] * pa;
+              a += pa;
+            }
+          }
+          if (a <= 0) continue;
+          a *= cvg; r *= cvg; g *= cvg; b *= cvg;
+          const kk = ga / (255 * 255);
+          const sa = a * ga / 255;
+          const inva = 1 - sa;
+          const o = (j * W + i) * 4;
+          acc[o] = r * kk + acc[o] * inva;
+          acc[o + 1] = g * kk + acc[o + 1] * inva;
+          acc[o + 2] = b * kk + acc[o + 2] * inva;
+          acc[o + 3] = sa + acc[o + 3] * inva;
+        }
+      }
+      continue;
+    }
     for (let j = j0; j <= j1; j++) {
-      const cy = region.y + (j + 0.5) / sy;
       for (let i = i0; i <= i1; i++) {
-        const oi = flip ? W - 1 - i : i;
-        const cx = region.x + (oi + 0.5) / sx;
-        // 絵の中の座標（画素の中心が +0.5）
-        const u = inv[0] * cx + inv[2] * cy + inv[4] - ax - 0.5;
-        const v = inv[1] * cx + inv[3] * cy + inv[5] - ay - 0.5;
-        // 縁までの距離（元の絵の画素）→ 出力の画素へ直して、縁を 1 画素でなじませる
-        const su = u + 0.5;
-        const sv = v + 0.5;
-        const edge = Math.min(su, iw - su, sv, ih - sv);
-        const cvg = Math.min(1, 0.5 + edge * k0);
-        if (cvg <= 0) continue;
-        const fu = Math.floor(u);
-        const fv = Math.floor(v);
-        const tu = u - fu;
-        const tv = v - fv;
         let r = 0; let g = 0; let b = 0; let a = 0;
-        for (let dv = 0; dv < 2; dv++) {
-          const yy = Math.min(ih - 1, Math.max(0, fv + dv));
-          const wv = dv ? tv : 1 - tv;
-          for (let du = 0; du < 2; du++) {
-            const xx = Math.min(iw - 1, Math.max(0, fu + du));
-            const wgt = wv * (du ? tu : 1 - tu);
-            if (wgt <= 0) continue;
-            const o = (yy * iw + xx) * 4;
-            const pa = data[o + 3] * wgt;
-            if (pa <= 0) continue;
-            r += data[o] * pa;
-            g += data[o + 1] * pa;
-            b += data[o + 2] * pa;
-            a += pa;
+        for (let sj = 0; sj < n; sj++) {
+          const cy = region.y + (j + (sj + 0.5) / n) / sy;
+          for (let si = 0; si < n; si++) {
+            const oxc = i + (si + 0.5) / n;
+            const cx = region.x + (flip ? W - oxc : oxc) / sx;
+            // 絵の中の座標（画素の中心が +0.5）
+            const u = inv[0] * cx + inv[2] * cy + inv[4] - ax - 0.5;
+            const v = inv[1] * cx + inv[3] * cy + inv[5] - ay - 0.5;
+            // 縁までの距離（元の絵の画素）→ 出力の画素へ直して、縁を 1 画素でなじませる
+            const su = u + 0.5;
+            const sv = v + 0.5;
+            const edge = Math.min(su, iw - su, sv, ih - sv);
+            const cvg = Math.min(1, 0.5 + edge * k0);
+            if (cvg <= 0) continue;
+            const fu = Math.floor(u);
+            const fv = Math.floor(v);
+            const tu = u - fu;
+            const tv = v - fv;
+            for (let dv = 0; dv < 2; dv++) {
+              const yy = Math.min(ih - 1, Math.max(0, fv + dv));
+              const wv = dv ? tv : 1 - tv;
+              for (let du = 0; du < 2; du++) {
+                const xx = Math.min(iw - 1, Math.max(0, fu + du));
+                const wgt = wv * (du ? tu : 1 - tu) * cvg;
+                if (wgt <= 0) continue;
+                const o = (yy * iw + xx) * 4;
+                const pa = data[o + 3] * wgt;
+                if (pa <= 0) continue;
+                r += data[o] * pa;
+                g += data[o + 1] * pa;
+                b += data[o + 2] * pa;
+                a += pa;
+              }
+            }
           }
         }
-        a *= cvg; r *= cvg; g *= cvg; b *= cvg;
         if (a <= 0) continue;
+        if (n > 1) { r *= inv_n2; g *= inv_n2; b *= inv_n2; a *= inv_n2; }
         // r,g,b は 255·255 単位の乗算済み → 0..1
-        const k = ga / (255 * 255);
+        const kk = ga / (255 * 255);
         const sa = a * ga / 255;
         const inva = 1 - sa;
         const o = (j * W + i) * 4;
-        acc[o] = r * k + acc[o] * inva;
-        acc[o + 1] = g * k + acc[o + 1] * inva;
-        acc[o + 2] = b * k + acc[o + 2] * inva;
+        acc[o] = r * kk + acc[o] * inva;
+        acc[o + 1] = g * kk + acc[o + 1] * inva;
+        acc[o + 2] = b * kk + acc[o + 2] * inva;
         acc[o + 3] = sa + acc[o + 3] * inva;
       }
     }

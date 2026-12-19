@@ -11,6 +11,12 @@ import type { ExportEngine } from '../src/rig/export/run.ts';
 import { RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
 import type { DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SolvedPose } from '../src/rig/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
+import { bakeFrames } from '../src/rig/auto.ts';
+import { solve as realSolve } from '../src/rig/skeleton.ts';
+import { itemsBounds as realBounds, renderFrame as realRender } from '../src/rig/raster.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { animationsFor } from '../src/rig/presets/index.ts';
 
 let passes = 0;
 let failures = 0;
@@ -143,7 +149,7 @@ function fakeEngine(hook?: () => void): ExportEngine {
     render(items, region, opt) {
       hook?.();
       renders++;
-      const W = Math.ceil(region.w * opt.scale), H = Math.ceil(region.h * opt.scale);
+      const W = Math.round(region.w * opt.scale), H = Math.round(region.h * opt.scale);
       const it = items[0];
       const x0 = Math.round((it.m[4] - region.x) * opt.scale), y0 = Math.round((it.m[5] - region.y) * opt.scale);
       const x1 = x0 + Math.round(it.attachment.image.width * opt.scale), y1 = y0 + Math.round(it.attachment.image.height * opt.scale);
@@ -169,7 +175,13 @@ const isErr = (e: unknown, code: string) => e instanceof RigError && e.code === 
   const C = img(16, 12, () => [255, 255, 255, 255]);
   const g = readGif(encodeGif([A, B, C], { delayMs: 83, loop: true }));
   check('GIF: ヘッダ GIF89a・大きさ 16×12・終端', g.sig === 'GIF89a' && g.w === 16 && g.h === 12 && g.trailer);
-  check('GIF: コマ数 3・遅れ 83ms → 8（1/100 秒）', g.frames.length === 3 && g.frames.every((f) => f.delayCs === 8));
+  check('GIF: コマ数 3・遅れ 83ms → 8（1/100 秒）', g.frames.length === 3 && g.frames.every((f) => f.delayCs === 8 || f.delayCs === 9));
+  {
+    const dl = (fps: number, n: number): number[] => readGif(encodeGif(Array.from({ length: n }, () => A), { delayMs: 1000 / fps, loop: true })).frames.map((f) => f.delayCs);
+    const d12 = dl(12, 12); const d30 = dl(30, 30); const d24 = dl(24, 24);
+    check('GIF: 12 コマ／秒 = 8・8・9 の繰り返し・合計 100（1/100 秒）', d12.slice(0, 6).join() === '8,8,9,8,8,9' && d12.reduce((a, b) => a + b, 0) === 100, d12.join());
+    check('GIF: 30 コマ／秒 = 3・3・4・合計 100・24 コマ／秒の合計 100', d30.slice(0, 3).join() === '3,3,4' && d30.reduce((a, b) => a + b, 0) === 100 && d24.reduce((a, b) => a + b, 0) === 100);
+  }
   check('GIF: 最小の遅れは 2（10ms・0ms）', readGif(encodeGif([A], { delayMs: 10, loop: true })).frames[0].delayCs === 2 && readGif(encodeGif([A], { delayMs: 0, loop: true })).frames[0].delayCs === 2);
   check('GIF: 繰り返しの印（NETSCAPE2.0・0 = 無限）あり／loop:false は無し', g.loopExt && g.loops === 0 && !readGif(encodeGif([A, B], { delayMs: 100, loop: false })).loopExt);
   check('GIF: disposal 2・透明印つき', g.frames.every((f) => f.disposal === 2 && f.transparent >= 0));
@@ -362,7 +374,7 @@ const C = mkChar();
   check('背景色あり: α で詰めず itemsBounds の和 + padding（22×20）・余白も背景色', bf0.w === 22 && bf0.h === 20 && same(px(bi, 0, 0), [10, 20, 30, 255]) && same(px(bi, 21, 19), [10, 20, 30, 255]), `${bf0.w}×${bf0.h}`);
   const sc = await runExport(job({ scale: 2, padding: 0, animIds: ['jump'] }), C, TEMPLATE, ANIMS, eng, png);
   const sj = JSON.parse(dec.decode(sc[1].data));
-  check('scale 2: 枠が 2 倍（32×28）・origin も 2 倍（20,20）・meta.scale 2', sj.frames[0].frame.w === 32 && sj.frames[0].frame.h === 28 && sj.meta.assetmaker.origin.x === 20 && sj.meta.assetmaker.origin.y === 20 && sj.meta.scale === 2, JSON.stringify(sj.frames[0].frame));
+  check('scale 2: 枠が 2 倍（32×28）・origin も 2 倍（20,20）・meta.scale "1"（Aseprite と同じ）・assetmaker.scale 2', sj.frames[0].frame.w === 32 && sj.frames[0].frame.h === 28 && sj.meta.assetmaker.origin.x === 20 && sj.meta.assetmaker.origin.y === 20 && sj.meta.scale === '1' && sj.meta.assetmaker.scale === 2, JSON.stringify(sj.frames[0].frame));
   const fl = await runExport(job({ flipX: true, padding: 0, animIds: ['jump'] }), C, TEMPLATE, ANIMS, eng, png);
   const flj = JSON.parse(dec.decode(fl[1].data));
   check('flipX: origin.x が左右反転（16 - 10 = 6）', flj.meta.assetmaker.origin.x === 6, JSON.stringify(flj.meta.assetmaker.origin));
@@ -424,6 +436,73 @@ const C = mkChar();
   const emp = await rejects(() => runExport(job({ animIds: [] }), C, TEMPLATE, ANIMS, eng, png));
   const unk = await rejects(() => runExport(job({ animIds: ['nope'] }), C, TEMPLATE, ANIMS, eng, png));
   check('アニメ未選択・不明な id → RigError(empty)', isErr(emp, 'empty') && isErr(unk, 'empty'));
+}
+
+// ---- 独立レビューの直し（7〜10）----
+{
+  const real: ExportEngine = { bake: bakeFrames, solve: realSolve, itemsBounds: realBounds, render: realRender, applySkin: (c) => c };
+  const kinds = ['sheet', 'frames', 'gif', 'apng'] as const;
+  const pngW = (b: Uint8Array): [number, number] => { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); return [v.getUint32(16), v.getUint32(20)]; };
+  let mismatch: string[] = []; let runs = 0; let tooBigRuns = 0;
+  for (const tp of BUILTIN_TEMPLATES) {
+    const ch = buildMannequin(tp);
+    const anims = animationsFor(tp.view);
+    const id = anims[0].id;
+    for (const kind of kinds) for (const scale of [0.5, 1, 2]) {
+      const j: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind, animIds: [id], fps: 8, scale, padding: 3, sheetLayout: 'per-anim' };
+      const m = measureExport(j, ch, tp, anims, real);
+      const tag = `${tp.id}/${kind}/${scale}`;
+      if (m.tooBig) {
+        const err = await rejects(() => runExport(j, ch, tp, anims, real, png));
+        tooBigRuns++;
+        if (!(err instanceof RigError && err.code === 'too_large')) mismatch.push(tag + ' too_large でない');
+        continue;
+      }
+      const files = await runExport(j, ch, tp, anims, real, png);
+      runs++;
+      if (files.length !== m.files) mismatch.push(`${tag} ファイル数 ${files.length} ≠ ${m.files}`);
+      let w = 0; let h = 0;
+      if (kind === 'sheet') {
+        const js = JSON.parse(new TextDecoder().decode(files[1].data));
+        w = js.frames[0].frame.w; h = js.frames[0].frame.h;
+        const [sw, sh] = pngW(files[0].data);
+        if (sw !== m.sheets[0].w || sh !== m.sheets[0].h || js.meta.size.w !== sw) mismatch.push(`${tag} シート ${sw}×${sh} ≠ ${m.sheets[0].w}×${m.sheets[0].h}`);
+      } else if (kind === 'gif') { const g = readGif(files[0].data); w = g.w; h = g.h; if (g.frames.length !== m.frames) mismatch.push(tag + ' コマ数'); }
+      else { [w, h] = pngW(files[0].data); }
+      if (w !== m.cellW || h !== m.cellH) mismatch.push(`${tag} 枠 ${w}×${h} ≠ ${m.cellW}×${m.cellH}`);
+    }
+  }
+  check('見積もりと実際が完全に一致（3 素体 × 4 種類 × 倍率 0.5・1・2: 枠・シートの大きさ・ファイル数）。入らない物は too_large', mismatch.length === 0 && runs >= 12, `${runs} 件書き出し・${tooBigRuns} 件 too_large ${mismatch.slice(0, 4).join(' / ')}`);
+
+  // 4096 角の絵を 200%
+  const [FS0] = BUILTIN_TEMPLATES;
+  const base = buildMannequin(FS0, { variants: false });
+  const big: RigCharacter = { ...base, slots: { body: { variants: [{ id: 'big', name: 'big', image: { data: new Uint8ClampedArray(0), width: 4096, height: 4096 }, x: 0, y: 0 }], active: 0 } } };
+  const bj: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'frames', animIds: ['idle'], scale: 2 };
+  const bm = measureExport(bj, big, FS0, animationsFor('front'), real);
+  const be = await rejects(() => runExport(bj, big, FS0, animationsFor('front'), real, png));
+  check('4096 角の絵を 200%: tooBig・runExport は too_large', bm.tooBig && bm.cellW > 4096 && be instanceof RigError && be.code === 'too_large', `${bm.cellW}×${bm.cellH}`);
+
+  // 8: meta.scale
+  const sj = JSON.parse(sheetJson({ image: 's.png', w: 6, h: 6, cellW: 3, cellH: 2, cols: 2, count: 1, fps: 12, tags: [], names: ['a'], origin: { x: 0, y: 0 }, character: 'x', skin: null, scale: 0.5 }));
+  check('sheetJson: meta.scale は文字列 "1"・倍率は meta.assetmaker.scale（数値）', sj.meta.scale === '1' && sj.meta.assetmaker.scale === 0.5);
+
+  // 9: 時間の配り方
+  const durs = (fps: number, n: number, tags: { name: string; from: number; to: number; loop: boolean }[] = []): number[] => JSON.parse(sheetJson({ image: 's.png', w: 1, h: 1, cellW: 1, cellH: 1, cols: n, count: n, fps, tags, names: [], origin: { x: 0, y: 0 }, character: 'x', skin: null, scale: 1 })).frames.map((f: { duration: number }) => f.duration);
+  const d12 = durs(12, 12); const d30 = durs(30, 30);
+  check('シートの duration: 12 コマ／秒 = 83・83・84 …・合計 1000 ms（30 コマ／秒も 1000）', d12.slice(0, 3).join() === '83,83,84' && d12.reduce((a, b) => a + b, 0) === 1000 && d30.reduce((a, b) => a + b, 0) === 1000 && d12.every(Number.isInteger), d12.join());
+  const d2 = durs(12, 24, [{ name: 'a', from: 0, to: 11, loop: true }, { name: 'b', from: 12, to: 23, loop: true }]);
+  check('シートの duration: アニメーションごとに配る（2 本とも合計 1000 ms）', d2.slice(0, 12).reduce((a, b) => a + b, 0) === 1000 && d2.slice(12).reduce((a, b) => a + b, 0) === 1000);
+
+  // 10: id の重複
+  const eng = fakeEngine();
+  const c0 = mkChar();
+  const one = await runExport(job({ animIds: ['walk'] }), c0, TEMPLATE, ANIMS, eng, png);
+  const dup = await runExport(job({ animIds: ['walk', 'walk', 'jump', 'walk'] }), c0, TEMPLATE, ANIMS, eng, png);
+  const names = dup.map((f) => f.name);
+  check('同じアニメ id が何度入っていても、ファイルは重ならず 1 回ずつ', one.length === 2 && names.length === new Set(names).size && dup.length === 4, names.join(','));
+  const md = measureExport(job({ animIds: ['walk', 'walk'] }), c0, TEMPLATE, ANIMS, eng);
+  check('見積もりも重複を除く', md.frames === measureExport(job({ animIds: ['walk'] }), c0, TEMPLATE, ANIMS, eng).frames);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

@@ -3,7 +3,7 @@ import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigView, SlotTrack, 
 
 /** 脚の長さ ÷ 腰から首の長さ（標準 1.39・SD 1.68 の間）。腰が下がった分だけ脚を縮めて足を地面に残す計算に使う。 */
 export const LEG_RATIO = 1.5;
-/** 1 回きりのアニメーションで、最後のキーを置く位置（長さに対する割合。12 コマ/秒の最後のコマ = 83% より手前）。 */
+/** 1 回きりのアニメーションで、最後のキーを置く位置（長さに対する割合）。最後のコマの時刻は必ず長さ（anim.ts の frameTime）なので、基準へ戻る物は最後のコマで基準に一致する。残りの時間は基準のまま。 */
 export const ONCE_END = 0.8;
 
 export const deg = (d: number): number => (d * Math.PI) / 180;

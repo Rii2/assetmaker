@@ -61,14 +61,21 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
   return { bones, slots };
 }
 
+/**
+ * コマ数。繰り返す物は round(長さ × fps)（最後のコマの次が最初のコマに等間隔で続く）。
+ * 1 回きりは、最後のコマの時刻が必ず長さになる数（floor(長さ × fps) + 1・最後が長さの手前なら 1 コマ足す）。
+ */
 export function frameCount(a: RigAnimation, fps: number): number {
-  return Math.max(1, Math.round(a.duration * fps));
+  if (a.loop) return Math.max(1, Math.round(a.duration * fps));
+  const n = Math.floor(a.duration * fps + 1e-6) + 1;
+  return (n - 1) / fps < a.duration - 1e-6 ? n + 1 : n;
 }
 
-/** i コマ目の時刻（秒）。繰り返さない物は長さで止める。 */
+/** i コマ目の時刻（秒）。繰り返す物は i × 長さ / n・1 回きりは i / fps で、最後のコマだけ長さ。 */
 export function frameTime(a: RigAnimation, fps: number, i: number): number {
-  const t = i / fps;
-  return a.loop ? t : Math.min(t, Math.max(0, a.duration));
+  const n = frameCount(a, fps);
+  if (a.loop) return (i * a.duration) / n;
+  return i >= n - 1 ? Math.max(0, a.duration) : i / fps;
 }
 
 function checkKeys(label: string, keys: readonly Key[], duration: number, loop: boolean, out: string[], range?: [number, number]): void {

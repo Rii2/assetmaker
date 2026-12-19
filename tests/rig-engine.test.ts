@@ -197,7 +197,8 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
   const st: RigAnimation = { ...a, slotTracks: [{ slot: 'eyeL', alpha: [{ t: 0, v: 1, ease: 'linear' }, { t: 1, v: 0 }], tags: [{ t: 0.3, tag: 'closed' }, { t: 0.6, tag: null }] }] };
   check('slotTracks: alpha の補間と tag の切り替え（前は出さない）', near(sampleAnimation(st, 0.5).slots.eyeL.alpha!, 0.5) && sampleAnimation(st, 0.1).slots.eyeL.tag === undefined
     && sampleAnimation(st, 0.4).slots.eyeL.tag === 'closed' && sampleAnimation(st, 0.7).slots.eyeL.tag === null);
-  check('frameCount', frameCount(a, 12) === 12 && frameCount({ ...a, duration: 0.01 }, 12) === 1 && frameCount({ ...a, duration: 2.4 }, 12) === 29 && frameCount({ ...a, duration: 0.8 }, 15) === 12);
+  check('frameCount: 繰り返す物は round(長さ × fps)・1 回きりは最後のコマが長さに届く数', frameCount(lp, 12) === 12 && frameCount({ ...lp, duration: 0.01 }, 12) === 1 && frameCount({ ...lp, duration: 0.9 }, 12) === 11 && frameCount(a, 12) === 13
+    && frameCount({ ...a, duration: 0.01 }, 12) === 2 && frameCount({ ...a, duration: 2.4 }, 12) === 30 && frameCount({ ...a, duration: 0.8 }, 15) === 13);
   check('frameTime: i / fps・繰り返さない物は長さまで', near(frameTime(lp, 12, 3), 0.25) && near(frameTime(a, 12, 30), 1) && near(frameTime(lp, 12, 30), 2.5));
   check('validateAnimation: プリセット全部（と試験用）は空', PRESET_ANIMATIONS.every((p) => validateAnimation(p).length === 0) && [swing, jump, shake].every((x) => validateAnimation(x).length === 0));
   const bad: RigAnimation = { ...lp, id: '', duration: 0, views: [], tracks: [
@@ -295,7 +296,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   const idlePeak = Math.max(...idleSway.map((p) => Math.abs(p.bones.hairBack?.rot ?? 0)));
   check('待機の揺れはわずか（後ろ髪 0.01〜3 度）', idlePeak > 0.01 && idlePeak < 3, idlePeak.toFixed(3));
   const jumpSway = bakeFrames(mFS, FS, jump, 24, AUTO_DEFAULT);
-  check('非ループ（ジャンプ）: 揺れが出て有限', jumpSway.length === 19 && jumpSway.every((p) => flat(p).every(Number.isFinite)) && jumpSway.some((p) => Math.abs(p.bones.hairBack?.rot ?? 0) > 0.1));
+  check('非ループ（ジャンプ）: 揺れが出て有限', jumpSway.length === frameCount(jump, 24) && jumpSway.every((p) => flat(p).every(Number.isFinite)) && jumpSway.some((p) => Math.abs(p.bones.hairBack?.rot ?? 0) > 0.1));
 }
 
 // ---- raster ----
@@ -363,9 +364,9 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   check('renderFrame: items が空なら透明', renderFrame([], { x: 0, y: 0, w: 3, h: 3 }).data.every((v) => v === 0) && alphaBounds(renderFrame([], { x: 0, y: 0, w: 3, h: 3 })) === null);
 
   const ib = itemsBounds([it(att(src, 3, 2), IDENTITY)]);
-  check('itemsBounds: 単位行列 = 絵の位置と大きさ', ib?.x === 3 && ib.y === 2 && ib.w === 6 && ib.h === 4 && itemsBounds([]) === null);
+  check('itemsBounds: 単位行列 = 絵の位置と大きさ + 上下左右 1 画素（縁のなじみ）', ib?.x === 2 && ib.y === 1 && ib.w === 8 && ib.h === 6 && itemsBounds([]) === null);
   const ib2 = itemsBounds([it(att(src, 0, 0), mul(translate(10, 10), rotate(45)))]);
-  check('itemsBounds: 四隅を動かした外接（整数・回すと広がる）', !!ib2 && Number.isInteger(ib2.x) && Number.isInteger(ib2.w) && ib2.w >= 7 && ib2.w <= 9 && ib2.h >= 7 && ib2.x < 10);
+  check('itemsBounds: 四隅を動かした外接（整数・回すと広がる）', !!ib2 && Number.isInteger(ib2.x) && Number.isInteger(ib2.w) && ib2.w >= 9 && ib2.w <= 11 && ib2.h >= 9 && ib2.x < 10);
   const ab = alphaBounds(mkImg(10, 10, (x, y) => [0, 0, 0, x >= 2 && x <= 4 && y >= 5 && y <= 7 ? 1 : 0]));
   check('alphaBounds: α > 0 の外接', ab?.x === 2 && ab.y === 5 && ab.w === 3 && ab.h === 3);
   // 動かした絵の外接が、描いた絵の外接を覆う
@@ -444,6 +445,102 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   const armLen = Math.hypot(FS.joints.handL.x - FS.joints.armUpperL.x, FS.joints.handL.y - FS.joints.armUpperL.y);
   check('回しても付け根が離れない（肩の位置が胴と一緒に動く・手首までの距離 = 腕の長さ）', Math.abs(Math.hypot(wr.x - sh.x, wr.y - sh.y) - armLen) < 1e-6
     && near(sh.x, applyMat(sj.bones.chest, FS.joints.armUpperL).x, 1e-6) && near(sh.y, applyMat(sj.bones.chest, FS.joints.armUpperL).y, 1e-6));
+}
+
+// ---- 縮小・外接・コマの数え方・壊れた素体（独立レビューの直し）----
+{
+  const mkImg = (w: number, h: number, f: (x: number, y: number) => [number, number, number, number]): RGBAImage => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.set(f(x, y), (y * w + x) * 4);
+    return { data, width: w, height: h };
+  };
+  const item = (img: RGBAImage, m: Mat = IDENTITY, alpha = 1): DrawItem => ({ slot: 'body', attachment: { id: 'x', name: 'x', image: img, x: 0, y: 0 }, m, alpha });
+  const alphaSum = (img: RGBAImage): number => { let t = 0; for (let i = 3; i < img.data.length; i += 4) t += img.data[i] / 255; return t; };
+  const vline = mkImg(64, 64, (x) => (x === 31 ? [255, 255, 255, 255] : [0, 0, 0, 0]));
+  const hline = mkImg(64, 64, (_x, y) => (y === 20 ? [255, 255, 255, 255] : [0, 0, 0, 0]));
+  for (const sc of [0.25, 0.5]) {
+    const expect = 64 * sc * sc;
+    for (const [label, img] of [['縦線', vline], ['横線', hline]] as const) {
+      const out = renderFrame([item(img)], { x: 0, y: 0, w: 64, h: 64 }, { scale: sc });
+      const got = alphaSum(out);
+      check(`縮小 ${sc} 倍: 64px の絵の 1px の${label}が消えない（α の合計が面積から期待する値の ±15%）`, Math.abs(got - expect) <= expect * 0.15, `${got.toFixed(2)} / 期待 ${expect}`);
+    }
+  }
+  const semi = mkImg(64, 64, (x) => (x === 31 ? [200, 100, 50, 128] : [0, 0, 0, 0]));
+  const so = renderFrame([item(semi)], { x: 0, y: 0, w: 64, h: 64 }, { scale: 0.5 });
+  let colorOk = true; let any = false;
+  for (let i = 0; i < so.data.length; i += 4) if (so.data[i + 3] > 0) { any = true; if (Math.abs(so.data[i] - 200) > 2 || Math.abs(so.data[i + 1] - 100) > 2 || Math.abs(so.data[i + 2] - 50) > 2) colorOk = false; }
+  check('縮小: 半透明の線の色が狂わない', any && colorOk);
+  const solid = mkImg(64, 64, () => [10, 200, 30, 255]);
+  const sd = renderFrame([item(solid)], { x: 0, y: 0, w: 64, h: 64 }, { scale: 0.25 });
+  check('縮小: 一様な塗りは端まで一様', sd.width === 16 && sd.data.every((v, i) => (i % 4 === 1 ? v === 200 : i % 4 === 3 ? v === 255 : true)));
+  const sf = renderFrame([item(vline)], { x: 0, y: 0, w: 64, h: 64 }, { scale: 0.5, flipX: true });
+  check('縮小 + flipX でも線が消えない・反転した位置に出る', Math.abs(alphaSum(sf) - 16) <= 2.4 && px(sf, 32 - 1 - 15, 5)[3] > 0 || px(sf, 16, 5)[3] > 0);
+
+  // itemsBounds: 乱数の回転・拡縮で、領域の外に α > 0 が出ない
+  let seed = 12345;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  let outside = 0; let trials = 0;
+  for (let k = 0; k < 200; k++) {
+    const w = 3 + Math.floor(rnd() * 18); const h = 3 + Math.floor(rnd() * 18);
+    const img = mkImg(w, h, () => [255, 255, 255, 255]);
+    const m = mul(translate(rnd() * 40 - 20, rnd() * 40 - 20), mul(rotate(rnd() * 360), scale(0.3 + rnd() * 2.5, 0.3 + rnd() * 2.5)));
+    const it = item(img, m);
+    const b = itemsBounds([it]);
+    if (!b) { outside++; continue; }
+    const big = { x: b.x - 4, y: b.y - 4, w: b.w + 8, h: b.h + 8 };
+    const r = renderFrame([it], big);
+    trials++;
+    for (let y = 0; y < big.h; y++) for (let x = 0; x < big.w; x++) {
+      const inside = x >= 4 && x < 4 + b.w && y >= 4 && y < 4 + b.h;
+      if (!inside && r.data[(y * big.w + x) * 4 + 3] > 0) outside++;
+    }
+  }
+  check('itemsBounds: 乱数の回転・拡縮 200 件で、領域の外に α > 0 の画素が出ない', trials === 200 && outside === 0, `外 ${outside} 画素`);
+
+  // コマの数え方
+  const bad: string[] = [];
+  for (const p of PRESET_ANIMATIONS) for (const fps of [8, 12, 15, 24, 30]) {
+    const n = frameCount(p, fps);
+    if (p.loop) {
+      if (n !== Math.max(1, Math.round(p.duration * fps))) bad.push(`${p.id}@${fps} n`);
+      if (!near(frameTime(p, fps, n - 1) + p.duration / n, p.duration, 1e-9)) bad.push(`${p.id}@${fps} 継ぎ目`);
+      if (!near(frameTime(p, fps, 1) - frameTime(p, fps, 0), p.duration / n, 1e-9) && n > 1) bad.push(`${p.id}@${fps} 等間隔`);
+    } else {
+      if (!near(frameTime(p, fps, n - 1), p.duration, 1e-9)) bad.push(`${p.id}@${fps} 最後`);
+      if (n > 1 && !near(frameTime(p, fps, n - 2), (n - 2) / fps, 1e-9)) bad.push(`${p.id}@${fps} 途中`);
+      if (p.id !== 'down') {
+        const last = sampleAnimation(p, frameTime(p, fps, n - 1));
+        for (const [b, bp] of Object.entries(last.bones)) for (const pr of ['rot', 'tx', 'ty', 'sx', 'sy'] as const) if (!near(bp[pr], pr === 'sx' || pr === 'sy' ? 1 : 0, 1e-6)) bad.push(`${p.id}@${fps} 基準でない ${b}.${pr}`);
+      }
+    }
+    const baked = bakeFrames(mFS, FS, p, fps, { breath: 0, blink: 0, sway: 0 });
+    if (baked.length !== n) bad.push(`${p.id}@${fps} bake ${baked.length} ≠ ${n}`);
+  }
+  check('16 種 × fps 8・12・15・24・30: 繰り返しは等間隔で 1 周ぴったり・1 回きりは最後のコマ = 長さ・基準へ戻る物は最後が基準・bake のコマ数が一致', PRESET_ANIMATIONS.length === 16 && bad.length === 0, bad.slice(0, 5).join(' / '));
+  const hit = PRESET_ANIMATIONS.find((p) => p.id === 'hit')!;
+  const hb = bakeFrames(mFS, FS, hit, 8, { breath: 0, blink: 0, sway: 0 });
+  check('被ダメージ 8 コマ／秒: 最後のコマが終わりの姿勢（基準）', hb.length === frameCount(hit, 8) && Object.values(hb[hb.length - 1].bones).every((b) => near(b.rot, 0, 1e-6) && near(b.ty, 0, 1e-6)));
+  const walkLike = { ...swing, id: 'w9', duration: 0.9 };
+  const wb = bakeFrames(mFS, FS, walkLike, 12, { breath: 0, blink: 0, sway: 0 });
+  const step = (i: number) => dPose(wb[i], wb[(i + 1) % wb.length]);
+  const steps = wb.map((_, i) => step(i));
+  check('長さ 0.9 秒 × 12 = 10.8: 11 コマが等間隔・継ぎ目の刻みが他と同じ程度', wb.length === 11 && Math.max(...steps) / Math.min(...steps.filter((v) => v > 1e-9)) < 6);
+
+  // 壊れた素体
+  const t0 = Date.now();
+  let thrown = 0; let made = 0;
+  for (const base of BUILTIN_TEMPLATES) {
+    let sd2 = 777;
+    const r2 = () => { sd2 = (Math.imul(sd2, 1664525) + 1013904223) >>> 0; return sd2 / 4294967296; };
+    for (let k = 0; k < 200; k++) {
+      const j: Record<string, Vec2> = {};
+      for (const [id, v] of Object.entries(base.joints)) j[id] = { x: v.x + (r2() * 0.4 - 0.2) * base.width, y: v.y + (r2() * 0.4 - 0.2) * base.height };
+      const tt: RigTemplate = { ...base, id: 'user-x', builtin: false, joints: j };
+      try { buildMannequin(tt); if (k % 4 === 0) guideImage(tt); made++; } catch { thrown++; }
+    }
+  }
+  check('関節を ±20% ずらした素体 3 × 200 件で buildMannequin・guideImage が例外を出さない', thrown === 0 && made === 600, `${made} 件・例外 ${thrown}・${Date.now() - t0}ms`);
 }
 
 // ---- 確認用の PNG ----

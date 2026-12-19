@@ -100,7 +100,9 @@ function stroke(pts: readonly (readonly [number, number])[], r: number, col: Rgb
 
 // ---- 描く ---------------------------------------------------------------------------------
 interface Painted { image: RGBAImage; x: number; y: number }
-function paint(shapes: readonly Shape[]): Painted | null {
+function paint(all: readonly Shape[]): Painted | null {
+  // 幅か高さが 1 未満（関節を大きく動かした素体で潰れた形）・数でない形は飛ばす
+  const shapes = all.filter((s) => s.b.every(Number.isFinite) && s.b[2] - s.b[0] >= 1 && s.b[3] - s.b[1] >= 1);
   if (!shapes.length) return null;
   let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
   for (const s of shapes) {
@@ -108,6 +110,7 @@ function paint(shapes: readonly Shape[]): Painted | null {
   }
   const ox = Math.floor(x0) - 2; const oy = Math.floor(y0) - 2;
   const w = Math.ceil(x1) + 2 - ox; const h = Math.ceil(y1) + 2 - oy;
+  if (!(w > 0 && h > 0) || w * h > 64e6) return null;
   const data = new Uint8ClampedArray(w * h * 4);
   for (const s of shapes) {
     const i0 = Math.max(0, Math.floor(s.b[0]) - 1 - ox); const i1 = Math.min(w - 1, Math.ceil(s.b[2]) + 1 - ox);

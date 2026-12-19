@@ -127,7 +127,7 @@ function lzw(indices: Uint8Array): Uint8Array {
 
 /**
  * GIF にする。全コマ共通の 255 色 + 透明 1。α < 128 は透明。コマは毎回描き直す（disposal 2）。
- * 遅れは 1/100 秒に丸める（最小 2）。loop が false なら繰り返しの印（NETSCAPE2.0）を入れない。
+ * 遅れは 1/100 秒で、丸めた誤差を次のコマへ送って配る（最小 2）。loop が false なら繰り返しの印（NETSCAPE2.0）を入れない。
  */
 export function encodeGif(frames: readonly RGBAImage[], opt: { delayMs: number; loop: boolean }): Uint8Array {
   if (frames.length === 0) throw new Error('GIF: コマがありません');
@@ -135,7 +135,7 @@ export function encodeGif(frames: readonly RGBAImage[], opt: { delayMs: number; 
   if (w < 1 || h < 1 || w > 65535 || h > 65535) throw new Error('GIF: 大きさが範囲外です');
   for (const f of frames) if (f.width !== w || f.height !== h) throw new Error('GIF: コマの大きさが揃っていません');
   const { pal, lookup } = buildPalette(frames);
-  const delay = Math.max(2, Math.min(65535, Math.round(opt.delayMs / 10)));
+  const unit = Math.max(0, opt.delayMs / 10);
 
   const parts: Uint8Array[] = [];
   const head: number[] = [];
@@ -147,7 +147,10 @@ export function encodeGif(frames: readonly RGBAImage[], opt: { delayMs: number; 
   if (opt.loop) parts.push(Uint8Array.from([0x21, 0xff, 0x0b, ...Array.from('NETSCAPE2.0', (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0]));
 
   const cache = new Map<number, number>();
-  for (const f of frames) {
+  for (let fi = 0; fi < frames.length; fi++) {
+    const f = frames[fi];
+    // 丸めた誤差を次のコマへ送る（12 コマ／秒 = 8・8・9 …）。合計は長さ ±1/100 秒
+    const delay = Math.max(2, Math.min(65535, Math.floor((fi + 1) * unit + 1e-9) - Math.floor(fi * unit + 1e-9)));
     const d = f.data;
     const idx = new Uint8Array(w * h);
     let last = -1, lastIdx = 0;

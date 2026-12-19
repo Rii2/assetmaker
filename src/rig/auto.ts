@@ -1,7 +1,7 @@
 // 自動の動き: 呼吸・まばたき・揺れ。乱数は種から作る自前の物（Math.random は使わない）。
 import { applyMat, normDeg } from './math.ts';
 import { boneDef, boneOrder, variantTag } from './family.ts';
-import { sampleAnimation } from './anim.ts';
+import { frameCount, frameTime, sampleAnimation } from './anim.ts';
 import { solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
@@ -179,26 +179,40 @@ export function bakeFrames(c: RigCharacter, t: RigTemplate, a: RigAnimation | nu
   opt?: { seed?: number; seconds?: number }): FramePose[] {
   const f = fps > 0 && Number.isFinite(fps) ? fps : 12;
   const seconds = opt?.seconds && opt.seconds > 0 ? opt.seconds : 2;
-  const dur = a ? a.duration : seconds;
-  const loop = a ? a.loop : true;
-  const n = Math.max(1, Math.round(dur * f));
-  const k = Math.max(1, Math.ceil(120 / f - 1e-9));
-  const h = 1 / (f * k);
+  // a = null は「基準の姿勢 + 自動の動き」を繰り返す物として扱う
+  const anim: RigAnimation = a ?? { version: 1, id: '', name: '', family: 'humanoid', views: ['front', 'side'], duration: seconds, loop: true, tracks: [], builtin: false };
+  const dur = anim.duration;
+  const loop = anim.loop && dur > 0;
+  const n = frameCount(anim, f);
+  const times = Array.from({ length: n }, (_, i) => frameTime(anim, f, i));
+  // 内部の刻み: 1/120 秒以下（8・12・15・24・30fps はちょうど 1/120）。繰り返す物は 1 周を n コマの等間隔で割る
+  const fEff = loop ? n / dur : f;
+  const k = Math.max(1, Math.ceil(120 / fEff - 1e-9));
+  const h = 1 / (fEff * k);
   const s = createAuto(opt?.seed ?? 1);
-  if (loop && dur > 0) setPeriod(s, dur);
+  if (loop) setPeriod(s, dur);
   const sample = (time: number): FramePose => (a ? sampleAnimation(a, time) : { bones: {}, slots: {} });
-  const out: FramePose[] = [];
-  if (loop && dur > 0) {
-    const cycles = Math.ceil(Math.max(1, 3 / dur) - 1e-9);
-    const pre = Math.round(cycles * dur / h);
-    s.time = -h;
-    for (let q = 0; q < pre; q++) stepAuto(s, c, t, sample(((q * h) % dur)), h, m);
-  }
   s.time = -h;
-  for (let q = 0; q < n * k; q++) {
-    const time = q * h;
-    const pose = stepAuto(s, c, t, sample(a && !a.loop ? Math.min(time, a.duration) : time), h, m);
-    if (q % k === 0) out.push(pose);
+  if (loop) {
+    const cycles = Math.ceil(Math.max(1, 3 / dur) - 1e-9);
+    const pre = Math.round((cycles * dur) / h);
+    for (let q = 0; q < pre; q++) stepAuto(s, c, t, sample((q * h) % dur), h, m);
+    s.time = -h;
+  }
+  const out: FramePose[] = [];
+  let cur = 0;
+  for (let i = 0; i < n; i++) {
+    const target = times[i];
+    let pose: FramePose;
+    if (i === 0) pose = stepAuto(s, c, t, sample(0), h, m);
+    else {
+      const steps = Math.max(1, Math.ceil((target - cur) / h - 1e-9));
+      const dt = (target - cur) / steps;
+      pose = out[i - 1];
+      for (let q = 1; q <= steps; q++) pose = stepAuto(s, c, t, sample(cur + dt * q), dt, m);
+    }
+    cur = target;
+    out.push(pose);
   }
   return out;
 }
