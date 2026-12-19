@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from assetmaker_ai import segment as segment_mod
 from assetmaker_ai.app import create_app
 from assetmaker_ai.config import load_config
 
@@ -174,22 +175,25 @@ def test_real_auto_candidates_stay_visible(real, session):
 
 
 def test_real_choice_orders_by_area_and_changes_the_mask(real, session):
-    """狭く／広く: クマの顔の 1 クリックで 3 候補・番号の順に面積が増える・choice を変えると面が変わる・null は自信が最大の番号を返す。"""
+    """狭く／広く: クマの顔の 1 クリックでは自信 0.08 の「絵全体のごみ」が外れて 2 候補・番号の順に面積が増える・
+    どの候補も絵の 50% を超えない・null は自信が最大の番号を返す。箱では 3 候補のまま。"""
     _, c = real
     areas, scores, masks = [], [], []
-    for k in (0, 1, 2):
+    for k in (0, 1):
         a, info, _ = _predict(c, session, points=[[*FACE, 1]], choice=k)
-        assert info["choices"] == 3 and info["choice"] == k, info
+        assert info["choices"] == 2 and info["choice"] == k, info          # 3 → 2（自信 0.25 未満の候補が外れた）
         areas.append(int((a > 127).sum()))
         scores.append(info["score"])
         masks.append(a > 127)
+        assert areas[-1] <= 0.5 * a.size, (k, areas[-1], a.size)           # 絵全体に散ったごみは出ない
     print(f"[real] choice areas={areas} scores={scores}")
-    assert areas[0] < areas[1] < areas[2]                                  # 番号の順に面積が増える
-    assert not np.array_equal(masks[0], masks[1]) and not np.array_equal(masks[1], masks[2])
+    assert min(scores) >= segment_mod.MIN_CHOICE_SCORE
+    assert areas[0] < areas[1]                                             # 番号の順に面積が増える
+    assert not np.array_equal(masks[0], masks[1])
     a, info, _ = _predict(c, session, points=[[*FACE, 1]])                 # null = 自信が最大（今までどおり）
-    assert info["choices"] == 3 and info["choice"] == int(np.argmax(scores)) and int((a > 127).sum()) == areas[info["choice"]]
+    assert info["choices"] == 2 and info["choice"] == int(np.argmax(scores)) and int((a > 127).sum()) == areas[info["choice"]]
     assert info["score"] == pytest.approx(max(scores), abs=1e-3)
     a, info, _ = _predict(c, session, box=list(HEAD_BOX))
-    assert info["choices"] == 3 and info["choice"] == 1                    # 箱でも 3 候補・自信の最大は 1 番目
-    r = c.post("/api/segment/predict", json={"session": session, "points": [[*FACE, 1]], "choice": 3})
-    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_params"
+    assert info["choices"] == 3 and info["choice"] == 1                    # 箱は 3 候補のまま（0.42/0.83/0.69）・自信の最大は 1 番目
+    r = c.post("/api/segment/predict", json={"session": session, "points": [[*FACE, 1]], "choice": 2})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_params"   # 外した後の範囲は 0〜1

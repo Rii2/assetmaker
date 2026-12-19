@@ -65,7 +65,7 @@ const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
 
 // ---- 偽の AI サーバ -------------------------------------------------------------------------
-const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, predicts: [] };
+const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, scores: null, predicts: [] };
 const CORS = [['Access-Control-Allow-Origin', '*'], ['Access-Control-Allow-Headers', '*'], ['Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS'], ['Access-Control-Expose-Headers', 'X-Assetmaker-Info']].map(([name, value]) => ({ name, value }));
 function health() {
   const seg = mock.seg === 'ok' ? { available: true, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: null } : { available: false, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: 'model_missing' };
@@ -79,7 +79,17 @@ const modelsBody = () => ({ models: [
 const jobBody = (jid, o) => ({ job_id: jid, state: 'done', progress: 1, stage: 'done', engine: null, model: null, device: null, tile: 0, seconds: 0, error: null, ...o });
 // 面積の小さい順の 3 候補（本物の SAM 2.1 と同じ並び）。番号 0 = 狭い・2 = 広い。
 const SCALES = [0.55, 1, 1.9];
-const SCORES = [0.77, 0.89, 0.08];
+// 自信（予測 IoU）。熊の顔の実測: 1 クリック 0.77/0.89/0.08・箱 0.42/0.83/0.69。MIN_CHOICE_SCORE 未満は外す（自信が最大の候補は必ず残す）
+const MIN_CHOICE_SCORE = 0.25;
+const RAW_SCORES = { point: [0.77, 0.89, 0.08], box: [0.42, 0.83, 0.69] };
+// 本物と同じ形の候補の並び: 面積の小さい順に、外した後の番号 0..choices-1。mock.scores（3 つ）で自信を差し替えられる。mock.choices = 1 は古いサーバ（最大の 1 つだけ）
+function mockCandidates(req) {
+  const scores = mock.scores ?? (req.box ? RAW_SCORES.box : RAW_SCORES.point);
+  const best = scores.indexOf(Math.max(...scores));
+  let keep = scores.map((_, i) => i).filter((i) => i === best || scores[i] >= MIN_CHOICE_SCORE);
+  if (mock.choices === 1) keep = [best];
+  return { keep, best };
+}
 async function ellipsePng(w, h, pts, box, scale = 1) {
   const buf = Buffer.alloc(w * h);
   const pos = pts.filter((p) => p[2] === 1), neg = pts.filter((p) => p[2] !== 1);
@@ -148,11 +158,14 @@ async function fetchPaused(p) {
       const req = JSON.parse(p.request.postData ?? '{}');
       await sleep(30);
       mock.predicts.push(req);
-      // 本物と同じ形: choice が null・省略なら自信が最大（1 番）。範囲の外は 422。info は choices・choice を持つ
-      const n = mock.choices;
-      const pick = req.choice == null ? Math.min(1, n - 1) : req.choice;
+      // 本物と同じ形: 自信が低い候補は外した後の番号。choice が null・省略なら自信が最大の番号。範囲の外は 422。info は choices・choice を持つ
+      const { keep, best } = mockCandidates(req);
+      const n = keep.length;
+      const pick = req.choice == null ? keep.indexOf(best) : req.choice;
       if (!Number.isInteger(pick) || pick < 0 || pick >= n) return void (await fulfill(p, 422, { error: { code: 'bad_params', message: `choice は 0〜${n - 1} の整数です` } }));
-      return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box, n === 1 ? 1 : SCALES[pick]), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: SCORES[pick], choices: n, choice: pick }) }]));
+      const orig = keep[pick];
+      const scores = mock.scores ?? (req.box ? RAW_SCORES.box : RAW_SCORES.point);
+      return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box, n === 1 ? 1 : SCALES[orig]), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: scores[orig], choices: n, choice: pick }) }]));
     }
     if (path === '/api/segment/auto' && m === 'POST') return void (await fulfill(p, 202, { job_id: `auto${++mock.session}` }));
     await fulfill(p, 404, { error: { code: 'not_found', message: 'mock: ' + path } });
@@ -661,6 +674,7 @@ async function main() {
 
     await step('t', '狭く／広く: 同じ点で候補の番号を替える・端で押せない・[ ]・点を足すと戻る・1 つだけなら出ない', async () => {
       mock.seg = 'ok'; mock.down = false; mock.choices = 3; mock.predicts = [];
+      mock.scores = [0.77, 0.89, 0.7];                      // まず 3 候補とも使える絵（自信が全部 0.25 以上）で番号の送り方を見る
       await startFresh();
       await chipByName('頭'); await sleep(200);
       const sz = `${P} [data-r="ai-size"]`;
@@ -749,6 +763,19 @@ async function main() {
       check('choices が 1 のとき ] は何も頼まない', lastBody().choice == null && mock.predicts.filter((q) => q.choice != null && q.choice > 0).length >= 1);
       await pressKey('Escape'); await sleep(300);
       mock.choices = 3;
+      // 本物の熊の顔の 1 クリック（0.77/0.89/0.08）: 自信の低い 3 つ目は外れて 2 候補・最大の 1 番が既定なので「広く」は最初から押せない
+      mock.scores = null; mock.predicts = [];
+      await clickImg(450, 450);
+      await waitFor(`!document.querySelector('${sz}').hidden`, 8000, '狭く／広く（2 候補）');
+      check('自信の低い候補は外れて 2 候補: 既定は 1 番・「広く」は押せず「狭く」は押せる', lastBody().choice == null && (await dis(wide)) && !(await dis(narrow)));
+      await pressKey(']', 0, 'BracketRight'); await sleep(300);
+      check('2 候補のとき ] は何も頼まない（外した 3 つ目は選べない）', mock.predicts.length === 1, JSON.stringify(mock.predicts.map((q) => q.choice)));
+      await click(narrow);
+      await until(() => lastBody().choice === 0, 8000, '2 候補の狭くの依頼');
+      check('2 候補で「狭く」: choice = 0・以後「狭く」は押せない', lastBody().choice === 0 && (await dis(narrow)) && !(await dis(wide)));
+      check('2 候補では choice = 2 を頼んだことが無い', mock.predicts.every((q) => q.choice == null || (q.choice >= 0 && q.choice <= 1)), JSON.stringify(mock.predicts.map((q) => q.choice)));
+      await pressKey('Escape'); await sleep(300);
+      mock.scores = [0.77, 0.89, 0.7];
       // 375px: 行がはみ出さない・重ならない・字が切れない
       await clickImg(450, 450);
       await waitFor(`!document.querySelector('${sz}').hidden`, 8000, '狭く／広く');
@@ -769,6 +796,7 @@ async function main() {
       await setSize(1280, 800);
       // 結果の行の文言（本物と同じ形の info でも「点 1・0.1 秒」のまま）
       check('行の文言は今のまま「点 N・x.x 秒」', /^点 1・0\.1 秒$/.test(await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`)), await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`));
+      mock.scores = null;
     });
 
     await step('s', 'モデルのダイアログ 375px: 名前も説明も切れない', async () => {
@@ -967,9 +995,9 @@ async function main() {
       return;
     }
     await chipByName('顔'); await sleep(200);
-    await clickImg(492, 415);   // 顔の真ん中（pytest の FACE (350, 295) を 900 に直した所）。眼鏡のレンズを押すと最初から一番狭い面になる
+    await clickImg(450, 400);   // 顔の真ん中あたり。鼻先（492, 415）は 1 クリックで自信 0.25 以上の候補が 1 つしか残らず「狭く／広く」が出ない（実測）
     await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 90000, '本物の候補');
-    // 狭く／広く（本物: 顔の 1 クリックは 3 候補・面積の小さい順）。今どの番号かはボタンの押せる／押せないで分かる
+    // 狭く／広く（本物: 自信が 0.25 以上の候補だけが面積の小さい順に並ぶ。数は点によって 2〜3 で、鼻先のように 1 つになる点では出ない。ここでは 2 以上の点を選ぶ）。今どの番号かはボタンの押せる／押せないで分かる
     const sz = `${P} [data-r="ai-size"]`, narrow = `${P} [data-act="ai-narrow"]`, wide = `${P} [data-act="ai-wide"]`;
     await waitFor(`!document.querySelector('${sz}').hidden`, 10000, '狭く／広く');
     const dis = (sel) => ev(`document.querySelector('${sel}').disabled`);
@@ -980,14 +1008,13 @@ async function main() {
     check('本物: 「狭く」を端まで押す（最初から端なら何もしない）と面が小さくなり続け、端で押せなくなる', down.every((a, i) => a < (i ? down[i - 1] : first)) && (await dis(narrow)) && !(await dis(wide)), `${first} → ${down.join(' → ')}`);
     const up = [cur];
     for (let n = 0; n < 3 && !(await dis(wide)); n++) { await click(wide); const prev = cur; cur = await stableArea((b) => b > 0 && b !== prev, '広い面'); up.push(cur); }
-    check('本物: 「広く」を端まで押すと 3 候補・面積が増え続け、端で押せなくなる', up.length === 3 && up.every((a, i) => i === 0 || a > up[i - 1]) && (await dis(wide)) && !(await dis(narrow)), up.join(' < '));
+    check('本物: 「広く」を端まで押すと 2 候補以上・面積が増え続け、端で押せなくなる', up.length >= 2 && up.every((a, i) => i === 0 || a > up[i - 1]) && (await dis(wide)) && !(await dis(narrow)), up.join(' < '));
     await pressKey('[', 0, 'BracketLeft');
-    const mid = await stableArea((b) => b > 0 && b < up[2], 'キー [ で真ん中の面に戻る');
-    check('本物: キー [ で 1 つ狭くなる（狭 < 中 < 広）', Math.abs(mid - up[1]) < 200 && up[0] < mid && mid < up[2], `${up[0]} < ${mid} ≈ ${up[1]} < ${up[2]}`);
+    const top = up[up.length - 1], below = up[up.length - 2];
+    const narrowA = await stableArea((b) => b > 0 && b < top, 'キー [ で 1 つ狭い面に戻る');
+    check('本物: キー [ で 1 つ狭くなる', Math.abs(narrowA - below) < 200 && narrowA < top, `${below} ≈ ${narrowA} < ${top}`);
     await pressKey(']', 0, 'BracketRight');
-    await stableArea((b) => Math.abs(b - up[2]) < 200, 'キー ] で広い面');
-    await pressKey('[', 0, 'BracketLeft');
-    await stableArea((b) => Math.abs(b - up[1]) < 200, '真ん中の面');
+    await stableArea((b) => Math.abs(b - top) < 200, 'キー ] で広い面（既定）');
     await shot('r1b-real-size');
     await pressKey('Enter'); await sleep(1200);
     const r = await rows();

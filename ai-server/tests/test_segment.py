@@ -54,8 +54,9 @@ class FakeDecoder:
     calls: list = []
 
     def __init__(self, names=None, point_rank=4, label_rank=3, box_rank=3, delay=0.0, halves=False, track=False,
-                 nested=False):
+                 nested=False, point_iou=(0.6, 0.9, 0.5)):
         self.nested = nested
+        self.point_iou = point_iou                         # 点だけのときの 3 候補の自信
         self.names = names or {"points": "input_points", "labels": "input_labels", "boxes": "input_boxes",
                                "embeds": ("image_embeddings.0", "image_embeddings.1", "image_embeddings.2"),
                                "masks": "pred_masks", "iou": "iou_scores"}
@@ -114,7 +115,7 @@ class FakeDecoder:
                 px, py = pts[-1]
                 r = np.hypot(gx - px, gy - py)
                 masks = np.stack([(rad - r) / 4 for rad in (20, 60, 100)]).astype(np.float32)
-                iou = np.array([0.6, 0.9, 0.5], np.float32)
+                iou = np.array(self.point_iou, np.float32)
             return [masks[None, None], iou[None, None]]            # [1,1,3,256,256] と [1,1,3]
         finally:
             with self._lk:
@@ -297,6 +298,72 @@ def test_predict_choice_out_of_range_is_422(env):
         assert r.status_code == 422 and r.json()["error"]["code"] == "bad_params", (bad, r.status_code)
     r = env.predict({"session": s["session"], "box": [20, 20, 100, 80], "choice": 2})        # 箱でも番号は効く
     assert r.status_code == 200 and json.loads(r.headers["x-assetmaker-info"])["choice"] == 2
+
+
+def _choice_env(tmp_path, iou):
+    e = Env(tmp_path, dec=FakeDecoder(point_iou=iou))
+    return e
+
+
+def test_predict_drops_low_confidence_candidates_and_renumbers(tmp_path):
+    """自信 0.08 の最大面積の候補は外れ、choices は 2・番号は外した後の面積順。"""
+    assert segment_mod.MIN_CHOICE_SCORE == 0.25
+    e = _choice_env(tmp_path, (0.77, 0.89, 0.08))
+    with e.client:
+        s = e.session()
+        body = {"session": s["session"], "points": [[100, 50, 1]]}
+        infos, areas = [], []
+        for c in (None, 0, 1):
+            r = e.predict({**body, "choice": c} if c is not None else body)
+            assert r.status_code == 200, r.text
+            infos.append(json.loads(r.headers["x-assetmaker-info"]))
+            areas.append(_area(r))
+        assert [i["choices"] for i in infos] == [2, 2, 2]
+        assert [i["choice"] for i in infos] == [1, 0, 1]                        # null は自信が最大（面積で 2 番目）
+        assert [i["score"] for i in infos[1:]] == pytest.approx([0.77, 0.89])
+        assert areas[1] < areas[2] and areas[0] == areas[2]
+        r = e.predict({**body, "choice": 2})                                    # 外した候補の番号は範囲の外
+        assert r.status_code == 422 and r.json()["error"]["code"] == "bad_params"
+        r = e.predict({**body, "choice": 1})
+        r2 = e.predict({**body, "choice": 1})                                   # 同じ入力は同じ番号・同じ面
+        assert r.content == r2.content
+
+
+def test_predict_low_confidence_in_the_middle_is_dropped_too(tmp_path):
+    """面積の中ほどの候補が低くても外れ、番号が詰まる。"""
+    e = _choice_env(tmp_path, (0.6, 0.1, 0.5))
+    with e.client:
+        s = e.session()
+        body = {"session": s["session"], "points": [[100, 50, 1]]}
+        r = e.predict({**body, "choice": 1})
+        info = json.loads(r.headers["x-assetmaker-info"])
+        assert info["choices"] == 2 and info["choice"] == 1 and info["score"] == pytest.approx(0.5)
+        r = e.predict(body)                                                     # 自信の最大は 0.6（面積が最小）→ 0 番
+        assert json.loads(r.headers["x-assetmaker-info"])["choice"] == 0
+
+
+def test_predict_keeps_the_best_candidate_even_if_all_are_low(tmp_path):
+    """全部が 0.25 未満でも、自信が最大の 1 つは残る（choices = 1・choice = 0）。"""
+    e = _choice_env(tmp_path, (0.05, 0.2, 0.1))
+    with e.client:
+        s = e.session()
+        body = {"session": s["session"], "points": [[100, 50, 1]]}
+        r = e.predict(body)
+        info = json.loads(r.headers["x-assetmaker-info"])
+        assert r.status_code == 200 and info["choices"] == 1 and info["choice"] == 0 and info["score"] == pytest.approx(0.2)
+        r1 = e.predict({**body, "choice": 0})
+        assert r1.status_code == 200 and r1.content == r.content
+        for bad in (1, 2):
+            assert e.predict({**body, "choice": bad}).status_code == 422
+
+
+def test_predict_threshold_is_inclusive_at_0_25(tmp_path):
+    e = _choice_env(tmp_path, (0.25, 0.9, 0.2499))
+    with e.client:
+        s = e.session()
+        r = e.predict({"session": s["session"], "points": [[100, 50, 1]]})
+        info = json.loads(r.headers["x-assetmaker-info"])
+        assert info["choices"] == 2 and info["choice"] == 1                      # 0.25 ちょうどは残り、0.2499 は外れる
 
 
 def test_area_order_sorts_small_to_large_and_keeps_ties_stable():
