@@ -9,8 +9,10 @@
 |---|---|---|
 | 0 | **BASE** | `src/rig/math.ts`・`src/rig/family.ts`・`tests/rig-base.test.ts` |
 | 0 | **SHELL** | `src/shell/workspaces.ts`・`src/shell/shortcuts.ts`・`src/shell/*.css`・`index.html`・`src/style.css`・`src/main.ts`（区画 `[P9] アニメ` と、ワークスペース名で分岐している所）・`src/parts/panel.ts`（§5.3 の 2 点だけ）・`src/rig/panel.ts`（仮の画面）・`tests/shell.test.ts`・`scripts/e2e-shell.mjs` と、タブの数に頼っている通しの試験・`docs/assetmaker/ui-spec.md` の表 |
-| 1 | **ENGINE** | `src/rig/skeleton.ts`・`anim.ts`・`auto.ts`・`raster.ts`・`templates.ts`・`mannequin.ts`・`presets/*.ts`・`tests/rig-engine.test.ts` |
-| 1 | **IMPORT** | `src/rig/source.ts`・`assign.ts`・`fit.ts`・`split.ts`・`fill.ts`・`character.ts`・`store.ts`・`package.ts`・`psd-out.ts`・`src/util/unzip.ts`・`tests/rig-io.test.ts` |
+| 1 | **ENGINE** | `src/rig/skeleton.ts`・`anim.ts`・`auto.ts`・`raster.ts`・`templates.ts`・`mannequin.ts`・`presets/index.ts`（待機の 2 つ）・`tests/rig-engine.test.ts` |
+| 2 | **MOTION** | `src/rig/presets/*.ts`（残りの 14 種）・`tests/rig-motion.test.ts` |
+| 1 | **IMPORT-A** | `src/rig/source.ts`・`assign.ts`・`fit.ts`・`split.ts`・`fill.ts`・`tests/rig-io.test.ts` |
+| 1 | **IMPORT-B** | `src/rig/character.ts`・`store.ts`・`package.ts`・`psd-out.ts`・`src/util/unzip.ts`・`tests/rig-char.test.ts` |
 | 1 | **EXPORT** | `src/rig/export/gif.ts`・`apng.ts`・`sheet.ts`・`run.ts`・`tests/rig-export.test.ts` |
 | 2 | **UI-1** | `src/rig/panel.ts`（本物に差し替える）・`stage.ts`・`rig-worker.ts`・`handler.ts`・`ui-setup.ts`・`ui-bones.ts`・`rig.css`・`tests/rig-ui.test.ts`・`scripts/e2e-rig.mjs` |
 | 2 | **UI-2** | `src/rig/ui-motion.ts`・`ui-export.ts`・`rig-motion.css`・`tests/rig-ui2.test.ts`・`scripts/e2e-rig-motion.mjs` |
