@@ -1,7 +1,29 @@
-// 10 アニメの画面との口（契約 p9 §5.2）。今は仮の画面（「準備中」を出すだけ）。UI-1 が本物に差し替える。
-
+// 10 アニメの画面の枠（契約 p9 §5.2・§6／画面の仕様 p9-ui-spec.md §1・§3）。
+// 右の欄の枠（名前・元に戻す・4 段の見出し・進みの帯・失敗の 1 行）・worker とのやりとり・キャラクターの出し入れ（RigActions）を持つ。
+// 中央（stage.ts）と 4 つの段（ui-*.ts）は store と ctx を通して話す。互いの関数は呼ばない。
+import type { RGBAImage } from '../core/types.ts';
 import type { Shell } from '../shell/workspaces.ts';
-import type { RigSource } from './types.ts';
+import './rig.css';
+import { buildMannequin } from './mannequin.ts';
+import { addVariant, renameCharacter, setActive } from './character.ts';
+import { createRigStore } from './store.ts';
+import { BUILTIN_TEMPLATES } from './templates.ts';
+import { animationsFor } from './presets/index.ts';
+import { browserPng } from './png-browser.ts';
+import { createRigStage } from './stage.ts';
+import { mountSetup } from './ui-setup.ts';
+import { mountBones } from './ui-bones.ts';
+import { mountMotion } from './ui-motion.ts';
+import { mountExport } from './ui-export.ts';
+import {
+  CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, UNSUPPORTED_FILE_TEXT, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind,
+  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, stepAfterLoad, undoTip,
+} from './panel-model.ts';
+import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
+import type { BuildOptions, RigAnimation, RigCharacter, RigErrorCode, RigReply, RigSource } from './types.ts';
+import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigProgressFn, RigRequestBody, RigRequestFn, RigSection, RigSectionCtx, RigSectionMount } from './ui-types.ts';
+
+export type { DistributiveOmit } from './ui-types.ts';
 
 export interface RigHost {
   /** #rig-panel（右の欄）。 */
@@ -21,23 +43,575 @@ export interface RigPanel {
   /** 08 のパーツを取り込む（08 の「10 アニメで動かす」から）。 */
   importFromParts(): Promise<void>;
   isBusy(): boolean;
-  /** 通しの試験用（store など）。 */
+  /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
   readonly debug: unknown;
 }
 
-export function createRigPanel(host: RigHost): RigPanel {
-  const note = (text: string): HTMLParagraphElement => {
-    const p = document.createElement('p');
-    p.className = 'rig-soon';
-    p.textContent = text;
-    return p;
+type Step = 1 | 2 | 3 | 4;
+const STEPS: readonly Step[] = [1, 2, 3, 4];
+const STEP_NAMES: Record<Step, string> = { 1: '素体', 2: 'パーツと骨', 3: '動きと着せ替え', 4: '書き出し' };
+const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
+const UNDO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>';
+const NO_CHARACTER = 'キャラクターなし';
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ---- worker とのやりとり ----------------------------------------------------------------------
+
+interface Pending { resolve(r: RigReply): void; reject(e: unknown): void; onProgress?: RigProgressFn }
+const CANCEL_GRACE_MS = 5000;
+
+/** worker は最初の依頼で作る。落ちたら待っている物を全部 internal で reject して、次の依頼で作り直す。 */
+function createRequester(): { request: RigRequestFn; dispose(): void } {
+  let worker: Worker | null = null;
+  let seq = 0;
+  const pending = new Map<number, Pending>();
+
+  const failAll = (message: string, except?: { id: number; code: RigErrorCode }): void => {
+    const list = [...pending.entries()];
+    pending.clear();
+    for (const [id, p] of list) p.reject(new RigError(except && except.id === id ? except.code : 'internal', message));
   };
-  host.root.replaceChildren(note('アニメは準備中です'));
-  host.stage.replaceChildren(note('アニメは準備中です'));
+  const drop = (w: Worker, message: string): void => {
+    if (worker === w) worker = null;
+    try { w.terminate(); } catch { /* 済み */ }
+    failAll(message);
+  };
+  const ensure = (): Worker => {
+    if (worker) return worker;
+    const w = new Worker(new URL('./rig-worker.ts', import.meta.url), { type: 'module' });
+    w.addEventListener('message', (ev: MessageEvent<RigReply>) => {
+      const m = ev.data;
+      const p = pending.get(m.id);
+      if (!p) return;
+      if (m.type === 'progress') { p.onProgress?.(m.done, m.total, m.label); return; }
+      pending.delete(m.id);
+      if (m.type === 'error') p.reject(new RigError(m.code, m.message));
+      else p.resolve(m);
+    });
+    w.addEventListener('error', (ev) => { ev.preventDefault?.(); drop(w, 'worker が止まりました'); });
+    w.addEventListener('messageerror', () => drop(w, 'worker からの返事を読めませんでした'));
+    worker = w;
+    return w;
+  };
+
+  const request = (<T extends RigReply['type']>(req: RigRequestBody, onProgress?: RigProgressFn): RigCall<Extract<RigReply, { type: T }>> => {
+    const id = ++seq;
+    const promise = new Promise<Extract<RigReply, { type: T }>>((resolve, reject) => {
+      pending.set(id, { resolve: resolve as (r: RigReply) => void, reject, onProgress });
+      try {
+        ensure().postMessage({ ...req, id });
+      } catch (e) {
+        pending.delete(id);
+        reject(new RigError('internal', e instanceof Error ? e.message : String(e)));
+      }
+    });
+    const cancel = (): void => {
+      const w = worker;
+      if (!w || !pending.has(id)) return;
+      try { w.postMessage({ type: 'cancel', id: ++seq, target: id }); } catch { /* 無視 */ }
+      // worker が応えないときの逃げ道: 一定の時間のあとも待っていたら worker ごと捨てる（この依頼は cancelled・ほかは internal）
+      setTimeout(() => {
+        if (!pending.has(id) || worker !== w) return;
+        worker = null;
+        try { w.terminate(); } catch { /* 済み */ }
+        failAll('中止に応えなかったので worker を作り直します', { id, code: 'cancelled' });
+      }, CANCEL_GRACE_MS);
+    };
+    return { promise, cancel };
+  }) as RigRequestFn;
+
   return {
-    setActive() { /* 仮の画面: 何もしない */ },
-    async importFromParts() { /* 仮の画面: 何もしない */ },
-    isBusy: () => false,
-    debug: null,
+    request,
+    dispose() {
+      const w = worker;
+      worker = null;
+      try { w?.terminate(); } catch { /* 済み */ }
+      failAll('閉じました');
+    },
+  };
+}
+
+// ---- 枠 ---------------------------------------------------------------------------------------
+
+interface BusyJob { text: string; ratio?: number; cancel?(): void }
+interface SecParts { details: HTMLDetailsElement; summary: HTMLElement; status: HTMLElement; root: HTMLElement; err: HTMLElement; busy: HTMLElement; barFill: HTMLElement; busyText: HTMLElement; cancelBtn: HTMLButtonElement }
+
+export function createRigPanel(host: RigHost): RigPanel {
+  const store = createRigStore({ templates: BUILTIN_TEMPLATES, storage: localStorage });
+  const png = browserPng;
+  const requester = createRequester();
+  const request = requester.request;
+  const animations = (): RigAnimation[] => animationsFor(store.character?.view ?? store.template.view);
+
+  let active = false;
+  let prefs: BuildOptions = readPrefs(localStorage);
+  let notes: string[] = [];
+  /** 読み込んだとき・保存したときの character（これと違えば「編集している」）。 */
+  let cleanRef: RigCharacter | null = null;
+  const jobs: Record<Step, BusyJob | null> = { 1: null, 2: null, 3: null, 4: null };
+
+  // ---- DOM ----
+  host.root.replaceChildren();
+  host.root.classList.add('rig-root');
+  const top = el('div', 'rig-top');
+  const nameBtn = el('button', 'rig-name');
+  nameBtn.type = 'button';
+  const undoBtn = el('button', 'icon-btn rig-undo');
+  undoBtn.type = 'button';
+  undoBtn.innerHTML = UNDO_ICON;
+  const redoBtn = el('button', 'icon-btn rig-redo');
+  redoBtn.type = 'button';
+  redoBtn.innerHTML = UNDO_ICON;
+  const moreBtn = el('button', 'icon-btn rig-more', '…');
+  moreBtn.type = 'button';
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.setAttribute('aria-label', 'キャラクターの操作');
+  moreBtn.dataset.tip = 'キャラクターの操作';
+  const menu = el('div', 'rig-menu');
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
+  const menuItems = {
+    save: el('button', 'rig-mi', '保存（.amchar）'),
+    open: el('button', 'rig-mi', '開く…'),
+    close: el('button', 'rig-mi', '閉じる'),
+  };
+  for (const b of Object.values(menuItems)) { b.type = 'button'; b.setAttribute('role', 'menuitem'); menu.append(b); }
+  const topRight = el('div', 'rig-top-actions');
+  topRight.append(undoBtn, redoBtn, moreBtn, menu);
+  top.append(nameBtn, topRight);
+
+  const stepsBox = el('div', 'rig-steps');
+  const secs = {} as Record<Step, SecParts>;
+  for (const n of STEPS) {
+    const details = el('details', 'section rig-sec');
+    details.dataset.step = String(n);
+    const summary = el('summary', 'rig-sum');
+    const num = el('span', 'rig-num', String(n));
+    num.setAttribute('aria-hidden', 'true');
+    const name = el('span', 'rig-sec-name', STEP_NAMES[n]);
+    const status = el('span', 'rig-sec-status');
+    summary.append(num, name, status);
+    summary.insertAdjacentHTML('beforeend', CHEV);
+    const body = el('div', 'section-body rig-sec-body');
+    const root = el('div', 'rig-sec-root');
+    const err = el('p', 'rig-err');
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    const busy = el('div', 'rig-busy');
+    busy.hidden = true;
+    const bar = el('div', 'rig-bar');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-label', `${STEP_NAMES[n]}の進み具合`);
+    const barFill = el('i');
+    bar.append(barFill);
+    const busyText = el('span', 'rig-busy-text');
+    busyText.setAttribute('aria-live', 'polite');
+    const cancelBtn = el('button', 'btn btn-secondary btn-sm', '中止');
+    cancelBtn.type = 'button';
+    busy.append(bar, busyText, cancelBtn);
+    body.append(root, err, busy);
+    details.append(summary, body);
+    stepsBox.append(details);
+    secs[n] = { details, summary, status, root, err, busy, barFill, busyText, cancelBtn };
+  }
+  host.root.append(top, stepsBox);
+
+  // ---- 下の表示（段ごとの帯・shell の札）----
+  function setBusy(step: Step, job: BusyJob | null): void {
+    jobs[step] = job;
+    const s = secs[step];
+    s.busy.hidden = job === null;
+    s.details.toggleAttribute('aria-busy', job !== null);
+    if (job) {
+      s.busyText.textContent = job.text;
+      const r = job.ratio === undefined ? null : Math.max(0, Math.min(1, job.ratio));
+      s.barFill.style.width = r === null ? '' : `${Math.round(r * 100)}%`;
+      s.barFill.classList.toggle('indeterminate', r === null);
+      if (r === null) s.barFill.parentElement!.removeAttribute('aria-valuenow'); else s.barFill.parentElement!.setAttribute('aria-valuenow', String(Math.round(r * 100)));
+      s.cancelBtn.hidden = !job.cancel;
+      s.err.hidden = true;
+    }
+    const first = STEPS.map((k) => jobs[k]).find((j): j is BusyJob => j !== null);
+    host.shell.setJob('rig', first ? { text: first.text, ...(first.ratio !== undefined ? { ratio: first.ratio } : {}) } : null);
+  }
+  for (const n of STEPS) secs[n].cancelBtn.addEventListener('click', () => jobs[n]?.cancel?.());
+
+  function setStatus(step: Step, text: string): void {
+    secs[step].status.textContent = text;
+    secs[step].status.title = text;
+  }
+  function showErrorAt(step: Step, err: unknown, context?: 'psd' | 'amchar' | 'png' | 'save'): void {
+    const s = secs[step];
+    if (err === null || err === undefined) { s.err.hidden = true; s.err.textContent = ''; return; }
+    const code = errorCodeOf(err);
+    if (code === 'cancelled') { s.err.hidden = true; host.toast('中止しました'); return; }
+    const msg = errorText(code, context);
+    s.err.textContent = msg;
+    s.err.hidden = false;
+    if (!s.details.open) host.toast(msg, 'error');
+    if (code === 'internal' && err instanceof Error) console.error(err);
+  }
+  const anyBusy = (): boolean => STEPS.some((k) => jobs[k] !== null);
+
+  // ---- 確かめ・ファイル選び ----
+  let dialogSeq = 0;
+  function confirm(message: string, okText = 'OK', cancelText = 'やめる'): Promise<boolean> {
+    return new Promise((resolve) => {
+      const tid = `rig-confirm-t-${++dialogSeq}`;
+      const d = document.createElement('dialog');
+      d.className = 'dialog rig-confirm';
+      d.setAttribute('aria-labelledby', tid);
+      d.innerHTML = `<div class="dialog-head"><h2 id="${tid}">確認</h2></div><div class="dialog-body"><p></p></div><div class="dialog-foot"><button type="button" class="btn btn-ghost" data-v="no"></button><button type="button" class="btn btn-primary" data-v="yes"></button></div>`;
+      d.querySelector('p')!.textContent = message;
+      d.querySelector('[data-v="no"]')!.textContent = cancelText;
+      d.querySelector('[data-v="yes"]')!.textContent = okText;
+      let result = false;
+      d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
+      d.addEventListener('close', () => { d.remove(); resolve(result); });
+      document.body.append(d);
+      d.showModal();
+      d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
+    });
+  }
+  function pickFile(accept: string): Promise<File | null> {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = accept;
+      input.hidden = true;
+      let done = false;
+      const finish = (f: File | null): void => { if (done) return; done = true; input.remove(); resolve(f); };
+      input.addEventListener('change', () => finish(input.files?.[0] ?? null));
+      input.addEventListener('cancel', () => finish(null));
+      document.body.append(input);
+      input.click();
+    });
+  }
+
+  // ---- キャラクターの出し入れ ----
+  const isDirty = (): boolean => (store.canUndo || store.canRedo) && store.character !== cleanRef;
+  const stepOfAction = (): Step => (store.character ? store.view.step : 1);
+  /** キャラクターが居て編集していれば確かめる。進んでよければ true。 */
+  async function confirmReplace(): Promise<boolean> {
+    if (!store.character || !isDirty()) return true;
+    return confirm(REPLACE_MESSAGE, '入れ替える', 'やめる');
+  }
+  function loadCharacter(c: RigCharacter, newNotes: string[]): void {
+    notes = newNotes;
+    for (const n of STEPS) showErrorAt(n, null);
+    store.load(c);
+    cleanRef = store.character;
+    store.setView({ animId: idleIdFor(c.view), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
+  }
+  /** 依頼 1 つを、進みの帯と中止つきで走らせる。失敗は段の 1 行にして null を返す。 */
+  async function runJob<T>(step: Step, text: string, start: (onProgress: RigProgressFn) => RigCall<T>, context?: 'psd' | 'amchar' | 'png' | 'save'): Promise<T | null> {
+    let call: RigCall<T> | null = null;
+    let finished = false;
+    const cancel = (): void => call?.cancel();
+    setBusy(step, { text, cancel });
+    try {
+      call = start((done, total, label) => {
+        if (finished) return;
+        setBusy(step, { text: label || text, ...(total > 0 ? { ratio: done / total } : {}), cancel });
+      });
+      return await call.promise;
+    } catch (e) {
+      finished = true;
+      setBusy(step, null);
+      showErrorAt(step, e, context);
+      return null;
+    } finally {
+      finished = true;
+      setBusy(step, null);
+    }
+  }
+  async function buildAndLoad(source: RigSource, options: BuildOptions, step: Step): Promise<void> {
+    const r = await runJob(step, 'キャラクターを作っています', (p) => request<'character'>({ type: 'build', source, template: store.template, options }, p));
+    if (r) loadCharacter(r.character, r.notes);
+  }
+
+  async function openPsd(file: File): Promise<void> {
+    const step = stepOfAction();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const src = await runJob(step, 'PSD を読んでいます', (p) => request<'source'>({ type: 'psd', bytes, name: baseName(file.name) }, p), 'psd');
+    if (!src) return;
+    await buildAndLoad(src.source, psdOptions(prefs), step);
+  }
+  async function openAmchar(file: File): Promise<void> {
+    const step = stepOfAction();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
+    if (!r) return;
+    if (r.template && !store.templates.some((t) => t.id === r.template!.id)) store.addTemplate(r.template);
+    loadCharacter(r.character, []);
+  }
+
+  const actions: RigActions = {
+    async openFile(file) {
+      try {
+        const kind = fileKind(file.name);
+        if (kind !== 'psd' && kind !== 'amchar') { host.toast(UNSUPPORTED_FILE_TEXT); return; }
+        if (anyBusy()) { host.toast('処理中です'); return; }
+        if (!(await confirmReplace())) return;
+        if (kind === 'psd') await openPsd(file); else await openAmchar(file);
+      } catch (e) { showErrorAt(stepOfAction(), e); }
+    },
+    async loadSample() {
+      try {
+        if (anyBusy()) { host.toast('処理中です'); return; }
+        if (!(await confirmReplace())) return;
+        loadCharacter(buildMannequin(store.template), []);
+      } catch (e) { showErrorAt(stepOfAction(), e); }
+    },
+    hasParts: () => host.hasParts(),
+    async importFromParts() {
+      try {
+        if (anyBusy()) { host.toast('処理中です'); return; }
+        if (!host.hasParts()) { host.toast('08 にパーツがありません'); return; }
+        if (!(await confirmReplace())) return;
+        const src = await host.getPartsSource();
+        if (!src || src.layers.length === 0) { host.toast('08 にパーツがありません'); return; }
+        await buildAndLoad(src, prefs, stepOfAction());
+      } catch (e) { showErrorAt(stepOfAction(), e); }
+    },
+    async addImageVariant(slotId, file) {
+      const step = stepOfAction();
+      try {
+        const c = store.character;
+        if (!c) { host.toast('先に絵を入れます'); return; }
+        if (c.slots[slotId] && c.slots[slotId].variants.length >= RIG_MAX_VARIANTS) { host.toast(`1 つのスロットに足せるのは ${RIG_MAX_VARIANTS} 枚までです`, 'error'); return; }
+        let img: RGBAImage;
+        try { img = await png.decode(new Uint8Array(await file.arrayBuffer())); } catch (e) { showErrorAt(step, new RigError('bad_file', String(e)), 'png'); return; }
+        const cur = c.slots[slotId];
+        const att = cur && cur.active >= 0 ? cur.variants[cur.active] : cur?.variants[0];
+        const target = att ? { x: att.x + att.image.width / 2, y: att.y + att.image.height / 2 } : null;
+        const placed = placeVariant(c, img, target);
+        if (!placed) { showErrorAt(step, new RigError('empty', '透明'), 'png'); return; }
+        const added = addVariant(c, slotId, baseName(file.name), placed.image, placed.x, placed.y);
+        if (added === c) { host.toast('絵を足せませんでした', 'error'); return; }
+        const last = added.slots[slotId].variants.length - 1;
+        store.commit(setActive(added, slotId, last), '絵を足す');
+        showErrorAt(step, null);
+      } catch (e) { showErrorAt(step, e); }
+    },
+    pickFile,
+    toast: (msg, kind, ms) => host.toast(msg, kind, ms),
+  };
+
+  // ---- 保存・閉じる ----
+  async function saveCharacter(): Promise<void> {
+    const c = store.character;
+    if (!c || anyBusy()) return;
+    const step = stepOfAction();
+    const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [] }, p), 'save');
+    if (!r || r.files.length === 0) return;
+    const f = r.files[0];
+    const name = /\.amchar$/i.test(f.name) ? f.name : amcharFileName(c.name);
+    host.save(new Blob([f.data as BlobPart], { type: 'application/octet-stream' }), name);
+    cleanRef = c;
+    sync();
+    host.toast(`${name} を保存しました`);
+  }
+  async function closeCharacter(): Promise<void> {
+    if (!store.character || anyBusy()) return;
+    if (isDirty() && !(await confirm(CLOSE_MESSAGE, '閉じる', 'やめる'))) return;
+    notes = [];
+    for (const n of STEPS) showErrorAt(n, null);
+    store.load(null);
+    cleanRef = null;
+    store.setView({ step: 1, animId: null, selectedSlot: null, selectedBone: null });
+  }
+  async function openFromMenu(): Promise<void> {
+    const f = await pickFile('.psd,.amchar');
+    if (f) await actions.openFile(f);
+  }
+
+  // ---- 名前 ----
+  function startRename(): void {
+    const c = store.character;
+    if (!c || !nameBtn.isConnected) return;
+    const input = el('input', 'rig-name-in');
+    input.type = 'text';
+    input.maxLength = RIG_NAME_MAX;
+    input.value = c.name;
+    input.setAttribute('aria-label', 'キャラクターの名前');
+    let done = false;
+    const finish = (apply: boolean): void => {
+      if (done) return;
+      done = true;
+      const v = clampName(input.value);
+      input.replaceWith(nameBtn);
+      const cur = store.character;
+      if (apply && cur && v !== '' && v !== cur.name) store.commit(renameCharacter(cur, v), '名前を変える');
+      nameBtn.focus();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    nameBtn.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+  nameBtn.addEventListener('click', startRename);
+
+  // ---- ... のメニュー ----
+  function closeMenu(focusBack = false): void {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    moreBtn.setAttribute('aria-expanded', 'false');
+    if (focusBack) moreBtn.focus();
+  }
+  function openMenu(): void {
+    menuItems.save.disabled = !store.character;
+    menuItems.close.disabled = !store.character;
+    menu.hidden = false;
+    moreBtn.setAttribute('aria-expanded', 'true');
+    (menuItems.save.disabled ? menuItems.open : menuItems.save).focus();
+  }
+  moreBtn.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()));
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeMenu(true); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const list = Object.values(menuItems).filter((b) => !b.disabled);
+    const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+    e.preventDefault();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!menu.hidden && !topRight.contains(e.target as Node)) closeMenu(); });
+  menu.addEventListener('focusout', (e) => { if (!menu.hidden && !topRight.contains(e.relatedTarget as Node | null) && e.relatedTarget !== null) closeMenu(); });
+  menuItems.save.addEventListener('click', () => { closeMenu(true); void saveCharacter(); });
+  menuItems.open.addEventListener('click', () => { closeMenu(); void openFromMenu(); });
+  menuItems.close.addEventListener('click', () => { closeMenu(true); void closeCharacter(); });
+  undoBtn.addEventListener('click', () => store.undo());
+  redoBtn.addEventListener('click', () => store.redo());
+
+  // ---- 段の開け閉め ----
+  for (const n of STEPS) {
+    secs[n].summary.addEventListener('click', (e) => {
+      e.preventDefault(); // details の開け閉めは store.view.step から決める（一度に開くのは 1 つ）
+      if (secs[n].summary.getAttribute('aria-disabled') === 'true') return;
+      store.setView({ step: n });
+    });
+  }
+
+  // ---- store → 枠 ----
+  function sync(): void {
+    const c = store.character;
+    nameBtn.textContent = c ? c.name : NO_CHARACTER;
+    nameBtn.disabled = !c;
+    nameBtn.classList.toggle('empty', !c);
+    nameBtn.dataset.tip = c ? '名前を変える' : '';
+    if (!c) nameBtn.removeAttribute('data-tip');
+    undoBtn.disabled = !store.canUndo;
+    redoBtn.disabled = !store.canRedo;
+    const ut = undoTip(store.undoLabel);
+    undoBtn.dataset.tip = ut;
+    undoBtn.setAttribute('aria-label', ut);
+    redoBtn.dataset.tip = redoTip();
+    redoBtn.setAttribute('aria-label', redoTip());
+    for (const n of STEPS) {
+      const s = secs[n];
+      const locked = n > 1 && !c;
+      s.summary.setAttribute('aria-disabled', locked ? 'true' : 'false');
+      if (locked) s.summary.dataset.tip = '先に絵を入れます'; else delete s.summary.dataset.tip;
+      s.details.open = store.view.step === n && !locked;
+      s.summary.setAttribute('aria-expanded', String(s.details.open));
+    }
+    host.shell.setBadge('rig', c ? '●' : null);
+    if (!c && store.view.step !== 1) store.setView({ step: 1 });
+    if (!c) closeMenu();
+  }
+  store.subscribe(() => sync());
+
+  // ---- 取り込みの設定 ----
+  const ctxPrefs = (): RigImportPrefs => ({ ...prefs });
+  const ctxSetPrefs = (patch: Partial<RigImportPrefs>): void => {
+    prefs = cleanPrefs({ ...prefs, ...patch });
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* 保存できなくても動く */ }
+  };
+
+  // ---- 段 ----
+  const mounts: Record<Step, RigSectionMount> = { 1: mountSetup, 2: mountBones, 3: mountMotion, 4: mountExport };
+  const sections: RigSection[] = [];
+  for (const n of STEPS) {
+    const ctx: RigSectionCtx = {
+      ...actions,
+      root: secs[n].root,
+      store,
+      animations,
+      request,
+      save: (blob, name) => host.save(blob, name),
+      png,
+      setBusy: (job) => setBusy(n, job),
+      setStatus: (text) => setStatus(n, text),
+      showError: (err) => showErrorAt(n, err),
+      confirm,
+      prefs: ctxPrefs,
+      setPrefs: ctxSetPrefs,
+      lastNotes: () => [...notes],
+    };
+    sections.push(mounts[n](ctx));
+  }
+
+  // ---- ステージ ----
+  const stage = createRigStage({ root: host.stage, store, animations, actions });
+
+  // ---- ドロップ（右の欄。ステージは自分で受ける）・キー ----
+  async function takeDropped(file: File): Promise<void> {
+    const kind = fileKind(file.name);
+    if (kind === 'png') {
+      const slot = store.view.selectedSlot;
+      if (slot && store.character) await actions.addImageVariant(slot, file);
+      else host.toast('スロットを選んでから入れます');
+      return;
+    }
+    await actions.openFile(file);
+  }
+  const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+  host.root.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); } });
+  host.root.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const f = e.dataTransfer?.files?.[0];
+    if (f) void takeDropped(f);
+  });
+
+  const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
+  document.addEventListener('keydown', (e) => {
+    if (!active || e.defaultPrevented) return; // ステージが先に受けた物は二重に効かせない
+    if (typingIn(e.target) || document.querySelector('dialog[open]')) return;
+    const h = historyKey(e);
+    if (!h) return;
+    e.preventDefault();
+    if (h === 'undo') store.undo(); else store.redo();
+  });
+
+  sync();
+
+  const debug: RigDebug | null = new URLSearchParams(location.search).get('e2e') === '1'
+    ? { store, stage, animations, request, actions, png }
+    : null;
+
+  return {
+    setActive(on) {
+      active = on;
+      stage.setActive(on);
+      if (!on) closeMenu();
+    },
+    importFromParts: () => actions.importFromParts(),
+    isBusy: anyBusy,
+    debug,
   };
 }

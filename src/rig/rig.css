@@ -1,0 +1,76 @@
+/* 10 アニメの右の欄の枠（src/rig/panel.ts）。クラスは rig- で始める。色・角丸・影は style.css の変数だけ。
+   段の中身は rig-setup.css・rig-motion.css（SECT）、中央は rig-stage.css（STAGE）。 */
+
+.rig-root { min-width: 0; }
+.rig-root [hidden] { display: none !important; }
+
+/* いちばん上の行 */
+.rig-top { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 10px 0 6px; }
+.rig-name {
+  flex: 1; min-width: 0; height: 34px; padding: 0 8px; margin-left: -8px; border: 0; border-radius: var(--radius-sm); background: none;
+  font-size: 14px; font-weight: 650; color: var(--text); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rig-name:hover:not(:disabled) { background: var(--surface-2); }
+.rig-name:focus-visible { outline: none; box-shadow: var(--ring); }
+.rig-name.empty, .rig-name:disabled { color: var(--muted); font-weight: 500; cursor: default; }
+.rig-name-in { flex: 1; min-width: 0; height: 34px; margin: 0 4px 0 -8px; font-size: 14px; font-weight: 650; }
+.rig-top-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.rig-top .icon-btn { width: 32px; height: 32px; }
+.rig-top .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rig-top .icon-btn:disabled { opacity: .35; cursor: not-allowed; }
+.rig-top .icon-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.rig-redo svg { transform: scaleX(-1); }
+.rig-more { font-size: 18px; font-weight: 700; line-height: 1; padding-bottom: 5px; }
+.rig-top [data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.rig-top [data-tip]:hover::after, .rig-top [data-tip]:focus-visible::after { transform: none; }
+.rig-top .rig-name[data-tip]::after { left: 0; right: auto; }
+.rig-menu {
+  position: absolute; z-index: 65; top: calc(100% - 2px); right: 0; min-width: 148px; padding: 4px; display: flex; flex-direction: column;
+  border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+}
+.rig-mi { height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 13px; color: var(--text); white-space: nowrap; }
+.rig-mi:hover:not(:disabled), .rig-mi:focus-visible { background: var(--surface-2); outline: none; }
+.rig-mi:disabled { opacity: .4; cursor: not-allowed; }
+
+/* 4 段 */
+.rig-steps { border-top: 1px solid var(--border); }
+.rig-sum { gap: 10px; min-width: 0; padding: 12px 0; }
+.rig-sum:focus-visible { outline: none; box-shadow: var(--ring); }
+.rig-num {
+  flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--surface-3); color: var(--text-2); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.rig-sec[open] > .rig-sum .rig-num { background: var(--accent); color: var(--on-accent); }
+.rig-sec-name { flex: none; white-space: nowrap; }
+.rig-sec-status {
+  flex: 1; min-width: 0; margin-left: auto; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; font-weight: 500; color: var(--muted);
+}
+.rig-sum .chev { flex: none; }
+.rig-sum[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.rig-sum[aria-disabled="true"]::after { white-space: nowrap; }
+.rig-sec-body { min-width: 0; }
+.rig-sec-root { min-width: 0; }
+.rig-sec-root .rig-soon { margin: 4px 0; }
+
+/* 失敗の 1 行 */
+.rig-err { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+
+/* 進みの帯 */
+.rig-busy { display: flex; align-items: center; gap: 8px; margin-top: 10px; min-width: 0; }
+.rig-bar { flex: 1 1 60px; min-width: 40px; height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.rig-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .2s; }
+.rig-bar i.indeterminate { width: 40%; animation: rig-slide 1.1s ease-in-out infinite alternate; }
+@keyframes rig-slide { from { margin-left: 0; } to { margin-left: 60%; } }
+.rig-busy-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.rig-busy .btn { flex: none; }
+@media (prefers-reduced-motion: reduce) { .rig-bar i, .rig-bar i.indeterminate { transition: none; animation: none; } }
+
+/* 確かめ */
+.rig-confirm .dialog-body p { margin: 0; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+
+/* 狭いとき */
+@media (max-width: 760px) {
+  .rig-top { padding-top: 8px; }
+  .rig-menu { min-width: 140px; }
+}

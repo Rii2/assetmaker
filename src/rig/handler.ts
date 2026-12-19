@@ -1,0 +1,188 @@
+// 10 アニメの worker の本体（契約 p9 §6）。DOM にも worker にも依らない（Node で試験できる）。
+// RigRequest を全部さばいて RigReply を返す。前の結果は持たない（running は仕事の間だけ）。
+import { zipStore } from '../util/zip.ts';
+import { applySkin, setJoints } from './character.ts';
+import { fillHidden } from './fill.ts';
+import { fitJoints } from './fit.ts';
+import { addVariants, buildCharacter } from './assign.ts';
+import { guideImage } from './mannequin.ts';
+import { packCharacter, unpackCharacter } from './package.ts';
+import { buildRigPsd } from './psd-out.ts';
+import { bakeFrames } from './auto.ts';
+import { itemsBounds, renderFrame } from './raster.ts';
+import { solve } from './skeleton.ts';
+import { limitSource, sourceFromPsd } from './source.ts';
+import { splitLimbs } from './split.ts';
+import { measureExport, runExport } from './export/run.ts';
+import type { ExportEngine } from './export/run.ts';
+import { RigError } from './types.ts';
+import type {
+  PngCodec, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigReply, RigRequest, RigSource,
+} from './types.ts';
+
+export interface RigHandlerDeps {
+  png: PngCodec;
+  /** 返事を送る。transfer = 渡してよい ArrayBuffer（worker では postMessage の第 2 引数）。 */
+  post(reply: RigReply, transfer?: Transferable[]): void;
+  /** 進みの間隔の下限（ms）。既定 50（= 1 秒に 20 回まで）。 */
+  progressMs?: number;
+  now?(): number;
+}
+
+export interface RigHandler {
+  /** 1 件さばく。返す Promise は返事を送り終えたら解ける（cancel は即座に返る）。reject しない。 */
+  handle(req: RigRequest): Promise<void>;
+}
+
+const ENGINE: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };
+const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng'];
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+const cancelledErr = () => new RigError('cancelled', '中止しました');
+
+/** 返事に含まれる大きな ArrayBuffer（重複なし）。 */
+function addBuf(set: Set<ArrayBuffer>, a: ArrayBufferView): void {
+  if (a.buffer instanceof ArrayBuffer && a.buffer.byteLength > 0) set.add(a.buffer);
+}
+function buffersOfCharacter(c: RigCharacter, set: Set<ArrayBuffer>): void {
+  for (const s of Object.values(c.slots)) for (const v of s.variants) addBuf(set, v.image.data);
+  for (const v of c.loose) addBuf(set, v.image.data);
+}
+function buffersOfSource(s: RigSource, set: Set<ArrayBuffer>): void {
+  for (const l of s.layers) addBuf(set, l.image.data);
+}
+
+export function createRigHandler(deps: RigHandlerDeps): RigHandler {
+  const progressMs = deps.progressMs ?? 50;
+  const now = deps.now ?? (() => performance.now());
+  const running = new Map<number, AbortController>();
+
+  const send = (r: RigReply): void => {
+    const set = new Set<ArrayBuffer>();
+    if (r.type === 'files') for (const f of r.files) addBuf(set, f.data);
+    else if (r.type === 'character' || r.type === 'unpacked') buffersOfCharacter(r.character, set);
+    else if (r.type === 'source') buffersOfSource(r.source, set);
+    deps.post(r, [...set]);
+  };
+
+  const toError = (id: number, e: unknown, fallbackBad = false): RigReply => {
+    if (e instanceof RigError) return { id, type: 'error', code: e.code, message: e.message };
+    console.error('[rig-worker]', e);
+    if (fallbackBad) return { id, type: 'error', code: 'bad_file', message: 'ファイルが壊れているか、読めない形式です' };
+    return { id, type: 'error', code: 'internal', message: '内部のエラーで処理できませんでした' };
+  };
+
+  async function exportFiles(job: RigExportJob, req: Extract<RigRequest, { type: 'export' }>, sig: AbortSignal,
+    progress: (d: number, t: number, l: string) => void): Promise<RigExportFile[]> {
+    const { character: c, template: t } = req;
+    const base = safe(c.name);
+    if (RUN_KINDS.includes(job.kind)) {
+      const files = await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig });
+      return files.length >= 2 ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
+    }
+    progress(0, 1, '書き出し中');
+    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png) }];
+    if (job.kind === 'psd') return [{ name: `${base}.psd`, data: buildRigPsd(c, t) }];
+    if (job.kind === 'template-psd') {
+      return [{ name: `${safe(t.name)}-素体.psd`, data: buildRigPsd(c, t, { guide: guideImage(t), empty: true }) }];
+    }
+    throw new RigError('unsupported', `この種類（${job.kind}）は書き出せません`);
+  }
+
+  async function run(req: Exclude<RigRequest, { type: 'cancel' }>, sig: AbortSignal): Promise<void> {
+    const id = req.id;
+    let last = -Infinity;
+    const progress = (done: number, total: number, label: string): void => {
+      const t = now();
+      if (done < total && t - last < progressMs) return;
+      last = t;
+      deps.post({ id, type: 'progress', done, total, label });
+    };
+    const guard = (): void => { if (sig.aborted) throw cancelledErr(); };
+    // 短い仕事は途中で止められない。1 度手放して、先に届いた cancel を受けてから始める。
+    await tick();
+    guard();
+
+    switch (req.type) {
+      case 'psd': {
+        progress(0, 1, 'PSD を読んでいます');
+        const source = limitSource(sourceFromPsd(req.bytes, req.name));
+        guard();
+        return send({ id, type: 'source', source });
+      }
+      case 'build': {
+        progress(0, 2, 'パーツを組んでいます');
+        const src = limitSource(req.source);
+        await tick(); guard();
+        const r = buildCharacter(src, req.template, req.options);
+        guard();
+        progress(2, 2, '完了');
+        return send({ id, type: 'character', character: r.character, notes: r.notes });
+      }
+      case 'add-variants': {
+        progress(0, 1, 'バリエーションを足しています');
+        const r = addVariants(req.character, req.template, req.source, req.label);
+        guard();
+        const head = r.added > 0 ? `${r.added} 枚を足しました` : '同じ名前のパーツがありませんでした';
+        progress(1, 1, '完了');
+        return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes] });
+      }
+      case 'fit': {
+        const character = setJoints(req.character, fitJoints(req.character, req.template));
+        guard();
+        return send({ id, type: 'character', character, notes: ['関節を絵に合わせました'] });
+      }
+      case 'split': {
+        const r = splitLimbs(req.character, req.template);
+        guard();
+        return send({ id, type: 'character', character: r.character, notes: [r.count > 0 ? `${r.count} か所で分けました` : '分けられる所がありませんでした'] });
+      }
+      case 'fill': {
+        progress(0, 1, '隠れた所を埋めています');
+        const r = fillHidden(req.character, req.template);
+        guard();
+        progress(1, 1, '完了');
+        return send({ id, type: 'character', character: r.character, notes: [r.filled > 0 ? `${r.filled} 枚を埋めました` : '埋める所がありませんでした'] });
+      }
+      case 'measure': {
+        let measure: RigExportMeasure;
+        if (RUN_KINDS.includes(req.job.kind)) measure = measureExport(req.job, req.character, req.template, req.animations, ENGINE);
+        else measure = { frames: 0, cellW: 0, cellH: 0, sheets: [], files: 1, tooBig: false };
+        guard();
+        return send({ id, type: 'measure', measure });
+      }
+      case 'export': {
+        const files = await exportFiles(req.job, req, sig, progress);
+        guard();
+        return send({ id, type: 'files', files });
+      }
+      case 'unpack': {
+        progress(0, 1, '開いています');
+        try {
+          const r = await unpackCharacter(req.bytes, deps.png);
+          guard();
+          return send({ id, type: 'unpacked', character: r.character, template: r.template });
+        } catch (e) {
+          if (e instanceof RigError) throw e;
+          console.error('[rig-worker]', e);
+          throw new RigError('bad_file', 'キャラクターのファイルとして読めませんでした');
+        }
+      }
+    }
+  }
+
+  return {
+    async handle(req: RigRequest): Promise<void> {
+      if (req.type === 'cancel') { running.get(req.target)?.abort(); return; }
+      const ctl = new AbortController();
+      running.set(req.id, ctl);
+      try {
+        await run(req, ctl.signal);
+      } catch (e) {
+        try { send(toError(req.id, e)); } catch (e2) { console.error('[rig-worker]', e2); }
+      } finally {
+        running.delete(req.id);
+      }
+    },
+  };
+}
