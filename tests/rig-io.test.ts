@@ -222,7 +222,7 @@ function writeTestPsd(width: number, height: number, children: Layer[]): Uint8Ar
     ['arm_upper_r', 'front', 'armUpperR', null], ['二の腕（左）', 'front', 'armUpperL', null],
     ['前腕（左）', 'front', 'armLowerL', null], ['forearm_r', 'front', 'armLowerR', null],
     ['腕', 'front', 'armUpper?', null], ['腕（左）', 'front', 'armUpperL', null], ['右腕', 'front', 'armUpperR', null],
-    ['手（左）', 'front', 'handL', null], ['手', 'front', 'hand?', null], ['hand_r', 'front', 'handR', null],
+    ['手（左）', 'front', 'handL', null], ['手', 'front', 'te?', null], ['hand_r', 'front', 'handR', null],
     ['太もも（右）', 'front', 'legUpperR', null], ['thigh_l', 'front', 'legUpperL', null], ['脚', 'front', 'legUpper?', null],
     ['左脚', 'front', 'legUpperL', null], ['leg_r', 'front', 'legUpperR', null],
     ['すね（左）', 'front', 'legLowerL', null], ['shin_r', 'front', 'legLowerR', null], ['ふくらはぎ', 'front', 'legLower?', null],
@@ -365,7 +365,7 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   const body = L('胴体', 150, 300);
   const sizeOf = (layers: RigSourceLayer[]): RigSource => ({ name: 's', width: 400, height: 800, layers, scale: 1, skipped: 0 });
   // 外接 = x 150..300 → 中心 225 を使うので、中心を作る基準の両端を足す
-  const ref = [L('頭', 90, 20), L('足（右）', 310, 740)]; // 外接 x 90..330 → 中心 210
+  const ref = [L('頭', 90, 20), L('足先（右）', 310, 740)]; // 外接 x 90..330 → 中心 210
   let r = buildCharacter(sizeOf([L('目', 250, 150), L('目', 150, 150), ...ref]), T, OPT).character;
   check('build: 左右なし 2 枚 → x の小さい方が L', r.slots.eyeL?.variants[0].x === 150 && r.slots.eyeR?.variants[0].x === 250);
   r = buildCharacter(sizeOf([L('目', 150, 150), L('目', 250, 150), ...ref]), T, OPT).character;
@@ -684,9 +684,8 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   // 色は縁の色が広がる
   const edge = ((200 - nb.y) * nb.image.width + (149 - nb.x)) * 4;
   const filled = ((200 - nb.y) * nb.image.width + (152 - nb.x)) * 4;
-  check('fillHidden: 縁の色を内側へ広げる', nb.image.data[filled] === nb.image.data[edge] && nb.image.data[filled + 1] === 180 - 60 && nb.image.data[filled + 2] === 60 || (nb.image.data[filled + 1] === 120 && nb.image.data[filled + 2] === 60),
-    `edge ${nb.image.data[edge]} filled ${nb.image.data[filled]}`);
-  // 遠い所は埋めない（reach 20）。穴の中心は縁から 25 以上離れている
+  check('fillHidden: 縁の色を内側へ広げる', nb.image.data[filled] === nb.image.data[edge] && nb.image.data[filled + 1] === 120 && nb.image.data[filled + 2] === 60,
+    `edge ${nb.image.data[edge]} filled ${nb.image.data[filled]},${nb.image.data[filled + 1]},${nb.image.data[filled + 2]}`);  // 遠い所は埋めない（reach 20）。穴の中心は縁から 25 以上離れている
   const far = ((200 - nb.y) * nb.image.width + (175 - nb.x)) * 4;
   check('fillHidden: 縁から reach より遠い所は埋めない', nb.image.data[far + 3] === 0, `α ${nb.image.data[far + 3]}`);
   // α は端で薄くなる
@@ -833,6 +832,119 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   const ms2 = performance.now() - t1;
   console.log(`      4096 角・パーツ ${src2.layers.length} 枚: buildCharacter ${ms2.toFixed(0)} ms  notes: ${r2.notes.join(' / ')}`);
   check('速度: 4096 角・パーツ 30 枚超が 10 秒以内', ms2 < 10000 && src2.layers.length >= 30, `${ms2.toFixed(0)} ms`);
+}
+
+// ======================================================================================
+// 10. レビューの指摘
+// ======================================================================================
+{
+  const L = (name: string, x: number, y: number, extra: Partial<RigSourceLayer> = {}): RigSourceLayer => ({ name, path: [], image: rect(0, 0, 20, 20, [9, 9, 9]).image, x, y, hidden: false, ...extra });
+  const mkSrc = (layers: RigSourceLayer[]): RigSource => ({ name: 's', width: 400, height: 800, layers, scale: 1, skipped: 0 });
+  // 1. 辞書の名前
+  const bad = ['constructor', 'Constructor', 'constructorL', '__proto__', 'toString', 'valueOf', 'hasOwnProperty'];
+  let thrown = '';
+  let res: ReturnType<typeof buildCharacter> | null = null;
+  try { res = buildCharacter(mkSrc(bad.map((n, i) => L(n, 10 + i * 30, 10))), T, OPT); } catch (e) { thrown = String(e); }
+  check('名前: constructor 等 7 種でも落ちず、未割り当てに入る', !thrown && !!res && res.character.loose.length === 7 && Object.keys(res.character.slots).length === 0, thrown);
+  check('名前: matchSlotName(constructor 等) は null', bad.every((n) => matchSlotName(n, 'front') === null));
+  const g = buildCharacter(mkSrc(bad.map((n, i) => L('x', 10 + i * 30, 10, { path: [n] }))), T, OPT);
+  check('名前: グループ名が constructor 等でも落ちない', g.character.loose.length === 7);
+  const av = addVariants(g.character, T, mkSrc(bad.map((n, i) => L(n, 10 + i * 30, 10))), 'x');
+  check('名前: addVariants も落ちない', av.added === 0 && av.notes.includes('7 枚は名前が合いませんでした'));
+  // 2. 左足・右足・足（左）
+  const ref = [L('頭', 90, 20), L('足（右）', 310, 740)];
+  const leg = (r: RigCharacter): string => Object.keys(r.slots).filter((k) => /leg|foot/.test(k)).sort().join();
+  let r = buildCharacter(mkSrc([L('左足', 150, 450), L('右足', 250, 450), L('頭', 90, 20)]), T, OPT).character;
+  check('足: 左足・右足だけ → 脚 1 枚（legUpper）', leg(r) === 'legUpperL,legUpperR', leg(r));
+  r = buildCharacter(mkSrc([L('足（左）', 150, 450), L('頭', 90, 20), L('足先', 300, 700)]), T, OPT).character;
+  check('足: 足（左）だけ（右側に足先）→ 左は脚 1 枚', !!r.slots.legUpperL && !r.slots.footL, leg(r));
+  r = buildCharacter(mkSrc([L('左足', 150, 700), L('左すね', 150, 600), L('頭', 90, 20)]), T, OPT).character;
+  check('足: 同じ側にすねがあれば足先', !!r.slots.footL && !!r.slots.legLowerL && !r.slots.legUpperL, leg(r));
+  r = buildCharacter(mkSrc([L('左足', 150, 700), L('左靴', 150, 720), L('頭', 90, 20)]), T, OPT).character;
+  check('足: 足先と分かる名前（靴）が同じ側にあれば足先', !!r.slots.footL && r.slots.footL.variants.length === 2 && !r.slots.legUpperL, leg(r));
+  r = buildCharacter(mkSrc([L('foot_l', 150, 700), L('頭', 90, 20)]), T, OPT).character;
+  check('足: 英語の foot は常に足先', !!r.slots.footL && !r.slots.legUpperL);
+  r = buildCharacter(mkSrc([L('左手', 100, 300), L('右手', 300, 300), L('頭', 90, 20)]), T, OPT).character;
+  check('手: 左手・右手だけ → 腕 1 枚（armUpper）', Object.keys(r.slots).sort().join() === 'armUpperL,armUpperR,head', Object.keys(r.slots).join());
+  r = buildCharacter(mkSrc([L('左手', 100, 400), L('左腕', 100, 300), L('頭', 90, 20)]), T, OPT).character;
+  check('手: 同じ側に腕があれば手', !!r.slots.handL && !!r.slots.armUpperL);
+  r = buildCharacter(mkSrc([L('手', 10, 300), L('頭', 90, 20)]), T, OPT).character;
+  check('手: 左右なしの 1 枚だけ → 腕 1 枚', !!r.slots.armUpperL && !r.slots.handL);
+  void ref;
+  // 3. 不透明度・合成モード
+  const op = writeTestPsd(200, 200, [
+    psdLayer('影', rect(10, 10, 40, 40, [0, 0, 0]), { opacity: 0.3 }),
+    groupLayer('グループ', [psdLayer('中', rect(60, 60, 40, 40, [255, 0, 0]))], { opacity: 0.5 }),
+    psdLayer('乗算', rect(110, 110, 40, 40, [0, 255, 0]), { blendMode: 'multiply' }),
+    psdLayer('スクリーン', rect(110, 10, 40, 40, [0, 0, 255]), { blendMode: 'screen' }),
+    psdLayer('通常', rect(10, 110, 40, 40, [9, 9, 9]), { opacity: 1 }),
+  ]);
+  const so = sourceFromPsd(op, 'o.psd');
+  const a = (n: string): number => so.layers.find((l) => l.name === n)!.image.data[3];
+  check('不透明度: レイヤー 30% → α 77', Math.abs(a('影') - 77) <= 1, String(a('影')));
+  check('不透明度: 親グループ 50% → α 128', Math.abs(a('中') - 128) <= 1, String(a('中')));
+  check('不透明度: 通常は 255', a('通常') === 255);
+  const bo = buildCharacter(so, T, OPT);
+  check('合成モード: 通常でないレイヤー 2 枚が notes に出る', bo.notes.includes('合成モードが通常でないレイヤーが 2 枚ありました（通常として取り込みます）'), bo.notes.join(' | '));
+  check('合成モード: limitSource でも数が残る', (limitSource({ ...so, width: 9000, height: 9000 }) as { nonNormalBlend?: number }).nonNormalBlend === 2);
+  // 4. 合成画像なしでも読める・too_large
+  check('PSD: 合成画像を読まない設定でも読める（レイヤー 5 枚）', so.layers.length === 5 && so.width === 200);
+  let tl: unknown = null;
+  try { sourceFromPsd(writeTestPsd(10, 10, Array.from({ length: 2001 }, (_, i) => psdLayer('l' + i, rect(0, 0, 1, 1, [1, 1, 1])))), 'many.psd'); } catch (e) { tl = e; }
+  check('PSD: レイヤー 2,001 枚は RigError(too_large)（読んだ後）', tl instanceof RigError && tl.code === 'too_large');
+  // 5. 名前 40 字
+  const long = 'あ'.repeat(41);
+  const ln = buildCharacter({ ...mkSrc([L('前髪/' + long, 100, 80), L('前髪/' + long, 100, 80), L('前髪/\u0007制御\u0000', 100, 80), L(long + 'x', 5, 5)]), name: long + '\n' }, T, OPT).character;
+  const names = ln.slots.hairFront.variants.map((v) => v.name);
+  check('名前: バリエーション名・キャラクター名・未割り当ての名前が 40 字以内', ln.name.length <= 40 && names.every((n) => n.length <= 40) && ln.loose.every((l) => l.name.length <= 40) && new Set(names).size === names.length, JSON.stringify([ln.name.length, names.map((n) => n.length), ln.loose.map((l) => l.name.length)]));
+  check('名前: 制御文字を落とす', names.includes('制御') && !/[\u0000-\u001f]/.test(ln.name));
+  const av2 = addVariants(ln, T, mkSrc([L('前髪/' + long, 100, 80)]), 'x');
+  check('名前: addVariants でも 40 字以内・重複なし', av2.character.slots.hairFront.variants.every((v) => v.name.length <= 40) && new Set(av2.character.slots.hairFront.variants.map((v) => v.name)).size === av2.character.slots.hairFront.variants.length);
+}
+{
+  // 6. splitLimbs: 半透明の縁
+  const J = trueJoints(T, 1, 0, 0);
+  const soft = (a: Vec2, b: Vec2, r: number): Shape => {
+    const x0 = Math.floor(Math.min(a.x, b.x) - r - 2), y0 = Math.floor(Math.min(a.y, b.y) - r - 2);
+    const w = Math.ceil(Math.abs(b.x - a.x) + r * 2 + 4), h = Math.ceil(Math.abs(b.y - a.y) + r * 2 + 4);
+    const data = new Uint8ClampedArray(w * h * 4);
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const px = x0 + i + 0.5, py = y0 + j + 0.5;
+      const tt = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / l2));
+      const d = Math.hypot(px - (a.x + dx * tt), py - (a.y + dy * tt));
+      const cov = Math.max(0, Math.min(1, r + 0.5 - d));
+      if (cov > 0) data.set([200, 80, 80, Math.round(cov * 255)], (j * w + i) * 4);
+    }
+    return { image: { data, width: w, height: h }, x: x0, y: y0 };
+  };
+  const cap = soft(J.armUpperL, J.handL, 15);
+  const c: RigCharacter = {
+    version: 1, name: 's', family: 'humanoid', templateId: T.id, view: 'front', width: 400, height: 800, joints: J,
+    slots: { armUpperL: { active: 0, variants: [{ id: 'a1', name: '基本', image: cap.image, x: cap.x, y: cap.y }] } },
+    customSlots: [], z: {}, skins: [], loose: [], poseMatch: 1, nextId: 2,
+  };
+  const { character: sc, count } = splitLimbs(c, T);
+  const up = sc.slots.armUpperL.variants[0], lo = sc.slots.armLowerL.variants[0];
+  const over = canvas(400, 800);
+  paint(over, up.image, up.x, up.y);
+  paint(over, lo.image, lo.x, lo.y);
+  let worst = 0, semi = 0;
+  for (let y = 0; y < 800; y++) for (let x = 0; x < 400; x++) {
+    const want = alphaAt({ id: '', name: '', image: cap.image, x: cap.x, y: cap.y }, x, y);
+    if (want > 0 && want < 255) semi++;
+    worst = Math.max(worst, Math.abs(over.data[(y * 400 + x) * 4 + 3] - want));
+  }
+  check('splitLimbs: 半透明の縁でも、2 枚を基準の姿勢で重ねると元の 1 枚と一致（α の差 ≤ 1）', count === 1 && semi > 50 && worst <= 1, `最大差 ${worst} 半透明 ${semi}`);
+  const el = J.armLowerL;
+  let gaps = 0;
+  for (const deg of [45, -45, 90]) {
+    const img = bend(up, lo, el, deg, 400, 800);
+    for (let y = Math.floor(el.y - 13); y <= el.y + 13; y++) for (let x = Math.floor(el.x - 13); x <= el.x + 13; x++) {
+      if (Math.hypot(x + 0.5 - el.x, y + 0.5 - el.y) <= 13 && img.data[(y * 400 + x) * 4 + 3] === 0) gaps++;
+    }
+  }
+  check('splitLimbs: 半透明の縁でも 45・-45・90 度で隙間なし', gaps === 0, `gaps ${gaps}`);
 }
 
 // ======================================================================================
