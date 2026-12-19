@@ -1,5 +1,5 @@
 /* 10 アニメの中央（src/rig/stage.ts）。クラスは rg- で始める。色・角丸・影は style.css の変数だけ。 */
-.rg-root { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; color: var(--text); }
+.rg-root { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; color: var(--text); overflow: hidden; }
 .rg-root [hidden] { display: none !important; }
 .rg-view { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .rg-canvas { position: absolute; left: 0; top: 0; display: block; outline: none; touch-action: none; user-select: none; cursor: default; }
@@ -38,6 +38,12 @@
 /* 下地の見本は上端にあるので、吹き出しは下へ・右端に合わせる */
 .rg-bgs [data-tip]::after { bottom: auto; top: calc(100% + 6px); left: auto; right: -4px; transform: translate(0, -4px); }
 .rg-bgs [data-tip]:hover::after, .rg-bgs [data-tip]:focus-visible::after { transform: none; }
+
+/* 帯の端の吹き出しは、はみ出さないよう端に合わせる */
+.rg-band > :first-child[data-tip]::after { left: 0; transform: translate(0, 4px); }
+.rg-band > :first-child[data-tip]:hover::after, .rg-band > :first-child[data-tip]:focus-visible::after { transform: none; }
+.rg-fit[data-tip]::after, .rg-pct[data-tip]::after { left: auto; right: 0; transform: translate(0, 4px); }
+.rg-fit[data-tip]:hover::after, .rg-pct[data-tip]:hover::after { transform: none; }
 
 /* 空のとき */
 .rg-empty {

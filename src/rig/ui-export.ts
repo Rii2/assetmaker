@@ -29,6 +29,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let mcall: RigCall<MeasureReply> | null = null;
   let lastSig = '';
+  let lastKind: UiKind | null = null;
   let lastChar: unknown = null;
   let lastTemplate: unknown = null;
   let alive = true;
@@ -151,6 +152,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   }
 
   function paintMeasure(reason: string | null): void {
+    measureLine.dataset.state = measureState;
     measureLine.classList.toggle('re-warn', !!reason && (measure?.tooBig ?? false));
     measureLine.replaceChildren();
     if (reason && reason !== TOO_BIG_TEXT) { measureLine.textContent = reason; measureLine.classList.add('re-warn'); return; }
@@ -204,6 +206,8 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     const sig = jobSig(currentJob());
     if (!force && sig === lastSig && c === lastChar && store.template === lastTemplate) return;
     lastSig = sig; lastChar = c; lastTemplate = store.template;
+    if (lastKind !== ui.kind) measure = null; // 種類が変わったら、前の種類の数字は出さない
+    lastKind = ui.kind;
     cancelMeasure();
     const job = currentJob();
     if (job.animIds.length === 0) { measure = null; measureState = 'none'; paint(); return; }

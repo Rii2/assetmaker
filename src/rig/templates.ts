@@ -13,7 +13,7 @@ function joints(o: Record<string, J>): Record<string, Vec2> {
 const FRONT_STANDARD: RigTemplate = {
   version: 1,
   id: 'front-standard',
-  name: '正面（標準）',
+  name: '正面の標準',
   family: 'humanoid',
   view: 'front',
   width: 600,
@@ -35,7 +35,7 @@ const FRONT_STANDARD: RigTemplate = {
 const FRONT_SD: RigTemplate = {
   version: 1,
   id: 'front-sd',
-  name: '正面（SD）',
+  name: '正面の SD',
   family: 'humanoid',
   view: 'front',
   width: 512,
@@ -57,7 +57,7 @@ const FRONT_SD: RigTemplate = {
 const SIDE_STANDARD: RigTemplate = {
   version: 1,
   id: 'side-standard',
-  name: '横向き（標準）',
+  name: '横向き',
   family: 'humanoid',
   view: 'side',
   width: 600,

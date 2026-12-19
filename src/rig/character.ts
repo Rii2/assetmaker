@@ -290,14 +290,27 @@ export function removeCustomSlot(c: RigCharacter, slotId: string): RigCharacter 
 
 // ---- スキン --------------------------------------------------------------------------------
 
-/** 絵のある全スロットの今の見た目（active の絵の id・-1 なら null）を写す。名前が重なれば「名前 2」。 */
-export function addSkin(c: RigCharacter, name: string): RigCharacter {
-  if (c.skins.length >= RIG_MAX_SKINS) return c;
+/** 絵のある全スロットの今の見た目（active の絵の id・-1 なら null）。 */
+function currentPick(c: RigCharacter): Record<string, string | null> {
   const pick: Record<string, string | null> = {};
   for (const [slotId, content] of Object.entries(c.slots)) {
     if (!hasPicture(content)) continue;
     pick[slotId] = content.active === -1 ? null : (content.variants[content.active]?.id ?? null);
   }
+  return pick;
+}
+
+/** そのスキンの pick を今の見た目で置き換える（名前・id・並びは変えない）。 */
+export function updateSkin(c: RigCharacter, skinId: string): RigCharacter {
+  if (!c.skins.some((s) => s.id === skinId)) return c;
+  const pick = currentPick(c);
+  return { ...c, skins: c.skins.map((s) => (s.id === skinId ? { ...s, pick } : s)) };
+}
+
+/** 絵のある全スロットの今の見た目（active の絵の id・-1 なら null）を写す。名前が重なれば「名前 2」。 */
+export function addSkin(c: RigCharacter, name: string): RigCharacter {
+  if (c.skins.length >= RIG_MAX_SKINS) return c;
+  const pick = currentPick(c);
   const base = cleanName(name) || 'スキン';
   const names = new Set(c.skins.map((s) => s.name));
   let nm = base;
