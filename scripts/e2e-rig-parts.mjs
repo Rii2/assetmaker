@@ -380,7 +380,7 @@ try {
     await ctrlZ(); await sleep(200);
     check('Ctrl+Z で戻る', (await rowSlots()).length === rowsBefore);
     check('バリエーションが 2 つ以上の行に数の札', await ev(`(() => { const c = ${DBG}.store.character; const multi = Object.keys(c.slots).filter((k) => c.slots[k].variants.length >= 2); return multi.every((k) => document.querySelector('${S2} .ra-prow[data-slot="' + k + '"] .ra-badge')); })()`));
-    const gaps = await ev(`(() => { const root = document.querySelector('${S2} .ra-root'); const body = root.querySelector('[data-r="body"]'); const out = []; for (const e of body.querySelectorAll('.ra-subhead, .ra-pose, .ra-joint, .ra-details, .ra-note:not([data-r="msg"])')) { let p = e.previousElementSibling; while (p && p.hidden) p = p.previousElementSibling; if (!p) continue; out.push(e.className.split(' ')[0] + ':' + Math.round(e.getBoundingClientRect().top - p.getBoundingClientRect().bottom)); } return out; })()`);
+    const gaps = await ev(`(() => { const root = document.querySelector('${S2} .ra-root'); const body = root.querySelector('[data-r="body"]'); const out = []; for (const e of body.querySelectorAll('.ra-block, .ra-pose, .ra-joint, .ra-details, .ra-note:not([data-r="msg"])')) { if (e.offsetParent === null) continue; let p = e.previousElementSibling; while (p && p.hidden) p = p.previousElementSibling; if (!p) continue; out.push(e.className.split(' ')[0] + ':' + Math.round(e.getBoundingClientRect().top - p.getBoundingClientRect().bottom)); } return out; })()`);
     check('見出しなどの上の間が 8 px 以上（ボタンが折り返しても）', gaps.length >= 4 && gaps.every((g) => Number(g.split(':')[1]) >= 8), gaps.join(' '));
     await shot('e-list');
   });

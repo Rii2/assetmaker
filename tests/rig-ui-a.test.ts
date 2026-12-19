@@ -35,7 +35,7 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   const c0 = emptyCharacter(T, 'x', 600, 900);
   check('取り込みの後: 未割り当てが無ければ ③・有れば ②', nextStepAfterImport({ ...c0, loose: [] }) === 3 && nextStepAfterImport({ ...c0, loose: [att('a1')] }) === 2 && nextStepAfterImport(null) === 3);
   check('ファイル名: 使えない字を替える', safeFileStem('a/b:c*?', 'x') === 'a_b_c__' && safeFileStem('  ', 'x') === 'x' && safeFileStem('..', 'x') === 'x');
-  check('ファイル名: json・psd', templateJsonName(all[3]) === 'マイ素体.json' && templatePsdName(T) === '正面（標準）.psd');
+  check('ファイル名: json・psd', templateJsonName(all[3]) === 'マイ素体.json' && templatePsdName(T) === '正面の標準.psd');
 }
 
 // ---- ② ---------------------------------------------------------------------------------------
