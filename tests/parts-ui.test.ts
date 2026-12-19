@@ -146,5 +146,14 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   check('候補を捨てたとき（dropCandidate）も待ちを解く', /predSeq\+\+;\s*predPending = false;/.test(src));
 }
 
+// ---- 10 アニメへ渡す口（契約 p9 §5.3。パネルは DOM が要るので、書きぶりを読んで確かめる。実動作は scripts/e2e-parts.mjs の u）----
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/parts/panel.ts', import.meta.url), 'utf8');
+  check('PartsPanel に getRigSource(): Promise<RigSource | null>・PartsHost に sendToRig?()', /getRigSource\(\): Promise<RigSource \| null>;/.test(src) && /sendToRig\?\(\): void;/.test(src));
+  check('「10 アニメで動かす」: 副のボタン・data-tip「パーツに骨を入れて動かします」・パーツ 0 個では disabled・押すと host.sendToRig', /class="btn btn-secondary btn-sm btn-block" data-act="to-rig" data-tip="パーツに骨を入れて動かします" disabled>10 アニメで動かす</.test(src) && /act\('to-rig'\)\.disabled = !filled/.test(src) && /case 'to-rig': host\.sendToRig\?\.\(\)/.test(src));
+  check('getRigSource: 書き出しと同じ切り方（trim・exclusive）・hidden は非表示のパーツ・name は拡張子なし・scale 1・skipped 0・種類を渡す', /type: 'cut', partId: p\.id, trim: true, exclusive: true/.test(src) && /hidden: !p\.visible, kind: p\.kind/.test(src) && /name: stem\(cur\.name\)[^}]*scale: 1, skipped: 0/.test(src));
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

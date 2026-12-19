@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-restore.mjs --url http://127.0.0.1:5192/ --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜i・k・l〜v を流す（t = 枠: タブ 9 つ・Alt+1〜9・上の帯が幅 1440〜1000px で欠けない・幅 375px、u = 切り抜きの段、v = 中央の道具の口、w = 08・09 の枠の口（作業画像・重ね絵・SVG・設定の写し・一括の中央の差し替え）。u・v・w は URL に ?e2e=1 を付けて window.__am を出す）（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
+// 通常は a〜i・k・l〜v を流す（t = 枠: タブ 10 個・Alt+1〜9・Alt+0・上の帯が幅 1440〜1000px で欠けない・幅 375px、u = 切り抜きの段、v = 中央の道具の口、w = 08・09 の枠の口（作業画像・重ね絵・SVG・設定の写し・一括の中央の差し替え）。u・v・w は URL に ?e2e=1 を付けて window.__am を出す）（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
 // 各手順を PASS/FAIL で出し、失敗が 1 つでもあれば exit 1。スクリーンショットは --out-dir に残す。
 // 素材: --image（既定 D:\AI\outputs\oracle\matte\20260823-114104-TMA-004-Lea-white.png）/ --psd（既定 D:\AI\outputs\vectorize\Lea-layers.psd）
 import { spawn, spawnSync } from 'node:child_process';
@@ -755,7 +755,7 @@ async function main() {
 
     if (normal) {
       // ---- 枠（契約 p345 §6・p67 §6）: タブ 9 つ・Alt+1〜9・タブの列だけ横スクロール・切り抜きの欄が画像の有無で崩れない ----------------------
-      const WS7 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch'];
+      const WS7 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
       const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const cs = getComputedStyle(tl);
         const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
         const next = document.querySelector('.topbar-actions').getBoundingClientRect();
@@ -763,10 +763,10 @@ async function main() {
         return { over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, sw: tl.scrollWidth, cw: tl.clientWidth, ox: cs.overflowX, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null,
           pageSw: de.scrollWidth, iw: innerWidth, sameRow: next.top < r.bottom && next.bottom > r.top, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top,
           cut: [...tl.querySelectorAll('.ws-name')].filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: [...tl.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 40).length }; })()`);
-      await step('t', '枠: タブ 9 つ・Alt+1〜9・幅 1440〜1000px で上の帯が欠けない・幅 375px でタブの列だけ横スクロール・切り抜きの欄が空でも崩れない', async () => {
+      await step('t', '枠: タブ 10 個・Alt+1〜9・Alt+0・幅 1440〜1000px で上の帯が欠けない・幅 375px でタブの列だけ横スクロール・切り抜きの欄が空でも崩れない', async () => {
         await open();
         const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
-        check('タブが 9 つ・01〜09・切り抜きが 3 番目・パーツ 08・一括 09', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し parts:08:パーツ batch:09:一括', tabs);
+        check('タブが 10 個・01〜10・切り抜きが 3 番目・パーツ 08・一括 09・アニメ 10', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し parts:08:パーツ batch:09:一括 rig:10:アニメ', tabs);
         check('07 と 08 の間に区切り（縦 16px・幅 1px）が 1 つある', await ev(`(() => { const sp = [...document.querySelectorAll('#ws-tabs .ws-sep')]; if (sp.length !== 1) return false; const r = sp[0].getBoundingClientRect(); const a = document.getElementById('tab-export').getBoundingClientRect(), b = document.getElementById('tab-parts').getBoundingClientRect(); return Math.round(r.height) === 16 && Math.round(r.width) === 1 && r.left >= a.right && r.right <= b.left; })()`));
         check('?e2e=1 が無ければ試験用の口は出ない', (await ev(`typeof window.__am`)) === 'undefined');
         // 画像が無いとき: 切り抜きの欄は空（:empty）で、枠の「画像を開くと使えます」だけが残る
@@ -774,7 +774,7 @@ async function main() {
         check('画像なし: #cutout-panel は :empty・枠の「画像を開くと使えます」がある', noImg.empty && noImg.panelEmptyMatches && noImg.text === '画像を開くと使えます', JSON.stringify(noImg));
         // 画像が無くても 09 一括は開ける（01 読み込みと 09 一括だけ選べる）
         const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
-        check('空の状態: 選べるのは 01 読み込みと 09 一括だけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on', dis);
+        check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメだけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on', dis);
         await click('#tab-parts');
         check('空の状態: 08 パーツは選べない', (await wsNow()) === 'import');
         await key('Digit9');
@@ -792,13 +792,11 @@ async function main() {
         await setFile('#file-input', join(opt.out, longName));
         await waitFor(`document.getElementById('file-name').textContent === ${JSON.stringify(longName)}`, 20000, '30 文字の名前の画像');
         await sleep(800);
-        for (let i = 0; i < 9; i++) {
-          await key(`Digit${i + 1}`);
+        for (let i = 0; i < 10; i++) {
+          await key(`Digit${(i + 1) % 10}`); // 10 番目は Alt+0
           await waitFor(`document.getElementById('app').dataset.ws === '${WS7[i]}'`, 5000, `Alt+${i + 1} → ${WS7[i]}`);
         }
-        check('Alt+1〜9 で 9 つのワークスペースへ移れる（Alt+8 = パーツ・Alt+9 = 一括）', true);
-        await key('Digit0');
-        check('Alt+0 は何も起こさない', (await wsNow()) === 'batch');
+        check('Alt+1〜9・Alt+0 で 10 個のワークスペースへ移れる（Alt+8 = パーツ・Alt+9 = 一括・Alt+0 = アニメ）', (await wsNow()) === 'rig');
         for (const [w, dark] of [[1440, false], [1440, true], [1280, false], [1280, true], [1145, false], [1145, true], [1000, false], [1000, true], [760, false], [375, false], [375, true]]) {
           await setSize(w, 800, dark);
           await sleep(500);

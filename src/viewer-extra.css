@@ -30,6 +30,6 @@
   flex: none; margin-left: auto; min-width: 25ch; text-align: right; white-space: pre;
   font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12px;
 }
-#cursor-info[hidden], .app[data-ws="batch"] #cursor-info { display: none; }
+#cursor-info[hidden], .app[data-ws="batch"] #cursor-info, .app[data-ws="rig"] #cursor-info { display: none; }
 /* 札（.jobs）が出ているときは札の右に 12 px 空けて続ける（帯の gap 14 px を 2 px 詰める）。右寄せは札のほうの margin-left: auto が受け持つ */
 .jobs:not([hidden]) ~ #cursor-info { margin-left: -2px; }

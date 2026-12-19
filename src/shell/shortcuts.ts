@@ -12,7 +12,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: '共通', keys: ['Ctrl+O'], label: '画像を開く' },
   { group: '共通', keys: ['Ctrl+V'], label: '画像を貼り付ける' },
   { group: '共通', keys: ['Ctrl+S'], label: '書き出す' },
-  { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える' },
+  { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える（01〜09）' },
+  { group: '共通', keys: ['Alt+0'], label: '10 アニメへ切り替える' },
   { group: '共通', keys: ['?'], label: 'この一覧を開く' },
   { group: '共通', keys: ['Esc'], label: '吹き出し・ダイアログを閉じる／実行中の AI を中止する' },
   // ---- 表示 ----

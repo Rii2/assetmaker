@@ -283,10 +283,14 @@ kbd {
 .app[data-state="empty"] .inspector, .app[data-state="empty"] .statusbar { display: none; }
 .app:not([data-state="empty"]) .hero { display: none; }
 /* 画像が無くても 09 一括は使える: 導入画面の代わりに、中央（#batch-stage）と右の欄（#batch-panel）だけ出す。帯・左欄・状態欄は空のまま */
-.app[data-state="empty"][data-ws="batch"] { grid-template-columns: minmax(0, 1fr) var(--inspector-w); }
-.app[data-state="empty"][data-ws="batch"] .hero { display: none; }
-.app[data-state="empty"][data-ws="batch"] .workspace { display: block; grid-column: 1; }
-.app[data-state="empty"][data-ws="batch"] .inspector { display: flex; grid-column: 2; }
+.app[data-state="empty"][data-ws="batch"],
+.app[data-state="empty"][data-ws="rig"] { grid-template-columns: minmax(0, 1fr) var(--inspector-w); }
+.app[data-state="empty"][data-ws="batch"] .hero,
+.app[data-state="empty"][data-ws="rig"] .hero { display: none; }
+.app[data-state="empty"][data-ws="batch"] .workspace,
+.app[data-state="empty"][data-ws="rig"] .workspace { display: block; grid-column: 1; }
+.app[data-state="empty"][data-ws="batch"] .inspector,
+.app[data-state="empty"][data-ws="rig"] .inspector { display: flex; grid-column: 2; }
 
 /* ---- 左の帯と左欄 ---- */
 .rail {
@@ -527,7 +531,8 @@ kbd {
 .app[data-ws="layers"] .ws-panel:not([data-ws-panel="layers"]),
 .app[data-ws="export"] .ws-panel:not([data-ws-panel="export"]),
 .app[data-ws="parts"] .ws-panel:not([data-ws-panel="parts"]),
-.app[data-ws="batch"] .ws-panel:not([data-ws-panel="batch"]) { display: none; }
+.app[data-ws="batch"] .ws-panel:not([data-ws-panel="batch"]),
+.app[data-ws="rig"] .ws-panel:not([data-ws-panel="rig"]) { display: none; }
 .app:not([data-ws="vector"]):not([data-ws="color"]) #btn-reset { display: none; }
 .ws-panel .btn-block { width: 100%; flex: none; }
 .ws-panel .export-actions .btn-block { width: auto; flex: 1; }
@@ -712,6 +717,11 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 .batch-stage { position: absolute; inset: 0; overflow: auto; background: var(--stage); }
 .batch-stage[hidden] { display: none; }
 .app[data-ws="batch"] .workspace > :not(.batch-stage) { display: none; }
+/* 10 アニメも同じ（中身は src/rig/panel.ts）。#batch-stage は rig を見ている間は隠れている */
+.rig-stage { position: absolute; inset: 0; overflow: auto; background: var(--stage); }
+.rig-stage[hidden] { display: none; }
+.rig-soon { margin: 12px; font-size: 12px; color: var(--muted); }
+.app[data-ws="rig"] .workspace > :not(.rig-stage) { display: none; }
 
 /* export footer */
 .export { padding: 4px 0 0; }
@@ -820,6 +830,8 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 @media (max-width: 960px) { .brand span { display: none; } }
 @media (max-width: 900px) { .file-chip { display: none; } }
 @media (max-width: 860px) { .ws-tabs { gap: 0; } .ws-tabs button { padding: 0 6px; } }
+/* タブが 10 個になって、761〜775 px で帯が数 px 溢れた（実測）。この幅だけ余白をもう 2px 詰める（760 以下はタブの列が横スクロールなので触らない） */
+@media (min-width: 761px) and (max-width: 780px) { .ws-tabs button { padding: 0 4px; } }
 @media (max-width: 760px) {
   body { overflow: auto; height: auto; min-height: 100%; }
   .topbar { flex-wrap: wrap; height: auto; min-height: var(--topbar-h); padding: 6px 12px; row-gap: 6px; }
