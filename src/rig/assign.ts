@@ -1,0 +1,371 @@
+// 取り込んだ絵（RigSource）をスロットへ割り当てる: 名前の辞書・グループ = バリエーション・左右なしの名前を位置で分ける・08 の種類。
+// 契約: docs/assetmaker/p9-contract.md §3「名前の読み方」「buildCharacter」「addVariants」。
+import { allSlots } from './family.ts';
+import { fitGlobal, fitJoints } from './fit.ts';
+import { fillHidden } from './fill.ts';
+import { scaleLayerImage } from './source.ts';
+import { splitLimbs } from './split.ts';
+import { HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS } from './types.ts';
+import type {
+  Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, SlotDef, Vec2,
+} from './types.ts';
+
+// ---- 名前 ---------------------------------------------------------------------------------------
+
+/** 全角半角（NFKC）・大小・空白と記号をそろえる。語の切れ目は 1 個の空白にする。`/` と `#` は残す。 */
+export function normalizeName(s: string): string {
+  return s.normalize('NFKC').toLowerCase().replace(/(?![/#])[\s\p{P}\p{S}]+/gu, ' ').trim();
+}
+
+const IGNORED_PREFIXES = ['ガイド', 'guide', 'メモ', 'memo'];
+/** ガイド・guide・メモ・memo・# 始まり。 */
+export function isIgnoredName(name: string): boolean {
+  const raw = name.normalize('NFKC').trim().toLowerCase();
+  if (raw.startsWith('#')) return true;
+  const n = normalizeName(name).replace(/ /g, '');
+  return IGNORED_PREFIXES.some((p) => n.startsWith(p));
+}
+
+/** 名前の辞書。値の末尾の `?` は左右の対（左右が決まっていない）。`ashi?` は「足」（すね・太ももがあるかで変わる）。 */
+const BASE: Record<string, string> = {};
+function def(key: string, ...names: string[]): void { for (const n of names) BASE[n] = key; }
+def('head', '頭', 'head');
+def('face', '顔', 'face');
+def('eye?', '目', 'eye', 'eyes');
+def('brow?', '眉', '眉毛', 'brow', 'eyebrow');
+def('mouth', '口', 'mouth');
+def('nose', '鼻', 'nose');
+def('ear?', '耳', 'ear');
+def('hairFront', '前髪', 'hairfront', 'bangs', 'fringe');
+def('hairBack', '後ろ髪', '後髪', '後ろがみ', 'hairback');
+def('hairSide?', '横髪', 'もみあげ', 'サイドヘア', 'hairside');
+def('neck', '首', 'neck');
+def('body', '胴', '胴体', '体', '上半身', 'body', 'torso');
+def('hips', '腰', '下半身', 'hips', 'hip', 'waist');
+def('skirt', 'スカート', 'skirt');
+def('armUpper?', '上腕', '二の腕', '腕', 'armupper', 'upperarm', 'arm');
+def('armLower?', '前腕', 'armlower', 'forearm', 'lowerarm');
+def('hand?', '手', 'hand');
+def('legUpper?', '太もも', 'もも', '太腿', '腿', '大腿', '脚', 'legupper', 'upperleg', 'thigh', 'leg');
+def('legLower?', 'すね', 'ふくらはぎ', '脛', 'leglower', 'lowerleg', 'shin', 'calf');
+def('foot?', '足先', '靴', 'foot');
+def('ashi?', '足');
+def('tail', 'しっぽ', '尻尾', 'tail');
+def('cape', 'マント', 'cape');
+def('item?', '持ち物', '武器', 'item', 'weapon');
+def('headAcc', '頭の飾り', '帽子', 'headacc', 'hat');
+def('bodyAcc', '体の飾り', 'bodyacc');
+
+type Side = 'L' | 'R';
+
+/** 名前から左右の印を取り除く。 */
+function stripSide(n: string): { rest: string; side: Side | null } {
+  let side: Side | null = null;
+  let s = n;
+  const take = (word: string, v: Side): void => { if (s.includes(word)) { side ??= v; s = s.split(word).join(' '); } };
+  take('手前', 'R');
+  take('奥', 'L');
+  take('左', 'L');
+  take('右', 'R');
+  const tokens = s.split(' ').filter(Boolean);
+  const kept: string[] = [];
+  for (const t of tokens) {
+    if (t === 'l' || t === 'left' || t === 'far') { side ??= 'L'; continue; }
+    if (t === 'r' || t === 'right' || t === 'near') { side ??= 'R'; continue; }
+    kept.push(t);
+  }
+  let rest = kept.join('');
+  if (side) rest = rest.replace(/^の+|の+$/g, '');
+  return { rest, side };
+}
+
+function pairId(key: string, side: Side): string { return key.slice(0, -1) + side; }
+
+/**
+ * レイヤー名・グループ名からスロットを読む。`名前/バリエーション` の後ろは variant。
+ * 左右が決まらない対の名前は slot に `eye?` のような形を返す（`buildCharacter` が位置で決める）。「足」は `ashi?`。読めなければ null。
+ */
+export function matchSlotName(name: string, view: RigView): { slot: string; variant: string | null } | null {
+  void view;
+  const parts = name.normalize('NFKC').split('/');
+  const head = parts[0] ?? '';
+  const variantRaw = parts.slice(1).join('/').trim();
+  const variant = variantRaw ? variantRaw : null;
+  const n = normalizeName(head);
+  if (!n) return null;
+  const { rest, side } = stripSide(n);
+  let key = BASE[rest];
+  let sd: Side | null = side;
+  if (!key && !side) {
+    // eyeL・armUpperR のような詰めた書き方
+    const last = rest.slice(-1);
+    if ((last === 'l' || last === 'r') && BASE[rest.slice(0, -1)]) { key = BASE[rest.slice(0, -1)]; sd = last === 'l' ? 'L' : 'R'; }
+  }
+  if (!key) return null;
+  if (!key.endsWith('?')) return { slot: key, variant };
+  if (key === 'ashi?') return { slot: sd ? pairId('foot?', sd) : 'ashi?', variant };
+  return { slot: sd ? pairId(key, sd) : key, variant };
+}
+
+// ---- 割り当ての下ごしらえ -------------------------------------------------------------------------
+
+interface Placed { index: number; layer: RigSourceLayer; variant: string | null }
+interface Unit { key: string; layers: Placed[]; box: Rect; first: number }
+
+const boxOf = (l: RigSourceLayer): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
+function unionBox(a: Rect, b: Rect): Rect {
+  const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y);
+  const x1 = Math.max(a.x + a.w, b.x + b.w), y1 = Math.max(a.y + a.h, b.y + b.h);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+function overlapRatio(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  return (w * h) / Math.min(a.w * a.h, b.w * b.h);
+}
+
+/** 08 の種類 → スロット（対なら `eye?`）。 */
+function kindKey(kind: RigSourceLayer['kind']): string | null {
+  if (!kind) return null;
+  const s = HUMANOID_SLOTS.find((d) => d.kinds?.includes(kind));
+  if (!s) return null;
+  return s.side ? s.id.slice(0, -1) + '?' : s.id;
+}
+
+interface Collected { units: Unit[]; loose: Placed[]; ignored: number }
+
+function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, string>): Collected {
+  const units: Unit[] = [];
+  const loose: Placed[] = [];
+  let ignored = 0;
+  const resolve = (name: string): { slot: string; variant: string | null } | null => {
+    const m = matchSlotName(name, view);
+    if (m) return m;
+    const id = custom.get(normalizeName(name));
+    return id ? { slot: id, variant: null } : null;
+  };
+  let lastG: string | null = null;
+  let lastUnit: Unit | null = null;
+  source.layers.forEach((layer, index) => {
+    if (isIgnoredName(layer.name) || layer.path.some(isIgnoredName)) { ignored++; lastG = null; return; }
+    let gHit: { slot: string; gkey: string } | null = null;
+    for (let d = layer.path.length - 1; d >= 0; d--) {
+      const m = resolve(layer.path[d]);
+      if (m) { gHit = { slot: m.slot, gkey: layer.path.slice(0, d + 1).join('\u0000') }; break; }
+    }
+    if (gHit) {
+      const p: Placed = { index, layer, variant: layer.name.trim() || null };
+      if (lastG === gHit.gkey && lastUnit) { lastUnit.layers.push(p); lastUnit.box = unionBox(lastUnit.box, boxOf(layer)); }
+      else { lastUnit = { key: gHit.slot, layers: [p], box: boxOf(layer), first: index }; units.push(lastUnit); }
+      lastG = gHit.gkey;
+      return;
+    }
+    lastG = null;
+    const m = resolve(layer.name);
+    const key = m?.slot ?? kindKey(layer.kind);
+    if (!key) { loose.push({ index, layer, variant: null }); return; }
+    units.push({ key, layers: [{ index, layer, variant: m?.variant ?? null }], box: boxOf(layer), first: index });
+  });
+  return { units, loose, ignored };
+}
+
+interface PlaceCtx { view: RigView; center: Vec2; occupied: ReadonlySet<string> }
+
+/** 左右が決まっていない物を位置で決め、スロット → 単位の並びにする。 */
+function placeUnits(units: Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
+  const out = new Map<string, Unit[]>();
+  const taken = new Set(ctx.occupied);
+  const push = (slot: string, u: Unit): void => { const a = out.get(slot); if (a) a.push(u); else out.set(slot, [u]); taken.add(slot); };
+  const pending = new Map<string, Unit[]>();
+  for (const u of units) {
+    if (!u.key.endsWith('?')) push(u.key, u);
+    else { const a = pending.get(u.key); if (a) a.push(u); else pending.set(u.key, [u]); }
+  }
+  const resolveKey = (key: string, list: Unit[]): void => {
+    // 絵が重なる単位は同じ場所の替え絵とみなす
+    const merged: Unit[] = [];
+    for (const u of list) {
+      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5);
+      if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); }
+      else merged.push({ ...u, layers: [...u.layers] });
+    }
+    const L = pairId(key, 'L'), R = pairId(key, 'R');
+    const cx = (u: Unit): number => u.box.x + u.box.w / 2;
+    const bySide = (u: Unit): string => (cx(u) < ctx.center.x ? L : R);
+    if (ctx.view === 'side') {
+      // 横向き: 上（手前）にある絵 = R（手前）
+      merged.sort((a, b) => a.first - b.first);
+      merged.forEach((u, i) => push(i === 0 ? (taken.has(R) && !taken.has(L) ? L : R) : i === 1 ? L : (i % 2 ? L : R), u));
+      return;
+    }
+    if (merged.length === 1) {
+      const u = merged[0];
+      if (taken.has(L) && !taken.has(R)) push(R, u);
+      else if (taken.has(R) && !taken.has(L)) push(L, u);
+      else push(bySide(u), u);
+    } else if (merged.length === 2) {
+      const [a, b] = [...merged].sort((p, q) => cx(p) - cx(q));
+      push(L, a);
+      push(R, b);
+    } else {
+      for (const u of merged) push(bySide(u), u);
+    }
+  };
+  for (const [key, list] of pending) if (key !== 'ashi?') resolveKey(key, list);
+  const ashi = pending.get('ashi?');
+  if (ashi) {
+    const hasLeg = ['legUpperL', 'legUpperR', 'legLowerL', 'legLowerR'].some((s) => taken.has(s));
+    resolveKey(hasLeg ? 'foot?' : 'legUpper?', ashi);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.first - b.first);
+  return out;
+}
+
+function boundsOf(layers: readonly RigSourceLayer[]): Rect | null {
+  let r: Rect | null = null;
+  for (const l of layers) r = r ? unionBox(r, boxOf(l)) : boxOf(l);
+  return r;
+}
+
+function uniqueName(base: string, used: Set<string>): string {
+  let n = base || '基本';
+  if (used.has(n)) { let i = 2; while (used.has(`${n} ${i}`)) i++; n = `${n} ${i}`; }
+  used.add(n);
+  return n;
+}
+
+// ---- buildCharacter ---------------------------------------------------------------------------
+
+export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
+  const { units, loose: looseIn, ignored } = collect(source, t.view, new Map());
+  const active = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
+  const bounds = boundsOf(active);
+  const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
+  const placed = placeUnits(units, { view: t.view, center, occupied: new Set() });
+
+  // id は上から順に、読み飛ばさなかった絵へ振る
+  const ids = new Map<number, string>();
+  let next = 1;
+  source.layers.forEach((l, i) => { if (!isIgnoredName(l.name) && !l.path.some(isIgnoredName)) ids.set(i, 'a' + next++); });
+  const att = (p: Placed, name: string): Attachment => ({ id: ids.get(p.index)!, name, image: p.layer.image, x: p.layer.x, y: p.layer.y });
+
+  const slots: Record<string, SlotContent> = {};
+  const loose: Attachment[] = looseIn.map((p) => att(p, p.layer.name || '無題'));
+  let assigned = 0;
+  const known = new Set(allSlots(null).map((s) => s.id));
+  for (const [slotId, list] of placed) {
+    if (!known.has(slotId) || Object.keys(slots).length >= RIG_MAX_SLOTS) {
+      for (const u of list) for (const p of u.layers) loose.push(att(p, p.layer.name || '無題'));
+      continue;
+    }
+    const variants: Attachment[] = [];
+    const flags: boolean[] = [];
+    const used = new Set<string>();
+    for (const u of list) {
+      for (const p of u.layers) {
+        if (variants.length >= RIG_MAX_VARIANTS) { loose.push(att(p, p.layer.name || '無題')); continue; }
+        const base = p.variant ?? (variants.length === 0 ? '基本' : p.layer.name);
+        variants.push(att(p, uniqueName(base, used)));
+        flags.push(p.layer.hidden);
+        assigned++;
+      }
+    }
+    if (variants.length === 0) continue;
+    const firstVisible = flags.findIndex((h) => !h);
+    slots[slotId] = { variants, active: firstVisible >= 0 ? firstVisible : 0 };
+  }
+  loose.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+
+  const ratio = t.width > 0 ? source.width / t.width : 1;
+  const tJoints: Record<string, Vec2> = {};
+  for (const [b, p] of Object.entries(t.joints)) tJoints[b] = { x: p.x * ratio, y: p.y * ratio };
+  let c: RigCharacter = {
+    version: 1,
+    name: source.name,
+    family: t.family,
+    templateId: t.id,
+    view: t.view,
+    width: source.width,
+    height: source.height,
+    joints: tJoints,
+    slots,
+    customSlots: [],
+    z: {},
+    skins: [],
+    loose,
+    poseMatch: 1,
+    nextId: next,
+  };
+  let useFit = o.joints === 'fit';
+  if (o.joints === 'auto') {
+    const a = source.width / Math.max(1, source.height);
+    const b = t.width / Math.max(1, t.height);
+    useFit = Math.abs(a / b - 1) > 0.01;
+  }
+  if (useFit && bounds) {
+    c = { ...c, joints: fitGlobal(t, bounds) };
+    c = { ...c, joints: fitJoints(c, t) };
+  }
+  const notes: string[] = [];
+  if (assigned > 0) notes.push(`${assigned} 枚を割り当て`);
+  if (loose.length > 0) notes.push(`未割り当て ${loose.length}`);
+  if (o.splitLimbs) {
+    const r = splitLimbs(c, t);
+    c = r.character;
+    if (r.count > 0) notes.push(`${r.count} か所で分けました`);
+  }
+  if (o.fillHidden) {
+    const r = fillHidden(c, t);
+    c = r.character;
+    if (r.filled > 0) notes.push(`${r.filled} か所を埋めました`);
+  }
+  const skipped = source.skipped + ignored;
+  if (skipped > 0) notes.push(`${skipped} 枚を読み飛ばしました`);
+  return { character: c, notes };
+}
+
+// ---- addVariants ------------------------------------------------------------------------------
+
+/** 別の PSD の絵を、名前の合うスロットへバリエーションとして足す。 */
+export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, label: string): { character: RigCharacter; added: number; notes: string[] } {
+  const defs: SlotDef[] = allSlots(c);
+  const custom = new Map<string, string>();
+  for (const s of c.customSlots) custom.set(normalizeName(s.name), s.id);
+  const { units, loose, ignored } = collect(source, t.view, custom);
+  const act = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
+  const bounds = boundsOf(act);
+  const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
+  const occupied = new Set(Object.entries(c.slots).filter(([, v]) => v.variants.length > 0).map(([k]) => k));
+  const placed = placeUnits(units, { view: t.view, center, occupied });
+  const f = source.width > 0 ? c.width / source.width : 1;
+  const ok = new Set(defs.map((s) => s.id));
+
+  const slots: Record<string, SlotContent> = { ...c.slots };
+  let nextId = c.nextId;
+  let added = 0;
+  let overLimit = 0;
+  let unmatched = loose.length;
+  for (const [slotId, list] of placed) {
+    if (!ok.has(slotId)) { for (const u of list) unmatched += u.layers.length; continue; }
+    const cur = slots[slotId] ?? { variants: [], active: -1 };
+    const variants = [...cur.variants];
+    const used = new Set(variants.map((v) => v.name));
+    for (const u of list) {
+      for (const p of u.layers) {
+        if (variants.length >= RIG_MAX_VARIANTS) { overLimit++; continue; }
+        const sc = scaleLayerImage(p.layer.image, p.layer.x, p.layer.y, f);
+        variants.push({ id: 'a' + nextId++, name: uniqueName(p.variant ?? label, used), image: sc.image, x: sc.x, y: sc.y });
+        added++;
+      }
+    }
+    if (variants.length !== cur.variants.length) slots[slotId] = { variants, active: cur.active === -1 && cur.variants.length === 0 ? 0 : cur.active };
+  }
+  const notes: string[] = [];
+  if (added > 0) notes.push(`${added} 枚をバリエーションに足しました`);
+  if (unmatched > 0) notes.push(`${unmatched} 枚は名前が合いませんでした`);
+  if (overLimit > 0) notes.push(`${overLimit} 枚は上限のため足せませんでした`);
+  if (ignored > 0) notes.push(`${ignored} 枚を読み飛ばしました`);
+  if (added === 0) return { character: c, added: 0, notes };
+  return { character: { ...c, slots, nextId }, added, notes };
+}
