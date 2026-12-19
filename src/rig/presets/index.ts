@@ -1,5 +1,7 @@
-// プリセットのアニメーション。ENGINE は待機 2 種だけ（残りは MOTION が同じフォルダへ足す）。
+// プリセットのアニメーション。待機 2 種 + 正面（front.ts）9 種 + 横向き（side.ts）5 種 = 16 種。
 import type { BoneProp, Key, RigAnimation, RigView } from '../types.ts';
+import { FRONT_PRESETS } from './front.ts';
+import { SIDE_PRESETS } from './side.ts';
 
 /** 繰り返しのトラック: 値の並び（最初と最後は同じ）を等間隔のキーにする。 */
 export function loopTrack(bone: string, prop: BoneProp, duration: number, values: readonly number[]): RigAnimation['tracks'][number] {
@@ -36,7 +38,7 @@ const sideIdle: RigAnimation = {
   ],
 };
 
-export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, sideIdle];
+export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, sideIdle, ...SIDE_PRESETS];
 
 export function animationsFor(view: RigView): RigAnimation[] {
   return PRESET_ANIMATIONS.filter((a) => a.views.includes(view));
