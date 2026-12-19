@@ -94,9 +94,10 @@ function keyHtml(k: string): string {
   return `<kbd>${esc(k)}</kbd>`;
 }
 
-/** 短い（14 字まで）全角かっこの中は折り返さない（「結果・／輪郭）」のように途中で切れるのを防ぐ）。長いかっこは今までどおり「・」「、」の所で折る。 */
+/** 短い（13 字まで）全角かっこは折り返さない塊（nw）。それ以外は、助詞（を・に・の）の直後で 4 字以上続く所に折り返してよい印（wbr）を入れる（keep-all では文字の間で折れないので、この印と空白・「・」「／」「、」・かっこの前後が切れ目になる）。 */
 function labelHtml(label: string): string {
-  return esc(label).replace(/（[^）]{1,14}）/g, (m) => `<span class="nw">${m}</span>`);
+  // 4 字以上としているのは、「を消す」のように 2〜3 字だけが次の行に残る形を作らないため
+  return esc(label).split(/(（[^）]{1,13}）)/).map((t, i) => (i % 2 ? `<span class="nw">${t}</span>` : t.replace(/([をにの])(?=[ぁ-んァ-ヶー一-龠々]{4})/g, '$1<wbr>'))).join('');
 }
 
 export function shortcutsHtml(list: readonly Shortcut[] = SHORTCUTS): string {

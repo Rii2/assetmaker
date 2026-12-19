@@ -525,14 +525,23 @@ async function main() {
         const tails = rows.map((x) => lines(x.querySelector('dd'))).filter((l) => l.length > 1 && l[l.length - 1].replace(/[\s\u00a0]/g, '').length <= 2).map((l) => l.join('|'));
         const WORDS = ['切り替える', '貼り付ける', '取り消す', '取り出す', '書き出す', 'やり直す'];
         const split = rows.flatMap((x) => { const ls = lines(x.querySelector('dd')).map((l) => l.replace(/[\s\u00a0]/g, '')); const hits = []; for (let i = 0; i + 1 < ls.length; i++) for (const wd of WORDS) for (let k = 1; k < wd.length; k++) if (ls[i].endsWith(wd.slice(0, k)) && ls[i + 1].startsWith(wd.slice(k))) hits.push(ls[i] + '|' + ls[i + 1]); return hits; });
-        return { split, tails, dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
+        // 緊急の折り返し: overflow-wrap を normal にしてもはみ出さない（= anywhere に頼って語の途中で切っている行が無い）
+        const emerg = rows.flatMap((x) => { const dd = x.querySelector('dd'); const o = dd.style.overflowWrap; dd.style.overflowWrap = 'normal'; const bad = dd.scrollWidth > dd.clientWidth + 0.5; const d = dd.textContent + ' (' + dd.scrollWidth + '>' + dd.clientWidth + ')'; dd.style.overflowWrap = o; return bad ? [d] : []; });
+        const multi = rows.map((x) => lines(x.querySelector('dd'))).filter((l) => l.length > 1).map((l) => l.join('|'));
+        return { multi, emerg, split, tails, dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
       })()`);
-      check(`${w}px「表示を切り替える（比較・元・結果・輪郭）」が括弧の中で折れない（括弧が 1 行に収まる）`, r.dl.some((l) => l.includes('（比較・元・結果・輪郭）')), JSON.stringify(r.dl));
+      // 375px では括弧（12 字）が 1 行の幅（約 119px）に収まらない（以前は括弧を折らない塊にして幅からはみ出していた）。収まる幅では 1 行・収まらない幅では「・」の直後でだけ折る
+      const joined = r.dl.join(''), pa = joined.indexOf('（比較'), pb = joined.indexOf('）', pa);
+      const cuts = []; let acc = 0; for (const l of r.dl.slice(0, -1)) { acc += l.length; cuts.push(acc); }
+      const inParen = cuts.filter((c) => c > pa + 1 && c < pb + 1);
+      check(`${w}px「表示を切り替える（比較・元・結果・輪郭）」の括弧は 1 行に収まる／収まらない幅では「・」の直後でだけ折れる`, pa >= 0 && (r.dl.some((l) => l.includes('（比較・元・結果・輪郭）')) || (w <= 400 && inParen.every((c) => joined[c - 1] === '・'))), JSON.stringify(r.dl));
       check(`${w}px キーの札は 1 つの札の中で折り返さない`, r.kb.length === 0, JSON.stringify(r.kb));
       check(`${w}px パーツの [ ] に「狭く・広く」が載っている`, r.parts === '[]', String(r.parts));
       check(`${w}px 全 ${await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`)} 行: 折り返した最後の行が 2 文字以下の物が無い`, r.tails.length === 0, JSON.stringify(r.tails));
       check(`${w}px 行が「）」「・」で始まらない`, r.bad === 0, String(r.bad));
+      check(`${w}px 緊急の折り返し（anywhere に頼って語の途中で切る行）が 0 件`, r.emerg.length === 0, JSON.stringify(r.emerg));
       check(`${w}px 行の切れ目が「切り替える」「貼り付ける」「取り消す」「取り出す」「書き出す」「やり直す」の途中に来ない`, r.split.length === 0, JSON.stringify(r.split));
+      console.log(`  [f] ${w}px 2 行以上の行 ${r.multi.length} 件: ${r.multi.join(' // ')}`);
       await shot(`f-shortcuts-wrap-${w}`);
       await pressEsc();
       await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
