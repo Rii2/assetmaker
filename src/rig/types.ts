@@ -275,7 +275,8 @@ export interface Key { t: number; v: number; ease?: Ease }
 export type BoneProp = 'rot' | 'tx' | 'ty' | 'sx' | 'sy';
 export interface BoneTrack { bone: string; prop: BoneProp; keys: Key[] }
 /** alpha = 0〜1・tag = その時刻から出すバリエーションの印（無ければ今のまま）。 */
-export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[] }
+/** z = 描く順の切り替え（足し分。補間しない・前のキーの値が次のキーまで続く）。 */
+export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[]; z?: { t: number; z: number }[] }
 
 export interface RigAnimation {
   version: 1;
@@ -296,7 +297,8 @@ export interface RigAnimation {
 
 export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
 export const REST_BONE: Readonly<BonePose> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-export interface SlotPose { alpha?: number; tag?: VariantTag | null }
+/** z = そのコマでのスロットの z の足し分（キャラクターの z 〔上書き込み〕に足して並べ直す）。 */
+export interface SlotPose { alpha?: number; tag?: VariantTag | null; z?: number }
 /** 1 コマの姿勢。無い骨は基準のまま。 */
 export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose>; /** アニメーションの ground: 'lock' が写る。stepAuto が最後に接地をそろえる。 */ ground?: boolean }
 

@@ -52,6 +52,11 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
   for (const st of a.slotTracks ?? []) {
     const sp = slots[st.slot] ?? (slots[st.slot] = {});
     if (st.alpha && st.alpha.length) sp.alpha = Math.min(1, Math.max(0, sampleKeys(st.alpha, time)));
+    if (st.z && st.z.length) {
+      let cur: { t: number; z: number } | null = null;
+      for (const g of st.z) if (g.t <= time && (!cur || g.t >= cur.t)) cur = g;
+      if (cur) sp.z = cur.z;
+    }
     if (st.tags && st.tags.length) {
       let cur: { t: number; tag: VariantTag | null } | null = null;
       for (const g of st.tags) if (g.t <= time && (!cur || g.t >= cur.t)) cur = g;
@@ -118,6 +123,13 @@ export function validateAnimation(a: RigAnimation): string[] {
     const label = `slot ${st.slot}`;
     if (!HUMANOID_SLOTS.some((s) => s.id === st.slot)) { out.push(`${label}: スロットがありません`); continue; }
     if (st.alpha) checkKeys(`${label}.alpha`, st.alpha, dur, a.loop, out, [0, 1]);
+    let prevZ = -Infinity;
+    for (const g of st.z ?? []) {
+      if (!Number.isFinite(g.t) || !Number.isFinite(g.z)) { out.push(`${label}.z: 数でない値があります`); continue; }
+      if (g.t < 0 || g.t > dur + 1e-9) out.push(`${label}.z: 時刻 ${g.t} が長さの外です`);
+      if (g.t <= prevZ) out.push(`${label}.z: 時刻が昇順ではありません（${g.t}）`);
+      prevZ = g.t;
+    }
     for (const g of st.tags ?? []) {
       if (!Number.isFinite(g.t) || g.t < 0 || g.t > dur + 1e-9) out.push(`${label}.tags: 時刻 ${g.t} が長さの外です`);
       if (g.tag !== null && !TAGS.includes(g.tag)) out.push(`${label}.tags: 知らない印「${String(g.tag)}」`);
