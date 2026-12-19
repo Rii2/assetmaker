@@ -1,0 +1,79 @@
+// Run with: node --experimental-strip-types --no-warnings tests/rig-panel.test.ts
+// 10 アニメの枠の、画面を触らない部分（src/rig/panel-model.ts）の試験。
+import {
+  CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, alphaBounds, amcharFileName, baseName, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
+  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
+} from '../src/rig/panel-model.ts';
+import { RigError } from '../src/rig/types.ts';
+import type { RigCharacter } from '../src/rig/types.ts';
+import type { RGBAImage } from '../src/core/types.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+const img = (w: number, h: number, boxes: { x: number; y: number; w: number; h: number }[] = []): RGBAImage => {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (const b of boxes) for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) { const o = (y * w + x) * 4; data[o] = 200; data[o + 1] = 10; data[o + 2] = 20; data[o + 3] = 255; }
+  return { data, width: w, height: h };
+};
+
+// ---- 拡張子 ----
+check('fileKind: psd・PSD・.amchar・png・その他', fileKind('a.psd') === 'psd' && fileKind('A.PSD') === 'psd' && fileKind('x.AmChar') === 'amchar' && fileKind('p.png') === 'png' && fileKind('p.jpg') === 'other' && fileKind('psd') === 'other' && fileKind('a.psd.txt') === 'other' && fileKind('') === 'other');
+check('fileKind: 名前に点が多くても最後の拡張子', fileKind('my.char.v2.amchar') === 'amchar' && fileKind(' a.psd ') === 'psd');
+
+// ---- 失敗の文 ----
+check('errorText: 仕様 §3 の 5 つ', errorText('bad_file') === 'この PSD は開けませんでした' && errorText('too_large') === '大きすぎます' && errorText('empty') === '絵のあるレイヤーがありません' && errorText('unsupported') === '新しい版で作られたファイルです' && errorText('internal') === '失敗しました。もう一度試してください');
+check('errorText: cancelled・.amchar・png の言い換え', errorText('cancelled') === '中止しました' && errorText('bad_file', 'amchar') === 'この .amchar は開けませんでした' && errorText('bad_file', 'png') === 'この PNG は開けませんでした' && errorText('empty', 'png') === '絵のある部分がありません');
+check('errorCodeOf: RigError は code・ふつうの Error や文字列は internal', errorCodeOf(new RigError('too_large', 'x')) === 'too_large' && errorCodeOf(new Error('x')) === 'internal' && errorCodeOf('x') === 'internal' && errorCodeOf(null) === 'internal' && errorCodeOf({ code: 'nope' }) === 'internal');
+
+// ---- 名前・ファイル名 ----
+check('clampName: 前後の空白を除く・40 字まで・サロゲートを割らない', clampName('  あ  ') === 'あ' && [...clampName('a'.repeat(60))].length === 40 && [...clampName('😀'.repeat(50))].length === 40 && clampName('😀'.repeat(50)).endsWith('😀'));
+check('safeFileBase: 使えない字は _・空は character・末尾の点を除く', safeFileBase('a/b:c') === 'a_b_c' && safeFileBase('') === 'character' && safeFileBase('  ') === 'character' && safeFileBase('x.') === 'x' && safeFileBase('日本語') === '日本語');
+check('amcharFileName: 拡張子つき・40 字に収める', amcharFileName('ミナ') === 'ミナ.amchar' && amcharFileName('a?b') === 'a_b.amchar' && [...amcharFileName('x'.repeat(100))].length === 40 + '.amchar'.length);
+check('baseName: 拡張子とフォルダを除く', baseName('C:\\x\\hero.psd') === 'hero' && baseName('a/b/eye closed.png') === 'eye closed' && baseName('noext') === 'noext' && baseName('a.b.png') === 'a.b');
+
+// ---- 取り込みの設定 ----
+check('cleanPrefs: 既定・壊れた値は既定へ', JSON.stringify(cleanPrefs(null)) === JSON.stringify(PREFS_DEFAULT) && JSON.stringify(cleanPrefs({ splitLimbs: 1, joints: 'x' })) === JSON.stringify(PREFS_DEFAULT) && PREFS_DEFAULT.splitLimbs && PREFS_DEFAULT.fillHidden && PREFS_DEFAULT.joints === 'auto');
+check('cleanPrefs: 正しい値は通る', JSON.stringify(cleanPrefs({ splitLimbs: false, fillHidden: false, joints: 'fit' })) === '{"splitLimbs":false,"fillHidden":false,"joints":"fit"}');
+const mem = (v: string | null) => ({ getItem: (k: string) => (k === PREFS_KEY ? v : null) });
+check('readPrefs: 保存から読む・壊れた JSON・null の storage は既定', readPrefs(mem('{"joints":"template"}')).joints === 'template' && readPrefs(mem('{oops')).joints === 'auto' && readPrefs(null).fillHidden === true && readPrefs(mem(null)).splitLimbs === true);
+check('psdOptions: PSD のときは fillHidden が false・ほかはそのまま', (() => { const p = psdOptions({ splitLimbs: true, fillHidden: true, joints: 'fit' }); return p.fillHidden === false && p.splitLimbs && p.joints === 'fit'; })());
+
+// ---- 取り込み後の行き先 ----
+check('idleIdFor: 正面 = idle・横向き = side-idle', idleIdFor('front') === 'idle' && idleIdFor('side') === 'side-idle');
+const ch = (loose: number) => ({ loose: Array.from({ length: loose }, () => ({})) }) as unknown as RigCharacter;
+check('stepAfterLoad: 未割り当てがあれば 2・無ければ 3', stepAfterLoad(ch(2)) === 2 && stepAfterLoad(ch(0)) === 3);
+
+// ---- 元に戻す ----
+check('undoTip / redoTip', undoTip('関節を動かす') === '元に戻す: 関節を動かす（Ctrl+Z）' && undoTip(null) === '元に戻す（Ctrl+Z）' && redoTip() === 'やり直す（Ctrl+Shift+Z）');
+const k = (key: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => ({ key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...o });
+check('historyKey: Ctrl+Z = undo・Ctrl+Shift+Z / Ctrl+Y = redo', historyKey(k('z', { ctrlKey: true })) === 'undo' && historyKey(k('Z', { ctrlKey: true, shiftKey: true })) === 'redo' && historyKey(k('y', { ctrlKey: true })) === 'redo' && historyKey(k('z', { metaKey: true })) === 'undo');
+check('historyKey: 修飾なし・Alt 付き・Ctrl+Shift+Y・別のキーは null', historyKey(k('z')) === null && historyKey(k('z', { ctrlKey: true, altKey: true })) === null && historyKey(k('y', { ctrlKey: true, shiftKey: true })) === null && historyKey(k('a', { ctrlKey: true })) === null);
+
+// ---- 絵を足す位置 ----
+{
+  check('alphaBounds: 外接・全部透明は null', JSON.stringify(alphaBounds(img(10, 8, [{ x: 2, y: 3, w: 4, h: 2 }]))) === '{"x":2,"y":3,"w":4,"h":2}' && alphaBounds(img(5, 5)) === null);
+  const src = img(10, 8, [{ x: 2, y: 3, w: 4, h: 2 }]);
+  const c = cropImage(src, { x: 2, y: 3, w: 4, h: 2 });
+  check('cropImage: 大きさと画素', c.width === 4 && c.height === 2 && c.data.length === 32 && c.data[3] === 255 && c.data[31] === 255);
+  check('cropImage: 全体のときは同じ物を返す', cropImage(src, { x: 0, y: 0, w: 10, h: 8 }) === src);
+  const canvas = { width: 10, height: 8 };
+  const same = placeVariant(canvas, src, { x: 0, y: 0 });
+  check('placeVariant: キャンバスと同じ大きさ → 余白を切って位置そのまま', !!same && same.x === 2 && same.y === 3 && same.image.width === 4 && same.image.height === 2);
+  const small = img(6, 6, [{ x: 1, y: 1, w: 4, h: 2 }]);
+  const mid = placeVariant({ width: 100, height: 200 }, small, { x: 50, y: 80 });
+  check('placeVariant: 違う大きさ → 切った絵の中心を今の絵の中心に合わせる', !!mid && mid.x === 48 && mid.y === 79 && mid.image.width === 4 && mid.image.height === 2, JSON.stringify(mid && { x: mid.x, y: mid.y }));
+  const none = placeVariant({ width: 100, height: 200 }, small, null);
+  check('placeVariant: 目標が無ければキャンバスの中心', !!none && none.x === 48 && none.y === 99);
+  const odd = placeVariant({ width: 100, height: 200 }, img(6, 6, [{ x: 0, y: 0, w: 3, h: 3 }]), { x: 10.5, y: 10.5 });
+  check('placeVariant: 小数の中心は整数に丸める', !!odd && Number.isInteger(odd.x) && Number.isInteger(odd.y));
+  check('placeVariant: 全部透明は null', placeVariant(canvas, img(10, 8), null) === null && placeVariant({ width: 3, height: 3 }, img(6, 6), null) === null);
+}
+
+check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じますか。保存していない変更は消えます');
+
+console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
+if (failures) process.exit(1);
