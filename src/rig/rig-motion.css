@@ -110,7 +110,10 @@
 .re-chunk { white-space: nowrap; }
 
 /* 下端（.rs-dock と同じ固定。段の中に居るので左右の張り出しは持たない） */
-.re-dock { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+.re-dock { margin: 0; padding: 10px 0 12px; }
+/* 帯の後ろに余白を残さない（残すと、帯の下に中身が覗く） */
+.section-body:has(.re-dock), .inspector-scroll:has(.re-dock) { padding-bottom: 0; }
+.rig-sec-root:has(.re-dock), .re-root:has(.re-dock) { padding-bottom: 0; margin-bottom: 0; }
 
 @media (max-width: 760px) {
   .re-dock { position: static; margin-top: 4px; padding: 12px 0 0; }

@@ -1,9 +1,9 @@
 // ③ 動きと着せ替え（仕様 p9-ui-spec.md §6・口は src/rig/ui-types.ts）。
 // 状態は ctx.store だけ。編集は character.ts の関数で新しい物を作り、store.commit で 1 手にする。
 import './rig-motion.css';
-import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive } from './character.ts';
+import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
-import type { AutoMotion, RigAnimation, RigCharacter } from './types.ts';
+import type { AutoMotion, RigAnimation, RigCharacter, Skin } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
 import {
@@ -134,12 +134,22 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     if (menu?.kind === 'skin') {
       const sk = c.skins.find((s) => s.id === menu?.id);
       if (sk) fillBar(skinBar, sk.name, 'スキンの名前', (name) => { const cur = store.character; if (cur) commit(renameSkin(cur, sk.id, name), 'スキン名を変える'); },
-        () => { const cur = store.character; if (cur) commit(removeSkin(cur, sk.id), 'スキンを消す'); }, () => renderSkins());
+        () => { const cur = store.character; if (cur) commit(removeSkin(cur, sk.id), 'スキンを消す'); }, () => renderSkins(), overwriteBtn(c, sk));
     }
   };
 
+  const overwriteBtn = (c: RigCharacter, sk: Skin): HTMLButtonElement => {
+    const o = h('button', 'btn btn-ghost btn-sm', '今の見た目で上書き');
+    o.type = 'button';
+    const same = skinIsCurrent(c, sk) && Object.entries(c.slots).every(([k, v]) => v.variants.length === 0 || k in sk.pick); // 今の見た目と同じ（全スロットを含む）
+    o.disabled = same;
+    if (same) o.dataset.tip = '今の見た目と同じです';
+    o.addEventListener('click', () => { const cur = store.character; if (cur) commit(updateSkin(cur, sk.id), `スキンを上書き: ${sk.name}`); });
+    return o;
+  };
+
   /** 札の下の操作の行（名前を変える／消す）。 */
-  const fillBar = (bar: HTMLElement, name: string, label: string, rename: (n: string) => void, remove: () => void, redraw: () => void): void => {
+  const fillBar = (bar: HTMLElement, name: string, label: string, rename: (n: string) => void, remove: () => void, redraw: () => void, extra?: HTMLElement): void => {
     bar.hidden = false;
     if (menu?.renaming) {
       bar.append(inlineInput(name, label, (v) => { const m = menu; menu = null; if (v !== null && m) rename(v); redraw(); }));
@@ -151,7 +161,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const b = h('button', 'btn btn-ghost btn-sm', '消す');
     b.type = 'button';
     b.addEventListener('click', () => { menu = null; remove(); redraw(); });
-    bar.append(a, b);
+    bar.append(a, ...(extra ? [extra] : []), b);
   };
 
   // ---- 4. バリエーション ----
