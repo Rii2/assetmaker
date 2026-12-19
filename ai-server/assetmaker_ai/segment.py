@@ -41,6 +41,7 @@ MAX_POINTS = 64
 AUTO_GRID = 12                       # 長辺に置く格子の点の数
 AUTO_MIN_SCORE = 0.7
 AUTO_DUP_IOU = 0.8
+MIN_CHOICE_SCORE = 0.25      # 狭く／広くで選べる候補の最低の自信（予測 IoU）。未満は候補から外す（自信が最大の候補は必ず残す）
 AUTO_MIN_AREA = 0.005                # 被写体に対する割合
 AUTO_MAX_RANGE = (2, 24)
 AUTO_MIN_VISIBLE = 0.05              # 重ねて塗った後、元の面積の 5% 未満しか見えない候補は落とす（他の候補に取って代わられた物）
@@ -359,7 +360,7 @@ class SegmentRunner:
                 box: tuple[float, float, float, float] | None, png: bool = False,
                 choice: int | None = None) -> tuple[Image.Image | bytes, dict]:
         """元画像と同じ大きさの 'L'（255 = 選んだ所）と info。png=True なら PNG のバイト列（保存まで同じ 1 本の中で行う）。
-        候補は面積の小さい順に 0..choices-1 と番号を振る。choice が None なら自信が最大の候補を採り、その番号を info["choice"] に返す。
+        候補は予測 IoU が MIN_CHOICE_SCORE 未満の物を外し（自信が最大の候補は残す）、残りを面積の小さい順に 0..choices-1 と番号を振る。choice が None なら自信が最大の候補を採り、その番号を info["choice"] に返す。
         choice が範囲の外なら 422。"""
         t0 = time.monotonic()
         self.require()
@@ -368,9 +369,11 @@ class SegmentRunner:
             raise bad_params("点か箱が必要です")
         with self._predict_gate:
             logits, iou = self._decode(e, points, box)
-            order = self.area_order(logits)
+            best = self.choose(len(points), box is not None, iou)
+            order = [j for j in self.area_order(logits)                    # 自信が低すぎる候補は外す（最大の候補は必ず残す）
+                     if j == best or float(iou[j]) >= MIN_CHOICE_SCORE]
             if choice is None:
-                i = self.choose(len(points), box is not None, iou)
+                i = best
                 rank = order.index(i)
             elif 0 <= choice < len(order):
                 rank = choice
