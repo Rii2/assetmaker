@@ -308,7 +308,7 @@ async function main() {
     await rigX(`d.store.undo()`);
     await ev(`document.querySelector('.rm-thumbwrap:nth-of-type(2) .rm-thumb-more').click(); true`);
     await sleep(100);
-    await clickText('.rm-bar button', '名前を変える');
+    await clickText('.ra-menu .ra-mi', '名前を変える');
     await sleep(150);
     await ev(`(() => { const i = document.querySelector('.rm-bar .rg-input'); i.value = 'にっこり'; return true; })()`);
     await press('Enter', 'Enter', 13, { text: '\r' });
@@ -336,7 +336,7 @@ async function main() {
     check('見出しの数が 3・状態の文に「スキン 3」', (await text('.rm-count')) === '3' && /スキン 3/.test(await text('.rig-sec[data-step="3"] .rig-sec-status')));
     await ev(`document.querySelectorAll('.rm-chip-more')[2].click(); true`);
     await sleep(100);
-    await clickText('.rm-bar button', '名前を変える');
+    await clickText('.ra-menu .ra-mi', '名前を変える');
     await sleep(150);
     await ev(`document.querySelector('.rm-bar .rg-input').value = '冬服'; true`);
     await press('Enter', 'Enter', 13, { text: '\r' });
@@ -344,7 +344,7 @@ async function main() {
     check('名前を変える → 「冬服」', await hasText('.rm-chip-main', '冬服'));
     await ev(`document.querySelectorAll('.rm-chip-more')[2].click(); true`);
     await sleep(100);
-    await clickText('.rm-bar button', '消す');
+    await clickText('.ra-menu .ra-mi', '消す');
     await sleep(200);
     check('消す → 2 つに戻る', (await count('.rm-chip')) === 2);
     // 今の見た目で上書き
@@ -353,12 +353,14 @@ async function main() {
     await rigX(`(() => { const c = d.store.character; d.store.commit({ ...c, slots: { ...c.slots, eyeL: { ...c.slots.eyeL, active: 1 } } }, '目を替える'); return 0; })()`);
     await sleep(150);
     await moreOf(0); await sleep(100);
-    check('見た目が変わると「今の見た目で上書き」が選べる', await ev(`![...document.querySelectorAll('.rm-bar button')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
-    await clickText('.rm-bar button', '今の見た目で上書き');
+    check('見た目が変わると「今の見た目で上書き」が選べる', await ev(`![...document.querySelectorAll('.ra-menu .ra-mi')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
+    await clickText('.ra-menu .ra-mi', '今の見た目で上書き');
     await sleep(150);
     const newPick = await rigX(`d.store.character.skins[0].pick.eyeL`);
     check('上書き → 「基本」の pick が今の見た目（閉じ目）になる・名前と数は変わらない', newPick !== origPick && newPick === (await rigX(`d.store.character.slots.eyeL.variants[1].id`)) && (await count('.rm-chip')) === 2 && await hasText('.rm-chip-main', '基本'), `${origPick} → ${newPick}`);
-    check('上書きした直後は今の見た目と同じ → 「今の見た目で上書き」は選べない', await ev(`[...document.querySelectorAll('.rm-bar button')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
+    await moreOf(0); await sleep(150);
+    check('上書きした直後は今の見た目と同じ → 「今の見た目で上書き」は選べない', await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
+    await press('Escape', 'Escape', 27); await sleep(150);
     await clickText('.rm-chip-main', '色違い');
     check('別のスキン（色違い）へ → 目が基本に戻る', (await active('eyeL')) === 0);
     await clickText('.rm-chip-main', '基本');
@@ -596,6 +598,65 @@ async function main() {
     await setSize(1280, 800, false);
   });
 
+
+  await step('14', '③ の `…` のメニュー: Esc・外クリック・別の `…`・同じ `…`・段を閉じる で閉じる・Esc でフォーカスが戻る・危険の色・押せる範囲 32 px 以上', async () => {
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await openStep(3);
+    await clickText('.rm-vrow .rm-vname', '目（左）');
+    await sleep(150);
+    const centerOf = (sel, i = 0) => ev(`(() => { const e = document.querySelectorAll(${JSON.stringify(sel)})[${i}]; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const clickMore = async (i) => { const c = await centerOf('.rm-chip-more', i); await mouseClick(c.x, c.y); await sleep(200); };
+    const state = () => ev(`({ menus: document.querySelectorAll('.ra-menu').length, exp: [...document.querySelectorAll('.rm-chip-more')].map((b) => b.getAttribute('aria-expanded')).join(), active: document.activeElement?.className ?? '' })`);
+    await clickMore(0);
+    let st = await state();
+    check('`…` を押す → 浮いたメニューが開く・aria-expanded が true・role=menu / menuitem', st.menus === 1 && st.exp === 'true,false' && await ev(`document.querySelector('.ra-menu').getAttribute('role') === 'menu' && [...document.querySelectorAll('.ra-menu .ra-mi')].every((b) => b.getAttribute('role') === 'menuitem')`), JSON.stringify(st));
+    check('項目は 名前を変える・今の見た目で上書き・消す', JSON.stringify(await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((b) => b.textContent)`)) === JSON.stringify(['名前を変える', '今の見た目で上書き', '消す']));
+    const danger = await ev(`(() => { const t = document.createElement('span'); t.style.color = 'var(--danger)'; document.body.append(t); const want = getComputedStyle(t).color; t.remove(); const d = [...document.querySelectorAll('.ra-menu .ra-mi')].find((b) => b.textContent === '消す'); const o = [...document.querySelectorAll('.ra-menu .ra-mi')].find((b) => b.textContent === '名前を変える'); return { want, got: getComputedStyle(d).color, other: getComputedStyle(o).color, cls: d.className }; })()`);
+    check('「消す」は危険の色（② の消すと同じ is-danger）', danger.got === danger.want && danger.other !== danger.want && /is-danger/.test(danger.cls), JSON.stringify(danger));
+    await shot('14-menu-open');
+    await press('Escape', 'Escape', 27);
+    await sleep(200);
+    st = await state();
+    check('Esc で閉じる・aria-expanded が false に戻る・フォーカスが `…` に戻る', st.menus === 0 && st.exp === 'false,false' && /rm-chip-more/.test(st.active), JSON.stringify(st));
+    await clickMore(0);
+    await mouseClick(640, 500);
+    await sleep(250);
+    st = await state();
+    check('外のクリックで閉じる（aria-expanded も戻る）', st.menus === 0 && st.exp === 'false,false', JSON.stringify(st));
+    await clickMore(0);
+    await clickMore(1);
+    st = await state();
+    check('別の札の `…` を押す → 前のは閉じ、開いているのは 1 つだけ', st.menus === 1 && st.exp === 'false,true', JSON.stringify(st));
+    await clickMore(1);
+    st = await state();
+    check('開いている `…` をもう一度押すと閉じる（開き直さない）', st.menus === 0 && st.exp === 'false,false', JSON.stringify(st));
+    await clickMore(0);
+    await openStep(4);
+    await sleep(300);
+    st = await state();
+    check('段を閉じる（別の段を開く）と閉じる', st.menus === 0 && st.exp === 'false,false' && !(await ev(`document.querySelector('.rig-sec[data-step="3"]').open`)), JSON.stringify(st));
+    await openStep(3);
+    await sleep(200);
+    // 押せる範囲（見た目はそのまま）
+    const sizes = await ev(`(() => { const chip = document.querySelector('.rm-chip').getBoundingClientRect(); const tm = document.querySelector('.rm-thumb-more').getBoundingClientRect(); return { chipH: chip.height, tmW: tm.width, tmH: tm.height }; })()`);
+    check('見た目は元のまま（札の高さ 28・サムネの `…` は 18 × 16）', sizes.chipH === 28 && sizes.tmW === 18 && sizes.tmH === 16, JSON.stringify(sizes));
+    const probe = (sel, idx, half) => ev(`(() => { const all = [...document.querySelectorAll(${JSON.stringify(sel)})]; const e = all[${idx}]; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2; const pts = ${JSON.stringify(half)}.map(([dx, dy]) => [cx + dx, cy + dy]); return pts.map(([x, y]) => { const t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)); }); })()`);
+    const four = [[-15, -15], [15, -15], [-15, 15], [15, 15]];
+    check('スキンの `…` の押せる範囲は 32 × 32 以上（四隅が `…` に当たる）', (await probe('.rm-chip-more', 0, four)).every(Boolean));
+    check('スキンの札（名前の所）は高さ 32 以上（上下 15 px が札に当たる）', (await probe('.rm-chip-main', 0, [[0, -15], [0, 15], [-6, -15], [-6, 15]])).every(Boolean));
+    check('サムネの `…` の押せる範囲は 32 × 32 以上（四隅が `…` に当たる）', (await probe('.rm-thumb-more', 0, four)).every(Boolean));
+    const overlap = await ev(`(() => { const boxes = [...document.querySelectorAll('.rm-chip-main, .rm-chip-more')].map((e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top - 3, b: r.bottom + 3 }; }).concat([...document.querySelectorAll('.rm-thumb-more')].map((e) => { const r = e.getBoundingClientRect(); return { l: r.left - 7, r: r.right + 7, t: r.top - 8, b: r.bottom + 8 }; })); let n = 0; for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) { const a = boxes[i], b = boxes[j]; if (a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5) n++; } return { n, count: boxes.length }; })()`);
+    check('押せる範囲どうしが重ならない', overlap.n === 0 && overlap.count >= 6, JSON.stringify(overlap));
+    // 名前を変える（メニュー → 入力欄）
+    await clickMore(0);
+    await clickText('.ra-menu .ra-mi', '名前を変える');
+    await sleep(250);
+    check('メニューから「名前を変える」→ 入力欄が出る', await ev(`!!document.querySelector('.rm-bar .rg-input') && document.querySelectorAll('.ra-menu').length === 0`));
+    await press('Escape', 'Escape', 27);
+    await sleep(200);
+    check('Esc で入力をやめる', !(await ev(`!!document.querySelector('.rm-bar .rg-input')`)));
+  });
 
   await step('11', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));

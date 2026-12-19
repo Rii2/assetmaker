@@ -1,6 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-ui2.test.ts
 // ③ 動きと着せ替え・④ 書き出しの純粋な部分（見積もりの文・スキン名・バリエーションの並び・RigExportJob の組み立てなど）。
-import { addSkin } from '../src/rig/character.ts';
+import { addSkin, setActive, updateSkin } from '../src/rig/character.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -11,7 +11,7 @@ import {
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, autoPercent, canAddSkin, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
+  addedLine, autoPercent, canAddSkin, isSameLook, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 
 let passes = 0;
@@ -36,6 +36,17 @@ check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'ス
   check('今の見た目で保存した物は「今の見た目」', skinIsCurrent(c2, c2.skins[2]));
   check('人形の「基本」「色違い」は、今は片方だけが今の見た目', skinIsCurrent(doll, doll.skins[0]) !== skinIsCurrent(doll, doll.skins[1]));
   check('canAddSkin: 絵があれば足せる・32 個で足せない', canAddSkin(doll) && !canAddSkin({ ...doll, skins: Array.from({ length: 32 }, (_, i) => ({ id: `s${i}`, name: `n${i}`, pick: {} })) }));
+}
+
+// ---- 「今の見た目で上書き」の選べる・選べない ----
+{
+  const c0 = doll;
+  check('上書き: 人形の「基本」は pick が一部だけ → 選べる', !isSameLook(c0, c0.skins[0]));
+  const c1 = updateSkin(c0, c0.skins[0].id);
+  check('上書きした直後は今の見た目と同じ → 選べない', isSameLook(c1, c1.skins[0]));
+  const c2 = setActive(c1, 'eyeL', 1);
+  check('見た目を変えると選べる', !isSameLook(c2, c2.skins[0]));
+  check('上書きは名前・id・並びを変えない', eq(c1.skins.map((s) => [s.id, s.name]), c0.skins.map((s) => [s.id, s.name])));
 }
 
 // ---- バリエーションの並び ----
