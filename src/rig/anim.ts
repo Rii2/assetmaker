@@ -1,0 +1,117 @@
+// アニメーションの読み取り。キーの間は ease（既定 inOut）。
+import { boneDef } from './family.ts';
+import { REST_BONE, HUMANOID_SLOTS } from './types.ts';
+import type { BonePose, BoneProp, Ease, FramePose, Key, RigAnimation, SlotPose, VariantTag } from './types.ts';
+
+const PROPS: readonly BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
+const EASES: readonly Ease[] = ['linear', 'in', 'out', 'inOut', 'step'];
+const TAGS: readonly string[] = ['closed', 'open'];
+
+function easeU(u: number, e: Ease): number {
+  switch (e) {
+    case 'linear': return u;
+    case 'in': return u * u;
+    case 'out': return 1 - (1 - u) * (1 - u);
+    case 'step': return 0;
+    default: return u * u * (3 - 2 * u);
+  }
+}
+
+/** keys（時刻の昇順）の time での値。端の外は端の値。 */
+export function sampleKeys(keys: readonly Key[], time: number): number {
+  const n = keys.length;
+  if (n === 0) return 0;
+  if (time <= keys[0].t) return keys[0].v;
+  if (time >= keys[n - 1].t) return keys[n - 1].v;
+  let i = 0;
+  while (i < n - 2 && time >= keys[i + 1].t) i++;
+  const a = keys[i];
+  const b = keys[i + 1];
+  const span = b.t - a.t;
+  if (!(span > 0)) return b.v;
+  const e = a.ease ?? 'inOut';
+  if (e === 'step') return a.v;
+  return a.v + (b.v - a.v) * easeU((time - a.t) / span, e);
+}
+
+/** loop は duration で折り返す・loop でなければ端で止める。 */
+export function sampleAnimation(a: RigAnimation, t: number): FramePose {
+  const d = a.duration > 0 ? a.duration : 0;
+  let time = Number.isFinite(t) ? t : 0;
+  if (d > 0) {
+    if (a.loop) time = ((time % d) + d) % d;
+    else time = Math.min(Math.max(time, 0), d);
+  } else time = 0;
+  const bones: Record<string, BonePose> = {};
+  for (const tr of a.tracks) {
+    if (!tr.keys.length) continue;
+    const bp = bones[tr.bone] ?? (bones[tr.bone] = { ...REST_BONE });
+    bp[tr.prop] = sampleKeys(tr.keys, time);
+  }
+  const slots: Record<string, SlotPose> = {};
+  for (const st of a.slotTracks ?? []) {
+    const sp = slots[st.slot] ?? (slots[st.slot] = {});
+    if (st.alpha && st.alpha.length) sp.alpha = Math.min(1, Math.max(0, sampleKeys(st.alpha, time)));
+    if (st.tags && st.tags.length) {
+      let cur: { t: number; tag: VariantTag | null } | null = null;
+      for (const g of st.tags) if (g.t <= time && (!cur || g.t >= cur.t)) cur = g;
+      if (cur) sp.tag = cur.tag;
+    }
+  }
+  return { bones, slots };
+}
+
+export function frameCount(a: RigAnimation, fps: number): number {
+  return Math.max(1, Math.round(a.duration * fps));
+}
+
+/** i コマ目の時刻（秒）。繰り返さない物は長さで止める。 */
+export function frameTime(a: RigAnimation, fps: number, i: number): number {
+  const t = i / fps;
+  return a.loop ? t : Math.min(t, Math.max(0, a.duration));
+}
+
+function checkKeys(label: string, keys: readonly Key[], duration: number, loop: boolean, out: string[], range?: [number, number]): void {
+  if (!keys.length) { out.push(`${label}: キーがありません`); return; }
+  let prev = -Infinity;
+  for (const k of keys) {
+    if (!Number.isFinite(k.t) || !Number.isFinite(k.v)) { out.push(`${label}: 数でない値があります`); return; }
+    if (k.t < 0 || k.t > duration + 1e-9) out.push(`${label}: 時刻 ${k.t} が長さの外です`);
+    if (k.t <= prev) out.push(`${label}: 時刻が昇順ではありません（${k.t}）`);
+    if (k.ease !== undefined && !EASES.includes(k.ease)) out.push(`${label}: 知らない ease「${k.ease}」`);
+    if (range && (k.v < range[0] || k.v > range[1])) out.push(`${label}: 値 ${k.v} が範囲外です`);
+    prev = k.t;
+  }
+  if (loop && keys.length > 1 && Math.abs(keys[0].v - keys[keys.length - 1].v) > 1e-6) out.push(`${label}: 繰り返すのに最初と最後の値が違います`);
+}
+
+/** 問題の文の一覧（空 = 良い）。 */
+export function validateAnimation(a: RigAnimation): string[] {
+  const out: string[] = [];
+  if (!a.id) out.push('id が空です');
+  if (!a.name) out.push('名前が空です');
+  if (a.family !== 'humanoid') out.push(`知らない骨格「${String(a.family)}」`);
+  if (!a.views || !a.views.length) out.push('使える向きがありません');
+  if (!(Number.isFinite(a.duration) && a.duration > 0)) out.push('長さが 0 以下です');
+  const dur = Number.isFinite(a.duration) ? a.duration : 0;
+  const seen = new Set<string>();
+  for (const tr of a.tracks) {
+    const label = `${tr.bone}.${tr.prop}`;
+    if (!boneDef(tr.bone)) { out.push(`${label}: 骨「${tr.bone}」がありません`); continue; }
+    if (!PROPS.includes(tr.prop)) { out.push(`${label}: 知らない項目`); continue; }
+    if (seen.has(label)) out.push(`${label}: 同じトラックが 2 つあります`);
+    seen.add(label);
+    checkKeys(label, tr.keys, dur, a.loop, out);
+    if ((tr.prop === 'sx' || tr.prop === 'sy') && tr.keys.some((k) => !(k.v > 0))) out.push(`${label}: 倍率が 0 以下です`);
+  }
+  for (const st of a.slotTracks ?? []) {
+    const label = `slot ${st.slot}`;
+    if (!HUMANOID_SLOTS.some((s) => s.id === st.slot)) { out.push(`${label}: スロットがありません`); continue; }
+    if (st.alpha) checkKeys(`${label}.alpha`, st.alpha, dur, a.loop, out, [0, 1]);
+    for (const g of st.tags ?? []) {
+      if (!Number.isFinite(g.t) || g.t < 0 || g.t > dur + 1e-9) out.push(`${label}.tags: 時刻 ${g.t} が長さの外です`);
+      if (g.tag !== null && !TAGS.includes(g.tag)) out.push(`${label}.tags: 知らない印「${String(g.tag)}」`);
+    }
+  }
+  return out;
+}
