@@ -85,10 +85,13 @@ export function createPresetUI(host: PresetHost): PresetUI {
     saveBtn = el.querySelector('[data-pr="save"]');
     nameIn = el.querySelector('.pr-name');
     // maxlength は UTF-16 の単位で数えるので絵文字が 8 個で止まる。ライブラリ（cleanPresetName）と同じコードポイントで PRESET_NAME_MAX 字に切る
-    nameIn!.addEventListener('input', () => {
+    // 日本語の変換中（未確定）に value を書き換えると変換が壊れるので、変換中は触らず compositionend で切る
+    const trimName = () => {
       const cps = [...nameIn!.value];
       if (cps.length > PRESET_NAME_MAX) nameIn!.value = cps.slice(0, PRESET_NAME_MAX).join('');
-    });
+    };
+    nameIn!.addEventListener('input', (e) => { if ((e as InputEvent).isComposing) return; trimName(); });
+    nameIn!.addEventListener('compositionend', trimName);
     fileIn = el.querySelector('[data-pr="file"]');
     emptyEl = el.querySelector('.pr-empty');
     exportBtn = el.querySelector('[data-pr="export"]');

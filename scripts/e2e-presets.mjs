@@ -690,6 +690,11 @@ async function main() {
     await typeText('😀'.repeat(20));
     const n = await ev(`[...document.querySelector('#preset-pop .pr-name').value].length`);
     check('絵文字 20 個を入れても 16 個で止まる（コードポイント数）', n === 16, String(n));
+    // 日本語の変換中（未確定）は値を触らない・確定（compositionend）で 16 字に切る
+    await ev(`(() => { const i = document.querySelector('#preset-pop .pr-name'); i.value = 'あ'.repeat(20); i.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true })); return true; })()`);
+    check('変換中（isComposing の input）は 20 字のまま触らない', (await ev(`[...document.querySelector('#preset-pop .pr-name').value].length`)) === 20);
+    await ev(`document.querySelector('#preset-pop .pr-name').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'あ' })); true`);
+    check('変換の確定（compositionend）で 16 字になる', (await ev(`[...document.querySelector('#preset-pop .pr-name').value].length`)) === 16);
     await pressEnter();
     await waitFor(`document.querySelector('#preset-pop .pr-form').hidden`, 3000, '保存');
     check('保存した名前も 16 個（ライブラリと同じ数え方）', (await rowNames()).some((t) => [...t].length === 16));
