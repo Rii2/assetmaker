@@ -347,6 +347,27 @@ async function main() {
     await clickText('.rm-bar button', '消す');
     await sleep(200);
     check('消す → 2 つに戻る', (await count('.rm-chip')) === 2);
+    // 今の見た目で上書き
+    const moreOf = (i) => ev(`document.querySelectorAll('.rm-chip-more')[${i}].click(); true`);
+    const origPick = await rigX(`d.store.character.skins[0].pick.eyeL`);
+    await rigX(`(() => { const c = d.store.character; d.store.commit({ ...c, slots: { ...c.slots, eyeL: { ...c.slots.eyeL, active: 1 } } }, '目を替える'); return 0; })()`);
+    await sleep(150);
+    await moreOf(0); await sleep(100);
+    check('見た目が変わると「今の見た目で上書き」が選べる', await ev(`![...document.querySelectorAll('.rm-bar button')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
+    await clickText('.rm-bar button', '今の見た目で上書き');
+    await sleep(150);
+    const newPick = await rigX(`d.store.character.skins[0].pick.eyeL`);
+    check('上書き → 「基本」の pick が今の見た目（閉じ目）になる・名前と数は変わらない', newPick !== origPick && newPick === (await rigX(`d.store.character.slots.eyeL.variants[1].id`)) && (await count('.rm-chip')) === 2 && await hasText('.rm-chip-main', '基本'), `${origPick} → ${newPick}`);
+    check('上書きした直後は今の見た目と同じ → 「今の見た目で上書き」は選べない', await ev(`[...document.querySelectorAll('.rm-bar button')].find((b) => b.textContent === '今の見た目で上書き').disabled`));
+    await clickText('.rm-chip-main', '色違い');
+    check('別のスキン（色違い）へ → 目が基本に戻る', (await active('eyeL')) === 0);
+    await clickText('.rm-chip-main', '基本');
+    check('「基本」に戻すと上書きした見た目（閉じ目）になる', (await active('eyeL')) === 1);
+    await rigX(`d.store.undo()`);
+    await rigX(`d.store.undo()`);
+    await rigX(`d.store.undo()`);
+    check('元に戻す → 上書きが取り消されて元の pick に戻る', (await rigX(`d.store.character.skins[0].pick.eyeL`)) === origPick, String(await rigX(`d.store.undoLabel`)));
+    await rigX(`d.store.undo()`);
     await shot('4-skins');
   });
 
@@ -513,6 +534,37 @@ async function main() {
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
   });
 
+
+  await step('12', '下端の「書き出す」の帯: 下端 = 欄の見えている下端（差 1px 以内）・帯の中に帯以外が見えない（1280×800 ダーク・1440×900 ライト）', async () => {
+    await sample('front-standard');
+    for (const [w, hgt, dark] of [[1280, 800, true], [1440, 900, false]]) {
+      await setSize(w, hgt, dark);
+      await sleep(400);
+      await openStep(4);
+      await sleep(500);
+      for (const scrollTo of ['top', 'bottom']) {
+        await ev(`(() => { const s = document.querySelector('.re-dock').closest('.inspector-scroll'); s.scrollTop = ${scrollTo === 'top' ? 0 : 'm9999'}; return true; })()`.replace('m9999', '99999'));
+        await sleep(200);
+        const r = await ev(`(() => {
+          const dock = document.querySelector('.re-dock'), s = dock.closest('.inspector-scroll');
+          const d = dock.getBoundingClientRect(), sr = s.getBoundingClientRect();
+          const vis = Math.min(sr.bottom, innerHeight);
+          const foreign = [];
+          for (let k = 0; k < 40; k++) {
+            const x = d.left + 2 + (d.width - 4) * (k % 8) / 7, y = d.top + 1 + (d.height - 2) * Math.floor(k / 8) / 4;
+            const el = document.elementFromPoint(x, y);
+            if (el && !dock.contains(el)) foreign.push((el.className || el.tagName) + '@' + Math.round(y));
+          }
+          const under = document.elementFromPoint(d.left + d.width / 2, Math.min(vis - 1, d.bottom + 2));
+          return { dockBottom: d.bottom, visBottom: vis, diff: Math.abs(vis - d.bottom), h: d.height, bg: getComputedStyle(dock).backgroundColor, foreign: foreign.slice(0, 4), under: under && !dock.contains(under) ? (under.className || under.tagName) : null };
+        })()`);
+        check(`${w}×${hgt} ${dark ? 'ダーク' : 'ライト'} (${scrollTo}): 帯の下端 = 欄の下端（差 ${r.diff.toFixed(1)}px）`, r.diff <= 1, JSON.stringify(r));
+        check(`${w}×${hgt} (${scrollTo}): 帯の中に帯以外が見えない・下地は不透明`, r.foreign.length === 0 && !/rgba\(.*, 0\)|transparent/.test(r.bg), JSON.stringify(r));
+      }
+      await shot(`12-dock-${w}`);
+    }
+    await setSize(1280, 800, false);
+  });
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
   if (skipped.length) console.log(`ステージ待ちで見ていない検査: ${skipped.length} 件`);
