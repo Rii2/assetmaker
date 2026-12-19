@@ -10,7 +10,7 @@ export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き',
 export const SHORTCUTS: readonly Shortcut[] = [
   // ---- 共通 ----
   { group: '共通', keys: ['Ctrl+O'], label: '画像を開く' },
-  { group: '共通', keys: ['Ctrl+V'], label: 'クリップボードの画像を貼り付ける' },
+  { group: '共通', keys: ['Ctrl+V'], label: '画像を貼り付ける' },
   { group: '共通', keys: ['Ctrl+S'], label: '書き出す' },
   { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える' },
   { group: '共通', keys: ['?'], label: 'この一覧を開く' },
@@ -132,7 +132,10 @@ export function createShortcuts(): ShortcutsUI {
 
   function open(from?: HTMLElement | null) {
     if (dlg.open) return;
-    returnTo = from ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+    // 開いている吹き出し（プリセット・ⓘ）は先に閉じる。閉じた後のフォーカスは、その吹き出しを開いたボタンへ戻す
+    const opener = document.getElementById('preset-pop') ? document.getElementById('btn-presets') : document.querySelector('.about-pop:not([hidden])') ? document.getElementById('btn-about') : null;
+    document.dispatchEvent(new Event('am:close-popups'));
+    returnTo = from ?? opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
     dlg.showModal();
     body.scrollTop = 0;
     dlg.querySelector<HTMLElement>('[data-sc-close]')?.focus();

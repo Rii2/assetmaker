@@ -788,7 +788,7 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 .toast {
   position: fixed; left: 50%; transform: translateX(-50%); z-index: 60;
   /* 下の帯（--status-h）と、表示部の左下・右下の浮き部品（下から 12 px・高さ 40 px まで）の上に出す */
-  bottom: calc(var(--status-h) + 12px + 40px + 12px);
+  bottom: calc(var(--status-h) + 12px + 40px + 12px + var(--float-extra, 0px)); /* 浮き部品が 2 段に積まれたとき（float-fit.ts）はその分も上へ */
   width: max-content; max-width: calc(100% - 32px); /* left: 50% のままだと幅が半分に縮む */
   padding: 10px 16px; border-radius: var(--radius);
   background: var(--text); color: var(--bg);
@@ -838,6 +838,8 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
   .file-chip { display: none; }
   .statusbar { gap: 10px; }
   .stats .opt { display: none; }
+  /* ページがスクロールする幅では浮き部品も下の帯も窓の下に固定されない。知らせは窓の下端に出す（表示部の浮き部品の下の、設定欄の上） */
+  .toast { bottom: 12px; }
 }
 @media (max-width: 480px) {
   .brand span { display: none; }

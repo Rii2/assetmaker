@@ -690,6 +690,7 @@ async function main() {
       await waitFor(`!document.querySelector('${sz}').hidden`, 5000, '狭く／広く');
       check('1 クリック: 最初の依頼に choice は無い（サーバに任せる）', mock.predicts.length === 1 && lastBody().choice == null, JSON.stringify(lastBody()));
       check('行に「狭く」「広く」の 2 つ・文言', (await ev(`[...document.querySelectorAll('${sz} button')].map((b) => b.textContent).join()`)) === '狭く,広く');
+      await waitFor(`!document.querySelector('${narrow}').disabled && !document.querySelector('${wide}').disabled`, 8000, '返事が来てボタンの状態が落ち着く（返事待ちの間は両方 disabled）');
       check('自信が最大の番号（1 = 真ん中）なので両方押せる', !(await dis(narrow)) && !(await dis(wide)));
       const a1 = await areaIs((b) => b > 20000, '真ん中の面');
       await shot('t1-ai-size-1440');
@@ -699,6 +700,7 @@ async function main() {
       check('「広く」: choice = 2 を同じ点で頼む', lastBody().choice === 2 && lastBody().points.length === 1, JSON.stringify(lastBody()));
       const a2 = await areaIs((b) => b > a1 * 1.5, '広い面');
       check('広い候補は面が大きい', a2 > a1, `${a1} → ${a2}`);
+      await waitFor(`!document.querySelector('${narrow}').disabled`, 8000, '返事が来てボタンの状態が落ち着く（返事待ちの間は両方 disabled）');
       check('端（一番広い）では「広く」が押せない・「狭く」は押せる', (await dis(wide)) && !(await dis(narrow)));
       await click(wide); await sleep(300);
       check('押せない所を押しても頼まない', mock.predicts.length === 2, String(mock.predicts.length));
@@ -779,11 +781,13 @@ async function main() {
       mock.scores = null; mock.predicts = [];
       await clickImg(450, 450);
       await waitFor(`!document.querySelector('${sz}').hidden`, 8000, '狭く／広く（2 候補）');
+      await waitFor(`!document.querySelector('${narrow}').disabled`, 8000, '返事が来てボタンの状態が落ち着く（返事待ちの間は両方 disabled）');
       check('自信の低い候補は外れて 2 候補: 既定は 1 番・「広く」は押せず「狭く」は押せる', lastBody().choice == null && (await dis(wide)) && !(await dis(narrow)));
       await pressKey(']', 0, 'BracketRight'); await sleep(300);
       check('2 候補のとき ] は何も頼まない（外した 3 つ目は選べない）', mock.predicts.length === 1, JSON.stringify(mock.predicts.map((q) => q.choice)));
       await click(narrow);
       await until(() => lastBody().choice === 0, 8000, '2 候補の狭くの依頼');
+      await waitFor(`!document.querySelector('${wide}').disabled`, 8000, '返事が来てボタンの状態が落ち着く（返事待ちの間は両方 disabled）');
       check('2 候補で「狭く」: choice = 0・以後「狭く」は押せない', lastBody().choice === 0 && (await dis(narrow)) && !(await dis(wide)));
       check('2 候補では choice = 2 を頼んだことが無い', mock.predicts.every((q) => q.choice == null || (q.choice >= 0 && q.choice <= 1)), JSON.stringify(mock.predicts.map((q) => q.choice)));
       await pressKey('Escape'); await sleep(300);

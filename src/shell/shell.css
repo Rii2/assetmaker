@@ -83,3 +83,6 @@
 @media (min-width: 720px) {
   .sc-body { column-count: 2; column-gap: 20px; }
 }
+
+/* ---- 表示部が狭くて左下・右下の浮き部品が並ばないとき: 左下を右下の上の段へ（間 8 px。float-fit.ts） ---- */
+.workspace.stack-floats .float-bl { bottom: calc(12px + var(--float-br-h, 0px) + 8px); }

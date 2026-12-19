@@ -66,7 +66,7 @@ export function createPresetUI(host: PresetHost): PresetUI {
       <div class="pr-top">
         <button type="button" class="btn btn-secondary btn-sm pr-save-btn" data-pr="save">今の設定を保存…</button>
         <form class="pr-form" hidden autocomplete="off">
-          <input type="text" class="pr-name" maxlength="${PRESET_NAME_MAX}" placeholder="名前（${PRESET_NAME_MAX} 字まで）" aria-label="プリセットの名前" />
+          <input type="text" class="pr-name" placeholder="名前（${PRESET_NAME_MAX} 字まで）" aria-label="プリセットの名前" />
           <button type="submit" class="btn btn-primary btn-sm">保存</button>
         </form>
       </div>
@@ -84,6 +84,11 @@ export function createPresetUI(host: PresetHost): PresetUI {
     formEl = el.querySelector('.pr-form');
     saveBtn = el.querySelector('[data-pr="save"]');
     nameIn = el.querySelector('.pr-name');
+    // maxlength は UTF-16 の単位で数えるので絵文字が 8 個で止まる。ライブラリ（cleanPresetName）と同じコードポイントで PRESET_NAME_MAX 字に切る
+    nameIn!.addEventListener('input', () => {
+      const cps = [...nameIn!.value];
+      if (cps.length > PRESET_NAME_MAX) nameIn!.value = cps.slice(0, PRESET_NAME_MAX).join('');
+    });
     fileIn = el.querySelector('[data-pr="file"]');
     emptyEl = el.querySelector('.pr-empty');
     exportBtn = el.querySelector('[data-pr="export"]');
@@ -96,6 +101,7 @@ export function createPresetUI(host: PresetHost): PresetUI {
     formEl!.addEventListener('submit', (e) => { e.preventDefault(); doSave(); });
     fileIn!.addEventListener('change', () => { void doImport(); });
     el.addEventListener('keydown', onPopKey);
+    el.addEventListener('focusin', (e) => { const t = e.target as HTMLElement; if (t.classList.contains('pr-apply')) setRoving(t); });
     const onDown = (e: Event) => {
       const t = e.target as Node;
       if (el.contains(t) || btn.contains(t)) return;
@@ -171,11 +177,19 @@ export function createPresetUI(host: PresetHost): PresetUI {
     if (!p || !listEl) return;
     const items = p.lib.list();
     listEl.replaceChildren(...items.map((e) => row(p, e)));
+    setRoving(keepFocusId ? listEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(keepFocusId)}"] .pr-apply`) : null);
     emptyEl!.hidden = items.length > 0;
     listEl.hidden = items.length === 0;
     exportBtn!.disabled = items.length === 0;
     position();
     if (keepFocusId) listEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(keepFocusId)}"] .pr-apply`)?.focus();
+  }
+
+  /** 一覧の Tab の止まる所は 1 つ（今の行の「当てる」だけ tabindex=0）。「消す」はマウスと Delete キーで。 */
+  function setRoving(target: HTMLElement | null): void {
+    const all = [...(listEl?.querySelectorAll<HTMLElement>('.pr-apply') ?? [])];
+    const on = target && all.includes(target) ? target : all[0];
+    for (const a of all) a.tabIndex = a === on ? 0 : -1;
   }
 
   function row(p: PresetPlace<any>, e: PresetEntry<any>): HTMLElement {
@@ -194,6 +208,7 @@ export function createPresetUI(host: PresetHost): PresetUI {
     d.type = 'button';
     d.className = 'pr-del';
     d.dataset.act = 'del';
+    d.tabIndex = -1;
     d.setAttribute('aria-label', `『${e.name}』を消す`);
     d.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>';
     li.append(a, d);
@@ -307,16 +322,24 @@ export function createPresetUI(host: PresetHost): PresetUI {
 
   // 一覧の中は ↑↓ で行を移る。Tab で出入りする（吹き出しの外へは Tab で出られる）。
   function onPopKey(e: KeyboardEvent): void {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const t = e.target as HTMLElement;
+    if (e.key === 'Delete' && t.classList.contains('pr-apply')) { // 「消す」と同じ動き（元に戻す付き）
+      e.preventDefault();
+      const id = t.closest<HTMLElement>('.pr-row')?.dataset.id;
+      if (id) doDelete(id);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     if (!t.classList.contains('pr-apply')) return;
     const all = [...(listEl?.querySelectorAll<HTMLElement>('.pr-apply') ?? [])];
     const i = all.indexOf(t);
     const n = all[i + (e.key === 'ArrowDown' ? 1 : -1)];
-    if (n) { e.preventDefault(); n.focus(); n.scrollIntoView({ block: 'nearest' }); }
+    if (n) { e.preventDefault(); setRoving(n); n.focus(); n.scrollIntoView({ block: 'nearest' }); }
   }
 
   btn.addEventListener('click', () => { if (pop) close(true); else open(); });
+  // ショートカットの一覧など、ほかの物が出るとき（フォーカスは呼んだ側が戻す）
+  document.addEventListener('am:close-popups', () => close(false));
 
   return {
     sync() {

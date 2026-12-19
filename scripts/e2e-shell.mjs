@@ -435,7 +435,7 @@ async function main() {
     await click('#batch-panel [data-bta="go"]');
     await waitFor(`window.__jobLog.some((t) => /^batch:一括 \\d+\\/6/.test(t))`, 20000, '一括の札');
     await gotoWs('vector');
-    check('別のワークスペースにいても、実行中の札が下の帯に出ている', await ev(`!!document.querySelector('#jobs .job[data-ws="batch"]')`));
+    check('別のワークスペースにいても、実行中の札が下の帯に出ている', await ev(`!!document.querySelector('#jobs .job[data-ws="batch"]')`), await ev(`JSON.stringify({ w: innerWidth, jobs: document.getElementById('jobs').outerHTML.slice(0, 200), log: window.__jobLog.slice(-3), ws: document.getElementById('app').dataset.ws })`));
     await click('#jobs .job[data-ws="batch"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch'`, 5000, '札で一括へ');
     check('札を押すと 09 一括へ移る', (await ev(`document.getElementById('app').dataset.ws`)) === 'batch');
@@ -518,11 +518,13 @@ async function main() {
         const kb = [...document.querySelectorAll('#shortcuts-dialog kbd')].filter((k) => lines(k).length > 1).map((k) => k.textContent);
         const parts = rows.find((x) => /狭く・広く/.test(x.querySelector('dd').textContent));
         const bad = rows.flatMap((x) => lines(x.querySelector('dd'))).filter((l, i, a) => /^[）・、。]/.test(l)).length;
-        return { dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
+        const tails = rows.map((x) => lines(x.querySelector('dd'))).filter((l) => l.length > 1 && l[l.length - 1].replace(/[\s\u00a0]/g, '').length <= 2).map((l) => l.join('|'));
+        return { tails, dl, kb, parts: !!parts && [...parts.querySelectorAll('kbd')].map((k) => k.textContent).join(''), bad };
       })()`);
       check(`${w}px「表示を切り替える（比較・元・結果・輪郭）」が括弧の中で折れない（括弧が 1 行に収まる）`, r.dl.some((l) => l.includes('（比較・元・結果・輪郭）')), JSON.stringify(r.dl));
       check(`${w}px キーの札は 1 つの札の中で折り返さない`, r.kb.length === 0, JSON.stringify(r.kb));
       check(`${w}px パーツの [ ] に「狭く・広く」が載っている`, r.parts === '[]', String(r.parts));
+      check(`${w}px 全 ${await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`)} 行: 折り返した最後の行が 2 文字以下の物が無い`, r.tails.length === 0, JSON.stringify(r.tails));
       check(`${w}px 行が「）」「・」で始まらない`, r.bad === 0, String(r.bad));
       await shot(`f-shortcuts-wrap-${w}`);
       await pressEsc();
@@ -536,7 +538,7 @@ async function main() {
     await ev(`(() => { const i = document.createElement('input'); i.id = 'tmp-in'; document.body.append(i); i.focus(); return true; })()`);
     await pressQuestion();
     await sleep(300);
-    check('入力欄にいる間は ? で開かない（? はそのまま入る）', !(await isOpen()) && (await ev(`document.getElementById('tmp-in').value`)) === '?');
+    check('入力欄にいる間は ? で開かない（? はそのまま入る）', !(await isOpen()) && (await ev(`document.getElementById('tmp-in').value`)) === '?', `open=${await isOpen()} value=${await ev(`document.getElementById('tmp-in').value`)}`);
     await ev(`document.getElementById('tmp-in').remove(); true`);
     // 別の dialog が開いている間は開かない
     await ev(`document.getElementById('psd-dialog').showModal(); true`);
@@ -557,6 +559,45 @@ async function main() {
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '375 で閉じる');
     await setSize(1440, 900);
+  });
+
+  await step('g', 'ダイアログ・吹き出しと ? / Ctrl+S: 一覧を開いている間は書き出さない・吹き出しは先に閉じて Esc 1 回・focus は開いたボタンへ', async () => {
+    await open({});
+    await click('#btn-sample');
+    await waitFor(loaded, 20000, 'サンプル');
+    await sleep(2500);
+    await gotoWs('vector');
+    await ev(`window.__dl = null; true`);
+    await pressQuestion();
+    await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '一覧');
+    const defaultPrevented = await ev(`(() => { const e = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }); document.getElementById('shortcuts-dialog').dispatchEvent(e); return e.defaultPrevented; })()`);
+    await pressKey('s', 'KeyS', 83, { ctrl: true });
+    await pressKey('o', 'KeyO', 79, { ctrl: true });
+    await sleep(1500);
+    check('一覧を開いたまま Ctrl+S・Ctrl+O: 書き出しは走らず（ダウンロード記録なし）、ブラウザの既定も止める', (await ev(`window.__dl`)) === null && defaultPrevented);
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    // ⓘ の吹き出しを開いたまま ?
+    await click('#btn-about');
+    await waitFor(`!document.getElementById('about-pop').hidden`, 2000, 'ⓘ');
+    await pressQuestion();
+    await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, 'ⓘ の吹き出しから ?');
+    check('ⓘ を開いたまま ?: 吹き出しは閉じて一覧が開く', await ev(`document.getElementById('about-pop').hidden`));
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, 'Esc 1 回');
+    await sleep(200);
+    check('Esc 1 回で一覧が閉じ、focus は ⓘ のボタンへ', await ev(`document.activeElement === document.getElementById('btn-about')`), await ev(`document.activeElement?.id || document.activeElement?.tagName`));
+    // プリセットの吹き出しを開いたまま ?
+    await click('#btn-presets');
+    await waitFor(`!!document.getElementById('preset-pop')`, 3000, 'プリセット');
+    await pressQuestion();
+    await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, 'プリセットの吹き出しから ?');
+    check('プリセットを開いたまま ?: 吹き出しは閉じて一覧が開く', await ev(`!document.getElementById('preset-pop')`));
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, 'Esc 1 回');
+    await sleep(200);
+    check('Esc 1 回で一覧が閉じ、focus は「プリセット」のボタンへ', await ev(`document.activeElement === document.getElementById('btn-presets')`), await ev(`document.activeElement?.id || document.activeElement?.tagName`));
+    check('もう 1 回 Esc を押しても何も起きない（一覧は開いたまま残らない）', !(await ev(`document.getElementById('shortcuts-dialog').open`)));
   });
 
   console.log('\n==== 結果 ====');

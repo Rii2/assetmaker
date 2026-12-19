@@ -2091,8 +2091,12 @@ window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
   const typing = t.closest('input, select, textarea, [contenteditable]') !== null;
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicker(); return; }
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
+  if (mod && (e.key.toLowerCase() === 'o' || e.key.toLowerCase() === 's')) {
+    e.preventDefault(); // ブラウザの既定（保存・開くダイアログ）は常に止める
+    if (document.querySelector('dialog[open]')) return; // ダイアログ（ショートカットの一覧・PSD など）が開いている間は書き出しも開くも走らせない
+    if (e.key.toLowerCase() === 'o') openPicker(); else void download();
+    return;
+  }
   if (typing || mod || e.altKey || !source || document.querySelector('dialog[open]')) return; // 入力中・dialog が開いている間は 1 文字のキーを効かせない
   if ($('app').dataset.ws === 'batch' && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines', 'side']; // キー 1〜4 と 5（並べる）
