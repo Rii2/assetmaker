@@ -65,7 +65,7 @@ const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
 
 // ---- 偽の AI サーバ -------------------------------------------------------------------------
-const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0 };
+const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, predicts: [] };
 const CORS = [['Access-Control-Allow-Origin', '*'], ['Access-Control-Allow-Headers', '*'], ['Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS'], ['Access-Control-Expose-Headers', 'X-Assetmaker-Info']].map(([name, value]) => ({ name, value }));
 function health() {
   const seg = mock.seg === 'ok' ? { available: true, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: null } : { available: false, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: 'model_missing' };
@@ -77,10 +77,13 @@ const modelsBody = () => ({ models: [
   { id: 'sam2.1-hiera-tiny', title: 'SAM 2.1 Tiny', purpose: 'segment', license: 'Apache-2.0', source: 'huggingface.co', bytes: 150000000, installed: false, active: false, files: [{ name: 'vision_encoder.onnx', bytes: 150000000, present: false }] },
 ] });
 const jobBody = (jid, o) => ({ job_id: jid, state: 'done', progress: 1, stage: 'done', engine: null, model: null, device: null, tile: 0, seconds: 0, error: null, ...o });
-async function ellipsePng(w, h, pts, box) {
+// 面積の小さい順の 3 候補（本物の SAM 2.1 と同じ並び）。番号 0 = 狭い・2 = 広い。
+const SCALES = [0.55, 1, 1.9];
+const SCORES = [0.77, 0.89, 0.08];
+async function ellipsePng(w, h, pts, box, scale = 1) {
   const buf = Buffer.alloc(w * h);
   const pos = pts.filter((p) => p[2] === 1), neg = pts.filter((p) => p[2] !== 1);
-  const c = box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2, Math.max(20, (box[2] - box[0]) / 2), Math.max(20, (box[3] - box[1]) / 2)] : [pos[0]?.[0] ?? w / 2, pos[0]?.[1] ?? h / 2, 110, 110];
+  const c = box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2, Math.max(20, (box[2] - box[0]) / 2) * scale, Math.max(20, (box[3] - box[1]) / 2) * scale] : [pos[0]?.[0] ?? w / 2, pos[0]?.[1] ?? h / 2, 110 * scale, 110 * scale];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const inside = ((x - c[0]) / c[2]) ** 2 + ((y - c[1]) / c[3]) ** 2 <= 1 && !neg.some((n) => (x - n[0]) ** 2 + (y - n[1]) ** 2 <= 60 * 60);
     buf[y * w + x] = inside ? 255 : 0;
@@ -144,7 +147,12 @@ async function fetchPaused(p) {
     if (path === '/api/segment/predict' && m === 'POST') {
       const req = JSON.parse(p.request.postData ?? '{}');
       await sleep(30);
-      return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: 0.9 }) }]));
+      mock.predicts.push(req);
+      // 本物と同じ形: choice が null・省略なら自信が最大（1 番）。範囲の外は 422。info は choices・choice を持つ
+      const n = mock.choices;
+      const pick = req.choice == null ? Math.min(1, n - 1) : req.choice;
+      if (!Number.isInteger(pick) || pick < 0 || pick >= n) return void (await fulfill(p, 422, { error: { code: 'bad_params', message: `choice は 0〜${n - 1} の整数です` } }));
+      return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box, n === 1 ? 1 : SCALES[pick]), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: SCORES[pick], choices: n, choice: pick }) }]));
     }
     if (path === '/api/segment/auto' && m === 'POST') return void (await fulfill(p, 202, { job_id: `auto${++mock.session}` }));
     await fulfill(p, 404, { error: { code: 'not_found', message: 'mock: ' + path } });
@@ -191,6 +199,8 @@ async function open(initLs = {}) {
   const u = new URL(opt.url); u.searchParams.set('e2e', '1');
   await send('Page.navigate', { url: u.href });
   await Promise.race([l, sleep(20000)]);
+  // about:blank の load が遅れて届くと、まだ空白のページの localStorage を触って SecurityError になる。目的のページに着くまで待つ
+  await waitFor(`location.href.startsWith(${JSON.stringify(new URL(opt.url).origin)}) && document.readyState === 'complete'`, 20000, '目的のページ');
   await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
@@ -273,6 +283,14 @@ const tool = (t) => click(`${P} [data-tool="${t}"]`);
 const toolOn = () => ev(`document.querySelector('${P} [data-tool][aria-checked="true"]')?.dataset.tool`);
 async function waitShare(pred, ms = 8000, what = '割合') {
   await waitFor(`(() => { const r = [...document.querySelectorAll('${P} .pt-row[aria-selected="true"] .pt-share')][0]; return r && (${pred.toString()})(r.textContent); })()`, ms, what);
+}
+const until = async (f, ms = 8000, what = '条件') => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return; await sleep(50); } throw new Error(`タイムアウト（${ms / 1000}s）: ${what}`); };
+// 候補の重ね絵（parts-ai）の塗られた画素数。値が落ち着く（2 回続けて同じ）まで待って、pred を満たす値を返す
+const overlayArea = () => ev(`(() => { const c = document.querySelector('canvas[data-overlay="parts-ai"]'); if (!c) return -1; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })()`);
+async function stableArea(pred, what, ms = 20000) {
+  const t0 = Date.now(); let a = -2;
+  while (Date.now() - t0 < ms) { await sleep(150); const b = await overlayArea(); if (b === a && pred(b)) return b; a = b; }
+  throw new Error(`タイムアウト（${ms / 1000}s）: ${what} ${a}`);
 }
 async function waitBusyEnd() { await waitFor(`document.querySelector('${P} [data-r="spin"]').hidden`, 20000, '計算が終わる'); await sleep(200); }
 async function loadBear() {
@@ -641,6 +659,118 @@ async function main() {
       check('パーツの履歴（undo）は動かない', (await ev(`window.__posts.filter((t) => t === 'undo').length`)) === u0);
     });
 
+    await step('t', '狭く／広く: 同じ点で候補の番号を替える・端で押せない・[ ]・点を足すと戻る・1 つだけなら出ない', async () => {
+      mock.seg = 'ok'; mock.down = false; mock.choices = 3; mock.predicts = [];
+      await startFresh();
+      await chipByName('頭'); await sleep(200);
+      const sz = `${P} [data-r="ai-size"]`;
+      const narrow = `${P} [data-act="ai-narrow"]`, wide = `${P} [data-act="ai-wide"]`;
+      const dis = (sel) => ev(`document.querySelector('${sel}').disabled`);
+      const visible = () => ev(`(() => { const e = document.querySelector('${sz}'); return !!e && !e.hidden && e.getClientRects().length > 0; })()`);
+      const maskArea = () => ev(`(() => { const c = document.querySelector('canvas[data-overlay="parts-ai"]'); if (!c) return -1; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })()`);
+      const lastBody = () => mock.predicts[mock.predicts.length - 1];
+      const areaIs = async (pred, what) => { await waitFor(`(() => { const c = document.querySelector('canvas[data-overlay="parts-ai"]'); return !!c; })()`, 5000, '重ね絵'); const t0 = Date.now(); let a = -1; while (Date.now() - t0 < 8000) { await sleep(120); const b = await maskArea(); if (b === a && pred(b)) return b; a = b; } throw new Error('タイムアウト: ' + what + ' ' + a); };
+      check('結果が出る前は「狭く」「広く」が出ない', !(await visible()));
+      await clickImg(450, 450);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 15000, '候補');
+      await waitFor(`!document.querySelector('${sz}').hidden`, 5000, '狭く／広く');
+      check('1 クリック: 最初の依頼に choice は無い（サーバに任せる）', mock.predicts.length === 1 && lastBody().choice == null, JSON.stringify(lastBody()));
+      check('行に「狭く」「広く」の 2 つ・文言', (await ev(`[...document.querySelectorAll('${sz} button')].map((b) => b.textContent).join()`)) === '狭く,広く');
+      check('自信が最大の番号（1 = 真ん中）なので両方押せる', !(await dis(narrow)) && !(await dis(wide)));
+      const a1 = await areaIs((b) => b > 20000, '真ん中の面');
+      await shot('t1-ai-size-1440');
+      await click(wide);
+      await until(() => mock.predicts.length === 2, 8000, '広くの依頼');
+      await waitFor(`document.querySelector('${wide}').disabled`, 8000, '広くが押せなくなる（端）');
+      check('「広く」: choice = 2 を同じ点で頼む', lastBody().choice === 2 && lastBody().points.length === 1, JSON.stringify(lastBody()));
+      const a2 = await areaIs((b) => b > a1 * 1.5, '広い面');
+      check('広い候補は面が大きい', a2 > a1, `${a1} → ${a2}`);
+      check('端（一番広い）では「広く」が押せない・「狭く」は押せる', (await dis(wide)) && !(await dis(narrow)));
+      await click(wide); await sleep(300);
+      check('押せない所を押しても頼まない', mock.predicts.length === 2, String(mock.predicts.length));
+      await pressKey('[', 0, 'BracketLeft');
+      await until(() => mock.predicts.length === 3, 8000, '[ の依頼');
+      await waitFor(`!document.querySelector('${wide}').disabled`, 8000, '広くが戻る');
+      check('キー [ で「狭く」: choice = 1', lastBody().choice === 1, JSON.stringify(lastBody()));
+      await pressKey('[', 0, 'BracketLeft');
+      await waitFor(`document.querySelector('${narrow}').disabled`, 8000, '狭くが押せなくなる（端）');
+      await until(() => lastBody().choice === 0, 8000, 'choice = 0 の依頼');
+      check('もう 1 回 [ で choice = 0・端で「狭く」が押せない', lastBody().choice === 0 && (await dis(narrow)) && !(await dis(wide)));
+      const a0 = await areaIs((b) => b > 0 && b < a1 * 0.6, '狭い面');
+      check('狭い候補は面が小さい（狭 < 中 < 広）', a0 > 0 && a0 < a1 && a1 < a2, `${a0} < ${a1} < ${a2}`);
+      await pressKey(']', 0, 'BracketRight');
+      await until(() => lastBody().choice === 1 && mock.predicts.length >= 5, 8000, '] の依頼');
+      await areaIs((b) => Math.abs(b - a1) < 2000, '真ん中の面に戻る');
+      check('キー ] で「広く」: choice = 1', lastBody().choice === 1);
+      // 連打: [ [ を続けても番号は端で止まり、最後の結果が残る
+      await pressKey('[', 0, 'BracketLeft'); await pressKey('[', 0, 'BracketLeft'); await pressKey('[', 0, 'BracketLeft');
+      await waitFor(`document.querySelector('${narrow}').disabled`, 8000, '連打の後に端');
+      await areaIs((b) => Math.abs(b - a0) < 2000, '狭い面');
+      check('連打しても範囲の外は頼まない（choice は 0 以上 2 以下）', mock.predicts.every((q) => q.choice == null || (q.choice >= 0 && q.choice <= 2)), JSON.stringify(mock.predicts.map((q) => q.choice)));
+      check('連打の最後は choice = 0 の結果が出ている', lastBody().choice === 0 && Math.abs((await maskArea()) - a0) < 50, `${await maskArea()} vs ${a0}`);
+      // 点を足すと null に戻る
+      await clickImg(300, 300);
+      await waitFor(`/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 2');
+      await sleep(300);
+      check('点を足したら choice は null に戻る（依頼に無い）', lastBody().points.length === 2 && lastBody().choice == null, JSON.stringify(lastBody()));
+      check('戻ったあと両方押せる（1 = 真ん中）', !(await dis(narrow)) && !(await dis(wide)));
+      // Ctrl+Z でも null に戻る
+      await click(wide); await waitFor(`document.querySelector('${wide}').disabled`, 8000, '広く（端）');
+      await until(() => lastBody().choice === 2, 8000, '広くの依頼');
+      await pressKey('z', 2);
+      await waitFor(`!/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 1');
+      await sleep(300);
+      check('Ctrl+Z で点を戻したら choice は null に戻る', lastBody().points.length === 1 && lastBody().choice == null, JSON.stringify(lastBody()));
+      // 選んだ候補を決める
+      const before = pct((await rows())[0]?.share ?? '—');
+      await click(wide); await waitFor(`document.querySelector('${wide}').disabled`, 8000, '広く（端）');
+      await until(() => lastBody().choice === 2, 8000, '広くの依頼');
+      await areaIs((b) => b > a1 * 1.5, '広い面');
+      await click(`${P} [data-act="ai-accept"]`); await sleep(900);
+      const r = await rows();
+      check('広い候補で「決める」→ パーツに入り、候補（と狭く／広く）は消える', pct(r[0].share) > before && (await overlayCount('parts-ai')) === 0 && !(await visible()), r[0].share);
+      // 箱でも出る
+      await chipByName('目'); await sleep(200);
+      await dragImg([[100, 100], [250, 200], [350, 300]]);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden && !document.querySelector('${sz}').hidden`, 8000, '箱の候補');
+      check('箱でも「狭く」「広く」が出る', await visible());
+      await click(narrow); await waitFor(`document.querySelector('${narrow}').disabled`, 8000, '狭く（端）');
+      await until(() => lastBody().choice === 0, 8000, '箱 + 狭くの依頼');
+      check('箱 + 狭く: 箱を付けたまま choice = 0', lastBody().choice === 0 && Array.isArray(lastBody().box), JSON.stringify(lastBody()));
+      await pressKey('Escape'); await sleep(300);
+      check('Esc で候補を捨てると「狭く」「広く」も消える', !(await visible()));
+      // 1 つしか選べないとき（古いサーバ・単純な絵）は出さない
+      mock.choices = 1;
+      await clickImg(600, 600);
+      await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 8000, '候補');
+      await sleep(200);
+      check('choices が 1 のときは出さない', !(await visible()));
+      await pressKey(']', 0, 'BracketRight'); await sleep(200);
+      check('choices が 1 のとき ] は何も頼まない', lastBody().choice == null && mock.predicts.filter((q) => q.choice != null && q.choice > 0).length >= 1);
+      await pressKey('Escape'); await sleep(300);
+      mock.choices = 3;
+      // 375px: 行がはみ出さない・重ならない・字が切れない
+      await clickImg(450, 450);
+      await waitFor(`!document.querySelector('${sz}').hidden`, 8000, '狭く／広く');
+      for (const w of [1440, 1000, 760, 375]) {
+        await setSize(w, 800); await sleep(500);
+        const o = await ev(`(() => {
+          const row = document.querySelector('${P} .pt-ai-row'); const line = row.querySelector('.pt-ai-line'); const bs = [...row.querySelectorAll('.pt-ai-size button')];
+          const rr = row.getBoundingClientRect(); const out = [];
+          for (const b of bs) { const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); if (b.scrollWidth > b.clientWidth + 1 || cs.textOverflow === 'ellipsis') out.push('切れ:' + b.textContent); if (r.left < rr.left - 1 || r.right > rr.right + 1) out.push('はみ出し:' + b.textContent); }
+          const lr = line.getBoundingClientRect(); for (const b of bs) { const r = b.getBoundingClientRect(); if (lr.left < r.right - 1 && r.left < lr.right - 1 && lr.top < r.bottom - 1 && r.top < lr.bottom - 1) out.push('重なり:' + b.textContent); }
+          if (line.scrollWidth > line.clientWidth + 1) out.push('行が切れ');
+          const r1 = bs[0].getBoundingClientRect(), r2 = bs[1].getBoundingClientRect(); if (r1.left < r2.right - 1 && r2.left < r1.right - 1 && r1.top < r2.bottom - 1 && r2.top < r1.bottom - 1) out.push('ボタン同士が重なる');
+          return { out, pw: document.documentElement.scrollWidth, cl: document.documentElement.clientWidth, h: rr.height, bh: bs[0].getBoundingClientRect().height, m: bs.map((b) => [b.scrollWidth, b.clientWidth, b.offsetWidth]) }; })()`);
+        check(`${w}px: 狭く／広くの行が切れず・重ならず・はみ出さない`, o.out.length === 0 && o.pw <= o.cl, JSON.stringify(o));
+        await ev(`document.querySelector('${P} .pt-ai-row').scrollIntoView({ block: 'center' })`); await sleep(200);
+        if (w === 1440 || w === 375) await shot(`t2-ai-size-${w}`);
+      }
+      await setSize(1280, 800);
+      // 結果の行の文言（本物と同じ形の info でも「点 1・0.1 秒」のまま）
+      check('行の文言は今のまま「点 N・x.x 秒」', /^点 1・0\.1 秒$/.test(await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`)), await ev(`document.querySelector('${P} [data-r="ai-line"]').textContent`));
+    });
+
     await step('s', 'モデルのダイアログ 375px: 名前も説明も切れない', async () => {
       mock.seg = 'missing'; mock.installed = false; mock.install = 'ok'; mock.installBusy = false;
       await startFresh();
@@ -837,14 +967,39 @@ async function main() {
       return;
     }
     await chipByName('顔'); await sleep(200);
-    await clickImg(470, 300);
+    await clickImg(492, 415);   // 顔の真ん中（pytest の FACE (350, 295) を 900 に直した所）。眼鏡のレンズを押すと最初から一番狭い面になる
     await waitFor(`!document.querySelector('${P} [data-r="ai-btns"]').hidden`, 90000, '本物の候補');
+    // 狭く／広く（本物: 顔の 1 クリックは 3 候補・面積の小さい順）。今どの番号かはボタンの押せる／押せないで分かる
+    const sz = `${P} [data-r="ai-size"]`, narrow = `${P} [data-act="ai-narrow"]`, wide = `${P} [data-act="ai-wide"]`;
+    await waitFor(`!document.querySelector('${sz}').hidden`, 10000, '狭く／広く');
+    const dis = (sel) => ev(`document.querySelector('${sel}').disabled`);
+    let cur = await stableArea((b) => b > 0, '最初の面');
+    const first = cur;
+    const down = [];
+    for (let n = 0; n < 3 && !(await dis(narrow)); n++) { await click(narrow); const prev = cur; cur = await stableArea((b) => b > 0 && b !== prev, '狭い面'); down.push(cur); }
+    check('本物: 「狭く」を端まで押す（最初から端なら何もしない）と面が小さくなり続け、端で押せなくなる', down.every((a, i) => a < (i ? down[i - 1] : first)) && (await dis(narrow)) && !(await dis(wide)), `${first} → ${down.join(' → ')}`);
+    const up = [cur];
+    for (let n = 0; n < 3 && !(await dis(wide)); n++) { await click(wide); const prev = cur; cur = await stableArea((b) => b > 0 && b !== prev, '広い面'); up.push(cur); }
+    check('本物: 「広く」を端まで押すと 3 候補・面積が増え続け、端で押せなくなる', up.length === 3 && up.every((a, i) => i === 0 || a > up[i - 1]) && (await dis(wide)) && !(await dis(narrow)), up.join(' < '));
+    await pressKey('[', 0, 'BracketLeft');
+    const mid = await stableArea((b) => b > 0 && b < up[2], 'キー [ で真ん中の面に戻る');
+    check('本物: キー [ で 1 つ狭くなる（狭 < 中 < 広）', Math.abs(mid - up[1]) < 200 && up[0] < mid && mid < up[2], `${up[0]} < ${mid} ≈ ${up[1]} < ${up[2]}`);
+    await pressKey(']', 0, 'BracketRight');
+    await stableArea((b) => Math.abs(b - up[2]) < 200, 'キー ] で広い面');
+    await pressKey('[', 0, 'BracketLeft');
+    await stableArea((b) => Math.abs(b - up[1]) < 200, '真ん中の面');
+    await shot('r1b-real-size');
     await pressKey('Enter'); await sleep(1200);
     const r = await rows();
     check('クマの顔を 1 クリック → パーツの割合が 1% 以上', pct(r[0].share) >= 1, r[0].share);
     await click(`${P} [data-act="cands"]`);
     await waitFor(`document.querySelectorAll('${P} .pt-row').length >= 3`, 180000, '候補');
-    check('候補を出す → 2 つ以上', (await rows()).length >= 3);
+    const cr = await rows();
+    check('候補を出す → 2 つ以上', cr.length >= 3);
+    const candRows = cr.filter((x) => /^候補 \d+$/.test(x.name));
+    console.log(`      候補 ${candRows.length} 個: ${candRows.map((x) => x.name + ' ' + x.share).join(' / ')}`);
+    check('本物: 背景に取られた候補（<1%・—）が残らない', candRows.length >= 2 && candRows.every((x) => x.share !== '<1%' && x.share !== '—'), candRows.map((x) => x.share).join());
+    check('本物: 候補の番号は 候補 1 から詰まっている', candRows.map((x) => Number(x.name.slice(3))).sort((a, b) => a - b).every((n, i) => n === i + 1));
     await shot('r2-real-candidates');
   });
 

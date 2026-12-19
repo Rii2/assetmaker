@@ -159,6 +159,13 @@ export function candidateText(points: number, box: boolean, ms: number | null): 
   return parts.join('・');
 }
 
+/** 「狭く」「広く」: 今の番号から dir 個ずれた番号。端を越えるなら null（押せない）。choices が 1 以下なら常に null。 */
+export function stepChoice(choice: number, choices: number, dir: 1 | -1): number | null {
+  if (!(choices > 1) || !Number.isInteger(choice)) return null;
+  const n = choice + dir;
+  return n >= 0 && n < choices ? n : null;
+}
+
 /** ブラシの太さを [ ] で 4 ずつ（1..200）。 */
 export const stepBrush = (size: number, dir: 1 | -1): number => clamp(Math.round(size) + dir * 4, 1, 200);
 

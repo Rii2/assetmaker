@@ -3,7 +3,7 @@
 import {
   STORAGE_KEY, UI_DEFAULT, aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, effectiveTool, exportSummary, grayFromRgba, hexRgb,
   installErrorText, isCandidate, loadSettings, mbText, msText, normalizeSettings, opOf, partPngName, progressLine, purposeText, pushLassoPoint,
-  installStageText, polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, summaryLine, uniqueName, zipName,
+  installStageText, polyArea, restText, safeFileName, sameBytes, saveSettings, shareText, stem, stepBrush, stepChoice, summaryLine, uniqueName, zipName,
 } from '../src/parts/ui-model.ts';
 import { PARTS_MAX, type PartInfo } from '../src/parts/types.ts';
 
@@ -45,6 +45,9 @@ const empty = (id: string, name: string, kind: PartInfo['kind']) => mk(id, name,
   check('割合: 12%・空は —・1% 未満は <1%', shareText({ area: 10, share: 0.123 }) === '12%' && shareText({ area: 0, share: 0 }) === '—' && shareText({ area: 3, share: 0.004 }) === '<1%');
   check('残り: 12% を出す・0.5% 未満は出さない', restText(0.12) === '残り 12%' && restText(0.004) === null && restText(0.005) === '残り <1%' && restText(0) === null);
   check('MB・秒', mbText(184_115_050) === '184 MB' && msText(100) === '0.1 秒' && msText(-5) === '0.0 秒');
+  check('狭く・広く: 端では null（押せない）・1 つしか無いなら常に null',
+    stepChoice(1, 3, -1) === 0 && stepChoice(1, 3, 1) === 2 && stepChoice(0, 3, -1) === null && stepChoice(2, 3, 1) === null
+    && stepChoice(0, 1, 1) === null && stepChoice(0, 1, -1) === null && stepChoice(0, 0, 1) === null && stepChoice(0.5, 3, 1) === null);
   check('点の文言', candidateText(2, false, 100) === '点 2・0.1 秒' && candidateText(0, true, null) === '箱' && candidateText(1, true, 2300) === '点 1・箱・2.3 秒');
   check('進み具合は全角の空き', progressLine(3, 5, '髪') === '3 / 5　髪' && progressLine(1, 2, '') === '1 / 2');
   check('用途', purposeText('segment') === 'クリックで選ぶ' && purposeText('x') === 'x');

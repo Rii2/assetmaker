@@ -5,7 +5,7 @@ import { exportParts, cutPart } from './export.ts';
 import { createHistory, type PartsHistory } from './history.ts';
 import { clipMask, cropMask, isEmptyMask } from './mask.ts';
 import { renderOverlay } from './overlay.ts';
-import { autoCandidates, backgroundMask, floodSelect, lassoSelect, lineMask } from './select.ts';
+import { autoCandidates, backgroundMask, dropBackgroundCandidates, floodSelect, lassoSelect, lineMask } from './select.ts';
 import { addPart, applySelection, brushPart, createState, movePart, removePart, restMask, snapshot, subtractAbove, updatePart } from './state.ts';
 import {
   PARTS_MAX, PARTS_MAX_PIXELS, PartsError,
@@ -182,7 +182,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
           if (!isEmptyMask(c)) masks.push(c);
         }
         await settle(b, signal);
-        addCandidates(id, post, masks, '候補');
+        addCandidates(id, post, dropBackgroundCandidates(masks, subj, h.state.width, h.state.height), '候補');
         return;
       }
       case 'undo': {

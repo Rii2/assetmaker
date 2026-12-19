@@ -253,7 +253,8 @@ def test_predict_single_point_picks_highest_iou_and_converts_coordinates(env):
     r = env.predict({"session": s["session"], "points": [[50, 25, 1]], "box": None})
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     info = json.loads(r.headers["x-assetmaker-info"])
-    assert set(info) == {"engine", "device", "ms", "score"} and info["score"] == pytest.approx(0.9) and info["device"] == "cpu"
+    assert set(info) == {"engine", "device", "ms", "score", "choices", "choice"} and info["score"] == pytest.approx(0.9) and info["device"] == "cpu"
+    assert info["choices"] == 3 and info["choice"] == 1                                       # 自信が最大の候補（面積では小さい方から 2 番目）
     im = Image.open(io.BytesIO(r.content))
     assert im.mode == "L" and im.size == (200, 100)
     # 元画像 200×100 の (50, 25) → 1024 座標 (256, 256)
@@ -266,6 +267,44 @@ def test_predict_single_point_picks_highest_iou_and_converts_coordinates(env):
     # 半径 60（1024 座標）= 元画像で横 11.7・縦 5.9 画素の楕円。中心は 255、遠くは 0、縁は中間値（sigmoid で柔らかい）
     assert a[25, 50] == 255 and a[0, 199] == 0 and a[99, 0] == 0
     assert 0 < int(a[25, 61]) < 255 or a[25, 56] in range(1, 255)
+
+
+def _area(r):
+    return int((np.asarray(Image.open(io.BytesIO(r.content))) > 127).sum())
+
+
+def test_predict_choice_picks_by_area_order_and_reports_it(env):
+    s = env.session()
+    body = {"session": s["session"], "points": [[100, 50, 1]]}
+    areas, infos = [], []
+    for c in (None, 0, 1, 2):
+        r = env.predict({**body, "choice": c} if c is not None else body)
+        assert r.status_code == 200, r.text
+        infos.append(json.loads(r.headers["x-assetmaker-info"]))
+        areas.append(_area(r))
+    assert [i["choices"] for i in infos] == [3, 3, 3, 3]
+    assert [i["choice"] for i in infos] == [1, 0, 1, 2]                       # null のときは自信が最大の番号を返す
+    assert areas[1] < areas[2] < areas[3] and areas[0] == areas[2]            # 番号の順に面積が増える
+    assert [i["score"] for i in infos[1:]] == pytest.approx([0.6, 0.9, 0.5])
+    r = env.predict({**body, "choice": None})                                 # null は省略と同じ
+    assert r.status_code == 200 and json.loads(r.headers["x-assetmaker-info"])["choice"] == 1
+
+
+def test_predict_choice_out_of_range_is_422(env):
+    s = env.session()
+    for bad in (3, -1, 99, 1.5, "1", True, [1]):
+        r = env.predict({"session": s["session"], "points": [[100, 50, 1]], "choice": bad})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "bad_params", (bad, r.status_code)
+    r = env.predict({"session": s["session"], "box": [20, 20, 100, 80], "choice": 2})        # 箱でも番号は効く
+    assert r.status_code == 200 and json.loads(r.headers["x-assetmaker-info"])["choice"] == 2
+
+
+def test_area_order_sorts_small_to_large_and_keeps_ties_stable():
+    big, mid, small = np.ones((8, 8), np.float32), np.zeros((8, 8), np.float32), np.zeros((8, 8), np.float32)
+    mid[:4] = 1
+    small[0, 0] = 1
+    lg = np.stack([big, small, mid, small.copy()]) * 2 - 1
+    assert SegmentRunner.area_order(lg) == [1, 3, 2, 0]
 
 
 def test_predict_two_points_uses_best_candidate(env):

@@ -706,6 +706,32 @@ function ownersToCandidates(owner: Int16Array, w: number, h: number, count: numb
     .map((e) => e.c);
 }
 
+/** 背景に取られた候補を落とす（契約 §5.2）。 */
+export const BG_KEEP_OF_MASK = 0.05;
+export const BG_KEEP_OF_IMAGE = 0.0005;
+
+/**
+ * 平らな背景を除いたあとに残る面が、その候補の元の面の 5% 未満か、絵全体の 0.05% 未満なら落とす（残りは順序のまま）。
+ * subj は「背景を 0 にした被写体のアルファ」（全面・1 画素 1 バイト）。背景の無い絵では subj = alpha なので、小さすぎる物だけが落ちる。
+ */
+export function dropBackgroundCandidates(masks: readonly PartMask[], subj: Uint8Array, width: number, height: number): PartMask[] {
+  const minImage = BG_KEEP_OF_IMAGE * width * height;
+  return masks.filter((m) => {
+    let orig = 0, rest = 0;
+    for (let y = 0; y < m.height; y++) {
+      const gy = m.y + y;
+      if (gy < 0 || gy >= height) continue;
+      for (let x = 0; x < m.width; x++) {
+        const gx = m.x + x;
+        if (gx < 0 || gx >= width || m.data[y * m.width + x] === 0) continue;
+        orig++;
+        if (subj[gy * width + gx] > 0) rest++;
+      }
+    }
+    return orig > 0 && rest >= BG_KEEP_OF_MASK * orig && rest >= minImage;
+  });
+}
+
 /** AI サーバの番号の絵（0 = なし・1..N = 候補）→ 候補。alpha 0 の所は入れない。面積の大きい順（番号の順は変えない）。 */
 export function labelsToCandidates(labels: Uint8Array, width: number, height: number, alpha: Uint8Array): Candidate[] {
   const n = width * height;

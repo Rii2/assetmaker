@@ -13,7 +13,7 @@ import { createPartsHandler } from '../src/parts/handler.ts';
 import { createHistory } from '../src/parts/history.ts';
 import { clipMask, combine, cropMask, EMPTY_MASK, expandMask, maskArea, maskBytes, tighten } from '../src/parts/mask.ts';
 import { renderOverlay } from '../src/parts/overlay.ts';
-import { autoCandidates, floodSelect, labelsToCandidates, lassoSelect, lineMask } from '../src/parts/select.ts';
+import { autoCandidates, backgroundMask, dropBackgroundCandidates, floodSelect, labelsToCandidates, lassoSelect, lineMask } from '../src/parts/select.ts';
 import {
   addPart, applySelection, brushPart, createState, movePart, partInfo, removePart, restMask, snapshot, subtractAbove, updatePart,
 } from '../src/parts/state.ts';
@@ -582,6 +582,18 @@ const LM = lineMask(img);
   const pr = await predict(sess, { points: [{ x: 10.4, y: 20.6, positive: true }, { x: 5, y: 5, positive: false }], box: { x0: 1, y0: 2, x1: 30, y1: 40 } }, { baseUrl: BASE, fetch: okServer });
   check('client predict: 座標・点の種類・箱を送る', JSON.stringify(bodySeen) === JSON.stringify({ session: 's-1', points: [[10, 21, 1], [5, 5, 0]], box: [1, 2, 30, 40] }), JSON.stringify(bodySeen));
   check('client predict: マスクと info', pr.mask.size === 3 && pr.info.engine === 'sam2.1' && pr.info.ms === 88 && pr.info.score === 0.93 && pr.info.device === 'cpu');
+  check('client predict: choices・choice を info に（旧サーバは 1 つだけ・0 番）', pr.info.choices === 1 && pr.info.choice === 0);
+  const infoSeen: Record<string, unknown> = { engine: 'sam2.1', device: 'cpu', ms: 5, score: 0.8, choices: 3, choice: 1 };
+  const choiceServer = server({
+    'POST /api/segment/predict': (_u, init) => { bodySeen = JSON.parse(String(init.body)); return new Response(new Uint8Array([1]), { headers: { 'x-assetmaker-info': JSON.stringify(infoSeen) } }); },
+  });
+  const pc = await predict(sess, { points: [{ x: 1, y: 1, positive: true }], choice: 2 }, { baseUrl: BASE, fetch: choiceServer });
+  check('client predict: choice を送る・info の choices と choice を読む', (bodySeen as { choice?: number }).choice === 2 && pc.info.choices === 3 && pc.info.choice === 1);
+  await predict(sess, { points: [{ x: 1, y: 1, positive: true }], choice: null }, { baseUrl: BASE, fetch: choiceServer });
+  check('client predict: choice が null なら送らない（サーバが自信の最大を選ぶ）', !('choice' in (bodySeen as object)));
+  infoSeen.choices = 99; infoSeen.choice = 7;
+  const pw = await predict(sess, { points: [{ x: 1, y: 1, positive: true }] }, { baseUrl: BASE, fetch: choiceServer });
+  check('client predict: 範囲外の choices・choice は「1 つだけ」に直す', pw.info.choices === 1 && pw.info.choice === 0);
   const au = await autoSegment(sess, 99, { baseUrl: BASE, fetch: okServer });
   check('client autoSegment: max は 24 に収める・count', (bodySeen as { max: number }).max === 24 && au.count === 7 && au.labels.size === 2);
   const lm = await listModels({ baseUrl: BASE, fetch: okServer });
@@ -696,8 +708,8 @@ const LM = lineMask(img);
   check('handler auto: 名前は候補 1…・先頭の候補が activeId・先頭の候補が一番奥（一番大きい）', autoS.state.parts[autoS.state.parts.length - 1].name === '候補 1' && autoS.activeId === autoS.state.parts[autoS.state.parts.length - 1].id);
   stateOf(await ask({ type: 'clear' }));
   const cb = new Uint8Array(20 * 10).fill(255);
-  const candR = stateOf(await ask({ type: 'candidates', masks: [{ x: 10, y: 20, width: 20, height: 10, data: cb.buffer as ArrayBuffer }, { x: 100, y: 100, width: 3, height: 3, data: new Uint8Array(9).fill(255).buffer as ArrayBuffer }, { x: 0, y: 0, width: 2, height: 2, data: new ArrayBuffer(1) }] }));
-  check('handler candidates: それぞれ新しいパーツ（壊れた物は捨てる）', candR.state.parts.length === 2 && candR.state.note === '候補を 2 個出しました' && candR.state.parts[1].name === '候補 1' && candR.state.parts[1].bbox?.x === 10);
+  const candR = stateOf(await ask({ type: 'candidates', masks: [{ x: 100, y: 180, width: 20, height: 10, data: cb.buffer as ArrayBuffer }, { x: 150, y: 200, width: 10, height: 10, data: new Uint8Array(100).fill(255).buffer as ArrayBuffer }, { x: 0, y: 0, width: 2, height: 2, data: new ArrayBuffer(1) }] }));
+  check('handler candidates: それぞれ新しいパーツ（壊れた物は捨てる）', candR.state.parts.length === 2 && candR.state.note === '候補を 2 個出しました' && candR.state.parts[1].name === '候補 1' && candR.state.parts[1].bbox?.x === 100);
   // overlay・cut・export
   const ovR = lastOf(await ask({ type: 'overlay', options: { mode: 'tint', opacity: 0.5 }, activeId: null }, (t) => { void t; }));
   check('handler overlay: 絵の返事（履歴に積まない）', ovR.type === 'overlay' && ovR.image !== null && ovR.image.width === 300 && ovR.image.data.byteLength === 300 * 300 * 4);
@@ -925,7 +937,7 @@ const LM = lineMask(img);
   await call({ type: 'open', image: { data: new Uint8ClampedArray(img.data).buffer, width: 300, height: 300 } });
   // 4. 全部 0 の候補は捨てる
   const zeros = { x: 10, y: 10, width: 5, height: 5, data: new ArrayBuffer(25) };
-  const ok = { x: 100, y: 100, width: 4, height: 4, data: new Uint8Array(16).fill(255).buffer };
+  const ok = { x: 100, y: 180, width: 10, height: 10, data: new Uint8Array(100).fill(255).buffer };
   const c1 = stateR(await call({ type: 'candidates', masks: [zeros, ok] }));
   check('handler candidates: 全部 0 のマスクは捨てる（note の数も合う）', c1.state.parts.length === 1 && c1.state.note === '候補を 1 個出しました', c1.state.note);
   await call({ type: 'clear' });
@@ -1231,6 +1243,58 @@ const LM = lineMask(img);
   await call({ type: 'open', image: { ...onWhite, data: onWhite.data.slice(0) } });
   const kp = await rest({ ...stripes, data: stripes.data.slice(0) }, true);
   check('被写体: keep で絵が変わったら被写体も求め直す', kp.parts[0].area === W * W, String(kp.parts[0].area));
+}
+
+// ---------------------------------------------------------------- 背景に取られた候補を落とす（Phase 8・契約 §5.2）
+{
+  // 100×100・白地・中央に半径 30 の黒い円・円の中に白い 8×8 の「レンズ」（外の白とはつながらない）
+  const bear = make(100, 100, (x, y) => {
+    if (x >= 46 && x < 54 && y >= 46 && y < 54) return [...WHITE, 255];
+    return Math.hypot(x - 49.5, y - 49.5) <= 30 ? [...BLACK, 255] : [...WHITE, 255];
+  });
+  const maskWhere = (f: (x: number, y: number) => boolean): PartMask => {
+    const data = new Uint8Array(100 * 100);
+    for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) if (f(x, y)) data[y * 100 + x] = 255;
+    return { x: 0, y: 0, width: 100, height: 100, data };
+  };
+  const isLens = (x: number, y: number) => x >= 46 && x < 54 && y >= 46 && y < 54;
+  const isDisc = (x: number, y: number) => !isLens(x, y) && Math.hypot(x - 49.5, y - 49.5) <= 30;
+  const bgPlusLens = maskWhere((x, y) => isLens(x, y) || Math.hypot(x - 49.5, y - 49.5) > 30);   // AI が背景として出した面
+  const lens = maskWhere(isLens);
+  const disc = maskWhere(isDisc);
+  const speck = rect(10, 10, 2, 2);                                          // 背景の中の 4 画素
+  const specInDisc = rect(40, 60, 2, 2);                                     // 被写体の中の 4 画素（絵全体の 0.05% = 5 画素 未満）
+  const subjOf = (im: RGBAImage): Uint8Array => { const bg = backgroundMask(im); const a = alphaOf(im); if (bg) for (let i = 0; i < a.length; i++) if (bg[i]) a[i] = 0; return a; };
+  const subj = subjOf(bear);
+  const kept = dropBackgroundCandidates([bgPlusLens, disc, lens, speck, specInDisc], subj, 100, 100);
+  check('背景に取られた候補: 背景＋レンズは落ちる（残りが元の 5% 未満）・円・レンズ単独は残る・絵全体の 0.05% 未満は落ちる',
+    kept.length === 2 && kept[0] === disc && kept[1] === lens, String(kept.length));
+  check('背景に取られた候補: 背景＋レンズの残りは 5% 未満（前提の確認）', (() => { let o = 0, r = 0; for (let i = 0; i < 10000; i++) if (bgPlusLens.data[i]) { o++; if (subj[i]) r++; } return r > 0 && r < 0.05 * o; })());
+  // 5% ちょうどの境（残り = 元の 5%）は残す・1 画素足りなければ落とす
+  const sub2 = new Uint8Array(100 * 100); for (let i = 0; i < 100; i++) sub2[i] = 255;           // 被写体 = 先頭の 1 行（100 画素）
+  const big = rect(0, 0, 100, 20);                                                              // 元の面 2000 画素・残り 100 = 5.0%
+  const big2 = rect(0, 0, 100, 21);                                                             // 元の面 2100 画素・残り 100 < 5%
+  check('背景に取られた候補: 5% ちょうどは残す・それ未満は落とす', dropBackgroundCandidates([big], sub2, 100, 100).length === 1 && dropBackgroundCandidates([big2], sub2, 100, 100).length === 0);
+  check('背景に取られた候補: 順序は保つ・空の入力・はみ出す窓でも落ちない',
+    dropBackgroundCandidates([], subj, 100, 100).length === 0 && dropBackgroundCandidates([{ x: 95, y: 95, width: 20, height: 20, data: new Uint8Array(400).fill(255) }], new Uint8Array(10000).fill(255), 100, 100).length === 1);
+
+  // 取り込み側（handler）: 番号が詰まる・全部落ちたら「出せませんでした」
+  const hnd = createPartsHandler({ encodePng });
+  let rid = 0;
+  const call = async (req: Record<string, unknown>): Promise<PartsReply[]> => { const out: PartsReply[] = []; await hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r)); return out; };
+  const st = (rs: PartsReply[]) => { const r = rs[rs.length - 1]; if (r.type !== 'state') throw new Error('state でない ' + JSON.stringify(r).slice(0, 100)); return r; };
+  const buf = (m: PartMask) => ({ x: m.x, y: m.y, width: m.width, height: m.height, data: m.data.slice().buffer as ArrayBuffer });
+  await call({ type: 'open', image: { data: new Uint8ClampedArray(bear.data).buffer, width: 100, height: 100 } });
+  const r1 = st(await call({ type: 'candidates', masks: [buf(bgPlusLens), buf(disc), buf(lens)] }));
+  check('背景に取られた候補: handler は落とした分だけ数が減り、名前は「候補 1」から詰まる',
+    r1.state.parts.length === 2 && r1.state.note === '候補を 2 個出しました' && r1.state.parts.map((p) => p.name).join() === '候補 2,候補 1' && r1.state.parts.every((p) => p.share >= 0.001), r1.state.parts.map((p) => p.name + ':' + p.share.toFixed(3)).join());
+  await call({ type: 'clear' });
+  const r0 = st(await call({ type: 'candidates', masks: [buf(bgPlusLens)] }));
+  check('背景に取られた候補: 全部落ちたら幽霊パーツを作らない', r0.state.parts.length === 0 && r0.state.note === '候補を出せませんでした', r0.state.note);
+  // 背景の無い絵（透明背景）では、小さすぎる物だけが落ちる
+  const clear = make(100, 100, (x, y) => (Math.hypot(x - 49.5, y - 49.5) <= 30 ? [...BLACK, 255] : [0, 0, 0, 0]));
+  const sC = subjOf(clear);
+  check('背景に取られた候補: 透明背景の絵では、小さすぎる物（絵全体の 0.05% 未満）だけが落ちる', (() => { const k = dropBackgroundCandidates([disc, lens, speck], sC, 100, 100); return k.length === 2 && k[0] === disc && k[1] === lens; })());
 }
 
 console.log(`\n${passes} 件成功・${failures} 件失敗`);

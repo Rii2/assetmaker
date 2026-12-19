@@ -20,7 +20,7 @@ import {
 import {
   aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, clamp, effectiveTool, exportSummary, grayFromRgba,
   hexRgb, isCandidate, isEmptyPart, loadSettings, opOf, partPngName, polyArea, progressLine, pushLassoPoint, restText, safeFileName, sameBytes,
-  saveSettings, shareText, stem, stepBrush, summaryLine, tooLarge, uniqueName, zipName,
+  saveSettings, shareText, stem, stepBrush, stepChoice, summaryLine, tooLarge, uniqueName, zipName,
   type AiState, type Op, type PartsUiSettings,
 } from './ui-model.ts';
 
@@ -43,7 +43,14 @@ export interface PartsPanel {
 type Req = PartsRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never;
 interface Waiter { res: (r: PartsReply) => void; rej: (e: Error) => void; onProgress?: (done: number, total: number, label: string) => void; epoch: number }
 interface Box { x0: number; y0: number; x1: number; y1: number }
-interface Candidate { points: { x: number; y: number; positive: boolean }[]; box: Box | null; mask: Uint8Array | null; ms: number | null; order: ('p' | 'b')[] }
+interface Candidate {
+  points: { x: number; y: number; positive: boolean }[]; box: Box | null; mask: Uint8Array | null; ms: number | null; order: ('p' | 'b')[];
+  /** 利用者が「狭く／広く」で選んだ番号。null = サーバに任せる（点・箱を足したら null に戻る）。 */
+  want: number | null;
+  /** 今出ている結果の番号と、選べる数（結果が出るまで 0 / 1）。 */
+  choice: number; choices: number;
+}
+const newCand = (): Candidate => ({ points: [], box: null, mask: null, ms: null, order: [], want: null, choice: 0, choices: 1 });
 
 const KEEP_NOTE = '絵が変わりました。パーツはそのまま使えます';
 const MOVED_NOTE = '絵の大きさが変わったので、パーツを作り直してください';
@@ -117,7 +124,13 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
           <button type="button" role="radio" aria-checked="false" data-v="subtract" data-tip="X で切り替え。Alt を押している間は引く">引く</button>
         </div>
         <div class="pt-set" data-for="ai">
-          <p class="pt-ai-line" data-r="ai-line"></p>
+          <div class="pt-ai-row">
+            <p class="pt-ai-line" data-r="ai-line"></p>
+            <span class="pt-ai-size" data-r="ai-size" hidden>
+              <button type="button" class="btn btn-ghost btn-sm" data-act="ai-narrow" data-tip="狭く ([)">狭く</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-act="ai-wide" data-tip="広く (])">広く</button>
+            </span>
+          </div>
           <div class="pt-ai-btns" data-r="ai-btns" hidden>
             <button type="button" class="btn btn-primary btn-sm" data-act="ai-accept">決める</button>
             <button type="button" class="btn btn-ghost btn-sm" data-act="ai-cancel">やめる</button>
@@ -158,7 +171,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   const el = {
     big: $('big'), body: $('body'), count: $('count'), kinds: $('kinds'), newname: $<HTMLFormElement>('newname'), newnameInput: $<HTMLInputElement>('newname-input'),
     list: $('list'), empty: $('empty'), rest: $('rest'), note: $('note'), spin: $('spin'), noteText: $('note-text'), modes: $('modes'), modelrow: $('modelrow'),
-    aiLine: $('ai-line'), aiBtns: $('ai-btns'), viewD: $<HTMLDetailsElement>('view-d'),
+    aiLine: $('ai-line'), aiSize: $('ai-size'), aiBtns: $('ai-btns'), viewD: $<HTMLDetailsElement>('view-d'),
   };
   const act = (a: string) => ptRoot.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!;
   const input = <T extends HTMLElement = HTMLInputElement>(k: string) => ptRoot.querySelector<T>(`[data-k="${k}"]`)!;
@@ -780,13 +793,15 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       if (wasBox) {
         const b: Box = { x0: clamp(Math.min(s.x, pt.x), 0, cur.width), y0: clamp(Math.min(s.y, pt.y), 0, cur.height), x1: clamp(Math.max(s.x, pt.x), 0, cur.width), y1: clamp(Math.max(s.y, pt.y), 0, cur.height) };
         if (b.x1 - b.x0 < 2 || b.y1 - b.y0 < 2) { touchMarks(); return; }
-        cand = cand ?? { points: [], box: null, mask: null, ms: null, order: [] };
+        cand = cand ?? newCand();
+        cand.want = null;
         cand.box = b;
         cand.order = cand.order.filter((k) => k !== 'b');
         cand.order.push('b');
       } else {
         if (Math.hypot(ev.clientX - s.cx, ev.clientY - s.cy) > CLICK_SLOP || !inImage(pt)) { touchMarks(); return; }
-        cand = cand ?? { points: [], box: null, mask: null, ms: null, order: [] };
+        cand = cand ?? newCand();
+        cand.want = null;
         cand.points.push({ x: Math.floor(pt.x), y: Math.floor(pt.y), positive: op_() !== 'subtract' });
         cand.order.push('p');
       }
@@ -835,6 +850,23 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     else if (has) el.aiLine.textContent = candidateText(cand!.points.length, cand!.box !== null, cand!.ms);
     else el.aiLine.textContent = 'クリックで選ぶ。ドラッグで箱で囲む';
     el.aiBtns.hidden = !(has && cand!.mask);
+    const many = !preparing && has && !!cand!.mask && cand!.choices > 1;
+    el.aiSize.hidden = !many;
+    if (many) {
+      const now = cand!.want ?? cand!.choice;
+      act('ai-narrow').disabled = stepChoice(now, cand!.choices, -1) === null;
+      act('ai-wide').disabled = stepChoice(now, cand!.choices, 1) === null;
+    }
+  }
+  /** 「狭く」「広く」: 同じ点・箱で、面積が 1 つ小さい／大きい候補へ。端では何もしない。 */
+  function stepSize(dir: 1 | -1): void {
+    const c = cand;
+    if (!c?.mask || c.choices <= 1) return;
+    const next = stepChoice(c.want ?? c.choice, c.choices, dir);
+    if (next === null) return;
+    c.want = next;
+    renderAi();
+    void predictNow();
   }
   function showCandOverlay(): void {
     if (!cur || !cand?.mask) { stage.setOverlay('parts-ai', null); return; }
@@ -882,7 +914,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     predCtl?.abort();
     const ctl = new AbortController();
     predCtl = ctl;
-    const prompt = { points: cand.points.map((p) => ({ ...p })), box: cand.box ? { ...cand.box } : undefined };
+    const prompt = { points: cand.points.map((p) => ({ ...p })), box: cand.box ? { ...cand.box } : undefined, choice: cand.want };
     const my0 = epoch;
     await track((async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -895,6 +927,9 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
           if (my !== predSeq || my0 !== epoch || !cand) return;
           cand.mask = gray;
           cand.ms = r.info.ms;
+          cand.choice = r.info.choice;
+          cand.choices = r.info.choices;
+          if (cand.want !== null) cand.want = r.info.choice;
           let any = false;
           for (let i = 0; i < gray.length; i++) if (gray[i] >= 128) { any = true; break; }
           if (!any) { cand.mask = null; setNote('選べる所がありませんでした'); stage.setOverlay('parts-ai', null); } else { setNote(''); showCandOverlay(); }
@@ -920,6 +955,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     if (!c) return;
     const last = c.order.pop() ?? (c.points.length ? 'p' : 'b');
     if (last === 'p') c.points.pop(); else c.box = null;
+    c.want = null;
     if (c.points.length === 0 && !c.box) dropCandidate();
     else void predictNow();
     touchMarks();
@@ -1296,6 +1332,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         case 'models': models.open(b); break;
         case 'ai-accept': void acceptCandidate(); break;
         case 'ai-cancel': dropCandidate(); break;
+        case 'ai-narrow': stepSize(-1); break;
+        case 'ai-wide': stepSize(1); break;
         case 'export': openExport(); break;
         case 'to-layers': confirmDlg.showModal(); (confirmDlg.querySelector('[data-r="c-yes"]') as HTMLElement).focus(); break;
         default: break;
@@ -1348,6 +1386,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     if (mod && !e.altKey && (k === 'y' || k === 'Y')) { e.preventDefault(); void redo(); return; }
     if (mod || e.altKey) return;
     if (k === 'x' || k === 'X') { e.preventDefault(); op = op === 'add' ? 'subtract' : 'add'; renderOp(); touchMarks(); return; }
+    if ((k === '[' || k === ']') && tool_() === 'ai' && cand?.mask) { e.preventDefault(); stepSize(k === ']' ? 1 : -1); return; }
     if ((k === '[' || k === ']') && tool_() === 'brush') { e.preventDefault(); S.brush.size = stepBrush(S.brush.size, k === ']' ? 1 : -1); persist(); renderSettings(); brush.redraw(); return; }
     if (k === 'Enter' && cand?.mask && !interactive(e.target)) { e.preventDefault(); void acceptCandidate(); return; }
     if (k === 'Escape') {

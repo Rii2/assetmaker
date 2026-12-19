@@ -349,9 +349,18 @@ class SegmentRunner:
         顔の点が入らなかった。1 番目が 0.81〜0.86 で頭全体。点が複数・箱でも自信の最大を採るのが一番外れなかった。"""
         return int(np.argmax(iou))
 
+    @staticmethod
+    def area_order(logits: np.ndarray) -> list[int]:
+        """候補の番号を、面積（ロジット > 0 の画素数）の小さい順に並べた物。同じ面積は元の並びのまま。"""
+        areas = (logits > 0).reshape(logits.shape[0], -1).sum(axis=1)
+        return [int(i) for i in np.argsort(areas, kind="stable")]
+
     def predict(self, session_id: str, points: list[tuple[float, float, int]],
-                box: tuple[float, float, float, float] | None, png: bool = False) -> tuple[Image.Image | bytes, dict]:
-        """元画像と同じ大きさの 'L'（255 = 選んだ所）と info。png=True なら PNG のバイト列（保存まで同じ 1 本の中で行う）。"""
+                box: tuple[float, float, float, float] | None, png: bool = False,
+                choice: int | None = None) -> tuple[Image.Image | bytes, dict]:
+        """元画像と同じ大きさの 'L'（255 = 選んだ所）と info。png=True なら PNG のバイト列（保存まで同じ 1 本の中で行う）。
+        候補は面積の小さい順に 0..choices-1 と番号を振る。choice が None なら自信が最大の候補を採り、その番号を info["choice"] に返す。
+        choice が範囲の外なら 422。"""
         t0 = time.monotonic()
         self.require()
         e = self.get_entry(session_id)
@@ -359,7 +368,15 @@ class SegmentRunner:
             raise bad_params("点か箱が必要です")
         with self._predict_gate:
             logits, iou = self._decode(e, points, box)
-            i = self.choose(len(points), box is not None, iou)
+            order = self.area_order(logits)
+            if choice is None:
+                i = self.choose(len(points), box is not None, iou)
+                rank = order.index(i)
+            elif 0 <= choice < len(order):
+                rank = choice
+                i = order[rank]
+            else:
+                raise ApiError(422, "bad_params", f"choice は 0〜{len(order) - 1} の整数です")
             mask = self._to_mask(logits[i], e)
             if png:
                 import io
@@ -368,7 +385,7 @@ class SegmentRunner:
                 mask = buf.getvalue()
                 del buf
         info = {"engine": SEGMENT_ENGINE, "device": "cpu", "ms": int(round((time.monotonic() - t0) * 1000)),
-                "score": round(float(iou[i]), 4)}
+                "score": round(float(iou[i]), 4), "choices": len(order), "choice": rank}
         return mask, info
 
     @staticmethod
