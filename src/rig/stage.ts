@@ -119,7 +119,9 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   let solved: SolvedPose | null = null;
   let poseDirty = true;
   let drawDirty = true;
-  let scrubbing = false;
+  let pointerScrub = false;
+  let scrubUntil = 0;
+  const isScrubbing = (): boolean => pointerScrub || performance.now() < scrubUntil;
   let spaceHeld = false;
   let spaceUsed = false;
   let hoverJoint: string | null = null;
@@ -231,7 +233,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const max = dur > 0 ? String(dur) : '1';
     if (range.max !== max) range.max = max;
     const val = String(dur > 0 ? Math.min(clock.t, dur) : 0);
-    if (!scrubbing && range.value !== val) range.value = val;
+    if (!isScrubbing() && range.value !== val) range.value = val;
   }
 
   function syncUi(): void {
@@ -322,7 +324,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     lastNow = now;
     const c = store.character;
     const v = store.view;
-    if (c && !frozen() && v.playing && !scrubbing) {
+    if (c && !frozen() && v.playing && !isScrubbing()) {
       const anim = curAnim();
       const step = dt * v.speed;
       const before = clock;
@@ -481,11 +483,12 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   bPlay.addEventListener('click', () => { if (!frozen()) store.setView({ playing: !store.view.playing }); });
   bBones.addEventListener('click', () => store.setView({ showBones: !store.view.showBones }));
   speed.addEventListener('change', () => store.setView({ speed: Number(speed.value) }));
-  range.addEventListener('pointerdown', () => { scrubbing = true; });
-  const endScrub = (): void => { scrubbing = false; };
+  range.addEventListener('pointerdown', () => { pointerScrub = true; });
+  const endScrub = (): void => { pointerScrub = false; };
   range.addEventListener('pointerup', endScrub);
   range.addEventListener('pointercancel', endScrub);
   range.addEventListener('blur', endScrub);
+  window.addEventListener('pointerup', endScrub);
   range.addEventListener('input', () => {
     if (frozen()) return;
     const a = curAnim();
@@ -493,13 +496,11 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (!(dur > 0)) return;
     const t = Math.min(dur, Math.max(0, Number(range.value)));
     clock = { t, hold: 0 };
-    scrubbing = true;
+    scrubUntil = performance.now() + 300; // つまみを動かしている間と、離してから 0.3 秒は進めない
     poseDirty = true; drawDirty = true;
     syncTime();
     kick();
   });
-  range.addEventListener('keydown', () => { scrubbing = true; });
-  range.addEventListener('keyup', () => { scrubbing = false; });
 
   // ---- 空のとき・ドロップ ---------------------------------------------------------------------
   bSample.addEventListener('click', () => { void actions.loadSample(); });
@@ -668,6 +669,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       document.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onDpr);
+      window.removeEventListener('pointerup', endScrub);
       cache.clear();
       wrap.remove();
     },

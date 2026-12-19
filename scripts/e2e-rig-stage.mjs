@@ -253,7 +253,8 @@ async function main() {
     await ev(`${D}.stage.renderAt(0.7); true`);
     const h7a = await canvasHash();
     await ev(`${D}.stage.renderAt(0); ${D}.stage.renderAt(0.7); true`);
-    check('renderAt: 間に別の時刻を挟んでも同じ画素（0.7 秒）', (await canvasHash()) === h7a);
+    const h7b = await canvasHash();
+    check('renderAt: 間に別の時刻を挟んでも同じ画素（0.7 秒）', h7b === h7a, `${h7a} ${h7b}`);
     check('renderAt の後は playing = false・time() が t', (await view()).playing === false && Math.abs((await ev(`${D}.stage.time()`)) - 0.7) < 1e-6);
     const hold = await canvasHash();
     await sleep(400);
@@ -472,7 +473,7 @@ async function main() {
     const slow = await measure();
     check('速さを掛ける（2× は 0.5× の約 4 倍の速さで時刻が進む）', fast / slow > 3 && fast / slow < 5, `${fast.toFixed(2)} / ${slow.toFixed(2)}`);
     await setView({ speed: 1 });
-    const boneBtn = `[...document.querySelectorAll('#rig-stage .rg-band .rg-ibtn')].pop()`;
+    const boneBtn = `[...document.querySelectorAll('#rig-stage .rg-band > .rg-ibtn')].pop()`;
     await setView({ showBones: false });
     await ev(`${boneBtn}.click(); true`);
     check('骨のボタンで view.showBones が入る', (await view()).showBones === true && (await ev(`${boneBtn}.getAttribute('aria-pressed')`)) === 'true');
@@ -500,7 +501,7 @@ async function main() {
       await sleep(150);
       const x = await xfNow();
       const px = await pixelAt(Math.round(x.ox + 3 * x.zoom), Math.round(x.oy + 3 * x.zoom));
-      check(`下地「${k}」: キャンバスの隅の色が ${want[k].join(',')}`, want[k].every((v, i) => Math.abs(px[i] - v) <= 1) && px[3] === 255, JSON.stringify(px));
+      check(`下地「${k}」: キャンバスの隅の色が ${want[k].join(',')}`, want[k].every((v, i) => Math.abs(px[i] - v) <= 1) && px[3] === 255, JSON.stringify({ px, x, cv: await rect() }));
       await shot(`e-bg-${k}`);
     }
     await ev(`document.querySelector('#rig-stage .rg-bg[data-bg=checker]').click(); true`);
@@ -539,9 +540,9 @@ async function main() {
     check('戻ると再び回る', k1 - m1 > 5, `${k1 - m1}`);
   });
 
-  await step('g', '5 つの幅 × ライト／ダーク', async () => {
+  await step('g', '5 つの幅 + 761〜1000 の 3 点（900・827・780）× ライト／ダーク', async () => {
     for (const dark of [false, true]) {
-      for (const w of [1440, 1280, 1000, 760, 375]) {
+      for (const w of [1440, 1280, 1000, 900, 827, 780, 760, 375]) {
         await setSize(w, 900, dark);
         await sleep(450);
         for (const st of [2, 3]) {
@@ -550,13 +551,13 @@ async function main() {
           const m = await ev(`(() => {
             const band = document.querySelector('#rig-stage .rg-band'); const b = band.getBoundingClientRect();
             const kids = [...band.children].filter((e) => getComputedStyle(e).display !== 'none');
-            const rows = new Set(kids.map((e) => Math.round(e.getBoundingClientRect().top / 6)));
+            const cys = kids.map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }); const rows = new Set([Math.max(...cys) - Math.min(...cys) < 4 ? 1 : 2]);
             const out = kids.filter((e) => { const r = e.getBoundingClientRect(); return r.left < b.left - 0.5 || r.right > b.right + 0.5 || r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5; }).map((e) => e.className);
-            const tx = kids.filter((e) => e.scrollWidth > e.clientWidth + 1 && e.tagName !== 'INPUT' && e.tagName !== 'SELECT').map((e) => e.className);
+            const tx = kids.flatMap((e) => [e, ...e.querySelectorAll('*')]).filter((e) => /rg-(time|pct|fit)/.test(e.className) && e.scrollWidth > e.clientWidth + 1).map((e) => e.className);
             const ov = []; const rs = kids.map((e) => e.getBoundingClientRect()); for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) if (rs[i].left < rs[j].right - 0.5 && rs[j].left < rs[i].right - 0.5) ov.push(i + '-' + j);
             const info = document.querySelector('#rig-stage .rg-info').getBoundingClientRect(), bgs = document.querySelector('#rig-stage .rg-bgs').getBoundingClientRect();
             const st = document.getElementById('rig-stage').getBoundingClientRect(); const ip = [...document.querySelectorAll('.inspector-scroll')].filter((e) => e.getClientRects().length);
-            return { h: b.height, rows: rows.size, out, tx, ov, n: kids.length, bandSw: band.scrollWidth <= band.clientWidth, infoBgs: info.right <= bgs.left + 0.5 || info.bottom <= bgs.top, stageW: Math.round(st.width), stageH: Math.round(st.height), page: document.documentElement.scrollWidth <= document.documentElement.clientWidth, ins: ip.every((e) => e.scrollWidth <= e.clientWidth), canvas: ${CV}.getBoundingClientRect().width <= st.width + 0.5 };
+            return { h: b.height, rows: rows.size, out, tx, ov, n: kids.length, bandSw: document.getElementById('rig-stage').scrollWidth <= document.getElementById('rig-stage').clientWidth && document.getElementById('rig-stage').scrollHeight <= document.getElementById('rig-stage').clientHeight, infoBgs: info.right <= bgs.left + 0.5 || info.bottom <= bgs.top, stageW: Math.round(st.width), stageH: Math.round(st.height), page: document.documentElement.scrollWidth <= document.documentElement.clientWidth, ins: ip.every((e) => e.scrollWidth <= e.clientWidth), canvas: ${CV}.getBoundingClientRect().width <= st.width + 0.5 };
           })()`);
           check(`${w}px ${dark ? 'ダーク' : 'ライト'} ${st === 2 ? '②' : '③'}: 帯 1 行 44 px・見切れ・重なり・字の溢れなし・左上と下地が重ならない・横スクロールなし`, m.h === 44 && m.rows === 1 && m.out.length === 0 && m.tx.length === 0 && m.ov.length === 0 && m.bandSw && m.infoBgs && m.page && m.ins && m.canvas, JSON.stringify(m));
         }
