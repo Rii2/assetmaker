@@ -39,6 +39,7 @@
       <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4" /></symbol>
       <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
       <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></symbol>
+      <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z" /></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h8" /></symbol>
       <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6l-7-3Z" /><path d="m9 12 2 2 4-4" /></symbol>
       <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></symbol>
@@ -201,9 +202,14 @@
       <aside class="inspector" aria-label="設定">
         <div class="inspector-head">
           <h2 id="ws-title">ベクター</h2>
-          <button class="btn btn-ghost btn-sm" id="btn-reset" data-tip="初期値に戻す">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>リセット
-          </button>
+          <div class="inspector-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-presets" aria-haspopup="true" aria-expanded="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-bookmark" /></svg>プリセット
+            </button>
+            <button class="btn btn-ghost btn-sm" id="btn-reset" data-tip="初期値に戻す">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>リセット
+            </button>
+          </div>
         </div>
         <div class="inspector-scroll">
           <section class="ws-panel" data-ws-panel="import" role="tabpanel" aria-labelledby="tab-import">
