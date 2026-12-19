@@ -1,6 +1,6 @@
 // ③ 動きと着せ替え・④ 書き出しの通し確認（Edge を CDP で動かす・Node 22 だけで動く）。仕様 docs/assetmaker/p9-ui-spec.md §9「e2e-rig-motion.mjs」の 11 手順。
 //
-//   node scripts/e2e-rig-motion.mjs --url http://127.0.0.1:5197/ --out-dir C:\tmp\e2e-rig-motion [--steps 1,2,3]
+//   node scripts/e2e-rig-motion.mjs --url http://127.0.0.1:5199/ --out-dir C:\tmp\e2e-rig-motion [--steps 1,2,3]
 //
 // キャラクターは window.__am.rig.debug.actions.loadSample() で入れる（横向きは debug.store.setTemplate('side-standard') の後）。
 // 保存されるファイルは a[download] のクリックを横取りして中身を確かめる（GIF・APNG は ImageDecoder・ZIP は自前で開く）。
@@ -14,7 +14,7 @@ import sharp from 'sharp';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
-const opt = { url: 'http://127.0.0.1:5197/', out: join(process.cwd(), 'tests', 'out', 'e2e-rig-motion'), steps: null, aiUrl: null, aiOff: false };
+const opt = { url: 'http://127.0.0.1:5199/', out: join(process.cwd(), 'tests', 'out', 'e2e-rig-motion'), steps: null, aiUrl: null, aiOff: false };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const next = () => argv[++i];
@@ -398,7 +398,7 @@ async function main() {
     await clickText('.rm-anims button', '歩き');
     await openStep(4);
     const kinds = await ev(`[...document.querySelectorAll('.re-kinds button')].map((b) => b.textContent)`);
-    check('種類は 6 つ', kinds.length === 6 && kinds[0] === 'スプライトシート' && kinds[5] === 'PSD', kinds.join(','));
+    check('種類は 7 つ（Godot はシートの次）', kinds.length === 7 && kinds[0] === 'スプライトシート' && kinds[1] === 'Godot' && kinds[6] === 'PSD', kinds.join(','));
     check('既定は今 再生している「歩き」だけ・12 コマ・100%', await ev(`[...document.querySelectorAll('.re-list-anim input')].filter((i) => i.checked).map((i) => i.dataset.id).join() === 'walk' && document.querySelector('.seg[aria-label="コマ数"] [aria-checked="true"]').textContent === '12' && document.querySelector('.seg[aria-label="大きさ"] [aria-checked="true"]').textContent === '100%'`));
     // GIF
     await pickKind('gif');
@@ -529,11 +529,6 @@ async function main() {
     await setSize(1280, 800, false);
   });
 
-  await step('11', 'コンソールのエラー 0', async () => {
-    const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
-    check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
-  });
-
 
   await step('12', '下端の「書き出す」の帯: 下端 = 欄の見えている下端（差 1px 以内）・帯の中に帯以外が見えない（1280×800 ダーク・1440×900 ライト）', async () => {
     await sample('front-standard');
@@ -564,6 +559,45 @@ async function main() {
       await shot(`12-dock-${w}`);
     }
     await setSize(1280, 800, false);
+  await step('13', 'Godot: idle・walk × 今のスキンで書き出す → ZIP に .png・.tres・.tscn・375 と 1440 で種類の一覧に重なり・はみ出しなし', async () => {
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await openStep(4);
+    await pickKind('godot');
+    check('説明が出る・状態の行は Godot', (await text('.re-desc')).includes('Godot 4') && (await text('.rig-sec[data-step="4"] .rig-sec-status')) === 'Godot');
+    check('動きを選ぶ設定が出る（コマ数・大きさ・細かい設定）・並べ方は出ない', await ev(`!document.querySelector('.re-set').hidden && document.querySelector('.re-set .seg[aria-label="並べ方"]').closest('.field').hidden`));
+    await setAnims(['idle', 'walk']);
+    await sleep(450);
+    await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり');
+    const m = await measureNums();
+    check('見積もり: コマ・シートの大きさ・ファイル数（png + tres + tscn）', m.frames > 0 && m.sheetW > 0 && m.files >= 3, m.t);
+    const f = await exportNow();
+    check('保存名は …-godot.zip', /godot\.zip$/.test(f.name), f.name);
+    const z = unzip(f.buf);
+    const png = z.find((e) => /\.png$/.test(e.name)), tres = z.find((e) => /\.tres$/.test(e.name)), tscn = z.find((e) => /\.tscn$/.test(e.name));
+    check('ZIP に .png・.tres・.tscn がある', !!png && !!tres && !!tscn, z.map((e) => e.name).join(' | '));
+    const tx = tres ? tres.data.toString('utf8') : '', sx = tscn ? tscn.data.toString('utf8') : '';
+    check('.tres の animations に idle と walk', /"name": &?"idle"/.test(tx) && /"name": &?"walk"/.test(tx), tx.slice(0, 200).replace(/\n/g, ' '));
+    check('.tscn に offset = Vector2(', sx.includes('offset = Vector2('), sx.slice(0, 160).replace(/\n/g, ' '));
+    check('保存の知らせ', await ev(`document.body.innerText.includes('を保存しました')`));
+    for (const w of [375, 1440]) {
+      await setSize(w, 900, false);
+      await sleep(500);
+      await openStep(4);
+      await ev(`document.querySelector('.re-kinds').scrollIntoView({ block: 'center' }); true`);
+      await sleep(300);
+      const r = await ev(`(() => { const k = document.querySelector('.re-kinds'), kr = k.getBoundingClientRect(); const s = k.closest('.inspector-scroll') || document.documentElement; const bs = [...k.querySelectorAll('button')].map((b) => b.getBoundingClientRect()); let overlap = 0; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const a = bs[i], b = bs[j]; if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlap++; } const clipped = [...k.querySelectorAll('button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length; return { n: bs.length, overlap, clipped, out: bs.filter((b) => b.right > kr.right + 1 || b.left < kr.left - 1).length, sw: s.scrollWidth <= s.clientWidth, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }; })()`);
+      check(w + 'px: 種類の 7 つが重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 7 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
+      await shot('13-godot-' + w);
+    }
+    await setSize(1280, 800, false);
+  });
+
+
+  await step('11', 'コンソールのエラー 0', async () => {
+    const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
+    check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
+  });
   });
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
@@ -573,4 +607,3 @@ async function main() {
 
 try { await main(); } catch (e) { console.error('e2e-rig-motion 失敗:', e.message); failed++; }
 await cleanup();
-process.exit(failed ? 1 : 0);

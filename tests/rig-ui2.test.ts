@@ -116,9 +116,22 @@ check('syncAnimIds: 一覧の順・無い物は落とす', eq(syncAnimIds(['run'
   check('理由: キャラクター・PSD はアニメーションが 0 でも書き出せる', exportReason(ui({ kind: 'package' }), job0, 0, null) === null && exportReason(ui({ kind: 'psd' }), job0, 0, null) === null);
 }
 
+// ---- Godot ----
+{
+  const u = ui({ kind: 'godot', animIds: ['idle', 'walk'], fps: 24, scale: 2, padding: 4, flipX: true, bgMode: 'color', bgColor: '#102030', skinMode: 'all' });
+  const j = buildJob(u, skinIds, AUTO_DEFAULT, front);
+  check('Godot: 動き・スキンを選べる（シートと同じ job）', j.kind === 'godot' && eq(j.animIds, ['idle', 'walk']) && eq(j.skinIds, skinIds));
+  check('Godot: fps・大きさ・余白・背景・反転・シートの上限が job に載る', j.fps === 24 && j.scale === 2 && j.padding === 4 && j.flipX && eq(j.background, [16, 32, 48]) && j.maxSheet === RIG_EXPORT_DEFAULT.maxSheet);
+  check('Godot: 動き 0 個は書き出せない・大きすぎも止める', exportReason(ui({ kind: 'godot' }), buildJob(ui({ kind: 'godot' }), skinIds, AUTO_DEFAULT, front), 2, null) === 'アニメーションを 1 つ選びます' && exportReason(u, j, 2, { ...m1, tooBig: true }) === TOO_BIG_TEXT);
+  const mg: RigExportMeasure = { frames: 24, cellW: 212, cellH: 340, sheets: [{ name: 'a.png', w: 1272, h: 1360 }], files: 3, tooBig: false };
+  check('Godot: 見積もりは他の種類と同じ形（シート 1 枚・3 ファイル）', measureText(mg) === '24 コマ・1 コマ 212 × 340 px・シート 1,272 × 1,360 px・3 ファイル');
+  check('Godot: 複数枚なら「シート N 枚」', measureText({ ...mg, sheets: [{ name: 'a', w: 4096, h: 4096 }, { name: 'b', w: 2048, h: 4096 }], files: 4 }).includes('シート 2 枚（最大 4,096 × 4,096 px）'));
+}
+
 // ---- 種類・ファイル ----
-check('種類は 6 つ・説明は仕様のとおり', KIND_META.length === 6 && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[2].desc === '256 色・確認や SNS 用' && KIND_META[5].desc === '素体の名前のレイヤーで書き出す');
-check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
+check('種類は 7 つ（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 7 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[3].desc === '256 色・確認や SNS 用' && KIND_META[6].desc === '素体の名前のレイヤーで書き出す');
+check('Godot: 説明は 1 行・状態の行は「Godot」', KIND_META[1].desc.length <= 40 && KIND_META[1].status === 'Godot');
+check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
 check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop');
 check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
 
