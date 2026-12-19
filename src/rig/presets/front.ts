@@ -182,7 +182,7 @@ function down(): RigAnimation {
   // 進み: 0 → .2 ひざが落ちる → .75 横へ倒れる → 1 横たわって止まる
   const T = (pts: Pt[]) => (b: string, p: 'rot' | 'tx' | 'ty' | 'sx' | 'sy') => once(b, p, d, pts, { hold: true });
   const hipRot = T([[0, 0], [0.22, 3, 'out'], [0.78, 88, 'in'], [1, 88, 'out']]);
-  const hipTy = T([[0, 0], [0.22, 0.28, 'out'], [0.78, 1.12, 'in'], [1, 1.12]]);
+  const hipTy = T([[0, 0], [0.22, 0.28, 'out'], [0.78, 0.3, 'in'], [1, 0.3]]);
   const hipTx = T([[0, 0], [0.22, 0.02], [0.78, -0.42, 'in'], [1, -0.42]]);
   const tracks: BoneTrack[] = [
     hipRot('hip', 'rot'), hipTy('hip', 'ty'), hipTx('hip', 'tx'),
@@ -194,7 +194,7 @@ function down(): RigAnimation {
     once('chest', 'rot', d, [[0, 0], [0.22, -6, 'out'], [0.78, -2], [1, -2]], { hold: true }),
     once('head', 'rot', d, [[0, 0], [0.22, -12, 'out'], [0.78, 8], [1, 8]], { hold: true }),
     once('armUpperL', 'rot', d, [[0, 0], [0.22, 30, 'out'], [0.78, 14], [1, 14]], { hold: true }),
-    once('armUpperR', 'rot', d, [[0, 0], [0.22, -30, 'out'], [0.78, -26], [1, -26]], { hold: true }),
+    once('armUpperR', 'rot', d, [[0, 0], [0.22, -30, 'out'], [0.78, 4], [1, 4]], { hold: true }),
     once('armLowerL', 'rot', d, [[0, 0], [0.22, -10], [0.78, -6], [1, -6]], { hold: true }),
     once('armLowerR', 'rot', d, [[0, 0], [0.22, 10], [0.78, 6], [1, 6]], { hold: true }),
   ];

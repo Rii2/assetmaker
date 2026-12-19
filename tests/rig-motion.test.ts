@@ -8,7 +8,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { frameCount, frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { bakeFrames } from '../src/rig/auto.ts';
-import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
+import { alphaBounds, itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { AUTO_DEFAULT, HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
@@ -245,6 +245,21 @@ check(`3 テンプレート × 全プリセット（${framesChecked} コマ）: 
 check('絵がキャンバスの上下左右へ大きくはみ出さない（大きさ 1.6 倍以内・中心から ±0.5 倍以内）', farFrames.length === 0, farFrames.slice(0, 4).join(' | '));
 check('関節の離れ: ひじ・ひざ・手首・足首が全コマで 0.5px 以内', jointGaps.length === 0, jointGaps.slice(0, 4).join(', '));
 check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長さの 6%・ジャンプと倒れるを除く）', groundBad.length === 0, groundBad.slice(0, 4).join(', '));
+{
+  // 倒れる: 終わりの姿勢でどの絵も足もとの線より下へ（腰 → 首の長さの 6% を超えて）出ない（絵の画素で測る）
+  const dn = byId('down');
+  const bad: string[] = [];
+  for (const t of BUILTIN_TEMPLATES.slice(0, 2)) {
+    const c = mannequins.get(t.id)!;
+    const u = t.joints.hip.y - t.joints.neck.y;
+    const last = sampleAnimation(dn, dn.duration);
+    for (const it of solve(c, t, last).items) {
+      const ab = alphaBounds(renderFrame([it], { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
+      if (ab && ab.y + ab.h - 400 > t.joints.root.y + 0.06 * u) bad.push(`${t.id}/${it.slot} ${(ab.y + ab.h - 400 - t.joints.root.y).toFixed(1)}px`);
+    }
+  }
+  check('倒れる: 終わりの姿勢でどの絵も足もとの線より下（腰首の 6%）を超えない（標準・SD）', bad.length === 0, bad.slice(0, 4).join(', '));
+}
 check('どの動きも 24・30 コマ/秒で作れて空でない', PRESET_ANIMATIONS.every((a) => [24, 30].every((fps) => {
   const t = a.views.includes('front') ? FS : SS;
   const fr = bakeFrames(mannequins.get(t.id)!, t, a, fps, AUTO_DEFAULT);

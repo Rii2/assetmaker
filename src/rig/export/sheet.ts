@@ -32,12 +32,16 @@ export function packSheet(frames: readonly RGBAImage[], cellW: number, cellH: nu
 
 export interface SheetTag { name: string; from: number; to: number; loop: boolean }
 
-/** シートの JSON（Aseprite 形式の frames 配列 + meta）。from / to は 0 始まりで両端を含む。 */
+/** シートの JSON（Aseprite 形式の frames 配列 + meta）。meta.scale は Aseprite と同じ意味で常に "1"（書き出しの倍率は meta.assetmaker.scale）。from / to は 0 始まりで両端を含む。 */
 export function sheetJson(o: {
   image: string; w: number; h: number; cellW: number; cellH: number; cols: number; count: number; fps: number;
   tags: SheetTag[]; names: string[]; origin: Vec2; character: string; skin: string | null; scale: number;
 }): string {
-  const duration = Math.round(1000 / o.fps);
+  // 1 コマの時間（ミリ秒・整数）。丸めた誤差を次のコマへ送る（アニメーションごとに 0 から数える）
+  const local = new Array<number>(o.count);
+  for (let i = 0; i < o.count; i++) local[i] = i;
+  for (const t of o.tags) for (let i = Math.max(0, t.from); i <= t.to && i < o.count; i++) local[i] = i - t.from;
+  const per = 1000 / o.fps;
   const frames = [];
   for (let i = 0; i < o.count; i++) {
     frames.push({
@@ -47,7 +51,7 @@ export function sheetJson(o: {
       trimmed: false,
       spriteSourceSize: { x: 0, y: 0, w: o.cellW, h: o.cellH },
       sourceSize: { w: o.cellW, h: o.cellH },
-      duration,
+      duration: Math.floor((local[i] + 1) * per + 1e-9) - Math.floor(local[i] * per + 1e-9),
     });
   }
   const loops: Record<string, boolean> = {};
@@ -59,9 +63,9 @@ export function sheetJson(o: {
       image: o.image,
       format: 'RGBA8888',
       size: { w: o.w, h: o.h },
-      scale: o.scale,
+      scale: '1',
       frameTags: o.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: 'forward' })),
-      assetmaker: { fps: o.fps, cell: { w: o.cellW, h: o.cellH }, origin: { x: o.origin.x, y: o.origin.y }, loops, character: o.character, skin: o.skin },
+      assetmaker: { fps: o.fps, cell: { w: o.cellW, h: o.cellH }, origin: { x: o.origin.x, y: o.origin.y }, loops, character: o.character, skin: o.skin, scale: o.scale },
     },
   }, null, 2);
 }

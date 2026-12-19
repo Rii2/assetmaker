@@ -7,7 +7,7 @@ import type {
 } from '../types.ts';
 import { assembleApng } from './apng.ts';
 import { encodeGif } from './gif.ts';
-import { layoutSheet, packSheet, sheetJson } from './sheet.ts';
+import { layoutSheet, sheetJson } from './sheet.ts';
 import type { SheetTag } from './sheet.ts';
 
 /** 本物は ENGINE と IMPORT の関数。試験では偽物を渡す。 */
@@ -37,7 +37,7 @@ function assertKind(job: RigExportJob): void {
 function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], e: ExportEngine, signal?: AbortSignal): Plan {
   assertKind(job);
   const chosen: RigAnimation[] = [];
-  for (const id of job.animIds) {
+  for (const id of Array.from(new Set(job.animIds))) {
     const a = anims.find((x) => x.id === id);
     if (!a) throw new RigError('empty', `アニメーション「${id}」が見つかりません`);
     chosen.push(a);
@@ -67,7 +67,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
   const pad = Math.max(0, Math.round(job.padding));
   return {
     groups, region, frames, skins: skinSets.map((s) => s.name),
-    cellW: region ? Math.ceil(region.w * job.scale) + pad * 2 : 0, cellH: region ? Math.ceil(region.h * job.scale) + pad * 2 : 0,
+    cellW: region ? Math.max(1, Math.round(region.w * job.scale)) + pad * 2 : 0, cellH: region ? Math.max(1, Math.round(region.h * job.scale)) + pad * 2 : 0,
   };
 }
 
@@ -105,17 +105,18 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
   return { frames: p.frames, cellW: p.cellW, cellH: p.cellH, sheets, files, tooBig };
 }
 
-/** 描かずに見積もる（itemsBounds の和だけ。詰める前なので実際より少し大きいことがある）。 */
+/** 描かずに見積もる（itemsBounds の和 + 余白。runExport の結果と大きさ・ファイル数が一致する）。 */
 export function measureExport(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], e: ExportEngine): RigExportMeasure {
   return measureOf(job, plan(job, c, t, anims, e), c);
 }
 
-/** 切り出して余白を足す。fill = null なら透明。 */
-function cropPad(img: RGBAImage, bx: number, by: number, bw: number, bh: number, pad: number, fill: [number, number, number] | null): RGBAImage {
-  const w = bw + pad * 2, h = bh + pad * 2;
+/** 余白を足す（背景色があるときは余白もその色）。 */
+function padCell(img: RGBAImage, pad: number, fill: [number, number, number] | null): RGBAImage {
+  if (pad === 0) return img;
+  const w = img.width + pad * 2, h = img.height + pad * 2;
   const data = new Uint8ClampedArray(w * h * 4);
   if (fill) for (let i = 0; i < data.length; i += 4) { data[i] = fill[0]; data[i + 1] = fill[1]; data[i + 2] = fill[2]; data[i + 3] = 255; }
-  for (let y = 0; y < bh; y++) data.set(img.data.subarray(((by + y) * img.width + bx) * 4, ((by + y) * img.width + bx + bw) * 4), ((y + pad) * w + pad) * 4);
+  for (let y = 0; y < img.height; y++) data.set(img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4), ((y + pad) * w + pad) * 4);
   return { data, width: w, height: h };
 }
 
@@ -130,44 +131,24 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
   const region = p.region;
   const pad = Math.max(0, Math.round(job.padding));
   const bg = job.background;
-
-  // 1) 全コマを描く。
-  const rendered: RGBAImage[][] = [];
-  let done = 0;
-  for (const g of p.groups) {
-    const list: RGBAImage[] = [];
-    for (const s of g.solved) {
-      if (signal?.aborted) throw cancelled();
-      list.push(e.render(s.items, region, { scale: job.scale, flipX: job.flipX, background: bg }));
-      hooks?.onProgress?.(++done, p.frames, g.skinName ? `${g.skinName} / ${g.anim.name}` : g.anim.name);
-      await tick();
-    }
-    rendered.push(list);
-  }
-  if (signal?.aborted) throw cancelled();
-  const rw = rendered[0][0].width, rh = rendered[0][0].height;
-  for (const l of rendered) for (const f of l) if (f.width !== rw || f.height !== rh) throw new RigError('internal', '描いたコマの大きさが揃っていません');
-
-  // 2) 実際の α の和まで詰める（背景色があるときは詰めない）。
-  let bx = 0, by = 0, bw = rw, bh = rh;
-  if (!bg) {
-    let x0 = rw, y0 = rh, x1 = -1, y1 = -1;
-    for (const l of rendered) for (const f of l) {
-      const d = f.data;
-      for (let y = 0; y < rh; y++) for (let x = 0; x < rw; x++) {
-        if (d[(y * rw + x) * 4 + 3] > 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-      }
-    }
-    if (x1 < 0) throw new RigError('empty', '描く物がありません');
-    bx = x0; by = y0; bw = x1 - x0 + 1; bh = y1 - y0 + 1;
-  }
-  const cells = rendered.map((l) => l.map((f) => cropPad(f, bx, by, bw, bh, pad, bg)));
-  const cellW = bw + pad * 2, cellH = bh + pad * 2;
+  const cellW = p.cellW, cellH = p.cellH;
+  const W = cellW - pad * 2, H = cellH - pad * 2;
   const root = c.joints.root ?? { x: 0, y: 0 };
-  const rootX = (root.x - region.x) * job.scale;
-  const origin = { x: (job.flipX ? rw - rootX : rootX) - bx + pad, y: (root.y - region.y) * job.scale - by + pad };
+  const rootX = (root.x - region.x) * (W / region.w);
+  const origin = { x: (job.flipX ? W - rootX : rootX) + pad, y: (root.y - region.y) * (H / region.h) + pad };
 
-  // 3) 種類ごとに組む。
+  // コマは 1 枚描くたびに行き先（シート・符号化器・PNG）へ移して、描いた元を持ち続けない。
+  let done = 0;
+  const drawCell = async (g: Group, s: SolvedPose): Promise<RGBAImage> => {
+    if (signal?.aborted) throw cancelled();
+    const img = e.render(s.items, region, { scale: job.scale, flipX: job.flipX, background: bg });
+    if (img.width !== W || img.height !== H) throw new RigError('internal', '描いたコマの大きさが見積もりと違います');
+    const cell = padCell(img, pad, bg);
+    hooks?.onProgress?.(++done, p.frames, g.skinName ? `${g.skinName} / ${g.anim.name}` : g.anim.name);
+    await tick();
+    return cell;
+  };
+
   const files: RigExportFile[] = [];
   const bases = baseNames(c, p.skins);
   const per = p.groups.length / p.skins.length;
@@ -179,32 +160,44 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
     const idxs = Array.from({ length: per }, (_, k) => si * per + k);
     if (job.kind === 'sheet') {
       const emit = async (name: string, ids: number[]) => {
-        const frames: RGBAImage[] = [], names: string[] = [], tags: SheetTag[] = [];
+        const names: string[] = [], tags: SheetTag[] = [];
+        let count = 0;
         for (const gi of ids) {
           const g = p.groups[gi], id = safe(g.anim.id);
-          tags.push({ name: g.anim.id, from: frames.length, to: frames.length + cells[gi].length - 1, loop: g.anim.loop });
-          cells[gi].forEach((f, k) => { names.push(`${id}_${String(k + 1).padStart(4, '0')}`); frames.push(f); });
+          tags.push({ name: g.anim.id, from: count, to: count + g.solved.length - 1, loop: g.anim.loop });
+          g.solved.forEach((_, k) => names.push(`${id}_${String(k + 1).padStart(4, '0')}`));
+          count += g.solved.length;
         }
-        const l = layoutSheet(frames.length, cellW, cellH, job.maxSheet);
+        const l = layoutSheet(count, cellW, cellH, job.maxSheet);
         if (!l) throw new RigError('too_large', 'シートが上限に入りません');
-        const img = packSheet(frames, cellW, cellH, l.cols);
-        files.push({ name: `${name}.png`, data: await png.encode(img) });
-        const json = sheetJson({ image: `${name.split('/').pop()}.png`, w: l.w, h: l.h, cellW, cellH, cols: l.cols, count: frames.length, fps, tags, names, origin, character: c.name, skin, scale: job.scale });
+        // シート 1 枚 + コマ 1 枚だけが同時に載る
+        const sheet: RGBAImage = { data: new Uint8ClampedArray(l.w * l.h * 4), width: l.w, height: l.h };
+        let i = 0;
+        for (const gi of ids) for (const s of p.groups[gi].solved) {
+          const cell = await drawCell(p.groups[gi], s);
+          const ox = (i % l.cols) * cellW, oy = Math.floor(i / l.cols) * cellH;
+          for (let y = 0; y < cellH; y++) sheet.data.set(cell.data.subarray(y * cellW * 4, (y + 1) * cellW * 4), ((oy + y) * l.w + ox) * 4);
+          i++;
+        }
+        files.push({ name: `${name}.png`, data: await png.encode(sheet) });
+        const json = sheetJson({ image: `${name.split('/').pop()}.png`, w: l.w, h: l.h, cellW, cellH, cols: l.cols, count, fps, tags, names, origin, character: c.name, skin, scale: job.scale });
         files.push({ name: `${name}.json`, data: new TextEncoder().encode(json) });
       };
       if (job.sheetLayout === 'all-in-one') await emit(base, idxs);
       else for (const gi of idxs) await emit(`${base}_${safe(p.groups[gi].anim.id)}`, [gi]);
     } else {
       for (const gi of idxs) {
-        const g = p.groups[gi], id = safe(g.anim.id), fr = cells[gi];
-        if (signal?.aborted) throw cancelled();
+        const g = p.groups[gi], id = safe(g.anim.id);
         if (job.kind === 'frames') {
-          for (let k = 0; k < fr.length; k++) files.push({ name: `${base}/${id}/${id}_${String(k + 1).padStart(4, '0')}.png`, data: await png.encode(fr[k]) });
+          let k = 0;
+          for (const s of g.solved) files.push({ name: `${base}/${id}/${id}_${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });
         } else if (job.kind === 'gif') {
+          const fr: RGBAImage[] = [];
+          for (const s of g.solved) fr.push(await drawCell(g, s));
           files.push({ name: `${base}_${id}.gif`, data: encodeGif(fr, { delayMs, loop: g.anim.loop }) });
         } else {
           const pngs: Uint8Array[] = [];
-          for (const f of fr) pngs.push(await png.encode(f));
+          for (const s of g.solved) pngs.push(await png.encode(await drawCell(g, s)));
           files.push({ name: `${base}_${id}_apng.png`, data: assembleApng(pngs, { delayMs, loop: g.anim.loop }) });
         }
       }
