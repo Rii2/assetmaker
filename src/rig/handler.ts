@@ -15,7 +15,7 @@ import { limitSource, sourceFromPsd } from './source.ts';
 import { splitLimbs } from './split.ts';
 import { measureExport, runExport } from './export/run.ts';
 import type { ExportEngine } from './export/run.ts';
-import { RigError } from './types.ts';
+import { RIG_FPS_CHOICES, RigError } from './types.ts';
 import type {
   PngCodec, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigReply, RigRequest, RigSource,
 } from './types.ts';
@@ -50,6 +50,34 @@ function buffersOfCharacter(c: RigCharacter, set: Set<ArrayBuffer>): void {
 }
 function buffersOfSource(s: RigSource, set: Set<ArrayBuffer>): void {
   for (const l of s.layers) addBuf(set, l.image.data);
+}
+
+const num = (v: unknown, lo: number, hi: number, dflt: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
+
+/** 書き出しの設定を正す（measure・export の入口）。 */
+export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly { id: string }[]): RigExportJob {
+  const uniq = (ids: unknown, ok: (id: string) => boolean): string[] => {
+    const out: string[] = [];
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === 'string' && ok(id) && !out.includes(id)) out.push(id);
+    return out;
+  };
+  const animIds = uniq(job.animIds, (id) => anims.some((a) => a.id === id));
+  const skinIds = uniq(job.skinIds, (id) => c.skins.some((s) => s.id === id));
+  if (RUN_KINDS.includes(job.kind) && animIds.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
+  const bg = job.background;
+  const background: [number, number, number] | null = Array.isArray(bg) && bg.length === 3 && bg.every((v) => typeof v === 'number' && Number.isFinite(v))
+    ? [Math.round(num(bg[0], 0, 255, 0)), Math.round(num(bg[1], 0, 255, 0)), Math.round(num(bg[2], 0, 255, 0))] : null;
+  const a = (job.auto ?? {}) as Partial<RigExportJob['auto']>;
+  return {
+    ...job, animIds, skinIds, background,
+    fps: RIG_FPS_CHOICES.includes(job.fps) ? job.fps : 12,
+    scale: num(job.scale, 0.25, 2, 1),
+    padding: Math.round(num(job.padding, 0, 16, 2)),
+    maxSheet: Math.round(num(job.maxSheet, 256, 4096, 4096)),
+    flipX: job.flipX === true,
+    sheetLayout: job.sheetLayout === 'all-in-one' ? 'all-in-one' : 'per-anim',
+    auto: { breath: num(a.breath, 0, 2, 1), blink: num(a.blink, 0, 2, 1), sway: num(a.sway, 0, 2, 1) },
+  };
 }
 
 export function createRigHandler(deps: RigHandlerDeps): RigHandler {
@@ -147,13 +175,13 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       }
       case 'measure': {
         let measure: RigExportMeasure;
-        if (RUN_KINDS.includes(req.job.kind)) measure = measureExport(req.job, req.character, req.template, req.animations, ENGINE);
+        if (RUN_KINDS.includes(req.job.kind)) measure = measureExport(sanitizeJob(req.job, req.character, req.animations), req.character, req.template, req.animations, ENGINE);
         else measure = { frames: 0, cellW: 0, cellH: 0, sheets: [], files: 1, tooBig: false };
         guard();
         return send({ id, type: 'measure', measure });
       }
       case 'export': {
-        const files = await exportFiles(req.job, req, sig, progress);
+        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress);
         guard();
         return send({ id, type: 'files', files });
       }

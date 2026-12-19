@@ -1,11 +1,13 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-ui.test.ts
 // WORKER: handler（createRigHandler）を Node で・ブラウザ用 PNG の自前の符号化と復号（png-browser.ts）を sharp と突き合わせる。
 import { setFlagsFromString } from 'node:v8';
+import { deflateSync } from 'node:zlib';
+import { crc32 } from '../src/util/zip.ts';
 import { runInNewContext } from 'node:vm';
 import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
 import { addCustomSlot, addVariant, emptyCharacter } from '../src/rig/character.ts';
-import { createRigHandler } from '../src/rig/handler.ts';
+import { createRigHandler, sanitizeJob } from '../src/rig/handler.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { decodePng, encodePng, browserPng, streamDeflate, streamInflate, unfilter } from '../src/rig/png-browser.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
@@ -116,7 +118,7 @@ console.log('--- png-browser（自前の PNG）---');
   const corrupt = good.slice();
   for (let i = 40; i < 50; i++) corrupt[i] ^= 0xff;
   const e5 = await browserPng.decode(corrupt).catch((e) => e);
-  check('中身が壊れた PNG は bad_file か読めても落ちない', e5 instanceof RigError ? e5.code === 'bad_file' : true);
+  check('中身が壊れた PNG は bad_file の RigError', e5 instanceof RigError && e5.code === 'bad_file', String(e5?.code ?? e5));
   // 純粋な部分: フィルタの戻し（Sub・Up・Average・Paeth を手で組む）
   {
     const row = (ft: number, ...v: number[]) => [ft, ...v];
@@ -370,6 +372,95 @@ console.log('--- handler: fit・split・fill・add-variants ---');
   check('add-variants: 同じ意味の行が重ならない', av1.reply.type === 'character' && av1.reply.notes.filter((n) => n.includes('足しました')).length === 1);
   const src2 = await call((id) => ({ id, type: 'psd', bytes: new Uint8Array(0), name: 'z' }));
   check('空のバイト列の psd は bad_file', errCode(src2.reply) === 'bad_file');
+}
+
+
+console.log('--- png-browser: 大きさ・CRC・未処理の rejection ---');
+{
+  let unhandled = 0;
+  const onUn = () => { unhandled++; };
+  process.on('unhandledRejection', onUn);
+  const ck = (type: string, data: Uint8Array, badCrc = false): Uint8Array => {
+    const b = new Uint8Array(12 + data.length);
+    const dv = new DataView(b.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+    b.set(data, 8);
+    dv.setUint32(8 + data.length, (crc32(b.subarray(4, 8 + data.length)) ^ (badCrc ? 1 : 0)) >>> 0);
+    return b;
+  };
+  const ihdr = (w: number, h: number, depth = 8, ctype = 6) => { const d = new Uint8Array(13); const dv = new DataView(d.buffer); dv.setUint32(0, w); dv.setUint32(4, h); d[8] = depth; d[9] = ctype; return d; };
+  const png = (parts: Uint8Array[]) => { const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]); const o = new Uint8Array(8 + parts.reduce((n, p) => n + p.length, 0)); o.set(sig); let q = 8; for (const p of parts) { o.set(p, q); q += p.length; } return o; };
+  const code = async (b: Uint8Array) => { const e = await browserPng.decode(b).then(() => null, (x) => x); return e instanceof RigError ? e.code : e === null ? 'ok' : 'other:' + e; };
+  const END = ck('IEND', new Uint8Array(0));
+  // 1×1 の IHDR に 50MB の 0 を展開する IDAT
+  const bomb = deflateSync(new Uint8Array(50_000_000));
+  const t0 = performance.now();
+  const c1 = await code(png([ck('IHDR', ihdr(1, 1)), ck('IDAT', bomb), END]));
+  check(`IHDR 1×1 + 展開 50MB の IDAT は bad_file（${(performance.now() - t0).toFixed(0)}ms・IDAT ${(bomb.length / 1000).toFixed(0)}KB）`, c1 === 'bad_file', c1);
+  check('長辺 9000 の IHDR は too_large', (await code(png([ck('IHDR', ihdr(9000, 10)), ck('IDAT', deflateSync(new Uint8Array(5))), END]))) === 'too_large');
+  check('5000×5000（1678 万画素超）の IHDR は too_large', (await code(png([ck('IHDR', ihdr(5000, 5000)), ck('IDAT', deflateSync(new Uint8Array(5))), END]))) === 'too_large');
+  check('16000×16000 は IDAT を展開する前に too_large', (await code(png([ck('IHDR', ihdr(16000, 16000)), ck('IDAT', bomb), END]))) === 'too_large');
+  check('長辺 8192 で 8192×2 は上限内（大きさでは止めない）', (await code(png([ck('IHDR', ihdr(8192, 2)), ck('IDAT', deflateSync(new Uint8Array(8192 * 2 * 4 + 2))), END]))) === 'ok');
+  const goodRaw = deflateSync(new Uint8Array([0, 1, 2, 3, 4]));
+  check('1×1 の自作 PNG は読める', (await code(png([ck('IHDR', ihdr(1, 1)), ck('IDAT', goodRaw), END]))) === 'ok');
+  check('CRC 違い: IHDR は bad_file', (await code(png([ck('IHDR', ihdr(1, 1), true), ck('IDAT', goodRaw), END]))) === 'bad_file');
+  check('CRC 違い: IDAT は bad_file', (await code(png([ck('IHDR', ihdr(1, 1)), ck('IDAT', goodRaw, true), END]))) === 'bad_file');
+  check('CRC 違い: IEND は bad_file', (await code(png([ck('IHDR', ihdr(1, 1)), ck('IDAT', goodRaw), ck('IEND', new Uint8Array(0), true)]))) === 'bad_file');
+  const pl = new Uint8Array([255, 0, 0]);
+  const palIhdr = ihdr(1, 1, 8, 3);
+  check('CRC 違い: PLTE は bad_file', (await code(png([ck('IHDR', palIhdr), ck('PLTE', pl, true), ck('IDAT', deflateSync(new Uint8Array([0, 0]))), END]))) === 'bad_file');
+  check('CRC 違い: tRNS は bad_file', (await code(png([ck('IHDR', palIhdr), ck('PLTE', pl), ck('tRNS', new Uint8Array([128]), true), ck('IDAT', deflateSync(new Uint8Array([0, 0]))), END]))) === 'bad_file');
+  check('展開が足りない IDAT は bad_file', (await code(png([ck('IHDR', ihdr(4, 4)), ck('IDAT', deflateSync(new Uint8Array(10))), END]))) === 'bad_file');
+  check('展開が多すぎる IDAT は bad_file', (await code(png([ck('IHDR', ihdr(1, 1)), ck('IDAT', deflateSync(new Uint8Array(6))), END]))) === 'bad_file');
+  // 壊れた deflate（CRC は合っている）を繰り返して、未処理の rejection が 0
+  const junk = new Uint8Array(200).map((_, i) => (i * 37 + 11) & 255);
+  let allBad = true;
+  for (let i = 0; i < 10; i++) allBad = allBad && (await code(png([ck('IHDR', ihdr(20, 20)), ck('IDAT', junk.subarray(i)), END]))) === 'bad_file';
+  check('壊れた IDAT（CRC は合う）10 回すべて bad_file', allBad);
+  await new Promise((r) => setTimeout(r, 200));
+  check(`未処理の rejection は 0（${unhandled}）`, unhandled === 0);
+  process.off('unhandledRejection', onUn);
+}
+
+console.log('--- handler: 書き出しの設定を正す ---');
+{
+  const c = buildMannequin(T0);
+  const anims = animationsFor('front');
+  const a0 = anims[0].id, a1 = anims[1].id;
+  const base = job({ kind: 'sheet', animIds: [a0] });
+  check('fps が選択肢に無ければ 12（1e5・NaN・7）', [1e5, NaN, 7].every((f) => sanitizeJob({ ...base, fps: f }, c, anims).fps === 12) && sanitizeJob({ ...base, fps: 24 }, c, anims).fps === 24);
+  check('scale は 0.25〜2・有限でなければ 1（-1・0・99・NaN・Infinity）', [-1, 0].every((v) => sanitizeJob({ ...base, scale: v }, c, anims).scale === 0.25) && sanitizeJob({ ...base, scale: 99 }, c, anims).scale === 2 && [NaN, Infinity].every((v) => sanitizeJob({ ...base, scale: v }, c, anims).scale === 1));
+  check('padding は 0〜16 の整数（NaN・-3・99・2.6）', sanitizeJob({ ...base, padding: NaN }, c, anims).padding === 2 && sanitizeJob({ ...base, padding: -3 }, c, anims).padding === 0 && sanitizeJob({ ...base, padding: 99 }, c, anims).padding === 16 && sanitizeJob({ ...base, padding: 2.6 }, c, anims).padding === 3);
+  check('maxSheet は 256〜4096', sanitizeJob({ ...base, maxSheet: 10 }, c, anims).maxSheet === 256 && sanitizeJob({ ...base, maxSheet: 1e9 }, c, anims).maxSheet === 4096 && sanitizeJob({ ...base, maxSheet: NaN }, c, anims).maxSheet === 4096);
+  const j4 = sanitizeJob({ ...base, animIds: [a0, a1, a0, 'nope'], skinIds: ['skin1', 'skin1', 'ghost'] }, c, anims);
+  check('animIds・skinIds は重複を除き、無い id を捨てる', j4.animIds.join() === `${a0},${a1}` && j4.skinIds.join() === 'skin1', j4.animIds.join() + '/' + j4.skinIds.join());
+  let e5: unknown = null;
+  try { sanitizeJob({ ...base, animIds: ['nope'] }, c, anims); } catch (e) { e5 = e; }
+  check('animIds が 0 個（sheet）なら empty', e5 instanceof RigError && e5.code === 'empty');
+  const tpl = sanitizeJob({ ...base, kind: 'package', animIds: [] }, c, anims);
+  check('package は animIds が空でもよい', tpl.animIds.length === 0);
+  const bg = (v: unknown) => sanitizeJob({ ...base, background: v as [number, number, number] }, c, anims).background;
+  check('background は 0〜255 の整数 3 つか null', JSON.stringify(bg([300, -5, 7.4])) === '[255,0,7]' && bg([1, 2]) === null && bg([NaN, 0, 0]) === null && bg(null) === null && bg('x') === null);
+  const { call } = setup();
+  const t0 = performance.now();
+  const bad = await call((id) => ({ id, type: 'export', job: job({ kind: 'gif', animIds: [a0], fps: 1e5, scale: -1, padding: NaN }), character: c, template: T0, animations: anims }));
+  check(`handler: fps=1e5・scale=-1・padding=NaN でも普通に書き出せる（${(performance.now() - t0).toFixed(0)}ms）`, bad.reply.type === 'files' && performance.now() - t0 < 10000);
+  const ghost = await call((id) => ({ id, type: 'export', job: job({ kind: 'sheet', animIds: [a0], skinIds: ['ghost'], fps: 8 }), character: c, template: T0, animations: anims }));
+  const plain = await call((id) => ({ id, type: 'export', job: job({ kind: 'sheet', animIds: [a0], fps: 8 }), character: c, template: T0, animations: anims }));
+  const names = (r: RigReply) => (r.type === 'files' ? r.files.map((f) => f.name).join() : errCode(r));
+  check('知らないスキンの id は捨てて今の見た目で書き出す（名前が同じ）', names(ghost.reply) === names(plain.reply), names(ghost.reply));
+  const noAnim = await call((id) => ({ id, type: 'measure', job: job({ kind: 'gif', animIds: ['nope'] }), character: c, template: T0, animations: anims }));
+  check('measure も animIds が空なら empty', errCode(noAnim.reply) === 'empty');
+  // RigError の code がそのまま返る（too_large が internal に化けない）
+  const pk = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [] }));
+  const pkBytes = pk.reply.type === 'files' ? pk.reply.files[0].data : new Uint8Array(0);
+  const logs: RigReply[] = [];
+  const big = createRigHandler({ png: { decode: sharpPng.decode, encode: async () => { throw new RigError('too_large', '大きすぎます'); } }, post: (r) => { logs.push(r); } });
+  void pkBytes;
+  await big.handle({ id: 1, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [] });
+  const lr = logs[logs.length - 1];
+  check('PNG の符号化の too_large（RigError）はそのまま too_large で返る', lr.type === 'error' && lr.code === 'too_large' && lr.message === '大きすぎます', lr.type === 'error' ? lr.code : lr.type);
 }
 
 console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 ---');

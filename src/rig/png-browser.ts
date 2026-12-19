@@ -6,24 +6,35 @@ import { crc32 } from '../util/zip.ts';
 import { RigError } from './types.ts';
 import type { PngCodec } from './types.ts';
 
-export type ByteTransform = (bytes: Uint8Array) => Promise<Uint8Array>;
+/** max = 出力の上限（バイト）。超えたら流しながら打ち切って Error を投げる（試験用の偽物は無視してよい）。 */
+export type ByteTransform = (bytes: Uint8Array, max?: number) => Promise<Uint8Array>;
 
 const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
 
-async function pipeThrough(bytes: Uint8Array, stream: { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> }): Promise<Uint8Array> {
+async function pipeThrough(bytes: Uint8Array, stream: { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> }, max = Infinity): Promise<Uint8Array> {
   const w = stream.writable.getWriter();
-  // 書き込みと読み出しを同時に進める（片方だけ待つと詰まる）。
+  // 書き込みと読み出しを同時に進める（片方だけ待つと詰まる）。書き込み側の失敗は読み出し側でも出るので、ここでは握って未処理の rejection にしない。
   const writing = (async () => { await w.write(bytes); await w.close(); })();
+  let writeErr: unknown = null;
+  writing.catch((e) => { writeErr = e; });
   const chunks: Uint8Array[] = [];
   let total = 0;
   const r = stream.readable.getReader();
-  for (;;) {
-    const { done, value } = await r.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.length;
+  try {
+    for (;;) {
+      const { done, value } = await r.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+      if (total > max) throw new Error('展開した大きさが上限を超えました');
+    }
+  } catch (e) {
+    r.cancel().catch(() => {});
+    w.abort(e).catch(() => {});
+    throw e;
   }
-  await writing;
+  await writing.catch(() => {});
+  if (writeErr) throw writeErr;
   if (chunks.length === 1) return chunks[0];
   const out = new Uint8Array(total);
   let p = 0;
@@ -32,7 +43,7 @@ async function pipeThrough(bytes: Uint8Array, stream: { readable: ReadableStream
 }
 
 export const streamDeflate: ByteTransform = (b) => pipeThrough(b, new CompressionStream('deflate') as unknown as Parameters<typeof pipeThrough>[1]);
-export const streamInflate: ByteTransform = (b) => pipeThrough(b, new DecompressionStream('deflate') as unknown as Parameters<typeof pipeThrough>[1]);
+export const streamInflate: ByteTransform = (b, max) => pipeThrough(b, new DecompressionStream('deflate') as unknown as Parameters<typeof pipeThrough>[1], max);
 
 function chunk(type: string, data: Uint8Array): Uint8Array {
   const b = new Uint8Array(12 + data.length);
@@ -66,6 +77,10 @@ export async function encodePng(img: RGBAImage, deflate: ByteTransform): Promise
   return out;
 }
 
+const CHECKED = new Set(['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND']);
+/** 取り込みの上限（リグは長辺 4096）に余裕を持たせた、復号の上限。 */
+const MAX_SIDE = 8192;
+const MAX_PIXELS = 4096 * 4096;
 const bad = (m: string) => new RigError('bad_file', m);
 
 /** フィルタを戻す（その場で）。bpp = 1 画素のバイト数（8bit 未満は 1）。 */
@@ -114,9 +129,11 @@ export async function decodePng(bytes: Uint8Array, inflate: ByteTransform): Prom
     const type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
     if (p + 12 + len > bytes.length) throw bad('PNG が途中で切れています');
     const data = bytes.subarray(p + 8, p + 8 + len);
+    if (CHECKED.has(type) && crc32(bytes.subarray(p + 4, p + 8 + len)) !== dv.getUint32(p + 8 + len)) throw bad(`PNG の ${type} の CRC が合いません`);
     if (type === 'IHDR') {
       if (len < 13) throw bad('PNG のヘッダが壊れています');
       w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); depth = data[8]; ctype = data[9]; interlace = data[12];
+      if (Math.max(w, h) > MAX_SIDE || w * h > MAX_PIXELS) throw new RigError('too_large', `PNG が大きすぎます（${w}×${h}。長辺 ${MAX_SIDE}・${MAX_PIXELS} 画素まで）`);
     } else if (type === 'PLTE') plte = data;
     else if (type === 'tRNS') trns = data;
     else if (type === 'IDAT') idats.push(data);
@@ -124,7 +141,7 @@ export async function decodePng(bytes: Uint8Array, inflate: ByteTransform): Prom
     p += 12 + len;
   }
   if (ctype < 0 || !sawEnd || idats.length === 0) throw bad('PNG が壊れています');
-  if (!(w > 0) || !(h > 0) || w * h > 268_435_456) throw bad('PNG の大きさが読めません');
+  if (!(w > 0) || !(h > 0)) throw bad('PNG の大きさが読めません');
   if (interlace !== 0) throw bad('インターレースの PNG は読めません');
   if (depth === 16) throw bad('16bit の PNG は読めません');
   const chans = ctype === 0 ? 1 : ctype === 2 ? 3 : ctype === 3 ? 1 : ctype === 4 ? 2 : ctype === 6 ? 4 : 0;
@@ -139,11 +156,12 @@ export async function decodePng(bytes: Uint8Array, inflate: ByteTransform): Prom
     for (const c of idats) { o.set(c, q); q += c.length; }
     return o;
   })();
-  let raw: Uint8Array;
-  try { raw = await inflate(joined); } catch { throw bad('PNG の中身が壊れています'); }
   const bitsPerPixel = chans * depth;
   const rowBytes = Math.ceil((w * bitsPerPixel) / 8);
-  if (raw.length < (rowBytes + 1) * h) throw bad('PNG の中身が足りません');
+  const expected = (rowBytes + 1) * h;
+  let raw: Uint8Array;
+  try { raw = await inflate(joined, expected); } catch { throw bad('PNG の中身が壊れているか、大きさが合いません'); }
+  if (raw.length !== expected) throw bad('PNG の中身の大きさが合いません');
   const bpp = Math.max(1, bitsPerPixel >> 3);
   const px = unfilter(raw, rowBytes, h, bpp);
 
