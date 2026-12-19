@@ -1,17 +1,17 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-ui2.test.ts
 // ③ 動きと着せ替え・④ 書き出しの純粋な部分（見積もりの文・スキン名・バリエーションの並び・RigExportJob の組み立てなど）。
-import { addSkin } from '../src/rig/character.ts';
+import { addSkin, setActive, updateSkin } from '../src/rig/character.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { AUTO_DEFAULT, RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { RigExportMeasure } from '../src/rig/types.ts';
 import {
-  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
+  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, KIND_ROWS, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, autoPercent, canAddSkin, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
+  addedLine, autoPercent, canAddSkin, isSameLook, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 
 let passes = 0;
@@ -36,6 +36,17 @@ check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'ス
   check('今の見た目で保存した物は「今の見た目」', skinIsCurrent(c2, c2.skins[2]));
   check('人形の「基本」「色違い」は、今は片方だけが今の見た目', skinIsCurrent(doll, doll.skins[0]) !== skinIsCurrent(doll, doll.skins[1]));
   check('canAddSkin: 絵があれば足せる・32 個で足せない', canAddSkin(doll) && !canAddSkin({ ...doll, skins: Array.from({ length: 32 }, (_, i) => ({ id: `s${i}`, name: `n${i}`, pick: {} })) }));
+}
+
+// ---- 「今の見た目で上書き」の選べる・選べない ----
+{
+  const c0 = doll;
+  check('上書き: 人形の「基本」は pick が一部だけ → 選べる', !isSameLook(c0, c0.skins[0]));
+  const c1 = updateSkin(c0, c0.skins[0].id);
+  check('上書きした直後は今の見た目と同じ → 選べない', isSameLook(c1, c1.skins[0]));
+  const c2 = setActive(c1, 'eyeL', 1);
+  check('見た目を変えると選べる', !isSameLook(c2, c2.skins[0]));
+  check('上書きは名前・id・並びを変えない', eq(c1.skins.map((s) => [s.id, s.name]), c0.skins.map((s) => [s.id, s.name])));
 }
 
 // ---- バリエーションの並び ----
@@ -116,9 +127,33 @@ check('syncAnimIds: 一覧の順・無い物は落とす', eq(syncAnimIds(['run'
   check('理由: キャラクター・PSD はアニメーションが 0 でも書き出せる', exportReason(ui({ kind: 'package' }), job0, 0, null) === null && exportReason(ui({ kind: 'psd' }), job0, 0, null) === null);
 }
 
+// ---- Godot ----
+{
+  const u = ui({ kind: 'godot', animIds: ['idle', 'walk'], fps: 24, scale: 2, padding: 4, flipX: true, bgMode: 'color', bgColor: '#102030', skinMode: 'all' });
+  const j = buildJob(u, skinIds, AUTO_DEFAULT, front);
+  check('Godot: 動き・スキンを選べる（シートと同じ job）', j.kind === 'godot' && eq(j.animIds, ['idle', 'walk']) && eq(j.skinIds, skinIds));
+  check('Godot: fps・大きさ・余白・背景・反転・シートの上限が job に載る', j.fps === 24 && j.scale === 2 && j.padding === 4 && j.flipX && eq(j.background, [16, 32, 48]) && j.maxSheet === RIG_EXPORT_DEFAULT.maxSheet);
+  check('Godot: 動き 0 個は書き出せない・大きすぎも止める', exportReason(ui({ kind: 'godot' }), buildJob(ui({ kind: 'godot' }), skinIds, AUTO_DEFAULT, front), 2, null) === 'アニメーションを 1 つ選びます' && exportReason(u, j, 2, { ...m1, tooBig: true }) === TOO_BIG_TEXT);
+  const mg: RigExportMeasure = { frames: 24, cellW: 212, cellH: 340, sheets: [{ name: 'a.png', w: 1272, h: 1360 }], files: 3, tooBig: false };
+  check('Godot: 見積もりは他の種類と同じ形（シート 1 枚・3 ファイル）', measureText(mg) === '24 コマ・1 コマ 212 × 340 px・シート 1,272 × 1,360 px・3 ファイル');
+  check('Godot: 複数枚なら「シート N 枚」', measureText({ ...mg, sheets: [{ name: 'a', w: 4096, h: 4096 }, { name: 'b', w: 2048, h: 4096 }], files: 4 }).includes('シート 2 枚（最大 4,096 × 4,096 px）'));
+}
+
+// ---- 種類の段 ----
+check('種類の段は 3・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
+{
+  const rows: string[][] = [];
+  let at = 0;
+  for (const n of KIND_ROWS) { rows.push(KIND_META.slice(at, at + n).map((k) => k.kind)); at += n; }
+  check('1 段目 = ゲーム用（シート・Godot・連番）', eq(rows[0], ['sheet', 'godot', 'frames']));
+  check('2 段目 = 動画・共有用（GIF・APNG）', eq(rows[1], ['gif', 'apng']));
+  check('3 段目 = 保存用（キャラクター・PSD）', eq(rows[2], ['package', 'psd']));
+}
+
 // ---- 種類・ファイル ----
-check('種類は 6 つ・説明は仕様のとおり', KIND_META.length === 6 && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[2].desc === '256 色・確認や SNS 用' && KIND_META[5].desc === '素体の名前のレイヤーで書き出す');
-check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
+check('種類は 7 つ（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 7 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[3].desc === '256 色・確認や SNS 用' && KIND_META[6].desc === '素体の名前のレイヤーで書き出す');
+check('Godot: 説明は 1 行・状態の行は「Godot」', KIND_META[1].desc.length <= 40 && KIND_META[1].status === 'Godot');
+check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
 check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop');
 check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
 

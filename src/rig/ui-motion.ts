@@ -1,18 +1,22 @@
 // ③ 動きと着せ替え（仕様 p9-ui-spec.md §6・口は src/rig/ui-types.ts）。
 // 状態は ctx.store だけ。編集は character.ts の関数で新しい物を作り、store.commit で 1 手にする。
 import './rig-motion.css';
+import './rig-setup.css';
 import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
-import type { AutoMotion, RigAnimation, RigCharacter, Skin } from './types.ts';
+import type { AutoMotion, RigAnimation, RigCharacter } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
+import { closeMenu, showMenu } from './ui-a-kit.ts';
+import type { MenuItem } from './ui-a-kit.ts';
 import {
-  addedLine, AUTO_ROWS, autoPercent, canAddSkin, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
+  addedLine, AUTO_ROWS, autoPercent, canAddSkin, isSameLook, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 
 const PSD_HELP = '同じ素体で描いた別の PSD から、同じ名前のパーツを替えの絵として足します。髪型だけ・表情だけの PSD でも使えます';
 
-interface Menu { kind: 'skin' | 'var'; id: string; slot?: string; renaming: boolean }
+/** 名前を変えている札（入力欄を出す）。 */
+interface Renaming { kind: 'skin' | 'var'; id: string; slot?: string }
 
 export function mountMotion(ctx: RigSectionCtx): RigSection {
   const store = ctx.store;
@@ -22,7 +26,10 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   root.append(wrap);
 
   let openSlot: string | null = null;
-  let menu: Menu | null = null;
+  let renaming: Renaming | null = null;
+  /** いま開いている `…` のメニューの持ち主（これが居る間だけ、描き直しで閉じる）。 */
+  let openAnchor: HTMLElement | null = null;
+  let downOnOpen = false;
   let note = '';
   let busy = false;
   const memory: Record<keyof AutoMotion, number> = { breath: 1, blink: 1, sway: 1 };
@@ -32,6 +39,27 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     if (!c || next === c) return;
     store.commit(next, label);
   };
+
+  /** 札の `…` のメニュー（② の行の `…` と同じ浮いた箱）。Esc・外クリック・別の `…` で閉じ、Esc ではフォーカスを `…` に戻す。 */
+  const openMore = (anchor: HTMLElement, items: MenuItem[], label: string): void => {
+    if (downOnOpen) { downOnOpen = false; return; } // 開いている `…` をもう一度押した = 閉じるだけ
+    anchor.setAttribute('aria-expanded', 'true');
+    openAnchor = anchor;
+    showMenu(anchor, items, label);
+    const box = document.querySelector('.ra-menu');
+    const mo = new MutationObserver(() => {
+      if (box && box.isConnected) return;
+      mo.disconnect();
+      anchor.setAttribute('aria-expanded', 'false');
+      if (openAnchor === anchor) openAnchor = null;
+    });
+    mo.observe(document.body, { childList: true });
+  };
+  const onDown = (e: PointerEvent): void => { downOnOpen = !!openAnchor && e.target instanceof Node && openAnchor.contains(e.target); };
+  document.addEventListener('pointerdown', onDown, true);
+  const details = root.closest('details');
+  const onToggle = (): void => { if (details && !details.open && openAnchor) closeMenu(); };
+  details?.addEventListener('toggle', onToggle);
 
   // ---- 1. 動き ----
   const animsBox = h('div', 'presets rm-anims');
@@ -112,10 +140,12 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     skinList.replaceChildren();
     skinBar.replaceChildren();
     skinBar.hidden = true;
-    if (menu?.kind === 'skin' && !c.skins.some((s) => s.id === menu?.id)) menu = null;
+    if (openAnchor) closeMenu();
+    if (renaming?.kind === 'skin' && !c.skins.some((s) => s.id === renaming?.id)) renaming = null;
     for (const s of c.skins) {
       const chip = h('div', 'rm-chip');
-      const main = h('button', 'rm-chip-main', s.name);
+      const main = h('button', 'rm-chip-main');
+      main.append(h('span', 'rm-chip-text', s.name));
       main.type = 'button';
       main.title = s.name;
       main.setAttribute('aria-pressed', String(skinIsCurrent(c, s)));
@@ -123,45 +153,33 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       const more = h('button', 'rm-chip-more', '…');
       more.type = 'button';
       more.setAttribute('aria-label', `${s.name} の操作`);
-      more.setAttribute('aria-expanded', String(menu?.kind === 'skin' && menu.id === s.id));
-      more.addEventListener('click', () => { menu = menu?.kind === 'skin' && menu.id === s.id ? null : { kind: 'skin', id: s.id, renaming: false }; renderSkins(); });
+      more.setAttribute('aria-haspopup', 'menu');
+      more.setAttribute('aria-expanded', 'false');
+      more.addEventListener('click', () => {
+        const cur = store.character;
+        if (!cur) return;
+        openMore(more, [
+          { label: '名前を変える', run: () => { renaming = { kind: 'skin', id: s.id }; renderSkins(); } },
+          { label: '今の見た目で上書き', disabled: isSameLook(cur, s), run: () => { const c2 = store.character; if (c2) commit(updateSkin(c2, s.id), `スキンを上書き: ${s.name}`); } },
+          { label: '消す', danger: true, run: () => { const c2 = store.character; if (c2) commit(removeSkin(c2, s.id), 'スキンを消す'); } },
+        ], `${s.name} の操作`);
+      });
       chip.append(main, more);
       skinList.append(chip);
     }
     skinAdd.disabled = !canAddSkin(c);
     if (c.skins.length >= RIG_MAX_SKINS) skinAdd.dataset.tip = `スキンは ${RIG_MAX_SKINS} 個までです`;
     else delete skinAdd.dataset.tip;
-    if (menu?.kind === 'skin') {
-      const sk = c.skins.find((s) => s.id === menu?.id);
-      if (sk) fillBar(skinBar, sk.name, 'スキンの名前', (name) => { const cur = store.character; if (cur) commit(renameSkin(cur, sk.id, name), 'スキン名を変える'); },
-        () => { const cur = store.character; if (cur) commit(removeSkin(cur, sk.id), 'スキンを消す'); }, () => renderSkins(), overwriteBtn(c, sk));
+    if (renaming?.kind === 'skin') {
+      const sk = c.skins.find((x) => x.id === renaming?.id);
+      if (sk) fillRename(skinBar, sk.name, 'スキンの名前', (name) => { const cur = store.character; if (cur) commit(renameSkin(cur, sk.id, name), 'スキン名を変える'); }, () => renderSkins());
     }
   };
 
-  const overwriteBtn = (c: RigCharacter, sk: Skin): HTMLButtonElement => {
-    const o = h('button', 'btn btn-ghost btn-sm', '今の見た目で上書き');
-    o.type = 'button';
-    const same = skinIsCurrent(c, sk) && Object.entries(c.slots).every(([k, v]) => v.variants.length === 0 || k in sk.pick); // 今の見た目と同じ（全スロットを含む）
-    o.disabled = same;
-    if (same) o.dataset.tip = '今の見た目と同じです';
-    o.addEventListener('click', () => { const cur = store.character; if (cur) commit(updateSkin(cur, sk.id), `スキンを上書き: ${sk.name}`); });
-    return o;
-  };
-
-  /** 札の下の操作の行（名前を変える／消す）。 */
-  const fillBar = (bar: HTMLElement, name: string, label: string, rename: (n: string) => void, remove: () => void, redraw: () => void, extra?: HTMLElement): void => {
+  /** 名前を変える入力欄（Enter で決める・Esc でやめる）。 */
+  const fillRename = (bar: HTMLElement, name: string, label: string, apply: (n: string) => void, redraw: () => void): void => {
     bar.hidden = false;
-    if (menu?.renaming) {
-      bar.append(inlineInput(name, label, (v) => { const m = menu; menu = null; if (v !== null && m) rename(v); redraw(); }));
-      return;
-    }
-    const a = h('button', 'btn btn-ghost btn-sm', '名前を変える');
-    a.type = 'button';
-    a.addEventListener('click', () => { if (menu) menu.renaming = true; redraw(); });
-    const b = h('button', 'btn btn-ghost btn-sm', '消す');
-    b.type = 'button';
-    b.addEventListener('click', () => { menu = null; remove(); redraw(); });
-    bar.append(a, ...(extra ? [extra] : []), b);
+    bar.append(inlineInput(name, label, (v) => { const r = renaming; renaming = null; if (v !== null && r) apply(v); redraw(); }));
   };
 
   // ---- 4. バリエーション ----
@@ -174,7 +192,8 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     varCount.textContent = String(rows.length);
     varList.replaceChildren();
     if (openSlot && !rows.some((r) => r.slotId === openSlot)) openSlot = null;
-    if (menu?.kind === 'var' && (menu.slot !== openSlot || !c.slots[menu.slot ?? '']?.variants.some((v) => v.id === menu?.id))) menu = null;
+    if (openAnchor) closeMenu();
+    if (renaming?.kind === 'var' && (renaming.slot !== openSlot || !c.slots[renaming.slot ?? '']?.variants.some((v) => v.id === renaming?.id))) renaming = null;
     if (rows.length === 0) { varList.append(h('p', 'rm-note', '絵のあるパーツがありません')); varList.classList.add('rm-vlist-empty'); return; }
     varList.classList.remove('rm-vlist-empty');
     for (const r of rows) {
@@ -183,7 +202,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       row.type = 'button';
       row.setAttribute('aria-expanded', String(isOpen));
       row.append(h('span', 'rm-vname', r.label), h('span', 'rm-vnum', String(r.count)), h('span', 'rm-vcur', r.activeName));
-      row.addEventListener('click', () => { openSlot = isOpen ? null : r.slotId; menu = null; renderVariants(); });
+      row.addEventListener('click', () => { openSlot = isOpen ? null : r.slotId; renaming = null; renderVariants(); });
       varList.append(row);
       if (isOpen) varList.append(variantPanel(c, r.slotId));
     }
@@ -212,18 +231,21 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       const more = h('button', 'rm-thumb-more', '…');
       more.type = 'button';
       more.setAttribute('aria-label', `${v.name} の操作`);
-      more.setAttribute('aria-expanded', String(menu?.kind === 'var' && menu.id === v.id));
-      more.addEventListener('click', () => { menu = menu?.kind === 'var' && menu.id === v.id ? null : { kind: 'var', id: v.id, slot: slotId, renaming: false }; renderVariants(); });
+      more.setAttribute('aria-haspopup', 'menu');
+      more.setAttribute('aria-expanded', 'false');
+      more.addEventListener('click', () => openMore(more, [
+        { label: '名前を変える', run: () => { renaming = { kind: 'var', id: v.id, slot: slotId }; renderVariants(); } },
+        { label: '消す', danger: true, run: () => { const cur = store.character; if (cur) commit(removeAttachment(cur, v.id), 'バリエーションを消す'); } },
+      ], `${v.name} の操作`));
       w.append(b, more);
       grid.append(w);
     });
     panel.append(grid);
     const bar = h('div', 'rm-bar');
     bar.hidden = true;
-    if (menu?.kind === 'var' && menu.slot === slotId) {
-      const v = content.variants.find((x) => x.id === menu?.id);
-      if (v) fillBar(bar, v.name, 'バリエーションの名前', (n) => { const cur = store.character; if (cur) commit(renameVariant(cur, slotId, v.id, n), 'バリエーション名を変える'); },
-        () => { const cur = store.character; if (cur) commit(removeAttachment(cur, v.id), 'バリエーションを消す'); }, () => renderVariants());
+    if (renaming?.kind === 'var' && renaming.slot === slotId) {
+      const v = content.variants.find((x) => x.id === renaming?.id);
+      if (v) fillRename(bar, v.name, 'バリエーションの名前', (n) => { const cur = store.character; if (cur) commit(renameVariant(cur, slotId, v.id, n), 'バリエーション名を変える'); }, () => renderVariants());
     }
     const add = h('button', 'btn btn-secondary btn-sm rm-add', '＋ 絵を足す');
     add.type = 'button';
@@ -314,11 +336,17 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     ctx.setStatus(motionStatus(animName(ctx.animations()), c.skins.length));
   };
   renderAll('init');
-  const off = store.subscribe((what) => renderAll(what));
+  const off = store.subscribe((what) => {
+    if (what === 'view' && store.view.step !== 3 && openAnchor) closeMenu(); // 別の段を開いた = ③ を閉じた
+    renderAll(what);
+  });
 
   return {
     dispose() {
       off();
+      document.removeEventListener('pointerdown', onDown, true);
+      details?.removeEventListener('toggle', onToggle);
+      if (openAnchor) closeMenu();
       root.replaceChildren();
     },
   };

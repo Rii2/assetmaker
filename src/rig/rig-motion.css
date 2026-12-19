@@ -28,11 +28,14 @@
 .rm-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .rm-chip {
   display: inline-flex; align-items: stretch; height: 28px; max-width: 100%; border-radius: var(--radius-sm);
-  border: 1px solid var(--border); background: var(--surface); overflow: hidden;
+  border: 1px solid var(--border); background: var(--surface);
 }
 .rm-chip-main, .rm-chip-more { border: 0; background: transparent; color: var(--text-2); font-size: 12px; font-weight: 600; }
-.rm-chip-main { padding: 0 8px 0 10px; min-width: 0; max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rm-chip-more { width: 24px; padding: 0; color: var(--muted); }
+.rm-chip-main { position: relative; display: flex; align-items: center; padding: 0 4px 0 10px; min-width: 0; max-width: 140px; border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px); }
+.rm-chip-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 押せる範囲は 32 px 以上（札の高さ 28 は守り、上下に 3 px ずつ見えない当たりを足す） */
+.rm-chip-main::before, .rm-chip-more::before { content: ''; position: absolute; inset: -3px 0; }
+.rm-chip-more { position: relative; width: 32px; padding: 0; color: var(--muted); border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0; }
 .rm-chip-main:hover, .rm-chip-more:hover { background: var(--surface-2); color: var(--text); }
 .rm-chip:has(.rm-chip-main[aria-pressed="true"]) { border-color: var(--accent); background: var(--accent-soft); }
 .rm-chip-main[aria-pressed="true"] { color: var(--accent-text); }
@@ -76,13 +79,18 @@
   position: absolute; top: 2px; right: 2px; width: 18px; height: 16px; padding: 0; border: 0; border-radius: 4px; line-height: 12px;
   background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--muted); font-size: 12px;
 }
+/* 押せる範囲は 32 × 32 px（見た目は 18 × 16 のまま。外へ 7・8 px ずつ） */
+.rm-thumb-more::before { content: ''; position: absolute; inset: -8px -7px; }
 .rm-thumb-more:hover { background: var(--surface-3); color: var(--text); }
 .rm-thumb-more:focus-visible { outline: none; box-shadow: var(--ring); }
 .rm-psd { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rm-psd .btn { white-space: nowrap; }
 
 /* ④ 書き出し */
-.re-kinds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* 意味でまとめた 3・2・2（ゲーム用／動画・共有用／保存用）。6 等分の格子に、1 段目は 2 つ分・2〜3 段目は 3 つ分ずつ置く */
+.re-kinds { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.re-kinds button { grid-column: span 3; }
+.re-kinds button:nth-child(-n+3) { grid-column: span 2; }
 .re-kinds button { height: 56px; padding: 6px 4px; align-items: center; text-align: center; justify-content: center; }
 .re-kinds .rs-mode-name { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .re-desc { margin: -6px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); }

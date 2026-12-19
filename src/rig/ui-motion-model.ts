@@ -77,3 +77,8 @@ export function skinIsCurrent(c: RigCharacter, skin: Skin): boolean {
   }
   return true;
 }
+
+/** 今の見た目と同じ（pick が全スロットを含み、全部が今の絵と同じ）か。同じなら「今の見た目で上書き」は選べない。 */
+export function isSameLook(c: RigCharacter, skin: Skin): boolean {
+  return skinIsCurrent(c, skin) && Object.entries(c.slots).every(([k, v]) => v.variants.length === 0 || k in skin.pick);
+}
