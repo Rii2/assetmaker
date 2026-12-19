@@ -212,7 +212,7 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
   check('validateAnimation: 壊れた物の問題を出す', probs.length >= 9, `${probs.length} 件`);
   check('validateAnimation: 繰り返すのに最初と最後が違う', validateAnimation({ ...lp, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 1, v: 5 }] }] }).length === 1);
   const af = animationsFor('front'); const as = animationsFor('side');
-  check('animationsFor: 正面 10 種（先頭 idle）・横向き 6 種（先頭 side-idle）・その向きの物だけ', af.length === 10 && af[0].id === 'idle' && as.length === 6 && as[0].id === 'side-idle'
+  check('animationsFor: 正面 14 種（先頭 idle）・横向き 8 種（先頭 side-idle）・その向きの物だけ', af.length === 14 && af[0].id === 'idle' && as.length === 8 && as[0].id === 'side-idle'
     && af.every((x) => x.views.includes('front')) && as.every((x) => x.views.includes('side')) && af !== animationsFor('front'));
   check('プリセット: 待機（idle・side-idle）は繰り返す 2〜3 秒', [IDLE, SIDE_IDLE].every((p) => !!p && p.loop && p.duration >= 2 && p.duration <= 3 && p.name === '待機' && p.builtin));
 }
@@ -509,7 +509,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
     } else {
       if (!near(frameTime(p, fps, n - 1), p.duration, 1e-9)) bad.push(`${p.id}@${fps} 最後`);
       if (n > 1 && !near(frameTime(p, fps, n - 2), (n - 2) / fps, 1e-9)) bad.push(`${p.id}@${fps} 途中`);
-      if (p.id !== 'down') {
+      if (p.id !== 'down' && p.id !== 'side-down') {
         const last = sampleAnimation(p, frameTime(p, fps, n - 1));
         for (const [b, bp] of Object.entries(last.bones)) for (const pr of ['rot', 'tx', 'ty', 'sx', 'sy'] as const) if (!near(bp[pr], pr === 'sx' || pr === 'sy' ? 1 : 0, 1e-6)) bad.push(`${p.id}@${fps} 基準でない ${b}.${pr}`);
       }
@@ -517,7 +517,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
     const baked = bakeFrames(mFS, FS, p, fps, { breath: 0, blink: 0, sway: 0 });
     if (baked.length !== n) bad.push(`${p.id}@${fps} bake ${baked.length} ≠ ${n}`);
   }
-  check('16 種 × fps 8・12・15・24・30: 繰り返しは等間隔で 1 周ぴったり・1 回きりは最後のコマ = 長さ・基準へ戻る物は最後が基準・bake のコマ数が一致', PRESET_ANIMATIONS.length === 16 && bad.length === 0, bad.slice(0, 5).join(' / '));
+  check('22 種 × fps 8・12・15・24・30: 繰り返しは等間隔で 1 周ぴったり・1 回きりは最後のコマ = 長さ・基準へ戻る物は最後が基準・bake のコマ数が一致', PRESET_ANIMATIONS.length === 22 && bad.length === 0, bad.slice(0, 5).join(' / '));
   const hit = PRESET_ANIMATIONS.find((p) => p.id === 'hit')!;
   const hb = bakeFrames(mFS, FS, hit, 8, { breath: 0, blink: 0, sway: 0 });
   check('被ダメージ 8 コマ／秒: 最後のコマが終わりの姿勢（基準）', hb.length === frameCount(hit, 8) && Object.values(hb[hb.length - 1].bones).every((b) => near(b.rot, 0, 1e-6) && near(b.ty, 0, 1e-6)));

@@ -2,6 +2,7 @@
 import type { BoneProp, Key, RigAnimation, RigView } from '../types.ts';
 import { FRONT_PRESETS } from './front.ts';
 import { SIDE_PRESETS } from './side.ts';
+import { EXTRA_FRONT, EXTRA_SIDE } from './extra.ts';
 
 /** 繰り返しのトラック: 値の並び（最初と最後は同じ）を等間隔のキーにする。 */
 export function loopTrack(bone: string, prop: BoneProp, duration: number, values: readonly number[]): RigAnimation['tracks'][number] {
@@ -38,7 +39,7 @@ const sideIdle: RigAnimation = {
   ],
 };
 
-export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, sideIdle, ...SIDE_PRESETS];
+export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...EXTRA_FRONT, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE];
 
 export function animationsFor(view: RigView): RigAnimation[] {
   return PRESET_ANIMATIONS.filter((a) => a.views.includes(view));

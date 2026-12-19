@@ -76,7 +76,7 @@ check('見積もり: 桁区切り', measureText({ ...m1, frames: 12000 }).starts
 // ---- RigExportJob の組み立て ----
 const front = animationsFor('front');
 const side = animationsFor('side');
-check('向きの数: 正面 10・横向き 6', front.length === 10 && side.length === 6);
+check('向きの数: 正面 14・横向き 8', front.length === 14 && side.length === 8);
 const skinIds = ['skin1', 'skin2'];
 {
   const j = buildJob(ui({ animIds: ['walk'] }), skinIds, AUTO_DEFAULT, front);

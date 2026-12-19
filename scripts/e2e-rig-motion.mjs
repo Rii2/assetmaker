@@ -239,12 +239,12 @@ async function main() {
   await sample('front-standard');
   await openStep(3);
 
-  await step('1', 'サンプル（正面）→ ③: 札が 11（なし + 10）・横向きで 7。選ぶと animId が変わり canvas が動く', async () => {
+  await step('1', 'サンプル（正面）→ ③: 札が 15（なし + 14）・横向きで 9。選ぶと animId が変わり canvas が動く', async () => {
     await sample('front-standard');
     await openStep(3);
     check('③ が開く・段の状態が出る', (await text('.rig-sec[data-step="3"] .rig-sec-status')) !== '', await text('.rig-sec[data-step="3"] .rig-sec-status'));
     const names = await ev(`[...document.querySelectorAll('.rm-anims button')].map((b) => b.textContent)`);
-    check('動きの札は 11（なし + 10）', names.length === 11 && names[0] === 'なし', `${names.length}: ${names.join(',')}`);
+    check('動きの札は 15（なし + 14）', names.length === 15 && names[0] === 'なし', `${names.length}: ${names.join(',')}`);
     await clickText('.rm-anims button', '歩き');
     const v = await view();
     check('「歩き」を押す → animId が walk・再生を始める', v.animId === 'walk' && v.playing === true, JSON.stringify(v.animId));
@@ -260,7 +260,7 @@ async function main() {
     await sample('side-standard');
     await openStep(3);
     const n2 = await count('.rm-anims button');
-    check('横向きは札が 7（なし + 6）', n2 === 7, String(n2));
+    check('横向きは札が 9（なし + 8）', n2 === 9, String(n2));
     await sample('front-standard');
     await openStep(3);
   });
