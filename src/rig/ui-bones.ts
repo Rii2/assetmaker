@@ -258,9 +258,11 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     if (!scroll || !slot) return;
     const row = partsEl.querySelector<HTMLElement>(`.ra-prow[data-slot="${CSS.escape(slot)}"]`);
     if (!row) return;
-    const top = row.offsetTop, bottom = top + row.offsetHeight;
-    if (top < partsEl.scrollTop) partsEl.scrollTop = top;
-    else if (bottom > partsEl.scrollTop + partsEl.clientHeight) partsEl.scrollTop = bottom - partsEl.clientHeight;
+    // 窓の外にいる時だけ、完全に入る位置まで動かす（位置は画面上の矩形の差で出す）
+    const rr = row.getBoundingClientRect(), lr = partsEl.getBoundingClientRect();
+    const top = rr.top - lr.top - partsEl.clientTop, bottom = rr.bottom - lr.top - partsEl.clientTop;
+    if (top < 0) partsEl.scrollTop += top;
+    else if (bottom > partsEl.clientHeight) partsEl.scrollTop += bottom - partsEl.clientHeight;
   }
   function openRowMenu(slotId: string, anchor: HTMLElement): void {
     const c = store.character;

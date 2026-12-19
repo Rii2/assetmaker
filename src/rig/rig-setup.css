@@ -1,5 +1,5 @@
 /* 10 アニメ ① 素体・② パーツと骨（ra-*）。色・角丸・影は style.css の変数だけ。 */
-.ra-root { display: flex; flex-direction: column; gap: 12px; padding: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.ra-root { display: flex; flex-direction: column; gap: 12px; padding: 0; word-break: keep-all; overflow-wrap: anywhere; }
 .ra-root [hidden] { display: none !important; }
 .ra-body { display: flex; flex-direction: column; gap: 12px; }
 .ra-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
@@ -61,7 +61,7 @@
 .ra-block { display: flex; flex-direction: column; gap: 6px; }
 .ra-subhead { display: flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 650; color: var(--text-2); }
 .ra-count { font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
-.ra-list { overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.ra-list { position: relative; container-type: inline-size; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .ra-row { display: flex; align-items: center; gap: 8px; height: 36px; box-sizing: border-box; padding: 0 4px 0 8px; border-bottom: 1px solid var(--border); min-width: 0; }
 .ra-list > :last-child, .ra-list > .ra-lwrap:last-child .ra-row:last-child { border-bottom: 0; }
 .ra-prow { cursor: pointer; }
@@ -74,7 +74,7 @@
 .ra-thumb img { max-width: 28px; max-height: 28px; display: block; }
 .ra-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); }
 .ra-badge { flex: none; min-width: 18px; padding: 1px 5px; border-radius: 9px; box-sizing: border-box; text-align: center; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.ra-ibtn { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); }
+.ra-ibtn { position: relative; flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); }
 .ra-ibtn svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 .ra-ibtn[data-a="loose-del"] svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .ra-ibtn:hover { background: var(--surface-3); color: var(--text); }
@@ -116,3 +116,15 @@
 
 /* 狭い欄でも、ボタンは文字より細くしない（折り返して次の行へ） */
 .ra-tools .btn, .ra-psdrow .btn, .ra-after .btn, .ra-userbar .btn, .ra-saverow .btn, .ra-custom .btn { flex: none; }
+
+/* 押せる範囲は 32×32（見た目は 26×26 のまま）。隣とは重ならない */
+.ra-ibtn::before { content: ''; position: absolute; inset: -3px; }
+
+/* 欄が狭い時（名前が 96px を割る幅）: 未割り当ての行は 1 行目に絵・名前・×、2 行目に入れ先 */
+@container (max-width: 330px) {
+  .ra-lrow { display: grid; grid-template-columns: 28px minmax(0, 1fr) 26px; align-items: center; column-gap: 8px; row-gap: 4px; height: auto; padding: 4px 4px 6px 8px; }
+  .ra-lrow .ra-thumb { grid-row: 1; grid-column: 1; }
+  .ra-lrow .ra-name { grid-row: 1; grid-column: 2; }
+  .ra-lrow .ra-ibtn { grid-row: 1; grid-column: 3; }
+  .ra-lrow .ra-sel { grid-row: 2; grid-column: 1 / -1; width: 100%; }
+}

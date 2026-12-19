@@ -289,7 +289,7 @@ try {
     check('② の見出しに「パーツ N・未割り当て 1」', /^パーツ \d+・未割り当て 1$/.test(await text(`${S2} .rig-sec-status`)), await text(`${S2} .rig-sec-status`));
     check('未割り当ての行が 1 つ', (await count(`${S2} .ra-lrow`)) === 1);
     const rr = await rect(`${S2} .ra-lrow`);
-    check('行の高さ 36', Math.abs(rr.h - 36) < 1, String(rr.h));
+    check('行の高さ 36（欄が狭くて入れ先を 2 行目へ折った時は 76 以下）', Math.abs(rr.h - 36) < 1 || (rr.h > 36 && rr.h <= 76), String(rr.h));
     check('入れ先に「自由なパーツ…」がある', await ev(`[...document.querySelector('${S2} .ra-lrow select').options].some((o) => o.textContent === '自由なパーツ…')`));
     check('入れ先は組ごと（optgroup 7）', (await count(`${S2} .ra-lrow select optgroup`)) === 7);
     await shot('d-loose');
@@ -534,6 +534,48 @@ try {
       }
     }
     await setSize(1280, 800, false);
+  });
+
+  await step_('k', 'レビュー指摘 1〜4（選んだ行が窓の中・名前の幅・押せる範囲・段の末尾の余白）', async () => {
+    await sample();
+    await step(2);
+    const inWin = (slot) => ev(`(() => { const l = document.querySelector('${S2} [data-r="parts"]').getBoundingClientRect(); const r = document.querySelector('${S2} .ra-prow[data-slot="${slot}"]')?.getBoundingClientRect(); return r ? { ok: r.top >= l.top - 0.5 && r.bottom <= l.bottom + 0.5, r: [Math.round(r.top), Math.round(r.bottom)], l: [Math.round(l.top), Math.round(l.bottom)] } : null; })()`);
+    const slots = await rowSlots();
+    for (const sl of ['body', 'hairFront', slots[slots.length - 1], slots[Math.floor(slots.length / 2)]]) {
+      await ev(`document.querySelector('${S2} [data-r="parts"]').scrollTop = ${sl === 'hairFront' ? 99999 : 0}; ${DBG}.store.setView({ selectedSlot: null }); true`);
+      await ev(`${DBG}.store.setView({ selectedSlot: ${JSON.stringify(sl)} }); true`);
+      await sleep(150);
+      const w = await inWin(sl);
+      check(`1: ステージから「${sl}」を選ぶと、その行が窓の中に完全に入る`, !!w && w.ok, JSON.stringify(w));
+    }
+    await ev(`document.querySelector('${S2} [data-r="parts"]').scrollTop = 40; ${DBG}.store.setView({ selectedSlot: null }); true`);
+    const visible = await ev(`(() => { const l = document.querySelector('${S2} [data-r="parts"]').getBoundingClientRect(); const r = [...document.querySelectorAll('${S2} .ra-prow')].find((x) => { const b = x.getBoundingClientRect(); return b.top >= l.top && b.bottom <= l.bottom; }); return r.dataset.slot; })()`);
+    await ev(`${DBG}.store.setView({ selectedSlot: ${JSON.stringify(visible)} }); true`);
+    await sleep(150);
+    check('1: 窓の中にある行を選んでも動かさない', (await ev(`document.querySelector('${S2} [data-r="parts"]').scrollTop`)) === 40);
+    // 3: 押せる範囲
+    await ev(`document.querySelector('${S2} [data-r="parts"]').scrollTop = 0; true`);
+    const hit = await ev(`(() => { const b = document.querySelector('${S2} .ra-prow .ra-ibtn'); const r = b.getBoundingClientRect(); const cx = r.x + r.width / 2, cy = r.y + r.height / 2; const on = (x, y) => { const e = document.elementFromPoint(x, y); return !!e && (e === b || b.contains(e)); }; return { w: r.width, h: r.height, in15: on(cx - 15, cy) && on(cx + 15, cy) && on(cx, cy - 15) && on(cx, cy + 15), out17: !on(cx - 17.5, cy) && !on(cx, cy - 17.5) }; })()`);
+    check('3: `…` は見た目 26×26・押せる範囲は 32×32（外 17 px は別の物）', hit.w === 26 && hit.h === 26 && hit.in15 && hit.out17, JSON.stringify(hit));
+    // 2: 名前の幅
+    await ev(`(() => { const s = ${DBG}.store; let c = s.character; const take = (k) => { const v = c.slots[k].variants[0]; const rest = c.slots[k].variants.slice(1); const slots = { ...c.slots }; if (rest.length) slots[k] = { ...c.slots[k], variants: rest, active: 0 }; else delete slots[k]; c = { ...c, slots, loose: [...c.loose, { ...v, name: 'とても長い名前のレイヤー' }] }; }; for (const k of ['handL', 'eyeR', 'handR', 'footL', 'footR']) take(k); s.commit(c, 'loose'); return true; })()`);
+    for (const w of [1000, 1280, 1440]) {
+      await setSize(w, 900, false);
+      await sleep(300);
+      const m = await ev(`(() => { const n = document.querySelector('${S2} .ra-lrow .ra-name').getBoundingClientRect().width; const l = document.querySelector('${S2} [data-r="loose"]'); return { n: Math.round(n), lh: l.clientHeight, sh: l.scrollHeight, rows: l.querySelectorAll('.ra-lrow').length, sel: Math.round(document.querySelector('${S2} .ra-lrow .ra-sel').getBoundingClientRect().width) }; })()`);
+      check(`2: ${w}px 未割り当ての名前の幅が 96 px 以上`, m.n >= 96, JSON.stringify(m));
+      check(`2: ${w}px 未割り当ての一覧は 4 行ぶん（146 px）で止まってスクロール`, m.lh <= 4 * 36 + 2 && m.sh > m.lh && m.rows === 5, JSON.stringify(m));
+      if (w === 1000) await shot('k-loose-1000');
+    }
+    await setSize(1280, 800, false);
+    // 4: 末尾の余白
+    await sleep(200);
+    const gapOf = (n) => ev(`(() => { const sec = document.querySelector('.rig-sec[data-step="${n}"]'); const next = sec.nextElementSibling; const kids = [...sec.querySelector('.ra-root').children].filter((e) => e.offsetParent !== null); const last = kids[kids.length - 1]; return Math.round((next.getBoundingClientRect().top - last.getBoundingClientRect().bottom) * 10) / 10; })()`);
+    await step(1);
+    const g1 = await gapOf(1);
+    await step(2);
+    const g2 = await gapOf(2);
+    check('4: ① ② の末尾から次の段までの余白が同じ・20 px 以下', Math.abs(g1 - g2) <= 1 && g1 <= 20 && g2 <= 20, `① ${g1} / ② ${g2}`);
   });
 
   await step_('j', 'コンソールのエラー 0', async () => {
