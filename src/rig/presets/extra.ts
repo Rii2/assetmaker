@@ -2,7 +2,7 @@
 // 約束は front.ts・side.ts と同じ（前腕・すね・手・足に tx・ty を打たない）。
 // ground: 'lock' = 各コマで一番低い点を基準の足の裏の高さにそろえる（腰を落としても足が浮かない・沈まない）。
 import type { BoneTrack, RigAnimation } from '../types.ts';
-import { LEG_RATIO, TAU, loop, make, once, tagAlways, tagSpan } from './dsl.ts';
+import { LEG_RATIO, TAU, Z_FRONT, loop, make, once, tagAlways, tagSpan, zAt } from './dsl.ts';
 
 const sin = Math.sin;
 const locked = (a: RigAnimation): RigAnimation => { a.ground = 'lock'; return a; };
@@ -12,22 +12,23 @@ function lr(bones: [string, string], prop: 'rot' | 'tx', d: number, fn: (p: numb
 }
 
 // ---- しゃがみ（正面・繰り返し）-------------------------------------------------------------------
+// 深いしゃがみ: 太ももは手前（と外）へ向く = sy を縮め、すねは縦に近い（親の縮みを打ち消して sy を伸ばす）。
 function crouch(): RigAnimation {
   const d = 1.2;
-  const hipTy = (p: number): number => 0.3 + 0.014 * sin(TAU * p);
+  const UP = 0.6; // 太ももの縮み（手前へ向く）
   const tracks: BoneTrack[] = [
-    loop('hip', 'ty', d, hipTy),
+    loop('hip', 'ty', d, (p) => 0.4 + 0.012 * sin(TAU * p)),
     loop('chest', 'rot', d, (p) => 0.8 * sin(TAU * p + 1)),
-    loop('chest', 'sy', d, (p) => 0.98 + 0.008 * sin(TAU * p)),
-    loop('head', 'ty', d, (p) => 0.01 + 0.005 * sin(TAU * p + 0.6)),
+    loop('chest', 'sy', d, (p) => 0.97 + 0.008 * sin(TAU * p)),
+    loop('head', 'ty', d, (p) => 0.012 + 0.005 * sin(TAU * p + 0.6)),
     loop('head', 'rot', d, (p) => 1.2 * sin(TAU * p + 0.4)),
-    // ひざを左右へ開く（太ももを外へ・すねを内へ戻して足は腰の下）
-    ...['legUpperL', 'legUpperR'].map((b) => loop(b, 'sy', d, (p) => 1 - hipTy(p) / LEG_RATIO - 0.04)),
-    ...lr(['legUpperL', 'legUpperR'], 'rot', d, () => 22),
-    ...lr(['legLowerL', 'legLowerR'], 'rot', d, () => -22),
-    // 腕は体の前でだらりと
-    ...lr(['armUpperL', 'armUpperR'], 'rot', d, (p) => 8 + 1.5 * sin(TAU * p + 0.5)),
-    ...lr(['armLowerL', 'armLowerR'], 'rot', d, () => -10),
+    ...['legUpperL', 'legUpperR'].map((b) => loop(b, 'sy', d, (p) => UP + 0.01 * sin(TAU * p))),
+    ...['legLowerL', 'legLowerR'].map((b) => loop(b, 'sy', d, () => 1 / UP - 0.07)),
+    ...lr(['legUpperL', 'legUpperR'], 'rot', d, () => 38),
+    ...lr(['legLowerL', 'legLowerR'], 'rot', d, () => -38),
+    // 腕は体の前へ垂らす（膝の上あたり）
+    ...lr(['armUpperL', 'armUpperR'], 'rot', d, (p) => 14 + 1.5 * sin(TAU * p + 0.5)),
+    ...lr(['armLowerL', 'armLowerR'], 'rot', d, () => -6),
   ];
   return locked(make('crouch', 'しゃがみ', ['front'], d, true, tracks));
 }
@@ -55,39 +56,47 @@ function guard(): RigAnimation {
 }
 
 // ---- 詠唱（正面・1 回きり）-----------------------------------------------------------------------
+// 手前へ向く形は sy で短く見せる（上腕を縮め、前腕は親の縮みを打ち消す分を伸ばして長さを決める）。
 function cast(): RigAnimation {
   const d = 1.2;
-  // 進み: 0 → .25 手を胸の前へ集める → .55 頭上へ掲げて → .68 ため（小さく震える）→ .82 前へ突き出す → 1 基準
-  const L = (b: string, prop: 'rot' | 'sy' | 'ty' | 'tx', pts: [number, number, ('out' | 'in')?][]): BoneTrack => once(b, prop, d, pts.map((p) => (p[2] ? [p[0], p[1], p[2]] : [p[0], p[1]]) as [number, number]));
-  const R = (rot: [number, number, ('out' | 'in')?][]) => rot.map((p) => (p[2] ? [p[0], -p[1], p[2]] : [p[0], -p[1]]) as [number, number, ('out' | 'in')?]);
-  const upL: [number, number, ('out' | 'in')?][] = [[0, 0], [0.25, -38, 'out'], [0.55, 160, 'out'], [0.68, 164], [0.82, -26, 'in'], [0.92, -14], [1, 0]];
-  const loL: [number, number, ('out' | 'in')?][] = [[0, 0], [0.25, -76, 'out'], [0.55, 36, 'out'], [0.68, 32], [0.82, -106, 'in'], [0.92, -50], [1, 0]];
+  type P = [number, number, ('out' | 'in')?][];
+  const L = (b: string, prop: 'rot' | 'sy' | 'ty' | 'tx', pts: P): BoneTrack => once(b, prop, d, pts.map((p) => (p[2] ? [p[0], p[1], p[2]] : [p[0], p[1]]) as [number, number]));
+  const R = (rot: P): P => rot.map((p) => (p[2] ? [p[0], -p[1], p[2]] : [p[0], -p[1]]) as [number, number, ('out' | 'in')?]);
+  // 進み: 0 → .25 胸の前で手を合わせる → .55 頭上へ掲げる → .68 ため → .82 両腕を手前へ突き出す → .92 → 1 基準
+  const upRot: P = [[0, 0], [0.25, -20, 'out'], [0.55, 160, 'out'], [0.68, 164], [0.82, -22, 'in'], [0.92, -10], [1, 0]];
+  const loRot: P = [[0, 0], [0.25, -124, 'out'], [0.55, 36, 'out'], [0.68, 32], [0.82, -85, 'in'], [0.92, -40], [1, 0]];
+  const upSy: P = [[0, 1], [0.25, 0.65, 'out'], [0.55, 1.03, 'out'], [0.68, 1.03], [0.82, 0.5, 'in'], [0.92, 0.8], [1, 1]];
+  const loSy: P = [[0, 1], [0.25, 0.62, 'out'], [0.55, 1], [0.68, 1], [0.82, 0.6, 'in'], [0.92, 0.9], [1, 1]];
   const tracks: BoneTrack[] = [
-    L('armUpperL', 'rot', upL), L('armUpperR', 'rot', R(upL)),
-    L('armLowerL', 'rot', loL), L('armLowerR', 'rot', R(loL)),
-    L('handL', 'rot', [[0, 0], [0.25, -10], [0.82, 12], [1, 0]]), L('handR', 'rot', [[0, 0], [0.25, 10], [0.82, -12], [1, 0]]),
-    // 腕の伸び縮み: 突き出しは手前へ来るので縮む
-    L('armUpperL', 'sy', [[0, 1], [0.25, 0.94], [0.55, 1.03], [0.82, 0.8, 'in'], [0.92, 0.9], [1, 1]]),
-    L('armUpperR', 'sy', [[0, 1], [0.25, 0.94], [0.55, 1.03], [0.82, 0.8, 'in'], [0.92, 0.9], [1, 1]]),
+    L('armUpperL', 'rot', upRot), L('armUpperR', 'rot', R(upRot)),
+    L('armLowerL', 'rot', loRot), L('armLowerR', 'rot', R(loRot)),
+    L('armUpperL', 'sy', upSy), L('armUpperR', 'sy', upSy),
+    L('armLowerL', 'sy', loSy), L('armLowerR', 'sy', loSy),
+    L('handL', 'rot', [[0, 0], [0.25, -10], [0.82, 8], [1, 0]]), L('handR', 'rot', [[0, 0], [0.25, 10], [0.82, -8], [1, 0]]),
     L('chest', 'sy', [[0, 1], [0.25, 0.98], [0.55, 1.04], [0.68, 1.04], [0.82, 0.97], [1, 1]]),
-    L('chest', 'rot', [[0, 0], [0.25, 2], [0.55, -3], [0.68, -3], [0.82, 7, 'in'], [1, 0]]),
+    L('chest', 'rot', [[0, 0], [0.25, 2], [0.55, -3], [0.68, -3], [0.82, 6, 'in'], [1, 0]]),
     L('head', 'rot', [[0, 0], [0.25, 4], [0.55, -4], [0.82, 3], [1, 0]]),
     L('head', 'ty', [[0, 0], [0.25, 0.01], [0.55, -0.012], [0.82, 0.02], [1, 0]]),
     L('hip', 'ty', [[0, 0], [0.25, 0.015], [0.55, -0.01], [0.82, 0.06, 'in'], [0.92, 0.03], [1, 0]]),
     ...['legUpperL', 'legUpperR'].map((b) => L(b, 'sy', [[0, 1], [0.25, 1 - 0.015 / LEG_RATIO], [0.55, 1 + 0.01 / LEG_RATIO], [0.82, 1 - 0.06 / LEG_RATIO, 'in'], [0.92, 1 - 0.03 / LEG_RATIO], [1, 1]])),
   ];
-  return make('cast', '詠唱', ['front'], d, false, tracks);
+  // 手と前腕は、合わせる・突き出すときに顔・胴の前へ
+  return make('cast', '詠唱', ['front'], d, false, tracks, [
+    ...['handL', 'handR', 'armLowerL', 'armLowerR'].map((sl) => zAt(sl, [[0, 0], [0.1 * 0.8 * d, Z_FRONT], [0.3 * 0.8 * d, 0], [0.74 * 0.8 * d, Z_FRONT], [0.96 * 0.8 * d, 0]])),
+  ]);
 }
 
 // ---- 泣く（正面・繰り返し）-----------------------------------------------------------------------
+// 上腕は体の脇から内へ・手前へ向く（sy を縮める）→ ひじは胸の高さ。前腕は上へ折って両手で目元を覆う（親の縮みを打ち消す sy）。
 function cry(): RigAnimation {
   const d = 1.4;
   const N = 96;
   const k = 8; // 1 周で 8 回震える
   const tracks: BoneTrack[] = [
-    // 両手を目元へ（肘を上げ、前腕を内へ）
-    ...lr(['armUpperL', 'armUpperR'], 'rot', d, (p) => 148 + 2 * sin(TAU * k * p), N),
-    ...lr(['armLowerL', 'armLowerR'], 'rot', d, (p) => 128 + 3 * sin(TAU * k * p + 1), N),
+    ...lr(['armUpperL', 'armUpperR'], 'rot', d, (p) => -8 + 1.6 * sin(TAU * k * p), N),
+    ...['armUpperL', 'armUpperR'].map((b) => loop(b, 'sy', d, () => 0.65, N)),
+    ...lr(['armLowerL', 'armLowerR'], 'rot', d, (p) => -162 + 2 * sin(TAU * k * p + 1), N),
+    ...['armLowerL', 'armLowerR'].map((b) => loop(b, 'sy', d, () => 1.5, N)),
     ...lr(['handL', 'handR'], 'rot', d, () => 0, N),
     // 肩を小刻みに震わせる・うつむく
     loop('chest', 'ty', d, (p) => 0.006 * sin(TAU * k * p), N),
@@ -98,7 +107,11 @@ function cry(): RigAnimation {
     loop('hip', 'ty', d, (p) => 0.004 * sin(TAU * k * p), N),
     ...['legUpperL', 'legUpperR'].map((b) => loop(b, 'sy', d, (p) => 1 - 0.004 * sin(TAU * k * p) / LEG_RATIO, N)),
   ];
-  return make('cry', '泣く', ['front'], d, true, tracks, [tagAlways('eyeL', 'closed'), tagAlways('eyeR', 'closed')]);
+  // 前腕と手は顔・前髪より前へ（目元を覆う）
+  return make('cry', '泣く', ['front'], d, true, tracks, [
+    tagAlways('eyeL', 'closed'), tagAlways('eyeR', 'closed'),
+    ...['armLowerL', 'armLowerR', 'handL', 'handR'].map((sl) => zAt(sl, [[0, Z_FRONT]])),
+  ]);
 }
 
 // ---- 倒れる（横向き・後ろへ倒れて横たわる・戻らない）-------------------------------------------------

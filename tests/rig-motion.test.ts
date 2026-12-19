@@ -153,8 +153,8 @@ const byId = (id: string): RigAnimation => {
   check('横向き: すねの rot ≥ −5・前腕の rot ≤ 5（逆に曲がらない）', kneeElbow.length === 0, kneeElbow.slice(0, 4).join(', '));
   // 正面: 回りすぎない（待機以外の太もも・すね）
   const over: string[] = [];
-  for (const a of animationsFor('front')) for (const tr of a.tracks) if (/^legLower/.test(tr.bone) && tr.prop === 'rot') for (const k of tr.keys) if (Math.abs(k.v) > 30) over.push(`${a.id}:${tr.bone} ${k.v}`);
-  check('正面: すねの rot は ±30 度以内', over.length === 0, over.slice(0, 3).join(', '));
+  for (const a of animationsFor('front')) for (const tr of a.tracks) if (/^legLower/.test(tr.bone) && tr.prop === 'rot') for (const k of tr.keys) if (Math.abs(k.v) > 40) over.push(`${a.id}:${tr.bone} ${k.v}`);
+  check('正面: すねの rot は ±40 度以内（深いしゃがみ）', over.length === 0, over.slice(0, 3).join(', '));
 }
 
 // ---- 3 テンプレート × その向きの全プリセットを描く ----
