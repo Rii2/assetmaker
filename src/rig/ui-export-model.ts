@@ -1,0 +1,124 @@
+// ④ 書き出しの純粋な部分（DOM・CSS を読まない。Node で試験する）。
+import { RIG_EXPORT_DEFAULT } from './types.ts';
+import type { AutoMotion, RigAnimation, RigExportJob, RigExportKind, RigExportMeasure } from './types.ts';
+
+export type UiKind = Exclude<RigExportKind, 'template-psd'>;
+export const KIND_META: readonly { kind: UiKind; name: string; desc: string; status: string }[] = [
+  { kind: 'sheet', name: 'スプライトシート', desc: 'PNG とコマの位置の JSON。ゲーム用', status: 'スプライトシート' },
+  { kind: 'frames', name: '連番 PNG', desc: '1 コマ 1 枚の PNG（ZIP）。動画用', status: '連番 PNG' },
+  { kind: 'gif', name: 'GIF', desc: '256 色・確認や SNS 用', status: 'GIF' },
+  { kind: 'apng', name: 'APNG', desc: 'フルカラーで透明も使える', status: 'APNG' },
+  { kind: 'package', name: 'キャラクター', desc: '絵・関節・スキンをまとめて保存。続きから開ける', status: 'キャラクター' },
+  { kind: 'psd', name: 'PSD', desc: '素体の名前のレイヤーで書き出す', status: 'PSD' },
+];
+export const usesAnims = (k: UiKind): boolean => k === 'sheet' || k === 'frames' || k === 'gif' || k === 'apng';
+export const kindMeta = (k: UiKind) => KIND_META.find((m) => m.kind === k) ?? KIND_META[0];
+
+export const SCALE_CHOICES: readonly number[] = [0.25, 0.5, 1, 2];
+export const scaleText = (s: number): string => `${Math.round(s * 100)}%`;
+
+export type SkinMode = 'current' | 'pick' | 'all';
+export interface ExportUi {
+  kind: UiKind;
+  animIds: string[];
+  /** 利用者が一覧を触ったか（触るまでは、今の動きに追いつく）。 */
+  animTouched: boolean;
+  skinMode: SkinMode;
+  skinPick: string[];
+  fps: number;
+  scale: number;
+  padding: number;
+  bgMode: 'clear' | 'color';
+  /** '#rrggbb' */
+  bgColor: string;
+  flipX: boolean;
+  autoOn: boolean;
+  sheetLayout: 'per-anim' | 'all-in-one';
+}
+export const EXPORT_UI_DEFAULT: Readonly<ExportUi> = {
+  kind: 'sheet', animIds: [], animTouched: false, skinMode: 'current', skinPick: [], fps: RIG_EXPORT_DEFAULT.fps, scale: 1,
+  padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim',
+};
+
+export function hexToRgb(hex: string): [number, number, number] {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!m) return [255, 255, 255];
+  return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+}
+
+/** 今 再生している物（なしなら、その向きの待機 = 先頭）。 */
+export function defaultAnimIds(animId: string | null, anims: readonly Pick<RigAnimation, 'id'>[]): string[] {
+  if (animId && anims.some((a) => a.id === animId)) return [animId];
+  return anims.length ? [anims[0].id] : [];
+}
+/** 一覧に無い id を落とす（向きが変わったとき）。順は anims の順。 */
+export function syncAnimIds(ids: readonly string[], anims: readonly Pick<RigAnimation, 'id'>[]): string[] {
+  const set = new Set(ids);
+  return anims.filter((a) => set.has(a.id)).map((a) => a.id);
+}
+
+/** 画面の状態 → worker へ渡す RigExportJob。 */
+export function buildJob(ui: ExportUi, skinIds: readonly string[], viewAuto: AutoMotion, anims: readonly Pick<RigAnimation, 'id'>[]): RigExportJob {
+  const anim = usesAnims(ui.kind);
+  let skins: string[] = [];
+  if (anim && ui.skinMode === 'all') skins = [...skinIds];
+  else if (anim && ui.skinMode === 'pick') { const set = new Set(ui.skinPick); skins = skinIds.filter((id) => set.has(id)); }
+  return {
+    kind: ui.kind,
+    animIds: anim ? syncAnimIds(ui.animIds, anims) : [],
+    skinIds: skins,
+    fps: ui.fps,
+    scale: ui.scale,
+    padding: ui.padding,
+    background: ui.bgMode === 'color' ? hexToRgb(ui.bgColor) : null,
+    flipX: ui.flipX,
+    auto: ui.autoOn ? { ...viewAuto } : { breath: 0, blink: 0, sway: 0 },
+    sheetLayout: ui.sheetLayout,
+    maxSheet: RIG_EXPORT_DEFAULT.maxSheet,
+  };
+}
+
+export const nf = (n: number): string => Math.round(n).toLocaleString('en-US');
+
+/** 見積もりの 1 行を意味の切れ目ごとに分けた物（折り返しは切れ目だけ）。 */
+export function measureChunks(m: RigExportMeasure): string[] {
+  const out = [`${nf(m.frames)} コマ`, `1 コマ ${nf(m.cellW)} × ${nf(m.cellH)} px`];
+  if (m.sheets.length === 1) out.push(`シート ${nf(m.sheets[0].w)} × ${nf(m.sheets[0].h)} px`);
+  else if (m.sheets.length > 1) {
+    const w = Math.max(...m.sheets.map((s) => s.w));
+    const h = Math.max(...m.sheets.map((s) => s.h));
+    out.push(`シート ${m.sheets.length} 枚（最大 ${nf(w)} × ${nf(h)} px）`);
+  }
+  out.push(`${nf(m.files)} ファイル`);
+  return out;
+}
+export const measureText = (m: RigExportMeasure): string => measureChunks(m).join('・');
+export const TOO_BIG_TEXT = '大きすぎます。大きさかコマ数を下げてください';
+
+/** 書き出せない理由（無ければ null）。 */
+export function exportReason(ui: ExportUi, job: RigExportJob, skinCount: number, m: RigExportMeasure | null): string | null {
+  if (usesAnims(ui.kind)) {
+    if (job.animIds.length === 0) return 'アニメーションを 1 つ選びます';
+    if (skinCount > 0 && ui.skinMode === 'pick' && job.skinIds.length === 0) return 'スキンを 1 つ選びます';
+    if (m?.tooBig) return TOO_BIG_TEXT;
+  }
+  return null;
+}
+
+export function mimeOf(name: string): string {
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+  switch (ext) {
+    case 'png': return 'image/png';
+    case 'gif': return 'image/gif';
+    case 'json': return 'application/json';
+    case 'zip': return 'application/zip';
+    case 'psd': return 'image/vnd.adobe.photoshop';
+    default: return 'application/octet-stream';
+  }
+}
+export const savedText = (name: string): string => `${name} を保存しました`;
+
+/** 見積もりを取り直す必要があるかを見る署名（設定・キャラクター・自動の動きが同じなら同じ文字列）。 */
+export function jobSig(job: RigExportJob): string {
+  return JSON.stringify(job);
+}

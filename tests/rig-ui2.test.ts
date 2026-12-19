@@ -1,0 +1,126 @@
+// Run with: node --experimental-strip-types --no-warnings tests/rig-ui2.test.ts
+// ③ 動きと着せ替え・④ 書き出しの純粋な部分（見積もりの文・スキン名・バリエーションの並び・RigExportJob の組み立てなど）。
+import { addSkin } from '../src/rig/character.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { animationsFor } from '../src/rig/presets/index.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { AUTO_DEFAULT, RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
+import type { RigExportMeasure } from '../src/rig/types.ts';
+import {
+  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
+} from '../src/rig/ui-export-model.ts';
+import type { ExportUi } from '../src/rig/ui-export-model.ts';
+import {
+  addedLine, autoPercent, canAddSkin, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
+} from '../src/rig/ui-motion-model.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const [FS, , SS] = BUILTIN_TEMPLATES;
+const doll = buildMannequin(FS);
+const ui = (p: Partial<ExportUi> = {}): ExportUi => ({ ...EXPORT_UI_DEFAULT, animIds: [], skinPick: [], ...p });
+
+// ---- スキンの名前 ----
+check('スキン名: 空なら「スキン 1」', nextSkinName([]) === 'スキン 1');
+check('スキン名: 2 つあれば「スキン 3」', nextSkinName([{ name: '基本' }, { name: '色違い' }]) === 'スキン 3');
+check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'スキン 2' }, { name: 'a' }]) === 'スキン 3' && nextSkinName([{ name: 'スキン 3' }, { name: 'スキン 4' }]) === 'スキン 5');
+{
+  const c2 = addSkin(doll, nextSkinName(doll.skins));
+  check('addSkin に渡すと「スキン 3」で増える', c2.skins.length === 3 && c2.skins[2].name === 'スキン 3');
+  check('今の見た目で保存した物は「今の見た目」', skinIsCurrent(c2, c2.skins[2]));
+  check('人形の「基本」「色違い」は、今は片方だけが今の見た目', skinIsCurrent(doll, doll.skins[0]) !== skinIsCurrent(doll, doll.skins[1]));
+  check('canAddSkin: 絵があれば足せる・32 個で足せない', canAddSkin(doll) && !canAddSkin({ ...doll, skins: Array.from({ length: 32 }, (_, i) => ({ id: `s${i}`, name: `n${i}`, pick: {} })) }));
+}
+
+// ---- バリエーションの並び ----
+{
+  const rows = variantRows(doll, FS);
+  const counts = rows.map((r) => r.count);
+  check('バリエーションの行は絵のあるスロットだけ', rows.length === Object.values(doll.slots).filter((s) => s.variants.length > 0).length && rows.length > 10, `${rows.length} 行`);
+  check('多い順に並ぶ', counts.every((n, i) => i === 0 || counts[i - 1] >= n), counts.join(','));
+  check('先頭は 2 つ以上ある物', rows[0].count >= 2);
+  const same = rows.filter((r) => r.count === 1).map((r) => r.slotId);
+  check('同じ数の中は手前の絵が先（前髪は後ろ髪より前）', same.indexOf('hairFront') < 0 || same.indexOf('hairBack') < 0 || same.indexOf('hairFront') < same.indexOf('hairBack'));
+  check('今の名前を出す', rows.every((r) => r.activeName.length > 0));
+  const off = { ...doll, slots: { ...doll.slots, eyeL: { ...doll.slots.eyeL, active: -1 } } };
+  check('出していない行は「なし」', variantRows(off, FS).find((r) => r.slotId === 'eyeL')?.activeName === 'なし');
+  const side = buildMannequin(SS);
+  check('横向きは呼び名が（奥）（手前）', variantRows(side, SS).some((r) => /（奥）|（手前）/.test(r.label)));
+  check('totalVariants', totalVariants(doll) === Object.values(doll.slots).reduce((n, s) => n + s.variants.length, 0));
+}
+
+// ---- 状態の文・自動の動き ----
+check('状態: 歩き・スキン 2', motionStatus('歩き', 2) === '歩き・スキン 2');
+check('状態: スキンなしなら動きだけ・動きなしは基準の姿勢', motionStatus('歩き', 0) === '歩き' && motionStatus(null, 0) === '基準の姿勢' && motionStatus(null, 1) === '基準の姿勢・スキン 1');
+check('自動の動き: 0〜2 に収める', withAuto(AUTO_DEFAULT, 'breath', 3).breath === 2 && withAuto(AUTO_DEFAULT, 'blink', -1).blink === 0 && withAuto(AUTO_DEFAULT, 'sway', NaN).sway === 0);
+check('自動の動き: 他の項目は変えない', eq(withAuto(AUTO_DEFAULT, 'blink', 0), { breath: 1, blink: 0, sway: 1 }));
+check('自動の動き: 入れ直しは前の強さ・無ければ 1', switchOn(0) === 1 && switchOn(1.5) === 1.5);
+check('強さの表示', autoPercent(1) === '100%' && autoPercent(0.5) === '50%' && autoPercent(2) === '200%');
+check('PSD の名前から拡張子を外す', psdBaseName('髪型A.psd') === '髪型A' && psdBaseName('a.b.PSD') === 'a.b' && psdBaseName('noext') === 'noext');
+check('足した行: notes を「・」でつなぐ・無ければ枚数', addedLine(['12 枚を足しました', '2 枚は合わず'], 12) === '12 枚を足しました・2 枚は合わず' && addedLine([], 5) === '5 枚を足しました' && addedLine([], 0) === '足せる絵がありませんでした');
+
+// ---- 見積もりの文 ----
+const m1: RigExportMeasure = { frames: 24, cellW: 212, cellH: 340, sheets: [{ name: 'a.png', w: 1272, h: 1360 }], files: 2, tooBig: false };
+check('見積もり: 仕様の例の文のとおり', measureText(m1) === '24 コマ・1 コマ 212 × 340 px・シート 1,272 × 1,360 px・2 ファイル', measureText(m1));
+check('見積もり: シートが無い種類は省く', measureText({ ...m1, sheets: [], files: 1 }) === '24 コマ・1 コマ 212 × 340 px・1 ファイル');
+check('見積もり: シートが複数なら枚数と最大', measureText({ ...m1, sheets: [{ name: 'a', w: 100, h: 200 }, { name: 'b', w: 300, h: 150 }], files: 4 }).includes('シート 2 枚（最大 300 × 200 px）'));
+check('見積もり: 切れ目ごとに分かれる', measureChunks(m1).length === 4 && measureChunks(m1).every((s) => !s.includes('・')));
+check('見積もり: 桁区切り', measureText({ ...m1, frames: 12000 }).startsWith('12,000 コマ'));
+
+// ---- RigExportJob の組み立て ----
+const front = animationsFor('front');
+const side = animationsFor('side');
+check('向きの数: 正面 10・横向き 6', front.length === 10 && side.length === 6);
+const skinIds = ['skin1', 'skin2'];
+{
+  const j = buildJob(ui({ animIds: ['walk'] }), skinIds, AUTO_DEFAULT, front);
+  check('既定: シート・12 コマ・100%・余白 2・透明', j.kind === 'sheet' && j.fps === 12 && j.scale === 1 && j.padding === 2 && j.background === null && j.maxSheet === RIG_EXPORT_DEFAULT.maxSheet);
+  check('既定: スキンは今の見た目 = skinIds 空', j.skinIds.length === 0 && eq(j.animIds, ['walk']));
+  check('既定: 自動の動きは ③ のまま', eq(j.auto, AUTO_DEFAULT));
+  const j2 = buildJob(ui({ animIds: ['walk', 'run'], skinMode: 'all' }), skinIds, AUTO_DEFAULT, front);
+  check('スキン全部 = 全 id', eq(j2.skinIds, skinIds));
+  const j3 = buildJob(ui({ animIds: ['walk'], skinMode: 'pick', skinPick: ['skin2', 'gone'] }), skinIds, AUTO_DEFAULT, front);
+  check('スキンを選ぶ = 選んだ物（無い id は落とす）', eq(j3.skinIds, ['skin2']));
+  const j4 = buildJob(ui({ animIds: ['walk'], autoOn: false }), skinIds, { breath: 1.5, blink: 1, sway: 2 }, front);
+  check('自動の動きを切る = 全部 0', eq(j4.auto, { breath: 0, blink: 0, sway: 0 }));
+  const j5 = buildJob(ui({ animIds: ['walk'] }), skinIds, { breath: 1.5, blink: 0, sway: 2 }, front);
+  check('自動の動きは ③ の強さをそのまま写す', eq(j5.auto, { breath: 1.5, blink: 0, sway: 2 }));
+  const j6 = buildJob(ui({ animIds: ['walk', 'side-walk'] }), skinIds, AUTO_DEFAULT, front);
+  check('向きにない id は落とす', eq(j6.animIds, ['walk']));
+  const j7 = buildJob(ui({ kind: 'package', animIds: ['walk'], skinMode: 'all' }), skinIds, AUTO_DEFAULT, front);
+  check('キャラクター・PSD は animIds・skinIds を空にする', j7.animIds.length === 0 && j7.skinIds.length === 0);
+  const j8 = buildJob(ui({ animIds: ['walk'], bgMode: 'color', bgColor: '#336699', flipX: true, scale: 2, fps: 30, sheetLayout: 'all-in-one', padding: 8 }), [], AUTO_DEFAULT, front);
+  check('背景色・反転・大きさ・コマ数・並べ方・余白', eq(j8.background, [0x33, 0x66, 0x99]) && j8.flipX && j8.scale === 2 && j8.fps === 30 && j8.sheetLayout === 'all-in-one' && j8.padding === 8);
+  check('jobSig は設定が同じなら同じ・違えば違う', jobSig(j) === jobSig(buildJob(ui({ animIds: ['walk'] }), skinIds, AUTO_DEFAULT, front)) && jobSig(j) !== jobSig(j8));
+}
+check('色の読み取り', eq(hexToRgb('#ff0080'), [255, 0, 128]) && eq(hexToRgb('zzz'), [255, 255, 255]));
+
+// ---- 既定のアニメーション・書き出せない理由 ----
+check('既定のアニメ: 再生中の物・なしなら先頭（待機）', eq(defaultAnimIds('walk', front), ['walk']) && eq(defaultAnimIds(null, front), [front[0].id]) && front[0].id === 'idle' && eq(defaultAnimIds('side-walk', front), ['idle']) && eq(defaultAnimIds(null, []), []));
+check('syncAnimIds: 一覧の順・無い物は落とす', eq(syncAnimIds(['run', 'walk', 'x'], front), front.filter((a) => a.id === 'walk' || a.id === 'run').map((a) => a.id)));
+{
+  const job0 = buildJob(ui(), skinIds, AUTO_DEFAULT, front);
+  check('理由: アニメーション 0 個', exportReason(ui(), job0, 2, null) === 'アニメーションを 1 つ選びます');
+  const u = ui({ animIds: ['walk'], skinMode: 'pick' });
+  check('理由: スキンを選ぶで 0 個', exportReason(u, buildJob(u, skinIds, AUTO_DEFAULT, front), 2, null) === 'スキンを 1 つ選びます');
+  const u2 = ui({ animIds: ['walk'] });
+  const j2 = buildJob(u2, skinIds, AUTO_DEFAULT, front);
+  check('理由: 大きすぎる', exportReason(u2, j2, 2, { ...m1, tooBig: true }) === TOO_BIG_TEXT && TOO_BIG_TEXT === '大きすぎます。大きさかコマ数を下げてください');
+  check('理由: 通れば null', exportReason(u2, j2, 2, m1) === null && exportReason(u2, j2, 2, null) === null);
+  check('理由: キャラクター・PSD はアニメーションが 0 でも書き出せる', exportReason(ui({ kind: 'package' }), job0, 0, null) === null && exportReason(ui({ kind: 'psd' }), job0, 0, null) === null);
+}
+
+// ---- 種類・ファイル ----
+check('種類は 6 つ・説明は仕様のとおり', KIND_META.length === 6 && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[2].desc === '256 色・確認や SNS 用' && KIND_META[5].desc === '素体の名前のレイヤーで書き出す');
+check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
+check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop');
+check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
+
+console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件 PASS・${failures} 件 FAIL`);
+process.exit(failures ? 1 : 0);
