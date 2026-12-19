@@ -35,6 +35,9 @@ async function writePng(name: string, img: RGBAImage) {
 }
 const px = (img: RGBAImage, x: number, y: number): number[] => { const o = (y * img.width + x) * 4; return [img.data[o], img.data[o + 1], img.data[o + 2], img.data[o + 3]]; };
 const [FS, FD, SS] = BUILTIN_TEMPLATES;
+const preset = (id: string): RigAnimation => PRESET_ANIMATIONS.find((a) => a.id === id)!;
+const IDLE = preset('idle');
+const SIDE_IDLE = preset('side-idle');
 
 // ---- 試験用のアニメーション ----
 const swing: RigAnimation = {
@@ -196,7 +199,7 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
     && sampleAnimation(st, 0.4).slots.eyeL.tag === 'closed' && sampleAnimation(st, 0.7).slots.eyeL.tag === null);
   check('frameCount', frameCount(a, 12) === 12 && frameCount({ ...a, duration: 0.01 }, 12) === 1 && frameCount({ ...a, duration: 2.4 }, 12) === 29 && frameCount({ ...a, duration: 0.8 }, 15) === 12);
   check('frameTime: i / fps・繰り返さない物は長さまで', near(frameTime(lp, 12, 3), 0.25) && near(frameTime(a, 12, 30), 1) && near(frameTime(lp, 12, 30), 2.5));
-  check('validateAnimation: 待機 2 種（と試験用）は空', PRESET_ANIMATIONS.every((p) => validateAnimation(p).length === 0) && [swing, jump, shake].every((x) => validateAnimation(x).length === 0));
+  check('validateAnimation: プリセット全部（と試験用）は空', PRESET_ANIMATIONS.every((p) => validateAnimation(p).length === 0) && [swing, jump, shake].every((x) => validateAnimation(x).length === 0));
   const bad: RigAnimation = { ...lp, id: '', duration: 0, views: [], tracks: [
     { bone: 'zzz', prop: 'rot', keys: [{ t: 0, v: 0 }] },
     { bone: 'head', prop: 'rot', keys: [{ t: 0.5, v: 0 }, { t: 0.2, v: 1 }] },
@@ -207,9 +210,10 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
   const probs = validateAnimation(bad);
   check('validateAnimation: 壊れた物の問題を出す', probs.length >= 9, `${probs.length} 件`);
   check('validateAnimation: 繰り返すのに最初と最後が違う', validateAnimation({ ...lp, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 1, v: 5 }] }] }).length === 1);
-  check('animationsFor: 向きで選ぶ', animationsFor('front').map((x) => x.id).join() === 'idle' && animationsFor('side').map((x) => x.id).join() === 'side-idle'
-    && animationsFor('front') !== animationsFor('front'));
-  check('プリセット: 繰り返す 2〜3 秒・名前は待機', PRESET_ANIMATIONS.every((p) => p.loop && p.duration >= 2 && p.duration <= 3 && p.name === '待機' && p.builtin));
+  const af = animationsFor('front'); const as = animationsFor('side');
+  check('animationsFor: 正面 10 種（先頭 idle）・横向き 6 種（先頭 side-idle）・その向きの物だけ', af.length === 10 && af[0].id === 'idle' && as.length === 6 && as[0].id === 'side-idle'
+    && af.every((x) => x.views.includes('front')) && as.every((x) => x.views.includes('side')) && af !== animationsFor('front'));
+  check('プリセット: 待機（idle・side-idle）は繰り返す 2〜3 秒', [IDLE, SIDE_IDLE].every((p) => !!p && p.loop && p.duration >= 2 && p.duration <= 3 && p.name === '待機' && p.builtin));
 }
 
 // ---- auto ----
@@ -226,7 +230,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   check('stepAuto: base を書き換えない', JSON.stringify(base) === snapshot);
 
   // つなぎ目
-  for (const [label, anim, tp, ch] of [['腕振り', swing, FS, mFS], ['待機', PRESET_ANIMATIONS[0], FS, mFS], ['横向き待機', PRESET_ANIMATIONS[1], SS, mSS]] as const) {
+  for (const [label, anim, tp, ch] of [['腕振り', swing, FS, mFS], ['待機', IDLE, FS, mFS], ['横向き待機', SIDE_IDLE, SS, mSS]] as const) {
     for (const fps of [12, 24]) {
       const fr = bakeFrames(ch, tp, anim, fps, AUTO_DEFAULT, { seed: 3 });
       let maxAdj = 0;
@@ -287,7 +291,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   check('揺れ 0 で揺れない', noSway.every((p) => SWAY_BONES.every((b) => !p.bones[b.id] || p.bones[b.id].rot === 0)));
   const still = bakeFrames(mFS, FS, null, 12, AUTO_DEFAULT, { seconds: 3 });
   check('止まっている体では揺れない', still.every((p) => SWAY_BONES.every((b) => Math.abs(p.bones[b.id]?.rot ?? 0) < 1e-9)));
-  const idleSway = bakeFrames(mFS, FS, PRESET_ANIMATIONS[0], 12, AUTO_DEFAULT);
+  const idleSway = bakeFrames(mFS, FS, IDLE, 12, AUTO_DEFAULT);
   const idlePeak = Math.max(...idleSway.map((p) => Math.abs(p.bones.hairBack?.rot ?? 0)));
   check('待機の揺れはわずか（後ろ髪 0.01〜3 度）', idlePeak > 0.01 && idlePeak < 3, idlePeak.toFixed(3));
   const jumpSway = bakeFrames(mFS, FS, jump, 24, AUTO_DEFAULT);
@@ -415,7 +419,7 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
 // ---- 全プリセット相当（待機 + 試験用）を描く ----
 {
   const sets: [RigTemplate, RigCharacter, RigAnimation[]][] = [
-    [FS, mFS, [PRESET_ANIMATIONS[0], swing, jump]], [FD, mFD, [PRESET_ANIMATIONS[0], swing, jump]], [SS, mSS, [PRESET_ANIMATIONS[1], swing, jump]],
+    [FS, mFS, [IDLE, swing, jump]], [FD, mFD, [IDLE, swing, jump]], [SS, mSS, [SIDE_IDLE, swing, jump]],
   ];
   for (const [t, c, anims] of sets) {
     let ok = true; let total = 0; let worst = '';
