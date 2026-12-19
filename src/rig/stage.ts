@@ -208,6 +208,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       const it = solved.items.find((i) => i.slot === sel);
       if (it) selectedBox = itemBox(it);
     }
+    canvas.dataset.xf = [xf.zoom, xf.ox, xf.oy].map((n) => n.toFixed(4)).join(',');
     paint({
       ctx, dpr, cssW, cssH, xf,
       canvasW: c?.width ?? 0, canvasH: c?.height ?? 0,
