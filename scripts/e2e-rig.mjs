@@ -54,6 +54,7 @@ async function cleanup() {
   await sleep(300);
   try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
 }
+let chooserFile = null;
 let id = 0;
 const pending = new Map();
 const waiters = [];
@@ -71,6 +72,8 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.fileChooserOpened' && chooserFile) { send('DOM.setFileInputFiles', { files: [chooserFile], backendNodeId: m.params.backendNodeId }).catch(() => {}); chooserFile = null; return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（画像を開いたまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
     else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
@@ -256,6 +259,17 @@ async function main() {
       await sleep(120);
       check(`見出し ${n} を押す → step = ${n}・開いているのは 1 つだけ`, (await view()).step === n && (await ev(`[...document.querySelectorAll('#rig-panel .rig-sec[open]')].map((d) => d.dataset.step).join()`)) === String(n));
     }
+    // 見出しの矢印: 閉 = -90°・開 = 回さない の 2 通りだけ（ボタンでも store.setView でも）
+    const chevs = () => ev(`[...document.querySelectorAll('#rig-panel .rig-sec')].map((d) => { const t = getComputedStyle(d.querySelector('summary .chev')).transform; const m = t === 'none' ? null : t.match(/-?[\\d.e-]+/g).map(Number); return { open: d.open, t, ok: d.open ? t === 'none' : !!m && Math.abs(m[0]) < 1e-6 && Math.abs(m[1] + 1) < 1e-6 && Math.abs(m[2] - 1) < 1e-6 && Math.abs(m[3]) < 1e-6 }; })`);
+    for (const how of ['ボタン', 'store.setView']) {
+      for (const n of [1, 2, 3, 4, 2]) {
+        if (how === 'ボタン') await click(`#rig-panel .rig-sec[data-step="${n}"] > summary`); else await ev(`${D}.store.setView({ step: ${n} }); true`);
+        await sleep(60);
+        const cs = await chevs();
+        check(`矢印（${how}で ${n} を開いた直後）: 4 段とも 閉 = -90°・開 = 回さない の 2 通りのどちらか`, cs.every((x) => x.ok) && cs.filter((x) => x.open).length === 1, JSON.stringify(cs.map((x) => x.t)));
+      }
+    }
+    await click(`#rig-panel .rig-sec[data-step="1"] > summary`);
     // 名前
     await click('.rig-name');
     await waitFor(`!!document.querySelector('.rig-name-in')`, 3000, '名前の入力欄');
@@ -411,6 +425,7 @@ async function main() {
     await gotoWs('parts');
     const P = '#parts-panel';
     await waitFor(`!!document.querySelector('${P} .pt-body') && !document.querySelector('${P} .pt-body').hidden`, 8000, 'パーツの欄');
+    await sleep(1500); // 色の面の下ごしらえを待つ
     await click(`${P} [data-tool="region"]`);
     const img2c = (x, y) => ev(`(() => { const p = window.__am.viewer.imageToClient(${x}, ${y}); return { x: p.x, y: p.y }; })()`);
     const clickImg = async (x, y) => {
@@ -421,14 +436,23 @@ async function main() {
     };
     const chip = (n) => ev(`(() => { const b = [...document.querySelectorAll('${P} .pt-kind')].find((x) => x.textContent === ${JSON.stringify(n)}); if (!b) throw new Error('札が無い: ${n}'); b.click(); return true; })()`);
     const shareNow = () => ev(`(() => { const r = document.querySelector('${P} .pt-row[aria-selected="true"] .pt-share'); return r ? r.textContent : ''; })()`);
-    for (const [kind, x, y] of [['頭', 450, 450], ['目', 340, 310], ['口', 450, 560]]) {
+    const dragImg = async (pts) => {
+      const c0 = await img2c(...pts[0]);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c0.x, y: c0.y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: c0.x, y: c0.y, button: 'left', clickCount: 1, buttons: 1 });
+      for (const [x, y] of pts.slice(1)) { const c = await img2c(x, y); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y, buttons: 1 }); await sleep(8); }
+      const cl = await img2c(...pts[pts.length - 1]);
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cl.x, y: cl.y, button: 'left', clickCount: 1, buttons: 0 });
+    };
+    for (const [kind, shape] of [['頭', [450, 450]], ['目', [[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]], ['口', [[300, 500], [500, 500], [500, 650], [300, 650], [300, 505]]]]) {
       await chip(kind); await sleep(250);
-      await clickImg(x, y);
-      await waitFor(`(() => { const r = document.querySelector('${P} .pt-row[aria-selected="true"] .pt-share'); return r && r.textContent !== '—'; })()`, 10000, `${kind} が入る`).catch(() => {});
+      if (kind === '頭') await clickImg(...shape); else { await click(`${P} [data-tool="lasso"]`); await sleep(150); await dragImg(shape); }
+      await waitFor(`(() => { const r = document.querySelector('${P} .pt-row[aria-selected="true"] .pt-share'); return r && r.textContent !== '—'; })()`, 10000, `${kind} が入る`);
       await sleep(300);
     }
     const nRows = await ev(`document.querySelectorAll('${P} .pt-row').length`);
-    check('08 にパーツが 3 つ', nRows === 3, `${nRows}（${await shareNow()}）`);
+    const rowInfo = await ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => (r.querySelector('.pt-name')?.textContent ?? '?') + ' ' + r.querySelector('.pt-share').textContent).join(' / ')`);
+    check('08 にパーツが 3 つ（頭・目・口）', nRows === 3, rowInfo);
     await ev(`window.__posted.length = 0; true`);
     await click(`${P} [data-act="to-rig"]`);
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 へ移る');
@@ -472,10 +496,10 @@ async function main() {
       await click('.rig-mi:last-child');
       await sleep(500);
       check('保存した後に閉じるときは確かめない', !(await exists('dialog.rig-confirm')) && !(await chr('1')));
+      chooserFile = p;
+      await send('Page.setInterceptFileChooserDialog', { enabled: true });
       await click('.rig-more');
       await click('.rig-mi:nth-child(2)');
-      await waitFor(`!!document.querySelector('input[type=file][accept=".psd,.amchar"]')`, 3000, '開く…の入力');
-      await setFile('input[type=file][accept=".psd,.amchar"]', p);
       await waitFor(`!!${D}.store.character`, 30000, '開く');
       await sleep(400);
       const after = await chr(`JSON.stringify({ name: c.name, tpl: c.templateId, slots: Object.fromEntries(Object.entries(c.slots).map(([k, s]) => [k, [s.variants.length, s.active]])), joints: c.joints, skins: c.skins.length, loose: c.loose.length })`);
@@ -488,7 +512,13 @@ async function main() {
 
   // ---- 11 ----
   await step('11', '5 つの幅 × ライト／ダーク: 欄の横スクロール・ページの横スクロール・上の行・見出し・下の帯', async () => {
-    await openRig();
+    // 下の帯（#jobs）は画像を開いているときだけ出る（09 と同じ）ので、画像を開いてから 10 へ
+    await open({});
+    await setFile('#file-input', opt.bear);
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '読み込み');
+    await altKey('Digit0');
+    await waitFor(`document.getElementById('app').dataset.ws === 'rig' && !!window.__am.rig`, 10000, '10 が開く');
+    await sleep(300);
     await loadSample('front-standard');
     // 進みの帯・失敗の行も見切れないか（psd の依頼を止めて帯を出しっぱなしにする）
     await ev(`window.__hold = true; ${D}.actions.openFile(new File([new Uint8Array(16)], 'slow.psd')); true`);
@@ -506,7 +536,7 @@ async function main() {
           const sb = q('.statusbar');
           const busy = q('#rig-panel .rig-busy:not([hidden])');
           const pr = r(q('#rig-panel'));
-          const inside = [...document.querySelectorAll('#rig-panel .rig-top *, #rig-panel .rig-sum *, #rig-panel .rig-busy *')].filter((e) => e.getClientRects().length).filter((e) => r(e).right > pr.right + 1 || r(e).left < pr.left - 1).map((e) => e.className || e.tagName);
+          const inside = [...document.querySelectorAll('#rig-panel .rig-top *:not(.rig-name), #rig-panel .rig-sum *, #rig-panel .rig-busy *')].filter((e) => e.getClientRects().length).filter((e) => r(e).right > pr.right + 1 || r(e).left < pr.left - 1).map((e) => e.className || e.tagName);
           return { inspSw: insp.scrollWidth - insp.clientWidth, pageSw: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             topOk: r(nm).right <= r(act).left + 1 && r(act).right <= r(top).right + 1 && r(top).height < 60,
             sumH: sums.map((s) => Math.round(r(s).height)), numOk: sums.every((s) => r(s.querySelector('.rig-num')).width === 22),
@@ -524,7 +554,7 @@ async function main() {
       }
     }
     await setSize(1280, 800, false);
-    await ev(`window.__hold = false; document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-busy button').click(); true`).catch(() => {});
+    await ev(`window.__hold = false; document.querySelector('#rig-panel .rig-busy:not([hidden]) button').click(); true`).catch(() => {});
     await waitFor(`!window.__am.rig.isBusy()`, 9000, '中止が済む');
   });
 
