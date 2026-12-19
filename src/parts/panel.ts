@@ -824,6 +824,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   // ---- AI -------------------------------------------------------------------------------------
   let cand: Candidate | null = null;
   let predSeq = 0;
+  /** 点・箱（や狭く／広く）の依頼の返事を待っている間 true。古い choices を基準にした choice を新しい依頼に付けない（サーバが 422 を返す）ため、その間は「狭く／広く」を効かせない。 */
+  let predPending = false;
   let predCtl: AbortController | null = null;
   let sessPromise: Promise<SegmentSession> | null = null;
   let sessCtl: AbortController | null = null;
@@ -850,18 +852,18 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     else if (has) el.aiLine.textContent = candidateText(cand!.points.length, cand!.box !== null, cand!.ms);
     else el.aiLine.textContent = 'クリックで選ぶ。ドラッグで箱で囲む';
     el.aiBtns.hidden = !(has && cand!.mask);
-    const many = !preparing && has && !!cand!.mask && cand!.choices > 1;
+    const many = !preparing && has && !!cand!.mask && (cand!.choices > 1);
     el.aiSize.hidden = !many;
     if (many) {
       const now = cand!.want ?? cand!.choice;
-      act('ai-narrow').disabled = stepChoice(now, cand!.choices, -1) === null;
-      act('ai-wide').disabled = stepChoice(now, cand!.choices, 1) === null;
+      act('ai-narrow').disabled = predPending || stepChoice(now, cand!.choices, -1) === null;
+      act('ai-wide').disabled = predPending || stepChoice(now, cand!.choices, 1) === null;
     }
   }
   /** 「狭く」「広く」: 同じ点・箱で、面積が 1 つ小さい／大きい候補へ。端では何もしない。 */
   function stepSize(dir: 1 | -1): void {
     const c = cand;
-    if (!c?.mask || c.choices <= 1) return;
+    if (!c?.mask || c.choices <= 1 || predPending) return;
     const next = stepChoice(c.want ?? c.choice, c.choices, dir);
     if (next === null) return;
     c.want = next;
@@ -875,6 +877,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   }
   function dropCandidate(): void {
     predSeq++;
+    predPending = false; // 依頼を取りやめた（古い依頼の finally は predSeq が違うので解けない）
     predCtl?.abort();
     predCtl = null;
     cand = null;
@@ -916,7 +919,10 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     predCtl = ctl;
     const prompt = { points: cand.points.map((p) => ({ ...p })), box: cand.box ? { ...cand.box } : undefined, choice: cand.want };
     const my0 = epoch;
+    predPending = true;
+    renderAi();
     await track((async () => {
+      try {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const sess = await ensureSession();
@@ -946,6 +952,9 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
           else fail(e);
           return;
         }
+      }
+      } finally {
+        if (my === predSeq) { predPending = false; renderAi(); }
       }
     })());
   }

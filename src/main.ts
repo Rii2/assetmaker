@@ -207,8 +207,14 @@ const paletteFingerprint = () => {
   return JSON.stringify([sourceSerial, settings.method, o.colors, o.upscale, o.denoise, colorFingerprint(o)]);
 };
 function checkPaletteFingerprint() {
-  if (source && pal.sync(paletteFingerprint())) toast('設定が変わったので色の編集を取り消しました');
+  if (source && pal.sync(paletteFingerprint())) {
+    // プリセットを当てている最中は、当てた知らせに「色の編集は外れました」を足す（別の知らせだと直後の知らせに上書きされて見えない）
+    if (vectorApplying) vectorApplyNotes.push('色の編集は外れました');
+    else toast('設定が変わったので色の編集を取り消しました');
+  }
 }
+let vectorApplying = false;
+const vectorApplyNotes: string[] = [];
 let psdBusy = false;
 
 // 復元パネル（src/restore）。元画像は pristine ?? source。適用・取り消しは applyRestore が受ける。
@@ -657,17 +663,9 @@ const cutoutPanel = createCutoutPanel({
   apply: (r) => applyCutout(r),
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
+  setJob: (j) => shell.setJob('cutout', j),
 });
 shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
-// 切り抜きの AI の実行中は、パネルの「切り抜く」ボタンが「中止」になる。panel には触らず、その表示から下の帯の札を出す。
-{
-  const cutRoot = $('cutout-panel');
-  const syncCutJob = () => {
-    const b = cutRoot.querySelector<HTMLButtonElement>('[data-act="ai-run"]');
-    shell.setJob('cutout', b && b.textContent === '中止' ? { text: '切り抜き' } : null);
-  };
-  new MutationObserver(syncCutJob).observe(cutRoot, { subtree: true, childList: true, characterData: true });
-}
 cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
 
@@ -718,6 +716,7 @@ function vectorCapture(): VectorPresetValue {
 }
 function vectorApply(v: VectorPresetValue): boolean {
   const o: VectorizeOptions = { ...DEFAULT_OPTIONS, ...v.opts };
+  vectorApplyNotes.length = 0;
   // 固定パレットは名前で持つ。保存したパレットが在れば当て直し、無ければ固定を外す
   let paletteName: string | undefined;
   if (v.palette) {
@@ -726,7 +725,7 @@ function vectorApply(v: VectorPresetValue): boolean {
     if (p && cols.length >= 2 && cols.every((c) => c !== null)) {
       o.fixedPalette = cols as NonNullable<(typeof cols)[number]>[];
       paletteName = p.name;
-    }
+    } else vectorApplyNotes.push('固定パレットは無いため外しました');
   }
   settings.opts = o;
   settings.method = v.method;
@@ -736,7 +735,8 @@ function vectorApply(v: VectorPresetValue): boolean {
   applyOptSettings(v.optimize);
   syncControls();
   saveSettings();
-  run();
+  vectorApplying = true;
+  try { run(); } finally { vectorApplying = false; }
   return true;
 }
 const presetUI = createPresetUI({
@@ -769,6 +769,7 @@ const presetUI = createPresetUI({
       lib: createSettingsLibrary<VectorPresetValue>({ key: PRESET_KEYS.vector, sanitize: sanitizeVectorPreset }),
       capture: vectorCapture,
       apply: vectorApply,
+      takeNote: () => { const n = vectorApplyNotes.length ? vectorApplyNotes.join('・') : null; vectorApplyNotes.length = 0; return n; },
       snapshot: vectorSnapshot,
       restoreSnapshot: (s) => vectorRestore(s as ReturnType<typeof vectorSnapshot>),
       summarize: summarizeVector,
@@ -1100,7 +1101,8 @@ function frontImage(): RGBAImage | null {
   }
   return (ws === 'restore' ? originalBase() : source).image;
 }
-bindCursorInfo(viewer, $('cursor-info'), $('viewport'), frontImage);
+bindCursorInfo(viewer, $('cursor-info'), $('cursor-info').closest<HTMLElement>('.statusbar')!, frontImage);
+shell.onChange(() => viewer.refreshHover());
 bindRadio('bg-mode', (v) => { settings.bg = v; viewer.setBackground(v); saveSettings(); });
 
 // PSD 書き出しの設定（プレビューには影響しないので再ベクター化はしない）。
@@ -1395,6 +1397,7 @@ async function saveStagePng(stage: string, make: () => Promise<Blob>): Promise<v
   }
 }
 function renderHistory() {
+  viewer.refreshHover(); // 履歴が変わった = 前の面の絵が変わった。下の帯の色を読み直す
   const ol = $('history');
   ol.replaceChildren();
   if (!source) return;
@@ -1454,7 +1457,7 @@ function renderHistory() {
   }
   if (appliedCutout) {
     const img = source.image;
-    row(appliedCutout.label, `${img.width}×${img.height}`, '', true, () => {}, () => encodePng(img));
+    row(appliedCutout.label, `${img.width}×${img.height}`, appliedCutout.detail ?? '', true, () => {}, () => encodePng(img));
   }
 }
 
@@ -2091,6 +2094,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicker(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void download(); return; }
   if (typing || mod || e.altKey || !source || document.querySelector('dialog[open]')) return; // 入力中・dialog が開いている間は 1 文字のキーを効かせない
+  if ($('app').dataset.ws === 'batch' && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines', 'side']; // キー 1〜4 と 5（並べる）
   if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '5' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
   if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
@@ -2116,5 +2120,5 @@ viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
 
 // 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
 if (new URLSearchParams(location.search).get('e2e') === '1') {
-  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell };
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell, toast };
 }

@@ -185,5 +185,15 @@ check('cleanPresetName: 絵文字（サロゲートペア）を 1 字として�
   check('要約は 20 字以内（行に収まる）', longest.every((t) => [...t].length <= 20), longest.map((t) => [...t].length).join());
 }
 
+{
+  const { readFileSync } = await import('node:fs');
+  const ui = readFileSync(new URL('../src/presets/ui.ts', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/presets/presets.css', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  check('当てた知らせに takeNote の一言を（）で添える', /takeNote\?\.\(\) \?\? null/.test(ui) && /を当てました\$\{note \? `（\$\{note\}）` : ''\}/.test(ui));
+  check('04 は固定パレットが無いとき「固定パレットは無いため外しました」を返す', /vectorApplyNotes\.push\('固定パレットは無いため外しました'\)/.test(main) && /vectorApplyNotes\.push\('色の編集は外れました'\)/.test(main) && /takeNote: \(\) =>/.test(main));
+  check('状態行は hidden 属性を使わず（style.css の display:none !important で場所ごと消える）、場所を常に確保する', !/pr-msg" hidden/.test(ui) && /\.pr-msg\.is-empty \{ visibility: hidden; \}/.test(css) && /min-height: 17px/.test(css));
+}
+
 if (failures > 0) { console.log(`\n${failures} 件失敗`); process.exit(1); }
 console.log('\nすべて通りました');

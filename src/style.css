@@ -786,8 +786,10 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 .drop-overlay svg { width: 24px; height: 24px; }
 
 .toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60;
-  max-width: calc(100% - 32px);
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 60;
+  /* 下の帯（--status-h）と、表示部の左下・右下の浮き部品（下から 12 px・高さ 40 px まで）の上に出す */
+  bottom: calc(var(--status-h) + 12px + 40px + 12px);
+  width: max-content; max-width: calc(100% - 32px); /* left: 50% のままだと幅が半分に縮む */
   padding: 10px 16px; border-radius: var(--radius);
   background: var(--text); color: var(--bg);
   box-shadow: var(--shadow-lg); font-weight: 500; font-size: 13.5px;
@@ -814,6 +816,10 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
   .ws-tabs button { padding: 0 8px; }
   .file-chip .file-name { display: none; }
 }
+/* 窓幅 761〜960 px: タブは縮めない。譲る順は「アセットメーカー」の字（960 未満）→ ファイルの札（900 未満）→ タブの余白（860 未満）。アイコンは残す */
+@media (max-width: 960px) { .brand span { display: none; } }
+@media (max-width: 900px) { .file-chip { display: none; } }
+@media (max-width: 860px) { .ws-tabs { gap: 0; } .ws-tabs button { padding: 0 6px; } }
 @media (max-width: 760px) {
   body { overflow: auto; height: auto; min-height: 100%; }
   .topbar { flex-wrap: wrap; height: auto; min-height: var(--topbar-h); padding: 6px 12px; row-gap: 6px; }

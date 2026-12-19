@@ -11,6 +11,8 @@ export interface PresetPlace<T> {
   capture(): T;
   /** 設定を当てる。当てられない（実行中など）ときは false。 */
   apply(v: T): boolean;
+  /** 直前の apply で言い足すこと（例: 固定パレットが無くて外した）。取ると空に戻る。無ければ null。 */
+  takeNote?(): string | null;
   /** 「元に戻す」用に、当てる直前の状態を丸ごと取る／戻す（保存用の値より広くてよい）。 */
   snapshot(): unknown;
   restoreSnapshot(s: unknown): boolean;
@@ -67,7 +69,6 @@ export function createPresetUI(host: PresetHost): PresetUI {
           <input type="text" class="pr-name" maxlength="${PRESET_NAME_MAX}" placeholder="名前（${PRESET_NAME_MAX} 字まで）" aria-label="プリセットの名前" />
           <button type="submit" class="btn btn-primary btn-sm">保存</button>
         </form>
-        <p class="pr-msg" hidden role="status"></p>
       </div>
       <ul class="pr-list" role="list" aria-label="保存したプリセット"></ul>
       <p class="pr-empty" hidden>まだありません</p>
@@ -75,7 +76,8 @@ export function createPresetUI(host: PresetHost): PresetUI {
         <button type="button" class="btn btn-ghost btn-sm" data-pr="import">読み込む…</button>
         <button type="button" class="btn btn-ghost btn-sm" data-pr="export">書き出す</button>
         <input type="file" accept=".json,application/json" hidden data-pr="file" />
-      </div>`;
+      </div>
+      <p class="pr-msg is-empty" role="status"></p>`;
     document.body.append(el);
     pop = el;
     listEl = el.querySelector('.pr-list');
@@ -160,7 +162,7 @@ export function createPresetUI(host: PresetHost): PresetUI {
     if (!msgEl) return;
     msgEl.textContent = text;
     msgEl.classList.toggle('is-warn', warn);
-    msgEl.hidden = !text;
+    msgEl.classList.toggle('is-empty', !text); // hidden 属性は display:none !important で場所ごと消えるので使わない
     position();
   }
 
@@ -238,7 +240,8 @@ export function createPresetUI(host: PresetHost): PresetUI {
     const prev = p.snapshot();
     if (!p.apply(e.value)) { showMsg('いまは当てられません（実行中です）'); return; }
     close(true);
-    host.toast(`『${e.name}』を当てました`, 'info', UNDO_MS, {
+    const note = p.takeNote?.() ?? null;
+    host.toast(`『${e.name}』を当てました${note ? `（${note}）` : ''}`, 'info', UNDO_MS, {
       label: '元に戻す',
       run: () => { if (!p.restoreSnapshot(prev)) host.toast('いまは戻せません（実行中です）', 'error'); },
     });

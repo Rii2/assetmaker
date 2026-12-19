@@ -5,7 +5,7 @@ import {
   errorText, hexToRgb, isNothingLeft, isPickClick, remainNote, replaceLabel, keptRatio, keyOptionsFor, leaveAuto, lineOptionsFor, loadSettings, makeStroke, normalizeHex, normalizeSettings,
   pushPoint, reachFor, rgbToHex, saveSettings, stepBrushSize, strokeCountText, undoStroke, MAX_STROKES,
 } from '../src/cutout/state.ts';
-import { CutoutError, type BrushStroke } from '../src/cutout/types.ts';
+import { CutoutError, CUTOUT_METHOD_META, type BrushStroke } from '../src/cutout/types.ts';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -152,6 +152,20 @@ const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   check('残り 0% の判定（0.5% 未満）', isNothingLeft(0) && isNothingLeft(0.004) && !isNothingLeft(0.005) && !isNothingLeft(0.3));
   check('縁の色の一言も「残り NN%」にそろえる', remainNote('背景 #ffffff を除きました（67%）', 0.331) === '背景 #ffffff を除きました（残り 33%）' && remainNote('選んだ色 #fff を除きました（68%）', 0.004) === '選んだ色 #fff を除きました（残り 0%）');
   check('別の種類を使っているときの主ボタン', replaceLabel('bg') === '背景なしに置き換える' && replaceLabel('line') === '線画に置き換える');
+}
+
+// ---- 下の帯の仕事の札（host.setJob）: 開始で {text:'切り抜き'}・終わりの出口（finally・入力が変わった・dispose）で null。main.ts は文字の監視をしない ----
+{
+  const { readFileSync } = await import('node:fs');
+  const panelSrc = readFileSync(new URL('../src/cutout/panel.ts', import.meta.url), 'utf8');
+  const mainSrc = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  check('CutoutHost に setJob?（{text, ratio?} か null）がある', /setJob\?: \(j: \{ text: string; ratio\?: number \} \| null\) => void/.test(panelSrc));
+  check('AI の開始で {text:\'切り抜き\'}', /host\.setJob\?\.\(\{ text: '切り抜き' \}\)/.test(panelSrc));
+  check('null を呼ぶ出口が 3 つ（runAi の finally・入力が変わった・dispose）', (panelSrc.match(/host\.setJob\?\.\(null\)/g) ?? []).length === 3);
+  check('main.ts は setJob を渡し、ボタンの文字を MutationObserver で見ない', /setJob: \(j\) => shell\.setJob\('cutout', j\)/.test(mainSrc) && !/data-act="ai-run"/.test(mainSrc));
+  const stageSrc = readFileSync(new URL('../src/shell/stage.ts', import.meta.url), 'utf8');
+  check('StageResult に detail?（履歴の 2 行目）があり、履歴の行が使う', /detail\?: string/.test(stageSrc) && /appliedCutout\.detail \?\? ''/.test(mainSrc));
+  check('切り抜きは方法の名前（画面の語）を detail に渡す', /detail: S\.task === 'bg' \? CUTOUT_METHOD_META\[method\]\.title : '線画を取り出す'/.test(panelSrc) && Object.values(CUTOUT_METHOD_META).every((m) => [...m.title].length <= 24));
 }
 
 console.log(failed ? `\n${failed} 件 FAIL` : '\n全部 PASS');

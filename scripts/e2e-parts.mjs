@@ -709,6 +709,7 @@ async function main() {
       await pressKey('[', 0, 'BracketLeft');
       await waitFor(`document.querySelector('${narrow}').disabled`, 8000, '狭くが押せなくなる（端）');
       await until(() => lastBody().choice === 0, 8000, 'choice = 0 の依頼');
+      await waitFor(`!document.querySelector('${wide}').disabled`, 8000, '返事が来て「広く」が戻る（返事待ちの間は両方 disabled）');
       check('もう 1 回 [ で choice = 0・端で「狭く」が押せない', lastBody().choice === 0 && (await dis(narrow)) && !(await dis(wide)));
       const a0 = await areaIs((b) => b > 0 && b < a1 * 0.6, '狭い面');
       check('狭い候補は面が小さい（狭 < 中 < 広）', a0 > 0 && a0 < a1 && a1 < a2, `${a0} < ${a1} < ${a2}`);
@@ -735,6 +736,17 @@ async function main() {
       await waitFor(`!/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 1');
       await sleep(300);
       check('Ctrl+Z で点を戻したら choice は null に戻る', lastBody().points.length === 1 && lastBody().choice == null, JSON.stringify(lastBody()));
+      // 点を足した直後（返事が来る前）に「広く」の ] を押しても、古い choice を新しい依頼に付けない（付くと候補の数が減ったとき 422）
+      const nBefore = mock.predicts.length;
+      await clickImg(300, 300);
+      await pressKey(']', 0, 'BracketRight');
+      await waitFor(`/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 2（直後に ]）');
+      await sleep(400);
+      const after = mock.predicts.slice(nBefore);
+      check('点を足した直後の ] は依頼にならない（点を足した依頼 1 つだけ・choice は null）・エラーの知らせも出ない', after.length === 1 && after[0].points.length === 2 && after[0].choice == null && !(await ev(`!document.getElementById('toast').hidden && document.getElementById('toast').classList.contains('error')`)), JSON.stringify(after));
+      await pressKey('z', 2);
+      await waitFor(`!/点 2/.test(document.querySelector('${P} [data-r="ai-line"]').textContent)`, 8000, '点 1');
+      await sleep(300);
       // 選んだ候補を決める
       const before = pct((await rows())[0]?.share ?? '—');
       await click(wide); await waitFor(`document.querySelector('${wide}').disabled`, 8000, '広く（端）');

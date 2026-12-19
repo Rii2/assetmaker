@@ -86,13 +86,14 @@ check('ページの題', html.includes('<title>アセットメーカー — イ�
 check('導入画面の見出し', html.includes('イラストを、使える素材に'));
 
 // ---- T8-SHELL: 履歴の保存・仕事の札・ショートカットの一覧・最初の画面 ----
-const { SHORTCUTS, GROUPS, lintShortcuts, shortcutsHtml } = await import('../src/shell/shortcuts.ts');
+const { SHORTCUTS, GROUPS, lintShortcuts, shortcutsHtml, isHelpKey } = await import('../src/shell/shortcuts.ts');
 const lint = lintShortcuts();
 check('ショートカットの表: 同じ組でキーが重ならない・文言とキーが空でない・組が決まった 6 つ', lint.length === 0 && GROUPS.join() === '共通,表示,色・レイヤー,切り抜き,パーツ,一括', lint.join(' / '));
 check('ショートカットの表: 6 つの組すべてに 1 つ以上ある', GROUPS.every((g) => SHORTCUTS.some((x) => x.group === g)));
 check('ショートカットの表に ? ・5（並べる）・P（画素表示）がある', SHORTCUTS.some((x) => x.keys.includes('?')) && SHORTCUTS.some((x) => x.keys.includes('5') && /並べる/.test(x.label)) && SHORTCUTS.some((x) => x.keys.includes('P') && /画素/.test(x.label)));
 check('重なりの検査が重なりを見つける（検査の検査）', lintShortcuts([{ group: '共通', keys: ['A'], label: 'x' }, { group: '共通', keys: ['A'], label: 'y' }]).length === 1 && lintShortcuts([{ group: '共通', keys: ['A'], label: ' ' }]).length === 1);
-check('一覧の HTML に全部の文言が入る', SHORTCUTS.every((x) => shortcutsHtml().includes(x.label.replace(/&/g, '&amp;'))));
+// 短い全角かっこの中は折り返さない塊（<span class="nw">）にする。塊の印を除けば全部の文言が入っている
+check('一覧の HTML に全部の文言が入る（折り返さない塊の印を除いて）', SHORTCUTS.every((x) => shortcutsHtml().replace(/<span class="nw">|<\/span>/g, '').includes(x.label.replace(/&/g, '&amp;'))));
 // 載せたキーが実際にコードにある（keydown を読んで拾った物の裏取り）
 const read = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
 const src = { main: mainSrc, pal: read('palette-ui.ts'), brush: read('cutout/brush.ts'), parts: read('parts/panel.ts'), layers: read('layers-ui.ts'), lpanel: read('layers/panel.ts'), viewer: read('viewer.ts') };
@@ -100,11 +101,15 @@ check('載せたキーの裏取り: Ctrl+O・Ctrl+S・0・+・-・Alt+数字・C
 check('載せたキーの裏取り: 色（Delete・Backspace・Esc・Ctrl+Z/Y）・レイヤー一覧（F2・H・Ctrl+A・Space・Home・End）', /'Delete' \|\| e\.key === 'Backspace'/.test(src.pal) && /e\.key === 'Escape' && selected\.size/.test(src.pal) && ["case 'F2'", "case 'h'", "case 'a'", "case ' '", "case 'Home'", "case 'End'", "case 'ArrowLeft'"].every((k) => src.layers.includes(k)));
 check('載せたキーの裏取り: 切り抜きの筆（X・[・]）・パーツ（X・Enter・Delete・Alt・F2）・仕切り線（← → Home End）・加工の Enter', /'x' \|\| e\.key === 'X'/.test(src.brush) && src.brush.includes("e.key === '['") && src.brush.includes("e.key === ']'") && /k === 'x' \|\| k === 'X'/.test(src.parts) && src.parts.includes("k === 'Enter'") && src.parts.includes("k === 'Delete'") && src.parts.includes("e.key === 'Alt'") && src.parts.includes("'F2'") && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].every((k) => src.viewer.includes(`e.key === '${k}'`)) && src.lpanel.includes("e.key !== 'Enter'"));
 const shortSrc = readFileSync(new URL('../src/shell/shortcuts.ts', import.meta.url), 'utf8');
-check('? は入力中と dialog が開いている間は効かない・ⓘ の吹き出しにも入口がある', /e\.key !== '\?'/.test(shortSrc) && shortSrc.includes("typing(e.target) || document.querySelector('dialog[open]')") && /id="btn-shortcuts"/.test(html) && /<dialog[^>]*id="shortcuts-dialog"/.test(html) && /<symbol id="i-keyboard"/.test(html));
+check('? は入力中と dialog が開いている間は効かない・ⓘ の吹き出しにも入口がある', /isHelpKey\(e\)/.test(shortSrc) && shortSrc.includes("typing(e.target) || document.querySelector('dialog[open]')") && /id="btn-shortcuts"/.test(html) && /<dialog[^>]*id="shortcuts-dialog"/.test(html) && /<symbol id="i-keyboard"/.test(html));
 check('下の帯に #jobs（#stats の次・role=status は付けない）', /id="stats"[^>]*><\/div>\s*<div class="jobs" id="jobs" hidden><\/div>/.test(html) && !/id="jobs"[^>]*role=/.test(html));
 check('Shell に setJob（ws・{text, ratio?}）がある・札は 2 つまで・「ほか」', /setJob\(ws: WorkspaceId, job: \{ text: string; ratio\?: number \} \| null\): void/.test(wsSrc) && wsSrc.includes('slice(0, 2)') && wsSrc.includes('ほか'));
 check('最初の画面: リード文・一括への入口・特長 3 つ', html.includes('<span class="nw">PSD のレイヤー分けまで。</span>') && html.includes('パーツ分け・') && !html.includes('高画質化') && /id="btn-hero-batch"[^>]*>[^<]*<span class="nw">たくさんの画像を<\/span>/.test(html) && (html.match(/<ul class="features">[\s\S]*?<\/ul>/)?.[0].match(/<li>/g) ?? []).length === 3);
 check('履歴の行: 2 行目（h-detail）と「PNG で保存」（h-save）', mainSrc.includes("'h-detail'") && mainSrc.includes("'icon-btn h-save'") && mainSrc.includes('この段を PNG で保存'));
+check('isHelpKey: key ? か、code Slash + Shift（key が / のとき）で true・Shift 無しの / は false',
+  isHelpKey({ key: '?' }) && isHelpKey({ key: '/', code: 'Slash', shiftKey: true }) && !isHelpKey({ key: '/', code: 'Slash', shiftKey: false }) && !isHelpKey({ key: 'a', code: 'KeyA', shiftKey: true }));
+check('表示の切替の文言: 「（比較・元・結果・輪郭）」は折り返さない塊（nw）に入る', shortcutsHtml().includes('<span class="nw">（比較・元・結果・輪郭）</span>'));
+check('パーツの [ ] は AI の候補があるとき「狭く・広く」', SHORTCUTS.some((x) => x.group === 'パーツ' && x.keys.join('') === '[]' && /狭く・広く/.test(x.label)));
 const decSrc = readFileSync(new URL('../src/decode.ts', import.meta.url), 'utf8');
 check('読み込みの上限は 2,400 万画素', /MAX_SOURCE_PIXELS = 24_000_000/.test(decSrc));
 

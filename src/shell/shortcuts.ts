@@ -47,7 +47,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   // ---- パーツ ----
   { group: 'パーツ', keys: ['X'], label: '足す・除くを切り替える' },
   { group: 'パーツ', keys: ['Alt'], label: '押している間だけ、足す・除くを逆にする' },
-  { group: 'パーツ', keys: ['[', ']'], label: '筆: 細く・太く' },
+  { group: 'パーツ', keys: ['[', ']'], label: '筆: 細く・太く（AI の候補があるとき: 狭く・広く）' },
   { group: 'パーツ', keys: ['Enter'], label: '候補を決める' },
   { group: 'パーツ', keys: ['Esc'], label: '候補を捨てる・メニューを閉じる' },
   { group: 'パーツ', keys: ['Delete'], label: '選んでいるパーツを消す' },
@@ -80,6 +80,11 @@ export function lintShortcuts(list: readonly Shortcut[] = SHORTCUTS): string[] {
   return out;
 }
 
+/** キー ?（key が ? か、code が Slash で Shift 付き）。 */
+export function isHelpKey(e: { key: string; code?: string; shiftKey?: boolean }): boolean {
+  return e.key === '?' || (e.code === 'Slash' && e.shiftKey === true);
+}
+
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** キーの 1 つを <kbd> の並びにする（「Ctrl+Z」は Ctrl と Z の 2 つ）。 */
@@ -87,6 +92,11 @@ function keyHtml(k: string): string {
   if (k === '〜') return '<span class="sc-to" aria-hidden="true">〜</span>';
   if (k.includes('+') && k.length > 1) return `<span class="sc-combo">${k.split('+').map((p) => `<kbd>${esc(p)}</kbd>`).join('<span class="sc-plus" aria-hidden="true">+</span>')}</span>`;
   return `<kbd>${esc(k)}</kbd>`;
+}
+
+/** 短い（14 字まで）全角かっこの中は折り返さない（「結果・／輪郭）」のように途中で切れるのを防ぐ）。長いかっこは今までどおり「・」「、」の所で折る。 */
+function labelHtml(label: string): string {
+  return esc(label).replace(/（[^）]{1,14}）/g, (m) => `<span class="nw">${m}</span>`);
 }
 
 export function shortcutsHtml(list: readonly Shortcut[] = SHORTCUTS): string {
@@ -99,7 +109,7 @@ export function shortcutsHtml(list: readonly Shortcut[] = SHORTCUTS): string {
       const ks = r.keys.map((k, i) => (k === '〜' || i === 0 ? '' : '<span class="sc-or" aria-hidden="true">/</span>') + keyHtml(k));
       // 「Alt+1 〜 Alt+9」は 1 まとまり（区切りの / を入れない）
       const keys = r.keys.includes('〜') ? r.keys.map(keyHtml).join('') : ks.join('');
-      parts.push(`<div class="sc-row"><dt class="sc-keys">${keys}</dt><dd>${esc(r.label)}</dd></div>`);
+      parts.push(`<div class="sc-row"><dt class="sc-keys">${keys}</dt><dd>${labelHtml(r.label)}</dd></div>`);
     }
     parts.push('</dl></section>');
   }
@@ -140,7 +150,8 @@ export function createShortcuts(): ShortcutsUI {
   dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); }); // 外（背景）を押したら閉じる
 
   window.addEventListener('keydown', (e) => {
-    if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    // 配列によっては ? が key '/'・shiftKey で届く（code は Slash）。どちらでも開く
+    if (!isHelpKey(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     if (typing(e.target) || document.querySelector('dialog[open]')) return;
     e.preventDefault();
     open();
