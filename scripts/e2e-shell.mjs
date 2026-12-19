@@ -459,7 +459,7 @@ async function main() {
     await pressQuestion();
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '? で開く');
     check('? で開く', true);
-    check('6 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括');
+    check('7 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,10 アニメ');
     const rows = await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`);
     check('行がある（表と同じ数）', rows >= 40, String(rows));
     check('「5 ＝ 並べる」と「P ＝ 画素表示」が載っている', await ev(`(() => { const r = [...document.querySelectorAll('#shortcuts-dialog .sc-row')]; return r.some((x) => x.querySelector('kbd').textContent === '5' && /並べる/.test(x.textContent)) && r.some((x) => x.querySelector('kbd').textContent === 'P' && /画素表示/.test(x.textContent)); })()`));
@@ -633,10 +633,10 @@ async function main() {
     await altKey('Digit0');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, '空で Alt+0');
     await waitFor(`!!window.__am.rig`, 8000, '10 の読み込み');
-    const eb = await ev(`(() => { const vis = (e) => getComputedStyle(e).display !== 'none'; const st = document.getElementById('rig-stage'), ws = document.getElementById('workspace'), ins = document.querySelector('.inspector'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(), i = ins.getBoundingClientRect(); return { stage: !st.hidden && vis(st) && r.width > 300 && r.height > 300, full: Math.abs(r.width - w.width) < 1, hero: vis(document.getElementById('hero')), batch: !document.getElementById('batch-stage').hidden, panel: vis(document.getElementById('rig-panel')), title: document.getElementById('ws-title').textContent, side: i.left >= w.right - 1, pageSw: document.documentElement.scrollWidth <= innerWidth, soon: st.textContent.includes('準備中') && document.getElementById('rig-panel').textContent.includes('準備中') }; })()`);
+    const eb = await ev(`(() => { const vis = (e) => getComputedStyle(e).display !== 'none'; const st = document.getElementById('rig-stage'), ws = document.getElementById('workspace'), ins = document.querySelector('.inspector'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(), i = ins.getBoundingClientRect(); return { stage: !st.hidden && vis(st) && r.width > 300 && r.height > 300, full: Math.abs(r.width - w.width) < 1, hero: vis(document.getElementById('hero')), batch: !document.getElementById('batch-stage').hidden, panel: vis(document.getElementById('rig-panel')), title: document.getElementById('ws-title').textContent, side: i.left >= w.right - 1, pageSw: document.documentElement.scrollWidth <= innerWidth, soon: !!document.querySelector('#rig-panel .rig-top') && document.querySelectorAll('#rig-panel .rig-sec').length === 4 }; })()`);
     check('画像なしで 10 が開く: #rig-stage が中央を占め・右の欄に #rig-panel・導入画面と一括の中央は出ない・見出し「アニメ」・横にはみ出さない', eb.stage && eb.full && !eb.hero && !eb.batch && eb.panel && eb.title === 'アニメ' && eb.side && eb.pageSw && eb.soon, JSON.stringify(eb));
-    const api = await ev(`(() => { const r = window.__am.rig; return { busy: r.isBusy(), dbg: r.debug, fns: ['setActive', 'importFromParts'].every((k) => typeof r[k] === 'function') }; })()`);
-    check('window.__am.rig: isBusy() = false・debug = null・setActive・importFromParts がある', api.busy === false && api.dbg === null && api.fns, JSON.stringify(api));
+    const api = await ev(`(() => { const r = window.__am.rig; return { busy: r.isBusy(), dbg: !!r.debug, fns: ['setActive', 'importFromParts'].every((k) => typeof r[k] === 'function') }; })()`);
+    check('window.__am.rig: isBusy() = false・debug がある（?e2e=1）・setActive・importFromParts がある', api.busy === false && api.dbg === true && api.fns, JSON.stringify(api));
     await shot('h-rig-empty');
     // 10 を見ている間はベクター化を走らせない（画像なしで入っても何も走らない）・ドロップは 01 の絵として開かれない（10 の中の画面が受ける）
     const dropRig = await ev(`(async () => { const st = document.getElementById('rig-stage'); const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([1, 2, 3])], 'dropped-in-rig.png', { type: 'image/png' })); st.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 400)); return { state: document.getElementById('app').dataset.state, toast: document.getElementById('toast')?.textContent ?? '' }; })()`);

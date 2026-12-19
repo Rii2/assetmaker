@@ -258,7 +258,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     s.err.textContent = msg;
     s.err.hidden = false;
     if (!s.details.open) host.toast(msg, 'error');
-    if (code === 'internal' && err instanceof Error) console.error(err);
+    if (code === 'internal' && err instanceof Error && !(err instanceof RigError)) console.error(err); // worker が返した失敗は画面に出している。想定外の例外だけ残す
   }
   const anyBusy = (): boolean => STEPS.some((k) => jobs[k] !== null);
 

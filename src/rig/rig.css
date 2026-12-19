@@ -74,3 +74,8 @@
   .rig-top { padding-top: 8px; }
   .rig-menu { min-width: 140px; }
 }
+
+/* 見出しの矢印: 閉 = ›（-90°）・開 = ⌄（回さない）の 2 通りだけ。動きの途中の角度で止まって見えないよう、動かさずに切り替える */
+.rig-sec > .rig-sum .chev { transition: none; transform: none; }
+.rig-sec:not([open]) > .rig-sum .chev { transform: rotate(-90deg); }
+.rig-sec[open] > .rig-sum .chev { transform: none; }
