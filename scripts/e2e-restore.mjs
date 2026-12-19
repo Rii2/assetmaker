@@ -319,7 +319,7 @@ async function main() {
       check('復元タブに印が付く', true);
       await click('[data-lp="history"]');
       await sleep(300);
-      const rows = await ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      const rows = await ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
       check('履歴が 2 行・2 行目が使用中', rows.length === 2 && /復元 2×・イラスト/.test(rows[1]) && /true$/.test(rows[1]) && !/true$/.test(rows[0]), rows.join(' / '));
       check('復元パネルに「適用中」と「元画像に戻す」（この結果を使うは出ない）', (await ev(`!document.querySelector('[data-r="applied-badge"]').hidden && !document.querySelector('[data-r="revert"]').hidden && document.querySelector('[data-r="use"]').hidden`)) && (await text('[data-r="revert"]')) === '元画像に戻す');
       check('紫のボタンが 1 つもない（適用中・結果は新しい）', (await ev(`document.querySelectorAll('.rs-dock .btn-primary:not([hidden])').length`)) === 0);
@@ -335,14 +335,14 @@ async function main() {
     });
 
     await step('f', '履歴の「元画像」→ 元に戻る → 「復元 2×…」で再適用', async () => {
-      await click('#history li:nth-child(1) button');
+      await click('#history li:nth-child(1) .h-main');
       await waitFor(`document.getElementById('img-orig').naturalWidth === 650`, 15000, '元画像へ戻る');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent) && !/適用中/.test(document.getElementById('stats').textContent)`, 60000, '650×650 でのベクター化');
       const info = await ev(`({ meta: document.getElementById('file-meta').textContent, st: document.getElementById('stats').textContent, dot: !document.querySelector('#tab-restore .ws-dot').hidden, tag: document.getElementById('tag-left').textContent })`);
       check('650×650 に戻りベクター化し直した', /650×650/.test(info.meta) && traceSource(info.st) === 650 && !info.dot && info.tag === '元画像', JSON.stringify(info));
-      const rows = await ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      const rows = await ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
       check('履歴は 2 行のまま・1 行目が使用中', rows.length === 2 && /true$/.test(rows[0]), rows.join(' / '));
-      await click('#history li:nth-child(2) button');
+      await click('#history li:nth-child(2) .h-main');
       await waitFor(`document.getElementById('img-orig').naturalWidth === 1300`, 15000, '再適用');
       await waitFor(`/図形/.test(document.getElementById('stats').textContent) && /適用中/.test(document.getElementById('stats').textContent)`, 60000, '1300×1300 のベクター化');
       check('再適用で 1300×1300 に戻る', true);
@@ -455,7 +455,7 @@ async function main() {
       await click('[data-act="use"]');
       await waitFor(`!document.querySelector('#tab-restore .ws-dot').hidden`, 15000, '適用');
       await click('[data-lp="history"]');
-      const rows = await ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent)`);
+      const rows = await ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent)`);
       check('履歴の 2 行目が ドット絵 4×', rows.length === 2 && /ドット絵 4×/.test(rows[1]), rows.join(' / '));
       await shot('i-pixel');
     });
@@ -850,7 +850,7 @@ async function main() {
       const mkCut = `(() => { const i = window.__am.getStageInput().image; const d = new Uint8ClampedArray(i.data); for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width / 2; x++) d[(y * i.width + x) * 4 + 3] = 0; return { image: { data: d, width: i.width, height: i.height }, label: '背景なし' }; })()`;
       /** 結果の SVG（img-vec）を画像と同じ大きさで描いて、(x, y) のアルファを返す。 */
       const vecAlpha = (x, y) => ev(`(async () => { const img = document.getElementById('img-vec'); await img.decode().catch(() => {}); const w = document.getElementById('img-orig').naturalWidth; const c = document.createElement('canvas'); c.width = c.height = w; const g = c.getContext('2d'); g.drawImage(img, 0, 0, w, w); return g.getImageData(${x}, ${y}, 1, 1).data[3]; })()`);
-      const histRows = () => ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      const histRows = () => ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
       const dot = (ws) => ev(`!document.querySelector('#tab-${ws} .ws-dot').hidden`);
       await step('u', '切り抜きの段: 適用 → 履歴・タブの印・ベクターが新しい絵で走る → 戻す／復元を掛け直す／別の画像で外れる／比較・道具の口', async () => {
         await open({ 'assetmaker.ws': 'cutout' }, { e2e: '1' });
@@ -905,7 +905,7 @@ async function main() {
         await gotoWs('cutout');
         await ev(`window.__am.applyCutout(${mkCut})`);
         await sleep(500);
-        await click('#history li:nth-child(1) button');
+        await click('#history li:nth-child(1) .h-main');
         await sleep(500);
         check('履歴の「元画像」を押すと切り抜きが外れる', !(await dot('cutout')) && (await histRows()).length === 1);
         // 復元を適用 → 切り抜き → 復元を掛け直す → 外れて toast
@@ -932,12 +932,12 @@ async function main() {
         await gotoWs('cutout');
         await ev(`window.__am.applyCutout(${mkCut})`);
         await sleep(500);
-        await click('#history li:nth-child(2) button');
+        await click('#history li:nth-child(2) .h-main');
         await sleep(800);
         check('履歴の「復元」を押すと切り抜きだけ外れて復元は残る', !(await dot('cutout')) && (await dot('restore')) && (await histRows()).length === 2);
         await ev(`window.__am.applyCutout(${mkCut})`);
         await sleep(500);
-        await click('#history li:nth-child(1) button');
+        await click('#history li:nth-child(1) .h-main');
         await waitFor(`document.querySelector('#tab-restore .ws-dot').hidden && document.querySelector('#tab-cutout .ws-dot').hidden`, 30000, '全部外れる');
         check('履歴の「元画像」で復元と切り抜きが両方外れる', (await histRows()).length >= 1 && /true$/.test((await histRows())[0]), (await histRows()).join(' / '));
         // 別の画像を開く → 残らない

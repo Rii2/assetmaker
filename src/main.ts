@@ -193,6 +193,7 @@ const layersPanel = createLayersPanel({
   save: (blob, name) => save(blob, name),
   showPreview: (p) => void showLayerPreview(p),
   undo: () => pal.undo(),
+  setJob: (j) => shell.setJob('layers', j),
 });
 layers.subscribe(() => {
   const n = layers.active ? layers.processedCount : 0;
@@ -223,6 +224,7 @@ const restoreUI = createRestoreUI({
   apply: (r) => void applyRestore(r),
   progress: (text, f) => {
     restoreBusy = text !== null;
+    shell.setJob('restore', text === null ? null : { text: '復元', ratio: f });
     if (text === null) hideProgress(); else showProgress(text, f ?? 0.03);
   },
   toast: (m, kind, ms) => toast(m, kind, ms),
@@ -316,6 +318,7 @@ async function applyCutout(r: StageResult | null): Promise<void> {
   jobCounter++;
   clearTimeout(debounce);
   if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
+  endVecJob();
   hideProgress();
   sourceSerial++;
   aiCache.clear();
@@ -656,6 +659,15 @@ const cutoutPanel = createCutoutPanel({
   save: (blob, name) => save(blob, name),
 });
 shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
+// 切り抜きの AI の実行中は、パネルの「切り抜く」ボタンが「中止」になる。panel には触らず、その表示から下の帯の札を出す。
+{
+  const cutRoot = $('cutout-panel');
+  const syncCutJob = () => {
+    const b = cutRoot.querySelector<HTMLButtonElement>('[data-act="ai-run"]');
+    shell.setJob('cutout', b && b.textContent === '中止' ? { text: '切り抜き' } : null);
+  };
+  new MutationObserver(syncCutJob).observe(cutRoot, { subtree: true, childList: true, characterData: true });
+}
 cutoutPanel.setActive(shell.current === 'cutout');
 // ==== [P5] 切り抜き ここまで ====
 
@@ -866,6 +878,10 @@ $('toast').addEventListener('pointerenter', () => clearTimeout(toastTimer));
 $('toast').addEventListener('focusin', () => clearTimeout(toastTimer));
 $('toast').addEventListener('pointerleave', () => { if (!$('toast').hidden && !$('toast').contains(document.activeElement)) armToast(Math.min(toastMs, 2500)); });
 $('toast').addEventListener('focusout', () => { if (!$('toast').hidden) armToast(Math.min(toastMs, 2500)); });
+
+/** 下の帯の「ベクター化」の札（中央の #progress とは別に出す）。 */
+const vecJob = (ratio?: number) => shell.setJob('vector', { text: 'ベクター化', ratio });
+const endVecJob = () => shell.setJob('vector', null);
 
 function showProgress(text: string, fraction: number) {
   progressEl.hidden = false;
@@ -1246,6 +1262,7 @@ async function applyRestore(r: RestoreResult | null) {
   jobCounter++;
   clearTimeout(debounce);
   if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
+  endVecJob();
   hideProgress();
   sourceSerial++;
   aiCache.clear();
@@ -1323,16 +1340,49 @@ function syncViewer(keepView: boolean) {
 }
 
 // ---- 履歴（左欄）--------------------------------------------------------------------------
+const NBSP = ' ';
+const RESTORE_MODE_JA: Record<string, string> = { illustration: 'イラスト', anime: 'アニメ', general: '写真・一般', pixel: 'ドット絵' };
+/** 履歴の 2 行目「何をしたか」。手元に在る値だけを並べる（無い値は作らない）。 */
+function originalDetail(): string {
+  if (!source) return '';
+  const parts = [source.via];
+  if (source.originalSize) parts.push(`元 ${source.originalSize.width}×${source.originalSize.height}${NBSP}から縮小`);
+  return parts.join(' · ');
+}
+function restoreDetail(): string {
+  const r = appliedResult;
+  if (!r || !pristine) return ''; // まだ適用していない結果の設定は main には見えない
+  const p = r.params;
+  const parts = [RESTORE_MODE_JA[p.mode] ?? '', `${p.scale}×`];
+  if (p.mode !== 'pixel') parts.push(`強さ${NBSP}${Math.round(r.finish.strength * 100)}%`);
+  const sec = r.info.seconds;
+  if (Number.isFinite(sec) && sec > 0) parts.push(`${sec < 10 ? sec.toFixed(1) : Math.round(sec)}${NBSP}秒`);
+  return parts.filter(Boolean).join(' · ');
+}
+/** 段を PNG にして保存する（段は切り替えない）。 */
+async function saveStagePng(stage: string, make: () => Promise<Blob>): Promise<void> {
+  if (!source) return;
+  const base = source.name.replace(/\.[^.]+$/, '') || 'image';
+  try {
+    save(await make(), `${base}-${stage}.png`.replace(/[\\/:*?"<>|]/g, '_'));
+  } catch (e) {
+    toast(`PNG を保存できませんでした: ${e instanceof Error ? e.message : e}`, 'error', 5000);
+  }
+}
 function renderHistory() {
   const ol = $('history');
   ol.replaceChildren();
   if (!source) return;
   const o = originalBase();
-  const row = (name: string, size: string, current: boolean, onClick: () => void) => {
+  const row = (name: string, size: string, detail: string, current: boolean, onClick: () => void, png: () => Promise<Blob>) => {
     const li = document.createElement('li');
+    li.className = 'h-row';
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'h-main';
     if (current) b.setAttribute('aria-current', 'true');
+    const line = document.createElement('span');
+    line.className = 'h-line';
     const n = document.createElement('span');
     n.className = 'h-name';
     n.textContent = name;
@@ -1340,23 +1390,47 @@ function renderHistory() {
     const z = document.createElement('span');
     z.className = 'h-size';
     z.textContent = size;
-    b.append(n, z);
+    line.append(n, z);
+    b.append(line);
+    if (detail) {
+      const d = document.createElement('span');
+      d.className = 'h-detail';
+      d.textContent = detail;
+      b.append(d);
+    }
     b.addEventListener('click', onClick);
-    li.append(b);
+    const sv = document.createElement('button');
+    sv.type = 'button';
+    sv.className = 'icon-btn h-save';
+    sv.setAttribute('aria-label', `${name}を PNG で保存`);
+    sv.title = 'この段を PNG で保存'; // data-tip の吹き出しは左欄の幅を超えてスクロール幅に入るので使わない
+    sv.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download" /></svg>';
+    sv.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (sv.getAttribute('aria-busy') === 'true') return;
+      sv.setAttribute('aria-busy', 'true');
+      try { await saveStagePng(name, png); } finally { sv.removeAttribute('aria-busy'); }
+    });
+    li.append(b, sv);
     ol.append(li);
   };
   // 元画像 → 復元後（あれば）→ 切り抜き後（あれば）。行を押すとその段へ戻る（復元を外すと切り抜きも外れる）
-  row('元画像', `${o.image.width}×${o.image.height}`, !pristine && !appliedCutout, () => {
+  row('元画像', `${o.image.width}×${o.image.height}`, originalDetail(), !pristine && !appliedCutout, () => {
     if (pristine) void restoreUI.setApplied(false);
     else if (appliedCutout) void applyCutout(null);
-  });
+  }, () => encodePng(o.image));
   if (restorePreview) {
-    row(restorePreview.label, `${restorePreview.width}×${restorePreview.height}`, !!pristine && !appliedCutout, () => {
+    const rp = restorePreview;
+    const applied = appliedResult;
+    row(rp.label, `${rp.width}×${rp.height}`, restoreDetail(), !!pristine && !appliedCutout, () => {
       if (appliedCutout) void applyCutout(null).then(() => { if (!pristine) void restoreUI.setApplied(true); });
       else void restoreUI.setApplied(true);
-    });
+    }, async () => (applied && pristine ? encodePng(applied.image) : (await fetch(rp.url)).blob()));
   }
-  if (appliedCutout) row(appliedCutout.label, `${source.image.width}×${source.image.height}`, true, () => {});
+  if (appliedCutout) {
+    const img = source.image;
+    row(appliedCutout.label, `${img.width}×${img.height}`, '', true, () => {}, () => encodePng(img));
+  }
 }
 
 /** レイヤーのパネルの「加工前・加工後」を中央に出す（null で合成画像だけへ戻す）。 */
@@ -1385,6 +1459,7 @@ $('dropzone').addEventListener('click', (e) => { if (!(e.target as HTMLElement).
 $('dropzone').addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openPicker(); }
 });
+$('btn-hero-batch').addEventListener('click', (e) => { e.stopPropagation(); shell.set('batch'); });
 $('btn-sample').addEventListener('click', async (e) => {
   e.stopPropagation();
   const img = makeSample();
@@ -1465,6 +1540,7 @@ async function process() {
   pendingRun = false;
   const src = source;
   const id = ++jobCounter;
+  vecJob();
   const opts = { ...settings.opts };
   // A previous job still running is outdated: restart the worker instead of waiting.
   if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
@@ -1477,8 +1553,8 @@ async function process() {
     if (f) {
       try {
         showProgress(`AI 拡大中 ${f}×…`, 0.02);
-        const up = await aiUpscaled(src, f, (p) => { if (id === jobCounter) showProgress(`AI 拡大中 ${f}×…`, p * 0.5); });
-        if (id !== jobCounter || src !== source) return;
+        const up = await aiUpscaled(src, f, (p) => { if (id === jobCounter) { showProgress(`AI 拡大中 ${f}×…`, p * 0.5); vecJob(p * 0.5); } });
+        if (id !== jobCounter || src !== source) { if (id === jobCounter) endVecJob(); return; }
         input = up;
       } catch (e) {
         console.error(e);
@@ -1493,7 +1569,7 @@ async function process() {
       toast('画像がすでに大きいため、AI 拡大は行いませんでした。');
     }
   }
-  if (id !== jobCounter || src !== source) return;
+  if (id !== jobCounter || src !== source) { if (id === jobCounter) endVecJob(); return; }
 
   checkPaletteFingerprint(); // AI 拡大が使えず方式が変わった場合など
   const sentEdits = pal.edits();
@@ -1516,18 +1592,22 @@ async function process() {
     if (m.id !== jobCounter) return;
     if (m.type === 'progress') {
       showProgress(`${stageJa(m.stage)}…`, aiPart + m.fraction * (1 - aiPart));
+      vecJob(aiPart + m.fraction * (1 - aiPart));
     } else if (m.type === 'done') {
       busyJob = 0;
+      endVecJob();
       hideProgress();
       showResult(m.vector, { data: new Uint8ClampedArray(m.working.data), width: m.working.width, height: m.working.height }, sentEdits);
     } else if (m.type === 'error') {
       busyJob = 0;
+      endVecJob();
       hideProgress();
       toast(`ベクター化に失敗しました: ${m.message}`, 'error', 6000);
     }
   };
   wk.onerror = (e) => {
     busyJob = 0;
+    endVecJob();
     hideProgress();
     toast(`ベクター化に失敗しました: ${e.message || 'ワーカーのエラー'}`, 'error', 6000);
     worker = null;
@@ -1759,6 +1839,7 @@ async function downloadPsd() {
   psdBusy = true;
   btn.disabled = true;
   showProgress('PSD を作成中…', 0.03);
+  shell.setJob('export', { text: 'PSD 書き出し' });
   try {
     const job = auxJob(
       {
@@ -1775,7 +1856,7 @@ async function downloadPsd() {
       },
       [],
       'psd-export-done',
-      (stage, f) => showProgress(`${stageJa(stage)}…`, f),
+      (stage, f) => { showProgress(`${stageJa(stage)}…`, f); shell.setJob('export', { text: 'PSD 書き出し', ratio: f }); },
     );
     const m = await job.promise;
     save(new Blob([m.bytes], { type: PSD_MIME }), `${base}-layers.psd`);
@@ -1791,6 +1872,7 @@ async function downloadPsd() {
     toast(`PSD の書き出しに失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 6000);
   } finally {
     psdBusy = false;
+    shell.setJob('export', null);
     hideProgress();
     updateExportUi();
   }
@@ -2006,5 +2088,5 @@ viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
 
 // 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
 if (new URLSearchParams(location.search).get('e2e') === '1') {
-  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi };
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell };
 }

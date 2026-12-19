@@ -22,6 +22,8 @@ export interface PanelHost {
   showPreview(p: { before: RGBAImage; after: RGBAImage } | null): void;
   /** Ctrl+Z と同じ。 */
   undo(): void;
+  /** 下の帯の「いま動いている仕事」（加工の実行中だけ出す）。 */
+  setJob?(job: { text: string; ratio?: number } | null): void;
 }
 
 export interface LayersPanel {
@@ -392,6 +394,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     el.ctl.setAttribute('aria-busy', String(busy));
     el.ctl.classList.toggle('is-busy', busy);
     el.progWrap.hidden = !busy;
+    host.setJob?.(busy ? (prog.total ? { text: `加工 ${fmtN(prog.done)}/${fmtN(prog.total)}` .replace(' ', '\u00A0') } : { text: '加工' }) : null);
     if (busy) {
       el.prog.textContent = prog.total ? `${fmtN(prog.done)} / ${fmtN(prog.total)}　${prog.name}` : '準備中';
       el.bar.style.width = `${prog.total ? Math.round((prog.done / prog.total) * 100) : 0}%`;

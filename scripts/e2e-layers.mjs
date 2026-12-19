@@ -964,7 +964,7 @@ async function main() {
     try {
       const mkCut = `(() => { const i = window.__am.getStageInput().image; const d = new Uint8ClampedArray(i.data); for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width / 2; x++) d[(y * i.width + x) * 4 + 3] = 0; return { image: { data: d, width: i.width, height: i.height }, label: '背景なし' }; })()`;
       const dot = () => ev(`!document.querySelector('#tab-cutout .ws-dot').hidden`);
-      const rows = () => ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+      const rows = () => ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
       await openFile(opt.psd, 'cutout', 'none');
       await sleep(800);
       check('PSD でも切り抜きの入力は合成画像（640×640）', await ev(`window.__am.getStageInput().image.width === 640`));

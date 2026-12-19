@@ -1,6 +1,9 @@
 // 画面の枠: ワークスペースのタブ・左の帯と左欄・設定欄の開閉の記憶・ⓘの吹き出し。
 // 既存の要素（id）は動かさず、置き場所の切替と見た目だけを受け持つ（契約 5.1 / 5.3）。
 
+import './shell.css';
+import { createShortcuts } from './shortcuts.ts';
+
 export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch';
 
 export interface Shell {
@@ -11,6 +14,8 @@ export interface Shell {
   setBadge(id: WorkspaceId, text: string | null): void;
   /** 左欄「ファイル」の札を更新する。null で空にする。url は縮小画像に使う（持ち主は呼ぶ側）。 */
   setFile(f: { name: string; meta: string; url: string } | null): void;
+  /** 下の帯の「いま動いている仕事」。null で消す。ratio（0〜1）があれば「復元 42%」のように百分率を添える。 */
+  setJob(ws: WorkspaceId, job: { text: string; ratio?: number } | null): void;
 }
 
 export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch'];
@@ -240,6 +245,63 @@ export function createShell(): Shell {
     else { dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', text); dot.title = text; }
   }
 
+  // ---- 仕事の札（下の帯） -----------------------------------------------------------------
+  const jobsEl = $('jobs');
+  const jobs = new Map<WorkspaceId, { text: string; ratio?: number }>();
+  const NB = '\u00A0';
+  const jobLabel = (j: { text: string; ratio?: number }) => (j.ratio === undefined ? j.text : `${j.text}${NB}${Math.round(Math.max(0, Math.min(1, j.ratio)) * 100)}%`);
+  const jobBtns = new Map<WorkspaceId, { btn: HTMLButtonElement; label: HTMLElement }>();
+  let moreEl: HTMLElement | null = null;
+  function renderJobs() {
+    const ids = [...jobs.keys()];
+    jobsEl.hidden = ids.length === 0;
+    // 札の要素は使い回す（進み具合が変わるたびに作り直すと、押している最中の札が消える）
+    for (const [id, b] of [...jobBtns]) if (!jobs.has(id)) { b.btn.remove(); jobBtns.delete(id); }
+    ids.slice(0, 2).forEach((id, i) => {
+      let b = jobBtns.get(id);
+      if (!b) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'job';
+        btn.dataset.ws = id;
+        const sp = document.createElement('span');
+        sp.className = 'spinner';
+        sp.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        btn.append(sp, label);
+        btn.addEventListener('click', () => set(id));
+        b = { btn, label };
+        jobBtns.set(id, b);
+      }
+      b.label.textContent = jobLabel(jobs.get(id)!);
+      b.btn.setAttribute('aria-label', `${NAMES[id]}の仕事: ${jobLabel(jobs.get(id)!).replace(NB, ' ')}。押すとその画面へ移ります`);
+      if (jobsEl.children[i] !== b.btn) jobsEl.insertBefore(b.btn, jobsEl.children[i] ?? null);
+    });
+    for (const [id, b] of jobBtns) if (!ids.slice(0, 2).includes(id)) { b.btn.remove(); jobBtns.delete(id); }
+    if (ids.length > 2) {
+      if (!moreEl) { moreEl = document.createElement('span'); moreEl.className = 'job-more'; }
+      moreEl.textContent = `ほか${NB}${ids.length - 2}`;
+      jobsEl.append(moreEl);
+    } else if (moreEl) { moreEl.remove(); moreEl = null; }
+  }
+  function setJob(ws: WorkspaceId, job: { text: string; ratio?: number } | null) {
+    if (job === null) { if (!jobs.delete(ws)) return; }
+    else {
+      const prev = jobs.get(ws);
+      if (prev && prev.text === job.text && prev.ratio === job.ratio) return;
+      jobs.set(ws, { text: job.text, ratio: job.ratio });
+    }
+    renderJobs();
+  }
+
+  // ---- ショートカットの一覧 ----------------------------------------------------------------
+  const shortcuts = createShortcuts();
+  $('btn-shortcuts').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAbout();
+    shortcuts.open(aboutBtn);
+  });
+
   render();
   renderLeft(false);
 
@@ -249,5 +311,6 @@ export function createShell(): Shell {
     onChange(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
     setBadge,
     setFile,
+    setJob,
   };
 }

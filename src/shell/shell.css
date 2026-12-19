@@ -1,0 +1,80 @@
+/* 画面の枠（T8-SHELL）: 履歴の 2 行目と保存・下の帯の仕事の札・ショートカットの一覧・最初の画面の折り返し。
+   色・角丸・字の大きさは style.css の変数と既存の部品をそのまま使う。 */
+
+/* ---- 折り返しの塊（この中では折らない。切れ目は塊と塊の間だけ） ---- */
+.nw { white-space: nowrap; }
+
+/* ---- 最初の画面: 一括への入口 ---- */
+.hero-link {
+  display: inline-block; margin: 10px auto 0; padding: 4px 8px; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--muted); font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; text-align: center;
+  transition: color .12s, text-decoration-color .12s;
+}
+.hero-link:hover { color: var(--accent-text); text-decoration-color: currentColor; }
+.hero-link:focus-visible { outline: none; box-shadow: var(--ring); color: var(--accent-text); }
+
+/* ---- 履歴: 2 行目（何をしたか）と「この段を PNG で保存」 ---- */
+.history li.h-row { position: relative; }
+.history li.h-row .h-main {
+  display: flex; flex-direction: column; align-items: stretch; gap: 1px;
+  height: auto; min-height: 28px; padding: 4px 34px 4px 8px;
+}
+.history .h-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.history .h-detail {
+  font-size: 11px; line-height: 1.45; color: var(--muted); font-variant-numeric: tabular-nums;
+  word-break: keep-all; overflow-wrap: anywhere; line-break: strict;
+}
+.history button[aria-current="true"] .h-detail { color: color-mix(in srgb, var(--accent-text) 75%, var(--muted)); }
+.history .h-save {
+  position: absolute; top: 3px; right: 4px; width: 26px; height: 26px; padding: 0; justify-content: center;
+  border-radius: 6px; color: var(--text-2); opacity: 0; transition: opacity .12s;
+}
+.history .h-save svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.history li.h-row:hover .h-save, .history li.h-row:focus-within .h-save, .history .h-save:focus-visible { opacity: 1; }
+.history .h-save:hover { background: var(--surface-3); color: var(--text); }
+.history .h-save[aria-busy="true"] { opacity: .5; cursor: progress; }
+@media (hover: none) { .history .h-save { opacity: 1; } }
+
+/* ---- 下の帯: いま動いている仕事 ---- */
+.jobs { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; min-width: 0; }
+.jobs[hidden] { display: none; }
+.job {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; height: 20px; padding: 0 8px; border: 0; border-radius: 10px;
+  background: var(--accent-soft); color: var(--accent-text); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; cursor: pointer; transition: background-color .12s;
+}
+.job:hover { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+.job:focus-visible { outline: none; box-shadow: var(--ring); }
+.job .spinner { width: 11px; height: 11px; border-width: 2px; flex: none; }
+.job-more { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+@media (max-width: 600px) { .job { padding: 0 6px; gap: 4px; } }
+/* 帯が狭いときは、仕事が動いている間だけ数字の欄を譲る（札と数字を重ねない・字を切らない） */
+@media (max-width: 900px) { .statusbar:has(.jobs:not([hidden])) .stats { display: none; } }
+
+/* ---- ⓘ の吹き出しの「ショートカット」 ---- */
+.about-pop .about-act {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 0; border: 0; background: none;
+  color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer;
+}
+.about-pop .about-act svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.about-pop .about-act:hover { text-decoration: underline; }
+.about-pop .about-act:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 4px; }
+
+/* ---- ショートカットの一覧 ---- */
+.sc-dialog { width: min(760px, calc(100% - 32px)); max-height: 80%; }
+.sc-body { display: block; }
+.sc-group { break-inside: avoid; margin: 0 0 16px; }
+.sc-group h3 { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.sc-group dl { margin: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.sc-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 6px 10px; font-size: 12.5px; }
+.sc-row + .sc-row { border-top: 1px solid var(--border); }
+.sc-row dd { margin: 0; flex: 1; min-width: 0; color: var(--text-2); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.sc-keys { order: 2; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; flex: none; max-width: 52%; margin: 0; }
+.sc-row dd { order: 1; }
+.sc-keys kbd { white-space: nowrap; }
+.sc-combo { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.sc-plus, .sc-or, .sc-to { color: var(--muted); font-size: 11px; }
+@media (min-width: 720px) {
+  .sc-body { column-count: 2; column-gap: 20px; }
+}

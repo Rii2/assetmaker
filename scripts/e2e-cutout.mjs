@@ -283,7 +283,7 @@ const bgCount = () => ev(`window.__bg`);
 const lnCount = () => ev(`window.__ln`);
 const methodOn = () => ev(`document.querySelector('${R} [data-m][aria-checked="true"]')?.dataset.m ?? null`);
 const taskOn = () => ev(`document.querySelector('${R} [data-seg="task"] [aria-checked="true"]')?.dataset.v ?? null`);
-const histRows = () => ev(`[...document.querySelectorAll('#history li button')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
+const histRows = () => ev(`[...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent + '|' + b.getAttribute('aria-current'))`);
 const dotOn = () => ev(`!document.querySelector('#tab-cutout .ws-dot').hidden`);
 const toolOn = () => ev(`document.getElementById('viewport').classList.contains('tool')`);
 const cursorNow = () => ev(`getComputedStyle(document.getElementById('viewport')).cursor`);
@@ -706,7 +706,7 @@ async function main() {
     // 履歴の「元画像」を押しても外れる
     await clickAct('use');
     await waitFor(`!document.querySelector('#tab-cutout .ws-dot').hidden`, 15000, '再適用');
-    await click('#history li:first-child button');
+    await click('#history li:first-child .h-main');
     await waitFor(`document.querySelector('#tab-cutout .ws-dot').hidden`, 10000, '履歴から外す');
     await sleep(700);
     check('履歴の「元画像」で外すと、パネルも「使う」に戻る', (await dockText()) === 'この結果を使う', await dockText());
@@ -863,10 +863,10 @@ async function main() {
     await sleep(300);
     await click('[data-scale="3"]');
     await click('[data-r="go"]');
-    await waitFor(`[...document.querySelectorAll('#history li button')].some((b) => b.textContent.includes('3×960×960'))`, 60000, '復元 3×（960×960）の結果');
+    await waitFor(`[...document.querySelectorAll('#history li .h-main')].some((b) => b.textContent.includes('3×960×960'))`, 60000, '復元 3×（960×960）の結果');
     await click('#restore-panel [data-act="use"]');
     await sleep(1500);
-    const dbg = await ev(`({ dot: document.querySelector('#tab-cutout .ws-dot').hidden, rdot: document.querySelector('#tab-restore .ws-dot').hidden, w: window.__am.getStageInput().image.width, toast: document.getElementById('toast')?.textContent, hist: [...document.querySelectorAll('#history li button')].map((b) => b.textContent) })`);
+    const dbg = await ev(`({ dot: document.querySelector('#tab-cutout .ws-dot').hidden, rdot: document.querySelector('#tab-restore .ws-dot').hidden, w: window.__am.getStageInput().image.width, toast: document.getElementById('toast')?.textContent, hist: [...document.querySelectorAll('#history li .h-main')].map((b) => b.textContent) })`);
     check('適用したまま復元を掛け直すと、切り抜きは外れる', dbg.dot, JSON.stringify(dbg));
     await gotoWs('cutout');
     await sleep(900);
