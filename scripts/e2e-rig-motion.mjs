@@ -1,0 +1,524 @@
+// ③ 動きと着せ替え・④ 書き出しの通し確認（Edge を CDP で動かす・Node 22 だけで動く）。仕様 docs/assetmaker/p9-ui-spec.md §9「e2e-rig-motion.mjs」の 11 手順。
+//
+//   node scripts/e2e-rig-motion.mjs --url http://127.0.0.1:5197/ --out-dir C:\tmp\e2e-rig-motion [--steps 1,2,3]
+//
+// キャラクターは window.__am.rig.debug.actions.loadSample() で入れる（横向きは debug.store.setTemplate('side-standard') の後）。
+// 保存されるファイルは a[download] のクリックを横取りして中身を確かめる（GIF・APNG は ImageDecoder・ZIP は自前で開く）。
+// ステージが絵を描かない間（renderAt が何もしない）は、canvas の画素を見る検査を「ステージ待ち」として数えずに出す。
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+
+const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const argv = process.argv.slice(2);
+const opt = { url: 'http://127.0.0.1:5197/', out: join(process.cwd(), 'tests', 'out', 'e2e-rig-motion'), steps: null, aiUrl: null, aiOff: false };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const next = () => argv[++i];
+  if (a === '--url') opt.url = next();
+  else if (a === '--out-dir') opt.out = next();
+  else if (a === '--steps') opt.steps = next().split(',');
+  else if (a === '--ai-url') opt.aiUrl = next();
+  else if (a === '--ai-off') opt.aiOff = true;
+  else if (a === '--help') { console.log('使い方: ファイル先頭のコメントを見てください'); process.exit(0); }
+  else throw new Error(`知らない引数: ${a}`);
+}
+if (!/[?&]e2e=1/.test(opt.url)) opt.url += (opt.url.includes('?') ? '&' : '?') + 'e2e=1';
+mkdirSync(opt.out, { recursive: true });
+const FIX = join(opt.out, 'fixtures');
+mkdirSync(FIX, { recursive: true });
+/** AI サーバに繋ぐのは --ai-url があるときだけ。そうでなければ誰もいない所へ向ける（本番 5181 を叩かない）。 */
+const DEAD_AI = 'http://127.0.0.1:5184';
+const AI_URL = opt.aiUrl && !opt.aiOff ? opt.aiUrl : DEAD_AI;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
+
+// ---- ブラウザ -------------------------------------------------------------------------------
+const port = await freePort();
+const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+let ws = null;
+const consoleErrors = [];
+const results = [];
+let failed = 0;
+async function cleanup() {
+  try { ws?.close(); } catch { /* ignore */ }
+  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+  await sleep(300);
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+}
+let id = 0;
+const pending = new Map();
+const waiters = [];
+const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(JSON.stringify({ id: n, method, params })); });
+const once = (method) => new Promise((res) => waiters.push({ method, res }));
+async function connect() {
+  let target = null;
+  for (let i = 0; i < 100 && !target; i++) {
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* まだ */ }
+    if (!target) await sleep(150);
+  }
+  if (!target) throw new Error('Edge の DevTools に繋がりません');
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('WebSocket エラー')); });
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
+    else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
+  };
+  for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
+  // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__vz = 0; window.__lastOpts = null; const pm = Worker.prototype.postMessage; Worker.prototype.postMessage = function (m, ...r) { if (m && m.type === 'vectorize') { window.__vz++; window.__lastOpts = JSON.stringify(m.opts); } return pm.call(this, m, ...r); };
+    window.__dl = null; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return oc.call(this); };` });
+}
+async function setSize(w, h, dark = false) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
+}
+async function open(initLs = {}, { keepLs = false } = {}) {
+  await setSize(1280, 800);
+  await send('Page.navigate', { url: 'about:blank' });
+  await sleep(200);
+  const l = once('Page.loadEventFired');
+  await send('Page.navigate', { url: opt.url });
+  await Promise.race([l, sleep(20000)]);
+  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  const l2 = once('Page.loadEventFired');
+  await send('Page.reload');
+  await Promise.race([l2, sleep(20000)]);
+  await sleep(600);
+}
+async function reload() {
+  const l = once('Page.loadEventFired');
+  await send('Page.reload');
+  await Promise.race([l, sleep(20000)]);
+  await sleep(600);
+}
+async function ev(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitFor(expr, ms = 20000, what = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { if (await ev(expr)) return (Date.now() - t0) / 1000; } catch { /* 続ける */ }
+    await sleep(120);
+  }
+  throw new Error(`タイムアウト（${ms / 1000}s）: ${what}`);
+}
+async function setFile(sel, ...paths) {
+  const doc = await send('DOM.getDocument', { depth: 0 });
+  const q = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel });
+  await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: paths });
+}
+const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ${sel.replace(/['\\]/g, '')}'); e.click(); return true; })()`);
+const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
+const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
+const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function mouseClick(x, y) {
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+}
+async function press(key, code, vk, { ctrl = false, text: t } = {}) {
+  const modifiers = ctrl ? 2 : 0;
+  await send('Input.dispatchKeyEvent', { type: t ? 'keyDown' : 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers, ...(t ? { text: t } : {}) });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers });
+}
+const pressEnter = () => press('Enter', 'Enter', 13, { text: '\r' });
+const pressUndo = () => press('z', 'KeyZ', 90, { ctrl: true });
+
+// ---- 検査の道具 -----------------------------------------------------------------------------
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const p = join(opt.out, `${name}.png`);
+  writeFileSync(p, Buffer.from(r.data, 'base64'));
+  console.log(`      [shot] ${p}`);
+  return p;
+}
+const downloaded = async (ms = 30000) => { await waitFor(`window.__dl !== null`, ms, 'ダウンロード'); const d = await ev(`window.__dl`); await ev(`window.__dl = null; true`); return { name: d.name, buf: Buffer.from(d.b64, 'base64') }; };
+function check(name, ok, detail = '') {
+  console.log(`    ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (!ok) failed++;
+  return ok;
+}
+async function step(letter, title, fn) {
+  if (opt.steps && !opt.steps.includes(letter)) return;
+  console.log(`[${letter}] ${title}`);
+  const before = failed;
+  try { await fn(); } catch (e) { check('手順が最後まで進む', false, e.message); try { await shot(`${letter}-error`); } catch { /* ignore */ } }
+  results.push({ letter, title, ok: failed === before });
+}
+
+// ---- この通しの道具 ------------------------------------------------------------------------
+const rigX = (expr) => ev(`(async () => { const d = window.__am.rig.debug; return (${expr}); })()`);
+const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
+const skipped = [];
+const waitingStage = (what) => { skipped.push(what); console.log(`    SKIP  ${what}  — ステージ待ち（canvas の画素。ステージが入ったら再実行）`); };
+const clickText = (sel, t) => ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)}); if (!e) throw new Error('要素が無い: ${sel} / ${t}'); e.click(); return true; })()`);
+const hasText = (sel, t) => ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].some((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)})`);
+async function openStep(n) {
+  await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
+  await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
+  await sleep(150);
+}
+async function intoRig() {
+  await altKey('Digit0');
+  await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, 'Alt+0');
+  await sleep(300);
+}
+async function sample(template = 'front-standard') {
+  await rigX(`(d.store.character && d.store.load(null), d.store.setTemplate(${JSON.stringify(template)}), 0)`);
+  await rigX(`d.actions.loadSample()`);
+  await waitFor(`!!window.__am.rig.debug.store.character`, 20000, 'サンプルが入る');
+  await sleep(300);
+}
+const view = () => rigX(`JSON.parse(JSON.stringify(d.store.view))`);
+const active = (slot) => rigX(`d.store.character.slots[${JSON.stringify(slot)}]?.active`);
+/** canvas の画素の指紋（t 秒に置いてから）。ステージが絵を描かないなら null。 */
+const canvasHash = (t) => ev(`(() => { const s = window.__am.rig.debug.stage; s.renderAt(${t}); const c = s.canvas; if (!c || !c.width) return null; const x = c.getContext('2d'); if (!x) return null; const d = x.getImageData(0, 0, c.width, c.height).data; let h = 2166136261, n = 0; for (let i = 0; i < d.length; i += 4) { if (d[i + 3] > 0) n++; h = Math.imul(h ^ d[i] ^ (d[i + 1] << 8) ^ (d[i + 2] << 16) ^ (d[i + 3] << 24), 16777619); } return n > 1000 ? h : null; })()`);
+const stageReady = async () => (await canvasHash(0)) !== null;
+/** 次に開くファイル選び（input[type=file].click()）へ、このファイルを渡す。 */
+const nextFile = (name, buf, type = 'application/octet-stream') => ev(`window.__nextFile = { name: ${JSON.stringify(name)}, type: ${JSON.stringify(type)}, b64: ${JSON.stringify(Buffer.from(buf).toString('base64'))} }; true`);
+const pageBytes = async (expr) => Buffer.from(await ev(`(async () => { const d = window.__am.rig.debug; const u = await (${expr}); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
+
+/** 保存で渡った ZIP（無圧縮）を開く。 */
+function unzip(buf) {
+  let e = buf.length - 22;
+  while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('ZIP ではありません');
+  const n = buf.readUInt16LE(e + 10);
+  let p = buf.readUInt32LE(e + 16);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const method = buf.readUInt16LE(p + 10), csize = buf.readUInt32LE(p + 20), nl = buf.readUInt16LE(p + 28), xl = buf.readUInt16LE(p + 30), cl = buf.readUInt16LE(p + 32), off = buf.readUInt32LE(p + 42);
+    const name = buf.subarray(p + 46, p + 46 + nl).toString('utf8');
+    const lnl = buf.readUInt16LE(off + 26), lxl = buf.readUInt16LE(off + 28);
+    out.push({ name, method, data: method === 0 ? buf.subarray(off + 30 + lnl + lxl, off + 30 + lnl + lxl + csize) : null });
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+const decodeInPage = (buf, type) => ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(buf.toString('base64'))}), (c) => c.charCodeAt(0)); const dec = new ImageDecoder({ data: b, type: ${JSON.stringify(type)} }); await dec.tracks.ready; const t = dec.tracks.selectedTrack; const f = await dec.decode({ frameIndex: 0 }); const r = { frames: t.frameCount, w: f.image.displayWidth, h: f.image.displayHeight }; f.image.close(); dec.close(); return r; })()`);
+const measureNums = async () => {
+  const t = await text('.re-measure');
+  const num = (s) => Number(s.replace(/,/g, ''));
+  const frames = /([\d,]+) コマ/.exec(t), cell = /1 コマ ([\d,]+) × ([\d,]+) px/.exec(t), sheet = /シート ([\d,]+) × ([\d,]+) px/.exec(t), files = /([\d,]+) ファイル/.exec(t);
+  return { t, frames: frames && num(frames[1]), cellW: cell && num(cell[1]), cellH: cell && num(cell[2]), sheetW: sheet && num(sheet[1]), sheetH: sheet && num(sheet[2]), files: files && num(files[1]) };
+};
+const goReady = `(() => { const b = document.querySelector('.re-dock .rs-go'); return !!b && !b.disabled; })()`;
+async function pickKind(k) {
+  await click(`.re-kinds button[data-kind="${k}"]`);
+  await sleep(100);
+  if (['sheet', 'frames', 'gif', 'apng'].includes(k)) await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, `見積もり(${k})`);
+}
+const seg = (label, v) => click(`.re-set .seg[aria-label="${label}"] button[data-v="${v}"]`);
+const setAnims = (ids) => ev(`(() => { const want = ${JSON.stringify(ids)}; for (const i of document.querySelectorAll('.re-list-anim input')) { const on = want === 'all' || want.includes(i.dataset.id); if (i.checked !== on) i.click(); } return true; })()`);
+async function exportNow() {
+  await waitFor(goReady, 10000, '書き出すが押せる');
+  await ev(`window.__dl = null; true`);
+  await click('.re-dock .rs-go');
+  return downloaded(90000);
+}
+
+async function main() {
+  await connect();
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__nextFile = null; const ic = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file' && window.__nextFile) { const f = window.__nextFile; window.__nextFile = null; const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); const dt = new DataTransfer(); dt.items.add(new File([u], f.name, { type: f.type })); this.files = dt.files; setTimeout(() => this.dispatchEvent(new Event('change')), 0); return; } return ic.call(this); };` });
+  await open();
+  await intoRig();
+  await sample('front-standard');
+  await openStep(3);
+
+  await step('1', 'サンプル（正面）→ ③: 札が 11（なし + 10）・横向きで 7。選ぶと animId が変わり canvas が動く', async () => {
+    await sample('front-standard');
+    await openStep(3);
+    check('③ が開く・段の状態が出る', (await text('.rig-sec[data-step="3"] .rig-sec-status')) !== '', await text('.rig-sec[data-step="3"] .rig-sec-status'));
+    const names = await ev(`[...document.querySelectorAll('.rm-anims button')].map((b) => b.textContent)`);
+    check('動きの札は 11（なし + 10）', names.length === 11 && names[0] === 'なし', `${names.length}: ${names.join(',')}`);
+    await clickText('.rm-anims button', '歩き');
+    const v = await view();
+    check('「歩き」を押す → animId が walk・再生を始める', v.animId === 'walk' && v.playing === true, JSON.stringify(v.animId));
+    check('押した札が選択（aria-checked）', await ev(`document.querySelector('.rm-anims button[aria-checked="true"]').textContent === '歩き'`));
+    check('状態の文に「歩き」', /歩き/.test(await text('.rig-sec[data-step="3"] .rig-sec-status')), await text('.rig-sec[data-step="3"] .rig-sec-status'));
+    if (await stageReady()) {
+      const a = await canvasHash(0), b = await canvasHash(0.3);
+      check('canvas: 0 秒と 0.3 秒で絵が違う', a !== b);
+    } else waitingStage('canvas: 歩きの 0 秒と 0.3 秒で絵が違う');
+    await clickText('.rm-anims button', 'なし');
+    check('「なし」→ animId null', (await view()).animId === null);
+    await shot('1-front-step3');
+    await sample('side-standard');
+    await openStep(3);
+    const n2 = await count('.rm-anims button');
+    check('横向きは札が 7（なし + 6）', n2 === 7, String(n2));
+    await sample('front-standard');
+    await openStep(3);
+  });
+
+  await step('2', '自動の動き: 「なし」+ 3 つとも切 → 2 つの時刻で canvas が同じ。入 → 違う', async () => {
+    await clickText('.rm-anims button', 'なし');
+    const inputs = await count('.rm-auto .switch input');
+    check('スイッチは 3 つ・既定は全部 ON（強さ 1）', inputs === 3 && JSON.stringify((await view()).auto) === '{"breath":1,"blink":1,"sway":1}', JSON.stringify((await view()).auto));
+    for (const l of ['呼吸', 'まばたき', '揺れ']) await clickText('.rm-auto .switch', l);
+    check('3 つ切 → view.auto が全部 0', JSON.stringify((await view()).auto) === '{"breath":0,"blink":0,"sway":0}', JSON.stringify((await view()).auto));
+    const ready = await stageReady();
+    if (ready) check('切: 時刻 0 と 1.3 秒で canvas が同じ', (await canvasHash(0)) === (await canvasHash(1.3)));
+    else waitingStage('切: 2 つの時刻で canvas が同じ');
+    for (const l of ['呼吸', 'まばたき', '揺れ']) await clickText('.rm-auto .switch', l);
+    check('3 つ入 → 全部 1 に戻る', JSON.stringify((await view()).auto) === '{"breath":1,"blink":1,"sway":1}');
+    if (ready) check('入: 時刻 0 と 1.3 秒で canvas が違う', (await canvasHash(0)) !== (await canvasHash(1.3)));
+    else waitingStage('入: 2 つの時刻で canvas が違う');
+    await ev(`document.querySelector('.rm-details').open = true; true`);
+    await ev(`(() => { const r = document.querySelectorAll('.rm-details input[type=range]')[0]; r.value = '50'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    check('「強さ」を 50% にすると呼吸が 0.5', (await view()).auto.breath === 0.5, String((await view()).auto.breath));
+    await shot('2-auto-strength');
+    await ev(`document.querySelector('.rm-details').open = false; window.__am.rig.debug.store.setView({ auto: { breath: 1, blink: 1, sway: 1 } }); true`);
+  });
+
+  await step('3', 'バリエーション: 目を「閉じ目」→ 変わる → 元に戻す →「なし」→ 名前を変える', async () => {
+    const rows = await ev(`[...document.querySelectorAll('.rm-vrow .rm-vname')].map((e) => e.textContent)`);
+    check('行は多い順（2 つ以上ある物が先）・先頭は体か目か口か髪', rows.length >= 10 && ['胴体', '目（左）', '目（右）', '口', '前髪'].includes(rows[0]), rows.slice(0, 6).join(','));
+    check('一覧は 6 行まで見せてスクロール（高さ <= 216）', await ev(`document.querySelector('.rm-vlist').getBoundingClientRect().height <= 217 && document.querySelector('.rm-vlist').scrollHeight > document.querySelector('.rm-vlist').clientHeight`));
+    await clickText('.rm-vrow .rm-vname', '目（左）');
+    await sleep(100);
+    check('行を押すと下に開く（一度に 1 つ）', (await count('.rm-vpanel')) === 1);
+    await clickText('.rm-vrow .rm-vname', '口');
+    check('別の行を押すと前の行は閉じる', (await count('.rm-vpanel')) === 1 && (await ev(`document.querySelector('.rm-vrow[aria-expanded="true"] .rm-vname').textContent`)) === '口');
+    await clickText('.rm-vrow .rm-vname', '目（左）');
+    const h0 = await stageReady();
+    const before = await canvasHash(0);
+    await clickText('.rm-thumb .rm-thumb-name', '閉じ目');
+    check('「閉じ目」を押す → eyeL.active が 1', (await active('eyeL')) === 1);
+    await sleep(400); if (h0) check('目の辺りの画素が変わる', (await canvasHash(0)) !== before); else waitingStage('目の辺りの画素が変わる');
+    await rigX(`d.store.undo()`);
+    check('元に戻す → eyeL.active が 0', (await active('eyeL')) === 0);
+    let same = false; for (let i = 0; i < 20 && !same; i++) { await sleep(250); same = (await canvasHash(0)) === before; } if (h0) check('画素も元に戻る', same); else waitingStage('画素が元に戻る');
+    await clickText('.rm-thumb .rm-thumb-name', 'なし');
+    check('「なし」→ eyeL.active が -1', (await active('eyeL')) === -1);
+    await rigX(`d.store.undo()`);
+    await ev(`document.querySelector('.rm-thumbwrap:nth-of-type(2) .rm-thumb-more').click(); true`);
+    await sleep(100);
+    await clickText('.rm-bar button', '名前を変える');
+    await sleep(150);
+    await ev(`(() => { const i = document.querySelector('.rm-bar .rg-input'); i.value = 'にっこり'; return true; })()`);
+    await press('Enter', 'Enter', 13, { text: '\r' });
+    await sleep(200);
+    const nm = await rigX(`d.store.character.slots.eyeL.variants.map((v) => v.name)`);
+    check('名前を変える → 「にっこり」', nm.includes('にっこり') && !nm.includes('閉じ目'), nm.join(','));
+    await shot('3-variants');
+    await rigX(`d.store.undo()`);
+  });
+
+  await step('4', 'スキン: 「色違い」→ 胴の色が変わる・今の見た目を保存 → 3 つ・名前を変える・消す', async () => {
+    check('スキンの札は 2 つ（基本・色違い）', (await count('.rm-chip')) === 2);
+    const b0 = await active('body');
+    const h = await stageReady();
+    const px0 = await canvasHash(0);
+    await clickText('.rm-chip-main', '色違い');
+    check('「色違い」→ 胴の絵が変わる（body.active）', (await active('body')) !== b0, `${b0} → ${await active('body')}`);
+    check('押した札が「今の見た目」', await ev(`document.querySelector('.rm-chip-main[aria-pressed="true"]').textContent === '色違い'`));
+    if (h) check('胴の色が変わる（画素）', (await canvasHash(0)) !== px0); else waitingStage('胴の色が変わる（画素）');
+    await rigX(`d.store.undo()`);
+    check('元に戻す → 胴が戻る', (await active('body')) === b0);
+    await click('.rm-add');
+    await sleep(150);
+    check('「＋ 今の見た目を保存」→ 3 つ・名前は「スキン 3」', (await count('.rm-chip')) === 3 && await hasText('.rm-chip-main', 'スキン 3'));
+    check('見出しの数が 3・状態の文に「スキン 3」', (await text('.rm-count')) === '3' && /スキン 3/.test(await text('.rig-sec[data-step="3"] .rig-sec-status')));
+    await ev(`document.querySelectorAll('.rm-chip-more')[2].click(); true`);
+    await sleep(100);
+    await clickText('.rm-bar button', '名前を変える');
+    await sleep(150);
+    await ev(`document.querySelector('.rm-bar .rg-input').value = '冬服'; true`);
+    await press('Enter', 'Enter', 13, { text: '\r' });
+    await sleep(200);
+    check('名前を変える → 「冬服」', await hasText('.rm-chip-main', '冬服'));
+    await ev(`document.querySelectorAll('.rm-chip-more')[2].click(); true`);
+    await sleep(100);
+    await clickText('.rm-bar button', '消す');
+    await sleep(200);
+    check('消す → 2 つに戻る', (await count('.rm-chip')) === 2);
+    await shot('4-skins');
+  });
+
+  await step('5', '絵を足す（PNG）・バリエーションを足す（PSD）→ 数が増える・1 行が出る', async () => {
+    const png = await sharp({ create: { width: 80, height: 60, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).png().toBuffer();
+    await clickText('.rm-vrow .rm-vname', '目（右）');
+    const n0 = await rigX(`d.store.character.slots.eyeR.variants.length`);
+    await nextFile('red.png', png, 'image/png');
+    await clickText('.rm-vpanel .rm-add', '＋ 絵を足す');
+    await waitFor(`window.__am.rig.debug.store.character.slots.eyeR.variants.length === ${n0 + 1}`, 10000, 'PNG のバリエーションが増える');
+    check('「＋ 絵を足す」→ 目（右）のバリエーションが 1 増える', true, `${n0} → ${n0 + 1}`);
+    const t0 = await rigX(`d.store.character.slots`);
+    const total0 = Object.values(t0).reduce((n, s) => n + s.variants.length, 0);
+    const psd = await pageBytes(`(async () => { const r = await d.request({ type: 'export', job: { kind: 'psd', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false, auto: { breath: 1, blink: 1, sway: 1 }, sheetLayout: 'per-anim', maxSheet: 4096 }, character: d.store.character, template: d.store.template, animations: [] }).promise; return r.files[0].data; })()`);
+    check('PSD を書き出せる（試験用の入力）', psd.length > 1000 && psd.subarray(0, 4).toString() === '8BPS', `${psd.length} バイト`);
+    await nextFile('髪型.psd', psd);
+    await clickText('.rm-psd button.btn', 'バリエーションを足す（PSD）…');
+    await waitFor(`document.querySelector('.rm-psd + .rm-note').textContent.length > 0`, 20000, 'PSD の 1 行');
+    const total1 = await rigX(`Object.values(d.store.character.slots).reduce((n, s) => n + s.variants.length, 0)`);
+    check('PSD から足す → 数が増える', total1 > total0, `${total0} → ${total1}`);
+    check('終わったら 1 行が出る', (await text('.rm-psd + .rm-note')).length > 0, await text('.rm-psd + .rm-note'));
+    check('1 手として元に戻せる', await rigX(`(d.store.undo(), Object.values(d.store.character.slots).reduce((n, s) => n + s.variants.length, 0))`) === total0);
+    await shot('5-added');
+  });
+
+  await step('6', '④: 種類ごとに見積もりが出る → 書き出す → 中身を確かめる', async () => {
+    await sample('front-standard');
+    await clickText('.rm-anims button', '歩き');
+    await openStep(4);
+    const kinds = await ev(`[...document.querySelectorAll('.re-kinds button')].map((b) => b.textContent)`);
+    check('種類は 6 つ', kinds.length === 6 && kinds[0] === 'スプライトシート' && kinds[5] === 'PSD', kinds.join(','));
+    check('既定は今 再生している「歩き」だけ・12 コマ・100%', await ev(`[...document.querySelectorAll('.re-list-anim input')].filter((i) => i.checked).map((i) => i.dataset.id).join() === 'walk' && document.querySelector('.seg[aria-label="コマ数"] [aria-checked="true"]').textContent === '12' && document.querySelector('.seg[aria-label="大きさ"] [aria-checked="true"]').textContent === '100%'`));
+    // GIF
+    await pickKind('gif');
+    let m = await measureNums();
+    check('GIF: 見積もりが出る（コマ・1 コマの大きさ・1 ファイル）', m.frames > 0 && m.cellW > 0 && m.files === 1 && m.sheetW === null, m.t);
+    let f = await exportNow();
+    check('GIF: 保存される（.gif）', /\.gif$/.test(f.name) && f.buf.subarray(0, 3).toString() === 'GIF', f.name);
+    let dec = await decodeInPage(f.buf, 'image/gif');
+    check('GIF: コマ数が見積もりと同じ・コマの大きさは見積もり以下（見積もりは詰める前の枠）', dec.frames === m.frames && dec.w <= m.cellW && dec.h <= m.cellH && dec.w > m.cellW - 40, JSON.stringify(dec) + ' / ' + m.t);
+    check('保存の知らせ（toast）', await ev(`document.body.innerText.includes('を保存しました')`));
+    // APNG
+    await pickKind('apng');
+    m = await measureNums();
+    f = await exportNow();
+    dec = await decodeInPage(f.buf, 'image/png');
+    check('APNG: コマ数が見積もりと同じ・コマの大きさは見積もり以下', /\.png$/.test(f.name) && dec.frames === m.frames && dec.w <= m.cellW && dec.h <= m.cellH && dec.w > m.cellW - 40, f.name + ' ' + JSON.stringify(dec) + ' / ' + m.t);
+    // シート
+    await pickKind('sheet');
+    m = await measureNums();
+    check('シート: 見積もりにシートの大きさ・2 ファイル', m.sheetW > 0 && m.files === 2, m.t);
+    f = await exportNow();
+    let z = unzip(f.buf);
+    const png = z.find((e) => /\.png$/.test(e.name)), json = z.find((e) => /\.json$/.test(e.name));
+    check('シート: ZIP に PNG と JSON が 1 つずつ', z.length === 2 && png && json, `${f.name}: ${z.map((e) => e.name).join(',')}`);
+    const meta = await sharp(png.data).metadata();
+    const j = JSON.parse(json.data.toString('utf8'));
+    check('シート: PNG の大きさ = JSON の size（見積もり以下）', meta.width === j.meta.size.w && meta.height === j.meta.size.h && meta.width <= m.sheetW && meta.height <= m.sheetH, `${meta.width}×${meta.height} / ${JSON.stringify(j.meta.size)}`);
+    check('シート: frames の数 = コマ数・frameTags がある', j.frames.length === m.frames && j.meta.frameTags.length >= 1, `${j.frames.length} / ${JSON.stringify(j.meta.frameTags)}`);
+    // 連番
+    await pickKind('frames');
+    m = await measureNums();
+    f = await exportNow();
+    z = unzip(f.buf);
+    check('連番: ZIP の中の PNG の数 = コマ数', z.filter((e) => /\.png$/.test(e.name)).length === m.frames, `${z.length} / ${m.frames}`);
+    // キャラクター
+    await pickKind('package');
+    check('キャラクター: 説明が出る・設定欄は隠れる', (await text('.re-desc')).includes('続きから開ける') && await ev(`document.querySelector('.re-set').hidden`));
+    f = await exportNow();
+    check('キャラクター: .amchar で保存', /\.amchar$/.test(f.name), f.name);
+    const re = await ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(f.buf.toString('base64'))}), (c) => c.charCodeAt(0)); const r = await window.__am.rig.debug.request({ type: 'unpack', bytes: b }).promise; const c = r.character, o = window.__am.rig.debug.store.character; return { a: Object.keys(c.slots).length, b: Object.keys(o.slots).length, s: c.skins.length, t: o.skins.length }; })()`);
+    check('キャラクター: 開き直せる（スロット・スキンの数が同じ）', re.a === re.b && re.s === re.t, JSON.stringify(re));
+    // PSD
+    await pickKind('psd');
+    f = await exportNow();
+    check('PSD: .psd で保存', /\.psd$/.test(f.name) && f.buf.subarray(0, 4).toString() === '8BPS', f.name);
+    const lay = await ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(f.buf.toString('base64'))}), (c) => c.charCodeAt(0)); const r = await window.__am.rig.debug.request({ type: 'psd', bytes: b, name: 'x.psd' }).promise; const o = window.__am.rig.debug.store.character; return { layers: r.source.layers.length, slots: Object.values(o.slots).reduce((n, s) => n + s.variants.length, 0) }; })()`);
+    check('PSD: 読めて、レイヤーの数 = バリエーションの総数', lay.layers === lay.slots, JSON.stringify(lay));
+    await shot('6-export-psd');
+  });
+
+  await step('7', 'スキン 2 × アニメーション 2 のシート → ZIP に 8 ファイル', async () => {
+    await pickKind('sheet');
+    await setAnims(['idle', 'walk']);
+    await seg('スキン', 'all').catch(async () => { await click('.re-skinbox .seg button[data-v="all"]'); });
+    await sleep(200);
+    await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり');
+    const m = await measureNums();
+    check('見積もり: 8 ファイル', m.files === 8, m.t);
+    const f = await exportNow();
+    const z = unzip(f.buf);
+    check('ZIP に 8 ファイル（PNG 4・JSON 4）', z.length === 8 && z.filter((e) => /\.png$/.test(e.name)).length === 4, `${f.name}: ${z.map((e) => e.name).join(' | ')}`);
+    await shot('7-sheet-8');
+  });
+
+  await step('8', '中止: 大きく書き出す → 中止 →「中止しました」・ボタンが戻る・もう一度書き出せる', async () => {
+    await pickKind('apng');
+    await setAnims('all');
+    await click('.re-skinbox .seg button[data-v="all"]');
+    let used = '200%';
+    for (const [s, label] of [['2', '200%'], ['1', '100%'], ['0.5', '50%'], ['0.25', '25%']]) {
+      await seg('大きさ', s); await seg('コマ数', '30');
+      await sleep(450);
+      await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 20000, '見積もり');
+      used = label;
+      if (await ev(goReady)) break;
+    }
+    check(`書き出せる設定（${used}・30 コマ・全部・スキン全部）`, await ev(goReady), (await text('.re-measure')));
+    await ev(`window.__dl = null; true`);
+    await click('.re-dock .rs-go');
+    await waitFor(`!!document.querySelector('.rig-sec[data-step="4"] .rig-busy:not([hidden]) button')`, 8000, '中止ボタンが出る');
+    check('処理中: 書き出すが押せない', await ev(`document.querySelector('.re-dock .rs-go').disabled`));
+    await ev(`document.querySelector('.rig-sec[data-step="4"] .rig-busy button').click(); true`);
+    await waitFor(`document.body.innerText.includes('中止しました')`, 15000, '中止しましたの知らせ');
+    check('toast「中止しました」', true);
+    await waitFor(`!document.querySelector('.re-dock .rs-go').disabled && document.querySelector('.re-dock .rs-go').textContent === '書き出す'`, 15000, 'ボタンが戻る');
+    check('ボタンが「書き出す」に戻る・ファイルは保存されない', (await ev(`window.__dl`)) === null);
+    await seg('大きさ', '0.5'); await seg('コマ数', '8'); await setAnims(['idle']); await click('.re-skinbox .seg button[data-v="current"]');
+    await sleep(900);
+    const f = await exportNow();
+    check('中止のあと、もう一度書き出せる', f.buf.length > 100, f.name);
+  });
+
+  await step('9', '大きすぎる設定で --warn の文・押せない。アニメーション 0 個で押せない', async () => {
+    await pickKind('sheet');
+    await setAnims('all');
+    await seg('大きさ', '2'); await seg('コマ数', '30');
+    await ev(`document.querySelector('.re-details, .rm-details:last-of-type') && 0; true`);
+    await ev(`(() => { const d = [...document.querySelectorAll('.re-set details')][0]; d.open = true; return true; })()`);
+    await click('.re-set .seg[aria-label="並べ方"] button[data-v="all-in-one"]');
+    await waitFor(`/大きすぎます/.test(document.querySelector('.re-measure').textContent)`, 15000, '大きすぎますの文');
+    check('「大きすぎます。大きさかコマ数を下げてください」を --warn で', (await text('.re-measure')) === '大きすぎます。大きさかコマ数を下げてください' && await ev(`document.querySelector('.re-measure').classList.contains('re-warn')`));
+    check('書き出すが押せない', await ev(`document.querySelector('.re-dock .rs-go').disabled`));
+    await shot('9-too-big');
+    await seg('大きさ', '0.5'); await seg('コマ数', '8');
+    await setAnims([]);
+    await sleep(500);
+    check('アニメーション 0 個: 押せない・理由の文', await ev(`document.querySelector('.re-dock .rs-go').disabled`) && (await text('.re-measure')) === 'アニメーションを 1 つ選びます', await text('.re-measure'));
+    await setAnims(['idle']);
+    await sleep(900);
+    check('1 つ選ぶと押せる', await ev(goReady));
+  });
+
+  await step('10', '5 つの幅 × ライト／ダークで見切れなし（③・④ とも）。スクリーンショットを残す', async () => {
+    await sample('front-standard');
+    for (const dark of [false, true]) {
+      for (const w of [1440, 1280, 1000, 760, 375]) {
+        await setSize(w, 900, dark);
+        await sleep(400);
+        for (const st of [3, 4]) {
+          await openStep(st);
+          await sleep(500);
+          const r = await ev(`(() => { const p = document.getElementById('rig-panel'); const s = p.closest('.inspector-scroll') || p; const doc = document.documentElement; const over = []; for (const e of p.querySelectorAll('.rm-root *')) { if (e.closest('.help-pop')) continue; const b = e.getBoundingClientRect(); if (b.width && b.right > s.getBoundingClientRect().right + 1) over.push(e.className || e.tagName); } return { sw: s.scrollWidth, cw: s.clientWidth, page: doc.scrollWidth <= doc.clientWidth, over: over.slice(0, 4) }; })()`);
+          check(`${w}px ${dark ? 'ダーク' : 'ライト'} ③④${st}: 横スクロールなし・はみ出しなし`, r.sw <= r.cw && r.page && r.over.length === 0, JSON.stringify(r));
+          if (st === 3 || w === 375 || w === 1440) await shot(`10-${dark ? 'dark' : 'light'}-${w}-step${st}`);
+        }
+      }
+    }
+    await setSize(1280, 800, false);
+  });
+
+  await step('11', 'コンソールのエラー 0', async () => {
+    const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
+    check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
+  });
+
+  console.log('\n==== 結果 ====');
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
+  if (skipped.length) console.log(`ステージ待ちで見ていない検査: ${skipped.length} 件`);
+  console.log(failed ? `FAIL（${failed} 件）` : 'ALL PASS');
+}
+
+try { await main(); } catch (e) { console.error('e2e-rig-motion 失敗:', e.message); failed++; }
+await cleanup();
+process.exit(failed ? 1 : 0);
