@@ -1,8 +1,8 @@
-// 10 アニメの worker（契約 p9 §6）。今は仮の物（何を頼まれても「準備中」と返す）。WORKER が本物に差し替える。
+// 10 アニメの worker（契約 p9 §6）。中身は handler.ts。ここは受け渡しだけ。
+import { createRigHandler } from './handler.ts';
+import { browserPng } from './png-browser.ts';
 import type { RigReply, RigRequest } from './types.ts';
 
-const post = (m: RigReply): void => (self as unknown as { postMessage(m: RigReply): void }).postMessage(m);
-self.addEventListener('message', (e: MessageEvent<RigRequest>) => {
-  if (e.data.type === 'cancel') return;
-  post({ id: e.data.id, type: 'error', code: 'internal', message: '準備中です' });
-});
+const scope = self as unknown as { postMessage(m: RigReply, transfer: Transferable[]): void; addEventListener(t: 'message', cb: (e: MessageEvent<RigRequest>) => void): void };
+const handler = createRigHandler({ png: browserPng, post: (reply, transfer) => scope.postMessage(reply, transfer ?? []) });
+scope.addEventListener('message', (e) => { void handler.handle(e.data); });
