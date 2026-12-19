@@ -9,6 +9,7 @@ import { assembleApng } from './apng.ts';
 import { encodeGif } from './gif.ts';
 import { layoutSheet, sheetJson } from './sheet.ts';
 import type { SheetTag } from './sheet.ts';
+import { godotTres, godotTscn, sheetCapacity } from './godot.ts';
 
 /** 本物は ENGINE と IMPORT の関数。試験では偽物を渡す。 */
 export interface ExportEngine {
@@ -21,7 +22,7 @@ export interface ExportEngine {
 
 const MAX_CELL = 4096;
 const MAX_PIXELS = 100_000_000;
-const SUPPORTED = ['sheet', 'frames', 'gif', 'apng'];
+const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'godot'];
 
 interface Group { skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
 interface Plan { groups: Group[]; region: Rect | null; cellW: number; cellH: number; frames: number; skins: (string | null)[] }
@@ -82,6 +83,8 @@ function baseNames(c: RigCharacter, skins: (string | null)[]): string[] {
   });
 }
 
+const godotSheetName = (base: string, k: number): string => (k === 0 ? `${base}.png` : `${base}_${k + 1}.png`);
+
 function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasure {
   const bases = baseNames(c, p.skins);
   const sheets: { name: string; w: number; h: number }[] = [];
@@ -100,6 +103,19 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
       else for (const g of gs) addSheet(`${bases[si]}_${safe(g.anim.id)}.png`, g.solved.length);
     });
     files = sheets.length * 2;
+  } else if (job.kind === 'godot') {
+    // スキンごとに、全アニメーションのコマを順にシートへ（1 枚に入らなければ複数枚）+ .tres + .tscn
+    const cap = sheetCapacity(p.cellW, p.cellH, job.maxSheet);
+    p.skins.forEach((_, si) => {
+      const total = p.groups.slice(si * per, (si + 1) * per).reduce((n, g) => n + g.solved.length, 0);
+      if (cap < 1) { tooBig = true; sheets.push({ name: `${bases[si]}.png`, w: p.cellW, h: p.cellH }); return; }
+      for (let k = 0, left = total; left > 0; k++) {
+        const n = Math.min(cap, left); left -= n;
+        const l = layoutSheet(n, p.cellW, p.cellH, job.maxSheet);
+        if (!l) { tooBig = true; sheets.push({ name: godotSheetName(bases[si], k), w: p.cellW * n, h: p.cellH }); } else sheets.push({ name: godotSheetName(bases[si], k), w: l.w, h: l.h });
+      }
+    });
+    files = sheets.length + p.skins.length * 2;
   } else if (job.kind === 'frames') files = p.frames;
   else files = p.groups.length;
   return { frames: p.frames, cellW: p.cellW, cellH: p.cellH, sheets, files, tooBig };
@@ -185,6 +201,33 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
       };
       if (job.sheetLayout === 'all-in-one') await emit(base, idxs);
       else for (const gi of idxs) await emit(`${base}_${safe(p.groups[gi].anim.id)}`, [gi]);
+    } else if (job.kind === 'godot') {
+      // 全アニメーションのコマを順に cap 枚ずつシートへ。シート 1 枚 + コマ 1 枚だけが同時に載る
+      const cap = sheetCapacity(cellW, cellH, job.maxSheet);
+      const total = idxs.reduce((n, gi) => n + p.groups[gi].solved.length, 0);
+      const sheetNames: string[] = []; const cols: number[] = [];
+      const queue: { g: Group; s: SolvedPose }[] = [];
+      for (const gi of idxs) for (const s of p.groups[gi].solved) queue.push({ g: p.groups[gi], s });
+      for (let k = 0, at = 0; at < total; k++) {
+        const n = Math.min(cap, total - at);
+        const l = layoutSheet(n, cellW, cellH, job.maxSheet);
+        if (!l) throw new RigError('too_large', 'シートが上限に入りません');
+        const sheet: RGBAImage = { data: new Uint8ClampedArray(l.w * l.h * 4), width: l.w, height: l.h };
+        for (let i = 0; i < n; i++) {
+          const q = queue[at + i];
+          const cell = await drawCell(q.g, q.s);
+          const ox = (i % l.cols) * cellW, oy = Math.floor(i / l.cols) * cellH;
+          for (let y = 0; y < cellH; y++) sheet.data.set(cell.data.subarray(y * cellW * 4, (y + 1) * cellW * 4), ((oy + y) * l.w + ox) * 4);
+        }
+        const nm = godotSheetName(base, k);
+        files.push({ name: nm, data: await png.encode(sheet) });
+        sheetNames.push(nm); cols.push(l.cols);
+        at += n;
+      }
+      const tres = godotTres({ sheets: sheetNames, cellW, cellH, cols, perSheet: cap, anims: idxs.map((gi) => ({ id: safe(p.groups[gi].anim.id), fps, loop: p.groups[gi].anim.loop, count: p.groups[gi].solved.length })) });
+      files.push({ name: `${base}.tres`, data: new TextEncoder().encode(tres) });
+      const tscn = godotTscn({ name: base, tres: `${base}.tres`, first: safe(p.groups[idxs[0]].anim.id), cellW, cellH, origin });
+      files.push({ name: `${base}.tscn`, data: new TextEncoder().encode(tscn) });
     } else {
       for (const gi of idxs) {
         const g = p.groups[gi], id = safe(g.anim.id);

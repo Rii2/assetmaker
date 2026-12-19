@@ -35,7 +35,7 @@ export interface RigHandler {
 }
 
 const ENGINE: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };
-const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng'];
+const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng', 'godot'];
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
 const cancelledErr = () => new RigError('cancelled', '中止しました');
