@@ -580,13 +580,16 @@ async function main() {
     check('.tres の animations に idle と walk', /"name": &?"idle"/.test(tx) && /"name": &?"walk"/.test(tx), tx.slice(0, 200).replace(/\n/g, ' '));
     check('.tscn に offset = Vector2(', sx.includes('offset = Vector2('), sx.slice(0, 160).replace(/\n/g, ' '));
     check('保存の知らせ', await ev(`document.body.innerText.includes('を保存しました')`));
-    for (const w of [375, 1440]) {
+    for (const w of [375, 827, 1440]) {
       await setSize(w, 900, false);
       await sleep(500);
       await openStep(4);
       await ev(`document.querySelector('.re-kinds').scrollIntoView({ block: 'center' }); true`);
       await sleep(300);
       const r = await ev(`(() => { const k = document.querySelector('.re-kinds'), kr = k.getBoundingClientRect(); const s = k.closest('.inspector-scroll') || document.documentElement; const bs = [...k.querySelectorAll('button')].map((b) => b.getBoundingClientRect()); let overlap = 0; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const a = bs[i], b = bs[j]; if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlap++; } const clipped = [...k.querySelectorAll('button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length; return { n: bs.length, overlap, clipped, out: bs.filter((b) => b.right > kr.right + 1 || b.left < kr.left - 1).length, sw: s.scrollWidth <= s.clientWidth, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }; })()`);
+      const rowsInfo = await ev(`(() => { const bs = [...document.querySelectorAll('.re-kinds button')].map((b) => { const r = b.getBoundingClientRect(); return { t: Math.round(r.top), h: Math.round(r.height), w: Math.round(r.width) }; }); const rows = []; for (const b of bs) { const last = rows[rows.length - 1]; if (last && Math.abs(last[0].t - b.t) <= 1) last.push(b); else rows.push([b]); } return rows; })()`);
+      const widthsEven = rowsInfo.every((row) => Math.max(...row.map((b) => b.w)) - Math.min(...row.map((b) => b.w)) <= 1);
+      check(w + 'px: 種類の札は 3・2・2 の段・同じ段の上端と高さがそろい・幅が等分', JSON.stringify(rowsInfo.map((r) => r.length)) === '[3,2,2]' && rowsInfo.every((row) => row.every((b) => Math.abs(b.t - row[0].t) <= 1 && b.h === row[0].h)) && widthsEven && new Set(rowsInfo.flat().map((b) => b.h)).size === 1, JSON.stringify(rowsInfo));
       check(w + 'px: 種類の 7 つが重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 7 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
       await shot('13-godot-' + w);
     }

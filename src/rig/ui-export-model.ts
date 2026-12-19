@@ -12,6 +12,8 @@ export const KIND_META: readonly { kind: UiKind; name: string; desc: string; sta
   { kind: 'package', name: 'キャラクター', desc: '絵・関節・スキンをまとめて保存。続きから開ける', status: 'キャラクター' },
   { kind: 'psd', name: 'PSD', desc: '素体の名前のレイヤーで書き出す', status: 'PSD' },
 ];
+/** 種類の札の段ごとの数（意味でまとめる: ゲーム用 3・動画／共有用 2・保存用 2）。KIND_META の並びの先頭から数える。 */
+export const KIND_ROWS: readonly number[] = [3, 2, 2];
 export const usesAnims = (k: UiKind): boolean => k === 'sheet' || k === 'godot' || k === 'frames' || k === 'gif' || k === 'apng';
 export const kindMeta = (k: UiKind) => KIND_META.find((m) => m.kind === k) ?? KIND_META[0];
 

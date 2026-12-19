@@ -7,7 +7,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { AUTO_DEFAULT, RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { RigExportMeasure } from '../src/rig/types.ts';
 import {
-  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
+  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, KIND_ROWS, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
@@ -126,6 +126,17 @@ check('syncAnimIds: 一覧の順・無い物は落とす', eq(syncAnimIds(['run'
   const mg: RigExportMeasure = { frames: 24, cellW: 212, cellH: 340, sheets: [{ name: 'a.png', w: 1272, h: 1360 }], files: 3, tooBig: false };
   check('Godot: 見積もりは他の種類と同じ形（シート 1 枚・3 ファイル）', measureText(mg) === '24 コマ・1 コマ 212 × 340 px・シート 1,272 × 1,360 px・3 ファイル');
   check('Godot: 複数枚なら「シート N 枚」', measureText({ ...mg, sheets: [{ name: 'a', w: 4096, h: 4096 }, { name: 'b', w: 2048, h: 4096 }], files: 4 }).includes('シート 2 枚（最大 4,096 × 4,096 px）'));
+}
+
+// ---- 種類の段 ----
+check('種類の段は 3・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
+{
+  const rows: string[][] = [];
+  let at = 0;
+  for (const n of KIND_ROWS) { rows.push(KIND_META.slice(at, at + n).map((k) => k.kind)); at += n; }
+  check('1 段目 = ゲーム用（シート・Godot・連番）', eq(rows[0], ['sheet', 'godot', 'frames']));
+  check('2 段目 = 動画・共有用（GIF・APNG）', eq(rows[1], ['gif', 'apng']));
+  check('3 段目 = 保存用（キャラクター・PSD）', eq(rows[2], ['package', 'psd']));
 }
 
 // ---- 種類・ファイル ----
