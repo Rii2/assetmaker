@@ -93,7 +93,9 @@ export function paint(a: PaintArgs): void {
   if (!(a.canvasW > 0) || !(a.canvasH > 0)) return;
 
   // 下地（キャラクターのキャンバスの範囲だけ）
-  const rx = xf.ox * dpr; const ry = xf.oy * dpr; const rw = a.canvasW * xf.zoom * dpr; const rh = a.canvasH * xf.zoom * dpr;
+  // 画素に合わせて丸める（縁の半透明の画素が、描画の経路（GPU／CPU）で 1 だけずれないように）
+  const rx = Math.round(xf.ox * dpr); const ry = Math.round(xf.oy * dpr);
+  const rw = Math.round((xf.ox + a.canvasW * xf.zoom) * dpr) - rx; const rh = Math.round((xf.oy + a.canvasH * xf.zoom) * dpr) - ry;
   ctx.save();
   if (a.bg === 'checker') {
     const p = checkerPattern(ctx, dpr);
@@ -108,7 +110,7 @@ export function paint(a: PaintArgs): void {
   ctx.save();
   ctx.strokeStyle = 'rgba(0,0,0,0.14)';
   ctx.lineWidth = 1;
-  ctx.strokeRect(Math.round(rx) + 0.5, Math.round(ry) + 0.5, Math.round(rw) - 1, Math.round(rh) - 1);
+  ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
   ctx.restore();
 
   // 絵（奥 → 手前）
