@@ -74,7 +74,8 @@
 .sc-group dl { margin: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .sc-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 6px 10px; font-size: 12.5px; }
 .sc-row + .sc-row { border-top: 1px solid var(--border); }
-.sc-row dd { margin: 0; flex: 1; min-width: 0; color: var(--text-2); word-break: keep-all; word-break: auto-phrase; overflow-wrap: anywhere; line-break: strict; }
+.sc-row dd { margin: 0; flex: 1; min-width: 0; color: var(--text-2); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.sc-row dd .nw { display: inline-block; white-space: normal; overflow-wrap: break-word; max-width: 100%; vertical-align: top; } /* 収まるなら括弧ごと次の行へ・収まらない幅のときだけ「・」の所で括弧の中を折る */
 .sc-keys { order: 2; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; flex: none; max-width: 52%; margin: 0; }
 .sc-row dd { order: 1; }
 .sc-keys kbd { white-space: nowrap; }

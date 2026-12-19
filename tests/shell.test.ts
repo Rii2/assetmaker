@@ -92,8 +92,8 @@ check('ショートカットの表: 同じ組でキーが重ならない・文�
 check('ショートカットの表: 6 つの組すべてに 1 つ以上ある', GROUPS.every((g) => SHORTCUTS.some((x) => x.group === g)));
 check('ショートカットの表に ? ・5（並べる）・P（画素表示）がある', SHORTCUTS.some((x) => x.keys.includes('?')) && SHORTCUTS.some((x) => x.keys.includes('5') && /並べる/.test(x.label)) && SHORTCUTS.some((x) => x.keys.includes('P') && /画素/.test(x.label)));
 check('重なりの検査が重なりを見つける（検査の検査）', lintShortcuts([{ group: '共通', keys: ['A'], label: 'x' }, { group: '共通', keys: ['A'], label: 'y' }]).length === 1 && lintShortcuts([{ group: '共通', keys: ['A'], label: ' ' }]).length === 1);
-// 短い全角かっこの中は折り返さない塊（<span class="nw">）にする。塊の印を除けば全部の文言が入っている
-check('一覧の HTML に全部の文言が入る（折り返さない塊の印を除いて）', SHORTCUTS.every((x) => shortcutsHtml().replace(/<span class="nw">|<\/span>/g, '').includes(x.label.replace(/&/g, '&amp;'))));
+// 短い全角かっこの中は折り返さない塊（<span class="nw">）にする。塊の印と折り返してよい印（wbr）を除けば全部の文言が入っている
+check('一覧の HTML に全部の文言が入る（折り返さない塊の印を除いて）', SHORTCUTS.every((x) => shortcutsHtml().replace(/<span class="nw">|<\/span>|<wbr>/g, '').includes(x.label.replace(/&/g, '&amp;'))));
 // 載せたキーが実際にコードにある（keydown を読んで拾った物の裏取り）
 const read = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
 const src = { main: mainSrc, pal: read('palette-ui.ts'), brush: read('cutout/brush.ts'), parts: read('parts/panel.ts'), layers: read('layers-ui.ts'), lpanel: read('layers/panel.ts'), viewer: read('viewer.ts') };
