@@ -1,0 +1,289 @@
+// .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
+// 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
+import type { RGBAImage } from '../core/types.ts';
+import { unzip } from '../util/unzip.ts';
+import { zipStore } from '../util/zip.ts';
+import { allSlots, boneOrder } from './family.ts';
+import {
+  RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError, SLOT_GROUP_TITLE,
+} from './types.ts';
+import type {
+  Attachment, PngCodec, RigCharacter, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
+} from './types.ts';
+
+const bad = (msg: string): RigError => new RigError('bad_file', msg);
+
+// ---- 形の確認 ------------------------------------------------------------------------------
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function obj(v: unknown, what: string): Obj {
+  if (!isObj(v)) throw bad(`${what} がありません`);
+  return v;
+}
+function str(v: unknown, what: string): string {
+  if (typeof v !== 'string') throw bad(`${what} が文字ではありません`);
+  return v;
+}
+function num(v: unknown, what: string): number {
+  if (!isNum(v)) throw bad(`${what} が数ではありません`);
+  return v;
+}
+function int(v: unknown, what: string): number {
+  if (!isNum(v) || !Number.isInteger(v)) throw bad(`${what} が整数ではありません`);
+  return v;
+}
+function arr(v: unknown, what: string): unknown[] {
+  if (!Array.isArray(v)) throw bad(`${what} が配列ではありません`);
+  return v;
+}
+function vec(v: unknown, what: string): Vec2 {
+  const o = obj(v, what);
+  return { x: num(o.x, `${what}.x`), y: num(o.y, `${what}.y`) };
+}
+function view(v: unknown, what: string): RigView {
+  if (v !== 'front' && v !== 'side') throw bad(`${what} が front / side ではありません`);
+  return v;
+}
+function version(o: Obj, what: string): void {
+  if (!isNum(o.version)) throw bad(`${what} の version がありません`);
+  if (o.version !== 1) throw new RigError('unsupported', `${what} は version ${o.version} です（このアプリは 1 だけ読めます）`);
+}
+function vecRecord(v: unknown, what: string): Record<string, Vec2> {
+  const o = obj(v, what);
+  const out: Record<string, Vec2> = {};
+  for (const [k, p] of Object.entries(o)) out[k] = vec(p, `${what}.${k}`);
+  return out;
+}
+function numRecord(v: unknown, what: string): Record<string, number> {
+  const o = obj(v, what);
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(o)) out[k] = num(n, `${what}.${k}`);
+  return out;
+}
+function strRecord(v: unknown, what: string): Record<string, string> | undefined {
+  if (v === undefined) return undefined;
+  const o = obj(v, what);
+  const out: Record<string, string> = {};
+  for (const [k, s] of Object.entries(o)) out[k] = str(s, `${what}.${k}`);
+  return out;
+}
+
+// ---- テンプレート --------------------------------------------------------------------------
+
+/** 形を確かめて RigTemplate にする（足りなければ RigError('bad_file')・知らない版は 'unsupported'）。 */
+export function templateFromUnknown(v: unknown): RigTemplate {
+  const o = obj(v, 'テンプレート');
+  version(o, 'テンプレート');
+  if (o.family !== 'humanoid') throw bad('テンプレートの family が humanoid ではありません');
+  const width = num(o.width, 'テンプレートの width');
+  const height = num(o.height, 'テンプレートの height');
+  if (width <= 0 || height <= 0) throw bad('テンプレートの大きさが 0 以下です');
+  const joints = vecRecord(o.joints, 'テンプレートの joints');
+  for (const b of boneOrder()) if (!joints[b.id]) throw bad(`テンプレートに関節 ${b.id} がありません`);
+  const t: RigTemplate = {
+    version: 1,
+    id: str(o.id, 'テンプレートの id'),
+    name: str(o.name, 'テンプレートの name'),
+    family: 'humanoid',
+    view: view(o.view, 'テンプレートの view'),
+    width, height, joints,
+    builtin: o.builtin === true,
+  };
+  if (!t.id) throw bad('テンプレートの id が空です');
+  if (o.z !== undefined) t.z = numRecord(o.z, 'テンプレートの z');
+  const names = strRecord(o.slotNames, 'テンプレートの slotNames');
+  if (names) t.slotNames = names;
+  return t;
+}
+
+export function serializeTemplate(t: RigTemplate): string {
+  return JSON.stringify(t, null, 2);
+}
+
+export function parseTemplate(json: string): RigTemplate {
+  let v: unknown;
+  try { v = JSON.parse(json); } catch { throw bad('テンプレートの JSON を読めません'); }
+  return templateFromUnknown(v);
+}
+
+function fnv(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** キャラクターの関節・重なり・大きさから素体テンプレートを作る。id は名前と中身から決まる（同じ物は同じ id）。 */
+export function templateFromCharacter(c: RigCharacter, name: string): RigTemplate {
+  const nm = String(name ?? '').trim().slice(0, RIG_NAME_MAX).trim() || 'マイ素体';
+  const joints: Record<string, Vec2> = {};
+  for (const b of boneOrder()) {
+    const p = c.joints[b.id];
+    if (p) joints[b.id] = { x: p.x, y: p.y };
+  }
+  const t: RigTemplate = {
+    version: 1,
+    id: '',
+    name: nm,
+    family: c.family,
+    view: c.view,
+    width: c.width,
+    height: c.height,
+    joints,
+    builtin: false,
+  };
+  if (Object.keys(c.z).length) t.z = { ...c.z };
+  t.id = `user-${fnv(JSON.stringify([nm, c.view, c.width, c.height, joints, t.z ?? null]))}`;
+  return t;
+}
+
+// ---- 包み ----------------------------------------------------------------------------------
+
+const partPath = (id: string): string => `parts/${id}.png`;
+
+export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec): Promise<Uint8Array> {
+  const files: { name: string; data: Uint8Array }[] = [];
+  const written = new Map<RGBAImage, string>();
+  const enc = new TextEncoder();
+  const fileOf = async (a: Attachment): Promise<string> => {
+    const have = written.get(a.image);
+    if (have) return have;
+    const name = partPath(a.id);
+    files.push({ name, data: await png.encode(a.image) });
+    written.set(a.image, name);
+    return name;
+  };
+  const attJson = async (a: Attachment) => ({ id: a.id, name: a.name, file: await fileOf(a), x: a.x, y: a.y });
+
+  const slots: Record<string, unknown> = {};
+  for (const [slotId, content] of Object.entries(c.slots)) {
+    const variants = [];
+    for (const v of content.variants) variants.push(await attJson(v));
+    slots[slotId] = { active: content.active, variants };
+  }
+  const loose = [];
+  for (const a of c.loose) loose.push(await attJson(a));
+
+  const doc = {
+    format: 'amchar', version: 1, name: c.name, family: c.family, templateId: c.templateId, view: c.view,
+    width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
+    skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
+  };
+  return zipStore([
+    { name: 'character.json', data: enc.encode(JSON.stringify(doc)) },
+    { name: 'template.json', data: enc.encode(serializeTemplate(t)) },
+    ...files,
+  ]);
+}
+
+export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null }> {
+  let entries: { name: string; data: Uint8Array }[];
+  try { entries = await unzip(bytes); } catch (e) { throw bad(`包みを開けません: ${e instanceof Error ? e.message : String(e)}`); }
+  const byName = new Map(entries.map((e) => [e.name, e.data]));
+  const dec = new TextDecoder('utf-8');
+  const jsonOf = (name: string): unknown => {
+    const d = byName.get(name);
+    if (!d) throw bad(`${name} がありません`);
+    try { return JSON.parse(dec.decode(d)); } catch { throw bad(`${name} の JSON を読めません`); }
+  };
+  const doc = obj(jsonOf('character.json'), 'character.json');
+  version(doc, 'キャラクター');
+
+  const width = int(doc.width, 'width');
+  const height = int(doc.height, 'height');
+  if (width < 1 || height < 1 || width > RIG_MAX_SIDE || height > RIG_MAX_SIDE) throw bad('キャンバスの大きさが範囲外です');
+  if (doc.family !== 'humanoid') throw bad('family が humanoid ではありません');
+
+  const images = new Map<string, RGBAImage>();
+  const load = async (file: unknown, what: string): Promise<RGBAImage> => {
+    const f = str(file, `${what}.file`);
+    const have = images.get(f);
+    if (have) return have;
+    const d = byName.get(f);
+    if (!d) throw bad(`${f} がありません`);
+    let img: RGBAImage;
+    try { img = await png.decode(d); } catch { throw bad(`${f} を読めません`); }
+    if (!img || img.width < 1 || img.height < 1 || img.data.length !== img.width * img.height * 4) throw bad(`${f} の画像が壊れています`);
+    images.set(f, img);
+    return img;
+  };
+  const ids = new Set<string>();
+  let maxNum = 0;
+  const att = async (v: unknown, what: string): Promise<Attachment> => {
+    const o = obj(v, what);
+    const id = str(o.id, `${what}.id`);
+    if (!id || ids.has(id)) throw bad(`${what}.id が空か重なっています`);
+    ids.add(id);
+    const m = /^a(\d+)$/.exec(id);
+    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+    return { id, name: str(o.name, `${what}.name`), image: await load(o.file, what), x: num(o.x, `${what}.x`), y: num(o.y, `${what}.y`) };
+  };
+
+  const customRaw = arr(doc.customSlots ?? [], 'customSlots');
+  const customSlots: SlotDef[] = customRaw.map((v, i) => {
+    const o = obj(v, `customSlots[${i}]`);
+    const bone = str(o.bone, `customSlots[${i}].bone`);
+    if (!boneOrder().some((b) => b.id === bone)) throw bad(`customSlots[${i}] の骨 ${bone} を知りません`);
+    const group = str(o.group, `customSlots[${i}].group`);
+    if (!(group in SLOT_GROUP_TITLE)) throw bad(`customSlots[${i}] の group が不正です`);
+    return { id: str(o.id, `customSlots[${i}].id`), name: str(o.name, `customSlots[${i}].name`), bone, group: group as SlotGroup, z: num(o.z, `customSlots[${i}].z`), custom: true };
+  });
+  const stub = { customSlots };
+  const known = new Set(allSlots(stub).map((s) => s.id));
+  if (known.size !== allSlots(stub).length) throw bad('スロットの id が重なっています');
+  if (known.size > RIG_MAX_SLOTS) throw bad('スロットが多すぎます');
+
+  const slotsRaw = obj(doc.slots, 'slots');
+  const slots: Record<string, SlotContent> = {};
+  for (const [slotId, v] of Object.entries(slotsRaw)) {
+    if (!known.has(slotId)) throw bad(`スロット ${slotId} を知りません`);
+    const o = obj(v, `slots.${slotId}`);
+    const vs = arr(o.variants, `slots.${slotId}.variants`);
+    if (vs.length < 1 || vs.length > RIG_MAX_VARIANTS) throw bad(`slots.${slotId} のバリエーション数が範囲外です`);
+    const variants: Attachment[] = [];
+    for (let i = 0; i < vs.length; i++) variants.push(await att(vs[i], `slots.${slotId}.variants[${i}]`));
+    const active = int(o.active, `slots.${slotId}.active`);
+    if (active < -1 || active >= variants.length) throw bad(`slots.${slotId}.active が範囲外です`);
+    slots[slotId] = { variants, active };
+  }
+  const loose: Attachment[] = [];
+  const looseRaw = arr(doc.loose ?? [], 'loose');
+  for (let i = 0; i < looseRaw.length; i++) loose.push(await att(looseRaw[i], `loose[${i}]`));
+
+  const joints = vecRecord(doc.joints, 'joints');
+  for (const b of boneOrder()) if (!joints[b.id]) throw bad(`関節 ${b.id} がありません`);
+  const skinsRaw = arr(doc.skins ?? [], 'skins');
+  if (skinsRaw.length > RIG_MAX_SKINS) throw bad('スキンが多すぎます');
+  const skins: Skin[] = skinsRaw.map((v, i) => {
+    const o = obj(v, `skins[${i}]`);
+    const pickRaw = obj(o.pick, `skins[${i}].pick`);
+    const pick: Record<string, string | null> = {};
+    for (const [k, p] of Object.entries(pickRaw)) {
+      if (p !== null && typeof p !== 'string') throw bad(`skins[${i}].pick.${k} が不正です`);
+      pick[k] = p;
+    }
+    return { id: str(o.id, `skins[${i}].id`), name: str(o.name, `skins[${i}].name`), pick };
+  });
+
+  const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);
+  const character: RigCharacter = {
+    version: 1,
+    name: str(doc.name, 'name'),
+    family: 'humanoid',
+    templateId: str(doc.templateId, 'templateId'),
+    view: view(doc.view, 'view'),
+    width, height, joints, slots, customSlots,
+    z: doc.z === undefined ? {} : numRecord(doc.z, 'z'),
+    skins, loose,
+    poseMatch: Math.min(1, Math.max(0, num(doc.poseMatch, 'poseMatch'))),
+    nextId,
+  };
+
+  let template: RigTemplate | null = null;
+  if (byName.has('template.json')) {
+    try { template = templateFromUnknown(jsonOf('template.json')); } catch { template = null; }
+  }
+  return { character, template };
+}
