@@ -7,7 +7,7 @@ import type { RGBAImage } from '../src/core/types.ts';
 import {
   addCustomSlot, addSkin, addVariant, applySkin, assignLoose, characterBytes, contentBounds, emptyCharacter, moveVariant,
   removeAttachment, removeCustomSlot, removeSkin, renameCharacter, renameSkin, renameVariant, setActive, setJoint, setJoints,
-  setPoseMatch, shiftZ, unassign,
+  setPoseMatch, shiftZ, unassign, updateSkin,
 } from '../src/rig/character.ts';
 import { slotsBackToFront } from '../src/rig/family.ts';
 import { packCharacter, parseTemplate, serializeTemplate, templateFromCharacter, unpackCharacter } from '../src/rig/package.ts';
@@ -197,6 +197,15 @@ const att = (c: RigCharacter, slot: string, i: number): Attachment => c.slots[sl
   check('applySkin: 絵が見つからないスロットは変えない・無いスロットは無視', ap3.slots.head.active === 0 && ap3.slots.body.active === 0 && !('ghost' in ap3.slots));
   check('applySkin: pick に無いスロットは同じ物を共有・無い id は同じ物', ap.slots.armUpperL === t.slots.armUpperL && applySkin(t, 'zz') === t);
   check('applySkin: 変化なしは同じ物・引数は不変', applySkin(ap, c.skins[0].id) === ap && t.slots.head.active === 0);
+  {
+    const before2 = snap(c);
+    const moved = setActive(setActive(c, 'head', 0), 'body', -1);
+    const up = updateSkin(moved, c.skins[0].id);
+    const back = applySkin(setActive(setActive(up, 'head', 1), 'body', 0), c.skins[0].id);
+    check('updateSkin: 上書き後に applySkin すると今の見た目に戻る', back.slots.head.active === 0 && back.slots.body.active === -1 && up.skins[0].pick.body === null);
+    check('updateSkin: 名前・id・並び・ほかのスキンは変わらない', up.skins.map((k) => k.id + k.name).join() === c.skins.map((k) => k.id + k.name).join() && up.skins[1] === moved.skins[1] && up.skins[2] === moved.skins[2]);
+    check('updateSkin: 無い id は同じ物・元は不変', updateSkin(c, 'zz') === c && snap(c) === before2 && c.skins[0].pick.head === 'a2');
+  }
   check('renameSkin', renameSkin(c, c.skins[0].id, ' 新 ').skins[0].name === '新' && renameSkin(c, c.skins[0].id, '') === c && renameSkin(c, 'zz', 'x') === c);
   check('removeSkin', removeSkin(c, c.skins[0].id).skins.length === 2 && removeSkin(c, 'zz') === c);
 }
