@@ -1,6 +1,7 @@
 // 取り込んだ絵（RigSource）をスロットへ割り当てる: 名前の辞書・グループ = バリエーション・左右なしの名前を位置で分ける・08 の種類。
 // 契約: docs/assetmaker/p9-contract.md §3「名前の読み方」「buildCharacter」「addVariants」。
 import { allSlots } from './family.ts';
+import { cleanName } from './character.ts';
 import { fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
 import { scaleLayerImage } from './source.ts';
@@ -122,11 +123,8 @@ function isAmbigName(name: string): boolean {
   return rest === '足' || rest === '手';
 }
 
-/** 取り込みの入口で名前を整える: 制御文字を落とし、前後の空白を落として RIG_NAME_MAX 字まで。 */
-export function cleanName(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).trim();
-}
+/** 取り込みの入口で名前を整える（キャラクターの編集と同じ決まり。character.ts の物を使う）。 */
+export { cleanName };
 
 const boxOf = (l: RigSourceLayer): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
 function unionBox(a: Rect, b: Rect): Rect {
