@@ -98,7 +98,7 @@ check('導入画面の見出し', html.includes('イラストを、使える素�
 // ---- T8-SHELL: 履歴の保存・仕事の札・ショートカットの一覧・最初の画面 ----
 const { SHORTCUTS, GROUPS, lintShortcuts, shortcutsHtml, isHelpKey } = await import('../src/shell/shortcuts.ts');
 const lint = lintShortcuts();
-check('ショートカットの表: 同じ組でキーが重ならない・文言とキーが空でない・組が決まった 7 つ', lint.length === 0 && GROUPS.join() === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,10 アニメ', lint.join(' / '));
+check('ショートカットの表: 同じ組でキーが重ならない・文言とキーが空でない・組が決まった 7 つ', lint.length === 0 && GROUPS.join() === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ', lint.join(' / '));
 check('ショートカットの表: 7 つの組すべてに 1 つ以上ある', GROUPS.every((g) => SHORTCUTS.some((x) => x.group === g)));
 check('ショートカットの表に Alt+1〜9 と Alt+0（10 アニメ）がある', SHORTCUTS.some((x) => x.keys.join('') === 'Alt+1〜Alt+9') && SHORTCUTS.some((x) => x.keys.join('') === 'Alt+0' && /アニメ/.test(x.label)));
 check('ショートカットの表に ? ・5（並べる）・P（画素表示）がある', SHORTCUTS.some((x) => x.keys.includes('?')) && SHORTCUTS.some((x) => x.keys.includes('5') && /並べる/.test(x.label)) && SHORTCUTS.some((x) => x.keys.includes('P') && /画素/.test(x.label)));

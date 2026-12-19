@@ -405,6 +405,18 @@ async function main() {
     await ev(`${D}.actions.addImageVariant(${JSON.stringify(slot)}, new File([new Uint8Array(30)], 'bad.png')).then(() => true)`);
     await sleep(300);
     check('PNG でない中身: 足さず失敗の行', (await chr(`c.slots[${JSON.stringify(slot)}].variants.length`)) === before.n + 1);
+    // 大きさの上限: 長辺 4096 超は足さない・64 MB 超のファイルは読む前に断る・4096 角の復号にかかる時間を測る
+    await mkPng(5000, 10, [[0, 0, 5000, 10]], 'wide.png');
+    const nBefore = await chr(`c.slots[${JSON.stringify(slot)}].variants.length`);
+    await ev(`${D}.actions.addImageVariant(${JSON.stringify(slot)}, window.__f).then(() => true)`);
+    await sleep(500);
+    check('長辺 5000 の PNG: 足さず「大きすぎます（長辺 4096px まで）」', (await chr(`c.slots[${JSON.stringify(slot)}].variants.length`)) === nBefore && (await ev(`[...document.querySelectorAll('#rig-panel .rig-err')].filter((e) => !e.hidden).map((e) => e.textContent).join()`)) === '大きすぎます（長辺 4096px まで）');
+    await ev(`${D}.actions.addImageVariant(${JSON.stringify(slot)}, new File([new Uint8Array(64 * 1024 * 1024 + 1)], 'huge.png')).then(() => true)`);
+    await sleep(300);
+    check('64 MB を超える PNG: 読まずに断る（足さない・失敗の行が出る）', (await chr(`c.slots[${JSON.stringify(slot)}].variants.length`)) === nBefore && (await ev(`[...document.querySelectorAll('#rig-panel .rig-err')].some((e) => !e.hidden && /大きすぎます/.test(e.textContent))`)));
+    const t4096 = await ev(`(async () => { const c = new OffscreenCanvas(4096, 4096); const g = c.getContext('2d'); g.fillStyle = '#3070d0'; g.fillRect(0, 0, 4096, 4096); g.fillStyle = '#d03030'; for (let i = 0; i < 64; i++) g.fillRect(i * 64, (i * 37) % 4000, 40, 90); const b = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()); const t0 = performance.now(); let err = null, w = 0; try { const r = await ${D}.png.decode(b); w = r.width; } catch (e) { err = e.code ?? String(e); } return { ms: Math.round(performance.now() - t0), bytes: b.length, w, err }; })()`);
+    console.log('      4096×4096 の PNG の復号（画面側・main thread）: ' + JSON.stringify(t4096));
+    check('4096×4096 の PNG が復号できる（または too_large で断る）', t4096.w === 4096 || t4096.err === 'too_large', JSON.stringify(t4096));
     await ev(`${D}.store.load(null); true`);
     await ev(`${D}.actions.addImageVariant('eyeL', window.__f).then(() => true)`);
     await sleep(200);

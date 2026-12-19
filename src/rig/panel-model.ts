@@ -1,6 +1,6 @@
 // 10 アニメの枠の、画面を触らない部分（拡張子の判定・失敗の文・ファイル名・絵を足す位置など）。Node で試験する（tests/rig-panel.test.ts）。
 import type { RGBAImage } from '../core/types.ts';
-import { RIG_NAME_MAX } from './types.ts';
+import { RIG_MAX_SIDE, RIG_NAME_MAX } from './types.ts';
 import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigView } from './types.ts';
 
 export type FileKind = 'psd' | 'amchar' | 'png' | 'other';
@@ -37,10 +37,22 @@ export function errorCodeOf(err: unknown): RigErrorCode {
 }
 /** 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。 */
 export function errorText(code: RigErrorCode, context?: 'psd' | 'amchar' | 'png' | 'save'): string {
+  if (code === 'too_large' && context === 'png') return '大きすぎます（長辺 4096px まで）';
   if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
   if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
   if (code === 'empty' && context === 'png') return '絵のある部分がありません';
   return ERROR_TEXT[code];
+}
+
+/** ファイルの大きさの上限（読む前に断る）。PNG は 64 MB・.psd と .amchar は 512 MB。 */
+export const MAX_PNG_BYTES = 64 * 1024 * 1024;
+export const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
+export function tooLargeFile(kind: FileKind, size: number): boolean {
+  return size > (kind === 'png' ? MAX_PNG_BYTES : MAX_PACKAGE_BYTES);
+}
+/** 復号した絵の長辺が RIG_MAX_SIDE（4096）を超えるか。 */
+export function tooLargeImage(img: { width: number; height: number }): boolean {
+  return Math.max(img.width, img.height) > RIG_MAX_SIDE;
 }
 
 /** 名前の長さを整える（前後の空白を除き、40 字まで。サロゲートを割らない）。 */
