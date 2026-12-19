@@ -406,6 +406,8 @@ export type RigRequest =
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
+  /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
+  | { id: number; type: 'decode-png'; bytes: Uint8Array }
   | { id: number; type: 'cancel'; target: number };
 
 export type RigReply =
@@ -414,6 +416,7 @@ export type RigReply =
   | { id: number; type: 'character'; character: RigCharacter; notes: string[] }
   | { id: number; type: 'measure'; measure: RigExportMeasure }
   | { id: number; type: 'files'; files: RigExportFile[] }
+  | { id: number; type: 'image'; image: RGBAImage }
   | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null }
   | { id: number; type: 'error'; code: RigErrorCode; message: string };
 

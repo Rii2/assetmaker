@@ -90,6 +90,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     if (r.type === 'files') for (const f of r.files) addBuf(set, f.data);
     else if (r.type === 'character' || r.type === 'unpacked') buffersOfCharacter(r.character, set);
     else if (r.type === 'source') buffersOfSource(r.source, set);
+    else if (r.type === 'image') addBuf(set, r.image.data);
     deps.post(r, [...set]);
   };
 
@@ -184,6 +185,18 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress);
         guard();
         return send({ id, type: 'files', files });
+      }
+      case 'decode-png': {
+        progress(0, 1, 'PNG を読んでいます');
+        try {
+          const image = await deps.png.decode(req.bytes);
+          guard();
+          return send({ id, type: 'image', image });
+        } catch (e) {
+          if (e instanceof RigError) throw e;
+          console.error('[rig-worker]', e);
+          throw new RigError('bad_file', 'PNG として読めませんでした');
+        }
       }
       case 'unpack': {
         progress(0, 1, '開いています');

@@ -105,7 +105,8 @@ function createRequester(): { request: RigRequestFn; dispose(): void } {
     const promise = new Promise<Extract<RigReply, { type: T }>>((resolve, reject) => {
       pending.set(id, { resolve: resolve as (r: RigReply) => void, reject, onProgress });
       try {
-        ensure().postMessage({ ...req, id });
+        // PNG の中身は渡す（コピーしない）。ほかの依頼は、呼ぶ側がまだ使うかもしれないのでコピーのまま。
+        ensure().postMessage({ ...req, id }, req.type === 'decode-png' && req.bytes.buffer instanceof ArrayBuffer ? [req.bytes.buffer] : []);
       } catch (e) {
         pending.delete(id);
         reject(new RigError('internal', e instanceof Error ? e.message : String(e)));
@@ -391,12 +392,11 @@ export function createRigPanel(host: RigHost): RigPanel {
         if (!c) { host.toast('先に絵を入れます'); return; }
         if (c.slots[slotId] && c.slots[slotId].variants.length >= RIG_MAX_VARIANTS) { host.toast(`1 つのスロットに足せるのは ${RIG_MAX_VARIANTS} 枚までです`, 'error'); return; }
         if (tooLargeFile('png', file.size)) { showErrorAt(step, new RigError('too_large', 'ファイルが大きすぎます')); return; }
-        let img: RGBAImage;
-        // 4096 角の復号は main thread で約 1.1 秒かかる（実測）ので、先に進みの帯を描いてから復号する
-        setBusy(step, { text: 'PNG を読んでいます' });
-        await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-        try { img = await png.decode(new Uint8Array(await file.arrayBuffer())); } catch (e) { setBusy(step, null); showErrorAt(step, errorCodeOf(e) === 'too_large' ? e : new RigError('bad_file', String(e)), 'png'); return; }
-        setBusy(step, null);
+        // 復号は worker で（4096 角で main thread が約 1.1 秒塞がっていた）。進みの帯と中止は runJob が出す。
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const decoded = await runJob(step, 'PNG を読んでいます', () => request<'image'>({ type: 'decode-png', bytes }), 'png');
+        if (!decoded) return;
+        const img: RGBAImage = decoded.image;
         if (tooLargeImage(img)) { showErrorAt(step, new RigError('too_large', '長辺が 4096 を超えています'), 'png'); return; }
         const cur = c.slots[slotId];
         const att = cur && cur.active >= 0 ? cur.variants[cur.active] : cur?.variants[0];
