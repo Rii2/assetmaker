@@ -4,7 +4,7 @@ import { zipStore } from '../util/zip.ts';
 import { applySkin, setJoints } from './character.ts';
 import { fillHidden } from './fill.ts';
 import { fitJoints } from './fit.ts';
-import { addVariants, buildCharacter } from './assign.ts';
+import { addVariants, buildCharacter, isIgnoredName } from './assign.ts';
 import { guideImage } from './mannequin.ts';
 import { packCharacter, unpackCharacter } from './package.ts';
 import { buildRigPsd } from './psd-out.ts';
@@ -113,6 +113,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       case 'build': {
         progress(0, 2, 'パーツを組んでいます');
         const src = limitSource(req.source);
+        if (!src.layers.some((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName))) throw new RigError('empty', '取り込める絵のレイヤーがありません（空の素体のままかもしれません）');
         await tick(); guard();
         const r = buildCharacter(src, req.template, req.options);
         guard();
@@ -125,7 +126,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         guard();
         const head = r.added > 0 ? `${r.added} 枚を足しました` : '同じ名前のパーツがありませんでした';
         progress(1, 1, '完了');
-        return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes] });
+        return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes.filter((n) => !n.includes('バリエーションに足しました'))] });
       }
       case 'fit': {
         const character = setJoints(req.character, fitJoints(req.character, req.template));
