@@ -260,7 +260,16 @@ const isErr = (e: unknown, code: string) => e instanceof RigError && e.code === 
   for (const c of chunks) if (c.type === 'fcTL' || c.type === 'fdAT') seqs.push(new DataView(c.data.buffer, c.data.byteOffset, 4).getUint32(0));
   check('APNG: 通し番号が 0 から連続', seqs.join(',') === '0,1,2,3,4', seqs.join(','));
   const fc = chunks.find((c) => c.type === 'fcTL')!.data, fv = new DataView(fc.buffer, fc.byteOffset, 26);
-  check('APNG: fcTL の大きさ 20×10・遅れ 100/1000', fv.getUint32(4) === 20 && fv.getUint32(8) === 10 && fv.getUint16(20) === 100 && fv.getUint16(22) === 1000);
+  check('APNG: fcTL の大きさ 20×10・遅れ 1/10（10 コマ／秒は delay_num = 1・delay_den = fps）', fv.getUint32(4) === 20 && fv.getUint32(8) === 10 && fv.getUint16(20) === 1 && fv.getUint16(22) === 10);
+  {
+    const delayOf = (ms: number): [number, number] => {
+      const b = assembleApng(pngs, { delayMs: ms, loop: true });
+      let p = 8; let out: [number, number] = [0, 0];
+      while (p < b.length) { const len = new DataView(b.buffer, b.byteOffset + p, 4).getUint32(0); const type = String.fromCharCode(...b.subarray(p + 4, p + 8)); if (type === 'fcTL') { const v = new DataView(b.buffer, b.byteOffset + p + 8, 26); out = [v.getUint16(20), v.getUint16(22)]; break; } p += 12 + len; }
+      return out;
+    };
+    check('APNG: 12・30 コマ／秒は 1/12・1/30（ミリ秒に丸めない）・整数でない fps はミリ秒', delayOf(1000 / 12).join() === '1,12' && delayOf(1000 / 30).join() === '1,30' && delayOf(83).join() === '83,1000');
+  }
   const first = await png.decode(ap);
   check('APNG: sharp で 1 コマ目が読める（画素一致）', first.width === 20 && first.height === 10 && same(first.data, frames[0].data));
   const once = assembleApng(pngs, { delayMs: 100, loop: false });

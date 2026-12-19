@@ -2,7 +2,7 @@
 import { applyMat, normDeg } from './math.ts';
 import { boneDef, boneOrder, variantTag } from './family.ts';
 import { frameCount, frameTime, sampleAnimation } from './anim.ts';
-import { solveBones } from './skeleton.ts';
+import { applyGround, solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
 import type { AutoMotion, BonePose, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotPose } from './types.ts';
@@ -89,7 +89,9 @@ function clonePose(p: FramePose): FramePose {
   for (const [k, v] of Object.entries(p.bones)) bones[k] = { ...v };
   const slots: Record<string, SlotPose> = {};
   for (const [k, v] of Object.entries(p.slots)) slots[k] = { ...v };
-  return { bones, slots };
+  const out: FramePose = { bones, slots };
+  if (p.ground) out.ground = true;
+  return out;
 }
 const boneOf = (p: FramePose, id: string): BonePose => p.bones[id] ?? (p.bones[id] = { ...REST_BONE });
 
@@ -168,7 +170,8 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
       boneOf(out, b.id).rot += st.phi * m.sway;
     }
   }
-  return out;
+  // 接地は最後に全体へ掛ける（呼吸・揺れで動いた絵も含めて、一番低い点を地面にそろえる）
+  return out.ground ? applyGround(c, t, out) : out;
 }
 
 /**

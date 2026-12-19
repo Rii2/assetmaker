@@ -58,7 +58,9 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
       if (cur) sp.tag = cur.tag;
     }
   }
-  return { bones, slots };
+  const pose: FramePose = { bones, slots };
+  if (a.ground === 'lock') pose.ground = true;
+  return pose;
 }
 
 /**
@@ -100,6 +102,7 @@ export function validateAnimation(a: RigAnimation): string[] {
   if (a.family !== 'humanoid') out.push(`知らない骨格「${String(a.family)}」`);
   if (!a.views || !a.views.length) out.push('使える向きがありません');
   if (!(Number.isFinite(a.duration) && a.duration > 0)) out.push('長さが 0 以下です');
+  if (a.ground !== undefined && a.ground !== 'lock') out.push(`知らない ground「${String(a.ground)}」`);
   const dur = Number.isFinite(a.duration) ? a.duration : 0;
   const seen = new Set<string>();
   for (const tr of a.tracks) {
