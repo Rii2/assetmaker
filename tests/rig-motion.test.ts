@@ -1,5 +1,5 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-motion.test.ts
-// プリセットのアニメーション 16 種（正面 10・横向き 6）の試験。確認用の PNG を tests/out/rig-motion/ に出す。
+// プリセットのアニメーション 22 種（正面 14・横向き 8）の試験。確認用の PNG を tests/out/rig-motion/ に出す。
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -37,17 +37,18 @@ const byId = (id: string): RigAnimation => {
 // ---- 全体 ----
 {
   const ids = PRESET_ANIMATIONS.map((a) => a.id);
-  check('プリセットは 16 種', PRESET_ANIMATIONS.length === 16, `${PRESET_ANIMATIONS.length}`);
+  check('プリセットは 22 種', PRESET_ANIMATIONS.length === 22, `${PRESET_ANIMATIONS.length}`);
   check('id が重ならない', new Set(ids).size === ids.length);
-  const expectFront = ['idle', 'walk', 'run', 'jump', 'attack', 'hit', 'down', 'joy', 'wave', 'nod'];
-  const expectSide = ['side-idle', 'side-walk', 'side-run', 'side-jump', 'side-attack', 'side-hit'];
-  check('animationsFor(front) が 10・id が契約どおり', animationsFor('front').length === 10 && expectFront.every((i) => animationsFor('front').some((a) => a.id === i)));
-  check('animationsFor(side) が 6・id が契約どおり', animationsFor('side').length === 6 && expectSide.every((i) => animationsFor('side').some((a) => a.id === i)));
+  const expectFront = ['idle', 'walk', 'run', 'jump', 'attack', 'hit', 'down', 'joy', 'wave', 'nod', 'crouch', 'guard', 'cast', 'cry'];
+  const expectSide = ['side-idle', 'side-walk', 'side-run', 'side-jump', 'side-attack', 'side-hit', 'side-down', 'side-crouch'];
+  check('animationsFor(front) が 14・id が契約どおり', animationsFor('front').length === 14 && expectFront.every((i) => animationsFor('front').some((a) => a.id === i)));
+  check('animationsFor(side) が 8・id が契約どおり', animationsFor('side').length === 8 && expectSide.every((i) => animationsFor('side').some((a) => a.id === i)));
   const bad = PRESET_ANIMATIONS.map((a) => [a.id, validateAnimation(a)] as const).filter(([, v]) => v.length);
-  check('validateAnimation が 16 種とも空', bad.length === 0, bad.map(([i, v]) => `${i}: ${v.join(' / ')}`).join(' | '));
+  check('validateAnimation が 22 種とも空', bad.length === 0, bad.map(([i, v]) => `${i}: ${v.join(' / ')}`).join(' | '));
   const dur: Record<string, [number, boolean]> = {
     walk: [0.9, true], run: [0.5, true], jump: [0.9, false], attack: [0.6, false], hit: [0.5, false], down: [1.0, false], joy: [1.0, true],
     wave: [1.2, true], nod: [0.8, false], 'side-walk': [0.9, true], 'side-run': [0.5, true], 'side-jump': [0.9, false], 'side-attack': [0.6, false], 'side-hit': [0.5, false],
+    crouch: [1.2, true], guard: [1.0, true], cast: [1.2, false], cry: [1.4, true], 'side-down': [1.0, false], 'side-crouch': [1.2, true],
   };
   check('長さと繰り返しが表どおり', Object.entries(dur).every(([id, [d, l]]) => near(byId(id).duration, d) && byId(id).loop === l));
   check('名前（歩き・走り・ジャンプ…）が正面と横向きで同じ', byId('side-walk').name === byId('walk').name && byId('side-attack').name === '攻撃' && byId('side-hit').name === '被ダメージ');
@@ -60,7 +61,7 @@ const byId = (id: string): RigAnimation => {
 // ---- 繰り返す物: 最初 = 最後 ----
 {
   const loops = PRESET_ANIMATIONS.filter((a) => a.loop);
-  check('繰り返す物は 8 種（待機 2 + 歩き・走り・喜ぶ・手を振る・横向きの歩き・走り）', loops.length === 8, loops.map((a) => a.id).join(','));
+  check('繰り返す物は 12 種（待機 2 + 歩き・走り・喜ぶ・手を振る・横向きの歩き・走り + しゃがみ 2・ガード・泣く）', loops.length === 12, loops.map((a) => a.id).join(','));
   check('繰り返す物: 全トラックの最初と最後の値が同じ', loops.every((a) => a.tracks.every((t) => near(t.keys[0].v, t.keys[t.keys.length - 1].v, 1e-9))
     && (a.slotTracks ?? []).every((s) => !s.alpha || near(s.alpha[0].v, s.alpha[s.alpha.length - 1].v))));
   check('繰り返す物: 最後のキーが長さの端', loops.every((a) => a.tracks.every((t) => near(t.keys[t.keys.length - 1].t, a.duration, 1e-9))));
@@ -100,8 +101,8 @@ const byId = (id: string): RigAnimation => {
 
 // ---- 1 回きりの物: 最後は基準 ----
 {
-  const once = PRESET_ANIMATIONS.filter((a) => !a.loop && a.id !== 'down');
-  check('1 回きり 7 種（倒れるを除く）', once.length === 7, `${once.length}`);
+  const once = PRESET_ANIMATIONS.filter((a) => !a.loop && a.id !== 'down' && a.id !== 'side-down');
+  check('1 回きり 8 種（倒れる 2 種を除く）', once.length === 8, `${once.length}`);
   check('1 回きり: 最後のキーは長さの 85% まで', once.every((a) => a.tracks.every((t) => t.keys[t.keys.length - 1].t <= a.duration * 0.85 + 1e-9)));
   for (const fps of [12, 24, 30]) {
     const bad: string[] = [];
@@ -112,9 +113,15 @@ const byId = (id: string): RigAnimation => {
     }
     check(`1 回きり: ${fps} コマ/秒で最後のコマが基準の姿勢`, bad.length === 0, bad.slice(0, 4).join(', '));
   }
+  const tagsOf2 = (a: RigAnimation, slot: string) => (a.slotTracks ?? []).find((q) => q.slot === slot)?.tags ?? [];
   const dn = byId('down');
   const pEnd = sampleAnimation(dn, dn.duration);
   check('倒れる: 戻らない（最後は横たわる・hip の rot が 80〜90 度）', pEnd.bones.hip.rot >= 80 && pEnd.bones.hip.rot <= 90, `${pEnd.bones.hip.rot}`);
+  const sd = byId('side-down');
+  const sdEnd = sampleAnimation(sd, sd.duration);
+  check('横向きの倒れる: 後ろ（負）へ倒れて戻らない（hip の rot が −80〜−90 度）', sdEnd.bones.hip.rot <= -80 && sdEnd.bones.hip.rot >= -90, `${sdEnd.bones.hip.rot}`);
+  const cr = byId('cry');
+  check('泣く: 目が closed', ['eyeL', 'eyeR'].every((x) => tagsOf2(cr, x).some((g) => g.tag === 'closed')));
   const tagsOf = (a: RigAnimation, slot: string) => (a.slotTracks ?? []).find((s) => s.slot === slot)?.tags ?? [];
   check('被ダメージ・倒れるの目が closed・喜ぶの口が open', ['hit', 'side-hit', 'down'].every((id) => ['eyeL', 'eyeR'].every((s) => tagsOf(byId(id), s).some((g) => g.tag === 'closed')))
     && tagsOf(byId('joy'), 'mouth').some((g) => g.tag === 'open'));
@@ -225,7 +232,7 @@ for (const t of BUILTIN_TEMPLATES) {
       if (b.x < -0.5 * t.width || b.x + b.w > 1.5 * t.width || b.y < -0.5 * t.height || b.y + b.h > 1.5 * t.height || b.w > 1.6 * t.width || b.h > 1.6 * t.height) {
         farFrames.push(`${t.id}/${a.id}#${i} (${b.x},${b.y} ${b.w}x${b.h})`);
       }
-      if (a.id !== 'down' && !/jump/.test(a.id) && b.y + b.h > rest.y + rest.h + 0.06 * u) groundBad.push(`${t.id}/${a.id}#${i} 沈み ${(b.y + b.h - rest.y - rest.h).toFixed(1)}px`);
+      if (a.id !== 'down' && a.id !== 'side-down' && !/jump/.test(a.id) && b.y + b.h > rest.y + rest.h + 0.06 * u) groundBad.push(`${t.id}/${a.id}#${i} 沈み ${(b.y + b.h - rest.y - rest.h).toFixed(1)}px`);
       for (const j of JOINTS) {
         const def = HUMANOID_BONES.find((x) => x.id === j)!;
         const jp = c.joints[j];
@@ -244,7 +251,7 @@ for (const t of BUILTIN_TEMPLATES) {
 check(`3 テンプレート × 全プリセット（${framesChecked} コマ）: どのコマも空でない`, emptyFrames.length === 0, emptyFrames.slice(0, 3).join(', '));
 check('絵がキャンバスの上下左右へ大きくはみ出さない（大きさ 1.6 倍以内・中心から ±0.5 倍以内）', farFrames.length === 0, farFrames.slice(0, 4).join(' | '));
 check('関節の離れ: ひじ・ひざ・手首・足首が全コマで 0.5px 以内', jointGaps.length === 0, jointGaps.slice(0, 4).join(', '));
-check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長さの 6%・ジャンプと倒れるを除く）', groundBad.length === 0, groundBad.slice(0, 4).join(', '));
+check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長さの 6%・ジャンプと倒れる 2 種を除く）', groundBad.length === 0, groundBad.slice(0, 4).join(', '));
 {
   // 倒れる: 終わりの姿勢でどの絵も足もとの線より下へ（腰 → 首の長さの 6% を超えて）出ない（絵の画素で測る）
   const dn = byId('down');
@@ -263,7 +270,7 @@ check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長�
 {
   // 倒れる（接地 lock）: 全コマで、絵の一番低い点（画素）が基準の一番低い点 ±2px
   const dn = byId('down');
-  check('倒れる: ground = lock・validate が通る', dn.ground === 'lock' && validateAnimation(dn).length === 0 && PRESET_ANIMATIONS.filter((a) => a.ground).length === 1);
+  check('倒れる: ground = lock・validate が通る', dn.ground === 'lock' && validateAnimation(dn).length === 0 && PRESET_ANIMATIONS.filter((a) => a.ground).map((a) => a.id).sort().join() === 'crouch,down,guard,side-crouch,side-down');
   const lowOf = (t: RigTemplate, items: ReturnType<typeof solve>['items']): number => {
     const ab = alphaBounds(renderFrame(items, { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
     return ab ? ab.y + ab.h - 400 : NaN;
@@ -302,6 +309,39 @@ check('どの動きも 24・30 コマ/秒で作れて空でない', PRESET_ANIMA
   const fr = bakeFrames(mannequins.get(t.id)!, t, a, fps, AUTO_DEFAULT);
   return fr.length === frameCount(a, fps) && itemsBounds(solve(mannequins.get(t.id)!, t, fr[fr.length - 1]).items) !== null;
 })));
+
+{
+  // 追加 6 種: NaN なし・接地の物は全コマ（12・24 コマ／秒）で一番低い点が基準 ±2px・コマ並び extra-<id>-<素体>.png
+  const lowOf = (t: RigTemplate, items: ReturnType<typeof solve>['items']): number => {
+    const ab = alphaBounds(renderFrame(items, { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
+    return ab ? ab.y + ab.h - 400 : NaN;
+  };
+  const extra = ['crouch', 'guard', 'cast', 'cry', 'side-down', 'side-crouch'].map(byId);
+  const nanBad: string[] = [];
+  const lowBad: string[] = [];
+  let n = 0;
+  for (const a of extra) {
+    for (const t of BUILTIN_TEMPLATES.filter((x) => a.views.includes(x.view))) {
+      const c = mannequins.get(t.id)!;
+      const restLow = lowOf(t, solve(c, t, null).items);
+      for (const fps of [12, 24]) {
+        const frames = bakeFrames(c, t, a, fps, AUTO_DEFAULT);
+        frames.forEach((f, i) => {
+          n++;
+          for (const bp of Object.values(f.bones)) for (const pr of PROPS) if (!Number.isFinite(bp[pr])) nanBad.push(`${a.id}/${t.id}#${i}`);
+          if (a.ground === 'lock') {
+            const low = lowOf(t, solve(c, t, f).items);
+            if (!(Math.abs(low - restLow) <= 2)) lowBad.push(`${a.id}/${t.id}@${fps}#${i} ${(low - restLow).toFixed(1)}px`);
+          }
+        });
+      }
+      const sheet = drawSheet(a, t, c, bakeFrames(c, t, a, 12, AUTO_DEFAULT), 8);
+      await writePng(`extra-${a.id}-${t.id}.png`, sheet.img);
+    }
+  }
+  check(`追加 6 種（${n} コマ）: 値に NaN がない`, nanBad.length === 0, nanBad.slice(0, 3).join(', '));
+  check('追加の接地の物（しゃがみ・ガード・横向きの倒れる・しゃがみ）: 全コマで一番低い点が基準 ±2px', lowBad.length === 0, lowBad.slice(0, 4).join(', '));
+}
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
 if (failures) process.exit(1);
