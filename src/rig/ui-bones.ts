@@ -28,7 +28,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
   el.className = 'ra-root ra-bones';
   el.innerHTML = `
     <p class="ra-note" data-r="empty" hidden>先に絵を入れます</p>
-    <div data-r="body">
+    <div class="ra-body" data-r="body">
       <div class="ra-tools">
         <button type="button" class="btn btn-secondary btn-sm" data-op="fit" data-tip="絵の形から関節を置き直します">${OPS.fit.label}</button>
         <button type="button" class="btn btn-secondary btn-sm" data-op="split" data-tip="腕や脚が 1 枚の物を、関節で 2 枚に分けます">${OPS.split.label}</button>
@@ -341,7 +341,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const x = roundJoint(jx.value, c.width), y = roundJoint(jy.value, c.height);
     if (x === null || y === null) { renderJoint(c); return; }
     commit(setJoint(c, b, { x, y }), '関節を動かす');
-    renderJoint(c);
+    renderJoint(store.character ?? c);
   };
   jx.addEventListener('change', onJoint);
   jy.addEventListener('change', onJoint);
@@ -353,18 +353,23 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     poseEl.style.setProperty('--fill', `${pct}%`);
     poseOut.textContent = `${pct}%`;
   }
+  // ドラッグ中は preview（積まない）。離したら、触る前の物を土台に 1 手として積む。
+  let poseBase: RigCharacter | null = null;
   poseEl.addEventListener('input', () => {
-    const c = store.character;
+    poseBase ??= store.character;
     const pct = Number(poseEl.value);
     poseEl.style.setProperty('--fill', `${pct}%`);
     poseOut.textContent = `${pct}%`;
-    if (c) store.preview(setPoseMatch(c, percentToPose(pct)));
+    if (poseBase) store.preview(setPoseMatch(poseBase, percentToPose(pct)));
   });
   poseEl.addEventListener('change', () => {
-    const c = store.character;
-    if (!c) return;
-    commit(setPoseMatch(c, percentToPose(Number(poseEl.value))), '姿勢を素体に寄せる');
-    renderPose(store.character ?? c);
+    const base = poseBase ?? store.character;
+    poseBase = null;
+    if (!base) return;
+    const next = setPoseMatch(base, percentToPose(Number(poseEl.value)));
+    if (next === base) store.preview(base); else store.commit(next, '姿勢を素体に寄せる');
+    const now = store.character;
+    if (now) renderPose(now);
   });
 
   // ---- 素体として保存 ----------------------------------------------------------------------

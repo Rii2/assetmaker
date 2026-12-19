@@ -58,12 +58,18 @@ export function uniqueSlotName(c: RigCharacter, t: RigTemplate, base: string): s
   return b;
 }
 
-/** 段の見出しの右の文: 「18 枚・未割り当て 2」。 */
+/** 絵のあるスロットの数（一覧の見出し・ステージの左上と同じ数え方）。 */
+export function partCount(c: RigCharacter): number {
+  let n = 0;
+  for (const s of Object.values(c.slots)) if (s.variants.length > 0) n++;
+  return n;
+}
+
+/** 段の見出しの右の文: 「パーツ 26」「パーツ 26・未割り当て 2」。 */
 export function bonesStatus(c: RigCharacter | null): string {
   if (!c) return '';
-  let n = 0;
-  for (const s of Object.values(c.slots)) n += s.variants.length;
-  return c.loose.length ? `${n} 枚・未割り当て ${c.loose.length}` : `${n} 枚`;
+  const base = `パーツ ${partCount(c)}`;
+  return c.loose.length ? `${base}・未割り当て ${c.loose.length}` : base;
 }
 
 const SPLIT_PAIRS: readonly (readonly [string, string])[] = [

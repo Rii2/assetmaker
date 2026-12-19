@@ -7,10 +7,10 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RIG_NAME_MAX, SLOT_GROUP_TITLE } from '../src/rig/types.ts';
 import type { Attachment, RigCharacter, RigTemplate } from '../src/rig/types.ts';
 import {
-  GROUP_CHAR, GROUP_ORDER, bonesStatus, canSplit, defaultTemplateName, partRows, percentToPose, poseToPercent, roundJoint, targetGroups, uniqueSlotName,
+  GROUP_CHAR, GROUP_ORDER, bonesStatus, canSplit, partCount, defaultTemplateName, partRows, percentToPose, poseToPercent, roundJoint, targetGroups, uniqueSlotName,
 } from '../src/rig/ui-bones-model.ts';
 import {
-  BUILTIN_CARD_NAME, builtinTemplates, cardName, nextStepAfterImport, notesLine, safeFileStem, setupStatus, templateJsonName, templatePsdName, userTemplates,
+  builtinTemplates, cardName, nextStepAfterImport, notesLine, safeFileStem, setupStatus, templateJsonName, templatePsdName, userTemplates,
 } from '../src/rig/ui-setup-model.ts';
 
 let passes = 0;
@@ -28,15 +28,14 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
 {
   const all = [...BUILTIN_TEMPLATES, { ...T, id: 'user-1', name: 'マイ素体', builtin: false }, { ...T, id: 'user-2', name: '二つ目', builtin: false }];
   check('素体: 組み込み 3・自分の 2 に分ける', builtinTemplates(all).length === 3 && userTemplates(all).length === 2);
-  check('素体: 札の名前は仕様どおり', cardName(BUILTIN_TEMPLATES[0]) === '正面の標準' && cardName(BUILTIN_TEMPLATES[1]) === '正面の SD' && cardName(BUILTIN_TEMPLATES[2]) === '横向き');
+  check('素体: 札の名前は template.name そのまま', BUILTIN_TEMPLATES.every((t) => cardName(t) === t.name));
   check('素体: 自分の素体は名前そのまま', cardName(all[3]) === 'マイ素体' && setupStatus(all[3]) === 'マイ素体');
-  check('素体: 札の表は 3 種ぶん', Object.keys(BUILTIN_CARD_NAME).length === 3 && BUILTIN_TEMPLATES.every((t) => BUILTIN_CARD_NAME[t.id]));
   check('取り込みの後の 1 行は「・」でつなぐ', notesLine(['18 枚を割り当て', '未割り当て 2', '4 か所で分けました']) === '18 枚を割り当て・未割り当て 2・4 か所で分けました');
   check('取り込みの後の 1 行: 空・空白は落とす', notesLine([]) === '' && notesLine(['  ', 'a', '']) === 'a');
   const c0 = emptyCharacter(T, 'x', 600, 900);
   check('取り込みの後: 未割り当てが無ければ ③・有れば ②', nextStepAfterImport({ ...c0, loose: [] }) === 3 && nextStepAfterImport({ ...c0, loose: [att('a1')] }) === 2 && nextStepAfterImport(null) === 3);
   check('ファイル名: 使えない字を替える', safeFileStem('a/b:c*?', 'x') === 'a_b_c__' && safeFileStem('  ', 'x') === 'x' && safeFileStem('..', 'x') === 'x');
-  check('ファイル名: json・psd', templateJsonName(all[3]) === 'マイ素体.json' && templatePsdName(T) === '正面（標準）.psd');
+  check('ファイル名: json・psd', templateJsonName(all[3]) === 'マイ素体.json' && templatePsdName(T) === '正面の標準.psd');
 }
 
 // ---- ② ---------------------------------------------------------------------------------------
@@ -65,9 +64,9 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   // 状態の文
   const base = emptyCharacter(T, 'x', 600, 900);
   const one = assignLoose({ ...base, loose: [att('a1'), att('a2')], nextId: 3 }, 'a1', 'head');
-  check('状態の文: 「1 枚・未割り当て 1」', bonesStatus(one) === '1 枚・未割り当て 1', bonesStatus(one));
-  check('状態の文: 未割り当てが無ければ枚数だけ・居なければ空', bonesStatus({ ...one, loose: [] }) === '1 枚' && bonesStatus(null) === '');
-  check('状態の文: バリエーションも数える', bonesStatus(m) === `${Object.values(m.slots).reduce((n, s) => n + s.variants.length, 0)} 枚`);
+  check('状態の文: 「パーツ 1・未割り当て 1」', bonesStatus(one) === 'パーツ 1・未割り当て 1', bonesStatus(one));
+  check('状態の文: 未割り当てが無ければ枚数だけ・居なければ空', bonesStatus({ ...one, loose: [] }) === 'パーツ 1' && bonesStatus(null) === '');
+  check('状態の文: スロットの数（一覧の行数と同じ・バリエーションは数えない）', bonesStatus(m) === `パーツ ${rows.length}` && partCount(m) === rows.length, bonesStatus(m));
 
   // 分けられるか
   check('分ける: 上だけに絵があれば選べる', canSplit({ ...base, slots: { armUpperL: { variants: [att('a1')], active: 0 } } }));

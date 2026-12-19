@@ -1,13 +1,19 @@
 /* 10 アニメ ① 素体・② パーツと骨（ra-*）。色・角丸・影は style.css の変数だけ。 */
 .ra-root { display: flex; flex-direction: column; gap: 12px; padding: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .ra-root [hidden] { display: none !important; }
+.ra-body { display: flex; flex-direction: column; gap: 12px; }
 .ra-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .ra-root .field + .field { margin-top: 0; }
 
 /* 吹き出しは左に揃える（右の列の部品だけ右寄せ）。欄の外へはみ出して横スクロールにしない */
 .inspector-scroll .ra-root [data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 220px; }
 .inspector-scroll .ra-root [data-tip]:hover::after, .inspector-scroll .ra-root [data-tip]:focus-visible::after { transform: none; }
-.inspector-scroll .ra-root .ra-ibtn[data-tip]::after, .inspector-scroll .ra-root .ra-tools [data-tip]:last-child::after { left: auto; right: 0; }
+.inspector-scroll .ra-root .ra-ibtn[data-tip]::after { left: auto; right: 0; }
+/* 見えていない吹き出しが欄の横幅（scrollWidth）を広げないよう、出す時だけ置く */
+.inspector-scroll .ra-root [data-tip]:not(:hover):not(:focus-visible)::after { display: none; }
+/* 道具の行（折り返す）: 吹き出しは 2 行まで・2 つ目は右寄せ */
+.inspector-scroll .ra-root .ra-tools [data-tip]::after { max-width: 150px; }
+.inspector-scroll .ra-root .ra-tools [data-tip]:nth-child(2)::after { left: auto; right: 0; }
 
 /* 素体の札（3 列・高さ 76px） */
 .ra-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 4px 0 8px; }
@@ -107,3 +113,6 @@
   .ra-sel { width: 112px; }
   .ra-jfield input { width: 56px; }
 }
+
+/* 狭い欄でも、ボタンは文字より細くしない（折り返して次の行へ） */
+.ra-tools .btn, .ra-psdrow .btn, .ra-after .btn, .ra-userbar .btn, .ra-saverow .btn, .ra-custom .btn { flex: none; }
