@@ -1,8 +1,9 @@
 // .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
 // 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
 import type { RGBAImage } from '../core/types.ts';
-import { unzip } from '../util/unzip.ts';
+import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
+import { cleanName } from './character.ts';
 import { allSlots, boneOrder } from './family.ts';
 import {
   RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError, SLOT_GROUP_TITLE,
@@ -54,20 +55,20 @@ function version(o: Obj, what: string): void {
 function vecRecord(v: unknown, what: string): Record<string, Vec2> {
   const o = obj(v, what);
   const out: Record<string, Vec2> = {};
-  for (const [k, p] of Object.entries(o)) out[k] = vec(p, `${what}.${k}`);
+  for (const [k, p] of Object.entries(o)) if (k !== '__proto__') out[k] = vec(p, `${what}.${k}`);
   return out;
 }
 function numRecord(v: unknown, what: string): Record<string, number> {
   const o = obj(v, what);
   const out: Record<string, number> = {};
-  for (const [k, n] of Object.entries(o)) out[k] = num(n, `${what}.${k}`);
+  for (const [k, n] of Object.entries(o)) if (k !== '__proto__') out[k] = num(n, `${what}.${k}`);
   return out;
 }
 function strRecord(v: unknown, what: string): Record<string, string> | undefined {
   if (v === undefined) return undefined;
   const o = obj(v, what);
   const out: Record<string, string> = {};
-  for (const [k, s] of Object.entries(o)) out[k] = str(s, `${what}.${k}`);
+  for (const [k, s] of Object.entries(o)) if (k !== '__proto__') out[k] = str(s, `${what}.${k}`);
   return out;
 }
 
@@ -178,10 +179,29 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
   ]);
 }
 
+const MAX_LOOSE = 256;
+const clampZ = (n: number): number => Math.min(1e6, Math.max(-1e6, n));
+
+/** PNG の先頭 24 バイトの幅・高さ（PNG でなければ null）。復号の前に大きさを見る。 */
+function pngSize(d: Uint8Array): { w: number; h: number } | null {
+  if (d.length < 24 || d[0] !== 0x89 || d[1] !== 0x50 || d[2] !== 0x4e || d[3] !== 0x47) return null;
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  return { w: dv.getUint32(16), h: dv.getUint32(20) };
+}
+
+async function unzipFor(bytes: Uint8Array, filter: (name: string) => boolean, maxEntry?: number): Promise<{ name: string; data: Uint8Array }[]> {
+  try {
+    return await unzip(bytes, { filter, ...(maxEntry ? { maxEntry } : {}) });
+  } catch (e) {
+    if (e instanceof UnzipLimitError) throw new RigError('too_large', `包みが大きすぎます: ${e.message}`);
+    throw bad(`包みを開けません: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null }> {
-  let entries: { name: string; data: Uint8Array }[];
-  try { entries = await unzip(bytes); } catch (e) { throw bad(`包みを開けません: ${e instanceof Error ? e.message : String(e)}`); }
-  const byName = new Map(entries.map((e) => [e.name, e.data]));
+  // 1 回目: JSON の 2 つだけ。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）
+  const byName = new Map<string, Uint8Array>();
+  for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
   const dec = new TextDecoder('utf-8');
   const jsonOf = (name: string): unknown => {
     const d = byName.get(name);
@@ -195,6 +215,13 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   const height = int(doc.height, 'height');
   if (width < 1 || height < 1 || width > RIG_MAX_SIDE || height > RIG_MAX_SIDE) throw bad('キャンバスの大きさが範囲外です');
   if (doc.family !== 'humanoid') throw bad('family が humanoid ではありません');
+  if (Array.isArray(doc.loose) && doc.loose.length > MAX_LOOSE) throw bad('未割り当てが多すぎます');
+
+  const needed = new Set<string>();
+  const collect = (v: unknown): void => { if (isObj(v) && typeof v.file === 'string') needed.add(v.file); };
+  if (isObj(doc.slots)) for (const sv of Object.values(doc.slots)) if (isObj(sv) && Array.isArray(sv.variants)) sv.variants.forEach(collect);
+  if (Array.isArray(doc.loose)) doc.loose.forEach(collect);
+  for (const e of await unzipFor(bytes, (n) => needed.has(n))) byName.set(e.name, e.data);
 
   const images = new Map<string, RGBAImage>();
   const load = async (file: unknown, what: string): Promise<RGBAImage> => {
@@ -203,9 +230,12 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     if (have) return have;
     const d = byName.get(f);
     if (!d) throw bad(`${f} がありません`);
+    const sz = pngSize(d);
+    if (sz && (sz.w > RIG_MAX_SIDE || sz.h > RIG_MAX_SIDE)) throw bad(`${f} の画像が大きすぎます`);
     let img: RGBAImage;
     try { img = await png.decode(d); } catch { throw bad(`${f} を読めません`); }
     if (!img || img.width < 1 || img.height < 1 || img.data.length !== img.width * img.height * 4) throw bad(`${f} の画像が壊れています`);
+    if (img.width > RIG_MAX_SIDE || img.height > RIG_MAX_SIDE) throw bad(`${f} の画像が大きすぎます`);
     images.set(f, img);
     return img;
   };
@@ -218,7 +248,11 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     ids.add(id);
     const m = /^a(\d+)$/.exec(id);
     if (m) maxNum = Math.max(maxNum, Number(m[1]));
-    return { id, name: str(o.name, `${what}.name`), image: await load(o.file, what), x: num(o.x, `${what}.x`), y: num(o.y, `${what}.y`) };
+    const x = num(o.x, `${what}.x`);
+    const y = num(o.y, `${what}.y`);
+    if (Math.abs(x) > width * 2 || Math.abs(y) > height * 2) throw bad(`${what} の位置がキャンバスから大きく外れています`);
+    const name = cleanName(str(o.name, `${what}.name`));
+    return { id, name: name || '基本', image: await load(o.file, what), x, y };
   };
 
   const customRaw = arr(doc.customSlots ?? [], 'customSlots');
@@ -228,7 +262,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     if (!boneOrder().some((b) => b.id === bone)) throw bad(`customSlots[${i}] の骨 ${bone} を知りません`);
     const group = str(o.group, `customSlots[${i}].group`);
     if (!(group in SLOT_GROUP_TITLE)) throw bad(`customSlots[${i}] の group が不正です`);
-    return { id: str(o.id, `customSlots[${i}].id`), name: str(o.name, `customSlots[${i}].name`), bone, group: group as SlotGroup, z: num(o.z, `customSlots[${i}].z`), custom: true };
+    return { id: str(o.id, `customSlots[${i}].id`), name: cleanName(str(o.name, `customSlots[${i}].name`)) || 'パーツ', bone, group: group as SlotGroup, z: clampZ(num(o.z, `customSlots[${i}].z`)), custom: true };
   });
   const stub = { customSlots };
   const known = new Set(allSlots(stub).map((s) => s.id));
@@ -252,8 +286,17 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   const looseRaw = arr(doc.loose ?? [], 'loose');
   for (let i = 0; i < looseRaw.length; i++) loose.push(await att(looseRaw[i], `loose[${i}]`));
 
-  const joints = vecRecord(doc.joints, 'joints');
-  for (const b of boneOrder()) if (!joints[b.id]) throw bad(`関節 ${b.id} がありません`);
+  const jointsRaw = vecRecord(doc.joints, 'joints');
+  const joints: Record<string, Vec2> = {};
+  for (const b of boneOrder()) {
+    const p = jointsRaw[b.id];
+    if (!p) throw bad(`関節 ${b.id} がありません`);
+    joints[b.id] = { x: Math.min(width, Math.max(0, p.x)), y: Math.min(height, Math.max(0, p.y)) };
+  }
+  const zRaw = doc.z === undefined ? {} : numRecord(doc.z, 'z');
+  const z: Record<string, number> = {};
+  for (const id of known) if (Object.hasOwn(zRaw, id)) z[id] = clampZ(zRaw[id]);
+
   const skinsRaw = arr(doc.skins ?? [], 'skins');
   if (skinsRaw.length > RIG_MAX_SKINS) throw bad('スキンが多すぎます');
   const skins: Skin[] = skinsRaw.map((v, i) => {
@@ -262,20 +305,22 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     const pick: Record<string, string | null> = {};
     for (const [k, p] of Object.entries(pickRaw)) {
       if (p !== null && typeof p !== 'string') throw bad(`skins[${i}].pick.${k} が不正です`);
+      if (!Object.hasOwn(slots, k)) continue;
+      if (p !== null && !slots[k].variants.some((a) => a.id === p)) continue;
       pick[k] = p;
     }
-    return { id: str(o.id, `skins[${i}].id`), name: str(o.name, `skins[${i}].name`), pick };
+    return { id: str(o.id, `skins[${i}].id`), name: cleanName(str(o.name, `skins[${i}].name`)) || 'スキン', pick };
   });
 
   const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);
   const character: RigCharacter = {
     version: 1,
-    name: str(doc.name, 'name'),
+    name: cleanName(str(doc.name, 'name')) || 'キャラクター',
     family: 'humanoid',
     templateId: str(doc.templateId, 'templateId'),
     view: view(doc.view, 'view'),
     width, height, joints, slots, customSlots,
-    z: doc.z === undefined ? {} : numRecord(doc.z, 'z'),
+    z,
     skins, loose,
     poseMatch: Math.min(1, Math.max(0, num(doc.poseMatch, 'poseMatch'))),
     nextId,
