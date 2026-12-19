@@ -103,5 +103,17 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   check('姿勢を寄せる: % と 0〜1 の往復', poseToPercent(1) === 100 && poseToPercent(0) === 0 && poseToPercent(0.456) === 46 && percentToPose(50) === 0.5 && percentToPose(150) === 1 && percentToPose(-3) === 0);
 }
 
+// ---- レビュー指摘: CSS の決まり（Node では CSS を読めないので、ソースの文字で押さえる）----------------
+{
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/rig/rig-setup.css', import.meta.url), 'utf8');
+  const ts = readFileSync(new URL('../src/rig/ui-bones.ts', import.meta.url), 'utf8');
+  check('指摘 1: 選んだ行は getBoundingClientRect の差で窓に入れる（offsetTop を使わない）', ts.includes('getBoundingClientRect') && !/row\.offsetTop/.test(ts));
+  check('指摘 1: 一覧は position: relative', /\.ra-list \{[^}]*position: relative/.test(css));
+  check('指摘 2: 狭い欄の未割り当ては入れ先を 2 行目へ折る（container query）', /@container \(max-width: 330px\)[\s\S]*\.ra-lrow \.ra-sel \{[^}]*grid-row: 2/.test(css));
+  check('指摘 3: `…` の押せる範囲は inset -3px（26 + 6 = 32）', /\.ra-ibtn::before \{[^}]*inset: -3px/.test(css) && /\.ra-ibtn \{[^}]*width: 26px; height: 26px/.test(css));
+  check('指摘 4: .ra-root の下に余白を足さない（段の末尾は section-body の 16px だけ）', /\.ra-root \{[^}]*padding: 0;/.test(css));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
