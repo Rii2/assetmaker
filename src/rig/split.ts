@@ -48,9 +48,11 @@ function cutOne(a: Attachment, cut: Cut): { upper: Piece; lower: Piece } {
       const px = a.x + i + 0.5 - cut.ex;
       const s = px * cut.dx + py * cut.dy;
       const inDisc = px * px + py * py <= r2;
+      // 円の中で二重に持つのは不透明の画素だけ（半透明は元の側だけ。重ねると α が上がるため）
+      const both = inDisc && data[(j * w + i) * 4 + 3] === 255;
       let k = 0;
-      if (s <= 0 || inDisc) k |= 1;
-      if (s > 0 || inDisc) k |= 2;
+      if (s <= 0 || both) k |= 1;
+      if (s > 0 || both) k |= 2;
       code[j * w + i] = k;
       for (let side = 0; side < 2; side++) {
         if (!(k & (1 << side))) continue;

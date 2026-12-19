@@ -5,7 +5,8 @@ import { fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
 import { scaleLayerImage } from './source.ts';
 import { splitLimbs } from './split.ts';
-import { HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS } from './types.ts';
+import { HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX } from './types.ts';
+import type { RigSourceX } from './source.ts';
 import type {
   Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, SlotDef, Vec2,
 } from './types.ts';
@@ -27,8 +28,8 @@ export function isIgnoredName(name: string): boolean {
 }
 
 /** 名前の辞書。値の末尾の `?` は左右の対（左右が決まっていない）。`ashi?` は「足」（すね・太ももがあるかで変わる）。 */
-const BASE: Record<string, string> = {};
-function def(key: string, ...names: string[]): void { for (const n of names) BASE[n] = key; }
+const BASE = new Map<string, string>();
+function def(key: string, ...names: string[]): void { for (const n of names) BASE.set(n, key); }
 def('head', '頭', 'head');
 def('face', '顔', 'face');
 def('eye?', '目', 'eye', 'eyes');
@@ -45,10 +46,11 @@ def('hips', '腰', '下半身', 'hips', 'hip', 'waist');
 def('skirt', 'スカート', 'skirt');
 def('armUpper?', '上腕', '二の腕', '腕', 'armupper', 'upperarm', 'arm');
 def('armLower?', '前腕', 'armlower', 'forearm', 'lowerarm');
-def('hand?', '手', 'hand');
+def('hand?', 'hand');
+def('te?', '手');
 def('legUpper?', '太もも', 'もも', '太腿', '腿', '大腿', '脚', 'legupper', 'upperleg', 'thigh', 'leg');
 def('legLower?', 'すね', 'ふくらはぎ', '脛', 'leglower', 'lowerleg', 'shin', 'calf');
-def('foot?', '足先', '靴', 'foot');
+def('foot?', '足先', '足首', '靴', 'foot');
 def('ashi?', '足');
 def('tail', 'しっぽ', '尻尾', 'tail');
 def('cape', 'マント', 'cape');
@@ -94,23 +96,37 @@ export function matchSlotName(name: string, view: RigView): { slot: string; vari
   const n = normalizeName(head);
   if (!n) return null;
   const { rest, side } = stripSide(n);
-  let key = BASE[rest];
+  let key = BASE.get(rest);
   let sd: Side | null = side;
   if (!key && !side) {
     // eyeL・armUpperR のような詰めた書き方
     const last = rest.slice(-1);
-    if ((last === 'l' || last === 'r') && BASE[rest.slice(0, -1)]) { key = BASE[rest.slice(0, -1)]; sd = last === 'l' ? 'L' : 'R'; }
+    if ((last === 'l' || last === 'r') && BASE.has(rest.slice(0, -1))) { key = BASE.get(rest.slice(0, -1)); sd = last === 'l' ? 'L' : 'R'; }
   }
   if (!key) return null;
   if (!key.endsWith('?')) return { slot: key, variant };
   if (key === 'ashi?') return { slot: sd ? pairId('foot?', sd) : 'ashi?', variant };
+  if (key === 'te?') return { slot: sd ? pairId('hand?', sd) : 'te?', variant };
   return { slot: sd ? pairId(key, sd) : key, variant };
 }
 
 // ---- 割り当ての下ごしらえ -------------------------------------------------------------------------
 
 interface Placed { index: number; layer: RigSourceLayer; variant: string | null }
-interface Unit { key: string; layers: Placed[]; box: Rect; first: number }
+/** ambig = 「足」「手」だけの名前（左右付き）。同じ側に太もも・すね・足先（腕・前腕・手）が無ければ脚（腕）1 枚とみなす。 */
+interface Unit { key: string; layers: Placed[]; box: Rect; first: number; ambig?: boolean }
+
+/** 名前の中身が「足」「手」だけか（左右の印を除いて）。 */
+function isAmbigName(name: string): boolean {
+  const rest = stripSide(normalizeName(name.normalize('NFKC').split('/')[0] ?? '')).rest;
+  return rest === '足' || rest === '手';
+}
+
+/** 取り込みの入口で名前を整える: 制御文字を落とし、前後の空白を落として RIG_NAME_MAX 字まで。 */
+export function cleanName(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).trim();
+}
 
 const boxOf = (l: RigSourceLayer): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
 function unionBox(a: Rect, b: Rect): Rect {
@@ -149,15 +165,15 @@ function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, s
   let lastUnit: Unit | null = null;
   source.layers.forEach((layer, index) => {
     if (isIgnoredName(layer.name) || layer.path.some(isIgnoredName)) { ignored++; lastG = null; return; }
-    let gHit: { slot: string; gkey: string } | null = null;
+    let gHit: { slot: string; gkey: string; ambig: boolean } | null = null;
     for (let d = layer.path.length - 1; d >= 0; d--) {
       const m = resolve(layer.path[d]);
-      if (m) { gHit = { slot: m.slot, gkey: layer.path.slice(0, d + 1).join('\u0000') }; break; }
+      if (m) { gHit = { slot: m.slot, gkey: layer.path.slice(0, d + 1).join('\u0000'), ambig: /^(foot|hand)[LR]$/.test(m.slot) && isAmbigName(layer.path[d]) }; break; }
     }
     if (gHit) {
       const p: Placed = { index, layer, variant: layer.name.trim() || null };
       if (lastG === gHit.gkey && lastUnit) { lastUnit.layers.push(p); lastUnit.box = unionBox(lastUnit.box, boxOf(layer)); }
-      else { lastUnit = { key: gHit.slot, layers: [p], box: boxOf(layer), first: index }; units.push(lastUnit); }
+      else { lastUnit = { key: gHit.slot, layers: [p], box: boxOf(layer), first: index, ambig: gHit.ambig }; units.push(lastUnit); }
       lastG = gHit.gkey;
       return;
     }
@@ -165,7 +181,7 @@ function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, s
     const m = resolve(layer.name);
     const key = m?.slot ?? kindKey(layer.kind);
     if (!key) { loose.push({ index, layer, variant: null }); return; }
-    units.push({ key, layers: [{ index, layer, variant: m?.variant ?? null }], box: boxOf(layer), first: index });
+    units.push({ key, layers: [{ index, layer, variant: m?.variant ?? null }], box: boxOf(layer), first: index, ambig: !!m && /^(foot|hand)[LR]$/.test(key) && isAmbigName(layer.name) });
   });
   return { units, loose, ignored };
 }
@@ -178,8 +194,10 @@ function placeUnits(units: Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
   const taken = new Set(ctx.occupied);
   const push = (slot: string, u: Unit): void => { const a = out.get(slot); if (a) a.push(u); else out.set(slot, [u]); taken.add(slot); };
   const pending = new Map<string, Unit[]>();
+  const ambig: Unit[] = [];
   for (const u of units) {
-    if (!u.key.endsWith('?')) push(u.key, u);
+    if (u.ambig) ambig.push(u);
+    else if (!u.key.endsWith('?')) push(u.key, u);
     else { const a = pending.get(u.key); if (a) a.push(u); else pending.set(u.key, [u]); }
   }
   const resolveKey = (key: string, list: Unit[]): void => {
@@ -212,11 +230,23 @@ function placeUnits(units: Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
       for (const u of merged) push(bySide(u), u);
     }
   };
-  for (const [key, list] of pending) if (key !== 'ashi?') resolveKey(key, list);
+  for (const [key, list] of pending) if (key !== 'ashi?' && key !== 'te?') resolveKey(key, list);
+  // 左右付きの「足」「手」: 同じ側に付け根・先の絵が無ければ脚・腕 1 枚
+  for (const u of ambig) {
+    const side = u.key.slice(-1);
+    const isFoot = u.key.startsWith('foot');
+    const mates = isFoot ? ['legUpper', 'legLower', 'foot'] : ['armUpper', 'armLower', 'hand'];
+    push(mates.some((m) => taken.has(m + side)) ? u.key : (isFoot ? 'legUpper' : 'armUpper') + side, u);
+  }
   const ashi = pending.get('ashi?');
   if (ashi) {
     const hasLeg = ['legUpperL', 'legUpperR', 'legLowerL', 'legLowerR'].some((s) => taken.has(s));
     resolveKey(hasLeg ? 'foot?' : 'legUpper?', ashi);
+  }
+  const te = pending.get('te?');
+  if (te) {
+    const hasArm = ['armUpperL', 'armUpperR', 'armLowerL', 'armLowerR'].some((s) => taken.has(s));
+    resolveKey(hasArm ? 'hand?' : 'armUpper?', te);
   }
   for (const list of out.values()) list.sort((a, b) => a.first - b.first);
   return out;
@@ -229,8 +259,14 @@ function boundsOf(layers: readonly RigSourceLayer[]): Rect | null {
 }
 
 function uniqueName(base: string, used: Set<string>): string {
-  let n = base || '基本';
-  if (used.has(n)) { let i = 2; while (used.has(`${n} ${i}`)) i++; n = `${n} ${i}`; }
+  const b = cleanName(base) || '基本';
+  let n = b;
+  if (used.has(n)) {
+    let i = 2;
+    const cand = (k: number): string => { const suf = ` ${k}`; return b.slice(0, RIG_NAME_MAX - suf.length).trimEnd() + suf; };
+    while (used.has(cand(i))) i++;
+    n = cand(i);
+  }
   used.add(n);
   return n;
 }
@@ -251,12 +287,12 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
   const att = (p: Placed, name: string): Attachment => ({ id: ids.get(p.index)!, name, image: p.layer.image, x: p.layer.x, y: p.layer.y });
 
   const slots: Record<string, SlotContent> = {};
-  const loose: Attachment[] = looseIn.map((p) => att(p, p.layer.name || '無題'));
+  const loose: Attachment[] = looseIn.map((p) => att(p, cleanName(p.layer.name) || '無題'));
   let assigned = 0;
   const known = new Set(allSlots(null).map((s) => s.id));
   for (const [slotId, list] of placed) {
     if (!known.has(slotId) || Object.keys(slots).length >= RIG_MAX_SLOTS) {
-      for (const u of list) for (const p of u.layers) loose.push(att(p, p.layer.name || '無題'));
+      for (const u of list) for (const p of u.layers) loose.push(att(p, cleanName(p.layer.name) || '無題'));
       continue;
     }
     const variants: Attachment[] = [];
@@ -264,7 +300,7 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
     const used = new Set<string>();
     for (const u of list) {
       for (const p of u.layers) {
-        if (variants.length >= RIG_MAX_VARIANTS) { loose.push(att(p, p.layer.name || '無題')); continue; }
+        if (variants.length >= RIG_MAX_VARIANTS) { loose.push(att(p, cleanName(p.layer.name) || '無題')); continue; }
         const base = p.variant ?? (variants.length === 0 ? '基本' : p.layer.name);
         variants.push(att(p, uniqueName(base, used)));
         flags.push(p.layer.hidden);
@@ -282,7 +318,7 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
   for (const [b, p] of Object.entries(t.joints)) tJoints[b] = { x: p.x * ratio, y: p.y * ratio };
   let c: RigCharacter = {
     version: 1,
-    name: source.name,
+    name: cleanName(source.name) || '無題',
     family: t.family,
     templateId: t.id,
     view: t.view,
@@ -322,6 +358,8 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
   }
   const skipped = source.skipped + ignored;
   if (skipped > 0) notes.push(`${skipped} 枚を読み飛ばしました`);
+  const nn = (source as RigSourceX).nonNormalBlend ?? 0;
+  if (nn > 0) notes.push(`合成モードが通常でないレイヤーが ${nn} 枚ありました（通常として取り込みます）`);
   return { character: c, notes };
 }
 
@@ -366,6 +404,8 @@ export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, 
   if (unmatched > 0) notes.push(`${unmatched} 枚は名前が合いませんでした`);
   if (overLimit > 0) notes.push(`${overLimit} 枚は上限のため足せませんでした`);
   if (ignored > 0) notes.push(`${ignored} 枚を読み飛ばしました`);
+  const nn = (source as RigSourceX).nonNormalBlend ?? 0;
+  if (nn > 0) notes.push(`合成モードが通常でないレイヤーが ${nn} 枚ありました（通常として取り込みます）`);
   if (added === 0) return { character: c, added: 0, notes };
   return { character: { ...c, slots, nextId }, added, notes };
 }

@@ -73,31 +73,62 @@ const asRGBA = (p: { data: ArrayLike<number>; width: number; height: number }): 
  * PSD を読む。layers は上（手前）から順。グループは出さず、入っているグループの名前を path に持つ。
  * 絵の無いレイヤー・調整レイヤー・全部透明なレイヤーは読み飛ばして skipped に数える。非表示のグループの中身は hidden。
  */
-export function sourceFromPsd(bytes: Uint8Array, name: string): RigSource {
+/** RigSource に、合成モードが通常でないレイヤーの数を添えた物（types.ts は変えない。assign.ts の notes が読む）。 */
+export interface RigSourceX extends RigSource { nonNormalBlend?: number }
+
+/** 宣言された画素数の合計の上限（4 億）とレイヤー数の上限。 */
+export const PSD_MAX_PIXELS = 400_000_000;
+export const PSD_MAX_LAYERS = 2000;
+
+export function sourceFromPsd(bytes: Uint8Array, name: string): RigSourceX {
   let psd;
   try {
-    psd = readPsd(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { useImageData: true, skipThumbnail: true });
+    psd = readPsd(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { useImageData: true, skipThumbnail: true, skipCompositeImageData: true });
   } catch (e) {
     throw new RigError('bad_file', 'PSD として読めませんでした' + (e instanceof Error && e.message ? `（${e.message}）` : ''));
   }
   if (!(psd.width > 0) || !(psd.height > 0)) throw new RigError('bad_file', 'PSD の大きさが読めませんでした');
+  // ag-psd は先に全部読むので、大きさの確かめは読んだ後
+  let declared = 0, count = 0;
+  const tally = (children: Layer[] | undefined): void => {
+    for (const l of children ?? []) {
+      if (Array.isArray(l.children)) { tally(l.children); continue; }
+      count++;
+      declared += Math.max(0, (l.right ?? 0) - (l.left ?? 0)) * Math.max(0, (l.bottom ?? 0) - (l.top ?? 0));
+    }
+  };
+  tally(psd.children);
+  if (count > PSD_MAX_LAYERS) throw new RigError('too_large', `レイヤーが多すぎます（${count} 枚・上限 ${PSD_MAX_LAYERS} 枚）`);
+  if (declared > PSD_MAX_PIXELS) throw new RigError('too_large', 'レイヤーの画素の合計が大きすぎます（上限 4 億画素）');
   const layers: RigSourceLayer[] = [];
   let skipped = 0;
-  const walk = (children: Layer[] | undefined, path: string[], hiddenAbove: boolean): void => {
+  let nonNormal = 0;
+  const walk = (children: Layer[] | undefined, path: string[], hiddenAbove: boolean, opAbove: number): void => {
     if (!children) return;
     for (let i = children.length - 1; i >= 0; i--) {
       const l = children[i];
       const hidden = hiddenAbove || !!l.hidden;
-      if (Array.isArray(l.children)) { walk(l.children, [...path, l.name ?? ''], hidden); continue; }
+      const op = opAbove * (typeof l.opacity === 'number' ? Math.min(1, Math.max(0, l.opacity)) : 1);
+      if (Array.isArray(l.children)) { walk(l.children, [...path, l.name ?? ''], hidden, op); continue; }
       const id = l.imageData;
       if (l.adjustment || !id || !(id.width > 0) || !(id.height > 0)) { skipped++; continue; }
       const t = trimImage(asRGBA(id), l.left ?? 0, l.top ?? 0);
       if (!t) { skipped++; continue; }
-      layers.push({ name: l.name ?? '', path, image: t.image, x: t.x, y: t.y, hidden });
+      let image = t.image;
+      if (op < 1) {
+        if (op <= 0) { skipped++; continue; }
+        const d = new Uint8ClampedArray(image.data);
+        for (let k = 3; k < d.length; k += 4) d[k] = Math.round(d[k] * op);
+        image = { data: d, width: image.width, height: image.height };
+      }
+      if (l.blendMode && l.blendMode !== 'normal') nonNormal++;
+      layers.push({ name: l.name ?? '', path, image, x: t.x, y: t.y, hidden });
     }
   };
-  walk(psd.children, [], false);
-  return { name, width: psd.width, height: psd.height, layers, scale: 1, skipped };
+  walk(psd.children, [], false, 1);
+  const out: RigSourceX = { name, width: psd.width, height: psd.height, layers, scale: 1, skipped };
+  if (nonNormal > 0) out.nonNormalBlend = nonNormal;
+  return out;
 }
 
 /** 長辺が maxSide を超えたら縮める（位置も）。超えなければ同じ物を返す。 */
