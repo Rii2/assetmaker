@@ -1,7 +1,7 @@
 // 姿勢の計算。式は rig-design.md §2.1。
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
-import { activeAttachment, boneDir, boneOrder, slotDef, slotsBackToFront, unitOf } from './family.ts';
+import { activeAttachment, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 
@@ -67,6 +67,12 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
+  }
+  // 動きの中の描く順の切り替え（z の足し分があるコマだけ・安定な並べ直しを 1 回）
+  if (pose && items.some((it) => pose.slots[it.slot]?.z)) {
+    const key = (it: DrawItem): number => slotZ(c, t, it.slot) + (pose.slots[it.slot]?.z ?? 0);
+    const idx = new Map(items.map((it, i) => [it, i] as const));
+    items.sort((a, b) => key(a) - key(b) || idx.get(a)! - idx.get(b)!);
   }
   return { bones, items };
 }

@@ -618,6 +618,45 @@ function overlayBones(img: RGBAImage, c: RigCharacter, t: RigTemplate, pose: Fra
   check('確認用の PNG を tests/out/rig/ に出した', fs.readdirSync(OUT).filter((f) => f.endsWith('.png')).length >= 12, OUT);
 }
 
+// ---- 描く順の切り替え（SlotTrack.z）----
+{
+  const sq = (rgb: [number, number, number], x: number, y: number, n: number): Attachment => {
+    const data = new Uint8ClampedArray(n * n * 4);
+    for (let i = 0; i < n * n; i++) data.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
+    return { id: 'z' + rgb.join(''), name: '基本', image: { data, width: n, height: n }, x, y };
+  };
+  const hand = sq([255, 0, 0], 100, 100, 20); const head = sq([0, 0, 255], 105, 105, 20);
+  const base = buildMannequin(FS, { variants: false });
+  const c: RigCharacter = { ...base, slots: { head: { variants: [head], active: 0 }, handL: { variants: [hand], active: 0 } } };
+  const reg = { x: 90, y: 90, w: 50, h: 50 };
+  const draw = (pose: FramePose | null): RGBAImage => renderFrame(solve(c, FS, pose).items, reg);
+  const at = (img: RGBAImage) => px(img, 20, 20).slice(0, 3).join();
+  const none = draw(null);
+  check('描く順: 既定は手（170）が頭（250）の後ろ（頭が見える）', at(none) === '0,0,255' && solve(c, FS, null).items.map((i) => i.slot).join() === 'handL,head');
+  const fwd = draw({ bones: {}, slots: { handL: { z: 100 } } });
+  check('描く順: 手に足し分 +100 で頭の前（手が見える・順番が入れ替わる）', at(fwd) === '255,0,0' && solve(c, FS, { bones: {}, slots: { handL: { z: 100 } } }).items.map((i) => i.slot).join() === 'head,handL');
+  const back = draw({ bones: {}, slots: { head: { z: -200 } } });
+  check('描く順: 頭に -200 で手の後ろのまま・手に足し分 0 は今と画素一致', at(back) === '255,0,0' && draw({ bones: {}, slots: { handL: { z: 0 } } }).data.every((v, i) => v === none.data[i]));
+  const eq: FramePose = { bones: {}, slots: { handL: { z: 80 } } }; // 170 + 80 = 250 = 頭と同じ → 既定の並び（手が先）
+  check('描く順: 同じ z のときは今の並び（安定）', solve(c, FS, eq).items.map((i) => i.slot).join() === 'handL,head');
+  // 並べ直しは絵の無いコマと同じ数・順に影響されない
+  check('描く順: 足し分は items の数を変えない・alpha 0 は入れない', solve(c, FS, { bones: {}, slots: { handL: { z: 100, alpha: 0 } } }).items.length === 1);
+  // キーの間は前の値
+  const za: RigAnimation = { version: 1, id: 'za', name: 'za', family: 'humanoid', views: ['front'], duration: 1, loop: false, builtin: false, tracks: [],
+    slotTracks: [{ slot: 'handL', z: [{ t: 0.2, z: 100 }, { t: 0.6, z: -50 }] }] };
+  const zv = (t: number) => sampleAnimation(za, t).slots.handL?.z;
+  check('描く順のキー: 補間しない・前のキーの値が次のキーまで続く（最初のキーの前は無し）', zv(0.1) === undefined && zv(0.2) === 100 && zv(0.59) === 100 && zv(0.6) === -50 && zv(1) === -50);
+  const mixed: RigAnimation = { ...za, slotTracks: [{ slot: 'eyeL', tags: [{ t: 0, tag: 'closed' }] }, { slot: 'eyeL', z: [{ t: 0, z: 5 }] }] };
+  check('描く順のキー: 同じスロットの tags と合わせて読める', sampleAnimation(mixed, 0.3).slots.eyeL.tag === 'closed' && sampleAnimation(mixed, 0.3).slots.eyeL.z === 5);
+  check('validate: z のキーが正しければ空', validateAnimation(za).length === 0);
+  const bad1 = validateAnimation({ ...za, slotTracks: [{ slot: 'handL', z: [{ t: 0, z: Number.NaN }] }] });
+  const bad2 = validateAnimation({ ...za, slotTracks: [{ slot: 'handL', z: [{ t: 5, z: 1 }] }] });
+  const bad3 = validateAnimation({ ...za, slotTracks: [{ slot: 'handL', z: [{ t: 0.5, z: 1 }, { t: 0.2, z: 2 }] }] });
+  check('validate: z の誤り 3 通り（数でない・時刻が長さの外・昇順でない）', bad1.length === 1 && bad2.length === 1 && bad3.length === 1, [bad1[0], bad2[0], bad3[0]].join(' / '));
+  const frames = bakeFrames(c, FS, { ...za, duration: 1, loop: false }, 12, { breath: 0, blink: 0, sway: 0 });
+  check('描く順: bakeFrames の経路でも切り替わる（0.2 秒から手が前）', frames.length >= 12 && at(renderFrame(solve(c, FS, frames[1]).items, reg)) === '0,0,255' && at(renderFrame(solve(c, FS, frames[3]).items, reg)) === '255,0,0');
+}
+
 void HUMANOID_SLOTS; void scale;
 console.log(`\n${passes} 件成功・${failures} 件失敗`);
 process.exit(failures ? 1 : 0);

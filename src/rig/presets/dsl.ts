@@ -6,6 +6,15 @@ export const LEG_RATIO = 1.5;
 /** 1 回きりのアニメーションで、最後のキーを置く位置（長さに対する割合）。最後のコマの時刻は必ず長さ（anim.ts の frameTime）なので、基準へ戻る物は最後のコマで基準に一致する。残りの時間は基準のまま。 */
 export const ONCE_END = 0.8;
 
+/**
+ * 描く順（z）の目安。スロットの既定の z は並びの番号 × 10（types.ts の HUMANOID_SLOTS）:
+ *   後ろ髪 10・脚 40〜90・首 100・腰 110・胴体 120・スカート 130・上腕（左）150・前腕（左）160・手（左）170
+ *   ・上腕（右）190・前腕（右）200・手（右）210・頭 250・顔 260・口 270・目 290/300・眉 310/320・横髪 330/340・前髪 350・頭の飾り 360。
+ * 動きの中で足す「足し分」: 手を全部の絵より前に出す = Z_FRONT（+400）。頭・顔・口の前だけなら手（左 170・右 210）に +100 以上、
+ * 目・眉・横髪・前髪の前までなら +200 以上。後ろへ回すなら負の値（-200 で胴の後ろ）。同じ z の絵は既定の並びのまま。
+ */
+export const Z_FRONT = 400;
+
 export const deg = (d: number): number => (d * Math.PI) / 180;
 export const TAU = Math.PI * 2;
 
@@ -44,6 +53,18 @@ export function tagSpan(slot: string, duration: number, tag: VariantTag, from: n
   const tags: { t: number; tag: VariantTag | null }[] = [{ t: round(from * ONCE_END * duration), tag }];
   if (to !== null) tags.push({ t: round(to * ONCE_END * duration), tag: null });
   return { slot, tags };
+}
+
+/** 描く順の足し分のキー。[[秒, 足し分], …]（補間しない・前のキーの値が次のキーまで続く）。例: zAt('handL', [[0, 0], [0.3, Z_FRONT], [0.9, 0]])。 */
+export function zAt(slot: string, pts: readonly (readonly [number, number])[]): SlotTrack {
+  return { slot, z: pts.map(([t, z]) => ({ t, z })) };
+}
+
+/** 1 回きりの印の z 版。from〜to（進み 0..1）の間だけ足し分 z・その後は 0（to が null ならそのまま）。 */
+export function zSpan(slot: string, duration: number, z: number, from: number, to: number | null): SlotTrack {
+  const keys: { t: number; z: number }[] = [{ t: 0, z: 0 }, { t: round(from * ONCE_END * duration), z }];
+  if (to !== null) keys.push({ t: round(to * ONCE_END * duration), z: 0 });
+  return { slot, z: keys.filter((k, i) => i === 0 || k.t > keys[i - 1].t) };
 }
 
 /** 繰り返す間ずっと tag（最初から）。 */
