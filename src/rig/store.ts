@@ -148,7 +148,11 @@ export function createRigStore(opt: {
       afterCharacter();
     },
     commit(next, label) {
-      if (live === undefined && next === stack[at].c) return;
+      if (next === stack[at].c && next !== live) {
+        // preview の前と同じ物: 何も変わらない 1 手は積まず、preview を解くだけ
+        if (live !== undefined) { live = undefined; afterCharacter(); }
+        return;
+      }
       live = undefined;
       stack = stack.slice(0, at + 1);
       stack.push({ c: next, label });

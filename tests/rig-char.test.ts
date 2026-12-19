@@ -15,7 +15,7 @@ import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { HUMANOID_BONES, HUMANOID_SLOTS, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
 import type { Attachment, PngCodec, RigCharacter, RigStoreEvent, RigTemplate, Vec2 } from '../src/rig/types.ts';
-import { unzip } from '../src/util/unzip.ts';
+import { UnzipLimitError, unzip } from '../src/util/unzip.ts';
 import { crc32, zipStore } from '../src/util/zip.ts';
 
 let passes = 0;
@@ -206,6 +206,13 @@ const att = (c: RigCharacter, slot: string, i: number): Attachment => c.slots[sl
     check('updateSkin: 名前・id・並び・ほかのスキンは変わらない', up.skins.map((k) => k.id + k.name).join() === c.skins.map((k) => k.id + k.name).join() && up.skins[1] === moved.skins[1] && up.skins[2] === moved.skins[2]);
     check('updateSkin: 無い id は同じ物・元は不変', updateSkin(c, 'zz') === c && snap(c) === before2 && c.skins[0].pick.head === 'a2');
   }
+  {
+    const evil: RigCharacter = { ...t, skins: [{ id: 'sv', name: 'e', pick: { constructor: null, __proto__: null, toString: 'a1', head: 5 as unknown as string, ghost: 'a1' } as Record<string, string | null> }] };
+    let thrown = false;
+    let r: RigCharacter = evil;
+    try { r = applySkin(evil, 'sv'); } catch { thrown = true; }
+    check('applySkin: constructor・toString・数の id・無いスロットでも落ちず、スロットを作らない', !thrown && !Object.hasOwn(r.slots, 'constructor') && !Object.hasOwn(r.slots, 'toString') && !Object.hasOwn(r.slots, 'ghost') && r.slots.head.active === t.slots.head.active);
+  }
   check('renameSkin', renameSkin(c, c.skins[0].id, ' 新 ').skins[0].name === '新' && renameSkin(c, c.skins[0].id, '') === c && renameSkin(c, 'zz', 'x') === c);
   check('removeSkin', removeSkin(c, c.skins[0].id).skins.length === 2 && removeSkin(c, 'zz') === c);
 }
@@ -272,6 +279,23 @@ const att = (c: RigCharacter, slot: string, i: number): Attachment => c.slots[sl
   s.commit(C3, 'x');
   check('store: 同じ物の commit は積まない', s.character === C3 && s.undoLabel === '別の手');
 
+  {
+    const sp1 = createRigStore({ templates: [T] });
+    sp1.load(C0);
+    sp1.commit(C1, '一手');
+    const e1 = log(sp1);
+    sp1.preview(setJoint(C1, 'head', { x: 3, y: 3 }));
+    sp1.commit(C1, 'ドラッグして元の位置で離す');
+    check('store: preview の前と同じ物の commit は積まず preview を解くだけ', sp1.character === C1 && sp1.undoLabel === '一手' && e1.join() === 'character,character');
+    sp1.undo();
+    check('store: その後 undo すると 1 手前（余分な手が無い）', sp1.character === C0 && !sp1.canUndo);
+    const sp2 = createRigStore({ templates: [T] });
+    sp2.load(C0);
+    const pv = setJoint(C0, 'head', { x: 4, y: 4 });
+    sp2.preview(pv);
+    sp2.commit(pv, '移動');
+    check('store: preview と同じ参照の commit は今までどおり 1 手', sp2.character === pv && sp2.undoLabel === '移動' && sp2.canUndo);
+  }
   ev.length = 0;
   s.setView({ step: 2 });
   s.setView({ step: 2 });
@@ -396,7 +420,7 @@ function richChar(): RigCharacter {
   const names = files.map((f) => f.name);
   check('包み: character.json・template.json・parts/*.png', names[0] === 'character.json' && names[1] === 'template.json' && names.filter((x) => x.startsWith('parts/')).length === 6, names.join());
   const { character: d, template } = await unpackCharacter(bytes, png);
-  check('包み: 名前・大きさ・関節・poseMatch・nextId・z・templateId が戻る', d.name === c.name && d.width === W && d.height === H && JSON.stringify(d.joints) === JSON.stringify(c.joints) && d.poseMatch === 0.4 && d.nextId === 51 && JSON.stringify(d.z) === JSON.stringify(c.z) && d.templateId === c.templateId && d.view === 'front');
+  check('包み: 名前・大きさ・関節・poseMatch・nextId・z・templateId が戻る', d.name === c.name && d.width === W && d.height === H && JSON.stringify(d.joints) === JSON.stringify(c.joints) && d.poseMatch === 0.4 && d.nextId === 51 && Object.keys(c.z).length > 0 && Object.keys(c.z).every((k) => d.z[k] === c.z[k]) && Object.keys(d.z).length === Object.keys(c.z).length && d.templateId === c.templateId && d.view === 'front');
   check('包み: スロット・バリエーション・active・名前・位置が戻る', Object.keys(d.slots).sort().join() === Object.keys(c.slots).sort().join() && Object.entries(c.slots).every(([k, v]) => d.slots[k].active === v.active && d.slots[k].variants.every((a, i) => a.id === v.variants[i].id && a.name === v.variants[i].name && a.x === v.variants[i].x && a.y === v.variants[i].y)));
   check('包み: 絵の画素が同じ', Object.entries(c.slots).every(([k, v]) => v.variants.every((a, i) => { const b = d.slots[k].variants[i]; return a.image.width === b.image.width && same(a.image.data, b.image.data); })));
   check('包み: 自由なパーツ・スキン・未割り当てが戻る', JSON.stringify(d.customSlots) === JSON.stringify(c.customSlots) && JSON.stringify(d.skins) === JSON.stringify(c.skins) && d.loose.length === 1 && d.loose[0].id === 'a50' && same(d.loose[0].image.data, c.loose[0].image.data));
@@ -434,6 +458,37 @@ function richChar(): RigCharacter {
   check('壊れた包み: 自由なパーツの骨が不正', await mut((d) => { d.customSlots[0].bone = 'nope'; }) === 'bad_file');
   check('壊れた包み: x が文字', await mut((d) => { d.slots.head.variants[0].x = 'q'; }) === 'bad_file');
   check('壊れた包み: 絵の id が重なる', await mut((d) => { d.slots.head.variants[1].id = d.slots.head.variants[0].id; }) === 'bad_file');
+  const ok = async (f: (d: any) => void) => { const d = clone(); f(d); return unpackCharacter(withDoc(d), png); };
+  for (const [nm, w] of [['0', 0], ['小数', 100.5], ['巨大', 100000], ['負', -5]] as const) {
+    check(`敵対的: width ${nm} → bad_file`, await mut((d) => { d.width = w; }) === 'bad_file' && await mut((d) => { d.height = w; }) === 'bad_file');
+  }
+  check('敵対的: 絵の位置がキャンバスの 2 倍より外 → bad_file', await mut((d) => { d.slots.head.variants[0].x = 1e6; }) === 'bad_file' && await mut((d) => { d.slots.head.variants[0].y = -1e6; }) === 'bad_file');
+  check('敵対的: 位置が NaN 相当・文字 → bad_file', await mut((d) => { d.slots.head.variants[0].x = null; }) === 'bad_file');
+  check('敵対的: NaN の関節（JSON の null）→ bad_file・巨大な関節はキャンバスに収める', await mut((d) => { d.joints.hip.y = null; }) === 'bad_file' && (await ok((d) => { d.joints.hip.y = 1e12; d.joints.hip.x = -5; })).character.joints.hip.y === H);
+  check('敵対的: 数でない z・poseMatch → bad_file、巨大な poseMatch は丸める', await mut((d) => { d.z = { body: 'x' }; }) === 'bad_file' && await mut((d) => { d.poseMatch = null; }) === 'bad_file' && (await ok((d) => { d.poseMatch = 99; })).character.poseMatch === 1);
+  const longName = 'あ'.repeat(41);
+  const named = await ok((d) => {
+    d.name = longName + '\u0007'; d.slots.head.variants[0].name = longName; d.skins[0].name = '\u0001' + longName; d.customSlots[0].name = longName;
+  });
+  check('敵対的: 41 字の名前は 40 字に切る・制御文字は落とす（キャラクター・バリエーション・スキン・自由なパーツ）', named.character.name.length === 40 && named.character.slots.head.variants[0].name.length === 40 && named.character.skins[0].name.length === 40 && named.character.customSlots[0].name.length === 40 && !/[\u0000-\u001f]/.test(named.character.name + named.character.skins[0].name));
+  const evilPick = await ok((d) => {
+    d.skins[0].pick = JSON.parse('{"constructor":null,"__proto__":"a1","toString":null,"ghost":"a1","head":"nope","body":"a3","armUpperL":null}');
+  });
+  const pk = evilPick.character.skins[0].pick;
+  check('敵対的: pick は実在するスロットの実在する絵 id か null だけ残す', Object.keys(pk).sort().join() === 'armUpperL,body' && pk.body === 'a3' && pk.armUpperL === null && Object.getPrototypeOf(pk) === Object.prototype);
+  const evilSlots = await mut((d) => { d.slots = JSON.parse('{"constructor":{"active":0,"variants":[]}}'); });
+  check('敵対的: slots に constructor → bad_file', evilSlots === 'bad_file');
+  check('敵対的: joints / z に __proto__ があっても落ちない・汚れない', await (async () => {
+    const r2 = await ok((d) => { d.joints = { ...JSON.parse('{"__proto__":{"x":1,"y":1}}'), ...d.joints }; d.z = JSON.parse('{"__proto__":5}'); });
+    return Object.keys(r2.character.joints).length === HUMANOID_BONES.length && Object.keys(r2.character.z).length === 0 && ({} as any).x === undefined;
+  })());
+  const bigPng = new Uint8Array(await sharp({ create: { width: 5000, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } }).png().toBuffer());
+  const bigFiles = zipStore([files[0], files[1], ...rest.slice(1).map((f) => ({ name: f.name, data: bigPng }))]);
+  check('敵対的: PNG の長辺が 4096 超 → bad_file（復号の前に見る）', await code(bigFiles) === 'bad_file');
+  let decoded = 0;
+  const spyPng: PngCodec = { encode: png.encode, decode: async (b) => { decoded++; return png.decode(b); } };
+  await rejects(unpackCharacter(bigFiles, spyPng));
+  check('敵対的: 大きすぎる PNG は decode を呼ばない', decoded === 0);
   check('壊れていない包みは通る（試験の土台の確認）', await code(withDoc(base)) === 'ok');
   const noTpl = await unpackCharacter(zipStore([files[0], ...rest.filter((f) => f.name.startsWith('parts/'))]), png);
   check('包み: template.json が無ければ null', noTpl.template === null);
@@ -527,6 +582,39 @@ function richChar(): RigCharacter {
   const m3 = zipStore([{ name: 'a', data: enc.encode('x') }]);
   new DataView(m3.buffer).setUint16(m3.length - 22 - 47 + 10, 14, true);
   check('unzip: 知らない圧縮方式は Error', (await rejects(unzip(m3))) instanceof Error);
+  {
+    const zeros = new Uint8Array(5 * 1024 * 1024);
+    const zz = zipManual([{ name: 'z.bin', data: zeros, crcOverride: 0 }]);
+    check('unzip: 小さい ZIP が大きく展開される（zip 爆弾）— 合計の上限で打ち切る', zz.length < 20000 && (await rejects(unzip(zz, { maxTotal: 1024 * 1024 }))) instanceof UnzipLimitError);
+    check('unzip: 1 項目の上限（申告の大きさ）', (await rejects(unzip(zz, { maxEntry: 1024 * 1024 }))) instanceof UnzipLimitError);
+    const two = zipManual([{ name: 'a', data: zeros.subarray(0, 700000) }, { name: 'b', data: zeros.subarray(0, 700000) }]);
+    check('unzip: 1 項目は収まっても、合計で超えたら打ち切る', (await rejects(unzip(two, { maxTotal: 1000000 }))) instanceof UnzipLimitError);
+    check('unzip: 数えるのは展開した分だけ（filter で外した項目は数えない）', (await unzip(two, { maxTotal: 1000000, filter: (n) => n === 'a' })).length === 1);
+    const lieSize = zipManual([{ name: 'a', data: zeros }]);
+    new DataView(lieSize.buffer).setUint32(lieSize.length - 22 - 47 + 24, 100, true);
+    check('unzip: 申告の大きさを信じない（実際に出た分で切る）', (await rejects(unzip(lieSize, { maxTotal: 1024 * 1024 * 1024 }))) instanceof Error);
+    const many = zipStore(Array.from({ length: 5000 }, (_, i) => ({ name: 'f' + i, data: new Uint8Array(0) })));
+    check('unzip: 項目数の上限（既定 4,096）', (await rejects(unzip(many))) instanceof UnzipLimitError && (await unzip(many, { maxEntries: 6000 })).length === 5000);
+
+    // .amchar に、指されていない巨大な項目
+    const c = richChar();
+    const fl = await unzip(await packCharacter(c, T, png));
+    const junk = zipManual([
+      ...fl.map((f2) => ({ name: f2.name, data: f2.data, method: 0 as const })),
+      { name: 'junk.bin', data: new Uint8Array(1), crcOverride: 0 },
+    ]);
+    check('包み: 指されていない項目は展開されない（壊れた junk があっても開ける）', (await unpackCharacter(junk, png)).character.name === c.name);
+    const bigJunk = new Uint8Array(300 * 1024 * 1024);
+    const junk2 = zipManual([...fl.map((f2) => ({ name: f2.name, data: f2.data, method: 0 as const })), { name: 'junk.bin', data: bigJunk, crcOverride: 0 }]);
+    check('包み: 展開すると 300MB の項目があっても開ける（指されていないので展開しない）', junk2.length < 1024 * 1024 && (await unpackCharacter(junk2, png)).character.name === c.name);
+    const junk3 = zipManual(fl.map((f2) => ({ name: f2.name, data: f2.data, method: 0 as const })).concat(Array.from({ length: 5000 }, (_, i) => ({ name: 'j' + i, data: new Uint8Array(0), method: 0 as const }))));
+    const e3 = await rejects(unpackCharacter(junk3, png));
+    check('包み: 項目が多すぎる → too_large', e3 instanceof RigError && e3.code === 'too_large');
+    const refBig = JSON.parse(new TextDecoder().decode(fl[0].data));
+    refBig.loose = Array.from({ length: 257 }, (_, i) => ({ id: 'q' + i, name: 'q', file: 'parts/a1.png', x: 0, y: 0 }));
+    const e4 = await rejects(unpackCharacter(zipStore([{ name: 'character.json', data: enc.encode(JSON.stringify(refBig)) }, ...fl.slice(1)]), png));
+    check('包み: 未割り当てが 257 枚 → bad_file', e4 instanceof RigError && e4.code === 'bad_file');
+  }
   check('unzip: 空の ZIP は []', (await unzip(zipStore([]))).length === 0);
 }
 

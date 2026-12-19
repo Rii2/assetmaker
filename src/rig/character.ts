@@ -11,8 +11,9 @@ import type {
 
 // ---- 小さな道具 ----------------------------------------------------------------------------
 
-function cleanName(s: string): string {
-  return String(s ?? '').trim().slice(0, RIG_NAME_MAX).trim();
+/** 制御文字を落とし、前後の空白を落として RIG_NAME_MAX 字まで。 */
+export function cleanName(s: string): string {
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, RIG_NAME_MAX).trim();
 }
 
 function finite(n: number): boolean { return typeof n === 'number' && Number.isFinite(n); }
@@ -327,8 +328,9 @@ export function applySkin(c: RigCharacter, skinId: string): RigCharacter {
   if (!skin) return c;
   let slots = c.slots;
   for (const [slotId, id] of Object.entries(skin.pick)) {
+    if (!Object.hasOwn(c.slots, slotId)) continue;
+    if (id !== null && typeof id !== 'string') continue;
     const cur = c.slots[slotId];
-    if (!cur) continue;
     const index = id === null ? -1 : cur.variants.findIndex((v) => v.id === id);
     if (id !== null && index < 0) continue;
     if (index === cur.active) continue;
