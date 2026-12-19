@@ -463,6 +463,33 @@ console.log('--- handler: 書き出しの設定を正す ---');
   check('PNG の符号化の too_large（RigError）はそのまま too_large で返る', lr.type === 'error' && lr.code === 'too_large' && lr.message === '大きすぎます', lr.type === 'error' ? lr.code : lr.type);
 }
 
+console.log('--- handler: decode-png ---');
+{
+  const logs: { r: RigReply; tr: Transferable[] }[] = [];
+  const h = createRigHandler({ png: browserPng, post: (r, tr) => { logs.push({ r, tr: tr ?? [] }); } });
+  const run = async (bytes: Uint8Array, id: number) => { await h.handle({ id, type: 'decode-png', bytes }); return logs.filter((l) => l.r.id === id && l.r.type !== 'progress').pop()!; };
+  const mk = (w: number, hh: number): RGBAImage => { const d = new Uint8ClampedArray(w * hh * 4); for (let i = 0; i < d.length; i++) d[i] = (i * 31 + 7) & 255; return { data: d, width: w, height: hh }; };
+  for (const [w, hh] of [[1, 1], [256, 256]] as const) {
+    const src = mk(w, hh);
+    const out = await run(await sharpPng.encode(src), w);
+    const ok = out.r.type === 'image' && out.r.image.width === w && out.r.image.height === hh && out.r.image.data.every((v, i) => v === src.data[i]);
+    check(`decode-png ${w}×${hh} の往復（画素が同じ）`, ok);
+    check(`decode-png ${w}×${hh}: 返事の画素の buffer を transfer する`, out.r.type === 'image' && out.tr.includes(out.r.image.data.buffer));
+  }
+  const b1 = await run(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]), 100);
+  check('decode-png: 壊れた PNG は bad_file', b1.r.type === 'error' && b1.r.code === 'bad_file');
+  const hdr = new Uint8Array(await sharpPng.encode(mk(4, 4)));
+  const big = hdr.slice();
+  new DataView(big.buffer).setUint32(16, 9000); new DataView(big.buffer).setUint32(20, 9000);
+  const b2 = await run(big, 101);
+  // IHDR を書き換えると CRC も合わなくなるので、CRC を付け直す
+  const fixed = big.slice();
+  new DataView(fixed.buffer).setUint32(29, crc32(fixed.subarray(12, 29)));
+  const b3 = await run(fixed, 102);
+  check('decode-png: 大きすぎる IHDR（CRC 付き直し）は too_large', b3.r.type === 'error' && b3.r.code === 'too_large', b3.r.type === 'error' ? b3.r.code : b3.r.type);
+  check('decode-png: IHDR を書き換えて CRC が合わなければ bad_file', b2.r.type === 'error' && b2.r.code === 'bad_file');
+}
+
 console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 ---');
 {
   setFlagsFromString('--expose-gc');
