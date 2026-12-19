@@ -1030,7 +1030,11 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     dirtyRows.clear();
     if (footDirty) { footDirty = false; syncFoot(); }
     if (logDirty) { logDirty = false; renderLog(); }
-    if (running) host.shell.setBadge('batch', tabBadgeText(finishedCount(statesInOrder()), items.length));
+    if (running) {
+      const fin = finishedCount(statesInOrder());
+      host.shell.setBadge('batch', tabBadgeText(fin, items.length));
+      host.shell.setJob('batch', { text: `一括\u00A0${tabBadgeText(fin, items.length)}` });
+    }
   }
   function schedule(): void {
     if (!frame) frame = requestAnimationFrame(flush);
@@ -1207,6 +1211,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncSide();
     syncStage();
     host.shell.setBadge('batch', tabBadgeText(finishedCount(statesInOrder()), runItems.length));
+    host.shell.setJob('batch', { text: `一括\u00A0${tabBadgeText(finishedCount(statesInOrder()), runItems.length)}` });
     const t0 = Date.now();
     let summary: BatchSummary | null = null;
     try {
@@ -1249,6 +1254,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     running = null;
     live.clear();
     host.shell.setBadge('batch', null);
+    host.shell.setJob('batch', null);
     for (const id of rowEls.keys()) dirtyRows.add(id);
     for (const e of rowEls.values()) e.x.disabled = false;
     flush();

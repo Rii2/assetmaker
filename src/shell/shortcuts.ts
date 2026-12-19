@@ -1,0 +1,150 @@
+// ショートカットの一覧（?）。表は「実際に効くキーだけ」（各 keydown を読んで拾った物。無いキーは書かない）。
+// 開く口は 2 つ: キー ?（入力中と別の dialog が開いている間は効かない）と、ⓘ の吹き出しの中の「ショートカット」。
+
+export interface Shortcut { group: string; keys: string[]; label: string }
+
+/** 組の並び。 */
+export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き', 'パーツ', '一括'] as const;
+
+// keys は 1 つの操作に使う「同じ意味の別のキー」の並び（どれか 1 つでよい）。「+」でつなぐ物は同時押し。
+export const SHORTCUTS: readonly Shortcut[] = [
+  // ---- 共通 ----
+  { group: '共通', keys: ['Ctrl+O'], label: '画像を開く' },
+  { group: '共通', keys: ['Ctrl+V'], label: 'クリップボードの画像を貼り付ける' },
+  { group: '共通', keys: ['Ctrl+S'], label: '書き出す' },
+  { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える' },
+  { group: '共通', keys: ['?'], label: 'この一覧を開く' },
+  { group: '共通', keys: ['Esc'], label: '吹き出し・ダイアログを閉じる／実行中の AI を中止する' },
+  // ---- 表示 ----
+  { group: '表示', keys: ['1', '2', '3', '4'], label: '表示を切り替える（比較・元・結果・輪郭）' },
+  { group: '表示', keys: ['5'], label: '並べる（左右に並べて同じ所を見る）' },
+  { group: '表示', keys: ['P'], label: '画素表示の入／切' },
+  { group: '表示', keys: ['0'], label: '全体を表示する' },
+  { group: '表示', keys: ['+', '='], label: '拡大する' },
+  { group: '表示', keys: ['-'], label: '縮小する' },
+  { group: '表示', keys: ['Space+ドラッグ'], label: '絵を動かす（筆やクリックの道具があるとき）' },
+  { group: '表示', keys: ['←', '→'], label: '仕切り線を動かす（Shift で大きく・仕切り線にフォーカス中）' },
+  { group: '表示', keys: ['Home', 'End'], label: '仕切り線を端へ（仕切り線にフォーカス中）' },
+  // ---- 色・レイヤー ----
+  { group: '色・レイヤー', keys: ['Ctrl+Z'], label: '色の編集・レイヤーの操作を元に戻す' },
+  { group: '色・レイヤー', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
+  { group: '色・レイヤー', keys: ['Delete'], label: '選んだ色・レイヤーを消す（色の円・レイヤー一覧にフォーカス中）' },
+  { group: '色・レイヤー', keys: ['Backspace'], label: '選んだ色を消す' },
+  { group: '色・レイヤー', keys: ['Esc'], label: '色・レイヤーの選択を外す' },
+  { group: '色・レイヤー', keys: ['↑', '↓'], label: 'レイヤー一覧: 前後のレイヤーへ' },
+  { group: '色・レイヤー', keys: ['←', '→'], label: 'レイヤー一覧: グループを閉じる・開く' },
+  { group: '色・レイヤー', keys: ['Home', 'End'], label: 'レイヤー一覧: 先頭・末尾へ' },
+  { group: '色・レイヤー', keys: ['Space'], label: 'レイヤー一覧: 選択に足す・外す' },
+  { group: '色・レイヤー', keys: ['Ctrl+A'], label: 'レイヤー一覧: すべて選ぶ' },
+  { group: '色・レイヤー', keys: ['H'], label: 'レイヤー一覧: 表示・非表示' },
+  { group: '色・レイヤー', keys: ['F2'], label: 'レイヤー一覧: 名前を変える' },
+  { group: '色・レイヤー', keys: ['Enter'], label: '加工の設定にいるとき: 加工を実行する' },
+  // ---- 切り抜き ----
+  { group: '切り抜き', keys: ['X'], label: '筆: 消す・戻すを切り替える' },
+  { group: '切り抜き', keys: ['[', ']'], label: '筆: 細く・太く' },
+  { group: '切り抜き', keys: ['Ctrl+Z'], label: '筆を 1 つ戻す' },
+  { group: '切り抜き', keys: ['Esc'], label: '描きかけの筆を取り消す／AI を中止する' },
+  // ---- パーツ ----
+  { group: 'パーツ', keys: ['X'], label: '足す・除くを切り替える' },
+  { group: 'パーツ', keys: ['Alt'], label: '押している間だけ、足す・除くを逆にする' },
+  { group: 'パーツ', keys: ['[', ']'], label: '筆: 細く・太く' },
+  { group: 'パーツ', keys: ['Enter'], label: '候補を決める' },
+  { group: 'パーツ', keys: ['Esc'], label: '候補を捨てる・メニューを閉じる' },
+  { group: 'パーツ', keys: ['Delete'], label: '選んでいるパーツを消す' },
+  { group: 'パーツ', keys: ['Ctrl+Z'], label: '元に戻す（置いた点・箱が先）' },
+  { group: 'パーツ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
+  { group: 'パーツ', keys: ['↑', '↓'], label: '一覧: 前後のパーツへ' },
+  { group: 'パーツ', keys: ['Space'], label: '一覧: パーツを選ぶ' },
+  { group: 'パーツ', keys: ['F2'], label: '一覧: 名前を変える（一覧にフォーカス中は Enter でも）' },
+  // ---- 一括 ----
+  { group: '一括', keys: ['Enter'], label: '手順の名前を決める' },
+  { group: '一括', keys: ['Esc'], label: '名前の入力を取りやめる・メニューを閉じる' },
+];
+
+/** 表の検査（組の外の組名・空の文言・同じ組で同じキーの重なり）。問題の文を返す。 */
+export function lintShortcuts(list: readonly Shortcut[] = SHORTCUTS): string[] {
+  const out: string[] = [];
+  const seen = new Map<string, string>();
+  for (const s of list) {
+    if (!(GROUPS as readonly string[]).includes(s.group)) out.push(`知らない組: ${s.group}`);
+    if (s.label.trim() === '') out.push(`文言が空: ${s.group} ${s.keys.join(' ')}`);
+    if (s.keys.length === 0 || s.keys.some((k) => k.trim() === '')) out.push(`キーが空: ${s.group} ${s.label}`);
+    for (const k of s.keys) {
+      if (k === '〜') continue;
+      const id = `${s.group}\u0000${k}`;
+      const prev = seen.get(id);
+      if (prev !== undefined) out.push(`同じ組でキーが重なる: ${s.group} ${k}（「${prev}」と「${s.label}」）`);
+      else seen.set(id, s.label);
+    }
+  }
+  return out;
+}
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** キーの 1 つを <kbd> の並びにする（「Ctrl+Z」は Ctrl と Z の 2 つ）。 */
+function keyHtml(k: string): string {
+  if (k === '〜') return '<span class="sc-to" aria-hidden="true">〜</span>';
+  if (k.includes('+') && k.length > 1) return `<span class="sc-combo">${k.split('+').map((p) => `<kbd>${esc(p)}</kbd>`).join('<span class="sc-plus" aria-hidden="true">+</span>')}</span>`;
+  return `<kbd>${esc(k)}</kbd>`;
+}
+
+export function shortcutsHtml(list: readonly Shortcut[] = SHORTCUTS): string {
+  const parts: string[] = [];
+  for (const g of GROUPS) {
+    const rows = list.filter((s) => s.group === g);
+    if (!rows.length) continue;
+    parts.push(`<section class="sc-group" aria-label="${esc(g)}"><h3>${esc(g)}</h3><dl>`);
+    for (const r of rows) {
+      const ks = r.keys.map((k, i) => (k === '〜' || i === 0 ? '' : '<span class="sc-or" aria-hidden="true">/</span>') + keyHtml(k));
+      // 「Alt+1 〜 Alt+9」は 1 まとまり（区切りの / を入れない）
+      const keys = r.keys.includes('〜') ? r.keys.map(keyHtml).join('') : ks.join('');
+      parts.push(`<div class="sc-row"><dt class="sc-keys">${keys}</dt><dd>${esc(r.label)}</dd></div>`);
+    }
+    parts.push('</dl></section>');
+  }
+  return parts.join('');
+}
+
+export interface ShortcutsUI {
+  open(from?: HTMLElement | null): void;
+  close(): void;
+  readonly isOpen: boolean;
+}
+
+/** index.html の #shortcuts-dialog を使う。キー ? と、#btn-shortcuts（ⓘ の吹き出しの中）で開く。 */
+export function createShortcuts(): ShortcutsUI {
+  const dlg = document.getElementById('shortcuts-dialog') as HTMLDialogElement;
+  const body = dlg.querySelector<HTMLElement>('.sc-body')!;
+  body.innerHTML = shortcutsHtml();
+  let returnTo: HTMLElement | null = null;
+  const typing = (t: EventTarget | null) => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
+
+  function open(from?: HTMLElement | null) {
+    if (dlg.open) return;
+    returnTo = from ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+    dlg.showModal();
+    body.scrollTop = 0;
+    dlg.querySelector<HTMLElement>('[data-sc-close]')?.focus();
+  }
+  function close() { if (dlg.open) dlg.close(); }
+
+  // close は遅れて届くことがある。閉じた直後に開き直した回を止めないよう、いま開いていれば何もしない。
+  dlg.addEventListener('close', () => {
+    if (dlg.open) return;
+    const r = returnTo;
+    returnTo = null;
+    if (r && r.isConnected) r.focus();
+  });
+  dlg.querySelector('[data-sc-close]')!.addEventListener('click', close);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); }); // 外（背景）を押したら閉じる
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (typing(e.target) || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    open();
+  });
+
+  return { open, close, get isOpen() { return dlg.open; } };
+}
