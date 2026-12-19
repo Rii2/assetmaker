@@ -10,19 +10,21 @@
 
 /* 左上の 1 行 */
 .rg-info {
-  position: absolute; left: 12px; top: 10px; max-width: calc(100% - 96px);
-  font-size: 12px; line-height: 1.4; color: var(--muted); font-variant-numeric: tabular-nums;
+  position: absolute; left: 12px; top: 10px; max-width: calc(100% - 160px);
+  font-size: 12px; line-height: 1.4; color: var(--text-2); font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
 }
 
 /* 右上の下地の見本（丸 20 px） */
-.rg-bgs { position: absolute; right: 10px; top: 8px; display: flex; gap: 6px; }
+.rg-bgs { position: absolute; right: 10px; top: 8px; display: flex; gap: 12px; }
 .rg-bg {
   box-sizing: border-box; width: 20px; height: 20px; padding: 0; border-radius: 50%;
   border: 1px solid var(--border-strong); cursor: pointer;
   transition: box-shadow .12s, border-color .12s;
 }
 .rg-bg:hover { border-color: var(--muted); }
+/* 押せる範囲は 32 × 32（見た目は 20 px のまま・隣と重ならない間 12 px） */
+.rg-bg::before { content: ""; position: absolute; inset: -7px; }
 .rg-bg[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3.5px var(--accent); }
 .rg-bg:focus-visible { box-shadow: var(--ring); }
 .rg-bg-checker {
@@ -42,8 +44,10 @@
 /* 帯の端の吹き出しは、はみ出さないよう端に合わせる */
 .rg-band > :first-child[data-tip]::after { left: 0; transform: translate(0, 4px); }
 .rg-band > :first-child[data-tip]:hover::after, .rg-band > :first-child[data-tip]:focus-visible::after { transform: none; }
-.rg-fit[data-tip]::after, .rg-pct[data-tip]::after { left: auto; right: 0; transform: translate(0, 4px); }
-.rg-fit[data-tip]:hover::after, .rg-pct[data-tip]:hover::after { transform: none; }
+.rg-bonesbtn[data-tip]::after, .rg-fit[data-tip]::after, .rg-pct[data-tip]::after { left: auto; right: 0; transform: translate(0, 4px); }
+.rg-bonesbtn[data-tip]:hover::after, .rg-bonesbtn[data-tip]:focus-visible::after, .rg-fit[data-tip]:hover::after, .rg-pct[data-tip]:hover::after { transform: none; }
+
+.rg-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* 空のとき */
 .rg-empty {
@@ -52,7 +56,7 @@
   display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;
 }
 .rg-empty-title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
-.rg-empty-text { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rg-empty-text { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .rg-empty-btns { display: flex; gap: 8px; margin-top: 8px; justify-content: center; }
 @media (max-width: 375px) { .rg-empty-btns { flex-direction: column; align-self: stretch; } .rg-empty-btns .btn { width: 100%; } }
 
@@ -83,8 +87,8 @@
 .rg-scrub { flex: 1 1 auto; min-width: 120px; margin: 0; accent-color: var(--accent); }
 .rg-time { flex: none; width: 96px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); text-align: right; white-space: nowrap; }
 .rg-speed {
-  flex: none; box-sizing: border-box; height: 28px; width: 68px; padding: 0 4px; font-size: 12px; border-radius: var(--radius-sm);
-  background: var(--surface); border: 1px solid var(--border-strong);
+  flex: none; box-sizing: border-box; height: 28px; width: 68px; padding: 0 22px 0 8px; font-size: 12px; border-radius: var(--radius-sm);
+  background-color: var(--surface); background-position: right 5px center; background-size: 14px;
 }
 .rg-sep { flex: none; width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
 .rg-zoom { flex: none; display: flex; align-items: center; gap: 2px; }

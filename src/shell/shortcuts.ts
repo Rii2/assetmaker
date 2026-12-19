@@ -65,6 +65,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: 'アニメ', keys: ['B'], label: '骨の表示の入／切' },
   { group: 'アニメ', keys: ['Ctrl+Z'], label: '元に戻す' },
   { group: 'アニメ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
+  { group: 'アニメ', keys: [']'], label: '次の関節を選ぶ（骨を直している間）' },
+  { group: 'アニメ', keys: ['['], label: '前の関節を選ぶ（骨を直している間）' },
   { group: 'アニメ', keys: ['←', '→', '↑', '↓'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）' },
 ];
 

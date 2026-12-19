@@ -163,6 +163,14 @@ export function itemBox(item: DrawItem): Rect {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 
+/** ] = 次・[ = 前の関節（order は骨の親子順で絵のある骨だけ）。最後の次は最初・最初の前は最後。選んでいなければ ] は最初・[ は最後。 */
+export function stepBone(order: readonly string[], cur: string | null, dir: 1 | -1): string | null {
+  if (order.length === 0) return null;
+  const i = cur === null ? -1 : order.indexOf(cur);
+  if (i < 0) return dir === 1 ? order[0] : order[order.length - 1];
+  return order[(i + dir + order.length) % order.length];
+}
+
 /** 矢印キー → 動かす量（画素）。矢印でなければ null。 */
 export function nudgeDelta(key: string, shift: boolean): Vec2 | null {
   const n = shift ? NUDGE_SHIFT : NUDGE;
