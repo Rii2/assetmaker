@@ -1,48 +1,100 @@
 /**
- * 10 アニメの画面どうしの約束（UI-1 の枠と UI-2 の段が、互いのファイルを読まずに組めるようにする）。
+ * 10 アニメの画面どうしの約束（枠・ステージ・4 つの段が、互いのファイルを読まずに組めるようにする）。
  * 正本は docs/assetmaker/p9-contract.md §6。このファイルは主（設計）が持つ。担当は編集しない（直したい所は報告）。
+ *
+ * 持ち主:  panel.ts = PANEL ／ stage.ts = STAGE ／ rig-worker.ts・handler.ts = WORKER
+ *          ui-setup.ts・ui-bones.ts = SECT-A ／ ui-motion.ts・ui-export.ts = SECT-B
+ * 画面どうしは store を通して話す（互いの関数を呼ばない）。キャラクターの出し入れは枠（PANEL）が持ち、段とステージは ctx／actions を呼ぶだけ。
  */
-import type { PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
+import type { BuildOptions, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-/** worker への依頼（id は枠が振る）。 */
-export type RigRequestBody = DistributiveOmit<RigRequest, 'id' | 'target'> extends infer R ? Exclude<R, { type: 'cancel' }> : never;
+/** worker への依頼（id は枠が振る。cancel は RigCall.cancel から）。 */
+export type RigRequestBody = DistributiveOmit<Exclude<RigRequest, { type: 'cancel' }>, 'id'>;
 export interface RigCall<R> {
   /** error の返事は RigError で reject する。中止も RigError('cancelled')。 */
   promise: Promise<R>;
   cancel(): void;
 }
 export type RigProgressFn = (done: number, total: number, label: string) => void;
+export type RigRequestFn = <T extends RigReply['type']>(req: RigRequestBody, onProgress?: RigProgressFn) => RigCall<Extract<RigReply, { type: T }>>;
 
-/** 段（③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。 */
-export interface RigSectionCtx {
-  /** その段の中身を入れる要素（見出しと開け閉めは枠が持つ）。 */
-  root: HTMLElement;
-  store: RigStore;
-  /** 今の向きで使えるプリセット。 */
-  animations(): RigAnimation[];
-  /** worker へ依頼する。T は返事の種類（'character'・'files'・'measure' など）。 */
-  request<T extends RigReply['type']>(req: RigRequestBody, onProgress?: RigProgressFn): RigCall<Extract<RigReply, { type: T }>>;
+/** 取り込みの設定（① の「取り込みの設定」）。枠が覚えて（localStorage）、取り込むときに使う。PSD のときは fillHidden を使わない。 */
+export type RigImportPrefs = BuildOptions;
+
+/** キャラクターの出し入れ（中身は枠が持つ）。どれも: 進みの表示・失敗の 1 行・終わった後に段を移す所まで枠がやる。reject しない。 */
+export interface RigActions {
+  /** ファイルを開く（拡張子で分ける: .psd = 取り込む・.amchar = 開く・ほか = 「PSD・.amchar・PNG を入れられます」）。キャラクターが居れば確かめてから。 */
+  openFile(file: File): Promise<void>;
+  /** 今の素体の人形を入れる（「サンプルで試す」）。キャラクターが居れば確かめてから。 */
+  loadSample(): Promise<void>;
+  /** 08 にパーツが 1 つでもあるか。 */
+  hasParts(): boolean;
+  /** 08 のパーツを取り込む。 */
+  importFromParts(): Promise<void>;
+  /** PNG を 1 枚、スロットのバリエーションとして足す（キャンバスと同じ大きさならその位置のまま・違えば今の絵の中心に合わせる）。1 手として積み、足した絵を選ぶ。 */
+  addImageVariant(slotId: string, file: File): Promise<void>;
   /** ファイルを 1 つ選ばせる（accept は '.psd' のような形）。やめたら null。 */
   pickFile(accept: string): Promise<File | null>;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
+}
+
+/** 段（① 素体・② パーツと骨・③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。 */
+export interface RigSectionCtx extends RigActions {
+  /** その段の中身を入れる要素（見出しと開け閉めは枠が持つ）。 */
+  root: HTMLElement;
+  store: RigStore;
+  /** 今の向きで使えるプリセット（キャラクターが居なければ、選んでいる素体の向き）。 */
+  animations(): RigAnimation[];
+  /** worker へ依頼する。T は返事の種類（'character'・'files'・'measure' など）。 */
+  request: RigRequestFn;
   save(blob: Blob, filename: string): void;
   png: PngCodec;
   /** 処理中の表示（その段の下の進みの帯と「中止」・下の帯の仕事の札）。null で消す。 */
   setBusy(job: { text: string; ratio?: number; cancel?(): void } | null): void;
-  /** 段の右の状態の文（「歩き・スキン 2」など）。 */
+  /** 段の見出しの右の状態の文（「歩き・スキン 2」など）。 */
   setStatus(text: string): void;
+  /** 失敗を、その段の中の 1 行で出す（RigError の code を文に直す。cancelled は toast「中止しました」だけ）。null で消す。 */
+  showError(err: unknown): void;
+  /** 既存の確認の作り（dialog）で尋ねる。 */
+  confirm(message: string, okText?: string, cancelText?: string): Promise<boolean>;
+  prefs(): RigImportPrefs;
+  setPrefs(patch: Partial<RigImportPrefs>): void;
+  /** 直前の取り込みの知らせ（buildCharacter の notes）。無ければ空。store の 'character' の後に読む。 */
+  lastNotes(): string[];
 }
 export interface RigSection { dispose(): void }
+/** 段の入口の形。ui-setup.ts = mountSetup／ui-bones.ts = mountBones／ui-motion.ts = mountMotion／ui-export.ts = mountExport。 */
+export type RigSectionMount = (ctx: RigSectionCtx) => RigSection;
+
+/** ステージ（中央）が枠から受け取る物。 */
+export interface RigStageDeps {
+  /** #rig-stage。表示・非表示は外の枠（shell）が受け持つ。 */
+  root: HTMLElement;
+  store: RigStore;
+  animations(): RigAnimation[];
+  /** 空のときのボタンとドロップで使う。 */
+  actions: RigActions;
+}
+export interface RigStage {
+  readonly canvas: HTMLCanvasElement;
+  /** 10 を見ているか。false の間は requestAnimationFrame もキーの受け付けも止める。 */
+  setActive(on: boolean): void;
+  /** 再生を止めて、時刻 t（秒）の絵を描く。自動の動きは、時刻 0 から同じ種で進めた物（毎回同じ絵になる）。通しの試験用。 */
+  renderAt(t: number): void;
+  /** 今の再生の時刻（秒）。 */
+  time(): number;
+  dispose(): void;
+}
+/** stage.ts の入口の形（createRigStage）。 */
+export type RigStageFactory = (deps: RigStageDeps) => RigStage;
 
 /** `?e2e=1` のとき `window.__am.rig.debug` に出す物（通しの試験用）。 */
 export interface RigDebug {
   store: RigStore;
-  /** ステージの canvas。 */
-  canvas: HTMLCanvasElement;
-  /** 再生を止めて、時刻 t（秒）の絵を描く。自動の動きは、時刻 0 から同じ種で進めた物（毎回同じ絵になる）。 */
-  renderAt(t: number): void;
+  stage: RigStage;
   animations(): RigAnimation[];
-  request: RigSectionCtx['request'];
+  request: RigRequestFn;
+  actions: RigActions;
   png: PngCodec;
 }

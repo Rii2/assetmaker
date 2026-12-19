@@ -287,6 +287,18 @@ SHELL は**仮の画面**（`#rig-stage` と `#rig-panel` に「準備中」と�
 
 画面の作りは `p9-ui-spec.md`。ここは部品の分け方だけ。
 
+> **担当の分け方を更新（統合の途中で決めた）**: UI-1・UI-2 の 2 人ではなく、下の 5 人に分ける。画面どうしの口は **`src/rig/ui-types.ts`**（主が持つ。下の `RigSectionCtx` の書き方より、このファイルが正しい）。
+>
+> | 担当 | 持ち物 |
+> |---|---|
+> | WORKER | `src/rig/handler.ts`・`src/rig/rig-worker.ts`・`tests/rig-ui.test.ts` |
+> | PANEL | `src/rig/panel.ts`（枠・worker とのやりとり・キャラクターの出し入れ = `RigActions`）・`src/rig/rig.css`・`src/shell/shortcuts.ts` の行・`tests/rig-panel.test.ts`・`scripts/e2e-rig.mjs`（§9 の手順 1・2・8・9・11・12） |
+> | STAGE | `src/rig/stage.ts`（+ `stage-*.ts`）・`src/rig/rig-stage.css`・`tests/rig-stage.test.ts`・`scripts/e2e-rig-stage.mjs`（手順 3・4 と拡大・下の帯・空のとき） |
+> | SECT-A | `src/rig/ui-setup.ts`・`src/rig/ui-bones.ts`（+ `ui-setup-*.ts`・`ui-bones-*.ts`）・`src/rig/rig-setup.css`・`tests/rig-ui-a.test.ts`・`scripts/e2e-rig-parts.mjs`（手順 5・6・7・10） |
+> | SECT-B | `src/rig/ui-motion.ts`・`src/rig/ui-export.ts`（+ `ui-motion-*.ts`・`ui-export-*.ts`）・`src/rig/rig-motion.css`・`tests/rig-ui2.test.ts`・`scripts/e2e-rig-motion.mjs` |
+>
+> 土台（`assetmaker/p9`）には、`stage.ts`・`ui-*.ts`・`rig-worker.ts` の**仮の物**が入っている。持ち主だけが本物に差し替える（ほかの人は触らない）。Node の試験で読む純粋な関数は、CSS を import しないファイル（`ui-export-model.ts` のような名前）に分ける。
+
 - **状態は全部 `RigStore`**（IMPORT の `createRigStore`）。画面どうしは store を通して話す（UI-1 と UI-2 は互いの関数を呼ばない）。再生の時刻だけはステージが持つ。
 - **UI-1**: `panel.ts`（4 段の枠・段の開け閉め・元に戻す・worker とのやりとり・`RigPanel`）・`stage.ts`（中央: 絵の再生・骨と関節の表示とドラッグ・拡大と移動・再生の帯）・`rig-worker.ts` と `handler.ts`（`RigRequest` を全部さばく。`createRigHandler(deps)` にして Node で試験する）・`ui-setup.ts`（① 素体）・`ui-bones.ts`（② パーツと骨）。
   `panel.ts` は UI-2 の 2 つを `import('./ui-motion.ts')`・`import('./ui-export.ts')` で入れる。**UI-2 が出す形**:
