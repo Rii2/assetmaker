@@ -6,7 +6,7 @@ import { createShortcuts } from './shortcuts.ts';
 import { fitStatusbar } from './statusbar-fit.ts';
 import { fitFloats } from './float-fit.ts';
 
-export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch';
+export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch' | 'rig';
 
 export interface Shell {
   readonly current: WorkspaceId;
@@ -20,8 +20,8 @@ export interface Shell {
   setJob(ws: WorkspaceId, job: { text: string; ratio?: number } | null): void;
 }
 
-export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch'];
-const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括' };
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
+const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括', rig: 'アニメ' };
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
@@ -56,6 +56,7 @@ export function createShell(): Shell {
   const title = $('ws-title');
   const exportGo = $<HTMLButtonElement>('btn-export-go');
   const batchStage = $('batch-stage');
+  const rigStage = $('rig-stage');
   const leftpane = $('leftpane');
   const rail = $('rail');
   const railBtns = [...rail.querySelectorAll<HTMLButtonElement>('[data-lp]')];
@@ -65,9 +66,11 @@ export function createShell(): Shell {
   let stored: unknown = null;
   try { stored = localStorage.getItem(K_WS); } catch { /* ignore */ }
   // 空のとき保存値が batch でも、再読み込み後は今までどおり import から始める
-  let current: WorkspaceId = isWs(stored) && !(stored === 'batch' && app.dataset.state === 'empty') ? stored : 'import';
+  let current: WorkspaceId = isWs(stored) && !((stored === 'batch' || stored === 'rig') && app.dataset.state === 'empty') ? stored : 'import';
   const listeners = new Set<(id: WorkspaceId, prev: WorkspaceId) => void>();
   const isEmpty = () => app.dataset.state === 'empty';
+  /** 画像を開いていなくても使える画面。 */
+  const standalone = (id: WorkspaceId) => id === 'import' || id === 'batch' || id === 'rig';
   const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
 
   /** タブの列が幅に収まらないか（収まらないときだけ、その場で横スクロールにする）。 */
@@ -84,14 +87,14 @@ export function createShell(): Shell {
 
   function render() {
     const empty = isEmpty();
-    // 画像が無くても使えるのは 01 読み込みと 09 一括だけ（一括は編集中の絵とは別の仕事）
-    const shown: WorkspaceId = empty && current !== 'batch' ? 'import' : current;
+    // 画像が無くても使えるのは 01 読み込み・09 一括・10 アニメだけ（別の仕事の画面）
+    const shown: WorkspaceId = empty && !standalone(current) ? 'import' : current;
     app.dataset.ws = shown;
     title.textContent = NAMES[shown];
     for (const t of tabs) {
       const id = t.dataset.ws as WorkspaceId;
       const on = id === shown;
-      const disabled = empty && id !== 'import' && id !== 'batch';
+      const disabled = empty && !standalone(id);
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
       if (on) keepVisible(t);
@@ -101,11 +104,13 @@ export function createShell(): Shell {
     exportGo.hidden = empty;
     // 09 一括は、中央をビューアの代わりに #batch-stage へ差し替える（ほかへ戻ればビューアは元の拡大率・位置のまま）
     batchStage.hidden = shown !== 'batch';
+    // 10 アニメも同じ
+    rigStage.hidden = shown !== 'rig';
   }
 
   function set(id: WorkspaceId) {
     if (!isWs(id)) return;
-    if (isEmpty() && id !== 'import' && id !== 'batch') return;
+    if (isEmpty() && !standalone(id)) return;
     if (id === current) { render(); return; }
     const prev = current;
     current = id;
@@ -131,17 +136,17 @@ export function createShell(): Shell {
   });
   exportGo.addEventListener('click', () => set('export'));
 
-  // Alt+1〜9
+  // Alt+1〜9・Alt+0
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const m = /^Digit([1-9])$/.exec(e.code);
+    const m = /^Digit([0-9])$/.exec(e.code);
     if (!m || document.querySelector('dialog[open]')) return;
     e.preventDefault();
-    set(WORKSPACE_IDS[Number(m[1]) - 1]);
+    set(WORKSPACE_IDS[(Number(m[1]) + 9) % 10]); // Alt+1〜9 = 01〜09・Alt+0 = 10
   });
 
   new MutationObserver(render).observe(app, { attributes: true, attributeFilter: ['data-state'] });
-  new ResizeObserver(() => keepVisible(tabOf(isEmpty() && current !== 'batch' ? 'import' : current))).observe(tablist);
+  new ResizeObserver(() => keepVisible(tabOf(isEmpty() && !standalone(current) ? 'import' : current))).observe(tablist);
 
   // ---- 左の帯と左欄 -----------------------------------------------------------------------
   const savedLeft = readJson<{ open?: boolean; sec?: string }>(K_LEFT, {});

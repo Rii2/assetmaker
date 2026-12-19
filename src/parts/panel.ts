@@ -6,6 +6,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { createBrush } from '../cutout/brush.ts';
 import { makeHelp } from '../help.ts';
 import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
+import type { RigSource, RigSourceLayer } from '../rig/types.ts';
 import type { StageApi } from '../shell/stage.ts';
 import { zipStore } from '../util/zip.ts';
 import type { Viewer, ViewerTool } from '../viewer.ts';
@@ -33,10 +34,14 @@ export interface PartsHost {
   setBadge(text: string | null): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 「10 アニメで動かす」（main.ts が 10 へ移って取り込ませる）。無ければボタンは出さない。 */
+  sendToRig?(): void;
 }
 export interface PartsPanel {
   setActive(on: boolean): void;
   hasParts(): boolean;
+  /** 10 アニメへ渡す元（書き出しと同じ切り方: 重なりは手前が勝つ・非表示のパーツも hidden: true で含む）。パーツが無ければ null。 */
+  getRigSource(): Promise<RigSource | null>;
   dispose(): void;
 }
 
@@ -165,6 +170,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       <div class="rs-dock pt-dock" data-r="dock">
         <button type="button" class="btn btn-primary btn-block rs-go" data-act="export" disabled>書き出す…</button>
         <div class="pt-dock-sub"><button type="button" class="btn btn-ghost btn-sm" data-act="to-layers" disabled>レイヤーとして開く</button></div>
+        ${host.sendToRig ? '<div class="pt-dock-sub"><button type="button" class="btn btn-secondary btn-sm btn-block" data-act="to-rig" data-tip="パーツに骨を入れて動かします" disabled>10 アニメで動かす</button></div>' : ''}
       </div>
     </div>`;
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => ptRoot.querySelector<T>(`[data-r="${k}"]`)!;
@@ -397,6 +403,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     const filled = !!snap && snap.parts.some((p) => !isEmptyPart(p));
     act('export').disabled = !filled;
     act('to-layers').disabled = !filled;
+    if (host.sendToRig) act('to-rig').disabled = !filled;
     host.setBadge(n > 0 ? '●' : null);
     refreshExportDialog();
   }
@@ -542,6 +549,28 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       const blob = await encodePng({ data: new Uint8ClampedArray(r.image.data), width: r.image.width, height: r.image.height });
       host.save(blob, partPngName(cur.name, p.name));
     } catch (e) { fail(e); }
+  }
+
+  /** 10 アニメへ渡す元。パーツごとに「書き出しと同じ切り方」（余白を切り詰める・重なりは手前が勝つ）で切る。 */
+  async function getRigSource(): Promise<RigSource | null> {
+    if (!cur || !snap) return null;
+    const infos = snap.parts.filter((p) => !isEmptyPart(p));
+    if (infos.length === 0) return null;
+    const my = epoch;
+    try {
+      const layers: RigSourceLayer[] = [];
+      for (const p of infos) {
+        const rep = await track(call({ type: 'cut', partId: p.id, trim: true, exclusive: true }));
+        if (my !== epoch || !cur) return null;
+        if (rep.type !== 'cut' || rep.image.width <= 0 || rep.image.height <= 0) continue;
+        layers.push({
+          name: p.name, path: [], x: rep.x, y: rep.y, hidden: !p.visible, kind: p.kind,
+          image: { data: new Uint8ClampedArray(rep.image.data), width: rep.image.width, height: rep.image.height },
+        });
+      }
+      if (layers.length === 0) return null;
+      return { name: stem(cur.name), width: cur.width, height: cur.height, layers, scale: 1, skipped: 0 };
+    } catch (e) { fail(e); return null; }
   }
 
   // ---- 一覧のイベント -------------------------------------------------------------------------
@@ -1344,6 +1373,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         case 'ai-narrow': stepSize(-1); break;
         case 'ai-wide': stepSize(1); break;
         case 'export': openExport(); break;
+        case 'to-rig': host.sendToRig?.(); break;
         case 'to-layers': confirmDlg.showModal(); (confirmDlg.querySelector('[data-r="c-yes"]') as HTMLElement).focus(); break;
         default: break;
       }
@@ -1450,6 +1480,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       }
     },
     hasParts: () => (snap?.parts.length ?? 0) > 0,
+    getRigSource,
     dispose() {
       disposed = true;
       active = false;

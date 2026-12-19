@@ -4,7 +4,7 @@
 //
 // 手順: a 最初の画面（文言・一括への入口・折り返しを行ごとの文字列で検査・1440/1000/375）/ b 履歴の 2 行目と「この段を PNG で保存」（保存した PNG の大きさが段と合う）/
 //       c 12,000×12,000 の PNG を開く（落ちない・30 秒以内に縮めて開く／断る）/ d 下の帯の仕事の札（出入り・2 つまで・ほか N・押すと移る・375）/
-//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）
+//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）/ h 10 アニメの枠（タブ 10 個・Alt+0・4 つの幅・中央の差し替え・画像なし）
 // URL には ?e2e=1 を自動で足す（window.__am.shell を使う）。--ai-off は AI サーバに繋がないことを明示するだけ（この通しは AI を使わない）。
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -616,6 +616,129 @@ async function main() {
     await sleep(200);
     check('Esc 1 回で一覧が閉じ、focus は「プリセット」のボタンへ', await ev(`document.activeElement === document.getElementById('btn-presets')`), await ev(`document.activeElement?.id || document.activeElement?.tagName`));
     check('もう 1 回 Esc を押しても何も起きない（一覧は開いたまま残らない）', !(await ev(`document.getElementById('shortcuts-dialog').open`)));
+  });
+
+  // ---- h: 10 アニメの枠（契約 p9 §5.1） ----
+  await step('h', '10 アニメの枠: タブ 10 個・Alt+0・幅 1440/1280/1145/1000 で欠けない・375 で横スクロールしない・中央の差し替えと拡大率・画像なしで開く', async () => {
+    const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
+    const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
+    const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
+    await open({});
+    // 画像なし
+    const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
+    check('タブが 10 個・10 番目は rig（番号 10・名前「アニメ」）', tabs.split(' ').length === 10 && tabs.endsWith('rig:10:アニメ'), tabs);
+    check('10 番目のタブの data-tip は「アニメ (Alt+0)」・区切りは 07 と 08 の間の 1 つだけ', (await ev(`document.getElementById('tab-rig').dataset.tip`)) === 'アニメ (Alt+0)' && (await count('#ws-tabs .ws-sep')) === 1);
+    const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
+    check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメだけ', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on', dis);
+    await altKey('Digit0');
+    await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, '空で Alt+0');
+    await waitFor(`!!window.__am.rig`, 8000, '10 の読み込み');
+    const eb = await ev(`(() => { const vis = (e) => getComputedStyle(e).display !== 'none'; const st = document.getElementById('rig-stage'), ws = document.getElementById('workspace'), ins = document.querySelector('.inspector'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(), i = ins.getBoundingClientRect(); return { stage: !st.hidden && vis(st) && r.width > 300 && r.height > 300, full: Math.abs(r.width - w.width) < 1, hero: vis(document.getElementById('hero')), batch: !document.getElementById('batch-stage').hidden, panel: vis(document.getElementById('rig-panel')), title: document.getElementById('ws-title').textContent, side: i.left >= w.right - 1, pageSw: document.documentElement.scrollWidth <= innerWidth, soon: st.textContent.includes('準備中') && document.getElementById('rig-panel').textContent.includes('準備中') }; })()`);
+    check('画像なしで 10 が開く: #rig-stage が中央を占め・右の欄に #rig-panel・導入画面と一括の中央は出ない・見出し「アニメ」・横にはみ出さない', eb.stage && eb.full && !eb.hero && !eb.batch && eb.panel && eb.title === 'アニメ' && eb.side && eb.pageSw && eb.soon, JSON.stringify(eb));
+    const api = await ev(`(() => { const r = window.__am.rig; return { busy: r.isBusy(), dbg: r.debug, fns: ['setActive', 'importFromParts'].every((k) => typeof r[k] === 'function') }; })()`);
+    check('window.__am.rig: isBusy() = false・debug = null・setActive・importFromParts がある', api.busy === false && api.dbg === null && api.fns, JSON.stringify(api));
+    await shot('h-rig-empty');
+    // 10 を見ている間はベクター化を走らせない（画像なしで入っても何も走らない）・ドロップは 01 の絵として開かれない（10 の中の画面が受ける）
+    const dropRig = await ev(`(async () => { const st = document.getElementById('rig-stage'); const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([1, 2, 3])], 'dropped-in-rig.png', { type: 'image/png' })); st.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 400)); return { state: document.getElementById('app').dataset.state, toast: document.getElementById('toast')?.textContent ?? '' }; })()`);
+    check('#rig-stage の上へのドロップは既存の処理が横取りしない（絵は開かれない）', dropRig.state === 'empty' && !/dropped-in-rig/.test(dropRig.toast), JSON.stringify(dropRig));
+    await click('#tab-import');
+    await waitFor(`document.getElementById('app').dataset.ws === 'import'`, 5000, '01 へ戻る');
+    check('10 から 01 読み込みへ戻ると導入画面に戻る・rig-stage は隠れる', await ev(`getComputedStyle(document.getElementById('hero')).display !== 'none' && document.getElementById('rig-stage').hidden`));
+    // 画像あり（名前 30 文字）
+    const longName = 'x'.repeat(26) + '.png';
+    await sharp({ create: { width: 640, height: 640, channels: 3, background: { r: 90, g: 140, b: 200 } } }).png().toFile(join(FIX, longName));
+    await setFile('#file-input', join(FIX, longName));
+    await waitFor(`document.getElementById('file-name').textContent === ${JSON.stringify(longName)}`, 20000, '30 文字の名前の画像');
+    await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了').catch(() => {});
+    await sleep(600);
+    for (let i = 0; i < 10; i++) {
+      await altKey(`Digit${(i + 1) % 10}`);
+      await waitFor(`document.getElementById('app').dataset.ws === '${WS10[i]}'`, 5000, `Alt+${(i + 1) % 10} → ${WS10[i]}`);
+    }
+    check('Alt+1〜9・Alt+0 で 10 個のワークスペースへ順に移れる（Alt+0 = アニメ）', (await wsNow()) === 'rig');
+    // 4 つの幅でタブが欠けない（実測の数を出す）
+    const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect(); const next = document.querySelector('.topbar-actions').getBoundingClientRect(); const bs = [...tl.querySelectorAll('button')]; const last = bs[bs.length - 1];
+      return { sw: tl.scrollWidth, cw: tl.clientWidth, over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null, pageSw: document.documentElement.scrollWidth, iw: innerWidth, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top, cut: bs.map((b) => b.querySelector('.ws-name')).filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: bs.filter((b) => b.getBoundingClientRect().height > 40).length, num: getComputedStyle(document.querySelector('.ws-num')).display !== 'none', pad: parseFloat(getComputedStyle(bs[0]).paddingLeft) }; })()`);
+    for (const w of [1440, 1280, 1145, 1000]) {
+      await setSize(w, 800);
+      await sleep(500);
+      for (const id of WS10) {
+        await gotoWs(id);
+        const b = await tabBox();
+        if (id === 'rig' || id === 'import') {
+          check(`@${w}px ${id}: #ws-tabs の scrollWidth(${b.sw}) <= clientWidth(${b.cw})・選んだタブが見える・ページは横スクロールしない`, b.sw <= b.cw && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
+        } else {
+          check(`@${w}px ${id}: タブが欠けない`, b.sw <= b.cw && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
+        }
+      }
+      const b = await tabBox();
+      check(`@${w}px タブの名前が切れず・折り返さず・次の欄と重ならない`, b.cut === 0 && b.tall === 0 && !b.overlapNext, JSON.stringify(b));
+      // タブの列は縮まない（flex: none）ので scrollWidth = clientWidth になる。本当に収まっているかは、帯（.topbar）が溢れず・札が帯の中・帯が 1 行（高さ 48px）で見る
+      const o = await ev(`(() => { const q = (s) => document.querySelector(s); const vis = (e) => e && getComputedStyle(e).display !== 'none'; const tb = q('.topbar'), act = q('.topbar-actions').getBoundingClientRect(), chip = q('#file-chip').getBoundingClientRect(), tl = q('#ws-tabs').getBoundingClientRect();
+        return { tbSw: tb.scrollWidth, tbCw: tb.clientWidth, h: Math.round(tb.getBoundingClientRect().height), chipIn: chip.right <= act.right + 1 && chip.left >= tl.right - 1, actIn: act.right <= tb.getBoundingClientRect().right + 1, meta: vis(q('#file-meta')), name: vis(q('#file-name')), chipW: Math.round(chip.width), tabsR: Math.round(tl.right), actL: Math.round(act.left) }; })()`);
+      check(`@${w}px 上の帯: .topbar の scrollWidth(${o.tbSw}) <= clientWidth(${o.tbCw})・札は帯の中でタブの右・帯は 1 行（高さ 48px）`, o.tbSw <= o.tbCw && o.chipIn && o.actIn && o.h === 48, JSON.stringify(o));
+      console.log(`      @${w}px: scrollWidth=${b.sw} clientWidth=${b.cw} 番号=${b.num ? '出' : '隠'} 余白=${b.pad}px 札の大きさの行=${o.meta ? '出' : '隠'} 札の名前=${o.name ? '出' : '隠'} 札の幅=${o.chipW}px`);
+      await shot(`h-tabs-${w}`);
+    }
+    // しきい値の境目（1439/1440・1279/1280・1100/1099・960・900・860・761）でも帯が溢れない・重ならない（タブは 10 個・ファイルは名前 30 文字を開いたまま）
+    {
+      const edge = [];
+      await gotoWs('vector');
+      for (const w of [1441, 1439, 1281, 1279, 1146, 1101, 1099, 961, 959, 901, 899, 861, 859, 800, 770, 762, 761]) {
+        await setSize(w, 800);
+        await sleep(350);
+        const q = await ev(`(() => { const tb = document.querySelector('.topbar'), tl = document.getElementById('ws-tabs'), act = document.querySelector('.topbar-actions').getBoundingClientRect(), bs = [...tl.querySelectorAll('button')], last = bs[bs.length - 1]; const chip = document.getElementById('file-chip'); const cr = chip.getBoundingClientRect(); return { fit: tb.scrollWidth <= tb.clientWidth && document.documentElement.scrollWidth <= innerWidth, tabsOk: last.offsetLeft + last.offsetWidth <= tl.clientWidth + 1, noOverlap: act.left >= tl.getBoundingClientRect().right - 1, chipIn: getComputedStyle(chip).display === 'none' || (cr.right <= act.right + 1 && cr.left >= tl.getBoundingClientRect().right - 1), h: Math.round(tb.getBoundingClientRect().height) }; })()`);
+        if (!(q.fit && q.tabsOk && q.noOverlap && q.chipIn && q.h === 48)) edge.push(`${w}: ${JSON.stringify(q)}`);
+      }
+      check('しきい値の境目 17 幅（1441〜761px）で、帯が溢れず・タブが欠けず・札と重ならず・1 行（48px）', edge.length === 0, edge.join(' / '));
+    }
+    // 375 / 760: ページは横スクロールしない・タブの列だけ横スクロール・選んだタブが見える
+    for (const w of [760, 375]) {
+      await setSize(w, 800);
+      await sleep(500);
+      for (const id of ['rig', 'batch', 'import']) {
+        await gotoWs(id);
+        const b = await tabBox();
+        check(`@${w}px ${id}: ページは横スクロールしない・選んだタブが見える位置`, b.pageSw <= b.iw && b.selIn === true, JSON.stringify(b));
+      }
+      const b = await tabBox();
+      check(`@${w}px タブの列だけが横スクロールになる`, b.over ? b.scrolls : true, JSON.stringify(b));
+      if (w === 375) await shot('h-rig-375');
+    }
+    // 10 で中央が差し替わり、戻るとビューアの拡大率・位置が保たれる
+    await setSize(1280, 800);
+    await sleep(400);
+    await gotoWs('vector');
+    await sleep(500);
+    await ev(`document.getElementById('zoom-in')?.click(); document.getElementById('zoom-in')?.click(); true`);
+    await sleep(300);
+    const v0 = await ev(`({ z: document.getElementById('zoom-label').textContent, a: window.__am.viewer.imageToClient(0, 0), s: window.__am.viewer.scale })`);
+    await altKey('Digit0');
+    await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, 'Alt+0');
+    await sleep(300);
+    const mid = await ev(`(() => { const st = document.getElementById('rig-stage'), ws = document.getElementById('workspace'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(); const vis = (e) => getComputedStyle(e).display !== 'none'; return { shown: !st.hidden && vis(st), full: Math.abs(r.width - w.width) < 1 && Math.abs(r.height - w.height) < 1, viewport: vis(document.getElementById('viewport')), stats: document.getElementById('stats').textContent.replace(/\s+/g, ' ') }; })()`);
+    check('10: #rig-stage が中央を占め、ビューアは隠れる・状態欄は作業画像の大きさ', mid.shown && mid.full && !mid.viewport && /作業画像\s*640×640/.test(mid.stats), JSON.stringify(mid));
+    await shot('h-rig-with-image');
+    // 10 を見ている間はベクター化を走らせない: ここで別のファイルを開いても依頼は増えず、ベクターへ移ると走る（ファイルを開く操作は今までどおり 01 の絵として開く）
+    const v1 = await (async () => {
+      await altKey('Digit4');
+      await waitFor(`document.getElementById('app').dataset.ws === 'vector'`, 5000, 'Alt+4');
+      await sleep(500);
+      return ev(`({ z: document.getElementById('zoom-label').textContent, a: window.__am.viewer.imageToClient(0, 0), s: window.__am.viewer.scale })`);
+    })();
+    check('10 から戻ると、ビューアの拡大率・位置が元のまま', v1.z === v0.z && Math.abs(v1.s - v0.s) < 1e-9 && Math.abs(v1.a.x - v0.a.x) < 0.6 && Math.abs(v1.a.y - v0.a.y) < 0.6, JSON.stringify({ v0, v1 }));
+    await altKey('Digit0');
+    await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, 'Alt+0');
+    const second = 'second-in-rig.png';
+    await sharp({ create: { width: 320, height: 320, channels: 3, background: { r: 200, g: 120, b: 60 } } }).png().toFile(join(FIX, second));
+    const vz0 = await ev(`window.__vz`);
+    await setFile('#file-input', join(FIX, second));
+    await waitFor(`document.getElementById('file-name').textContent === ${JSON.stringify(second)}`, 20000, '10 の中でファイルを開く');
+    await sleep(1500);
+    check('10 を見ている間はベクター化の依頼が増えない・開いたファイルは 01 の絵になる（状態欄は 320×320）・10 のまま', (await ev(`window.__vz`)) === vz0 && (await wsNow()) === 'rig' && /320×320/.test(await ev(`document.getElementById('stats').textContent`)), String(await ev(`window.__vz`)) + '/' + vz0);
+    await altKey('Digit4');
+    await waitFor(`window.__vz > ${vz0}`, 30000, 'ベクターへ移ると走る');
+    check('ベクターへ移るとベクター化が走る', true);
   });
 
   console.log('\n==== 結果 ====');

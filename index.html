@@ -74,6 +74,7 @@
         <span class="ws-sep" aria-hidden="true"></span>
         <button role="tab" id="tab-parts" data-ws="parts" aria-selected="false" tabindex="-1" data-tip="パーツ (Alt+8)"><span class="ws-num">08</span><span class="ws-name">パーツ</span><i class="ws-dot" hidden></i></button>
         <button role="tab" id="tab-batch" data-ws="batch" aria-selected="false" tabindex="-1" data-tip="一括 (Alt+9)"><span class="ws-num">09</span><span class="ws-name">一括</span><i class="ws-dot" hidden></i></button>
+        <button role="tab" id="tab-rig" data-ws="rig" aria-selected="false" tabindex="-1" data-tip="アニメ (Alt+0)"><span class="ws-num">10</span><span class="ws-name">アニメ</span><i class="ws-dot" hidden></i></button>
       </nav>
       <div class="topbar-actions">
         <div class="file-chip" id="file-chip" hidden>
@@ -169,6 +170,8 @@
 
         <!-- 09 一括の中央（batch を見ている間だけ、ビューアの代わりに出る。中身は src/batch/panel.ts） -->
         <section class="batch-stage" id="batch-stage" aria-label="一括処理の画像の一覧" hidden></section>
+        <!-- 10 アニメの中央（rig を見ている間だけ、ビューアの代わりに出る。中身は src/rig/panel.ts） -->
+        <section class="rig-stage" id="rig-stage" aria-label="アニメの作業場" hidden></section>
 
         <div class="float float-top">
           <div class="seg seg-float" role="radiogroup" aria-label="表示" id="view-mode">
@@ -406,6 +409,9 @@
 
           <section class="ws-panel" data-ws-panel="batch" role="tabpanel" aria-labelledby="tab-batch">
             <div id="batch-panel"></div>
+          </section>
+          <section class="ws-panel" data-ws-panel="rig" role="tabpanel" aria-labelledby="tab-rig">
+            <div id="rig-panel"></div>
           </section>
         </div>
       </aside>
