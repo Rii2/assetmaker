@@ -1,19 +1,14 @@
 // ① 素体の、DOM を使わない部分（Node で試験できる）。
 import type { RigCharacter, RigTemplate } from './types.ts';
 
-/** 組み込みの素体の札の名前（仕様 §4）。 */
-export const BUILTIN_CARD_NAME: Readonly<Record<string, string>> = {
-  'front-standard': '正面の標準',
-  'front-sd': '正面の SD',
-  'side-standard': '横向き',
-};
 export const USER_ROWS_VISIBLE = 3;
 export const USER_ROW_H = 32;
 export const CARD_H = 76;
 export const LOCK_TEXT = '素体を変えるには、キャラクターを閉じます';
 
+/** 札・行の名前は template.name（組み込みの呼び名は templates.ts が持つ）。 */
 export function cardName(t: RigTemplate): string {
-  return BUILTIN_CARD_NAME[t.id] ?? t.name;
+  return t.name;
 }
 export const builtinTemplates = (all: readonly RigTemplate[]): RigTemplate[] => all.filter((t) => t.builtin);
 export const userTemplates = (all: readonly RigTemplate[]): RigTemplate[] => all.filter((t) => !t.builtin);
