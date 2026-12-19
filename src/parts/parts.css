@@ -85,6 +85,14 @@
 .pt-set .field + .field { margin-top: 0; }
 .pt-block .label { margin-bottom: 6px; }
 .pt-ai-line { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pt-ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 28px; }
+.pt-ai-row .pt-ai-line { flex: 1 1 auto; min-width: 0; }
+.pt-ai-size { display: inline-flex; gap: 4px; flex: none; }
+.pt-ai-size[hidden] { display: none; }
+.pt-ai-size .btn { flex: none; height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+/* 吹き出しは右端に合わせる（中央に出すと設定欄の右へはみ出して横スクロールになる） */
+.pt-ai-size [data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); }
+.pt-ai-size [data-tip]:hover::after, .pt-ai-size [data-tip]:focus-visible::after { transform: none; }
 .pt-ai-btns { display: flex; gap: 6px; }
 .pt-ai-btns .btn { flex: 1; min-width: 0; white-space: nowrap; }
 .pt-root .seg button:disabled { cursor: not-allowed; }

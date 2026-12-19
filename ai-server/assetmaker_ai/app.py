@@ -237,7 +237,10 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
         pts, box = parse_prompt(body, entry.width, entry.height)
         if not pts and box is None:
             raise bad_params("点か箱が必要です")
-        data, info = await run_in_threadpool(segment.predict, sid, pts, box, True)
+        choice = body.get("choice")
+        if choice is not None and (isinstance(choice, bool) or not isinstance(choice, int)):
+            raise ApiError(422, "bad_params", "choice は整数か null です")
+        data, info = await run_in_threadpool(segment.predict, sid, pts, box, True, choice)
         return Response(data, media_type="image/png",
                         headers={"Cache-Control": "no-store", "X-Assetmaker-Info": json.dumps(info)})
 

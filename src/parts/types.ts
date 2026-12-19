@@ -106,6 +106,8 @@ export interface SegmentPrompt {
   points: { x: number; y: number; positive: boolean }[];
   /** 箱で指す（左上と右下）。 */
   box?: { x0: number; y0: number; x1: number; y1: number };
+  /** 候補の番号（0 = 一番狭い）。省く・null = 自信が最大の候補（サーバが選ぶ）。 */
+  choice?: number | null;
 }
 export interface SegmentInfo {
   engine: string;
@@ -113,6 +115,10 @@ export interface SegmentInfo {
   ms: number;
   /** モデルが返す自信 0..1（無ければ null）。 */
   score: number | null;
+  /** 選べる候補の数（面積の小さい順に 0..choices-1）。古いサーバは 1。 */
+  choices: number;
+  /** 選ばれた番号。 */
+  choice: number;
 }
 /** AI の 1 枚ぶんの準備（画像の特徴をサーバが覚えている間だけ有効）。 */
 export interface SegmentSession {

@@ -269,22 +269,30 @@ export async function openSession(png: Blob, o: AiOpts): Promise<SegmentSession>
   }
 }
 
+/** サーバの choices・choice を整える。無い・壊れていれば「選べるのは 1 つ」。 */
+function choiceOf(choices: unknown, choice: unknown): { choices: number; choice: number } {
+  const n = typeof choices === 'number' && Number.isInteger(choices) && choices >= 1 && choices <= 16 ? choices : 1;
+  const c = typeof choice === 'number' && Number.isInteger(choice) && choice >= 0 && choice < n ? choice : 0;
+  return { choices: n, choice: c };
+}
+
 /** クリック・箱で指した所のマスク（8bit グレーの PNG・255 = 選んだ所）を返す。速いので列は待たない。 */
 export async function predict(session: SegmentSession, prompt: SegmentPrompt, o: AiOpts): Promise<{ mask: Blob; info: SegmentInfo }> {
   try {
     const c = new Conn(o);
-    const body = {
+    const body: Record<string, unknown> & { points: unknown[]; box: unknown } = {
       session: session.id,
       points: prompt.points.map((p) => [Math.round(p.x), Math.round(p.y), p.positive ? 1 : 0]),
       box: prompt.box ? [Math.round(prompt.box.x0), Math.round(prompt.box.y0), Math.round(prompt.box.x1), Math.round(prompt.box.y1)] : null,
     };
+    if (typeof prompt.choice === 'number') body.choice = Math.max(0, Math.round(prompt.choice));     // 省けば null（サーバが自信の最大を選ぶ）
     if (body.points.length === 0 && !body.box) throw new PartsError('engine_failed', '点か箱を指してください');
     const res = await c.request(async () => {
       const r = await c.call('/api/segment/predict', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, o.signal, 60_000);
       if (!r.ok) throw errorFrom(r.status, await readJson(r, o.signal));
       return r;
     }, transient);
-    const info = parseInfo<{ engine: string; device: string; ms: number; score: number }>(res.headers.get('x-assetmaker-info'));
+    const info = parseInfo<{ engine: string; device: string; ms: number; score: number; choices: number; choice: number }>(res.headers.get('x-assetmaker-info'));
     const mask = await blobOf(res, o.signal);
     return {
       mask,
@@ -293,6 +301,7 @@ export async function predict(session: SegmentSession, prompt: SegmentPrompt, o:
         device: info.device === 'gpu' ? 'gpu' : 'cpu',
         ms: typeof info.ms === 'number' && Number.isFinite(info.ms) ? info.ms : 0,
         score: typeof info.score === 'number' && Number.isFinite(info.score) ? info.score : null,
+        ...choiceOf(info.choices, info.choice),
       },
     };
   } catch (e) {
