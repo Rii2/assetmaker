@@ -315,7 +315,7 @@ export interface SolvedPose {
 
 // ---- 書き出し --------------------------------------------------------------------------------
 
-export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'package' | 'psd' | 'template-psd';
+export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'godot' | 'package' | 'psd' | 'template-psd';
 export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
 export interface RigExportJob {
   kind: RigExportKind;

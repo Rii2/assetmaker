@@ -17,6 +17,7 @@ import { itemsBounds as realBounds, renderFrame as realRender } from '../src/rig
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
+import { frameCount } from '../src/rig/anim.ts';
 
 let passes = 0;
 let failures = 0;
@@ -513,6 +514,67 @@ const C = mkChar();
   const md = measureExport(job({ animIds: ['walk', 'walk'] }), c0, TEMPLATE, ANIMS, eng);
   check('見積もりも重複を除く', md.frames === measureExport(job({ animIds: ['walk'] }), c0, TEMPLATE, ANIMS, eng).frames);
 }
+
+// ---- Godot 4（.tres・.tscn）----
+{
+  const real: ExportEngine = { bake: bakeFrames, solve: realSolve, itemsBounds: realBounds, render: realRender, applySkin: (c) => c };
+  const tp = BUILTIN_TEMPLATES[0];
+  const ch = buildMannequin(tp);
+  const anims = animationsFor('front');
+  const dec2 = new TextDecoder();
+  const pngDim = (b: Uint8Array): [number, number] => { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); return [v.getUint32(16), v.getUint32(20)]; };
+  const count = (text: string, re: RegExp): number => (text.match(re) ?? []).length;
+  const base: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'godot', animIds: ['idle', 'walk'], fps: 12, scale: 0.5, padding: 2 };
+  const m = measureExport(base, ch, tp, anims, real);
+  const files = await runExport(base, ch, tp, anims, real, png);
+  const byName = new Map(files.map((f) => [f.name, f]));
+  const tresF = files.find((f) => f.name.endsWith('.tres'))!; const tscnF = files.find((f) => f.name.endsWith('.tscn'))!;
+  const tres = dec2.decode(tresF.data); const tscn = dec2.decode(tscnF.data);
+  const sheetsOut = files.filter((f) => f.name.endsWith('.png'));
+  const total = frameCount(anims.find((a) => a.id === 'idle')!, 12) + frameCount(anims.find((a) => a.id === 'walk')!, 12);
+  check('godot: ファイルは シート PNG + .tres + .tscn（同じ名前の基）・見積もりと一致', files.length === 3 && sheetsOut.length === 1 && tresF.name === '人形.tres' && tscnF.name === '人形.tscn' && files.length === m.files && m.sheets[0].name === sheetsOut[0].name
+    && pngDim(sheetsOut[0].data).join() === [m.sheets[0].w, m.sheets[0].h].join() && !m.tooBig);
+  check('godot: .tres のヘッダ・ext_resource（シートの枚数・相対パス）・sub_resource（コマの総数）', tres.startsWith('[gd_resource type="SpriteFrames" load_steps=') && tres.split('\n')[0].endsWith('format=3]')
+    && count(tres, /\[ext_resource type="Texture2D" path="人形\.png"/g) === 1 && !/res:\/\//.test(tres) && count(tres, /\[sub_resource type="AtlasTexture"/g) === total && total === m.frames, `${total} コマ`);
+  const regs = [...tres.matchAll(/region = Rect2\((\d+), (\d+), (\d+), (\d+)\)/g)].map((r) => r.slice(1).map(Number));
+  const [sw, sh] = pngDim(sheetsOut[0].data);
+  check('godot: region はすべてシートの中・大きさはコマの大きさ・重ならない', regs.length === total && regs.every(([x, y, w, h]) => w === m.cellW && h === m.cellH && x >= 0 && y >= 0 && x + w <= sw && y + h <= sh)
+    && new Set(regs.map((r) => r[0] + ',' + r[1])).size === total);
+  check('godot: animations は動きごとに name（&"id"）・speed（fps）・loop・frames（duration 1.0）', count(tres, /"name": &"idle"/g) === 1 && count(tres, /"name": &"walk"/g) === 1 && count(tres, /"speed": 12\.0/g) === 2 && count(tres, /"loop": true/g) === 2
+    && count(tres, /"duration": 1\.0/g) === total && count(tres, /SubResource\("AtlasTexture_\d+"\)/g) === total);
+  const once = await runExport({ ...base, animIds: ['hit'], fps: 15 }, ch, tp, anims, real, png);
+  const ot = dec2.decode(once.find((f) => f.name.endsWith('.tres'))!.data);
+  check('godot: 繰り返さない動きは loop false・fps が speed', /"loop": false/.test(ot) && /"speed": 15\.0/.test(ot) && /"name": &"hit"/.test(ot));
+  const sh1 = await runExport({ ...base, kind: 'sheet' }, ch, tp, anims, real, png);
+  const sj = JSON.parse(dec2.decode(sh1.find((f) => f.name.endsWith('.json'))!.data));
+  const ox = m.cellW / 2 - sj.meta.assetmaker.origin.x; const oy = m.cellH / 2 - sj.meta.assetmaker.origin.y;
+  const mo = tscn.match(/offset = Vector2\(([-\d.]+), ([-\d.]+)\)/);
+  check('godot: .tscn は AnimatedSprite2D・sprite_frames は .tres・centered・offset = セル中心 − 原点（足もと）・最初の動きが animation と autoplay', tscn.includes('type="AnimatedSprite2D"') && tscn.includes('path="人形.tres"') && tscn.includes('centered = true')
+    && !!mo && near2(Number(mo[1]), ox) && near2(Number(mo[2]), oy) && tscn.includes('animation = &"idle"') && tscn.includes('autoplay = "idle"'), mo ? mo[0] : '');
+  // 複数枚
+  const small: RigExportJob = { ...base, maxSheet: 900 };
+  const ms = measureExport(small, ch, tp, anims, real);
+  const fs2 = await runExport(small, ch, tp, anims, real, png);
+  const png2 = fs2.filter((f) => f.name.endsWith('.png'));
+  const t2 = dec2.decode(fs2.find((f) => f.name.endsWith('.tres'))!.data);
+  const dims2 = png2.map((f) => pngDim(f.data));
+  const regs2 = [...t2.matchAll(/atlas = ExtResource\("(\d+)_sheet"\)\nregion = Rect2\((\d+), (\d+), (\d+), (\d+)\)/g)].map((r) => r.slice(1).map(Number));
+  check('godot: 大きすぎれば複数枚（ext_resource = シートの枚数・region は自分のシートの中）・見積もりと一致', png2.length > 1 && count(t2, /\[ext_resource type="Texture2D"/g) === png2.length && ms.sheets.length === png2.length && ms.files === fs2.length
+    && ms.sheets.every((s, i) => s.name === png2[i].name && s.w === dims2[i][0] && s.h === dims2[i][1]) && regs2.length === total && regs2.every(([id, x, y, w, h]) => x + w <= dims2[id - 1][0] && y + h <= dims2[id - 1][1]) && png2.every((f) => pngDim(f.data)[0] <= 900 && pngDim(f.data)[1] <= 900), `${png2.length} 枚: ${png2.map((f) => f.name).join(', ')}`);
+  // スキン 2 つ
+  const sk = await runExport({ ...base, skinIds: ['skin1', 'skin2'] }, ch, tp, anims, { ...real, applySkin: (c) => c }, png);
+  const names = sk.map((f) => f.name).sort();
+  check('godot: スキンごとに 1 組（シート・.tres・.tscn）・名前は <基>_<スキン>', names.join() === ['人形_基本.png', '人形_基本.tres', '人形_基本.tscn', '人形_色違い.png', '人形_色違い.tres', '人形_色違い.tscn'].sort().join()
+    && dec2.decode(sk.find((f) => f.name === '人形_色違い.tres')!.data).includes('path="人形_色違い.png"')
+    && measureExport({ ...base, skinIds: ['skin1', 'skin2'] }, ch, tp, anims, real).files === 6);
+  // 入らない
+  const tiny: RigExportJob = { ...base, maxSheet: 100 };
+  const mt = measureExport(tiny, ch, tp, anims, real);
+  const te = await rejects(() => runExport(tiny, ch, tp, anims, real, png));
+  check('godot: コマが 1 枚も入らない上限は tooBig・too_large', mt.tooBig && te instanceof RigError && te.code === 'too_large');
+  void byName;
+}
+function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-3; }
 
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);
