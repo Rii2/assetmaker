@@ -383,6 +383,36 @@ async function main() {
     await shot('c-hover-joint');
     const body = await ev(`(() => { const a = ${D}.store.character.slots.body.variants[0]; return { x: a.x + a.image.width / 2, y: a.y + a.image.height / 2 }; })()`);
     const bp = await toClient(body.x, body.y);
+    // キーで関節を選ぶ（] [）・読み上げ・role
+    await setView({ selectedBone: null });
+    await ev(`${CV}.focus(); true`);
+    const role2 = await ev(`({ role: ${CV}.getAttribute('role'), label: ${CV}.getAttribute('aria-label') })`);
+    check('② では canvas の role が application・aria-label に操作の案内', role2.role === 'application' && role2.label === '関節を選ぶ: [ と ]・動かす: 矢印（Shift で 10 px）', JSON.stringify(role2));
+    const usedN = await ev(`(() => { const c = ${D}.store.character; const ids = new Set(); return Object.keys(c.slots).length; })()`);
+    await keyTap(']', 'BracketRight', 221, 0, ']');
+    const k1 = (await view()).selectedBone;
+    await keyTap(']', 'BracketRight', 221, 0, ']');
+    const k2 = (await view()).selectedBone;
+    await keyTap('[', 'BracketLeft', 219, 0, '[');
+    const k3 = (await view()).selectedBone;
+    const lv = await ev(`document.querySelector('#rig-stage .rg-sr').textContent`);
+    check('] で最初の関節・もう一度で次・[ で前へ戻る', k1 === 'root' && k2 && k2 !== k1 && k3 === k1, JSON.stringify({ k1, k2, k3, usedN }));
+    check('選んだ関節の名前が aria-live の領域に出る（「足もとを選びました」）', lv === '足もとを選びました', lv);
+    await keyTap('[', 'BracketLeft', 219, 0, '[');
+    const kl = (await view()).selectedBone;
+    check('最初の前は最後へ回る', kl && kl !== 'root');
+    await keyTap(']', 'BracketRight', 221, 0, ']');
+    check('最後の次は最初（足もと）へ回る', (await view()).selectedBone === 'root');
+    const seenIds = new Set(['root']);
+    for (let i = 0; i < 60; i++) { await keyTap(']', 'BracketRight', 221, 0, ']'); const cur = (await view()).selectedBone; if (cur === 'root') break; seenIds.add(cur); }
+    check('] を続けると全部を 1 回ずつ通って一周する（最後 = [ で出た関節）', seenIds.has(kl) && seenIds.size >= 10 && (await view()).selectedBone === 'root', `${seenIds.size}`);
+    await setView({ selectedBone: null });
+    await setView({ step: 3 });
+    check('段 ③ では canvas の role は img のまま', (await ev(`${CV}.getAttribute('role')`)) === 'img' && (await ev(`${CV}.getAttribute('aria-label')`)) === 'キャラクターのプレビュー');
+    await keyTap(']', 'BracketRight', 221, 0, ']');
+    check('段 ③ では ] で関節を選ばない', (await view()).selectedBone === null);
+    await setView({ step: 2 });
+    await sleep(150);
     await setView({ selectedSlot: null, selectedBone: null });
     await mouse('mouseMoved', bp.x, bp.y);
     await mouse('mousePressed', bp.x, bp.y, { button: 'left', clickCount: 1, buttons: 1 });
@@ -579,6 +609,53 @@ async function main() {
         }
         await shot(`g-${w}-${dark ? 'dark' : 'light'}`);
       }
+    }
+    await setSize(1280, 800, false);
+  });
+
+  await step('h', 'レビューの指摘: 吹き出し・▼・押せる範囲・コントラスト', async () => {
+    await setView({ step: 3, animId: 'idle', playing: false });
+    for (const w of [375, 827, 1440]) {
+      await setSize(w, 900, false);
+      await sleep(400);
+      const t = await ev(`(() => {
+        const band = document.querySelector('#rig-stage .rg-band').getBoundingClientRect();
+        const out = [];
+        for (const e of document.querySelectorAll('#rig-stage .rg-band [data-tip]')) {
+          if (getComputedStyle(e).display === 'none' || !e.getClientRects().length) continue;
+          const r = e.getBoundingClientRect(); const cs = getComputedStyle(e, '::after');
+          const wd = parseFloat(cs.width); const left = cs.left === 'auto' ? r.right - wd - parseFloat(cs.right) : r.left + parseFloat(cs.left);
+          const right = left + wd;
+          const tr = new DOMMatrix(cs.transform === 'none' ? undefined : cs.transform);
+          if (left + tr.m41 < band.left - 0.5 || right + tr.m41 > band.right + 0.5) out.push(e.className.split(' ')[0] + ':' + Math.round(left + tr.m41) + '-' + Math.round(right + tr.m41));
+        }
+        const b = document.querySelector('#rig-stage .rg-bonesbtn'); const bc = getComputedStyle(b, '::after');
+        return { out, boneLeft: Math.round(b.getBoundingClientRect().right - parseFloat(bc.width)), bandLeft: band.left, bandRight: band.right };
+      })()`);
+      check(`${w}px: 帯の吹き出し（骨を表示（B）を含む）が帯の中に収まる`, t.out.length === 0, JSON.stringify(t));
+    }
+    await setSize(1280, 800, false);
+    await sleep(300);
+    const sel = await ev(`(() => { const s = document.querySelector('#rig-stage .rg-speed'); const cs = getComputedStyle(s); const r = s.getBoundingClientRect(); return { img: cs.backgroundImage.startsWith('url('), pr: parseFloat(cs.paddingRight), w: r.width, h: r.height }; })()`);
+    check('速さの select に ▼（背景画像）があり、右の padding を確保（22 px）', sel.img && sel.pr >= 20, JSON.stringify(sel));
+    const hit = await ev(`(() => { const dots = [...document.querySelectorAll('#rig-stage .rg-bg')]; const res = []; for (let i = 0; i < dots.length; i++) { const r = dots[i].getBoundingClientRect(); const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2; const bf = getComputedStyle(dots[i], '::before'); const pts = [[-15, 0], [15, 0], [0, -15], [0, 15], [-15, -15], [15, 15]].map(([dx, dy]) => document.elementFromPoint(cx + dx, cy + dy) === dots[i]); const nb = i + 1 < dots.length ? document.elementFromPoint(cx + 17, cy) === dots[i + 1] : true; res.push({ w: r.width, before: bf.width + 'x' + bf.height, ok: pts.every(Boolean), nb }); } return res; })()`);
+    check('下地の見本: 見た目 20 × 20・押せる範囲 32 × 32・隣と重ならない', hit.every((h) => h.w === 20 && h.before === '32pxx32px' && h.ok && h.nb), JSON.stringify(hit));
+    const contrast = (dark) => ev(`(() => {
+      const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const rgb = (s) => s.match(/[\\d.]+/g).slice(0, 3).map(Number);
+      const bg = rgb(getComputedStyle(document.getElementById('rig-stage')).backgroundColor);
+      const f = (e) => { const L1 = lum(rgb(getComputedStyle(e).color)), L2 = lum(bg); return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05); };
+      return { info: f(document.querySelector('#rig-stage .rg-info')), empty: f(document.querySelector('#rig-stage .rg-empty-text')), bg };
+    })()`);
+    for (const dark of [false, true]) {
+      await setSize(1280, 800, dark);
+      await sleep(300);
+      await ev(`${D}.store.load(null); true`);
+      await sleep(200);
+      const emptyC = await contrast(dark);
+      await loadSample();
+      const infoC = await contrast(dark);
+      check(`${dark ? 'ダーク' : 'ライト'}: 空の案内の文字が 4.5:1 以上・左上の 1 行が 4.5:1 以上`, emptyC.empty >= 4.5 && infoC.info >= 4.5, JSON.stringify({ empty: emptyC.empty.toFixed(2), info: infoC.info.toFixed(2), bg: infoC.bg }));
     }
     await setSize(1280, 800, false);
   });

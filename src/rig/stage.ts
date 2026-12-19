@@ -6,11 +6,11 @@ import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
-import { boneDef, slotDef, usedBones } from './family.ts';
+import { boneDef, boneOrder, labelFor, slotDef, usedBones } from './family.ts';
 import { solve } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import {
-  advanceClock, clampToCanvas, fitView, HOLD_SECONDS, hitJoint, hitSlot, infoText, itemBox, nudgeDelta, NUDGE_COMMIT_MS,
+  advanceClock, clampToCanvas, fitView, HOLD_SECONDS, hitJoint, hitSlot, infoText, itemBox, nudgeDelta, NUDGE_COMMIT_MS, stepBone,
   timeText, toWorld, wheelFactor, zoomAt, zoomPercent,
 } from './stage-model.ts';
 import type { Clock, ViewXform } from './stage-model.ts';
@@ -70,7 +70,8 @@ export function createRigStage(deps: RigStageDeps): RigStage {
 
   const dropHint = el('div', 'rg-drop-hint');
   dropHint.textContent = 'PSD・.amchar・PNG を入れられます';
-  viewEl.append(canvas, info, bgs, empty, dropHint);
+  const live = el('div', 'rg-sr', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+  viewEl.append(canvas, info, bgs, empty, dropHint, live);
 
   const band = el('div', 'rg-band', { role: 'toolbar', 'aria-label': '再生' });
   const bPlay = el('button', 'rg-ibtn', { type: 'button', 'data-tip': '再生／停止（Space）', 'aria-label': '再生／停止' });
@@ -83,7 +84,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     o.textContent = `${s}×`;
     speed.append(o);
   }
-  const bBones = el('button', 'rg-ibtn', { type: 'button', 'data-tip': '骨を表示（B）', 'aria-label': '骨を表示', 'aria-pressed': 'false' });
+  const bBones = el('button', 'rg-ibtn rg-bonesbtn', { type: 'button', 'data-tip': '骨を表示（B）', 'aria-label': '骨を表示', 'aria-pressed': 'false' });
   bBones.innerHTML = SVG.bones;
   const sep = el('span', 'rg-sep');
   const zoomGroup = el('div', 'rg-zoom');
@@ -267,6 +268,13 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     bBones.setAttribute('aria-pressed', String(shown));
     bBones.classList.toggle('on', shown);
     canvas.classList.toggle('rg-bones', bonesShown());
+    // 段 ② では操作を受けるので application（① ③ ④ は img のまま）
+    const op = stop && has;
+    const wantRole = op ? 'application' : 'img';
+    if (canvas.getAttribute('role') !== wantRole) {
+      canvas.setAttribute('role', wantRole);
+      canvas.setAttribute('aria-label', op ? '関節を選ぶ: [ と ]・動かす: 矢印（Shift で 10 px）' : 'キャラクターのプレビュー');
+    }
     syncTime();
     syncZoomText();
   }
@@ -564,6 +572,18 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       if (!store.character) return;
       e.preventDefault();
       store.setView({ showBones: !store.view.showBones });
+      return;
+    }
+    if ((e.key === '[' || e.key === ']') && !e.repeat) {
+      const c = store.character;
+      if (!c || !frozen()) return;
+      e.preventDefault();
+      const used = usedBones(c);
+      const id = stepBone(boneOrder().map((b) => b.id).filter((b) => used.has(b)), store.view.selectedBone, e.key === ']' ? 1 : -1);
+      if (!id) return;
+      store.setView({ selectedBone: id });
+      const def = boneDef(id);
+      live.textContent = def ? `${labelFor(c.view, def.name)}を選びました` : '';
       return;
     }
     const d = nudgeDelta(e.key, e.shiftKey);

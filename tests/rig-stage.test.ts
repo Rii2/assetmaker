@@ -7,7 +7,7 @@ import { solve } from '../src/rig/skeleton.ts';
 import { setJoint } from '../src/rig/character.ts';
 import { usedBones } from '../src/rig/family.ts';
 import {
-  advanceClock, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
+  advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
 } from '../src/rig/stage-model.ts';
 import type { Clock, ViewXform } from '../src/rig/stage-model.ts';
@@ -101,6 +101,22 @@ const near = (a: number, b: number, e = 1e-6) => Math.abs(a - b) <= e;
   check('clampToCanvas: 中はそのまま', b.x === 123.5 && b.y === 456.25);
   const c = clampToCanvas({ x: NaN, y: Infinity }, 600, 900);
   check('clampToCanvas: 有限でない値は 0', c.x === 0 && c.y === 0);
+}
+
+// ---- 関節をキーで選ぶ（] [）----
+{
+  const order = ['root', 'hip', 'chest', 'head'];
+  check('stepBone: ] で次・[ で前', stepBone(order, 'hip', 1) === 'chest' && stepBone(order, 'hip', -1) === 'root');
+  check('stepBone: 最後の次は最初・最初の前は最後', stepBone(order, 'head', 1) === 'root' && stepBone(order, 'root', -1) === 'head');
+  check('stepBone: 選んでいなければ ] は最初・[ は最後', stepBone(order, null, 1) === 'root' && stepBone(order, null, -1) === 'head');
+  check('stepBone: 並びに無い骨は選んでいない扱い', stepBone(order, 'nope', 1) === 'root');
+  check('stepBone: 空の並びは null', stepBone([], 'x', 1) === null);
+  const c = buildMannequin(BUILTIN_TEMPLATES[0]);
+  const used = usedBones(c);
+  const ids = [...used];
+  let cur: string | null = null; const seen: string[] = [];
+  for (let i = 0; i < ids.length; i++) { cur = stepBone(ids, cur, 1); seen.push(cur as string); }
+  check('stepBone: 人形の関節を ] で一周すると全部を 1 回ずつ通って最初へ戻る', new Set(seen).size === ids.length && stepBone(ids, seen[seen.length - 1], 1) === seen[0], `${ids.length}`);
 }
 
 // ---- 矢印 ----
