@@ -4,6 +4,7 @@
 import './shell.css';
 import { createShortcuts } from './shortcuts.ts';
 import { fitStatusbar } from './statusbar-fit.ts';
+import { fitFloats } from './float-fit.ts';
 
 export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch';
 
@@ -207,6 +208,7 @@ export function createShell(): Shell {
     aboutPop.hidden = !open;
     aboutBtn.setAttribute('aria-expanded', String(open));
   });
+  document.addEventListener('am:close-popups', closeAbout);
   document.addEventListener('click', (e) => { if (!aboutPop.hidden && !aboutPop.contains(e.target as Node)) closeAbout(); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !aboutPop.hidden) { closeAbout(); aboutBtn.focus(); }
@@ -305,6 +307,8 @@ export function createShell(): Shell {
 
   const bar = document.querySelector<HTMLElement>('.statusbar');
   if (bar) fitStatusbar(bar);
+  const vpEl = document.getElementById('workspace');
+  if (vpEl) fitFloats(vpEl);
 
   render();
   renderLeft(false);

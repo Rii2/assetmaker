@@ -952,6 +952,50 @@ async function main() {
     check('09 で 5・2・0・＋・− を押しても、04 へ戻ると表示モードも拡大率も押す前のまま', m0 === m1 && Math.abs(z0 - z1) < 1e-6 && (await ev(`document.getElementById('viewport').dataset.mode`)) === 'compare', `${m0}→${m1}・${z0}→${z1}`);
   });
 
+  await step('r', '浮き部品: 表示部が狭くて左下・右下が並ばないとき左下を右下の上の段へ積む・知らせはその上（窓幅 761〜1060・左の欄の開閉・比較／並べる）', async () => {
+    const LONG = `『${'あ'.repeat(16)}』を当てました（固定パレットは無いため外しました・色の編集は外れました）`;
+    const hit = (a, b) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5;
+    const state = (msg, act) => ev(`(() => {
+      window.__am.toast(${JSON.stringify(msg)}, 'info', 60000, ${act ? `{ label: '元に戻す', run() {} }` : 'undefined'});
+      const R = (e) => { const q = e.getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; };
+      const vp = document.getElementById('viewport');
+      const o = { vw: vp.clientWidth, stacked: document.getElementById('workspace').classList.contains('stack-floats'), bl: R(document.querySelector('.float-bl')), br: R(document.querySelector('.float-br')), vm: R(document.getElementById('view-mode')), vpR: R(vp) };
+      return o;
+    })()`);
+    const toastR = () => ev(`(() => { const q = document.getElementById('toast').getBoundingClientRect(); return { l: q.left, r: q.right, t: q.top, b: q.bottom }; })()`);
+    for (const w of [761, 800, 860, 900, 960, 1060, 1440, 375]) {
+      await loadImage(fx.bear, 'vector', w, 800);
+      await waitResult();
+      for (const left of [true, false]) {
+        const isOpen = () => ev(`!document.getElementById('leftpane').hidden`);
+        if (w > 760 && (await isOpen()) !== left) { await click('#rail [data-lp]'); await sleep(250); }
+        for (const mode of ['compare', 'side']) {
+          await setMode(mode);
+          await sleep(250);
+          const tag = `${w} 左${left ? '開' : '閉'} ${mode === 'compare' ? '比較' : '並べる'}`;
+          if (w > 760 && (await isOpen()) !== left) { check(`${tag}: 左の欄の状態を作れた`, false); continue; }
+          let st = await state('コピーしました', false);
+          await sleep(350);
+          const t1 = await toastR();
+          const need = st.bl.r - st.bl.l + (st.br.r - st.br.l) + 32;
+          check(`${tag}: 表示部 ${st.vw}px・積むかどうかは「幅 < 左 + 右 + 32」（必要 ${Math.round(need)}）と一致`, st.stacked === (st.vw < need), `積んだ=${st.stacked}`);
+          const bad = [['bl-br', st.bl, st.br], ['bl-vm', st.bl, st.vm], ['br-vm', st.br, st.vm], ['toast-bl', t1, st.bl], ['toast-br', t1, st.br], ['toast-vm', t1, st.vm]].filter(([, a, b]) => hit(a, b)).map(([k]) => k);
+          check(`${tag}: 短い知らせ・左下・右下・表示の切替の矩形の交差 0`, bad.length === 0, `重なり [${bad}]`);
+          if (st.stacked) check(`${tag}: 積んだとき左下は右下の上・間 8px・左端 12px`, Math.abs(st.br.t - st.bl.b - 8) <= 1 && Math.abs(st.bl.l - st.vpR.l - 12) <= 1, `間 ${(st.br.t - st.bl.b).toFixed(1)}`);
+          else check(`${tag}: 積まないときは同じ高さに並ぶ`, Math.abs(st.bl.b - st.br.b) <= 1);
+          await ev(`document.getElementById('toast').hidden = true; true`);
+          st = await state(LONG, true);
+          await sleep(350);
+          const t2 = await toastR();
+          const bad2 = [['toast-bl', t2, st.bl], ['toast-br', t2, st.br], ['toast-vm', t2, st.vm]].filter(([, a, b]) => hit(a, b)).map(([k]) => k);
+          check(`${tag}: 最長の知らせも交差 0・画面の中`, bad2.length === 0 && t2.l >= 0 && t2.r <= w, `重なり [${bad2}]`);
+          if ((w === 800 && left && mode === 'compare') || (w === 1440 && left && mode === 'compare')) await shot(`r-float-${w}`);
+          await ev(`document.getElementById('toast').hidden = true; true`);
+        }
+      }
+    }
+  });
+
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
   const errs = consoleErrors.filter((e) => !(opt.aiOff && /Failed to load resource|ERR_CONNECTION_REFUSED|127\.0\.0\.1:518\d/.test(e)));

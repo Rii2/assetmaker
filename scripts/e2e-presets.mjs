@@ -441,7 +441,7 @@ async function main() {
     await click('#btn-presets');
     await waitFor(`!!document.getElementById('preset-pop')`, 3000, '吹き出し');
     await click('#preset-pop [data-pr="save"]');
-    check('「今の設定を保存…」→ 名前の入力欄（16 字まで）に focus', (await ev(`document.activeElement?.className`)) === 'pr-name' && (await ev(`document.activeElement.maxLength`)) === 16);
+    check('「今の設定を保存…」→ 名前の入力欄に focus（16 字の制限は下の検査と手順 j）', (await ev(`document.activeElement?.className`)) === 'pr-name');
     await pressEsc();
     check('入力中の Esc は取りやめるだけ（吹き出しは開いたまま・入力欄は消える・保存ボタンに focus）', (await popOpen()) && (await ev(`document.querySelector('#preset-pop .pr-form').hidden`)) && (await ev(`document.activeElement?.dataset.pr`)) === 'save');
     await click('#preset-pop [data-pr="save"]');
@@ -489,8 +489,11 @@ async function main() {
     await press('ArrowDown', 'ArrowDown', 40);
     check('↓ で次の行へ', (await ev(`document.activeElement?.closest('.pr-row')?.dataset.id`)) === 'id1');
     await pressTab();
-    check('Tab で行の「消す」へ（hover しなくても focus で見える）', (await ev(`document.activeElement?.dataset.act`)) === 'del' && (await ev(`getComputedStyle(document.activeElement).opacity`)) === '1');
-    await pressTab(true);
+    // 一覧の Tab の止まる所は 1 つになった（「消す」は Delete キーとマウス）。Tab は「消す」を飛ばして「読み込む」へ進む
+    check('Tab は「消す」を飛ばして「読み込む」へ', (await ev(`document.activeElement?.dataset.pr`)) === 'import');
+    await ev(`document.querySelector('#preset-pop .pr-row[data-id="id1"] .pr-del').focus(); true`);
+    check('「消す」に focus が来たら（hover しなくても）見える', (await ev(`getComputedStyle(document.activeElement).opacity`)) === '1');
+    await ev(`document.querySelector('#preset-pop .pr-row[data-id="id1"] .pr-apply').focus(); true`);
     await pressEnter();
     await waitFor(`!document.getElementById('preset-pop')`, 3000, '当てて閉じる');
     check('行で Enter → 当てる（閉じて「元に戻す」付きの知らせ）', (await toastHas(/『プリセット2』を当てました/)) && (await text('#toast .toast-action')) === '元に戻す');
@@ -651,6 +654,46 @@ async function main() {
       await shot(`i-toast-${w}`);
     }
     await setSize(1440, 900);
+  });
+
+  await step('j', '吹き出しの一覧: Tab の止まる所は 1 つ・↑↓ で行を移る・Delete で消して元に戻す・名前は 16 文字（絵文字でも）', async () => {
+    const mk = (id, name) => ({ id, name, savedAt: 100, value: { opts: { colors: 24 }, preset: 'illustration', optimize: { on: false } } });
+    await open({ 'assetmaker.ws': 'vector', 'assetmaker.presets.vector': JSON.stringify({ v: 1, items: [mk('a', 'いち'), mk('b', 'に'), mk('c', 'さん')] }) });
+    await loadAndGo('vector');
+    await openPop();
+    await sleep(200);
+    const who = () => ev(`(() => { const a = document.activeElement; if (!a) return 'none'; if (a.classList.contains('pr-apply')) return 'apply:' + a.querySelector('.pr-row-name').textContent; if (a.dataset.pr) return a.dataset.pr; if (a.classList.contains('pr-del')) return 'del'; return a.id || a.tagName; })()`);
+    const tabs = () => ev(`[...document.querySelectorAll('#preset-pop .pr-apply, #preset-pop .pr-del')].map((e) => e.className.split(' ')[0].slice(3) + ':' + e.tabIndex).join()`);
+    check('開くと「今の設定を保存…」に focus', (await who()) === 'save');
+    check('Tab の止まる所は「当てる」の先頭 1 つだけ（tabindex 0）・ほかの「当てる」と全部の「消す」は -1', (await tabs()) === 'apply:0,del:-1,apply:-1,del:-1,apply:-1,del:-1', await tabs());
+    const seq = [];
+    for (let i = 0; i < 3; i++) { await pressTab(); seq.push(await who()); }
+    check('Tab: 保存 → 一覧（1 つ）→ 読み込む → 書き出す', seq.join() === 'apply:いち,import,export', seq.join());
+    await pressTab(true); await pressTab(true);
+    check('Shift+Tab で一覧の 1 つへ戻る', (await who()) === 'apply:いち');
+    await press('ArrowDown', 'ArrowDown', 40);
+    check('↓ で次の行へ・止まる所もその行へ移る', (await who()) === 'apply:に' && (await tabs()) === 'apply:-1,del:-1,apply:0,del:-1,apply:-1,del:-1', `${await who()} ${await tabs()}`);
+    await press('ArrowUp', 'ArrowUp', 38);
+    check('↑ で前の行へ戻る', (await who()) === 'apply:いち');
+    await press('ArrowDown', 'ArrowDown', 40);
+    await press('Delete', 'Delete', 46);
+    await sleep(200);
+    check('Delete でその行を消す（「に」が消えて 2 件・次の行へ focus）', (await rowNames()).join() === 'いち,さん' && (await who()) === 'apply:さん', `${(await rowNames()).join()} ${await who()}`);
+    check('消すと知らせ「『に』を消しました」に「元に戻す」が付く', await toastHas(/『に』を消しました/) && (await exists('#toast .toast-action')));
+    await clickToastAction();
+    await sleep(200);
+    check('「元に戻す」で「に」が戻る（3 件）', (await rowNames()).length === 3, (await rowNames()).join());
+    check('消すボタンはマウスでは今までどおり押せる（見た目は同じ・表示される）', await ev(`(() => { const d = document.querySelector('#preset-pop .pr-del'); return d.getAttribute('aria-label').includes('を消す') && d.tabIndex === -1; })()`));
+    // 名前の 16 文字（絵文字は UTF-16 で 2 つ分）
+    await click('#preset-pop [data-pr="save"]');
+    await ev(`(() => { const i = document.querySelector('#preset-pop .pr-name'); i.focus(); i.value = ''; return true; })()`);
+    await typeText('😀'.repeat(20));
+    const n = await ev(`[...document.querySelector('#preset-pop .pr-name').value].length`);
+    check('絵文字 20 個を入れても 16 個で止まる（コードポイント数）', n === 16, String(n));
+    await pressEnter();
+    await waitFor(`document.querySelector('#preset-pop .pr-form').hidden`, 3000, '保存');
+    check('保存した名前も 16 個（ライブラリと同じ数え方）', (await rowNames()).some((t) => [...t].length === 16));
+    await closePop();
   });
 
   console.log('\n==== 結果 ====');
