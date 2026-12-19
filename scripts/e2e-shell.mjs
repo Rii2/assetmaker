@@ -7,7 +7,7 @@
 //       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）
 // URL には ?e2e=1 を自動で足す（window.__am.shell を使う）。--ai-off は AI サーバに繋がないことを明示するだけ（この通しは AI を使わない）。
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -412,12 +412,14 @@ async function main() {
   });
 
   // ---- e: 実物の一括 ----
+  const BN = 100, BS = 2000, BD = 8; // 100 枚（元絵は 8 種・残りは同じ絵のコピー）。 // 機械が空いても 15 秒以上走り続ける量（札を確実に見に行くため）
   await step('e', '一括の実行中: 札「一括 N/M」が出て、終わると消える（札を押すと 09 へ）', async () => {
     const files = [];
-    for (let i = 1; i <= 6; i++) {
-      const bw = 1100, bh = 1100, b = Buffer.alloc(bw * bh * 3);
-      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { const o = (y * bw + x) * 3; b[o] = (x * 255 / bw + i * 20) & 255; b[o + 1] = (y * 255 / bh) & 255; b[o + 2] = ((x + y) * 0.4 + i * 9) & 255; }
+    for (let i = 1; i <= BN; i++) {
       const f = join(FIX, `batch-${i}.png`);
+      if (i > BD) { copyFileSync(files[(i - 1) % BD], f); files.push(f); continue; }
+      const bw = BS, bh = BS, b = Buffer.alloc(bw * bh * 3);
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { const o = (y * bw + x) * 3; b[o] = (x * 255 / bw + i * 20) & 255; b[o + 1] = (y * 255 / bh) & 255; b[o + 2] = ((x + y) * 0.4 + i * 9) & 255; if (((x >> 3) + (y >> 3) * 7 + i) % 3 === 0) { const r = ((x * 73856093) ^ (y * 19349663) ^ (i * 83492791)) & 255; b[o] = r; b[o + 1] = (r * 5) & 255; } }
       await sharp(b, { raw: { width: bw, height: bh, channels: 3 } }).png().toFile(f);
       files.push(f);
     }
@@ -433,16 +435,18 @@ async function main() {
     const kinds = await ev(`[...document.querySelectorAll('#batch-panel .bt-step')].map((e) => e.dataset.kind)`);
     for (const k of kinds) { const on = await ev(`document.querySelector('#batch-panel .bt-step[data-kind="${k}"] .bt-sw input').checked`); const want = k === 'vectorize'; if (on !== want) await click(`#batch-panel .bt-step[data-kind="${k}"] .bt-sw input`); }
     await click('#batch-panel [data-bta="go"]');
-    await waitFor(`window.__jobLog.some((t) => /^batch:一括 \\d+\\/6/.test(t))`, 20000, '一括の札');
+    const tGo = Date.now();
     await gotoWs('vector');
+    await waitFor(`window.__jobLog.some((t) => /^batch:一括 \\d+\\/${BN}/.test(t))`, 20000, '一括の札');
     check('別のワークスペースにいても、実行中の札が下の帯に出ている', await ev(`!!document.querySelector('#jobs .job[data-ws="batch"]')`), await ev(`JSON.stringify({ w: innerWidth, jobs: document.getElementById('jobs').outerHTML.slice(0, 200), log: window.__jobLog.slice(-3), ws: document.getElementById('app').dataset.ws })`));
     await click('#jobs .job[data-ws="batch"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch'`, 5000, '札で一括へ');
     check('札を押すと 09 一括へ移る', (await ev(`document.getElementById('app').dataset.ws`)) === 'batch');
-    await waitFor(`!document.querySelector('#batch-stage [data-bt="foot-done"]').hidden && document.querySelector('#batch-stage [data-bt="foot-run"]').hidden`, 120000, '一括の終わり');
+    await waitFor(`!document.querySelector('#batch-stage [data-bt="foot-done"]').hidden && document.querySelector('#batch-stage [data-bt="foot-run"]').hidden`, 240000, '一括の終わり');
+    console.log(`  [e] 一括 ${BN} 枚（${BS}×${BS}）の所要 ${((Date.now() - tGo) / 1000).toFixed(1)} 秒`);
     await sleep(300);
     const log = await ev(`window.__jobLog`);
-    check('一括の札の文言が「一括 N/6」', log.some((t) => /batch:一括 \d+\/6/.test(t)), JSON.stringify(log.slice(0, 8)));
+    check(`一括の札の文言が「一括 N/${BN}」`, log.some((t) => new RegExp(`batch:一括 \\d+/${BN}`).test(t)), JSON.stringify(log.slice(0, 8)));
     check('一括が終わったら札が消える', await ev(`document.getElementById('jobs').hidden && !document.querySelector('#jobs .job[data-ws="batch"]')`));
   });
 
@@ -535,7 +539,9 @@ async function main() {
     await scWrap(375, 800);
     await setSize(1440, 900);
     // 入力中は開かない
+    await sleep(400); // 一覧を閉じた後の focus の戻りが終わってから入力欄へ移る（戻りが入力欄の focus を奪う競合を避ける）
     await ev(`(() => { const i = document.createElement('input'); i.id = 'tmp-in'; document.body.append(i); i.focus(); return true; })()`);
+    await waitFor(`document.activeElement && document.activeElement.id === 'tmp-in'`, 3000, '入力欄に focus');
     await pressQuestion();
     await sleep(300);
     check('入力欄にいる間は ? で開かない（? はそのまま入る）', !(await isOpen()) && (await ev(`document.getElementById('tmp-in').value`)) === '?', `open=${await isOpen()} value=${await ev(`document.getElementById('tmp-in').value`)}`);
