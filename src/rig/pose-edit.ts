@@ -1,0 +1,238 @@
+// ポーズ操作の純粋なエンジン（IK・FK・可動域・ピン・左右の写し）。型の正本は pose-types.ts・決まりは docs/assetmaker/studio-contract.md。
+// DOM を触らない・引数を書き換えない。変えるのは rot と root の tx/ty だけ（sx/sy・slots は触らない）。
+//
+// 回す計算: 骨 b の rot を δ 足すと、b の子の関節は「b の関節」を中心に、親の世界の線形部分 Lp を通した回転 Lp·R(δ)·Lp⁻¹ で動く。
+// Lp が等方でない（親に sx ≠ sy がある）と世界の角度の差 ≠ δ になるので、角度は必ず「親の局所の座標」（Lp⁻¹ で戻した座標）で測る。
+// IK = 余弦定理の解析解（2 つの曲がり）→ CCD（先 → 付け根の順に、局所の座標で先を target へ向ける）で 0.02px まで詰める。
+import { applyMat, dist, invert, normDeg } from './math.ts';
+import { boneDef, boneOrder, unitOf } from './family.ts';
+import { solveBones } from './skeleton.ts';
+import { HUMANOID_BONES, REST_BONE } from './types.ts';
+import type {
+  ChangedBonesFn, ClampPoseFn, DragJointFn, GrabKind, GrabKindFn, JointLimits, JointWorldFn, MirrorPoseFn, PoseEditOptions, RotateBoneFn,
+} from './pose-types.ts';
+import type { BonePose, FramePose, Mat, RigCharacter, RigTemplate, Vec2 } from './types.ts';
+
+const RAD = Math.PI / 180;
+
+// ---- 掴める物 ---------------------------------------------------------------------------------
+
+export const grabKind: GrabKindFn = (bone): GrabKind => {
+  if (/^(hand|foot)[LR]$/.test(bone)) return 'ik';
+  if (/^(armLower|legLower)[LR]$/.test(bone) || bone === 'chest' || bone === 'neck' || bone === 'head') return 'fk-parent';
+  if (bone === 'root' || bone === 'hip') return 'move-body';
+  return 'none';
+};
+
+// ---- 関節の位置 -------------------------------------------------------------------------------
+
+function restJoint(c: RigCharacter, t: RigTemplate, id: string): Vec2 {
+  return c.joints[id] ?? t.joints[id] ?? { x: 0, y: 0 };
+}
+
+export const jointWorld: JointWorldFn = (c, t, pose, match) => {
+  const bones = solveBones(c, t, pose, match === undefined ? undefined : { match });
+  const out: Record<string, Vec2> = {};
+  for (const b of boneOrder()) out[b.id] = applyMat(bones[b.id], restJoint(c, t, b.id));
+  return out;
+};
+
+// ---- 可動域・基本の操作 -----------------------------------------------------------------------
+
+function clampTo(limits: JointLimits | null, bone: string, rot: number): number {
+  const l = limits?.[bone];
+  if (!l) return rot;
+  return Math.min(l[1], Math.max(l[0], rot));
+}
+
+function boneOf(pose: FramePose, id: string): BonePose { return pose.bones[id] ?? REST_BONE; }
+
+function withBone(pose: FramePose, id: string, patch: Partial<BonePose>): FramePose {
+  return { ...pose, bones: { ...pose.bones, [id]: { ...boneOf(pose, id), ...patch } } };
+}
+
+export const rotateBone: RotateBoneFn = (pose, bone, deltaDeg, limits) => {
+  if (!Number.isFinite(deltaDeg)) return pose;
+  return withBone(pose, bone, { rot: clampTo(limits, bone, boneOf(pose, bone).rot + deltaDeg) });
+};
+
+export const clampPose: ClampPoseFn = (pose, limits) => {
+  const bones: Record<string, BonePose> = { ...pose.bones };
+  for (const [id, [lo, hi]] of Object.entries(limits)) {
+    const cur = bones[id];
+    const rot = cur ? cur.rot : 0;
+    const next = Math.min(hi, Math.max(lo, rot));
+    if (next !== rot || (cur === undefined && next !== 0)) bones[id] = { ...(cur ?? REST_BONE), rot: next };
+  }
+  return { ...pose, bones };
+};
+
+// ---- 左右の写し -------------------------------------------------------------------------------
+
+const BONE_IDS = new Set(HUMANOID_BONES.map((b) => b.id));
+function swapSide(id: string): string {
+  const m = /^(.*)([LR])$/.exec(id);
+  if (!m) return id;
+  const other = m[1] + (m[2] === 'L' ? 'R' : 'L');
+  return BONE_IDS.has(id) && BONE_IDS.has(other) ? other : id;
+}
+
+export const mirrorPose: MirrorPoseFn = (pose, view) => {
+  if (view !== 'front') return pose;
+  const bones: Record<string, BonePose> = {};
+  for (const [id, b] of Object.entries(pose.bones)) {
+    bones[swapSide(id)] = { ...b, rot: b.rot === 0 ? 0 : -b.rot, tx: b.tx === 0 ? 0 : -b.tx };
+  }
+  return { ...pose, bones };
+};
+
+export const changedBones: ChangedBonesFn = (a, b) => {
+  const out: string[] = [];
+  const ids = new Set([...Object.keys(a.bones), ...Object.keys(b.bones)]);
+  for (const id of ids) {
+    const p = boneOf(a, id);
+    const q = boneOf(b, id);
+    if (Math.abs(p.rot - q.rot) > 1e-6 || Math.abs(p.tx - q.tx) > 1e-6 || Math.abs(p.ty - q.ty) > 1e-6) out.push(id);
+  }
+  return out;
+};
+
+// ---- ドラッグ ---------------------------------------------------------------------------------
+
+interface Ctx { c: RigCharacter; t: RigTemplate; match: number | undefined; limits: JointLimits | null }
+interface Solved { D: Record<string, Mat>; J: Record<string, Vec2> }
+
+function evaluate(ctx: Ctx, pose: FramePose): Solved {
+  const D = solveBones(ctx.c, ctx.t, pose, ctx.match === undefined ? undefined : { match: ctx.match });
+  const J: Record<string, Vec2> = {};
+  for (const b of boneOrder()) J[b.id] = applyMat(D[b.id], restJoint(ctx.c, ctx.t, b.id));
+  return { D, J };
+}
+
+function parentOf(bone: string): string | null { return boneDef(bone)?.parent ?? null; }
+
+/** pivot を中心に from → to へ向けるのに足す rot（度）。角度は親の世界の線形部分を戻した局所の座標で測る。 */
+function localDelta(D: Record<string, Mat>, parent: string | null, pivot: Vec2, from: Vec2, to: Vec2): number {
+  const m = parent ? D[parent] : null;
+  const inv = m ? invert([m[0], m[1], m[2], m[3], 0, 0]) : null;
+  const a = { x: from.x - pivot.x, y: from.y - pivot.y };
+  const b = { x: to.x - pivot.x, y: to.y - pivot.y };
+  const la = inv ? applyMat(inv, a) : a;
+  const lb = inv ? applyMat(inv, b) : b;
+  if (Math.hypot(la.x, la.y) < 1e-9 || Math.hypot(lb.x, lb.y) < 1e-9) return 0;
+  const d = normDeg((Math.atan2(lb.y, lb.x) - Math.atan2(la.y, la.x)) / RAD);
+  return Number.isFinite(d) ? d : 0;
+}
+
+function turn(ctx: Ctx, pose: FramePose, bone: string, delta: number): FramePose {
+  return withBone(pose, bone, { rot: clampTo(ctx.limits, bone, boneOf(pose, bone).rot + delta) });
+}
+
+/** CCD: 先 → 付け根の順に、先を target へ向ける。 */
+function refine(ctx: Ctx, start: FramePose, chain: readonly string[], tip: string, target: Vec2): FramePose {
+  let pose = start;
+  for (let it = 0; it < 80; it++) {
+    let moved = 0;
+    for (const bone of chain) {
+      const { D, J } = evaluate(ctx, pose);
+      if (dist(J[tip], target) < 0.01) return pose;
+      const d = localDelta(D, parentOf(bone), J[bone], J[tip], target);
+      if (Math.abs(d) < 1e-10) continue;
+      const next = turn(ctx, pose, bone, d);
+      moved += Math.abs(boneOf(next, bone).rot - boneOf(pose, bone).rot);
+      pose = next;
+    }
+    if (moved < 1e-9) break;
+  }
+  return pose;
+}
+
+interface Cand { pose: FramePose; valid: boolean; dRot: number; err: number }
+
+function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePose {
+  const lower = parentOf(tip);
+  const upper = lower ? parentOf(lower) : null;
+  if (!lower || !upper) return pose;
+  const chain = [lower, upper];
+  const { D, J } = evaluate(ctx, pose);
+  const A = J[upper]; const B = J[lower]; const C = J[tip];
+  const L1 = dist(A, B); const L2 = dist(B, C);
+  const curL = boneOf(pose, lower).rot;
+  const range = ctx.limits?.[lower];
+  const cands: Cand[] = [];
+  const finish = (p: FramePose, raw: number): void => {
+    const e = dist(evaluate(ctx, p).J[tip], target);
+    cands.push({ pose: p, valid: !range || (raw >= range[0] - 1e-9 && raw <= range[1] + 1e-9), dRot: Math.abs(boneOf(p, lower).rot - curL), err: e });
+  };
+  if (L1 > 1e-6 && L2 > 1e-6) {
+    const vx = target.x - A.x; const vy = target.y - A.y;
+    const dT = Math.hypot(vx, vy);
+    let ux = 1; let uy = 0;
+    if (dT > 1e-9) { ux = vx / dT; uy = vy / dT; } else {
+      const cd = dist(A, C);
+      if (cd > 1e-9) { ux = (C.x - A.x) / cd; uy = (C.y - A.y) / cd; }
+    }
+    const d = Math.min(L1 + L2, Math.max(Math.abs(L1 - L2), dT));
+    const cosA = Math.min(1, Math.max(-1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * Math.max(d, 1e-9))));
+    const alpha = Math.acos(cosA);
+    const reach = { x: A.x + ux * d, y: A.y + uy * d };
+    for (const s of [1, -1]) {
+      const ca = Math.cos(s * alpha); const sa = Math.sin(s * alpha);
+      const Bs = { x: A.x + (ux * ca - uy * sa) * L1, y: A.y + (ux * sa + uy * ca) * L1 };
+      let p = turn(ctx, pose, upper, localDelta(D, parentOf(upper), A, B, Bs));
+      const s2 = evaluate(ctx, p);
+      const raw = boneOf(p, lower).rot + localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach);
+      p = withBone(p, lower, { rot: clampTo(ctx.limits, lower, raw) });
+      finish(refine(ctx, p, chain, tip, target), raw);
+    }
+  } else {
+    finish(refine(ctx, pose, chain, tip, target), curL);
+  }
+  // 可動域に入る曲がりが先・両方入れば今の rot に近い方・どちらも入らなければ（収めた上で）先が target に近い方。
+  cands.sort((a, b) => {
+    if (a.valid !== b.valid) return a.valid ? -1 : 1;
+    if (a.valid) return Math.abs(a.dRot - b.dRot) > 1e-6 ? a.dRot - b.dRot : a.err - b.err;
+    return Math.abs(a.err - b.err) > 1e-6 ? a.err - b.err : a.dRot - b.dRot;
+  });
+  return cands[0].pose;
+}
+
+function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, grabbed: string, orig: Record<string, Vec2>): FramePose {
+  let p = pose;
+  for (const pin of opt.pins) {
+    if (pin === grabbed || grabKind(pin) !== 'ik') continue;
+    const tgt = opt.pinTargets?.[pin] ?? orig[pin];
+    if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
+    if (dist(evaluate(ctx, p).J[pin], tgt) < 1e-4) continue;
+    p = solveIK(ctx, p, pin, tgt);
+  }
+  return p;
+}
+
+function allFinite(pose: FramePose): boolean {
+  return Object.values(pose.bones).every((b) => Number.isFinite(b.rot) && Number.isFinite(b.tx) && Number.isFinite(b.ty));
+}
+
+export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
+  const kind = grabKind(bone);
+  if (kind === 'none' || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return pose;
+  const ctx: Ctx = { c, t, match: opt.match, limits: opt.limits };
+  const orig = evaluate(ctx, pose).J;
+  let out = pose;
+  if (kind === 'ik') {
+    out = solveIK(ctx, pose, bone, target);
+  } else if (kind === 'fk-parent') {
+    const parent = parentOf(bone);
+    if (!parent) return pose;
+    const { D, J } = evaluate(ctx, pose);
+    out = turn(ctx, pose, parent, localDelta(D, parentOf(parent), J[parent], J[bone], target));
+    out = applyPins(ctx, out, opt, bone, orig);
+  } else {
+    const u = unitOf(c.joints);
+    const cur = orig[bone];
+    const root = boneOf(pose, 'root');
+    out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / u, ty: root.ty + (target.y - cur.y) / u });
+    out = applyPins(ctx, out, opt, bone, orig);
+  }
+  return allFinite(out) ? out : pose;
+};
