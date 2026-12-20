@@ -231,6 +231,13 @@ export function studioKeyTarget(target: KeyNode | null, env: { body: KeyNode; wr
   return env.wrap.contains(target);
 }
 
+/** 関節を引く間の PoseEditOptions.prev の受け渡し: 1 回目の move は渡さず（undefined）、2 回目からは前の move の戻り値。ドラッグごとに捨てる。 */
+export interface PrevTracker { get(): FramePose | undefined; set(p: FramePose): void; reset(): void }
+export function createPrevTracker(): PrevTracker {
+  let last: FramePose | undefined;
+  return { get: () => last, set: (p) => { last = p; }, reset: () => { last = undefined; } };
+}
+
 /** 取っ手を回している間の角度の積み上げ: 前の点 from → 今の点 to の小さな差（±180）を acc に足す。巻き戻さない。 */
 export function accumulateRotation(acc: number, pivot: Vec2, from: Vec2, to: Vec2): number {
   return acc + rotationDelta(pivot, from, to);

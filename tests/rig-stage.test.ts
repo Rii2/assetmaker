@@ -9,14 +9,14 @@ import { usedBones } from '../src/rig/family.ts';
 import {
   advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
-  accumulateRotation, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
+  accumulateRotation, createPrevTracker, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
 } from '../src/rig/stage-model.ts';
 import { limitsFor } from '../src/rig/limits.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
 import { boneOrder } from '../src/rig/family.ts';
 import type { Clock, KeyNode, ViewXform } from '../src/rig/stage-model.ts';
 import type { SnapMotionTimeFn } from '../src/rig/pose-types.ts';
-import type { RigAnimation } from '../src/rig/types.ts';
+import type { FramePose, RigAnimation } from '../src/rig/types.ts';
 import type { DrawItem, Vec2 } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -330,6 +330,20 @@ for (const t of BUILTIN_TEMPLATES) {
   check('accumulateRotation: 200 度を超えて回せる（210 度）', near(acc3, 210, 1e-6));
   for (let a = 180; a >= 0; a -= 30) { acc3 = accumulateRotation(acc3, pivot, l3, at(a)); l3 = at(a); }
   check('accumulateRotation: 戻せば元の 0 度へ戻る', near(acc3, 0, 1e-6), `${acc3}`);
+}
+
+// ---- dragJoint の prev の受け渡し ----
+{
+  const tr = createPrevTracker();
+  const p1 = { bones: { a: { rot: 1, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} } as unknown as FramePose;
+  const p2 = { bones: {}, slots: {} } as unknown as FramePose;
+  check('prev: 1 回目の move は渡さない（undefined）', tr.get() === undefined);
+  tr.set(p1);
+  check('prev: 2 回目は前の move の戻り値', tr.get() === p1);
+  tr.set(p2);
+  check('prev: 3 回目は 2 回目の戻り値', tr.get() === p2);
+  tr.reset();
+  check('prev: 離す・Esc で捨てると次のドラッグの 1 回目は無し', tr.get() === undefined);
 }
 
 // ---- スタジオのキーを取ってよい target ----
