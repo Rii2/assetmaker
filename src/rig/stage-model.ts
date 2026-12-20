@@ -231,6 +231,30 @@ export function studioKeyTarget(target: KeyNode | null, env: { body: KeyNode; wr
   return env.wrap.contains(target);
 }
 
+/** スタジオの時刻スライダーのキー: ←→ = 1/24 秒（Shift で 1 秒）・Home = 0・End = 長さ。ほかのキーは null。結果は 0〜dur に収める（吸着は呼ぶ側）。 */
+export function sliderKeyTime(key: string, shift: boolean, t: number, dur: number): number | null {
+  const d = Math.max(0, finite(dur) ? dur : 0);
+  const cur = finite(t) ? t : 0;
+  const step = shift ? 1 : KEY_SNAP;
+  let next: number;
+  if (key === 'ArrowRight' || key === 'ArrowUp') next = cur + step;
+  else if (key === 'ArrowLeft' || key === 'ArrowDown') next = cur - step;
+  else if (key === 'Home') next = 0;
+  else if (key === 'End') next = d;
+  else return null;
+  return Math.min(d, Math.max(0, next));
+}
+
+/**
+ * 溜めた矢印の回転（保留の 1 手）を、このキーの前に積むべきか。
+ * 修飾キーだけ・Esc（保留を取り消す）・ステージが自分で受ける ←→ は積まない。それ以外のキー（Tab・Delete・Enter・文字…）は先に積む。
+ */
+export function keyFlushesRot(key: string, stageTakesArrow: boolean): boolean {
+  if (key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta' || key === 'Escape') return false;
+  if (stageTakesArrow && (key === 'ArrowLeft' || key === 'ArrowRight')) return false;
+  return true;
+}
+
 /** 関節を引く間の PoseEditOptions.prev の受け渡し: 1 回目の move は渡さず（undefined）、2 回目からは前の move の戻り値。ドラッグごとに捨てる。 */
 export interface PrevTracker { get(): FramePose | undefined; set(p: FramePose): void; reset(): void }
 export function createPrevTracker(): PrevTracker {

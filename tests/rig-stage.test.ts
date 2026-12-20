@@ -9,7 +9,7 @@ import { usedBones } from '../src/rig/family.ts';
 import {
   advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
-  accumulateRotation, createPrevTracker, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
+  accumulateRotation, createPrevTracker, keyFlushesRot, sliderKeyTime, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
 } from '../src/rig/stage-model.ts';
 import { limitsFor } from '../src/rig/limits.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
@@ -330,6 +330,16 @@ for (const t of BUILTIN_TEMPLATES) {
   check('accumulateRotation: 200 度を超えて回せる（210 度）', near(acc3, 210, 1e-6));
   for (let a = 180; a >= 0; a -= 30) { acc3 = accumulateRotation(acc3, pivot, l3, at(a)); l3 = at(a); }
   check('accumulateRotation: 戻せば元の 0 度へ戻る', near(acc3, 0, 1e-6), `${acc3}`);
+}
+
+// ---- 時刻スライダーのキー・保留を積むキー ----
+{
+  check('sliderKeyTime: → は 1/24 秒・Shift+→ は 1 秒', near(sliderKeyTime('ArrowRight', false, 0.5, 20)!, 0.5 + 1 / 24) && near(sliderKeyTime('ArrowRight', true, 0.5, 20)!, 1.5));
+  check('sliderKeyTime: ← は戻る・0 と長さで止まる', near(sliderKeyTime('ArrowLeft', false, 0.5, 20)!, 0.5 - 1 / 24) && sliderKeyTime('ArrowLeft', false, 0, 1) === 0 && sliderKeyTime('ArrowRight', true, 0.5, 1) === 1);
+  check('sliderKeyTime: Home = 0・End = 長さ・ほかのキーは null', sliderKeyTime('Home', false, 0.7, 2) === 0 && sliderKeyTime('End', false, 0.7, 2) === 2 && sliderKeyTime('a', false, 0.7, 2) === null);
+  check('keyFlushesRot: Tab・Delete・Enter・文字は先に積む', ['Tab', 'Delete', 'Enter', 'k', ' '].every((k) => keyFlushesRot(k, true)));
+  check('keyFlushesRot: 修飾キー・Esc・ステージが受ける ←→ は積まない', ['Shift', 'Control', 'Escape'].every((k) => !keyFlushesRot(k, true)) && !keyFlushesRot('ArrowRight', true) && !keyFlushesRot('ArrowLeft', true));
+  check('keyFlushesRot: ステージが受けない ←→（タイムライン・欄）は積む', keyFlushesRot('ArrowRight', false));
 }
 
 // ---- dragJoint の prev の受け渡し ----

@@ -18,7 +18,7 @@ import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import type { StudioMarks } from './stage-draw.ts';
 import {
   accumulateRotation, advanceClock, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
-  limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotStep, snapStudioTime, stepBone, studioBoneOrder, studioKeyTarget, timeText,
+  limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotStep, keyFlushesRot, sliderKeyTime, snapStudioTime, stepBone, studioBoneOrder, studioKeyTarget, timeText,
   toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
 import type { Clock, LimitHit, ViewXform } from './stage-model.ts';
@@ -576,6 +576,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   /** どこかを押した時（document の capture）: 溜めた矢印の回転を先に 1 手にする。 */
   const onDocPointerDown = (): void => { flushRot(); };
   document.addEventListener('pointerdown', onDocPointerDown, true);
+  document.addEventListener('input', onDocPointerDown, true);
+  document.addEventListener('change', onDocPointerDown, true);
 
   canvas.addEventListener('pointerdown', (e) => {
     if (drag && e.pointerId !== dragPointer) return; // 引いている間の 2 本目の指は無視
@@ -746,6 +748,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     store.setView({ selectedSlot: slot, selectedBone: null });
   }
   canvas.addEventListener('pointerup', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, false); });
+  canvas.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === dragPointer) endDrag(e, true); });
   canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, true); });
   canvas.addEventListener('pointerleave', () => {
     if (hoverJoint && !drag) { hoverJoint = null; canvas.classList.remove('rg-over-joint'); drawDirty = true; kick(); }
@@ -762,7 +765,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   range.addEventListener('pointercancel', endScrub);
   range.addEventListener('blur', endScrub);
   window.addEventListener('pointerup', endScrub);
-  range.addEventListener('input', () => {
+  const onScrubInput = (): void => {
     if (frozen()) return;
     const a = curAnim();
     const dur = a?.duration ?? 0;
@@ -776,6 +779,17 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     poseDirty = true; drawDirty = true;
     syncTime();
     kick();
+  };
+  range.addEventListener('input', onScrubInput);
+  // スタジオの ←→・Home・End: step = any は 1% ずつ動くので自分で 1/24 秒ずつ（Shift で 1 秒）動かす
+  range.addEventListener('keydown', (e) => {
+    if (!studioOn() || e.ctrlKey || e.metaKey || e.altKey) return;
+    const dur = curMotion()?.duration ?? 0;
+    const t = sliderKeyTime(e.key, e.shiftKey, clock.t, dur);
+    if (t === null) return;
+    e.preventDefault();
+    range.value = String(t);
+    onScrubInput();
   });
 
   // ---- 空のとき・ドロップ ---------------------------------------------------------------------
@@ -824,6 +838,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
 
   /** スタジオ: 選んだ骨を deg 度回してキーを打つ（600 ms 止まったら 1 手として積む）。 */
   function rotateSelected(deg: number): void {
+    if (drag) return; // 引いている最中の矢印は無視（引いている途中の形を積まない）
     stopStudioPlay();
     const c = store.character;
     const m = curMotion();
@@ -868,6 +883,10 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!active || disposed) return;
     // Ctrl+Z などは枠が受ける。その前に、溜めた矢印の動きを 1 手として積んでおく
     if (e.ctrlKey || e.metaKey) { flushNudge(); return; }
+    {
+      const takes = studioOn() && !blocked(e) && studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
+      if (rotNudge && keyFlushesRot(e.key, takes)) flushRot();
+    }
     if (e.altKey || blocked(e)) return;
     // スタジオのキー（←→・K・P・[ ]）は、body かステージの中だけ取る。タイムライン・メニュー・右の欄は取らない
     const stKey = !studioOn() || studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
@@ -1072,6 +1091,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
+      document.removeEventListener('input', onDocPointerDown, true);
+      document.removeEventListener('change', onDocPointerDown, true);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onDpr);
       window.removeEventListener('pointerup', endScrub);
