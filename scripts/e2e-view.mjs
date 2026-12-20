@@ -715,8 +715,18 @@ async function main() {
     check('パーツ: 比較が出ていないので表示の切替は隠れ、キー 5 は何もしない', hid, `${hid} ${afterKey.pane} ${afterKey.mode}`);
     const lab = await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.dataset.value).join()`);
     check('並べるは 比較 と同じ扱い（出ているのは compare,side,original,vector で outlines は隠れる）', lab === 'compare,side,original,vector', lab);
+    // 切り抜きは入るとすぐ自動で切り抜く（ensureAuto）ので、機械が空いていると gotoWs の 200ms の間に結果が出る。
+    // 切り替えた瞬間（data-ws が変わった直後の microtask・自動の結果は空き具合の確認の返事を待つので、まだ出ていない）の状態を写し取って見る。
+    // 切替が見えているベクターから入る（写し取りが古いままなら false になって落ちる）。
+    await gotoWs('vector');
+    const vecShown = await ev(`document.getElementById('view-mode').parentElement.hidden === false`);
+    await ev(`(() => { window.__vmAtCutout = null; const app = document.getElementById('app'); const mo = new MutationObserver(() => { if (app.dataset.ws === 'cutout' && window.__vmAtCutout === null) { window.__vmAtCutout = { hidden: document.getElementById('view-mode').parentElement.hidden }; mo.disconnect(); } }); mo.observe(app, { attributes: true, attributeFilter: ['data-ws'] }); return true; })()`);
     await gotoWs('cutout');
-    check('切り抜き（結果が出る前）: 表示の切替は隠れる', await ev(`document.getElementById('view-mode').parentElement.hidden`));
+    const atCut = await ev(`window.__vmAtCutout`);
+    check('切り抜き（結果が出る前）: 表示の切替は隠れる（ベクターでは見えていた → 切り替えた瞬間に隠れる）', vecShown && atCut?.hidden === true, `vector ${vecShown}・切り替えた瞬間 ${JSON.stringify(atCut)}`);
+    await waitFor(`document.getElementById('view-mode').parentElement.hidden === false`, 10000, '切り抜きの自動の結果');
+    const cutLab = await ev(`[...document.querySelectorAll('#view-mode button')].filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|')`);
+    check('切り抜き（自動の結果が出た後）: 表示の切替が出て、札は 比較 / 元 / 結果', /比較/.test(cutLab) && /元/.test(cutLab) && /結果/.test(cutLab), cutLab);
   });
 
   await step('l', '見た目: ライト・ダーク・幅 1440 / 1000 / 761 / 375 で重なり・はみ出し・切れた字が無い', async () => {
