@@ -65,9 +65,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: 'アニメ', keys: ['B'], label: '骨の表示の入／切' },
   { group: 'アニメ', keys: ['Ctrl+Z'], label: '元に戻す' },
   { group: 'アニメ', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
-  { group: 'アニメ', keys: [']'], label: '次の関節を選ぶ（骨を直している間）' },
-  { group: 'アニメ', keys: ['['], label: '前の関節を選ぶ（骨を直している間）' },
-  { group: 'アニメ', keys: ['←', '→', '↑', '↓'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）' },
+  { group: 'アニメ', keys: [']'], label: '次の関節を選ぶ（骨を直している間・スタジオ）' },
+  { group: 'アニメ', keys: ['['], label: '前の関節を選ぶ（骨を直している間・スタジオ）' },
+  { group: 'アニメ', keys: ['←', '→'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）／スタジオでは骨を 1 度回す（Shift で 5 度）' },
+  { group: 'アニメ', keys: ['↑', '↓'], label: '選んだ関節を 1 px 動かす（Shift で 10 px）' },
+  { group: 'アニメ', keys: ['ドラッグ'], label: 'スタジオ: 関節を引く（手首・足首は腕・脚ごと）' },
+  { group: 'アニメ', keys: ['ダブルクリック', 'P'], label: 'スタジオ: 手・足の関節のピンを切り替える' },
+  { group: 'アニメ', keys: ['K'], label: 'スタジオ: 今の時刻に選んだ骨のキーを打つ' },
+  { group: 'アニメ', keys: ['Esc'], label: 'スタジオ: 引いている途中の操作を取り消す' },
 ];
 
 /** 表の検査（組の外の組名・空の文言・同じ組で同じキーの重なり）。問題の文を返す。 */

@@ -1,19 +1,28 @@
 // 中央のステージ（契約 p9 §6・src/rig/ui-types.ts・仕様 p9-ui-spec.md §2）。
 // <canvas> 1 枚に Canvas 2D で描く。再生の時刻・拡大と移動・骨と関節のドラッグ・下の帯・空のときの案内・ドロップはここが持つ。
 // 自動の動きは auto.ts の stepAuto で 1 コマずつ進める（bakeFrames は使わない）。renderAt は時刻 0 から 1/60 秒刻みで同じ種から進め直す。
+// スタジオ（view.studio && step 3 && 今の動きが自分の動き）: 再生を止め、姿勢 = その動きの今の時刻そのまま（自動の動きと接地は掛けない）。
+// 関節を引く・回す取っ手・ピン・K でキー・可動域の弧・オニオンはここ（docs/assetmaker/studio-contract.md §3）。
 import './rig-stage.css';
 import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
-import { boneDef, boneOrder, labelFor, slotDef, usedBones } from './family.ts';
+import { boneDef, boneOrder, childrenOf, labelFor, slotDef, usedBones } from './family.ts';
+import { limitsFor } from './limits.ts';
+import { keyTimes, setKeysAt } from './motion-edit.ts';
+import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
+import { KEY_SNAP } from './pose-types.ts';
+import type { JointLimits } from './pose-types.ts';
 import { solve } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
+import type { StudioMarks } from './stage-draw.ts';
 import {
-  advanceClock, clampToCanvas, fitView, HOLD_SECONDS, hitJoint, hitSlot, infoText, itemBox, nudgeDelta, NUDGE_COMMIT_MS, stepBone,
-  timeText, toWorld, wheelFactor, zoomAt, zoomPercent,
+  advanceClock, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
+  limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotationDelta, rotStep, snapTime, stepBone, studioBoneOrder, timeText,
+  toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
-import type { Clock, ViewXform } from './stage-model.ts';
+import type { Clock, LimitHit, ViewXform } from './stage-model.ts';
 import type { RigStage, RigStageDeps } from './ui-types.ts';
 import type { FramePose, RigAnimation, RigCharacter, RigStageBg, SolvedPose, Vec2 } from './types.ts';
 
@@ -98,10 +107,9 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   zoomGroup.append(bMinus, bPct, bPlus, bFit);
   band.append(bPlay, range, timeEl, speed, bBones, sep, zoomGroup);
 
-  /** 〔スタジオ〕タイムラインの置き場（再生の帯のすぐ上）。見せる／隠すは STAGE（第 2 波）。 */
+  /** タイムラインの置き場（再生の帯のすぐ上）。スタジオの間だけ見せる。 */
   const timelineHost = el('div', 'rg-timeline-host');
   timelineHost.hidden = true;
-  const timeSubs = new Set<(t: number) => void>();
   wrap.append(viewEl, timelineHost, band);
   root.replaceChildren(wrap);
 
@@ -130,22 +138,52 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   let spaceHeld = false;
   let spaceUsed = false;
   let hoverJoint: string | null = null;
+  /** スタジオのドラッグ: pose = 関節を引く（dragJoint）・rot = 回す取っ手（rotateBone）。a0/p0/t = 押した時の動き・姿勢・時刻。 */
+  interface StudioDrag {
+    a0: RigAnimation; p0: FramePose; t: number; id: string; sx: number; sy: number; moved: boolean; a1: RigAnimation;
+    limits: JointLimits | null;
+  }
   let drag: null | { kind: 'joint'; id: string; base: RigCharacter; moved: boolean }
+    | ({ kind: 'spose'; offset: Vec2; pinTargets: Record<string, Vec2> } & StudioDrag)
+    | ({ kind: 'srot'; pivot: Vec2; start: Vec2 } & StudioDrag)
     | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number; moved: boolean; pick: boolean; button: number } = null;
   let nudge: null | { base: RigCharacter; timer: number } = null;
+  /** スタジオで矢印キーが溜めている回転（600 ms 止まったら 1 手として積む）。a0 = 溜め始めの動き。 */
+  let rotNudge: null | { a0: RigAnimation; timer: number } = null;
+  /** 可動域の端に当たった骨（最後の操作の結果）。 */
+  let limitMarks: LimitHit[] = [];
+  /** スタジオで今描いている姿勢と、オニオンの 2 枚。 */
+  let studioPose: FramePose | null = null;
+  let onionSolved: SolvedPose[] = [];
+  let studioJoints: Record<string, Vec2> = {};
+  let lastEmit = Number.NaN;
+  /** 自分が previewMotion／commitMotion を呼んでいる間（その事件では弧を消さない）。 */
+  let selfEmit = false;
+  let dragPointer = -1;
+  const timeSubs = new Set<(t: number) => void>();
   let lastTap = 0;
   const cache = new BitmapCache();
-  let prev = { char: store.character, animId: store.view.animId, step: store.view.step };
+  let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone };
   /** 直前に dt > 0 で進めた姿勢（止めている間の描き直しで揺れを戻さない）。 */
   let lastPose: { pose: FramePose | null; t: number; animId: string | null } | null = null;
 
   const anims = (): RigAnimation[] => deps.animations();
+  const emitMotion = (fn: () => void): void => { selfEmit = true; try { fn(); } finally { selfEmit = false; } };
+  const curMotion = (): RigAnimation | null => {
+    const id = store.view.animId;
+    return id ? store.motions.find((m) => m.id === id) ?? null : null;
+  };
   const curAnim = (): RigAnimation | null => {
     const id = store.view.animId;
-    return id ? anims().find((a) => a.id === id) ?? null : null;
+    return id ? curMotion() ?? anims().find((a) => a.id === id) ?? null : null;
   };
   const frozen = (): boolean => store.view.step === 2;
-  const bonesShown = (): boolean => !!store.character && (frozen() || store.view.showBones);
+  /** スタジオ（ポーズ操作）か。 */
+  const studioOn = (): boolean => !!store.character && store.view.studio && store.view.step === 3 && curMotion() !== null;
+  const bonesShown = (): boolean => !!store.character && (frozen() || studioOn() || store.view.showBones);
+  const limitsNow = (): JointLimits | null => (store.view.limitsOn ? limitsFor(store.template) : null);
+  /** スタジオで掴める骨（絵のある骨のうち grabKind が none でない物）。 */
+  const grabIds = (c: RigCharacter): string[] => [...usedBones(c)].filter((b) => grabKind(b) !== 'none');
   const autoOff = (): boolean => { const a = store.view.auto; return !(a.breath > 0 || a.blink > 0 || a.sway > 0); };
 
   // ---- 描画 -------------------------------------------------------------------------------
@@ -179,6 +217,22 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const t = store.template;
     const v = store.view;
     let pose: FramePose | null;
+    const motion = studioOn() ? curMotion() : null;
+    if (motion) {
+      // スタジオ: その動きの今の時刻そのまま（自動の動きと接地は掛けない）
+      studioPose = sampleAnimation(motion, clock.t);
+      solved = solve(c, t, studioPose);
+      studioJoints = jointWorld(c, t, studioPose, c.poseMatch);
+      onionSolved = [];
+      if (v.onion) {
+        const { prev: pv, next: nx } = onionTimes(keyTimes(motion), clock.t);
+        for (const at of [pv, nx]) if (at !== null) onionSolved.push(solve(c, t, sampleAnimation(motion, at)));
+      }
+      lastPose = null;
+      return;
+    }
+    studioPose = null;
+    onionSolved = [];
     if (frozen()) pose = null;
     else if (dt <= 0 && lastPose && lastPose.t === clock.t && lastPose.animId === v.animId) pose = lastPose.pose;
     else {
@@ -198,11 +252,22 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const c = store.character;
     const cs = getComputedStyle(root);
     let bones: Parameters<typeof paint>[0]['bones'] = null;
+    let studio: StudioMarks | null = null;
+    const st = studioOn();
     if (c && solved && bonesShown()) {
-      const ids = usedBones(c);
+      const used = usedBones(c);
+      let ids: ReadonlySet<string> = used;
+      const pos = jointPositions(c, store.template.joints, solved.bones, used);
+      if (st) {
+        const sel = store.view.selectedBone;
+        const g = new Set(grabIds(c));
+        if (sel && used.has(sel)) g.add(sel);
+        ids = g;
+        studio = studioMarks(c, pos);
+      }
       bones = {
         ids,
-        pos: jointPositions(c, store.template.joints, solved.bones, ids),
+        pos,
         selected: store.view.selectedBone,
         hover: hoverJoint,
         view: c.view,
@@ -216,6 +281,13 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       if (it) selectedBox = itemBox(it);
     }
     canvas.dataset.xf = [xf.zoom, xf.ox, xf.oy].map((n) => n.toFixed(4)).join(',');
+    // 通しの試験の目印（スタジオの印を画素ではなく値で見る）
+    canvas.dataset.studio = st ? '1' : '0';
+    canvas.dataset.pins = st ? store.view.pins.join(',') : '';
+    canvas.dataset.arcs = st ? limitMarks.map((m) => m.bone).join(',') : '';
+    canvas.dataset.onion = String(st ? onionSolved.length : 0);
+    canvas.dataset.handle = studio?.handle ? [studio.handle.from.x, studio.handle.from.y, studio.handle.to.x, studio.handle.to.y].map((n) => n.toFixed(1)).join(',') : '';
+    canvas.dataset.joints = st ? JSON.stringify(Object.fromEntries(Object.entries(studioJoints).map(([k, v]) => [k, [Math.round(v.x * 10) / 10, Math.round(v.y * 10) / 10]]))) : '';
     paint({
       ctx, dpr, cssW, cssH, xf,
       canvasW: c?.width ?? 0, canvasH: c?.height ?? 0,
@@ -223,8 +295,50 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       accent: cs.getPropertyValue('--accent').trim() || '#5046e5',
       line: cs.getPropertyValue('--border-strong').trim() || '#cfd4dc',
       bones, selectedBox,
+      onion: st ? onionSolved : [],
+      studio,
     });
     drawDirty = false;
+  }
+
+  /** 骨 id の向きの目印（絵の座標）: 向き先（aim）の関節 → 子の関節 → 親から伸ばした先。無ければ null。 */
+  function towardOf(id: string, pos: Readonly<Record<string, Vec2>>): Vec2 | null {
+    const def = boneDef(id);
+    const p = pos[id];
+    if (!def || !p) return null;
+    if (def.aim && pos[def.aim]) return pos[def.aim];
+    for (const ch of childrenOf(id)) if (pos[ch]) return pos[ch];
+    const q = def.parent ? pos[def.parent] : undefined;
+    return q ? { x: 2 * p.x - q.x, y: 2 * p.y - q.y } : null;
+  }
+  /** 選んだ骨の回す取っ手（画面の座標）。回せない・位置が無いときは null。 */
+  function handleFor(c: RigCharacter): { from: Vec2; to: Vec2 } | null {
+    const sel = store.view.selectedBone;
+    if (!sel || !isRotatable(sel) || !usedBones(c).has(sel)) return null;
+    const p = studioJoints[sel];
+    if (!p) return null;
+    const tw = towardOf(sel, studioJoints);
+    const from = toScreen(xf, p.x, p.y);
+    const to = handlePoint(from, tw ? toScreen(xf, tw.x, tw.y) : null);
+    return { from, to };
+  }
+  function studioMarks(c: RigCharacter, pos: Readonly<Record<string, Vec2>>): StudioMarks {
+    const cs = getComputedStyle(root);
+    const arcs: { at: Vec2; dir: number; edge: 'lo' | 'hi' }[] = [];
+    for (const m of limitMarks) {
+      const p = pos[m.bone] ?? studioJoints[m.bone];
+      if (!p) continue;
+      const tw = towardOf(m.bone, studioJoints);
+      const a = toScreen(xf, p.x, p.y);
+      const b = tw ? toScreen(xf, tw.x, tw.y) : { x: a.x, y: a.y - 1 };
+      arcs.push({ at: p, dir: Math.atan2(b.y - a.y, b.x - a.x), edge: m.edge });
+    }
+    return {
+      pins: store.view.pins.filter((p) => pos[p]).map((p) => pos[p]),
+      arcs,
+      handle: handleFor(c),
+      warn: cs.getPropertyValue('--warn').trim() || '#b54708',
+    };
   }
 
   // ---- 帯・案内の表示 -----------------------------------------------------------------------
@@ -237,10 +351,16 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (timeEl.textContent !== txt) timeEl.textContent = txt;
     const max = dur > 0 ? String(dur) : '1';
     if (range.max !== max) range.max = max;
+    const stepWant = studioOn() ? String(KEY_SNAP) : '0.01';
+    if (range.step !== stepWant) range.step = stepWant;
     const val = String(dur > 0 ? Math.min(clock.t, dur) : 0);
     if (!isScrubbing() && range.value !== val) range.value = val;
     const fill = `${dur > 0 ? Math.min(100, Math.max(0, (clock.t / dur) * 100)).toFixed(2) : '0'}%`;
     if (range.style.getPropertyValue('--fill') !== fill) range.style.setProperty('--fill', fill);
+    if (clock.t !== lastEmit) {
+      lastEmit = clock.t;
+      for (const cb of [...timeSubs]) cb(clock.t);
+    }
   }
 
   function syncUi(): void {
@@ -255,30 +375,33 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (c) info.textContent = infoText(store.template, c);
     for (const b of bgs.querySelectorAll<HTMLButtonElement>('.rg-bg')) b.setAttribute('aria-checked', String(b.dataset.bg === v.bg));
     const stop = frozen();
-    bPlay.innerHTML = v.playing && !stop ? SVG.pause : SVG.play;
-    bPlay.setAttribute('aria-pressed', String(v.playing && !stop));
+    const studio = studioOn();
+    bPlay.innerHTML = v.playing && !stop && !studio ? SVG.pause : SVG.play;
+    bPlay.setAttribute('aria-pressed', String(v.playing && !stop && !studio));
     const lock = '骨を直している間は止まります';
+    const lockStudio = 'ポーズを付けている間は止まります';
     for (const e of [bPlay, range, speed] as HTMLElement[]) {
-      const dis = stop;
+      const dis = stop || (studio && e !== range);
       (e as HTMLButtonElement).disabled = dis;
       e.classList.toggle('rg-locked', dis);
     }
     const labelWrap = (e: HTMLElement, tip: string): void => { e.setAttribute('data-tip', tip); };
-    labelWrap(bPlay, stop ? lock : '再生／停止（Space）');
+    labelWrap(bPlay, stop ? lock : studio ? lockStudio : '再生／停止（Space）');
     labelWrap(range, stop ? lock : '時刻');
-    labelWrap(speed, stop ? lock : '速さ');
+    labelWrap(speed, stop ? lock : studio ? lockStudio : '速さ');
     speed.value = String(v.speed);
-    const shown = v.showBones || stop;
+    timelineHost.hidden = !studio;
+    const shown = v.showBones || stop || studio;
     bBones.setAttribute('aria-pressed', String(shown));
     bBones.classList.toggle('on', shown);
     canvas.classList.toggle('rg-bones', bonesShown());
-    // 段 ② では操作を受けるので application（① ③ ④ は img のまま）
-    const op = stop && has;
+    // 段 ② とスタジオでは操作を受けるので application（① ③ ④ は img のまま）
+    const op = (stop || studio) && has;
     const wantRole = op ? 'application' : 'img';
-    if (canvas.getAttribute('role') !== wantRole) {
-      canvas.setAttribute('role', wantRole);
-      canvas.setAttribute('aria-label', op ? '関節を選ぶ: [ と ]・動かす: 矢印（Shift で 10 px）' : 'キャラクターのプレビュー');
-    }
+    const wantLabel = studio ? 'ポーズを付ける: 関節を引く・[ と ] で選ぶ・←→ で回す・P でピン・K でキー'
+      : op ? '関節を選ぶ: [ と ]・動かす: 矢印（Shift で 10 px）' : 'キャラクターのプレビュー';
+    if (canvas.getAttribute('role') !== wantRole) canvas.setAttribute('role', wantRole);
+    if (canvas.getAttribute('aria-label') !== wantLabel) canvas.setAttribute('aria-label', wantLabel);
     syncTime();
     syncZoomText();
   }
@@ -315,6 +438,16 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       prev.animId = v.animId;
       prev.step = v.step;
       if (v.selectedBone !== null && !c) store.setView({ selectedBone: null });
+      if (v.selectedBone !== prev.sel) limitMarks = [];
+      prev.sel = v.selectedBone;
+    }
+    if (what === 'motions' && !selfEmit) limitMarks = [];
+    if (studioOn()) {
+      // スタジオの間は止めて、時刻は格子に吸着・長さに収める
+      if (v.playing) store.setView({ playing: false });
+      const m = curMotion();
+      const t = snapTime(clock.t, m?.duration ?? 0);
+      if (t !== clock.t || clock.hold !== 0) clock = { t, hold: 0 };
     }
     poseDirty = true;
     drawDirty = true;
@@ -338,7 +471,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     lastNow = now;
     const c = store.character;
     const v = store.view;
-    if (c && !frozen() && v.playing && !isScrubbing()) {
+    if (c && !frozen() && !studioOn() && v.playing && !isScrubbing()) {
       const anim = curAnim();
       const step = dt * v.speed;
       const before = clock;
@@ -365,7 +498,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   function jointAt(sx: number, sy: number): string | null {
     const c = store.character;
     if (!c || !bonesShown()) return null;
-    return hitJoint(jointsNow(), usedBones(c), xf, sx, sy);
+    return hitJoint(jointsNow(), studioOn() ? grabIds(c) : usedBones(c), xf, sx, sy);
   }
 
   // ---- 拡大・移動 -----------------------------------------------------------------------------
@@ -382,14 +515,41 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const p = localPoint(e);
     setZoom(xf.zoom * wheelFactor(e.deltaY, e.deltaMode), p.x, p.y);
   }, { passive: false });
-  canvas.addEventListener('dblclick', (e) => { e.preventDefault(); fit(); kick(); });
+  function togglePinFor(id: string): void {
+    const c = store.character;
+    const next = togglePin(store.view.pins, id);
+    store.setView({ pins: next });
+    const def = boneDef(id);
+    if (c && def) live.textContent = `${labelFor(c.view, def.name)}のピンを${next.includes(id) ? '付けました' : '外しました'}`;
+  }
+  canvas.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    if (studioOn()) {
+      // スタジオ: 手先・足先の関節 = ピンの切り替え・ほかの関節 = 何もしない・空いた所 = 全体
+      const p = localPoint(e);
+      const id = jointAt(p.x, p.y);
+      if (id) { if (PINNABLE.includes(id)) togglePinFor(id); return; }
+    }
+    fit();
+    kick();
+  });
   bFit.addEventListener('click', () => { fit(); kick(); });
   bMinus.addEventListener('click', () => setZoom(xf.zoom / 1.25, cssW / 2, cssH / 2));
   bPlus.addEventListener('click', () => setZoom(xf.zoom * 1.25, cssW / 2, cssH / 2));
   bPct.addEventListener('click', () => setZoom(1, cssW / 2, cssH / 2));
 
   // ---- 関節のドラッグ・パン・スロットを選ぶ -----------------------------------------------------
+  /** スタジオで溜めた矢印キーの回転を 1 手として積む。 */
+  function flushRot(): void {
+    if (!rotNudge) return;
+    window.clearTimeout(rotNudge.timer);
+    rotNudge = null;
+    const cur = curMotion();
+    if (cur) emitMotion(() => store.commitMotion(cur, 'ポーズを付ける'));
+  }
+
   function flushNudge(): void {
+    flushRot();
     if (!nudge) return;
     window.clearTimeout(nudge.timer);
     const base = nudge.base;
@@ -407,6 +567,41 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const wantPan = e.button === 1 || (e.button === 0 && spaceHeld);
     if (e.button !== 0 && e.button !== 1) return;
     if (e.button === 1) e.preventDefault();
+    if (!wantPan && e.button === 0 && studioOn()) {
+      const m = curMotion();
+      if (m) {
+        const t = clock.t;
+        const p0 = sampleAnimation(m, t);
+        const limits = limitsNow();
+        limitMarks = [];
+        const base = { a0: m, p0, t, sx: p.x, sy: p.y, moved: false, a1: m, limits };
+        const h = handleFor(c);
+        const sel = store.view.selectedBone;
+        const w0 = toWorld(xf, p.x, p.y);
+        if (h && sel && Math.hypot(p.x - h.to.x, p.y - h.to.y) <= HANDLE_HIT_R) {
+          const pivot = studioJoints[sel];
+          if (pivot) {
+            drag = { kind: 'srot', ...base, id: sel, pivot, start: w0 };
+            dragPointer = e.pointerId;
+            canvas.setPointerCapture(e.pointerId);
+            e.preventDefault();
+            return;
+          }
+        }
+        const id = hitJoint(jointsNow(), grabIds(c), xf, p.x, p.y);
+        if (id) {
+          store.setView({ selectedBone: id });
+          const jw = jointWorld(c, store.template, p0, c.poseMatch);
+          const pinTargets: Record<string, Vec2> = {};
+          for (const pin of store.view.pins) if (jw[pin]) pinTargets[pin] = jw[pin];
+          drag = { kind: 'spose', ...base, id, offset: { x: jw[id].x - w0.x, y: jw[id].y - w0.y }, pinTargets };
+          dragPointer = e.pointerId;
+          canvas.setPointerCapture(e.pointerId);
+          e.preventDefault();
+          return;
+        }
+      }
+    }
     if (!wantPan && e.button === 0 && frozen()) {
       const id = hitJoint(jointsNow(), usedBones(c), xf, p.x, p.y);
       if (id) {
@@ -426,6 +621,31 @@ export function createRigStage(deps: RigStageDeps): RigStage {
 
   canvas.addEventListener('pointermove', (e) => {
     const p = localPoint(e);
+    if (drag?.kind === 'spose' || drag?.kind === 'srot') {
+      const d = drag;
+      const c = store.character;
+      if (!c) return;
+      if (!d.moved && Math.hypot(p.x - d.sx, p.y - d.sy) < 2) return;
+      d.moved = true;
+      const w = toWorld(xf, p.x, p.y);
+      let pose: FramePose;
+      let bones: string[];
+      if (d.kind === 'spose') {
+        pose = dragJoint(c, store.template, d.p0, d.id, { x: w.x + d.offset.x, y: w.y + d.offset.y }, {
+          limits: d.limits, pins: store.view.pins, pinTargets: d.pinTargets, match: c.poseMatch,
+        });
+        bones = changedBones(d.p0, pose);
+      } else {
+        pose = rotateBone(d.p0, d.id, rotationDelta(d.pivot, d.start, w), d.limits);
+        bones = changedBones(d.p0, pose).length ? [d.id] : [];
+      }
+      d.a1 = bones.length ? setKeysAt(d.a0, d.t, pose, bones) : d.a0;
+      emitMotion(() => store.previewMotion(d.a1));
+      limitMarks = limitHits(pose, d.limits, bones);
+      drawDirty = true;
+      kick();
+      return;
+    }
     if (drag?.kind === 'joint') {
       const c = drag.base;
       const w = toWorld(xf, p.x, p.y);
@@ -452,7 +672,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const h = jointAt(p.x, p.y);
     if (h !== hoverJoint) {
       hoverJoint = h;
-      canvas.classList.toggle('rg-over-joint', !!h && frozen());
+      canvas.classList.toggle('rg-over-joint', !!h && (frozen() || studioOn()));
       drawDirty = true;
       kick();
     }
@@ -464,6 +684,16 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     canvas.classList.remove('rg-panning');
     try { canvas.releasePointerCapture(e.pointerId); } catch { /* 持っていない */ }
     if (!d) return;
+    if (d.kind === 'spose' || d.kind === 'srot') {
+      limitMarks = [];
+      if (d.moved) {
+        if (cancelled || d.a1 === d.a0) emitMotion(() => store.previewMotion(d.a0));
+        else emitMotion(() => store.commitMotion(d.a1, 'ポーズを付ける'));
+      }
+      drawDirty = true;
+      kick();
+      return;
+    }
     if (d.kind === 'joint') {
       const cur = store.character;
       if (d.moved && cur) {
@@ -508,7 +738,9 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const a = curAnim();
     const dur = a?.duration ?? 0;
     if (!(dur > 0)) return;
-    const t = Math.min(dur, Math.max(0, Number(range.value)));
+    const raw = Math.min(dur, Math.max(0, Number(range.value)));
+    const t = studioOn() ? snapTime(raw, dur) : raw;
+    if (studioOn()) limitMarks = [];
     clock = { t, hold: 0 };
     scrubUntil = performance.now() + 300; // つまみを動かしている間と、離してから 0.3 秒は進めない
     poseDirty = true; drawDirty = true;
@@ -560,11 +792,77 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     t instanceof Element && t.closest('input, select, textarea, [contenteditable="true"], [contenteditable=""], dialog, [role="dialog"]') !== null;
   const blocked = (e: KeyboardEvent): boolean => typing(e.target) || document.querySelector('dialog[open]') !== null;
 
+  /** スタジオ: 選んだ骨を deg 度回してキーを打つ（600 ms 止まったら 1 手として積む）。 */
+  function rotateSelected(deg: number): void {
+    const c = store.character;
+    const m = curMotion();
+    const sel = store.view.selectedBone;
+    if (!c || !m) return;
+    if (!sel || !isRotatable(sel) || !usedBones(c).has(sel)) { live.textContent = '回せる骨を選んでください（[ と ]）'; return; }
+    const p0 = sampleAnimation(m, clock.t);
+    const limits = limitsNow();
+    const pose = rotateBone(p0, sel, deg, limits);
+    limitMarks = limitHits(pose, limits, [sel]);
+    drawDirty = true;
+    if (changedBones(p0, pose).length === 0) { kick(); return; } // 可動域の端で動かない
+    if (!rotNudge) rotNudge = { a0: m, timer: 0 };
+    window.clearTimeout(rotNudge.timer);
+    rotNudge.timer = window.setTimeout(flushRot, NUDGE_COMMIT_MS);
+    const a1 = setKeysAt(m, clock.t, pose, [sel]);
+    emitMotion(() => store.previewMotion(a1));
+    kick();
+  }
+
+  /** スタジオ: 今の時刻に、選んだ骨のキーを今の値で打つ。 */
+  function keyAtNow(): void {
+    const c = store.character;
+    const m = curMotion();
+    const sel = store.view.selectedBone;
+    if (!c || !m) return;
+    if (!sel || !usedBones(c).has(sel) || !boneDef(sel)) { live.textContent = 'キーを打つ骨を選んでください（[ と ]）'; return; }
+    flushRot();
+    const cur = curMotion();
+    if (!cur) return;
+    const a1 = setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]);
+    const def = boneDef(sel);
+    const name = def ? labelFor(c.view, def.name) : sel;
+    if (JSON.stringify(a1.tracks) === JSON.stringify(cur.tracks)) { live.textContent = `${name}のキーは ${clock.t.toFixed(2)} 秒にすでにあります`; return; }
+    emitMotion(() => store.commitMotion(a1, 'キーを打つ'));
+    live.textContent = `${name}のキーを ${clock.t.toFixed(2)} 秒に打ちました`;
+  }
+
   function onKeyDown(e: KeyboardEvent): void {
     if (!active || disposed) return;
     // Ctrl+Z などは枠が受ける。その前に、溜めた矢印の動きを 1 手として積んでおく
     if (e.ctrlKey || e.metaKey) { flushNudge(); return; }
     if (e.altKey || blocked(e)) return;
+    if (e.key === 'Escape') {
+      // スタジオ: 引いている最中・回している最中の取り消し（取り消した時だけ、ほかの Esc の受け手へ渡さない）
+      const d = drag;
+      if (d && (d.kind === 'spose' || d.kind === 'srot')) {
+        drag = null;
+        limitMarks = [];
+        emitMotion(() => store.previewMotion(d.a0));
+        canvas.classList.remove('rg-panning');
+        try { canvas.releasePointerCapture(dragPointer); } catch { /* 持っていない */ }
+        drawDirty = true;
+        e.preventDefault();
+        e.stopPropagation();
+        kick();
+        return;
+      }
+      if (rotNudge) {
+        const a0 = rotNudge.a0;
+        window.clearTimeout(rotNudge.timer);
+        rotNudge = null;
+        limitMarks = [];
+        emitMotion(() => store.previewMotion(a0));
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      return;
+    }
     if (e.key === ' ' || e.code === 'Space') {
       const t = e.target;
       if (t instanceof Element && t.closest('button, a, summary, [role="button"], [role="tab"]') && t !== canvas) return;
@@ -578,16 +876,34 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       store.setView({ showBones: !store.view.showBones });
       return;
     }
+    if (studioOn() && (e.key === 'p' || e.key === 'P') && !e.repeat) {
+      e.preventDefault();
+      const id = store.view.selectedBone;
+      if (id && PINNABLE.includes(id)) togglePinFor(id);
+      else live.textContent = 'ピンは手・足の関節に付けます。手か足を選んでください';
+      return;
+    }
+    if (studioOn() && (e.key === 'k' || e.key === 'K') && !e.repeat) {
+      e.preventDefault();
+      keyAtNow();
+      return;
+    }
     if ((e.key === '[' || e.key === ']') && !e.repeat) {
       const c = store.character;
-      if (!c || !frozen()) return;
+      if (!c || !(frozen() || studioOn())) return;
       e.preventDefault();
       const used = usedBones(c);
-      const id = stepBone(boneOrder().map((b) => b.id).filter((b) => used.has(b)), store.view.selectedBone, e.key === ']' ? 1 : -1);
+      const all = boneOrder().map((b) => b.id);
+      const id = stepBone(studioOn() ? studioBoneOrder(all, used) : all.filter((b) => used.has(b)), store.view.selectedBone, e.key === ']' ? 1 : -1);
       if (!id) return;
       store.setView({ selectedBone: id });
       const def = boneDef(id);
       live.textContent = def ? `${labelFor(c.view, def.name)}を選びました` : '';
+      return;
+    }
+    if (studioOn()) {
+      const dr = rotStep(e.key, e.shiftKey);
+      if (dr !== null) { e.preventDefault(); rotateSelected(dr); }
       return;
     }
     const d = nudgeDelta(e.key, e.shiftKey);
@@ -609,7 +925,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (!spaceHeld) return;
     spaceHeld = false;
     canvas.classList.remove('rg-space');
-    if (!active || disposed || spaceUsed || blocked(e) || !store.character || frozen()) return;
+    if (!active || disposed || spaceUsed || blocked(e) || !store.character || frozen() || studioOn()) return;
     store.setView({ playing: !store.view.playing });
   }
   document.addEventListener('keydown', onKeyDown, true);
@@ -629,6 +945,18 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   window.addEventListener('resize', onDpr);
 
   // ---- 外へ見せる口 ---------------------------------------------------------------------------
+  /** スタジオで時刻 time（吸着）の姿勢を描く。 */
+  function placeStudio(time: number): void {
+    const dur = curMotion()?.duration ?? 0;
+    clock = { t: snapTime(time, dur), hold: 0 };
+    limitMarks = [];
+    computePose(0);
+    poseDirty = false;
+    syncUi();
+    resizeCanvas();
+    if (pendingFit && cssW > 0 && store.character) fit();
+    doPaint();
+  }
   const stage: RigStage = {
     canvas,
     setActive(on: boolean): void {
@@ -649,6 +977,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       }
     },
     renderAt(t: number): void {
+      if (studioOn()) { placeStudio(t); return; }
       const c = store.character;
       const time = Number.isFinite(t) && t > 0 ? t : 0;
       if (store.view.playing) store.setView({ playing: false });
@@ -683,13 +1012,20 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       doPaint();
     },
     time: () => clock.t,
-    // 〔仮〕STAGE（スタジオ第 2 波）が作り直す: seek は再生を止めて t を描く・onTime は時刻が変わるたびに呼ぶ
-    seek(t: number): void { stage.renderAt(t); for (const cb of [...timeSubs]) cb(clock.t); },
+    // seek: 再生を止めて t（0〜長さ・スタジオでは 1/24 秒に吸着）へ動かして描く。onTime の皆へは syncTime が知らせる
+    seek(t: number): void {
+      const time = Number.isFinite(t) ? Math.max(0, t) : 0;
+      if (store.view.playing) store.setView({ playing: false });
+      if (studioOn()) { placeStudio(time); return; }
+      const dur = curAnim()?.duration ?? 0;
+      stage.renderAt(dur > 0 ? Math.min(time, dur) : time);
+    },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
     dispose(): void {
       if (disposed) return;
       flushNudge();
+      timeSubs.clear();
       disposed = true;
       active = false;
       if (rafId) cancelAnimationFrame(rafId);

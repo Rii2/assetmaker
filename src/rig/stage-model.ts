@@ -1,6 +1,10 @@
 // ステージ（中央）の純粋な部分。DOM を触らない（Node で試験する）。仕様は p9-ui-spec.md §2。
-import { applyMat, invert } from './math.ts';
-import type { DrawItem, Mat, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
+import { boneDef } from './family.ts';
+import { applyMat, invert, normDeg } from './math.ts';
+import { grabKind } from './pose-edit.ts';
+import { KEY_SNAP } from './pose-types.ts';
+import type { JointLimits } from './pose-types.ts';
+import type { DrawItem, FramePose, Mat, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 8;
@@ -183,3 +187,98 @@ export function nudgeDelta(key: string, shift: boolean): Vec2 | null {
   }
 }
 
+
+// ---- スタジオ（ポーズ操作・docs/assetmaker/studio-contract.md §3）--------------------------------
+
+/** 回す取っ手: 関節から骨の向きへ画面で何画素先か・見た目の半径・当たりの半径。 */
+export const HANDLE_LEN = 36;
+export const HANDLE_R = 6;
+export const HANDLE_HIT_R = 11;
+/** 可動域の端に「当たっている」とみなす幅（度）。 */
+export const LIMIT_EDGE_DEG = 0.5;
+/** オニオン（前後のキーの姿勢）の不透明度。 */
+export const ONION_ALPHA = 0.25;
+/** 矢印キーで回す量（度）。 */
+export const ROT_STEP = 1;
+export const ROT_STEP_SHIFT = 5;
+/** ピンを留められる関節（手先・足先）。 */
+export const PINNABLE: readonly string[] = ['handL', 'handR', 'footL', 'footR'];
+
+/** スタジオの時刻: KEY_SNAP（1/24 秒）の格子に吸着して 0〜dur に収める。 */
+export function snapTime(t: number, dur: number): number {
+  const n = Math.round(1 / KEY_SNAP);
+  const s = Math.round((finite(t) ? t : 0) * n) / n;
+  return Math.min(Math.max(0, finite(dur) ? dur : 0), Math.max(0, s));
+}
+
+/** 回せる骨 = root と目・眉・口を除く全部。 */
+export function isRotatable(id: string): boolean {
+  return id !== 'root' && !/^(eye|brow)[LR]$/.test(id) && id !== 'mouth' && boneDef(id) !== null;
+}
+
+/** スタジオで [ ] が回る骨: 親子順で、絵のある骨のうち、掴めるか回せる物。 */
+export function studioBoneOrder(order: readonly string[], used: ReadonlySet<string>): string[] {
+  return order.filter((b) => used.has(b) && (grabKind(b) !== 'none' || isRotatable(b)));
+}
+
+/** ピンの切り替え（手先・足先だけ。そうでなければ今の並びのまま）。新しい配列を返す。 */
+export function togglePin(pins: readonly string[], bone: string): string[] {
+  if (!PINNABLE.includes(bone)) return [...pins];
+  return pins.includes(bone) ? pins.filter((p) => p !== bone) : [...pins, bone];
+}
+
+/**
+ * 回す取っ手の位置（画面の座標）。from = 関節・toward = 向きの目印（子の関節。子が無ければ親の関節から関節への向きの先）。
+ * 向きが決まらない（同じ点・null）ときは真上。
+ */
+export function handlePoint(from: Vec2, toward: Vec2 | null, len = HANDLE_LEN): Vec2 {
+  let dx = 0;
+  let dy = -1;
+  if (toward) {
+    const d = Math.hypot(toward.x - from.x, toward.y - from.y);
+    if (d > 1e-9) { dx = (toward.x - from.x) / d; dy = (toward.y - from.y) / d; }
+  }
+  return { x: from.x + dx * len, y: from.y + dy * len };
+}
+
+/** pivot のまわりを from → to へ回したときの角度（度・画面で時計回りが正・-180〜180）。どちらかが pivot と同じ点なら 0。 */
+export function rotationDelta(pivot: Vec2, from: Vec2, to: Vec2): number {
+  const ax = from.x - pivot.x; const ay = from.y - pivot.y;
+  const bx = to.x - pivot.x; const by = to.y - pivot.y;
+  if (Math.hypot(ax, ay) < 1e-9 || Math.hypot(bx, by) < 1e-9) return 0;
+  return normDeg((Math.atan2(by, bx) - Math.atan2(ay, ax)) * 180 / Math.PI);
+}
+
+/** 矢印キー → 回す量（度）。← = -1・→ = +1（Shift で 5 倍）。それ以外は null。 */
+export function rotStep(key: string, shift: boolean): number | null {
+  const n = shift ? ROT_STEP_SHIFT : ROT_STEP;
+  if (key === 'ArrowLeft') return -n;
+  if (key === 'ArrowRight') return n;
+  return null;
+}
+
+export interface LimitHit { bone: string; edge: 'lo' | 'hi' }
+/** bones のうち、rot が可動域の端（eps 度以内）にある物。limits が null（可動域を外している）なら空。 */
+export function limitHits(pose: FramePose, limits: JointLimits | null, bones: readonly string[], eps = LIMIT_EDGE_DEG): LimitHit[] {
+  if (!limits) return [];
+  const out: LimitHit[] = [];
+  for (const bone of bones) {
+    const l = limits[bone];
+    if (!l) continue;
+    const rot = pose.bones[bone]?.rot ?? 0;
+    if (Math.abs(rot - l[0]) <= eps) out.push({ bone, edge: 'lo' });
+    else if (Math.abs(rot - l[1]) <= eps) out.push({ bone, edge: 'hi' });
+  }
+  return out;
+}
+
+/** t の直前・直後のキーの時刻（times は昇順でなくてもよい。t と同じ時刻は含めない）。 */
+export function onionTimes(times: readonly number[], t: number): { prev: number | null; next: number | null } {
+  let prev: number | null = null;
+  let next: number | null = null;
+  for (const k of times) {
+    if (k < t - 1e-6) { if (prev === null || k > prev) prev = k; }
+    else if (k > t + 1e-6) { if (next === null || k < next) next = k; }
+  }
+  return { prev, next };
+}

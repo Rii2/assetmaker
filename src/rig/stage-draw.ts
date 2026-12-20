@@ -1,7 +1,7 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
 import { applyMat, mul } from './math.ts';
 import { boneDef, labelFor } from './family.ts';
-import { JOINT_R, JOINT_R_SELECTED, smoothAt, toScreen } from './stage-model.ts';
+import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { Attachment, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
@@ -83,6 +83,21 @@ export interface PaintArgs {
     rootY: number | null;
   };
   selectedBox: { x: number; y: number; w: number; h: number } | null;
+  /** オニオン（前後のキーの姿勢）。今の絵の後ろに ONION_ALPHA で描く。 */
+  onion?: readonly SolvedPose[];
+  /** スタジオの印（ピン・可動域の弧・回す取っ手）。bones があるときだけ描く。 */
+  studio?: StudioMarks | null;
+}
+
+export interface StudioMarks {
+  /** ピンの関節（絵の座標）。 */
+  pins: readonly Vec2[];
+  /** 可動域の端に当たった関節（絵の座標）と、骨の向き（画面の角度・ラジアン）・端（lo = 反時計側・hi = 時計側）。 */
+  arcs: readonly { at: Vec2; dir: number; edge: 'lo' | 'hi' }[];
+  /** 回す取っ手（画面の座標）。from = 関節・to = 取っ手の丸。 */
+  handle: { from: Vec2; to: Vec2 } | null;
+  /** ピンと弧の色（--warn）。 */
+  warn: string;
 }
 
 /** 1 コマ描く。 */
@@ -113,21 +128,9 @@ export function paint(a: PaintArgs): void {
   ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
   ctx.restore();
 
-  // 絵（奥 → 手前）
-  if (a.solved) {
-    const v: Mat = [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr];
-    ctx.imageSmoothingEnabled = smoothAt(xf.zoom);
-    ctx.imageSmoothingQuality = 'high';
-    for (const it of a.solved.items) {
-      const bmp = a.cache.get(it.attachment);
-      if (!bmp) continue;
-      const m = mul(v, it.m);
-      ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-      ctx.globalAlpha = it.alpha;
-      ctx.drawImage(bmp, it.attachment.x, it.attachment.y);
-    }
-    ctx.globalAlpha = 1;
-  }
+  // オニオン → 絵（それぞれ奥 → 手前）
+  for (const o of a.onion ?? []) drawSolved(a, o, ONION_ALPHA);
+  if (a.solved) drawSolved(a, a.solved, 1);
 
   // ここから先は画面の画素で描く
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -143,6 +146,73 @@ export function paint(a: PaintArgs): void {
   }
 
   if (a.bones) paintBones(a, a.bones);
+}
+
+function drawSolved(a: PaintArgs, solved: SolvedPose, alphaMul: number): void {
+  const { ctx, dpr, xf } = a;
+  const v: Mat = [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr];
+  ctx.imageSmoothingEnabled = smoothAt(xf.zoom);
+  ctx.imageSmoothingQuality = 'high';
+  for (const it of solved.items) {
+    const bmp = a.cache.get(it.attachment);
+    if (!bmp) continue;
+    const m = mul(v, it.m);
+    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    ctx.globalAlpha = it.alpha * alphaMul;
+    ctx.drawImage(bmp, it.attachment.x, it.attachment.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function paintStudio(a: PaintArgs, m: StudioMarks): void {
+  const { ctx, xf } = a;
+  ctx.save();
+  // 可動域の弧: 骨の向きの少し横に短い弧（注意の色・白い縁つき）
+  for (const arc of m.arcs) {
+    const s = toScreen(xf, arc.at.x, arc.at.y);
+    const mid = arc.dir + (arc.edge === 'hi' ? 0.45 : -0.45);
+    for (const [w, col] of [[6, '#ffffff'], [4, m.warn]] as const) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 20, mid - 0.45, mid + 0.45);
+      ctx.lineWidth = w;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = col;
+      ctx.stroke();
+    }
+  }
+  // ピン: 関節の丸の右上に小さな塗りの四角（白い縁と暗い縁で、明るい下地でも暗い下地でも見える）
+  for (const p of m.pins) {
+    const s = toScreen(xf, p.x, p.y);
+    const x = s.x + 6; const y = s.y - 6;
+    ctx.fillStyle = m.warn;
+    ctx.fillRect(x - 4, y - 4, 8, 8);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeRect(x - 4, y - 4, 8, 8);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.strokeRect(x - 5.25, y - 5.25, 10.5, 10.5);
+  }
+  // 回す取っ手
+  if (m.handle) {
+    const { from, to } = m.handle;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = a.accent;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(to.x, to.y, HANDLE_R, 0, Math.PI * 2);
+    ctx.fillStyle = a.accent;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function paintBones(a: PaintArgs, b: NonNullable<PaintArgs['bones']>): void {
@@ -185,6 +255,7 @@ function paintBones(a: PaintArgs, b: NonNullable<PaintArgs['bones']>): void {
     ctx.stroke();
   }
   ctx.restore();
+  if (a.studio) paintStudio(a, a.studio);
 
   const hot = b.hover ?? null;
   if (hot && b.pos[hot]) {
