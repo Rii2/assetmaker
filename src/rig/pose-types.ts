@@ -70,12 +70,30 @@ export const AMMOTION_FORMAT = 'assetmaker-motion';
 export interface KeyRef { bone: string; prop: BoneProp; t: number }
 
 /**
- * time（KEY_SNAP に吸着・0〜長さ）に、bones の rot（root は tx・ty も）を pose の値でキーとして書く。
+ * time（`snapMotionTime` で吸着・0〜長さ）に、bones の rot（root は tx・ty も）を pose の値でキーとして書く。
+ * opts.props を渡した時は、その props を書く（rot は常に書く。rot 以外は pose の値がその時刻の今の値と 1e-9 より違う物だけ）。
+ *   左右の写し・ポーズの貼り付けが hip などの tx・ty・sx・sy も写すために使う。ポーズ操作（関節を引く・回す）は渡さない。
  * 同じ時刻（吸着後に 1e-6 以内）のキーは上書き。新しいキーの ease は直前のキーの物（無ければ inOut）。
  * loop の動きは 0 と長さを同じ値にそろえる（どちらかに打ったら、もう片方にも同じ値を打つ）。結果は validateAnimation が空。
  */
-export type SetKeysAtFn = (anim: RigAnimation, time: number, pose: FramePose, bones: readonly string[]) => RigAnimation;
-/** キーを消す（空になったトラックは消す）。 */
+export type SetKeysAtFn = (anim: RigAnimation, time: number, pose: FramePose, bones: readonly string[], opts?: { props?: readonly BoneProp[] }) => RigAnimation;
+/**
+ * 時刻の吸着: 1/24 秒の格子・anim の全部のキーの時刻・0・長さのうち、t に一番近い時刻（0〜長さに収める）。anim が null なら格子だけ。
+ * プリセットを複製した動きはキーが格子の外にある（例 walk 0.1125）ので、そのキーの時刻ちょうどに立てて直せるようにする。
+ * 時刻のつまみ・seek・目盛り・setKeysAt・moveKeys の行き先は、どれもこれで吸着する。
+ */
+export type SnapMotionTimeFn = (anim: RigAnimation | null, t: number) => number;
+/**
+ * 繰り返しの継ぎ目を閉じる: loop の動きなら、全部の骨のトラック（rot・tx・ty・sx・sy）と、validateAnimation が継ぎ目を見るスロットのトラックについて、
+ * 長さの時刻の値を 0 の時刻の値（sampleKeys で求めた値）にそろえる（0 と長さにキーを打つ・既にあれば上書き）。loop でなければそのまま返す。
+ * 結果は validateAnimation が空。上の行の「繰り返し」を入れた時・長さを変えた後・読み込みで継ぎ目が開いていた時に使う。
+ */
+export type CloseLoopFn = (anim: RigAnimation) => RigAnimation;
+/**
+ * キーを消す（空になったトラックは消す）。
+ * loop の動きで 0 か長さのキーを選んだ時は、両端を消し、残った間のキーから継ぎ目の値（最後のキー → 最初のキーを、継ぎ目をまたいで時刻の比で線形に結んだ値）を求めて、0 と長さに打ち直す。
+ * 間のキーが 1 つも残らなければトラックごと消す。選んだ間のキーは必ず消す（両端を選んだせいで黙って残さない）。
+ */
 export type DeleteKeysFn = (anim: RigAnimation, keys: readonly KeyRef[]) => RigAnimation;
 /** キーを dt 秒ずらす（吸着・0〜長さに収める・行き先の同じ時刻のキーは動かした方が勝つ）。loop の 0 と長さのキーは動かさない。 */
 export type MoveKeysFn = (anim: RigAnimation, keys: readonly KeyRef[], dt: number) => RigAnimation;

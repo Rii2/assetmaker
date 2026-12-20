@@ -5,7 +5,7 @@ import { boneDef } from './family.ts';
 import { AMMOTION_FORMAT, KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
-  SetEaseFn, SetKeysAtFn,
+  SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
 import { HUMANOID_SLOTS, RIG_NAME_MAX, RigError } from './types.ts';
 import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigView, SlotTrack, VariantTag } from './types.ts';
@@ -39,6 +39,11 @@ function clampDuration(d: number): number {
   return clamp(Number.isFinite(d) ? d : 1, MOTION_MIN_SECONDS, MOTION_MAX_SECONDS);
 }
 
+/** 〔仮〕約束 SnapMotionTimeFn の置き場。担当 ENGINE が作り直す（今は格子だけ）。 */
+export const snapMotionTime: SnapMotionTimeFn = (anim, t) => snapTime(t, anim ? anim.duration : Number.POSITIVE_INFINITY);
+/** 〔仮〕約束 CloseLoopFn の置き場。担当 ENGINE が作る（今はそのまま返す）。 */
+export const closeLoop: CloseLoopFn = (anim) => anim;
+
 /** KEY_SNAP に吸着して 0〜dur に収める。 */
 function snapTime(t: number, dur: number): number {
   const s = Math.round((Number.isFinite(t) ? t : 0) * SNAP_N) / SNAP_N;
@@ -60,7 +65,7 @@ function upsert(keys: readonly Key[], t: number, v: number): Key[] {
 }
 
 /** loop のトラックで最初と最後の値が違うなら、両端（0 と長さ）に endV を打って閉じる。 */
-function closeLoop(keys: Key[], dur: number, endV: number): Key[] {
+function closeKeysLoop(keys: Key[], dur: number, endV: number): Key[] {
   if (keys.length < 2) return keys;
   if (Math.abs(keys[0].v - keys[keys.length - 1].v) <= EPS) return keys;
   return upsert(upsert(keys, 0, endV), dur, endV);
@@ -75,7 +80,7 @@ function writeKey(tracks: BoneTrack[], bone: string, prop: BoneProp, t: number, 
   if (loop && (isStart(t) || isEnd(t, dur))) keys = upsert(upsert(old, 0, v), dur, v);
   else {
     keys = upsert(old, t, v);
-    if (loop) keys = closeLoop(keys, dur, old.length ? old[0].v : v);
+    if (loop) keys = closeKeysLoop(keys, dur, old.length ? old[0].v : v);
   }
   if (idx >= 0) return tracks.map((tr, i) => (i === idx ? { ...tr, keys } : tr));
   return [...tracks, { bone, prop, keys }];
@@ -123,7 +128,7 @@ export const deleteKeys: DeleteKeysFn = (anim, keys) => {
     if (anim.loop && endsHit) {
       // 両端を消した後に最初と最後の値が違う（間にキーが残る）なら、閉じた loop でなくなるので消さない
       if (rest.length >= 2 && Math.abs(rest[0].v - rest[rest.length - 1].v) > EPS) { tracks.push(tr); continue; }
-    } else if (anim.loop) rest = closeLoop(rest, dur, tr.keys[0].v);
+    } else if (anim.loop) rest = closeKeysLoop(rest, dur, tr.keys[0].v);
     if (rest.length) tracks.push({ ...tr, keys: rest });
   }
   return { ...anim, tracks };
@@ -152,7 +157,7 @@ export const moveKeys: MoveKeysFn = (anim, keys, dt) => {
     for (const k of movers) { const n = dest(k.t); moved.set(n, { ...k, t: n }); }
     const rest = tr.keys.filter((k) => !mover(k) && ![...moved.keys()].some((n) => Math.abs(n - k.t) <= EPS)).map((k) => ({ ...k }));
     let out = [...rest, ...moved.values()].sort((a, b) => a.t - b.t);
-    if (anim.loop) out = closeLoop(out, dur, tr.keys[0].v);
+    if (anim.loop) out = closeKeysLoop(out, dur, tr.keys[0].v);
     return { ...tr, keys: out };
   });
   return { ...anim, tracks };

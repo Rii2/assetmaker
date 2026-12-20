@@ -395,6 +395,8 @@ export interface RigStore {
   readonly templates: readonly RigTemplate[];
   /** 自分の動き（builtin = false・全部の向き。localStorage に覚える・RIG_MAX_MOTIONS まで）。 */
   readonly motions: readonly RigAnimation[];
+  /** 直前の localStorage への自分の動きの書き込みが失敗した（容量の上限など）。次に成功したら false。変わった時は 'motions' を出す。枠はこれを見て知らせる。失敗した間は書けた事にしない（次の commit でまた書く）。 */
+  readonly motionsSaveFailed: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   /** 次に元へ戻す手の名前（無ければ null）。 */

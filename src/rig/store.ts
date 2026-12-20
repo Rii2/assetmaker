@@ -210,6 +210,8 @@ export function createRigStore(opt: {
     get view() { return view; },
     get templates() { return all(); },
     get motions() { return motions; },
+    /** 〔仮〕約束の置き場。担当 ENGINE が作る。 */
+    get motionsSaveFailed() { return false; },
     get canUndo() { return at > 0; },
     get canRedo() { return at < stack.length - 1; },
     get undoLabel() { return at > 0 ? stack[at].label : null; },
