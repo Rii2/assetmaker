@@ -424,6 +424,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   const png = z.find((e) => /\.png$/.test(e.name)), json = z.find((e) => /\.json$/.test(e.name));
   const jj = json ? JSON.parse(json.data.toString('utf8')) : null;
   checks('シート（PNG）が書き出される（ZIP に PNG と JSON）', /\.zip$/.test(f.name) && !!png && !!jj, `${f.name}: ${z.map((e) => e.name).join(',')}`);
+  checks('シートのファイル名に動きの名前が入る（id の user-… ではない）', !!png && !!json && png.name.includes(NAME) && json.name.includes(NAME) && !png.name.includes(MID), png?.name);
   checks(`コマの数が長さ × コマの速さどおり（1 秒 × ${fpsTxt} → ${want}・繰り返し切は最後の時刻を含む）`, m.frames === want && jj?.frames?.length === want, `見積もり ${m.frames}・JSON ${jj?.frames?.length}・期待 ${want}`);
   if (png) {
     const raw = await sharp(png.data).ensureAlpha().raw().toBuffer();
@@ -496,11 +497,9 @@ async function main() {
     const tres = z.find((e) => /\.tres$/.test(e.name));
     const tx = tres ? tres.data.toString('utf8') : '';
     const tscn = z.find((e) => /\.tscn$/.test(e.name));
-    const safeId = nv.animId.replace(/[^A-Za-z0-9_-]/g, '_');
     checks('Godot: ZIP に .png・.tres・.tscn', z.some((e) => /\.png$/.test(e.name)) && !!tres && !!tscn, f.name + ': ' + z.map((e) => e.name).join(','));
-    checks('.tres の animations に自分の動きの識別名（id）が入る', tx.includes(nv.animId) || tx.includes(safeId), tx.slice(0, 220).replace(/\n/g, ' '));
-    // 製品の現状: Godot のアニメ名は動きの id（user-…）で、表示名は入らない。検査には入れず、注として出す（不具合かどうかは主が決める）。
-    console.log(`    注: Godot の書き出しに動きの表示名「通しGodot」は ${tx.includes('通しGodot') || (tscn?.data.toString('utf8') ?? '').includes('通しGodot') ? '入る' : '入らない（アニメ名は id ' + nv.animId + '）'}（検査には入れない）`);
+    checks('.tres のアニメ名に動きの名前「通しGodot」が入る（id ではない）', tx.includes('"name": &"通しGodot"') && !tx.includes(nv.animId), tx.slice(0, 220).replace(/\n/g, ' '));
+    checks('.tscn の最初のアニメも「通しGodot」', (tscn?.data.toString('utf8') ?? '').includes('animation = &"通しGodot"'));
   });
 
   await step('4', '.ammotion: 書き出す → motionFromUnknown で読める → 消す → 読み込む → 戻る', async () => {

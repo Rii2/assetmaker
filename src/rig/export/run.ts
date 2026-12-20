@@ -9,6 +9,7 @@ import { assembleApng } from './apng.ts';
 import { encodeGif } from './gif.ts';
 import { layoutSheet, sheetJson } from './sheet.ts';
 import type { SheetTag } from './sheet.ts';
+import { motionLabels, safeName } from './names.ts';
 import { godotTres, godotTscn, sheetCapacity } from './godot.ts';
 
 /** 本物は ENGINE と IMPORT の関数。試験では偽物を渡す。 */
@@ -24,10 +25,10 @@ const MAX_CELL = 4096;
 const MAX_PIXELS = 100_000_000;
 const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'godot'];
 
-interface Group { skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
+interface Group { label: string; skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
 interface Plan { groups: Group[]; region: Rect | null; cellW: number; cellH: number; frames: number; skins: (string | null)[] }
 
-const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+const safe = safeName;
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const cancelled = () => new RigError('cancelled', '書き出しを止めました');
 
@@ -44,6 +45,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
     chosen.push(a);
   }
   if (chosen.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
+  const labels = motionLabels(chosen);
   const skinSets: { id: string | null; name: string | null }[] = job.skinIds.length === 0
     ? [{ id: null, name: null }]
     : job.skinIds.map((id) => ({ id, name: c.skins.find((s) => s.id === id)?.name ?? id }));
@@ -61,7 +63,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
         if (b) { x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
       }
       frames += solved.length;
-      groups.push({ skinName: sk.name, c: cs, anim: a, solved });
+      groups.push({ label: labels.get(a.id) ?? safe(a.id), skinName: sk.name, c: cs, anim: a, solved });
     }
   }
   const region: Rect | null = x1 > x0 && y1 > y0 ? { x: Math.floor(x0), y: Math.floor(y0), w: Math.ceil(x1) - Math.floor(x0), h: Math.ceil(y1) - Math.floor(y0) } : null;
@@ -100,7 +102,7 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
     p.skins.forEach((_, si) => {
       const gs = p.groups.slice(si * per, (si + 1) * per);
       if (job.sheetLayout === 'all-in-one') addSheet(`${bases[si]}.png`, gs.reduce((n, g) => n + g.solved.length, 0));
-      else for (const g of gs) addSheet(`${bases[si]}_${safe(g.anim.id)}.png`, g.solved.length);
+      else for (const g of gs) addSheet(`${bases[si]}_${g.label}.png`, g.solved.length);
     });
     files = sheets.length * 2;
   } else if (job.kind === 'godot') {
@@ -179,8 +181,8 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         const names: string[] = [], tags: SheetTag[] = [];
         let count = 0;
         for (const gi of ids) {
-          const g = p.groups[gi], id = safe(g.anim.id);
-          tags.push({ name: g.anim.id, from: count, to: count + g.solved.length - 1, loop: g.anim.loop });
+          const g = p.groups[gi], id = g.label;
+          tags.push({ name: g.label, from: count, to: count + g.solved.length - 1, loop: g.anim.loop });
           g.solved.forEach((_, k) => names.push(`${id}_${String(k + 1).padStart(4, '0')}`));
           count += g.solved.length;
         }
@@ -200,7 +202,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         files.push({ name: `${name}.json`, data: new TextEncoder().encode(json) });
       };
       if (job.sheetLayout === 'all-in-one') await emit(base, idxs);
-      else for (const gi of idxs) await emit(`${base}_${safe(p.groups[gi].anim.id)}`, [gi]);
+      else for (const gi of idxs) await emit(`${base}_${p.groups[gi].label}`, [gi]);
     } else if (job.kind === 'godot') {
       // 全アニメーションのコマを順に cap 枚ずつシートへ。シート 1 枚 + コマ 1 枚だけが同時に載る
       const cap = sheetCapacity(cellW, cellH, job.maxSheet);
@@ -224,13 +226,13 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         sheetNames.push(nm); cols.push(l.cols);
         at += n;
       }
-      const tres = godotTres({ sheets: sheetNames, cellW, cellH, cols, perSheet: cap, anims: idxs.map((gi) => ({ id: safe(p.groups[gi].anim.id), fps, loop: p.groups[gi].anim.loop, count: p.groups[gi].solved.length })) });
+      const tres = godotTres({ sheets: sheetNames, cellW, cellH, cols, perSheet: cap, anims: idxs.map((gi) => ({ id: p.groups[gi].label, fps, loop: p.groups[gi].anim.loop, count: p.groups[gi].solved.length })) });
       files.push({ name: `${base}.tres`, data: new TextEncoder().encode(tres) });
-      const tscn = godotTscn({ name: base, tres: `${base}.tres`, first: safe(p.groups[idxs[0]].anim.id), cellW, cellH, origin });
+      const tscn = godotTscn({ name: base, tres: `${base}.tres`, first: p.groups[idxs[0]].label, cellW, cellH, origin });
       files.push({ name: `${base}.tscn`, data: new TextEncoder().encode(tscn) });
     } else {
       for (const gi of idxs) {
-        const g = p.groups[gi], id = safe(g.anim.id);
+        const g = p.groups[gi], id = g.label;
         if (job.kind === 'frames') {
           let k = 0;
           for (const s of g.solved) files.push({ name: `${base}/${id}/${id}_${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });

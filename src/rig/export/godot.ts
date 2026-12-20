@@ -2,7 +2,7 @@
 // 絵のシートは sheet と同じ詰め方（run.ts）。ここは文字だけ（DOM も画像も触らない）。
 
 /** Godot のテキスト形式で "…" の中に入れる文字列（\ と " をよける）。 */
-export function gdq(s: string): string { return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"'); }
+export function gdq(s: string): string { return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n'); }
 
 /** ノード名に使えない字（. : @ / " %）を _ にする。空なら _。 */
 export function nodeName(s: string): string { return s.replace(/[.:@/"%\\]/g, '_').replace(/^\s+|\s+$/g, '') || '_'; }

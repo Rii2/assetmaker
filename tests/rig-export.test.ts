@@ -7,6 +7,8 @@ import { encodeGif } from '../src/rig/export/gif.ts';
 import { assembleApng } from '../src/rig/export/apng.ts';
 import { layoutSheet, packSheet, sheetJson } from '../src/rig/export/sheet.ts';
 import { measureExport, runExport } from '../src/rig/export/run.ts';
+import { motionLabels } from '../src/rig/export/names.ts';
+import { gdq } from '../src/rig/export/godot.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
 import type { DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SolvedPose } from '../src/rig/types.ts';
@@ -573,6 +575,33 @@ const C = mkChar();
   const te = await rejects(() => runExport(tiny, ch, tp, anims, real, png));
   check('godot: コマが 1 枚も入らない上限は tooBig・too_large', mt.tooBig && te instanceof RigError && te.code === 'too_large');
   void byName;
+}
+// ---- 動きの呼び名（自分の動きは名前・builtin は id・重なりは _2）----
+{
+  const own = (id: string, name: string): RigAnimation => ({ ...mkAnim(id, 0.25, true), name, builtin: false });
+  const A = own('user-aaa', '攻撃2'), B = own('user-bbb', '攻撃2'), W = own('user-ccc', 'walk'), U = own('user-ddd', 'Walk');
+  const bad = own('user-eee', 'a/b:c"d\ne'), blank = own('user-fff', '   ');
+  const all = [A, B, W, U, bad, blank, WALK, JUMP];
+  const labels = (r: Map<string, string>) => all.map((a) => r.get(a.id)).join(',');
+  check('呼び名: 攻撃2・攻撃2_2・walk_2（walk は builtin が先取り）・Walk は Walk_3・壊れた字は _・空白は id',
+    labels(motionLabels(all)) === '攻撃2,攻撃2_2,walk_2,Walk_3,a_b_c_d_e,user-fff,walk,jump', labels(motionLabels(all)));
+  const sheet = await runExport(job({ kind: 'sheet', sheetLayout: 'per-anim', animIds: ['user-aaa', 'user-bbb', 'walk'] }), C, TEMPLATE, all, eng, png);
+  check('sheet: ファイル名に動きの名前（アリス_攻撃2.png・アリス_攻撃2_2.png・アリス_walk.png）',
+    sheet.filter((f) => f.name.endsWith('.png')).map((f) => f.name).join(',') === 'アリス_攻撃2.png,アリス_攻撃2_2.png,アリス_walk.png', sheet.map((f) => f.name).join(','));
+  const sj = JSON.parse(dec.decode(sheet[1].data));
+  check('sheet JSON の tags も名前', sj.meta.frameTags[0].name === '攻撃2');
+  const gd = await runExport(job({ kind: 'godot', animIds: ['user-aaa', 'user-bbb', 'user-ccc', 'walk', 'user-eee'] }), C, TEMPLATE, all, eng, png);
+  const tres = dec.decode(gd.find((f) => f.name.endsWith('.tres'))!.data), tscn = dec.decode(gd.find((f) => f.name.endsWith('.tscn'))!.data);
+  check('godot: .tres のアニメ名は 攻撃2・攻撃2_2・walk_2・walk・a_b_c_d_e', ['&"攻撃2"', '&"攻撃2_2"', '&"walk_2"', '&"walk"', '&"a_b_c_d_e"'].every((s) => tres.includes(`"name": ${s}`)) && !tres.includes('user-aaa'), tres.slice(0, 300));
+  check('godot: .tscn の最初のアニメも 攻撃2', tscn.includes('animation = &"攻撃2"') && tscn.includes('autoplay = "攻撃2"'));
+  const mk = ['sheet', 'gif', 'frames', 'godot'] as const;
+  const same2: boolean[] = [];
+  for (const k of mk) { const jb = job({ kind: k, animIds: ['user-aaa', 'user-bbb', 'walk'] }); same2.push(measureExport(jb, C, TEMPLATE, all, eng).files === (await runExport(jb, C, TEMPLATE, all, eng, png)).length); }
+  check('measure のファイル数 = run のファイル数（自分の動き 4 種）', same2.every(Boolean), same2.join());
+  const gf = await runExport(job({ kind: 'gif', animIds: ['user-aaa', 'user-bbb'] }), C, TEMPLATE, all, eng, png);
+  const fr = await runExport(job({ kind: 'frames', animIds: ['user-aaa'] }), C, TEMPLATE, all, eng, png);
+  check('gif・frames も名前', gf.map((f) => f.name).join(',') === 'アリス_攻撃2.gif,アリス_攻撃2_2.gif' && fr[0].name === 'アリス/攻撃2/攻撃2_0001.png', gf.map((f) => f.name).join(',') + ' ' + fr[0].name);
+  check('gdq: " \\ 改行を逃がす', gdq('a"b\\c\nd') === 'a\\"b\\\\c\\nd');
 }
 function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-3; }
 
