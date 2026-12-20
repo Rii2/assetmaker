@@ -327,6 +327,26 @@ function allFinitePose(p: FramePose): boolean {
   check('root: tx/ty だけが変わり全身が同じだけ動く', changedBones(s.pose, o5).join() === 'root' && HUMANOID_BONES.every((b) => Math.abs(w6[b.id].x - w[b.id].x - 50) < 1e-6 && Math.abs(w6[b.id].y - w[b.id].y + 10) < 1e-6));
 }
 
+// ---- 既定のピン（両足・両手）のまま、ひざ・ひじを掴む ----
+{
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const [grab, upper, tip, otherTip] of [['legLowerL', 'legUpperL', 'footL', 'footR'], ['legLowerR', 'legUpperR', 'footR', 'footL'], ['armLowerL', 'armUpperL', 'handL', 'handR'], ['armLowerR', 'armUpperR', 'handR', 'handL']] as const) {
+      const P = w[upper]; const K = w[grab];
+      const ang = Math.atan2(K.y - P.y, K.x - P.x) + 0.35;
+      const target = { x: P.x + 3 * dist(P, K) * Math.cos(ang), y: P.y + 3 * dist(P, K) * Math.sin(ang) };
+      const out = dragJoint(s.c, s.t, s.pose, grab, target, { limits: null, pins: ['footL', 'footR', 'handL', 'handR'], match: s.match });
+      const w2 = jointWorld(s.c, s.t, out, s.match);
+      const ch = changedBones(s.pose, out);
+      if (ch.length !== 1 || ch[0] !== upper) bad.push(`${s.name}.${grab}: ${ch.join(',')}`);
+      if (dist(w2[tip], w[tip]) < Math.min(5, 0.3 * dist(w[upper], w[tip]))) bad.push(`${s.name}.${tip} が付いてこない`);
+      if (dist(w2[otherTip], w[otherTip]) > 0.5) bad.push(`${s.name}.${otherTip} が動いた`);
+    }
+  }
+  check('既定のピンのまま、ひざ・ひじを掴む → 同じ側の足・手は付いてくる・反対は 0.5px 以内・上の骨の rot だけが変わる', bad.length === 0, bad.slice(0, 4).join(' | '));
+}
+
 // ---- none・不変・NaN ----
 {
   const bad: string[] = [];

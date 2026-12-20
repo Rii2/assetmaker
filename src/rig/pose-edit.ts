@@ -197,10 +197,14 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
   return cands[0].pose;
 }
 
-function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, grabbed: string, orig: Record<string, Vec2>): FramePose {
+/** ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。 */
+function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>): FramePose {
   let p = pose;
   for (const pin of opt.pins) {
-    if (pin === grabbed || grabKind(pin) !== 'ik') continue;
+    if (grabKind(pin) !== 'ik') continue;
+    const lowerB = parentOf(pin);
+    const chain = [pin, lowerB, lowerB ? parentOf(lowerB) : null];
+    if (touched.some((b) => chain.includes(b))) continue;
     const tgt = opt.pinTargets?.[pin] ?? orig[pin];
     if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
     if (dist(evaluate(ctx, p).J[pin], tgt) < 1e-4) continue;
@@ -226,13 +230,13 @@ export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
     if (!parent) return pose;
     const { D, J } = evaluate(ctx, pose);
     out = turn(ctx, pose, parent, localDelta(D, parentOf(parent), J[parent], J[bone], target));
-    out = applyPins(ctx, out, opt, bone, orig);
+    out = applyPins(ctx, out, opt, [bone, parent], orig);
   } else {
     const u = unitOf(c.joints);
     const cur = orig[bone];
     const root = boneOf(pose, 'root');
     out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / u, ty: root.ty + (target.y - cur.y) / u });
-    out = applyPins(ctx, out, opt, bone, orig);
+    out = applyPins(ctx, out, opt, [bone], orig);
   }
   return allFinite(out) ? out : pose;
 };
