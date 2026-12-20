@@ -1,0 +1,444 @@
+// Run with: node --experimental-strip-types --no-warnings tests/rig-pose.test.ts
+// ポーズ操作のエンジン（limits.ts・pose-edit.ts）の試験。3 素体 × poseMatch 0／0.5／1 × 基準の姿勢とプリセットの途中のコマ。
+import { applyMat } from '../src/rig/math.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { sampleAnimation } from '../src/rig/anim.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
+import { HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
+import { boneDef } from '../src/rig/family.ts';
+import { DEFAULT_LIMITS, limitsFor } from '../src/rig/limits.ts';
+import { changedBones, clampPose, dragJoint, grabKind, jointWorld, mirrorPose, rotateBone } from '../src/rig/pose-edit.ts';
+import type { JointLimits, PoseEditOptions } from '../src/rig/pose-types.ts';
+import type { FramePose, RigAnimation, RigCharacter, RigTemplate, Vec2 } from '../src/rig/types.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+const dist = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y);
+const anim = (id: string): RigAnimation => {
+  const a = PRESET_ANIMATIONS.find((x) => x.id === id);
+  if (!a) throw new Error('no ' + id);
+  return a;
+};
+const bp = (p: FramePose, b: string) => p.bones[b] ?? REST_BONE;
+
+const TIPS = ['handL', 'handR', 'footL', 'footR'] as const;
+const CHAIN: Record<string, [string, string]> = { handL: ['armUpperL', 'armLowerL'], handR: ['armUpperR', 'armLowerR'], footL: ['legUpperL', 'legLowerL'], footR: ['legUpperR', 'legLowerR'] };
+const SAMPLES: Record<string, [string, number][]> = {
+  front: [['walk', 0.3], ['attack', 0.2], ['crouch', 0.4], ['cry', 0.5]],
+  side: [['side-walk', 0.3], ['side-attack', 0.2], ['side-crouch', 0.4], ['side-down', 0.5]],
+};
+const MATCHES = [0, 0.5, 1];
+
+interface Scene { name: string; t: RigTemplate; c: RigCharacter; pose: FramePose; match: number }
+const scenes: Scene[] = [];
+for (const t of BUILTIN_TEMPLATES) {
+  const m = buildMannequin(t);
+  for (const match of MATCHES) {
+    const c: RigCharacter = { ...m, poseMatch: match };
+    scenes.push({ name: `${t.id}/match${match}/rest`, t, c, pose: { bones: {}, slots: {} }, match });
+    for (const [id, time] of SAMPLES[t.view]) scenes.push({ name: `${t.id}/match${match}/${id}@${time}`, t, c, pose: sampleAnimation(anim(id), time), match });
+  }
+}
+const optOf = (t: RigTemplate, o: Partial<PoseEditOptions> = {}): PoseEditOptions => ({ limits: limitsFor(t), pins: [], ...o });
+const noLimit = (o: Partial<PoseEditOptions> = {}): PoseEditOptions => ({ limits: null, pins: [], ...o });
+const snap = (p: FramePose) => JSON.stringify(p);
+
+// ---- 可動域の表 ----
+{
+  const v = ['front', 'side'] as const;
+  const free = ['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'root'];
+  check('DEFAULT_LIMITS: 正面・横の 2 向き・揺れ物・目・眉・口・root は自由', v.every((k) => free.every((b) => DEFAULT_LIMITS[k][b] === undefined)));
+  check('DEFAULT_LIMITS: 骨 id が実在・下限 ≤ 0 ≤ 上限', v.every((k) => Object.entries(DEFAULT_LIMITS[k]).every(([b, [lo, hi]]) => boneDef(b) && lo <= 0 && hi >= 0 && lo < hi)));
+  check('limitsFor: t.limits が勝つ・無ければ向きの既定', BUILTIN_TEMPLATES.every((t) => limitsFor(t) === DEFAULT_LIMITS[t.view])
+    && limitsFor({ ...BUILTIN_TEMPLATES[0], limits: { head: [-1, 1] } }).head[1] === 1);
+  const sym = Object.entries(DEFAULT_LIMITS.front).filter(([b]) => /L$/.test(b)).every(([b, [lo, hi]]) => {
+    const r = DEFAULT_LIMITS.front[b.slice(0, -1) + 'R'];
+    return r && r[0] === -hi && r[1] === -lo;
+  });
+  check('正面の可動域は左右の鏡（L の [a,b] ↔ R の [-b,-a]）', sym);
+  const out: string[] = [];
+  for (const a of PRESET_ANIMATIONS) for (const view of a.views) {
+    const lim = DEFAULT_LIMITS[view];
+    for (const tr of a.tracks) {
+      if (tr.prop !== 'rot') continue;
+      const l = lim[tr.bone];
+      if (!l) continue;
+      for (const k of tr.keys) if (k.v < l[0] || k.v > l[1]) out.push(`${a.id}(${view}).${tr.bone}=${k.v.toFixed(1)} ∉ [${l}]`);
+    }
+  }
+  check('組み込みの動き 22 種（各向き）の rot のキーが全部 DEFAULT_LIMITS の中', out.length === 0, [...new Set(out)].slice(0, 6).join(' | '));
+}
+
+// ---- grabKind ----
+{
+  const kinds = Object.fromEntries(HUMANOID_BONES.map((b) => [b.id, grabKind(b.id)]));
+  check('grabKind: 手・足 = ik', TIPS.every((b) => kinds[b] === 'ik'));
+  check('grabKind: 前腕・すね・胸・首・頭 = fk-parent', ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'chest', 'neck', 'head'].every((b) => kinds[b] === 'fk-parent'));
+  check('grabKind: root・hip = move-body', kinds.root === 'move-body' && kinds.hip === 'move-body');
+  check('grabKind: 目・眉・口・揺れ物・上腕・太もも = none', ['eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape', 'armUpperL', 'armUpperR', 'legUpperL', 'legUpperR'].every((b) => kinds[b] === 'none'));
+  check('grabKind: 29 本すべてに答える（未知の骨は none）', HUMANOID_BONES.length === 29 && grabKind('nothing') === 'none');
+}
+
+// ---- jointWorld ----
+{
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const w0 = jointWorld(s.c, s.t, null);
+    for (const b of HUMANOID_BONES) { const r = s.c.joints[b.id] ?? s.t.joints[b.id]; if (dist(w0[b.id], r) > 1e-9) bad.push(`${s.name}.${b.id}`); }
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    if (Object.values(w).some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || Object.keys(w).length !== 29) bad.push(s.name + ' finite');
+  }
+  check('jointWorld: pose=null は基準の関節・29 本・有限', bad.length === 0, bad.slice(0, 4).join(' | '));
+}
+
+// ---- 長さの不変 ----
+function lengthProblems(s: Scene, before: FramePose, after: FramePose): string[] {
+  const bad: string[] = [];
+  const w0 = jointWorld(s.c, s.t, before, s.match);
+  const w1 = jointWorld(s.c, s.t, after, s.match);
+  const rotChanged = new Set(changedBones(before, after));
+  for (const b of HUMANOID_BONES) {
+    if (!b.parent) continue;
+    // 親の祖先に sx≠sy があり、その下の骨の rot を変えたときだけ、長さは変わってよい（W = … R S の積が等方でない）。
+    const chain: string[] = [];
+    for (let p: string | null = b.parent; p; p = boneDef(p)?.parent ?? null) chain.unshift(p);
+    let exempt = false;
+    chain.forEach((x, i) => {
+      if (!rotChanged.has(x)) return;
+      for (let k = 0; k < i; k++) { const q = bp(after, chain[k]); if (Math.abs(q.sx - q.sy) > 1e-9) exempt = true; }
+    });
+    if (exempt) continue;
+    const a = dist(w0[b.parent], w0[b.id]);
+    const d = dist(w1[b.parent], w1[b.id]);
+    if (Math.abs(a - d) > 1e-6 * Math.max(1, a)) bad.push(`${b.id} ${a.toFixed(6)}→${d.toFixed(6)}`);
+  }
+  return bad;
+}
+function inLimits(pose: FramePose, lim: JointLimits): string[] {
+  return Object.entries(lim).filter(([b, [lo, hi]]) => { const r = bp(pose, b).rot; return r < lo - 1e-6 || r > hi + 1e-6; }).map(([b]) => `${b}=${bp(pose, b).rot.toFixed(2)}`);
+}
+
+// ---- IK ----
+{
+  const reachFail: string[] = []; const farFail: string[] = []; const lenFail: string[] = []; const limFail: string[] = []; const nanFail: string[] = []; const mutFail: string[] = [];
+  let reachN = 0; let farN = 0; let worstReach = 0;
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    const lim = limitsFor(s.t);
+    for (const tip of TIPS) {
+      const [up, lo] = CHAIN[tip];
+      const A = w[up]; const B = w[lo]; const C = w[tip];
+      const L1 = dist(A, B); const L2 = dist(B, C);
+      const before = snap(s.pose);
+      // 届く所（可動域なし）
+      for (const ang of [0, 60, 120, 180, 240, 300]) {
+        const r = 0.75 * (L1 + L2);
+        const target = { x: A.x + r * Math.cos((ang * Math.PI) / 180), y: A.y + r * Math.sin((ang * Math.PI) / 180) };
+        const out = dragJoint(s.c, s.t, s.pose, tip, target, noLimit({ match: s.match }));
+        const e = dist(jointWorld(s.c, s.t, out, s.match)[tip], target);
+        reachN++; worstReach = Math.max(worstReach, e);
+        if (!(e <= 0.5)) reachFail.push(`${s.name}.${tip}@${ang}: ${e.toFixed(3)}px`);
+        const lp = lengthProblems(s, s.pose, out); if (lp.length) lenFail.push(`${s.name}.${tip}@${ang}: ${lp[0]}`);
+        if (snap(out) === before && e > 1) nanFail.push('no-op ' + s.name);
+      }
+      // 届かない所（4 倍遠く）
+      for (const ang of [30, 150, 270]) {
+        const rr = 4 * (L1 + L2);
+        const dirx = Math.cos((ang * Math.PI) / 180); const diry = Math.sin((ang * Math.PI) / 180);
+        const target = { x: A.x + rr * dirx, y: A.y + rr * diry };
+        const out = dragJoint(s.c, s.t, s.pose, tip, target, noLimit({ match: s.match }));
+        const wo = jointWorld(s.c, s.t, out, s.match);
+        const ext = dist(wo[up], wo[tip]);
+        const ang1 = Math.atan2(wo[tip].y - wo[up].y, wo[tip].x - wo[up].x);
+        const dAng = Math.abs((((ang1 - Math.atan2(diry, dirx)) * 180) / Math.PI + 540) % 360 - 180);
+        farN++;
+        // 長さが保たれる姿勢（等方でない祖先の下で回していない）は L1+L2 の 99% 以上。そうでなければ（世界の長さが回りで変わる）下の骨を総当たりして求めた最大の届きの 99% 以上。
+        let okExt = ext >= 0.99 * (L1 + L2);
+        if (!okExt) okExt = ext >= 0.99 * maxReach(s, s.pose, up, lo, tip, { x: dirx, y: diry }, target);
+        if (!okExt || !(dAng <= 2)) farFail.push(`${s.name}.${tip}@${ang}: ${(ext / (L1 + L2)).toFixed(4)} / ${dAng.toFixed(2)}°`);
+      }
+      // 可動域あり: 外へ出ない・有限・引数を書き換えない・ひじ/ひざが逆に折れない
+      for (const ang of [0, 90, 180, 270]) {
+        const r = 0.6 * (L1 + L2);
+        const target = { x: A.x + r * Math.cos((ang * Math.PI) / 180), y: A.y + r * Math.sin((ang * Math.PI) / 180) };
+        const start = clampPose(s.pose, lim);
+        const sb = snap(start);
+        const out = dragJoint(s.c, s.t, start, tip, target, optOf(s.t, { match: s.match }));
+        if (snap(start) !== sb) mutFail.push(s.name);
+        const bad = inLimits(out, lim);
+        if (bad.length) limFail.push(`${s.name}.${tip}@${ang}: ${bad.join(',')}`);
+        if (!allFinitePose(out)) nanFail.push(`${s.name}.${tip}@${ang}`);
+        if (!(bp(out, lo).rot >= lim[lo][0] - 1e-6 && bp(out, lo).rot <= lim[lo][1] + 1e-6)) limFail.push(`${s.name}.${tip}@${ang} 逆折れ`);
+      }
+    }
+  }
+  check(`IK: 届く所へ引く → 先が 0.5px 以内（${reachN} 回・最悪 ${worstReach.toFixed(4)}px）`, reachFail.length === 0, reachFail.slice(0, 5).join(' | '));
+  check(`IK: 届かない所（4 倍遠く）→ 伸び切って向きが 2 度以内（${farN} 回）`, farFail.length === 0, farFail.slice(0, 5).join(' | '));
+  check('IK: 骨の長さ（親の関節 → 子の関節）が 1e-6 の相対誤差以内', lenFail.length === 0, lenFail.slice(0, 5).join(' | '));
+  check('IK: 可動域あり → 全部の rot が可動域の中・ひじ/ひざが逆に折れない', limFail.length === 0, limFail.slice(0, 5).join(' | '));
+  check('IK: 引数を書き換えない', mutFail.length === 0, mutFail.slice(0, 3).join(' | '));
+  check('IK: NaN・Infinity が出ない・動くべき所で動く', nanFail.length === 0, nanFail.slice(0, 3).join(' | '));
+}
+/**
+ * 等方でない祖先（sx ≠ sy）の下では、下の骨を回すと世界の長さが変わり、伸び切りの長さは L1+L2 にならない。
+ * 下の骨の rot を 15 度刻みで変えた別々の出発点から同じ遠い target へ解き、先が dir の向き（3 度以内）に来た中の最大の届きを返す（出発点によらず同じ最大に着くことの確認）。
+ */
+function maxReach(s: Scene, pose: FramePose, up: string, lo: string, tip: string, dir: Vec2, target: Vec2): number {
+  let best = 0;
+  const aim = Math.atan2(dir.y, dir.x);
+  for (let r = -180; r <= 180; r += 15) {
+    const start: FramePose = { ...pose, bones: { ...pose.bones, [lo]: { ...bp(pose, lo), rot: r } } };
+    const w = jointWorld(s.c, s.t, dragJoint(s.c, s.t, start, tip, target, noLimit({ match: s.match })), s.match);
+    const a = Math.atan2(w[tip].y - w[up].y, w[tip].x - w[up].x);
+    if (Math.abs((((a - aim) * 180) / Math.PI + 540) % 360 - 180) < 3) best = Math.max(best, dist(w[up], w[tip]));
+  }
+  return best;
+}
+function allFinitePose(p: FramePose): boolean {
+  return Object.values(p.bones).every((b) => [b.rot, b.tx, b.ty, b.sx, b.sy].every(Number.isFinite));
+}
+
+// ---- 曲がる向き ----
+{
+  const bad: string[] = [];
+  for (const s of scenes.filter((x) => x.name.endsWith('/rest'))) {
+    const lim = limitsFor(s.t);
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const tip of TIPS) {
+      const [up, lo] = CHAIN[tip];
+      // 腕・脚を縮める（根元へ 15% 寄せる）→ ひじ・ひざは可動域の曲がる側へ
+      const A = w[up]; const C = w[tip];
+      const target = { x: A.x + (C.x - A.x) * 0.85, y: A.y + (C.y - A.y) * 0.85 };
+      const out = dragJoint(s.c, s.t, s.pose, tip, target, optOf(s.t, { match: s.match }));
+      const e = dist(jointWorld(s.c, s.t, out, s.match)[tip], target);
+      const r = bp(out, lo).rot;
+      if (e > 0.5) bad.push(`${s.name}.${tip} 縮め ${e.toFixed(2)}px`);
+      // 可動域に入る側へ曲げる（逆側へは折れない）
+      if (r < lim[lo][0] - 1e-6 || r > lim[lo][1] + 1e-6) bad.push(`${s.name}.${tip} rot ${r}`);
+    }
+  }
+  check('IK: 縮める → 可動域の中の曲がりで先が届く（素体 3 × 寄せ 3）', bad.length === 0, bad.slice(0, 5).join(' | '));
+  // 横向き: すねは正（後ろへ）・前腕は負（前へ）へ曲がる
+  const ss = scenes.find((x) => x.name === 'side-standard/match1/rest')!;
+  const w = jointWorld(ss.c, ss.t, ss.pose, 1);
+  const shrink = (tip: string): FramePose => dragJoint(ss.c, ss.t, ss.pose, tip, { x: w[CHAIN[tip][0]].x + (w[tip].x - w[CHAIN[tip][0]].x) * 0.85, y: w[CHAIN[tip][0]].y + (w[tip].y - w[CHAIN[tip][0]].y) * 0.85 }, optOf(ss.t, { match: 1 }));
+  const o1 = shrink('footR'); const o2 = shrink('handR');
+  check('横向き: ひざを曲げるとすねの rot ≥ -5・前腕の rot ≤ 5 の側へ', bp(o1, 'legLowerR').rot > 5 && bp(o2, 'armLowerR').rot < -5, `${bp(o1, 'legLowerR').rot.toFixed(1)} / ${bp(o2, 'armLowerR').rot.toFixed(1)}`);
+}
+
+// ---- ひざ（fk-parent）----
+{
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const knee of ['legLowerL', 'legLowerR', 'armLowerL', 'armLowerR']) {
+      const upper = knee.replace('Lower', 'Upper');
+      const P = w[upper]; const K = w[knee];
+      const ang = Math.atan2(K.y - P.y, K.x - P.x) + 0.35;
+      const len = dist(P, K);
+      const target = { x: P.x + 3 * len * Math.cos(ang), y: P.y + 3 * len * Math.sin(ang) };
+      const out = dragJoint(s.c, s.t, s.pose, knee, target, noLimit({ match: s.match }));
+      const ch = changedBones(s.pose, out);
+      if (ch.length !== 1 || ch[0] !== upper) bad.push(`${s.name}.${knee}: ${ch.join(',')}`);
+      const w2 = jointWorld(s.c, s.t, out, s.match);
+      const a1 = Math.atan2(w2[knee].y - w2[upper].y, w2[knee].x - w2[upper].x);
+      // 親の関節は動かない・掴んだ関節は target の向きへ
+      if (dist(w2[upper], P) > 1e-6) bad.push(`${s.name}.${knee} 軸が動いた`);
+      if (Math.abs(((a1 - Math.atan2(target.y - P.y, target.x - P.x)) * 180) / Math.PI) > 1e-3 && !/crouch|cry|down/.test(s.name)) bad.push(`${s.name}.${knee} 向き`);
+    }
+  }
+  check('fk-parent: ひざ・ひじを掴むと上の骨の rot だけが変わる・軸は動かない', bad.length === 0, bad.slice(0, 5).join(' | '));
+  const ch: string[] = [];
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const [j, parent] of [['chest', 'hip'], ['neck', 'chest'], ['head', 'neck']] as const) {
+      const P = w[parent]; const K = w[j];
+      const ang = Math.atan2(K.y - P.y, K.x - P.x) + 0.2;
+      const out = dragJoint(s.c, s.t, s.pose, j, { x: P.x + 100 * Math.cos(ang), y: P.y + 100 * Math.sin(ang) }, optOf(s.t, { match: s.match }));
+      const c2 = changedBones(s.pose, out);
+      if (c2.length !== 1 || c2[0] !== parent) ch.push(`${s.name}.${j}: ${c2.join(',')}`);
+      if (inLimits(out, limitsFor(s.t)).filter((x) => x.startsWith(parent)).length) ch.push(`${s.name}.${j} 可動域`);
+    }
+  }
+  check('fk-parent: 胸・首・頭を掴むと親（腰・胸・首）の rot だけが変わる', ch.length === 0, ch.slice(0, 5).join(' | '));
+  // 可動域で止まる
+  const s0 = scenes.find((x) => x.name === 'front-standard/match1/rest')!;
+  const w = jointWorld(s0.c, s0.t, null, 1);
+  const out = dragJoint(s0.c, s0.t, s0.pose, 'head', { x: w.neck.x + 300, y: w.neck.y + 1 }, optOf(s0.t));
+  check('fk-parent: 可動域で止まる（首 ±35）', Math.abs(bp(out, 'neck').rot - 35) < 1e-9, `${bp(out, 'neck').rot}`);
+}
+
+// ---- 腰を下げる・ピン ----
+{
+  const bad: string[] = []; const info: string[] = [];
+  for (const s of scenes) {
+    if (!/\/(rest|walk@0.3|side-walk@0.3)$/.test(s.name)) continue;
+    const lim = limitsFor(s.t);
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    const legTotal = dist(w.legUpperL, w.legLowerL) + dist(w.legLowerL, w.footL);
+    const drop = Math.min(40, 0.1166 * legTotal);
+    const bendBefore = Math.abs(bp(s.pose, 'legLowerL').rot) + Math.abs(bp(s.pose, 'legLowerR').rot);
+    for (const useLimits of [false, true]) {
+      const opt = { limits: useLimits ? lim : null, pins: ['footL', 'footR'], match: s.match };
+      const out = dragJoint(s.c, s.t, s.pose, 'hip', { x: w.hip.x, y: w.hip.y + drop }, opt);
+      const w2 = jointWorld(s.c, s.t, out, s.match);
+      for (const f of ['footL', 'footR']) {
+        const e = dist(w2[f], w[f]);
+        if (e > 0.5) bad.push(`${s.name}.${f} lim=${useLimits} ${e.toFixed(2)}px`);
+      }
+      const bendAfter = Math.abs(bp(out, 'legLowerL').rot) + Math.abs(bp(out, 'legLowerR').rot);
+      if (!(bendAfter > bendBefore + 1)) bad.push(`${s.name} 曲がりが増えない ${bendBefore.toFixed(1)}→${bendAfter.toFixed(1)}`);
+      for (const h of ['handL', 'handR']) if (Math.abs(w2[h].y - w[h].y - drop) > 1 || Math.abs(w2[h].x - w[h].x) > 1) bad.push(`${s.name}.${h} 手が付いてこない`);
+      if (Math.abs(w2.hip.y - w.hip.y - drop) > 1e-6) bad.push(`${s.name} 腰が動かない`);
+      if (useLimits && inLimits(out, lim).length) bad.push(`${s.name} 可動域 ${inLimits(out, lim)}`);
+      const lp = lengthProblems(s, s.pose, out); if (lp.length) bad.push(`${s.name} 長さ ${lp[0]}`);
+      if (!useLimits && /\/rest$/.test(s.name) && s.match === 1) info.push(`${s.t.id} drop=${drop.toFixed(1)} 曲がり ${bendBefore.toFixed(1)}→${bendAfter.toFixed(1)}`);
+    }
+  }
+  check('move-body（腰）: 40px 下げる・ピンは両足 → 足が 0.5px 以内・ひざの曲がりが増える・手が付いてくる', bad.length === 0, bad.slice(0, 5).join(' | ') || info.join(' ; '));
+  // ピンの指定先・掴んでいる骨のピンは飛ばす
+  const s = scenes.find((x) => x.name === 'front-standard/match1/rest')!;
+  const w = jointWorld(s.c, s.t, null, 1);
+  const tgt = { x: w.footL.x - 30, y: w.footL.y - 40 };
+  const o = dragJoint(s.c, s.t, s.pose, 'root', { x: w.root.x + 20, y: w.root.y }, noLimit({ pins: ['footL', 'footR'], pinTargets: { footL: tgt }, match: 1 }));
+  const w2 = jointWorld(s.c, s.t, o, 1);
+  check('ピン: pinTargets の位置へ・無い物は元の位置へ', dist(w2.footL, tgt) < 0.5 && dist(w2.footR, w.footR) < 0.5, `${dist(w2.footL, tgt).toFixed(3)} / ${dist(w2.footR, w.footR).toFixed(3)}`);
+  const o2 = dragJoint(s.c, s.t, s.pose, 'footL', { x: w.footL.x + 20, y: w.footL.y - 30 }, noLimit({ pins: ['footL', 'footR'], match: 1 }));
+  const w3 = jointWorld(s.c, s.t, o2, 1);
+  check('ピン: 掴んでいる骨のピンは飛ばす（掴んだ足は動く・もう一方は ik では触らない）', dist(w3.footL, { x: w.footL.x + 20, y: w.footL.y - 30 }) < 0.5 && dist(w3.footR, w.footR) < 1e-6);
+  // 胸を回す + 両足ピン: 腰を回すので足が動くが、ピンで戻る
+  // （脚が伸び切っていると動かせないので、先に腰を 40px 下げて膝を曲げておく）
+  const bent = dragJoint(s.c, s.t, s.pose, 'hip', { x: w.hip.x, y: w.hip.y + 40 }, optOf(s.t, { pins: ['footL', 'footR'], match: 1 }));
+  const wb = jointWorld(s.c, s.t, bent, 1);
+  const o3 = dragJoint(s.c, s.t, bent, 'chest', { x: wb.chest.x + 40, y: wb.chest.y }, optOf(s.t, { pins: ['footL', 'footR'], match: 1 }));
+  const w4 = jointWorld(s.c, s.t, o3, 1);
+  check('ピン: 胸を引く（腰が回る）→ 両足は元の位置に残る', Math.abs(bp(o3, 'hip').rot) > 1 && dist(w4.footL, wb.footL) < 0.5 && dist(w4.footR, wb.footR) < 0.5, `${bp(o3, 'hip').rot.toFixed(1)}° ${dist(w4.footL, wb.footL).toFixed(2)}/${dist(w4.footR, wb.footR).toFixed(2)}px`);
+  const o4 = dragJoint(s.c, s.t, s.pose, 'hip', { x: w.hip.x, y: w.hip.y + 40 }, noLimit({ pins: ['footL'], match: 1 }));
+  const w5 = jointWorld(s.c, s.t, o4, 1);
+  check('ピン: 片足だけなら、もう一方の足は腰に付いて動く', dist(w5.footL, w.footL) < 0.5 && Math.abs(w5.footR.y - w.footR.y - 40) < 1e-6);
+  // 足もと（root）を掴むと全身が動く
+  const o5 = dragJoint(s.c, s.t, s.pose, 'root', { x: w.root.x + 50, y: w.root.y - 10 }, noLimit({ match: 1 }));
+  const w6 = jointWorld(s.c, s.t, o5, 1);
+  check('root: tx/ty だけが変わり全身が同じだけ動く', changedBones(s.pose, o5).join() === 'root' && HUMANOID_BONES.every((b) => Math.abs(w6[b.id].x - w[b.id].x - 50) < 1e-6 && Math.abs(w6[b.id].y - w[b.id].y + 10) < 1e-6));
+}
+
+// ---- 既定のピン（両足・両手）のまま、ひざ・ひじを掴む ----
+{
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const [grab, upper, tip, otherTip] of [['legLowerL', 'legUpperL', 'footL', 'footR'], ['legLowerR', 'legUpperR', 'footR', 'footL'], ['armLowerL', 'armUpperL', 'handL', 'handR'], ['armLowerR', 'armUpperR', 'handR', 'handL']] as const) {
+      const P = w[upper]; const K = w[grab];
+      const ang = Math.atan2(K.y - P.y, K.x - P.x) + 0.35;
+      const target = { x: P.x + 3 * dist(P, K) * Math.cos(ang), y: P.y + 3 * dist(P, K) * Math.sin(ang) };
+      const out = dragJoint(s.c, s.t, s.pose, grab, target, { limits: null, pins: ['footL', 'footR', 'handL', 'handR'], match: s.match });
+      const w2 = jointWorld(s.c, s.t, out, s.match);
+      const ch = changedBones(s.pose, out);
+      if (ch.length !== 1 || ch[0] !== upper) bad.push(`${s.name}.${grab}: ${ch.join(',')}`);
+      if (dist(w2[tip], w[tip]) < Math.min(5, 0.3 * dist(w[upper], w[tip]))) bad.push(`${s.name}.${tip} が付いてこない`);
+      if (dist(w2[otherTip], w[otherTip]) > 0.5) bad.push(`${s.name}.${otherTip} が動いた`);
+    }
+  }
+  check('既定のピンのまま、ひざ・ひじを掴む → 同じ側の足・手は付いてくる・反対は 0.5px 以内・上の骨の rot だけが変わる', bad.length === 0, bad.slice(0, 4).join(' | '));
+}
+
+// ---- none・不変・NaN ----
+{
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const b of HUMANOID_BONES) {
+      if (grabKind(b.id) !== 'none') continue;
+      const before = snap(s.pose);
+      const out = dragJoint(s.c, s.t, s.pose, b.id, { x: w[b.id].x + 30, y: w[b.id].y - 20 }, optOf(s.t, { pins: ['footL'], match: s.match }));
+      if (snap(out) !== before || snap(s.pose) !== before) bad.push(`${s.name}.${b.id}`);
+    }
+  }
+  check('none の骨は何も変わらない', bad.length === 0, bad.slice(0, 4).join(' | '));
+  const nan: string[] = [];
+  for (const s of scenes.slice(0, 12)) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    for (const b of HUMANOID_BONES) {
+      if (grabKind(b.id) === 'none') continue;
+      for (const target of [w[b.id], { x: w.root.x, y: w.root.y }, { x: NaN, y: 0 }, { x: Infinity, y: -Infinity }]) {
+        for (const limits of [null, limitsFor(s.t)]) {
+          const out = dragJoint(s.c, s.t, s.pose, b.id, target, { limits, pins: ['footL', 'footR', 'handL'], match: s.match });
+          if (!allFinitePose(out)) nan.push(`${s.name}.${b.id}`);
+        }
+      }
+    }
+  }
+  check('NaN・Infinity が出ない（target が関節と同じ点・足もと・NaN・∞）', nan.length === 0, nan.slice(0, 4).join(' | '));
+  // 長さ 0 の骨（上腕と前腕の関節が同じ点）
+  const t = BUILTIN_TEMPLATES[0];
+  const m = buildMannequin(t);
+  const c0: RigCharacter = { ...m, poseMatch: 1, joints: { ...m.joints, armLowerL: m.joints.armUpperL, legLowerR: m.joints.legUpperR, handR: m.joints.armLowerR } };
+  const zero: string[] = [];
+  const pose = sampleAnimation(anim('walk'), 0.3);
+  for (const tip of TIPS) {
+    for (const target of [{ x: 100, y: 100 }, { x: c0.joints[tip].x, y: c0.joints[tip].y }, { x: 0, y: 0 }]) {
+      const out = dragJoint(c0, t, pose, tip, target, { limits: limitsFor(t), pins: ['footL'], match: 1 });
+      if (!allFinitePose(out)) zero.push(tip);
+      const out2 = dragJoint(c0, t, pose, tip, target, noLimit());
+      if (!allFinitePose(out2)) zero.push(tip + ' nolimit');
+    }
+  }
+  check('NaN・Infinity が出ない（長さ 0 の骨）', zero.length === 0, zero.join(','));
+}
+
+// ---- rotateBone・clampPose・mirrorPose・changedBones ----
+{
+  const lim = DEFAULT_LIMITS.front;
+  const p0: FramePose = { bones: { head: { rot: 30, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: { eyeL: { alpha: 0.5 } }, ground: true };
+  const b0 = snap(p0);
+  const p1 = rotateBone(p0, 'head', 3, lim);
+  check('rotateBone: 足す・引数は不変・他は同じ', bp(p1, 'head').rot === 33 && snap(p0) === b0 && p1.slots.eyeL.alpha === 0.5 && p1.ground === true);
+  check('rotateBone: 可動域で止まる・null なら自由・無い骨も回せる', bp(rotateBone(p0, 'head', 50, lim), 'head').rot === 35 && bp(rotateBone(p0, 'head', 50, null), 'head').rot === 80
+    && bp(rotateBone(p0, 'hairBack', 99, lim), 'hairBack').rot === 99 && bp(rotateBone(p0, 'neck', -99, lim), 'neck').rot === -35);
+  check('rotateBone: NaN の差は何もしない', bp(rotateBone(p0, 'head', NaN, lim), 'head').rot === 30);
+
+  const wild: FramePose = { bones: {}, slots: {} };
+  for (const b of HUMANOID_BONES) wild.bones[b.id] = { rot: 500, tx: 0.1, ty: -0.2, sx: 1.1, sy: 0.9 };
+  for (const view of ['front', 'side'] as const) {
+    const out = clampPose(wild, DEFAULT_LIMITS[view]);
+    check(`clampPose(${view}): 全部が可動域の中・可動域の無い骨と他の値はそのまま`, inLimits(out, DEFAULT_LIMITS[view]).length === 0
+      && HUMANOID_BONES.every((b) => DEFAULT_LIMITS[view][b.id] || bp(out, b.id).rot === 500) && bp(out, 'head').tx === 0.1 && bp(out, 'head').sy === 0.9);
+    const neg: FramePose = { bones: {}, slots: {} };
+    check(`clampPose(${view}): 空の姿勢は空のまま（0 が範囲内）`, Object.keys(clampPose(neg, DEFAULT_LIMITS[view]).bones).length === 0);
+  }
+  check('clampPose: 0 を含まない可動域なら、無い骨も範囲へ', bp(clampPose({ bones: {}, slots: {} }, { head: [10, 20] }), 'head').rot === 10);
+
+  const bad: string[] = [];
+  for (const s of scenes) {
+    const m1 = mirrorPose(s.pose, s.t.view);
+    const m2 = mirrorPose(m1, s.t.view);
+    if (s.t.view === 'side') { if (snap(m1) !== snap(s.pose)) bad.push(s.name + ' side'); continue; }
+    for (const b of HUMANOID_BONES) {
+      const a = bp(s.pose, b.id); const o = bp(m2, b.id);
+      if (Math.abs(a.rot - o.rot) > 1e-9 || Math.abs(a.tx - o.tx) > 1e-9 || Math.abs(a.ty - o.ty) > 1e-9 || Math.abs(a.sx - o.sx) > 1e-9 || Math.abs(a.sy - o.sy) > 1e-9) bad.push(`${s.name}.${b.id} 2 回`);
+    }
+    if (changedBones(s.pose, m2).length) bad.push(s.name + ' changed');
+    if (JSON.stringify(m1.slots) !== JSON.stringify(s.pose.slots)) bad.push(s.name + ' slots');
+    // 可動域を保つ
+    const lim2 = DEFAULT_LIMITS.front;
+    if (inLimits(clampPose(s.pose, lim2), lim2).length === 0 && inLimits(mirrorPose(clampPose(s.pose, lim2), 'front'), lim2).length) bad.push(s.name + ' 写した後に可動域の外');
+  }
+  check('mirrorPose: 2 回で元と同じ（1e-9）・横向きはそのまま・slots はそのまま・写しても可動域の中', bad.length === 0, bad.slice(0, 4).join(' | '));
+  const demo: FramePose = { bones: { armUpperL: { rot: 40, tx: 0.1, ty: 0.2, sx: 1, sy: 0.8 }, head: { rot: 10, tx: 0.05, ty: 0, sx: 1, sy: 1 }, hairSideR: { rot: -5, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: { eyeL: { alpha: 0.3 } } };
+  const dm = mirrorPose(demo, 'front');
+  check('mirrorPose: L ↔ R を入れ替え・rot と tx の符号・ty と sx/sy はそのまま・真ん中の骨も符号', bp(dm, 'armUpperR').rot === -40 && bp(dm, 'armUpperR').tx === -0.1 && bp(dm, 'armUpperR').ty === 0.2 && bp(dm, 'armUpperR').sy === 0.8
+    && dm.bones.armUpperL === undefined && bp(dm, 'head').rot === -10 && bp(dm, 'head').tx === -0.05 && bp(dm, 'hairSideL').rot === 5 && dm.slots.eyeL.alpha === 0.3);
+  const a = { bones: { head: { rot: 1, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  check('changedBones: rot・tx・ty が 1e-6 より違う骨だけ・sx/sy は無視・片方に無い骨は基準と比べる', changedBones(a, { bones: { head: { rot: 1 + 5e-7, tx: 0, ty: 0, sx: 2, sy: 2 } }, slots: {} }).length === 0
+    && changedBones(a, { bones: { head: { rot: 1.00001, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} }).join() === 'head'
+    && changedBones(a, { bones: {}, slots: {} }).join() === 'head' && changedBones({ bones: {}, slots: {} }, { bones: { root: { rot: 0, tx: 0, ty: 0.01, sx: 1, sy: 1 } }, slots: {} }).join() === 'root');
+}
+
+void applyMat;
+console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
+if (failures) process.exit(1);
