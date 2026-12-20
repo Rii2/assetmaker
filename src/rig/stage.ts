@@ -163,11 +163,13 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   const timeSubs = new Set<(t: number) => void>();
   let lastTap = 0;
   const cache = new BitmapCache();
-  let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone };
+  let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone, studio: false };
   /** 直前に dt > 0 で進めた姿勢（止めている間の描き直しで揺れを戻さない）。 */
   let lastPose: { pose: FramePose | null; t: number; animId: string | null } | null = null;
 
   const anims = (): RigAnimation[] => deps.animations();
+  /** スタジオで再生中なら止める（止めると時刻は格子に吸着する）。 */
+  const stopStudioPlay = (): void => { if (studioOn() && store.view.playing) store.setView({ playing: false }); };
   const emitMotion = (fn: () => void): void => { selfEmit = true; try { fn(); } finally { selfEmit = false; } };
   const curMotion = (): RigAnimation | null => {
     const id = store.view.animId;
@@ -224,7 +226,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       solved = solve(c, t, studioPose);
       studioJoints = jointWorld(c, t, studioPose, c.poseMatch);
       onionSolved = [];
-      if (v.onion) {
+      if (v.onion && !v.playing) {
         const { prev: pv, next: nx } = onionTimes(keyTimes(motion), clock.t);
         for (const at of [pv, nx]) if (at !== null) onionSolved.push(solve(c, t, sampleAnimation(motion, at)));
       }
@@ -376,19 +378,18 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     for (const b of bgs.querySelectorAll<HTMLButtonElement>('.rg-bg')) b.setAttribute('aria-checked', String(b.dataset.bg === v.bg));
     const stop = frozen();
     const studio = studioOn();
-    bPlay.innerHTML = v.playing && !stop && !studio ? SVG.pause : SVG.play;
-    bPlay.setAttribute('aria-pressed', String(v.playing && !stop && !studio));
+    bPlay.innerHTML = v.playing && !stop ? SVG.pause : SVG.play;
+    bPlay.setAttribute('aria-pressed', String(v.playing && !stop));
     const lock = '骨を直している間は止まります';
-    const lockStudio = 'ポーズを付けている間は止まります';
     for (const e of [bPlay, range, speed] as HTMLElement[]) {
-      const dis = stop || (studio && e !== range);
+      const dis = stop;
       (e as HTMLButtonElement).disabled = dis;
       e.classList.toggle('rg-locked', dis);
     }
     const labelWrap = (e: HTMLElement, tip: string): void => { e.setAttribute('data-tip', tip); };
-    labelWrap(bPlay, stop ? lock : studio ? lockStudio : '再生／停止（Space）');
+    labelWrap(bPlay, stop ? lock : '再生／停止（Space）');
     labelWrap(range, stop ? lock : '時刻');
-    labelWrap(speed, stop ? lock : studio ? lockStudio : '速さ');
+    labelWrap(speed, stop ? lock : '速さ');
     speed.value = String(v.speed);
     timelineHost.hidden = !studio;
     const shown = v.showBones || stop || studio;
@@ -442,13 +443,17 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       prev.sel = v.selectedBone;
     }
     if (what === 'motions' && !selfEmit) limitMarks = [];
-    if (studioOn()) {
-      // スタジオの間は止めて、時刻は格子に吸着・長さに収める
-      if (v.playing) store.setView({ playing: false });
-      const m = curMotion();
-      const t = snapTime(clock.t, m?.duration ?? 0);
-      if (t !== clock.t || clock.hold !== 0) clock = { t, hold: 0 };
+    const stNow = studioOn();
+    if (stNow) {
+      // スタジオに入った時は止める。止まっている間は、時刻を格子に吸着・長さに収める（再生中は動かさない）
+      if (!prev.studio && v.playing) store.setView({ playing: false });
+      if (!store.view.playing) {
+        const m = curMotion();
+        const t = snapTime(clock.t, m?.duration ?? 0);
+        if (t !== clock.t || clock.hold !== 0) clock = { t, hold: 0 };
+      }
     }
+    prev.studio = stNow;
     poseDirty = true;
     drawDirty = true;
     if (pendingFit && cssW > 0) fit();
@@ -471,7 +476,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     lastNow = now;
     const c = store.character;
     const v = store.view;
-    if (c && !frozen() && !studioOn() && v.playing && !isScrubbing()) {
+    if (c && !frozen() && v.playing && !isScrubbing()) {
       const anim = curAnim();
       const step = dt * v.speed;
       const before = clock;
@@ -568,6 +573,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (e.button !== 0 && e.button !== 1) return;
     if (e.button === 1) e.preventDefault();
     if (!wantPan && e.button === 0 && studioOn()) {
+      stopStudioPlay();
       const m = curMotion();
       if (m) {
         const t = clock.t;
@@ -738,7 +744,8 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     const a = curAnim();
     const dur = a?.duration ?? 0;
     if (!(dur > 0)) return;
-    const raw = Math.min(dur, Math.max(0, Number(range.value)));
+    const raw = Math.min(dur, Math.max(0, Number(range.value))); // 止める前に読む（止めると syncTime がつまみを今の時刻へ戻す）
+    stopStudioPlay();
     const t = studioOn() ? snapTime(raw, dur) : raw;
     if (studioOn()) limitMarks = [];
     clock = { t, hold: 0 };
@@ -794,6 +801,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
 
   /** スタジオ: 選んだ骨を deg 度回してキーを打つ（600 ms 止まったら 1 手として積む）。 */
   function rotateSelected(deg: number): void {
+    stopStudioPlay();
     const c = store.character;
     const m = curMotion();
     const sel = store.view.selectedBone;
@@ -815,6 +823,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
 
   /** スタジオ: 今の時刻に、選んだ骨のキーを今の値で打つ。 */
   function keyAtNow(): void {
+    stopStudioPlay();
     const c = store.character;
     const m = curMotion();
     const sel = store.view.selectedBone;
@@ -878,6 +887,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     }
     if (studioOn() && (e.key === 'p' || e.key === 'P') && !e.repeat) {
       e.preventDefault();
+      stopStudioPlay();
       const id = store.view.selectedBone;
       if (id && PINNABLE.includes(id)) togglePinFor(id);
       else live.textContent = 'ピンは手・足の関節に付けます。手か足を選んでください';
@@ -925,7 +935,7 @@ export function createRigStage(deps: RigStageDeps): RigStage {
     if (!spaceHeld) return;
     spaceHeld = false;
     canvas.classList.remove('rg-space');
-    if (!active || disposed || spaceUsed || blocked(e) || !store.character || frozen() || studioOn()) return;
+    if (!active || disposed || spaceUsed || blocked(e) || !store.character || frozen()) return;
     store.setView({ playing: !store.view.playing });
   }
   document.addEventListener('keydown', onKeyDown, true);

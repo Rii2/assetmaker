@@ -683,11 +683,8 @@ async function main() {
     check('スタジオの間は canvas が studio（data-studio = 1）・role application', (await data('studio')) === '1' && (await ev(`${CV}.getAttribute('role')`)) === 'application');
     check('aria-label「ポーズを付ける: 関節を引く・[ と ] で選ぶ・←→ で回す・P でピン・K でキー」', (await ev(`${CV}.getAttribute('aria-label')`)) === 'ポーズを付ける: 関節を引く・[ と ] で選ぶ・←→ で回す・P でピン・K でキー');
     check('timelineHost はスタジオの間だけ見える', (await ev(`document.querySelector('#rig-stage .rg-timeline-host').hidden`)) === false);
-    await setView({ playing: true });
-    await sleep(150);
-    check('スタジオで playing = true にしても止まる', (await view()).playing === false);
-    const pb = await ev(`(() => { const b = document.querySelector('#rig-stage .rg-band button'); return b.disabled; })()`);
-    check('スタジオでは再生ボタンを押せない（時刻のつまみは使える）', pb === true && (await ev(`document.querySelector('#rig-stage .rg-scrub').disabled`)) === false);
+    const pb = await ev(`(() => { const b = document.querySelector('#rig-stage .rg-band button'); return { dis: b.disabled, tip: b.dataset.tip }; })()`);
+    check('スタジオでも再生ボタン・速さ・つまみを押せる（「止まります」の文は出ない）', pb.dis === false && !/止まります/.test(pb.tip) && (await ev(`document.querySelector('#rig-stage .rg-speed').disabled`)) === false && (await ev(`document.querySelector('#rig-stage .rg-scrub').disabled`)) === false, JSON.stringify(pb));
 
     // ---- 手首を引く ----
     const j0 = await J();
@@ -901,6 +898,57 @@ async function main() {
       order.push(sel);
     }
     check('[ ] スタジオでは掴める骨・回せる骨だけを回る（目・眉・口は無い）・root から始まる', order.length >= 10 && order[0] === 'root' && !order.some((b) => /^(eye|brow)|^mouth$/.test(b)) && order.includes('handL') && order.includes('armUpperL'), order.join());
+
+    // ---- スタジオでも再生できる ----
+    await ev(`${D}.stage.seek(0); true`);
+    await sleep(150);
+    const jp0 = await data('joints');
+    await setView({ playing: true });
+    await sleep(450);
+    const tp = await ev(`${D}.stage.time()`);
+    check('スタジオで再生: 時刻が進む・姿勢が変わる（data-joints が変わる）・playing のまま', (await view()).playing === true && tp > 0.1 && (await data('joints')) !== jp0, `t=${tp}`);
+    await setView({ onion: true });
+    await sleep(150);
+    check('再生中はオニオンを描かない', (await data('onion')) === '0');
+    await setView({ onion: false });
+    const hpp = await clientOf('hip');
+    await mouse('mouseMoved', hpp.x, hpp.y);
+    await mouse('mousePressed', hpp.x, hpp.y, { button: 'left', clickCount: 1, buttons: 1 });
+    await sleep(100);
+    const tq = await ev(`${D}.stage.time()`);
+    check('再生中に関節を押すと止まり、時刻が 1/24 秒の格子に乗る', (await view()).playing === false && Math.abs(tq * 24 - Math.round(tq * 24)) < 1e-6, `t=${tq}`);
+    await mouse('mouseReleased', hpp.x, hpp.y, { button: 'left', clickCount: 1 });
+    await sleep(100);
+    await setView({ playing: true });
+    await sleep(200);
+    await ev(`(() => { const r = document.querySelector('#rig-stage .rg-scrub'); r.value = '0.61'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await sleep(100);
+    const tr = await ev(`${D}.stage.time()`);
+    check('再生中に時刻のつまみを動かすと止まって格子に吸着（0.625）', (await view()).playing === false && Math.abs(tr - 15 / 24) < 1e-9, `t=${tr}`);
+    await setView({ playing: true });
+    await sleep(200);
+    await setView({ selectedBone: 'head' });
+    await ev(`${CV}.focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(150);
+    const ta = await ev(`${D}.stage.time()`);
+    check('再生中に ← → で回すと止まって格子に乗る', (await view()).playing === false && Math.abs(ta * 24 - Math.round(ta * 24)) < 1e-6, `t=${ta}`);
+    await sleep(900);
+    await keyTap('z', 'KeyZ', 90, CTRL);
+    await sleep(200);
+    await setView({ playing: true });
+    await sleep(150);
+    await ev(`document.activeElement?.blur?.(); true`);
+    await tapSpace();
+    await sleep(150);
+    check('Space でスタジオの再生を止められる', (await view()).playing === false);
+    await tapSpace();
+    await sleep(150);
+    check('Space でスタジオの再生が始まる', (await view()).playing === true);
+    await tapSpace();
+    await sleep(150);
+    await ev(`${D}.stage.seek(0.25); true`);
+    await sleep(100);
 
     // ---- オニオン ----
     await ev(`${D}.stage.seek(0.25); true`);
