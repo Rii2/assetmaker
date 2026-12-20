@@ -18,6 +18,10 @@ import type { PartKind } from '../src/parts/types.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
+import { newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
+import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
+import { unzip } from '../src/util/unzip.ts';
+import { zipStore } from '../src/util/zip.ts';
 import { usedBones } from '../src/rig/family.ts';
 import { scaleLayerImage } from '../src/rig/source.ts';
 
@@ -981,6 +985,38 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
     const lim = Math.max(src.width, src.height) * 0.025;
     check(`人形(${t.id}) ${k} 倍・ずらしでも 2.5% 以内・中央値 4 px×倍率`, Math.max(...errs) <= lim && median(errs) <= 4 * Math.max(1, k), `最大 ${Math.max(...errs).toFixed(1)}/${lim.toFixed(1)} 中央値 ${median(errs).toFixed(1)}`);
   }
+}
+
+// ---- .amchar の自分の動き（motions.json）----
+{
+  const png = {
+    async encode(im: RGBAImage) { return new Uint8Array(await sharp(Buffer.from(im.data.buffer, im.data.byteOffset, im.data.byteLength), { raw: { width: im.width, height: im.height, channels: 4 } }).png().toBuffer()); },
+    async decode(bytes: Uint8Array) { const { data, info } = await sharp(Buffer.from(bytes)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); return { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width: info.width, height: info.height }; },
+  };
+  const T = BUILTIN_TEMPLATES[0];
+  const c = buildMannequin(T);
+  const mk = (name: string, v: number) => setKeysAt(newMotion('front', { name, duration: 1, loop: false }), 0.5, { bones: { head: { rot: v, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} }, ['head']);
+  const m1 = mk('動き一', 3), m2 = mk('動き二', -4);
+  const bytes = await packCharacter(c, T, png, [m1, m2, { ...mk('組み込み', 1), builtin: true }]);
+  const names = (await unzip(bytes)).map((f) => f.name);
+  check('.amchar: motions.json が入る（自分の動きだけ）', names.includes('motions.json') && names[0] === 'character.json' && names[1] === 'template.json');
+  const r = await unpackCharacter(bytes, png);
+  check('.amchar: 開くと motions に自分の動き 2 つ', r.motions.length === 2 && r.motions[0].id === m1.id && r.motions[1].id === m2.id && r.motions[0].name === '動き一' && r.motions[1].tracks[0].keys[0].v === -4 && r.motions.every((m) => !m.builtin));
+  const old = await packCharacter(c, T, png);
+  check('.amchar: motions.json の無い古い物も開ける・motions は空', !(await unzip(old)).some((f) => f.name === 'motions.json') && (await unpackCharacter(old, png)).motions.length === 0);
+  const files = await unzip(bytes);
+  const enc = new TextEncoder();
+  const withMotions = (data: Uint8Array) => zipStore(files.map((f) => (f.name === 'motions.json' ? { name: f.name, data } : { name: f.name, data: f.data })));
+  const broken = await unpackCharacter(withMotions(enc.encode(JSON.stringify([m1, { id: 'user-zz', tracks: 'x' }, null, 7, { ...m2, duration: 'x' }, m2]))), png);
+  check('.amchar: 壊れた 1 件は飛ばして残りを返す', broken.motions.length === 2 && broken.motions[0].id === m1.id && broken.motions[1].id === m2.id, broken.motions.map((m) => m.id).join());
+  const notJson = await unpackCharacter(withMotions(enc.encode('{{{')), png);
+  check('.amchar: motions.json が JSON でなくてもキャラクターは開く', notJson.motions.length === 0 && notJson.character.name === c.name);
+  const notArr = await unpackCharacter(withMotions(enc.encode('{"a":1}')), png);
+  check('.amchar: motions.json が配列でなくてもキャラクターは開く', notArr.motions.length === 0);
+  const dupIds = await unpackCharacter(withMotions(enc.encode(JSON.stringify([m1, m1, { ...m1, name: '別' }]))), png);
+  check('.amchar: 同じ id は 1 つだけ', dupIds.motions.length === 1);
+  const many = await unpackCharacter(withMotions(enc.encode(JSON.stringify(Array.from({ length: 250 }, (_, i) => ({ ...m1, id: `user-${String(i).padStart(8, '0')}` }))))), png);
+  check('.amchar: 200 件まで', many.motions.length === 200);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

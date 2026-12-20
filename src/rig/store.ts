@@ -1,5 +1,6 @@
 // 画面の状態の置き場（契約 §3）。DOM を触らない。Node で試験できる。
 // 履歴は commit で積む（既定 50 手・画像の合計 256 MB。古い方から捨てる）。preview は積まない。
+import { motionFromUnknown, newMotionId } from './motion-edit.ts';
 import { templateFromUnknown } from './package.ts';
 import { AUTO_DEFAULT, RIG_MAX_MOTIONS, RIG_VIEW_DEFAULT } from './types.ts';
 import type {
@@ -8,12 +9,38 @@ import type {
 
 const TEMPLATES_KEY = 'assetmaker.rig.templates';
 const VIEW_KEY = 'assetmaker.rig.view';
+const MOTIONS_KEY = 'assetmaker.rig.motions';
+const PIN_IDS: readonly string[] = ['handL', 'handR', 'footL', 'footR'];
 const BGS: readonly RigStageBg[] = ['checker', 'dark', 'light', 'green'];
 
-interface Entry { c: RigCharacter | null; label: string }
+/** 履歴の 1 手。キャラクターと自分の動きの両方の元（元に戻す／やり直すが 1 本で両方に効く）。 */
+interface Entry { c: RigCharacter | null; motions: readonly RigAnimation[]; label: string }
 
 const num01 = (v: unknown, lo: number, hi: number): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null;
+
+/** 'handL'・'handR'・'footL'・'footR' だけを残す（重なりは 1 つに）。配列でなければ null。 */
+function cleanPins(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: string[] = [];
+  for (const p of v) if (typeof p === 'string' && PIN_IDS.includes(p) && !out.includes(p)) out.push(p);
+  return out;
+}
+
+function samePins(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((p, i) => p === b[i]);
+}
+
+/** 中身が同じか（キーの順序に依らない）。 */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
+  const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.hasOwn(b, k) && sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
 
 function sameAuto(a: AutoMotion, b: AutoMotion): boolean {
   return a.breath === b.breath && a.blink === b.blink && a.sway === b.sway;
@@ -41,11 +68,13 @@ export function createRigStore(opt: {
   let user: RigTemplate[] = [];
   let chosenId = builtin[0].id;
   let view: RigViewState = { ...RIG_VIEW_DEFAULT, auto: { ...AUTO_DEFAULT } };
-  let stack: Entry[] = [{ c: null, label: '' }];
+  const noMotions: readonly RigAnimation[] = [];
+  let stack: Entry[] = [{ c: null, motions: noMotions, label: '' }];
   let at = 0;
   let live: RigCharacter | null | undefined; // preview 中の差し替え
-  // 〔仮〕KEYS（スタジオ第 1 波）が作り直す: 履歴に入れる・localStorage に覚える・上限
-  let motions: RigAnimation[] = [];
+  /** 今の自分の動き。previewMotion 中は stack[at].motions と違う（積まない差し替え）。 */
+  let motions: readonly RigAnimation[] = noMotions;
+  let savedMotions: readonly RigAnimation[] = motions;
   const subs = new Set<(what: RigStoreEvent) => void>();
 
   const read = (key: string): unknown => {
@@ -82,8 +111,25 @@ export function createRigStore(opt: {
         ...(speed !== null ? { speed } : {}),
         ...(auto ? { auto } : {}),
         ...(typeof o.showBones === 'boolean' ? { showBones: o.showBones } : {}),
+        ...(cleanPins(o.pins) ? { pins: cleanPins(o.pins) as string[] } : {}),
+        ...(typeof o.limitsOn === 'boolean' ? { limitsOn: o.limitsOn } : {}),
+        ...(typeof o.onion === 'boolean' ? { onion: o.onion } : {}),
         ...(typeof o.bg === 'string' && (BGS as readonly string[]).includes(o.bg) ? { bg: o.bg as RigStageBg } : {}),
       };
+    }
+    const rawM = read(MOTIONS_KEY);
+    if (Array.isArray(rawM)) {
+      const list: RigAnimation[] = [];
+      for (const v of rawM) {
+        if (list.length >= RIG_MAX_MOTIONS) break;
+        try {
+          const m = motionFromUnknown(v);
+          if (!list.some((x) => x.id === m.id)) list.push(m);
+        } catch { /* 壊れた物は飛ばす */ }
+      }
+      motions = list;
+      savedMotions = list;
+      stack[0] = { c: null, motions: list, label: '' };
     }
   }
 
@@ -110,7 +156,31 @@ export function createRigStore(opt: {
     if (t !== lastTemplate) { lastTemplate = t; emit('template'); }
   };
   const persistTemplates = (): void => write(TEMPLATES_KEY, user);
-  const persistView = (): void => write(VIEW_KEY, { speed: view.speed, auto: view.auto, bg: view.bg, showBones: view.showBones });
+  const persistView = (): void => write(VIEW_KEY, {
+    speed: view.speed, auto: view.auto, bg: view.bg, showBones: view.showBones, pins: view.pins, limitsOn: view.limitsOn, onion: view.onion,
+  });
+  /** 自分の動きが前に書いた物から変わっていれば覚える（preview 中の差し替えは覚えない）。 */
+  const persistMotions = (): void => {
+    const cur = stack[at].motions;
+    if (cur === savedMotions) return;
+    savedMotions = cur;
+    write(MOTIONS_KEY, cur);
+  };
+  /** 1 手積む（redo の先は捨てる）。motions は積んだ物になり、覚える。 */
+  const pushEntry = (c: RigCharacter | null, ms: readonly RigAnimation[], label: string): void => {
+    stack = stack.slice(0, at + 1);
+    stack.push({ c, motions: ms, label });
+    at = stack.length - 1;
+    trim();
+    motions = ms;
+    persistMotions();
+  };
+  /** undo / redo の後: 変わった方の合図を出す。 */
+  const afterStep = (oldC: RigCharacter | null, oldM: readonly RigAnimation[]): void => {
+    persistMotions();
+    if (oldC !== current()) afterCharacter();
+    if (oldM !== motions) emit('motions');
+  };
 
   const trim = (): void => {
     while (at > 0 && stack.length - 1 > maxSteps) { stack.shift(); at--; }
@@ -145,10 +215,14 @@ export function createRigStore(opt: {
     get undoLabel() { return at > 0 ? stack[at].label : null; },
 
     load(character) {
-      stack = [{ c: character, label: '' }];
+      const had = motions;
+      const keep = stack[at].motions; // 自分の動きは残す
+      stack = [{ c: character, motions: keep, label: '' }];
       at = 0;
       live = undefined;
+      motions = keep;
       afterCharacter();
+      if (had !== keep) emit('motions');
     },
     commit(next, label) {
       if (next === stack[at].c && next !== live) {
@@ -157,11 +231,10 @@ export function createRigStore(opt: {
         return;
       }
       live = undefined;
-      stack = stack.slice(0, at + 1);
-      stack.push({ c: next, label });
-      at = stack.length - 1;
-      trim();
+      const had = motions;
+      pushEntry(next, stack[at].motions, label);
       afterCharacter();
+      if (had !== motions) emit('motions');
     },
     preview(next) {
       if (next === current()) return;
@@ -170,15 +243,19 @@ export function createRigStore(opt: {
     },
     undo() {
       if (at <= 0) return;
+      const oldC = current(), oldM = motions;
       at--;
       live = undefined;
-      afterCharacter();
+      motions = stack[at].motions;
+      afterStep(oldC, oldM);
     },
     redo() {
       if (at >= stack.length - 1) return;
+      const oldC = current(), oldM = motions;
       at++;
       live = undefined;
-      afterCharacter();
+      motions = stack[at].motions;
+      afterStep(oldC, oldM);
     },
     setView(patch) {
       const next: RigViewState = { ...view };
@@ -187,6 +264,12 @@ export function createRigStore(opt: {
       for (const k of Object.keys(patch) as (keyof RigViewState)[]) {
         const v = patch[k];
         if (v === undefined) continue;
+        if (k === 'pins') {
+          const p = cleanPins(v);
+          if (!p || samePins(p, view.pins)) continue;
+          next.pins = p; changed = true; persisted = true;
+          continue;
+        }
         if (k === 'auto') {
           const a = cleanAuto(v);
           if (!a || sameAuto(a, view.auto)) continue;
@@ -198,7 +281,7 @@ export function createRigStore(opt: {
         if (val === view[k]) continue;
         (next as unknown as Record<string, unknown>)[k] = val;
         changed = true;
-        if (k === 'speed' || k === 'bg' || k === 'showBones') persisted = true;
+        if (k === 'speed' || k === 'bg' || k === 'showBones' || k === 'limitsOn' || k === 'onion') persisted = true;
       }
       if (!changed) return;
       view = next;
@@ -230,11 +313,58 @@ export function createRigStore(opt: {
       lastTemplate = resolveTemplate();
       emit('template');
     },
-    addMotion(m) { if (motions.length >= RIG_MAX_MOTIONS) return false; motions = [...motions.filter((x) => x.id !== m.id), m]; emit('motions'); return true; },
-    commitMotion(next) { if (!motions.some((x) => x.id === next.id)) return; motions = motions.map((x) => (x.id === next.id ? next : x)); emit('motions'); },
-    previewMotion(next) { if (!motions.some((x) => x.id === next.id)) return; motions = motions.map((x) => (x.id === next.id ? next : x)); emit('motions'); },
-    removeMotion(id) { motions = motions.filter((x) => x.id !== id); emit('motions'); },
-    importMotions(list) { let n = 0; for (const m of list) if (store.addMotion(m, '')) n++; return n; },
+    addMotion(m, label) {
+      const base = stack[at].motions;
+      const exists = base.some((x) => x.id === m.id);
+      if (!exists && base.length >= RIG_MAX_MOTIONS) return false;
+      // 同じ id は同じ場所で置き換え・新しい物は末尾
+      pushEntry(stack[at].c, exists ? base.map((x) => (x.id === m.id ? m : x)) : [...base, m], label);
+      emit('motions');
+      return true;
+    },
+    commitMotion(next, label) {
+      const base = stack[at].motions;
+      const i = base.findIndex((x) => x.id === next.id);
+      if (i < 0) return;
+      if (base[i] === next) {
+        // preview の前と同じ物: 積まず、preview を解くだけ
+        if (motions !== base) { motions = base; emit('motions'); }
+        return;
+      }
+      pushEntry(stack[at].c, base.map((x, k) => (k === i ? next : x)), label);
+      emit('motions');
+    },
+    previewMotion(next) {
+      if (!motions.some((x) => x.id === next.id)) return;
+      motions = motions.map((x) => (x.id === next.id ? next : x));
+      emit('motions');
+    },
+    removeMotion(id, label) {
+      const base = stack[at].motions;
+      if (!base.some((x) => x.id === id)) return;
+      pushEntry(stack[at].c, base.filter((x) => x.id !== id), label);
+      emit('motions');
+    },
+    importMotions(list, label) {
+      const base = stack[at].motions;
+      const next = [...base];
+      let n = 0;
+      for (const m of list) {
+        if (next.length >= RIG_MAX_MOTIONS) break;
+        const same = next.find((x) => x.id === m.id);
+        if (same && sameJson(same, m)) continue;
+        let id = m.id;
+        if (same || !id.startsWith('user-')) {
+          do { id = newMotionId(); } while (next.some((x) => x.id === id) || list.some((x) => x.id === id));
+        }
+        next.push({ ...m, id, builtin: false });
+        n++;
+      }
+      if (n === 0) return 0;
+      pushEntry(stack[at].c, next, label);
+      emit('motions');
+      return n;
+    },
     subscribe(cb) {
       subs.add(cb);
       return () => { subs.delete(cb); };
