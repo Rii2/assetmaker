@@ -197,8 +197,23 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
   return cands[0].pose;
 }
 
+/** 先（手・足）の骨の世界の向き = 行列の x 軸の向き。 */
+function worldAxis(D: Record<string, Mat>, tip: string): Vec2 { return { x: D[tip][0], y: D[tip][1] }; }
+
+/** 先の骨の rot を、世界の向きが axis0（掴んだ時の向き）と同じになる値にする（親の線形部分で戻して測る・可動域で止める）。 */
+function holdOrientation(ctx: Ctx, pose: FramePose, tip: string, axis0: Vec2): FramePose {
+  let p = pose;
+  for (let i = 0; i < 4; i++) {
+    const { D } = evaluate(ctx, p);
+    const d = localDelta(D, parentOf(tip), { x: 0, y: 0 }, worldAxis(D, tip), axis0);
+    if (Math.abs(d) < 1e-9) break;
+    p = turn(ctx, p, tip, d);
+  }
+  return p;
+}
+
 /** ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。 */
-function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>): FramePose {
+function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>, origD: Record<string, Mat>): FramePose {
   let p = pose;
   for (const pin of opt.pins) {
     if (grabKind(pin) !== 'ik') continue;
@@ -208,7 +223,7 @@ function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: rea
     const tgt = opt.pinTargets?.[pin] ?? orig[pin];
     if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
     if (dist(evaluate(ctx, p).J[pin], tgt) < 1e-4) continue;
-    p = solveIK(ctx, p, pin, tgt);
+    p = holdOrientation(ctx, solveIK(ctx, p, pin, tgt), pin, worldAxis(origD, pin));
   }
   return p;
 }
@@ -221,22 +236,25 @@ export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
   const kind = grabKind(bone);
   if (kind === 'none' || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return pose;
   const ctx: Ctx = { c, t, match: opt.match, limits: opt.limits };
-  const orig = evaluate(ctx, pose).J;
+  const ev0 = evaluate(ctx, pose);
+  const orig = ev0.J;
   let out = pose;
   if (kind === 'ik') {
     out = solveIK(ctx, pose, bone, target);
+    // 足首は足の世界の向きを保つ（足を上げても靴は水平）。手首は前腕に付いてくる。
+    if (bone.startsWith('foot')) out = holdOrientation(ctx, out, bone, worldAxis(ev0.D, bone));
   } else if (kind === 'fk-parent') {
     const parent = parentOf(bone);
     if (!parent) return pose;
     const { D, J } = evaluate(ctx, pose);
     out = turn(ctx, pose, parent, localDelta(D, parentOf(parent), J[parent], J[bone], target));
-    out = applyPins(ctx, out, opt, [bone, parent], orig);
+    out = applyPins(ctx, out, opt, [bone, parent], orig, ev0.D);
   } else {
     const u = unitOf(c.joints);
     const cur = orig[bone];
     const root = boneOf(pose, 'root');
     out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / u, ty: root.ty + (target.y - cur.y) / u });
-    out = applyPins(ctx, out, opt, [bone], orig);
+    out = applyPins(ctx, out, opt, [bone], orig, ev0.D);
   }
   return allFinite(out) ? out : pose;
 };

@@ -5,6 +5,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
+import { solveBones } from '../src/rig/skeleton.ts';
 import { HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
 import { boneDef } from '../src/rig/family.ts';
 import { DEFAULT_LIMITS, limitsFor } from '../src/rig/limits.ts';
@@ -345,6 +346,46 @@ function allFinitePose(p: FramePose): boolean {
     }
   }
   check('既定のピンのまま、ひざ・ひじを掴む → 同じ側の足・手は付いてくる・反対は 0.5px 以内・上の骨の rot だけが変わる', bad.length === 0, bad.slice(0, 4).join(' | '));
+}
+
+// ---- 先（手・足）の世界の向き ----
+{
+  const ang = (s: Scene, p: FramePose, b: string): number => { const D = solveBones(s.c, s.t, p, { match: s.match })[b]; return (Math.atan2(D[1], D[0]) * 180) / Math.PI; };
+  const dAng = (a: number, b: number): number => Math.abs(((a - b + 540) % 360) - 180);
+  const bad: string[] = []; let n = 0;
+  for (const s of scenes) {
+    const w = jointWorld(s.c, s.t, s.pose, s.match);
+    const lim = limitsFor(s.t);
+    for (const useLimits of [false, true]) {
+      const opt: PoseEditOptions = { limits: useLimits ? lim : null, pins: ['footL', 'footR', 'handL', 'handR'], match: s.match };
+      const out = dragJoint(s.c, s.t, s.pose, 'hip', { x: w.hip.x, y: w.hip.y + 12 }, opt);
+      for (const f of ['footL', 'footR']) {
+        n++;
+        const stopped = useLimits && Math.abs(bp(out, f).rot - lim[f][0]) < 1e-6 || useLimits && Math.abs(bp(out, f).rot - lim[f][1]) < 1e-6;
+        if (!stopped && dAng(ang(s, out, f), ang(s, s.pose, f)) > 0.5) bad.push(`${s.name}.${f} 腰 lim=${useLimits}: ${dAng(ang(s, out, f), ang(s, s.pose, f)).toFixed(2)}°`);
+      }
+    }
+    // 足首を掴む: 足の世界の向きは同じ
+    for (const f of ['footL', 'footR']) {
+      const up = f.replace('foot', 'legUpper');
+      const A = w[up]; const r = 0.7 * dist(A, w[f]);
+      for (const ang0 of [75, 105]) {
+        const target = { x: A.x + r * Math.cos((ang0 * Math.PI) / 180), y: A.y + r * Math.sin((ang0 * Math.PI) / 180) };
+        const out = dragJoint(s.c, s.t, s.pose, f, target, noLimit({ match: s.match }));
+        n++;
+        if (dAng(ang(s, out, f), ang(s, s.pose, f)) > 0.5) bad.push(`${s.name}.${f} 足首: ${dAng(ang(s, out, f), ang(s, s.pose, f)).toFixed(2)}°`);
+      }
+    }
+    // 手首を掴む: hand の rot は変わらない
+    for (const h of ['handL', 'handR']) {
+      const up = h.replace('hand', 'armUpper');
+      const A = w[up]; const target = { x: A.x, y: A.y - 0.7 * dist(A, w[h]) };
+      const out = dragJoint(s.c, s.t, s.pose, h, target, optOf(s.t, { match: s.match }));
+      n++;
+      if (bp(out, h).rot !== bp(s.pose, h).rot) bad.push(`${s.name}.${h} rot が変わった`);
+    }
+  }
+  check(`先の向き: 腰を下げてもピンの足・手は世界の向きを保つ・足首を掴んでも足の向きが 0.5 度以内・手首を掴むと hand の rot は不変（${n} 回）`, bad.length === 0, bad.slice(0, 4).join(' | '));
 }
 
 // ---- none・不変・NaN ----

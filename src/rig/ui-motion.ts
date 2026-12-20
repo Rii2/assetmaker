@@ -3,7 +3,7 @@
 import './rig-motion.css';
 import './rig-setup.css';
 import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
-import { duplicateMotion, motionFromUnknown, motionToJson, newMotion } from './motion-edit.ts';
+import { duplicateMotion, motionFromUnknown, motionToJson, newMotion, simplifyMotion } from './motion-edit.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
 import type { AutoMotion, RigAnimation, RigCharacter, RigView } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
@@ -85,7 +85,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const sel = findAnim(store.view.animId);
     if (!sel || !canDuplicatePreset(sel)) return;
     if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    const copy = duplicateMotion(sel);
+    const copy = simplifyMotion(duplicateMotion(sel));
     if (!store.addMotion(copy, '動きを複製')) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
     store.setView({ animId: copy.id, studio: true });
   });

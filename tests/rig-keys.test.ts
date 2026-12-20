@@ -3,7 +3,7 @@
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import {
   deleteKeys, duplicateMotion, keyTimes, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt,
-  MOTION_MAX_KEYS,
+  MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
 import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
@@ -240,6 +240,41 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   ];
   for (const [name, f] of seq) { n = f(n); check(`1 回きりの連続: ${name} の後も有効`, valid(n), detail(n)); }
   check('KEY_SNAP は 1/24', KEY_SNAP === 1 / 24);
+}
+
+// ---- simplifyMotion ----
+{
+  const total = (a: RigAnimation): number => a.tracks.reduce((n, t) => n + t.keys.length, 0);
+  let worstAll = 0, okAll = true, why = '';
+  for (const src of PRESET_ANIMATIONS) {
+    const before = JSON.stringify(src);
+    const out = simplifyMotion(src);
+    if (JSON.stringify(src) !== before) { okAll = false; why += ` 変更:${src.id}`; }
+    if (!valid(out) || out.id !== src.id || out.name !== src.name || out.duration !== src.duration || out.builtin !== src.builtin || out.loop !== src.loop || out.slotTracks !== src.slotTracks) { okAll = false; why += ` 形:${src.id}:${detail(out)}`; }
+    for (let ti = 0; ti < src.tracks.length; ti++) {
+      const a = src.tracks[ti], b = out.tracks[ti], tol = SIMPLIFY_TOL[a.prop];
+      const pts = [...a.keys.map((k) => k.t)];
+      for (let i = 0; i / 96 <= src.duration; i++) pts.push(i / 96);
+      for (const t of pts) { const e = Math.abs(sampleKeys(a.keys, t) - sampleKeys(b.keys, t)); worstAll = Math.max(worstAll, e / tol); if (e > tol + 1e-9) { okAll = false; why += ` 差:${src.id}.${a.bone}.${a.prop}@${t.toFixed(3)}`; break; } }
+      if (src.loop && a.keys.length > 1 && Math.abs(b.keys[0].v - b.keys.at(-1)!.v) > 1e-6) { okAll = false; why += ` 端:${src.id}`; }
+      if (a.keys.some((k) => k.ease === 'step') && !b.keys.some((k) => k.ease === 'step')) { okAll = false; why += ` step:${src.id}`; }
+    }
+  }
+  check(`simplifyMotion: 組み込み ${PRESET_ANIMATIONS.length} 種（全向き）で 1/96 秒ごとに許し以下・有効・loop の端が同じ・引数は不変`, okAll, why);
+  let line = '';
+  let half = true;
+  for (const id of ['walk', 'run', 'joy', 'wave', 'crouch', 'guard', 'cry']) {
+    const src = PRESET_ANIMATIONS.find((a) => a.id === id);
+    if (!src) { half = false; line += ` ${id}:無し`; continue; }
+    const b = total(src), a = total(simplifyMotion(src));
+    line += ` ${id} ${b}→${a}`;
+    if (a * 2 > b) half = false;
+  }
+  check('simplifyMotion: 詰まった 7 種はキーの総数が半分以下', half, line);
+  console.log('  ' + line);
+  const stp = { ...m0, duration: 2, tracks: [{ bone: 'head', prop: 'rot' as const, keys: [{ t: 0, v: 0 }, { t: 0.5, v: 0 }, { t: 1, v: 0, ease: 'step' as const }, { t: 1.5, v: 10 }, { t: 2, v: 10 }] }] };
+  check('simplifyMotion: step のキーとその前後は残る', simplifyMotion(stp).tracks[0].keys.length === 5);
+  check('simplifyMotion: 直線は両端だけになる', simplifyMotion({ ...m0, tracks: [{ bone: 'head', prop: 'rot', keys: [0, 1, 2, 3, 4].map((i) => ({ t: i / 4, v: i * 10, ease: 'linear' as const })) }] }).tracks[0].keys.length === 2);
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

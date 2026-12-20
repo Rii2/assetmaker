@@ -290,5 +290,12 @@ for (const t of BUILTIN_TEMPLATES) {
   check('PINNABLE は手先・足先の 4 つ', PINNABLE.join() === 'handL,handR,footL,footR');
 }
 
+// ---- スタジオでも再生できる（再生を無効にする文は無い）----
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/rig/stage.ts', import.meta.url), 'utf8');
+  check('スタジオで再生を止める文「ポーズを付けている間は止まります」は無い・フレームは studio でも時刻を進める', !src.includes('ポーズを付けている間は止まります') && /if \(c && !frozen\(\) && v\.playing && !isScrubbing\(\)\)/.test(src));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures) process.exit(1);
