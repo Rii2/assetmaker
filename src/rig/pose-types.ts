@@ -1,0 +1,105 @@
+/**
+ * スタジオ（ポーズ操作・キーの編集・自分の動き）の純粋な関数の約束。正本は docs/assetmaker/studio-contract.md。
+ * このファイルは主（設計）が持つ。担当は編集しない（直したい所は報告）。
+ *
+ * 実装: limits.ts・pose-edit.ts = POSE ／ motion-edit.ts・presets/poses.ts = KEYS。
+ * どれも DOM を触らない・引数を書き換えない（新しい物を返す）・Node で試験できる。
+ * 座標と角度は types.ts と同じ（画素・y は下向き・正の回転は画面で時計回り）。
+ */
+import type { BoneProp, Ease, FramePose, RigAnimation, RigCharacter, RigTemplate, RigView, Vec2 } from './types.ts';
+
+// ---- 可動域（limits.ts）-------------------------------------------------------------------
+
+/** 骨ごとの可動域（度・基準の姿勢からの pose の rot・[下限, 上限]）。無い骨は自由。 */
+export type JointLimits = Readonly<Record<string, readonly [number, number]>>;
+/** t.limits があればそれ、無ければ t.view の既定（正面・横で別）。組み込みの動き 22 種のキーは全部この中に入る。 */
+export type LimitsForFn = (t: RigTemplate) => JointLimits;
+
+// ---- ポーズ操作（pose-edit.ts）---------------------------------------------------------------
+
+/**
+ * 関節を掴んだときに動く物。
+ * ik         = 手・足（hand*・foot* の関節）: 2 本の IK（上腕＋前腕／太もも＋すね）で、その関節を target へ。
+ *              届かなければ伸び切って target の向きで止まる。曲がる向きは下の骨が可動域に入る解（両方入れば今に近い方）。
+ * fk-parent  = ひじ・ひざ・胸・首・頭（armLower*・legLower*・chest・neck・head の関節）: 親の骨を、親の関節を軸に回して、その関節を target の向きへ（長さは変わらない・先は付いてくる）。
+ * move-body  = 足もと・腰（root・hip の関節）: root の tx/ty で全身を動かす。ピンの先は IK で残す。
+ * rotate-self = 髪・スカート・しっぽ・マント（揺れ物）: その骨自身を、自分の関節を軸に、掴んだ点が回るぶんだけ回す。
+ * none       = 目・眉・口（掴めない）。
+ */
+export type GrabKind = 'ik' | 'fk-parent' | 'move-body' | 'rotate-self' | 'none';
+export type GrabKindFn = (bone: string) => GrabKind;
+
+export interface PoseEditOptions {
+  /** 可動域。null = 外す（自由に回る）。 */
+  limits: JointLimits | null;
+  /** ピン留めした先（'handL'・'handR'・'footL'・'footR'）。move-body と fk-parent（腰・胸を回したとき）の後に IK で残す。掴んでいる骨のピンは無視する。 */
+  pins: readonly string[];
+  /** ピンの残る位置（キャンバス座標）。ドラッグを始めた時の jointWorld から取って渡す。無い骨はその呼び出しの元の pose の位置。 */
+  pinTargets?: Readonly<Record<string, Vec2>>;
+  /** 寄せの強さ（既定 c.poseMatch）。描くときと同じ値を渡す。 */
+  match?: number;
+}
+
+/** 全部の骨の関節の、pose で動かした後の位置（キャンバス座標）。pose = null は基準の姿勢（c.joints・無ければテンプレートの関節）。 */
+export type JointWorldFn = (c: RigCharacter, t: RigTemplate, pose: FramePose | null, match?: number) => Record<string, Vec2>;
+/**
+ * 関節 bone を target へ引いた後の姿勢（GrabKind の決まりで）。変えるのは rot と root の tx/ty だけ（sx/sy は触らない＝骨の長さは変わらない）。
+ * 可動域の外へは出さない（limits が null でなければ）。none の骨はそのまま返す。
+ */
+export type DragJointFn = (c: RigCharacter, t: RigTemplate, pose: FramePose, bone: string, target: Vec2, opt: PoseEditOptions) => FramePose;
+/** bone の rot に deltaDeg を足す（可動域で止める）。回す取っ手と矢印キー用。 */
+export type RotateBoneFn = (pose: FramePose, bone: string, deltaDeg: number, limits: JointLimits | null) => FramePose;
+/** 全部の骨の rot を可動域に収める。 */
+export type ClampPoseFn = (pose: FramePose, limits: JointLimits) => FramePose;
+/** 左右の写し。正面 = L と R の骨の値を入れ替え、rot と tx の符号を変える（真ん中の骨も rot・tx の符号を変える）。横 = そのまま返す。2 回で元に戻る。 */
+export type MirrorPoseFn = (pose: FramePose, view: RigView) => FramePose;
+/** a と b で rot・tx・ty のどれかが 1e-6 より違う骨（自動のキーを打つ骨）。 */
+export type ChangedBonesFn = (a: FramePose, b: FramePose) => string[];
+
+// ---- キーの編集（motion-edit.ts）-----------------------------------------------------------
+
+/** キーの時刻の吸着（秒）。 */
+export const KEY_SNAP = 1 / 24;
+/** 自分の動きの長さの範囲（秒）。 */
+export const MOTION_MIN_SECONDS = 0.25;
+export const MOTION_MAX_SECONDS = 20;
+/** .ammotion の format の値。 */
+export const AMMOTION_FORMAT = 'assetmaker-motion';
+
+/** キー 1 つの指し方。 */
+export interface KeyRef { bone: string; prop: BoneProp; t: number }
+
+/**
+ * time（KEY_SNAP に吸着・0〜長さ）に、bones の rot（root は tx・ty も）を pose の値でキーとして書く。
+ * 同じ時刻（吸着後に 1e-6 以内）のキーは上書き。新しいキーの ease は直前のキーの物（無ければ inOut）。
+ * loop の動きは 0 と長さを同じ値にそろえる（どちらかに打ったら、もう片方にも同じ値を打つ）。結果は validateAnimation が空。
+ */
+export type SetKeysAtFn = (anim: RigAnimation, time: number, pose: FramePose, bones: readonly string[]) => RigAnimation;
+/** キーを消す（空になったトラックは消す）。 */
+export type DeleteKeysFn = (anim: RigAnimation, keys: readonly KeyRef[]) => RigAnimation;
+/** キーを dt 秒ずらす（吸着・0〜長さに収める・行き先の同じ時刻のキーは動かした方が勝つ）。loop の 0 と長さのキーは動かさない。 */
+export type MoveKeysFn = (anim: RigAnimation, keys: readonly KeyRef[], dt: number) => RigAnimation;
+/** キーの ease を変える。 */
+export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease) => RigAnimation;
+/** キーのある時刻（昇順・同じ時刻は 1 つ）。bones を渡せばその骨だけ。 */
+export type KeyTimesFn = (anim: RigAnimation, bones?: readonly string[]) => number[];
+/** 空の自分の動き（id = 'user-' + 乱数 8 桁の 16 進・views = [view]・family humanoid・tracks 空・builtin false）。duration は範囲に収める。 */
+export type NewMotionFn = (view: RigView, o: { name: string; duration: number; loop: boolean; id?: string }) => RigAnimation;
+/** 複製（新しい id・builtin false・baseId = src.baseId ?? src.id・名前の既定は「<元の名前>（コピー）」・中身は同じ）。プリセットを直す入口。 */
+export type DuplicateMotionFn = (src: RigAnimation, o?: { name?: string; id?: string }) => RigAnimation;
+/** 長さを変える。scale = キーの時刻も同じ比で伸び縮み・trim = キーはそのまま、外に出たキーは消して端に今の値のキーを打つ。範囲に収める。 */
+export type SetDurationFn = (anim: RigAnimation, duration: number, mode: 'scale' | 'trim') => RigAnimation;
+/** .ammotion の中身（JSON・{ format, version: 1, animation }）。 */
+export type MotionToJsonFn = (anim: RigAnimation) => string;
+/** .ammotion・.amchar の motions.json の 1 件を読む（検査して直す・builtin は必ず false・id が 'user-' でなければ振り直す）。だめなら RigError('bad_file')。 */
+export type MotionFromUnknownFn = (v: unknown) => RigAnimation;
+
+// ---- ポーズ集（presets/poses.ts）-----------------------------------------------------------
+
+export interface PoseLibraryItem {
+  id: string;
+  name: string;
+  /** 使える向き。 */
+  views: readonly RigView[];
+  pose: FramePose;
+}

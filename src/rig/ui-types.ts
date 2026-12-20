@@ -4,6 +4,7 @@
  *
  * 持ち主:  panel.ts = PANEL ／ stage.ts = STAGE ／ rig-worker.ts・handler.ts = WORKER
  *          ui-setup.ts・ui-bones.ts = SECT-A ／ ui-motion.ts・ui-export.ts = SECT-B
+ *          スタジオ（docs/assetmaker/studio-contract.md）: ui-timeline.ts = TIMELINE（panel.ts の配線も）
  * 画面どうしは store を通して話す（互いの関数を呼ばない）。キャラクターの出し入れは枠（PANEL）が持ち、段とステージは ctx／actions を呼ぶだけ。
  */
 import type { BuildOptions, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
@@ -39,7 +40,7 @@ export interface RigActions {
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
 }
 
-/** 段（① 素体・② パーツと骨・③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。 */
+/** 段（① 素体・② パーツと骨・③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。animations() は自分の動きも含む（スタジオ以降）。 */
 export interface RigSectionCtx extends RigActions {
   /** その段の中身を入れる要素（見出しと開け閉めは枠が持つ）。 */
   root: HTMLElement;
@@ -84,10 +85,30 @@ export interface RigStage {
   renderAt(t: number): void;
   /** 今の再生の時刻（秒）。 */
   time(): number;
+  /** 再生を止めて時刻 t（秒・0〜長さに収める）へ動かし、その姿勢を描く（スタジオ・タイムライン用）。 */
+  seek(t: number): void;
+  /** 時刻が変わったら呼ぶ（再生中は 1 コマに 1 回まで・seek でも呼ぶ）。戻り値で外す。 */
+  onTime(cb: (t: number) => void): () => void;
+  /** タイムラインを入れる要素（ステージの中・再生の帯のすぐ上）。スタジオ（view.studio）の間だけ見せる（hidden の切り替えはステージ）。 */
+  readonly timelineHost: HTMLElement;
   dispose(): void;
 }
 /** stage.ts の入口の形（createRigStage）。 */
 export type RigStageFactory = (deps: RigStageDeps) => RigStage;
+
+/** タイムライン（スタジオ・ui-timeline.ts = TIMELINE）が枠から受け取る物。枠（panel.ts）が stage.timelineHost に入れる。 */
+export interface RigTimelineDeps {
+  root: HTMLElement;
+  store: RigStore;
+  stage: RigStage;
+  /** 今の向きで使える動き（プリセット + 自分の動き）。 */
+  animations(): RigAnimation[];
+  actions: RigActions;
+  save(blob: Blob, filename: string): void;
+}
+export interface RigTimeline { dispose(): void }
+/** ui-timeline.ts の入口の形（mountTimeline）。 */
+export type RigTimelineFactory = (deps: RigTimelineDeps) => RigTimeline;
 
 /** `?e2e=1` のとき `window.__am.rig.debug` に出す物（通しの試験用）。 */
 export interface RigDebug {

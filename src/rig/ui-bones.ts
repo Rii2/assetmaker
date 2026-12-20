@@ -415,6 +415,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
   }
   const off = store.subscribe((what) => {
     if (what === 'character' && !store.canUndo && store.character !== lastChar) { msg = ''; customFor = null; looseSig = ''; partsSig = ''; }
+    if (what === 'motions') return; // 自分の動きは ② に関係しない
     render(what);
   });
   render('init');

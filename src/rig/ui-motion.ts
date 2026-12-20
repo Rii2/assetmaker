@@ -338,6 +338,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   renderAll('init');
   const off = store.subscribe((what) => {
     if (what === 'view' && store.view.step !== 3 && openAnchor) closeMenu(); // 別の段を開いた = ③ を閉じた
+    if (what === 'motions') return; // 〔仮〕SECT（スタジオ第 2 波）が自分の動きの一覧を描く
     renderAll(what);
   });
 

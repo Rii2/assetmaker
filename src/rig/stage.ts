@@ -98,7 +98,11 @@ export function createRigStage(deps: RigStageDeps): RigStage {
   zoomGroup.append(bMinus, bPct, bPlus, bFit);
   band.append(bPlay, range, timeEl, speed, bBones, sep, zoomGroup);
 
-  wrap.append(viewEl, band);
+  /** 〔スタジオ〕タイムラインの置き場（再生の帯のすぐ上）。見せる／隠すは STAGE（第 2 波）。 */
+  const timelineHost = el('div', 'rg-timeline-host');
+  timelineHost.hidden = true;
+  const timeSubs = new Set<(t: number) => void>();
+  wrap.append(viewEl, timelineHost, band);
   root.replaceChildren(wrap);
 
   const ctx = canvas.getContext('2d');
@@ -679,6 +683,10 @@ export function createRigStage(deps: RigStageDeps): RigStage {
       doPaint();
     },
     time: () => clock.t,
+    // 〔仮〕STAGE（スタジオ第 2 波）が作り直す: seek は再生を止めて t を描く・onTime は時刻が変わるたびに呼ぶ
+    seek(t: number): void { stage.renderAt(t); for (const cb of [...timeSubs]) cb(clock.t); },
+    onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
+    timelineHost,
     dispose(): void {
       if (disposed) return;
       flushNudge();

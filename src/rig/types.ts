@@ -164,6 +164,8 @@ export interface RigTemplate {
   z?: Record<string, number>;
   /** このテンプレートだけの呼び名（横向きは「腕（手前）」「腕（奥）」）。 */
   slotNames?: Record<string, string>;
+  /** 骨ごとの可動域（度・基準の姿勢からの rot・[下限, 上限]）。無ければ向きごとの既定（limits.ts の limitsFor）。スタジオ（studio-contract.md）。 */
+  limits?: Readonly<Record<string, readonly [number, number]>>;
   builtin: boolean;
 }
 
@@ -293,6 +295,8 @@ export interface RigAnimation {
   /** 'lock' = 各コマで、見えている絵の一番低い点を基準の姿勢の一番低い点（足の裏）と同じ高さにそろえる（倒れる）。省略 = そろえない。 */
   ground?: 'lock';
   builtin: boolean;
+  /** 自分の動き（builtin = false）を複製して作ったときの元の id（表示用）。 */
+  baseId?: string;
 }
 
 export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
@@ -365,11 +369,22 @@ export interface RigViewState {
   selectedSlot: string | null;
   selectedBone: string | null;
   bg: RigStageBg;
+  /** スタジオ（自分の動きを直している間）。true の間 animId は自分の動き（store.motions）の id・ステージはポーズ操作・自動の動きと接地は掛けない。 */
+  studio: boolean;
+  /** ポーズ操作でピン留めする先（'handL'・'handR'・'footL'・'footR'）。覚える。 */
+  pins: string[];
+  /** 可動域で止める。覚える。 */
+  limitsOn: boolean;
+  /** 前後のキーの姿勢を薄く重ねる。覚える。 */
+  onion: boolean;
 }
 export const RIG_VIEW_DEFAULT: Readonly<RigViewState> = {
   step: 1, animId: null, playing: true, speed: 1, auto: AUTO_DEFAULT, showBones: false, selectedSlot: null, selectedBone: null, bg: 'checker',
+  studio: false, pins: ['footL', 'footR'], limitsOn: true, onion: false,
 };
-export type RigStoreEvent = 'character' | 'view' | 'template';
+/** 自分の動きの上限（store.motions）。 */
+export const RIG_MAX_MOTIONS = 200;
+export type RigStoreEvent = 'character' | 'view' | 'template' | 'motions';
 
 /** 画面の状態の置き場（DOM を触らない。Node で試験できる）。実装は src/rig/store.ts。 */
 export interface RigStore {
@@ -378,6 +393,8 @@ export interface RigStore {
   readonly view: RigViewState;
   /** 組み込み + 自分のテンプレート。 */
   readonly templates: readonly RigTemplate[];
+  /** 自分の動き（builtin = false・全部の向き。localStorage に覚える・RIG_MAX_MOTIONS まで）。 */
+  readonly motions: readonly RigAnimation[];
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   /** 次に元へ戻す手の名前（無ければ null）。 */
@@ -388,6 +405,18 @@ export interface RigStore {
   commit(next: RigCharacter, label: string): void;
   /** 積まずに差し替える（関節をドラッグしている間）。離したら commit する。 */
   preview(next: RigCharacter): void;
+  /**
+   * 自分の動きの編集。履歴はキャラクターと 1 本（元に戻す／やり直すが両方に効く・load でも動きは消えない）。
+   * addMotion: 足す（同じ id は置き換え）。上限を超えるときは足さずに false。
+   * commitMotion: 同じ id を置き換えて 1 手（無い id は何もしない）。previewMotion: 積まずに差し替える（ドラッグ中）。
+   * removeMotion: 消して 1 手。importMotions: 足す（同じ id で中身が違えば新しい id・同じ中身は飛ばす）。足した数を返す。
+   * どれも 'motions' を出す。
+   */
+  addMotion(m: RigAnimation, label: string): boolean;
+  commitMotion(next: RigAnimation, label: string): void;
+  previewMotion(next: RigAnimation): void;
+  removeMotion(id: string, label: string): void;
+  importMotions(list: readonly RigAnimation[], label: string): number;
   undo(): void;
   redo(): void;
   setView(patch: Partial<RigViewState>): void;

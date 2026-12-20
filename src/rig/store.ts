@@ -1,9 +1,9 @@
 // 画面の状態の置き場（契約 §3）。DOM を触らない。Node で試験できる。
 // 履歴は commit で積む（既定 50 手・画像の合計 256 MB。古い方から捨てる）。preview は積まない。
 import { templateFromUnknown } from './package.ts';
-import { AUTO_DEFAULT, RIG_VIEW_DEFAULT } from './types.ts';
+import { AUTO_DEFAULT, RIG_MAX_MOTIONS, RIG_VIEW_DEFAULT } from './types.ts';
 import type {
-  AutoMotion, RigCharacter, RigStageBg, RigStore, RigStoreEvent, RigTemplate, RigViewState,
+  AutoMotion, RigAnimation, RigCharacter, RigStageBg, RigStore, RigStoreEvent, RigTemplate, RigViewState,
 } from './types.ts';
 
 const TEMPLATES_KEY = 'assetmaker.rig.templates';
@@ -44,6 +44,8 @@ export function createRigStore(opt: {
   let stack: Entry[] = [{ c: null, label: '' }];
   let at = 0;
   let live: RigCharacter | null | undefined; // preview 中の差し替え
+  // 〔仮〕KEYS（スタジオ第 1 波）が作り直す: 履歴に入れる・localStorage に覚える・上限
+  let motions: RigAnimation[] = [];
   const subs = new Set<(what: RigStoreEvent) => void>();
 
   const read = (key: string): unknown => {
@@ -137,6 +139,7 @@ export function createRigStore(opt: {
     get template() { return resolveTemplate(); },
     get view() { return view; },
     get templates() { return all(); },
+    get motions() { return motions; },
     get canUndo() { return at > 0; },
     get canRedo() { return at < stack.length - 1; },
     get undoLabel() { return at > 0 ? stack[at].label : null; },
@@ -227,6 +230,11 @@ export function createRigStore(opt: {
       lastTemplate = resolveTemplate();
       emit('template');
     },
+    addMotion(m) { if (motions.length >= RIG_MAX_MOTIONS) return false; motions = [...motions.filter((x) => x.id !== m.id), m]; emit('motions'); return true; },
+    commitMotion(next) { if (!motions.some((x) => x.id === next.id)) return; motions = motions.map((x) => (x.id === next.id ? next : x)); emit('motions'); },
+    previewMotion(next) { if (!motions.some((x) => x.id === next.id)) return; motions = motions.map((x) => (x.id === next.id ? next : x)); emit('motions'); },
+    removeMotion(id) { motions = motions.filter((x) => x.id !== id); emit('motions'); },
+    importMotions(list) { let n = 0; for (const m of list) if (store.addMotion(m, '')) n++; return n; },
     subscribe(cb) {
       subs.add(cb);
       return () => { subs.delete(cb); };
