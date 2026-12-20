@@ -17,7 +17,7 @@ import { solve } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import type { StudioMarks } from './stage-draw.ts';
 import {
-  accumulateRotation, advanceClock, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
+  accumulateRotation, advanceClock, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
   limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotStep, snapStudioTime, stepBone, studioBoneOrder, studioKeyTarget, timeText,
   toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
@@ -162,6 +162,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   /** 自分が previewMotion／commitMotion を呼んでいる間（その事件では弧を消さない）。 */
   let selfEmit = false;
   let dragPointer = -1;
+  /** 関節を引く間の dragJoint の直前の結果（PoseEditOptions.prev）。ドラッグごと・Esc・取り消しで捨てる。 */
+  const dragPrev = createPrevTracker();
   const timeSubs = new Set<(t: number) => void>();
   let lastTap = 0;
   const cache = new BitmapCache();
@@ -593,6 +595,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         const p0 = sampleAnimation(m, t);
         const limits = limitsNow();
         limitMarks = [];
+        dragPrev.reset();
         const base = { a0: m, p0, t, sx: p.x, sy: p.y, moved: false, a1: m, limits };
         const h = handleFor(c);
         const sel = store.view.selectedBone;
@@ -654,8 +657,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       let bones: string[];
       if (d.kind === 'spose') {
         pose = dragJoint(c, store.template, d.p0, d.id, { x: w.x + d.offset.x, y: w.y + d.offset.y }, {
-          limits: d.limits, pins: store.view.pins, pinTargets: d.pinTargets, match: c.poseMatch,
+          limits: d.limits, pins: store.view.pins, pinTargets: d.pinTargets, match: c.poseMatch, prev: dragPrev.get(),
         });
+        dragPrev.set(pose);
         bones = changedBones(d.p0, pose);
       } else {
         d.acc = accumulateRotation(d.acc, d.pivot, d.last, w); // 前の move からの小さな差を積む（180 度で巻き戻さない）
@@ -705,6 +709,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   function endDrag(e: PointerEvent, cancelled: boolean): void {
     const d = drag;
     drag = null;
+    dragPrev.reset();
     canvas.classList.remove('rg-panning');
     try { canvas.releasePointerCapture(e.pointerId); } catch { /* 持っていない */ }
     if (!d) return;
@@ -871,6 +876,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       const d = drag;
       if (d && (d.kind === 'spose' || d.kind === 'srot')) {
         drag = null;
+        dragPrev.reset();
         limitMarks = [];
         emitMotion(() => store.previewMotion(d.a0));
         canvas.classList.remove('rg-panning');
