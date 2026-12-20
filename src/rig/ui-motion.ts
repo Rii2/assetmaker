@@ -12,7 +12,7 @@ import { closeMenu, showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
-  importedCountText, isSameLook, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownMotionsFor,
+  importedCountText, isSameLook, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 
@@ -124,7 +124,9 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   ownNote.setAttribute('role', 'status');
   ownNote.hidden = true;
   const say = (text: string): void => { ownNote.textContent = text; ownNote.hidden = !text; };
+  let ownSig: string | null = null;
   const renderOwn = (): void => {
+    ownSig = ownListSig(store.motions, currentView());
     const list = ownMotionsFor(store.motions, currentView());
     ownCount.textContent = ownCountText(list.length);
     if (openAnchor) closeMenu();
@@ -523,7 +525,10 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     empty.hidden = !!c;
     if (!c) { ctx.setStatus(''); return; }
     if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); }
-    if (what !== 'view') renderOwn();
+    if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView()))) {
+      // 中のキーが変わっただけ: 一覧は作り直さない（開いている … のメニューを閉じない）
+      for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
+    } else if (what !== 'view') renderOwn();
     else for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
     renderAnims();
     renderAuto();

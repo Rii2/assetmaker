@@ -3,7 +3,7 @@
 import './rig-timeline.css';
 import { sampleAnimation } from './anim.ts';
 import { boneDef } from './family.ts';
-import { deleteKeys, keyTimes, moveKeys, setDuration, setEase, setKeysAt } from './motion-edit.ts';
+import { closeLoop, deleteKeys, keyTimes, moveKeys, setDuration, setEase, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type { KeyRef } from './pose-types.ts';
 import { changedBones, mirrorPose } from './pose-edit.ts';
@@ -12,8 +12,8 @@ import { showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   COMPACT_W, LABEL_W, LABEL_W_NARROW, TOP_ITEMS, TRACK_PAD,
-  boneNameFor, buildMarks, buildRows, dragDt, hitMark, markSelected, movedRef, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
-  xToTime,
+  adjacentMarkIndex, boneNameFor, buildMarks, buildRows, dragDt, hitMark, markSelected, movedRef, placePop, planTopRow, pruneSelection, pxPerSec, refId,
+  rovingIndex, rulerKeyTarget, selectMark, stepKeyTime, ticks, xToTime,
 } from './timeline-model.ts';
 import type { Mark, Row, TopItemId } from './timeline-model.ts';
 import type { Ease, FramePose, RigAnimation, RigView } from './types.ts';
@@ -24,6 +24,8 @@ const EASES: readonly { id: Ease; label: string }[] = [
   { id: 'inOut', label: 'なめらか' }, { id: 'linear', label: '等速' }, { id: 'in', label: 'ゆっくり始まる' }, { id: 'out', label: 'ゆっくり終わる' }, { id: 'step', label: '切り替え' },
 ];
 const DRAG_START_PX = 3;
+const TOP_ROW_H = 32;
+const SAVE_PROPS = ['rot', 'tx', 'ty', 'sx', 'sy'] as const;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -49,7 +51,8 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   let rows: Row[] = [];
   const rowMarks = new Map<string, Mark[]>();
   const markEls = new Map<Mark, HTMLButtonElement>();
-  let drag: { startX: number; mark: Mark; trackEl: HTMLElement; row: Row; moved: boolean; dt: number; minT: number; maxT: number } | null = null;
+  /** w = ドラッグを始めた時の時間軸の幅（行が作り直されても変えない）。 */
+  let drag: { startX: number; mark: Mark; trackEl: HTMLElement; row: Row; moved: boolean; dt: number; minT: number; maxT: number; w: number } | null = null;
   let sig = '';
   let popOpen = false;
 
@@ -61,7 +64,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     return m && !m.builtin ? m : null;
   };
   const commit = (next: RigAnimation, label: string): void => store.commitMotion(next, label);
-  const nowT = (a: RigAnimation): number => snapT(stage.time(), a.duration);
+  const nowT = (a: RigAnimation): number => snapMotionTime(a, stage.time());
 
   // ---- DOM ----
   const tl = el('div', 'tl');
@@ -98,6 +101,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   rulerTrack.setAttribute('role', 'slider');
   rulerTrack.setAttribute('aria-label', '時刻');
   rulerTrack.setAttribute('aria-valuemin', '0');
+  rulerTrack.tabIndex = 0;
   ruler.append(rulerLab, rulerTrack);
   const rowsEl = el('div', 'tl-rows');
   const ph = el('div', 'tl-ph');
@@ -151,7 +155,20 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     tl.classList.toggle('is-compact', plan.compact || width <= COMPACT_W);
     tl.style.setProperty('--tl-lab', `${width <= COMPACT_W ? LABEL_W_NARROW : LABEL_W}px`);
   }
-  function openPop(): void { popOpen = true; pop.hidden = false; moreBtn.setAttribute('aria-expanded', 'true'); }
+  /** 上の空き（ステージの上端まで）と下の空き（画面の下まで）を測って、広い方へ開く。入らなければ空きに合わせて中をスクロール。 */
+  function placePopNow(): void {
+    pop.style.maxHeight = 'none';
+    pop.classList.remove('tl-pop-down');
+    const need = pop.offsetHeight;
+    const bounds = (tl.closest('.rg-root') as HTMLElement | null)?.getBoundingClientRect();
+    const tlr = tl.getBoundingClientRect();
+    const topB = Math.max(0, bounds?.top ?? 0);
+    const botB = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight);
+    const place = placePop(tlr.top - topB - 8, botB - (tlr.top + TOP_ROW_H + 4) - 4, need);
+    pop.classList.toggle('tl-pop-down', place.dir === 'down');
+    pop.style.maxHeight = `${place.maxH}px`;
+  }
+  function openPop(): void { popOpen = true; pop.hidden = false; moreBtn.setAttribute('aria-expanded', 'true'); placePopNow(); }
   function closePop(focusBack = false): void {
     if (!popOpen) return;
     popOpen = false;
@@ -174,7 +191,8 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const d = Math.round(Math.min(MOTION_MAX_SECONDS, Math.max(MOTION_MIN_SECONDS, v)) * 100) / 100;
     durIn.value = String(d);
     if (Math.abs(d - a.duration) < 1e-6) return;
-    commit(setDuration(a, d, 'scale'), '長さを変える');
+    const resized = setDuration(a, d, 'scale');
+    commit(resized.loop ? closeLoop(resized) : resized, '長さを変える');
   }
   durIn.addEventListener('change', commitDuration);
   durIn.addEventListener('keydown', (e) => {
@@ -185,10 +203,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const a = anim();
     if (!a) return;
     if (a.loop) { commit({ ...a, loop: false }, '繰り返しを切る'); return; }
-    let next: RigAnimation = { ...a, loop: true };
-    const bones = [...new Set(a.tracks.map((t) => t.bone))];
-    if (bones.length) next = setKeysAt(next, 0, sampleAnimation(a, 0), bones); // 0 の姿勢を長さにもそろえる
-    commit(next, '繰り返しを入れる');
+    commit(closeLoop({ ...a, loop: true }), '繰り返しを入れる'); // 全部の骨のトラックの継ぎ目を 0 の値にそろえる
   });
   groundBtn.addEventListener('click', () => {
     const a = anim();
@@ -203,7 +218,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   function keyChanged(a: RigAnimation, t: number, from: FramePose, to: FramePose, label: string): void {
     const bones = changedBones(from, to);
     if (bones.length === 0) { actions.toast('変わる骨がありません'); return; }
-    commit(setKeysAt(a, t, to, bones), label);
+    commit(setKeysAt(a, t, to, bones, { props: SAVE_PROPS }), label); // hip などの tx・ty・sx・sy も写す
   }
   mirrorBtn.addEventListener('click', () => {
     const a = anim();
@@ -256,6 +271,16 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       b.setAttribute('aria-pressed', String(on));
     }
     easeBtn.hidden = sel.size === 0;
+    updateRoving();
+  }
+  /** キーの印の roving tabindex: 行ごとに、選んでいる印か（無ければ今の時刻に一番近い印）だけ Tab で入れる。 */
+  function updateRoving(): void {
+    const ids = new Set(sel.keys());
+    for (const row of rows) {
+      const marks = rowMarks.get(row.id) ?? [];
+      const idx = rovingIndex(marks, ids, curT);
+      marks.forEach((m, i) => { const b = markEls.get(m); if (b && b.tabIndex !== (i === idx ? 0 : -1)) b.tabIndex = i === idx ? 0 : -1; });
+    }
   }
   function applySelect(mark: Mark, add: boolean): void {
     const ids = selectMark(new Set(sel.keys()), mark, add);
@@ -289,7 +314,6 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   easeBtn.addEventListener('click', () => { if (sel.size) showMenu(easeBtn, easeItems(selRefs()), '補間'); });
 
   // ---- ドラッグ（印・時刻）----
-  const trackWOf = (e: HTMLElement): number => e.getBoundingClientRect().width;
   function onTrackDown(row: Row, trackEl: HTMLElement, e: PointerEvent): void {
     if (e.button !== 0) return;
     const a = anim();
@@ -307,7 +331,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     if (!markSelected(mark, new Set(sel.keys()))) applySelect(mark, false);
     const refs = selRefs();
     drag = {
-      startX: e.clientX, mark, trackEl, row, moved: false, dt: 0,
+      startX: e.clientX, mark, trackEl, row, moved: false, dt: 0, w: rect.width,
       minT: Math.min(...refs.map((r) => r.t)), maxT: Math.max(...refs.map((r) => r.t)),
     };
     window.addEventListener('pointermove', onDragMove);
@@ -316,7 +340,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   }
   function ghost(dt: number): void {
     const a = anim();
-    const pps = a ? pxPerSec(a.duration, drag ? trackWOf(drag.trackEl) : 1) : 1;
+    const pps = a ? pxPerSec(a.duration, drag ? drag.w : 1) : 1;
     const ids = new Set(sel.keys());
     for (const [m, b] of markEls) b.style.transform = dt !== 0 && markSelected(m, ids) ? `translateX(${dt * pps}px)` : '';
   }
@@ -327,7 +351,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const dx = e.clientX - d.startX;
     if (!d.moved && Math.abs(dx) < DRAG_START_PX) return;
     d.moved = true;
-    d.dt = dragDt(d.mark.t, dx, a.duration, trackWOf(d.trackEl), d.minT, d.maxT);
+    d.dt = dragDt(d.mark.t, dx, a.duration, d.w, d.minT, d.maxT, (t) => snapMotionTime(a, t));
     tl.classList.add('is-dragging');
     ghost(d.dt);
   }
@@ -351,7 +375,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const moved = anim();
     if (moved) {
       const next = new Map<string, KeyRef>();
-      for (const r of refs) { const n = movedRef(r, d.dt, a.duration); next.set(refId(n), n); }
+      for (const r of refs) { const n = movedRef(r, d.dt, a.duration, (t) => snapMotionTime(moved, t)); next.set(refId(n), n); }
       setSel(pruneSelection(moved, next));
       renderRows(); // 選びを引き継いで描き直す
     }
@@ -362,7 +386,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const a = anim();
     if (!a) return;
     const rect = rulerTrack.getBoundingClientRect();
-    stage.seek(snapT(xToTime(e.clientX - rect.left, a.duration, rect.width), a.duration));
+    stage.seek(snapMotionTime(a, xToTime(e.clientX - rect.left, a.duration, rect.width)));
   }
   let seeking = false;
   rulerTrack.addEventListener('pointerdown', (e) => {
@@ -371,6 +395,15 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     tl.focus({ preventScroll: true });
     seeking = true;
     seekFrom(e);
+  });
+  rulerTrack.addEventListener('keydown', (e) => {
+    const a = anim();
+    if (!a || e.altKey || e.ctrlKey || e.metaKey) return;
+    const to = rulerKeyTarget(e.key, stage.time(), a.duration);
+    if (to === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    stage.seek(snapMotionTime(a, to));
   });
   window.addEventListener('pointermove', onSeekMove);
   window.addEventListener('pointerup', onSeekEnd);
@@ -385,6 +418,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     phLine.style.left = leftAt(t, a?.duration ?? 1);
     rulerTrack.setAttribute('aria-valuenow', fmtSec(t));
     rulerTrack.setAttribute('aria-valuetext', `${fmtSec(t)} 秒`);
+    updateRoving();
   }
   function renderRuler(a: RigAnimation): void {
     rulerTrack.setAttribute('aria-valuemax', String(a.duration));
@@ -454,6 +488,19 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
         b.append(el('i'));
         // キーボードの Enter・Space（click の detail が 0）だけここで選ぶ。マウスは track の pointerdown が受ける
         b.addEventListener('click', (e) => { if (e.detail === 0) applySelect(m, e.shiftKey); });
+        b.addEventListener('keydown', (e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          const cur = anim();
+          if (!cur) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const marksNow = rowMarks.get(row.id) ?? [];
+          const at = marksNow.indexOf(m);
+          if (at < 0) return;
+          const target = marksNow[adjacentMarkIndex(marksNow.length, at, e.key === 'ArrowLeft' ? -1 : 1)];
+          markEls.get(target)?.focus({ preventScroll: true });
+          stage.seek(snapMotionTime(cur, target.t));
+        });
         markEls.set(m, b);
         track.append(b);
       }
@@ -473,6 +520,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       frag.append(r);
     }
     rowsEl.replaceChildren(frag);
+    updateRoving();
     easeBtn.hidden = sel.size === 0;
     if (had && !tl.contains(document.activeElement)) tl.focus({ preventScroll: true });
   }
@@ -515,8 +563,19 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     if (idChanged) setSel(new Map());
     else if (a) setSel(pruneSelection(a, sel));
     if (!v.studio || !a) { syncTop(); return; }
-    renderAll();
+    if (drag) endDrag(); // ドラッグ中に行が作り直される = 印を元に戻して取り消す（積まない）
+    syncTop();
+    scheduleRender();
   };
+  /** 作り直しは 1 コマに 1 回にまとめる（引いている間の 'motions' の嵐で毎回作り直さない）。 */
+  let renderRaf = 0;
+  function scheduleRender(): void {
+    if (renderRaf) return;
+    renderRaf = requestAnimationFrame(() => {
+      renderRaf = 0;
+      if (store.view.studio && anim()) renderAll();
+    });
+  }
   let lastMotions: readonly RigAnimation[] = store.motions;
   const off = store.subscribe((what) => {
     if (what === 'view') {
@@ -540,6 +599,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       if (w === width || w === 0) return;
       width = w;
       placeControls();
+      if (popOpen) placePopNow();
       renderAll();
     });
   });
@@ -553,12 +613,10 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const a = anim();
     if (!a) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const times = keyTimes(a);
-      const t = stage.time();
-      const target = e.key === 'ArrowLeft' ? [...times].reverse().find((x) => x < t - 1e-4) : times.find((x) => x > t + 1e-4);
+      const target = stepKeyTime(keyTimes(a), stage.time(), e.key === 'ArrowLeft' ? -1 : 1);
       e.preventDefault();
       e.stopPropagation();
-      if (target !== undefined) stage.seek(target);
+      if (target !== undefined) stage.seek(snapMotionTime(a, target));
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       e.stopPropagation();
@@ -580,6 +638,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       offTime();
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
+      if (renderRaf) cancelAnimationFrame(renderRaf);
       document.removeEventListener('pointerdown', onDocDown, true);
       window.removeEventListener('pointermove', onSeekMove);
       window.removeEventListener('pointerup', onSeekEnd);

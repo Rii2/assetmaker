@@ -6,8 +6,8 @@ import { newMotion } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
 import {
   ALL_BONES, CLOSED_H, COMPACT_W, DONE_W, GROUPS, HIT_TOL, MORE_W, NAME_MIN_W, OPEN_MAX_H, ROW_H, TOP_ITEMS, TRACK_PAD,
-  buildMarks, buildRows, dragDt, groupLabel, hitMark, markSelected, movedRef, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
-  timeToX, totalHeight, xToTime,
+  adjacentMarkIndex, buildMarks, buildRows, dragDt, groupLabel, hitMark, markSelected, movedRef, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
+  placePop, rovingIndex, rulerKeyTarget, snapNear, stepKeyTime, timeToX, totalHeight, xToTime,
 } from '../src/rig/timeline-model.ts';
 import { labelFor } from '../src/rig/family.ts';
 import { REST_BONE } from '../src/rig/types.ts';
@@ -177,6 +177,65 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
     check(`幅 ${w}: 並べた分が収まる（並べ ${p.visible.length}・畳み ${p.folded.length}）`, used <= w && p.visible.length + p.folded.length === ids.length, `${used} > ${w}`);
   }
   check('畳んだ物は右から順に並ぶ', (() => { const p = planTopRow(700); return [...p.visible, ...p.folded].join() === ids.join(); })());
+}
+
+// ---- 修正: 時刻の吸着がキーの時刻・長さに乗る（格子の外のキー）----
+{
+  const times = [0, 0.1125, 0.3, 0.9875, 1];
+  check('吸着: キーの時刻（0.1125）にちょうど乗る', snapNear(times, 1, 0.115) === 0.1125 && snapNear(times, 1, 0.1) === 0.1125);
+  check('吸着: 格子の方が近ければ格子（0.125 は格子・0.17 は 4/24）', snapNear(times, 1, 0.125) === 0.125 && near(snapNear(times, 1, 0.17), 4 / 24) && snapNear(times, 1, 0.118) === 0.1125);
+  check('吸着: 長さ・0 に乗る（長さが格子の外でも）', snapNear([], 0.9, 0.89) === 0.9 && snapNear([], 0.9, 0.01) === 0 && snapNear([], 0.9, 5) === 0.9 && snapNear([], 0.9, -3) === 0);
+  check('吸着: 数でない値は 0', snapNear(times, 1, NaN) === 0);
+  const snap = (t: number): number => snapNear(times, 1, t);
+  const dt = dragDt(0.3, -0.185 * pxPerSec(1, 500), 1, 500, 0.3, 0.3, snap);
+  check('ドラッグ: 行き先がキーの時刻に乗る（0.3 → 0.1125）', near(0.3 + dt, 0.1125), String(dt));
+  check('ドラッグ: snap を渡さなければ今まで通り格子', near(0.3 + dragDt(0.3, 0.2 * pxPerSec(1, 500), 1, 500, 0.3, 0.3), 12 / 24));
+  check('movedRef: snap に従う', movedRef({ bone: 'hip', prop: 'rot', t: 0.3 }, -0.185, 1, snap).t === 0.1125);
+}
+
+// ---- 修正: ←→ の前後のキー（格子の外のキーを飛ばさない）----
+{
+  const times = [0, 0.1125, 0.25, 0.3, 0.9875];
+  check('←: 0.125（格子）から 0.1125 へ', stepKeyTime(times, 0.125, -1) === 0.1125);
+  check('←: 0.1125 から 0 へ（前へ進めない不具合が出ない）', stepKeyTime(times, 0.1125, -1) === 0);
+  check('→: 0.1125 から 0.25 へ・0.25 から 0.3 へ', stepKeyTime(times, 0.1125, 1) === 0.25 && stepKeyTime(times, 0.25, 1) === 0.3);
+  check('→: 0.3 の次は 0.9875（格子の外）', stepKeyTime(times, 0.3, 1) === 0.9875);
+  check('端: 0 で ← は無し・最後で → は無し', stepKeyTime(times, 0, -1) === undefined && stepKeyTime(times, 0.9875, 1) === undefined);
+  check('今のキーそのものは飛ばす（1e-4 以内）', stepKeyTime(times, 0.25 + 5e-5, 1) === 0.3 && stepKeyTime(times, 0.25 - 5e-5, -1) === 0.1125);
+  check('昇順でない入力でも同じ', stepKeyTime([0.3, 0, 0.1125], 0.2, -1) === 0.1125 && stepKeyTime([0.3, 0, 0.1125], 0.2, 1) === 0.3);
+  // 全部のキーをたどると全部に止まる
+  const seen: number[] = [];
+  for (let t: number | undefined = 0; t !== undefined; t = stepKeyTime(times, t, 1)) seen.push(t);
+  check('→ で全部のキーに止まる', seen.join() === times.join(), seen.join());
+}
+
+// ---- 修正: 目盛りのキー・roving tabindex ----
+{
+  check('目盛り: → は 1 コマ進む・← は 1 コマ戻る', near(rulerKeyTarget('ArrowRight', 0.5, 2)!, 0.5 + KEY_SNAP) && near(rulerKeyTarget('ArrowLeft', 0.5, 2)!, 0.5 - KEY_SNAP));
+  check('目盛り: 0 と長さで止まる・Home / End', rulerKeyTarget('ArrowLeft', 0, 2) === 0 && rulerKeyTarget('ArrowRight', 2, 2) === 2 && rulerKeyTarget('Home', 1, 2) === 0 && rulerKeyTarget('End', 1, 2) === 2);
+  check('目盛り: 関係ないキーは null', rulerKeyTarget('a', 1, 2) === null && rulerKeyTarget('Enter', 1, 2) === null);
+  const a = setKeysAt(setKeysAt(setKeysAt(base(2), 0, pose({ hip: 1 }), ['hip']), 0.5, pose({ hip: 2 }), ['hip']), 1.5, pose({ hip: 3 }), ['hip']);
+  const marks = buildMarks(a, ['hip']);
+  check('roving: 選びが無ければ今の時刻に一番近い印', rovingIndex(marks, new Set(), 0.4) === 1 && rovingIndex(marks, new Set(), 1.4) === 2 && rovingIndex(marks, new Set(), 0) === 0);
+  check('roving: 同じ距離なら先の印', rovingIndex(marks, new Set(), 1.0) === 1);
+  const selIds = new Set(marks[2].refs.map(refId));
+  check('roving: 選んでいる印が先（時刻に関係なく）', rovingIndex(marks, selIds, 0) === 2);
+  check('roving: 印が無い行は -1', rovingIndex([], new Set(), 0) === -1);
+  check('roving: Tab で入る印は行に 1 つだけ', marks.filter((_, i) => i === rovingIndex(marks, new Set(), 0.7)).length === 1);
+  check('前後の印の添字（端で止まる）', adjacentMarkIndex(3, 1, -1) === 0 && adjacentMarkIndex(3, 0, -1) === 0 && adjacentMarkIndex(3, 1, 1) === 2 && adjacentMarkIndex(3, 2, 1) === 2);
+}
+
+// ---- 修正: `…` の小窓の開く向きと max-height ----
+{
+  check('小窓: 上に入れば上（今まで通り）', (() => { const r = placePop(500, 40, 300); return r.dir === 'up' && r.maxH === 300; })());
+  check('小窓: 上に入らず下に入れば下', (() => { const r = placePop(100, 400, 300); return r.dir === 'down' && r.maxH === 300; })());
+  check('小窓: どちらも入らなければ広い方・max-height はその空き', (() => { const a = placePop(250, 120, 300); const b = placePop(90, 200, 300); return a.dir === 'up' && a.maxH === 250 && b.dir === 'down' && b.maxH === 200; })());
+  check('小窓: 空きが負でも壊れない（0）', placePop(-5, -9, 300).maxH === 0);
+  check('小窓: 375×667 相当（上 180・下 40・必要 300）は上で 180 に収めてスクロール', (() => { const r = placePop(180, 40, 300); return r.dir === 'up' && r.maxH === 180; })());
+  // 開いた窓の高さは、どの空きでも max-height 以下
+  let ok = true;
+  for (let up = 0; up <= 400; up += 37) for (let down = 0; down <= 400; down += 41) { const r = placePop(up, down, 300); if (r.maxH > 300 || r.maxH > Math.max(up, down, 300) || (r.dir === 'up' ? r.maxH > Math.max(up, 300) : r.maxH > Math.max(down, 300))) ok = false; }
+  check('小窓: max-height は必要な高さを越えない', ok);
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

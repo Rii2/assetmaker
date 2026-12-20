@@ -31,9 +31,10 @@
 
 /* 畳んだ物の小窓（上へ開く） */
 .tl-pop {
-  position: absolute; right: 8px; bottom: calc(100% + 4px); z-index: 20; box-sizing: border-box; width: 168px; max-height: 70vh; overflow: auto;
+  position: absolute; right: 8px; bottom: calc(100% + 4px); z-index: 20; box-sizing: border-box; width: 168px; max-height: 70vh; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
 }
+.tl-pop.tl-pop-down { bottom: auto; top: calc(32px + 4px); }
 .tl-pop .tl-ctl { width: 100%; height: 28px; justify-content: flex-start; padding: 0 10px; }
 .tl-pop .tl-dur { justify-content: flex-start; }
 .tl-pop .tl-num { width: 40px; text-align: left; }
@@ -47,7 +48,8 @@
 .tl-lab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: keep-all; line-height: 1.2; }
 .tl-ruler-lab { justify-content: flex-end; padding-right: 4px; }
 .tl-track { position: relative; flex: 1 1 auto; min-width: 0; }
-.tl-ruler-track { cursor: ew-resize; touch-action: none; user-select: none; }
+.tl-ruler-track { cursor: ew-resize; touch-action: none; user-select: none; outline: none; }
+.tl-ruler-track:focus-visible { box-shadow: inset var(--ring); }
 .tl-tick { position: absolute; bottom: 0; width: 1px; height: 5px; margin-left: -.5px; background: var(--border-strong); pointer-events: none; }
 .tl-tick.major { height: 9px; background: var(--muted); }
 .tl-tick-n { position: absolute; top: 0; margin-left: 3px; font-size: 10px; line-height: 12px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; }

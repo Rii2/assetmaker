@@ -888,6 +888,46 @@ async function main() {
     await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
   });
 
+  await step('16', '修正: 自分の動きの … のメニューは関節を引いても閉じない（作り直さない）・④ の見積もりは長さの変更に追従する', async () => {
+    const OID = 'user-e2e00016';
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
+    await rigX(`d.store.addMotion({ version: 1, id: ${JSON.stringify(OID)}, name: '引く', family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [], builtin: false }, '')`);
+    await rigX(`d.store.setView({ animId: ${JSON.stringify(OID)}, studio: true })`);
+    await openStep(3);
+    await sleep(200);
+    await ev(`window.__moreBtn = document.querySelector('.rm-own-more'); window.__moreBtn.click(); true`);
+    await sleep(200);
+    check('… のメニューが開く', (await count('.ra-menu')) === 1);
+    // 関節を引く = 'motions' の事件が続く（preview → 積む）。中のキーだけ変わる
+    for (let i = 1; i <= 4; i++) {
+      await rigX(`(() => { const m = d.store.motions.find((x) => x.id === ${JSON.stringify(OID)}); d.store.previewMotion({ ...m, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: ${i * 5} }] }] }); return 0; })()`);
+      await sleep(60);
+    }
+    await rigX(`(() => { const m = d.store.motions.find((x) => x.id === ${JSON.stringify(OID)}); d.store.commitMotion({ ...m, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 25 }] }] }, '関節を引く'); return 0; })()`);
+    await sleep(200);
+    check('引いている間もメニューは開いたまま', (await count('.ra-menu')) === 1 && await ev(`window.__moreBtn.getAttribute('aria-expanded') === 'true'`));
+    check('自分の動きの一覧の部品は作り直されない（同じ要素のまま）', await ev(`document.querySelector('.rm-own-more') === window.__moreBtn && window.__moreBtn.isConnected`));
+    await press('Escape', 'Escape', 27);
+    await sleep(120);
+    await rigX(`(() => { const m = d.store.motions.find((x) => x.id === ${JSON.stringify(OID)}); d.store.commitMotion({ ...m, name: '引く 2' }, '名前を変える'); return 0; })()`);
+    await sleep(150);
+    check('名前が変わったら作り直す（新しい名前の札・古い要素は外れる）', (await ev(`document.querySelector('.rm-own-main')?.textContent`)) === '引く 2' && await ev(`!window.__moreBtn.isConnected`));
+
+    // ④: 長さを 1 → 2 秒にすると、コマ数の見積もりが変わる
+    await openStep(4);
+    await pickKind('sheet');
+    await setAnims([OID]);
+    await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり（自分の動きだけ）');
+    const m1 = await measureNums();
+    await rigX(`(() => { const m = d.store.motions.find((x) => x.id === ${JSON.stringify(OID)}); d.store.commitMotion({ ...m, duration: 2 }, '長さを変える'); return 0; })()`);
+    await waitFor(`(() => { const e = document.querySelector('.re-measure'); return e?.dataset.state === 'ok' && !e.textContent.includes('${m1.frames} コマ'); })()`, 15000, '見積もりが取り直される');
+    const m2 = await measureNums();
+    check(`④ の見積もり: 長さ 1 → 2 秒でコマ数が変わる（${m1.frames} → ${m2.frames}）`, m1.frames > 0 && m2.frames > m1.frames, `${m1.t} / ${m2.t}`);
+    await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
+  });
+
   await step('11', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
