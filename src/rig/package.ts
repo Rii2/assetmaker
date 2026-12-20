@@ -5,11 +5,12 @@ import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { cleanName } from './character.ts';
 import { allSlots, boneOrder } from './family.ts';
+import { motionFromUnknown } from './motion-edit.ts';
 import {
-  RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError, SLOT_GROUP_TITLE,
+  RIG_MAX_MOTIONS, RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError, SLOT_GROUP_TITLE,
 } from './types.ts';
 import type {
-  Attachment, PngCodec, RigCharacter, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
+  Attachment, PngCodec, RigAnimation, RigCharacter, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
 } from './types.ts';
 
 const bad = (msg: string): RigError => new RigError('bad_file', msg);
@@ -144,7 +145,8 @@ export function templateFromCharacter(c: RigCharacter, name: string): RigTemplat
 
 const partPath = (id: string): string => `parts/${id}.png`;
 
-export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec): Promise<Uint8Array> {
+/** motions = 自分の動き（builtin === false の物だけ入る）。1 つ以上あれば motions.json（配列）を足す。 */
+export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec, motions: readonly RigAnimation[] = []): Promise<Uint8Array> {
   const files: { name: string; data: Uint8Array }[] = [];
   const written = new Map<RGBAImage, string>();
   const enc = new TextEncoder();
@@ -172,9 +174,11 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
     skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
   };
+  const own = motions.filter((m) => m.builtin === false).slice(0, RIG_MAX_MOTIONS);
   return zipStore([
     { name: 'character.json', data: enc.encode(JSON.stringify(doc)) },
     { name: 'template.json', data: enc.encode(serializeTemplate(t)) },
+    ...(own.length ? [{ name: 'motions.json', data: enc.encode(JSON.stringify(own)) }] : []),
     ...files,
   ]);
 }
@@ -198,10 +202,10 @@ async function unzipFor(bytes: Uint8Array, filter: (name: string) => boolean, ma
   }
 }
 
-export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null }> {
-  // 1 回目: JSON の 2 つだけ。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）
+export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }> {
+  // 1 回目: JSON の 3 つだけ（motions.json は無くてもよい）。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）
   const byName = new Map<string, Uint8Array>();
-  for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
+  for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json' || n === 'motions.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
   const dec = new TextDecoder('utf-8');
   const jsonOf = (name: string): unknown => {
     const d = byName.get(name);
@@ -330,5 +334,21 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   if (byName.has('template.json')) {
     try { template = templateFromUnknown(jsonOf('template.json')); } catch { template = null; }
   }
-  return { character, template };
+  // 自分の動き: 壊れた 1 件は飛ばす（motions.json 全体が読めなくても、キャラクターは開く）
+  const motions: RigAnimation[] = [];
+  const md = byName.get('motions.json');
+  if (md) {
+    let raw: unknown = null;
+    try { raw = JSON.parse(dec.decode(md)); } catch { raw = null; }
+    if (Array.isArray(raw)) {
+      for (const v of raw) {
+        if (motions.length >= RIG_MAX_MOTIONS) break;
+        try {
+          const m = motionFromUnknown(v);
+          if (!motions.some((x) => x.id === m.id)) motions.push(m);
+        } catch { /* 壊れた 1 件は飛ばす */ }
+      }
+    }
+  }
+  return { character, template, motions };
 }

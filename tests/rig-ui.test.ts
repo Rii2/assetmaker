@@ -8,12 +8,14 @@ import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
 import { addCustomSlot, addVariant, emptyCharacter } from '../src/rig/character.ts';
 import { createRigHandler, sanitizeJob } from '../src/rig/handler.ts';
+import { duplicateMotion, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
+import { createRigStore } from '../src/rig/store.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { decodePng, encodePng, browserPng, streamDeflate, streamInflate, unfilter } from '../src/rig/png-browser.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { HUMANOID_SLOTS, RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
-import type { PngCodec, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigTemplate } from '../src/rig/types.ts';
+import { HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
+import type { PngCodec, RigAnimation, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigStoreEvent, RigTemplate } from '../src/rig/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 
 let passes = 0;
@@ -529,6 +531,209 @@ console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 
   const growth = (extAfter[2] + heapAfter[2]) - (extAfter[1] + heapAfter[1]);
   check(`3 回目は 2 回目から増えていない（差 ${growth.toFixed(1)}MB < 10MB）`, !gc || growth < 10);
   check(`heapUsed が回ごとに増え続けない（${heapAfter.map((v) => v.toFixed(0)).join('→')}）`, !gc || !(heapAfter[1] > heapAfter[0] + 5 && heapAfter[2] > heapAfter[1] + 5));
+}
+
+console.log('--- store: 自分の動き（履歴・保存）---');
+{
+  const mem = (init: Record<string, string> = {}) => {
+    const m = new Map(Object.entries(init));
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); }, m };
+  };
+  const log = (st: ReturnType<typeof createRigStore>) => { const ev: RigStoreEvent[] = []; st.subscribe((w) => ev.push(w)); return ev; };
+  const mot = (name: string, head = 0): RigAnimation => setKeysAt(newMotion('front', { name, duration: 1, loop: false }), 0.5, { bones: { head: { ...REST_BONE, rot: head } }, slots: {} }, ['head']);
+  const C0 = buildMannequin(T0);
+  const C1 = { ...C0, name: 'C1' }, C2 = { ...C0, name: 'C2' };
+  const A = mot('A', 1), B = mot('B', 2);
+
+  const s = createRigStore({ templates: [T0, T1] });
+  const ev = log(s);
+  s.load(C0);
+  ev.length = 0;
+  check('motions: 最初は空', s.motions.length === 0);
+  check('addMotion: 足せる・motions 合図 1 回・undoLabel', s.addMotion(A, '動きを足す') && s.motions.length === 1 && ev.join() === 'motions' && s.undoLabel === '動きを足す' && s.canUndo);
+  s.addMotion(B, 'B を足す');
+  const A2 = setKeysAt(A, 0.8, { bones: { head: { ...REST_BONE, rot: 9 } }, slots: {} }, ['head']);
+  ev.length = 0;
+  s.commitMotion(A2, 'A を直す');
+  check('commitMotion: 同じ id を置き換える（順序そのまま）・1 手', s.motions[0] === A2 && s.motions[1] === B && ev.join() === 'motions' && s.undoLabel === 'A を直す');
+  const before = s.motions;
+  s.commitMotion(mot('X'), '無い id');
+  check('commitMotion: 無い id は何もしない', s.motions === before);
+  s.undo();
+  check('undo: 動きが元に戻る（キャラクターの合図は出ない）', s.motions[0] === A && s.undoLabel === 'B を足す' && ev.join() === 'motions,motions', ev.join());
+  s.redo();
+  check('redo: やり直す', s.motions[0] === A2);
+  // preview
+  const A3 = setKeysAt(A2, 0.2, { bones: { head: { ...REST_BONE, rot: 4 } }, slots: {} }, ['head']);
+  const labelBefore = s.undoLabel;
+  s.previewMotion(A3);
+  check('previewMotion: 履歴に積まず差し替える', s.motions[0] === A3 && s.undoLabel === labelBefore);
+  s.previewMotion(mot('Y'));
+  check('previewMotion: 無い id は何もしない', s.motions.length === 2 && s.motions[0] === A3);
+  s.commitMotion(A3, '離した');
+  check('previewMotion → commitMotion で 1 手', s.motions[0] === A3 && s.undoLabel === '離した');
+  s.undo();
+  check('その undo は preview 前の姿', s.motions[0] === A2);
+  s.redo();
+  s.previewMotion(A);
+  s.commitMotion(A3, '元の位置で離す');
+  check('preview の前と同じ物の commitMotion は積まず preview を解くだけ', s.motions[0] === A3 && s.undoLabel === '離した');
+  // remove
+  s.removeMotion(B.id, 'B を消す');
+  const afterRemove = s.motions.length === 1 && s.undoLabel === 'B を消す';
+  s.undo();
+  check('removeMotion: 消す・1 手・元に戻せる', afterRemove && s.motions.map((m) => m.id).join() === `${A3.id},${B.id}`);
+  s.redo();
+  ev.length = 0;
+  s.removeMotion('nope', 'x');
+  check('removeMotion: 無い id は何もしない', s.motions.length === 1 && ev.length === 0);
+
+  // キャラクターと動きの履歴が 1 本
+  const t = createRigStore({ templates: [T0] });
+  const et = log(t);
+  t.load(C0);
+  t.commit(C1, 'キャラ 1');
+  t.addMotion(A, '動き A');
+  t.commit(C2, 'キャラ 2');
+  check('commit（キャラクター）は今の motions を持ち越す', t.character === C2 && t.motions.length === 1 && t.motions[0] === A);
+  et.length = 0;
+  t.undo();
+  check('undo: キャラクターだけ変わる手は character だけ出す・動きは持ち越し', t.character === C1 && t.motions[0] === A && et.join() === 'character', et.join());
+  et.length = 0;
+  t.undo();
+  check('undo: 動きだけ変わる手は motions だけ出す', t.character === C1 && t.motions.length === 0 && et.join() === 'motions', et.join());
+  t.undo();
+  check('undo: 最初まで戻る（動きは空・キャラクターは C0）', t.character === C0 && t.motions.length === 0 && !t.canUndo);
+  et.length = 0;
+  t.redo(); t.redo(); t.redo();
+  check('redo: 3 手進めると両方そろう', t.character === C2 && t.motions[0] === A && !t.canRedo && et.join() === 'character,motions,character', et.join());
+  t.load(C0);
+  check('load: 履歴は空・動きは残る', t.character === C0 && !t.canUndo && t.motions.length === 1 && t.motions[0] === A);
+  t.undo();
+  check('load の後の undo は何もしない', t.motions.length === 1);
+  t.commit(C1, 'x');
+  t.preview(C2);
+  t.commit(C2, 'y');
+  t.undo();
+  check('キャラクターの preview → commit → undo も従来どおり', t.character === C1 && t.motions[0] === A);
+
+  // import
+  const u = createRigStore({ templates: [T0] });
+  const eu = log(u);
+  u.load(C0);
+  u.addMotion(A, 'A');
+  eu.length = 0;
+  const A_changed = { ...A, name: 'A-changed' };
+  const n = u.importMotions([A, A_changed, B, B], '取り込み');
+  check('importMotions: 同じ中身は飛ばす・同じ id で中身が違えば新しい id・足した数を返す', n === 2 && u.motions.length === 3
+    && u.motions[1].name === 'A-changed' && u.motions[1].id !== A.id && /^user-[0-9a-f]{8}$/.test(u.motions[1].id) && u.motions[2].id === B.id, `${n} ${u.motions.map((m) => m.id).join()}`);
+  check('importMotions: 1 手・motions 合図 1 回', eu.join() === 'motions' && u.undoLabel === '取り込み');
+  u.undo();
+  check('importMotions: undo で全部戻る', u.motions.length === 1);
+  eu.length = 0;
+  check('importMotions: 足せる物が無ければ 0・合図なし', u.importMotions([A], 'x') === 0 && eu.length === 0);
+  check('importMotions: builtin・user- でない id は振り直して自分の動きにする', (() => {
+    const w = createRigStore({ templates: [T0] });
+    w.importMotions([{ ...A, id: 'walk', builtin: true }], 'x');
+    return w.motions.length === 1 && w.motions[0].id.startsWith('user-') && w.motions[0].builtin === false;
+  })());
+  // 上限
+  const full = createRigStore({ templates: [T0] });
+  for (let i = 0; i < RIG_MAX_MOTIONS; i++) full.addMotion({ ...A, id: `user-${String(i).padStart(8, '0')}` }, 'x');
+  check(`addMotion: 上限 ${RIG_MAX_MOTIONS} で足さず false・同じ id の置き換えはできる`, full.motions.length === RIG_MAX_MOTIONS && !full.addMotion({ ...A, id: 'user-ffffffff' }, 'x')
+    && full.motions.length === RIG_MAX_MOTIONS && full.addMotion({ ...A, id: 'user-00000000', name: 'z' }, 'x') && full.motions[0].name === 'z');
+  check('importMotions: 上限で止める', (() => { const k = full.importMotions([B, mot('C', 3)], 'x'); return k === 0 && full.motions.length === RIG_MAX_MOTIONS; })());
+  const nearFull = createRigStore({ templates: [T0] });
+  for (let i = 0; i < RIG_MAX_MOTIONS - 1; i++) nearFull.addMotion({ ...A, id: `user-${String(i).padStart(8, '0')}` }, 'x');
+  check('importMotions: 残り 1 つなら 1 つだけ足す', nearFull.importMotions([B, mot('C', 3)], 'x') === 1 && nearFull.motions.length === RIG_MAX_MOTIONS);
+
+  // 履歴の上限は動きにも効く（maxSteps）
+  const lim = createRigStore({ templates: [T0], maxSteps: 3 });
+  lim.load(C0);
+  for (let i = 0; i < 8; i++) lim.addMotion({ ...A, id: `user-${String(i).padStart(8, '0')}` }, `m${i}`);
+  let back = 0;
+  while (lim.canUndo) { lim.undo(); back++; }
+  check('maxSteps: 動きの手にも効く（3 回しか戻れない）・今の動きは残る', back === 3 && lim.motions.length === 5, `${back} / ${lim.motions.length}`);
+  // 画像の合計で捨てる trim は動き 1 手でも効く
+  const img = (n: number): RGBAImage => ({ data: new Uint8ClampedArray(n * n * 4).fill(n % 255), width: n, height: n });
+  const bigC = (n: number) => addVariant(emptyCharacter(T0, 'x', 100, 100), 'head', 'b', img(n), 0, 0);
+  const tb = createRigStore({ templates: [T0], maxBytes: 4 * 100 * 100 * 2.5 });
+  tb.load(bigC(100));
+  [bigC(101), bigC(102), bigC(103)].forEach((c, i) => { tb.commit(c, `c${i}`); tb.addMotion({ ...A, id: `user-0000000${i}` }, `m${i}`); });
+  const nowMotions = tb.motions.length;
+  let back2 = 0;
+  while (tb.canUndo) { tb.undo(); back2++; }
+  check('画像の合計の上限: 古い手から捨てる（動きの手が挟まっていても・今の動きは残る）', back2 >= 1 && back2 < 6 && nowMotions === 3, `${back2} 手`);
+
+  // localStorage
+  const st = mem();
+  const p = createRigStore({ templates: [T0], storage: st });
+  p.load(C0);
+  check('保存: 何もしなければ motions のキーは書かない', !st.m.has('assetmaker.rig.motions'));
+  p.addMotion(A, 'A'); p.addMotion(B, 'B');
+  const saved = (): RigAnimation[] => JSON.parse(st.m.get('assetmaker.rig.motions') ?? '[]');
+  check('保存: addMotion の後に書く', saved().map((m) => m.id).join() === `${A.id},${B.id}`);
+  p.previewMotion(A3);
+  check('保存: preview では書かない', saved()[0].tracks[0].keys.length === A.tracks[0].keys.length);
+  p.commitMotion(A3, 'c');
+  check('保存: commitMotion の後に書く', saved()[0].tracks[0].keys.length === A3.tracks[0].keys.length);
+  p.undo();
+  check('保存: undo の後に書く', saved()[0].tracks[0].keys.length === A.tracks[0].keys.length);
+  p.redo();
+  p.removeMotion(B.id, 'r');
+  check('保存: removeMotion の後に書く', saved().length === 1);
+  p.importMotions([B], 'i');
+  check('保存: importMotions の後に書く', saved().length === 2);
+  const q = createRigStore({ templates: [T0], storage: st });
+  check('保存: 読み戻す（順序・中身・履歴は空）', q.motions.length === 2 && q.motions[0].id === A.id && q.motions[0].name === 'A' && q.motions[1].id === B.id && !q.canUndo && q.motions.every((m) => !m.builtin));
+  q.load(C0);
+  check('保存: 読み戻した動きは load でも残る', q.motions.length === 2);
+  const junk = mem({ 'assetmaker.rig.motions': JSON.stringify([A, { id: 'user-zz' }, 5, null, { ...B, tracks: 'x' }, { ...A, name: 'dup' }, { ...B, builtin: true, id: 'walk' }]) });
+  const jq = createRigStore({ templates: [T0], storage: junk });
+  check('保存: 壊れた物は 1 件ずつ飛ばす・同じ id は 1 つ・builtin は自分の動きに直す', jq.motions.length === 2 && jq.motions[0].name === 'A' && jq.motions[1].id.startsWith('user-') && jq.motions.every((m) => !m.builtin), jq.motions.map((m) => m.id).join());
+  check('保存: JSON でない物・配列でない物は無視', createRigStore({ templates: [T0], storage: mem({ 'assetmaker.rig.motions': '{{{' }) }).motions.length === 0 && createRigStore({ templates: [T0], storage: mem({ 'assetmaker.rig.motions': '{"a":1}' }) }).motions.length === 0);
+  const many = mem({ 'assetmaker.rig.motions': JSON.stringify(Array.from({ length: RIG_MAX_MOTIONS + 30 }, (_, i) => ({ ...A, id: `user-${String(i).padStart(8, '0')}` }))) });
+  check(`保存: 読み戻しは ${RIG_MAX_MOTIONS} 件まで`, createRigStore({ templates: [T0], storage: many }).motions.length === RIG_MAX_MOTIONS);
+  const thrower = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('quota'); } };
+  check('保存: storage が例外でも動く', (() => { try { const w = createRigStore({ templates: [T0], storage: thrower }); w.addMotion(A, 'a'); w.commitMotion(A3, 'b'); w.undo(); return w.motions[0] === A; } catch { return false; } })());
+
+  // view の覚える物
+  const vs = mem();
+  const v1 = createRigStore({ templates: [T0], storage: vs });
+  v1.setView({ pins: ['handL', 'footR', 'bogus', 'handL'], limitsOn: false, onion: true, studio: true });
+  check('view: pins は 4 つの名前だけ残す・重なりは 1 つ', v1.view.pins.join() === 'handL,footR' && v1.view.limitsOn === false && v1.view.onion === true && v1.view.studio === true);
+  const v2 = createRigStore({ templates: [T0], storage: vs });
+  check('view: pins・limitsOn・onion が戻る・studio は戻らない', v2.view.pins.join() === 'handL,footR' && v2.view.limitsOn === false && v2.view.onion === true && v2.view.studio === false);
+  const ev1 = log(v1);
+  v1.setView({ pins: ['handL', 'footR'] });
+  v1.setView({ pins: 'x' as unknown as string[] });
+  check('view: 同じ pins・配列でない pins は合図しない', ev1.length === 0);
+  v1.setView({ pins: [] });
+  check('view: pins を空にできる・覚える', v1.view.pins.length === 0 && createRigStore({ templates: [T0], storage: vs }).view.pins.length === 0);
+  const vd = createRigStore({ templates: [T0], storage: mem({ 'assetmaker.rig.view': JSON.stringify({ pins: 'x', limitsOn: 'yes', onion: 1 }) }) });
+  check('view: 壊れた pins・limitsOn・onion は既定のまま', vd.view.pins.join() === 'footL,footR' && vd.view.limitsOn === true && vd.view.onion === false);
+  const vf = createRigStore({ templates: [T0], storage: mem({ 'assetmaker.rig.view': JSON.stringify({ pins: ['handR', 7, 'head'] }) }) });
+  check('view: 読み戻しも名前を絞る', vf.view.pins.join() === 'handR');
+  const dup = duplicateMotion(A);
+  check('duplicateMotion を addMotion に足せる', createRigStore({ templates: [T0] }).addMotion(dup, 'コピー'));
+}
+
+console.log('--- handler: 包みの自分の動き ---');
+{
+  const { call } = setup();
+  const mk = (name: string): RigAnimation => setKeysAt(newMotion('front', { name, duration: 1, loop: false }), 0.5, { bones: { head: { ...REST_BONE, rot: 5 } }, slots: {} }, ['head']);
+  const m1 = mk('一'), m2 = mk('二');
+  const builtins = animationsFor('front');
+  const c = buildMannequin(T0);
+  const ex = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [...builtins, m1, m2] }));
+  const files = ex.reply.type === 'files' ? ex.reply.files : [];
+  const up = await call((id) => ({ id, type: 'unpack', bytes: files[0].data }));
+  const got = up.reply.type === 'unpacked' ? up.reply.motions : [];
+  check('package: 組み込みは入れず自分の動きだけ入り、unpack の motions に返る', got.length === 2 && got[0].id === m1.id && got[1].name === '二' && got.every((m) => !m.builtin), got.map((m) => m.id).join());
+  const ex0 = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: builtins }));
+  const f0 = ex0.reply.type === 'files' ? ex0.reply.files : [];
+  const up0 = await call((id) => ({ id, type: 'unpack', bytes: f0[0].data }));
+  check('package: 自分の動きが無ければ motions は空', up0.reply.type === 'unpacked' && up0.reply.motions.length === 0);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

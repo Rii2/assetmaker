@@ -110,7 +110,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       return files.length >= 2 ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
-    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png) }];
+    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false)) }];
     if (job.kind === 'psd') return [{ name: `${base}.psd`, data: buildRigPsd(c, t) }];
     if (job.kind === 'template-psd') {
       return [{ name: `${safe(t.name)}-素体.psd`, data: buildRigPsd(c, t, { guide: guideImage(t), empty: true }) }];
@@ -203,7 +203,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         try {
           const r = await unpackCharacter(req.bytes, deps.png);
           guard();
-          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: [] }); // 〔仮〕KEYS が unpackCharacter の motions を渡す
+          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: r.motions });
         } catch (e) {
           if (e instanceof RigError) throw e;
           console.error('[rig-worker]', e);
