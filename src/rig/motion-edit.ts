@@ -361,3 +361,51 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   if (problems.length) throw bad(`動きを読めません: ${problems.slice(0, 3).join(' / ')}`);
   return out;
 };
+
+// ---- 間引き -----------------------------------------------------------------------------------
+
+/** simplifyMotion の許し（プロパティごと）。 */
+export const SIMPLIFY_TOL: Readonly<Record<BoneProp, number>> = { rot: 0.5, tx: 0.005, ty: 0.005, sx: 0.005, sy: 0.005 };
+
+function simplifyKeys(keys: readonly Key[], dur: number, tol: number): Key[] {
+  const n = keys.length;
+  if (n < 3) return keys.map((k) => ({ ...k }));
+  // 比べる点: 1/96 秒ごと・元のキーの時刻
+  const pts: number[] = [];
+  for (let i = 0; i / 96 <= dur + 1e-9; i++) pts.push(Math.min(i / 96, dur));
+  for (const k of keys) pts.push(k.t);
+  pts.sort((a, b) => a - b);
+  const want = pts.map((t) => sampleKeys(keys, t));
+  const keep = new Array<boolean>(n).fill(false);
+  keep[0] = keep[n - 1] = true;
+  keys.forEach((k, i) => { if (k.ease === 'step') { keep[i] = true; if (i > 0) keep[i - 1] = true; if (i < n - 1) keep[i + 1] = true; } });
+  for (let guard = 0; guard < n; guard++) {
+    const sub = keys.filter((_, i) => keep[i]);
+    let worst = -1, wt = 0, werr = tol;
+    for (let j = 0; j < pts.length; j++) {
+      const e = Math.abs(sampleKeys(sub, pts[j]) - want[j]);
+      if (e > werr) { werr = e; worst = j; wt = pts[j]; }
+    }
+    if (worst < 0) break;
+    // 山・谷のすぐそばの、まだ残していない元のキーを足す（その区間の中で一番近い物）
+    let a = -1, b = n;
+    for (let i = 0; i < n; i++) if (keep[i]) { if (keys[i].t <= wt) a = i; else { b = i; break; } }
+    let best = -1, bd = Infinity;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs(keys[i].t - wt); if (d < bd) { bd = d; best = i; } }
+    if (best < 0) break;
+    keep[best] = true;
+  }
+  return keys.filter((_, i) => keep[i]).map((k) => ({ ...k }));
+}
+
+/**
+ * 詰まったキーを間引く（プリセットを写して直すとき用）。骨のトラックごとに、元と 1/96 秒ごと（と元のキーの時刻）で
+ * 許し以下の差に収まるまで、元のキーを足していく。両端と step のキー（とその前後）は残す。ease は残したキーの物。
+ * スロットのトラック・id・名前・長さなどは変えない。引数は書き換えない。
+ */
+export function simplifyMotion(anim: RigAnimation, tol: Partial<Record<BoneProp, number>> = {}): RigAnimation {
+  return {
+    ...anim,
+    tracks: anim.tracks.map((tr) => ({ ...tr, keys: simplifyKeys(tr.keys, anim.duration, tol[tr.prop] ?? SIMPLIFY_TOL[tr.prop]) })),
+  };
+}
