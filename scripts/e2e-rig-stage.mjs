@@ -993,6 +993,166 @@ async function main() {
     await setView({ studio: false, step: 3, animId: 'idle' });
   });
 
+  await step('j', 'スタジオ: レビュー後の直し（タイムラインの ←→・保留の 1 手・2 本目の指・200 度の取っ手・renderAt）', async () => {
+    const ready = await ev(`!!(window.__am && window.__am.rig && window.__am.rig.debug && document.getElementById('app').dataset.ws === 'rig')`).catch(() => false);
+    if (ready) { await setSize(1280, 800, false); await sleep(300); } else await openRig(1280, 800, false);
+    if (!(await ev(`!!${D}.store.character`))) await loadSample();
+    const MA = 'user-e2e00011';
+    const MB = 'user-e2e00012';
+    const mkMotion = (id, tracks) => ({ version: 1, id, name: id, family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks, builtin: false });
+    const headKeys = [{ t: 0, v: 0 }, { t: 0.5, v: 10 }, { t: 1, v: 0 }];
+    await ev(`${D}.store.addMotion(${JSON.stringify(mkMotion(MA, [{ bone: 'head', prop: 'rot', keys: headKeys }]))}, ''); ${D}.store.addMotion(${JSON.stringify(mkMotion(MB, []))}, ''); true`);
+    await setView({ step: 3, animId: MA, studio: true, playing: false, selectedBone: 'head', selectedSlot: null, limitsOn: true });
+    await sleep(400);
+    const getMot = (id) => ev(`${D}.store.motions.find((m) => m.id === ${JSON.stringify(id)})`);
+    const keysOf = (m, bone, prop = 'rot') => m.tracks.find((t) => t.bone === bone && t.prop === prop)?.keys ?? [];
+    const J = async () => ev(`JSON.parse(${CV}.dataset.joints || '{}')`);
+    const clientOf = async (id) => { const p = (await J())[id]; return toClient(p[0], p[1]); };
+    const undoLabel = () => ev(`${D}.store.undoLabel`);
+    const rotAt = (m, bone, t) => keysOf(m, bone).find((k) => Math.abs(k.t - t) < 1e-9)?.v ?? null;
+    const centerOf = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+
+    // ---- 1. タイムラインの ←→ をステージが奪わない ----
+    await ev(`${D}.stage.seek(0); true`);
+    await sleep(150);
+    const m0 = JSON.stringify(await getMot(MA));
+    const allKey = await centerOf('.tl-row.tl-all .tl-key');
+    await mouseClick(allKey.x, allKey.y);
+    await sleep(150);
+    const inTl = await ev(`!!document.activeElement && !!document.activeElement.closest('.rg-timeline-host')`);
+    if (!inTl) await ev(`document.querySelector('.tl').focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(200);
+    const tNext = await ev(`${D}.stage.time()`);
+    check('タイムラインの印をクリックして → : 時刻が次のキー（0.5）へ動く', Math.abs(tNext - 0.5) < 1e-6, String(tNext));
+    check('その → ではステージの骨は回らない（動きが同じ・履歴は増えない）', JSON.stringify(await getMot(MA)) === m0 && (await undoLabel()) !== '骨を回す');
+    check('ステージの ←→（canvas にフォーカス）は今までどおり骨を回す', await (async () => {
+      await ev(`${CV}.focus(); true`);
+      await keyTap('ArrowRight', 'ArrowRight', 39);
+      await sleep(100);
+      const v = rotAt(await getMot(MA), 'head', 0.5);
+      await sleep(800);
+      return v !== null && Math.abs(v - 11) < 1e-9;
+    })());
+    await keyTap('z', 'KeyZ', 90, CTRL);
+    await sleep(200);
+    check('（後始末）Ctrl+Z で元の動きへ戻る', JSON.stringify(await getMot(MA)) === m0);
+
+    // ---- 2a. 保留中に上の段の「元に戻す」: 回転が 1 手として積まれてから戻る（JS の click = pointerdown なし → 元に戻すの前の保留の確定） ----
+    await ev(`${D}.stage.seek(0.5); ${CV}.focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(80);
+    check('矢印で 2 度回した（+2 度の下書き）', Math.abs(rotAt(await getMot(MA), 'head', 0.5) - 12) < 1e-9);
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(200);
+    check('600ms 以内に「元に戻す」: 回転の 1 手が積まれてから戻る（動きは矢印の前＝m0・1 つ前の手までは戻らない）', JSON.stringify(await getMot(MA)) === m0, JSON.stringify(keysOf(await getMot(MA), 'head')));
+    check('「やり直す」で矢印の回転（+2 度）が戻る', await (async () => { await ev(`document.querySelector('.rig-redo').click(); true`); await sleep(150); return Math.abs(rotAt(await getMot(MA), 'head', 0.5) - 12) < 1e-9 && (await undoLabel()) === '骨を回す'; })());
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(150);
+    await sleep(700); // 保留の時間が過ぎても、もう何も積まれない
+    check('戻した後に 600ms 経っても動きは m0 のまま（遅れて下書きが積まれない）', JSON.stringify(await getMot(MA)) === m0);
+
+    // ---- 2b. 保留中にどこかを押す（実際の pointerdown）→ 積まれる ----
+    await ev(`${CV}.focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(60);
+    const redoBtn = await centerOf('.rig-undo');
+    await mouseClick(redoBtn.x, redoBtn.y);
+    await sleep(250);
+    check('保留中に「元に戻す」を実際に押す（pointerdown で確定 → 戻す）: 動きは m0', JSON.stringify(await getMot(MA)) === m0);
+    await ev(`document.querySelector('.rig-redo').click(); true`);
+    await sleep(150);
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(150);
+
+    // ---- 2c. 保留中に別の動きを選ぶ → 前の動きに回転が残る ----
+    await ev(`${CV}.focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(60);
+    await setView({ animId: MB });
+    await sleep(100);
+    const mAafter = await getMot(MA);
+    check('回してすぐ別の動きを選ぶ: 前の動き（A）に回転が残り・1 手として積まれる', Math.abs((rotAt(mAafter, 'head', 0.5) ?? 0) - 11) < 1e-9 && (await undoLabel()) === '骨を回す', JSON.stringify(keysOf(mAafter, 'head')));
+    check('別の動き（B）は空のまま', (await getMot(MB)).tracks.length === 0);
+    await sleep(800);
+    check('600ms 後も A の回転はそのまま・B に混ざらない', Math.abs((rotAt(await getMot(MA), 'head', 0.5) ?? 0) - 11) < 1e-9 && (await getMot(MB)).tracks.length === 0);
+    await setView({ animId: MA });
+    await sleep(150);
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(150);
+    check('（後始末）A を元へ戻す', JSON.stringify(await getMot(MA)) === m0);
+
+    // ---- 2d. Esc で保留を取り消す ----
+    await ev(`${D}.stage.seek(0.5); ${CV}.focus(); true`);
+    await keyTap('ArrowRight', 'ArrowRight', 39);
+    await sleep(60);
+    await keyTap('Escape', 'Escape', 27);
+    await sleep(900);
+    check('Esc: 保留の回転を取り消す（動きは m0・遅れて積まれない）', JSON.stringify(await getMot(MA)) === m0);
+
+    // ---- 3. 引いている間の 2 本目の指は無視する ----
+    const hh = await clientOf('handL');
+    const sgn = (await J()).handL[0] < (await J()).hip[0] ? -1 : 1;
+    const before3 = JSON.stringify(await getMot(MA));
+    const nUndo0 = await ev(`${D}.store.canUndo`);
+    await mouse('mouseMoved', hh.x, hh.y);
+    await mouse('mousePressed', hh.x, hh.y, { button: 'left', clickCount: 1, buttons: 1 });
+    for (let i = 1; i <= 4; i++) await mouse('mouseMoved', hh.x + sgn * 8 * i, hh.y - 10 * i, { button: 'left', buttons: 1 });
+    await sleep(120);
+    const mid3 = JSON.stringify(await getMot(MA));
+    await ev(`(() => { const cv = ${CV}; const r = cv.getBoundingClientRect(); const o = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'touch', isPrimary: false, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: r.left + x, clientY: r.top + y, bubbles: true, cancelable: true })); o('pointerdown', 40, 60); o('pointermove', 90, 140); o('pointermove', 120, 200); o('pointerup', 120, 200); return true; })()`);
+    await sleep(120);
+    check('引いている間に 2 本目の指（別の pointerId）を入れても、動きは変わらない', JSON.stringify(await getMot(MA)) === mid3 && mid3 !== before3);
+    await mouse('mouseMoved', hh.x + sgn * 40, hh.y - 50, { button: 'left', buttons: 1 });
+    await mouse('mouseReleased', hh.x + sgn * 40, hh.y - 50, { button: 'left', clickCount: 1 });
+    await sleep(200);
+    check("離した後に 'ポーズを付ける' の 1 手だけが積まれる", (await undoLabel()) === 'ポーズを付ける');
+    const after3 = JSON.stringify(await getMot(MA));
+    check('store.motions は下書きのまま残らない（元に戻すと 1 手で引く前へ・やり直すと同じ物）', await (async () => {
+      await ev(`${D}.store.undo(); true`);
+      await sleep(120);
+      const back = JSON.stringify(await getMot(MA)) === before3;
+      await ev(`${D}.store.redo(); true`);
+      await sleep(120);
+      return back && JSON.stringify(await getMot(MA)) === after3;
+    })());
+    await ev(`${D}.store.undo(); true`);
+    await sleep(120);
+
+    // ---- 4. renderAt はスタジオでも再生を止める ----
+    await setView({ playing: true });
+    await sleep(100);
+    await ev(`${D}.stage.renderAt(0.3); true`);
+    check('スタジオで renderAt を呼ぶと再生が止まる', (await view()).playing === false);
+
+    // ---- 5. 取っ手を 180 度より大きく回せる（可動域を切る） ----
+    await setView({ animId: MB, selectedBone: 'armUpperR', limitsOn: false });
+    await ev(`${D}.stage.seek(0.5); true`);
+    await sleep(250);
+    const hd = (await ev(`${CV}.dataset.handle`)).split(',').map(Number);
+    const rr = await rect();
+    const piv = await clientOf('armUpperR');
+    const a0 = Math.atan2(rr.t + hd[3] - piv.y, rr.l + hd[2] - piv.x);
+    const hx = rr.l + hd[2];
+    const hy = rr.t + hd[3];
+    await mouse('mouseMoved', hx, hy);
+    await mouse('mousePressed', hx, hy, { button: 'left', clickCount: 1, buttons: 1 });
+    let ex = hx; let ey = hy;
+    for (let k = 1; k <= 10; k++) {
+      const a = a0 + (k * 20 * Math.PI) / 180;
+      ex = piv.x + 60 * Math.cos(a); ey = piv.y + 60 * Math.sin(a);
+      await mouse('mouseMoved', ex, ey, { button: 'left', buttons: 1 });
+    }
+    await mouse('mouseReleased', ex, ey, { button: 'left', clickCount: 1 });
+    await sleep(250);
+    const vR = rotAt(await getMot(MB), 'armUpperR', 0.5);
+    check('回す取っ手を 200 度回せる（可動域を切った時・巻き戻らない）', vR !== null && Math.abs(vR - 200) < 3, String(vR));
+    await ev(`${D}.store.undo(); true`);
+    await sleep(150);
+    await setView({ limitsOn: true, studio: false, animId: 'idle' });
+  });
+
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
   const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));

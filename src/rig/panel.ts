@@ -510,8 +510,9 @@ export function createRigPanel(host: RigHost): RigPanel {
   menuItems.save.addEventListener('click', () => { closeMenu(true); void saveCharacter(); });
   menuItems.open.addEventListener('click', () => { closeMenu(); void openFromMenu(); });
   menuItems.close.addEventListener('click', () => { closeMenu(true); void closeCharacter(); });
-  undoBtn.addEventListener('click', () => store.undo());
-  redoBtn.addEventListener('click', () => store.redo());
+  // 溜めた矢印の回転（600 ms 保留）は、戻す・やり直すの前に 1 手として積む
+  undoBtn.addEventListener('click', () => { stage.flushPending(); store.undo(); });
+  redoBtn.addEventListener('click', () => { stage.flushPending(); store.redo(); });
 
   // ---- 段の開け閉め ----
   for (const n of STEPS) {
@@ -593,6 +594,15 @@ export function createRigPanel(host: RigHost): RigPanel {
   };
   store.subscribe(() => leaveStudioIfLost());
 
+  // 自分の動きをブラウザに保存できなかった（false → true に変わった時だけ・1 回）
+  let saveFailedSeen = store.motionsSaveFailed;
+  store.subscribe((what) => {
+    if (what !== 'motions') return;
+    const now = store.motionsSaveFailed;
+    if (now && !saveFailedSeen) host.toast('自分の動きをブラウザに保存できませんでした。.ammotion か .amchar に書き出してください', 'error');
+    saveFailedSeen = now;
+  });
+
   // ---- ドロップ（右の欄。ステージは自分で受ける）・キー ----
   async function takeDropped(file: File): Promise<void> {
     const kind = fileKind(file.name);
@@ -621,6 +631,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     const h = historyKey(e);
     if (!h) return;
     e.preventDefault();
+    stage.flushPending();
     if (h === 'undo') store.undo(); else store.redo();
   });
 

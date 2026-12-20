@@ -9,12 +9,14 @@ import { usedBones } from '../src/rig/family.ts';
 import {
   advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
-  handlePoint, HANDLE_LEN, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
+  accumulateRotation, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
 } from '../src/rig/stage-model.ts';
 import { limitsFor } from '../src/rig/limits.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
 import { boneOrder } from '../src/rig/family.ts';
-import type { Clock, ViewXform } from '../src/rig/stage-model.ts';
+import type { Clock, KeyNode, ViewXform } from '../src/rig/stage-model.ts';
+import type { SnapMotionTimeFn } from '../src/rig/pose-types.ts';
+import type { RigAnimation } from '../src/rig/types.ts';
 import type { DrawItem, Vec2 } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -288,6 +290,64 @@ for (const t of BUILTIN_TEMPLATES) {
   })());
   check('togglePin: 腰・ひざなどは付かない（並びはそのまま）', togglePin(['footL'], 'hip').join() === 'footL' && togglePin(['footL'], 'legLowerL').join() === 'footL');
   check('PINNABLE は手先・足先の 4 つ', PINNABLE.join() === 'handL,handR,footL,footR');
+}
+
+// ---- 時刻の吸着（約束 SnapMotionTimeFn を呼ぶ）----
+{
+  // 約束どおりの偽物: 1/24 秒の格子・全部のキーの時刻・0・長さのうち一番近い物
+  const fake: SnapMotionTimeFn = (anim, t) => {
+    const dur = anim ? anim.duration : Infinity;
+    const cands = [0, dur, Math.round(t * 24) / 24, ...(anim?.tracks ?? []).flatMap((tr) => tr.keys.map((k) => k.t))].filter((x) => Number.isFinite(x));
+    return cands.reduce((b, c) => (Math.abs(c - t) < Math.abs(b - t) ? c : b), cands[0]);
+  };
+  const anim = {
+    version: 1, id: 'user-x', name: 'x', family: 'humanoid', views: ['front'], duration: 1.3, loop: false, builtin: false,
+    tracks: [{ bone: 'armUpperL', keys: [{ t: 0, rot: 0 }, { t: 0.1125, rot: 10 }, { t: 1.3, rot: 0 }] }],
+  } as unknown as RigAnimation;
+  check('snapStudioTime: キーの時刻（格子の外の 0.1125）に立てる', near(snapStudioTime(anim, 0.115, fake), 0.1125));
+  check('snapStudioTime: 1 回きりの動きの長さ（1.3・格子の外）に立てる', near(snapStudioTime(anim, 1.299, fake), 1.3));
+  check('snapStudioTime: 長さを超える・負の時刻は収める', snapStudioTime(anim, 99, fake) === 1.3 && snapStudioTime(anim, -3, fake) === 0);
+  check('snapStudioTime: NaN は 0・吸着が範囲外を返しても収める', snapStudioTime(anim, Number.NaN, fake) === 0 && snapStudioTime(anim, 0.5, () => 5) === 1.3);
+  check('snapStudioTime: 動きなし（null）は 0', snapStudioTime(null, 0.7, fake) === 0);
+}
+
+// ---- 取っ手の角度の積み上げ（180 度で巻き戻さない）----
+{
+  const pivot = { x: 0, y: 0 };
+  const at = (deg: number): Vec2 => ({ x: 100 * Math.cos(deg * Math.PI / 180), y: 100 * Math.sin(deg * Math.PI / 180) });
+  let acc = 0;
+  let last = at(-170);
+  for (let a = -150; a <= 170; a += 20) { acc = accumulateRotation(acc, pivot, last, at(a)); last = at(a); }
+  check('accumulateRotation: -170 → +170 を 0 度側へ 20 度ずつ回すと 340 度（巻き戻さない）', near(acc, 340, 1e-6), `${acc}`);
+  check('（比較）一度に -170 → +170 を測ると -20 度（rotationDelta は最短）', near(rotationDelta(pivot, at(-170), at(170)), -20, 1e-6));
+  let acc2 = 0;
+  let l2 = at(170);
+  for (const a of [-170, -150, -130]) { acc2 = accumulateRotation(acc2, pivot, l2, at(a)); l2 = at(a); }
+  check('accumulateRotation: ±180 をまたいで進むと 20 度ずつ積む（60 度）', near(acc2, 60, 1e-6), `${acc2}`);
+  let acc3 = 0;
+  let l3 = at(0);
+  for (let a = 30; a <= 210; a += 30) { acc3 = accumulateRotation(acc3, pivot, l3, at(a)); l3 = at(a); }
+  check('accumulateRotation: 200 度を超えて回せる（210 度）', near(acc3, 210, 1e-6));
+  for (let a = 180; a >= 0; a -= 30) { acc3 = accumulateRotation(acc3, pivot, l3, at(a)); l3 = at(a); }
+  check('accumulateRotation: 戻せば元の 0 度へ戻る', near(acc3, 0, 1e-6), `${acc3}`);
+}
+
+// ---- スタジオのキーを取ってよい target ----
+{
+  const mk = (kids: unknown[] = [], closestHit = false): KeyNode => ({ contains: (o) => o === undefined ? false : kids.includes(o), closest: () => (closestHit ? {} : null) });
+  const body = mk();
+  const canvasN = mk();
+  const bandBtn = mk();
+  const tlBtn = mk();
+  const menuItem = mk([], true);
+  const inspector = mk();
+  const wrap = mk([canvasN, bandBtn, tlBtn, menuItem]);
+  const timelineHost = mk([tlBtn, menuItem]);
+  const env = { body, wrap, timelineHost };
+  check('studioKeyTarget: body・null・canvas・ステージの帯は取る', studioKeyTarget(body, env) && studioKeyTarget(null, env) && studioKeyTarget(canvasN, env) && studioKeyTarget(bandBtn, env));
+  check('studioKeyTarget: タイムラインの中は取らない', !studioKeyTarget(tlBtn, env));
+  check('studioKeyTarget: メニュー（.ra-menu・[role=menu]）は取らない', !studioKeyTarget(menuItem, env) && !studioKeyTarget(mk([], true), env));
+  check('studioKeyTarget: 右の欄（ステージの外）は取らない', !studioKeyTarget(inspector, env));
 }
 
 // ---- スタジオでも再生できる（再生を無効にする文は無い）----

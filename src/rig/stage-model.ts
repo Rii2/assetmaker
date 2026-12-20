@@ -3,8 +3,8 @@ import { boneDef } from './family.ts';
 import { applyMat, invert, normDeg } from './math.ts';
 import { grabKind } from './pose-edit.ts';
 import { KEY_SNAP } from './pose-types.ts';
-import type { JointLimits } from './pose-types.ts';
-import type { DrawItem, FramePose, Mat, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
+import type { JointLimits, SnapMotionTimeFn } from './pose-types.ts';
+import type { DrawItem, FramePose, Mat, Rect, RigAnimation, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 8;
@@ -209,6 +209,31 @@ export function snapTime(t: number, dur: number): number {
   const n = Math.round(1 / KEY_SNAP);
   const s = Math.round((finite(t) ? t : 0) * n) / n;
   return Math.min(Math.max(0, finite(dur) ? dur : 0), Math.max(0, s));
+}
+
+/** スタジオの時刻: 約束どおり snap（格子・キーの時刻・0・長さ）で吸着し、0〜長さに収める。 */
+export function snapStudioTime(anim: RigAnimation | null, t: number, snap: SnapMotionTimeFn): number {
+  const dur = anim && finite(anim.duration) ? Math.max(0, anim.duration) : 0;
+  const s = snap(anim, finite(t) ? t : 0);
+  return Math.min(dur, Math.max(0, finite(s) ? s : 0));
+}
+
+/** キー判定に要る最小の形（Element でなくてもよい）。 */
+export interface KeyNode { contains(other: unknown): boolean; closest?(selector: string): unknown }
+/**
+ * スタジオのキー（←→・K・P・[ ]）を取ってよい target か。
+ * body・ステージの中（canvas と wrap。timelineHost の中は除く）だけ true。タイムライン・メニュー・右の欄は false。
+ */
+export function studioKeyTarget(target: KeyNode | null, env: { body: KeyNode; wrap: KeyNode; timelineHost: KeyNode }): boolean {
+  if (target === null || target === env.body) return true;
+  if (env.timelineHost.contains(target)) return false;
+  if (typeof target.closest === 'function' && target.closest('.ra-menu, [role="menu"], .tl')) return false;
+  return env.wrap.contains(target);
+}
+
+/** 取っ手を回している間の角度の積み上げ: 前の点 from → 今の点 to の小さな差（±180）を acc に足す。巻き戻さない。 */
+export function accumulateRotation(acc: number, pivot: Vec2, from: Vec2, to: Vec2): number {
+  return acc + rotationDelta(pivot, from, to);
 }
 
 /** 回せる骨 = root と目・眉・口を除く全部。 */
