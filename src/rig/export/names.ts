@@ -1,0 +1,25 @@
+// 書き出しの「動きの呼び名」。ファイル名と Godot のアニメ名の両方で使う（純粋な関数）。
+import type { RigAnimation } from '../types.ts';
+
+/** ファイル名に使えない字を _ にする。 */
+export const safeName = (s: string): string => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+
+/**
+ * 動きごとの呼び名（id → 名前）。builtin は safe(id)、自分の動きは safe(name)（空白だけなら id）。
+ * 重なったら（大文字小文字は同じ扱い）自分の動きに _2・_3… を付ける。builtin の名前を先に確保し、自分の動きは並び順。
+ */
+export function motionLabels(anims: readonly RigAnimation[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const used = new Set<string>();
+  for (const a of anims) if (a.builtin) { const n = safeName(a.id); out.set(a.id, n); used.add(n.toLowerCase()); }
+  for (const a of anims) {
+    if (a.builtin) continue;
+    const t = (a.name ?? '').trim();
+    const b = safeName(t === '' ? a.id : t);
+    let n = b, i = 2;
+    while (used.has(n.toLowerCase())) n = `${b}_${i++}`;
+    used.add(n.toLowerCase());
+    out.set(a.id, n);
+  }
+  return out;
+}
