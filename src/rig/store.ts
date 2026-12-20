@@ -46,7 +46,7 @@ function sameJson(a: unknown, b: unknown): boolean {
 function withoutId(a: RigAnimation): unknown {
   const { id: _id, ...rest } = a;
   void _id;
-  return rest;
+  return { ...rest, builtin: false };
 }
 
 function sameAuto(a: AutoMotion, b: AutoMotion): boolean {
@@ -370,8 +370,8 @@ export function createRigStore(opt: {
         if (next.length >= RIG_MAX_MOTIONS) break;
         const same = next.find((x) => x.id === m.id);
         if (same && sameJson(same, m)) continue;
-        // 同じ id で中身が違う: 前回新しい id で取り込んだ物（id 以外が同じ）が既にあれば足さない
-        if (same && next.some((x) => sameJson(withoutId(x), withoutId(m)))) continue;
+        // 一覧の全部の動きと「id を除いた中身（名前は含む）」で比べ、同じ物があれば足さない（前回取り込んだ複製・直した後に元を消した場合も）
+        if (next.some((x) => sameJson(withoutId(x), withoutId(m)))) continue;
         let id = m.id;
         if (same || !id.startsWith('user-')) {
           do { id = newMotionId(); } while (next.some((x) => x.id === id) || list.some((x) => x.id === id));

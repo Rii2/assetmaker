@@ -7,7 +7,7 @@ import { encodeGif } from '../src/rig/export/gif.ts';
 import { assembleApng } from '../src/rig/export/apng.ts';
 import { layoutSheet, packSheet, sheetJson } from '../src/rig/export/sheet.ts';
 import { measureExport, runExport } from '../src/rig/export/run.ts';
-import { motionLabels } from '../src/rig/export/names.ts';
+import { motionLabels, safeName } from '../src/rig/export/names.ts';
 import { gdq } from '../src/rig/export/godot.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
@@ -603,6 +603,30 @@ const C = mkChar();
   check('gif・frames も名前', gf.map((f) => f.name).join(',') === 'アリス_攻撃2.gif,アリス_攻撃2_2.gif' && fr[0].name === 'アリス/攻撃2/攻撃2_0001.png', gf.map((f) => f.name).join(',') + ' ' + fr[0].name);
   check('gdq: " \\ 改行を逃がす', gdq('a"b\\c\nd') === 'a\\"b\\\\c\\nd');
 }
+// ---- 2 回目のレビュー: Windows の予約名・書き出し全体での名前の重なり ----
+{
+  const names = ['CON', 'prn', 'Aux', 'NUL', 'com1', 'COM9', 'lpt3', 'con.txt', 'Nul.tar.gz', 'con ', 'COM0', 'CONSOLE', 'lpt10'];
+  const out = names.map(safeName);
+  check('safeName: Windows の予約名（大小文字・拡張子付きも）は返さない（語幹の末尾に _）', out.slice(0, 10).every((n, i) => n !== names[i] && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(n.replace(/ +$/, ''))) && out[0] === 'CON_' && out[7] === 'con_.txt' && out.slice(11).join() === 'CONSOLE,lpt10' && out[10] === 'COM0', out.join('|'));
+  const dec3 = new TextDecoder();
+  const eng3 = fakeEngine();
+  const ch = { ...C, skins: [{ id: 's1', name: 'x', pick: {} }, { id: 's2', name: 'x_walk', pick: {} }] };
+  const un: RigAnimation = { ...mkAnim('user-www', 0.25, true), name: 'walk_jump', builtin: false };
+  const anims3 = [un, JUMP];
+  for (const kind of ['sheet', 'gif', 'apng'] as const) {
+    const jb = job({ kind, sheetLayout: 'per-anim', animIds: ['user-www', 'jump'], skinIds: ['s1', 's2'] });
+    const fs3 = await runExport(jb, ch, TEMPLATE, anims3, eng3, png);
+    const nm = fs3.map((f) => f.name.toLowerCase());
+    check(`${kind}: 重なる名前（<基>_<動き>）は _2 で分ける・zip に同じ名前を入れない`, new Set(nm).size === nm.length && nm.some((n) => /_2[._]/.test(n)), nm.join(','));
+    if (kind === 'sheet') {
+      const imgs = fs3.filter((f) => f.name.endsWith('.json')).map((f) => (JSON.parse(dec3.decode(f.data)) as { meta: { image: string } }).meta.image);
+      const pngs = fs3.filter((f) => f.name.endsWith('.png')).map((f) => f.name);
+      check('sheet: JSON が指す画像の名前は書き出した PNG の名前と同じ', imgs.length === pngs.length && imgs.every((i) => pngs.includes(i)), `${imgs.join()} / ${pngs.join()}`);
+      check('sheet: 見積もりの名前も同じ', measureExport(jb, ch, TEMPLATE, anims3, eng3).sheets.map((x) => x.name).join() === pngs.join());
+    }
+  }
+}
+
 function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-3; }
 
 console.log(`\n${passes} passed, ${failures} failed`);

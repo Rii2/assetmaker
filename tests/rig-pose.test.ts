@@ -507,7 +507,7 @@ function allFinitePose(p: FramePose): boolean {
   const rb = rotateBone({ bones: { armUpperR: { ...REST_BONE, rot: -150 } }, slots: {} }, 'armUpperR', -50, limS);
   check('可動域 > 180: rotateBone は足す角度を可動域の中で選ぶ（-150 + -50 = -200）', near(bp(rb, 'armUpperR').rot, -200));
   const rb2 = rotateBone({ bones: { armUpperL: { ...REST_BONE, rot: 160 } }, slots: {} }, 'armUpperL', 175, limF);
-  check('可動域 > 180: rotateBone は +175 を -185 として -25 に収める', near(bp(rb2, 'armUpperL').rot, -25), String(bp(rb2, 'armUpperL').rot));
+  check('可動域 > 180: rotateBone は折り返さない（160 + 175 は上限 170 に留まる）', near(bp(rb2, 'armUpperL').rot, 170), String(bp(rb2, 'armUpperL').rot));
   const rb3 = rotateBone({ bones: {} , slots: {} }, 'head', 90, limitsFor(tF));
   check('可動域 > 180: 狭い骨は今までどおり止まる（head +90 → 上限 35）', near(bp(rb3, 'head').rot, 35), String(bp(rb3, 'head').rot));
   // IK
@@ -586,6 +586,95 @@ function allFinitePose(p: FramePose): boolean {
     check(`prev: ${t.id} 手首を 1 周引いても、届く間はひじの曲がる向きが入れ替わらない（符号の変化 ${flips} 回）`, flips === 0, String(flips));
   }
 }
+
+// ---- 2 回目のレビュー: 回す関数は折り返さない・prev は短い方に回って当たる端・IK は err 優先 ----
+{
+  const tOf = (view: 'front' | 'side') => BUILTIN_TEMPLATES.find((x) => x.view === view)!;
+  for (const [view, bone] of [['side', 'armUpperR'], ['front', 'head'], ['front', 'armLowerL']] as const) {
+    const t = tOf(view), lim = limitsFor(t), [lo, hi] = lim[bone];
+    const p0: FramePose = { bones: { [bone]: { ...REST_BONE, rot: 0 } }, slots: {} };
+    let ok = true, why = '';
+    for (let acc = 0; acc <= 400; acc += 10) {
+      const r = bp(rotateBone(p0, bone, acc, lim), bone).rot, r2 = bp(rotateBone(p0, bone, -acc, lim), bone).rot;
+      if (Math.abs(r - Math.min(hi, acc)) > 1e-9 || Math.abs(r2 - Math.max(lo, -acc)) > 1e-9) { ok = false; why += ` ${acc}:${r}/${r2}`; }
+    }
+    check(`rotateBone: ${view} ${bone} は ±400 度まで積んでも端に留まり、戻すとすぐ中へ戻る`, ok, why);
+  }
+  check('rotateBone: limits が null なら素直に足す', bp(rotateBone({ bones: { head: { ...REST_BONE, rot: 10 } }, slots: {} }, 'head', 400, null), 'head').rot === 410);
+  check('rotateBone: 今の rot が可動域の外の表し方でも一番近い表し方から足す', near2(bp(rotateBone({ bones: { head: { ...REST_BONE, rot: 350 } }, slots: {} }, 'head', 10, limitsFor(tOf('front'))), 'head').rot, 0));
+
+  // prev: 短い方に回って先に当たる端
+  const run = (view: 'front' | 'side', grab: string, parent: string, path: number[]): number[] => {
+    const t = tOf(view);
+    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const lim = limitsFor(t);
+    const p0: FramePose = { bones: { [parent]: { ...REST_BONE, rot: 0 } }, slots: {} };
+    const J = jointWorld(c, t, p0, 0);
+    const piv = J[parent], tip = J[grab];
+    const r = dist(piv, tip), a0 = Math.atan2(tip.y - piv.y, tip.x - piv.x);
+    let prev: FramePose | undefined;
+    return path.map((want) => {
+      const a = a0 + (want * Math.PI) / 180;
+      const pose = dragJoint(c, t, p0, grab, { x: piv.x + Math.cos(a) * r, y: piv.y + Math.sin(a) * r }, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
+      prev = pose;
+      return bp(pose, parent).rot;
+    });
+  };
+  const n1 = run('front', 'head', 'neck', [-5, -10, 50, 55]);
+  check('prev: 首 0 → -10 → +50 は +35（反対の端 -35 へ飛ばない）', Math.abs(n1[2] - 35) < 1e-6 && Math.abs(n1[3] - 35) < 1e-6, n1.join());
+  const n2 = run('side', 'armLowerR', 'armUpperR', [-50, -100, 60, 70]);
+  check('prev: 横の上腕 -100 → +60 は 45（-203 へ飛ばない）', Math.abs(n2[2] - 45) < 1e-6 && Math.abs(n2[3] - 45) < 1e-6, n2.join());
+
+  // IK: 端で止まって大きく外れる解が、少しだけ外れる解に勝たない（1 度ごとの形の変化が 30 度以内）
+  let worst = 0, worstWhy = '';
+  for (const t of BUILTIN_TEMPLATES) {
+    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const lim = limitsFor(t);
+    for (const tip of ['handL', 'handR', 'footL', 'footR']) {
+      const lower = tip.replace(/^hand/, 'armLower').replace(/^foot/, 'legLower'), upper = tip.replace(/^hand/, 'armUpper').replace(/^foot/, 'legUpper');
+      const p0: FramePose = { bones: {}, slots: {} };
+      const J = jointWorld(c, t, p0, 0);
+      const A = J[upper], B = J[lower], C = J[tip];
+      const full = dist(A, B) + dist(B, C), a0 = Math.atan2(C.y - A.y, C.x - A.x);
+      for (const frac of [0.6, 0.7]) for (const dir of [1, -1]) {
+        let prev: FramePose | undefined;
+        let last: [number, number] | null = null;
+        let lastMiss = 0;
+        for (let d = 0; d <= 360; d++) {
+          const a = a0 + (dir * d * Math.PI) / 180;
+          const out = dragJoint(c, t, p0, tip, { x: A.x + Math.cos(a) * full * frac, y: A.y + Math.sin(a) * full * frac }, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
+          prev = out;
+          const cur: [number, number] = [bp(out, upper).rot, bp(out, lower).rot];
+          const miss = dist(jointWorld(c, t, out, 0)[tip], { x: A.x + Math.cos(a) * full * frac, y: A.y + Math.sin(a) * full * frac });
+          // 外れが増えない移り（届く向きへの移り・より近い解への乗り換え）は正しい跳びなので数えない。外れが 60px 以内から 2px より増える形の跳びだけ数える（遠く外れた向きでの乗り換えは数えない）
+          if (last && miss - lastMiss > 2 && lastMiss < 60) { const dd = Math.max(Math.abs(cur[0] - last[0]), Math.abs(cur[1] - last[1])); if (dd > worst) { worst = dd; worstWhy = `${t.id} ${tip} ${frac} dir${dir} @${d}`; } }
+          last = cur; lastMiss = miss;
+        }
+      }
+    }
+  }
+  {
+    // レビューの再現: side の手首 L を届く長さ 0.6 の円で − 方向へ 1 度ずつ、198〜210 度（形が数度だけ跳んでいた）
+    const t = tOf('side'), c = { ...buildMannequin(t), poseMatch: 0 }, lim = limitsFor(t);
+    const p0: FramePose = { bones: {}, slots: {} };
+    const J = jointWorld(c, t, p0, 0);
+    const A = J.armUpperL, B = J.armLowerL, C = J.handL;
+    const full = dist(A, B) + dist(B, C), a0 = Math.atan2(C.y - A.y, C.x - A.x);
+    let prev: FramePose | undefined, last: number | null = null, wd = 0;
+    const seq: number[] = [];
+    for (let d = 0; d <= 210; d++) {
+      const a = a0 - (d * Math.PI) / 180;
+      const out = dragJoint(c, t, p0, 'handL', { x: A.x + Math.cos(a) * full * 0.6, y: A.y + Math.sin(a) * full * 0.6 }, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
+      prev = out;
+      const u = bp(out, 'armUpperL').rot;
+      if (d >= 190) { seq.push(u); if (last !== null) wd = Math.max(wd, Math.abs(u - last)); }
+      last = u;
+    }
+    check('IK: side の手首 L を 0.6 の円で − 方向へ 190〜210 度、1 度ごとの上腕の変化が小さい（形が数度だけ跳ばない）', wd <= 3, `${wd} ${seq.slice(0, 5).join(',')}`);
+  }
+  check('IK: 円（0.6・0.7）を 1 度ずつ引いても、1 度ごとの上腕・前腕の rot の変化が 30 度以内（3 素体・手足 4 本・両向き）', worst <= 30, `${worst.toFixed(1)} ${worstWhy}`);
+}
+function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
 
 void applyMat;
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
