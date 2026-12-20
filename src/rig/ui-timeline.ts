@@ -6,7 +6,8 @@ import { boneDef } from './family.ts';
 import { closeLoop, deleteKeys, keyTimes, moveKeys, setDuration, setEase, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type { KeyRef } from './pose-types.ts';
-import { changedBones, mirrorPose } from './pose-edit.ts';
+import { mirrorPose } from './pose-edit.ts';
+import { poseDiffBones } from './ui-motion-model.ts';
 import { POSE_LIBRARY } from './presets/poses.ts';
 import { showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
@@ -216,7 +217,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
 
   /** pose の中で、今の時刻の姿勢と違う骨にキーを打つ。 */
   function keyChanged(a: RigAnimation, t: number, from: FramePose, to: FramePose, label: string): void {
-    const bones = changedBones(from, to);
+    const bones = poseDiffBones(from, to);
     if (bones.length === 0) { actions.toast('変わる骨がありません'); return; }
     commit(setKeysAt(a, t, to, bones, { props: SAVE_PROPS }), label); // hip などの tx・ty・sx・sy も写す
   }
@@ -226,7 +227,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const t = nowT(a);
     const p = sampleAnimation(a, t);
     const m = mirrorPose(p, 'front');
-    if (changedBones(p, m).length === 0) { actions.toast('左右で同じ姿勢です'); return; }
+    if (poseDiffBones(p, m).length === 0) { actions.toast('左右で同じ姿勢です'); return; }
     keyChanged(a, t, p, m, '左右を写す');
   });
   copyBtn.addEventListener('click', () => {

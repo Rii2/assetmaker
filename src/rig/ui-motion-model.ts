@@ -3,7 +3,8 @@ import { slotLabel, slotsBackToFront } from './family.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import { AMMOTION_MAX_BYTES } from './motion-edit.ts';
 import { RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
-import type { AutoMotion, RigAnimation, RigCharacter, RigTemplate, RigView, Skin } from './types.ts';
+import { REST_BONE } from './types.ts';
+import type { AutoMotion, RigAnimation, FramePose, RigCharacter, RigTemplate, RigView, Skin } from './types.ts';
 
 export const AUTO_ROWS: readonly { key: keyof AutoMotion; label: string }[] = [
   { key: 'breath', label: '呼吸' },
@@ -107,6 +108,7 @@ export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プ�
 export const canAddMotion = (total: number): boolean => total < RIG_MAX_MOTIONS;
 export const MOTION_LIMIT_TEXT = `自分の動きは ${RIG_MAX_MOTIONS} 個までです`;
 export const MOTION_READ_ERROR = '動きのファイルとして読めませんでした';
+export const MOTION_TOO_BIG_ERROR = '大きすぎて読めません（1MB まで）';
 /** .ammotion として読まずに断る大きさか（AMMOTION_MAX_BYTES = 1MB を超える）。 */
 export const motionFileTooBig = (size: number): boolean => size > AMMOTION_MAX_BYTES;
 export const addedMotionText = (name: string): string => `「${name}」を足しました`;
@@ -133,6 +135,17 @@ export function checkMotionName(raw: string): string | null {
   return name || null;
 }
 
+/** 姿勢の中で、rot・tx・ty・sx・sy のどれかが違う骨（左右の写し・貼り付けで、キーを打つ骨を選ぶ）。 */
+export function poseDiffBones(a: FramePose, b: FramePose): string[] {
+  const out: string[] = [];
+  for (const id of new Set([...Object.keys(a.bones), ...Object.keys(b.bones)])) {
+    const p = a.bones[id] ?? REST_BONE;
+    const q = b.bones[id] ?? REST_BONE;
+    if (Math.abs(p.rot - q.rot) > 1e-6 || Math.abs(p.tx - q.tx) > 1e-6 || Math.abs(p.ty - q.ty) > 1e-6 || Math.abs(p.sx - q.sx) > 1e-6 || Math.abs(p.sy - q.sy) > 1e-6) out.push(id);
+  }
+  return out;
+}
+
 /** 「この動きを複製して直す」を出すのは、プリセット（builtin）を選んでいる間だけ。 */
 export const canDuplicatePreset = (sel: RigAnimation | null | undefined): boolean => !!sel && sel.builtin;
 
@@ -152,9 +165,16 @@ function animFingerprint(a: RigAnimation): string {
   if (hit !== undefined) return hit;
   let keys = 0;
   let acc = 0;
-  for (const tr of a.tracks) for (const k of tr.keys) { keys++; acc += k.t * 7 + k.v; }
-  for (const st of a.slotTracks ?? []) keys += (st.alpha?.length ?? 0) + (st.tags?.length ?? 0) + (st.z?.length ?? 0);
-  const fp = `${a.duration}/${a.loop ? 1 : 0}/${a.tracks.length}/${a.slotTracks?.length ?? 0}/${keys}/${acc.toFixed(5)}`;
+  let ease = '';
+  for (const tr of a.tracks) for (const k of tr.keys) { keys++; acc += k.t * 7 + k.v; ease += k.ease ? k.ease[0] + (k.ease === 'inOut' ? 'O' : '') : '-'; }
+  let slots = '';
+  for (const st of a.slotTracks ?? []) {
+    keys += (st.alpha?.length ?? 0) + (st.tags?.length ?? 0) + (st.z?.length ?? 0);
+    for (const k of st.alpha ?? []) { acc += k.t * 5 + k.v * 3; ease += k.ease ? k.ease[0] + (k.ease === 'inOut' ? 'O' : '') : '-'; }
+    for (const k of st.z ?? []) acc += k.t * 11 + k.z * 13;
+    for (const k of st.tags ?? []) slots += `${k.t}${k.tag === null ? '_' : JSON.stringify(k.tag)}`;
+  }
+  const fp = `${a.duration}/${a.loop ? 1 : 0}/${a.ground ?? ''}/${ease}/${slots}/${a.tracks.length}/${a.slotTracks?.length ?? 0}/${keys}/${acc.toFixed(5)}`;
   fpCache.set(a, fp);
   return fp;
 }
