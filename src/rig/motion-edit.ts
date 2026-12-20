@@ -320,7 +320,12 @@ export const setDuration: SetDurationFn = (anim, duration, mode) => {
   return out;
 };
 
-export const motionToJson: MotionToJsonFn = (anim) => JSON.stringify({ format: AMMOTION_FORMAT, version: 1, animation: anim }, null, 2);
+export const motionToJson: MotionToJsonFn = (anim) => {
+  const doc = { format: AMMOTION_FORMAT, version: 1, animation: anim };
+  const pretty = JSON.stringify(doc, null, 2);
+  // 字下げ付きが読み込みの上限を超える時は字下げ無しで書く（書いた物は読み直せる）
+  return new TextEncoder().encode(pretty).length > AMMOTION_MAX_BYTES ? JSON.stringify(doc) : pretty;
+};
 
 // ---- 読み込み（検査して直す）-------------------------------------------------------------------
 
@@ -443,9 +448,11 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   if (slotTracks.length) out.slotTracks = slotTracks;
   if (a.ground === 'lock') out.ground = 'lock';
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
-  const problems = validateAnimation(out);
+  // 継ぎ目の開いた loop は閉じてから検査する（断らない）
+  const closed = closeLoop(out);
+  const problems = validateAnimation(closed);
   if (problems.length) throw bad(`動きを読めません: ${problems.slice(0, 3).join(' / ')}`);
-  return out;
+  return closed;
 };
 
 // ---- 間引き -----------------------------------------------------------------------------------

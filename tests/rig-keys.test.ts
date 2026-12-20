@@ -2,7 +2,7 @@
 // KEYS: キー編集の純粋な関数（motion-edit.ts）とポーズ集（presets/poses.ts）の試験。
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import {
-  closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
+  closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
@@ -183,7 +183,7 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('壊れた入力: 名前は RIG_NAME_MAX に切る・無ければ既定', motionFromUnknown(mk2((a) => { a.name = 'あ'.repeat(200); })).name.length === RIG_NAME_MAX && motionFromUnknown(mk2((a) => { delete a.name; })).name.length > 0);
   check('壊れた入力: 巨大なキー数は bad_file', throws(() => motionFromUnknown(mk2((a) => { a.tracks[0].keys = Array.from({ length: MOTION_MAX_KEYS + 1 }, (_, i) => ({ t: i / 5000, v: 0 })); }))) === 'bad_file');
   check('壊れた入力: ちょうど上限のキー数は読める', (() => { const r = motionFromUnknown(mk2((a) => { a.duration = 20; a.tracks[0].keys = Array.from({ length: MOTION_MAX_KEYS }, (_, i) => ({ t: i / 100, v: i % 7 })); })); return r.tracks[0].keys.length === MOTION_MAX_KEYS; })());
-  check('壊れた入力: loop なのに最初と最後が違う → bad_file', throws(() => motionFromUnknown(mk2((a) => { a.loop = true; a.tracks[0].keys = [{ t: 0, v: 0 }, { t: 1, v: 5 }]; }))) === 'bad_file');
+  check('読み込み: loop なのに最初と最後が違う（継ぎ目が開いた）物は閉じて読む（断らない）', (() => { const r = motionFromUnknown(mk2((a) => { a.loop = true; a.tracks[0].keys = [{ t: 0, v: 0 }, { t: 1, v: 5 }]; })); return valid(r) && r.tracks[0].keys.at(-1)!.v === 0; })());
   check('壊れた入力: 型が違う入力はすべて bad_file', [null, 1, 'x', [], {}, { animation: 3 }, { format: 'other', animation: {} }, { format: 'assetmaker-motion', version: 2, animation: {} },
     mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'quadruped'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
   check('壊れた入力: 入力を書き換えない', (() => { const x = mk2((a) => { a.builtin = true; a.id = 'walk'; }); const before = JSON.stringify(x); motionFromUnknown(x); return JSON.stringify(x) === before; })());
@@ -334,6 +334,21 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('deleteKeys loop: 中だけ → 中が消え端は残る', valid(e3) && vals(e3, 'head') === '0:0,0.25:10,0.75:5,1:0', vals(e3, 'head'));
   const e4 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 1 }, { bone: 'head', prop: 'rot', t: 0.25 }, { bone: 'head', prop: 'rot', t: 0.5 }, { bone: 'head', prop: 'rot', t: 0.75 }]);
   check('deleteKeys loop: 全部選ぶとトラックごと消える', e4.tracks.length === 0);
+}
+
+{
+  // 2 回目のレビュー: 継ぎ目の開いた loop の読み込み・motionToJson の大きさ
+  let ok = true, why = '';
+  for (const src of PRESET_ANIMATIONS) {
+    const open = { ...simplifyMotion(duplicateMotion(src)), loop: true };
+    try { const r = motionFromUnknown(JSON.parse(motionToJson(open))); if (!valid(r)) { ok = false; why += ` ${src.id}`; } } catch { ok = false; why += ` ${src.id}:throws`; }
+  }
+  check('読み込み: 組み込みの複製を loop:true にした継ぎ目の開いた .ammotion が全部読める・閉じた結果で validate が空', ok, why);
+  const big = { ...newMotion('front', { name: 'big', duration: 20, loop: false }), tracks: ['head', 'chest', 'hip', 'neck', 'armUpperL', 'armUpperR'].flatMap((b) => (['rot', 'tx', 'ty'] as const).map((prop) => ({ bone: b, prop, keys: Array.from({ length: 700 }, (_, i) => ({ t: i / 35, v: Math.sin(i) * 12.3456789 })) }))) };
+  const pretty = JSON.stringify({ format: 'assetmaker-motion', version: 1, animation: big }, null, 2);
+  const out = motionToJson(big);
+  check('motionToJson: 字下げ付きが 1MB を超える時は字下げ無しで書き、読み直せる', pretty.length > 1024 * 1024 && out.length <= 1024 * 1024 && !out.includes('\n') && motionFromJson(out).tracks.length === big.tracks.length, `${pretty.length} -> ${out.length}`);
+  check('motionToJson: 小さい物は今までどおり字下げ付き', motionToJson(m0).includes('\n  '));
 }
 
 // ---- 乱択の操作列（setKeysAt・deleteKeys・moveKeys・setEase・setDuration・closeLoop）----

@@ -727,6 +727,20 @@ console.log('--- store: 自分の動き（履歴・保存）---');
     s1.undo();
     check('容量: undo でも再び書く・false に戻る', !s1.motionsSaveFailed && ev.includes('motions'), ev.join());
   }
+  // 足す → 直す → 開く → 直した方を消す → また開く（同じ中身が 2 件にならない）
+  {
+    const r = createRigStore({ templates: [T0] });
+    r.load(C0);
+    const x = newMotion('front', { name: 'x', duration: 1, loop: false, id: 'user-eeeeeeee' });
+    const file = [JSON.parse(JSON.stringify(x)) as RigAnimation];
+    r.importMotions(file, 'open#1');
+    r.commitMotion(setKeysAt(r.motions[0], 0.5, { bones: { head: { ...REST_BONE, rot: 10 } }, slots: {} }, ['head']), 'edit');
+    const a2 = r.importMotions(file, 'open#2');
+    r.removeMotion(r.motions.find((m) => m.tracks.length > 0)!.id, 'remove edited');
+    const a3 = r.importMotions(file, 'open#3');
+    const a4 = r.importMotions(file, 'open#4');
+    check('importMotions: 足す → 直す → 開く → 直した方を消す → また開く でも同じ中身が 2 件にならない', r.motions.length === 1 && a2 === 1 && a3 === 0 && a4 === 0, `${r.motions.length} ${a2},${a3},${a4}`);
+  }
   // 同じ .amchar を開き直しても複製が増えない（§5）
   {
     const r = createRigStore({ templates: [T0] });

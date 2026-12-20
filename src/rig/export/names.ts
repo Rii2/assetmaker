@@ -2,7 +2,14 @@
 import type { RigAnimation } from '../types.ts';
 
 /** ファイル名に使えない字を _ にする。 */
-export const safeName = (s: string): string => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const safeName = (s: string): string => {
+  const n = s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_';
+  // Windows の予約名（拡張子付き・大小文字違いも）は末尾に _ を足す
+  const dot = n.indexOf('.');
+  const stem = dot < 0 ? n : n.slice(0, dot);
+  return WIN_RESERVED.test(stem.replace(/ +$/, '')) ? stem + '_' + (dot < 0 ? '' : n.slice(dot)) : n;
+};
 
 /**
  * 動きごとの呼び名（id → 名前）。builtin は safe(id)、自分の動きは safe(name)（空白だけなら id）。

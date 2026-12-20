@@ -85,10 +85,23 @@ function baseNames(c: RigCharacter, skins: (string | null)[]): string[] {
   });
 }
 
+/** 動きごとのファイルの幹（`${base}_${label}`）。書き出し全体で重なったら（大文字小文字は同じ扱い）_2・_3… を付ける。シートの JSON が指す画像の名前もこれ。 */
+function groupStems(groups: readonly { label: string }[], bases: readonly string[], per: number): string[] {
+  const used = new Set<string>(bases.map((b) => b.toLowerCase()));
+  return groups.map((g, gi) => {
+    const b = `${bases[Math.floor(gi / per)]}_${g.label}`;
+    let n = b, i = 2;
+    while (used.has(n.toLowerCase())) n = `${b}_${i++}`;
+    used.add(n.toLowerCase());
+    return n;
+  });
+}
+
 const godotSheetName = (base: string, k: number): string => (k === 0 ? `${base}.png` : `${base}_${k + 1}.png`);
 
 function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasure {
   const bases = baseNames(c, p.skins);
+  const stems = groupStems(p.groups, bases, p.groups.length / p.skins.length);
   const sheets: { name: string; w: number; h: number }[] = [];
   let tooBig = p.cellW > MAX_CELL || p.cellH > MAX_CELL || p.frames * p.cellW * p.cellH > MAX_PIXELS;
   let files = 0;
@@ -102,7 +115,7 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
     p.skins.forEach((_, si) => {
       const gs = p.groups.slice(si * per, (si + 1) * per);
       if (job.sheetLayout === 'all-in-one') addSheet(`${bases[si]}.png`, gs.reduce((n, g) => n + g.solved.length, 0));
-      else for (const g of gs) addSheet(`${bases[si]}_${g.label}.png`, g.solved.length);
+      else gs.forEach((g, k) => addSheet(`${stems[si * per + k]}.png`, g.solved.length));
     });
     files = sheets.length * 2;
   } else if (job.kind === 'godot') {
@@ -170,6 +183,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
   const files: RigExportFile[] = [];
   const bases = baseNames(c, p.skins);
   const per = p.groups.length / p.skins.length;
+  const stems = groupStems(p.groups, bases, per);
   const fps = job.fps;
   const delayMs = 1000 / fps;
   for (let si = 0; si < p.skins.length; si++) {
@@ -202,7 +216,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         files.push({ name: `${name}.json`, data: new TextEncoder().encode(json) });
       };
       if (job.sheetLayout === 'all-in-one') await emit(base, idxs);
-      else for (const gi of idxs) await emit(`${base}_${p.groups[gi].label}`, [gi]);
+      else for (const gi of idxs) await emit(stems[gi], [gi]);
     } else if (job.kind === 'godot') {
       // 全アニメーションのコマを順に cap 枚ずつシートへ。シート 1 枚 + コマ 1 枚だけが同時に載る
       const cap = sheetCapacity(cellW, cellH, job.maxSheet);
@@ -239,11 +253,11 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         } else if (job.kind === 'gif') {
           const fr: RGBAImage[] = [];
           for (const s of g.solved) fr.push(await drawCell(g, s));
-          files.push({ name: `${base}_${id}.gif`, data: encodeGif(fr, { delayMs, loop: g.anim.loop }) });
+          files.push({ name: `${stems[gi]}.gif`, data: encodeGif(fr, { delayMs, loop: g.anim.loop }) });
         } else {
           const pngs: Uint8Array[] = [];
           for (const s of g.solved) pngs.push(await png.encode(await drawCell(g, s)));
-          files.push({ name: `${base}_${id}_apng.png`, data: assembleApng(pngs, { delayMs, loop: g.anim.loop }) });
+          files.push({ name: `${stems[gi]}_apng.png`, data: assembleApng(pngs, { delayMs, loop: g.anim.loop }) });
         }
       }
     }
