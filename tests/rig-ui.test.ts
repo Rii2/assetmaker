@@ -738,9 +738,10 @@ console.log('--- store: 自分の動き（履歴・保存）---');
     const n1 = r.importMotions([fileCopy], 'open'), n2 = r.importMotions([fileCopy], 'open'), n3 = r.importMotions([fileCopy], 'open');
     check('importMotions: 同じ .amchar を 3 回開いても複製は 1 件だけ増える', n1 === 1 && n2 === 0 && n3 === 0 && r.motions.length === 2, `${n1},${n2},${n3},${r.motions.length}`);
     const renamed = r.importMotions([{ ...fileCopy, name: '別名' }], 'open');
-    check('importMotions: 名前だけ違う物も足さない（id と名前以外が同じ）', renamed === 0);
+    check('importMotions: 名前だけ違う物は別の動きとして足す', renamed === 1 && r.motions.length === 3);
+    check('importMotions: 名前も同じ物は足さない（その後も増えない）', r.importMotions([{ ...fileCopy, name: '別名' }], 'open') === 0 && r.importMotions([fileCopy], 'open') === 0);
     const other = r.importMotions([{ ...fileCopy, duration: 2 }], 'open');
-    check('importMotions: 中身が違えば足す', other === 1 && r.motions.length === 3);
+    check('importMotions: 中身が違えば足す', other === 1 && r.motions.length === 4);
   }
   const junk = mem({ 'assetmaker.rig.motions': JSON.stringify([A, { id: 'user-zz' }, 5, null, { ...B, tracks: 'x' }, { ...A, name: 'dup' }, { ...B, builtin: true, id: 'walk' }]) });
   const jq = createRigStore({ templates: [T0], storage: junk });

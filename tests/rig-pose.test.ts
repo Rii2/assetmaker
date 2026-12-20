@@ -535,6 +535,58 @@ function allFinitePose(p: FramePose): boolean {
   check('IK: armLowerL=60 から手を肩へ寄せると可動域の中の解（-134 付近）', near(bp(o60, 'armLowerL').rot, -134.1, 1) && dist(jointWorld(cF, tF, o60, 0).handL, tgt) < 0.5, `${bp(o60, 'armLowerL').rot}`);
 }
 
+// ---- opt.prev（連続したドラッグの途中で反対の端へ飛ばない）----
+{
+  const sweepOne = (t: RigTemplate, dir: 1 | -1, usePrev: boolean): { rots: number[]; hit: number; lim: readonly [number, number] } => {
+    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const lim = limitsFor(t).armUpperL;
+    const start = dir === 1 ? lim[1] - 70 : lim[0] + 70;
+    const p0: FramePose = { bones: { armUpperL: { ...REST_BONE, rot: start } }, slots: {} };
+    const J = jointWorld(c, t, p0, 0);
+    const sh = J.armUpperL, el = J.armLowerL;
+    const r = dist(sh, el), a0 = Math.atan2(el.y - sh.y, el.x - sh.x);
+    let prev: FramePose | undefined;
+    const rots: number[] = [];
+    for (let d = 10; d <= 150; d += 10) {
+      const a = a0 + (dir * d * Math.PI) / 180;
+      const out = dragJoint(c, t, p0, 'armLowerL', { x: sh.x + Math.cos(a) * r, y: sh.y + Math.sin(a) * r }, { limits: limitsFor(t), pins: [], match: 0, ...(usePrev && prev ? { prev } : {}) });
+      rots.push(bp(out, 'armUpperL').rot);
+      prev = out;
+    }
+    return { rots, hit: dir === 1 ? lim[1] : lim[0], lim };
+  };
+  for (const t of BUILTIN_TEMPLATES) {
+    for (const dir of [1, -1] as const) {
+      const { rots, hit, lim } = sweepOne(t, dir, true);
+      const i = rots.findIndex((x) => Math.abs(x - hit) < 1e-6);
+      const stays = i >= 0 && rots.slice(i).every((x) => Math.abs(x - hit) < 1e-6);
+      const inside = rots.every((x) => x >= lim[0] - 1e-9 && x <= lim[1] + 1e-9);
+      check(`prev: ${t.id} 上腕を${dir > 0 ? '+' : '-'}方向へ 150 度まで 10 度ずつ引く → 端に当たった後は端のまま・反対へ飛ばない`, stays && inside, rots.map((x) => x.toFixed(0)).join(','));
+    }
+  }
+  // IK: 手首を大きく円を描くように引いても、ひじの曲がる向きが入れ替わらない
+  for (const t of BUILTIN_TEMPLATES) {
+    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const lim = limitsFor(t);
+    const p0: FramePose = { bones: {}, slots: {} };
+    const J = jointWorld(c, t, p0, 0);
+    const A = J.armUpperL, Cc = J.handL;
+    const R = dist(A, Cc) * 0.7, a0 = Math.atan2(Cc.y - A.y, Cc.x - A.x);
+    let prev: FramePose | undefined;
+    const signs: number[] = [];
+    let flips = 0;
+    for (let d = 5; d <= 360; d += 5) {
+      const a = a0 + (d * Math.PI) / 180;
+      const out = dragJoint(c, t, p0, 'handL', { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R }, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
+      const r = bp(out, 'armLowerL').rot;
+      const miss = dist(jointWorld(c, t, out, 0).handL, { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R });
+      if (miss < 0.5 && Math.abs(r) > 1) { const sg = Math.sign(r); if (signs.length && signs[signs.length - 1] !== sg) flips++; signs.push(sg); }
+      prev = out;
+    }
+    check(`prev: ${t.id} 手首を 1 周引いても、届く間はひじの曲がる向きが入れ替わらない（符号の変化 ${flips} 回）`, flips === 0, String(flips));
+  }
+}
+
 void applyMat;
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
 if (failures) process.exit(1);
