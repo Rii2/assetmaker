@@ -42,6 +42,32 @@ export function snapT(t: number, dur: number): number {
   const s = Math.round((Number.isFinite(t) ? t : 0) * SNAP_N) / SNAP_N;
   return Math.min(dur, Math.max(0, s));
 }
+/** 吸着の関数（時刻 → 吸着した時刻）。画面は `(t) => snapMotionTime(今の動き, t)` を渡す。 */
+export type SnapFn = (t: number) => number;
+/**
+ * 約束 SnapMotionTimeFn と同じ決め（試験用の純粋な写し）: 1/24 秒の格子・キーの時刻（times）・0・長さ dur のうち、t に一番近い時刻。
+ * 同じ距離なら先（小さい方）。プリセットを複製した動き（キーが格子の外）でも、そのキーちょうどに立てる。
+ */
+export function snapNear(times: readonly number[], dur: number, t: number): number {
+  const x = Math.min(dur, Math.max(0, Number.isFinite(t) ? t : 0));
+  let best = snapT(x, dur);
+  let bd = Math.abs(best - x);
+  for (const c of [0, dur, ...times]) {
+    const d = Math.abs(c - x);
+    if (c >= 0 && c <= dur && d < bd - 1e-12) { best = c; bd = d; }
+  }
+  return best;
+}
+
+/**
+ * ←→ で跳ぶ先のキーの時刻（times は昇順でなくてもよい）。dir = -1 は今より前で一番近い物・1 は後ろで一番近い物。無ければ undefined。
+ * 格子の外のキー（0.1125 など）も飛ばさない（今の時刻との差が 1e-4 秒以内の物は「今」と見なす）。
+ */
+export function stepKeyTime(times: readonly number[], t: number, dir: -1 | 1): number | undefined {
+  const sorted = [...times].sort((a, b) => a - b);
+  return dir < 0 ? [...sorted].reverse().find((x) => x < t - 1e-4) : sorted.find((x) => x > t + 1e-4);
+}
+
 /** 時間軸の幅 w で 1 秒の px。 */
 export const pxPerSec = (dur: number, w: number): number => (dur > 0 ? Math.max(1, w - TRACK_PAD * 2) / dur : 1);
 
@@ -212,9 +238,9 @@ export function pruneSelection(anim: RigAnimation, sel: ReadonlyMap<string, KeyR
  * 印を dxPx 動かしたときのずらし（秒）。押した印の時刻 anchorT が KEY_SNAP に吸着し、選んだ全部のキー
  * （minT〜maxT）が 0〜dur に収まるように止める。
  */
-export function dragDt(anchorT: number, dxPx: number, dur: number, w: number, minT: number, maxT: number): number {
+export function dragDt(anchorT: number, dxPx: number, dur: number, w: number, minT: number, maxT: number, snap?: SnapFn): number {
   const raw = anchorT + dxPx / pxPerSec(dur, w);
-  const snapped = snapT(raw, dur);
+  const snapped = snap ? snap(raw) : snapT(raw, dur);
   const lo = -minT;
   const hi = dur - maxT;
   const dt = snapped - anchorT;
@@ -222,8 +248,8 @@ export function dragDt(anchorT: number, dxPx: number, dur: number, w: number, mi
 }
 
 /** moveKeys が動かした後のキーの指し方（吸着・0〜長さ）。選びの引き継ぎ用。 */
-export function movedRef(r: KeyRef, dt: number, dur: number): KeyRef {
-  return { ...r, t: snapT(r.t + dt, dur) };
+export function movedRef(r: KeyRef, dt: number, dur: number, snap?: SnapFn): KeyRef {
+  return { ...r, t: snap ? snap(r.t + dt) : snapT(r.t + dt, dur) };
 }
 
 // ---- 上の行を幅で畳む --------------------------------------------------------------------------
@@ -258,4 +284,46 @@ export function planTopRow(width: number): TopPlan {
   let n = TOP_ITEMS.length;
   while (n > 0 && !fits(n)) n--;
   return { visible: ids.slice(0, n), folded: ids.slice(n), compact: false };
+}
+
+// ---- 目盛り・印のキーボード ----------------------------------------------------------------------
+/** 目盛り（slider）のキー → 行き先の時刻。←→ = 1 コマ（1/24 秒）・Home = 0・End = 長さ。対象外のキーは null。 */
+export function rulerKeyTarget(key: string, t: number, dur: number): number | null {
+  if (key === 'Home') return 0;
+  if (key === 'End') return dur;
+  if (key === 'ArrowLeft') return Math.min(dur, Math.max(0, t - KEY_SNAP));
+  if (key === 'ArrowRight') return Math.min(dur, Math.max(0, t + KEY_SNAP));
+  return null;
+}
+
+/**
+ * 行の中で Tab で入る印（roving tabindex）の添字: 選んでいる印があれば最初のそれ・無ければ今の時刻 curT に一番近い印（同じ距離なら先）。印が無ければ -1。
+ */
+export function rovingIndex(marks: readonly Mark[], selected: ReadonlySet<string>, curT: number): number {
+  if (marks.length === 0) return -1;
+  const i = marks.findIndex((m) => markSelected(m, selected));
+  if (i >= 0) return i;
+  let best = 0;
+  let bd = Infinity;
+  marks.forEach((m, j) => { const d = Math.abs(m.t - curT); if (d < bd - 1e-9) { best = j; bd = d; } });
+  return best;
+}
+
+/** 同じ行の前後の印の添字（端では動かない）。 */
+export function adjacentMarkIndex(count: number, from: number, dir: -1 | 1): number {
+  return Math.min(count - 1, Math.max(0, from + dir));
+}
+
+// ---- `…` の小窓の開く向き ----------------------------------------------------------------------
+export interface PopPlace { dir: 'up' | 'down'; /** px。入らない時は空きに合わせ、中をその場でスクロール。 */ maxH: number }
+/**
+ * 小窓の高さ need が、上の空き above・下の空き below（px・ステージの上端／画面の下まで）に入るかで向きを決める。
+ * 上に入れば上（今まで通り）・上に入らず下に入れば下・どちらにも入らなければ広い方（maxH をその空きに）。
+ */
+export function placePop(above: number, below: number, need: number): PopPlace {
+  const a = Math.max(0, above);
+  const b = Math.max(0, below);
+  if (need <= a) return { dir: 'up', maxH: need };
+  if (need <= b) return { dir: 'down', maxH: need };
+  return a >= b ? { dir: 'up', maxH: Math.floor(a) } : { dir: 'down', maxH: Math.floor(b) };
 }

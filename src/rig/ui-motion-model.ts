@@ -90,6 +90,15 @@ export function isSameLook(c: RigCharacter, skin: Skin): boolean {
 export function ownMotionsFor(motions: readonly RigAnimation[], view: RigView): RigAnimation[] {
   return motions.filter((m) => !m.builtin && m.views.includes(view));
 }
+/**
+ * 自分の動きの一覧の「見た目に効く物」の目印（id・名前・並び・数・向き）。中のキーが変わっただけでは変わらない。
+ * ③ は、'motions' の事件でこの目印が変わった時だけ一覧を作り直す（開いている `…` のメニューを、関節を引くたびに閉じない）。
+ */
+export function ownListSig(motions: readonly RigAnimation[], view: RigView): string {
+  return `${view}|${ownMotionsFor(motions, view).map((m) => `${m.id}\u0001${m.name}`).join('\u0002')}`;
+}
+/** 一覧を作り直すか。前の目印が無い（初回）か、目印が変わった時だけ。 */
+export const shouldRebuildOwn = (prev: string | null, next: string): boolean => prev === null || prev !== next;
 /** 見出しの数（その向きの物の数）。 */
 export const ownCountText = (n: number): string => String(Math.max(0, Math.floor(n)));
 export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プリセットを複製して直せます';
@@ -130,3 +139,20 @@ export function stepStatus(studio: boolean, animName: string | null, skinCount: 
   return studio && animName ? studioStatus(animName) : motionStatus(animName, skinCount);
 }
 export const ammotionFileName = (name: string): string => `${name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'motion'}.ammotion`;
+
+// ---- ④ の見積もりの目印 ----
+// 自分の動きの軽い指紋（長さ・loop・トラックとキーの数・値の和）。store は変えた動きを新しい物に差し替えるので、参照ごとに 1 回だけ作る。
+const fpCache = new WeakMap<object, string>();
+function animFingerprint(a: RigAnimation): string {
+  const hit = fpCache.get(a);
+  if (hit !== undefined) return hit;
+  let keys = 0;
+  let acc = 0;
+  for (const tr of a.tracks) for (const k of tr.keys) { keys++; acc += k.t * 7 + k.v; }
+  for (const st of a.slotTracks ?? []) keys += (st.alpha?.length ?? 0) + (st.tags?.length ?? 0) + (st.z?.length ?? 0);
+  const fp = `${a.duration}/${a.loop ? 1 : 0}/${a.tracks.length}/${a.slotTracks?.length ?? 0}/${keys}/${acc.toFixed(5)}`;
+  fpCache.set(a, fp);
+  return fp;
+}
+/** 見積もりを取り直す目印: 自分の動き（builtin でない物）の指紋。プリセットだけなら空。 */
+export const ownMotionSig = (anims: readonly RigAnimation[]): string => anims.filter((a) => !a.builtin).map((a) => `${a.id}:${animFingerprint(a)}`).join('|');

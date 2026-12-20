@@ -5,6 +5,7 @@ import { RIG_FPS_CHOICES } from './types.ts';
 import type { RigExportMeasure } from './types.ts';
 import type { RigCall, RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, rangeEl, segEl, switchEl } from './ui-motion-dom.ts';
+import { ownMotionSig } from './ui-motion-model.ts';
 import {
   buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, jobSig, KIND_META, kindMeta, measureChunks, mimeOf, SCALE_CHOICES, scaleText, savedText, syncAnimIds,
   TOO_BIG_TEXT, usesAnims,
@@ -203,7 +204,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     paint();
     const c = store.character;
     if (!c || !usesAnims(ui.kind)) { cancelMeasure(); measure = null; measureState = 'none'; lastSig = ''; paintMeasure(null); return; }
-    const sig = jobSig(currentJob());
+    const sig = `${jobSig(currentJob())}#${ownMotionSig(ctx.animations())}`;
     if (!force && sig === lastSig && c === lastChar && store.template === lastTemplate) return;
     lastSig = sig; lastChar = c; lastTemplate = store.template;
     if (lastKind !== ui.kind) measure = null; // 種類が変わったら、前の種類の数字は出さない

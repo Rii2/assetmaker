@@ -12,7 +12,7 @@ import {
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionStatus,
-  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownMotionsFor, psdBaseName, skinIsCurrent, stepStatus, studioStatus, switchOn,
+  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
@@ -204,6 +204,36 @@ check('Godot: 説明は 1 行・状態の行は「Godot」', KIND_META[1].desc.l
 check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
 check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop');
 check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
+
+// ---- ③ 自分の動きの一覧を作り直す判断（引いている間は作り直さない）----
+{
+  const a = newMotion('front', { name: '動き A', duration: 1, loop: true, id: 'user-0000000a' });
+  const b = newMotion('front', { name: '動き B', duration: 1, loop: true, id: 'user-0000000b' });
+  const s0 = ownListSig([a, b], 'front');
+  check('作り直し: 初回は作る', shouldRebuildOwn(null, s0));
+  const keyed = { ...a, tracks: [{ bone: 'hip', prop: 'rot' as const, keys: [{ t: 0, v: 1 }, { t: 1, v: 1 }] }] };
+  check('作り直し: 中のキーだけ変わったら作り直さない', !shouldRebuildOwn(s0, ownListSig([keyed, b], 'front')));
+  check('作り直し: 長さ・繰り返しだけ変わっても作り直さない', !shouldRebuildOwn(s0, ownListSig([{ ...a, duration: 2, loop: false }, b], 'front')));
+  check('作り直し: 名前が変われば作り直す', shouldRebuildOwn(s0, ownListSig([{ ...a, name: '動き C' }, b], 'front')));
+  check('作り直し: 数が変われば作り直す（足す・消す）', shouldRebuildOwn(s0, ownListSig([a], 'front')) && shouldRebuildOwn(s0, ownListSig([a, b, { ...b, id: 'user-0000000c' }], 'front')));
+  check('作り直し: 並びが変われば作り直す', shouldRebuildOwn(s0, ownListSig([b, a], 'front')));
+  check('作り直し: 向きが変われば作り直す', shouldRebuildOwn(s0, ownListSig([a, b], 'side')) || ownListSig([a, b], 'front') !== ownListSig([a, b], 'side'));
+  check('作り直し: その向きで使えない動きが変わっても作り直さない', (() => { const side = { ...b, views: ['side'] as const }; return !shouldRebuildOwn(ownListSig([a, side], 'front'), ownListSig([a, { ...side, name: 'x' }], 'front')); })());
+  check('作り直し: プリセット（builtin）が増えても一覧は変わらない', !shouldRebuildOwn(s0, ownListSig([a, b, { ...a, id: 'walk', builtin: true }], 'front')));
+}
+
+// ---- ④ の見積もりの目印（自分の動きの長さ・中身）----
+{
+  const a = newMotion('front', { name: '動き A', duration: 1, loop: true, id: 'user-0000000a' });
+  const sig1 = ownMotionSig([a]);
+  check('見積もりの目印: 長さが変わると変わる', sig1 !== ownMotionSig([{ ...a, duration: 2 }]));
+  check('見積もりの目印: loop が変わると変わる', sig1 !== ownMotionSig([{ ...a, loop: false }]));
+  const keyed = { ...a, tracks: [{ bone: 'hip', prop: 'tx' as const, keys: [{ t: 0, v: 0 }, { t: 1, v: 0 }] }] };
+  const moved = { ...a, tracks: [{ bone: 'hip', prop: 'tx' as const, keys: [{ t: 0, v: 0 }, { t: 1, v: 0.5 }] }] };
+  check('見積もりの目印: トラック・キーの値が変わると変わる', sig1 !== ownMotionSig([keyed]) && ownMotionSig([keyed]) !== ownMotionSig([moved]));
+  check('見積もりの目印: 同じ中身なら同じ（参照が違っても）', ownMotionSig([keyed]) === ownMotionSig([{ ...keyed }]));
+  check('見積もりの目印: プリセットだけなら空（今までの動きを変えない）', ownMotionSig([{ ...a, builtin: true }]) === '');
+}
 
 console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件 PASS・${failures} 件 FAIL`);
 process.exit(failures ? 1 : 0);

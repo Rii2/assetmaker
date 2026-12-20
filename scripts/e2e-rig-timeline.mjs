@@ -504,6 +504,135 @@ async function main() {
     await sleep(300);
   });
 
+  await step('K', '修正: 格子の外のキーへ ←→・印を Tab/Enter/Delete・目盛りの ←→・375×667 の … の小窓・ドラッグ中の Ctrl+Z', async () => {
+    const ID2 = 'user-e2e00002';
+    await prepare();
+    await rigX(`(() => { const w = d.animations().find((a) => a.id === 'walk'); if (!w) throw new Error('walk が無い'); const c = JSON.parse(JSON.stringify(w)); Object.assign(c, { id: ${JSON.stringify(ID2)}, name: '歩き（コピー）', builtin: false, baseId: 'walk' }); d.store.addMotion(c, ''); d.store.setView({ animId: ${JSON.stringify(ID2)}, studio: true }); return 0; })()`);
+    await sleep(300);
+    await waitFor(`document.querySelector('.tl-ruler-track')?.getBoundingClientRect().width > 100`, 8000, 'タイムラインが見える');
+    const m2 = await rigX(`JSON.parse(JSON.stringify(d.store.motions.find((m) => m.id === ${JSON.stringify(ID2)})))`);
+    const kt = keyTimesOf(m2);
+    const offGrid = kt.filter((t) => Math.abs(t * 24 - Math.round(t * 24)) > 1e-3);
+    console.log(`      歩き（コピー）のキー: ${JSON.stringify(kt)}（格子の外 ${offGrid.length}）`);
+    check('歩きを複製した動きには格子の外のキーがある', offGrid.length > 0, JSON.stringify(kt));
+    // ←→ で全部のキーに止まる
+    await rigX(`d.stage.seek(0)`);
+    await ev(`document.querySelector('.tl').focus(); true`);
+    const fwd = [0];
+    for (let i = 0; i < kt.length + 2; i++) {
+      await press('ArrowRight', 'ArrowRight', 39);
+      await sleep(80);
+      const t = await stageTime();
+      if (near(t, fwd[fwd.length - 1], 1e-4)) break;
+      fwd.push(t);
+    }
+    check('→ で全部のキー（格子の外も）に順に止まる', fwd.length === kt.length && fwd.every((t, i) => near(t, kt[i], 2e-4)), JSON.stringify({ fwd, kt }));
+    const back = [fwd[fwd.length - 1]];
+    for (let i = 0; i < kt.length + 2; i++) {
+      await press('ArrowLeft', 'ArrowLeft', 37);
+      await sleep(80);
+      const t = await stageTime();
+      if (near(t, back[back.length - 1], 1e-4)) break;
+      back.push(t);
+    }
+    check('← で全部のキーを逆に止まる（0.1125 → 0.125 で前へ進めなくならない）', back.length === kt.length && back.every((t, i) => near(t, kt[kt.length - 1 - i], 2e-4)), JSON.stringify({ back }));
+
+    // 印: roving tabindex・Tab で入る・Enter で選ぶ・Delete で消す
+    check('行ごとに Tab で入る印は 1 つ（tabindex=0）', (await ev(`document.querySelectorAll('.tl-row[data-row="all"] .tl-key[tabindex="0"]').length`)) === 1 && (await ev(`document.querySelectorAll('.tl-row[data-row="all"] .tl-key[tabindex="-1"]').length`)) === kt.length - 1);
+    const sl = await ev(`(() => { const r = document.querySelector('.tl-ruler-track'); return { role: r.getAttribute('role'), tab: r.tabIndex, min: r.getAttribute('aria-valuemin'), max: r.getAttribute('aria-valuemax'), now: r.getAttribute('aria-valuenow'), text: r.getAttribute('aria-valuetext') }; })()`);
+    check('目盛りは slider・tabindex=0・valuemin/max/now/valuetext', sl.role === 'slider' && sl.tab === 0 && sl.min === '0' && Number(sl.max) > 0 && sl.now !== null && /^\d+\.\d\d 秒$/.test(sl.text ?? ''), JSON.stringify(sl));
+    await rigX(`d.stage.seek(0)`);
+    await ev(`document.querySelector('.tl-ruler-track').focus(); true`);
+    let onKey = false;
+    for (let i = 0; i < 6 && !onKey; i++) { await press('Tab', 'Tab', 9); onKey = await ev(`document.activeElement?.classList.contains('tl-key') ?? false`); }
+    check('目盛りから Tab で印に入れる', onKey);
+    const first = await ev(`Number(document.activeElement.dataset.t)`);
+    check('Tab で入った印は今の時刻（0）に一番近い印', near(first, 0, 1e-3), String(first));
+    await press('ArrowRight', 'ArrowRight', 39);
+    await sleep(120);
+    const second = await ev(`({ t: Number(document.activeElement.dataset.t), onKey: document.activeElement.classList.contains('tl-key') })`);
+    check('印で → は同じ行の次の印へフォーカスし、時刻もそこへ動く', second.onKey && second.t > first && near(await stageTime(), kt[1], 2e-4), JSON.stringify({ second, st: await stageTime() }));
+    await pressEnter();
+    await sleep(120);
+    check('Enter で選ぶ（aria-pressed）', await ev(`document.activeElement.getAttribute('aria-pressed') === 'true'`));
+    await press('Delete', 'Delete', 46);
+    await sleep(250);
+    const after = keyTimesOf(await rigX(`JSON.parse(JSON.stringify(d.store.motions.find((m) => m.id === ${JSON.stringify(ID2)})))`));
+    check('Delete で選んだ印のキーが消える', !after.some((t) => near(t, second.t, 2e-3)) && after.length < kt.length, JSON.stringify({ after, deleted: second.t }));
+    await shot('K-keyboard');
+
+    // 目盛りの ←→ Home End
+    await rigX(`d.stage.seek(0.5)`);
+    await ev(`document.querySelector('.tl-ruler-track').focus(); true`);
+    const t0 = await stageTime();
+    await press('ArrowRight', 'ArrowRight', 39);
+    await sleep(100);
+    const t1 = await stageTime();
+    check('目盛りで → は 1 コマ（1/24 秒）進む', near(t1 - t0, 1 / 24, 0.012) && t1 > t0 + 0.02, `${t0} → ${t1}`);
+    check('aria-valuetext が時刻に追従する', (await ev(`document.querySelector('.tl-ruler-track').getAttribute('aria-valuetext')`)) === `${t1.toFixed(2)} 秒`, await ev(`document.querySelector('.tl-ruler-track').getAttribute('aria-valuetext')`));
+    await press('ArrowLeft', 'ArrowLeft', 37);
+    await sleep(100);
+    check('目盛りで ← は 1 コマ戻る', near(await stageTime(), t0, 0.012), String(await stageTime()));
+    await press('End', 'End', 35);
+    await sleep(100);
+    const dur = (await rigX(`d.store.motions.find((m) => m.id === ${JSON.stringify(ID2)}).duration`));
+    check('End で長さ・Home で 0', near(await stageTime(), dur, 1e-3) && (await (async () => { await press('Home', 'Home', 36); await sleep(100); return near(await stageTime(), 0, 1e-3); })()));
+
+    // 375×667 の … の小窓
+    await setSize(375, 667, false);
+    await sleep(600);
+    check('375×667 でも … が出る', await ev(`!document.querySelector('.tl-more').hidden`));
+    await click('.tl-more');
+    await sleep(250);
+    const pr = await rect('.tl-pop');
+    check('375×667: 小窓が画面の中（上が切れない）', pr.y >= 0 && pr.y + pr.h <= 667.5 && pr.x >= 0 && pr.x + pr.w <= 375.5, JSON.stringify(pr));
+    const parts = await ev(`[...document.querySelectorAll('.tl-pop > *')].map((_, i) => i)`);
+    let allOk = true;
+    const bad = [];
+    for (const i of parts) {
+      const r = await ev(`(() => { const e = document.querySelectorAll('.tl-pop > *')[${i}]; e.scrollIntoView({ block: 'nearest' }); const b = e.getBoundingClientRect(); const p = document.querySelector('.tl-pop').getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { label: e.textContent.trim() || e.className, inPop: b.top >= p.top - 1 && b.bottom <= p.bottom + 1, inView: b.top >= 0 && b.bottom <= window.innerHeight, hit: !!hit && e.contains(hit) }; })()`);
+      if (!(r.inPop && r.inView && r.hit)) { allOk = false; bad.push(r); }
+    }
+    check(`375×667: 小窓の 9 つの部品が全部見えて押せる（必要ならその場スクロール）`, allOk && parts.length === 9, JSON.stringify(bad));
+    await shot('K-375x667-pop');
+    await ev(`document.querySelector('.tl-pop .tl-dur').scrollIntoView({ block: 'nearest' }); true`);
+    const dr = await rect('.tl-pop .tl-dur');
+    await clickAt(dr.x + dr.w / 2, dr.y + dr.h / 2);
+    check('375×667: 「長さ」が押せる（入力にフォーカス）', await ev(`document.activeElement?.classList.contains('tl-num') ?? false`));
+    await press('Escape', 'Escape', 27);
+    await sleep(120);
+    await setSize(1280, 800, false);
+    await sleep(500);
+
+    // ドラッグ中の Ctrl+Z
+    await rigX(`d.store.setView({ animId: ${JSON.stringify(ID)}, studio: true })`);
+    await sleep(200);
+    await rigX(`d.stage.seek(0)`);
+    await applyPose('両手を上げる');
+    await rigX(`d.stage.seek(0.5)`);
+    await applyPose('構える');
+    await ctlClick('接地');
+    const labelBefore = await rigX(`d.store.undoLabel`);
+    const keysBefore = keyTimesOf(await mot());
+    let ks = await keyBtns('all');
+    const tw = await rect('.tl-row[data-row="all"] .tl-track');
+    const k = ks[1];
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y);
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', k.x + i * 12, k.y);
+    await press('z', 'KeyZ', 90, { ctrl: true });
+    await sleep(250);
+    const labelUndone = await rigX(`d.store.undoLabel`);
+    check('ドラッグ中の Ctrl+Z が効く（接地が戻る）', labelUndone !== labelBefore && (await mot()).ground === undefined, `${labelBefore} → ${labelUndone}`);
+    const pos = await ev(`(() => { const tr = document.querySelector('.tl-row[data-row="all"] .tl-track').getBoundingClientRect(); return [...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')].map((b) => { const r = b.getBoundingClientRect(); return { cx: r.left + r.width / 2 - tr.left, w: tr.width, tf: b.style.transform }; }); })()`);
+    check('Ctrl+Z の後、印が端へ飛ばない（時間軸の中・ずれていない）', pos.length === 2 && pos.every((p) => p.cx > 0 && p.cx < p.w && p.tf === '') && near(pos[1].cx, ks[1].x - tw.x, 2), JSON.stringify(pos) + ' / ' + (ks[1].x - tw.x));
+    await mouse('mouseMoved', k.x + 80, k.y);
+    await mouse('mouseReleased', k.x + 80, k.y);
+    await sleep(200);
+    const keysAfter = keyTimesOf(await mot());
+    check('取り消されたドラッグは離しても 1 手を積まない', JSON.stringify(keysAfter) === JSON.stringify(keysBefore) && (await rigX(`d.store.undoLabel`)) !== 'キーを動かす', JSON.stringify({ keysBefore, keysAfter, l: await rigX(`d.store.undoLabel`) }));
+  });
+
   await step('J', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
