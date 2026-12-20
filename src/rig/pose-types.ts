@@ -40,9 +40,12 @@ export interface PoseEditOptions {
   match?: number;
   /**
    * 同じドラッグの直前の結果（ステージが 1 回目は渡さず、2 回目からは前の move の戻り値を渡す）。渡した時は、どの骨も:
-   * - 可動域の中に入る表し方が無い向き（動かせない範囲）を指した時は、prev の rot に近い方の端で止める（当たった端に留まり、引き続けても反対の端へ飛ばない）。
+   * - 可動域の中に入る表し方が無い向き（動かせない範囲）を指した時は、指した角度を prev の rot から ±180 度以内の表し方に直してから、可動域で切る
+   *   （= prev から指した向きへ短い方に回り、先に当たる端で止める。当たった端に留まり、引き続けても反対の端へ飛ばない。速く引いても、向いた側の端で止まる）。
    * - IK の 2 つの解が両方とも使える時は、prev の rot に近い方を取る（ドラッグの途中でひじ・ひざの曲がる向きが入れ替わらない）。
    * 渡さない時は今どおり（P0 = 呼び出しの pose を基準に選ぶ）。
+   * IK の候補の選び方（prev の有無によらない）: 先の外れ（err）が一番小さい候補を取る。可動域に入る（valid）候補を先にするのは、err の差が 0.5px 以内の時だけ
+   * （端で止まって大きく外れる valid の解が、少しだけ外れる解に勝たない）。
    */
   prev?: FramePose;
 }
@@ -54,7 +57,11 @@ export type JointWorldFn = (c: RigCharacter, t: RigTemplate, pose: FramePose | n
  * 可動域の外へは出さない（limits が null でなければ）。none の骨はそのまま返す。
  */
 export type DragJointFn = (c: RigCharacter, t: RigTemplate, pose: FramePose, bone: string, target: Vec2, opt: PoseEditOptions) => FramePose;
-/** bone の rot に deltaDeg を足す（可動域で止める）。回す取っ手と矢印キー用。 */
+/**
+ * bone の rot に deltaDeg を足す（可動域で止める）。回す取っ手と矢印キー用。
+ * 足すのは続いた数（360 で折り返さない）: 結果 = clamp(r0 + deltaDeg, lo, hi)。r0 は pose のその骨の rot を、可動域に一番近い表し方（±360）に直した物。
+ * 取っ手は掴んだ時の pose に積み上げた角度を渡すので、端を越えて回し続けても端に留まり、戻すとすぐ戻る（反対の端へ飛ばない・一周して反対から入ってこない）。
+ */
 export type RotateBoneFn = (pose: FramePose, bone: string, deltaDeg: number, limits: JointLimits | null) => FramePose;
 /** 全部の骨の rot を可動域に収める。 */
 export type ClampPoseFn = (pose: FramePose, limits: JointLimits) => FramePose;
