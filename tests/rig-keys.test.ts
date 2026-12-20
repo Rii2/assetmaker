@@ -2,13 +2,13 @@
 // KEYS: キー編集の純粋な関数（motion-edit.ts）とポーズ集（presets/poses.ts）の試験。
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import {
-  deleteKeys, duplicateMotion, keyTimes, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt,
+  closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
 import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
-import { REST_BONE, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
+import { HUMANOID_BONES, HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
 import type { FramePose, Key, RigAnimation } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -54,7 +54,7 @@ check('setKeysAt: 新しいキーの ease は直前のキーの物・先頭は�
 check('setKeysAt: 上書きは元の ease を保つ', track(setKeysAt(a3, 0.3, P({ armUpperL: 9 }), ['armUpperL']), 'armUpperL', 'rot')!.keys[1].ease === 'out');
 check('setKeysAt: 長さの外は 0〜長さに収める・昇順', valid(setKeysAt(a3, 99, P({ head: 1 }), ['head'])) && track(setKeysAt(a3, 99, P({ head: 1 }), ['head']), 'head', 'rot')!.keys.at(-1)!.t === 1 && track(setKeysAt(a3, -5, P({ head: 1 }), ['head']), 'head', 'rot')!.keys[0].t === 0);
 check('setKeysAt: 知らない骨は無視', setKeysAt(m0, 0.5, P({}), ['nope']).tracks.length === 0);
-check('setKeysAt: 長さが 24 分の 1 の倍数でなくても長さの中', (() => { const d = newMotion('front', { name: 'x', duration: 0.9, loop: false }); const r = setKeysAt(d, 0.89, P({ head: 3 }), ['head']); const r2 = setKeysAt(d, 0.9, P({ head: 3 }), ['head']); return valid(r) && valid(r2) && track(r, 'head', 'rot')!.keys[0].t === 0.875 && track(r2, 'head', 'rot')!.keys[0].t === 0.9; })());
+check('setKeysAt: 長さが 24 分の 1 の倍数でなくても長さの中', (() => { const d = newMotion('front', { name: 'x', duration: 0.9, loop: false }); const r = setKeysAt(d, 0.87, P({ head: 3 }), ['head']); const r2 = setKeysAt(d, 0.9, P({ head: 3 }), ['head']); return valid(r) && valid(r2) && track(r, 'head', 'rot')!.keys[0].t === 0.875 && track(r2, 'head', 'rot')!.keys[0].t === 0.9; })());
 
 // ---- loop ----
 const L0 = newMotion('front', { name: '待ち', duration: 1, loop: true });
@@ -75,9 +75,9 @@ check('loop: root の tx・ty も両端をそろえる', vals(l7, 'root', 'tx') 
 // deleteKeys
 const l3b = setKeysAt(l3, 0.25, P({ head: 5 }), ['head']);
 const d1 = deleteKeys(l3b, [{ bone: 'head', prop: 'rot', t: 0 }]);
-check('loop の両端: 間に値の違うキーが 2 つ以上あれば消せない（開いた loop にしない）', valid(d1) && vals(d1, 'head') === vals(l3b, 'head'), vals(d1, 'head'));
+check('loop の両端: 間にキーが 2 つ以上あれば両端を消し、継ぎ目の値（最後 → 最初の線形）で打ち直す', valid(d1) && vals(d1, 'head') === '0:2.333333333333333,0.25:5,0.5:-3,1:2.333333333333333', vals(d1, 'head'));
 const d1b = deleteKeys(l3, [{ bone: 'head', prop: 'rot', t: 0 }]);
-check('loop の両端: 間のキーが 1 つなら両端とも消える', valid(d1b) && vals(d1b, 'head') === '0.5:-3', vals(d1b, 'head'));
+check('loop の両端: 間のキーが 1 つなら、その値で両端を打ち直す', valid(d1b) && vals(d1b, 'head') === '0:-3,0.5:-3,1:-3', vals(d1b, 'head'));
 const d2 = deleteKeys(deleteKeys(l3, [{ bone: 'head', prop: 'rot', t: 0.5 }]), [{ bone: 'head', prop: 'rot', t: 1 }]);
 check('loop の両端: 片方を消すともう片方も消え、空のトラックは消える', track(d2, 'head', 'rot') === undefined && valid(d2), JSON.stringify(d2.tracks));
 const d3 = deleteKeys(l1, [{ bone: 'head', prop: 'rot', t: 1 }]);
@@ -275,6 +275,109 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   const stp = { ...m0, duration: 2, tracks: [{ bone: 'head', prop: 'rot' as const, keys: [{ t: 0, v: 0 }, { t: 0.5, v: 0 }, { t: 1, v: 0, ease: 'step' as const }, { t: 1.5, v: 10 }, { t: 2, v: 10 }] }] };
   check('simplifyMotion: step のキーとその前後は残る', simplifyMotion(stp).tracks[0].keys.length === 5);
   check('simplifyMotion: 直線は両端だけになる', simplifyMotion({ ...m0, tracks: [{ bone: 'head', prop: 'rot', keys: [0, 1, 2, 3, 4].map((i) => ({ t: i / 4, v: i * 10, ease: 'linear' as const })) }] }).tracks[0].keys.length === 2);
+}
+
+// ---- レビュー後の直し（§5）----
+{
+  // closeLoop
+  let ok = true, why = '';
+  for (const src of PRESET_ANIMATIONS) {
+    const d = duplicateMotion(src);
+    const open = { ...d, loop: true };
+    const before = JSON.stringify(open);
+    const out = closeLoop(open);
+    if (JSON.stringify(open) !== before) { ok = false; why += ` 変更:${src.id}`; }
+    if (!valid(out)) { ok = false; why += ` ${src.id}:${detail(out)}`; }
+    for (const tr of out.tracks) {
+      const o = open.tracks.find((x) => x.bone === tr.bone && x.prop === tr.prop)!;
+      if (tr.keys.length > 1 && Math.abs(tr.keys.at(-1)!.v - sampleKeys(o.keys, 0)) > 1e-9) { ok = false; why += ` 値:${src.id}.${tr.bone}.${tr.prop}`; break; }
+    }
+  }
+  check(`closeLoop: 組み込み ${PRESET_ANIMATIONS.length} 種 × loop:true で validate が空・長さの値 = 0 の値・引数は不変`, ok, why);
+  const nl = duplicateMotion(PRESET_ANIMATIONS[0]);
+  check('closeLoop: loop でなければそのまま返す・閉じていれば同じ物', closeLoop({ ...nl, loop: false }).tracks === nl.tracks && (() => { const c = closeLoop({ ...nl, loop: true }); return closeLoop(c) === c; })());
+  const slotOpen: RigAnimation = { ...m0, loop: true, tracks: [], slotTracks: [{ slot: HUMANOID_SLOTS[0].id, alpha: [{ t: 0, v: 1 }, { t: 0.5, v: 0.5 }] }] };
+  check('closeLoop: スロットの alpha の継ぎ目も閉じる', valid(closeLoop(slotOpen)) && !valid(slotOpen), detail(closeLoop(slotOpen)));
+
+  // snapMotionTime
+  const walk = duplicateMotion(PRESET_ANIMATIONS.find((a) => a.id === 'walk')!);
+  const wt = keyTimes(walk).find((t) => Math.abs(t * 24 - Math.round(t * 24)) > 1e-3);
+  check('snapMotionTime: 格子の外のキー（walk 複製）の時刻ちょうどに立てる', wt !== undefined && snapMotionTime(walk, wt + 0.002) === wt && snapMotionTime(walk, wt - 0.002) === wt, String(wt));
+  check('snapMotionTime: 格子・0・長さ・null', snapMotionTime(m0, 0.3) === 7 / 24 && snapMotionTime(m0, -4) === 0 && snapMotionTime(m0, 4) === 1 && snapMotionTime(null, 0.3) === 7 / 24 && snapMotionTime(null, -1) === 0 && snapMotionTime(m0, NaN) === 0);
+  const d13 = newMotion('front', { name: 'x', duration: 1.3, loop: false });
+  check('snapMotionTime: 長さが格子の外（1.3）でも長さに立てる', snapMotionTime(d13, 1.299) === 1.3 && snapMotionTime(d13, 99) === 1.3);
+  const hipFix = setKeysAt(walk, wt! + 0.001, P({ hip: 7 }), ['hip']);
+  const hk = track(hipFix, 'hip', 'rot')!.keys;
+  check('setKeysAt: 格子の外のキーを上書きする（隣に別のキーができない）', hk.length === track(walk, 'hip', 'rot')!.keys.length && hk.some((k) => k.t === wt && k.v === 7) && valid(hipFix), detail(hipFix));
+  const mv = moveKeys(walk, [{ bone: 'hip', prop: 'rot', t: wt! }], 0.3);
+  check('moveKeys: 行き先も吸着（他のキー・格子）・有効', valid(mv), detail(mv));
+  const mv2 = moveKeys(d13, [], 0);
+  check('moveKeys: 空の選択は変えない', JSON.stringify(mv2) === JSON.stringify(d13));
+
+  // props
+  const hipPose: FramePose = { bones: { hip: { rot: 4, tx: 0.2, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  const pr = setKeysAt(m0, 0.5, hipPose, ['hip'], { props: ['rot', 'tx', 'ty', 'sx', 'sy'] });
+  check('setKeysAt props: hip.tx が写る・今と同じ ty・sx・sy は書かない', pr.tracks.map((t) => t.prop).sort().join() === 'rot,tx' && vals(pr, 'hip', 'tx') === '0.5:0.2', pr.tracks.map((t) => t.prop).join());
+  check('setKeysAt props: 渡さなければ rot だけ', setKeysAt(m0, 0.5, hipPose, ['hip']).tracks.map((t) => t.prop).join() === 'rot');
+  const pr2 = setKeysAt(pr, 0.5, hipPose, ['hip'], { props: ['tx'] });
+  check('setKeysAt props: 今の値と同じなら書かない（キーが増えない）', track(pr2, 'hip', 'tx')!.keys.length === 1);
+  const lp = setKeysAt(L0, 0.5, { bones: { hip: { rot: 0, tx: 0.2, ty: 0, sx: 1, sy: 1 } }, slots: {} }, ['hip'], { props: ['tx'] });
+  check('setKeysAt props: loop でも有効（新しいトラックの 1 キーはそのまま）', valid(lp) && vals(lp, 'hip', 'tx') === '0.5:0.2', vals(lp, 'hip', 'tx') + ' ' + detail(lp));
+
+  // deleteKeys loop 端 3 通り
+  const Lk: RigAnimation = { ...newMotion('front', { name: 'l', duration: 1, loop: true }), tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.25, v: 10 }, { t: 0.5, v: 20 }, { t: 0.75, v: 5 }, { t: 1, v: 0 }] }] };
+  const e1 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 0 }]);
+  check('deleteKeys loop: 端だけ → 両端が継ぎ目の値（0.25 → 0.75 を結ぶ）に', valid(e1) && vals(e1, 'head') === '0:7.5,0.25:10,0.5:20,0.75:5,1:7.5', vals(e1, 'head'));
+  const e2 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 0 }, { bone: 'head', prop: 'rot', t: 0.5 }]);
+  check('deleteKeys loop: 端＋中 → 中は消える・両端は継ぎ目の値でそろう', valid(e2) && !track(e2, 'head', 'rot')!.keys.some((k) => k.t === 0.5) && vals(e2, 'head') === '0:7.5,0.25:10,0.75:5,1:7.5', vals(e2, 'head'));
+  const e3 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 0.5 }]);
+  check('deleteKeys loop: 中だけ → 中が消え端は残る', valid(e3) && vals(e3, 'head') === '0:0,0.25:10,0.75:5,1:0', vals(e3, 'head'));
+  const e4 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 1 }, { bone: 'head', prop: 'rot', t: 0.25 }, { bone: 'head', prop: 'rot', t: 0.5 }, { bone: 'head', prop: 'rot', t: 0.75 }]);
+  check('deleteKeys loop: 全部選ぶとトラックごと消える', e4.tracks.length === 0);
+}
+
+// ---- 乱択の操作列（setKeysAt・deleteKeys・moveKeys・setEase・setDuration・closeLoop）----
+{
+  let seed = 987654321;
+  const rnd = (): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
+  const boneIds = HUMANOID_BONES.map((b) => b.id);
+  const eases = ['linear', 'in', 'out', 'inOut', 'step'] as const;
+  const RUNS = 2400;
+  let bad = '', badCount = 0;
+  for (let run = 0; run < RUNS && !bad; run++) {
+    let a: RigAnimation = rnd() < 0.5 ? simplifyMotion(duplicateMotion(pick(PRESET_ANIMATIONS))) : newMotion('front', { name: 'n', duration: pick([0.25, 0.5, 1, 1.3, 2.37]), loop: rnd() < 0.6 });
+    if (rnd() < 0.3) a = closeLoop({ ...a, loop: true });
+    const log: string[] = [`start ${a.id} loop=${a.loop} dur=${a.duration}`];
+    for (let step = 0; step < 20; step++) {
+      const r = rnd();
+      const refs = (): { bone: string; prop: 'rot' | 'tx' | 'ty' | 'sx' | 'sy'; t: number }[] => {
+        const out: { bone: string; prop: 'rot' | 'tx' | 'ty' | 'sx' | 'sy'; t: number }[] = [];
+        const n = 1 + Math.floor(rnd() * 4);
+        for (let i = 0; i < n && a.tracks.length; i++) { const tr = pick(a.tracks); const k = pick(tr.keys); out.push({ bone: tr.bone, prop: tr.prop, t: k.t }); }
+        return out;
+      };
+      let op = '';
+      if (r < 0.3) {
+        const t = rnd() < 0.2 ? pick([0, a.duration, a.duration - 0.01]) : rnd() * a.duration;
+        const bs = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => pick(boneIds));
+        const p = sampleAnimation(a, t);
+        for (const b of bs) p.bones[b] = { rot: (rnd() - 0.5) * 200, tx: rnd() - 0.5, ty: rnd() - 0.5, sx: 0.5 + rnd(), sy: 0.5 + rnd() };
+        const withProps = rnd() < 0.4;
+        a = setKeysAt(a, t, p, bs, withProps ? { props: ['rot', 'tx', 'ty', 'sx', 'sy'] } : undefined);
+        op = `setKeysAt t=${t.toFixed(3)} ${bs} props=${withProps}`;
+      } else if (r < 0.5) { const rf = refs(); a = deleteKeys(a, rf); op = `deleteKeys ${JSON.stringify(rf)}`; }
+      else if (r < 0.68) { const rf = refs(); const dt = (rnd() - 0.5) * a.duration * 2; a = moveKeys(a, rf, dt); op = `moveKeys dt=${dt.toFixed(3)} ${JSON.stringify(rf)}`; }
+      else if (r < 0.78) { const rf = refs(); a = setEase(a, rf, pick(eases)); op = 'setEase'; }
+      else if (r < 0.9) { const d = pick([0.25, 0.5, 0.9, 1, 1.3, 2, 3.33, 20, 25]); const mode = rnd() < 0.5 ? 'scale' : 'trim'; a = setDuration(a, d, mode); if (a.loop && rnd() < 0.7) a = closeLoop(a); op = `setDuration ${d} ${mode}`; }
+      else if (r < 0.95) { a = closeLoop(a); op = 'closeLoop'; }
+      else { a = { ...a, loop: !a.loop }; if (a.loop) a = closeLoop(a); op = `toggle loop -> ${a.loop}`; }
+      log.push(op);
+      const prob = validateAnimation(a);
+      if (prob.length) { bad = `${prob[0]} :: ${log.slice(-4).join(' | ')}`; badCount++; break; }
+    }
+  }
+  check(`乱択の操作列 ${RUNS} 通り（各 20 手）で validate が常に空`, bad === '', bad);
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

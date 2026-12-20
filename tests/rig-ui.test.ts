@@ -623,7 +623,7 @@ console.log('--- store: 自分の動き（履歴・保存）---');
   u.load(C0);
   u.addMotion(A, 'A');
   eu.length = 0;
-  const A_changed = { ...A, name: 'A-changed' };
+  const A_changed = { ...A, name: 'A-changed', duration: A.duration + 0.5 };
   const n = u.importMotions([A, A_changed, B, B], '取り込み');
   check('importMotions: 同じ中身は飛ばす・同じ id で中身が違えば新しい id・足した数を返す', n === 2 && u.motions.length === 3
     && u.motions[1].name === 'A-changed' && u.motions[1].id !== A.id && /^user-[0-9a-f]{8}$/.test(u.motions[1].id) && u.motions[2].id === B.id, `${n} ${u.motions.map((m) => m.id).join()}`);
@@ -688,6 +688,60 @@ console.log('--- store: 自分の動き（履歴・保存）---');
   check('保存: 読み戻す（順序・中身・履歴は空）', q.motions.length === 2 && q.motions[0].id === A.id && q.motions[0].name === 'A' && q.motions[1].id === B.id && !q.canUndo && q.motions.every((m) => !m.builtin));
   q.load(C0);
   check('保存: 読み戻した動きは load でも残る', q.motions.length === 2);
+
+  // 容量超え（§5）
+  {
+    const m = new Map<string, string>();
+    let quota = 400;
+    const qs = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { if (v.length > quota) throw new Error('QuotaExceededError'); m.set(k, v); } };
+    const s1 = createRigStore({ templates: [T0], storage: qs });
+    s1.load(C0);
+    const ev = log(s1);
+    const small = newMotion('front', { name: 'small', duration: 1, loop: false, id: 'user-aaaaaaaa' });
+    s1.addMotion(small, 'a');
+    check('容量: 書けた間は motionsSaveFailed は false', !s1.motionsSaveFailed && m.has('assetmaker.rig.motions'));
+    ev.length = 0;
+    const bigM: RigAnimation = { ...newMotion('front', { name: 'big', duration: 5, loop: false, id: 'user-bbbbbbbb' }), tracks: [{ bone: 'head', prop: 'rot', keys: Array.from({ length: 200 }, (_, i) => ({ t: i / 50, v: i })) }] };
+    s1.addMotion(bigM, 'big');
+    check('容量: 書けなかったら motionsSaveFailed が true・motions を 1 回出す・保存の中身は前のまま', s1.motionsSaveFailed && ev.join() === 'motions' && (JSON.parse(m.get('assetmaker.rig.motions')!) as RigAnimation[]).length === 1 && s1.motions.length === 2, ev.join());
+    ev.length = 0;
+    s1.commitMotion(setKeysAt(small, 0.5, { bones: { head: { ...REST_BONE, rot: 5 } }, slots: {} }, ['head']), 'edit');
+    check('容量: 失敗が続いても失敗のまま・合図は commit の 1 回だけ', s1.motionsSaveFailed && ev.join() === 'motions', ev.join());
+    check('容量: 失敗の間の小さい直しも書けた事にしない（開き直すと前の状態）', createRigStore({ templates: [T0], storage: qs }).motions.length === 1 && createRigStore({ templates: [T0], storage: qs }).motions[0].tracks.length === 0);
+    // 大きい方を消して容量に収まるようにする → 次の commit で書かれる
+    ev.length = 0;
+    s1.removeMotion(bigM.id, 'rm');
+    check('容量: 収まる大きさになった次の commit で書かれ、false に戻る・合図は 1 回', !s1.motionsSaveFailed && ev.join() === 'motions' && createRigStore({ templates: [T0], storage: qs }).motions[0].tracks.length === 1, ev.join());
+    // 失敗の後に容量が空いた場合（quota を上げる）→ 次の commit で書く
+    quota = 400;
+    s1.addMotion(bigM, 'big2');
+    check('容量: また失敗', s1.motionsSaveFailed);
+    quota = 1_000_000;
+    ev.length = 0;
+    s1.commit(C1, 'char');
+    check('容量: 容量が空いた後はキャラクターの commit でも書かれる・false に戻り motions を出す', !s1.motionsSaveFailed && ev.includes('motions') && createRigStore({ templates: [T0], storage: qs }).motions.length === 2, ev.join());
+    quota = 400;
+    s1.addMotion({ ...bigM, id: 'user-cccccccc' }, 'big3');
+    quota = 1_000_000;
+    ev.length = 0;
+    s1.undo();
+    check('容量: undo でも再び書く・false に戻る', !s1.motionsSaveFailed && ev.includes('motions'), ev.join());
+  }
+  // 同じ .amchar を開き直しても複製が増えない（§5）
+  {
+    const r = createRigStore({ templates: [T0] });
+    r.load(C0);
+    const orig = newMotion('front', { name: 'x', duration: 1, loop: false, id: 'user-dddddddd' });
+    r.addMotion(orig, 'a');
+    const fileCopy = JSON.parse(JSON.stringify(orig)) as RigAnimation;
+    r.commitMotion(setKeysAt(orig, 0.5, { bones: { head: { ...REST_BONE, rot: 10 } }, slots: {} }, ['head']), 'edit');
+    const n1 = r.importMotions([fileCopy], 'open'), n2 = r.importMotions([fileCopy], 'open'), n3 = r.importMotions([fileCopy], 'open');
+    check('importMotions: 同じ .amchar を 3 回開いても複製は 1 件だけ増える', n1 === 1 && n2 === 0 && n3 === 0 && r.motions.length === 2, `${n1},${n2},${n3},${r.motions.length}`);
+    const renamed = r.importMotions([{ ...fileCopy, name: '別名' }], 'open');
+    check('importMotions: 名前だけ違う物も足さない（id と名前以外が同じ）', renamed === 0);
+    const other = r.importMotions([{ ...fileCopy, duration: 2 }], 'open');
+    check('importMotions: 中身が違えば足す', other === 1 && r.motions.length === 3);
+  }
   const junk = mem({ 'assetmaker.rig.motions': JSON.stringify([A, { id: 'user-zz' }, 5, null, { ...B, tracks: 'x' }, { ...A, name: 'dup' }, { ...B, builtin: true, id: 'walk' }]) });
   const jq = createRigStore({ templates: [T0], storage: junk });
   check('保存: 壊れた物は 1 件ずつ飛ばす・同じ id は 1 つ・builtin は自分の動きに直す', jq.motions.length === 2 && jq.motions[0].name === 'A' && jq.motions[1].id.startsWith('user-') && jq.motions.every((m) => !m.builtin), jq.motions.map((m) => m.id).join());

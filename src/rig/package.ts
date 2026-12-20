@@ -143,10 +143,29 @@ export function templateFromCharacter(c: RigCharacter, name: string): RigTemplat
 
 // ---- 包み ----------------------------------------------------------------------------------
 
+/** motions.json の大きさの上限（バイト）。超える時は書く側は入るだけ入れ、読む側は motions を空にしてキャラクターは開く。 */
+export const MOTIONS_JSON_MAX = 2 * 1024 * 1024;
+
+/** 自分の動き（builtin でない物）を motions.json の上限に収まるだけ前から入れる。入らなかった数も返す。 */
+export function fitMotionsJson(motions: readonly RigAnimation[]): { bytes: Uint8Array | null; kept: number; dropped: number } {
+  const own = motions.filter((m) => m.builtin === false).slice(0, RIG_MAX_MOTIONS);
+  const enc = new TextEncoder();
+  const parts: string[] = [];
+  let size = 2; // [ ]
+  for (const m of own) {
+    const j = JSON.stringify(m);
+    const add = enc.encode(j).length + (parts.length ? 1 : 0);
+    if (size + add > MOTIONS_JSON_MAX) continue; // 入らない物は飛ばし、後ろの小さい物は入れる
+    parts.push(j);
+    size += add;
+  }
+  return { bytes: parts.length ? enc.encode('[' + parts.join(',') + ']') : null, kept: parts.length, dropped: own.length - parts.length };
+}
+
 const partPath = (id: string): string => `parts/${id}.png`;
 
 /** motions = 自分の動き（builtin === false の物だけ入る）。1 つ以上あれば motions.json（配列）を足す。 */
-export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec, motions: readonly RigAnimation[] = []): Promise<Uint8Array> {
+export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec, motions: readonly RigAnimation[] = [], onDropped?: (n: number) => void): Promise<Uint8Array> {
   const files: { name: string; data: Uint8Array }[] = [];
   const written = new Map<RGBAImage, string>();
   const enc = new TextEncoder();
@@ -174,11 +193,12 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
     skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
   };
-  const own = motions.filter((m) => m.builtin === false).slice(0, RIG_MAX_MOTIONS);
+  const fit = fitMotionsJson(motions);
+  if (fit.dropped > 0) onDropped?.(fit.dropped);
   return zipStore([
     { name: 'character.json', data: enc.encode(JSON.stringify(doc)) },
     { name: 'template.json', data: enc.encode(serializeTemplate(t)) },
-    ...(own.length ? [{ name: 'motions.json', data: enc.encode(JSON.stringify(own)) }] : []),
+    ...(fit.bytes ? [{ name: 'motions.json', data: fit.bytes }] : []),
     ...files,
   ]);
 }
@@ -205,7 +225,13 @@ async function unzipFor(bytes: Uint8Array, filter: (name: string) => boolean, ma
 export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }> {
   // 1 回目: JSON の 3 つだけ（motions.json は無くてもよい）。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）
   const byName = new Map<string, Uint8Array>();
-  for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json' || n === 'motions.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
+  for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
+  // motions.json は別に開く: 大きすぎる・壊れている時は motions を空にして、キャラクターは開く
+  let motionsData: Uint8Array | null = null;
+  try {
+    const [e] = await unzip(bytes, { filter: (n) => n === 'motions.json', maxEntry: MOTIONS_JSON_MAX });
+    motionsData = e ? e.data : null;
+  } catch { motionsData = null; }
   const dec = new TextDecoder('utf-8');
   const jsonOf = (name: string): unknown => {
     const d = byName.get(name);
@@ -336,7 +362,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   }
   // 自分の動き: 壊れた 1 件は飛ばす（motions.json 全体が読めなくても、キャラクターは開く）
   const motions: RigAnimation[] = [];
-  const md = byName.get('motions.json');
+  const md = motionsData;
   if (md) {
     let raw: unknown = null;
     try { raw = JSON.parse(dec.decode(md)); } catch { raw = null; }

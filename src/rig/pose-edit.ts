@@ -39,10 +39,27 @@ export const jointWorld: JointWorldFn = (c, t, pose, match) => {
 
 // ---- 可動域・基本の操作 -----------------------------------------------------------------------
 
-function clampTo(limits: JointLimits | null, bone: string, rot: number): number {
+/**
+ * cur に delta を足した rot。足す角度は delta・delta±360（±720 まで）のうち、結果が可動域に入る物で |delta| が一番小さい物。
+ * どれも入らなければ、可動域に一番近い物を選んでから止める（inRange = false）。可動域が無ければそのまま足す。
+ */
+function addRot(limits: JointLimits | null, bone: string, cur: number, delta: number): { rot: number; inRange: boolean } {
   const l = limits?.[bone];
-  if (!l) return rot;
-  return Math.min(l[1], Math.max(l[0], rot));
+  if (!l) return { rot: cur + delta, inRange: true };
+  const [lo, hi] = l;
+  let best = Number.NaN, bestC = Number.POSITIVE_INFINITY, inside = false, bestDist = Number.POSITIVE_INFINITY;
+  for (let k = -2; k <= 2; k++) {
+    const c = delta + 360 * k;
+    const r = cur + c;
+    const dist = r < lo ? lo - r : r > hi ? r - hi : 0;
+    const ok = dist <= 1e-9;
+    if (ok) {
+      if (!inside || Math.abs(c) < bestC) { inside = true; best = r; bestC = Math.abs(c); }
+    } else if (!inside && (dist < bestDist - 1e-9 || (Math.abs(dist - bestDist) <= 1e-9 && Math.abs(c) < bestC))) {
+      bestDist = dist; best = r; bestC = Math.abs(c);
+    }
+  }
+  return { rot: Math.min(hi, Math.max(lo, best)), inRange: inside };
 }
 
 function boneOf(pose: FramePose, id: string): BonePose { return pose.bones[id] ?? REST_BONE; }
@@ -53,7 +70,7 @@ function withBone(pose: FramePose, id: string, patch: Partial<BonePose>): FrameP
 
 export const rotateBone: RotateBoneFn = (pose, bone, deltaDeg, limits) => {
   if (!Number.isFinite(deltaDeg)) return pose;
-  return withBone(pose, bone, { rot: clampTo(limits, bone, boneOf(pose, bone).rot + deltaDeg) });
+  return withBone(pose, bone, { rot: addRot(limits, bone, boneOf(pose, bone).rot, deltaDeg).rot });
 };
 
 export const clampPose: ClampPoseFn = (pose, limits) => {
@@ -125,7 +142,7 @@ function localDelta(D: Record<string, Mat>, parent: string | null, pivot: Vec2, 
 }
 
 function turn(ctx: Ctx, pose: FramePose, bone: string, delta: number): FramePose {
-  return withBone(pose, bone, { rot: clampTo(ctx.limits, bone, boneOf(pose, bone).rot + delta) });
+  return withBone(pose, bone, { rot: addRot(ctx.limits, bone, boneOf(pose, bone).rot, delta).rot });
 }
 
 /** CCD: 先 → 付け根の順に、先を target へ向ける。 */
@@ -158,11 +175,10 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
   const A = J[upper]; const B = J[lower]; const C = J[tip];
   const L1 = dist(A, B); const L2 = dist(B, C);
   const curL = boneOf(pose, lower).rot;
-  const range = ctx.limits?.[lower];
   const cands: Cand[] = [];
-  const finish = (p: FramePose, raw: number): void => {
+  const finish = (p: FramePose, inRange: boolean): void => {
     const e = dist(evaluate(ctx, p).J[tip], target);
-    cands.push({ pose: p, valid: !range || (raw >= range[0] - 1e-9 && raw <= range[1] + 1e-9), dRot: Math.abs(boneOf(p, lower).rot - curL), err: e });
+    cands.push({ pose: p, valid: inRange, dRot: Math.abs(boneOf(p, lower).rot - curL), err: e });
   };
   if (L1 > 1e-6 && L2 > 1e-6) {
     const vx = target.x - A.x; const vy = target.y - A.y;
@@ -181,17 +197,20 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
       const Bs = { x: A.x + (ux * ca - uy * sa) * L1, y: A.y + (ux * sa + uy * ca) * L1 };
       let p = turn(ctx, pose, upper, localDelta(D, parentOf(upper), A, B, Bs));
       const s2 = evaluate(ctx, p);
-      const raw = boneOf(p, lower).rot + localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach);
-      p = withBone(p, lower, { rot: clampTo(ctx.limits, lower, raw) });
-      finish(refine(ctx, p, chain, tip, target), raw);
+      const next = addRot(ctx.limits, lower, boneOf(p, lower).rot, localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach));
+      p = withBone(p, lower, { rot: next.rot });
+      finish(refine(ctx, p, chain, tip, target), next.inRange);
     }
   } else {
-    finish(refine(ctx, pose, chain, tip, target), curL);
+    finish(refine(ctx, pose, chain, tip, target), true);
   }
-  // 可動域に入る曲がりが先・両方入れば今の rot に近い方・どちらも入らなければ（収めた上で）先が target に近い方。
+  // 可動域に入る曲がりが先・両方入れば（届く方が先・どちらも届けば）今の rot に近い方・どちらも入らなければ（収めた上で）先が target に近い方。
   cands.sort((a, b) => {
     if (a.valid !== b.valid) return a.valid ? -1 : 1;
-    if (a.valid) return Math.abs(a.dRot - b.dRot) > 1e-6 ? a.dRot - b.dRot : a.err - b.err;
+    if (a.valid) {
+      if (Math.abs(a.err - b.err) > 0.5) return a.err - b.err; // 上腕が可動域で止まって届かない解より、届く解
+      return Math.abs(a.dRot - b.dRot) > 1e-6 ? a.dRot - b.dRot : a.err - b.err;
+    }
     return Math.abs(a.err - b.err) > 1e-6 ? a.err - b.err : a.dRot - b.dRot;
   });
   return cands[0].pose;

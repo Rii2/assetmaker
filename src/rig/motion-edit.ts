@@ -7,7 +7,7 @@ import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
   SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
-import { HUMANOID_SLOTS, RIG_NAME_MAX, RigError } from './types.ts';
+import { HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from './types.ts';
 import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigView, SlotTrack, VariantTag } from './types.ts';
 
 const EPS = 1e-6;
@@ -39,16 +39,34 @@ function clampDuration(d: number): number {
   return clamp(Number.isFinite(d) ? d : 1, MOTION_MIN_SECONDS, MOTION_MAX_SECONDS);
 }
 
-/** 〔仮〕約束 SnapMotionTimeFn の置き場。担当 ENGINE が作り直す（今は格子だけ）。 */
-export const snapMotionTime: SnapMotionTimeFn = (anim, t) => snapTime(t, anim ? anim.duration : Number.POSITIVE_INFINITY);
-/** 〔仮〕約束 CloseLoopFn の置き場。担当 ENGINE が作る（今はそのまま返す）。 */
-export const closeLoop: CloseLoopFn = (anim) => anim;
-
-/** KEY_SNAP に吸着して 0〜dur に収める。 */
-function snapTime(t: number, dur: number): number {
+/** 格子（KEY_SNAP）で一番近い時刻を 0〜dur に収めた物。 */
+function gridTime(t: number, dur: number): number {
   const s = Math.round((Number.isFinite(t) ? t : 0) * SNAP_N) / SNAP_N;
   return Math.min(dur, Math.max(0, s));
 }
+
+/** 時刻の吸着: 格子・全部のキーの時刻・0・長さのうち、t に一番近い物（0〜長さに収める）。anim が null なら格子だけ。 */
+export const snapMotionTime: SnapMotionTimeFn = (anim, t) => {
+  const dur = anim ? anim.duration : Number.POSITIVE_INFINITY;
+  const x = Math.min(dur, Math.max(0, Number.isFinite(t) ? t : 0));
+  let best = gridTime(x, dur);
+  if (!anim) return best;
+  let bd = Math.abs(best - x);
+  const consider = (c: number): void => {
+    if (!Number.isFinite(c) || c < 0 || c > dur) return;
+    const d = Math.abs(c - x);
+    if (d < bd - 1e-12) { bd = d; best = c; }
+  };
+  consider(0);
+  consider(dur);
+  for (const tr of anim.tracks) for (const k of tr.keys) consider(k.t);
+  for (const st of anim.slotTracks ?? []) {
+    for (const k of st.alpha ?? []) consider(k.t);
+    for (const g of st.tags ?? []) consider(g.t);
+    for (const g of st.z ?? []) consider(g.t);
+  }
+  return best;
+};
 
 const isStart = (t: number): boolean => Math.abs(t) <= EPS;
 const isEnd = (t: number, dur: number): boolean => Math.abs(t - dur) <= EPS;
@@ -71,6 +89,36 @@ function closeKeysLoop(keys: Key[], dur: number, endV: number): Key[] {
   return upsert(upsert(keys, 0, endV), dur, endV);
 }
 
+/** 繰り返しの継ぎ目を閉じる: loop なら、骨のトラックとスロットの alpha のトラックの長さの値を 0 の値にそろえる。 */
+export const closeLoop: CloseLoopFn = (anim) => {
+  if (!anim.loop) return anim;
+  const dur = anim.duration;
+  const close = (keys: readonly Key[]): Key[] => {
+    if (keys.length < 2 || Math.abs(keys[0].v - keys[keys.length - 1].v) <= EPS) return keys as Key[];
+    const v0 = sampleKeys(keys, 0);
+    return upsert(upsert(keys, 0, v0), dur, v0);
+  };
+  let changed = false;
+  const tracks = anim.tracks.map((tr) => {
+    const keys = close(tr.keys);
+    if (keys === tr.keys) return tr;
+    changed = true;
+    return { ...tr, keys };
+  });
+  let slotTracks = anim.slotTracks;
+  if (slotTracks) {
+    slotTracks = slotTracks.map((st) => {
+      if (!st.alpha) return st;
+      const alpha = close(st.alpha);
+      if (alpha === st.alpha) return st;
+      changed = true;
+      return { ...st, alpha };
+    });
+  }
+  if (!changed) return anim;
+  return { ...anim, tracks, ...(slotTracks ? { slotTracks } : {}) };
+};
+
 const trackKey = (bone: string, prop: BoneProp): string => `${bone}.${prop}`;
 
 function writeKey(tracks: BoneTrack[], bone: string, prop: BoneProp, t: number, v: number, dur: number, loop: boolean): BoneTrack[] {
@@ -86,9 +134,12 @@ function writeKey(tracks: BoneTrack[], bone: string, prop: BoneProp, t: number, 
   return [...tracks, { bone, prop, keys }];
 }
 
-export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones) => {
+const PROP_DEFAULT: Readonly<Record<BoneProp, number>> = { rot: REST_BONE.rot, tx: REST_BONE.tx, ty: REST_BONE.ty, sx: REST_BONE.sx, sy: REST_BONE.sy };
+
+export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones, opts) => {
   const dur = anim.duration;
-  const t = snapTime(time, dur);
+  const t = snapMotionTime(anim, time);
+  const extra = opts?.props;
   let tracks = anim.tracks;
   const seen = new Set<string>();
   for (const bone of bones) {
@@ -96,9 +147,18 @@ export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones) => {
     seen.add(bone);
     const bp = pose.bones[bone];
     const props: BoneProp[] = bone === 'root' ? ['rot', 'tx', 'ty'] : ['rot'];
+    const diffOnly = new Set<BoneProp>();
+    if (extra) for (const p of extra) if (PROPS.includes(p) && !props.includes(p)) { props.push(p); diffOnly.add(p); }
     for (const prop of props) {
-      const raw = bp ? bp[prop] : 0;
-      tracks = writeKey(tracks, bone, prop, t, isNum(raw) ? raw : 0, dur, anim.loop);
+      const raw = bp ? bp[prop] : PROP_DEFAULT[prop];
+      const v = isNum(raw) ? raw : PROP_DEFAULT[prop];
+      if (diffOnly.has(prop)) {
+        const tr = tracks.find((x) => x.bone === bone && x.prop === prop);
+        const cur = tr && tr.keys.length ? sampleKeys(tr.keys, t) : PROP_DEFAULT[prop];
+        if (Math.abs(v - cur) <= 1e-9) continue;
+        if ((prop === 'sx' || prop === 'sy') && !(v > 0)) continue;
+      }
+      tracks = writeKey(tracks, bone, prop, t, v, dur, anim.loop);
     }
   }
   return { ...anim, tracks };
@@ -116,6 +176,14 @@ function refsOf(refs: readonly Ref[]): Map<string, number[]> {
 }
 const hits = (ts: readonly number[], t: number): boolean => ts.some((x) => Math.abs(x - t) <= EPS);
 
+/** 両端の無い間のキー rest から、継ぎ目（最後 → 最初を、継ぎ目をまたいで時刻の比で結ぶ）の値。 */
+function seamValue(rest: readonly Key[], dur: number): number {
+  const f = rest[0], l = rest[rest.length - 1];
+  const span = (dur - l.t) + f.t;
+  if (!(span > EPS)) return f.v;
+  return l.v + (f.v - l.v) * ((dur - l.t) / span);
+}
+
 export const deleteKeys: DeleteKeysFn = (anim, keys) => {
   const by = refsOf(keys);
   const dur = anim.duration;
@@ -123,11 +191,13 @@ export const deleteKeys: DeleteKeysFn = (anim, keys) => {
   for (const tr of anim.tracks) {
     const ts = by.get(trackKey(tr.bone, tr.prop));
     if (!ts) { tracks.push(tr); continue; }
-    const endsHit = anim.loop && ts.some((x) => isStart(x) || isEnd(x, dur)) && tr.keys.some((k) => hits(ts, k.t) && (isStart(k.t) || isEnd(k.t, dur)));
-    let rest = tr.keys.filter((k) => !hits(ts, k.t) && !(endsHit && (isStart(k.t) || isEnd(k.t, dur))));
-    if (anim.loop && endsHit) {
-      // 両端を消した後に最初と最後の値が違う（間にキーが残る）なら、閉じた loop でなくなるので消さない
-      if (rest.length >= 2 && Math.abs(rest[0].v - rest[rest.length - 1].v) > EPS) { tracks.push(tr); continue; }
+    const isEndKey = (k: Key): boolean => isStart(k.t) || isEnd(k.t, dur);
+    const endsHit = anim.loop && tr.keys.some((k) => hits(ts, k.t) && isEndKey(k));
+    let rest = tr.keys.filter((k) => !hits(ts, k.t) && !(endsHit && isEndKey(k)));
+    if (endsHit) {
+      if (!rest.length) continue;
+      const v = seamValue(rest, dur);
+      rest = upsert(upsert(rest, 0, v), dur, v);
     } else if (anim.loop) rest = closeKeysLoop(rest, dur, tr.keys[0].v);
     if (rest.length) tracks.push({ ...tr, keys: rest });
   }
@@ -139,7 +209,7 @@ export const moveKeys: MoveKeysFn = (anim, keys, dt) => {
   const dur = anim.duration;
   const lastGrid = Math.max(KEY_SNAP, (Math.ceil(dur * SNAP_N - 1e-9) - 1) / SNAP_N);
   const dest = (t: number): number => {
-    let n = snapTime(t + dt, dur);
+    let n = snapMotionTime(anim, t + dt);
     if (anim.loop) {
       // loop の 0 と長さは両端の物。中のキーはそこへは動かさない
       if (n <= EPS) n = 1 / SNAP_N;
@@ -311,6 +381,17 @@ function cleanSlotTracks(raw: unknown, dur: number): SlotTrack[] {
     if (st.alpha || st.tags || st.z) out.push(st);
   }
   return out;
+}
+
+/** .ammotion 1 つの読み込みの上限（バイト）。大きな動きで localStorage が溢れるのを防ぐ。 */
+export const AMMOTION_MAX_BYTES = 1024 * 1024;
+
+/** .ammotion の文字列（またはバイト数 size）を読む: AMMOTION_MAX_BYTES を超えたら RigError('bad_file')。 */
+export function motionFromJson(text: string, size: number = text.length): RigAnimation {
+  if (size > AMMOTION_MAX_BYTES) throw bad('動きのファイルが大きすぎます');
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { throw bad('動きの JSON を読めません'); }
+  return motionFromUnknown(v);
 }
 
 export const motionFromUnknown: MotionFromUnknownFn = (v) => {

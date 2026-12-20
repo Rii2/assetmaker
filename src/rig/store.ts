@@ -42,6 +42,13 @@ function sameJson(a: unknown, b: unknown): boolean {
   return ka.every((k) => Object.hasOwn(b, k) && sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
+/** id と名前を除いた中身（開き直しで増えた複製を見分ける）。 */
+function withoutIdName(a: RigAnimation): unknown {
+  const { id: _id, name: _name, ...rest } = a;
+  void _id; void _name;
+  return rest;
+}
+
 function sameAuto(a: AutoMotion, b: AutoMotion): boolean {
   return a.breath === b.breath && a.blink === b.blink && a.sway === b.sway;
 }
@@ -75,6 +82,10 @@ export function createRigStore(opt: {
   /** 今の自分の動き。previewMotion 中は stack[at].motions と違う（積まない差し替え）。 */
   let motions: readonly RigAnimation[] = noMotions;
   let savedMotions: readonly RigAnimation[] = motions;
+  /** 直前の自分の動きの書き込みが失敗した（容量の上限など）。次に書けたら false。 */
+  let saveFailed = false;
+  /** saveFailed が変わったのにまだ 'motions' を出していない。 */
+  let flipped = false;
   const subs = new Set<(what: RigStoreEvent) => void>();
 
   const read = (key: string): unknown => {
@@ -84,9 +95,10 @@ export function createRigStore(opt: {
       return raw ? JSON.parse(raw) : null;
     } catch { return null; }
   };
-  const write = (key: string, v: unknown): void => {
-    if (!storage) return;
-    try { storage.setItem(key, JSON.stringify(v)); } catch { /* 保存できなくても動く */ }
+  /** 書けたら true（storage が無い時も true・書けなくても動く）。 */
+  const write = (key: string, v: unknown): boolean => {
+    if (!storage) return true;
+    try { storage.setItem(key, JSON.stringify(v)); return true; } catch { return false; }
   };
 
   // ---- 保存の読み戻し ----
@@ -155,17 +167,21 @@ export function createRigStore(opt: {
     const t = resolveTemplate();
     if (t !== lastTemplate) { lastTemplate = t; emit('template'); }
   };
-  const persistTemplates = (): void => write(TEMPLATES_KEY, user);
-  const persistView = (): void => write(VIEW_KEY, {
+  const persistTemplates = (): void => { write(TEMPLATES_KEY, user); };
+  const persistView = (): void => { write(VIEW_KEY, {
     speed: view.speed, auto: view.auto, bg: view.bg, showBones: view.showBones, pins: view.pins, limitsOn: view.limitsOn, onion: view.onion,
-  });
+  }); };
   /** 自分の動きが前に書いた物から変わっていれば覚える（preview 中の差し替えは覚えない）。 */
   const persistMotions = (): void => {
     const cur = stack[at].motions;
-    if (cur === savedMotions) return;
-    savedMotions = cur;
-    write(MOTIONS_KEY, cur);
+    if (cur === savedMotions && !saveFailed) return;
+    const ok = write(MOTIONS_KEY, cur);
+    if (ok) savedMotions = cur; // 書けなかった時は書けた事にしない（次の commit でまた書く）
+    if (!ok !== saveFailed) { saveFailed = !ok; flipped = true; }
   };
+  /** 自分の動きが変わった合図（失敗の出入りもこれで知らせる）。 */
+  const emitMotions = (): void => { flipped = false; emit('motions'); };
+  const emitIfFlipped = (): void => { if (flipped) emitMotions(); };
   /** 1 手積む（redo の先は捨てる）。motions は積んだ物になり、覚える。 */
   const pushEntry = (c: RigCharacter | null, ms: readonly RigAnimation[], label: string): void => {
     stack = stack.slice(0, at + 1);
@@ -179,7 +195,7 @@ export function createRigStore(opt: {
   const afterStep = (oldC: RigCharacter | null, oldM: readonly RigAnimation[]): void => {
     persistMotions();
     if (oldC !== current()) afterCharacter();
-    if (oldM !== motions) emit('motions');
+    if (oldM !== motions) emitMotions(); else emitIfFlipped();
   };
 
   const trim = (): void => {
@@ -210,8 +226,7 @@ export function createRigStore(opt: {
     get view() { return view; },
     get templates() { return all(); },
     get motions() { return motions; },
-    /** 〔仮〕約束の置き場。担当 ENGINE が作る。 */
-    get motionsSaveFailed() { return false; },
+    get motionsSaveFailed() { return saveFailed; },
     get canUndo() { return at > 0; },
     get canRedo() { return at < stack.length - 1; },
     get undoLabel() { return at > 0 ? stack[at].label : null; },
@@ -236,7 +251,7 @@ export function createRigStore(opt: {
       const had = motions;
       pushEntry(next, stack[at].motions, label);
       afterCharacter();
-      if (had !== motions) emit('motions');
+      if (had !== motions) emitMotions(); else emitIfFlipped();
     },
     preview(next) {
       if (next === current()) return;
@@ -321,7 +336,7 @@ export function createRigStore(opt: {
       if (!exists && base.length >= RIG_MAX_MOTIONS) return false;
       // 同じ id は同じ場所で置き換え・新しい物は末尾
       pushEntry(stack[at].c, exists ? base.map((x) => (x.id === m.id ? m : x)) : [...base, m], label);
-      emit('motions');
+      emitMotions();
       return true;
     },
     commitMotion(next, label) {
@@ -334,7 +349,7 @@ export function createRigStore(opt: {
         return;
       }
       pushEntry(stack[at].c, base.map((x, k) => (k === i ? next : x)), label);
-      emit('motions');
+      emitMotions();
     },
     previewMotion(next) {
       if (!motions.some((x) => x.id === next.id)) return;
@@ -345,7 +360,7 @@ export function createRigStore(opt: {
       const base = stack[at].motions;
       if (!base.some((x) => x.id === id)) return;
       pushEntry(stack[at].c, base.filter((x) => x.id !== id), label);
-      emit('motions');
+      emitMotions();
     },
     importMotions(list, label) {
       const base = stack[at].motions;
@@ -355,6 +370,8 @@ export function createRigStore(opt: {
         if (next.length >= RIG_MAX_MOTIONS) break;
         const same = next.find((x) => x.id === m.id);
         if (same && sameJson(same, m)) continue;
+        // 同じ id で中身が違う: 前回新しい id で取り込んだ物（id と名前以外が同じ）が既にあれば足さない
+        if (same && next.some((x) => sameJson(withoutIdName(x), withoutIdName(m)))) continue;
         let id = m.id;
         if (same || !id.startsWith('user-')) {
           do { id = newMotionId(); } while (next.some((x) => x.id === id) || list.some((x) => x.id === id));
@@ -364,7 +381,7 @@ export function createRigStore(opt: {
       }
       if (n === 0) return 0;
       pushEntry(stack[at].c, next, label);
-      emit('motions');
+      emitMotions();
       return n;
     },
     subscribe(cb) {
