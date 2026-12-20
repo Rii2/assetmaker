@@ -12,7 +12,7 @@ import { closeMenu, showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
-  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
+  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 
@@ -265,7 +265,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const file = await ctx.pickFile('.ammotion,.json');
     if (!file) return;
     try {
-      if (motionFileTooBig(file.size)) throw new RigError('bad_file', MOTION_READ_ERROR); // 読まずに断る（上限 1MB）
+      if (motionFileTooBig(file.size)) { say(MOTION_TOO_BIG_ERROR); ctx.toast(MOTION_TOO_BIG_ERROR, 'error'); return; } // 読まずに断る（上限 1MB）
       const m = motionFromJson(await file.text(), file.size);
       if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
       const n = store.importMotions([m], '動きを読み込む');

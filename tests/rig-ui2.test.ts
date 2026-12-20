@@ -11,11 +11,11 @@ import {
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus,
+  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, poseDiffBones,
   nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
-import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion } from '../src/rig/motion-edit.ts';
+import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
 import { RIG_MAX_MOTIONS, RIG_NAME_MAX } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -231,11 +231,26 @@ check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存し
   const keyed = { ...a, tracks: [{ bone: 'hip', prop: 'tx' as const, keys: [{ t: 0, v: 0 }, { t: 1, v: 0 }] }] };
   const moved = { ...a, tracks: [{ bone: 'hip', prop: 'tx' as const, keys: [{ t: 0, v: 0 }, { t: 1, v: 0.5 }] }] };
   check('見積もりの目印: トラック・キーの値が変わると変わる', sig1 !== ownMotionSig([keyed]) && ownMotionSig([keyed]) !== ownMotionSig([moved]));
+  const eased = { ...keyed, tracks: [{ ...keyed.tracks[0], keys: [{ t: 0, v: 0, ease: 'linear' as const }, { t: 1, v: 0 }] }] };
+  check('見積もりの目印: 補間（ease）だけが変わると変わる', ownMotionSig([keyed]) !== ownMotionSig([eased]));
+  check('見積もりの目印: 接地（ground）だけが変わると変わる', sig1 !== ownMotionSig([{ ...a, ground: 'lock' as const }]));
+  const sl = (alpha: number, z: number) => ({ ...a, slotTracks: [{ slot: 'head', alpha: [{ t: 0, v: alpha }], z: [{ t: 0, z }] }] });
+  check('見積もりの目印: スロットのキーの値（alpha・z）だけが変わると変わる', ownMotionSig([sl(1, 0)]) !== ownMotionSig([sl(0.5, 0)]) && ownMotionSig([sl(1, 0)]) !== ownMotionSig([sl(1, 2)]));
+  check('見積もりの目印: スロットのバリエーションの印だけが変わると変わる', ownMotionSig([{ ...a, slotTracks: [{ slot: 'head', tags: [{ t: 0, tag: null }] }] }]) !== ownMotionSig([{ ...a, slotTracks: [{ slot: 'head', tags: [{ t: 0, tag: 'a' as never }] }] }]));
   check('見積もりの目印: 同じ中身なら同じ（参照が違っても）', ownMotionSig([keyed]) === ownMotionSig([{ ...keyed }]));
   check('見積もりの目印: プリセットだけなら空（今までの動きを変えない）', ownMotionSig([{ ...a, builtin: true }]) === '');
 }
 
 check('重複の toast は名前つき', duplicateMotionText('歩き') === '同じ動きがもうあります（「歩き」）');
+{
+  const R = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
+  const L = { bones: { handL: R, handR: { ...R, sy: 1.2 } }, slots: {} };
+  const Z = { bones: { handL: R, handR: R }, slots: {} };
+  check('左右の写し・貼り付け: sy だけ違う骨も選ぶ', eq(poseDiffBones(L, Z), ['handR']) && poseDiffBones(Z, Z).length === 0);
+  const m = setKeysAt(newMotion('front', { name: 'x', duration: 1, loop: false }), 0.5, L, poseDiffBones(Z, L), { props: ['rot', 'tx', 'ty', 'sx', 'sy'] as const });
+  check('sy だけ違う姿勢を写すと、その骨の sy のキーが打たれる', m.tracks.some((tr) => tr.bone === 'handR' && tr.prop === 'sy'));
+  check('大きすぎる知らせは読めない知らせと別の文', MOTION_TOO_BIG_ERROR.includes('大きすぎ') && MOTION_TOO_BIG_ERROR.includes('1MB') && (MOTION_TOO_BIG_ERROR as string) !== MOTION_READ_ERROR);
+}
 console.log('--- .ammotion の大きさの上限（1MB） ---');
 {
   check('1MB ちょうどは読む・1 バイト超えは読まずに断る', !motionFileTooBig(AMMOTION_MAX_BYTES) && motionFileTooBig(AMMOTION_MAX_BYTES + 1) && AMMOTION_MAX_BYTES === 1024 * 1024);
