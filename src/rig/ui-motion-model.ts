@@ -1,7 +1,8 @@
 // ③ 動きと着せ替えの純粋な部分（DOM・CSS を読まない。Node で試験する）。
 import { slotLabel, slotsBackToFront } from './family.ts';
-import { RIG_MAX_SKINS } from './types.ts';
-import type { AutoMotion, RigCharacter, RigTemplate, Skin } from './types.ts';
+import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
+import { RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
+import type { AutoMotion, RigAnimation, RigCharacter, RigTemplate, RigView, Skin } from './types.ts';
 
 export const AUTO_ROWS: readonly { key: keyof AutoMotion; label: string }[] = [
   { key: 'breath', label: '呼吸' },
@@ -82,3 +83,50 @@ export function skinIsCurrent(c: RigCharacter, skin: Skin): boolean {
 export function isSameLook(c: RigCharacter, skin: Skin): boolean {
   return skinIsCurrent(c, skin) && Object.entries(c.slots).every(([k, v]) => v.variants.length === 0 || k in skin.pick);
 }
+
+// ---- 自分の動き（スタジオ）----------------------------------------------------------------------
+
+/** その向きで使える自分の動き（builtin でない物・store.motions の並びのまま）。 */
+export function ownMotionsFor(motions: readonly RigAnimation[], view: RigView): RigAnimation[] {
+  return motions.filter((m) => !m.builtin && m.views.includes(view));
+}
+/** 見出しの数（その向きの物の数）。 */
+export const ownCountText = (n: number): string => String(Math.max(0, Math.floor(n)));
+export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プリセットを複製して直せます';
+/** 自分の動きを足せるか（全部の向きの合計が上限未満）。 */
+export const canAddMotion = (total: number): boolean => total < RIG_MAX_MOTIONS;
+export const MOTION_LIMIT_TEXT = `自分の動きは ${RIG_MAX_MOTIONS} 個までです`;
+export const MOTION_READ_ERROR = '動きのファイルとして読めませんでした';
+export const addedMotionText = (name: string): string => `「${name}」を足しました`;
+export const importedCountText = (n: number): string => `${n} 個の動きを足しました`;
+
+/** 新しい動きの長さの選択肢（秒）。 */
+export const NEW_MOTION_DURATIONS: readonly number[] = [0.5, 1, 1.5, 2, 3];
+export const NEW_MOTION_DEFAULT = { name: '新しい動き', duration: 1, loop: true } as const;
+export const durationLabel = (s: number): string => `${s} 秒`;
+
+export interface NewMotionInput { name: string; duration: number; loop: boolean }
+export type NewMotionCheck = { ok: true; name: string; duration: number; loop: boolean } | { ok: false; reason: string };
+/** 新しい動きの入力の検査（名前は前後の空白を落として RIG_NAME_MAX まで・空は不可・長さは選択肢の中だけ）。 */
+export function checkNewMotion(i: NewMotionInput): NewMotionCheck {
+  const name = i.name.trim().slice(0, RIG_NAME_MAX).trim();
+  if (!name) return { ok: false, reason: '名前を入れます' };
+  if (!NEW_MOTION_DURATIONS.includes(i.duration) || i.duration < MOTION_MIN_SECONDS || i.duration > MOTION_MAX_SECONDS) return { ok: false, reason: '長さを選びます' };
+  return { ok: true, name, duration: i.duration, loop: !!i.loop };
+}
+/** 名前を変える入力の検査（空は不可・長さは RIG_NAME_MAX まで）。 */
+export function checkMotionName(raw: string): string | null {
+  const name = raw.trim().slice(0, RIG_NAME_MAX).trim();
+  return name || null;
+}
+
+/** 「この動きを複製して直す」を出すのは、プリセット（builtin）を選んでいる間だけ。 */
+export const canDuplicatePreset = (sel: RigAnimation | null | undefined): boolean => !!sel && sel.builtin;
+
+/** スタジオの間の状態の文。 */
+export const studioStatus = (name: string): string => `スタジオ・${name}`;
+/** 状態の文（スタジオの間は「スタジオ・<動きの名前>」・そうでなければ motionStatus）。 */
+export function stepStatus(studio: boolean, animName: string | null, skinCount: number): string {
+  return studio && animName ? studioStatus(animName) : motionStatus(animName, skinCount);
+}
+export const ammotionFileName = (name: string): string => `${name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'motion'}.ammotion`;

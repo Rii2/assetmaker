@@ -11,8 +11,12 @@ import {
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, autoPercent, canAddSkin, isSameLook, motionStatus, nextSkinName, psdBaseName, skinIsCurrent, switchOn, totalVariants, variantRows, withAuto,
+  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionStatus,
+  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownMotionsFor, psdBaseName, skinIsCurrent, stepStatus, studioStatus, switchOn,
+  totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
+import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
+import { RIG_MAX_MOTIONS, RIG_NAME_MAX } from '../src/rig/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -138,6 +142,50 @@ check('syncAnimIds: 一覧の順・無い物は落とす', eq(syncAnimIds(['run'
   check('Godot: 見積もりは他の種類と同じ形（シート 1 枚・3 ファイル）', measureText(mg) === '24 コマ・1 コマ 212 × 340 px・シート 1,272 × 1,360 px・3 ファイル');
   check('Godot: 複数枚なら「シート N 枚」', measureText({ ...mg, sheets: [{ name: 'a', w: 4096, h: 4096 }, { name: 'b', w: 2048, h: 4096 }], files: 4 }).includes('シート 2 枚（最大 4,096 × 4,096 px）'));
 }
+
+// ---- 自分の動き（スタジオ）----
+{
+  const front = newMotion('front', { name: '手を振る', duration: 1.5, loop: true });
+  const front2 = newMotion('front', { name: 'うなずく', duration: 1, loop: false });
+  const side = newMotion('side', { name: '横の動き', duration: 1, loop: true });
+  const both = { ...newMotion('front', { name: '両方', duration: 1, loop: true }), views: ['front', 'side'] as ('front' | 'side')[] };
+  const preset = animationsFor('front')[0];
+  const all = [front, side, front2, both, preset];
+  check('向きで選ぶ: 正面は 3 つ（並びは store のまま・プリセットは入らない）', eq(ownMotionsFor(all, 'front').map((m) => m.name), ['手を振る', 'うなずく', '両方']));
+  check('向きで選ぶ: 横向きは 2 つ', eq(ownMotionsFor(all, 'side').map((m) => m.name), ['横の動き', '両方']));
+  check('向きで選ぶ: 0 個なら空', ownMotionsFor([], 'front').length === 0 && ownMotionsFor([preset], 'front').length === 0);
+  check('数の文', ownCountText(0) === '0' && ownCountText(7) === '7' && ownCountText(-1) === '0');
+  check('空の説明は仕様のとおり', OWN_EMPTY_TEXT === 'まだありません。新しく作るか、プリセットを複製して直せます');
+  check('上限: 199 個なら足せる・200 個で足せない', canAddMotion(RIG_MAX_MOTIONS - 1) && !canAddMotion(RIG_MAX_MOTIONS));
+  check('足した知らせ', addedMotionText('手を振る') === '「手を振る」を足しました');
+  check('書き出す名前（記号は _ に・空は motion）', ammotionFileName('手を振る') === '手を振る.ammotion' && ammotionFileName('a/b:c') === 'a_b_c.ammotion' && ammotionFileName('///') === '_.ammotion' && ammotionFileName('  ') === 'motion.ammotion');
+  // 複製のボタン
+  check('複製のボタン: プリセットを選んでいる時だけ', canDuplicatePreset(preset) && !canDuplicatePreset(front) && !canDuplicatePreset(null) && !canDuplicatePreset(undefined));
+  const dup = duplicateMotion(preset);
+  check('プリセットの複製 → 自分の動き（builtin でない・名前は（コピー））', !dup.builtin && dup.name === `${preset.name}（コピー）` && dup.baseId === preset.id && dup.id !== preset.id);
+  check('複製した物は、その向きの自分の動きに出る', ownMotionsFor([dup], 'front').length === 1);
+}
+// ---- 新しい動きの入力 ----
+{
+  check('既定: 「新しい動き」・1 秒・繰り返し 入', NEW_MOTION_DEFAULT.name === '新しい動き' && NEW_MOTION_DEFAULT.duration === 1 && NEW_MOTION_DEFAULT.loop === true);
+  check('長さの選択肢は 0.5・1・1.5・2・3 秒', eq([...NEW_MOTION_DURATIONS], [0.5, 1, 1.5, 2, 3]) && NEW_MOTION_DURATIONS.includes(NEW_MOTION_DEFAULT.duration));
+  const ok = checkNewMotion({ name: '  手を振る  ', duration: 1.5, loop: false });
+  check('入力が正しければ ok・名前は前後の空白を落とす', ok.ok && ok.name === '手を振る' && ok.duration === 1.5 && ok.loop === false);
+  check('名前が空・空白だけは不可', !checkNewMotion({ name: '', duration: 1, loop: true }).ok && !checkNewMotion({ name: '   　 ', duration: 1, loop: true }).ok);
+  check('長さは選択肢の外は不可（0・2.5・NaN）', ![0, 2.5, NaN, 99].some((d) => checkNewMotion({ name: 'a', duration: d, loop: true }).ok));
+  const long = checkNewMotion({ name: 'あ'.repeat(RIG_NAME_MAX + 10), duration: 1, loop: true });
+  check('名前は RIG_NAME_MAX までで切る', long.ok && long.name.length === RIG_NAME_MAX);
+  check('作った動きは newMotion に渡せる（長さ・繰り返し・向き）', (() => {
+    if (!ok.ok) return false;
+    const m = newMotion('side', { name: ok.name, duration: ok.duration, loop: ok.loop });
+    return m.name === '手を振る' && m.duration === 1.5 && !m.loop && eq([...m.views], ['side']) && !m.builtin && m.id.startsWith('user-');
+  })());
+  check('名前を変える: 空は不可・前後の空白は落とす', checkMotionName('  ') === null && checkMotionName('') === null && checkMotionName(' 新 ') === '新' && checkMotionName('あ'.repeat(99))?.length === RIG_NAME_MAX);
+}
+// ---- スタジオの状態の文 ----
+check('スタジオの文は「スタジオ・<名前>」', studioStatus('手を振る') === 'スタジオ・手を振る');
+check('状態の文: スタジオ中は名前つき・外は今までどおり', stepStatus(true, '手を振る', 2) === 'スタジオ・手を振る' && stepStatus(false, '歩き', 2) === '歩き・スキン 2' && stepStatus(false, null, 0) === '基準の姿勢');
+check('状態の文: スタジオでも名前が無ければ基準の姿勢', stepStatus(true, null, 0) === '基準の姿勢');
 
 // ---- 種類の段 ----
 check('種類の段は 3・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
