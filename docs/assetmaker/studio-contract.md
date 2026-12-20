@@ -7,11 +7,13 @@
 - プリセット（builtin）は読み取り専用。直すときは「複製して直す」で自分の動き（`user-…`）を作る。データの形は `RigAnimation` のまま（`baseId` だけ足した）。
 - スタジオ = `view.studio === true` の間。animId は自分の動きの id。ステージはポーズ操作、ステージの下にタイムライン。**自動の動き（呼吸・まばたき・揺れ）と接地は掛けない**（再生・書き出しでは今までどおり掛ける）。② は今のまま（回る中心を合わせる画面）。
 - ポーズ操作で変えるのは rot と root の tx/ty だけ。sx/sy は触らない（骨の長さは変わらない）。
-- 掴んだ関節と動く物は `pose-types.ts` の `GrabKind`。手首・足首 = 2 本の IK・ひじ・ひざ・胸・首・頭 = 親を回す・腰・足もと = 全身（ピンは残す）・揺れ物 = 自分を回す・目・眉・口 = 掴めない。
+- 掴んだ関節と動く物は `pose-types.ts` の `GrabKind`。手首・足首 = 2 本の IK・ひじ・ひざ・胸・首・頭 = 親を回す・腰・足もと = 全身（ピンは残す）・目・眉・口・揺れ物・上腕と太ももの付け根 = 掴めない（揺れ物・頭・手・足の向きは回す取っ手か矢印キー）。
 - 可動域は向きごとの既定（`limits.ts`）か `RigTemplate.limits`。**組み込みの 22 種の全キーが既定に入る**ように値を決める（試験で押さえる）。`view.limitsOn` で外せる。
 - キーは 1/24 秒に吸着。ポーズを付けると、変わった骨（`changedBones`）だけ今の時刻に打つ。繰り返す動きは 0 と長さをそろえる。
 - 履歴はキャラクターと自分の動きで 1 本（`store.commitMotion` など）。
-- 自分の動きは localStorage `assetmaker.rig.motions`（200 件まで）・`.amchar` の `motions.json`（同じ骨格の全部）・`.ammotion`（1 件の JSON）。
+- 自分の動きは localStorage `assetmaker.rig.motions`（200 件まで）・`.amchar` の `motions.json`・`.ammotion`（1 件の JSON）。
+  - `.amchar` に入れるのは、書き出しの依頼の `animations` のうち `builtin === false` の物（枠が自分の動きも渡す）。開くと `unpacked.motions` で返し、枠（panel.ts）が `store.importMotions` で足す。
+- `package.json` の `test:all` には主が足す（担当は package.json を触らない）。
 
 ## 2. 持ち主（2 人が同じファイルを触らない）
 

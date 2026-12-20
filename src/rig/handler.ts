@@ -203,7 +203,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         try {
           const r = await unpackCharacter(req.bytes, deps.png);
           guard();
-          return send({ id, type: 'unpacked', character: r.character, template: r.template });
+          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: [] }); // 〔仮〕KEYS が unpackCharacter の motions を渡す
         } catch (e) {
           if (e instanceof RigError) throw e;
           console.error('[rig-worker]', e);

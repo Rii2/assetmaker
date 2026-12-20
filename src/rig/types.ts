@@ -450,7 +450,8 @@ export type RigReply =
   | { id: number; type: 'measure'; measure: RigExportMeasure }
   | { id: number; type: 'files'; files: RigExportFile[] }
   | { id: number; type: 'image'; image: RGBAImage }
-  | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null }
+  /** motions = .amchar に入っていた自分の動き（無ければ空）。枠が store.importMotions で一覧へ足す。 */
+  | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }
   | { id: number; type: 'error'; code: RigErrorCode; message: string };
 
 export type RigErrorCode = 'cancelled' | 'bad_file' | 'too_large' | 'empty' | 'unsupported' | 'internal';

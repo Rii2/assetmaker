@@ -23,10 +23,10 @@ export type LimitsForFn = (t: RigTemplate) => JointLimits;
  *              届かなければ伸び切って target の向きで止まる。曲がる向きは下の骨が可動域に入る解（両方入れば今に近い方）。
  * fk-parent  = ひじ・ひざ・胸・首・頭（armLower*・legLower*・chest・neck・head の関節）: 親の骨を、親の関節を軸に回して、その関節を target の向きへ（長さは変わらない・先は付いてくる）。
  * move-body  = 足もと・腰（root・hip の関節）: root の tx/ty で全身を動かす。ピンの先は IK で残す。
- * rotate-self = 髪・スカート・しっぽ・マント（揺れ物）: その骨自身を、自分の関節を軸に、掴んだ点が回るぶんだけ回す。
- * none       = 目・眉・口（掴めない）。
+ * none       = 目・眉・口・揺れ物（髪・スカート・しっぽ・マント）・上腕と太ももの付け根（armUpper*・legUpper* の関節）は掴めない。
+ *              揺れ物・頭・手・足の向きは、選んで回す取っ手か矢印キー（rotateBone）で回す。
  */
-export type GrabKind = 'ik' | 'fk-parent' | 'move-body' | 'rotate-self' | 'none';
+export type GrabKind = 'ik' | 'fk-parent' | 'move-body' | 'none';
 export type GrabKindFn = (bone: string) => GrabKind;
 
 export interface PoseEditOptions {
