@@ -11,6 +11,7 @@ import { BUILTIN_TEMPLATES } from './templates.ts';
 import { animationsFor } from './presets/index.ts';
 import { browserPng } from './png-browser.ts';
 import { createRigStage } from './stage.ts';
+import { mountTimeline } from './ui-timeline.ts';
 import { mountSetup } from './ui-setup.ts';
 import { mountBones } from './ui-bones.ts';
 import { mountMotion } from './ui-motion.ts';
@@ -43,6 +44,8 @@ export interface RigPanel {
   /** 08 のパーツを取り込む（08 の「10 アニメで動かす」から）。 */
   importFromParts(): Promise<void>;
   isBusy(): boolean;
+  /** タイムラインを外す（ステージは枠と一緒に残る）。 */
+  dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
   readonly debug: unknown;
 }
@@ -148,7 +151,11 @@ export function createRigPanel(host: RigHost): RigPanel {
   const png = browserPng;
   const requester = createRequester();
   const request = requester.request;
-  const animations = (): RigAnimation[] => animationsFor(store.character?.view ?? store.template.view);
+  /** 今の向きで使える動き: プリセット + 自分の動き（store.motions のその向きの物・後ろに並べる）。 */
+  const animations = (): RigAnimation[] => {
+    const v = store.character?.view ?? store.template.view;
+    return [...animationsFor(v), ...store.motions.filter((m) => m.views.includes(v))];
+  };
 
   let active = false;
   let prefs: BuildOptions = readPrefs(localStorage);
@@ -353,7 +360,10 @@ export function createRigPanel(host: RigHost): RigPanel {
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
     if (!r) return;
     if (r.template && !store.templates.some((t) => t.id === r.template!.id)) store.addTemplate(r.template);
+    // 自分の動きは、キャラクターを入れる前に足す（load は動きを残す・開いた直後の「元に戻す」で動きが消えないように）
+    const added = r.motions.length ? store.importMotions(r.motions, '動きを読み込む') : 0;
     loadCharacter(r.character, []);
+    if (added > 0) host.toast(`自分の動きを ${added} 個足しました`);
   }
 
   const actions: RigActions = {
@@ -419,7 +429,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     const c = store.character;
     if (!c || anyBusy()) return;
     const step = stepOfAction();
-    const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [] }, p), 'save');
+    const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save'); // 自分の動き（builtin でない物）は handler が .amchar に入れる
     if (!r || r.files.length === 0) return;
     const f = r.files[0];
     const name = /\.amchar$/i.test(f.name) ? f.name : amcharFileName(c.name);
@@ -573,6 +583,15 @@ export function createRigPanel(host: RigHost): RigPanel {
 
   // ---- ステージ ----
   const stage = createRigStage({ root: host.stage, store, animations, actions });
+  const timeline = mountTimeline({ root: stage.timelineHost, store, stage, animations, actions, save: (blob, name) => host.save(blob, name) });
+
+  // スタジオの間だけ、自分の動き（animId）が要る。③ を離れたとき・動きが消えたとき（元に戻す・消す）は終わる。
+  const leaveStudioIfLost = (): void => {
+    const v = store.view;
+    if (!v.studio) return;
+    if (v.step !== 3 || !store.character || !store.motions.some((m) => m.id === v.animId)) store.setView({ studio: false });
+  };
+  store.subscribe(() => leaveStudioIfLost());
 
   // ---- ドロップ（右の欄。ステージは自分で受ける）・キー ----
   async function takeDropped(file: File): Promise<void> {
@@ -619,6 +638,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     },
     importFromParts: () => actions.importFromParts(),
     isBusy: anyBusy,
+    dispose() { timeline.dispose(); },
     debug,
   };
 }
