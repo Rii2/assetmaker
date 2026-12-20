@@ -16,6 +16,35 @@
 .presets.rm-anims { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
 .rm-anims button { height: 44px; padding: 0 4px; justify-content: center; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 
+/* 1a. この動きを複製して直す（プリセットを選んでいる間だけ） */
+.rm-dup { margin-top: 2px; white-space: nowrap; }
+
+/* 1b. 自分の動き（札はプリセットと同じ作り・3 列・高さ 44 px。2 行（94 px）を超えたらその場でスクロール） */
+.rm-note, .rm-own-note { word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rm-own-field > .rm-bar { margin-top: 8px; }
+.rm-own-field > .rm-own-note { margin-top: 6px; }
+.rm-own { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 2px -2px 0; padding: 2px; max-height: 98px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; }
+.rm-own-card { position: relative; min-width: 0; }
+.rm-own-main {
+  display: flex; align-items: center; justify-content: center; width: 100%; height: 44px; padding: 0 22px 0 4px; min-width: 0; overflow: hidden;
+  border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface);
+  font-size: 12px; font-weight: 600; color: var(--text-2); line-height: 1.15; text-align: center; white-space: nowrap;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.rm-own-main:hover { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); }
+.rm-own-main[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.rm-own-main:focus-visible, .rm-own-more:focus-visible { outline: none; box-shadow: var(--ring); }
+.rm-own-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* `…` は 32 × 32 px（札の右端・上下の中央） */
+.rm-own-more { position: absolute; top: 6px; right: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 12px; line-height: 1; }
+.rm-own-more:hover { background: var(--surface-3); color: var(--text); }
+.rm-newform { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+.rm-newform .field { margin: 0; }
+.rm-newform .seg { max-width: 100%; }
+.rm-newform .seg button { white-space: nowrap; min-width: 0; padding-left: 4px; padding-right: 4px; }
+.rm-newform .rm-bar { margin-top: 0; }
+.rm-own-note { color: var(--warn, #b54708); }
+
 /* 2. 自動の動き */
 .rm-auto { display: flex; flex-direction: column; }
 .rm-auto .switch { margin-top: 10px; }

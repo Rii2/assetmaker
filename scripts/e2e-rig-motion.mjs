@@ -333,7 +333,7 @@ async function main() {
     await click('.rm-add');
     await sleep(150);
     check('「＋ 今の見た目を保存」→ 3 つ・名前は「スキン 3」', (await count('.rm-chip')) === 3 && await hasText('.rm-chip-main', 'スキン 3'));
-    check('見出しの数が 3・状態の文に「スキン 3」', (await text('.rm-count')) === '3' && /スキン 3/.test(await text('.rig-sec[data-step="3"] .rig-sec-status')));
+    check('見出しの数が 3・状態の文に「スキン 3」', (await text('.rm-count:not(.rm-own-count)')) === '3' && /スキン 3/.test(await text('.rig-sec[data-step="3"] .rig-sec-status')));
     await ev(`document.querySelectorAll('.rm-chip-more')[2].click(); true`);
     await sleep(100);
     await clickText('.ra-menu .ra-mi', '名前を変える');
@@ -561,6 +561,8 @@ async function main() {
       await shot(`12-dock-${w}`);
     }
     await setSize(1280, 800, false);
+  });
+
   await step('13', 'Godot: idle・walk × 今のスキンで書き出す → ZIP に .png・.tres・.tscn・375 と 1440 で種類の一覧に重なり・はみ出しなし', async () => {
     await setSize(1280, 800, false);
     await sample('front-standard');
@@ -658,10 +660,237 @@ async function main() {
     check('Esc で入力をやめる', !(await ev(`!!document.querySelector('.rm-bar .rg-input')`)));
   });
 
+  await step('15', '自分の動き: 0 個の説明 → 新しい動き → プリセットを複製して直す → `…`（名前・複製・書き出す・消す）→ 読み込む → 7 つ以上でスクロール → 3 つの幅 × ライト／ダーク', async () => {
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
+    await openStep(3);
+    await sleep(200);
+    const ownNames = () => ev(`[...document.querySelectorAll('.rm-own-main')].map((b) => b.textContent)`);
+    const motions = () => rigX(`JSON.parse(JSON.stringify(d.store.motions))`);
+    const statusText = () => text('.rig-sec[data-step="3"] .rig-sec-status');
+    const moreOf = async (i) => { await ev(`document.querySelectorAll('.rm-own-more')[${i}].click(); true`); await sleep(120); };
+    const menuItems = () => ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((b) => b.textContent)`);
+    /** 語の途中で折り返している語（Intl.Segmenter の語が 2 行にまたがる）。 */
+    const midWord = (sel) => ev(`(() => { const out = []; const seg = new Intl.Segmenter('ja', { granularity: 'word' }); for (const el of document.querySelectorAll(${JSON.stringify(sel)})) { if (!el.getClientRects().length) continue; const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) { for (const w of seg.segment(n.data)) { if (!w.isWordLike) continue; const r = document.createRange(); const tops = new Set(); for (let i = w.index; i < w.index + w.segment.length; i++) { r.setStart(n, i); r.setEnd(n, i + 1); const rr = r.getClientRects()[0]; if (rr) tops.add(Math.round(rr.top / 3)); } if (tops.size > 1) out.push(w.segment); } } } return out; })()`);
+
+    // 1. 0 個
+    check('自分の動き 0 個: 見出しの数 0・説明が 1 つ・札の一覧は出ない', (await text('.rm-own-field .rm-count')) === '0' && (await text('.rm-own-empty')) === 'まだありません。新しく作るか、プリセットを複製して直せます' && await ev(`document.querySelector('.rm-own').hidden && !document.querySelector('.rm-own-empty').hidden`));
+    check('「この動きを複製して直す」は、動きが「なし」の間は出ない', await ev(`document.querySelector('.rm-dup').hidden`));
+    check('ボタンの行: 「新しい動き…」「動きを読み込む…」', JSON.stringify(await ev(`[...document.querySelectorAll('.rm-own-btns button')].map((b) => b.textContent)`)) === JSON.stringify(['新しい動き…', '動きを読み込む…']));
+    check('0 個の説明が語の途中で折り返さない', (await midWord('.rm-own-empty')).length === 0);
+
+    // 2. 新しい動き（Esc でやめる → もう一度開く → 作る）
+    await clickText('.rm-own-btns button', '新しい動き…');
+    await sleep(250);
+    const formState = () => ev(`({ shown: !document.querySelector('.rm-newform').hidden, name: document.querySelector('.rm-newform input.rg-input').value, dur: document.querySelector('.rm-newform .seg [aria-checked="true"]')?.textContent, loop: document.querySelector('.rm-newform .switch input').checked, focus: document.activeElement?.className ?? '' })`);
+    let fs = await formState();
+    check('入力の組が出る: 名前「新しい動き」・長さ 1 秒・繰り返し 入・名前にフォーカス', fs.shown && fs.name === '新しい動き' && fs.dur === '1 秒' && fs.loop === true && /rg-input/.test(fs.focus), JSON.stringify(fs));
+    check('長さの選択肢は 0.5・1・1.5・2・3 秒', JSON.stringify(await ev(`[...document.querySelectorAll('.rm-newform .seg button')].map((b) => b.textContent)`)) === JSON.stringify(['0.5 秒', '1 秒', '1.5 秒', '2 秒', '3 秒']));
+    await press('Escape', 'Escape', 27);
+    await sleep(150);
+    check('Esc でやめる（組が消える・何も作らない・フォーカスは「新しい動き…」）', !(await formState()).shown && (await motions()).length === 0 && /新しい動き/.test(await ev(`document.activeElement?.textContent ?? ''`)));
+    await clickText('.rm-own-btns button', '新しい動き…');
+    await sleep(200);
+    await ev(`(() => { const i = document.querySelector('.rm-newform input.rg-input'); i.value = '   '; return true; })()`);
+    await clickText('.rm-newform button', '作る');
+    await sleep(150);
+    check('名前が空だと作れない・理由の 1 行が出る', (await motions()).length === 0 && (await text('.rm-newform .rm-own-note')) === '名前を入れます' && (await formState()).shown);
+    await ev(`(() => { const i = document.querySelector('.rm-newform input.rg-input'); i.value = 'みどり'; return true; })()`);
+    await clickText('.rm-newform .seg button', '1.5 秒');
+    await ev(`document.querySelector('.rm-newform .switch input').click(); true`);
+    fs = await formState();
+    check('長さ 1.5 秒・繰り返し 切 に直せる', fs.dur === '1.5 秒' && fs.loop === false, JSON.stringify(fs));
+    await shot('15-new-form');
+    await clickText('.rm-newform button', '作る');
+    await sleep(300);
+    let ms = await motions();
+    const v1 = await view();
+    check('作る → 自分の動きが 1 つ（名前・1.5 秒・繰り返し 切・正面・builtin でない）', ms.length === 1 && ms[0].name === 'みどり' && ms[0].duration === 1.5 && ms[0].loop === false && JSON.stringify(ms[0].views) === '["front"]' && ms[0].builtin === false, JSON.stringify(ms[0] && { n: ms[0].name, d: ms[0].duration, l: ms[0].loop, v: ms[0].views }));
+    check('スタジオに入る（view.studio・animId がその id）・入力の組は閉じる', v1.studio === true && v1.animId === ms[0].id && !(await formState()).shown, JSON.stringify({ s: v1.studio, a: v1.animId }));
+    check('札が 1 つ出る・選ばれている・見出しの数 1・説明は消える', JSON.stringify(await ownNames()) === JSON.stringify(['みどり']) && await ev(`document.querySelector('.rm-own-main').getAttribute('aria-checked') === 'true' && document.querySelector('.rm-own-empty').hidden`) && (await text('.rm-own-field .rm-count')) === '1');
+    check('状態の文が「スタジオ・みどり」', (await statusText()) === 'スタジオ・みどり', await statusText());
+    check('プリセットの札は選ばれていない・複製のボタンは出ない', await ev(`![...document.querySelectorAll('.rm-anims button')].some((b) => b.getAttribute('aria-checked') === 'true') && document.querySelector('.rm-dup').hidden`));
+
+    // 3. プリセットを複製して直す
+    await clickText('.rm-anims button', '歩き');
+    await sleep(150);
+    const v2 = await view();
+    check('プリセットの「歩き」を押す → studio が false に戻り animId が walk', v2.studio === false && v2.animId === 'walk', JSON.stringify({ s: v2.studio, a: v2.animId }));
+    check('「この動きを複製して直す」が出る（ボタン 1 つ・文字のボタン）・状態の文は「歩き」', await ev(`(() => { const b = document.querySelector('.rm-dup'); return !b.hidden && b.textContent === 'この動きを複製して直す' && b.classList.contains('btn') && document.querySelectorAll('.rm-anims .rm-dup, .rm-anims [class*=more]').length === 0; })()`) && /歩き/.test(await statusText()) && !/スタジオ/.test(await statusText()), await statusText());
+    await shot('15-duplicate-button');
+    await click('.rm-dup');
+    await sleep(300);
+    ms = await motions();
+    const v3 = await view();
+    check('複製 → 「歩き（コピー）」が足される（baseId = walk）・studio・animId がその id', ms.length === 2 && ms[1].name === '歩き（コピー）' && ms[1].baseId === 'walk' && v3.studio === true && v3.animId === ms[1].id, JSON.stringify(ms.map((m) => m.name)));
+    check('札は 2 つ（みどり・歩き（コピー））・状態の文「スタジオ・歩き（コピー）」・複製のボタンは消える', JSON.stringify(await ownNames()) === JSON.stringify(['みどり', '歩き（コピー）']) && (await statusText()) === 'スタジオ・歩き（コピー）' && await ev(`document.querySelector('.rm-dup').hidden`), await statusText());
+    check('スタジオの間もプリセットの格子は押せる（押すと studio が外れる）', await ev(`!document.querySelector('.rm-anims button:not(:disabled)')?.disabled`) && (await clickText('.rm-anims button', '待機'), (await view()).studio === false && (await view()).animId === 'idle'));
+
+    // 4. `…`
+    await moreOf(0);
+    check('`…` の項目は 直す・名前を変える・複製・書き出す・消す（消すは危険の色）', JSON.stringify(await menuItems()) === JSON.stringify(['直す', '名前を変える', '複製', '書き出す', '消す']) && await ev(`document.querySelector('.ra-menu .ra-mi:last-child').classList.contains('is-danger')`));
+    await shot('15-menu');
+    await clickText('.ra-menu .ra-mi', '直す');
+    await sleep(150);
+    const v4 = await view();
+    check('「直す」→ studio・animId が「みどり」', v4.studio === true && v4.animId === ms[0].id);
+    // 書き出す（名前を変える前に・同じファイルを後で読み込む）
+    await moreOf(0);
+    await ev(`window.__dl = null; true`);
+    await clickText('.ra-menu .ra-mi', '書き出す');
+    const f = await downloaded(8000);
+    let parsed = null; try { parsed = JSON.parse(f.buf.toString('utf8')); } catch { /* 下で落ちる */ }
+    check('書き出す → みどり.ammotion（JSON・format と animation がある）', f.name === 'みどり.ammotion' && parsed && parsed.format === 'assetmaker-motion' && parsed.animation && parsed.animation.name === 'みどり', f.name + ' ' + f.buf.subarray(0, 80).toString('utf8').replace(/\n/g, ' '));
+    let readable = null;
+    try {
+      const mod = await import(new URL('../src/rig/motion-edit.ts', import.meta.url).href);
+      const m = mod.motionFromUnknown(parsed);
+      readable = !!m && m.name === 'みどり' && m.duration === 1.5 && m.loop === false && m.builtin === false;
+    } catch (e) { readable = 'skip:' + e.message; }
+    if (typeof readable === 'string') console.log(`    SKIP  motionFromUnknown で読めるか（Node で .ts を読めない: ${readable}）`);
+    else check('motionFromUnknown で読める（名前・長さ・繰り返し・builtin でない）', readable === true);
+    // 名前を変える
+    await moreOf(0);
+    await clickText('.ra-menu .ra-mi', '名前を変える');
+    await sleep(200);
+    check('入力が札の下に出る・今の名前が入っている', await ev(`document.querySelector('.rm-own-bar .rg-input')?.value === 'みどり'`));
+    await ev(`document.querySelector('.rm-own-bar .rg-input').value = 'あおぞら'; true`);
+    await pressEnter();
+    await sleep(250);
+    check('名前を変える → 「あおぞら」（store・札・手の名前）', JSON.stringify(await ownNames()) === JSON.stringify(['あおぞら', '歩き（コピー）']) && (await motions())[0].name === 'あおぞら' && await rigX(`d.store.undoLabel`) === '名前を変える', String(await rigX(`d.store.undoLabel`)));
+    await moreOf(0);
+    await clickText('.ra-menu .ra-mi', '名前を変える');
+    await sleep(200);
+    await ev(`document.querySelector('.rm-own-bar .rg-input').value = ''; true`);
+    await pressEnter();
+    await sleep(200);
+    check('名前を空にして決めても変わらない（空は不可）', (await motions())[0].name === 'あおぞら' && await ev(`!document.querySelector('.rm-own-bar .rg-input')`));
+    await moreOf(0);
+    await clickText('.ra-menu .ra-mi', '名前を変える');
+    await sleep(200);
+    await press('Escape', 'Escape', 27);
+    await sleep(150);
+    check('Esc で名前を変えるのをやめる', (await motions())[0].name === 'あおぞら' && await ev(`!document.querySelector('.rm-own-bar .rg-input')`));
+    // 複製
+    await moreOf(0);
+    await clickText('.ra-menu .ra-mi', '複製');
+    await sleep(250);
+    ms = await motions();
+    check('複製 → 「あおぞら（コピー）」が足される（3 つ・別の id）', ms.length === 3 && ms[2].name === 'あおぞら（コピー）' && ms[2].id !== ms[0].id && (await ownNames()).length === 3, JSON.stringify(ms.map((m) => m.name)));
+    // 読み込む: 同じファイル（名前を変えたので中身が違う → 新しい id で 1 つ増える）
+    await nextFile('みどり.ammotion', f.buf);
+    await clickText('.rm-own-btns button', '動きを読み込む…');
+    await waitFor(`window.__am.rig.debug.store.motions.length === 4`, 6000, '読み込みで 1 つ増える');
+    ms = await motions();
+    check('読み込む → 1 つ増える（「みどり」）・toast「「みどり」を足しました」', ms.length === 4 && ms[3].name === 'みどり' && await ev(`document.body.innerText.includes('「みどり」を足しました')`), JSON.stringify(ms.map((m) => m.name)));
+    // 同じ id・同じ中身（書き出したまま変えていない「歩き（コピー）」）は足さない
+    await moreOf(1);
+    await ev(`window.__dl = null; true`);
+    await clickText('.ra-menu .ra-mi', '書き出す');
+    const f2 = await downloaded(8000);
+    check('書き出す名前は「歩き（コピー）.ammotion」', f2.name === '歩き（コピー）.ammotion', f2.name);
+    await nextFile(f2.name, f2.buf);
+    await clickText('.rm-own-btns button', '動きを読み込む…');
+    await sleep(500);
+    check('同じ id・同じ中身をもう一度入れても増えない（「すでにあります」）', (await motions()).length === 4 && await ev(`document.body.innerText.includes('同じ動きがすでにあります')`));
+    await nextFile('bad.ammotion', Buffer.from('{ なにか違う'));
+    await clickText('.rm-own-btns button', '動きを読み込む…');
+    await sleep(500);
+    check('壊れたファイル → 増えない・「動きのファイルとして読めませんでした」の 1 行', (await motions()).length === 4 && (await text('.rm-own-field > .rm-own-note')) === '動きのファイルとして読めませんでした', await text('.rm-own-field > .rm-own-note'));
+    check('エラーの 1 行が語の途中で折り返さない', (await midWord('.rm-own-note')).length === 0);
+    await nextFile('wrong.ammotion', Buffer.from(JSON.stringify({ format: 'x', version: 1 })));
+    await clickText('.rm-own-btns button', '動きを読み込む…');
+    await sleep(500);
+    check('形の違う JSON も増えない', (await motions()).length === 4);
+    // 消す（確かめ → 消える・元に戻すで戻る）
+    await moreOf(2);
+    await clickText('.ra-menu .ra-mi', '消す');
+    await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 3000, '確かめが出る');
+    check('消す → 確かめが出る（消す前は 4 つのまま）', (await motions()).length === 4 && (await ev(`document.querySelector('dialog.rig-confirm p').textContent`)).includes('あおぞら（コピー）'));
+    await ev(`document.querySelector('dialog.rig-confirm [data-v="no"]').click(); true`);
+    await sleep(200);
+    check('やめる → 消えない', (await motions()).length === 4);
+    await moreOf(2);
+    await clickText('.ra-menu .ra-mi', '消す');
+    await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 3000, '確かめが出る');
+    await ev(`document.querySelector('dialog.rig-confirm [data-v="yes"]').click(); true`);
+    await sleep(300);
+    ms = await motions();
+    check('確かめて「消す」→ 3 つに減る・札も減る', ms.length === 3 && !ms.some((m) => m.name === 'あおぞら（コピー）') && (await ownNames()).length === 3, JSON.stringify(ms.map((m) => m.name)));
+    await rigX(`d.store.undo()`);
+    await sleep(250);
+    check('元に戻す → 消した動きが戻る', (await motions()).length === 4 && (await ownNames()).length === 4 && (await rigX(`d.store.undoLabel`)) !== '動きを消す');
+
+    // 5. 7 つ以上でその場スクロール
+    const sizeOf = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+    const pre = await sizeOf('.rm-anims button:nth-child(2)');
+    const own1 = await sizeOf('.rm-own-main');
+    check('札の大きさはプリセットの札と同じ（幅・高さ 44）', Math.abs(pre.w - own1.w) <= 1 && pre.h === 44 && own1.h === 44, JSON.stringify({ pre, own1 }));
+    check('札は 1 行に 3 つ（4 つ目は次の行）', await ev(`(() => { const t = [...document.querySelectorAll('.rm-own-card')].map((c) => Math.round(c.getBoundingClientRect().top)); return t[0] === t[1] && t[1] === t[2] && t[3] > t[2]; })()`));
+    check('6 つまではスクロールしない', await ev(`document.querySelector('.rm-own').scrollHeight <= document.querySelector('.rm-own').clientHeight + 1`));
+    await rigX(`(() => { const base = d.store.motions[0]; for (let i = 0; i < 4; i++) d.store.addMotion({ ...base, id: 'user-e2e0000' + i, name: '動き ' + (i + 5) }, 'x'); return 0; })()`);
+    await sleep(300);
+    const sc = await ev(`(() => { const e = document.querySelector('.rm-own'); const first = e.querySelector('.rm-own-card').getBoundingClientRect(); const before = e.scrollTop; e.scrollTop = 9999; return { n: e.querySelectorAll('.rm-own-card').length, ch: e.clientHeight, sh: e.scrollHeight, top: e.scrollTop, ov: getComputedStyle(e).overflowY, pageY: window.scrollY }; })()`);
+    check('8 つ: 一覧は 2 行ぶんの高さ（98 以下）でその場スクロールできる', sc.n === 8 && sc.ch <= 98 && sc.sh > sc.ch && sc.top > 0 && sc.ov === 'auto', JSON.stringify(sc));
+    await shot('15-scroll-8');
+    await ev(`document.querySelector('.rm-own').scrollTop = 0; true`);
+    // 元に戻すで戻る（足した 4 つを 1 つずつ）
+    await rigX(`d.store.undo()`);
+    await sleep(200);
+    check('元に戻す → 札が 7 つ（一覧の中はスクロール位置を保ったまま描き直す）', (await count('.rm-own-card')) === 7);
+    for (let i = 0; i < 3; i++) await rigX(`d.store.undo()`);
+    await sleep(250);
+    check('元に戻す → 4 つに戻る', (await count('.rm-own-card')) === 4 && (await motions()).length === 4);
+
+    // 6. 3 つの幅 × ライト／ダーク（札が多い・入力の組を開く・複製のボタンを出す）
+    await rigX(`(() => { const base = d.store.motions[0]; for (let i = 0; i < 4; i++) d.store.addMotion({ ...base, id: 'user-e2e1000' + i, name: i === 0 ? 'とても長い名前の動きのテスト' : '動き ' + (i + 5) }, 'x'); d.store.setView({ animId: 'walk', studio: false }); return 0; })()`);
+    for (const dark of [false, true]) {
+      for (const w of [375, 827, 1440]) {
+        await setSize(w, 900, dark);
+        await sleep(400);
+        await openStep(3);
+        await sleep(300);
+        if (await ev(`document.querySelector('.rm-newform').hidden`)) await clickText('.rm-own-btns button', '新しい動き…');
+        await sleep(300);
+        await ev(`document.querySelector('.rm-own-field').scrollIntoView({ block: 'start' }); true`);
+        await sleep(200);
+        const r = await ev(`(() => {
+          const p = document.getElementById('rig-panel'); const s = p.closest('.inspector-scroll') || p; const sr = s.getBoundingClientRect(); const doc = document.documentElement;
+          const cards = [...document.querySelectorAll('.rm-own-card')].map((c) => c.getBoundingClientRect());
+          let overlap = 0; for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) { const a = cards[i], b = cards[j]; if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlap++; }
+          const mores = [...document.querySelectorAll('.rm-own-more')].map((e) => { const r = e.getBoundingClientRect(), c = e.closest('.rm-own-card').getBoundingClientRect(); return { w: r.width, h: r.height, inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5 }; });
+          const over = []; for (const e of document.querySelectorAll('.rm-own-field *, .rm-dup')) { if (e.closest('.help-pop')) continue; const b = e.getBoundingClientRect(); if (b.width && b.right > sr.right + 1) over.push(e.className || e.tagName); }
+          const form = document.querySelector('.rm-newform').getBoundingClientRect();
+          const segBtns = [...document.querySelectorAll('.rm-newform .seg button')].map((b) => b.getBoundingClientRect());
+          const segOver = segBtns.some((b) => b.right > form.right + 0.5);
+          const clipped = [...document.querySelectorAll('.rm-own-btns button, .rm-newform button, .rm-dup')].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent);
+          const tall = [...document.querySelectorAll('.rm-own-btns button, .rm-newform .btn, .rm-dup')].filter((b) => b.getBoundingClientRect().height > 40).map((b) => b.textContent);
+          return { n: cards.length, overlap, moreMin: Math.min(...mores.map((m) => Math.min(m.w, m.h))), moreInside: mores.every((m) => m.inside), over: over.slice(0, 4), segOver, clipped, tall, sw: s.scrollWidth <= s.clientWidth, page: doc.scrollWidth <= doc.clientWidth, dup: !document.querySelector('.rm-dup').hidden, own: document.querySelector('.rm-own').scrollWidth <= document.querySelector('.rm-own').clientWidth };
+        })()`);
+        const tag = `${w}px ${dark ? 'ダーク' : 'ライト'}`;
+        check(`${tag}: 札が重ならない・横はみ出し 0・横スクロール 0`, r.n === 8 && r.overlap === 0 && r.over.length === 0 && r.segOver === false && r.sw && r.page && r.own, JSON.stringify(r));
+        check(`${tag}: \`…\` は 32 × 32 以上で札の中・ボタンの文字は切れず 1 行`, r.moreMin >= 32 && r.moreInside && r.clipped.length === 0 && r.tall.length === 0 && r.dup, JSON.stringify(r));
+        const bad = [...await midWord('.rm-own-field .rm-note'), ...await midWord('.rm-newform .label-text'), ...await midWord('.rm-newform .switch-text'), ...await midWord('.rm-newform .seg button'), ...await midWord('.rm-own-field .label-text'), ...await midWord('.rm-own-btns button'), ...await midWord('.rm-dup')];
+        check(`${tag}: 語の途中の折り返し 0`, bad.length === 0, bad.join(','));
+        await shot(`15-own-${dark ? 'dark' : 'light'}-${w}`);
+        // ② の注記
+        await openStep(2);
+        await sleep(300);
+        const note = await ev(`(() => { const n = [...document.querySelectorAll('.ra-note')].find((e) => e.textContent.includes('関節')); if (!n) return null; const s = n.closest('.inspector-scroll') || document.documentElement; return { t: n.textContent, over: n.getBoundingClientRect().right > s.getBoundingClientRect().right + 1, sw: s.scrollWidth <= s.clientWidth }; })()`);
+        const nb = await midWord('.ra-note');
+        check(`${tag}: ② の注記が見えて、はみ出さず、語の途中で折り返さない`, !!note && note.t === '関節（回る中心）の位置を直します。絵は動きません。Shift で先も一緒に。ポーズは ③ のスタジオで' && !note.over && note.sw && nb.length === 0, JSON.stringify(note) + ' ' + nb.join(','));
+        if (w === 375 || w === 1440) await shot(`15-bones-note-${dark ? 'dark' : 'light'}-${w}`);
+      }
+    }
+    await setSize(1280, 800, false);
+    await openStep(3);
+    await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
+  });
+
   await step('11', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));
-  });
   });
   console.log('\n==== 結果 ====');
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);

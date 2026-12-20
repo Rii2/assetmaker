@@ -43,7 +43,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
         <div class="ra-subhead"><span>パーツ</span><span class="ra-count" data-r="parts-count"></span></div>
         <div class="ra-list" data-r="parts" role="listbox" aria-label="パーツの一覧" style="max-height:${LIST_ROWS * ROW_H + 2}px"></div>
       </div>
-      <p class="ra-note">関節をドラッグして直します。Shift で先も一緒に</p>
+      <p class="ra-note">関節（回る中心）の位置を直します。絵は動きません。Shift で先も一緒に。ポーズは ③ のスタジオで</p>
       <div class="ra-joint" data-r="joint" hidden>
         <span class="ra-jname" data-r="jname"></span>
         <label class="ra-jfield">x<input type="number" step="1" inputmode="numeric" data-j="x" aria-label="関節の x" /></label>
