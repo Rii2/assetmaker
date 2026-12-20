@@ -480,6 +480,61 @@ function allFinitePose(p: FramePose): boolean {
     && changedBones(a, { bones: {}, slots: {} }).join() === 'head' && changedBones({ bones: {}, slots: {} }, { bones: { root: { rot: 0, tx: 0, ty: 0.01, sx: 1, sy: 1 } }, slots: {} }).join() === 'root');
 }
 
+// ---- 可動域が 180 度より広い骨（レビューの再現）----
+{
+  const tF = BUILTIN_TEMPLATES.find((x) => x.id === 'front-standard')!;
+  const tS = BUILTIN_TEMPLATES.find((x) => x.view === 'side')!;
+  const cF = { ...buildMannequin(tF), poseMatch: 0 };
+  const cS = { ...buildMannequin(tS), poseMatch: 0 };
+  const limF = limitsFor(tF), limS = limitsFor(tS);
+  const swing = (c: RigCharacter, t: RigTemplate, lim: JointLimits, upper: string, lower: string, start: number, want: number): number => {
+    const p0: FramePose = { bones: { [upper]: { ...REST_BONE, rot: start } }, slots: {} };
+    const J = jointWorld(c, t, p0, 0);
+    const sh = J[upper], el = J[lower];
+    const r = dist(sh, el), a0 = Math.atan2(el.y - sh.y, el.x - sh.x);
+    const a = a0 + ((want - start) * Math.PI) / 180;
+    return bp(dragJoint(c, t, p0, lower, { x: sh.x + Math.cos(a) * r, y: sh.y + Math.sin(a) * r }, { limits: lim, pins: [], match: 0 }), upper).rot;
+  };
+  const near = (a: number, b: number, e = 0.5) => Math.abs(a - b) <= e;
+  const g1 = swing(cF, tF, limF, 'armUpperL', 'armLowerL', 160, -25);
+  check('可動域 > 180: 正面 armUpperL=160 からひじを下へ 185 度回すと -25 付近', near(g1, -25), String(g1));
+  const g2 = swing(cF, tF, limF, 'armUpperL', 'armLowerL', 160, 160 - 20);
+  check('可動域 > 180: 同じく 20 度なら 140（遠回りに飛ばない）', near(g2, 140), String(g2));
+  const sideOk = [-170, -185, -195, -200].map((w) => swing(cS, tS, limS, 'armUpperR', 'armLowerR', 0, w));
+  check('可動域 > 180: 横向き armUpperR を静止から -185〜-200 へ回せる', sideOk.every((g, i) => near(g, [-170, -185, -195, -200][i])), sideOk.join());
+  const sideOk2 = [-170, -200].map((w) => swing(cS, tS, limS, 'armUpperR', 'armLowerR', -150, w));
+  check('可動域 > 180: 横向き -150 から -200 へも回せる', sideOk2.every((g, i) => near(g, [-170, -200][i])), sideOk2.join());
+  const rb = rotateBone({ bones: { armUpperR: { ...REST_BONE, rot: -150 } }, slots: {} }, 'armUpperR', -50, limS);
+  check('可動域 > 180: rotateBone は足す角度を可動域の中で選ぶ（-150 + -50 = -200）', near(bp(rb, 'armUpperR').rot, -200));
+  const rb2 = rotateBone({ bones: { armUpperL: { ...REST_BONE, rot: 160 } }, slots: {} }, 'armUpperL', 175, limF);
+  check('可動域 > 180: rotateBone は +175 を -185 として -25 に収める', near(bp(rb2, 'armUpperL').rot, -25), String(bp(rb2, 'armUpperL').rot));
+  const rb3 = rotateBone({ bones: {} , slots: {} }, 'head', 90, limitsFor(tF));
+  check('可動域 > 180: 狭い骨は今までどおり止まる（head +90 → 上限 35）', near(bp(rb3, 'head').rot, 35), String(bp(rb3, 'head').rot));
+  // IK
+  const J0 = jointWorld(cF, tF, { bones: {}, slots: {} }, 0);
+  const A = J0.armUpperL, Cc = J0.handL;
+  const R = dist(A, Cc) * 0.95, a0 = Math.atan2(Cc.y - A.y, Cc.x - A.x);
+  const reach = (deg: number) => {
+    const a = a0 + (deg * Math.PI) / 180;
+    const tg = { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R };
+    const out = dragJoint(cF, tF, { bones: {}, slots: {} }, 'handL', tg, { limits: limF, pins: [], match: 0 });
+    return { out, miss: dist(jointWorld(cF, tF, out, 0).handL, tg) };
+  };
+  const r1 = [120, 160, 175, 185].map(reach);
+  check('IK: 正面で handL を頭の上へ回して届く（120・160・175・185 度で 0.5px 以内）', r1.every((r) => r.miss < 0.5), r1.map((r) => r.miss.toFixed(2)).join());
+  const r200 = reach(200);
+  check('IK: 200 度は届かない所（総当たりの最小 24.1px）でも可動域の中の最良に止まる', r200.miss < 25 && bp(r200.out, 'armUpperL').rot <= limF.armUpperL[1] + 1e-9, r200.miss.toFixed(2));
+  const p60: FramePose = { bones: { armLowerL: { ...REST_BONE, rot: 60 } }, slots: {} };
+  const J60 = jointWorld(cF, tF, p60, 0);
+  const sh = J60.armUpperL, h = J60.handL;
+  const L1 = dist(sh, J60.armLowerL), L2 = dist(J60.armLowerL, h);
+  const d = Math.abs(L1 - L2) + 0.35 * (L1 + L2 - Math.abs(L1 - L2));
+  const dir = { x: (h.x - sh.x) / dist(sh, h), y: (h.y - sh.y) / dist(sh, h) };
+  const tgt = { x: sh.x + dir.x * d, y: sh.y + dir.y * d };
+  const o60 = dragJoint(cF, tF, p60, 'handL', tgt, { limits: limF, pins: [], match: 0 });
+  check('IK: armLowerL=60 から手を肩へ寄せると可動域の中の解（-134 付近）', near(bp(o60, 'armLowerL').rot, -134.1, 1) && dist(jointWorld(cF, tF, o60, 0).handL, tgt) < 0.5, `${bp(o60, 'armLowerL').rot}`);
+}
+
 void applyMat;
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
 if (failures) process.exit(1);

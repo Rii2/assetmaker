@@ -18,8 +18,8 @@ import type { PartKind } from '../src/parts/types.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
-import { newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
-import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
+import { AMMOTION_MAX_BYTES, motionFromJson, motionToJson, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
+import { MOTIONS_JSON_MAX, fitMotionsJson, packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { unzip } from '../src/util/unzip.ts';
 import { zipStore } from '../src/util/zip.ts';
 import { usedBones } from '../src/rig/family.ts';
@@ -1017,6 +1017,36 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   check('.amchar: 同じ id は 1 つだけ', dupIds.motions.length === 1);
   const many = await unpackCharacter(withMotions(enc.encode(JSON.stringify(Array.from({ length: 250 }, (_, i) => ({ ...m1, id: `user-${String(i).padStart(8, '0')}` }))))), png);
   check('.amchar: 200 件まで', many.motions.length === 200);
+
+  // motions.json が大きすぎる・壊れている（§5）: motions を空にしてキャラクターは開く
+  const huge = await unpackCharacter(withMotions(enc.encode(JSON.stringify([m1]) + ' '.repeat(MOTIONS_JSON_MAX + 10))), png);
+  check('.amchar: motions.json が上限を超えても開ける（motions は空・キャラクターは無事）', huge.motions.length === 0 && huge.character.name === c.name && huge.character.slots !== undefined);
+  const justUnder = await unpackCharacter(withMotions(enc.encode(JSON.stringify([m1]) + ' '.repeat(1000))), png);
+  check('.amchar: 上限の内側ならそのまま読む', justUnder.motions.length === 1);
+  const truncated = (() => { const b = withMotions(enc.encode(JSON.stringify([m1]))); return b; })();
+  check('.amchar: 普通に開ける（回帰）', (await unpackCharacter(truncated, png)).motions.length === 1);
+  // 書く側
+  const bigM = (i: number) => ({ ...newMotion('front', { name: `大${i}`, duration: 20, loop: false, id: `user-0000000${i}` }), tracks: ['hip', 'chest', 'neck', 'head', 'armUpperL', 'armLowerL', 'handL', 'armUpperR', 'armLowerR', 'handR', 'legUpperL', 'legLowerL', 'legUpperR', 'legLowerR', 'footL', 'footR'].flatMap((b) => (['rot', 'tx', 'ty'] as const).map((prop) => ({ bone: b, prop, keys: Array.from({ length: 400 }, (_, k) => ({ t: k / 20, v: Math.sin(k + i) * 12.3456789 })) }))) });
+  const smalls = [m1, m2];
+  const set = [bigM(1), bigM(2), bigM(3), bigM(4), bigM(5), ...smalls];
+  const fit = fitMotionsJson(set);
+  check('motions.json を書く側にも上限: 入るだけ入れ・入らなかった数を返す・後ろの小さい物は入る', fit.bytes !== null && fit.bytes.length <= MOTIONS_JSON_MAX && fit.dropped >= 1 && fit.kept + fit.dropped === set.length && JSON.parse(new TextDecoder().decode(fit.bytes)).some((m: { id: string }) => m.id === m1.id), `${fit.kept}/${fit.dropped}/${fit.bytes?.length}`);
+  let dropped = -1;
+  const packed = await packCharacter(c, T, png, set, (n) => { dropped = n; });
+  const back = await unpackCharacter(packed, png);
+  check('packCharacter: 上限を超える時は入るだけ書き、onDropped に数を渡す・開き直せる', dropped === fit.dropped && back.motions.length === fit.kept && back.character.name === c.name, `${dropped} ${back.motions.length}`);
+  let called = false;
+  await packCharacter(c, T, png, [m1], () => { called = true; });
+  check('packCharacter: 収まる時は onDropped を呼ばない', !called);
+
+  // .ammotion の読み込みは 1MB まで
+  check('.ammotion: 上限は 1MB', AMMOTION_MAX_BYTES === 1024 * 1024);
+  const am = motionToJson(m1);
+  check('.ammotion: 1MB 以内なら読める', motionFromJson(am).name === '動き一');
+  const tooBig = (() => { try { motionFromJson(am, AMMOTION_MAX_BYTES + 1); return 'ok'; } catch (e) { return e instanceof RigError ? e.code : 'other'; } })();
+  const tooBigText = (() => { try { motionFromJson(am + ' '.repeat(AMMOTION_MAX_BYTES)); return 'ok'; } catch (e) { return e instanceof RigError ? e.code : 'other'; } })();
+  const notJsonAm = (() => { try { motionFromJson('{{'); return 'ok'; } catch (e) { return e instanceof RigError ? e.code : 'other'; } })();
+  check('.ammotion: 1MB を超えたら bad_file（文字列でもバイト数の指定でも）・JSON でなくても bad_file', tooBig === 'bad_file' && tooBigText === 'bad_file' && notJsonAm === 'bad_file', `${tooBig} ${tooBigText} ${notJsonAm}`);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
