@@ -42,10 +42,10 @@ function sameJson(a: unknown, b: unknown): boolean {
   return ka.every((k) => Object.hasOwn(b, k) && sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
-/** id と名前を除いた中身（開き直しで増えた複製を見分ける）。 */
-function withoutIdName(a: RigAnimation): unknown {
-  const { id: _id, name: _name, ...rest } = a;
-  void _id; void _name;
+/** id だけ除いた中身（名前は含む。開き直しで増えた複製を見分ける）。 */
+function withoutId(a: RigAnimation): unknown {
+  const { id: _id, ...rest } = a;
+  void _id;
   return rest;
 }
 
@@ -370,8 +370,8 @@ export function createRigStore(opt: {
         if (next.length >= RIG_MAX_MOTIONS) break;
         const same = next.find((x) => x.id === m.id);
         if (same && sameJson(same, m)) continue;
-        // 同じ id で中身が違う: 前回新しい id で取り込んだ物（id と名前以外が同じ）が既にあれば足さない
-        if (same && next.some((x) => sameJson(withoutIdName(x), withoutIdName(m)))) continue;
+        // 同じ id で中身が違う: 前回新しい id で取り込んだ物（id 以外が同じ）が既にあれば足さない
+        if (same && next.some((x) => sameJson(withoutId(x), withoutId(m)))) continue;
         let id = m.id;
         if (same || !id.startsWith('user-')) {
           do { id = newMotionId(); } while (next.some((x) => x.id === id) || list.some((x) => x.id === id));

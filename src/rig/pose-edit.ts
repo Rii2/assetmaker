@@ -43,7 +43,7 @@ export const jointWorld: JointWorldFn = (c, t, pose, match) => {
  * cur に delta を足した rot。足す角度は delta・delta±360（±720 まで）のうち、結果が可動域に入る物で |delta| が一番小さい物。
  * どれも入らなければ、可動域に一番近い物を選んでから止める（inRange = false）。可動域が無ければそのまま足す。
  */
-function addRot(limits: JointLimits | null, bone: string, cur: number, delta: number): { rot: number; inRange: boolean } {
+function addRot(limits: JointLimits | null, bone: string, cur: number, delta: number, prevRot?: number): { rot: number; inRange: boolean } {
   const l = limits?.[bone];
   if (!l) return { rot: cur + delta, inRange: true };
   const [lo, hi] = l;
@@ -58,6 +58,10 @@ function addRot(limits: JointLimits | null, bone: string, cur: number, delta: nu
     } else if (!inside && (dist < bestDist - 1e-9 || (Math.abs(dist - bestDist) <= 1e-9 && Math.abs(c) < bestC))) {
       bestDist = dist; best = r; bestC = Math.abs(c);
     }
+  }
+  if (!inside && prevRot !== undefined && Number.isFinite(prevRot)) {
+    // 動かせない範囲を指した: ドラッグの直前の rot に近い方の端で止める（反対の端へ飛ばない）
+    return { rot: Math.abs(lo - prevRot) <= Math.abs(hi - prevRot) ? lo : hi, inRange: false };
   }
   return { rot: Math.min(hi, Math.max(lo, best)), inRange: inside };
 }
@@ -116,7 +120,8 @@ export const changedBones: ChangedBonesFn = (a, b) => {
 
 // ---- ドラッグ ---------------------------------------------------------------------------------
 
-interface Ctx { c: RigCharacter; t: RigTemplate; match: number | undefined; limits: JointLimits | null }
+interface Ctx { c: RigCharacter; t: RigTemplate; match: number | undefined; limits: JointLimits | null; prev?: FramePose }
+const prevRotOf = (ctx: Ctx, bone: string): number | undefined => (ctx.prev ? boneOf(ctx.prev, bone).rot : undefined);
 interface Solved { D: Record<string, Mat>; J: Record<string, Vec2> }
 
 function evaluate(ctx: Ctx, pose: FramePose): Solved {
@@ -142,7 +147,7 @@ function localDelta(D: Record<string, Mat>, parent: string | null, pivot: Vec2, 
 }
 
 function turn(ctx: Ctx, pose: FramePose, bone: string, delta: number): FramePose {
-  return withBone(pose, bone, { rot: addRot(ctx.limits, bone, boneOf(pose, bone).rot, delta).rot });
+  return withBone(pose, bone, { rot: addRot(ctx.limits, bone, boneOf(pose, bone).rot, delta, prevRotOf(ctx, bone)).rot });
 }
 
 /** CCD: 先 → 付け根の順に、先を target へ向ける。 */
@@ -178,7 +183,9 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
   const cands: Cand[] = [];
   const finish = (p: FramePose, inRange: boolean): void => {
     const e = dist(evaluate(ctx, p).J[tip], target);
-    cands.push({ pose: p, valid: inRange, dRot: Math.abs(boneOf(p, lower).rot - curL), err: e });
+    cands.push({ pose: p, valid: inRange, dRot: ctx.prev
+      ? Math.abs(boneOf(p, lower).rot - boneOf(ctx.prev, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(ctx.prev, upper).rot)
+      : Math.abs(boneOf(p, lower).rot - curL), err: e });
   };
   if (L1 > 1e-6 && L2 > 1e-6) {
     const vx = target.x - A.x; const vy = target.y - A.y;
@@ -197,7 +204,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
       const Bs = { x: A.x + (ux * ca - uy * sa) * L1, y: A.y + (ux * sa + uy * ca) * L1 };
       let p = turn(ctx, pose, upper, localDelta(D, parentOf(upper), A, B, Bs));
       const s2 = evaluate(ctx, p);
-      const next = addRot(ctx.limits, lower, boneOf(p, lower).rot, localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach));
+      const next = addRot(ctx.limits, lower, boneOf(p, lower).rot, localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach), prevRotOf(ctx, lower));
       p = withBone(p, lower, { rot: next.rot });
       finish(refine(ctx, p, chain, tip, target), next.inRange);
     }
@@ -254,7 +261,7 @@ function allFinite(pose: FramePose): boolean {
 export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
   const kind = grabKind(bone);
   if (kind === 'none' || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return pose;
-  const ctx: Ctx = { c, t, match: opt.match, limits: opt.limits };
+  const ctx: Ctx = { c, t, match: opt.match, limits: opt.limits, ...(opt.prev ? { prev: opt.prev } : {}) };
   const ev0 = evaluate(ctx, pose);
   const orig = ev0.J;
   let out = pose;
