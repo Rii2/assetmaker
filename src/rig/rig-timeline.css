@@ -1,0 +1,92 @@
+/* スタジオのタイムライン（src/rig/ui-timeline.ts）。クラスは tl- で始める。色・角丸・影は style.css の変数だけ。 */
+.rg-timeline-host { flex: none; min-width: 0; background: var(--surface); border-top: 1px solid var(--border); }
+.tl { position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-width: 0; max-height: 240px; color: var(--text); font-size: 12px; outline: none; --tl-lab: 112px; }
+.tl:focus-visible { box-shadow: inset var(--ring); }
+.tl [hidden] { display: none !important; }
+
+/* 上の行（32 px） */
+.tl-top { flex: none; box-sizing: border-box; height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--border); min-width: 0; }
+.tl-name { flex: 1 1 80px; min-width: 80px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-ctls { flex: none; display: flex; align-items: center; gap: 6px; }
+.tl-ctl {
+  flex: none; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: var(--tl-w, auto); height: 24px; padding: 0 8px; margin: 0;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+  font: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; word-break: keep-all; cursor: pointer;
+  transition: background-color .15s, color .15s, border-color .15s;
+}
+.tl-ctl:hover:not(:disabled) { background: var(--surface-2); }
+.tl-ctl:focus-visible, .tl-num:focus-visible, .tl-exp:focus-visible, .tl-easebtn:focus-visible, .tl-key:focus-visible { outline: none; box-shadow: var(--ring); }
+.tl-ctl:disabled { opacity: .45; cursor: not-allowed; }
+.tl-tog.on { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.tl-more { width: 32px; padding: 0; font-size: 15px; }
+.tl-done { width: auto; min-width: 64px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.tl-done:hover:not(:disabled) { background: var(--accent-hover); }
+.tl-dur { cursor: text; gap: 4px; padding: 0 6px; }
+.tl-num {
+  width: 48px; height: 20px; padding: 0 2px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; color: var(--text);
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; appearance: textfield; -moz-appearance: textfield;
+}
+.tl-num::-webkit-outer-spin-button, .tl-num::-webkit-inner-spin-button { appearance: none; margin: 0; }
+
+/* 畳んだ物の小窓（上へ開く） */
+.tl-pop {
+  position: absolute; right: 8px; bottom: calc(100% + 4px); z-index: 20; box-sizing: border-box; width: 168px; max-height: 70vh; overflow: auto;
+  display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.tl-pop .tl-ctl { width: 100%; height: 28px; justify-content: flex-start; padding: 0 10px; }
+.tl-pop .tl-dur { justify-content: flex-start; }
+.tl-pop .tl-num { width: 40px; text-align: left; }
+.tl-pop .tl-dur::before { content: "長さ"; margin-right: 2px; }
+
+/* 行の入れ物（ここだけスクロール・目盛りは上に貼り付く） */
+.tl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; max-height: 208px; scrollbar-width: thin; }
+.tl-inner { position: relative; min-width: 0; }
+.tl-ruler { position: sticky; top: 0; z-index: 3; display: flex; height: 16px; background: var(--surface); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.tl-lab { flex: none; box-sizing: border-box; width: var(--tl-lab); display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 6px; border-right: 1px solid var(--border); }
+.tl-lab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: keep-all; line-height: 1.2; }
+.tl-ruler-lab { justify-content: flex-end; padding-right: 4px; }
+.tl-track { position: relative; flex: 1 1 auto; min-width: 0; }
+.tl-ruler-track { cursor: ew-resize; touch-action: none; user-select: none; }
+.tl-tick { position: absolute; bottom: 0; width: 1px; height: 5px; margin-left: -.5px; background: var(--border-strong); pointer-events: none; }
+.tl-tick.major { height: 9px; background: var(--muted); }
+.tl-tick-n { position: absolute; top: 0; margin-left: 3px; font-size: 10px; line-height: 12px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; }
+.tl-easebtn {
+  box-sizing: border-box; height: 16px; padding: 0 6px; margin: 0; border: 0; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text);
+  font: inherit; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; position: relative;
+}
+.tl-easebtn::before { content: ""; position: absolute; inset: -4px -2px; }
+
+/* 行（24 px） */
+.tl-row { display: flex; box-sizing: border-box; height: 24px; border-bottom: 1px solid var(--border); }
+.tl-row.tl-group .tl-lab-text { font-weight: 600; }
+.tl-row.tl-bone .tl-lab-text { color: var(--text-2); }
+.tl-row .tl-lab { background: var(--surface); }
+.tl-row.tl-all .tl-lab-text { font-weight: 600; }
+.tl-exp {
+  flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; margin: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; position: relative;
+}
+.tl-exp::before { content: ""; position: absolute; inset: -2px; }
+.tl-exp:hover { background: var(--surface-2); color: var(--text); }
+.tl-exp svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .12s; }
+.tl-exp.open svg { transform: rotate(90deg); }
+.tl.is-compact .tl-lab-text { font-size: 12px; }
+
+/* キーの印（◆） */
+.tl-key { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: none; }
+.tl-key::before { content: ""; position: absolute; inset: -4px; }
+.tl-key i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; box-sizing: border-box; transform: rotate(45deg); background: var(--surface); border: 1.5px solid var(--text-2); border-radius: 2px; transition: background-color .1s, border-color .1s; }
+.tl-key:hover i { border-color: var(--accent); }
+.tl-key.on i { background: var(--accent); border-color: var(--accent); }
+.tl-key[data-ease="step"] i { border-radius: 0; }
+.tl-key[data-ease="mixed"] i { border-style: dashed; }
+.tl.is-dragging, .tl.is-dragging * { cursor: grabbing; user-select: none; }
+.tl.is-dragging .tl-key.on { z-index: 2; opacity: .85; }
+
+/* 再生位置の縦線（目盛りの上まで通す） */
+.tl-ph { position: absolute; top: 0; bottom: 0; left: var(--tl-lab); right: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.tl-ph-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
+.tl-ph-line::before { content: ""; position: absolute; left: -4px; top: 0; border: 5px solid transparent; border-top-color: var(--accent); border-bottom: 0; }
+
+/* 狭い幅（375 px）: 全部の 1 行だけ・上の行は名前と終わると … */
+.tl.is-compact { --tl-lab: 84px; }
