@@ -3,7 +3,7 @@
 import './rig-motion.css';
 import './rig-setup.css';
 import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
-import { duplicateMotion, motionFromUnknown, motionToJson, newMotion, simplifyMotion } from './motion-edit.ts';
+import { duplicateMotion, motionFromJson, motionToJson, newMotion, simplifyMotion } from './motion-edit.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
 import type { AutoMotion, RigAnimation, RigCharacter, RigView } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
@@ -12,7 +12,7 @@ import { closeMenu, showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
-  importedCountText, isSameLook, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
+  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 
@@ -21,7 +21,6 @@ const PSD_HELP = '同じ素体で描いた別の PSD から、同じ名前のパ
 /** 名前を変えている札（入力欄を出す）。 */
 interface Renaming { kind: 'skin' | 'var' | 'motion'; id: string; slot?: string }
 /** 読み込む .ammotion の大きさの上限。 */
-const MOTION_FILE_MAX = 8 * 1024 * 1024;
 
 export function mountMotion(ctx: RigSectionCtx): RigSection {
   const store = ctx.store;
@@ -266,13 +265,13 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const file = await ctx.pickFile('.ammotion,.json');
     if (!file) return;
     try {
-      if (file.size > MOTION_FILE_MAX) throw new RigError('bad_file', MOTION_READ_ERROR);
-      const m = motionFromUnknown(JSON.parse(await file.text()));
+      if (motionFileTooBig(file.size)) throw new RigError('bad_file', MOTION_READ_ERROR); // 読まずに断る（上限 1MB）
+      const m = motionFromJson(await file.text(), file.size);
       if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
       const n = store.importMotions([m], '動きを読み込む');
       if (n === 1) ctx.toast(addedMotionText(m.name));
       else if (n > 1) ctx.toast(importedCountText(n));
-      else ctx.toast('同じ動きがすでにあります');
+      else ctx.toast(duplicateMotionText(m.name));
     } catch {
       say(MOTION_READ_ERROR);
       ctx.toast(MOTION_READ_ERROR, 'error');

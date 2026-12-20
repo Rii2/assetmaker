@@ -1,6 +1,7 @@
 // ③ 動きと着せ替えの純粋な部分（DOM・CSS を読まない。Node で試験する）。
 import { slotLabel, slotsBackToFront } from './family.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
+import { AMMOTION_MAX_BYTES } from './motion-edit.ts';
 import { RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
 import type { AutoMotion, RigAnimation, RigCharacter, RigTemplate, RigView, Skin } from './types.ts';
 
@@ -106,7 +107,10 @@ export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プ�
 export const canAddMotion = (total: number): boolean => total < RIG_MAX_MOTIONS;
 export const MOTION_LIMIT_TEXT = `自分の動きは ${RIG_MAX_MOTIONS} 個までです`;
 export const MOTION_READ_ERROR = '動きのファイルとして読めませんでした';
+/** .ammotion として読まずに断る大きさか（AMMOTION_MAX_BYTES = 1MB を超える）。 */
+export const motionFileTooBig = (size: number): boolean => size > AMMOTION_MAX_BYTES;
 export const addedMotionText = (name: string): string => `「${name}」を足しました`;
+export const duplicateMotionText = (name: string): string => `同じ動きがもうあります（「${name}」）`;
 export const importedCountText = (n: number): string => `${n} 個の動きを足しました`;
 
 /** 新しい動きの長さの選択肢（秒）。 */
