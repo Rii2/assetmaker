@@ -256,9 +256,10 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     try {
       call = ctx.request<'files'>({ type: 'export', job, character: c, template: store.template, animations: ctx.animations() },
         (d, t, label) => show(label || '書き出しています', t > 0 ? d / t : undefined));
-      const { files } = await call.promise;
+      const { files, notes } = await call.promise;
       for (const f of files) ctx.save(new Blob([f.data as BlobPart], { type: mimeOf(f.name) }), f.name);
       if (files.length) ctx.toast(savedText(files[0].name));
+      for (const n of notes ?? []) ctx.toast(n, 'error'); // 入らなかった動きの数など（注意の色）
     } catch (e) {
       ctx.showError(e);
     } finally {

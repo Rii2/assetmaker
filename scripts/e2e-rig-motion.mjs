@@ -793,7 +793,7 @@ async function main() {
     await nextFile(f2.name, f2.buf);
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('同じ id・同じ中身をもう一度入れても増えない（「すでにあります」）', (await motions()).length === 4 && await ev(`document.body.innerText.includes('同じ動きがすでにあります')`));
+    check('同じ id・同じ中身をもう一度入れても増えない（「すでにあります」）', (await motions()).length === 4 && await ev(`document.body.innerText.includes('同じ動きがもうあります（「歩き（コピー）」）')`));
     await nextFile('bad.ammotion', Buffer.from('{ なにか違う'));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);

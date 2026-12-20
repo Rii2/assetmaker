@@ -11,11 +11,11 @@ import {
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionStatus,
+  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus,
   nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
-import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
+import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion } from '../src/rig/motion-edit.ts';
 import { RIG_MAX_MOTIONS, RIG_NAME_MAX } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -233,6 +233,15 @@ check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存し
   check('見積もりの目印: トラック・キーの値が変わると変わる', sig1 !== ownMotionSig([keyed]) && ownMotionSig([keyed]) !== ownMotionSig([moved]));
   check('見積もりの目印: 同じ中身なら同じ（参照が違っても）', ownMotionSig([keyed]) === ownMotionSig([{ ...keyed }]));
   check('見積もりの目印: プリセットだけなら空（今までの動きを変えない）', ownMotionSig([{ ...a, builtin: true }]) === '');
+}
+
+check('重複の toast は名前つき', duplicateMotionText('歩き') === '同じ動きがもうあります（「歩き」）');
+console.log('--- .ammotion の大きさの上限（1MB） ---');
+{
+  check('1MB ちょうどは読む・1 バイト超えは読まずに断る', !motionFileTooBig(AMMOTION_MAX_BYTES) && motionFileTooBig(AMMOTION_MAX_BYTES + 1) && AMMOTION_MAX_BYTES === 1024 * 1024);
+  let code = '';
+  try { motionFromJson('{}', AMMOTION_MAX_BYTES + 1); } catch (e) { code = (e as { code?: string }).code ?? 'other'; }
+  check('motionFromJson は size が上限超えなら bad_file', code === 'bad_file', code);
 }
 
 console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件 PASS・${failures} 件 FAIL`);

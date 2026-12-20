@@ -437,6 +437,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     cleanRef = c;
     sync();
     host.toast(`${name} を保存しました`);
+    for (const n of r.notes ?? []) host.toast(n, 'error'); // 入らなかった動きの数（注意の色）
   }
   async function closeCharacter(): Promise<void> {
     if (!store.character || anyBusy()) return;

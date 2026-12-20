@@ -102,7 +102,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
   };
 
   async function exportFiles(job: RigExportJob, req: Extract<RigRequest, { type: 'export' }>, sig: AbortSignal,
-    progress: (d: number, t: number, l: string) => void): Promise<RigExportFile[]> {
+    progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void): Promise<RigExportFile[]> {
     const { character: c, template: t } = req;
     const base = safe(c.name);
     if (RUN_KINDS.includes(job.kind)) {
@@ -110,7 +110,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       return files.length >= 2 ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
-    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false)) }];
+    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped) }];
     if (job.kind === 'psd') return [{ name: `${base}.psd`, data: buildRigPsd(c, t) }];
     if (job.kind === 'template-psd') {
       return [{ name: `${safe(t.name)}-素体.psd`, data: buildRigPsd(c, t, { guide: guideImage(t), empty: true }) }];
@@ -182,9 +182,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         return send({ id, type: 'measure', measure });
       }
       case 'export': {
-        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress);
+        let dropped = 0;
+        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n) => { dropped = n; });
         guard();
-        return send({ id, type: 'files', files });
+        return send(dropped > 0
+          ? { id, type: 'files', files, notes: [`自分の動きのうち ${dropped} 個は大きすぎて入りませんでした`] }
+          : { id, type: 'files', files });
       }
       case 'decode-png': {
         progress(0, 1, 'PNG を読んでいます');

@@ -450,7 +450,7 @@ export type RigReply =
   | { id: number; type: 'source'; source: RigSource }
   | { id: number; type: 'character'; character: RigCharacter; notes: string[] }
   | { id: number; type: 'measure'; measure: RigExportMeasure }
-  | { id: number; type: 'files'; files: RigExportFile[] }
+  | { id: number; type: 'files'; files: RigExportFile[]; notes?: string[] }
   | { id: number; type: 'image'; image: RGBAImage }
   /** motions = .amchar に入っていた自分の動き（無ければ空）。枠が store.importMotions で一覧へ足す。 */
   | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }
