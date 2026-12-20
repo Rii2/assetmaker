@@ -109,3 +109,6 @@
 @media (max-width: 760px) {
   .app[data-ws="rig"] .workspace { height: min(56vh, 420px); min-height: 0; }
 }
+
+/* スタジオのタイムラインの置き場（再生の帯のすぐ上・スタジオの間だけ見える） */
+.rg-timeline-host { flex: 0 0 auto; min-width: 0; }

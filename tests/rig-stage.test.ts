@@ -9,7 +9,11 @@ import { usedBones } from '../src/rig/family.ts';
 import {
   advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
+  handlePoint, HANDLE_LEN, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
 } from '../src/rig/stage-model.ts';
+import { limitsFor } from '../src/rig/limits.ts';
+import { KEY_SNAP } from '../src/rig/pose-types.ts';
+import { boneOrder } from '../src/rig/family.ts';
 import type { Clock, ViewXform } from '../src/rig/stage-model.ts';
 import type { DrawItem, Vec2 } from '../src/rig/types.ts';
 
@@ -210,6 +214,80 @@ for (const t of BUILTIN_TEMPLATES) {
   const withKids = setJoint(c, 'armLowerL', { x: a.x + 10, y: a.y + 5 }, { withChildren: true });
   const alone = setJoint(c, 'armLowerL', { x: a.x + 10, y: a.y + 5 });
   check('Shift: 先の関節（手）も一緒に動く', withKids.joints.handL.x === c.joints.handL.x + 10 && alone.joints.handL.x === c.joints.handL.x);
+}
+
+// ---- スタジオ: 時刻の吸着 ----
+{
+  check('snapTime: 1/24 秒の格子に吸着（0.51 → 12/24）', near(snapTime(0.51, 1), 12 / 24) && near(snapTime(0.49, 1), 12 / 24));
+  check('snapTime: 0 未満は 0・長さを超えたら長さ', snapTime(-3, 1) === 0 && snapTime(9, 1) === 1);
+  check('snapTime: 長さが格子に合わなくても長さを超えない（0.3 秒）', snapTime(0.3, 0.3) <= 0.3 && snapTime(0.29, 0.3) <= 0.3);
+  check('snapTime: 吸着した時刻は 1/24 の整数倍', near(snapTime(0.7, 2) / KEY_SNAP, Math.round(snapTime(0.7, 2) / KEY_SNAP)));
+  check('snapTime: 有限でない入力は 0', snapTime(Number.NaN, 1) === 0 && snapTime(Number.POSITIVE_INFINITY, 1) === 0);
+}
+
+// ---- スタジオ: 回す取っ手の位置と角度 ----
+{
+  const h = handlePoint({ x: 100, y: 100 }, { x: 100, y: 200 });
+  check('handlePoint: 子の関節の向きへ 36 px 先', near(h.x, 100) && near(h.y, 100 + HANDLE_LEN) && HANDLE_LEN === 36);
+  const h2 = handlePoint({ x: 0, y: 0 }, { x: 30, y: 40 });
+  check('handlePoint: 斜めでも関節から 36 px（向きは目印の向き）', near(Math.hypot(h2.x, h2.y), 36) && near(h2.x / h2.y, 30 / 40));
+  const h3 = handlePoint({ x: 5, y: 5 }, { x: 5, y: 5 });
+  check('handlePoint: 向きが決まらないときは真上', near(h3.x, 5) && near(h3.y, 5 - 36));
+  check('handlePoint: 目印が無いときも真上', near(handlePoint({ x: 0, y: 0 }, null).y, -36));
+  const piv = { x: 50, y: 50 };
+  check('rotationDelta: 右 → 下 = +90 度（画面で時計回りが正）', near(rotationDelta(piv, { x: 100, y: 50 }, { x: 50, y: 100 }), 90));
+  check('rotationDelta: 右 → 上 = -90 度', near(rotationDelta(piv, { x: 100, y: 50 }, { x: 50, y: 0 }), -90));
+  check('rotationDelta: 半径が違っても角度だけ', near(rotationDelta(piv, { x: 60, y: 50 }, { x: 50, y: 150 }), 90));
+  check('rotationDelta: 真後ろへ回しても -180〜180 に収まる', Math.abs(rotationDelta(piv, { x: 100, y: 50 }, { x: 0, y: 51 })) <= 180);
+  check('rotationDelta: 関節と同じ点なら 0', rotationDelta(piv, piv, { x: 1, y: 1 }) === 0);
+  check('rotStep: ← = -1・→ = +1・Shift で 5 度・ほかは null', rotStep('ArrowLeft', false) === -1 && rotStep('ArrowRight', false) === 1 && rotStep('ArrowRight', true) === 5 && rotStep('ArrowLeft', true) === -5 && rotStep('ArrowUp', false) === null);
+}
+
+// ---- スタジオ: 可動域の端の判定 ----
+{
+  const t = BUILTIN_TEMPLATES[0];
+  const lim = limitsFor(t);
+  const [lo, hi] = lim.armLowerL;
+  const pose = { bones: { armLowerL: { rot: lo, tx: 0, ty: 0, sx: 1, sy: 1 }, armUpperL: { rot: 10, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  const hits = limitHits(pose, lim, ['armLowerL', 'armUpperL']);
+  check('limitHits: 下限ちょうどの骨だけ・端は lo', hits.length === 1 && hits[0].bone === 'armLowerL' && hits[0].edge === 'lo');
+  const near05 = { bones: { armLowerL: { rot: hi - 0.4, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  check('limitHits: 端から 0.5 度以内は当たり（上限 = hi）', limitHits(near05, lim, ['armLowerL'])[0]?.edge === 'hi');
+  const far = { bones: { armLowerL: { rot: hi - 0.6, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  check('limitHits: 0.6 度離れたら当たりではない', limitHits(far, lim, ['armLowerL']).length === 0);
+  check('limitHits: 可動域を外している（null）ときは空', limitHits(pose, null, ['armLowerL']).length === 0);
+  check('limitHits: 可動域の無い骨（root）は当たらない', limitHits({ bones: { root: { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} }, lim, ['root']).length === 0);
+}
+
+// ---- スタジオ: オニオンの前後のキー ----
+{
+  check('onionTimes: 今の時刻の直前と直後', JSON.stringify(onionTimes([0, 0.25, 0.5, 1], 0.4)) === JSON.stringify({ prev: 0.25, next: 0.5 }));
+  check('onionTimes: キーの上にいるときはそのキーを含めず前後を取る', JSON.stringify(onionTimes([0, 0.25, 0.5, 1], 0.5)) === JSON.stringify({ prev: 0.25, next: 1 }));
+  check('onionTimes: 先頭では前が無く・末尾では後ろが無い', onionTimes([0, 1], 0).prev === null && onionTimes([0, 1], 0).next === 1 && onionTimes([0, 1], 1).next === null);
+  check('onionTimes: 並びが前後してもよい・キーが無ければ両方 null', onionTimes([1, 0, 0.5], 0.7).prev === 0.5 && onionTimes([], 0.3).prev === null && onionTimes([], 0.3).next === null);
+}
+
+// ---- スタジオ: [ ] の順・ピン ----
+{
+  const t = BUILTIN_TEMPLATES[0];
+  const c = buildMannequin(t);
+  const all = boneOrder().map((b) => b.id);
+  const used = usedBones(c);
+  const order = studioBoneOrder(all, used);
+  check('studioBoneOrder: 絵のある骨だけ・親子順のまま', order.every((b) => used.has(b)) && order.join() === all.filter((b) => order.includes(b)).join());
+  check('studioBoneOrder: 掴める骨（手首・腰）と回せる骨（上腕・髪）は入り、目・眉・口は入らない', ['handL', 'hip', 'root', 'armUpperL', 'head'].every((b) => !used.has(b) || order.includes(b)) && !order.some((b) => /^(eye|brow)|^mouth$/.test(b)));
+  check('isRotatable: root・目・眉・口は回せない・上腕・手・髪は回せる', !isRotatable('root') && !isRotatable('eyeL') && !isRotatable('browR') && !isRotatable('mouth') && isRotatable('armUpperL') && isRotatable('handL') && isRotatable('hairFront'));
+  const first = order[0];
+  const last = order[order.length - 1];
+  check('stepBone: スタジオの順でも ] は最初から・最後の次は最初・[ は最後から', stepBone(order, null, 1) === first && stepBone(order, last, 1) === first && stepBone(order, null, -1) === last);
+  check('togglePin: 手先・足先だけ付く・もう一度で外れる・元の配列は変えない', (() => {
+    const base = ['footL', 'footR'];
+    const a = togglePin(base, 'handL');
+    const b = togglePin(a, 'footL');
+    return a.join() === 'footL,footR,handL' && b.join() === 'footR,handL' && base.join() === 'footL,footR';
+  })());
+  check('togglePin: 腰・ひざなどは付かない（並びはそのまま）', togglePin(['footL'], 'hip').join() === 'footL' && togglePin(['footL'], 'legLowerL').join() === 'footL');
+  check('PINNABLE は手先・足先の 4 つ', PINNABLE.join() === 'handL,handR,footL,footR');
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
