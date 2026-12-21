@@ -263,6 +263,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
             for (const s of g.solved) await sink.add(await drawCell(g, s));
             const v = await sink.finish();
             for (const n of v.notes) hooks?.onNote?.(n);
+            if (job.kind === 'mp4' && bg === null) hooks?.onNote?.('MP4 は透明を使えないので、背景を白で塗りました');
             files.push({ name: `${stems[gi]}.${job.kind}`, data: v.data });
           } catch (e) {
             sink.close();
