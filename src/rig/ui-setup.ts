@@ -9,6 +9,7 @@ import {
   LOCK_TEXT, builtinTemplates, cardName, notesLine, setupStatus, templateJsonName, templatePsdName, userTemplates,
 } from './ui-setup-model.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
+import { mountKeys } from './ui-keys.ts';
 import './rig-setup.css';
 
 const JOINT_CHOICES: readonly { v: BuildOptions['joints']; label: string }[] = [
@@ -56,6 +57,9 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
     </div>`;
   root.append(el);
   mountHelps(el, 'ras');
+  // 手描きのコマ（中割り）: キャラクターが無くても使える（docs/assetmaker/top3-contract.md §3）
+  const keysPanel = mountKeys(ctx);
+  el.append(keysPanel.el);
 
   const q = <T extends HTMLElement>(sel: string): T => el.querySelector<T>(sel)!;
   const cardsEl = q('[data-r="cards"]');
@@ -258,6 +262,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
   return {
     dispose() {
       alive = false;
+      keysPanel.dispose();
       off();
       for (const id of thumbTimers) clearTimeout(id);
       document.removeEventListener('visibilitychange', onVis);

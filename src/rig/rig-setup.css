@@ -128,3 +128,12 @@
   .ra-lrow .ra-ibtn { grid-row: 1; grid-column: 3; }
   .ra-lrow .ra-sel { grid-row: 2; grid-column: 1 / -1; width: 100%; }
 }
+
+/* 手描きのコマ（中割り・docs/assetmaker/top3-contract.md §3） */
+.ra-keys { margin-top: 8px; }
+.ra-keys .ra-details-body { display: flex; flex-direction: column; gap: 8px; }
+.ra-keys-strip { display: flex; gap: 4px; overflow-x: auto; min-height: 0; }
+.ra-keys-strip canvas { flex: none; border-radius: 4px; background: repeating-conic-gradient(rgba(127, 127, 127, 0.2) 0 25%, transparent 0 50%) 0 0 / 8px 8px; }
+.ra-keys-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.ra-keys-row select { width: auto; }
+.ra-keys-preview { max-width: 100%; align-self: flex-start; border-radius: 6px; background: repeating-conic-gradient(rgba(127, 127, 127, 0.2) 0 25%, transparent 0 50%) 0 0 / 12px 12px; }

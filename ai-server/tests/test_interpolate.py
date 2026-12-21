@@ -9,7 +9,7 @@ from PIL import Image
 from assetmaker_ai.config import Config
 from assetmaker_ai.gpu import GpuProbe
 from assetmaker_ai.interpolate import (build_command, has_alpha, on_background, out_count, recover_alpha,
-                                       rife_status, strip, timesteps)
+                                       rife_status, grid, grid_cols, timesteps)
 from assetmaker_ai.jobs import INTERP_PLAN, JobManager
 
 FAKE = Path(__file__).parent / "fake_rife.py"
@@ -52,9 +52,12 @@ def test_alpha_round_trip():
     assert np.abs(back[opaque][:, :3] - rgba[opaque][:, :3]).max() <= 4
 
 
-def test_strip_layout():
-    s = strip([Image.new("RGB", (3, 2), (i, 0, 0)) for i in range(4)])
+def test_grid_layout():
+    s = grid([Image.new("RGB", (3, 2), (i, 0, 0)) for i in range(4)])
     assert s.size == (12, 2) and s.getpixel((7, 1))[0] == 2
+    assert grid_cols(40, 1000) == 8 and grid_cols(3, 10) == 3 and grid_cols(5, 9000) == 1
+    g = grid([Image.new("RGB", (3, 2), (i, 0, 0)) for i in range(5)], cols=2)
+    assert g.size == (6, 6) and g.getpixel((3, 2))[0] == 3 and g.getpixel((0, 4))[0] == 4 and g.getpixel((4, 5))[3] == 0
 
 
 def _manager(cfg):
@@ -82,7 +85,7 @@ def test_job_makes_strip_in_order(tmp_path, monkeypatch):
         job = m.submit(INTERP_PLAN, "auto", 0, None, {"frames": 3, "between": 1}, (6, 4), extra=frames)
         _wait(m, job)
         assert job.state == "done", job.error
-        assert job.info["frames"] == 5 and job.info["alpha"] is False and job.info["device"] == "gpu"
+        assert job.info["frames"] == 5 and job.info["alpha"] is False and job.info["device"] == "gpu" and job.info["cols"] == 5
         out = Image.open(job.result_path)
         assert out.size == (30, 4)
         reds = [out.getpixel((i * 6, 0))[0] for i in range(5)]

@@ -666,7 +666,8 @@ class JobManager:
                                                f"中割りの出力の大きさが想定と違います（{im.size[0]}×{im.size[1]}。期待 {w}×{h}）")
                             outs.append(im.convert("RGB"))
                     seq.append(interp_mod.recover_alpha(outs[0], outs[1]) if alpha else outs[0].convert("RGBA"))
-            interp_mod.strip(seq).save(job.result_path, format="PNG", compress_level=3)
+            cols = interp_mod.grid_cols(len(seq), w)
+            interp_mod.grid(seq, cols).save(job.result_path, format="PNG", compress_level=3)
         except (OSError, ValueError) as e:
             raise ApiError(500, "engine_failed", "中割りの出力を読めませんでした") from e
         ms = int(round((time.monotonic() - t0) * 1000))
@@ -674,7 +675,7 @@ class JobManager:
             if job.cancel.is_set():
                 return
             job.info = {"engine": interp_mod.RIFE_ENGINE, "device": device, "ms": ms, "frames": len(seq),
-                        "w": w, "h": h, "alpha": alpha, "model": cfg.rife_model}
+                        "w": w, "h": h, "cols": cols, "alpha": alpha, "model": cfg.rife_model}
             job.seconds = round(ms / 1000, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")

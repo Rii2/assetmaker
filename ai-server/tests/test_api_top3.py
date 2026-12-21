@@ -112,5 +112,5 @@ def test_interpolate_strip_result(tmp_path):
         assert j["state"] == "done", j
         res = c.get(f"/api/jobs/{j['job_id']}/result")
         info = json.loads(res.headers["x-assetmaker-info"])
-        assert info["frames"] == 5 and info["w"] == 4 and info["h"] == 4
+        assert info["frames"] == 5 and info["w"] == 4 and info["h"] == 4 and info["cols"] == 5
         assert Image.open(io.BytesIO(res.content)).size == (20, 4)

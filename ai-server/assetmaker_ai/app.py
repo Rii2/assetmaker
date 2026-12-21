@@ -334,7 +334,7 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
 
     @app.post("/api/interpolate", status_code=202)
     def interpolate(frames: list[UploadFile] = File(...), params: str = Form("{}")):
-        # 結果 = 全部のコマ（元のコマを含む）を横に並べた RGBA の PNG。X-Assetmaker-Info の frames・w・h で切る
+        # 結果 = 全部のコマ（元のコマを含む）を格子に並べた RGBA の PNG。X-Assetmaker-Info の frames・w・h・cols で切る
         p = parse_interp_params(params)
         ok, reason = interp_mod.rife_status(cfg)
         if not ok:

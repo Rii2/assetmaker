@@ -6,20 +6,10 @@ import type { PaletteColor, RGB } from './recolor.ts';
 import { hueRecipes } from './recolor.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { h } from './ui-motion-dom.ts';
+import { fromHex, nextColorName, toHex } from './ui-recolor-model.ts';
 
 type PaletteReply = Extract<RigReply, { type: 'palette' }>;
 type CharacterReply = Extract<RigReply, { type: 'character' }>;
-
-export const toHex = (c: RGB): string => `#${c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
-export function fromHex(s: string): RGB | null {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(s.trim());
-  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
-}
-/** 色違いの名前の既定（今あるスキンと重ならない「色違い N」）。 */
-export function nextColorName(names: readonly string[]): string {
-  const used = new Set(names);
-  for (let i = 1; ; i++) if (!used.has(`色違い ${i}`)) return `色違い ${i}`;
-}
 
 export interface RecolorPanel { el: HTMLElement; render(): void; dispose(): void }
 

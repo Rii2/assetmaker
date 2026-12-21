@@ -3,7 +3,7 @@
 - 隣り合う 2 枚のあいだに between 枚を作る。時刻は j / (between + 1)（j = 1..between）。1 回の呼び出しで 1 枚（-0 -1 -s）。
 - RIFE はアルファを見ない。透明な所があるコマは、白地と黒地に重ねた 2 本を作って中割りし、2 本の差からアルファと色を戻す
   （白地 W・黒地 B: α = 1 − (W − B)、色 = B / α）。どちらも同じ動きを推定するので、線の位置はそろう。
-- 結果は全部のコマ（元のコマを含む）を横に並べた 1 枚の PNG（1 コマの幅 × コマ数）。
+- 結果は全部のコマ（元のコマを含む）を格子に並べた 1 枚の PNG（列の数 = 横幅が 8192 に収まる数・情報の cols）。
 引数は白リストの値と設定の値だけから組み立てる（クライアントの文字列はコマンドに入らない）。
 """
 
@@ -92,12 +92,22 @@ def recover_alpha(white: Image.Image, black: Image.Image) -> Image.Image:
     return Image.fromarray(out, mode="RGBA")
 
 
-def strip(frames: list[Image.Image]) -> Image.Image:
-    """横に並べた 1 枚。"""
+GRID_MAX_SIDE = 8192
+
+
+def grid_cols(n: int, w: int) -> int:
+    """格子の列の数（横幅が GRID_MAX_SIDE に収まる範囲で多く・最低 1）。"""
+    return max(1, min(n, GRID_MAX_SIDE // max(1, w)))
+
+
+def grid(frames: list[Image.Image], cols: int | None = None) -> Image.Image:
+    """左上から右へ、行を折り返して並べた 1 枚（コマ k は (k % cols, k // cols)）。"""
     w, h = frames[0].size
-    out = Image.new("RGBA", (w * len(frames), h), (0, 0, 0, 0))
+    cols = cols or grid_cols(len(frames), w)
+    rows = -(-len(frames) // cols)
+    out = Image.new("RGBA", (w * cols, h * rows), (0, 0, 0, 0))
     for i, f in enumerate(frames):
-        out.paste(f.convert("RGBA"), (i * w, 0))
+        out.paste(f.convert("RGBA"), ((i % cols) * w, (i // cols) * h))
     return out
 
 
