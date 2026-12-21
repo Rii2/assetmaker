@@ -96,7 +96,9 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const autoSw = switchEl('自動の動きを入れる', (on) => { ui.autoOn = on; changed(); }, '③ で決めた強さのまま入れます。切ると、呼吸・まばたき・揺れを入れません');
   const layoutSeg = segEl('並べ方', [{ v: 'per-anim', t: 'アニメーションごと' }, { v: 'all-in-one', t: '全部を 1 枚' }], (v) => { ui.sheetLayout = v as 'per-anim' | 'all-in-one'; changed(); });
   const layoutField = fieldEl('並べ方', layoutSeg.el);
-  dBody.append(padRange.el, bgField.el, flipSw.el, autoSw.el, layoutField.el);
+  const namesSeg = segEl('名前の型', [{ v: 'plain', t: '名前_0001' }, { v: 'toonz', t: 'OpenToonz（名前.0001）' }], (v) => { ui.frameNames = v as 'plain' | 'toonz'; changed(); });
+  const namesField = fieldEl('名前の型', namesSeg.el, 'OpenToonz・Tahoma2D は「名前.0001.png」の並びを 1 つの連番として読み込みます');
+  dBody.append(padRange.el, bgField.el, flipSw.el, autoSw.el, layoutField.el, namesField.el);
 
   const measureLine = h('p', 're-measure');
   measureLine.setAttribute('aria-live', 'polite');
@@ -181,6 +183,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     desc.textContent = kindMeta(ui.kind).desc;
     animBody.hidden = !anim;
     layoutField.el.hidden = ui.kind !== 'sheet';
+    namesField.el.hidden = ui.kind !== 'frames';
     skinSeg.set(ui.skinMode);
     fpsSeg.set(String(ui.fps));
     scaleSeg.set(String(ui.scale));
@@ -190,6 +193,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     flipSw.set(ui.flipX);
     autoSw.set(ui.autoOn);
     layoutSeg.set(ui.sheetLayout);
+    namesSeg.set(ui.frameNames);
     renderLists();
     const job = currentJob();
     const reason = exportReason(ui, job, c.skins.length, measure);

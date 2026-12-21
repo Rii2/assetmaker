@@ -251,7 +251,9 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         const g = p.groups[gi], id = g.label;
         if (job.kind === 'frames') {
           let k = 0;
-          for (const s of g.solved) files.push({ name: `${base}/${id}/${id}_${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });
+          // toonz: 名前.0001.png（OpenToonz・Tahoma2D は「名前..png」の 1 つの連番として読む）
+          const sep = job.frameNames === 'toonz' ? '.' : '_';
+          for (const s of g.solved) files.push({ name: `${base}/${id}/${id}${sep}${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });
         } else if (job.kind === 'mp4' || job.kind === 'webm') {
           let sink;
           try {

@@ -14,9 +14,9 @@ export const KEY_MAX_SIDE = 2048;
 /** あいだに作る枚数の選択肢（0 = 中割りなし・キーだけで動かす）。サーバは 1〜7。 */
 export const BETWEEN_CHOICES: readonly number[] = [0, 1, 2, 3, 5, 7];
 export const KEY_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
-export type KeyExportKind = 'gif' | 'apng' | 'frames' | 'mp4' | 'webm';
+export type KeyExportKind = 'gif' | 'apng' | 'frames' | 'toonz' | 'mp4' | 'webm';
 export const KEY_KINDS: readonly { kind: KeyExportKind; name: string }[] = [
-  { kind: 'gif', name: 'GIF' }, { kind: 'apng', name: 'APNG' }, { kind: 'frames', name: '連番 PNG' }, { kind: 'mp4', name: 'MP4' }, { kind: 'webm', name: 'WebM' },
+  { kind: 'gif', name: 'GIF' }, { kind: 'apng', name: 'APNG' }, { kind: 'frames', name: '連番 PNG' }, { kind: 'toonz', name: '連番（OpenToonz）' }, { kind: 'mp4', name: 'MP4' }, { kind: 'webm', name: 'WebM' },
 ];
 export const MAX_OUT = 120;
 
@@ -76,10 +76,12 @@ export async function exportKeyFrames(frames: readonly RGBAImage[], o: {
     for (const f of frames) pngs.push(await o.png.encode(f));
     return { files: [{ name: `${base}_apng.png`, data: assembleApng(pngs, { delayMs, loop: o.loop }) }], notes };
   }
-  if (o.kind === 'frames') {
+  if (o.kind === 'frames' || o.kind === 'toonz') {
+    // toonz: 名前.0001.png（OpenToonz・Tahoma2D が 1 つの連番として読む）
+    const sep = o.kind === 'toonz' ? '.' : '_';
     const files: RigExportFile[] = [];
     let k = 0;
-    for (const f of frames) files.push({ name: `${base}/${base}_${String(++k).padStart(4, '0')}.png`, data: await o.png.encode(f) });
+    for (const f of frames) files.push({ name: `${base}/${base}${sep}${String(++k).padStart(4, '0')}.png`, data: await o.png.encode(f) });
     return { files: [{ name: `${base}-frames.zip`, data: zipStore(files) }], notes };
   }
   if (!o.video) throw new Error('この環境では動画を作れません');

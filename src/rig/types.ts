@@ -344,6 +344,8 @@ export interface RigExportJob {
   sheetLayout: 'per-anim' | 'all-in-one';
   /** sheet の 1 辺の上限（画素）。 */
   maxSheet: number;
+  /** frames のファイル名の型: plain = 名前_0001.png・toonz = 名前.0001.png（OpenToonz・Tahoma2D が 1 つの連番として読む）。省略 = plain。 */
+  frameNames?: 'plain' | 'toonz';
 }
 export const RIG_EXPORT_DEFAULT: Readonly<RigExportJob> = {
   kind: 'sheet', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false,

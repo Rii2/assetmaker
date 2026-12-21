@@ -39,10 +39,12 @@ export interface ExportUi {
   flipX: boolean;
   autoOn: boolean;
   sheetLayout: 'per-anim' | 'all-in-one';
+  /** 連番の名前の型（OpenToonz・Tahoma2D 向けは 名前.0001.png）。 */
+  frameNames: 'plain' | 'toonz';
 }
 export const EXPORT_UI_DEFAULT: Readonly<ExportUi> = {
   kind: 'sheet', animIds: [], animTouched: false, skinMode: 'current', skinPick: [], fps: RIG_EXPORT_DEFAULT.fps, scale: 1,
-  padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim',
+  padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim', frameNames: 'plain',
 };
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -79,6 +81,7 @@ export function buildJob(ui: ExportUi, skinIds: readonly string[], viewAuto: Aut
     flipX: ui.flipX,
     auto: ui.autoOn ? { ...viewAuto } : { breath: 0, blink: 0, sway: 0 },
     sheetLayout: ui.sheetLayout,
+    frameNames: ui.kind === 'frames' ? ui.frameNames : 'plain',
     maxSheet: RIG_EXPORT_DEFAULT.maxSheet,
   };
 }

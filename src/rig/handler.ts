@@ -80,6 +80,7 @@ export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly 
     maxSheet: Math.round(num(job.maxSheet, 256, 4096, 4096)),
     flipX: job.flipX === true,
     sheetLayout: job.sheetLayout === 'all-in-one' ? 'all-in-one' : 'per-anim',
+    frameNames: job.frameNames === 'toonz' ? 'toonz' : 'plain',
     auto: { breath: num(a.breath, 0, 2, 1), blink: num(a.blink, 0, 2, 1), sway: num(a.sway, 0, 2, 1) },
   };
 }
