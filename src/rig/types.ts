@@ -7,6 +7,8 @@
  */
 import type { RGBAImage } from '../core/types.ts';
 import type { PartKind } from '../parts/types.ts';
+import type { FillItem } from './fill.ts';
+import type { ColorRecipe, PaletteColor } from './recolor.ts';
 
 // ---- 数 ----------------------------------------------------------------------------------
 
@@ -321,7 +323,7 @@ export interface SolvedPose {
 
 // ---- 書き出し --------------------------------------------------------------------------------
 
-export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'godot' | 'package' | 'psd' | 'template-psd';
+export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'package' | 'psd' | 'template-psd';
 export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
 export interface RigExportJob {
   kind: RigExportKind;
@@ -438,6 +440,12 @@ export type RigRequest =
   | { id: number; type: 'fit'; character: RigCharacter; template: RigTemplate }
   | { id: number; type: 'split'; character: RigCharacter; template: RigTemplate }
   | { id: number; type: 'fill'; character: RigCharacter; template: RigTemplate }
+  /** 色を広げて埋めた絵と、埋めた所の印（AI の描き足しの下ごしらえ・docs/assetmaker/top3-contract.md §1）。 */
+  | { id: number; type: 'fill-plan'; character: RigCharacter; template: RigTemplate }
+  /** 今の見た目の主な色（色違いのスキン・§2）。 */
+  | { id: number; type: 'palette'; character: RigCharacter; max: number }
+  /** 色違いのスキンを作る（§2）。 */
+  | { id: number; type: 'recolor'; character: RigCharacter; recipes: ColorRecipe[] }
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
@@ -452,6 +460,8 @@ export type RigReply =
   | { id: number; type: 'measure'; measure: RigExportMeasure }
   | { id: number; type: 'files'; files: RigExportFile[]; notes?: string[] }
   | { id: number; type: 'image'; image: RGBAImage }
+  | { id: number; type: 'fill-plan'; character: RigCharacter; items: FillItem[] }
+  | { id: number; type: 'palette'; colors: PaletteColor[] }
   /** motions = .amchar に入っていた自分の動き（無ければ空）。枠が store.importMotions で一覧へ足す。 */
   | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }
   | { id: number; type: 'error'; code: RigErrorCode; message: string };

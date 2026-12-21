@@ -188,21 +188,22 @@ check('状態の文: スタジオ中は名前つき・外は今までどおり',
 check('状態の文: スタジオでも名前が無ければ基準の姿勢', stepStatus(true, null, 0) === '基準の姿勢');
 
 // ---- 種類の段 ----
-check('種類の段は 3・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
+check('種類の段は 3・2・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
 {
   const rows: string[][] = [];
   let at = 0;
   for (const n of KIND_ROWS) { rows.push(KIND_META.slice(at, at + n).map((k) => k.kind)); at += n; }
   check('1 段目 = ゲーム用（シート・Godot・連番）', eq(rows[0], ['sheet', 'godot', 'frames']));
-  check('2 段目 = 動画・共有用（GIF・APNG）', eq(rows[1], ['gif', 'apng']));
-  check('3 段目 = 保存用（キャラクター・PSD）', eq(rows[2], ['package', 'psd']));
+  check('2 段目 = 共有用（GIF・APNG）', eq(rows[1], ['gif', 'apng']));
+  check('3 段目 = 動画（MP4・WebM）', eq(rows[2], ['mp4', 'webm']));
+  check('4 段目 = 保存用（キャラクター・PSD）', eq(rows[3], ['package', 'psd']));
 }
 
 // ---- 種類・ファイル ----
-check('種類は 7 つ（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 7 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[3].desc === '256 色・確認や SNS 用' && KIND_META[6].desc === '素体の名前のレイヤーで書き出す');
+check('種類は 9 つ（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 9 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[3].desc === '256 色・確認や SNS 用' && KIND_META[8].desc === '素体の名前のレイヤーで書き出す');
 check('Godot: 説明は 1 行・状態の行は「Godot」', KIND_META[1].desc.length <= 40 && KIND_META[1].status === 'Godot');
-check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && !usesAnims('package') && !usesAnims('psd'));
-check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop');
+check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && usesAnims('mp4') && usesAnims('webm') && !usesAnims('package') && !usesAnims('psd'));
+check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop' && mimeOf('a.mp4') === 'video/mp4' && mimeOf('a.webm') === 'video/webm');
 check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
 
 // ---- ③ 自分の動きの一覧を作り直す判断（引いている間は作り直さない）----

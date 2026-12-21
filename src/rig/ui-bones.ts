@@ -4,6 +4,10 @@ import {
 } from './character.ts';
 import { boneDef, boneOrder, labelFor } from './family.ts';
 import { templateFromCharacter } from './package.ts';
+import { aiFillCharacter } from './ai-fill.ts';
+import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
+import { aiBaseUrl } from '../restore/client.ts';
+import { createModelsDialog, type ModelsDialog } from '../parts/models-dialog.ts';
 import type { RigCharacter } from './types.ts';
 import { CHEV, I_X, closeMenu, esc, helpSpan, moreButton, mountHelps, showMenu, thumbEl } from './ui-a-kit.ts';
 import {
@@ -33,6 +37,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
         <button type="button" class="btn btn-secondary btn-sm" data-op="fit" data-tip="絵の形から関節を置き直します">${OPS.fit.label}</button>
         <button type="button" class="btn btn-secondary btn-sm" data-op="split" data-tip="腕や脚が 1 枚の物を、関節で 2 枚に分けます">${OPS.split.label}</button>
         <button type="button" class="btn btn-secondary btn-sm" data-op="fill" data-tip="重なりで抜けた所を、周りの色で埋めます">${OPS.fill.label}</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-a="ai-fill" data-tip="重なりで抜けた所を、AI（LaMa）で絵柄に合わせて描き足します。AI サーバが要ります">AI で描き足す</button>
       </div>
       <p class="ra-note" data-r="msg" hidden></p>
       <div class="ra-block" data-r="loose-block" hidden>
@@ -80,6 +85,8 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
   const tnameEl = q<HTMLInputElement>('[data-r="tname"]');
   const savedEl = q('[data-r="saved"]');
   const opBtns = [...el.querySelectorAll<HTMLButtonElement>('button[data-op]')];
+  const aiFillBtn = q<HTMLButtonElement>('[data-a="ai-fill"]');
+  let modelsDlg: ModelsDialog | null = null;
 
   let busy = false;
   let msg = '';
@@ -114,8 +121,59 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     } catch (err) { ctx.showError(err); }
     finally { ctx.setBusy(null); busy = false; renderTools(); renderMsg(); }
   }
+  // ---- AI で描き足す（docs/assetmaker/top3-contract.md §1）----------------------------------
+  async function runAiFill(): Promise<void> {
+    const c = store.character;
+    if (!c || busy) return;
+    ctx.showError(null);
+    const base = aiBaseUrl();
+    const st = await featureStatus(base, 'inpaint');
+    if (!st.available) {
+      if (st.reason === 'model_missing') {
+        const ok = await ctx.confirm('AI の描き足しには LaMa のモデル（約 207MB・Hugging Face から）が要ります。モデルの一覧を開きますか？', '開く');
+        if (ok) {
+          modelsDlg ??= createModelsDialog({ baseUrl: aiBaseUrl, toast: ctx.toast, onInstalled: () => ctx.toast('入れました。もう一度「AI で描き足す」を押してください') });
+          modelsDlg.open(aiFillBtn);
+        }
+      } else ctx.toast(featureReasonText('inpaint', st.reason), 'error');
+      return;
+    }
+    busy = true; renderTools();
+    const ctl = new AbortController();
+    const cancel = (): void => ctl.abort();
+    let planCall: ReturnType<typeof ctx.request<'fill-plan'>> | null = null;
+    try {
+      ctx.setBusy({ text: '隠れた所を探しています', cancel: () => { planCall?.cancel(); cancel(); } });
+      planCall = ctx.request<'fill-plan'>({ type: 'fill-plan', character: c, template: store.template });
+      const plan = await planCall.promise;
+      if (plan.items.length === 0) { msg = '埋める所がありませんでした'; return; }
+      const call = async (image: Uint8Array, mask: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> => {
+        const form = new FormData();
+        form.append('image', new Blob([image as BlobPart], { type: 'image/png' }), 'image.png');
+        form.append('mask', new Blob([mask as BlobPart], { type: 'image/png' }), 'mask.png');
+        const r = await runAiJob('/api/inpaint', form, { baseUrl: base, signal });
+        return new Uint8Array(await r.blob.arrayBuffer());
+      };
+      const r = await aiFillCharacter(plan.character, plan.items, ctx.png, call, {
+        signal: ctl.signal,
+        onProgress: (d, t) => ctx.setBusy({ text: `AI で描き足しています（${d} / ${t} 枚）`, ratio: t > 0 ? d / t : undefined, cancel }),
+      });
+      if (ctl.signal.aborted) { ctx.toast('中止しました'); return; }
+      if (store.character !== c) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
+      store.commit(r.character, 'AI で描き足す');
+      msg = r.painted > 0 ? `${r.painted} 枚を AI で描き足しました` : '描き足せる所がありませんでした';
+    } catch (err) {
+      if (err instanceof AiJobError) {
+        if (err.code === 'cancelled') ctx.toast('中止しました');
+        else { msg = `AI で描き足せませんでした（${err.message}）`; ctx.toast(msg, 'error'); }
+      } else ctx.showError(err);
+    } finally { ctx.setBusy(null); busy = false; renderTools(); renderMsg(); }
+  }
+  aiFillBtn.addEventListener('click', () => { void runAiFill(); });
+
   function renderTools(): void {
     const c = store.character;
+    aiFillBtn.disabled = !c || busy;
     for (const b of opBtns) {
       const op = b.dataset.op as Op;
       b.disabled = !c || busy || (op === 'split' && !!c && !canSplit(c));
@@ -424,6 +482,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     dispose() {
       off();
       closeMenu();
+      modelsDlg?.dispose();
       el.remove();
     },
   };

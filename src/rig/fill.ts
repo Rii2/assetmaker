@@ -20,12 +20,13 @@ function intersect(a: Rect, b: Rect): Rect | null {
 }
 const rectOf = (a: Attachment): Rect => ({ x: a.x, y: a.y, w: a.image.width, h: a.image.height });
 
-/** 1 枚の絵のうち、occluders（手前の絵）に隠れている範囲を、reach 以内で埋める。埋める所が無ければ同じ物を返す。 */
-function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number): { att: Attachment; changed: boolean } {
+/** 1 枚の絵のうち、occluders（手前の絵）に隠れている範囲を、reach 以内で埋める。埋める所が無ければ同じ物を返す。
+ *  mask = 新しい絵と同じ大きさで、埋めた画素が 1（AI の描き足しはこの所だけ塗り直す）。 */
+function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number): { att: Attachment; changed: boolean; mask: Uint8Array | null } {
   const own = rectOf(v);
   const grown: Rect = { x: own.x - reach, y: own.y - reach, w: own.w + reach * 2, h: own.h + reach * 2 };
   const near = occluders.filter((o) => intersect(rectOf(o), grown));
-  if (near.length === 0) return { att: v, changed: false };
+  if (near.length === 0) return { att: v, changed: false, mask: null };
   // 埋められる範囲 = 手前の絵の外接の和 ∩ 自分の外接 + reach。そのまわり 1 画素までを見る
   let u: Rect | null = null;
   for (const o of near) {
@@ -37,9 +38,9 @@ function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number)
       u = { x: x0, y: y0, w: Math.max(u.x + u.w, r.x + r.w) - x0, h: Math.max(u.y + u.h, r.y + r.h) - y0 };
     }
   }
-  if (!u) return { att: v, changed: false };
+  if (!u) return { att: v, changed: false, mask: null };
   const W = u.w, H = u.h;
-  if (W * H > 48_000_000) return { att: v, changed: false };
+  if (W * H > 48_000_000) return { att: v, changed: false, mask: null };
   const occ = new Uint8Array(W * H);
   for (const o of near) {
     const r = intersect(rectOf(o), u);
@@ -62,7 +63,7 @@ function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (occ[y * W + x] && ownAlpha(u.x + x, u.y + y) === 0) { fillable[y * W + x] = 1; any = true; }
   }
-  if (!any) return { att: v, changed: false };
+  if (!any) return { att: v, changed: false, mask: null };
 
   const maxD = reach * STRAIGHT;
   const dist = new Uint16Array(W * H).fill(65535);
@@ -104,7 +105,7 @@ function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number)
       }
     }
   }
-  if (filledCells.length === 0) return { att: v, changed: false };
+  if (filledCells.length === 0) return { att: v, changed: false, mask: null };
 
   // 新しい外接
   let bx0 = own.x, by0 = own.y, bx1 = own.x + ow, by1 = own.y + oh;
@@ -117,6 +118,7 @@ function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number)
   }
   const nw = bx1 - bx0, nh = by1 - by0;
   const out = new Uint8ClampedArray(nw * nh * 4);
+  const mask = new Uint8Array(nw * nh);
   for (let y = 0; y < oh; y++) out.set(od.subarray(y * ow * 4, (y + 1) * ow * 4), ((v.y - by0 + y) * nw + (v.x - bx0)) * 4);
   for (const ci of filledCells) {
     const cx = ci % W, cy = Math.floor(ci / W);
@@ -127,22 +129,28 @@ function fillOne(v: Attachment, occluders: readonly Attachment[], reach: number)
     out[o + 1] = od[s + 1];
     out[o + 2] = od[s + 2];
     out[o + 3] = Math.max(1, Math.round(255 * (1 - frac * frac)));
+    mask[o >> 2] = 1;
   }
   const image: RGBAImage = { data: out, width: nw, height: nh };
-  return { att: { id: v.id, name: v.name, image, x: bx0, y: by0 }, changed: true };
+  return { att: { id: v.id, name: v.name, image, x: bx0, y: by0 }, changed: true, mask };
 }
+
+/** 埋めた 1 枚（AI の描き足しの下ごしらえ）。mask は att.image と同じ大きさで、埋めた画素が 1。 */
+export interface FillItem { slotId: string; attachmentId: string; mask: Uint8Array }
 
 /**
  * スロットごとに、手前にある物（重なり順で後ろの物）に隠れている範囲のうち、自分の絵の縁から reach 以内を埋める。
  * reach の既定 = 絵の長辺の 12%（最大 48 画素）。全部のバリエーションを同じ手前の絵で埋める。filled = 絵が変わったスロットの数。
+ * items = 埋めた絵ごとの、埋めた所の印（AI で塗り直すときに使う。色を広げただけの絵が下地になる）。
  */
-export function fillHidden(c: RigCharacter, t: RigTemplate, opt?: { reach?: number }): { character: RigCharacter; filled: number } {
+export function planFill(c: RigCharacter, t: RigTemplate, opt?: { reach?: number }): { character: RigCharacter; filled: number; items: FillItem[] } {
   const order = slotsBackToFront(c, t);
   const front: (Attachment | null)[] = order.map((s) => {
     const content = c.slots[s.id];
     return content && content.active >= 0 ? content.variants[content.active] ?? null : null;
   });
   const slots: Record<string, SlotContent> = { ...c.slots };
+  const items: FillItem[] = [];
   let filled = 0;
   order.forEach((s, k) => {
     const content = c.slots[s.id];
@@ -154,13 +162,19 @@ export function fillHidden(c: RigCharacter, t: RigTemplate, opt?: { reach?: numb
       const longSide = Math.max(v.image.width, v.image.height);
       const reach = Math.min(MAX_REACH, Math.max(1, Math.round(opt?.reach ?? Math.min(DEFAULT_REACH_MAX, longSide * 0.12))));
       const r = fillOne(v, occluders, reach);
-      if (r.changed) changed = true;
+      if (r.changed && r.mask) { changed = true; items.push({ slotId: s.id, attachmentId: v.id, mask: r.mask }); }
       return r.att;
     });
     if (!changed) return;
     slots[s.id] = { variants, active: content.active };
     filled++;
   });
-  if (filled === 0) return { character: c, filled: 0 };
-  return { character: { ...c, slots }, filled };
+  if (filled === 0) return { character: c, filled: 0, items: [] };
+  return { character: { ...c, slots }, filled, items };
+}
+
+/** 隠れた所を、縁の色を広げて埋める（planFill の絵だけ）。契約は planFill と同じ。 */
+export function fillHidden(c: RigCharacter, t: RigTemplate, opt?: { reach?: number }): { character: RigCharacter; filled: number } {
+  const r = planFill(c, t, opt);
+  return { character: r.character, filled: r.filled };
 }

@@ -9,6 +9,7 @@ import type { AutoMotion, RigAnimation, RigCharacter, RigView } from './types.ts
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
 import { closeMenu, showMenu } from './ui-a-kit.ts';
+import { mountRecolor } from './ui-recolor.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
@@ -509,7 +510,8 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
   const skinField = h('div', 'field');
-  skinField.append(skinHead.head, skinList, skinBar, skinAdd);
+  const recolor = mountRecolor(ctx);
+  skinField.append(skinHead.head, skinList, skinBar, skinAdd, recolor.el);
   const varField = h('div', 'field');
   varField.append(varHead.head, varList);
   const psdRow = h('div', 'rm-psd');
@@ -523,7 +525,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     body.hidden = !c;
     empty.hidden = !!c;
     if (!c) { ctx.setStatus(''); return; }
-    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); }
+    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); }
     if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView()))) {
       // 中のキーが変わっただけ: 一覧は作り直さない（開いている … のメニューを閉じない）
       for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
@@ -545,6 +547,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       document.removeEventListener('pointerdown', onDown, true);
       details?.removeEventListener('toggle', onToggle);
       if (openAnchor) closeMenu();
+      recolor.dispose();
       root.replaceChildren();
     },
   };

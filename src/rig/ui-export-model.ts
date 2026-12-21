@@ -9,12 +9,14 @@ export const KIND_META: readonly { kind: UiKind; name: string; desc: string; sta
   { kind: 'frames', name: '連番 PNG', desc: '1 コマ 1 枚の PNG（ZIP）。動画用', status: '連番 PNG' },
   { kind: 'gif', name: 'GIF', desc: '256 色・確認や SNS 用', status: 'GIF' },
   { kind: 'apng', name: 'APNG', desc: 'フルカラーで透明も使える', status: 'APNG' },
+  { kind: 'mp4', name: 'MP4', desc: '動画（H.264）。透明は背景色で塗る', status: 'MP4' },
+  { kind: 'webm', name: 'WebM', desc: '動画（VP9）。透明も使える', status: 'WebM' },
   { kind: 'package', name: 'キャラクター', desc: '絵・関節・スキンをまとめて保存。続きから開ける', status: 'キャラクター' },
   { kind: 'psd', name: 'PSD', desc: '素体の名前のレイヤーで書き出す', status: 'PSD' },
 ];
-/** 種類の札の段ごとの数（意味でまとめる: ゲーム用 3・動画／共有用 2・保存用 2）。KIND_META の並びの先頭から数える。 */
-export const KIND_ROWS: readonly number[] = [3, 2, 2];
-export const usesAnims = (k: UiKind): boolean => k === 'sheet' || k === 'godot' || k === 'frames' || k === 'gif' || k === 'apng';
+/** 種類の札の段ごとの数（意味でまとめる: ゲーム用 3・共有用 2・動画 2・保存用 2）。KIND_META の並びの先頭から数える。 */
+export const KIND_ROWS: readonly number[] = [3, 2, 2, 2];
+export const usesAnims = (k: UiKind): boolean => k === 'sheet' || k === 'godot' || k === 'frames' || k === 'gif' || k === 'apng' || k === 'mp4' || k === 'webm';
 export const kindMeta = (k: UiKind) => KIND_META.find((m) => m.kind === k) ?? KIND_META[0];
 
 export const SCALE_CHOICES: readonly number[] = [0.25, 0.5, 1, 2];
@@ -116,6 +118,8 @@ export function mimeOf(name: string): string {
     case 'json': return 'application/json';
     case 'zip': return 'application/zip';
     case 'psd': return 'image/vnd.adobe.photoshop';
+    case 'mp4': return 'video/mp4';
+    case 'webm': return 'video/webm';
     default: return 'application/octet-stream';
   }
 }

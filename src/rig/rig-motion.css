@@ -160,3 +160,13 @@
   .re-set .seg button { padding-left: 6px; padding-right: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { .rm-thumb, .rm-vrow { transition: none; } }
+
+/* 色違いを作る（docs/assetmaker/top3-contract.md §2） */
+.rm-recolor { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.rm-recolor-box { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--border, rgba(127, 127, 127, 0.3)); border-radius: 8px; }
+.rm-recolor-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
+.rm-recolor-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.rm-swatch { width: 24px; height: 24px; border-radius: 4px; border: 1px solid rgba(127, 127, 127, 0.4); flex: none; }
+.rm-arrow { opacity: 0.6; }
+.rm-share { margin-left: auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.rm-recolor-n { width: auto; flex: none; }

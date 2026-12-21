@@ -11,6 +11,7 @@ import { layoutSheet, sheetJson } from './sheet.ts';
 import type { SheetTag } from './sheet.ts';
 import { motionLabels, safeName } from './names.ts';
 import { godotTres, godotTscn, sheetCapacity } from './godot.ts';
+import type { VideoFactory } from './video.ts';
 
 /** 本物は ENGINE と IMPORT の関数。試験では偽物を渡す。 */
 export interface ExportEngine {
@@ -23,7 +24,7 @@ export interface ExportEngine {
 
 const MAX_CELL = 4096;
 const MAX_PIXELS = 100_000_000;
-const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'godot'];
+const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'mp4', 'webm', 'godot'];
 
 interface Group { label: string; skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
 interface Plan { groups: Group[]; region: Rect | null; cellW: number; cellH: number; frames: number; skins: (string | null)[] }
@@ -152,13 +153,14 @@ function padCell(img: RGBAImage, pad: number, fill: [number, number, number] | n
 }
 
 export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], e: ExportEngine, png: PngCodec,
-  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal }): Promise<RigExportFile[]> {
+  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; video?: VideoFactory; onNote?(text: string): void }): Promise<RigExportFile[]> {
   const signal = hooks?.signal;
   if (signal?.aborted) throw cancelled();
   const p = plan(job, c, t, anims, e, signal);
   const m = measureOf(job, p, c);
   if (m.tooBig) throw new RigError('too_large', '大きすぎて書き出せません（コマの大きさ・枚数・シートの上限を見直してください）');
   if (!p.region) throw new RigError('empty', '描く物がありません');
+  if ((job.kind === 'mp4' || job.kind === 'webm') && !hooks?.video) throw new RigError('unsupported', 'この環境では動画を作れません');
   const region = p.region;
   const pad = Math.max(0, Math.round(job.padding));
   const bg = job.background;
@@ -250,6 +252,23 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
         if (job.kind === 'frames') {
           let k = 0;
           for (const s of g.solved) files.push({ name: `${base}/${id}/${id}_${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });
+        } else if (job.kind === 'mp4' || job.kind === 'webm') {
+          let sink;
+          try {
+            sink = await hooks!.video!({ format: job.kind, fps, width: cellW, height: cellH, alpha: bg === null, background: bg ?? [255, 255, 255] });
+          } catch (e) {
+            throw new RigError('unsupported', e instanceof Error ? e.message : '動画を作れません');
+          }
+          try {
+            for (const s of g.solved) await sink.add(await drawCell(g, s));
+            const v = await sink.finish();
+            for (const n of v.notes) hooks?.onNote?.(n);
+            files.push({ name: `${stems[gi]}.${job.kind}`, data: v.data });
+          } catch (e) {
+            sink.close();
+            if (e instanceof RigError) throw e;
+            throw new RigError('internal', `動画を作れませんでした（${e instanceof Error ? e.message : String(e)}）`);
+          }
         } else if (job.kind === 'gif') {
           const fr: RGBAImage[] = [];
           for (const s of g.solved) fr.push(await drawCell(g, s));

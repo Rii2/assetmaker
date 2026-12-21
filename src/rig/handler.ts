@@ -2,7 +2,8 @@
 // RigRequest を全部さばいて RigReply を返す。前の結果は持たない（running は仕事の間だけ）。
 import { zipStore } from '../util/zip.ts';
 import { applySkin, setJoints } from './character.ts';
-import { fillHidden } from './fill.ts';
+import { fillHidden, planFill } from './fill.ts';
+import { characterPalette, makeColorSkins } from './recolor.ts';
 import { fitJoints } from './fit.ts';
 import { addVariants, buildCharacter, isIgnoredName } from './assign.ts';
 import { guideImage } from './mannequin.ts';
@@ -15,6 +16,7 @@ import { limitSource, sourceFromPsd } from './source.ts';
 import { splitLimbs } from './split.ts';
 import { measureExport, runExport } from './export/run.ts';
 import type { ExportEngine } from './export/run.ts';
+import type { VideoFactory } from './export/video.ts';
 import { RIG_FPS_CHOICES, RigError } from './types.ts';
 import type {
   PngCodec, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigReply, RigRequest, RigSource,
@@ -27,6 +29,8 @@ export interface RigHandlerDeps {
   /** 進みの間隔の下限（ms）。既定 50（= 1 秒に 20 回まで）。 */
   progressMs?: number;
   now?(): number;
+  /** 動画（mp4・webm）の作り手。無ければ動画は unsupported。 */
+  video?: VideoFactory;
 }
 
 export interface RigHandler {
@@ -35,7 +39,7 @@ export interface RigHandler {
 }
 
 const ENGINE: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };
-const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng', 'godot'];
+const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng', 'mp4', 'webm', 'godot'];
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
 const cancelledErr = () => new RigError('cancelled', '中止しました');
@@ -88,7 +92,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
   const send = (r: RigReply): void => {
     const set = new Set<ArrayBuffer>();
     if (r.type === 'files') for (const f of r.files) addBuf(set, f.data);
-    else if (r.type === 'character' || r.type === 'unpacked') buffersOfCharacter(r.character, set);
+    else if (r.type === 'character' || r.type === 'unpacked' || r.type === 'fill-plan') buffersOfCharacter(r.character, set);
     else if (r.type === 'source') buffersOfSource(r.source, set);
     else if (r.type === 'image') addBuf(set, r.image.data);
     deps.post(r, [...set]);
@@ -102,11 +106,11 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
   };
 
   async function exportFiles(job: RigExportJob, req: Extract<RigRequest, { type: 'export' }>, sig: AbortSignal,
-    progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void): Promise<RigExportFile[]> {
+    progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
     const { character: c, template: t } = req;
     const base = safe(c.name);
     if (RUN_KINDS.includes(job.kind)) {
-      const files = await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig });
+      const files = await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote });
       return files.length >= 2 ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
@@ -174,6 +178,28 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         progress(1, 1, '完了');
         return send({ id, type: 'character', character: r.character, notes: [r.filled > 0 ? `${r.filled} 枚を埋めました` : '埋める所がありませんでした'] });
       }
+      case 'fill-plan': {
+        progress(0, 1, '隠れた所を探しています');
+        const r = planFill(req.character, req.template);
+        guard();
+        progress(1, 1, '完了');
+        return send({ id, type: 'fill-plan', character: r.character, items: r.items });
+      }
+      case 'palette': {
+        const colors = characterPalette(req.character, typeof req.max === 'number' ? req.max : 8);
+        guard();
+        return send({ id, type: 'palette', colors });
+      }
+      case 'recolor': {
+        progress(0, 1, '色違いを作っています');
+        const recipes = Array.isArray(req.recipes) ? req.recipes.slice(0, 8) : [];
+        if (recipes.length === 0) throw new RigError('empty', '変える色を選んでください');
+        const r = makeColorSkins(req.character, recipes);
+        guard();
+        progress(1, 1, '完了');
+        const head = r.skins > 0 ? `色違いのスキンを ${r.skins} 個作りました` : '色違いのスキンは作れませんでした';
+        return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes] });
+      }
       case 'measure': {
         let measure: RigExportMeasure;
         if (RUN_KINDS.includes(req.job.kind)) measure = measureExport(sanitizeJob(req.job, req.character, req.animations), req.character, req.template, req.animations, ENGINE);
@@ -183,11 +209,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       }
       case 'export': {
         let dropped = 0;
-        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n) => { dropped = n; });
+        const extra: string[] = [];
+        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n) => { dropped = n; },
+          (t) => { if (!extra.includes(t)) extra.push(t); });
         guard();
-        return send(dropped > 0
-          ? { id, type: 'files', files, notes: [`自分の動きのうち ${dropped} 個は大きすぎて入りませんでした`] }
-          : { id, type: 'files', files });
+        const notes = [...(dropped > 0 ? [`自分の動きのうち ${dropped} 個は大きすぎて入りませんでした`] : []), ...extra];
+        return send(notes.length > 0 ? { id, type: 'files', files, notes } : { id, type: 'files', files });
       }
       case 'decode-png': {
         progress(0, 1, 'PNG を読んでいます');
