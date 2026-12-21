@@ -1,0 +1,232 @@
+"""セリフの声と口パクの時刻（docs/assetmaker/more-contract.md §3）。
+
+利用者の PC で動いている VOICEVOX 互換のエンジン（AivisSpeech Engine 既定 10101・VOICEVOX 50021）に
+中継するだけ。モデルは持たない。つなぐ先は 127.0.0.1 / localhost / ::1 の http だけ（外へは出さない）。
+
+- GET  {voice_url}/speakers                       → 話者と声の型の一覧
+- POST {voice_url}/audio_query?text=&speaker=     → 読みと長さ（moras の consonant_length・vowel_length）
+- POST {voice_url}/synthesis?speaker=  (JSON)     → WAV
+
+口の開け閉めは audio_query の長さから出す: 母音（a i u e o）の間は open、子音・ん（N）・っ（cl）・
+無声の母音（大文字）・間（pause_mora）・前後の無音は closed。短すぎる閉じ・開きはならす。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
+from typing import Callable
+
+from .config import Config
+from .errors import ApiError, bad_params, engine_missing
+
+TEXT_MAX = 200
+SPEED_RANGE = (0.5, 2.0)
+MAX_SECONDS = 20.0                 # 動きの長さの上限（src/rig/pose-types.ts MOTION_MAX_SECONDS）と同じ
+MIN_CLOSED = 0.05                  # これより短い閉じ（開きと開きの間）は開いたままにする
+MIN_OPEN = 0.03                    # これより短い開きは閉じたままにする
+OPEN_VOWELS = frozenset("aiueo")
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+TIMEOUT = 30.0
+
+# http(method, url, body, headers) -> (status, bytes)。試験で差し替える。
+Http = Callable[[str, str, bytes | None, dict], tuple[int, bytes]]
+
+
+def _default_http(method: str, url: str, body: bytes | None, headers: dict) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    # ループバックだけなので proxy は通さない（gpu.py の Oracle と同じ）
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=TIMEOUT) as r:
+            return r.status, r.read(64 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(64 * 1024)
+
+
+def voice_status(cfg: Config) -> tuple[bool, str | None]:
+    """voice_url がループバックの http か。中身（エンジンが起きているか）は見ない。"""
+    url = (cfg.voice_url or "").strip()
+    if not url:
+        return False, "voice_url が空です（AivisSpeech なら http://127.0.0.1:10101）"
+    p = urllib.parse.urlsplit(url)
+    if p.scheme != "http" or (p.hostname or "").lower() not in LOOPBACK or p.username or p.password:
+        return False, "voice_url は http://127.0.0.1:ポート の形だけです（この PC のエンジンにだけつなぎます）"
+    if p.path not in ("", "/") or p.query or p.fragment:
+        return False, "voice_url にパスは付けません（http://127.0.0.1:10101 の形）"
+    return True, None
+
+
+def _base(cfg: Config) -> str:
+    ok, reason = voice_status(cfg)
+    if not ok:
+        raise engine_missing(reason or "声のエンジンにつなげません")
+    return cfg.voice_url.strip().rstrip("/")
+
+
+def _call(cfg: Config, http: Http, method: str, path: str, query: dict | None = None,
+          body: bytes | None = None, headers: dict | None = None) -> bytes:
+    url = _base(cfg) + path + ("?" + urllib.parse.urlencode(query) if query else "")
+    try:
+        status, data = http(method, url, body, headers or {})
+    except (OSError, urllib.error.URLError, TimeoutError) as e:
+        raise engine_missing(f"声のエンジン（AivisSpeech か VOICEVOX）が起動していません（{_base(cfg)}）") from e
+    if status == 422:
+        raise bad_params("声のエンジンがこの話者か文を受け付けませんでした")
+    if status != 200:
+        raise ApiError(502, "engine_failed", f"声のエンジンが {status} を返しました")
+    return data
+
+
+def list_speakers(cfg: Config, http: Http | None = None) -> list[dict]:
+    raw = _call(cfg, http or _default_http, "GET", "/speakers")
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise ApiError(502, "engine_failed", "声のエンジンの話者一覧が読めません") from e
+    out: list[dict] = []
+    for sp in data if isinstance(data, list) else []:
+        if not isinstance(sp, dict):
+            continue
+        styles = []
+        for st in sp.get("styles") or []:
+            if isinstance(st, dict) and isinstance(st.get("id"), int) and not isinstance(st.get("id"), bool):
+                # 歌うだけの型（type: sing 等）は話せないので外す
+                if st.get("type", "talk") not in ("talk", None):
+                    continue
+                styles.append({"id": st["id"], "name": str(st.get("name") or "")[:40]})
+        if styles:
+            out.append({"name": str(sp.get("name") or "")[:40], "styles": styles})
+    return out
+
+
+def parse_voice_params(raw: bytes) -> dict:
+    try:
+        p = json.loads(raw or b"{}")
+    except (ValueError, RecursionError) as e:
+        raise bad_params("本体が JSON ではありません") from e
+    if not isinstance(p, dict) or set(p) - {"text", "speaker", "speed"}:
+        raise bad_params("項目が正しくありません（text・speaker・speed）")
+    text = p.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise bad_params("セリフを入れてください")
+    text = " ".join(text.split())
+    if len(text) > TEXT_MAX:
+        raise bad_params(f"セリフは {TEXT_MAX} 文字までです")
+    speaker = p.get("speaker")
+    if isinstance(speaker, bool) or not isinstance(speaker, int) or speaker < 0:
+        raise bad_params("speaker は 0 以上の整数です")
+    speed = p.get("speed", 1.0)
+    lo, hi = SPEED_RANGE
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not lo <= float(speed) <= hi:
+        raise bad_params(f"speed は {lo}〜{hi} です")
+    return {"text": text, "speaker": speaker, "speed": float(speed)}
+
+
+def _num(x, default: float = 0.0) -> float:
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 else default
+
+
+def segments(query: dict) -> list[tuple[float, float, bool]]:
+    """audio_query → [(始め, 終わり, 開き)]（秒・速さを割った後）。"""
+    speed = _num(query.get("speedScale"), 1.0) or 1.0
+    pause_scale = _num(query.get("pauseLengthScale"), 1.0)
+    segs: list[tuple[float, float, bool]] = []
+    t = 0.0
+
+    def push(dur: float, is_open: bool) -> None:
+        nonlocal t
+        if dur <= 0:
+            return
+        segs.append((t, t + dur, is_open))
+        t += dur
+
+    push(_num(query.get("prePhonemeLength")) / speed, False)
+    for ap in query.get("accent_phrases") or []:
+        if not isinstance(ap, dict):
+            continue
+        for m in ap.get("moras") or []:
+            if not isinstance(m, dict):
+                continue
+            push(_num(m.get("consonant_length")) / speed, False)
+            push(_num(m.get("vowel_length")) / speed, m.get("vowel") in OPEN_VOWELS)
+        pm = ap.get("pause_mora")
+        if isinstance(pm, dict):
+            push(_num(pm.get("vowel_length")) * pause_scale / speed, False)
+    push(_num(query.get("postPhonemeLength")) / speed, False)
+    return segs
+
+
+def mouth_tags(segs: list[tuple[float, float, bool]], scale: float = 1.0) -> list[dict]:
+    """区間 → 口のバリエーションの印 [{t, tag: 'open'|'closed'}]（変わる所だけ・最初は 0 秒）。"""
+    s = [[a * scale, b * scale, o] for a, b, o in segs]
+    # 同じ向きをまとめる
+    merged: list[list] = []
+    for seg in s:
+        if merged and merged[-1][2] == seg[2]:
+            merged[-1][1] = seg[1]
+        else:
+            merged.append(seg)
+    # 開きと開きの間の短い閉じは開きにする（ぱくぱくしすぎない）
+    for i in range(1, len(merged) - 1):
+        a = merged[i]
+        if not a[2] and a[1] - a[0] < MIN_CLOSED and merged[i - 1][2] and merged[i + 1][2]:
+            a[2] = True
+    # 短すぎる開きは閉じにする
+    for a in merged:
+        if a[2] and a[1] - a[0] < MIN_OPEN:
+            a[2] = False
+    tags: list[dict] = []
+    for a, _b, o in merged:
+        tag = "open" if o else "closed"
+        if tags and tags[-1]["tag"] == tag:
+            continue
+        tags.append({"t": round(max(0.0, a), 4), "tag": tag})
+    if not tags or tags[0]["t"] > 0:
+        tags.insert(0, {"t": 0.0, "tag": "closed"})
+    return tags
+
+
+def wav_seconds(data: bytes) -> float:
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            rate = w.getframerate()
+            return w.getnframes() / rate if rate > 0 else 0.0
+    except (wave.Error, EOFError):
+        return 0.0
+
+
+def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
+    http = http or _default_http
+    q = {"text": params["text"], "speaker": params["speaker"]}
+    raw = _call(cfg, http, "POST", "/audio_query", q)
+    try:
+        query = json.loads(raw)
+    except ValueError as e:
+        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません") from e
+    if not isinstance(query, dict):
+        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません")
+    query["speedScale"] = params["speed"]
+    segs = segments(query)
+    est = segs[-1][1] if segs else 0.0
+    if est > MAX_SECONDS + 1:
+        raise bad_params(f"声が {MAX_SECONDS:.0f} 秒を超えます（約 {est:.1f} 秒）。セリフを分けてください")
+    wav = _call(cfg, http, "POST", "/synthesis", {"speaker": params["speaker"]},
+                json.dumps(query).encode("utf-8"), {"Content-Type": "application/json"})
+    dur = wav_seconds(wav)
+    if dur <= 0:
+        raise ApiError(502, "engine_failed", "声のエンジンの WAV が読めません")
+    if dur > MAX_SECONDS + 0.05:
+        raise bad_params(f"声が {MAX_SECONDS:.0f} 秒を超えます（{dur:.1f} 秒）。セリフを分けてください")
+    # 計算の長さと WAV の長さのずれ（丸め・前後の無音の扱い）は全体を同じ比で伸び縮みさせて合わせる
+    scale = dur / est if est > 0 and 0.5 < dur / est < 2.0 else 1.0
+    return {
+        "duration": round(dur, 4),
+        "mouth": [t for t in mouth_tags(segs, scale) if t["t"] <= dur],
+        "wav": base64.b64encode(wav).decode("ascii"),
+    }

@@ -10,6 +10,7 @@ import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
 import { closeMenu, showMenu } from './ui-a-kit.ts';
 import { mountRecolor } from './ui-recolor.ts';
+import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
@@ -506,8 +507,9 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   motionHead.el.append(dupBtn);
   const ownHead = fieldEl('自分の動き', null, '自分で作った動きです。スタジオで直せます。プリセットは複製して直します');
   ownHead.head.append(ownCount);
+  const voice = mountVoice(ctx, currentView);
   const ownField = h('div', 'field rm-own-field');
-  ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote);
+  ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote, voice.el);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
   const skinField = h('div', 'field');
   const recolor = mountRecolor(ctx);
@@ -525,7 +527,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     body.hidden = !c;
     empty.hidden = !!c;
     if (!c) { ctx.setStatus(''); return; }
-    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); }
+    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); voice.render(); }
     if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView()))) {
       // 中のキーが変わっただけ: 一覧は作り直さない（開いている … のメニューを閉じない）
       for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
@@ -548,6 +550,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       details?.removeEventListener('toggle', onToggle);
       if (openAnchor) closeMenu();
       recolor.dispose();
+      voice.dispose();
       root.replaceChildren();
     },
   };

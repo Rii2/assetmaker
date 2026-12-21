@@ -170,3 +170,14 @@
 .rm-arrow { opacity: 0.6; }
 .rm-share { margin-left: auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
 .rm-recolor-n { width: auto; flex: none; }
+
+/* セリフから口パク（more-contract.md §3） */
+.rm-voice { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.rm-voice-open { align-self: flex-start; white-space: nowrap; }
+.rm-voice-box { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--border, rgba(127, 127, 127, 0.3)); border-radius: 8px; }
+.rm-voice-text { resize: vertical; min-height: 3em; width: 100%; box-sizing: border-box; }
+.rm-voice-style { flex: 1 1 auto; min-width: 0; }
+.rm-voice-speed { width: auto; flex: none; }
+.rm-voice-warn { color: var(--warn); }
+.rm-voice-result { display: flex; flex-direction: column; gap: 6px; }
+.rm-voice-audio { width: 100%; }

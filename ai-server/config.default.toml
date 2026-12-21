@@ -25,6 +25,7 @@ inpaint_threads = 0           # 0 = 機械のコア数の半分
 rife_exe = 'D:\AI\tools\rife\rife-ncnn-vulkan.exe'
 rife_models = 'D:\AI\tools\rife'   # rife-v4.6 などのフォルダの親
 rife_model = "rife-v4.6"
+voice_url = "http://127.0.0.1:10101"   # セリフの声（AivisSpeech Engine。VOICEVOX なら http://127.0.0.1:50021）
 gpu_id = 0                    # RTX 4070。2 は Microsoft Basic Render Driver なので使わない
 
 # GPU の共有（Oracle の見張りは読むだけ: GET /api/gpu）

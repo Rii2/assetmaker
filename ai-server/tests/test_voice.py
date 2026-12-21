@@ -1,0 +1,167 @@
+"""セリフの声と口パク（voice.py）。エンジンは偽物の http で差し替える（fastapi なしで走る）。"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import wave
+
+import pytest
+
+from assetmaker_ai import voice
+from assetmaker_ai.config import Config
+from assetmaker_ai.errors import ApiError
+
+
+def make_wav(seconds: float, rate: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\0\0" * int(round(seconds * rate)))
+    return buf.getvalue()
+
+
+def mora(text, consonant, c_len, vowel, v_len):
+    return {"text": text, "consonant": consonant, "consonant_length": c_len, "vowel": vowel, "vowel_length": v_len,
+            "pitch": 5.0}
+
+
+QUERY = {
+    "accent_phrases": [
+        {"moras": [mora("コ", "k", 0.05, "o", 0.10), mora("ン", None, None, "N", 0.08)],
+         "pause_mora": {"text": "、", "consonant": None, "consonant_length": None, "vowel": "pau", "vowel_length": 0.2}},
+        {"moras": [mora("ニ", "n", 0.04, "i", 0.12), mora("チ", "ch", 0.06, "I", 0.05),
+                   mora("ワ", "w", 0.03, "a", 0.15)], "pause_mora": None},
+    ],
+    "speedScale": 1.0, "prePhonemeLength": 0.1, "postPhonemeLength": 0.1, "pauseLengthScale": 1.0,
+}
+
+
+class FakeEngine:
+    def __init__(self, query=QUERY, wav_seconds=None, fail=None):
+        self.query, self.wav_seconds, self.fail = query, wav_seconds, fail
+        self.calls: list[tuple[str, str, bytes | None]] = []
+
+    def __call__(self, method, url, body, headers):
+        self.calls.append((method, url, body))
+        if self.fail == "down":
+            raise ConnectionRefusedError("down")
+        if url.endswith("/speakers"):
+            return 200, json.dumps([
+                {"name": "まお", "styles": [{"id": 888753760, "name": "ノーマル"}, {"id": 5, "name": "歌", "type": "sing"}]},
+                {"name": "空", "styles": []},
+            ]).encode()
+        if "/audio_query?" in url:
+            if self.fail == "422":
+                return 422, b"{}"
+            return 200, json.dumps(self.query).encode()
+        if "/synthesis?" in url:
+            q = json.loads(body)
+            secs = self.wav_seconds if self.wav_seconds is not None else voice.segments(q)[-1][1]
+            return 200, make_wav(secs)
+        return 404, b""
+
+
+def cfg(**kw):
+    c = Config()
+    for k, v in kw.items():
+        setattr(c, k, v)
+    return c
+
+
+def test_status_only_loopback_http():
+    assert voice.voice_status(cfg())[0]
+    assert voice.voice_status(cfg(voice_url="http://localhost:50021"))[0]
+    assert voice.voice_status(cfg(voice_url="http://[::1]:50021/"))[0]
+    for bad in ("", "https://127.0.0.1:10101", "http://192.168.0.2:10101", "http://example.com",
+                "http://user:pw@127.0.0.1:10101", "http://127.0.0.1:10101/api", "http://127.0.0.1.example.com"):
+        assert not voice.voice_status(cfg(voice_url=bad))[0], bad
+
+
+def test_bad_url_never_calls():
+    eng = FakeEngine()
+    with pytest.raises(ApiError) as e:
+        voice.list_speakers(cfg(voice_url="http://10.0.0.1:10101"), eng)
+    assert e.value.code == "engine_missing" and eng.calls == []
+
+
+def test_speakers_drop_sing_and_empty():
+    sp = voice.list_speakers(cfg(), FakeEngine())
+    assert sp == [{"name": "まお", "styles": [{"id": 888753760, "name": "ノーマル"}]}]
+
+
+def test_engine_down_is_engine_missing():
+    with pytest.raises(ApiError) as e:
+        voice.list_speakers(cfg(), FakeEngine(fail="down"))
+    assert e.value.code == "engine_missing" and "起動" in e.value.message
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"[]", b'{"text":"","speaker":1}', b'{"text":"a","speaker":-1}', b'{"text":"a","speaker":true}',
+    b'{"text":"a","speaker":1,"speed":3}', b'{"text":"a","speaker":1,"x":1}', ("a" * 201).join([b'{"text":"'.decode(), '","speaker":1}']).encode(),
+])
+def test_params_rejected(body):
+    with pytest.raises(ApiError) as e:
+        voice.parse_voice_params(body)
+    assert e.value.code == "bad_params"
+
+
+def test_params_ok_and_trimmed():
+    p = voice.parse_voice_params('{"text":"  こんにちは\\n  世界 ","speaker":3,"speed":1.2}'.encode())
+    assert p == {"text": "こんにちは 世界", "speaker": 3, "speed": 1.2}
+
+
+def test_segments_follow_moras():
+    segs = voice.segments(QUERY)
+    # 前の無音 0.1 → k 0.05 → o 0.10 (開) → N 0.08 → 間 0.2 → n → i (開) → ch → I(無声) → w → a (開) → 後 0.1
+    opens = [(round(a, 3), round(b, 3)) for a, b, o in segs if o]
+    assert opens == [(0.15, 0.25), (0.57, 0.69), (0.83, 0.98)]
+    assert round(segs[-1][1], 3) == 1.08
+
+
+def test_speed_divides_lengths():
+    q = dict(QUERY, speedScale=2.0)
+    assert round(voice.segments(q)[-1][1], 3) == 0.54
+
+
+def test_mouth_tags_merge_and_smooth():
+    tags = voice.mouth_tags(voice.segments(QUERY))
+    assert tags[0] == {"t": 0.0, "tag": "closed"}
+    assert [t["tag"] for t in tags] == ["closed", "open", "closed", "open", "closed", "open", "closed"]
+    # 開きと開きの間の短い閉じ（0.04 秒）は開いたまま
+    short = voice.mouth_tags([(0, 0.1, True), (0.1, 0.14, False), (0.14, 0.3, True), (0.3, 0.4, False)])
+    assert [t["tag"] for t in short] == ["open", "closed"] and short[1]["t"] == 0.3
+    # 短すぎる開き（0.02 秒）は閉じ
+    tiny = voice.mouth_tags([(0, 0.1, False), (0.1, 0.12, True), (0.12, 0.3, False)])
+    assert tiny == [{"t": 0.0, "tag": "closed"}]
+
+
+def test_synthesize_returns_wav_and_tags():
+    eng = FakeEngine()
+    out = voice.synthesize(cfg(), {"text": "こんにちは", "speaker": 1, "speed": 1.0}, eng)
+    assert abs(out["duration"] - 1.08) < 0.01
+    wav = base64.b64decode(out["wav"])
+    assert wav[:4] == b"RIFF" and voice.wav_seconds(wav) == pytest.approx(1.08, abs=0.01)
+    assert out["mouth"][0] == {"t": 0.0, "tag": "closed"} and out["mouth"][1]["tag"] == "open"
+    sent = json.loads(eng.calls[-1][2])
+    assert sent["speedScale"] == 1.0 and eng.calls[-1][1].startswith("http://127.0.0.1:10101/synthesis?speaker=1")
+    assert "text=%E3%81%93" in eng.calls[0][1]           # 文は URL に符号化して渡す
+
+
+def test_synthesize_scales_to_wav_length():
+    out = voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(wav_seconds=1.62))
+    first_open = next(t for t in out["mouth"] if t["tag"] == "open")
+    assert first_open["t"] == pytest.approx(0.225, abs=0.002)    # 0.15 × 1.5
+
+
+def test_synthesize_too_long_or_rejected():
+    long_q = dict(QUERY, prePhonemeLength=25.0)
+    with pytest.raises(ApiError) as e:
+        voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(query=long_q))
+    assert e.value.code == "bad_params" and "20" in e.value.message
+    with pytest.raises(ApiError) as e:
+        voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(fail="422"))
+    assert e.value.code == "bad_params"

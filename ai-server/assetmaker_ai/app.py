@@ -23,6 +23,7 @@ from .jobs import (INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEG
                    open_input, open_matte_input)
 from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
 from .models import ModelStore
+from . import voice as voice_mod
 from .segment import MAX_POINTS, AUTO_MAX_RANGE, SegmentRunner, segment_health
 
 PARAM_KEYS = {"mode", "scale", "denoise", "device", "tile", "model"}
@@ -163,7 +164,8 @@ def parse_interp_params(raw: str) -> dict:
 
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
-               model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None) -> FastAPI:
+               model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None,
+               voice_http: voice_mod.Http | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
@@ -355,6 +357,20 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
         job = manager.submit(INTERP_PLAN, p["device"], 0, None, {"frames": len(imgs), "between": p["between"]},
                              (w, h), extra=extra)
         return {"job_id": job.id, "state": job.state}
+
+    # ---- セリフの声と口パク（契約 more-contract.md §3）。利用者の PC の VOICEVOX 互換エンジンへ中継するだけ ----
+    @app.get("/api/voice/speakers")
+    def voice_speakers():
+        return {"speakers": voice_mod.list_speakers(cfg, voice_http)}
+
+    @app.post("/api/voice")
+    async def voice(request: Request):
+        # 本体 = JSON {text, speaker, speed}。結果 = {duration, mouth: [{t, tag}], wav: base64}（すぐ返す・ジョブにしない）
+        raw = await request.body()
+        if len(raw) > 8192:
+            raise too_large("セリフが長すぎます")
+        p = voice_mod.parse_voice_params(raw)
+        return await run_in_threadpool(voice_mod.synthesize, cfg, p, voice_http)
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str, wait: float = 0.0):
