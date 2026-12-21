@@ -18,6 +18,13 @@ matte_threads = 0             # 0 = 機械のコア数の半分（Oracle など�
 models_dir = "D:/AI/models/assetmaker"
 segment_model = "sam2.1-hiera-small"   # 登録簿の id（次点: sam2.1-hiera-tiny）
 segment_threads = 0           # 0 = 機械のコア数の半分
+# 隠れた所の描き足し（LaMa のアニメ向け・onnxruntime の CPU）。重みは画面から入れる（POST /api/models/lama-manga/install）
+inpaint_model = "lama-manga"
+inpaint_threads = 0           # 0 = 機械のコア数の半分
+# 手描きのコマの中割り（rife-ncnn-vulkan・GPU。CPU でも動くが遅い）。実行ファイルとモデルは手で置く（docs/assetmaker/top3-contract.md §3）
+rife_exe = 'D:\AI\tools\rife\rife-ncnn-vulkan.exe'
+rife_models = 'D:\AI\tools\rife'   # rife-v4.6 などのフォルダの親
+rife_model = "rife-v4.6"
 gpu_id = 0                    # RTX 4070。2 は Microsoft Basic Render Driver なので使わない
 
 # GPU の共有（Oracle の見張りは読むだけ: GET /api/gpu）

@@ -15,12 +15,15 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from . import engines
+from . import inpaint as inpaint_mod
+from . import interpolate as interp_mod
 from . import matte as matte_mod
 from . import segment as segment_mod
 from .config import Config
 from .engines import EnginePlan
 from .errors import ApiError, bad_params, not_found, queue_full, too_large
 from .gpu import Decision, GpuProbe, decide
+from .inpaint import InpaintRunner
 from .matte import MatteRunner
 from .models import ModelSpec, ModelStore
 from .segment import SegmentRunner
@@ -92,7 +95,14 @@ def _segment_plan(mode: str) -> EnginePlan:
 
 SEGMENT_SESSION_PLAN = _segment_plan("segment-session")
 SEGMENT_AUTO_PLAN = _segment_plan("segment-auto")
-CPU_ONLY_PLANS = (MATTE_PLAN, SEGMENT_SESSION_PLAN, SEGMENT_AUTO_PLAN)
+INPAINT_PLAN = EnginePlan(engine=inpaint_mod.INPAINT_ENGINE, mode="inpaint", model=inpaint_mod.INPAINT_ENGINE,
+                          model_label=inpaint_mod.INPAINT_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
+INTERP_PLAN = EnginePlan(engine=interp_mod.RIFE_ENGINE, mode="interpolate", model=interp_mod.RIFE_ENGINE,
+                         model_label=interp_mod.RIFE_ENGINE, scale=1, denoise="none", tile_key="rife", native_scale=1)
+CPU_ONLY_PLANS = (MATTE_PLAN, SEGMENT_SESSION_PLAN, SEGMENT_AUTO_PLAN, INPAINT_PLAN)
+# 走り終えたら消す一時ファイル（結果は result.png）
+TEMP_NAMES = ("input.png", "engine_out.png", "mask.png")
+TEMP_PREFIXES = ("frame-", "rife-")
 
 
 def install_plan(model_id: str) -> EnginePlan:
@@ -146,11 +156,13 @@ class Job:
 
 class JobManager:
     def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None,
-                 segment_runner: SegmentRunner | None = None, store: ModelStore | None = None):
+                 segment_runner: SegmentRunner | None = None, store: ModelStore | None = None,
+                 inpaint_runner: InpaintRunner | None = None):
         self.cfg, self.probe = cfg, probe
         self.matte = matte_runner or MatteRunner(cfg)
         self.store = store or (segment_runner.store if segment_runner else ModelStore(cfg))
         self.segment = segment_runner or SegmentRunner(cfg, self.store)
+        self.inpaint = inpaint_runner or InpaintRunner(cfg, self.store)
         self.cond = threading.Condition()
         self.jobs: dict[str, Job] = {}
         self.queue: deque[Job] = deque()
@@ -215,9 +227,11 @@ class JobManager:
 
     # ---- 投入・取り消し ----------------------------------------------------------
     def submit(self, plan: EnginePlan, device: str, tile: int, image: Image.Image | None,
-               params: dict | None = None, size: tuple[int, int] | None = None) -> Job:
+               params: dict | None = None, size: tuple[int, int] | None = None,
+               extra: dict[str, Image.Image] | None = None) -> Job:
         # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す（切り抜き・切り出しは CPU だけなので GPU の判定は無い）
         # image が None の job（segment/auto）は、覚えているセッションだけで走る（size = 絵の大きさ）
+        # extra = input.png のほかに置く絵（描き足しの mask・中割りの frame-NN）。名前は呼び出し側の決まった物だけ
         if not any(plan is p for p in CPU_ONLY_PLANS):
             decide(plan, device, tile, self.probe.smi(), self.probe.lane())
         with self.cond:               # 満杯なら保存の前に断る
@@ -231,10 +245,13 @@ class JobManager:
             d.mkdir(parents=True, exist_ok=True)
             if image is not None:
                 image.save(d / "input.png", format="PNG", compress_level=1)
+            for name, im in (extra or {}).items():
+                im.save(d / f"{name}.png", format="PNG", compress_level=1)
         except OSError as e:
             shutil.rmtree(d, ignore_errors=True)
             raise ApiError(500, "internal", "一時ファイルを書けませんでした") from e
-        job = Job(job_id, plan, device, tile, image.size if image is not None else (size or (0, 0)), d, params=params)
+        size_in = image.size if image is not None else (size or (0, 0))
+        job = Job(job_id, plan, device, tile, size_in, d, params=params)
         with self.cond:
             if self._stop or len(self.queue) >= self.cfg.queue_max:   # 保存中に埋まった
                 shutil.rmtree(d, ignore_errors=True)
@@ -333,8 +350,11 @@ class JobManager:
             finally:
                 with self.cond:
                     self.running = None
-                    for name in ("input.png", "engine_out.png"):
+                    for name in TEMP_NAMES:
                         (job.dir / name).unlink(missing_ok=True)
+                    for f in job.dir.glob("*.png") if job.dir.is_dir() else ():
+                        if f.name.startswith(TEMP_PREFIXES):
+                            f.unlink(missing_ok=True)
                     if job.id not in self.jobs:      # 走っている間に DELETE された
                         shutil.rmtree(job.dir, ignore_errors=True)
                     elif job.state in ("error", "canceled"):
@@ -361,6 +381,10 @@ class JobManager:
             return self._run_segment_session(job, t0)
         if plan is SEGMENT_AUTO_PLAN:
             return self._run_segment_auto(job, t0)
+        if plan is INPAINT_PLAN:
+            return self._run_inpaint(job, t0)
+        if plan is INTERP_PLAN:
+            return self._run_interpolate(job, t0)
         # キューで待つ間に空きが変わるので、始める直前に測り直す
         self.probe._smi.clear()
         self.probe._lane.clear()
@@ -529,6 +553,129 @@ class JobManager:
             job.result_json = {"id": spec.id, "installed": True}
             job.text = f"{total // 1_000_000} / {total // 1_000_000} MB"
             job.seconds = round(time.monotonic() - t0, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_inpaint(self, job: Job, t0: float) -> None:
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason = "cpu", None
+            job.stage = "processing"
+            self._bump(job)
+        try:
+            with Image.open(job.dir / "input.png") as im, Image.open(job.dir / "mask.png") as mk:
+                im.load()
+                mk.load()
+                src, mask = im.copy(), mk.copy()
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "internal", "一時ファイルを読めませんでした") from e
+        out = self.inpaint.inpaint(src, mask, job.cancel.is_set, lambda f: self._progress(job, 0.9 * f))
+        if out is None or job.cancel.is_set():
+            return
+        with self.cond:
+            job.stage = "saving"
+            self._bump(job)
+        try:
+            out.save(job.result_path, format="PNG", compress_level=3)
+        except OSError as e:
+            raise ApiError(500, "internal", "結果を書けませんでした") from e
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.info = {"engine": inpaint_mod.INPAINT_ENGINE, "device": "cpu", "ms": ms, "model": self.cfg.inpaint_model}
+            job.seconds = round(ms / 1000, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_interpolate(self, job: Job, t0: float) -> None:
+        """隣り合う 2 枚ごと・時刻ごとに rife を 1 回呼ぶ。透明があれば白地と黒地で 2 回呼んでアルファを戻す。"""
+        cfg = self.cfg
+        p = job.params or {}
+        n, between = int(p["frames"]), int(p["between"])
+        self.probe._smi.clear()
+        self.probe._lane.clear()
+        dec: Decision = decide(job.plan, job.req_device, 0, self.probe.smi(), self.probe.lane())
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason, job.tile = dec.device, dec.reason, None
+            job.stage = "processing"
+            self._bump(job)
+        try:
+            frames = []
+            for i in range(n):
+                with Image.open(job.dir / f"frame-{i:02d}.png") as im:
+                    im.load()
+                    frames.append(im.convert("RGBA"))
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "internal", "一時ファイルを読めませんでした") from e
+        alpha = interp_mod.has_alpha(frames)
+        grounds = (255, 0) if alpha else (255,)
+        # 地ごとの入力を置く（rife-<地>-in-NN.png）
+        for g in grounds:
+            for i, f in enumerate(frames):
+                interp_mod.on_background(f, g).save(job.dir / f"rife-{g}-in-{i:02d}.png", format="PNG", compress_level=1)
+        steps = interp_mod.timesteps(between)
+        total = (n - 1) * len(steps) * len(grounds)
+        done = 0
+        device = dec.device
+        cwd = str(engines.exe_path(cfg, "rife").parent)
+        deadline = time.monotonic() + cfg.job_timeout
+        for i in range(n - 1):
+            for j, t in enumerate(steps):
+                for g in grounds:
+                    if job.cancel.is_set():
+                        return
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise ApiError(500, "timeout", f"{int(cfg.job_timeout)} 秒以内に終わらず止めました")
+                    a = job.dir / f"rife-{g}-in-{i:02d}.png"
+                    b = job.dir / f"rife-{g}-in-{i + 1:02d}.png"
+                    out = job.dir / f"rife-{g}-out-{i:02d}-{j:02d}.png"
+                    cmd = interp_mod.build_command(cfg, a, b, out, t, device)
+                    res = engines.run_process(cmd, cwd, left, lambda _p: None, job.cancel)
+                    if res.canceled or job.cancel.is_set():
+                        return
+                    if res.timed_out:
+                        raise ApiError(500, "timeout", f"{int(cfg.job_timeout)} 秒以内に終わらず止めました")
+                    if res.returncode != 0 or not out.is_file():
+                        last = (res.stderr_tail.splitlines() or [""])[-1][:120]
+                        hint = "。GPU の空きが足りない可能性があります。少し待ってからもう一度お試しください" if device == "gpu" else ""
+                        raise ApiError(500, "engine_failed", f"中割りの実行に失敗しました（終了コード {res.returncode}）{last}{hint}")
+                    done += 1
+                    self._progress(job, 0.95 * done / total)
+        with self.cond:
+            job.stage = "saving"
+            self._bump(job)
+        w, h = frames[0].size
+        seq: list[Image.Image] = []
+        try:
+            for i in range(n):
+                seq.append(frames[i])
+                if i == n - 1:
+                    break
+                for j in range(len(steps)):
+                    outs = []
+                    for g in grounds:
+                        with Image.open(job.dir / f"rife-{g}-out-{i:02d}-{j:02d}.png") as im:
+                            im.load()
+                            if im.size != (w, h):
+                                raise ApiError(500, "engine_failed",
+                                               f"中割りの出力の大きさが想定と違います（{im.size[0]}×{im.size[1]}。期待 {w}×{h}）")
+                            outs.append(im.convert("RGB"))
+                    seq.append(interp_mod.recover_alpha(outs[0], outs[1]) if alpha else outs[0].convert("RGBA"))
+            interp_mod.strip(seq).save(job.result_path, format="PNG", compress_level=3)
+        except (OSError, ValueError) as e:
+            raise ApiError(500, "engine_failed", "中割りの出力を読めませんでした") from e
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.info = {"engine": interp_mod.RIFE_ENGINE, "device": device, "ms": ms, "frames": len(seq),
+                        "w": w, "h": h, "alpha": alpha, "model": cfg.rife_model}
+            job.seconds = round(ms / 1000, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")
 

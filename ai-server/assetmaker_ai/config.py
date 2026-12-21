@@ -36,6 +36,11 @@ class Config:
     models_dir: str = ""                # 取り込んだモデル（SAM 2.1 など）の置き場。空なら ai-server/.run/models
     segment_model: str = "sam2.1-hiera-small"   # 切り出しに使うモデルの id（models.py の登録簿）
     segment_threads: int = 0            # 0 = 機械のコア数の半分
+    inpaint_model: str = "lama-manga"   # 隠れた所の描き足しに使うモデルの id（models.py の登録簿）
+    inpaint_threads: int = 0            # 0 = 機械のコア数の半分
+    rife_exe: str = ""                  # 中割り（rife-ncnn-vulkan）の実行ファイル
+    rife_models: str = ""               # rife-v4.6 などのモデルのフォルダの親
+    rife_model: str = "rife-v4.6"       # 使うモデルのフォルダ名（時刻 -s を使えるのは v4 系だけ）
     gpu_id: int = 0
     nvidia_smi: str = "nvidia-smi"
     oracle_url: str = "http://127.0.0.1:8789"

@@ -63,8 +63,8 @@ class ModelSpec:
         return sum(f.bytes for f in self.files)
 
 
-def _hf(repo: str, rev: str, files: tuple[tuple[str, int, str], ...]) -> tuple[ModelFile, ...]:
-    return tuple(ModelFile(n, b, h, f"https://huggingface.co/{repo}/resolve/{rev}/onnx/{n}") for n, b, h in files)
+def _hf(repo: str, rev: str, files: tuple[tuple[str, int, str], ...], sub: str = "onnx/") -> tuple[ModelFile, ...]:
+    return tuple(ModelFile(n, b, h, f"https://huggingface.co/{repo}/resolve/{rev}/{sub}{n}") for n, b, h in files)
 
 
 # 値は 2026-12-18 に Hugging Face の tree API で確かめた物（revision を固定。main は使わない）。docs/assetmaker/p6-models.md
@@ -89,7 +89,18 @@ REGISTRY: dict[str, ModelSpec] = {
             ("prompt_encoder_mask_decoder.onnx_data", 20_958_208,
              "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47"),
         ))),
+    # 隠れた所の描き足し。重みは dreMaz/AnimeMangaInpainting（MIT・big-lama を漫画とアニメの絵 30 万枚で追加学習）を
+    # mayocream が ONNX にした物（Apache-2.0）。値は 2026-12-21 に Hugging Face の LFS の指し示し（raw）で確かめた。docs/assetmaker/top3-contract.md §1
+    "lama-manga": ModelSpec(
+        "lama-manga", "LaMa（アニメ・漫画向け）", "inpaint", "Apache-2.0（重み MIT）",
+        "https://huggingface.co/mayocream/lama-manga-onnx",
+        _hf("mayocream/lama-manga-onnx", "d306b6b639576677fef3239261a4a145c21efecf", (
+            ("lama-manga.onnx", 207_482_644, "4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4"),
+        ), sub="")),
 }
+
+# 用途ごとに「使う」モデルを決める設定の名前（listing の active に使う）
+ACTIVE_SETTING = {"segment": "segment_model", "inpaint": "inpaint_model"}
 
 
 # ---- 取得先の検査と取得 ----------------------------------------------------------------
@@ -197,7 +208,7 @@ class ModelStore:
     def listing(self) -> list[dict]:
         return [{
             "id": s.id, "title": s.title, "purpose": s.purpose, "license": s.license, "source": s.source,
-            "bytes": s.bytes, "installed": self.installed(s), "active": s.id == self.cfg.segment_model,
+            "bytes": s.bytes, "installed": self.installed(s), "active": s.id == getattr(self.cfg, ACTIVE_SETTING.get(s.purpose, ""), None),
             "files": [{"name": f.name, "bytes": f.bytes, "present": self.file_present(s, f)} for f in s.files],
         } for s in self.registry.values()]
 

@@ -47,6 +47,7 @@ TILE_TABLE: dict[str, list[tuple[int, int]]] = {
     "realcugan": [(200, 600), (100, 450), (64, 350)],
     "esrgan-anime": [(200, 700), (100, 550), (64, 500)],
     "esrgan-x4plus": [(100, 900), (64, 700)],
+    "rife": [(0, 1200)],            # 中割り（タイルは使わない。1080p 前後のコマで 1GB 余りを見込む）
 }
 
 _PROGRESS_RE = re.compile(rb"(\d+(?:\.\d+)?)%")
@@ -65,10 +66,12 @@ class EnginePlan:
 
     @property
     def supports_cpu(self) -> bool:
-        return self.engine == "realcugan"
+        return self.engine in ("realcugan", "rife")
 
 
 def exe_path(cfg: Config, engine: str) -> Path:
+    if engine == "rife":
+        return Path(cfg.rife_exe)
     return Path(cfg.realcugan_exe if engine == "realcugan" else cfg.realesrgan_exe)
 
 

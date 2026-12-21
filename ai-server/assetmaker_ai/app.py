@@ -10,14 +10,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
+from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
 from . import API_VERSION, __version__, engines
 from .config import Config, ensure_loopback, load_config
 from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_found, too_large
 from .gpu import GpuProbe
-from .jobs import (MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager, open_input,
-                   open_matte_input)
+from . import interpolate as interp_mod
+from .inpaint import InpaintRunner, inpaint_health
+from .jobs import (INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager,
+                   open_input, open_matte_input)
 from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
 from .models import ModelStore
 from .segment import MAX_POINTS, AUTO_MAX_RANGE, SegmentRunner, segment_health
@@ -52,6 +55,8 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager, store: Model
         "queue": manager.counts(),
         "matte": matte_health(cfg),
         "segment": segment_health(cfg, store or manager.store),
+        "inpaint": inpaint_health(cfg, store or manager.store),
+        "interpolate": interp_mod.rife_health(cfg),
     }
 
 
@@ -136,13 +141,33 @@ async def read_json(request: Request) -> dict:
     return body
 
 
+def parse_interp_params(raw: str) -> dict:
+    """中割りの params（JSON）: between（1〜7）と device（auto / gpu / cpu）。"""
+    if len(raw.encode("utf-8", "replace")) > MAX_PARAMS_BYTES:
+        raise bad_params("params が長すぎます")
+    try:
+        p = json.loads(raw)
+    except (ValueError, TypeError, RecursionError) as e:
+        raise bad_params("params が JSON ではありません") from e
+    if not isinstance(p, dict) or set(p) - {"between", "device"}:
+        raise bad_params("params の項目が正しくありません")
+    lo, hi = interp_mod.BETWEEN_RANGE
+    between = p.get("between", 1)
+    if isinstance(between, bool) or not isinstance(between, int) or not lo <= between <= hi:
+        raise bad_params(f"between は {lo}〜{hi} の整数です")
+    device = p.get("device", "auto")
+    if not isinstance(device, str) or device not in ("auto", "gpu", "cpu"):
+        raise bad_params("device は auto / gpu / cpu のどれかです")
+    return {"between": between, "device": device}
+
+
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
-               model_store: ModelStore | None = None) -> FastAPI:
+               model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
-    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store)
+    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner)
     segment = manager.segment
     store = manager.store
 
@@ -285,6 +310,50 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
             raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
         img = open_matte_input(cfg, data)
         job = manager.submit(MATTE_PLAN, "cpu", 0, img)
+        return {"job_id": job.id, "state": job.state}
+
+    def read_upload(f: UploadFile) -> bytes:
+        data = f.file.read(cfg.max_upload_mb * 1024 * 1024 + 1)
+        if len(data) > cfg.max_upload_mb * 1024 * 1024:
+            raise too_large(f"アップロードが大きすぎます（上限 {cfg.max_upload_mb}MB）")
+        return data
+
+    @app.post("/api/inpaint", status_code=202)
+    def inpaint(image: UploadFile = File(...), mask: UploadFile = File(...)):
+        # 結果 = 入力と同じ大きさの RGBA の PNG（マスクの所だけ描き足し・アルファ 255。ほかは元のまま）。CPU だけ・復元と同じ列
+        manager.inpaint.require()
+        img = open_matte_input(cfg, read_upload(image))
+        mk = open_matte_input(cfg, read_upload(mask))
+        if mk.size != img.size:
+            raise bad_params("mask は image と同じ大きさにしてください")
+        if mk.mode == "RGBA":                     # 透明な所は 0（塗らない）として読む
+            mk = Image.composite(mk.convert("L"), Image.new("L", mk.size, 0), mk.getchannel("A"))
+        mk = mk.convert("L")
+        job = manager.submit(INPAINT_PLAN, "cpu", 0, img, extra={"mask": mk})
+        return {"job_id": job.id, "state": job.state}
+
+    @app.post("/api/interpolate", status_code=202)
+    def interpolate(frames: list[UploadFile] = File(...), params: str = Form("{}")):
+        # 結果 = 全部のコマ（元のコマを含む）を横に並べた RGBA の PNG。X-Assetmaker-Info の frames・w・h で切る
+        p = parse_interp_params(params)
+        ok, reason = interp_mod.rife_status(cfg)
+        if not ok:
+            raise engine_missing(reason or "中割りは使えません")
+        lo, hi = interp_mod.FRAMES_RANGE
+        if not lo <= len(frames) <= hi:
+            raise bad_params(f"コマは {lo}〜{hi} 枚です")
+        imgs = [open_matte_input(cfg, read_upload(f)) for f in frames]
+        w, h = imgs[0].size
+        if any(im.size != (w, h) for im in imgs):
+            raise bad_params("コマはどれも同じ大きさにしてください")
+        count = interp_mod.out_count(len(imgs), p["between"])
+        if count > interp_mod.MAX_OUT_FRAMES:
+            raise too_large(f"できるコマが多すぎます（{count} 枚。上限 {interp_mod.MAX_OUT_FRAMES} 枚）")
+        if w * h * count > cfg.max_output_px:
+            raise too_large(f"出力が大きすぎます（{w}×{h} を {count} 枚。上限 {cfg.max_output_px // 1_000_000} 百万画素）")
+        extra = {f"frame-{i:02d}": im for i, im in enumerate(imgs)}
+        job = manager.submit(INTERP_PLAN, p["device"], 0, None, {"frames": len(imgs), "between": p["between"]},
+                             (w, h), extra=extra)
         return {"job_id": job.id, "state": job.state}
 
     @app.get("/api/jobs/{job_id}")
