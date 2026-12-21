@@ -33,7 +33,7 @@ Rii2 の依頼（12-21「上の 3 つを作って」）で、提案書「アセ�
 - 透明: RIFE はアルファを見ないので、白地と黒地の 2 本を作って中割りし、α = 1 − (白 − 黒)・色 = 黒 / α で戻す（呼ぶ回数は 2 倍）。
 
 ### 3.2 置き方（PC で 1 回）
-1. [rife-ncnn-vulkan の Releases](https://github.com/nihui/rife-ncnn-vulkan/releases) から Windows の zip（例 `rife-ncnn-vulkan-20221029-windows.zip`）を取り、`D:\AI\tools\rife\` に展開する（`rife-ncnn-vulkan.exe` と `rife-v4.6` などのフォルダ）。
+1. [rife-ncnn-vulkan の Releases](https://github.com/nihui/rife-ncnn-vulkan/releases) から Windows 用の zip（12-21 時点の最新は 20221029 版）を取り、`D:\AI\tools\rife\` に展開する（`rife-ncnn-vulkan.exe` と、`rife-v4.6` などのモデルのフォルダ）。zip の中のフォルダの並びは確かめていないので、`rife-v4.6` の置き場に合わせて次の設定を直す。
 2. 置き場が違うときは `ai-server/config.local.toml` に `rife_exe`・`rife_models`・`rife_model` を書く（既定 `rife-v4.6`。`-s` の時刻を使えるのは v4 系だけ）。
 3. `uv run python -m assetmaker_ai doctor` の `interpolate.available` が true になれば使える。
 

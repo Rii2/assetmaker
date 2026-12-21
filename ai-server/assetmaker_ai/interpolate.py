@@ -62,7 +62,8 @@ def build_command(cfg: Config, a: Path, b: Path, out: Path, t: float, device: st
     if not 0.0 < t < 1.0:
         raise ValueError("t は 0 と 1 のあいだです")
     gpu = "-1" if device == "cpu" else str(int(cfg.gpu_id))
-    args = ["-0", str(a), "-1", str(b), "-o", str(out), "-s", f"{t:.6f}", "-m", str(model_dir(cfg)), "-g", gpu, "-f", "png"]
+    # 出力の形式は out の拡張子（.png）で決まる（-f は連番のときの名前の型なので渡さない）
+    args = ["-0", str(a), "-1", str(b), "-o", str(out), "-s", f"{t:.6f}", "-m", str(model_dir(cfg)), "-g", gpu]
     return [*cfg.launch_prefix, str(Path(cfg.rife_exe)), *args]
 
 

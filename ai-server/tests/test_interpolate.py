@@ -30,7 +30,7 @@ def test_status_and_command(tmp_path):
     assert rife_status(cfg) == (True, None)
     cmd = build_command(cfg, Path("a.png"), Path("b.png"), Path("o.png"), 0.25, "gpu")
     assert cmd[cmd.index("-s") + 1] == "0.250000" and cmd[cmd.index("-g") + 1] == "0"
-    assert build_command(cfg, Path("a.png"), Path("b.png"), Path("o.png"), 0.5, "cpu")[-3] == "-1"
+    assert build_command(cfg, Path("a.png"), Path("b.png"), Path("o.png"), 0.5, "cpu")[-1] == "-1"
     cfg.rife_model = "../x"
     assert rife_status(cfg)[0] is False
 
