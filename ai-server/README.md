@@ -19,7 +19,7 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 ## 設定
 
 `config.default.toml`（追跡）→ `config.local.toml`（gitignore・同じキーで上書き）→ 環境変数 `ASSETMAKER_AI_<キー大文字>`。
-主なキー（描き足し・中割り）: `inpaint_model`（既定 `lama-manga`）/ `inpaint_threads` / `rife_exe` / `rife_models` / `rife_model`（既定 `rife-v4.6`）/ `voice_url`（セリフの声のエンジン。既定 `http://127.0.0.1:10101` = AivisSpeech。VOICEVOX は `:50021`。127.0.0.1・localhost・::1 の http だけ）。
+主なキー（描き足し・中割り）: `inpaint_model`（既定 `lama-manga`）/ `inpaint_threads` / `rife_exe` / `rife_models` / `rife_model`（既定 `rife-v4.6`）/ `comfy_url`（既定 `http://127.0.0.1:8188`・ループバックだけ）/ `comfy_workflows`（流してよいワークフローの置き場。空なら `ai-server/comfy-workflows`）/ `voice_url`（セリフの声のエンジン。既定 `http://127.0.0.1:10101` = AivisSpeech。VOICEVOX は `:50021`。127.0.0.1・localhost・::1 の http だけ）。
 主なキー: `port` / `extra_origins`（許可 Origin の追加）/ `realcugan_exe` / `realcugan_models` / `realesrgan_exe` / `realesrgan_models` /
 `matte_model`（isnet-anime.onnx の場所。既定は `D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx`。取りに行かない。無ければ health の `matte.available` が false）/ `matte_threads`（0 = コア数の半分）/ `models_dir`（取り込んだモデルの置き場。既定 `D:/AI/models/assetmaker`。空なら `ai-server/.run/models`）/ `segment_model`（切り出しに使うモデルの id。既定 `sam2.1-hiera-small`・次点 `sam2.1-hiera-tiny`）/ `segment_threads`（0 = コア数の半分）/ `oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
 
@@ -39,6 +39,8 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `POST /api/interpolate` | 手描きのコマの中割り（rife-ncnn-vulkan）。multipart: `frames` を 2〜24 個（同じ大きさ）と `params` = `{"between": 1..7, "device": "auto"}` → 202 job。結果は全部のコマを格子に並べた RGBA の PNG。`X-Assetmaker-Info` = `{frames, w, h, cols, alpha, device, ms, model}`。実行ファイルが無ければ 503 `engine_missing`。置き方は top3-contract.md §3.2 |
 | `GET /api/voice/speakers` | セリフの声の話者一覧。この PC で動いている VOICEVOX 互換エンジン（AivisSpeech Engine / VOICEVOX）の `/speakers` を中継（歌うだけの型は外す）→ `{"speakers": [{name, styles: [{id, name}]}]}`。エンジンが起きていなければ 503 `engine_missing` |
 | `POST /api/voice` | セリフ → 声と口パクの時刻。JSON `{"text": 1〜200 文字, "speaker": 型の id, "speed": 0.5〜2.0}` → すぐ `{"duration", "mouth": [{t, tag: "open"\|"closed"}], "wav": base64}`（ジョブにしない）。20 秒を超える声は 400。つなぐ先は `voice_url` のループバックだけ。more-contract.md §3 |
+| `GET /api/comfy/workflows` | `comfy-workflows/` に置いた ComfyUI のワークフロー（API 形式）の一覧 → `{"available", "reason", "workflows": [{id, name, note, inputs, includes_ends}]}`。絵を入れない物は出さない |
+| `POST /api/comfy/run` | 置いたワークフローを利用者の ComfyUI に流す。multipart: `image`（と `image2`）・`params` = `{"workflow": id, "prompt", "negative", "seed"}` → 202 job。結果は出てきた絵を全部格子に並べた RGBA の PNG（`X-Assetmaker-Info` = `{frames, w, h, cols, workflow, resized}`）。GPU の空きは見ない（ComfyUI が自分で持つ）。more-contract.md §4 |
 | `GET /api/jobs/{id}?wait=秒` | 状態。変化があるまで最大 10 秒待つ |
 | `GET /api/jobs/{id}/result` | 結果の PNG（`segment/session`・`models/install` の job は JSON）。done のときだけ。他は 409 |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |

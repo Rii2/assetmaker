@@ -19,10 +19,11 @@ from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_
 from .gpu import GpuProbe
 from . import interpolate as interp_mod
 from .inpaint import InpaintRunner, inpaint_health
-from .jobs import (INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager,
+from .jobs import (COMFY_PLAN, INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager,
                    open_input, open_matte_input)
 from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
 from .models import ModelStore
+from . import comfy as comfy_mod
 from . import voice as voice_mod
 from .segment import MAX_POINTS, AUTO_MAX_RANGE, SegmentRunner, segment_health
 
@@ -58,6 +59,7 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager, store: Model
         "segment": segment_health(cfg, store or manager.store),
         "inpaint": inpaint_health(cfg, store or manager.store),
         "interpolate": interp_mod.rife_health(cfg),
+        "comfy": comfy_mod.comfy_health(cfg),
     }
 
 
@@ -165,11 +167,11 @@ def parse_interp_params(raw: str) -> dict:
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
                model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None,
-               voice_http: voice_mod.Http | None = None) -> FastAPI:
+               voice_http: voice_mod.Http | None = None, comfy_client: comfy_mod.ComfyClient | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
-    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner)
+    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner, comfy_client)
     segment = manager.segment
     store = manager.store
 
@@ -371,6 +373,26 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
             raise too_large("セリフが長すぎます")
         p = voice_mod.parse_voice_params(raw)
         return await run_in_threadpool(voice_mod.synthesize, cfg, p, voice_http)
+
+    # ---- ComfyUI への橋渡し（契約 more-contract.md §4）。置いたワークフローだけを利用者の ComfyUI に流す ----
+    @app.get("/api/comfy/workflows")
+    def comfy_workflows():
+        ok, reason = comfy_mod.comfy_url_status(cfg)
+        return {"available": ok, "reason": reason, "workflows": comfy_mod.list_workflows(cfg) if ok else []}
+
+    @app.post("/api/comfy/run", status_code=202)
+    def comfy_run(image: UploadFile = File(...), image2: UploadFile | None = File(None), params: str = Form("{}")):
+        # 結果 = 出てきた絵を全部格子に並べた RGBA の PNG。X-Assetmaker-Info の frames・w・h・cols で切る
+        p = comfy_mod.parse_comfy_params(params)
+        ok, reason = comfy_mod.comfy_url_status(cfg)
+        if not ok:
+            raise engine_missing(reason or "ComfyUI につなげません")
+        comfy_mod.load_workflow(cfg, p["workflow"])          # 無い・壊れたワークフローは投入の前に断る
+        extra = {"comfy-image": open_matte_input(cfg, read_upload(image))}
+        if image2 is not None:
+            extra["comfy-image2"] = open_matte_input(cfg, read_upload(image2))
+        job = manager.submit(COMFY_PLAN, "auto", 0, None, p, extra["comfy-image"].size, extra=extra)
+        return {"job_id": job.id, "state": job.state}
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str, wait: float = 0.0):

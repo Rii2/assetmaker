@@ -2,6 +2,7 @@
 // 残りの案（docs/assetmaker/more-contract.md）の試験: OpenToonz 向けの連番の名前・セリフの口パク（偽の fetch）・
 // 既定の AI（Real-ESRGAN）。外の依存なしで動く。
 import { cleanMouth, listSpeakers, synthVoice, VoiceError } from '../src/ai/voice-client.ts';
+import { isPairWorkflow, listComfyWorkflows } from '../src/ai/comfy-client.ts';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { addVariant, emptyCharacter } from '../src/rig/character.ts';
 import { runExport } from '../src/rig/export/run.ts';
@@ -12,7 +13,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { PngCodec } from '../src/rig/types.ts';
 import { buildJob, EXPORT_UI_DEFAULT } from '../src/rig/ui-export-model.ts';
-import { exportKeyFrames, KEY_KINDS } from '../src/rig/ui-keys-model.ts';
+import { exportKeyFrames, joinSegments, KEY_KINDS } from '../src/rig/ui-keys-model.ts';
 import { DEFAULT_RESTORE_MODE } from '../src/restore/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 
@@ -134,6 +135,37 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 {
   const m = cleanMouth([{ t: 0.3, tag: 'open' }, { t: 0.1, tag: 'open' }, { t: 0.2, tag: 'closed' }, { t: 'x', tag: 'open' }, { t: 0.4, tag: 'wide' }], 1);
   check('口の印の整理: 並べ替え・続けて同じは 1 つ・壊れた物は落とす', JSON.stringify(m) === JSON.stringify([{ t: 0, tag: 'closed' }, { t: 0.1, tag: 'open' }, { t: 0.2, tag: 'closed' }, { t: 0.3, tag: 'open' }]));
+}
+
+// ---- ComfyUI への橋渡し ----
+{
+  const k = (v: number, w = 2) => solid(w, 2, [v, 0, 0, 255]);
+  const keys = [k(0), k(100), k(200)];
+  const ends = joinSegments(keys, [[k(0), k(50), k(100)], [k(100), k(150), k(200)]], true);
+  check('つなぐ（出力に端が入る）: 重なるキーは 1 枚', ends.map((f) => f.data[0]).join() === '0,50,100,150,200');
+  const mid = joinSegments(keys, [[k(50)], [k(150)]], false);
+  check('つなぐ（出力はあいだだけ）: キーを挟む', mid.map((f) => f.data[0]).join() === '0,50,100,150,200');
+  let threw = '';
+  try { joinSegments(keys, [[k(50, 4)], [k(150, 4)]], false); } catch (e) { threw = (e as Error).message; }
+  check('つなぐ: 大きさが違えばキーを挟まず断る', threw.includes('includes_ends'));
+  const big = joinSegments(keys, [[k(0, 4), k(50, 4)], [k(100, 4), k(150, 4)]], true);
+  check('つなぐ（端あり）: 出力の大きさのまま', big.length === 3 && big[0].width === 4);
+
+  const { f } = fakeFetch(() => json({ available: true, reason: null, workflows: [
+    { id: 'toon', name: 'ToonCrafter', note: 'n', inputs: ['image', 'image2', 'seed', 'zzz'], includes_ends: false },
+    { id: 'relight', name: 'IC-Light', inputs: ['image', 'prompt'] },
+    { id: '../bad', name: 'x', inputs: ['image'] },
+  ] }));
+  const r = await listComfyWorkflows({ baseUrl: 'http://127.0.0.1:5181', fetch: f });
+  check('ComfyUI の一覧: 形の悪い id は落とす・知らない入力も落とす', r.available && r.workflows.length === 2 && r.workflows[0].inputs.join() === 'image,image2,seed' && r.workflows[0].includesEnds === false && r.workflows[1].includesEnds === true);
+  check('ComfyUI の一覧: 中割りに使えるのは絵 2 枚の物だけ', r.workflows.filter(isPairWorkflow).map((w) => w.id).join() === 'toon');
+  const { f: down } = fakeFetch(() => { throw new TypeError('x'); });
+  const r2 = await listComfyWorkflows({ baseUrl: 'http://127.0.0.1:5181', fetch: down });
+  const { f: old } = fakeFetch(() => new Response('', { status: 404 }));
+  const r3 = await listComfyWorkflows({ baseUrl: 'http://127.0.0.1:5181', fetch: old });
+  const { f: far, calls } = fakeFetch(() => json({}));
+  const r4 = await listComfyWorkflows({ baseUrl: 'http://10.0.0.2:5181', fetch: far });
+  check('ComfyUI の一覧: AI サーバが無い・古い・外は投げずに使えない扱い', !r2.available && !r3.available && r3.reason!.includes('古い') && !r4.available && calls.length === 0);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

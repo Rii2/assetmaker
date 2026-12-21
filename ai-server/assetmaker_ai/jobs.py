@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
+from . import comfy as comfy_mod
 from . import engines
 from . import inpaint as inpaint_mod
 from . import interpolate as interp_mod
@@ -99,10 +100,14 @@ INPAINT_PLAN = EnginePlan(engine=inpaint_mod.INPAINT_ENGINE, mode="inpaint", mod
                           model_label=inpaint_mod.INPAINT_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
 INTERP_PLAN = EnginePlan(engine=interp_mod.RIFE_ENGINE, mode="interpolate", model=interp_mod.RIFE_ENGINE,
                          model_label=interp_mod.RIFE_ENGINE, scale=1, denoise="none", tile_key="rife", native_scale=1)
+COMFY_PLAN = EnginePlan(engine=comfy_mod.COMFY_ENGINE, mode="comfy", model=comfy_mod.COMFY_ENGINE,
+                        model_label=comfy_mod.COMFY_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
 CPU_ONLY_PLANS = (MATTE_PLAN, SEGMENT_SESSION_PLAN, SEGMENT_AUTO_PLAN, INPAINT_PLAN)
+# GPU の空きを見ずに受ける物（CPU だけの物と、GPU を ComfyUI 側が自分で持つ物）
+NO_GPU_DECIDE = CPU_ONLY_PLANS + (COMFY_PLAN,)
 # 走り終えたら消す一時ファイル（結果は result.png）
 TEMP_NAMES = ("input.png", "engine_out.png", "mask.png")
-TEMP_PREFIXES = ("frame-", "rife-")
+TEMP_PREFIXES = ("frame-", "rife-", "comfy-")
 
 
 def install_plan(model_id: str) -> EnginePlan:
@@ -157,8 +162,9 @@ class Job:
 class JobManager:
     def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None,
                  segment_runner: SegmentRunner | None = None, store: ModelStore | None = None,
-                 inpaint_runner: InpaintRunner | None = None):
+                 inpaint_runner: InpaintRunner | None = None, comfy_client: comfy_mod.ComfyClient | None = None):
         self.cfg, self.probe = cfg, probe
+        self.comfy = comfy_client or comfy_mod.ComfyClient(cfg)
         self.matte = matte_runner or MatteRunner(cfg)
         self.store = store or (segment_runner.store if segment_runner else ModelStore(cfg))
         self.segment = segment_runner or SegmentRunner(cfg, self.store)
@@ -232,7 +238,7 @@ class JobManager:
         # 早い段階の失敗（gpu_busy / unsupported）は POST の応答で返す（切り抜き・切り出しは CPU だけなので GPU の判定は無い）
         # image が None の job（segment/auto）は、覚えているセッションだけで走る（size = 絵の大きさ）
         # extra = input.png のほかに置く絵（描き足しの mask・中割りの frame-NN）。名前は呼び出し側の決まった物だけ
-        if not any(plan is p for p in CPU_ONLY_PLANS):
+        if not any(plan is p for p in NO_GPU_DECIDE):
             decide(plan, device, tile, self.probe.smi(), self.probe.lane())
         with self.cond:               # 満杯なら保存の前に断る
             self._prune_locked()
@@ -385,6 +391,8 @@ class JobManager:
             return self._run_inpaint(job, t0)
         if plan is INTERP_PLAN:
             return self._run_interpolate(job, t0)
+        if plan is COMFY_PLAN:
+            return self._run_comfy(job, t0)
         # キューで待つ間に空きが変わるので、始める直前に測り直す
         self.probe._smi.clear()
         self.probe._lane.clear()
@@ -585,6 +593,51 @@ class JobManager:
             if job.cancel.is_set():
                 return
             job.info = {"engine": inpaint_mod.INPAINT_ENGINE, "device": "cpu", "ms": ms, "model": self.cfg.inpaint_model}
+            job.seconds = round(ms / 1000, 2)
+            job.progress = 1.0
+            self._finish_locked(job, "done")
+
+    def _run_comfy(self, job: Job, t0: float) -> None:
+        """利用者の ComfyUI にワークフローを流し、出てきた絵を全部格子に並べる（1 枚なら 1 枚のまま）。"""
+        p = job.params or {}
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.device_reason = comfy_mod.COMFY_ENGINE, None
+            job.stage = "processing"
+            self._bump(job)
+        images: dict[str, Image.Image] = {}
+        for slot in comfy_mod.IMAGE_SLOTS:
+            f = job.dir / f"comfy-{slot}.png"
+            if f.is_file():
+                try:
+                    with Image.open(f) as im:
+                        im.load()
+                        images[slot] = im.copy()
+                except (OSError, ValueError) as e:
+                    raise ApiError(500, "internal", "一時ファイルを読めませんでした") from e
+        outs = self.comfy.run(p["workflow"], images, p, job.cancel.is_set, lambda f: self._progress(job, f))
+        if not outs or job.cancel.is_set():
+            return
+        w, h = outs[0].size
+        if w * h * len(outs) > self.cfg.max_output_px:
+            raise too_large(f"ComfyUI の出力が大きすぎます（{w}×{h} を {len(outs)} 枚）")
+        resized = any(o.size != (w, h) for o in outs)
+        outs = [o if o.size == (w, h) else o.resize((w, h), Image.Resampling.LANCZOS) for o in outs]
+        with self.cond:
+            job.stage = "saving"
+            self._bump(job)
+        cols = interp_mod.grid_cols(len(outs), w)
+        try:
+            interp_mod.grid(outs, cols).save(job.result_path, format="PNG", compress_level=3)
+        except OSError as e:
+            raise ApiError(500, "internal", "結果を書けませんでした") from e
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.info = {"engine": comfy_mod.COMFY_ENGINE, "device": comfy_mod.COMFY_ENGINE, "ms": ms, "frames": len(outs),
+                        "w": w, "h": h, "cols": cols, "workflow": p["workflow"], "resized": resized}
             job.seconds = round(ms / 1000, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")

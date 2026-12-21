@@ -98,3 +98,26 @@ export async function exportKeyFrames(frames: readonly RGBAImage[], o: {
     throw e;
   }
 }
+
+/**
+ * ComfyUI の中割り（キー 2 枚ずつ）の結果をつなぐ（more-contract.md §4）。
+ * includesEnds = 出力の最初と最後がキーそのもの: 2 組目からは最初の 1 枚（前の組の最後と同じキー）を落とす。
+ * false = 出力はあいだだけ: キー・あいだ・キー…の順に挟む（大きさがキーと違えば挟めないので断る）。
+ */
+export function joinSegments(keys: readonly RGBAImage[], segs: readonly (readonly RGBAImage[])[], includesEnds: boolean): RGBAImage[] {
+  if (segs.length !== keys.length - 1) throw new Error('組の数が合いません');
+  const out: RGBAImage[] = [];
+  if (includesEnds) {
+    segs.forEach((s, i) => { out.push(...(i === 0 ? s : s.slice(1))); });
+  } else {
+    const w = keys[0].width, h = keys[0].height;
+    if (segs.some((s) => s.some((f) => f.width !== w || f.height !== h))) {
+      throw new Error('ComfyUI の出力の大きさがキーと違うので、キーを挟めません（ワークフローの includes_ends を true にするか、大きさをそろえてください）');
+    }
+    segs.forEach((s, i) => { out.push(keys[i], ...s); });
+    out.push(keys[keys.length - 1]);
+  }
+  const w = out[0]?.width, h = out[0]?.height;
+  if (out.some((f) => f.width !== w || f.height !== h)) throw new Error('ComfyUI の出力の大きさがそろっていません');
+  return out;
+}

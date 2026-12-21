@@ -8,3 +8,4 @@ ai-server/.venv/
 ai-server/.run/
 ai-server/config.local.toml
 __pycache__/
+ai-server/comfy-workflows/*.json

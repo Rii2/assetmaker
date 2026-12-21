@@ -1,13 +1,15 @@
 // ① の「手描きのコマから動かす（中割り）」（docs/assetmaker/top3-contract.md §3）。キャラクターが無くても使える。
 // キーのコマ（PNG）を選ぶ → AI サーバ（RIFE）で中割り → 見て確かめる → GIF・APNG・連番・MP4・WebM で書き出す。
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
+import { isPairWorkflow, listComfyWorkflows } from '../ai/comfy-client.ts';
+import type { ComfyWorkflow } from '../ai/comfy-client.ts';
 import { canvasCodec } from '../layers/ai.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { webCodecsVideo } from './export/video.ts';
 import { mimeOf } from './ui-export-model.ts';
 import {
-  BETWEEN_CHOICES, KEY_FPS_CHOICES, KEY_KINDS, MAX_OUT, checkKeys, exportKeyFrames, naturalSort, outCount, splitGrid,
+  BETWEEN_CHOICES, KEY_FPS_CHOICES, KEY_KINDS, MAX_OUT, checkKeys, exportKeyFrames, joinSegments, naturalSort, outCount, splitGrid,
 } from './ui-keys-model.ts';
 import type { KeyExportKind } from './ui-keys-model.ts';
 import { CHEV, esc, helpSpan, mountHelps } from './ui-a-kit.ts';
@@ -29,7 +31,10 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
         <span class="ra-note" data-r="info"></span>
       </div>
       <div class="ra-keys-strip" data-r="thumbs" aria-label="キーのコマ"></div>
-      <label class="ra-keys-row">あいだに作る数
+      <label class="ra-keys-row" data-r="methodrow" hidden>作り方
+        <select class="ra-input" data-r="method"><option value="rife">RIFE（この PC）</option></select>
+      </label>
+      <label class="ra-keys-row" data-r="betweenrow">あいだに作る数
         <select class="ra-input" data-r="between">${BETWEEN_CHOICES.map((n) => `<option value="${n}">${n === 0 ? 'なし（キーだけ）' : `${n} 枚`}</option>`).join('')}</select>
       </label>
       <div class="ra-saverow">
@@ -50,6 +55,9 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
   const info = q('[data-r="info"]');
   const thumbs = q('[data-r="thumbs"]');
   const between = q<HTMLSelectElement>('[data-r="between"]');
+  const methodRow = q('[data-r="methodrow"]');
+  const methodEl = q<HTMLSelectElement>('[data-r="method"]');
+  const betweenRow = q('[data-r="betweenrow"]');
   const countEl = q('[data-r="count"]');
   const preview = q<HTMLCanvasElement>('[data-r="preview"]');
   const outRow = q('[data-r="outrow"]');
@@ -68,6 +76,9 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
   let alive = true;
   let timer = 0;
   let ctl: AbortController | null = null;
+  let comfyFlows: ComfyWorkflow[] = [];
+  let comfyLoaded = false;
+  const comfyPick = (): ComfyWorkflow | null => comfyFlows.find((w) => `comfy:${w.id}` === methodEl.value) ?? null;
 
   const say = (t: string): void => { msgEl.textContent = t; msgEl.hidden = !t; };
   function paint(): void {
@@ -75,9 +86,12 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
     const b = Number(between.value) || 0;
     const reason = n ? checkKeys(keys) : null;
     info.textContent = n ? `${n} 枚・${keys[0].width}×${keys[0].height} px` : 'まだ選んでいません';
-    const total = n >= 2 ? outCount(n, b) : 0;
-    countEl.textContent = reason ?? (total ? `できるコマ ${total} 枚` : '');
+    const wf = comfyPick();
+    betweenRow.hidden = !!wf;
+    const total = n >= 2 && !wf ? outCount(n, b) : 0;
+    countEl.textContent = reason ?? (wf && n >= 2 ? `ComfyUI で ${n - 1} 組を作ります（コマの数はワークフロー次第）` : total ? `できるコマ ${total} 枚` : '');
     makeBtn.disabled = busy || n < 2 || !!reason || total > MAX_OUT;
+    methodEl.disabled = busy;
     if (total > MAX_OUT) countEl.textContent = `できるコマが ${MAX_OUT} 枚を超えます（${total} 枚）。あいだの数を減らしてください`;
     pickBtn.disabled = busy;
     saveBtn.disabled = busy || frames.length === 0;
@@ -155,10 +169,69 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
     }
   }
 
+  async function loadComfy(): Promise<void> {
+    if (comfyLoaded) return;
+    comfyLoaded = true;
+    const r = await listComfyWorkflows({ baseUrl: aiBaseUrl() });
+    if (!alive) return;
+    comfyFlows = r.available ? r.workflows.filter(isPairWorkflow) : [];
+    for (const w of comfyFlows) {
+      const o = document.createElement('option');
+      o.value = `comfy:${w.id}`;
+      o.textContent = `ComfyUI: ${w.name}`;
+      if (w.note) o.title = w.note;
+      methodEl.append(o);
+    }
+    methodRow.hidden = comfyFlows.length === 0;     // 置いたワークフローが無ければ今までどおり（RIFE だけ）
+    paint();
+  }
+
+  async function makeComfy(wf: ComfyWorkflow): Promise<void> {
+    busy = true; paint();
+    ctl = new AbortController();
+    const signal = ctl.signal;
+    const base = aiBaseUrl();
+    const pairs = keys.length - 1;
+    try {
+      const segs: RGBAImage[][] = [];
+      for (let i = 0; i < pairs; i++) {
+        const text = `ComfyUI で中割りを作っています（${i + 1} / ${pairs} 組）`;
+        ctx.setBusy({ text, ratio: i / pairs, cancel: () => ctl?.abort() });
+        const form = new FormData();
+        form.append('image', new Blob([await ctx.png.encode(keys[i]) as BlobPart], { type: 'image/png' }), `key-${i}.png`);
+        form.append('image2', new Blob([await ctx.png.encode(keys[i + 1]) as BlobPart], { type: 'image/png' }), `key-${i + 1}.png`);
+        form.append('params', JSON.stringify({ workflow: wf.id, seed: i }));
+        const r = await runAiJob('/api/comfy/run', form, {
+          baseUrl: base, signal, timeoutMs: 30 * 60_000,
+          onProgress: (t, f) => ctx.setBusy({ text: `${text}・${t}`, ratio: (i + (f ?? 0)) / pairs, cancel: () => ctl?.abort() }),
+        });
+        const n = Number(r.info.frames), w = Number(r.info.w), h = Number(r.info.h), cols = Number(r.info.cols);
+        if (!(n > 0 && w > 0 && h > 0 && cols > 0)) throw new Error('ComfyUI の結果の情報が読めません');
+        segs.push(splitGrid(await canvasCodec.decode(r.blob), n, w, h, cols));
+      }
+      const all = joinSegments(keys, segs, wf.includesEnds);
+      if (all.length > MAX_OUT) throw new Error(`できたコマが ${MAX_OUT} 枚を超えました（${all.length} 枚）`);
+      frames = all;
+      play();
+      const sz = frames[0].width !== keys[0].width || frames[0].height !== keys[0].height ? `（大きさは ComfyUI の出力の ${frames[0].width}×${frames[0].height} px）` : '';
+      say(`${frames.length} コマできました${sz}`);
+    } catch (e) {
+      if (e instanceof AiJobError && e.code === 'cancelled') ctx.toast('中止しました');
+      else say(`ComfyUI で作れませんでした（${e instanceof Error ? e.message : String(e)}）`);
+    } finally {
+      ctl = null;
+      ctx.setBusy(null);
+      busy = false;
+      if (alive) paint();
+    }
+  }
+
   async function make(): Promise<void> {
     if (busy || checkKeys(keys)) return;
-    const b = Number(between.value) || 0;
     say('');
+    const wf = comfyPick();
+    if (wf) { await makeComfy(wf); return; }
+    const b = Number(between.value) || 0;
     if (b === 0) { frames = keys.slice(); play(); paint(); say(`${frames.length} コマ（中割りなし）`); return; }
     const base = aiBaseUrl();
     const st = await featureStatus(base, 'interpolate');
@@ -219,6 +292,8 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
   makeBtn.addEventListener('click', () => { void make(); });
   saveBtn.addEventListener('click', () => { void save(); });
   between.addEventListener('change', paint);
+  methodEl.addEventListener('change', paint);
+  el.addEventListener('toggle', () => { if (el.open) void loadComfy(); });
   fpsEl.addEventListener('change', play);
   between.value = '3';
   paint();

@@ -42,6 +42,8 @@ class Config:
     rife_models: str = ""               # rife-v4.6 などのモデルのフォルダの親
     rife_model: str = "rife-v4.6"       # 使うモデルのフォルダ名（時刻 -s を使えるのは v4 系だけ）
     voice_url: str = "http://127.0.0.1:10101"   # 声のエンジン（AivisSpeech 10101 / VOICEVOX 50021）。ループバックだけ
+    comfy_url: str = "http://127.0.0.1:8188"    # ComfyUI（ToonCrafter などを GPU で動かす所）。ループバックだけ
+    comfy_workflows: str = ""           # ComfyUI に流してよいワークフローの置き場。空なら ai-server/comfy-workflows
     gpu_id: int = 0
     nvidia_smi: str = "nvidia-smi"
     oracle_url: str = "http://127.0.0.1:8789"
