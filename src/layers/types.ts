@@ -67,7 +67,7 @@ export type LayerOp =
   | { id: 'redraw'; params: RedrawParams };
 
 export const OP_DEFAULTS: { [K in LayerOpId]: Extract<LayerOp, { id: K }>['params'] } = {
-  'ai-clean': { mode: 'illustration', denoise: 'conservative', strength: 0.7 },
+  'ai-clean': { mode: 'anime', denoise: 'none', strength: 0.7 },   // 既定は Real-ESRGAN（Real-CUGAN はライセンス未確認）
   'remove-bg': { tolerance: 12, contiguous: true, feather: 1 },
   reduce: { colors: 16, keepEdges: true },
   edges: { defringe: true, shift: 0, smooth: 1 },

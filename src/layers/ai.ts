@@ -92,7 +92,8 @@ export async function enlargeWithAi(ai: AiFn, img: RGBAImage, nw: number, nh: nu
   const k = Math.min(4, Math.max(2, Math.ceil(scale - 1e-9))) as 2 | 3 | 4;
   try {
     const { state, aiInput } = prepare(img, k, 0);
-    const { image } = await ai(aiInput, { mode: 'illustration', scale: k, denoise: 'conservative' }, signal);
+    // 既定の AI は Real-ESRGAN（Real-CUGAN は元のリポジトリにライセンスの記載が無い・docs/assetmaker/more-contract.md §1）
+    const { image } = await ai(aiInput, { mode: 'anime', scale: k, denoise: 'none' }, signal);
     attachAi(state, image);
     const { image: fin } = finalize(state, DEFAULT_FINISH);
     return fin.width === nw && fin.height === nh ? fin : resize(fin, nw, nh);

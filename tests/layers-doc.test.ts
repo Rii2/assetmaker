@@ -400,7 +400,7 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   const m = (n: string) => up.report.find((r) => r.name === n)?.method;
   check('upscale ai: 平らでないレイヤーは ai・平らは vector', m('グラデ') === 'ai' && m('ベタ') === 'vector', JSON.stringify(up.report));
   check('upscale ai: 16px 未満は補間（AI を呼ばない）', m('ちび') === 'smooth' && aiCalls.length === 1, aiCalls.join(' ; '));
-  check('upscale ai: 倍率は 2〜4 の整数で scale 以上の最小（2 倍 → x2）・illustration', aiCalls[0] === 'http://127.0.0.1:5181|32x32|x2|illustration', aiCalls[0]);
+  check('upscale ai: 倍率は 2〜4 の整数で scale 以上の最小（2 倍 → x2）・anime（Real-ESRGAN）', aiCalls[0] === 'http://127.0.0.1:5181|32x32|x2|anime', aiCalls[0]);
   const out = read(up.bytes);
   const g = out.children!.find((l) => l.name === 'グラデ')!;
   check('upscale ai: 結果の大きさと位置', out.width === 128 && g.imageData!.width === 64 && g.left === 8 && g.top === 8);

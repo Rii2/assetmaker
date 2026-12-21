@@ -6,7 +6,7 @@ import { actionView, finishChanged, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
 import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
 import {
-  DEFAULT_FINISH, MAX_BROWSER_OUTPUT_PX, MAX_INPUT_PX, MAX_OUTPUT_PX,
+  DEFAULT_FINISH, DEFAULT_RESTORE_MODE, MAX_BROWSER_OUTPUT_PX, MAX_INPUT_PX, MAX_OUTPUT_PX,
   type Denoise, type Device, type FidelityReport, type FinishParams, type RestoreMode, type RestoreParams, type RestoreResult,
 } from './types.ts';
 
@@ -192,7 +192,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   });
 
   // ---- 状態 -----------------------------------------------------------------------------------
-  let params: RestoreParams = { mode: 'illustration', scale: 2, denoise: 'conservative', device: 'auto', model: null };
+  let params: RestoreParams = { mode: DEFAULT_RESTORE_MODE, scale: 2, denoise: 'none', device: 'auto', model: null };
   const fin: FinishParams = { ...DEFAULT_FINISH };
   let hl: AiHealth | null = null; // 最後に取れた health（null = 未接続）
   let healthChecked = false;

@@ -88,7 +88,7 @@ function testWorkflow() {
   const e = emptyWorkflow();
   check('emptyWorkflow: 6 つの手順が全部 disabled・出力は PNG だけ', e.steps.length === 6 && e.steps.every((s) => !s.enabled) && same(e.outputs, { png: true, svg: false, psd: false, suffix: '' }));
   check('emptyWorkflow: 順は 画像の手順 → vectorize → optimize', e.steps.map((s) => s.kind).join() === 'restore,cutout,lineart,reduce,vectorize,optimize');
-  check('STEP_DEFAULTS: 既定値', STEP_DEFAULTS.restore.mode === 'illustration' && STEP_DEFAULTS.restore.scale === 2 && STEP_DEFAULTS.cutout.tolerance === 12 && STEP_DEFAULTS.reduce.colors === 32
+  check('STEP_DEFAULTS: 既定値', STEP_DEFAULTS.restore.mode === 'anime' && STEP_DEFAULTS.restore.denoise === 'none' && STEP_DEFAULTS.restore.scale === 2 && STEP_DEFAULTS.cutout.tolerance === 12 && STEP_DEFAULTS.reduce.colors === 32
     && same(STEP_DEFAULTS.vectorize.options, DEFAULT_OPTIONS) && same(STEP_DEFAULTS.optimize.options, OPTIMIZE_PRESETS.standard));
 
   // normalize: 重複・順・範囲

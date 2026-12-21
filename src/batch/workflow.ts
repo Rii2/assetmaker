@@ -16,7 +16,7 @@ import type {
 } from './types.ts';
 
 export const STEP_DEFAULTS: { restore: RestoreStep; cutout: CutoutStep; lineart: LineArtStep; reduce: ReduceStep; vectorize: VectorizeStep; optimize: OptimizeStep } = {
-  restore: { kind: 'restore', mode: 'illustration', scale: 2, denoise: 'conservative', device: 'auto', finish: { ...DEFAULT_FINISH } },
+  restore: { kind: 'restore', mode: 'anime', scale: 2, denoise: 'none', device: 'auto', finish: { ...DEFAULT_FINISH } },   // 既定は Real-ESRGAN（restore/types.ts の DEFAULT_RESTORE_MODE）
   cutout: { kind: 'cutout', method: 'ai', tolerance: 12, contiguous: true, refine: { ...REFINE_DEFAULT } },
   lineart: { kind: 'lineart', options: { ...LINEART_DEFAULT } },
   reduce: { kind: 'reduce', colors: 32, quantizer: 'kmeans', protect: {}, palette: null, keepEdges: true },

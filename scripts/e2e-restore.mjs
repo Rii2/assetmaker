@@ -241,6 +241,8 @@ async function main() {
     });
 
     await step('b', '「復元する」（イラスト・2×）', async () => {
+      check('既定の AI はアニメ（Real-ESRGAN）', await ev(`document.querySelector('[data-mode="anime"]').getAttribute('aria-checked') === 'true'`));
+      await click('[data-mode="illustration"]');   // ここから先の確かめは イラスト（Real-CUGAN）・2×・控えめ で行う
       const t = Date.now();
       await click('[data-r="go"]');
       await restoreDone();
@@ -252,7 +254,7 @@ async function main() {
       check('実行先が GPU か CPU', /GPU|CPU/.test(meta), meta);
       check('紫のボタンは「この結果を使う」だけ（「復元する」は secondary）', await ev(`(() => { const p = [...document.querySelectorAll('.rs-dock .btn-primary')].filter((b) => !b.hidden); return p.length === 1 && p[0].dataset.act === 'use' && document.querySelector('[data-r="go"]').classList.contains('btn-secondary'); })()`));
       console.log(`      忠実度: ${await text('[data-r="verdict"]')} / 色 ${await text('[data-r="row-color"]')} / 輪郭 ${await text('[data-r="row-edge"]')} / 透明 ${await text('[data-r="row-alpha"]')}`);
-      check('(l) 既定（イラスト・2×・控えめ・70%・色を固定）の忠実度が「良好」', (await text('[data-r="verdict"]')) === '良好' && (await ev(`document.querySelectorAll('[data-r="reasons"]:not([hidden])').length`)) === 0);
+      check('(l) イラスト・2×・控えめ・70%・色を固定 の忠実度が「良好」', (await text('[data-r="verdict"]')) === '良好' && (await ev(`document.querySelectorAll('[data-r="reasons"]:not([hidden])').length`)) === 0);
       check('左の札が「元画像」・右の札が「復元後」', (await text('#tag-left')) === '元画像' && (await text('#tag-right')) === '復元後');
       check('比較の分割線と札が出ている', await ev(`!document.getElementById('viewport').classList.contains('no-vector') && getComputedStyle(document.getElementById('divider')).display !== 'none'`));
       check('状態欄に 復元後 1300×1300', /復元後\s*1300×1300/.test(await text('#stats')), await text('#stats'));
@@ -1074,7 +1076,7 @@ async function main() {
         check('SVG のあとも編集中のベクター化は走り直していない（結果は同じ）', JSON.stringify(await snap()) === JSON.stringify(before));
         // 設定の写し
         const cs = await ev(`(() => { const c = window.__am.stageApi.getCurrentSettings(); return { keys: Object.keys(c).sort().join(), ra: c.restore?.applied, ca: c.cutout?.applied, la: c.lineart?.applied, rcol: c.reduce.colors, opt: c.optimize.enabled, mode: c.restore?.step.mode, meth: c.cutout?.step.method, vc: typeof c.vectorize.colors, pe: 'paletteEdits' in c.vectorize }; })()`);
-        check('getCurrentSettings: 6 つの項目・まだ何も使っていない・既定の値', cs.keys === 'cutout,lineart,optimize,reduce,restore,vectorize' && cs.ra === false && cs.ca === false && cs.la === false && cs.rcol >= 2 && cs.opt === false && cs.mode === 'illustration' && (cs.meth === 'ai' || cs.meth === 'border') && cs.vc === 'number' && !cs.pe, JSON.stringify(cs));
+        check('getCurrentSettings: 6 つの項目・まだ何も使っていない・既定の値', cs.keys === 'cutout,lineart,optimize,reduce,restore,vectorize' && cs.ra === false && cs.ca === false && cs.la === false && cs.rcol >= 2 && cs.opt === false && cs.mode === 'anime' && (cs.meth === 'ai' || cs.meth === 'border') && cs.vc === 'number' && !cs.pe, JSON.stringify(cs));
         // 08 パーツ（先に 04 で色の編集を 1 つ積んでおく）
         await palEdit();
         const pal0 = await palSt();

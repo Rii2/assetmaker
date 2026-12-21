@@ -1,6 +1,12 @@
 import type { RGBAImage } from '../core/types.ts';
 
 export type RestoreMode = 'illustration' | 'anime' | 'general' | 'pixel';
+/**
+ * 既定の AI（2026-12-21 から 'anime' = Real-ESRGAN・BSD-3-Clause）。
+ * 'illustration'（Real-CUGAN・bilibili/ailab）は元のリポジトリにコードと重みのライセンスの記載が無いので、
+ * 商用の仕事で既定にしない（選べば使える）。docs/assetmaker/more-contract.md §1。
+ */
+export const DEFAULT_RESTORE_MODE: RestoreMode = 'anime';
 export type RestoreScale = 2 | 3 | 4; // pixel は 2〜8 の整数（PixelScale）
 export type PixelScale = 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export type Denoise = 'conservative' | 'none' | 'denoise1' | 'denoise2' | 'denoise3';
