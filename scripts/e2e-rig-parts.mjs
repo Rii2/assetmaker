@@ -390,7 +390,7 @@ try {
     await step(2);
     const hist = () => ev(`${DBG}.store.undoLabel`);
     const ready = () => waitFor(`!document.querySelector('${S2}').hasAttribute('aria-busy') && !document.querySelector('${S2} [data-op="fit"]').disabled`, 30000, 'ボタンが戻る');
-    check('3 つのボタン', (await ev(`[...document.querySelectorAll('${S2} .ra-tools .btn')].map((b) => b.textContent).join('|')`)) === '関節を合わせ直す|ひじ・ひざで分ける|隠れた所を埋める');
+    check('4 つのボタン', (await ev(`[...document.querySelectorAll('${S2} .ra-tools .btn')].map((b) => b.textContent).join('|')`)) === '関節を合わせ直す|ひじ・ひざで分ける|隠れた所を埋める|AI で描き足す');
     check('分けられる物が無ければ「分ける」は選べない', await ev(`document.querySelector('${S2} [data-op="split"]').disabled`));
     const j0 = JSON.stringify((await ch()).joints);
     check('処理中はボタンが選べない', await ev(`(() => { const b = document.querySelector('${S2} [data-op="fit"]'); b.click(); return b.disabled; })()`));

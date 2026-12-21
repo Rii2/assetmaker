@@ -19,6 +19,7 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 ## 設定
 
 `config.default.toml`（追跡）→ `config.local.toml`（gitignore・同じキーで上書き）→ 環境変数 `ASSETMAKER_AI_<キー大文字>`。
+主なキー（描き足し・中割り）: `inpaint_model`（既定 `lama-manga`）/ `inpaint_threads` / `rife_exe` / `rife_models` / `rife_model`（既定 `rife-v4.6`）。
 主なキー: `port` / `extra_origins`（許可 Origin の追加）/ `realcugan_exe` / `realcugan_models` / `realesrgan_exe` / `realesrgan_models` /
 `matte_model`（isnet-anime.onnx の場所。既定は `D:/AI/models/rembg/models/isnet-anime/isnet-anime.onnx`。取りに行かない。無ければ health の `matte.available` が false）/ `matte_threads`（0 = コア数の半分）/ `models_dir`（取り込んだモデルの置き場。既定 `D:/AI/models/assetmaker`。空なら `ai-server/.run/models`）/ `segment_model`（切り出しに使うモデルの id。既定 `sam2.1-hiera-small`・次点 `sam2.1-hiera-tiny`）/ `segment_threads`（0 = コア数の半分）/ `oracle_url` / `oracle_check` / `max_input_px` / `max_output_px` / `max_engine_px`（エンジンが中で作る画素数。x4plus 系は 2・3 倍でも中は 4 倍）/ `max_upload_mb` / `queue_max` / `job_timeout`。
 
@@ -34,6 +35,8 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `POST /api/segment/session` | パーツの切り出しの準備。multipart: `image`（PNG/JPEG/WebP）→ 202 job（復元・切り抜きと同じ列）。結果は JSON `{session,width,height,engine,model,device,ms}`。エンコーダの結果は 2 件まで・最後に使ってから 20 分覚える。入力は 1,600 万画素まで（413 `too_large`）。重みが無ければ 503 `model_missing` |
 | `POST /api/segment/predict` | JSON `{session, points:[[x,y,1\|0],…], box:[x0,y0,x1,y1]\|null}`（座標は元画像の画素。範囲外は収める）→ 200 の 8bit グレー PNG（元画像と同じ大きさ・255 = 選んだ所・縁は sigmoid でなめらか。入力のアルファ 0 の所は 0）。`X-Assetmaker-Info` = `{engine,device,ms,score}`。点が 1 つだけなら自信が最大の候補・点 2 つ以上か箱があれば 1 番目。点も箱も無ければ 400 `bad_params`・セッションが無い・切れたら 404 `session_expired`。列は待たない（同じセッションの同時呼び出しは順番に） |
 | `POST /api/segment/auto` | JSON `{session, max}`（`max` は 2〜24・既定 12）→ 202 job。結果は 8bit の番号の絵（PNG・0 = なし・1..N = 候補。面積の大きい順）。`X-Assetmaker-Info` = `{count, ms}`。被写体の上に格子（長辺に 12 点）→ 点ごとにデコーダ → 自信 0.7 未満と重なり（IoU 0.8 超）と被写体の 0.5% 未満を捨てる。進み具合を出す・中止できる |
+| `POST /api/inpaint` | 隠れた所の描き足し（LaMa のアニメ向け・CPU）。multipart: `image`（PNG/JPEG/WebP）と `mask`（同じ大きさ・白 = 塗る）→ 202 job。結果は入力と同じ大きさの RGBA の PNG（マスクの所だけ描き足し・アルファ 255。ほかは元のまま）。`X-Assetmaker-Info` = `{engine, device, ms, model}`。モデル（`lama-manga`・約 207MB）は `POST /api/models/lama-manga/install` で入れる。無ければ 503 `model_missing`。docs/assetmaker/top3-contract.md §1 |
+| `POST /api/interpolate` | 手描きのコマの中割り（rife-ncnn-vulkan）。multipart: `frames` を 2〜24 個（同じ大きさ）と `params` = `{"between": 1..7, "device": "auto"}` → 202 job。結果は全部のコマを格子に並べた RGBA の PNG。`X-Assetmaker-Info` = `{frames, w, h, cols, alpha, device, ms, model}`。実行ファイルが無ければ 503 `engine_missing`。置き方は top3-contract.md §3.2 |
 | `GET /api/jobs/{id}?wait=秒` | 状態。変化があるまで最大 10 秒待つ |
 | `GET /api/jobs/{id}/result` | 結果の PNG（`segment/session`・`models/install` の job は JSON）。done のときだけ。他は 409 |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |

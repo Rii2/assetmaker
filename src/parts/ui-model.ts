@@ -194,7 +194,7 @@ export const partPngName = (imageName: string, partName: string): string => `${s
 
 // ---- モデルのダイアログ ------------------------------------------------------------------
 
-export const purposeText = (purpose: string): string => (purpose === 'segment' ? 'クリックで選ぶ' : purpose);
+export const purposeText = (purpose: string): string => (purpose === 'segment' ? 'クリックで選ぶ' : purpose === 'inpaint' ? '隠れた所の描き足し' : purpose);
 const INSTALL_FALLBACK: Record<string, string> = {
   checksum_mismatch: 'ファイルが壊れています（照合が合いません）',
   disk_full: '空きが足りません',
