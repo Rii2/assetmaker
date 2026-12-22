@@ -1,5 +1,5 @@
 // 11 動画の画面の枠（契約 docs/assetmaker/scene-contract.md）。
-// 右の欄の枠（名前・元に戻す・5 段の見出し・進みの帯）・保存と開く・ファイルの受け取り・近道キー・再生のつなぎ。
+// 右の欄の枠（名前・元に戻す・6 段の見出し・進みの帯）・保存と開く・ファイルの受け取り・近道キー・再生のつなぎ。
 import type { Shell } from '../shell/workspaces.ts';
 import '../rig/rig.css';
 import '../rig/rig-setup.css';
@@ -28,15 +28,22 @@ import { createPlayer } from './player.ts';
 import { addMannequin, sampleProject } from './sample.ts';
 import { createSceneStore } from './store.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
+import { cutView } from './view.ts';
 import { AUDIO_RATE, SceneError } from './types.ts';
 import type { CastMember, SceneProject } from './types.ts';
 import { mountAssets } from './ui-assets.ts';
 import { mountAudio } from './ui-audio.ts';
 import { mountCut } from './ui-cut.ts';
 import { mountExport } from './ui-export.ts';
-import { h, pickedItem } from './ui-form.ts';
+import { h, pickedItem, pickedLight } from './ui-form.ts';
 import type { SceneCtx, Section, Slot, Step } from './ui-form.ts';
 import { mountItem } from './ui-item.ts';
+import { setSoftLit } from '../light/gl-lit.ts';
+import { setDeform } from '../rig/deform/plan.ts';
+import { openReliefEditor, readImageFile } from '../light/editor.ts';
+import { RELIEF_DEFAULT } from '../light/types.ts';
+import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
+import { mountLight } from './ui-light.ts';
 import { createSceneStage } from './ui-stage.ts';
 import { mountSceneTimeline } from './ui-timeline.ts';
 
@@ -58,8 +65,9 @@ export interface ScenePanel {
   readonly work: WorkPart;
 }
 
-const STEPS: readonly Step[] = [1, 2, 3, 4, 5];
-const NAMES: Record<Step, string> = { 1: '作品と素材', 2: 'カット', 3: 'キャラと絵', 4: 'セリフと音', 5: '書き出し' };
+/** 上からの並び。番号（data-step）は作った順なので、画面に出す番号は並びの順で付ける。 */
+const STEPS: readonly Step[] = [1, 2, 3, 6, 4, 5];
+const NAMES: Record<Step, string> = { 1: '作品と素材', 2: 'カット', 3: 'キャラと絵', 6: '照明', 4: 'セリフと音', 5: '書き出し' };
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 const UNDO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>';
 const AUTOSAVE_MS = 6000;
@@ -111,10 +119,10 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   interface Sec { details: HTMLDetailsElement; status: HTMLElement; root: HTMLElement; err: HTMLElement }
   const secs = {} as Record<Step, Sec>;
   let abort: AbortController | null = null;
-  for (const n of STEPS) {
+  for (const [i, n] of STEPS.entries()) {
     const details = h('details', 'section rig-sec'); details.dataset.step = String(n);
     const sum = h('summary', 'rig-sum');
-    const num = h('span', 'rig-num', String(n)); num.setAttribute('aria-hidden', 'true');
+    const num = h('span', 'rig-num', String(i + 1)); num.setAttribute('aria-hidden', 'true');
     const status = h('span', 'rig-sec-status');
     sum.append(num, h('span', 'rig-sec-name', NAMES[n]), status); sum.insertAdjacentHTML('beforeend', CHEV);
     const body = h('div', 'section-body rig-sec-body'); const root = h('div', 'rig-sec-root se-sec');
@@ -368,6 +376,34 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     return box;
   }
 
+  // ---- 立体感の窓 ----
+  async function editRelief(kind: 'cast' | 'image', id: string): Promise<void> {
+    pause();
+    if (kind === 'cast') {
+      const m = store.project.cast.find((c) => c.id === id);
+      if (m) openReliefEditor({ name: m.name, subject: { kind: 'character', character: m.character, template: m.template }, relief: m.relief ?? RELIEF_DEFAULT, toast: host.toast, save: host.save, apply: (r) => store.commit(setCastRelief(store.project, id, r), '立体感を変える') });
+      return;
+    }
+    const a = store.project.images.find((x) => x.id === id);
+    if (!a) return;
+    try {
+      const fileOf = (x: typeof a): File => new File([x.bytes as BlobPart], x.name, { type: x.mime });
+      const map = store.project.images.find((x) => x.id === a.normalId);
+      const [image, now] = await Promise.all([readImageFile(fileOf(a)), map ? readImageFile(fileOf(map)) : null]);
+      openReliefEditor({
+        name: a.name, subject: { kind: 'image', image }, relief: a.relief ?? RELIEF_DEFAULT, map: now, toast: host.toast, save: host.save,
+        apply: (r, next) => {
+          if (!next) { store.commit(setImageRelief(store.project, id, r, next === null ? null : a.normalId ?? null), '立体感を変える'); return; }
+          void next.file.arrayBuffer().then((b) => {
+            const q = addImage(store.project, { name: `${a.name} のノーマルマップ`, mime: next.file.type || 'image/png', bytes: new Uint8Array(b), width: next.image.width, height: next.image.height });
+            if (!q.id) { host.toast('絵はこれ以上足せません', 'error'); return; }
+            store.commit(setImageRelief(q.p, id, r, q.id), 'ノーマルマップを使う'); void media.ensure(store.project);
+          });
+        },
+      });
+    } catch (e) { console.error(e); host.toast('この絵を読めませんでした', 'error'); }
+  }
+
   // ---- 再生 ----
   let ac: AudioContext | null = null; let one: AudioBufferSourceNode | null = null;
   function audition(id: string): void {
@@ -436,10 +472,10 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
     replaceWithRig: (id) => { const r = rigOrToast(); if (r) store.commit(replaceCast(store.project, id, r), 'キャラを入れ替える'); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
-    settled, split, castThumb, imageThumb, export: doExport, audition, saveProject,
+    settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, saveProject,
   };
   const sections: Record<Step, Section> = {
-    1: mountAssets(secs[1].root, ctx), 2: mountCut(secs[2].root, ctx), 3: mountItem(secs[3].root, ctx), 4: mountAudio(secs[4].root, ctx), 5: mountExport(secs[5].root, ctx),
+    1: mountAssets(secs[1].root, ctx), 2: mountCut(secs[2].root, ctx), 3: mountItem(secs[3].root, ctx), 4: mountAudio(secs[4].root, ctx), 5: mountExport(secs[5].root, ctx), 6: mountLight(secs[6].root, ctx),
   };
 
   let raf = 0;
@@ -496,6 +532,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       case 'sound': n = removeClip(p, c, k.id); label = '効果音を消す'; break;
       case 'music': n = removeClip(p, null, k.id); label = 'BGM を消す'; break;
       case 'effect': n = removeEffect(p, c, k.id); label = '効果を消す'; break;
+      case 'light': n = removeLight(p, c, k.id); label = '照明を消す'; break;
       case 'shake': n = removeShake(p, c, k.id); label = '揺れを消す'; break;
       case 'key': n = removeKey(p, c, k.who, k.t); label = 'キーを消す'; break;
       case 'cut': n = removeCut(p, c); label = 'カットを消す'; if (n === p) host.toast('最後の 1 つは消せません'); break;
@@ -544,7 +581,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       default:
     }
     if (key === 's') split();
-    else if (key === 'k') { const n = now(); const it = pickedItem(store); store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
+    else if (key === 'k') { const n = now(); const it = pickedItem(store); const lid = pickedLight(store); if (lid) store.commit(placeLight(p, n.cut.id, lid, n.t, {}, true), '照明のキー'); else store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
     else if (key === 'c') stage.setCameraMode(!stage.cameraMode);
     else return;
     e.preventDefault();
@@ -597,6 +634,6 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       disposed = true; clearTimeout(autoT); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
       document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave); document.removeEventListener('visibilitychange', onHide);
     },
-    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts } : null,
+    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts, setSoftLit, setDeform, lightPoint, cutView } : null,
   };
 }

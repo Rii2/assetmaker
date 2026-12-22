@@ -6,13 +6,15 @@ import type { PngCodec, RigAnimation, RigCharacter, RigTemplate } from '../rig/t
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { EFFECTS, effectInfo } from './effects.ts';
+import { cleanRelief } from '../light/types.ts';
+import { LIGHT_KINDS, LIGHTING_DEFAULT, limLight, limLightKey } from './lights.ts';
 import { BG_DEFAULT, CAMERA_DEFAULT, SUBTITLE_DEFAULT, clamp, cleanText, dropUnusedVoices } from './edit.ts';
 import { cleanFps } from './timeline.ts';
 import {
-  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
+  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LIGHTS, SCENE_MAX_LINES,
   SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX, SceneError, TRANSITIONS,
 } from './types.ts';
-import type { Background, Bubble, CameraKey, CastMember, Cut, Ease, Effect, ImageAsset, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip } from './types.ts';
+import type { Background, Bubble, CameraKey, CastMember, Cut, Ease, Effect, ImageAsset, LightKey, Lighting, Line, MotionClip, PlaceKey, Relief, SceneItem, SceneLight, SceneProject, Shake, SoundAsset, SoundClip } from './types.ts';
 
 const bad = (m: string): SceneError => new SceneError('bad_file', m);
 const enc = new TextEncoder();
@@ -31,7 +33,7 @@ export async function packScene(project: SceneProject, png: PngCodec, onProgress
   for (const a of p.sounds) files.push({ name: `sounds/${a.id}`, data: a.bytes });
   const doc = {
     format: 'amscene', ...p,
-    cast: p.cast.map((m) => ({ id: m.id, name: m.name, ...(m.voice ? { voice: m.voice } : {}) })),
+    cast: p.cast.map((m) => ({ id: m.id, name: m.name, ...(m.voice ? { voice: m.voice } : {}), ...(m.relief ? { relief: m.relief } : {}) })),
     images: p.images.map(({ bytes: _b, ...a }) => a),
     sounds: p.sounds.map(({ bytes: _b, ...a }) => a),
   };
@@ -100,15 +102,17 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     try { r = await unpackCharacter(data, png); } catch (e) { notes.push(`${name} を読めませんでした（${e instanceof RigError ? e.message : 'ファイルが壊れています'}）`); continue; }
     if (!r.template) { notes.push(`${name} の素体を読めませんでした`); continue; }
     const v = isObj(c.voice) ? { voice: { speaker: Math.round(num(c.voice.speaker, 0, 1e9, 0)), speed: num(c.voice.speed, 0.5, 2, 1) } } : {};
-    cast.push({ id, name, character: r.character, template: r.template, motions: r.motions, ...v });
+    cast.push({ id, name, character: r.character, template: r.template, motions: r.motions, ...v, ...reliefOf(c.relief) });
   }
   const images: ImageAsset[] = [];
   for (const a of arr(d.images, SCENE_MAX_IMAGES).filter(isObj)) {
     const id = own(a.id); const data = id ? files.get(`images/${id}`) : undefined;
     const width = num(a.width, 0, 20000, 0); const height = num(a.height, 0, 20000, 0);
     if (!id || !data || !(width >= 1) || !(height >= 1)) { notes.push(`絵「${str(a.name) || '名前なし'}」が入っていません`); continue; }
-    images.push({ id, name: str(a.name) || '絵', mime: mime(a.mime, /^image\/[a-z0-9.+-]+$/i, 'image/png'), bytes: data, width, height });
+    images.push({ id, name: str(a.name) || '絵', mime: mime(a.mime, /^image\/[a-z0-9.+-]+$/i, 'image/png'), bytes: data, width, height, ...reliefOf(a.relief), ...(typeof a.normalId === 'string' ? { normalId: a.normalId } : {}) });
   }
+  // 入っていないノーマルマップを指していたら外す
+  images.forEach((a, i) => { if (a.normalId !== undefined && (a.normalId === a.id || !images.some((b) => b.id === a.normalId))) { const { normalId: _n, ...rest } = a; images[i] = rest; } });
   const sounds: SoundAsset[] = [];
   for (const a of arr(d.sounds, SCENE_MAX_SOUNDS).filter(isObj)) {
     const id = own(a.id); const data = id ? files.get(`sounds/${id}`) : undefined;
@@ -144,10 +148,22 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       x: num(o.x, -0.5, 1.5, 0.5), y: num(o.y, -0.5, 1.5, 0.4), color: color(o.color, d.color), seed: Math.round(num(o.seed, 0, 1e12, 1)), layer: oneOf(o.layer, ['back', 'front'] as const, d.layer),  ...(o.soft === true ? { soft: true } : {}),
     };
   };
+  const lightKey = (o: Obj): LightKey => limLightKey({ t: num(o.t, 0, CUT_MAX, 0), x: num(o.x, -1, 2, 0.5), y: num(o.y, -1, 2, 0.3), level: num(o.level, 0, 4, 1), ...ease(o.ease) });
+  const light = (o: Obj): SceneLight | null => {
+    const kind = LIGHT_KINDS.find((k) => k.id === o.kind)?.id; const id = own(o.id);
+    if (!kind || !id) return null;
+    return limLight({
+      id, kind, name: str(o.name), color: color(o.color, '#ffffff'), depth: num(o.depth, -0.5, 1, -0.25), radius: num(o.radius, 0.05, 4, 1), angle: num(o.angle, -3600, 3600, 90), cone: num(o.cone, 5, 170, 50), flicker: num(o.flicker, 0, 1, 0), glow: num(o.glow, 0, 1, 0),
+      off: bool(o.off, false), seed: Math.round(num(o.seed, 0, 1e12, 1)), keys: keysOf(o.keys, lightKey, lightKey({})), ...(typeof o.from === 'number' ? { from: num(o.from, 0, SCENE_MAX_SECONDS, 0) } : {}),
+    });
+  };
+  const lighting = (v: unknown): { lighting?: Lighting } => (isObj(v) ? { lighting: {
+    on: bool(v.on, true), ambient: color(v.ambient, LIGHTING_DEFAULT.ambient), level: num(v.level, 0, 2, LIGHTING_DEFAULT.level), look: oneOf(v.look, ['soft', 'toon'] as const, 'soft'), gloss: num(v.gloss, 0, 1, LIGHTING_DEFAULT.gloss), lights: some(v.lights, SCENE_MAX_LIGHTS, light),
+  } } : {});
   const item = (o: Obj): SceneItem | null => {
     const id = own(o.id);
     if (!id) return null;
-    const base = { id, name: str(o.name) || '置いた物', depth: num(o.depth, -0.5, 1, 0), hidden: bool(o.hidden, false), keys: keysOf(o.keys, placeKey, placeKey({})) };
+    const base = { id, name: str(o.name) || '置いた物', depth: num(o.depth, -0.5, 1, 0), hidden: bool(o.hidden, false), keys: keysOf(o.keys, placeKey, placeKey({})), ...(o.unlit === true ? { unlit: true } : {}) };
     if (o.kind === 'image') return images.some((a) => a.id === o.imageId) ? { kind: 'image', ...base, imageId: o.imageId as string, ...scroll(o.scroll) } : null;
     const m = cast.find((c) => c.id === o.castId);
     if (o.kind !== 'actor' || !m) return null;
@@ -194,7 +210,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     cuts.push({
       id, name: str(c.name) || `カット ${i + 1}`, duration, bg, items, camera: keysOf(c.camera, cameraKey, CAMERA_DEFAULT), lines,
       shakes: byStart(some(c.shakes, SCENE_MAX_CLIPS, (o): Shake | null => { const sid = own(o.id); return sid ? { id: sid, start: num(o.start, -30, CUT_MAX, 0), duration: num(o.duration, 0.05, 30, 0.5), amp: num(o.amp, 0, 0.2, 0.02), freq: num(o.freq, 1, 30, 14) } : null; })),
-      effects: byStart(some(c.effects, SCENE_MAX_EFFECTS, effect)),
+      effects: byStart(some(c.effects, SCENE_MAX_EFFECTS, effect)), ...lighting(c.lighting),
       transition: { kind: oneOf(tr.kind, TRANSITIONS.map((t) => t.id), 'cut'), duration: num(tr.duration, 0.1, 5, 0.5) },
       sounds: byStart(some(c.sounds, SCENE_MAX_CLIPS, clip)),
     });
@@ -217,4 +233,5 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
   onProgress?.(castRaw.length, castRaw.length);
   return { project, notes: [...new Set(notes)] };
 }
+const reliefOf = (v: unknown): { relief?: Relief } => { const r = cleanRelief(v); return r ? { relief: r } : {}; };
 const evenIn = (v: unknown, d: number): number => { const r = Math.round(num(v, FRAME_MIN, FRAME_MAX, d)); return r + (r % 2); };

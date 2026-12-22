@@ -7,8 +7,9 @@
  */
 import type { AutoMotion, Ease, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import type { MouthKey } from '../rig/lipsync.ts';
+import type { LightKind, LightLook, Relief } from '../light/types.ts';
 
-export type { Ease, MouthKey };
+export type { Ease, LightKind, MouthKey, Relief };
 
 // ---- 上限 ----------------------------------------------------------------------------------
 
@@ -21,6 +22,8 @@ export const SCENE_MAX_KEYS = 200;
 export const SCENE_MAX_LINES = 100;
 export const SCENE_MAX_CLIPS = 100;
 export const SCENE_MAX_EFFECTS = 40;
+/** 1 つのカットに置ける照明（一度に計算できる数と同じ）。 */
+export const SCENE_MAX_LIGHTS = 8;
 export const SCENE_NAME_MAX = 40;
 export const SCENE_TEXT_MAX = 400;
 /** カット 1 つの長さ（秒）。 */
@@ -55,6 +58,8 @@ export interface CastMember {
   readonly motions: readonly RigAnimation[];
   /** この人の声（VOICEVOX 互換エンジンの話者と速さ）。 */
   readonly voice?: VoiceChoice;
+  /** 立体感（照明のあるカットで使う）。無ければ標準。 */
+  readonly relief?: Relief;
 }
 export interface VoiceChoice { readonly speaker: number; readonly speed: number }
 
@@ -66,6 +71,10 @@ export interface ImageAsset {
   readonly bytes: Uint8Array;
   readonly width: number;
   readonly height: number;
+  /** 立体感。無ければ、透ける所のある絵は標準・ない絵（背景）は平ら。 */
+  readonly relief?: Relief;
+  /** 外で作ったノーマルマップ（ImageAsset.id）。あれば relief の代わりに使う。 */
+  readonly normalId?: string;
 }
 
 export interface SoundAsset {
@@ -133,6 +142,8 @@ interface ItemBase {
   readonly hidden: boolean;
   /** 時刻の昇順・1 つ以上。 */
   readonly keys: readonly PlaceKey[];
+  /** 照明を受けない（光る看板・画面に貼る文字など）。 */
+  readonly unlit?: boolean;
 }
 export interface ActorItem extends ItemBase {
   readonly kind: 'actor';
@@ -163,6 +174,43 @@ export interface CameraKey {
 }
 /** 揺れ。amp = 振れ幅（枠の高さの比）・freq = 1 秒の揺れの数。終わりに向けて弱まる。 */
 export interface Shake { readonly id: string; readonly start: number; readonly duration: number; readonly amp: number; readonly freq: number }
+
+/** 照明のキー。x・y = 枠の比（遠くの光では「来る向き」: 枠の中央から見た方角と、離れるほど横から）。level = 明るさ（1 = 標準）。 */
+export interface LightKey { readonly t: number; readonly x: number; readonly y: number; readonly level: number; readonly ease?: Ease }
+export interface SceneLight {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: LightKind;
+  readonly color: string;
+  /** 奥行き（置いた物と同じ目盛り）。物より小さければ前から、大きければ後ろから照らす。 */
+  readonly depth: number;
+  /** 届く広さ（枠の高さの比）。 */
+  readonly radius: number;
+  /** スポットの向き（度・90 = 下）と、広がり（度）。 */
+  readonly angle: number;
+  readonly cone: number;
+  /** ゆらぎ（0〜1。ろうそく・ネオン）。 */
+  readonly flicker: number;
+  /** 光のにじみ（0〜1。光の玉が見える）。 */
+  readonly glow: number;
+  readonly off: boolean;
+  /** 時刻の昇順・1 つ以上。 */
+  readonly keys: readonly LightKey[];
+  /** ゆらぎの並びを決める番号。 */
+  readonly seed: number;
+  /** 分けたカットの続き: ゆらぎの時刻のずれ（秒）。 */
+  readonly from?: number;
+}
+/** カットの照明。無いカットは、これまでと同じ描き方（画素も同じ）。 */
+export interface Lighting {
+  readonly on: boolean;
+  /** 周りの色と明るさ（1 = 絵の色のまま）。 */
+  readonly ambient: string;
+  readonly level: number;
+  readonly look: LightLook;
+  readonly gloss: number;
+  readonly lights: readonly SceneLight[];
+}
 
 export type EffectKind = 'focus' | 'speed' | 'burst' | 'flash' | 'tone' | 'rain' | 'snow' | 'petals' | 'sparkle' | 'vignette' | 'bars';
 /** 画面の効果（effects.ts）。画面に貼り付いていて、カメラでは動かない。 */
@@ -265,6 +313,7 @@ export interface Cut {
   readonly camera: readonly CameraKey[];
   readonly shakes: readonly Shake[];
   readonly effects: readonly Effect[];
+  readonly lighting?: Lighting;
   readonly transition: Transition;
   readonly lines: readonly Line[];
   /** 効果音。 */

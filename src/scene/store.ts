@@ -1,4 +1,5 @@
 // 画面の状態と履歴（DOM なし・Node で試験できる）。作品は書き換えないので、履歴は作品の並びを持つだけ。
+import { isLight } from './lights.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import type { SceneProject } from './types.ts';
 
@@ -15,6 +16,7 @@ export type Pick =
   | { kind: 'music'; id: string }
   | { kind: 'shake'; id: string }
   | { kind: 'effect'; id: string }
+  | { kind: 'light'; id: string }
   | { kind: 'key'; who: string | null; t: number }
   | { kind: 'camera' };
 
@@ -27,7 +29,7 @@ export interface SceneView {
   /** 動かしたらキーを打つ。 */
   autoKey: boolean;
   /** 右の欄で開いている段。 */
-  step: 1 | 2 | 3 | 4 | 5;
+  step: 1 | 2 | 3 | 4 | 5 | 6;
 }
 export type SceneEvent = 'project' | 'view' | 'load';
 
@@ -95,8 +97,9 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         case 'sound': { const id = pick.id; return c.sounds.some((x) => x.id === id); }
         case 'music': { const id = pick.id; return p.music.some((x) => x.id === id); }
         case 'shake': { const id = pick.id; return c.shakes.some((x) => x.id === id); }
+        case 'light': { const id = pick.id; return isLight(c, id); }
         case 'effect': { const id = pick.id; return c.effects.some((x) => x.id === id); }
-        case 'key': { const k = pick; const ks = k.who === null ? c.camera : c.items.find((i) => i.id === k.who)?.keys; return !!ks && ks.length > 1 && ks.some((x) => Math.abs(x.t - k.t) < 1e-4); }
+        case 'key': { const k = pick; const ks = k.who === null ? c.camera : (c.items.find((i) => i.id === k.who) ?? c.lighting?.lights.find((l) => l.id === k.who))?.keys; return !!ks && ks.length > 1 && ks.some((x) => Math.abs(x.t - k.t) < 1e-4); }
         default: return true;
       }
     })();

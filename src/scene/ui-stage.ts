@@ -4,12 +4,14 @@ import type { Vec2 } from '../rig/types.ts';
 import { h } from '../rig/ui-motion-dom.ts';
 import { camera, cutOf, place, setEffect, setLine } from './edit.ts';
 import { effectInfo } from './effects.ts';
+import { lightPoint, placeLight, sampleLightKey } from './lights.ts';
+import { pickedLight } from './ui-form.ts';
 import type { SceneMedia } from './media.ts';
 import { ScenePainter } from './paint.ts';
 import type { ScenePlayer } from './player.ts';
 import type { SceneStore } from './store.ts';
 import { clockText, layoutOf, spanOfCut } from './timeline.ts';
-import type { Effect, Line, PlaceKey, SceneItem, SceneProject } from './types.ts';
+import type { Effect, Line, PlaceKey, SceneItem, SceneLight, SceneProject } from './types.ts';
 import { cutView, drawOrder, sampleCamera, samplePlace, viewMat } from './view.ts';
 
 const ICON = {
@@ -53,7 +55,7 @@ export interface SceneStage {
   dispose(): void;
 }
 
-type Mode = 'move' | 'scale' | 'rotate' | 'camera' | 'bubble' | 'effect';
+type Mode = 'move' | 'scale' | 'rotate' | 'camera' | 'bubble' | 'effect' | 'light';
 interface Drag { cutId: string; pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string; other: string | undefined }
 
 export function createSceneStage(host: StageHost): SceneStage {
@@ -146,6 +148,7 @@ export function createSceneStage(host: StageHost): SceneStage {
     ox = x; oy = y;
   }
   let ox = 0; let oy = 0;
+  const near = (a: Vec2, b: Vec2, r = 11): boolean => Math.hypot(a.x - b.x, a.y - b.y) <= r;
   const toView = (q: Vec2): Vec2 => ({ x: ox + q.x / k, y: oy + q.y / k });
 
   interface Box { pts: Vec2[]; center: Vec2; rot: Vec2 }
@@ -170,6 +173,42 @@ export function createSceneStage(host: StageHost): SceneStage {
   /** 選んでいる効果のうち、中心を持つ物。 */
   const pickedFx = (): Effect | null => { const v = store.view.pick; const e = v.kind === 'effect' ? cutOf(store.project, store.view.cutId)?.effects.find((x) => x.id === v.id) : undefined; return e && effectInfo(e.kind).has.includes('center') ? e : null; };
   const fxPoint = (e: Effect): Vec2 => toView({ x: e.x * store.project.width, y: e.y * store.project.height });
+  /** 動かせる照明の印（「照明」の段を開いている間か、照明を選んでいる間だけ出す）。手前 = 選んでいる物。 */
+  function lamps(): { l: SceneLight; at: Vec2; on: boolean }[] {
+    const sel = pickedLight(store); const p = store.project; const lo = local(); const cut = cutOf(p, lo.cutId)!;
+    if (!cut.lighting?.on || (store.view.step !== 6 && !sel)) return [];
+    const v = cutView(cut, lo.t, p);
+    return cut.lighting.lights.map((l) => ({ l, at: clampIn(toView(lightPoint(l, lo.t, v, p))), on: l.id === sel })).sort((a, b) => Number(b.on) - Number(a.on));
+  }
+  /** 枠の外にある光も掴めるよう、印は見えている所の端で止める。 */
+  const clampIn = (q: Vec2): Vec2 => ({ x: Math.min(view.clientWidth - 14, Math.max(14, q.x)), y: Math.min(view.clientHeight - 14, Math.max(14, q.y)) });
+  const lampAt = (q: Vec2): ReturnType<typeof lamps>[number] | undefined => lamps().find((x) => near(q, x.at, 15));
+  function drawLamps(accent: string): void {
+    const p = store.project; const lo = local(); const cut = cutOf(p, lo.cutId)!;
+    for (const { l, at, on } of lamps().reverse()) {
+      octx.save(); octx.globalAlpha = l.off ? 0.45 : 1; octx.lineWidth = on ? 2.5 : 1.5;
+      if (on && l.keys.length > 1) {
+        octx.strokeStyle = accent; octx.setLineDash([4, 4]); octx.beginPath();
+        for (let i = 0; i <= 48; i++) { const k = sampleLightKey(l.keys, (cut.duration * i) / 48); const w = { x: k.x * p.width, y: k.y * p.height }; const q = toView(l.kind === 'sun' ? w : applyMat(viewMat(cutView(cut, lo.t, p), l.depth, p), w)); if (i) octx.lineTo(q.x, q.y); else octx.moveTo(q.x, q.y); }
+        octx.stroke(); octx.setLineDash([]);
+      }
+      if (on && l.kind !== 'sun') {
+        // 届く広さ・スポットの向き
+        const m = viewMat(cutView(cut, lo.t, p), l.depth, p); const z = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])); const r = (l.radius * p.height * z) / k; const c = toView(lightPoint(l, lo.t, cutView(cut, lo.t, p), p));
+        octx.strokeStyle = accent; octx.setLineDash([3, 5]); octx.lineWidth = 1; octx.beginPath();
+        if (l.kind === 'spot') { const a = ((l.angle + cutView(cut, lo.t, p).rot) * Math.PI) / 180; const h2 = (l.cone * Math.PI) / 360; octx.moveTo(c.x, c.y); octx.arc(c.x, c.y, r, a - h2, a + h2); octx.closePath(); } else octx.arc(c.x, c.y, r, 0, Math.PI * 2);
+        octx.stroke(); octx.setLineDash([]);
+      }
+      const R = on ? 10 : 8;
+      octx.lineWidth = on ? 2.5 : 1.5; octx.strokeStyle = on ? accent : '#111318'; octx.fillStyle = l.color;
+      octx.beginPath();
+      if (l.kind === 'sun') octx.rect(at.x - R * 0.85, at.y - R * 0.85, R * 1.7, R * 1.7); else octx.arc(at.x, at.y, R, 0, Math.PI * 2);
+      octx.fill(); octx.stroke();
+      octx.strokeStyle = '#ffffff'; octx.lineWidth = 1; octx.beginPath();
+      if (l.kind === 'sun') octx.rect(at.x - R * 0.85 - 2.5, at.y - R * 0.85 - 2.5, R * 1.7 + 5, R * 1.7 + 5); else octx.arc(at.x, at.y, R + 2.5, 0, Math.PI * 2);
+      octx.stroke(); octx.restore();
+    }
+  }
   /** 選んでいる吹き出し（出ていれば）。 */
   const pickedBubble = (): ReturnType<typeof bubbles>[number] | undefined => { const v = store.view.pick; return v.kind === 'line' ? bubbles().find((b) => b.l.id === v.id) : undefined; };
   function overlay(): void {
@@ -186,6 +225,7 @@ export function createSceneStage(host: StageHost): SceneStage {
       octx.globalAlpha = 0.5; octx.stroke(); octx.globalAlpha = 1;
       return;
     }
+    drawLamps(accent);
     octx.strokeStyle = accent; octx.lineWidth = 1.5;
     const bb = pickedBubble();
     if (bb) { const c = toView(bb); octx.setLineDash([5, 4]); octx.strokeRect(c.x - bb.w / k / 2 - 4, c.y - bb.h / k / 2 - 4, bb.w / k + 8, bb.h / k + 8); octx.setLineDash([]); return; }
@@ -257,7 +297,6 @@ export function createSceneStage(host: StageHost): SceneStage {
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if (pts[i].y > q.y !== pts[j].y > q.y && q.x < ((pts[j].x - pts[i].x) * (q.y - pts[i].y)) / (pts[j].y - pts[i].y) + pts[i].x) c = !c;
     return c;
   };
-  const near = (a: Vec2, b: Vec2, r = 11): boolean => Math.hypot(a.x - b.x, a.y - b.y) <= r;
   const pos = (e: MouseEvent): Vec2 => { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   /** q にある物（手前から）。 */
   function hits(q: Vec2): SceneItem[] {
@@ -279,6 +318,12 @@ export function createSceneStage(host: StageHost): SceneStage {
       e.preventDefault();
     };
     if (cameraMode) { begin('camera', null, q); return; }
+    const lamp = lampAt(q);
+    if (lamp) {
+      if (!lamp.on || store.view.step !== 6) store.setView({ pick: { kind: 'light', id: lamp.l.id }, step: 6 });
+      const s = sampleLightKey(lamp.l.keys, lo.t); begin('light', null, q); drag = { ...drag!, itemId: lamp.l.id, at: { x: s.x, y: s.y, size: 1, rot: 0, zoom: 1 } };
+      return;
+    }
     const fx = pickedFx();
     if (fx && near(q, fxPoint(fx), 16)) { begin('effect', null, q); drag = { ...drag!, itemId: fx.id, at: { x: fx.x, y: fx.y, size: 1, rot: 0, zoom: 1 } }; return; }
     const bub = bubbleAt(q);
@@ -311,7 +356,7 @@ export function createSceneStage(host: StageHost): SceneStage {
       if (cameraMode || store.view.playing || !area(e)) { view.style.cursor = ''; return; }
       const cur = cutOf(store.project, store.view.cutId)?.items.find((i) => i.id === pickedId());
       const b = cur ? boxOf(cur) : null;
-      view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : bubbleAt(q) || (pickedFx() && near(q, fxPoint(pickedFx()!), 16)) || hits(q).length ? 'move' : '';
+      view.style.cursor = lampAt(q) ? 'move' : b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : bubbleAt(q) || (pickedFx() && near(q, fxPoint(pickedFx()!), 16)) || hits(q).length ? 'move' : '';
       return;
     }
     const d = drag; const p = d.base; const lo = local(); const cut = cutOf(p, d.cutId)!;
@@ -320,7 +365,14 @@ export function createSceneStage(host: StageHost): SceneStage {
     const dx = q.x - d.x; const dy = q.y - d.y;
     if (!d.next && Math.hypot(dx, dy) < 3) return;
     const auto = store.view.autoKey;
-    if (d.mode === 'effect' || d.mode === 'bubble') {
+    if (d.mode === 'light') {
+      const l = cut.lighting?.lights.find((x) => x.id === d.itemId);
+      if (!l) return;
+      let mx = (dx * k) / p.width; let my = (dy * k) / p.height;
+      if (l.kind !== 'sun') { const inv = invert(viewMat(cutView(cut, lo.t, p), l.depth, p)); const o = applyMat(inv, { x: 0, y: 0 }); const w = applyMat(inv, { x: dx * k, y: dy * k }); mx = (w.x - o.x) / p.width; my = (w.y - o.y) / p.height; }
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) my = 0; else mx = 0; }
+      d.next = placeLight(p, lo.cutId, l.id, lo.t, { x: d.at.x + mx, y: d.at.y + my }, auto); d.label = '照明を動かす';
+    } else if (d.mode === 'effect' || d.mode === 'bubble') {
       const x = d.at.x + (dx * k) / p.width; const y = d.at.y + (dy * k) / p.height;
       if (d.mode === 'effect') { d.next = setEffect(p, lo.cutId, d.itemId!, { x, y }); d.label = '効果の中心'; } else {
         const l = cut.lines.find((z) => z.id === d.itemId)!;
@@ -372,6 +424,8 @@ export function createSceneStage(host: StageHost): SceneStage {
       store.commit(camera(store.project, lo.cutId, lo.t, { zoom: sampleCamera(cut.camera, lo.t).zoom * f }, store.view.autoKey), 'カメラの寄り', `wheel-cam-${lo.cutId}`);
       return;
     }
+    const lid = pickedLight(store); const lamp = lid ? cut.lighting!.lights.find((l) => l.id === lid)! : null;
+    if (lamp) { e.preventDefault(); store.commit(placeLight(store.project, lo.cutId, lamp.id, lo.t, { level: Math.max(0.02, sampleLightKey(lamp.keys, lo.t).level) * f }, store.view.autoKey), '照明の明るさ', `wheel-${lamp.id}`); return; }
     const bb = pickedBubble();
     if (bb) { e.preventDefault(); store.commit(setLine(store.project, lo.cutId, bb.l.id, { bubble: { ...bb.l.bubble!, size: bb.l.bubble!.size * f } }), '吹き出し', `wheel-${bb.l.id}`); return; }
     const it = cut.items.find((i) => i.id === id);
@@ -381,7 +435,7 @@ export function createSceneStage(host: StageHost): SceneStage {
   }, { passive: false });
 
   // ---- カットの小さな絵 ----
-  const thumbs = new Map<string, { cut: unknown; cast: unknown; sub: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
+  const thumbs = new Map<string, { cut: unknown; cast: unknown; images: unknown; sub: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
   let mediaVer = 0; let spent = 0; let spentAt = 0; let rest = 0;
   media.onChange(() => { mediaVer++; draw(); });
   function thumb(cutId: string, hgt: number): HTMLCanvasElement | null {
@@ -389,7 +443,7 @@ export function createSceneStage(host: StageHost): SceneStage {
     if (!cut) return null;
     const w = Math.max(1, Math.round((hgt * p.width) / p.height));
     const old = thumbs.get(cutId);
-    if (old && ((old.cut === cut && old.cast === p.cast && old.sub === p.subtitle && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
+    if (old && ((old.cut === cut && old.cast === p.cast && old.images === p.images && old.sub === p.subtitle && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
     // たくさんのカットを一度に描いて画面を止めない: 1 回に 30 ms まで。残りは次のコマで
     if (performance.now() - spentAt > 80) { spent = 0; spentAt = performance.now(); }
     if (spent > 30) { if (!rest) rest = window.setTimeout(() => { rest = 0; spent = 0; host.thumbsReady(); }, 30); return old?.c ?? null; }
@@ -401,7 +455,7 @@ export function createSceneStage(host: StageHost): SceneStage {
     const s = spanOfCut(layoutOf(p), cutId)!;
     thumbPainter.paintCut(c.getContext('2d')!, c.width, c.height, p, { index: s.index, local: Math.floor(s.frames / 3) }, { subtitles: false });
     spent += performance.now() - t0;
-    thumbs.set(cutId, { cut, cast: p.cast, sub: p.subtitle, w, h: hgt, ver: mediaVer, c });
+    thumbs.set(cutId, { cut, cast: p.cast, images: p.images, sub: p.subtitle, w, h: hgt, ver: mediaVer, c });
     if (thumbs.size > p.cuts.length + 20) for (const id of [...thumbs.keys()]) if (!p.cuts.some((x) => x.id === id)) thumbs.delete(id);
     return c;
   }
@@ -423,6 +477,8 @@ export function createSceneStage(host: StageHost): SceneStage {
         store.commit(camera(p, lo.cutId, lo.t, { x: c.x + dx / p.width, y: c.y + dy / p.height }, auto), 'カメラを動かす', 'nudge-cam');
         return true;
       }
+      const lid = pickedLight(store); const lamp = lid ? cutOf(p, lo.cutId)!.lighting!.lights.find((l) => l.id === lid)! : null;
+      if (lamp) { const s = sampleLightKey(lamp.keys, lo.t); store.commit(placeLight(p, lo.cutId, lamp.id, lo.t, { x: s.x + dx / p.width, y: s.y + dy / p.height }, auto), '照明を動かす', `nudge-${lamp.id}`); return true; }
       const bb = pickedBubble(); const fx = pickedFx();
       if (bb) { store.commit(setLine(p, lo.cutId, bb.l.id, { bubble: { ...bb.l.bubble!, at: { x: (bb.x + dx) / p.width, y: (bb.y + dy) / p.height } } }), '吹き出しの場所', `nudge-${bb.l.id}`); return true; }
       if (fx) { store.commit(setEffect(p, lo.cutId, fx.id, { x: fx.x + dx / p.width, y: fx.y + dy / p.height }), '効果の中心', `nudge-${fx.id}`); return true; }

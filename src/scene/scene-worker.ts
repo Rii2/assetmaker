@@ -21,6 +21,7 @@ async function bitmaps(p: SceneProject, bad: string[]): Promise<Map<string, Imag
   const out = new Map<string, ImageBitmap>();
   const used = new Set<string>();
   for (const c of p.cuts) { if (c.bg.kind === 'image' && c.bg.imageId) used.add(c.bg.imageId); for (const i of c.items) if (i.kind === 'image') used.add(i.imageId); }
+  for (const a of p.images) if (used.has(a.id) && a.normalId) used.add(a.normalId);
   for (const a of p.images) if (used.has(a.id)) {
     try { out.set(a.id, await createImageBitmap(new Blob([a.bytes as BlobPart], { type: a.mime }))); } catch { bad.push(a.name); } // 読めない絵は画面と同じく描かない
   }

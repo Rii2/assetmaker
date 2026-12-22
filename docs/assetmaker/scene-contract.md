@@ -21,6 +21,7 @@
 | `pose-track.ts` / `text.ts` / `lips.ts` | 動き・自動の動き・口 / 字幕の折り返し / 録音した声から口 | なし |
 | `paint.ts` / `mix.ts` | 1 コマの絵 / 音の混合 | canvas だけ・なし |
 | `effects.ts` `bubble.ts` / `layouts.ts` `script.ts` | 効果・吹き出し / 並び・登場・退場・台本 | canvas だけ・なし |
+| `lights.ts` | カットの照明（計算は `src/light/`。`light-contract.md`） | なし |
 | `package.ts` | `.amscene` の読み書き | なし |
 | `export/job.ts` `run.ts` `encode.ts` | 設定・本体・WebCodecs | worker |
 | `scene-worker.ts` `protocol.ts` `client.ts` | worker とのやりとり | worker |
@@ -60,6 +61,7 @@
 - **並び・登場・退場**（`layouts.ts`）: キーと動きを置き換えるだけ（新しいデータは持たない）。付け直しても行き先はずれない。
 - **台本**（`script.ts`）: 決まった書き方を読むだけで、AI は使わない。名前「セリフ」・名前：セリフ・名前（心の声）・`# 題`・`---`・（ト書き = 使わない）・その他 = ナレーション。
 - カットを分けたとき: 効果は負の `start` で続き、流れる絵は `scroll.from` で続く。
+- **照明**（`Cut.lighting`・右の欄の ④）: `light-contract.md`。無いカットは今までの描き方だけを通る。
 - `.amscene` は版 1 のまま。足した項目は無くてもよく、知らない種類の効果は捨てる。
 
 ## 8. 試験
