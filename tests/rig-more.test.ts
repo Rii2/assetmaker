@@ -4,9 +4,11 @@
 import { cleanMouth, listSpeakers, synthVoice, VoiceError } from '../src/ai/voice-client.ts';
 import { isPairWorkflow, listComfyWorkflows } from '../src/ai/comfy-client.ts';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
-import { addVariant, applySkin, emptyCharacter, removeAttachment } from '../src/rig/character.ts';
+import { addVariant, applySkin, cleanName, emptyCharacter, removeAttachment } from '../src/rig/character.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
-import { makeColorSkins } from '../src/rig/recolor.ts';
+import { activeAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
+import { copyName, hueRecipes, makeColorSkins } from '../src/rig/recolor.ts';
+import { paletteStale } from '../src/rig/ui-recolor-model.ts';
 import type { RGB } from '../src/rig/recolor.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { runExport } from '../src/rig/export/run.ts';
@@ -18,7 +20,7 @@ import { bytesOf } from '../src/rig/export/video.ts';
 import { RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { PngCodec } from '../src/rig/types.ts';
 import { buildJob, EXPORT_UI_DEFAULT } from '../src/rig/ui-export-model.ts';
-import { exportKeyFrames, joinSegments, KEY_KINDS } from '../src/rig/ui-keys-model.ts';
+import { exportKeyFrames, joinedCount, joinSegments, KEY_KINDS, MAX_OUT } from '../src/rig/ui-keys-model.ts';
 import { DEFAULT_RESTORE_MODE } from '../src/restore/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 
@@ -225,6 +227,63 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   const big = new Uint8Array([9, 9, 1, 2, 3, 9]);
   const view = new Uint8Array(big.buffer, 2, 3);
   check('bytesOf: ビューの範囲だけ写す（buffer 全体ではない）', Array.from(bytesOf(view)).join() === '1,2,3' && Array.from(bytesOf(new DataView(big.buffer, 3, 2))).join() === '2,3');
+}
+
+// ---- 色違いのスキン: 印の絵の選び方（まばたき・口パクで元の色に戻らない）----
+{
+  const RED: RGB = [220, 40, 40], GREEN: RGB = [40, 200, 60], BLUE: RGB = [40, 60, 210], INK: RGB = [20, 20, 20], SEPIA: RGB = [110, 70, 30];
+  /** 上半分 a・下半分 b の絵。 */
+  const two = (a: RGB, b: RGB): RGBAImage => { const im = solid(6, 6, [...a, 255]); for (let i = im.data.length / 2; i < im.data.length; i += 4) im.data.set(b, i); return im; };
+  const make = (names: readonly string[], image: (n: string) => RGBAImage, slot = 'mouth') =>
+    names.reduce((x, n) => addVariant(x, slot, n, image(n), 0, 0), emptyCharacter(T, '印', 100, 100));
+  const tagged = (x: ReturnType<typeof make>, slot: string, tag: 'closed' | 'open' | null) =>
+    activeAttachment(x.slots[slot], tag, wornAlts(x.skins, slot, x.slots[slot]))!;
+  const rgb = (a: { image: RGBAImage }) => [...a.image.data.slice(0, 3)].join();
+  const wear = (x: ReturnType<typeof make>) => applySkin(x, x.skins[x.skins.length - 1]?.id ?? '');
+  const recipe = (name: string, from: RGB, to: RGB) => ({ name, sources: [from, INK], targets: [to, null] });
+
+  // 出している目に変える色が無くても、閉じた目にあれば写す
+  const eye = make(['基本', '閉じ目'], (n) => (n === '基本' ? solid(6, 6, [255, 255, 255, 255]) : solid(6, 6, [...RED, 255])), 'eyeL');
+  const e1 = makeColorSkins(eye, [{ name: '緑', sources: [RED, [255, 255, 255]], targets: [GREEN, null] }]);
+  const ew = wear(e1.character);
+  check('色違い: 開いた目に変える色が無くても、閉じた目は色が替わる', e1.skins === 1 && rgb(tagged(ew, 'eyeL', 'closed')) === GREEN.join() && rgb(tagged(ew, 'eyeL', null)) === '255,255,255', rgb(tagged(ew, 'eyeL', 'closed')));
+
+  // 「あ」は名前全体が「あ」の時だけ開き。写しでも開きのまま
+  const aa = wear(makeColorSkins(make(['ん', '閉じ', 'あ'], () => solid(6, 6, [...RED, 255])), [recipe('緑', RED, GREEN)]).character);
+  check('色違い: 名前が「あ」の口も、写しは開きのまま', rgb(tagged(aa, 'mouth', 'open')) === GREEN.join(), aa.slots.mouth.variants.map((v) => v.name).join());
+  check('copyName: 印を変えない（色の名前に印の語があっても・40 字で切れても）', copyName('基本', '緑') === '基本 緑' && variantTag(copyName('あ', '緑')) === 'open'
+    && variantTag(copyName('基本', 'あ')) === null && variantTag(copyName('基本', 'とじ色')) === null && variantTag(copyName('開き', '閉じ色')) === 'open' && variantTag(cleanName(copyName('あ'.repeat(1), 'x'.repeat(60)))) === 'open');
+
+  // 色違いを着たまま、別の色を変えてもう 1 つ作る → 口パクの時も着ている色のまま
+  const m0 = make(['基本', '閉じ', '開き'], () => two(RED, INK));
+  const A = wear(makeColorSkins(m0, [recipe('緑', RED, GREEN)]).character);
+  const B = wear(makeColorSkins(A, [{ name: '線', sources: [GREEN, INK], targets: [null, SEPIA] }]).character);
+  check('色違い: 着たまま作った 2 つ目も、閉じ・開きで元の色に戻らない', (['closed', 'open'] as const).every((t) => rgb(tagged(B, 'mouth', t)) === GREEN.join()) && B.skins.length === 2, (['closed', 'open'] as const).map((t) => rgb(tagged(B, 'mouth', t))).join(' '));
+  // 着ているスキンの写しがその色で変わらない時は、写しをそのまま使う
+  const mix = make(['基本', '閉じ'], (n) => (n === '基本' ? two(RED, INK) : solid(6, 6, [...RED, 255])));
+  const mA = wear(makeColorSkins(mix, [recipe('緑', RED, GREEN)]).character);
+  const mB = wear(makeColorSkins(mA, [{ name: '線', sources: [GREEN, INK], targets: [null, SEPIA] }]).character);
+  check('色違い: 変わらない写しは増やさず、着ているスキンの物を使う', rgb(tagged(mB, 'mouth', 'closed')) === GREEN.join() && mB.slots.mouth.variants.length === 5, `${rgb(tagged(mB, 'mouth', 'closed'))} ${mB.slots.mouth.variants.length}`);
+
+  // 写しの写しで上限を埋めない
+  const six = makeColorSkins(m0, hueRecipes([RED, GREEN, BLUE], [true, true, true], 6, '色'));
+  check('色違い: 3 枚の口で 6 個作ると 3 + 3 × 6 枚（写しの写しを作らない）', six.skins === 6 && six.character.slots.mouth.variants.length === 21, `${six.skins} 個・${six.character.slots.mouth.variants.length} 枚`);
+}
+
+// ---- 主な色の欄: 別のキャラクターに替わったら古い ----
+{
+  const a = emptyCharacter(T, 'a', 10, 10), b = emptyCharacter(T, 'b', 10, 10);
+  const st = (character: typeof a | null, canUndo: boolean, canRedo: boolean) => ({ character, canUndo, canRedo });
+  check('paletteStale: 替わった・閉じた時だけ true（編集・元に戻すでは閉じない）', paletteStale(st(b, false, false), a) && paletteStale(st(null, false, false), a)
+    && !paletteStale(st(a, false, false), a) && !paletteStale(st(b, true, false), a) && !paletteStale(st(b, false, true), a) && !paletteStale(st(b, false, false), null));
+}
+
+// ---- ComfyUI の中割り: つないだ後の数を先に出す ----
+{
+  const k = (): RGBAImage => solid(1, 1, [0, 0, 0, 255]);
+  const same = [2, 3, 5].every((n) => [1, 4, 16].every((f) => [true, false].every((ends) =>
+    joinedCount(n, f, ends) === joinSegments(Array.from({ length: n }, k), Array.from({ length: n - 1 }, () => Array.from({ length: f }, k)), ends).length)));
+  check('joinedCount: joinSegments の実際の数と同じ（9 枚 × 16 コマは 121 で上限を超える）', same && joinedCount(9, 16, true) === 121 && 121 > MAX_OUT);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
