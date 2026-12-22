@@ -92,13 +92,13 @@ function talkBig(): RigAnimation {
 
 function think(): RigAnimation {
   const d = 3;
-  const chin = reach(0.17, -0.04); const under = reach(0.34, 0.42);
+  const chin = reach(0.17, 0.02); const under = reach(0.34, 0.42);
   const tracks = [
     ...posed(d, true, [
       [0, p(flip(chin), under, { handR: 14, handL: -30, chest: 1.5, head: 6 })],
-      [0.9, p(flip(reach(0.17, -0.02)), under, { handR: 9, handL: -30, chest: 1, head: 8 })],
+      [0.9, p(flip(reach(0.17, 0.04)), under, { handR: 9, handL: -30, chest: 1, head: 8 })],
       [1.7, p(flip(chin), under, { handR: 16, handL: -30, chest: 2, head: 4 })],
-      [2.3, p(flip(reach(0.17, -0.03)), under, { handR: 10, handL: -30, chest: 1.8, head: 3 })],
+      [2.3, p(flip(reach(0.17, 0.03)), under, { handR: 10, handL: -30, chest: 1.8, head: 3 })],
     ]),
     loop('head', 'ty', d, (q) => 0.014 + 0.004 * sin(TAU * q)),
     ...posed(d, true, [[0, { earL: 0, earR: 0 }], [1.2, { earL: -10, earR: 3 }], [1.5, { earL: 4, earR: 0 }], [2.4, { earL: 0, earR: 12 }], [2.6, { earL: 0, earR: -3 }]]),
@@ -171,7 +171,7 @@ function armsCrossed(): RigAnimation {
 function clap(): RigAnimation {
   const d = 0.8;
   // 閉じた形から、ひじを軸に前腕を開く（肩は少しだけ）
-  const shut = reach(0.2, 0.2);
+  const shut = reach(0.16, 0.22);
   const swing = (dg: number): PoseSpec => ({ armUpperL: { rot: shut.armUpperL.rot + 0.12 * dg, sy: shut.armUpperL.sy }, armLowerL: { rot: shut.armLowerL.rot - dg, sy: shut.armLowerL.sy } });
   const open = swing(42); const half = swing(18);
   const tracks = [
