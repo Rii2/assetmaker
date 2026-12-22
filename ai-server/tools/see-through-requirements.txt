@@ -1,0 +1,23 @@
+# See-through（1 枚絵の自動パーツ分け）を動かすのに要る物だけ。本家 requirements.txt（2026-03-24 の版）の固定に合わせた。
+# 学習・画面・注釈の道具（detectron2・SAM2・PyQt6・timm など）は、パーツ分けでは読まれないので入れない。
+# torch と torchvision は setup-see-through.ps1 が CUDA 12.8 の置き場から先に入れる。
+numpy==2.2.6
+opencv-python==4.13.0.92
+pillow==12.1.1
+scipy==1.15.3
+scikit-learn==1.7.2
+matplotlib==3.9.4
+einops==0.8.2
+transformers==5.0.0
+diffusers==0.37.0
+huggingface-hub==1.7.2
+tokenizers==0.22.2
+accelerate==1.13.0
+safetensors==0.7.0
+bitsandbytes==0.49.2
+psd-tools==1.14.2
+pycocotools==2.0.11
+pyyaml==6.0.3
+requests
+packaging
+tqdm==4.67.3

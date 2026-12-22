@@ -1,6 +1,7 @@
 """1 枚の絵の自動パーツ分け: 偽の See-through・偽の Ollama / AivisSpeech で、成功・GPU 不足・中止・時間切れ・載せ直しを確かめる。"""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -391,3 +392,18 @@ def test_guard_restores_after_server_is_killed(tmp_path, monkeypatch):
         if p.poll() is None:
             p.kill()
         a.close()
+
+
+def test_setup_script_parses_in_windows_powershell():
+    """入れ方の台本: 古い PowerShell は BOM が無いと日本語を読み違える。文法も確かめる（動かしはしない）。"""
+    f = AI_ROOT / "tools" / "setup-see-through.ps1"
+    raw = f.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    for repo in split_mod.MODELS:
+        assert repo.encode() in raw
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if ps is None:
+        pytest.skip("PowerShell がない")
+    code = f"$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{f}',[ref]$null,[ref]$e); $e | ForEach-Object {{ $_.ToString() }}; exit $e.Count"
+    r = subprocess.run([ps, "-NoProfile", "-Command", code], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
