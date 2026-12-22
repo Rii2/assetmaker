@@ -52,7 +52,10 @@ export interface CastMember {
   readonly template: RigTemplate;
   /** 自分の動き（取り込んだ時の写し）。プリセットは名前だけで引けるので持たない。 */
   readonly motions: readonly RigAnimation[];
+  /** この人の声（VOICEVOX 互換エンジンの話者と速さ）。 */
+  readonly voice?: VoiceChoice;
 }
+export interface VoiceChoice { readonly speaker: number; readonly speed: number }
 
 export interface ImageAsset {
   readonly id: string;

@@ -73,10 +73,10 @@ function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) =>
 export function motionPose(clips: readonly MotionClip[], t: number, find: (id: string) => RigAnimation | null): FramePose {
   const i = clipIndexAt(clips, t);
   // 頭より前（揺れの助走）は、最初の動きの頭から続いていた物として扱う
-  if (i < 0) return t < 0 && clips[0]?.start === 0 ? clipPose(clips[0], t, find) : REST;
+  if (i < 0) return t < 0 && clips[0]?.start <= 0 ? clipPose(clips[0], t, find) : REST;
   const cur = clipPose(clips[i], t, find);
   const c = clips[i];
-  const u = c.blend > 0 && c.start > 0 ? (t - c.start) / c.blend : 1;
+  const u = c.blend > 0 && (i > 0 || c.start > 0) ? (t - c.start) / c.blend : 1;
   return u < 1 ? blendPose(clipPose(clips[i - 1], t, find), cur, smooth(Math.max(0, u))) : cur;
 }
 
@@ -88,6 +88,8 @@ function seedOf(id: string): number {
   for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
   return h >>> 0;
 }
+/** 口パクを区切る長さ（秒）。 */
+const LIP_PART = 15;
 const PRE_ROLL = 1; // 揺れが落ち着くまでの助走（秒）
 
 export class PoseTrack {
@@ -111,10 +113,18 @@ export class PoseTrack {
     const list = castMotions(inp.member);
     this.find = (id) => list.find((a) => a.id === id) ?? null;
     this.stretchMouth = mouthReadiness(this.character) === 'no-open';
-    this.lips = inp.lines.filter((l) => l.mouth.length > 0).map((l) => ({
-      start: l.start, end: l.start + l.duration,
-      anim: lipSyncMotion(this.character.view, { name: 'セリフ', duration: l.duration, mouth: l.mouth, id: `line-${l.id}`, family: this.character.family } as Parameters<typeof lipSyncMotion>[1]),
-    }));
+    const lips: { start: number; end: number; anim: RigAnimation }[] = [];
+    for (const l of inp.lines) {
+      if (!l.mouth.length) continue;
+      // 口パクの動きは 20 秒までなので、長いセリフ（録音・歌）は区切って並べる
+      for (let a = 0; a < l.duration - 1e-6; a += LIP_PART) {
+        const b = Math.min(l.duration, a + LIP_PART);
+        const before = l.mouth.filter((k) => k.t <= a + 1e-9).at(-1);
+        const mouth = [...(before ? [{ t: 0, tag: before.tag }] : []), ...l.mouth.filter((k) => k.t > a + 1e-9 && k.t < b).map((k) => ({ t: k.t - a, tag: k.tag }))];
+        lips.push({ start: l.start + a, end: l.start + b, anim: lipSyncMotion(this.character.view, { name: 'セリフ', duration: b - a, mouth, id: `line-${l.id}-${a}`, family: this.character.family } as Parameters<typeof lipSyncMotion>[1]) });
+      }
+    }
+    this.lips = lips;
     const seed = seedOf(inp.item.id);
     this.auto = createAuto(seed);
     this.auto.time = (seed % 320) / 100; // 並んだキャラの呼吸がそろわないように

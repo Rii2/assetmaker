@@ -23,7 +23,7 @@ export interface SceneView {
   /** 動かしたらキーを打つ。 */
   autoKey: boolean;
   /** 右の欄で開いている段。 */
-  step: 1 | 2 | 3 | 4;
+  step: 1 | 2 | 3 | 4 | 5;
 }
 export type SceneEvent = 'project' | 'view' | 'load';
 
@@ -70,8 +70,11 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
   const emit = (w: SceneEvent): void => { for (const cb of [...subs]) cb(w); };
   const cur = (): SceneProject => live ?? stack[at].p;
 
-  /** 無くなった物を指していたら、カットを選んだ状態に戻す。コマは長さの中に収める。 */
-  const settle = (): void => {
+  /** 今のカットの中の何コマ目か（カットの並びや長さが変わっても、同じ所を見せ続けるため）。 */
+  let local = 0;
+  const mark = (): void => { const s = spanOfCut(layoutOf(cur()), view.cutId); local = s ? Math.max(0, view.frame - s.start) : 0; };
+  /** 無くなった物を指していたら、カットを選んだ状態に戻す。再生位置は、今のカットの中の同じ所に置き直す。変わったら true。 */
+  const settle = (): boolean => {
     const p = cur(); const l = layoutOf(p);
     let { cutId, pick, frame } = view;
     if (!p.cuts.some((c) => c.id === cutId)) {
@@ -93,9 +96,15 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
       }
     })();
     if (!ok) pick = pick.kind === 'motion' && c.items.some((i) => i.id === (pick as { itemId: string }).itemId) ? { kind: 'item', id: (pick as { itemId: string }).itemId } : { kind: 'cut' };
-    frame = Math.max(0, Math.min(l.frames - 1, frame));
-    if (cutId !== view.cutId || pick !== view.pick || frame !== view.frame) view = { ...view, cutId, pick, frame };
+    const s = spanOfCut(l, cutId)!;
+    if (cutId === view.cutId) frame = s.start + Math.min(s.frames - 1, local);
+    if (cutId === view.cutId && pick === view.pick && frame === view.frame) return false;
+    const gone = cutId !== view.cutId;
+    view = { ...view, cutId, pick, frame };
+    if (gone) mark();
+    return true;
   };
+  const put = (): void => { const moved = settle(); emit('project'); if (moved) emit('view'); };
   const step = (to: number): void => {
     live = null; mergeKey = null;
     const from = at;
@@ -103,7 +112,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     // 直した所が見えるように、その手のカットへ移る
     const cutId = stack[Math.max(from, to)].cutId;
     const s = spanOfCut(layoutOf(cur()), cutId);
-    if (s && cutId !== view.cutId) view = { ...view, cutId, frame: s.start, pick: { kind: 'cut' } };
+    if (s && cutId !== view.cutId) { view = { ...view, cutId, frame: s.start, pick: { kind: 'cut' } }; mark(); }
     settle(); emit('project'); emit('view');
   };
 
@@ -117,13 +126,13 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     get previewing() { return live !== null; },
     load(p, isSaved = true) {
       stack = [{ p, label: '', cutId: p.cuts[0].id }]; at = 0; live = null; mergeKey = null; saved = isSaved ? p : null;
-      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'cut' } };
+      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'cut' } }; local = 0;
       emit('load'); emit('project'); emit('view');
     },
     commit(next, label, merge) {
       const had = live !== null;
       live = null;
-      if (next === stack[at].p) { if (had) { settle(); emit('project'); } return; }
+      if (next === stack[at].p) { if (had) put(); return; }
       const t = now();
       if (merge && merge === mergeKey && t - mergeAt < MERGE_MS && at > 0 && at === stack.length - 1) stack[at] = { ...stack[at], p: next };
       else {
@@ -132,13 +141,11 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         at = stack.length - 1;
       }
       mergeKey = merge ?? null; mergeAt = t;
-      const v = view;
-      settle(); emit('project');
-      if (v !== view) emit('view');
+      put();
     },
-    preview(next) { live = next; const v = view; settle(); emit('project'); if (v !== view) emit('view'); },
-    cancelPreview() { if (live) { live = null; settle(); emit('project'); } },
-    undo() { if (live) { live = null; settle(); emit('project'); return; } if (at > 0) step(at - 1); },
+    preview(next) { live = next; put(); },
+    cancelPreview() { if (live) { live = null; put(); } },
+    undo() { if (live) { live = null; put(); return; } if (at > 0) step(at - 1); },
     redo() { if (!live && at < stack.length - 1) step(at + 1); },
     markSaved() { saved = stack[at].p; emit('project'); },
     setView(patch) {
@@ -158,7 +165,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music') next.pick = { kind: 'cut' }; }
       }
       if ((Object.keys(next) as (keyof SceneView)[]).every((k) => next[k] === before[k])) return;
-      view = next; settle(); emit('view');
+      view = next; mark(); settle(); emit('view');
     },
     subscribe(cb) { subs.add(cb); return () => { subs.delete(cb); }; },
   };

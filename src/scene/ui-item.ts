@@ -1,0 +1,111 @@
+// ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。
+import { addActor, addImageItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, setItem, setKeyEase, setMotion, shiftItem } from './edit.ts';
+import { castMotions } from './pose-track.ts';
+import { motionName } from './timeline-model.ts';
+import type { ActorItem, Ease, PlaceKey } from './types.ts';
+import { EASE_OPTIONS, Form, deg, h, pct, pickedItem, sec } from './ui-form.ts';
+import type { SceneCtx, Section } from './ui-form.ts';
+import { drawOrder, samplePlace } from './view.ts';
+
+export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
+  const { store } = ctx;
+  const f = new Form(root);
+  const p = () => store.project;
+  const cut = () => ctx.now().cut;
+  const add = (r: { p: typeof store.project; id: string | null }, label: string): void => {
+    if (!r.id) { ctx.toast('これ以上は置けません', 'error'); return; }
+    ctx.commit(r.p, label);
+    store.setView({ pick: { kind: 'item', id: r.id } });
+  };
+
+  return {
+    status() { const n = cut().items.length; const it = pickedItem(store); return it ? it.name : n ? `${n} 個` : 'なし'; },
+    render() {
+      const c = cut(); const it = pickedItem(store); const v = store.view.pick;
+      const member = it?.kind === 'actor' ? p().cast.find((m) => m.id === it.castId) : undefined;
+      const motion = v.kind === 'motion' && it?.kind === 'actor' ? it.motions.find((m) => m.id === v.id) : undefined;
+      const key = v.kind === 'key' && v.who !== null ? v : null;
+      const order = drawOrder(c.items).reverse();
+      f.build(JSON.stringify([c.id, order.map((i) => [i.id, i.name]), it?.id, motion?.id, key?.t, (it?.keys.length ?? 0) > 1, p().cast.map((m) => [m.id, m.name]), p().images.map((a) => [a.id, a.name]),
+        member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
+        // 足す
+        const chips = f.add(h('div', 'se-chips'));
+        for (const m of p().cast) chips.append(f.button(`＋ ${m.name}`, () => add(addActor(p(), cut().id, m.id), 'キャラを置く')));
+        for (const a of p().images) chips.append(f.button(`＋ ${a.name}`, () => add(addImageItem(p(), cut().id, a.id), '絵を置く')));
+        if (!p().cast.length && !p().images.length) f.note('① でキャラか絵を足すと、ここからカットに置けます');
+        // 一覧（上 = 手前）
+        if (order.length) {
+          const list = f.add(h('div', 'se-list'));
+          list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', '置いた物（上が手前）');
+          for (const x of order) {
+            const row = h('div', 'se-item');
+            const sel = h('button', 'se-item-name', x.name); sel.type = 'button'; sel.setAttribute('role', 'option'); sel.setAttribute('aria-selected', String(x.id === it?.id));
+            sel.addEventListener('click', () => store.setView({ pick: { kind: 'item', id: x.id } }));
+            const cur = () => cut().items.find((i) => i.id === x.id) ?? x;
+            const eye = h('button', 'se-eye'); eye.type = 'button';
+            eye.addEventListener('click', () => ctx.commit(setItem(p(), cut().id, x.id, { hidden: !cur().hidden }), '見せる・隠す'));
+            f.on(() => { eye.textContent = cur().hidden ? '隠す中' : '見せる'; eye.setAttribute('aria-pressed', String(cur().hidden)); });
+            row.append(sel, eye, f.more(`${x.name} の操作`, () => [
+              { label: '1 つ手前へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, 1), '重なりの順') },
+              { label: '1 つ奥へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, -1), '重なりの順') },
+              { label: '消す', danger: true, run: () => ctx.commit(removeItem(p(), cut().id, x.id), '置いた物を消す') },
+            ]));
+            list.append(row);
+          }
+        }
+        if (!it) return;
+
+        const now = () => cut().items.find((i) => i.id === it.id) ?? it;
+        const pl = () => samplePlace(now().keys, ctx.now().t);
+        const set = (patch: Partial<Omit<PlaceKey, 't'>>, m: string): void => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, patch, store.view.autoKey), '置き場所', `pl-${it.id}-${m}-${now().keys.length > 1 ? n.frame : 0}`); };
+        if (it.kind === 'actor' && member) {
+          const act = () => now() as ActorItem;
+          f.title('動き', '押すと、今の時刻からその動きになります。次の動きまで続きます');
+          const box = f.add(h('div', 'se-chips se-motions'));
+          const at = (): string | null => { const t = ctx.now().t; let r: string | null = null; for (const m of act().motions) if (m.start <= t + 1e-6) r = m.motionId; return r; };
+          for (const m of [{ id: '', name: '立つ' }, ...castMotions(member)]) {
+            const b = f.button(m.name, () => {
+              const id = m.id || null;
+              if (motion && act().motions.some((x) => x.id === motion.id)) { ctx.commit(setMotion(p(), cut().id, it.id, motion.id, { motionId: id }), `動き: ${m.name}`); return; }
+              const r = putMotion(p(), cut().id, it.id, ctx.now().t, id);
+              if (r.id) ctx.commit(r.p, `動き: ${m.name}`); else ctx.toast('これ以上は動きを足せません', 'error');
+            });
+            f.on(() => { const cur = motion ? act().motions.find((x) => x.id === motion.id)?.motionId ?? null : at(); b.setAttribute('aria-pressed', String((m.id || null) === cur)); });
+            box.append(b);
+          }
+          if (motion) {
+            const mo = () => act().motions.find((x) => x.id === motion.id) ?? motion;
+            f.note(`選んでいる動き: ${motionName(member, motion.motionId)}。上から選ぶと入れ替わります`);
+            f.range('速さ', { min: 0.1, max: 3, step: 0.05, fmt: (x) => `${x.toFixed(2)} 倍`, get: () => mo().speed, set: (x) => ctx.commit(setMotion(p(), cut().id, it.id, motion.id, { speed: x }), '動きの速さ', `mo-${motion.id}-s`) });
+            f.range('前の動きとのつなぎ', { min: 0, max: 1, step: 0.05, fmt: sec, get: () => mo().blend, set: (x) => ctx.commit(setMotion(p(), cut().id, it.id, motion.id, { blend: x }), 'つなぎ', `mo-${motion.id}-b`) });
+            f.row(f.button('この動きを消す', () => ctx.commit(removeMotion(p(), cut().id, it.id, motion.id), '動きを消す')));
+          }
+          if (member.character.skins.length) f.select('スキン', [{ id: '', name: '取り込んだときの見た目' }, ...member.character.skins.map((s) => ({ id: s.id, name: s.name }))], () => act().skinId ?? '', (x) => ctx.commit(setItem(p(), cut().id, it.id, { skinId: x || null }), 'スキンを変える'));
+        }
+
+        f.title('場所', '画面の上で引いても動かせます。角で大きさ、上の丸で傾き');
+        f.range('大きさ', { min: 0.02, max: 3, step: 0.005, fmt: pct, get: () => pl().size, set: (x) => set({ size: x }, 's') });
+        f.range('横', { min: -0.5, max: 1.5, step: 0.005, fmt: pct, get: () => pl().x, set: (x) => set({ x }, 'x') });
+        f.range('縦', { min: -0.5, max: 1.5, step: 0.005, fmt: pct, get: () => pl().y, set: (x) => set({ y: x }, 'y') });
+        f.range('傾き', { min: -180, max: 180, step: 1, fmt: deg, get: () => pl().rot, set: (x) => set({ rot: x }, 'r') });
+        f.range('濃さ', { min: 0, max: 1, step: 0.01, fmt: pct, get: () => pl().alpha, set: (x) => set({ alpha: x }, 'a') });
+        f.toggle('左右を反転', () => pl().flip, (x) => set({ flip: x }, 'f'));
+        const row = [f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, {}, true), 'キーを打つ'); }, { tip: '2 か所にキーを打つと、その間を動きます' })];
+        if (it.keys.length > 1) row.push(f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, it.id, n.t), 'キーを消す'); }));
+        f.row(...row);
+        if (key) {
+          f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), '動き方'));
+          f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, it.id, key.t), 'キーを消す')));
+        }
+        f.fold('奥行き・影・自動の動き', () => {
+          f.range('奥行き', { min: -0.5, max: 1, step: 0.05, fmt: (x) => (x < 0 ? `手前 ${pct(-x)}` : x > 0 ? `奥 ${pct(x)}` : '標準'), get: () => now().depth, set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { depth: x }), '奥行き', `dp-${it.id}`), help: '重なりの順と、カメラが動いたときのずれ方が変わります' });
+          if (it.kind !== 'actor') return;
+          const act = () => now() as ActorItem;
+          f.range('足もとの影', { min: 0, max: 1, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().shadow, set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { shadow: x }), '影', `sh-${it.id}`) });
+          for (const [k, name] of [['breath', '呼吸'], ['blink', 'まばたき'], ['sway', '揺れもの']] as const) f.range(name, { min: 0, max: 2, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().auto[k], set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { auto: { ...act().auto, [k]: x } }), name, `au-${it.id}-${k}`) });
+        });
+        f.row(f.button('カットから消す', () => ctx.commit(removeItem(p(), cut().id, it.id), '置いた物を消す')));
+      });
+    },
+  };
+}

@@ -13,6 +13,8 @@ export type MixKind = 'voice' | 'se' | 'bgm';
 export interface MixClip {
   readonly soundId: string; readonly kind: MixKind;
   readonly start: number;
+  /** これより前では鳴らさない（分けたカットで続いている音の、カットの頭）。 */
+  readonly from: number;
   /** 音の中の始まり。 */
   readonly offset: number;
   /** null = 音の終わりまで。 */
@@ -39,13 +41,14 @@ export function mixPlan(p: SceneProject): MixPlan {
     const start = base + S(c.start);
     // 繰り返す音で長さの指定が無い物は、入れ物の終わりまで
     const len = c.duration !== null ? S(c.duration) : c.loop ? Math.max(0, limit - start) : null;
-    clips.push({ soundId: c.soundId, kind, start, offset: S(c.offset), length: len, gain: c.volume, fadeIn: S(c.fadeIn), fadeOut: S(c.fadeOut), loop: c.loop });
+    clips.push({ soundId: c.soundId, kind, start, from: base, offset: S(c.offset), length: len, gain: c.volume, fadeIn: S(c.fadeIn), fadeOut: S(c.fadeOut), loop: c.loop });
   };
   for (const s of l.spans) {
     const base = Math.round((s.start * AUDIO_RATE) / p.fps);
     const end = Math.round(((s.start + s.frames) * AUDIO_RATE) / p.fps);
-    for (const ln of s.cut.lines) if (ln.soundId) clips.push({ soundId: ln.soundId, kind: 'voice', start: base + S(ln.start), offset: 0, length: null, gain: ln.volume, fadeIn: 0, fadeOut: 0, loop: false });
-    for (const c of s.cut.sounds) place(c, base, 'se', end);
+    // 短くしたカットの終わりより後ろに残っている物は鳴らさない（字幕も出ない）
+    for (const ln of s.cut.lines) if (ln.soundId && ln.start < s.cut.duration) clips.push({ soundId: ln.soundId, kind: 'voice', start: base + S(ln.start), from: base, offset: 0, length: null, gain: ln.volume, fadeIn: 0, fadeOut: 0, loop: false });
+    for (const c of s.cut.sounds) if (c.start < s.cut.duration) place(c, base, 'se', end);
   }
   for (const c of p.music) place(c, 0, 'bgm', length);
   return { clips, length, duck: Math.max(0, Math.min(1, p.ducking)), tail: p.ending.kind === 'none' ? 0 : S(p.ending.duration) };
@@ -75,7 +78,7 @@ export function mixRange(plan: MixPlan, bank: PcmBank, from: number, n: number):
     const pcm = bank(c.soundId);
     if (!pcm || !pcm.channels.length) continue;
     const len = lengthOf(c, pcm);
-    const a = Math.max(0, from - c.start); const b = Math.min(len, from + n - c.start);
+    const a = Math.max(0, from - c.start, c.from - c.start); const b = Math.min(len, from + n - c.start);
     if (b <= a) continue;
     const l = pcm.channels[0]; const r = pcm.channels[1] ?? l;
     const period = Math.max(1, pcm.length - c.offset);
@@ -101,7 +104,7 @@ export function mixRange(plan: MixPlan, bank: PcmBank, from: number, n: number):
 function duckCurve(plan: MixPlan, bank: PcmBank, from: number, n: number): Float32Array | null {
   let out: Float32Array | null = null;
   for (const c of plan.clips) {
-    if (c.kind !== 'voice') continue;
+    if (c.kind !== 'voice' || c.gain <= 0) continue;
     const pcm = bank(c.soundId);
     if (!pcm) continue;
     const s = c.start; const e = s + lengthOf(c, pcm);

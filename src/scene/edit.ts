@@ -14,6 +14,8 @@ import type {
 } from './types.ts';
 import { samplePlace, sampleCamera } from './view.ts';
 
+/** 同じ時刻とみなす幅（秒）。 */
+const EPS = 1e-4;
 export const clamp = (v: number, a: number, b: number): number => (Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : a);
 export const cleanText = (s: string, max = SCENE_NAME_MAX): string => [...String(s ?? '').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '')].slice(0, max).join('');
 const cleanName = (s: string, fallback: string): string => cleanText(s).replace(/\n/g, ' ').trim() || fallback;
@@ -82,8 +84,12 @@ export function replaceCast(p: SceneProject, id: string, m: { character: RigChar
   };
   return { ...p, cast: p.cast.map((c) => (c.id === id ? next : c)), cuts: p.cuts.map((c) => (c.items.some((i) => fix(i) !== i) ? { ...c, items: c.items.map(fix) } : c)) };
 }
+export function setCastVoice(p: SceneProject, id: string, voice: CastMember['voice']): SceneProject {
+  return p.cast.some((c) => c.id === id) ? { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, voice } : c)) } : p;
+}
 export function renameCast(p: SceneProject, id: string, name: string): SceneProject {
-  return { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, name: cleanName(name, c.name) } : c)) };
+  const old = p.cast.find((c) => c.id === id); const next = old ? cleanName(name, old.name) : '';
+  return !old || next === old.name ? p : { ...p, cast: p.cast.map((c) => (c === old ? { ...c, name: next } : c)) };
 }
 /** 出演者を消す（どのカットからも居なくなる。セリフは残り、話し手だけ外れる）。 */
 export function removeCast(p: SceneProject, id: string): SceneProject {
@@ -197,7 +203,7 @@ export function setCutDuration(p: SceneProject, id: string, sec: number): SceneP
   if (!c) return p;
   const room = SCENE_MAX_SECONDS - (total(p) - c.duration);
   const d = snapSec(clamp(sec, CUT_MIN, Math.min(CUT_MAX, Math.max(CUT_MIN, room))), p.fps);
-  const v = Math.max(1 / p.fps, d);
+  const v = Math.max(Math.ceil(CUT_MIN * p.fps - 1e-6) / p.fps, d);
   return Math.abs(v - c.duration) < 1e-9 ? p : editCut(p, id, (x) => ({ ...x, duration: v }));
 }
 export function setCut(p: SceneProject, id: string, patch: { name?: string; bg?: Partial<Background>; transition?: Partial<Transition> }): SceneProject {
@@ -228,26 +234,32 @@ export function splitCut(p: SceneProject, id: string, t: number): Added {
   if (i < 0 || p.cuts.length >= SCENE_MAX_CUTS) return { p, id: null };
   const c = p.cuts[i];
   const at = snapSec(t, p.fps);
-  if (at < CUT_MIN || c.duration - at < CUT_MIN) return { p, id: null };
+  if (at < CUT_MIN - EPS || c.duration - at < CUT_MIN - EPS) return { p, id: null };
   const r = reid(p, c);
-  const before: Cut = {
-    ...c, duration: at,
-    lines: c.lines.filter((l) => l.start < at), sounds: c.sounds.filter((s) => s.start < at), shakes: c.shakes.filter((s) => s.start < at),
-  };
-  const head = <K extends { t: number }>(keys: readonly K[], now: K): K[] => [{ ...now, t: 0 }, ...keys.filter((k) => k.t > at + 1e-9).map((k) => ({ ...k, t: k.t - at }))];
-  const easeAt = (keys: readonly { t: number; ease?: PlaceKey['ease'] }[]): PlaceKey['ease'] => { let e: PlaceKey['ease']; for (const k of keys) if (k.t <= at) e = k.ease; return e; };
-  const shift = <K extends { start: number }>(xs: readonly K[]): K[] => xs.filter((x) => x.start >= at).map((x) => ({ ...x, start: x.start - at }));
+  const isLater = (x: { start: number }): boolean => x.start >= at - EPS;
+  const before: Cut = { ...c, duration: at, lines: c.lines.filter((l) => !isLater(l)), sounds: c.sounds.filter((s) => !isLater(s)), shakes: c.shakes.filter((s) => !isLater(s)) };
+  const head = <K extends { t: number }>(keys: readonly K[], now: K): K[] => [{ ...now, t: 0 }, ...keys.filter((k) => k.t > at + EPS).map((k) => ({ ...k, t: k.t - at }))];
+  const easeAt = (keys: readonly { t: number; ease?: PlaceKey['ease'] }[]): PlaceKey['ease'] => { let e: PlaceKey['ease']; for (const k of keys) if (k.t <= at + EPS) e = k.ease; return e; };
+  // 境目ちょうどのキーがあれば、その値から始める
+  const from = <K extends { t: number }>(keys: readonly K[]): number => keys.find((k) => Math.abs(k.t - at) < EPS)?.t ?? at;
+  const later = <K extends { start: number }>(xs: readonly K[]): K[] => xs.filter(isLater).map((x) => ({ ...x, start: Math.max(0, x.start - at) }));
+  /** 境目で続いている物は、負の時刻から始まっていたことにして続ける。 */
+  const going = <K extends { start: number }>(xs: readonly K[], on: (x: K) => boolean): K[] => xs.filter((x) => !isLater(x) && on(x)).map((x) => ({ ...x, start: x.start - at }));
   const after: Cut = {
     ...r.cut, name: cleanName(`${[...c.name].slice(0, SCENE_NAME_MAX - 4).join('')} の続き`, 'カット'), duration: snapSec(c.duration - at, p.fps), transition: { kind: 'cut', duration: c.transition.duration },
-    camera: head(c.camera, { ...sampleCamera(c.camera, at), t: 0, ease: easeAt(c.camera) }),
-    shakes: shift(r.cut.shakes), lines: shift(r.cut.lines), sounds: shift(r.cut.sounds),
+    camera: head(c.camera, { ...sampleCamera(c.camera, from(c.camera)), t: 0, ease: easeAt(c.camera) }),
+    shakes: [...going(r.cut.shakes, (s) => s.start + s.duration > at + EPS), ...later(r.cut.shakes)],
+    lines: later(r.cut.lines),
+    sounds: [...going(r.cut.sounds, (s) => s.loop && s.duration === null), ...later(r.cut.sounds)],
     items: r.cut.items.map((it, k): SceneItem => {
       const src = c.items[k];
-      const keys = head(src.keys, { ...samplePlace(src.keys, at), t: 0, ease: easeAt(src.keys) });
+      const keys = head(src.keys, { ...samplePlace(src.keys, from(src.keys)), t: 0, ease: easeAt(src.keys) });
       if (it.kind !== 'actor') return { ...it, keys };
-      // 境目で動いていた物は、負の時刻から始まっていたことにして続きから見せる
-      const cur = it.motions.filter((m) => m.start <= at).at(-1);
-      return { ...it, keys, motions: [...(cur ? [{ ...cur, start: cur.start - at, blend: 0 }] : []), ...shift(it.motions.filter((m) => m !== cur))] };
+      const n = it.motions.filter((m) => m.start <= at + EPS).length - 1;
+      const cur = it.motions[n];
+      const mixing = n > 0 && at - cur.start < cur.blend - EPS;
+      const carried = [...(mixing ? [{ ...it.motions[n - 1], start: it.motions[n - 1].start - at, blend: 0 }] : []), ...(cur ? [{ ...cur, start: Math.min(0, cur.start - at), ...(mixing ? {} : { blend: 0 }) }] : [])];
+      return { ...it, keys, motions: [...carried, ...it.motions.slice(n + 1).map((m) => ({ ...m, start: m.start - at }))] };
     }),
   };
   return { p: { ...r.p, cuts: [...p.cuts.slice(0, i), before, after, ...p.cuts.slice(i + 1)] }, id: after.id };
@@ -324,11 +336,10 @@ export function shiftItem(p: SceneProject, cutId: string, itemId: string, dir: 1
 
 // ---- キー（置き場所・カメラ）-----------------------------------------------------------------
 
-const EPS = 1e-4;
 function putKey<K extends { t: number }>(keys: readonly K[], k: K): readonly K[] {
   const i = keys.findIndex((x) => Math.abs(x.t - k.t) < EPS);
   if (i >= 0) return keys.map((x, n) => (n === i ? k : x));
-  if (keys.length >= SCENE_MAX_KEYS) return keys;
+  if (keys.length >= SCENE_MAX_KEYS) return keys; // いっぱい（呼ぶ側は「変わらない」と扱う）
   return [...keys, k].sort((a, b) => a.t - b.t);
 }
 const limPlace = (k: PlaceKey): PlaceKey => ({ ...k, x: clamp(k.x, -2, 3), y: clamp(k.y, -2, 3), size: clamp(k.size, 0.02, 6), rot: clamp(k.rot, -3600, 3600), alpha: clamp(k.alpha, 0, 1) });
@@ -343,7 +354,8 @@ export function place(p: SceneProject, cutId: string, itemId: string, t: number,
   return editItem(p, cutId, itemId, (it) => {
     if (it.keys.length === 1 && !key) return { ...it, keys: [limPlace({ ...it.keys[0], ...patch })] };
     const have = it.keys.find((k) => Math.abs(k.t - at) < EPS);
-    return { ...it, keys: putKey(it.keys, limPlace({ ...(have ?? samplePlace(it.keys, at)), t: at, ...patch })) };
+    const keys = putKey(it.keys, limPlace({ ...(have ?? samplePlace(it.keys, at)), t: at, ...patch }));
+    return keys === it.keys ? it : { ...it, keys };
   });
 }
 export function camera(p: SceneProject, cutId: string, t: number, patch: Partial<Omit<CameraKey, 't'>>, key = false): SceneProject {
@@ -351,11 +363,12 @@ export function camera(p: SceneProject, cutId: string, t: number, patch: Partial
   return editCut(p, cutId, (c) => {
     if (c.camera.length === 1 && !key) return { ...c, camera: [limCamera({ ...c.camera[0], ...patch })] };
     const have = c.camera.find((k) => Math.abs(k.t - at) < EPS);
-    return { ...c, camera: putKey(c.camera, limCamera({ ...(have ?? sampleCamera(c.camera, at)), t: at, ...patch })) };
+    const keys = putKey(c.camera, limCamera({ ...(have ?? sampleCamera(c.camera, at)), t: at, ...patch }));
+    return keys === c.camera ? c : { ...c, camera: keys };
   });
 }
 function dropKey<K extends { t: number }>(keys: readonly K[], t: number): readonly K[] {
-  return keys.length <= 1 ? keys : keys.filter((k) => Math.abs(k.t - t) >= EPS);
+  return keys.length <= 1 || !keys.some((k) => Math.abs(k.t - t) < EPS) ? keys : keys.filter((k) => Math.abs(k.t - t) >= EPS);
 }
 function shiftKey<K extends { t: number }>(keys: readonly K[], from: number, to: number): readonly K[] {
   const k = keys.find((x) => Math.abs(x.t - from) < EPS);
@@ -375,8 +388,9 @@ export function moveKey(p: SceneProject, cutId: string, who: string | null, from
   return editItem(p, cutId, who, (it) => { const keys = shiftKey(it.keys, from, at); return keys === it.keys ? it : { ...it, keys }; });
 }
 export function setKeyEase(p: SceneProject, cutId: string, who: string | null, t: number, ease: PlaceKey['ease']): SceneProject {
-  const f = <K extends { t: number; ease?: PlaceKey['ease'] }>(keys: readonly K[]): K[] => keys.map((k) => (Math.abs(k.t - t) < EPS ? { ...k, ease } : k));
-  return who === null ? editCut(p, cutId, (c) => ({ ...c, camera: f(c.camera) })) : editItem(p, cutId, who, (it) => ({ ...it, keys: f(it.keys) }));
+  const f = <K extends { t: number; ease?: PlaceKey['ease'] }>(keys: readonly K[]): readonly K[] => (keys.some((k) => Math.abs(k.t - t) < EPS) ? keys.map((k) => (Math.abs(k.t - t) < EPS ? { ...k, ease } : k)) : keys);
+  if (who === null) return editCut(p, cutId, (c) => { const k = f(c.camera); return k === c.camera ? c : { ...c, camera: k }; });
+  return editItem(p, cutId, who, (it) => { const keys = f(it.keys); return keys === it.keys ? it : { ...it, keys }; });
 }
 export function clearKeys(p: SceneProject, cutId: string, who: string | null, t: number): SceneProject {
   if (who === null) return editCut(p, cutId, (c) => (c.camera.length <= 1 ? c : { ...c, camera: [{ ...sampleCamera(c.camera, t), t: 0 }] }));
@@ -390,7 +404,9 @@ export const CAMERA_MOVES: readonly { id: string; name: string }[] = [
 ];
 export function applyCameraMove(p: SceneProject, cutId: string, move: string): SceneProject {
   return editCut(p, cutId, (c) => {
-    const now = c.camera[0]; const d = c.duration;
+    // もとの構図: 2 つ以上のキーがあれば、両端の真ん中・いちばん引いた寄り（同じボタンを何度押しても、ずれていかない）
+    const a0 = c.camera[0]; const z0 = c.camera[c.camera.length - 1]; const d = c.duration;
+    const now = { x: (a0.x + z0.x) / 2, y: (a0.y + z0.y) / 2, zoom: Math.min(...c.camera.map((q) => q.zoom)) };
     const k = (t: number, o: Partial<CameraKey>): CameraKey => limCamera({ ...CAMERA_DEFAULT, x: now.x, y: now.y, zoom: now.zoom, t: snapSec(t, p.fps), ...o });
     const z = now.zoom;
     const two = (a: Partial<CameraKey>, b: Partial<CameraKey>): CameraKey[] => (d > 2 / p.fps ? [k(0, a), k(d, b)] : [k(0, a)]);
@@ -399,7 +415,7 @@ export function applyCameraMove(p: SceneProject, cutId: string, move: string): S
       case 'zoom-out': return { ...c, camera: two({ zoom: z * 1.25 }, { zoom: z }) };
       case 'pan-right': return { ...c, camera: two({ x: now.x - 0.12, zoom: Math.max(z, 1.15) }, { x: now.x + 0.12, zoom: Math.max(z, 1.15) }) };
       case 'pan-left': return { ...c, camera: two({ x: now.x + 0.12, zoom: Math.max(z, 1.15) }, { x: now.x - 0.12, zoom: Math.max(z, 1.15) }) };
-      case 'tilt-up': return { ...c, camera: two({ y: now.y + 0.15, zoom: Math.max(z, 1.3) }, { y: now.y - 0.1, zoom: Math.max(z, 1.3) }) };
+      case 'tilt-up': return { ...c, camera: two({ y: now.y + 0.125, zoom: Math.max(z, 1.3) }, { y: now.y - 0.125, zoom: Math.max(z, 1.3) }) };
       case 'punch': { const e = Math.min(d, 0.25); return { ...c, camera: d > 3 / p.fps ? [k(0, { zoom: z, ease: 'out' }), k(e, { zoom: z * 1.5 })] : [k(0, { zoom: z * 1.5 })] }; }
       default: return { ...c, camera: [k(0, {})] };
     }
@@ -422,9 +438,9 @@ export function addShake(p: SceneProject, cutId: string, t: number, o: Partial<O
   return { p: editCut(a.p, cutId, (x) => ({ ...x, shakes: [...x.shakes, s].sort((m, n) => m.start - n.start) })), id: a.id };
 }
 export function setShake(p: SceneProject, cutId: string, id: string, patch: Partial<Omit<Shake, 'id'>>): SceneProject {
-  return editCut(p, cutId, (c) => ({
+  return editCut(p, cutId, (c) => (!c.shakes.some((s) => s.id === id) ? c : {
     ...c, shakes: c.shakes.map((s) => (s.id === id ? {
-      ...s, start: snapSec(clamp(patch.start ?? s.start, 0, c.duration), p.fps), duration: clamp(patch.duration ?? s.duration, 0.05, 30), amp: clamp(patch.amp ?? s.amp, 0, 0.2), freq: clamp(patch.freq ?? s.freq, 1, 30),
+      ...s, start: patch.start === undefined ? s.start : snapSec(clamp(patch.start, 0, c.duration), p.fps), duration: clamp(patch.duration ?? s.duration, 0.05, 30), amp: clamp(patch.amp ?? s.amp, 0, 0.2), freq: clamp(patch.freq ?? s.freq, 1, 30),
     } : s)).sort((m, n) => m.start - n.start),
   }));
 }
@@ -444,8 +460,9 @@ export function putMotion(p: SceneProject, cutId: string, itemId: string, t: num
   const it = cutOf(p, cutId)?.items.find((i) => i.id === itemId);
   if (!it || it.kind !== 'actor') return { p, id: null };
   const at = snapSec(Math.max(0, t), p.fps);
-  const same = it.motions.find((m) => Math.abs(m.start - at) < EPS || (at === 0 && m.start < 0));
-  if (same) return { p: editMotions(p, cutId, itemId, (ms) => ms.map((m) => (m === same ? { ...m, motionId, start: at } : m))), id: same.id };
+  // 頭では、前のカットから続いている（負の時刻の）動きもまとめて置き換える
+  const same = it.motions.filter((m) => Math.abs(m.start - at) < EPS || (at === 0 && m.start < 0)).at(-1);
+  if (same) return { p: editMotions(p, cutId, itemId, (ms) => ms.filter((m) => m === same || at > 0 || m.start >= 0).map((m) => (m === same ? { ...m, motionId, start: at } : m))), id: same.id };
   if (it.motions.length >= SCENE_MAX_CLIPS) return { p, id: null };
   const a = take(p, 'v');
   return { p: editMotions(a.p, cutId, itemId, (ms) => [...ms, { id: a.id, motionId, start: at, speed: 1, blend: 0.2 }]), id: a.id };
@@ -508,11 +525,12 @@ export function setLineVoice(p: SceneProject, cutId: string, id: string, v: Omit
   if (!l) return p;
   const { mouth, ...asset } = v;
   const cur = l.soundId;
-  const r = addSound(p, { ...asset, name: `声: ${[...l.text.replace(/\s+/g, ' ')].slice(0, 16).join('')}` });
+  // 先に古い声を外す（音の数が上限でも、作り直しはできるように）
+  const base = cur ? dropUnusedVoices(setLine(p, cutId, id, { soundId: null, mouth: l.mouth })) : p;
+  const r = addSound(base, { ...asset, name: `声: ${[...l.text.replace(/\s+/g, ' ')].slice(0, 16).join('')}` });
   if (!r.id) return p;
   // 字幕は声の終わりより少しだけ長く残す
-  const q = setLine(r.p, cutId, id, { soundId: r.id, duration: v.duration + 0.25, mouth });
-  return cur ? dropUnusedVoices(q) : q;
+  return setLine(r.p, cutId, id, { soundId: r.id, duration: v.duration + 0.25, mouth });
 }
 /** 前のセリフの後ろに空いている所（続けて足すとき）。 */
 export function nextLineTime(c: Cut, gap = 0.2): number {
@@ -545,7 +563,7 @@ export function setClip(p: SceneProject, cutId: string | null, id: string, patch
     const n = { ...c, ...patch };
     const len = p.sounds.find((s) => s.id === n.soundId)?.duration ?? 0;
     return {
-      ...n, start: snapSec(clamp(n.start, 0, Math.max(0, limit - 1 / p.fps)), p.fps), offset: clamp(n.offset, 0, Math.max(0, len - 0.05)),
+      ...n, start: patch.start === undefined ? c.start : snapSec(clamp(patch.start, 0, Math.max(0, limit - 1 / p.fps)), p.fps), offset: clamp(n.offset, 0, Math.max(0, len - 0.05)),
       duration: n.duration === null ? null : clamp(n.duration, 0.05, SCENE_MAX_SECONDS), volume: clamp(n.volume, 0, 2), fadeIn: clamp(n.fadeIn, 0, 30), fadeOut: clamp(n.fadeOut, 0, 30),
     };
   }) : cs));

@@ -22,7 +22,7 @@ import {
 } from './panel-model.ts';
 import type { ErrorContext } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
-import type { BuildOptions, RigAnimation, RigCharacter, RigErrorCode, RigReply, RigSource } from './types.ts';
+import type { BuildOptions, RigAnimation, RigCharacter, RigErrorCode, RigReply, RigSource, RigTemplate } from './types.ts';
 import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigProgressFn, RigRequestBody, RigRequestFn, RigSection, RigSectionCtx, RigSectionMount } from './ui-types.ts';
 
 export type { DistributiveOmit } from './ui-types.ts';
@@ -45,6 +45,8 @@ export interface RigPanel {
   /** 08 のパーツを取り込む（08 の「10 アニメで動かす」から）。 */
   importFromParts(): Promise<void>;
   isBusy(): boolean;
+  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
+  getCurrent(): { character: RigCharacter; template: RigTemplate; motions: RigAnimation[] } | null;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
   dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
@@ -655,6 +657,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     },
     importFromParts: () => actions.importFromParts(),
     isBusy: anyBusy,
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
     dispose() { timeline.dispose(); },
     debug,
   };

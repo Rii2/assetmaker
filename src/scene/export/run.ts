@@ -102,6 +102,7 @@ export async function runSceneExport(p: SceneProject, job: SceneExportJob, d: Sc
     }
     guard();
     const r = await sink.finish();
+    guard();
     return { name, mime, data: r.data, notes: [...notes, ...r.notes] };
   } catch (e) {
     sink.close();

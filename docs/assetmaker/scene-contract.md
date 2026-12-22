@@ -1,0 +1,56 @@
+# 11 動画（カットを組む動画スタジオ）の契約
+
+10 アニメのキャラを背景の前に置き、動き・カメラ・セリフ・音をカットごとに組んで、音つきの動画に書き出す画面。
+コードは `src/scene/` だけに置く。キャラの描画・動き・口パクは `src/rig/` の物をそのまま呼ぶ（写さない）。
+
+## 1. 守ること
+
+- **プレビュー = 書き出し。** 絵は `ScenePainter.paintFrame`、音は `mixRange` の 1 つずつだけ。画面も worker も同じ関数を通る。
+- **時刻はコマの番号から決める。** 前のコマに頼らない（どのコマから描いても同じ絵）。揺れものと自動の動きは `PoseTrack` が 0 コマ目から順に計算して覚える。
+- **作品（`SceneProject`）は書き換えない。** 編集は `edit.ts` の関数が新しい物を返し、変わらない所は同じ物を共有する。できない編集は同じ物を返す。履歴は作品の並び。
+- **枠に対する割合で置く。** x・y は 0〜1、大きさは枠の高さの比。縦横を変えても置き場所が残る。
+- 外へは何も送らない。声は今までどおり、この PC の ai-server（127.0.0.1）から。npm の依存は足さない。
+
+## 2. ファイル
+
+| ファイル | 役目 | DOM |
+| --- | --- | --- |
+| `types.ts` | 型と上限 | なし |
+| `edit.ts` / `store.ts` | 編集の関数 / 画面の状態と履歴 | なし |
+| `timeline.ts` / `view.ts` | コマの割り当てと切り替え / カメラと置き場所の行列 | なし |
+| `pose-track.ts` / `text.ts` / `lips.ts` | 動き・自動の動き・口 / 字幕の折り返し / 録音した声から口 | なし |
+| `paint.ts` / `mix.ts` | 1 コマの絵 / 音の混合 | canvas だけ・なし |
+| `package.ts` | `.amscene` の読み書き | なし |
+| `export/job.ts` `run.ts` `encode.ts` | 設定・本体・WebCodecs | worker |
+| `scene-worker.ts` `protocol.ts` `client.ts` | worker とのやりとり | worker |
+| `media.ts` `player.ts` `autosave.ts` | 復号 / 再生 / 作りかけの控え（IndexedDB） | あり |
+| `panel.ts` `ui-*.ts` `timeline-model.ts` `scene.css` | 画面 | あり（model はなし） |
+
+共有の所に足した物: `rig/stage-draw.ts` の `drawItems`、`rig/export/mp4.ts`・`webm.ts` の音と色の情報、`rig/export/video.ts` の `chooseVideo`、`RigPanel.getCurrent()`、`shell/` と `main.ts` の `[P11]` 区画。
+
+## 3. 時間
+
+- カットの中の物はカットの頭からの秒。BGM だけ全体の頭からの秒。
+- 切り替えは「入ってくるカット」の頭の `duration` 秒に掛かる。その間、前のカットは終わりの先まで動き続ける。**全体の長さは変わらない。**
+- カットを分けると、続いている動き・揺れ・繰り返しの音は、後ろのカットで負の `start` を持つ（途中から続ける）。
+- 上限: カット 0.2〜120 秒・全体 600 秒・枠 128〜3840 px・12 / 24 / 30 / 60 fps。
+
+## 4. 音
+
+48 kHz・左右 2 本。声・効果音・BGM を `mixPlan` で置き、`mixRange(plan, bank, from, n)` がどの範囲でも同じ結果を返す。声の前後で BGM を `ducking` だけ下げる。0.8 を越える音は丸める。
+
+## 5. 書き出し
+
+- MP4 = H.264 + AAC（作れないブラウザでは Opus にして知らせる）・WebM = VP9 か VP8 + Opus（背景「なし」は透明にできる）。
+- 音の頭の余り（AAC 1024 サンプル・Opus は OpusHead の値）を入れ物に書き、絵と音の頭をそろえる。
+- ほかに 連番 PNG + WAV（ZIP・3600 コマまで）・WAV・SRT・静止画。
+- 1 秒を越える処理は進みと「中止」を出す。
+
+## 6. `.amscene`（版 1）
+
+無圧縮 ZIP: `project.json`（`format: "amscene"`, `version: 1`）・`cast/<id>.amchar`（10 でも開ける）・`images/<id>`・`sounds/<id>`（元のファイルのまま）。
+読むときは全部の値を範囲の中に直し、足りない素材は知らせて外す。新しい版は `unsupported`。
+
+## 7. 試験
+
+`tests/scene-*.test.ts`（Node）と `scripts/e2e-scene.mjs`（Edge。書き出した MP4・WebM を開き直して、長さ・絵の色・音の始まりを測る）。

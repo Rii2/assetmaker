@@ -173,7 +173,7 @@ const pal = createPaletteUI({
   toast: (m) => toast(m),
   onEdits: (trace) => { if (trace) run(false, 150); },
   refresh: () => { if (result) { present(result.vector, result.working); renderStats(); updateLabels(); } },
-  historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig', // 08 パーツ・09 一括・10 アニメは自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
+  historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig' && shell.current !== 'scene', // 08 パーツ・09 一括・10 アニメは自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
   canStep: () => !layers.busy,
 });
 // PSD のレイヤー欄。開いた PSD は doc worker が持ち、操作のたびに合成画像を返す（layers-ui.ts）。
@@ -242,7 +242,7 @@ shell.onChange((id, prev) => {
   restoreUI.setActive(id === 'restore');
   layersPanel.setActive(id === 'layers');
   if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers' || id === 'cutout' || prev === 'cutout' || id === 'parts' || prev === 'parts') { syncViewer(true); renderStats(); }
-  else if (id === 'batch' || prev === 'batch' || id === 'rig' || prev === 'rig') renderStats();
+  else if (id === 'batch' || prev === 'batch' || id === 'rig' || prev === 'rig' || id === 'scene' || prev === 'scene') renderStats();
   if (id === 'layers' && layers.active) {
     // PSD があれば左欄の「レイヤー」を開く（閉じていたら）。
     const rail = document.querySelector<HTMLButtonElement>('#rail [data-lp="layers"]');
@@ -630,7 +630,7 @@ const vectorTag = (): string => (optSettings.on && result?.opt && result.opt.sig
 function applyVectorView() {
   if (!result) return;
   const ws = shell.current;
-  if (ws === 'restore' || ws === 'layers' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig') return;
+  if (ws === 'restore' || ws === 'layers' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || ws === 'scene') return;
   const u = shownUrls();
   viewer.setVector(u[0], u[1]);
   $('tag-right').textContent = vectorTag();
@@ -882,6 +882,32 @@ sendToRig = () => {
   void loadRig().then((p) => { if (p && shell.current === 'rig') return p.importFromParts(); });
 };
 // ==== [P9] アニメ ここまで ====
+
+// ==== [P11] 動画 ====
+// #scene-panel と #scene-stage に src/scene/panel.ts を入れる。11 を初めて開いたときに読む。
+import type { ScenePanel } from './scene/panel.ts';
+let scenePanel: ScenePanel | null = null;
+let sceneLoading = false;
+function syncScene(): void {
+  const on = shell.current === 'scene';
+  if (scenePanel) { scenePanel.setActive(on); return; }
+  if (!on || sceneLoading) return;
+  sceneLoading = true;
+  import('./scene/panel.ts').then((m) => {
+    scenePanel = m.createScenePanel({
+      root: $('scene-panel'),
+      stage: $('scene-stage'),
+      shell,
+      getRigCharacter: () => rigPanel?.getCurrent() ?? null,
+      toast: (msg, kind, ms) => toast(msg, kind, ms),
+      save: (blob, name) => save(blob, name),
+    });
+    scenePanel.setActive(shell.current === 'scene');
+  }, () => { sceneLoading = false; toast('動画の画面を読み込めませんでした', 'error'); });
+}
+shell.onChange(() => syncScene());
+syncScene();
+// ==== [P11] 動画 ここまで ====
 
 let toastTimer = 0;
 let toastMs = 3200;
@@ -1523,7 +1549,7 @@ function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
   syncVecopt();
-  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout' && shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
+  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout' && shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig' && shell.current !== 'scene') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
@@ -1555,7 +1581,7 @@ const overlay = $('drop-overlay');
 let dragDepth = 0;
 const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
 const inBatch = () => shell.current === 'batch'; // 画像が無くても同じ（一覧が自分で受ける）
-const inRigArea = (e: Event) => e.target instanceof Element && e.target.closest('#rig-stage, #rig-panel') !== null; // 10 アニメの画面の上へのドロップは、その画面が受ける
+const inRigArea = (e: Event) => e.target instanceof Element && e.target.closest('#rig-stage, #rig-panel, #scene-stage, #scene-panel') !== null; // 10 アニメ・11 動画の画面の上へのドロップは、その画面が受ける
 window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch() && !inRigArea(e)) { dragDepth++; overlay.classList.add('show'); } });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.classList.remove('show'); } });
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
@@ -1571,7 +1597,7 @@ window.addEventListener('drop', (e) => {
 
 // Paste from clipboard.
 window.addEventListener('paste', (e) => {
-  if (inBatch()) return;
+  if (inBatch() || shell.current === 'scene') return; // 11 動画は自分で受ける
   const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file');
   const f = item?.getAsFile();
   if (f) { e.preventDefault(); loadFile(f); }
@@ -1597,7 +1623,7 @@ function getWorker(): Worker {
  */
 function deferRun(): boolean {
   const ws = shell.current;
-  return ws === 'restore' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || (ws === 'layers' && result !== null);
+  return ws === 'restore' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || ws === 'scene' || (ws === 'layers' && result !== null);
 }
 
 function run(immediate = false, delay = 280) {
@@ -1744,7 +1770,7 @@ function renderStats() {
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
   }
-  if (shell.current === 'parts' || shell.current === 'batch' || shell.current === 'rig') {
+  if (shell.current === 'parts' || shell.current === 'batch' || shell.current === 'rig' || shell.current === 'scene') {
     parts.push(`<span>作業画像 <b>${s.width}×${s.height}</b></span>`);
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
@@ -2167,6 +2193,8 @@ psdDialog.addEventListener('close', () => {
 // =============================================================================================
 // Keyboard shortcuts
 
+/** 10 アニメ・11 動画（表示部の代わりに自分の画面を出している）。 */
+const otherStage = () => $('app').dataset.ws === 'rig' || $('app').dataset.ws === 'scene';
 window.addEventListener('keydown', (e) => {
   if (psdDialog.open) return;
   const t = e.target as HTMLElement;
@@ -2174,16 +2202,16 @@ window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && (e.key.toLowerCase() === 'o' || e.key.toLowerCase() === 's')) {
     e.preventDefault(); // ブラウザの既定（保存・開くダイアログ）は常に止める
-    if (document.querySelector('dialog[open]')) return; // ダイアログ（ショートカットの一覧・PSD など）が開いている間は書き出しも開くも走らせない
+    if (document.querySelector('dialog[open]') || shell.current === 'scene') return; // 11 動画は自分で受ける（作品の保存・開く）。ダイアログ（ショートカットの一覧・PSD など）が開いている間は書き出しも開くも走らせない
     if (e.key.toLowerCase() === 'o') openPicker(); else void download();
     return;
   }
   if (typing || mod || e.altKey || !source || document.querySelector('dialog[open]')) return; // 入力中・dialog が開いている間は 1 文字のキーを効かせない
-  if (($('app').dataset.ws === 'batch' || $('app').dataset.ws === 'rig') && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
+  if (($('app').dataset.ws === 'batch' || otherStage()) && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines', 'side']; // キー 1〜4 と 5（並べる）
   if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '5' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
   if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
-    if ($('app').dataset.ws === 'batch' || $('app').dataset.ws === 'rig') return; // 一括・アニメは画面が別（表示部は隠れている）
+    if ($('app').dataset.ws === 'batch' || otherStage()) return; // 一括・アニメは画面が別（表示部は隠れている）
     $('pixel-mode').click();
   } else if (e.key >= '1' && e.key <= '5') {
     const m = modes[Number(e.key) - 1];
@@ -2205,5 +2233,5 @@ viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
 
 // 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
 if (new URLSearchParams(location.search).get('e2e') === '1') {
-  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell, toast, get rig() { return rigPanel; }, get parts() { return partsPanel; } };
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell, toast, get rig() { return rigPanel; }, get scene() { return scenePanel; }, get parts() { return partsPanel; } };
 }

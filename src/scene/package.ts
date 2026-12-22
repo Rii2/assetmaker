@@ -28,7 +28,7 @@ export async function packScene(project: SceneProject, png: PngCodec, onProgress
   for (const a of p.sounds) files.push({ name: `sounds/${a.id}`, data: a.bytes });
   const doc = {
     format: 'amscene', ...p,
-    cast: p.cast.map((m) => ({ id: m.id, name: m.name })),
+    cast: p.cast.map((m) => ({ id: m.id, name: m.name, ...(m.voice ? { voice: m.voice } : {}) })),
     images: p.images.map(({ bytes: _b, ...a }) => a),
     sounds: p.sounds.map(({ bytes: _b, ...a }) => a),
   };
@@ -48,6 +48,7 @@ const str = (v: unknown, max = 40): string => (typeof v === 'string' ? cleanText
 const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : d);
 const oneOf = <T extends string>(v: unknown, list: readonly T[], d: T): T => (list.includes(v as T) ? (v as T) : d);
 const color = (v: unknown, d: string): string => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : d);
+const mime = (v: unknown, ok: RegExp, d: string): string => (typeof v === 'string' && ok.test(v) ? v : d);
 const EASES: readonly Ease[] = ['linear', 'in', 'out', 'inOut', 'step'];
 const ease = (v: unknown): { ease?: Ease } => (EASES.includes(v as Ease) ? { ease: v as Ease } : {});
 
@@ -93,14 +94,15 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     let r: { character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] };
     try { r = await unpackCharacter(data, png); } catch (e) { notes.push(`${name} を読めませんでした（${e instanceof RigError ? e.message : 'ファイルが壊れています'}）`); continue; }
     if (!r.template) { notes.push(`${name} の素体を読めませんでした`); continue; }
-    cast.push({ id, name, character: r.character, template: r.template, motions: r.motions });
+    const v = isObj(c.voice) ? { voice: { speaker: Math.round(num(c.voice.speaker, 0, 1e9, 0)), speed: num(c.voice.speed, 0.5, 2, 1) } } : {};
+    cast.push({ id, name, character: r.character, template: r.template, motions: r.motions, ...v });
   }
   const images: ImageAsset[] = [];
   for (const a of arr(d.images, SCENE_MAX_IMAGES).filter(isObj)) {
     const id = own(a.id); const data = id ? files.get(`images/${id}`) : undefined;
     const width = num(a.width, 0, 20000, 0); const height = num(a.height, 0, 20000, 0);
     if (!id || !data || !(width >= 1) || !(height >= 1)) { notes.push(`絵「${str(a.name) || '名前なし'}」が入っていません`); continue; }
-    images.push({ id, name: str(a.name) || '絵', mime: /^image\/[a-z0-9.+-]+$/i.test(String(a.mime)) ? String(a.mime) : 'image/png', bytes: data, width, height });
+    images.push({ id, name: str(a.name) || '絵', mime: mime(a.mime, /^image\/[a-z0-9.+-]+$/i, 'image/png'), bytes: data, width, height });
   }
   const sounds: SoundAsset[] = [];
   for (const a of arr(d.sounds, SCENE_MAX_SOUNDS).filter(isObj)) {
@@ -108,7 +110,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     const duration = num(a.duration, 0, 36000, 0);
     if (!id || !data || !(duration > 0)) { notes.push(`音「${str(a.name) || '名前なし'}」が入っていません`); continue; }
     const v = isObj(a.voice) ? { voice: { text: str(a.voice.text, SCENE_TEXT_MAX), speaker: num(a.voice.speaker, 0, 1e9, 0), speed: num(a.voice.speed, 0.5, 2, 1) } } : {};
-    sounds.push({ id, name: str(a.name) || '音', mime: /^(audio|video)\/[a-z0-9.+-]+$/i.test(String(a.mime)) ? String(a.mime) : 'audio/wav', bytes: data, duration, ...v });
+    sounds.push({ id, name: str(a.name) || '音', mime: mime(a.mime, /^(audio|video)\/[a-z0-9.+-]+$/i, 'audio/wav'), bytes: data, duration, ...v });
   }
   const soundId = (v: unknown): string | null => (sounds.some((s) => s.id === v) ? (v as string) : null);
 
@@ -116,7 +118,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     const id = own(o.id); const s = soundId(o.soundId);
     if (!id || !s) return null;
     return {
-      id, soundId: s, start: num(o.start, 0, SCENE_MAX_SECONDS, 0), offset: num(o.offset, 0, 36000, 0), duration: o.duration === null || o.duration === undefined ? null : num(o.duration, 0.05, SCENE_MAX_SECONDS, 1),
+      id, soundId: s, start: num(o.start, -CUT_MAX, SCENE_MAX_SECONDS, 0), offset: num(o.offset, 0, 36000, 0), duration: o.duration === null || o.duration === undefined ? null : num(o.duration, 0.05, SCENE_MAX_SECONDS, 1),
       volume: num(o.volume, 0, 2, 1), fadeIn: num(o.fadeIn, 0, 30, 0), fadeOut: num(o.fadeOut, 0, 30, 0), loop: bool(o.loop, false),
     };
   };
@@ -148,8 +150,8 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
   for (const [i, c] of arr(d.cuts, SCENE_MAX_CUTS).filter(isObj).entries()) {
     const id = own(c.id);
     if (!id) continue;
-    const duration = num(c.duration, 1 / 60, CUT_MAX, Math.max(CUT_MIN, 3));
-    if (seconds + duration > SCENE_MAX_SECONDS + 1) { notes.push('長すぎる所を切りました'); break; }
+    const duration = num(c.duration, CUT_MIN, CUT_MAX, Math.max(CUT_MIN, 3));
+    if (seconds + duration > SCENE_MAX_SECONDS + 1e-6) { notes.push('長すぎる所を切りました'); break; }
     seconds += duration;
     const b = isObj(c.bg) ? c.bg : {};
     const imageId = images.some((a) => a.id === b.imageId) ? (b.imageId as string) : null;
@@ -165,7 +167,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       if (!lid) return null;
       const dur = num(o.duration, 1 / 60, CUT_MAX, 1);
       const mouth = arr(o.mouth, 4000).filter(isObj).filter((k) => typeof k.t === 'number' && Number.isFinite(k.t) && (k.tag === 'open' || k.tag === 'closed'))
-        .map((k) => ({ t: k.t as number, tag: k.tag as 'open' | 'closed' })).sort((x, y) => x.t - y.t);
+        .map((k) => ({ t: num(k.t, 0, CUT_MAX, 0), tag: k.tag as 'open' | 'closed' })).sort((x, y) => x.t - y.t);
       return {
         id: lid, text: str(o.text, SCENE_TEXT_MAX), actorId: items.some((x) => x.id === o.actorId && x.kind === 'actor') ? (o.actorId as string) : null, speaker: str(o.speaker), start: num(o.start, 0, CUT_MAX, 0), duration: dur,
         soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth, subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'),
@@ -173,7 +175,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     }));
     cuts.push({
       id, name: str(c.name) || `カット ${i + 1}`, duration, bg, items, camera: keysOf(c.camera, cameraKey, CAMERA_DEFAULT), lines,
-      shakes: byStart(some(c.shakes, SCENE_MAX_CLIPS, (o): Shake | null => { const sid = own(o.id); return sid ? { id: sid, start: num(o.start, 0, CUT_MAX, 0), duration: num(o.duration, 0.05, 30, 0.5), amp: num(o.amp, 0, 0.2, 0.02), freq: num(o.freq, 1, 30, 14) } : null; })),
+      shakes: byStart(some(c.shakes, SCENE_MAX_CLIPS, (o): Shake | null => { const sid = own(o.id); return sid ? { id: sid, start: num(o.start, -30, CUT_MAX, 0), duration: num(o.duration, 0.05, 30, 0.5), amp: num(o.amp, 0, 0.2, 0.02), freq: num(o.freq, 1, 30, 14) } : null; })),
       transition: { kind: oneOf(tr.kind, TRANSITIONS.map((t) => t.id), 'cut'), duration: num(tr.duration, 0.1, 5, 0.5) },
       sounds: byStart(some(c.sounds, SCENE_MAX_CLIPS, clip)),
     });

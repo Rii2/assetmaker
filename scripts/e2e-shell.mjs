@@ -633,16 +633,16 @@ async function main() {
 
   // ---- h: 10 アニメの枠（契約 p9 §5.1） ----
   await step('h', '10 アニメの枠: タブ 10 個・Alt+0・幅 1440/1280/1145/1000 で欠けない・375 で横スクロールしない・中央の差し替えと拡大率・画像なしで開く', async () => {
-    const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
+    const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig', 'scene'];
     const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
     const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
     await open({});
     // 画像なし
     const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
-    check('タブが 10 個・10 番目は rig（番号 10・名前「アニメ」）', tabs.split(' ').length === 10 && tabs.endsWith('rig:10:アニメ'), tabs);
+    check('タブが 11 個・10 番目は rig（番号 10・名前「アニメ」）・11 番目は scene（動画）', tabs.split(' ').length === 11 && tabs.endsWith('rig:10:アニメ scene:11:動画'), tabs);
     check('10 番目のタブの data-tip は「アニメ (Alt+0)」・区切りは 07 と 08 の間の 1 つだけ', (await ev(`document.getElementById('tab-rig').dataset.tip`)) === 'アニメ (Alt+0)' && (await count('#ws-tabs .ws-sep')) === 1);
     const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
-    check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメだけ', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on', dis);
+    check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメ・11 動画だけ', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on scene:on', dis);
     await altKey('Digit0');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, '空で Alt+0');
     await waitFor(`!!window.__am.rig`, 8000, '10 の読み込み');
@@ -693,7 +693,7 @@ async function main() {
       console.log(`      @${w}px: scrollWidth=${b.sw} clientWidth=${b.cw} 番号=${b.num ? '出' : '隠'} 余白=${b.pad}px 札の大きさの行=${o.meta ? '出' : '隠'} 札の名前=${o.name ? '出' : '隠'} 札の幅=${o.chipW}px`);
       await shot(`h-tabs-${w}`);
     }
-    // しきい値の境目（1439/1440・1279/1280・1100/1099・960・900・860・761）でも帯が溢れない・重ならない（タブは 10 個・ファイルは名前 30 文字を開いたまま）
+    // しきい値の境目（1439/1440・1279/1280・1100/1099・960・900・860・761）でも帯が溢れない・重ならない（タブは 11 個・ファイルは名前 30 文字を開いたまま）
     {
       const edge = [];
       await gotoWs('vector');

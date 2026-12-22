@@ -48,6 +48,8 @@ function greedy(parts: readonly string[], max: number, m: Measure): string[] {
     while (m(cur.trimEnd()) > max && [...cur].length > 1) {
       const cs = [...cur]; let n = cs.length - 1;
       while (n > 1 && m(cs.slice(0, n).join('')) > max) n--;
+      let k = n; while (k > 1 && NO_START.has(cs[k])) k--; // 次の行の頭に「ッ」「ー」などを置かない
+      if (!NO_START.has(cs[k])) n = k;
       lines.push(cs.slice(0, n).join('')); cur = cs.slice(n).join('');
     }
   }
