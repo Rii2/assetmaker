@@ -60,36 +60,41 @@ export function lagOf(a: Float32Array, b: Float32Array, from: number, len: numbe
   return top > 0.7 ? best : null;
 }
 let aacDelay: Promise<number> | null = null;
-/** 短い音を符号化して戻し、頭の余りを測る（1 回だけ・数十 ms）。 */
+/** 短い音を符号化して戻し、頭の余りを測る（測れたら覚える・数十 ms）。混んでいて間に合わないことがあるので 3 回まで試し、測れなかった値は覚えない。 */
 function measureAacDelay(config: AudioEncoderConfig): Promise<number> {
+  if (typeof AudioDecoder === 'undefined') return Promise.resolve(AAC_DELAY);
   return (aacDelay ??= (async () => {
-    if (typeof AudioDecoder === 'undefined') return AAC_DELAY;
-    const from = 12288; const len = 960; const n = 24576; const a = new Float32Array(n);
-    // 高さが変わる短い音（同じ波がくり返さないので、ずれが 1 つに決まる）
-    for (let i = 0; i < len; i++) { const t = i / AUDIO_RATE; a[from + i] = 0.5 * Math.sin((Math.PI * i) / len) ** 2 * Math.sin(2 * Math.PI * (400 * t + 90_000 * t * t)); }
-    const packets: EncodedAudioChunk[] = []; const out: Float32Array[] = []; let description: Uint8Array = AAC_CONFIG;
-    const enc = new AudioEncoder({ output: (c, meta) => { const d = meta?.decoderConfig?.description; if (d) description = copy(d); packets.push(c); }, error: () => undefined });
-    const dec = new AudioDecoder({ output: (d) => { const x = new Float32Array(d.numberOfFrames); d.copyTo(x, { planeIndex: 0, format: 'f32-planar' }); out.push(x); d.close(); }, error: () => undefined });
-    try {
-      const work = (async (): Promise<number> => {
-        enc.configure(config);
-        const data = new Float32Array(n * 2); data.set(a); data.set(a, n);
-        const src = new AudioData({ format: 'f32-planar', sampleRate: AUDIO_RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: 0, data });
-        enc.encode(src); src.close();
-        await enc.flush();
-        dec.configure({ codec: config.codec, sampleRate: AUDIO_RATE, numberOfChannels: 2, description });
-        packets.forEach((p) => dec.decode(p));
-        await dec.flush();
-        const b = new Float32Array(out.reduce((s, x) => s + x.length, 0)); let at = 0;
-        for (const x of out) { b.set(x, at); at += x.length; }
-        return lagOf(a, b, from, len, 4608) ?? AAC_DELAY;
-      })();
-      return await Promise.race([work, sleep(4000).then(() => AAC_DELAY)]);
-    } catch { return AAC_DELAY; } finally {
-      if (enc.state !== 'closed') enc.close();
-      if (dec.state !== 'closed') dec.close();
-    }
+    for (let i = 0; i < 3; i++) { const d = await tryAacDelay(config); if (d !== null) return d; }
+    aacDelay = null;
+    return AAC_DELAY;
   })());
+}
+async function tryAacDelay(config: AudioEncoderConfig): Promise<number | null> {
+  const from = 12288; const len = 960; const n = 24576; const a = new Float32Array(n);
+  // 高さが変わる短い音（同じ波がくり返さないので、ずれが 1 つに決まる）
+  for (let i = 0; i < len; i++) { const t = i / AUDIO_RATE; a[from + i] = 0.5 * Math.sin((Math.PI * i) / len) ** 2 * Math.sin(2 * Math.PI * (400 * t + 90_000 * t * t)); }
+  const packets: EncodedAudioChunk[] = []; const out: Float32Array[] = []; let description: Uint8Array = AAC_CONFIG;
+  const enc = new AudioEncoder({ output: (c, meta) => { const d = meta?.decoderConfig?.description; if (d) description = copy(d); packets.push(c); }, error: () => undefined });
+  const dec = new AudioDecoder({ output: (d) => { const x = new Float32Array(d.numberOfFrames); d.copyTo(x, { planeIndex: 0, format: 'f32-planar' }); out.push(x); d.close(); }, error: () => undefined });
+  try {
+    const work = (async (): Promise<number | null> => {
+      enc.configure(config);
+      const data = new Float32Array(n * 2); data.set(a); data.set(a, n);
+      const src = new AudioData({ format: 'f32-planar', sampleRate: AUDIO_RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: 0, data });
+      enc.encode(src); src.close();
+      await enc.flush();
+      dec.configure({ codec: config.codec, sampleRate: AUDIO_RATE, numberOfChannels: 2, description });
+      packets.forEach((p) => dec.decode(p));
+      await dec.flush();
+      const b = new Float32Array(out.reduce((s, x) => s + x.length, 0)); let at = 0;
+      for (const x of out) { b.set(x, at); at += x.length; }
+      return lagOf(a, b, from, len, 4608);
+    })();
+    return await Promise.race([work, sleep(6000).then(() => null)]);
+  } catch { return null; } finally {
+    if (enc.state !== 'closed') enc.close();
+    if (dec.state !== 'closed') dec.close();
+  }
 }
 
 interface AudioPart { feed(l: Float32Array<ArrayBuffer>, r: Float32Array<ArrayBuffer>): Promise<void>; done(): Promise<Mp4Audio | null>; close(): void }
