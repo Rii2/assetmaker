@@ -4,6 +4,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: ['ci/smooth-deform']
   workflow_dispatch:
 
 permissions:
