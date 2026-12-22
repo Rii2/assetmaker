@@ -1,0 +1,60 @@
+// 画面の通し（scripts/e2e-*.mjs）をまとめて流す。dist を vite preview で開き、1 本ずつ順に走らせて、最後に表を出す。
+//
+//   npm run build && npm run e2e                 … 全部
+//   node scripts/e2e-all.mjs rig rig-studio      … 選んだ物だけ
+//
+// AI サーバは使わない（ASSETMAKER_AI=off。e2e-parts は中の偽サーバ）。本物の AI が要る手順は、これまでどおり各通しを --ai-url で流す。
+// ブラウザは Edge。別の場所の物を使うときは EDGE_PATH。出力とスクリーンショットは tests/out/e2e/<名前>/。
+import { spawn } from 'node:child_process';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = join(ROOT, 'tests', 'out', 'e2e');
+const LIMIT_MS = 15 * 60 * 1000;
+/** 通しごとに足す引数。書いていない物は --url と --out-dir だけで流す。 */
+const FIX = join(ROOT, 'tests', 'fixtures');
+const EXTRA = {
+  batch: ['--ai-off'],
+  cutout: ['--ai-off', '--ai-url', 'http://127.0.0.1:5184'],
+  layers: ['--ai-off', '--ai-url', 'http://127.0.0.1:5184'],
+  parts: ['--mock-ai'],
+  restore: ['--ai-off', '--ai-url', 'http://127.0.0.1:5184', '--image', join(FIX, 'restore', 'full-w.png'), '--psd', join(FIX, 'layers', 'lea-layers.psd')],
+};
+
+const all = readdirSync(join(ROOT, 'scripts')).map((f) => /^e2e-(.+)\.mjs$/.exec(f)?.[1]).filter((n) => n && n !== 'all').sort();
+const names = process.argv.slice(2);
+for (const n of names) if (!all.includes(n)) throw new Error(`通しがありません: ${n}（ある物: ${all.join(', ')}）`);
+if (!existsSync(join(ROOT, 'dist', 'index.html'))) throw new Error('dist がありません。先に npm run build');
+
+const port = await new Promise((res, rej) => { const s = createServer(); s.on('error', rej); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+const url = `http://127.0.0.1:${port}/`;
+const server = spawn(process.execPath, [join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+  { cwd: ROOT, stdio: 'ignore', env: { ...process.env, ASSETMAKER_AI: 'off' } });
+let up = false;
+for (let i = 0; i < 100 && !up; i++) { up = await fetch(url).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 200)); }
+if (!up) { server.kill(); throw new Error('vite preview が起きません'); }
+
+const run = (n) => new Promise((res) => {
+  const dir = join(OUT, n);
+  mkdirSync(dir, { recursive: true });
+  const log = createWriteStream(join(dir, 'log.txt'));
+  const t = Date.now();
+  const c = spawn(process.execPath, [join(ROOT, 'scripts', `e2e-${n}.mjs`), '--url', url, '--out-dir', dir, ...(EXTRA[n] ?? [])], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const s of [c.stdout, c.stderr]) s.on('data', (d) => { process.stdout.write(d); log.write(d); });
+  const timer = setTimeout(() => { console.log(`時間切れ（${LIMIT_MS / 60000} 分）`); c.kill('SIGKILL'); }, LIMIT_MS);
+  c.on('close', (code) => { clearTimeout(timer); log.end(); res({ n, code, sec: Math.round((Date.now() - t) / 1000) }); });
+});
+
+const rows = [];
+for (const n of names.length ? names : all) {
+  console.log(`\n######## e2e-${n}`);
+  rows.push(await run(n));
+}
+server.kill();
+const lines = rows.map((r) => `| ${r.n} | ${r.code === 0 ? 'OK' : `NG（${r.code ?? '時間切れ'}）`} | ${r.sec} 秒 |`);
+console.log(`\n==== 通しのまとめ\n${lines.join('\n')}`);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `| 通し | 結果 | 時間 |\n| --- | --- | --- |\n${lines.join('\n')}\n`);
+process.exit(rows.some((r) => r.code !== 0) ? 1 : 0);
