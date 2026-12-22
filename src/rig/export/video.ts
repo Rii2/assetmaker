@@ -121,9 +121,11 @@ export const webCodecsVideo: VideoFactory = async (o) => {
       while (enc.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 5));
     },
     async finish() {
-      await enc.flush();
-      enc.close();
+      // 符号化器が終わり際に止まると、flush は「閉じた符号化器」のエラーになる。先に受け取った本当の理由を出す
       if (failure) throw failure;
+      try { await enc.flush(); } catch (e) { throw failure ?? e; }
+      if (failure) throw failure;
+      enc.close();
       if (o.format === 'mp4') {
         if (!avcC) throw new Error('H.264 の設定（avcC）を受け取れませんでした');
         return { data: muxMp4({ width: w, height: h, fps: o.fps, avcC, chunks }), notes };

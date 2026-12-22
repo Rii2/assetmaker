@@ -9,7 +9,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { webCodecsVideo } from './export/video.ts';
 import { mimeOf } from './ui-export-model.ts';
 import {
-  BETWEEN_CHOICES, KEY_FPS_CHOICES, KEY_KINDS, MAX_OUT, checkKeys, exportKeyFrames, joinSegments, naturalSort, outCount, splitGrid,
+  BETWEEN_CHOICES, KEY_FPS_CHOICES, KEY_KINDS, MAX_OUT, checkKeys, exportKeyFrames, joinSegments, joinedCount, naturalSort, outCount, splitGrid,
 } from './ui-keys-model.ts';
 import type { KeyExportKind } from './ui-keys-model.ts';
 import { CHEV, esc, helpSpan, mountHelps } from './ui-a-kit.ts';
@@ -207,6 +207,9 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
         });
         const n = Number(r.info.frames), w = Number(r.info.w), h = Number(r.info.h), cols = Number(r.info.cols);
         if (!(n > 0 && w > 0 && h > 0 && cols > 0)) throw new Error('ComfyUI の結果の情報が読めません');
+        // 最初の組のコマ数で、全部つないだ数が分かる。上限を超えるなら、残りの組を GPU で回す前に止める
+        const total = joinedCount(keys.length, n, wf.includesEnds);
+        if (i === 0 && total > MAX_OUT) throw new Error(`できるコマが ${MAX_OUT} 枚を超えます（1 組 ${n} コマ × ${pairs} 組で ${total} 枚）。キーを減らしてください`);
         segs.push(splitGrid(await canvasCodec.decode(r.blob), n, w, h, cols));
       }
       const all = joinSegments(keys, segs, wf.includesEnds);
@@ -234,9 +237,10 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
     const b = Number(between.value) || 0;
     if (b === 0) { frames = keys.slice(); play(); paint(); say(`${frames.length} コマ（中割りなし）`); return; }
     const base = aiBaseUrl();
-    const st = await featureStatus(base, 'interpolate');
-    if (!st.available) { say(featureReasonText('interpolate', st.reason)); return; }
-    busy = true; paint();
+    busy = true; paint();      // await の前に立てる（状態を調べている間の二重押しで 2 本走らせない・キーを選び直させない）
+    const st = await featureStatus(base, 'interpolate'); // 投げない（届かない時も available: false）
+    if (!st.available) say(featureReasonText('interpolate', st.reason));
+    if (!st.available || !alive) { busy = false; if (alive) paint(); return; }
     ctl = new AbortController();
     const signal = ctl.signal;
     ctx.setBusy({ text: '中割りを作っています', cancel: () => ctl?.abort() });

@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/composite.test.ts
 import { existsSync, readFileSync } from 'node:fs';
 import { readPsd, type Layer, type Psd } from 'ag-psd';
-import { compositePsd, layerKey, listLayers } from '../src/export/psd-composite.ts';
+import { compositePsd, layerKey, listLayers, withFlatLayer } from '../src/export/psd-composite.ts';
 import { createDocument } from '../src/psd-doc-worker.ts';
 import { renderSharp } from '../src/export/render-node.ts';
 import { vectorize } from '../src/core/pipeline.ts';
@@ -84,6 +84,25 @@ check('fillOpacity 0.5', near(px(doc([solid(N, N, B), solid(N, N, S, 0, 0, { fil
   check('pass through + opacity < 1 is composited as a group', near(px(ptOp), [150, 150, 100, 255]));
 }
 
+// ---- レイヤーの無い PSD（背景だけ・統合した物）----
+{
+  // ag-psd で書くと空のレイヤーが 1 枚付くので、本物の「背景だけ」の PSD（レイヤーの節の長さ 0・無圧縮）を手で組む
+  const flat = new Uint8Array(26 + 4 * 3 + 2 + N * N * 3);
+  const fv = new DataView(flat.buffer);
+  flat.set([0x38, 0x42, 0x50, 0x53, 0, 1]); // 8BPS・版 1
+  fv.setUint16(12, 3); fv.setUint32(14, N); fv.setUint32(18, N); fv.setUint16(22, 8); fv.setUint16(24, 3); // 3 チャンネル・高さ・幅・8bit・RGB
+  [200, 40, 30].forEach((v, c) => flat.fill(v, 40 + c * N * N, 40 + (c + 1) * N * N));
+  const back = readPsd(flat, { useImageData: true, skipThumbnail: true });
+  check('flat: ag-psd は children なし・合成画像ありで返す（この前提で背景を作る）', !back.children?.length && !!back.imageData && back.imageData.width === N);
+  check('flat: 1 枚の背景として合成に出る', near(px(withFlatLayer(back)), [200, 40, 30, 255]), `${px(withFlatLayer(back))}`);
+  const d = createDocument(flat, { render: renderSharp });
+  const o = d.open();
+  check('flat: 06 では「背景」1 枚になる', o.layers.length === 1 && o.layers[0].name === '背景' && near(o.composite.data.subarray(0, 4), [200, 40, 30, 255]));
+  check('flat: 背景を消したら空（合成画像が代わりに出ない）', d.set([{ key: '0', deleted: true }]).composite.data.every((v) => v === 0));
+  const keep = doc([solid(N, N, B)]);
+  check('flat: レイヤーがあればそのまま', withFlatLayer({ ...keep, imageData: solid(N, N, S).imageData }).children === keep.children);
+}
+
 // ---- clipping ----
 {
   const base = solid(2, 2, [255, 0, 0], 0, 0); // 左上 2x2 だけ
@@ -92,6 +111,15 @@ check('fillOpacity 0.5', near(px(doc([solid(N, N, B), solid(N, N, S, 0, 0, { fil
   check('clipping: inside base', near(px(psd, 1, 1), [0, 0, 255, 255]));
   check('clipping: outside base untouched', near(px(psd, 3, 3), [255, 255, 255, 255]));
   const hidBase = doc([solid(N, N, [255, 255, 255]), { ...base, hidden: true }, clipped]);
+  // 土台の不透明度・描画モードは、クリッピングした層にも掛かる（Photoshop の「クリップされたレイヤーをまとめて描画」）
+  const half = doc([solid(N, N, [255, 255, 255]), { ...base, opacity: 0.5 }, clipped]);
+  check('clipping: 土台 50% なら上の層も 50%', near(px(half, 1, 1), [127, 127, 255, 255]) && near(px(half, 3, 3), [255, 255, 255, 255]), `${px(half, 1, 1)}`);
+  const fill = doc([solid(N, N, [255, 255, 255]), { ...base, fillOpacity: 0.5 }, clipped, solid(1, 1, [0, 255, 0], 0, 0)]);
+  check('clipping: 塗りの不透明度も同じ・後ろに続く層は普通に載る', near(px(fill, 1, 1), [127, 127, 255, 255]) && near(px(fill, 0, 0), [0, 255, 0, 255]), `${px(fill, 1, 1)}`);
+  const mul = doc([solid(N, N, [128, 128, 128]), solid(N, N, [10, 20, 30], 0, 0, { blendMode: 'multiply' }), solid(N, N, [255, 255, 255], 0, 0, { clipping: true })]);
+  check('clipping: 乗算の土台に白をクリップ → 下の絵のまま', near(px(mul), [128, 128, 128, 255]), `${px(mul)}`);
+  const soft = doc([solid(2, 2, [255, 0, 0, 100], 0, 0, { opacity: 0.5 }), clipped]);
+  check('clipping: 半透明の土台の形（α）は濃くならない', near(px(soft, 1, 1), [0, 0, 255, 50]) && px(soft, 3, 3)[3] === 0, `${px(soft, 1, 1)}`);
   check('clipping: hidden base hides clipped layer', near(px(hidBase, 1, 1), [255, 255, 255, 255]));
   const hidBase2 = px(psd, 1, 1, new Map([['1', { hidden: true }]]));
   check('clipping: override hides base -> clipped gone', near(hidBase2, [255, 255, 255, 255]));

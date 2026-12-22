@@ -172,7 +172,8 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
 - `select-region`: `floodSelect` → `applySelection`。選べなかったら状態は変えず、`note`「選べる所がありませんでした」。
 - `select-mask`: AI のマスク（全面）を `cropMask` して `applySelection`。`candidates`: 渡された候補をそれぞれ新しいパーツ（名前「候補 1」…・種類 custom）にする。`auto`: `autoCandidates` で同じことをする（`note`「候補を 9 つ出しました」）。
 - `rest-to-part`: `restMask` が空でなければ、新しいパーツにする（一番奥に入れる）。
-- `overlay` の返事は `{ type: 'overlay', image }`（履歴には積まない）。`cut`: `{ type: 'cut', image, x, y }`（`exclusive` を付けたら手前のパーツを抜く）。
+- 状態を変える頼みごとは、頼んだ順に 1 つずつ流す（続けて押した分を捨てない）。`open`・`cancel`・`overlay`・`cut`・`export` は待たせない。待っている間に `open` が来たら、前の絵への頼みは `cancelled`。
+- `overlay` の返事は `{ type: 'overlay', image }`（履歴には積まない）。`cut`: `{ type: 'cut', image, x, y }`（`exclusive` を付けたら手前の表示中のパーツを抜く。`onlyVisible: false` なら非表示も抜く = `export` と同じ範囲）。
 - `export`: `exportParts`（vectorize なし）→ `{ type: 'export', files, manifest }`。途中で `progress`。
 - 例外は `{ type: 'error', code, message }`（`PartsError` 以外は code `internal`）。同じ id への返事は最後の 1 つで終わる（progress は何度でも）。
 - 連打への備え: `overlay` は、あとから来た頼みごとがあれば古い方を飛ばしてよい（返事は最後の分だけでよい）。
@@ -276,7 +277,8 @@ export function runBatch(items: readonly BatchItem[], wf: Workflow, exec: StepEx
 - 1 枚の失敗は、その 1 枚を `failed`（`code`・`message`）にして次へ進む。`BatchError` 以外の例外は code `internal`。失敗した 1 枚の、途中まで書けたファイルは `outputs` に残す。
 - **AI サーバに届かない（`ai_unavailable`）が 2 枚続いたら止める**（残りは `waiting` のまま。記録に「AI サーバに届かないので止めました」）。`gpu_busy` は止めない（その 1 枚だけ失敗）。
 - 中止（`signal`）: 今の 1 枚は `cancelled`、残りは `waiting`。`summary.cancelled`・`waiting` に数える。中止は例外にしない（結果を返す）。
-- やり直し: `previous` と `which` で、失敗と中止だけ・まだの物だけを走らせる。触らない行の `ItemState` はそのまま返す。
+- やり直し: `previous` と `which` で、失敗と中止だけ・まだの物だけを走らせる。触らない行の `ItemState` はそのまま返す。前の回から手順か末尾の文字を変えていたら（`outputSig`）、前に書けた分は引き継がず書き直す（`forgetOutputs`。1 枚の中で設定を混ぜない）。
+- 保存していない ZIP の結果は、保存先を変える・最初から処理する・すべて外す・最後の 1 枚を外す、の前に確かめる（`hasUnsavedZip`）。
 - イベント: `start` → 1 枚ごとに `item`（running）→ `step`（手順の開始と進み具合）→ `item`（done など）→ 最後に `end`。記録（`log`）は「いつ・どの 1 枚・何を・何秒」。
 - `decode` が `too_large`・`unreadable` を投げたら `skipped`（失敗ではない。理由を message に）。
 

@@ -63,11 +63,15 @@ export function scaleLayerImage(img: RGBAImage, x: number, y: number, f: number)
 
 // ---- PSD ----------------------------------------------------------------------------------------
 
-const asRGBA = (p: { data: ArrayLike<number>; width: number; height: number }): RGBAImage => ({
-  data: p.data instanceof Uint8ClampedArray ? p.data : new Uint8ClampedArray(p.data as ArrayLike<number>),
-  width: p.width,
-  height: p.height,
-});
+/** 8bit の RGBA にそろえる。16bit（Uint16Array・0〜65535）と 32bit（Float32Array・0〜1）の PSD は、そのまま写すと 255 で頭打ちになるので割り戻す。 */
+export function asRGBA(p: { data: ArrayLike<number>; width: number; height: number }): RGBAImage {
+  const { data: d, width, height } = p;
+  if (d instanceof Uint8ClampedArray) return { data: d, width, height };
+  const k = d instanceof Uint16Array ? 1 / 257 : d instanceof Float32Array ? 255 : 1;
+  const data = new Uint8ClampedArray(d.length);
+  for (let i = 0; i < d.length; i++) data[i] = d[i] * k;
+  return { data, width, height };
+}
 
 /**
  * PSD を読む。layers は上（手前）から順。グループは出さず、入っているグループの名前を path に持つ。
@@ -131,8 +135,34 @@ export function sourceFromPsd(bytes: Uint8Array, name: string): RigSourceX {
   return out;
 }
 
-/** 長辺が maxSide を超えたら縮める（位置も）。超えなければ同じ物を返す。 */
-export function limitSource(s: RigSource, maxSide: number = RIG_MAX_SIDE): RigSource {
+/**
+ * 絵が maxSide より大きい（キャンバスの外へ大きくはみ出した背景など）とき、キャンバスを真ん中に置いた maxSide 角の窓で切る。
+ * キャンバス（長辺 maxSide まで）に見える所は必ず残る。大きいまま持つと、保存した .amchar を開けない（1 枚は長辺 4096 まで）。
+ * 収まっていれば同じ画像を返す。切った後に絵が残らなければ null。
+ */
+export function cropOversize(img: RGBAImage, x: number, y: number, width: number, height: number, maxSide: number = RIG_MAX_SIDE): { image: RGBAImage; x: number; y: number } | null {
+  if (img.width <= maxSide && img.height <= maxSide) return { image: img, x, y };
+  /** 窓の始まり（絵の中の座標）。絵の端より外へは出さない（残せる絵を減らさない）。 */
+  const start = (pos: number, size: number, canvas: number): number => (size <= maxSide ? 0
+    : Math.min(size - maxSide, Math.max(0, Math.round((canvas - maxSide) / 2) - pos)));
+  const sx = start(x, img.width, width), sy = start(y, img.height, height);
+  return trimImage(cropImage(img, { x: sx, y: sy, w: Math.min(img.width, maxSide), h: Math.min(img.height, maxSide) }), x + sx, y + sy);
+}
+
+/** 長辺が maxSide を超えたら縮める（位置も）。キャンバスより大きすぎるレイヤーは cropOversize で切る。どちらも要らなければ同じ物を返す。 */
+export function limitSource(src: RigSource, maxSide: number = RIG_MAX_SIDE): RigSource {
+  const s = shrinkSource(src, maxSide);
+  if (!(maxSide >= 1) || !s.layers.some((l) => l.image.width > maxSide || l.image.height > maxSide)) return s;
+  const layers: RigSourceLayer[] = [];
+  let skipped = s.skipped;
+  for (const l of s.layers) {
+    const c = cropOversize(l.image, l.x, l.y, s.width, s.height, maxSide);
+    if (c) layers.push(c.image === l.image ? l : { ...l, ...c }); else skipped++;
+  }
+  return { ...s, layers, skipped };
+}
+
+function shrinkSource(s: RigSource, maxSide: number): RigSource {
   const side = Math.max(s.width, s.height);
   if (!(maxSide >= 1) || side <= maxSide) return s;
   const f = maxSide / side;

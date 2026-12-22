@@ -256,7 +256,8 @@ async function moreMenu(label) {
 }
 const presetName = () => text(`${P} [data-bts="preset-name"]`);
 const descLine = () => text(`${P} [data-bts="desc"]`);
-const runAndWait = async (ms = 120000) => { await click(`${P} [data-bta="go"]`); await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
+/** 押して終わりまで待つ。保存していない ZIP の結果があるときの確かめには「最初から処理する」で答える。 */
+const runAndWait = async (ms = 120000) => { await click(`${P} [data-bta="go"]`); if (await exists('dialog.bt-confirm[open]')) { await click('dialog.bt-confirm [data-v="yes"]'); await sleep(200); } await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
 async function saveZipFiles() {
   await ev(`window.__dl = null; true`);
   await click(`${B} [data-bta="zip"]`);
@@ -714,6 +715,15 @@ async function main() {
     for (const kk of ALL_STEPS) await setStep(kk, false);
     await setOut(0, true);
     await runAndWait();
+    // 保存していない結果は、最初から処理・すべて外す・最後の 1 枚の × でも確かめてから捨てる
+    for (const [what, sel] of [['最初から処理', `${P} [data-bta="go"]`], ['すべて外す', `${B} [data-bta="clear"]`]]) {
+      await click(sel);
+      await waitFor(`!!document.querySelector('dialog.bt-confirm[open]')`, 3000, '確認');
+      const msg = await text('dialog.bt-confirm p');
+      await click('dialog.bt-confirm [data-v="no"]');
+      await sleep(300);
+      check(`保存していない ZIP があるとき「${what}」で確かめる・「やめる」なら結果が残る`, /まだ保存していない結果があります/.test(msg) && (await rowStatuses()).join() === 'done,done', msg);
+    }
     const destBtn = (v) => click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="${v}"]`);
     if (await ev(`!document.querySelector('${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="folder"]').disabled`)) {
       await destBtn('folder');

@@ -74,6 +74,13 @@ export function clampToCanvas(p: Vec2, w: number, h: number): Vec2 {
 
 export interface Clock { t: number; /** 終わって止まっている残り（秒）。0 = 動いている。 */ hold: number }
 
+/** 最後に作った姿勢と、その元（時刻・動きの id・動きの中身）。 */
+export interface LastPose { pose: FramePose | null; t: number; animId: string | null; anim: RigAnimation | null }
+/** 止まっている間、同じ姿勢を使い回せるか。動きの中身が変わった（元に戻す・やり直す）ときは、時刻と id が同じでも作り直す。 */
+export function canReusePose(last: LastPose | null, dt: number, t: number, animId: string | null, anim: RigAnimation | null): last is LastPose {
+  return dt <= 0 && last !== null && last.t === t && last.animId === animId && last.anim === anim;
+}
+
 /**
  * 時刻を dt 秒（速さを掛けた後）進める。
  * dur <= 0（動きなし）= 経つだけ・繰り返す = duration で折り返す・繰り返さない = 終わりで HOLD_SECONDS 止まって 0 から。

@@ -267,7 +267,7 @@ function innerLines(img: RGBAImage, L: Float32Array, maxL: number, maxWReq: numb
       dk = Math.max(0, Math.min(1, (top - L[i]) / (top - maxL)));
     }
     const ink = Math.max(0, Math.min(1, (autoL + INK_MARGIN - L[i]) / INK_MARGIN)); // インクそのものの暗さ（絵だけから決まる autoL 以下）は薄くしない
-    A[i] = Math.min(dk, Math.max(s, ink));
+    A[i] = Math.min(dk, Math.max(s, ink), d[i * 4 + 3] / 255); // 透明な絵の縁（半透明の画素）は、元の絵より濃くしない
   }
   return { A, maxW };
 }

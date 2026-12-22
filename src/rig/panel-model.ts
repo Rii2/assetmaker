@@ -1,5 +1,6 @@
 // 10 アニメの枠の、画面を触らない部分（拡張子の判定・失敗の文・ファイル名・絵を足す位置など）。Node で試験する（tests/rig-panel.test.ts）。
 import type { RGBAImage } from '../core/types.ts';
+import { addVariant, setActive } from './character.ts';
 import { RIG_MAX_SIDE, RIG_NAME_MAX } from './types.ts';
 import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigFamily, RigView } from './types.ts';
 
@@ -35,8 +36,13 @@ export function errorCodeOf(err: unknown): RigErrorCode {
   }
   return 'internal';
 }
-/** 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。 */
-export function errorText(code: RigErrorCode, context?: 'psd' | 'amchar' | 'png' | 'save'): string {
+export type ErrorContext = 'psd' | 'amchar' | 'png' | 'save' | 'export' | 'template';
+/**
+ * 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。
+ * 書き出し（export）と素体の読み込み（template）は、投げた側の文（message）が理由そのもの（「このブラウザは動画を作れません」など）なのでそのまま出す。
+ */
+export function errorText(code: RigErrorCode, context?: ErrorContext, message?: string): string {
+  if ((context === 'export' || context === 'template') && message && code !== 'internal' && code !== 'cancelled') return message;
   if (code === 'too_large' && context === 'png') return '大きすぎます（長辺 4096px まで）';
   if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
   if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
@@ -159,6 +165,20 @@ export function placeVariant(canvas: { width: number; height: number }, img: RGB
   if (img.width === canvas.width && img.height === canvas.height) return { image, x: b.x, y: b.y };
   const c = target ?? { x: canvas.width / 2, y: canvas.height / 2 };
   return { image, x: Math.round(c.x - b.w / 2), y: Math.round(c.y - b.h / 2) };
+}
+
+/**
+ * 復号した PNG を、スロットのバリエーションとして足して選ぶ。c は**今の**キャラクター（復号を待つ間に変わるので、待つ前の物を渡さない）。
+ * 足せなければ理由: empty = 全部透明・refused = スロットが無い・いっぱい。
+ */
+export function addPngVariant(c: RigCharacter, slotId: string, name: string, img: RGBAImage): { character: RigCharacter } | { fail: 'empty' | 'refused' } {
+  const cur = c.slots[slotId];
+  const att = cur && cur.active >= 0 ? cur.variants[cur.active] : cur?.variants[0];
+  const placed = placeVariant(c, img, att ? { x: att.x + att.image.width / 2, y: att.y + att.image.height / 2 } : null);
+  if (!placed) return { fail: 'empty' };
+  const added = addVariant(c, slotId, name, placed.image, placed.x, placed.y);
+  if (added === c) return { fail: 'refused' };
+  return { character: setActive(added, slotId, added.slots[slotId].variants.length - 1) };
 }
 
 /** 確かめの文。 */

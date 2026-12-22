@@ -39,7 +39,11 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
   const d = a.duration > 0 ? a.duration : 0;
   let time = Number.isFinite(t) ? t : 0;
   if (d > 0) {
-    if (a.loop) time = ((time % d) + d) % d;
+    if (a.loop) {
+      // 正の時刻に d を足して引くと端数が落ちて、キーの時刻をわずかに下回る（step・タグ・描く順が 1 コマ遅れる）。負のときだけ足す
+      time %= d;
+      if (time < 0) time = (time + d) % d;
+    }
     else time = Math.min(Math.max(time, 0), d);
   } else time = 0;
   const bones: Record<string, BonePose> = {};

@@ -657,6 +657,23 @@ function overlayBones(img: RGBAImage, c: RigCharacter, t: RigTemplate, pose: Fra
   check('描く順: bakeFrames の経路でも切り替わる（0.2 秒から手が前）', frames.length >= 12 && at(renderFrame(solve(c, FS, frames[1]).items, reg)) === '0,0,255' && at(renderFrame(solve(c, FS, frames[3]).items, reg)) === '255,0,0');
 }
 
+// ---- 繰り返す動きの時刻: キーちょうどの時刻で、そのキーの値になる（端数で 1 コマ遅れない）----
+{
+  const late: number[] = [];
+  const at = (k: number): RigAnimation => ({ version: 1, id: 'st', name: 'st', family: 'humanoid', views: ['front'], duration: 1, loop: true, builtin: false,
+    tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0, ease: 'step' }, { t: k / 24, v: 90, ease: 'step' }, { t: 1, v: 0 }] }],
+    slotTracks: [{ slot: 'eyeL', tags: [{ t: k / 24, tag: 'closed' }], z: [{ t: k / 24, z: 7 }] }] });
+  for (let k = 1; k <= 23; k++) {
+    const p = sampleAnimation(at(k), k / 24);
+    if (p.bones.head.rot !== 90 || p.slots.eyeL.tag !== 'closed' || p.slots.eyeL.z !== 7) late.push(k);
+  }
+  check('繰り返す動き: step・タグ・描く順のキーは、その時刻ちょうどから効く（1/24 秒ごと）', late.length === 0, `遅れる物 ${late.join()}`);
+  const fr = bakeFrames(mFS, FS, at(22), 12, { breath: 0, blink: 0, sway: 0 });
+  check('繰り返す動き: 最後のコマ（22/24 秒）のキーが書き出しに出る', fr.length === 12 && fr[10].bones.head.rot === 0 && fr[11].bones.head.rot === 90, fr.map((f) => f.bones.head.rot).join());
+  const a = at(12);
+  check('繰り返す動き: 長さちょうど・負の時刻も折り返す', sampleAnimation(a, 1).bones.head.rot === 0 && sampleAnimation(a, -0.25).bones.head.rot === 90 && sampleAnimation(a, -1e-17).bones.head.rot === 0);
+}
+
 void HUMANOID_SLOTS; void scale;
 console.log(`\n${passes} 件成功・${failures} 件失敗`);
 process.exit(failures ? 1 : 0);

@@ -99,6 +99,10 @@ export async function exportKeyFrames(frames: readonly RGBAImage[], o: {
   }
 }
 
+/** joinSegments がつないだ後のコマの数（キー keys 枚・1 組 perPair コマ）。 */
+export const joinedCount = (keys: number, perPair: number, includesEnds: boolean): number =>
+  (keys - 1) * perPair + (includesEnds ? -(keys - 2) : keys);
+
 /**
  * ComfyUI の中割り（キー 2 枚ずつ）の結果をつなぐ（more-contract.md §4）。
  * includesEnds = 出力の最初と最後がキーそのもの: 2 組目からは最初の 1 枚（前の組の最後と同じキー）を落とす。

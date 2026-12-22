@@ -109,7 +109,7 @@ function psPath(p: Float32Array, H: number, ops: { m: string; l: string; c: stri
   });
 }
 
-const unit = (v: number) => fmt(v / 255).replace(/^0\./, '.');
+const unit = (v: number) => fmtP(v / 255, 4).replace(/^0\./, '.'); // 2 桁では 256 段を表せず、開いた先で色が 1 段ずれる
 
 async function deflate(data: Uint8Array): Promise<Uint8Array | null> {
   if (typeof CompressionStream === 'undefined') return null;

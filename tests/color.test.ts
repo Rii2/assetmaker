@@ -2,6 +2,7 @@
 // GOLDEN=print で「既定の呼び方の出力」の SHA-256 の表を出す（変更前の実装で一度だけ取り、定数に固定した）。
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { vectorize } from '../src/core/pipeline.ts';
 import { reduceImage } from '../src/color/reduce.ts';
@@ -124,9 +125,9 @@ const GOLDEN: Record<string, Record<number, [string, string]>> = {
 const scenes: [string, () => Promise<RGBAImage | null>][] = [
   ['synth', async () => synthScene()],
   ['lea', async () => loadLea()],
-  ['full-t', async () => loadPng(fx('full-t.png').pathname.slice(1))],
-  ['full-w', async () => loadPng(fx('full-w.png').pathname.slice(1))],
-  ['crop-192', async () => loadPng(fx('crop-192.png').pathname.slice(1))],
+  ['full-t', async () => loadPng(fileURLToPath(fx('full-t.png')))],
+  ['full-w', async () => loadPng(fileURLToPath(fx('full-w.png')))],
+  ['crop-192', async () => loadPng(fileURLToPath(fx('crop-192.png')))],
 ];
 
 async function golden() {

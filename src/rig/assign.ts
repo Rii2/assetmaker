@@ -4,7 +4,7 @@ import { allSlots, completeJoints } from './family.ts';
 import { cleanName } from './character.ts';
 import { fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
-import { scaleLayerImage } from './source.ts';
+import { cropOversize, scaleLayerImage } from './source.ts';
 import { splitLimbs } from './split.ts';
 import { HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX } from './types.ts';
 import type { RigSourceX } from './source.ts';
@@ -390,7 +390,9 @@ export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, 
     for (const u of list) {
       for (const p of u.layers) {
         if (variants.length >= RIG_MAX_VARIANTS) { overLimit++; continue; }
-        const sc = scaleLayerImage(p.layer.image, p.layer.x, p.layer.y, f);
+        const big = scaleLayerImage(p.layer.image, p.layer.x, p.layer.y, f);
+        const sc = cropOversize(big.image, big.x, big.y, c.width, c.height); // 拡大で長辺 4096 を超えることがある
+        if (!sc) continue;
         variants.push({ id: 'a' + nextId++, name: uniqueName(p.variant ?? label, used), image: sc.image, x: sc.x, y: sc.y });
         added++;
       }

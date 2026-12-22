@@ -1268,7 +1268,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         for (let i = 0; i < targets.length; i++) {
           const p = targets[i];
           setExportProgress(i, targets.length, `SVG　${p.name}`);
-          const cut = await Promise.race([call({ type: 'cut', partId: p.id, trim: true, exclusive: o.exclusive }), aborted]);
+          const cut = await Promise.race([call({ type: 'cut', partId: p.id, trim: true, exclusive: o.exclusive, onlyVisible: o.onlyVisible }), aborted]);
           if (cut.type !== 'cut') continue;
           const img: RGBAImage = { data: new Uint8ClampedArray(cut.image.data), width: cut.image.width, height: cut.image.height };
           const svg = await Promise.race([stage.vectorizeToSvg(img, ctl.signal), aborted]);
