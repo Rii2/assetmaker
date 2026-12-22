@@ -435,9 +435,16 @@ const C = mkChar();
   const big2 = job({ scale: 2, padding: 2100, kind: 'gif' });
   const m2 = measureExport(big2, C, TEMPLATE, ANIMS, eng);
   check('tooBig: 1 コマが 4096 を超える', m2.tooBig && m2.cellW > 4096 && isErr(await rejects(() => runExport(big2, C, TEMPLATE, ANIMS, eng, png)), 'too_large'));
-  const big3 = job({ scale: 2, padding: 1900, kind: 'frames', animIds: ['walk', 'jump'] });
+  const big3 = job({ scale: 2, padding: 1900, kind: 'frames', animIds: ['walk', 'jump'], fps: 60 });
   const m3 = measureExport(big3, C, TEMPLATE, ANIMS, eng);
-  check('tooBig: コマの合計が 1 億画素を超える', m3.cellW <= 4096 && m3.cellH <= 4096 && m3.frames * m3.cellW * m3.cellH > 1e8 && m3.tooBig, `${m3.cellW}×${m3.cellH}×${m3.frames}`);
+  check('tooBig: コマの合計が 6 億画素を超える', m3.cellW <= 4096 && m3.cellH <= 4096 && m3.frames * m3.cellW * m3.cellH > 6e8 && m3.tooBig, `${m3.cellW}×${m3.cellH}×${m3.frames}`);
+  const gifJob = job({ scale: 2, padding: 900, kind: 'gif', animIds: ['walk'], fps: 60 });
+  const m4 = measureExport(gifJob, C, TEMPLATE, ANIMS, eng), m5 = measureExport({ ...gifJob, kind: 'apng' }, C, TEMPLATE, ANIMS, eng);
+  check('tooBig: GIF は 1 つの動きが 1 億画素まで（APNG は 1 コマずつなので通る）', m4.tooBig && !m5.tooBig, `${m4.cellW}×${m4.cellH}×${m4.frames}`);
+  const human = BUILTIN_TEMPLATES.find((t) => t.id === 'front-sd')!;
+  const every = animationsFor('front', 'humanoid').map((a) => a.id);
+  const mAll = measureExport(job({ kind: 'sheet', scale: 0.5, animIds: every, fps: 12 }), buildMannequin(human), human, animationsFor('front', 'humanoid'), { bake: bakeFrames, solve: realSolve, itemsBounds: realBounds, render: realRender, applySkin: (c) => c });
+  check('組み込みの動きを全部選んでも、50% なら書き出せる', !mAll.tooBig && every.length > 20, `${every.length} 種・${mAll.cellW}×${mAll.cellH}×${mAll.frames}`);
   check('tooBig でない普通の見積もり', !measureExport(job({}), C, TEMPLATE, ANIMS, eng).tooBig);
 
   for (const kind of ['package', 'psd', 'template-psd'] as const) {

@@ -950,3 +950,4 @@ async function main() {
 
 try { await main(); } catch (e) { console.error('e2e-rig-motion 失敗:', e.message); failed++; }
 await cleanup();
+process.exit(failed ? 1 : 0);
