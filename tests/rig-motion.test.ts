@@ -25,7 +25,6 @@ const near = (a: number, b: number, e = 1e-6) => Math.abs(a - b) <= e;
 const OUT = path.resolve('tests/out/rig-motion');
 fs.mkdirSync(OUT, { recursive: true });
 
-const [FS, , SS] = BUILTIN_TEMPLATES;
 const mannequins = new Map<string, RigCharacter>(BUILTIN_TEMPLATES.map((t) => [t.id, buildMannequin(t)]));
 const PROPS: BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
 const byId = (id: string): RigAnimation => {
@@ -34,17 +33,21 @@ const byId = (id: string): RigAnimation => {
   return a;
 };
 
+// 最初からある 22 種（この試験の細かい約束はこの 22 種の物。後から足した動きの約束は tests/rig-animal.test.ts）
+const CORE_FRONT = ['idle', 'walk', 'run', 'jump', 'attack', 'hit', 'down', 'joy', 'wave', 'nod', 'crouch', 'guard', 'cast', 'cry'];
+const CORE_SIDE = ['side-idle', 'side-walk', 'side-run', 'side-jump', 'side-attack', 'side-hit', 'side-down', 'side-crouch'];
+const CORE = PRESET_ANIMATIONS.filter((a) => CORE_FRONT.includes(a.id) || CORE_SIDE.includes(a.id));
+const CORE_TEMPLATES = BUILTIN_TEMPLATES.slice(0, 3);
+
 // ---- 全体 ----
 {
   const ids = PRESET_ANIMATIONS.map((a) => a.id);
-  check('プリセットは 22 種', PRESET_ANIMATIONS.length === 22, `${PRESET_ANIMATIONS.length}`);
+  check('最初からある 22 種が全部ある', CORE.length === 22, `${CORE.length}`);
   check('id が重ならない', new Set(ids).size === ids.length);
-  const expectFront = ['idle', 'walk', 'run', 'jump', 'attack', 'hit', 'down', 'joy', 'wave', 'nod', 'crouch', 'guard', 'cast', 'cry'];
-  const expectSide = ['side-idle', 'side-walk', 'side-run', 'side-jump', 'side-attack', 'side-hit', 'side-down', 'side-crouch'];
-  check('animationsFor(front) が 14・id が契約どおり', animationsFor('front').length === 14 && expectFront.every((i) => animationsFor('front').some((a) => a.id === i)));
-  check('animationsFor(side) が 8・id が契約どおり', animationsFor('side').length === 8 && expectSide.every((i) => animationsFor('side').some((a) => a.id === i)));
+  check('animationsFor(front): 最初からある 14 種が先に並ぶ', CORE_FRONT.every((id, i) => animationsFor('front')[i].id === id), animationsFor('front').slice(0, 14).map((a) => a.id).join());
+  check('animationsFor(side): 最初からある 8 種が先に並ぶ', CORE_SIDE.every((id) => animationsFor('side').slice(0, 8).some((a) => a.id === id)) && animationsFor('side')[0].id === 'side-idle');
   const bad = PRESET_ANIMATIONS.map((a) => [a.id, validateAnimation(a)] as const).filter(([, v]) => v.length);
-  check('validateAnimation が 22 種とも空', bad.length === 0, bad.map(([i, v]) => `${i}: ${v.join(' / ')}`).join(' | '));
+  check('validateAnimation が全部の動きで空', bad.length === 0, bad.map(([i, v]) => `${i}: ${v.join(' / ')}`).join(' | '));
   const dur: Record<string, [number, boolean]> = {
     walk: [0.9, true], run: [0.5, true], jump: [0.9, false], attack: [0.6, false], hit: [0.5, false], down: [1.0, false], joy: [1.0, true],
     wave: [1.2, true], nod: [0.8, false], 'side-walk': [0.9, true], 'side-run': [0.5, true], 'side-jump': [0.9, false], 'side-attack': [0.6, false], 'side-hit': [0.5, false],
@@ -52,8 +55,9 @@ const byId = (id: string): RigAnimation => {
   };
   check('長さと繰り返しが表どおり', Object.entries(dur).every(([id, [d, l]]) => near(byId(id).duration, d) && byId(id).loop === l));
   check('名前（歩き・走り・ジャンプ…）が正面と横向きで同じ', byId('side-walk').name === byId('walk').name && byId('side-attack').name === '攻撃' && byId('side-hit').name === '被ダメージ');
-  const hairBones = new Set(['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape']);
-  check('揺れ物の骨・目の自動（まばたき）にキーを打っていない', PRESET_ANIMATIONS.filter((a) => !a.id.endsWith('idle')).every((a) => a.tracks.every((t) => !hairBones.has(t.bone) && !t.bone.startsWith('eye'))));
+  const hairBones = new Set(['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'cape']);
+  check('髪・スカート・マントの骨にキーを打っていない（揺れにまかせる）', PRESET_ANIMATIONS.every((a) => a.tracks.every((t) => !hairBones.has(t.bone))));
+  check('最初からある 22 種は、目の骨にもキーを打っていない', CORE.every((a) => a.tracks.every((t) => !t.bone.startsWith('eye'))));
   check('前腕・すね・手・足には tx・ty を打たない（関節が離れない）', PRESET_ANIMATIONS.every((a) => a.tracks.every((t) =>
     !(/^(armLower|legLower|hand|foot)[LR]$/.test(t.bone) && (t.prop === 'tx' || t.prop === 'ty')))));
 }
@@ -61,10 +65,10 @@ const byId = (id: string): RigAnimation => {
 // ---- 繰り返す物: 最初 = 最後 ----
 {
   const loops = PRESET_ANIMATIONS.filter((a) => a.loop);
-  check('繰り返す物は 12 種（待機 2 + 歩き・走り・喜ぶ・手を振る・横向きの歩き・走り + しゃがみ 2・ガード・泣く）', loops.length === 12, loops.map((a) => a.id).join(','));
+  check('最初からある 22 種のうち、繰り返す物は 12 種（待機 2 + 歩き・走り・喜ぶ・手を振る・横向きの歩き・走り + しゃがみ 2・ガード・泣く）', CORE.filter((a) => a.loop).length === 12, CORE.filter((a) => a.loop).map((a) => a.id).join(','));
   check('繰り返す物: 全トラックの最初と最後の値が同じ', loops.every((a) => a.tracks.every((t) => near(t.keys[0].v, t.keys[t.keys.length - 1].v, 1e-9))
     && (a.slotTracks ?? []).every((s) => !s.alpha || near(s.alpha[0].v, s.alpha[s.alpha.length - 1].v))));
-  check('繰り返す物: 最後のキーが長さの端', loops.every((a) => a.tracks.every((t) => near(t.keys[t.keys.length - 1].t, a.duration, 1e-9))));
+  check('繰り返す物: 最後のキーが長さの端', loops.every((a) => a.tracks.every((t) => t.keys.length === 1 || near(t.keys[t.keys.length - 1].t, a.duration, 1e-9))));
 }
 
 // ---- 歩き・走りの半周ずらし ----
@@ -101,7 +105,7 @@ const byId = (id: string): RigAnimation => {
 
 // ---- 1 回きりの物: 最後は基準 ----
 {
-  const once = PRESET_ANIMATIONS.filter((a) => !a.loop && a.id !== 'down' && a.id !== 'side-down');
+  const once = CORE.filter((a) => !a.loop && a.id !== 'down' && a.id !== 'side-down');
   check('1 回きり 8 種（倒れる 2 種を除く）', once.length === 8, `${once.length}`);
   check('1 回きり: 最後のキーは長さの 85% まで', once.every((a) => a.tracks.every((t) => t.keys[t.keys.length - 1].t <= a.duration * 0.85 + 1e-9)));
   for (const fps of [12, 24, 30]) {
@@ -132,7 +136,7 @@ const byId = (id: string): RigAnimation => {
 {
   const bad: string[] = [];
   const kneeElbow: string[] = [];
-  for (const a of PRESET_ANIMATIONS) {
+  for (const a of CORE) {
     for (const tr of a.tracks) {
       for (const k of tr.keys) {
         if (tr.prop === 'rot' && Math.abs(k.v) > 200) bad.push(`${a.id}:${tr.bone} rot ${k.v}`);
@@ -153,7 +157,7 @@ const byId = (id: string): RigAnimation => {
   check('横向き: すねの rot ≥ −5・前腕の rot ≤ 5（逆に曲がらない）', kneeElbow.length === 0, kneeElbow.slice(0, 4).join(', '));
   // 正面: 回りすぎない（待機以外の太もも・すね）
   const over: string[] = [];
-  for (const a of animationsFor('front')) for (const tr of a.tracks) if (/^legLower/.test(tr.bone) && tr.prop === 'rot') for (const k of tr.keys) if (Math.abs(k.v) > (a.id === 'crouch' ? 40 : 30)) over.push(`${a.id}:${tr.bone} ${k.v}`);
+  for (const a of CORE.filter((x) => x.views.includes('front'))) for (const tr of a.tracks) if (/^legLower/.test(tr.bone) && tr.prop === 'rot') for (const k of tr.keys) if (Math.abs(k.v) > (a.id === 'crouch' ? 40 : 30)) over.push(`${a.id}:${tr.bone} ${k.v}`);
   check('正面: すねの rot は ±30 度以内（深いしゃがみ crouch だけ ±40）', over.length === 0, over.slice(0, 3).join(', '));
 }
 
@@ -216,9 +220,9 @@ const jointGaps: string[] = [];
 const groundBad: string[] = [];
 const JOINTS = ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'handL', 'handR', 'footL', 'footR'];
 let framesChecked = 0;
-for (const t of BUILTIN_TEMPLATES) {
+for (const t of CORE_TEMPLATES) {
   const c = mannequins.get(t.id)!;
-  const anims = animationsFor(t.view);
+  const anims = CORE.filter((a) => a.views.includes(t.view));
   const rows: RGBAImage[] = [];
   for (const a of anims) {
     const frames = bakeFrames(c, t, a, 12, AUTO_DEFAULT);
@@ -248,7 +252,7 @@ for (const t of BUILTIN_TEMPLATES) {
   }
   await writePng(`ALL-${t.id}.png`, stack(rows));
 }
-check(`3 テンプレート × 全プリセット（${framesChecked} コマ）: どのコマも空でない`, emptyFrames.length === 0, emptyFrames.slice(0, 3).join(', '));
+check(`最初の 3 テンプレート × 22 種（${framesChecked} コマ）: どのコマも空でない`, emptyFrames.length === 0, emptyFrames.slice(0, 3).join(', '));
 check('絵がキャンバスの上下左右へ大きくはみ出さない（大きさ 1.6 倍以内・中心から ±0.5 倍以内）', farFrames.length === 0, farFrames.slice(0, 4).join(' | '));
 check('関節の離れ: ひじ・ひざ・手首・足首が全コマで 0.5px 以内', jointGaps.length === 0, jointGaps.slice(0, 4).join(', '));
 check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長さの 6%・ジャンプと倒れる 2 種を除く）', groundBad.length === 0, groundBad.slice(0, 4).join(', '));
@@ -270,7 +274,7 @@ check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長�
 {
   // 倒れる（接地 lock）: 全コマで、絵の一番低い点（画素）が基準の一番低い点 ±2px
   const dn = byId('down');
-  check('倒れる: ground = lock・validate が通る', dn.ground === 'lock' && validateAnimation(dn).length === 0 && PRESET_ANIMATIONS.filter((a) => a.ground).map((a) => a.id).sort().join() === 'crouch,down,guard,side-crouch,side-down');
+  check('倒れる: ground = lock・validate が通る', dn.ground === 'lock' && validateAnimation(dn).length === 0 && CORE.filter((a) => a.ground).map((a) => a.id).sort().join() === 'crouch,down,guard,side-crouch,side-down');
   const lowOf = (t: RigTemplate, items: ReturnType<typeof solve>['items']): number => {
     const ab = alphaBounds(renderFrame(items, { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
     return ab ? ab.y + ab.h - 400 : NaN;
@@ -305,7 +309,7 @@ check('足が地面に沈みすぎない（足もと ≤ 基準 + 腰首の長�
   check('ジャンプには ground を付けない・接地なしの動きは今までどおり（pose.ground なし）', !ja.ground && sampleAnimation(ja, 0.3).ground === undefined && sampleAnimation(dn, 0.3).ground === true);
 }
 check('どの動きも 24・30 コマ/秒で作れて空でない', PRESET_ANIMATIONS.every((a) => [24, 30].every((fps) => {
-  const t = a.views.includes('front') ? FS : SS;
+  const t = BUILTIN_TEMPLATES.find((x) => x.family === a.family && a.views.includes(x.view))!;
   const fr = bakeFrames(mannequins.get(t.id)!, t, a, fps, AUTO_DEFAULT);
   return fr.length === frameCount(a, fps) && itemsBounds(solve(mannequins.get(t.id)!, t, fr[fr.length - 1]).items) !== null;
 })));
@@ -316,21 +320,23 @@ check('どの動きも 24・30 コマ/秒で作れて空でない', PRESET_ANIMA
     const ab = alphaBounds(renderFrame(items, { x: -400, y: -400, w: t.width + 800, h: t.height + 800 }));
     return ab ? ab.y + ab.h - 400 : NaN;
   };
+  // しっぽは体の下へ回っても体を持ち上げない（接地に数えない）
+  const noTail = (it: { slot: string }): boolean => !it.slot.startsWith('tail');
   const extra = ['crouch', 'guard', 'cast', 'cry', 'side-down', 'side-crouch'].map(byId);
   const nanBad: string[] = [];
   const lowBad: string[] = [];
   let n = 0;
   for (const a of extra) {
-    for (const t of BUILTIN_TEMPLATES.filter((x) => a.views.includes(x.view))) {
+    for (const t of BUILTIN_TEMPLATES.filter((x) => x.family === a.family && a.views.includes(x.view))) {
       const c = mannequins.get(t.id)!;
-      const restLow = lowOf(t, solve(c, t, null).items);
+      const restLow = lowOf(t, solve(c, t, null).items.filter(noTail));
       for (const fps of [12, 24]) {
         const frames = bakeFrames(c, t, a, fps, AUTO_DEFAULT);
         frames.forEach((f, i) => {
           n++;
           for (const bp of Object.values(f.bones)) for (const pr of PROPS) if (!Number.isFinite(bp[pr])) nanBad.push(`${a.id}/${t.id}#${i}`);
           if (a.ground === 'lock') {
-            const low = lowOf(t, solve(c, t, f).items);
+            const low = lowOf(t, solve(c, t, f).items.filter(noTail));
             if (!(Math.abs(low - restLow) <= 2)) lowBad.push(`${a.id}/${t.id}@${fps}#${i} ${(low - restLow).toFixed(1)}px`);
           }
         });

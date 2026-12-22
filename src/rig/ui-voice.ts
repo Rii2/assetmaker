@@ -5,7 +5,7 @@ import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voic
 import type { VoiceResult, VoiceSpeaker } from '../ai/voice-client.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { lipSyncMotion, lipSyncName, MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from './lipsync.ts';
-import type { RigView } from './types.ts';
+import type { RigFamily, RigView } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { h } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
@@ -15,7 +15,7 @@ export interface VoicePanel { el: HTMLElement; render(): void; dispose(): void }
 const SPEEDS: readonly [number, string][] = [[0.8, 'ゆっくり'], [1.0, 'ふつう'], [1.2, '速め']];
 const LAST_STYLE_KEY = 'assetmaker.voiceStyle';
 
-export function mountVoice(ctx: RigSectionCtx, currentView: () => RigView): VoicePanel {
+export function mountVoice(ctx: RigSectionCtx, currentView: () => RigView, currentFamily: () => RigFamily = () => 'humanoid'): VoicePanel {
   const store = ctx.store;
   const el = h('div', 'rm-voice');
   const open = h('button', 'btn btn-secondary btn-sm rm-voice-open', '＋ セリフから口パクを作る…');
@@ -154,7 +154,7 @@ export function mountVoice(ctx: RigSectionCtx, currentView: () => RigView): Voic
       const r = await synthVoice({ text, speaker, speed: Number(speedSel.value) || 1 }, { baseUrl: aiBaseUrl(), signal: ac.signal });
       if (!alive) return;
       try { globalThis.localStorage?.setItem(LAST_STYLE_KEY, String(speaker)); } catch { /* 使えない環境 */ }
-      const m = lipSyncMotion(currentView(), { name: lipSyncName(text), duration: r.duration, mouth: r.mouth });
+      const m = lipSyncMotion(currentView(), { family: currentFamily(), name: lipSyncName(text), duration: r.duration, mouth: r.mouth });
       if (!store.addMotion(m, 'セリフの口パク')) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
       store.setView({ animId: m.id, studio: true });
       showResult(r, text);

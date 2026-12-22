@@ -6,7 +6,7 @@ import { RIG_EXPORT_DEFAULT } from './types.ts';
 import type { BuildOptions, RigTemplate } from './types.ts';
 import { CHEV, closeMenu, esc, helpSpan, mountHelps, moreButton, showMenu, thumbEl } from './ui-a-kit.ts';
 import {
-  LOCK_TEXT, builtinTemplates, cardName, notesLine, setupStatus, templateJsonName, templatePsdName, userTemplates,
+  LOCK_TEXT, builtinTemplates, cardName, notesLine, setupStatus, templateJsonName, templateKind, templatePsdName, userTemplates,
 } from './ui-setup-model.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { mountKeys } from './ui-keys.ts';
@@ -89,7 +89,14 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
     if (key !== cardIds) {
       cardIds = key;
       cardsEl.replaceChildren();
+      let kind = '';
       for (const t of list) {
+        if (templateKind(t) !== kind) {
+          kind = templateKind(t);
+          const h = document.createElement('span');
+          h.className = 'ra-card-h'; h.textContent = kind;
+          cardsEl.append(h);
+        }
         const b = document.createElement('button');
         b.type = 'button'; b.setAttribute('role', 'radio'); b.dataset.t = t.id;
         b.innerHTML = `<span class="ra-card-slot"></span><span class="ra-card-name">${esc(cardName(t))}</span>`;

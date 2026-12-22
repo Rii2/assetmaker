@@ -11,6 +11,7 @@ import { renameCharacter } from './character.ts';
 import { createRigStore } from './store.ts';
 import { BUILTIN_TEMPLATES } from './templates.ts';
 import { animationsFor } from './presets/index.ts';
+import { motionFits } from './family.ts';
 import { browserPng } from './png-browser.ts';
 import { createRequester } from './requester.ts';
 import { createRigStage } from './stage.ts';
@@ -86,8 +87,8 @@ export function createRigPanel(host: RigHost): RigPanel {
   const request = requester.request;
   /** 今の向きで使える動き: プリセット + 自分の動き（store.motions のその向きの物・後ろに並べる）。 */
   const animations = (): RigAnimation[] => {
-    const v = store.character?.view ?? store.template.view;
-    return [...animationsFor(v), ...store.motions.filter((m) => m.views.includes(v))];
+    const { view: v, family: f } = store.character ?? store.template;
+    return [...animationsFor(v, f), ...store.motions.filter((m) => motionFits(m, v, f))];
   };
 
   let active = false;
@@ -256,7 +257,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     for (const n of STEPS) showErrorAt(n, null);
     store.load(c);
     cleanRef = store.character;
-    store.setView({ animId: idleIdFor(c.view), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
+    store.setView({ animId: idleIdFor(c.view, c.family), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
   }
   /** 依頼 1 つを、進みの帯と中止つきで走らせる。失敗は段の 1 行にして null を返す。 */
   async function runJob<T>(step: Step, text: string, start: (onProgress: RigProgressFn) => RigCall<T>, context?: ErrorContext): Promise<T | null> {
