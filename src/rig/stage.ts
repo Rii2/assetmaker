@@ -753,7 +753,12 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     store.setView({ selectedSlot: slot, selectedBone: null });
   }
   canvas.addEventListener('pointerup', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, false); });
-  canvas.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === dragPointer) endDrag(e, true); });
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (!drag || e.pointerId !== dragPointer) return;
+    // ボタンを押したまま、ブラウザの都合でつかみが外れることがある（Windows の Edge）。つかみ直して続ける。直せなければ取り消す
+    if (e.buttons !== 0) { try { canvas.setPointerCapture(e.pointerId); return; } catch { /* もう使えない */ } }
+    endDrag(e, true);
+  });
   canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, true); });
   canvas.addEventListener('pointerleave', () => {
     if (hoverJoint && !drag) { hoverJoint = null; canvas.classList.remove('rg-over-joint'); drawDirty = true; kick(); }
