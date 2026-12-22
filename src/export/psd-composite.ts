@@ -43,6 +43,16 @@ export function listLayers(psd: Psd): LayerEntry[] {
   return out;
 }
 
+/**
+ * レイヤーの無い PSD（Photoshop の「背景」だけ・統合した物）は、絵が合成画像（psd.imageData）にしか無い。
+ * 1 枚の「背景」レイヤーとして扱えるようにする（読んだ直後に 1 度だけ。全部消した文書と取り違えないため、合成の側では見ない）。
+ */
+export function withFlatLayer(psd: Psd): Psd {
+  const id = psd.imageData;
+  if (psd.children?.length || !id || !id.width || !id.height) return psd;
+  return { ...psd, children: [{ name: '背景', left: 0, top: 0, imageData: id }] };
+}
+
 export const isGroup = (l: Layer): boolean => Array.isArray(l.children);
 
 /** ファイル上の素の状態。 */
@@ -150,6 +160,20 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
     if (!children) return;
     let clipBase: Uint8Array | null = null; // 直下の非クリッピング層の alpha
     let clipBaseHidden = false;
+    // 土台が半透明・描画モード付きのとき: 土台とクリッピングした層を先に 1 枚にまとめ、土台の不透明度・モード・マスクはその 1 枚に掛ける（Photoshop と同じ）
+    let group = null as { buf: Uint8ClampedArray; base: Uint8Array; params: BlendParams } | null;
+    const openGroup = (buf: Uint8ClampedArray, params: BlendParams) => {
+      const base = alphaPlane(buf, W, H, 0, 0, W, H, null);
+      for (let k = 0; k < base.length; k++) if (base[k]) buf[k * 4 + 3] = 255; // 上の層を土台の色に重ねる。形は閉じるときに戻す
+      group = { buf, base, params };
+    };
+    const closeGroup = () => {
+      if (!group) return;
+      const { buf, base, params } = group;
+      for (let k = 0; k < base.length; k++) buf[k * 4 + 3] = base[k];
+      blendInto(target, W, H, buf, W, H, 0, 0, params);
+      group = null;
+    };
     for (let i = 0; i < children.length; i++) {
       const layer = children[i];
       const path = [...prefix, i];
@@ -166,7 +190,7 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
         if (!clipBase && !clipBaseHidden && !deleted && !hidden) warnings.push(`${name}: クリッピング先が見つからないため通常で合成`);
         if (clipBaseHidden) continue;
       }
-      if (!clipped) { clipBase = null; clipBaseHidden = false; }
+      if (!clipped) { closeGroup(); clipBase = null; clipBaseHidden = false; }
       if (deleted) {
         if (!clipped) clipBaseHidden = true;
         continue;
@@ -179,7 +203,8 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
       const nextClipped = !!children[i + 1]?.clipping;
       const fillOpacity = layer.fillOpacity ?? 1;
       const mask = maskOf(layer);
-      const clip = clipped ? clipBase : null;
+      const into = clipped && group ? group.buf : target;
+      const clip = clipped && !group ? clipBase : null;
       const params = (fn: BlendFn | null): BlendParams => ({ alpha: opacity * fillOpacity, fn, mask, clip });
 
       if (isGroup(layer)) {
@@ -191,8 +216,9 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
         const buf = new Uint8ClampedArray(W * H * 4);
         render(layer.children, path, buf);
         const fn = passThrough ? null : blendFor(layer.blendMode, name, warnings, warnedModes);
-        blendInto(target, W, H, buf, W, H, 0, 0, params(fn));
         if (!clipped && nextClipped) clipBase = alphaPlane(buf, W, H, 0, 0, W, H, mask);
+        if (!clipped && nextClipped && (fn || opacity * fillOpacity < 1)) openGroup(buf, params(fn));
+        else blendInto(into, W, H, buf, W, H, 0, 0, params(fn));
         continue;
       }
 
@@ -205,9 +231,14 @@ export function compositePsd(psd: Psd, overrides?: Map<LayerKey, Partial<LayerSt
       const id = po ?? layer.imageData!;
       const fn = blendFor(layer.blendMode, name, warnings, warnedModes);
       const left = po ? po.left : (layer.left ?? 0), top = po ? po.top : (layer.top ?? 0);
-      blendInto(target, W, H, id.data, id.width, id.height, left, top, params(fn));
       if (!clipped && nextClipped) clipBase = alphaPlane(id.data, W, H, left, top, id.width, id.height, mask);
+      if (!clipped && nextClipped && (fn || opacity * fillOpacity < 1)) {
+        const buf = new Uint8ClampedArray(W * H * 4);
+        blendInto(buf, W, H, id.data, id.width, id.height, left, top, { alpha: 1, fn: null, mask: null, clip: null });
+        openGroup(buf, params(fn));
+      } else blendInto(into, W, H, id.data, id.width, id.height, left, top, params(fn));
     }
+    closeGroup();
   };
 
   render(psd.children, [], dest);

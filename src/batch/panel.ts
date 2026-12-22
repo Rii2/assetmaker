@@ -10,22 +10,22 @@ import type { OptimizePresetId } from '../vecopt/types.ts';
 import type { Shell } from '../shell/workspaces.ts';
 import './batch.css';
 import { createExecutors } from './executors.ts';
-import { canWriteFolder, createFolderSink, filesFromDataTransfer, filesFromList, pickReadFolder, pickWriteFolder } from './fs.ts';
+import { canWriteFolder, createFolderSink, filesFromDataTransfer, filesFromList, pickReadFolder, pickWriteFolder, type PickedList } from './fs.ts';
 import type { DirHandleLike } from './fs.ts';
 import { formatBytes, summaryText } from './files.ts';
 import { createWorkflowLibrary } from './library.ts';
 import { formatLogLine, logToText } from './log.ts';
-import { runBatch } from './runner.ts';
+import { forgetOutputs, runBatch, shouldRun } from './runner.ts';
 import { createZipSink } from './sink.ts';
 import { BATCH_MAX_ITEMS, BATCH_ZIP_MAX_BYTES, RASTER_STEP_KINDS, STEP_META, WorkflowParseError, WORKFLOWS_MAX } from './types.ts';
 import type { BatchItem, BatchOutputs, BatchSink, BatchStep, BatchSummary, CurrentSettings, ItemState, LogLine, RasterStepKind, StepKind, Workflow } from './types.ts';
 import {
-  addItems, addToastText, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
+  addItems, addToastText, hasUnsavedZip, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
   LINE_SOURCE_NAME, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
   serializePrefs, STEP_LABEL, stepSub, tabBadgeText, workflowSig, zipFileName,
 } from './ui-model.ts';
-import type { DestKind, LiveStep, PickedFile } from './ui-model.ts';
-import { BUILTIN_WORKFLOWS, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, needsAi, serializeWorkflow, validateWorkflow, workflowFromSettings } from './workflow.ts';
+import type { DestKind, LiveStep } from './ui-model.ts';
+import { BUILTIN_WORKFLOWS, denoiseAllowed, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, needsAi, serializeWorkflow, validateWorkflow, workflowFromSettings, outputSig } from './workflow.ts';
 
 export interface BatchHost {
   /** #batch-panel（右の手順）。 */
@@ -176,7 +176,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   let logs: LogLine[] = [];
   let sink: (BatchSink & { finish?(): Uint8Array; readonly count?: number; readonly folderName?: string }) | null = null;
   let sinkDest: DestKind | null = null;
-  let running: { ac: AbortController; startedAt: number; total: number; cancelling: boolean; index: number } | null = null;
+  /** todo・finished = この回に走らせる行の数と、そのうち終わった数（残り時間に使う）。 */
+  let running: { ac: AbortController; startedAt: number; total: number; todo: number; finished: number; cancelling: boolean; index: number } | null = null;
   let runMs = 0;
   let ranAny = false;
   let aiKnown = false;
@@ -186,6 +187,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   let active = false;
   let starting = false;
   let zipSaved = false;
+  /** 前の回に走らせた手順（outputSig）。 */
+  let ranSig = '';
   /** 保存先を変えて待ちに戻したときの一文（下の帯の要約に出す。次の操作まで）。 */
   let destNote = '';
 
@@ -399,7 +402,14 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
         });
         add({
           el: field('ノイズ除去', dn.el),
-          sync: (s) => { if (s.kind === 'restore') dn.set(s.denoise, s.mode === 'pixel'); },
+          sync: (s) => {
+            if (s.kind !== 'restore') return;
+            dn.set(s.denoise, s.mode === 'pixel');
+            for (const b of dn.el.querySelectorAll<HTMLButtonElement>('button')) {
+              const ok = denoiseAllowed(s, b.dataset.bv as typeof s.denoise);
+              if (!ok) { b.disabled = true; b.dataset.tip = `${s.scale}× では使えません`; } else delete b.dataset.tip;
+            }
+          },
         });
         break;
       }
@@ -995,7 +1005,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       (S.gbar.firstElementChild as HTMLElement).style.width = `${(frac * 100).toFixed(1)}%`;
       const rv = cur ? rowView(states.get(cur.id), lv ?? null) : null;
       S.runText.textContent = nb(running.cancelling ? '中止しています…' : progressLine(Math.min(total, fin + 1), total, cur?.name ?? '', rv?.running ?? ''));
-      S.eta.textContent = nb(etaText(Date.now() - running.startedAt, fin, total));
+      S.eta.textContent = nb(etaText(Date.now() - running.startedAt, running.finished, running.todo));
       const cancel = S.footRun.querySelector<HTMLButtonElement>('[data-bta="cancel"]')!;
       cancel.disabled = running.cancelling;
       return;
@@ -1041,9 +1051,9 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   }
 
   // ---- 一覧の足し引き ---------------------------------------------------------------------------
-  function addPicked(files: PickedFile[]): void {
+  function addPicked(files: PickedList): void {
     if (running || files.length === 0) return;
-    const r = addItems(items, files, () => `i${++itemSeq}`);
+    const r = { ...addItems(items, files, () => `i${++itemSeq}`), truncated: files.truncated };
     items = r.items;
     if (r.added.length) destNote = '';
     if (r.added.length) {
@@ -1061,8 +1071,14 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncStage();
     syncSide();
   }
-  function removeItem(id: string): void {
+  /** 保存していない ZIP の結果を捨てる前に確かめる（無ければそのまま true）。 */
+  async function okToDiscard(message: string, okText: string): Promise<boolean> {
+    if (!hasUnsavedZip({ sinkDest, count: sink?.count ?? 0, saved: zipSaved })) return true;
+    return (await confirmDialog(message, okText, 'やめる')) && !running;
+  }
+  async function removeItem(id: string): Promise<void> {
     if (running) return;
+    if (items.length === 1 && items[0].id === id && !(await okToDiscard('まだ保存していない結果があります。最後の 1 枚を外すと、結果も消えます', '外す'))) return;
     const at = items.findIndex((i) => i.id === id);
     if (at < 0) return;
     destNote = '';
@@ -1084,8 +1100,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     ranAny = false;
     runMs = 0;
   }
-  function clearAll(): void {
-    if (running) return;
+  async function clearAll(): Promise<void> {
+    if (running || !(await okToDiscard('まだ保存していない結果があります。すべて外すと、結果も消えます', 'すべて外す'))) return;
     destNote = '';
     items = [];
     rowEls.clear();
@@ -1170,7 +1186,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   async function start(which: 'all' | 'failed' | 'waiting'): Promise<void> {
     if (running || starting) return;
     starting = true;
-    try { await startRun(which); } finally { starting = false; }
+    try { if (which !== 'all' || (await okToDiscard('まだ保存していない結果があります。最初から処理すると、結果は消えます', '最初から処理する'))) await startRun(which); } finally { starting = false; }
   }
 
   /** フォルダへ書く権限（操作の中で確かめ直す。切れていれば頼む）。 */
@@ -1199,12 +1215,16 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     destNote = '';
     const ac = new AbortController();
     const runItems = items.slice();
-    running = { ac, startedAt: Date.now(), total: runItems.length, cancelling: false, index: 0 };
+    running = { ac, startedAt: Date.now(), total: runItems.length, cancelling: false, index: 0, todo: runItems.filter((it) => shouldRun(which, states.get(it.id))).length, finished: 0 };
+    const sig = outputSig(wf);
+    const sameWf = sig === ranSig;
+    ranSig = sig;
     const rs = wf.steps.find((x) => x.kind === 'restore');
     const restoreScale = rs && rs.enabled ? (rs as { scale: number }).scale : 1;
     const psdBackground = wf.steps.some((x) => x.enabled && (x.kind === 'cutout' || x.kind === 'lineart')) ? 'transparent' as const : 'white' as const;
     const exec = createExecutors({ aiUrl: aiBaseUrl(), restoreScale, psdBackground });
-    const previous: ItemState[] | undefined = which === 'all' ? undefined : runItems.map((it) => states.get(it.id) ?? { id: it.id, status: 'waiting', step: null, message: '', outputs: [], ms: 0 });
+    let previous: ItemState[] | undefined = which === 'all' ? undefined : runItems.map((it) => states.get(it.id) ?? { id: it.id, status: 'waiting', step: null, message: '', outputs: [], ms: 0 });
+    if (previous && !sameWf) previous = forgetOutputs(previous, which); // 前の設定で書けた分は引き継がない
     closeMenu();
     closeNameRow();
     for (const e of rowEls.values()) e.x.disabled = true;
@@ -1224,6 +1244,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
             const id = runItems[ev.index]?.id;
             if (!id) return;
             states.set(id, ev.state);
+            if (ev.state.status !== 'running' && running) running.finished++;
             if (ev.state.status !== 'running') live.delete(id);
             else if (!live.has(id)) live.set(id, { step: ev.state.step ?? 'decode', fraction: 0 });
             dirtyRows.add(id);
@@ -1284,10 +1305,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     destNote = '';
     const hasResults = ranAny && items.some((it) => { const st = states.get(it.id); return !!st && st.status !== 'waiting'; });
     if (!hasResults) { apply(); return; }
-    if (sinkDest === 'zip' && sink && (sink.count ?? 0) > 0 && !zipSaved) {
-      const ok = await confirmDialog('まだ保存していない結果があります。保存先を変えると、最初から処理し直しになります', '変える', 'やめる');
-      if (!ok) return;
-    }
+    if (!(await okToDiscard('まだ保存していない結果があります。保存先を変えると、最初から処理し直しになります', '変える'))) return;
     apply();
     resetRun();
     destNote = '保存先を変えたので、最初から処理し直します';
@@ -1356,13 +1374,13 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   stage.addEventListener('click', (e) => {
     const t = e.target as Element;
     const x = t.closest<HTMLButtonElement>('.bt-x');
-    if (x) { const id = x.closest<HTMLElement>('tr')?.dataset.id; if (id) removeItem(id); return; }
+    if (x) { const id = x.closest<HTMLElement>('tr')?.dataset.id; if (id) void removeItem(id); return; }
     const a = t.closest<HTMLButtonElement>('[data-bta]');
     if (!a || a.disabled) return;
     switch (a.dataset.bta) {
       case 'add-files': void chooseFiles(false); break;
       case 'add-folder': void chooseFiles(true); break;
-      case 'clear': clearAll(); break;
+      case 'clear': void clearAll(); break;
       case 'cancel': cancelRun(); break;
       case 'retry': void start('failed'); break;
       case 'resume': void start('waiting'); break;

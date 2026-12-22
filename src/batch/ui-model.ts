@@ -51,8 +51,9 @@ export function addItems(current: readonly BatchItem[], incoming: readonly Picke
 }
 
 /** 足したときの toast の文（言うことが無ければ null）。 */
-export function addToastText(r: Pick<AddResult, 'unsupported' | 'duplicate' | 'over'>, max: number = BATCH_MAX_ITEMS): string | null {
+export function addToastText(r: Pick<AddResult, 'unsupported' | 'duplicate' | 'over'> & { truncated?: boolean }, max: number = BATCH_MAX_ITEMS): string | null {
   const parts: string[] = [];
+  if (r.truncated) parts.push('ファイルが多すぎるので、途中までしか見ていません');
   if (r.unsupported) parts.push(`${r.unsupported} つは対応していない形式なので省きました`);
   if (r.duplicate) parts.push(`${r.duplicate} つは同じ物なので足しませんでした`);
   if (r.over) parts.push(`${max} 枚を超えた ${r.over} 枚は足しませんでした`);
@@ -107,7 +108,7 @@ export function rowView(state: ItemState | undefined, live: LiveStep | null): Ro
 
 // ---- 進み具合 ------------------------------------------------------------------------------
 
-/** 「残り 約 2 分」。1 枚終わるまでは空。 */
+/** 「残り 約 2 分」。1 枚終わるまでは空。finished・total は**この回**に走らせる分だけ（前の回に終わった行を入れると、短く出る）。 */
 export function etaText(elapsedMs: number, finished: number, total: number): string {
   if (finished < 1 || total <= finished || elapsedMs <= 0) return '';
   const left = (elapsedMs / finished) * (total - finished) / 1000;
@@ -168,6 +169,9 @@ export const sanitizeSuffixInput = (s: string): string => s.replace(BAD_NAME_CHA
 export const exampleOutName = (suffix: string): string => `a${sanitizeSuffixInput(suffix)}.png`;
 
 export type DestKind = 'folder' | 'zip';
+
+/** ZIP にたまっていて、まだ保存していない結果があるか（捨てる前に確かめる）。 */
+export const hasUnsavedZip = (o: { sinkDest: DestKind | null; count: number; saved: boolean }): boolean => o.sinkDest === 'zip' && o.count > 0 && !o.saved;
 
 /** 実行ボタンが選べない理由（選べるなら null）。 */
 export function runDisabledReason(o: { items: number; wf: Workflow; ai: boolean; dest: DestKind; folderChosen: boolean }): string | null {
