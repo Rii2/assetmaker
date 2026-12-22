@@ -55,14 +55,15 @@ export function prepareFrame(img: RGBAImage, w: number, h: number, keepAlpha: bo
 const MP4_CODECS = ['avc1.640034', 'avc1.640033', 'avc1.64002A', 'avc1.4D0034', 'avc1.42E034', 'avc1.42E01F'];
 const WEBM_CODECS: readonly { codec: string; id: 'V_VP9' | 'V_VP8' }[] = [{ codec: 'vp09.00.10.08', id: 'V_VP9' }, { codec: 'vp8', id: 'V_VP8' }];
 
-function bitrate(w: number, h: number, fps: number): number {
+export function bitrate(w: number, h: number, fps: number): number {
   return Math.round(Math.min(40_000_000, Math.max(1_000_000, w * h * fps * 0.2)));
 }
 
-interface Chosen { config: VideoEncoderConfig; webmId?: 'V_VP9' | 'V_VP8'; alpha: boolean }
+export interface Chosen { config: VideoEncoderConfig; webmId?: 'V_VP9' | 'V_VP8'; alpha: boolean }
 
-async function choose(o: VideoOptions, w: number, h: number): Promise<Chosen | null> {
-  const base = { width: w, height: h, framerate: o.fps, bitrate: bitrate(w, h, o.fps), bitrateMode: 'variable' as const };
+/** 使える符号化の設定（11 動画も使う）。bps = 1 秒のビット数（省略 = 大きさから決める）。 */
+export async function chooseVideo(o: Pick<VideoOptions, 'format' | 'fps' | 'alpha'>, w: number, h: number, bps = bitrate(w, h, o.fps)): Promise<Chosen | null> {
+  const base = { width: w, height: h, framerate: o.fps, bitrate: bps, bitrateMode: 'variable' as const };
   if (o.format === 'mp4') {
     for (const codec of MP4_CODECS) {
       const config: VideoEncoderConfig = { ...base, codec, avc: { format: 'avc' } };
@@ -83,7 +84,7 @@ async function choose(o: VideoOptions, w: number, h: number): Promise<Chosen | n
 export const webCodecsVideo: VideoFactory = async (o) => {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') throw new Error('このブラウザは動画を作れません（WebCodecs がありません）');
   const w = even(o.width), h = even(o.height);
-  const chosen = await choose(o, w, h);
+  const chosen = await chooseVideo(o, w, h);
   if (!chosen) throw new Error(`このブラウザでは ${o.format.toUpperCase()} を作れません（${w}×${h}）`);
   const notes: string[] = [];
   if (o.format === 'webm' && o.alpha && !chosen.alpha) notes.push('このブラウザは透明な WebM を作れないので、背景を塗りました');
