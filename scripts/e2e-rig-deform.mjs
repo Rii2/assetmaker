@@ -188,10 +188,10 @@ async function main() {
 
   const compare = async (tag) => {
     const r = await ev(PAGE);
-    check(`${tag}: ステージの絵と書き出しのコマが同じ（走り・4 コマ）`, r.same.every((x) => x < 0.03), `違う画素の割合 ${r.same.map((x) => (x * 100).toFixed(2) + '%').join(' ')}`);
+    check(`${tag}: ステージの絵と書き出しのコマが同じ（走り・4 コマ）`, r.same.every((x) => x < 0.01), `違う画素の割合 ${r.same.map((x) => (x * 100).toFixed(2) + '%').join(' ')}`);
     check(`${tag}: 別のコマとは違う（比べ方が効いている）`, r.other > 0.06, `${(r.other * 100).toFixed(2)}%`);
     check(`${tag}: 網の描き方を通っている`, r.deform && (await ev('window.__gl.asked')) > 0);
-    console.log(`      描き方: WebGL ${JSON.stringify(await ev('window.__gl'))}・1 コマ ${r.ms.toFixed(1)} ms`);
+    console.log(`      位置 ${r.off}・描き方: WebGL ${JSON.stringify(await ev('window.__gl'))}・1 コマ ${r.ms.toFixed(1)} ms`);
   };
 
   await step('1', 'サンプル → ③: なめらかな変形が既定で入っている・ステージ = 書き出し', async () => {
@@ -287,17 +287,23 @@ const PAGE = `(async () => {
       if (bg(stage, i) && ea < 0.03) continue;
       n++;
       const g = stage[i + 3] < 250 ? [stage[i], stage[i + 1], stage[i + 2]] : [0, 177, 64];
-      let q = 0; for (let j = 0; j < 3; j++) q = Math.max(q, Math.abs(stage[i + j] - (e[i + j] * ea + g[j] * (1 - ea))));
+      // 縮め方の違いで細い線が半画素ずれるので、まわり 1 画素のどれかと合えば同じと見る
+      let q = 999;
+      for (let dy = -1; dy <= 1 && q > 60; dy++) for (let dx = -1; dx <= 1 && q > 60; dx++) {
+        const u = i + (dy * W.width + dx) * 4; if (u < 0 || u >= e.length) continue;
+        const ua = e[u + 3] / 255; let r = 0; for (let j = 0; j < 3; j++) r = Math.max(r, Math.abs(stage[i + j] - (e[u + j] * ua + g[j] * (1 - ua))));
+        q = Math.min(q, r);
+      }
       if (q > 60) m++;
     }
     return m / Math.max(1, n);
   };
   // 外接から出した位置は 1 画素ずれることがある（縁の薄い画素の数え方が違う）。最初のコマでいちばん合う位置に決め、あとは動かさない
-  { const g = grab(0); diff(g.px, bmps[0]); const base = off; let best = [9, base]; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) { off = [base[0] + x, base[1] + y]; const v = diff(g.px, bmps[0]); if (v < best[0]) best = [v, off]; } off = best[1]; }
+  { const g = grab(0); diff(g.px, bmps[0]); const base = off; let best = [9, base]; for (const x of [-2, -1, 0, 1, 2]) for (const y of [-2, -1, 0, 1, 2]) { off = [base[0] + x, base[1] + y]; const v = diff(g.px, bmps[0]); if (v < best[0]) best = [v, off]; } off = best[1]; }
   const same = [], ms = []; let last = null;
   for (const i of [0, 1, 3, 4]) { const g = grab(i % N); same.push(diff(g.px, bmps[i % N])); ms.push(g.ms); last = g.px; }
   const other = diff(last, bmps[1]);
-  return { same, other, ms: ms.reduce((a, b) => a + b, 0) / ms.length, deform: s.character.deform.enabled };
+  return { same, other, off, ms: ms.reduce((a, b) => a + b, 0) / ms.length, deform: s.character.deform.enabled };
 })()`;
 
 try { await main(); } catch (e) { failed++; console.error('途中で止まりました:', e); } finally { await cleanup(); }
