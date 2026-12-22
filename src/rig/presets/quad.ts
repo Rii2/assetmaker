@@ -185,8 +185,8 @@ function claw(): RigAnimation {
   const d = 0.8;
   return def('claw', 'ひっかく', d, false, seq(d, false, [
     [0, {}],
-    [0.22, { x: -0.06, y: 0.08, rot: -22, neck: 10, head: 6, jaw: 6, ear: -26, tail: [-8, 0, 0], front: { x: 0.1, up: 0.7, pitch: 30 }, frontFar: { x: 0.04 } }, 'out'],
-    [0.3, { x: -0.07, y: 0.08, rot: -25, neck: 11, head: 4, jaw: 12, ear: -30, tail: [-10, 0, 0], front: { x: 0.18, up: 0.8, pitch: 6 }, frontFar: { x: 0.04 } }],
+    [0.22, { x: -0.06, y: 0.15, rot: -16, neck: 10, head: 6, jaw: 6, ear: -26, tail: [-8, 0, 0], front: { x: 0.1, up: 0.64, pitch: 0 }, frontFar: { x: 0.04 } }, 'out'],
+    [0.3, { x: -0.07, y: 0.16, rot: -17, neck: 11, head: 4, jaw: 12, ear: -30, tail: [-10, 0, 0], front: { x: 0.18, up: 0.7, pitch: -14 }, frontFar: { x: 0.04 } }],
     [0.42, { x: 0.12, y: 0.07, rot: 1, neck: 6, head: -6, jaw: 14, ear: -34, tail: [14, 8, 6], front: { x: 0.44, up: 0.18, pitch: -46 }, frontFar: { x: 0.1 }, hind: { x: -0.02, pitch: 8 } }, 'in'],
     [0.5, { x: 0.12, y: 0.08, rot: 3, neck: 6, head: -6, jaw: 6, ear: -28, tail: [10, 6, 6], front: { x: 0.2, up: 0.02, pitch: 26 }, frontFar: { x: 0.1 }, hind: { x: -0.02, pitch: 8 } }, 'out'],
     [0.75, {}],
@@ -225,7 +225,7 @@ function hit(): RigAnimation {
 function down(): RigAnimation {
   const d = 1.2;
   const lie: QuadSpec = {
-    y: 0.62, x: 0.02, rot: 2, chest: 3, neck: 30, head: -6, ear: -34, tail: [-26, 8, 12],
+    y: 0.62, x: 0.02, rot: 2, chest: 6, neck: 58, head: -28, ear: -34, tail: [-12, 8, 12],
     front: { x: 0.26, up: -0.2, pitch: -66 }, frontFar: { x: 0.34, up: -0.19, pitch: -66 }, hind: { x: 0.1, up: -0.23, pitch: -74 }, hindFar: { x: 0.2, up: -0.21, pitch: -76 },
   };
   return def('down', '倒れる', d, false, seq(d, false, [
@@ -233,7 +233,7 @@ function down(): RigAnimation {
     [0.18, { x: -0.06, y: 0.06, rot: -5, neck: -16, head: -10, jaw: 10, ear: -36, tail: [-10, -8, -6] }, 'out'],
     [0.45, { x: 0.04, y: 0.24, rot: 11, neck: 12, head: 6, jaw: 6, ear: -30, tail: [10, 6, 4], front: { x: -0.06 }, frontFar: { x: 0.06 } }],
     [0.85, lie, 'in'],
-    [0.95, { ...lie, neck: 27, head: -8 }, 'out'],
+    [0.95, { ...lie, neck: 53, head: -30 }, 'out'],
     [1.05, lie],
   ]), [...eyes([[0.1, 'closed'], [0.3, null], [0.7, 'closed']]), mouth([[0.08, 'open'], [0.5, null]])], { ...BAT, lock: true });
 }
@@ -271,7 +271,7 @@ function lieDown(): RigAnimation {
 function sleep(): RigAnimation {
   const d = 4;
   return def('sleep', '眠る', d, true, cycle(d, 12, (p) => at(LIE, {
-    chest: -1 + 1.4 * sin(TAU * p), neck: 80 + 1.5 * sin(TAU * p - 0.5), head: -64 + 1 * sin(TAU * p - 0.8), tail: [-20, 18, 24 + 2 * sin(TAU * p)], ear: -22 + 1.5 * sin(TAU * p),
+    chest: 6 + 1.4 * sin(TAU * p), neck: 58 + 1.5 * sin(TAU * p - 0.5), head: -48 + 1 * sin(TAU * p - 0.8), tail: [-20, 18, 24 + 2 * sin(TAU * p)], ear: -22 + 1.5 * sin(TAU * p),
   })), shut(), ACT);
 }
 
@@ -290,7 +290,7 @@ function talk(): RigAnimation {
 function eat(): RigAnimation {
   const d = 1.6;
   return def('eat', '食べる', d, true, cycle(d, 32, (p) => ({
-    y: 0.03, rot: 13, chest: 6, neck: 84 + 3 * sin(TAU * 2 * p), head: -44 + 4 * sin(TAU * 4 * p), jaw: 7 - 7 * cos(TAU * 4 * p), tail: wave(p, 10, 14, 2), ear: -6 + 4 * sin(TAU * 2 * p), front: { x: 0.06 }, frontFar: { x: -0.06 },
+    y: 0.03, rot: 17, chest: 16, neck: 58 + 3 * sin(TAU * 2 * p), head: -26 + 4 * sin(TAU * 4 * p), jaw: 7 - 7 * cos(TAU * 4 * p), tail: wave(p, 10, 14, 2), ear: -6 + 4 * sin(TAU * 2 * p), front: { x: 0.06 }, frontFar: { x: -0.06 },
   })), [mouth(Array.from({ length: 8 }, (_, i) => [(d * i) / 8 + (i % 2 ? 0 : 0.05), i % 2 ? null : 'open'] as const))], ACT);
 }
 
@@ -385,7 +385,7 @@ function howl(): RigAnimation {
 function sniff(): RigAnimation {
   const d = 1.8;
   return def('sniff', 'においをかぐ', d, true, cycle(d, 48, (p) => ({
-    y: 0.03, rot: 13, chest: 5, neck: 76 + 5 * sin(TAU * p), head: -34 + 6 * sin(TAU * p + 1) + 2 * sin(TAU * 8 * p), jaw: 1.5 + 1.5 * sin(TAU * 8 * p), tail: wave(p, 14, 18, 2), ear: 4 * sin(TAU * p), front: { x: 0.1 }, frontFar: { x: -0.06 },
+    y: 0.03, rot: 17, chest: 16, neck: 52 + 5 * sin(TAU * p), head: -18 + 6 * sin(TAU * p + 1) + 2 * sin(TAU * 8 * p), jaw: 1.5 + 1.5 * sin(TAU * 8 * p), tail: wave(p, 14, 18, 2), ear: 4 * sin(TAU * p), front: { x: 0.1 }, frontFar: { x: -0.06 },
   })), [], ANI);
 }
 
@@ -401,9 +401,15 @@ function shakeOff(): RigAnimation {
 
 function scratch(): RigAnimation {
   const d = 0.8;
-  return def('scratch', '後ろ足でかく', d, true, cycle(d, 32, (p) => at(SIT, {
-    rot: -34, chest: -2, neck: 58 + 2 * sin(TAU * 4 * p), head: -4 + 3 * sin(TAU * 4 * p), ear: -14 + 6 * sin(TAU * 4 * p),
-    hind: { x: 0.72 + 0.05 * sin(TAU * 4 * p), up: 0.78 + 0.07 * sin(TAU * 4 * p), pitch: -96 + 14 * sin(TAU * 4 * p + 0.6) }, tail: [26, 0, 6],
+  // 足が耳のうしろまで届くように、かく脚だけ少し伸ばす
+  const LONG = 1.3;
+  return def('scratch', '後ろ足でかく', d, true, posed(d, true, Array.from({ length: 32 }, (_, i) => {
+    const p = i / 32;
+    const s = quad(at(SIT, {
+      rot: -34, chest: -2, neck: 58 + 2 * sin(TAU * 4 * p), head: -4 + 3 * sin(TAU * 4 * p), ear: -14 + 6 * sin(TAU * 4 * p),
+      hind: { x: 0.72 + 0.05 * sin(TAU * 4 * p), up: 0.78 + 0.07 * sin(TAU * 4 * p), pitch: -96 + 14 * sin(TAU * 4 * p + 0.6) }, tail: [26, 0, 6],
+    }));
+    return [d * p, { ...s, legUpperR: { rot: s.legUpperR as number, sy: LONG }, legLowerR: { rot: s.legLowerR as number, sy: LONG } }, 'linear'] as PoseKey;
   })), [...shut(), ...['legUpperR', 'legLowerR', 'footR'].map((slot) => ({ slot, z: [{ t: 0, z: 240 }] }))], ANI);
 }
 

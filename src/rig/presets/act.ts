@@ -47,7 +47,7 @@ export function wag(d: number, amp: number, n: number, base = 0): BoneTrack[] {
 function talk(): RigAnimation {
   const d = 2.8;
   const m = mouthFlap('front', d, [0.12, 0.26, 0.38, 0.5, 0.6, 0.82, 1.12, 1.24, 1.36, 1.5, 1.62, 1.72, 1.86, 2.1]);
-  const low = reach(-0.12, 0.8, 'in'); const mid = reach(-0.3, 0.52, 'in'); const out = reach(-0.46, 0.4, 'in');
+  const low = reach(-0.42, 0.88, 'in'); const mid = reach(-0.56, 0.6, 'in'); const out = reach(-0.66, 0.42, 'in');
   const tracks = [
     ...posed(d, true, [
       [0, p(flip(low), { handR: 4, chest: 0, head: 0 })],
@@ -92,13 +92,13 @@ function talkBig(): RigAnimation {
 
 function think(): RigAnimation {
   const d = 3;
-  const chin = reach(0.24, -0.02); const under = reach(0.4, 0.4);
+  const chin = reach(0.17, -0.04); const under = reach(0.34, 0.42);
   const tracks = [
     ...posed(d, true, [
       [0, p(flip(chin), under, { handR: 14, handL: -30, chest: 1.5, head: 6 })],
-      [0.9, p(flip(reach(0.24, 0.0)), under, { handR: 9, handL: -30, chest: 1, head: 8 })],
+      [0.9, p(flip(reach(0.17, -0.02)), under, { handR: 9, handL: -30, chest: 1, head: 8 })],
       [1.7, p(flip(chin), under, { handR: 16, handL: -30, chest: 2, head: 4 })],
-      [2.3, p(flip(reach(0.24, -0.01)), under, { handR: 10, handL: -30, chest: 1.8, head: 3 })],
+      [2.3, p(flip(reach(0.17, -0.03)), under, { handR: 10, handL: -30, chest: 1.8, head: 3 })],
     ]),
     loop('head', 'ty', d, (q) => 0.014 + 0.004 * sin(TAU * q)),
     ...posed(d, true, [[0, { earL: 0, earR: 0 }], [1.2, { earL: -10, earR: 3 }], [1.5, { earL: 4, earR: 0 }], [2.4, { earL: 0, earR: 12 }], [2.6, { earL: 0, earR: -3 }]]),
@@ -117,7 +117,7 @@ function point(): RigAnimation {
   ]);
   tracks.push(...hipDrop(d, false, [[0, 0], [0.24, 0.02], [0.44, 0.035], [1.08, 0.03], [1.36, 0]]));
   tracks.push(...posed(d, false, [[0, REST], [0.44, p(earsUp, { tail: 16 }), 'out'], [1.08, p(earsUp, { tail: 14 })], [1.36, REST]]));
-  return make('point', '指さす', VIEWS, d, false, tracks, [], ACT);
+  return make('point', '指さす', VIEWS, d, false, tracks, farArmFront(), ACT);
 }
 
 function shrug(): RigAnimation {
@@ -149,15 +149,15 @@ function bow(): RigAnimation {
 
 function armsCrossed(): RigAnimation {
   const d = 3;
-  const l = reach(0.56, 0.38); const r = reach(0.5, 0.47);
+  const l = reach(0.45, 0.4); const r = reach(0.4, 0.48);
   const tracks = [
     ...posed(d, true, [
-      [0, p(l, flip(r), { handL: -34, handR: 30, chest: { rot: 0, sy: 1 }, head: 2 })],
-      [1.0, p(l, flip(r), { handL: -32, handR: 32, chest: { rot: 0.4, sy: 1.012 }, head: -2 })],
-      [1.8, p(l, flip(r), { handL: -34, handR: 24, chest: { rot: 0, sy: 1 }, head: -3 })],
-      [2.0, p(l, flip(r), { handL: -34, handR: 34, chest: { rot: 0, sy: 1 }, head: -3 })],
-      [2.2, p(l, flip(r), { handL: -34, handR: 24, chest: { rot: 0, sy: 1 }, head: -2 })],
-      [2.4, p(l, flip(r), { handL: -34, handR: 32, chest: { rot: 0, sy: 1 }, head: 1 })],
+      [0, p(l, flip(r), { handL: -6, handR: 4, chest: { rot: 0, sy: 1 }, head: 2 })],
+      [1.0, p(l, flip(r), { handL: -4, handR: 6, chest: { rot: 0.4, sy: 1.012 }, head: -2 })],
+      [1.8, p(l, flip(r), { handL: -6, handR: 0, chest: { rot: 0, sy: 1 }, head: -3 })],
+      [2.0, p(l, flip(r), { handL: -6, handR: 8, chest: { rot: 0, sy: 1 }, head: -3 })],
+      [2.2, p(l, flip(r), { handL: -6, handR: 0, chest: { rot: 0, sy: 1 }, head: -2 })],
+      [2.4, p(l, flip(r), { handL: -6, handR: 6, chest: { rot: 0, sy: 1 }, head: 1 })],
     ]),
     ...hipDrop(d, true, [[0, 0.006], [1.5, 0.014]], [[0, 0.012], [1.5, 0.018]]),
     ...posed(d, true, [[0, sym({ earL: -6 })], [1.5, sym({ earL: -10 })]]),
@@ -170,14 +170,17 @@ function armsCrossed(): RigAnimation {
 
 function clap(): RigAnimation {
   const d = 0.8;
-  const shut = reach(0.27, 0.24); const open = reach(0.02, 0.28);
+  // 閉じた形から、ひじを軸に前腕を開く（肩は少しだけ）
+  const shut = reach(0.2, 0.2);
+  const swing = (dg: number): PoseSpec => ({ armUpperL: { rot: shut.armUpperL.rot + 0.12 * dg, sy: shut.armUpperL.sy }, armLowerL: { rot: shut.armLowerL.rot - dg, sy: shut.armLowerL.sy } });
+  const open = swing(42); const half = swing(18);
   const tracks = [
     ...posed(d, true, [
-      [0, p(sym(shut), sym({ handL: -6 }), { chest: 0, head: 1 })],
-      [0.1, p(sym(reach(0.18, 0.26)), sym({ handL: 4 }))],
+      [0, p(sym(shut), sym({ handL: -12 }), { chest: 0, head: 1 })],
+      [0.1, p(sym(half), sym({ handL: 4 }))],
       [0.22, p(sym(open), sym({ handL: 14 }), { chest: -0.6, head: -2 }), 'in'],
-      [0.4, p(sym(shut), sym({ handL: -6 }), { chest: 0, head: -1 }), 'out'],
-      [0.5, p(sym(reach(0.18, 0.26)), sym({ handL: 4 }))],
+      [0.4, p(sym(shut), sym({ handL: -12 }), { chest: 0, head: -1 }), 'out'],
+      [0.5, p(sym(half), sym({ handL: 4 }))],
       [0.62, p(sym(open), sym({ handL: 14 }), { chest: 0.6, head: 2 }), 'in'],
     ]),
     ...hipDrop(d, true, [[0, 0.016], [0.2, 0], [0.4, 0.016], [0.6, 0]]),
@@ -210,12 +213,12 @@ function beckon(): RigAnimation {
   const base = reach(-0.3, 0.02, 'in');
   const tracks = [
     ...posed(d, true, [
-      [0, p(flip(base), { handR: -20, head: -5, chest: -2 })],
-      [0.18, p(flip(reach(-0.2, 0.06, 'in')), { handR: 62 }), 'out'],
-      [0.36, p(flip(base), { handR: -20 })],
-      [0.54, p(flip(reach(-0.2, 0.06, 'in')), { handR: 62 }), 'out'],
-      [0.72, p(flip(base), { handR: -20, head: -7, chest: -2.5 })],
-      [1.1, p(flip(reach(-0.31, 0.01, 'in')), { handR: -14 })],
+      [0, p(flip(base), { handR: 14, head: -5, chest: -2 })],
+      [0.18, p(flip(reach(-0.2, 0.06, 'in')), { handR: -70 }), 'out'],
+      [0.36, p(flip(base), { handR: 14 })],
+      [0.54, p(flip(reach(-0.2, 0.06, 'in')), { handR: -70 }), 'out'],
+      [0.72, p(flip(base), { handR: 14, head: -7, chest: -2.5 })],
+      [1.1, p(flip(reach(-0.31, 0.01, 'in')), { handR: 10 })],
     ]),
     loop('armUpperL', 'rot', d, (q) => 4 + sin(TAU * q)),
     ...posed(d, true, [[0, sym({ earL: 6 })], [0.7, sym({ earL: 10 })]]), ...wag(d, 8, 2, 12),
@@ -377,11 +380,14 @@ function earTwitch(): RigAnimation {
 function howl(): RigAnimation {
   const d = 2.2;
   const cup = reach(0.17, -0.3, 'out', 0.45);
+  // 途中でひじを外へ張る（前腕が胸の前で交わらないように）
+  const lift: PoseSpec = { armUpperL: { rot: 44, sy: 0.8 }, armLowerL: { rot: -160, sy: 0.6 } };
   const hi: PoseSpec = { head: { rot: -14, ty: -0.03 }, chest: { rot: -5, sy: 1.05 } };
   const tracks = posed(d, false, [
     [0, REST], [0.35, p(sym(reach(0.05, 0.5)), sym({ handL: 0 }), { head: { rot: 8, ty: 0.05 }, chest: { rot: 3, sy: 0.96 } })],
+    [0.56, p(sym(lift), sym({ handL: -6 }), { head: { rot: 0, ty: 0.02 }, chest: { rot: 0, sy: 1 } }), 'linear'],
     [0.75, p(sym(cup), sym({ handL: -12 }), hi), 'out'], [1.0, p(sym(cup), sym({ handL: -10 }), { ...hi, head: { rot: -17, ty: -0.036 } })],
-    [1.45, p(sym(cup), sym({ handL: -12 }), hi)], [1.85, REST],
+    [1.45, p(sym(cup), sym({ handL: -12 }), hi)], [1.64, p(sym(lift), sym({ handL: -4 }), { head: { rot: -6, ty: -0.012 }, chest: { rot: -2, sy: 1.02 } }), 'linear'], [1.85, REST],
   ]);
   tracks.push(...posed(d, false, [[0, REST], [0.75, p(sym({ earL: -30 }), { tail: 26 }), 'out'], [1.45, p(sym({ earL: -26 }), { tail: 22 })], [1.85, REST]]));
   tracks.push(jawOpen('front', [{ t: 0, v: 0 }, { t: 0.6, v: 0 }, { t: 0.75, v: 0.055 }, { t: 1.45, v: 0.05 }, { t: 1.62, v: 0 }]));

@@ -102,9 +102,9 @@ function point(): RigAnimation {
 
 function think(): RigAnimation {
   const d = 3;
-  const b: Man = { hand: [0.44, -0.18], wrist: -24, handFar: [0.34, 0.52], wristFar: -10, chest: 3, neck: 4, head: 5 };
+  const b: Man = { hand: [0.4, 0.0], wrist: -16, handFar: [0.34, 0.52], wristFar: -10, chest: 3, neck: 4, head: 5 };
   return def('think', '考える', d, true, seq(d, true, [
-    [0, at(b, { ear: 0, tail: [2, 0, 0] })], [0.8, at(b, { head: 8, neck: 5, ear: -5, tail: [8, 4, 2] })], [1.5, at(b, { head: 2, neck: 2, ear: 6, tail: [2, 2, 4], hand: [0.45, -0.16] })], [2.3, at(b, { head: 6, ear: -2, tail: [-3, 0, 2] })],
+    [0, at(b, { ear: 0, tail: [2, 0, 0] })], [0.8, at(b, { head: 8, neck: 5, ear: -5, tail: [8, 4, 2] })], [1.5, at(b, { head: 2, neck: 2, ear: 6, tail: [2, 2, 4], hand: [0.41, 0.02] })], [2.3, at(b, { head: 6, ear: -2, tail: [-3, 0, 2] })],
   ]), [...front('handR'), ...eyes([[0, null], [0.5, 'closed'], [1.2, null]])], ACT);
 }
 
@@ -126,19 +126,19 @@ function look(): RigAnimation {
   const d = 3;
   return def('look', '見回す', d, true, seq(d, true, [
     [0, { neck: 0, head: 0 }], [0.45, { neck: -10, head: -9, chest: -3, ear: 8, tail: [8, 4, 0] }, 'out'], [1.15, { neck: -10, head: -8, chest: -3, ear: 9, tail: [10, 4, 2] }],
-    [1.6, { neck: 9, head: 9, chest: 5, x: 0.03, ear: -4, tail: [2, 0, 2], hand: [0.5, -0.56], wrist: -70 }, 'out'], [2.4, { neck: 9, head: 7, chest: 5, x: 0.03, ear: -2, tail: [0, 2, 2], hand: [0.5, -0.56], wrist: -70 }], [2.8, { neck: 0, head: 0 }],
+    [1.6, { neck: 9, head: 9, chest: 5, x: 0.03, ear: -4, tail: [2, 0, 2], hand: [0.56, -0.66], wrist: -70 }, 'out'], [2.4, { neck: 9, head: 7, chest: 5, x: 0.03, ear: -2, tail: [0, 2, 2], hand: [0.56, -0.66], wrist: -70 }], [2.8, { neck: 0, head: 0 }],
   ]), [...front('handR'), ...eyes([[0, null], [1.34, 'closed'], [1.46, null]])], ACT);
 }
 
 function pickUp(): RigAnimation {
   const d = 1.8;
-  const low: Man = { x: -0.1, y: 0.62, rot: 14, chest: 30, neck: -8, head: 4, hand: [0.42, 0.9], handFar: [0.2, 0.62], leg: { x: 0.08 }, legFar: { x: -0.16, pitch: 30, up: 0.03 }, ear: -8, tail: [18, 6, 0] };
+  const low: Man = { x: -0.16, y: 0.74, rot: 18, chest: 44, neck: -14, head: -4, hand: [0.24, 1.08], handFar: [0.3, 0.6], leg: { x: 0.08 }, legFar: { x: -0.16, pitch: 30, up: 0.03 }, ear: -8, tail: [18, 6, 0] };
   const hold: Man = { hand: [0.6, 0.36], wrist: -24, head: 8, neck: 4, chest: 1, ear: 6, tail: [10, 4, 2] };
-  return def('pick-up', '拾う', d, false, seq(d, false, [[0, {}], [0.45, low, 'out'], [0.68, at(low, { hand: [0.44, 0.94] })], [1.08, hold, 'out'], [1.4, at(hold, { head: 6 })], [1.7, {}]]), [], ACT);
+  return def('pick-up', '拾う', d, false, seq(d, false, [[0, {}], [0.45, low, 'out'], [0.68, at(low, { hand: [0.27, 1.07] })], [1.08, hold, 'out'], [1.4, at(hold, { head: 6 })], [1.7, {}]]), [], ACT);
 }
 
 export const SEAT: Man = {
-  x: -0.12, y: 0.6, rot: -3, chest: 6, neck: 0, head: -2, hand: [0.5, 0.62], handFar: [0.52, 0.6], wrist: -16, wristFar: -16,
+  x: -0.12, y: 0.6, rot: -3, chest: 6, neck: 0, head: -2, hand: [0.36, 0.86], handFar: [0.4, 0.86], wrist: -20, wristFar: -20,
   leg: { x: 0.46 }, legFar: { x: 0.56 }, tail: [24, 4, 4],
 };
 function sit(): RigAnimation {
@@ -198,7 +198,7 @@ function sad(): RigAnimation {
 function cry(): RigAnimation {
   const d = 1.4;
   return def('cry', '泣く', d, true, cycle(d, 48, (p) => ({
-    y: 0.05 + 0.006 * sin(TAU * 8 * p), chest: 16 + 1.8 * sin(TAU * 8 * p), neck: 8, head: 14 + 1.5 * sin(TAU * 8 * p + 1), hand: [0.36, -0.42], handFar: [0.4, -0.44], wrist: -30, wristFar: -30, tail: [-30, -12, -10], ear: -34 + 2 * sin(TAU * 4 * p),
+    y: 0.05 + 0.006 * sin(TAU * 8 * p), chest: 16 + 1.8 * sin(TAU * 8 * p), neck: 8, head: 14 + 1.5 * sin(TAU * 8 * p + 1), hand: [0.62, -0.16], handFar: [0.66, -0.18], wrist: -50, wristFar: -50, tail: [-30, -12, -10], ear: -34 + 2 * sin(TAU * 4 * p),
   })), [...shut(), ...front('armLowerR', 'handR', 'handL')], EMO);
 }
 
@@ -303,7 +303,7 @@ function victory(): RigAnimation {
 function knockback(): RigAnimation {
   const d = 1.3;
   const fly: Man = { rot: -46, chest: 14, neck: 12, head: 14, jaw: 12, hand: [0.8, 0.02], handFar: [0.86, -0.1], leg: { x: 0.62, up: 0.66, keep: 0, pitch: 10 }, legFar: { x: 0.78, up: 0.6, keep: 0, pitch: 10 }, ear: -30, tail: [36, 10, 10] };
-  const flat: Man = { rot: -84, y: 0.98, chest: -5, neck: -4, head: -10, hand: [0.8, 0.02], handFar: [-0.86, 0.02], leg: { x: 1.1, up: 0.06, keep: 0 }, legFar: { x: 0.94, up: 0.05, keep: 0 }, ear: -22, tail: [-76, -8, -12] };
+  const flat: Man = { rot: -84, y: 0.98, chest: -5, neck: -4, head: -10, hand: [0.8, 0.02], handFar: [-0.86, 0.02], leg: { x: 1.1, up: 0.06, keep: 0 }, legFar: { x: 0.94, up: 0.05, keep: 0 }, ear: -22, tail: [80, 6, 4] };
   return def('knockback', '吹き飛ぶ', d, false, [
     ...seq(d, false, [[0, {}], [0.08, { x: -0.1, chest: -14, neck: -12, head: -16, hand: [0.4, 0.5], handFar: [0.5, 0.5] }, 'out'], [0.3, fly], [0.62, at(flat, { y: 0.95 }), 'in'], [0.74, at(flat, { chest: 6, head: 6, leg: { x: 1.02, up: 0.2, keep: 0 }, legFar: { x: 0.9, up: 0.16, keep: 0 } }), 'out'], [0.92, flat, 'in']]),
     ...root(d, false, [[0, {}], [0.08, { root: { tx: 0, ty: 0 } }], [0.32, { root: { tx: -0.3, ty: -0.42 } }, 'out'], [0.62, { root: { tx: -0.52, ty: 0 } }, 'in'], [0.92, { root: { tx: -0.6, ty: 0 } }, 'out']]),
@@ -312,7 +312,7 @@ function knockback(): RigAnimation {
 
 function getUp(): RigAnimation {
   const d = 1.8;
-  const flat: Man = { rot: -84, y: 0.98, chest: -5, neck: -4, head: -10, hand: [0.8, 0.02], handFar: [-0.86, 0.02], leg: { x: 1.1, up: 0.06, keep: 0 }, legFar: { x: 0.94, up: 0.05, keep: 0 }, ear: -22, tail: [-76, -8, -12] };
+  const flat: Man = { rot: -84, y: 0.98, chest: -5, neck: -4, head: -10, hand: [0.8, 0.02], handFar: [-0.86, 0.02], leg: { x: 1.1, up: 0.06, keep: 0 }, legFar: { x: 0.94, up: 0.05, keep: 0 }, ear: -22, tail: [80, 6, 4] };
   const sitU: Man = { rot: -26, y: 1.08, x: -0.1, chest: 18, neck: 6, head: 8, hand: [-0.36, 0.86], handFar: [0.4, 0.7], leg: { x: 0.5 }, legFar: { x: 0.9, up: 0.04, keep: 0 }, ear: -10, tail: [36, 8, 6] };
   const kneel: Man = { rot: 8, y: 0.66, x: 0.1, chest: 22, neck: 0, head: -4, hand: [0.5, 0.62], handFar: [0.3, 0.9], leg: { x: 0.36 }, legFar: { x: -0.36, up: 0.02, pitch: 46 }, ear: -8, tail: [10, 4, 2] };
   return def('get-up', '起き上がる', d, false, seq(d, false, [[0, flat], [0.2, flat], [0.7, sitU, 'out'], [0.85, sitU], [1.25, kneel], [1.7, {}]]), eyes([[0, 'closed'], [0.4, null]]), BAT);

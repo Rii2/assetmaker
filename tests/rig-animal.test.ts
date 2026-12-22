@@ -5,7 +5,8 @@ import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
 import { bakeFrames } from '../src/rig/auto.ts';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
-import { buildCharacter, matchSlotName } from '../src/rig/assign.ts';
+import { addVariants, buildCharacter, matchSlotName } from '../src/rig/assign.ts';
+import { addCustomSlot, addVariant } from '../src/rig/character.ts';
 import { allSlots, completeJoints, drawSlots, familyOf, isAnimal, motionFits, slotLabel, slotZ, usedBones } from '../src/rig/family.ts';
 import { templateBox } from '../src/rig/fit.ts';
 import { lipSyncMotion, mouthReadiness } from '../src/rig/lipsync.ts';
@@ -21,6 +22,7 @@ import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { applyGround, lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
 import { splitLimbs } from '../src/rig/split.ts';
+import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { targetGroups } from '../src/rig/ui-bones-model.ts';
 import { HUMANOID_BONES, HUMANOID_SLOTS } from '../src/rig/types.ts';
@@ -165,6 +167,22 @@ const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.h
   const c = read(t, src);
   const wrong = order.filter((id, i) => !c.slots[id]?.variants.some((a) => a.image === src[i].image));
   check('四足: 「脚」「すね」「足先」だけの名前でも、前後と手前・奥を位置と重なりで分ける', wrong.length === 0, wrong.join());
+  // 前へ大きく突き出した持ち物があっても、前後の境は動かない
+  const c2 = read(t, [layer('持ち物（手前）', 700, 100, 600, 40), ...src]);
+  const wrong2 = order.filter((id, i) => !c2.slots[id]?.variants.some((a) => a.image === src[i].image));
+  check('四足: 長い持ち物があっても、脚の前後を取り違えない', wrong2.length === 0, wrong2.join());
+  // 替え絵の PSD に前脚が 1 枚だけ
+  const leg = m.slots.armUpperR.variants[0];
+  const alt = { ...layer('脚', leg.x, leg.y), image: { ...leg.image, data: leg.image.data.slice() } };
+  const av = addVariants(m, t, { name: 'v', width: t.width, height: t.height, skipped: 0, layers: [alt] } as RigSource, '替え').character;
+  const at = Object.entries(av.slots).find(([, v]) => v.variants.some((a) => a.image === alt.image))?.[0] ?? '';
+  check('四足の替え絵: 前脚 1 枚だけの PSD でも、前脚に入る', /^armUpper/.test(at), at);
+  // 自分で足したパーツの名前・パーツの種類は、動物の名前の表より先
+  const h = byId('front-standard'); const hc = puppets.get(h.id)!;
+  const own = addCustomSlot(hc, 'マズル', 'head'); const pic = layer('マズル', 280, 130);
+  const oc = addVariants(own.character, h, { name: 'v', width: h.width, height: h.height, skipped: 0, layers: [pic] } as RigSource, '替え').character;
+  check('自分で足した「マズル」という名前のパーツには、そのパーツへ入る', !!oc.slots[own.slotId]?.variants.length && (oc.slots.muzzle?.variants.length ?? 0) === (hc.slots.muzzle?.variants.length ?? 0));
+  check('人の「口もと」（種類 = 口）は、マズルに取られない', matchSlotName('口もと', 'front')?.slot !== 'muzzle' && !read(h, [{ ...layer('口もと', 290, 150), kind: 'mouth' } as RigSourceLayer]).slots.muzzle?.variants.length);
 }
 
 // ---- 関節合わせ・分ける ----
@@ -241,6 +259,36 @@ const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.h
   check('入れ先: 四足にスカートや人の耳を出さない・人には全部（獣耳を付けられる）', !ids('quad-standard').includes('skirt') && !ids('quad-standard').includes('earL') && ids('front-standard').length === allSlots(null).length);
   check('入れ先: 呼び名が重ならない', BUILTIN_TEMPLATES.every((t) => new Set(labels(t.id)).size === labels(t.id).length));
   check('四足の骨の呼び名', familyOf('quadruped').bones.find((b) => b.id === 'armUpperL')!.name.includes('前脚') && usedBones(puppets.get('quad-standard')!).has('tailTip'));
+}
+
+// ---- 素体が消えたとき・関節の補い・左右写し・接地 ----
+{
+  const q = puppets.get('quad-standard')!; const b = puppets.get('beast-front')!;
+  const pick = (c: RigCharacter): RigTemplate => { const s = createRigStore({ templates: BUILTIN_TEMPLATES }); s.commit({ ...c, templateId: 'gone' }, '試験'); return s.template; };
+  check('素体が消えた四足・獣人・人は、同じ骨格と体つきの素体で代わりをする', pick(q).family === 'quadruped' && isAnimal(pick(b)) && pick(b).family === 'humanoid' && pick(b).view === 'front' && !isAnimal(pick(puppets.get('front-standard')!)), [pick(q).id, pick(b).id].join());
+
+  const some = Object.fromEntries(['hip', 'chest', 'neck', 'head', 'tail', 'eyeL', 'eyeR'].map((k) => [k, byId('front-sd').joints[k]])) as Record<string, Vec2>;
+  const done = completeJoints({ ...some, tail: { x: some.tail.x, y: byId('front-sd').height - 2 } });
+  const ks = Object.keys(done);
+  check('関節の補い: 元の関節の範囲を出ない・骨の並びになる', Object.values(done).every((p) => p.y <= byId('front-sd').height - 2) && ks.join() === HUMANOID_BONES.map((x) => x.id).filter((k) => ks.includes(k)).join());
+
+  const p = sampleAnimation(anim('quarter-run'), 0.1); const mm = mirrorPose(p, 'quarter');
+  check('斜めの左右写し: 脚は手前と奥を入れ替えるだけで、ひざが逆へ曲がらない・2 回で元へ戻る', mm.bones.legLowerL.rot === p.bones.legLowerR.rot && mm.bones.legLowerR.rot === p.bones.legLowerL.rot && mm.bones.armUpperL.rot === -p.bones.armUpperR.rot && JSON.stringify(mirrorPose(mm, 'quarter').bones.legUpperL) === JSON.stringify(p.bones.legUpperL));
+
+  const lip = lipSyncMotion('front', { name: 'a', duration: 1, mouth: [{ t: 0.2, tag: 'open' }] }).tracks.find((x) => x.bone === 'jaw')!;
+  const jawAt = (time: number): number => Math.abs(sampleAnimation({ ...anim('talk'), duration: 1, loop: false, tracks: [lip], slotTracks: [] }, time).bones.jaw.ty);
+  check('口パク: 声の終わりまで開いていて、最後に閉じる', jawAt(0.6) > 0.01 && Math.abs(jawAt(0.6) - jawAt(0.9)) < 1e-9 && jawAt(1) < 1e-9, [0.6, 0.9, 1].map(jawAt).join());
+
+  // しっぽの先に付けた飾り・足より下まで垂れるたてがみは、体を持ち上げない
+  const t = byId('quad-standard'); const floor = lowestPoint(solve(q, t, null).items.filter((it) => !/^tail/.test(it.slot)))!;
+  const sq = (h: number): RGBAImage => ({ width: 12, height: h, data: new Uint8ClampedArray(12 * h * 4).fill(255) });
+  const bell = addCustomSlot(q, '鈴', 'tailTip'); const withBell = addVariant(bell.character, bell.slotId, '基本', sq(40), t.joints.tailTip.x, t.joints.tailTip.y);
+  const mane = addCustomSlot(q, '長いたてがみ', 'neck'); const withMane = addVariant(mane.character, mane.slotId, '基本', sq(Math.round(floor - t.joints.neck.y) + 60), t.joints.neck.x, t.joints.neck.y);
+  const pose = sampleAnimation(anim('quad-idle'), 0.7); const lie = sampleAnimation(anim('quad-lie'), 0.7);
+  const same = (c: RigCharacter, f: typeof pose): boolean => JSON.stringify(applyGround(c, t, f)) === JSON.stringify(applyGround(q, t, f));
+  check('接地: しっぽに付けた飾りは数えない', same(withBell, lie));
+  const nk = applyGround(withMane, t, pose).bones.neck.rot - pose.bones.neck.rot;
+  check('接地: 立っているときから足より下へ垂れる物があっても、首を起こしすぎない', Math.abs(nk) < 15, nk.toFixed(1));
 }
 
 // ---- 確認用の絵 ----
