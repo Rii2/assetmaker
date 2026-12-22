@@ -160,6 +160,8 @@ export interface PaletteHost {
   refresh(): void;
   /** 偽を返す間は Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z を受けない（08 パーツ・09 一括は自分の履歴を持つ）。省くと常に受ける。 */
   historyKeys?(): boolean;
+  /** 偽を返す間は戻す・やり直すを受けない（ボタンも。レイヤーの加工中に戻すと、worker の状態と履歴がずれる）。省くと常に受ける。 */
+  canStep?(): boolean;
 }
 
 export interface PaletteUI {
@@ -290,8 +292,12 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     E = cloneEdits(entry.palette);
     changed(traceSig(E) !== before, false);
   }
-  const undo = () => goto(hi - 1);
-  const redo = () => goto(hi + 1);
+  const step = (d: 1 | -1) => {
+    if (host.canStep && !host.canStep()) { host.toast('レイヤーの加工が終わるまで戻せません'); return; }
+    goto(hi + d);
+  };
+  const undo = () => step(-1);
+  const redo = () => step(1);
 
   // ---- 編集 ---------------------------------------------------------------------------------
   /** E を更新した後の共通処理。 */

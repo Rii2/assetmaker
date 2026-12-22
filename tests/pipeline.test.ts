@@ -55,6 +55,28 @@ function shapeArea(path: Float32Array): number {
   return area / 2;
 }
 
+/** Is (px, py) painted by this path (non-zero winding, flattened curves)? */
+function insideNonZero(path: Float32Array, px: number, py: number): boolean {
+  let wind = 0, cx = 0, cy = 0, sx = 0, sy = 0;
+  const seg = (x: number, y: number) => {
+    if ((cy <= py) !== (y <= py) && cx + ((py - cy) / (y - cy)) * (x - cx) > px) wind += y > cy ? 1 : -1;
+    cx = x; cy = y;
+  };
+  walkPath(path, {
+    M(x, y) { cx = sx = x; cy = sy = y; },
+    L: seg,
+    C(x1, y1, x2, y2, x, y) {
+      const x0 = cx, y0 = cy;
+      for (let i = 1; i <= 32; i++) {
+        const t = i / 32, m = 1 - t;
+        seg(m * m * m * x0 + 3 * m * m * t * x1 + 3 * m * t * t * x2 + t * t * t * x, m * m * m * y0 + 3 * m * m * t * y1 + 3 * m * t * t * y2 + t * t * t * y);
+      }
+    },
+    Z() { seg(sx, sy); },
+  });
+  return wind !== 0;
+}
+
 const areaByColor = (v: VectorImage) => {
   const m = new Map<string, number>();
   for (const s of v.shapes) {
@@ -124,6 +146,25 @@ for (const layering of ['cutouts', 'stacked'] as const) {
   const a = vector.shapes.reduce((s, sh) => s + shapeArea(sh.path), 0);
   const e = Math.PI * (40 ** 2 - 20 ** 2);
   check('transparent ring keeps its hole', Math.abs(a - e) / e < 0.015, `${a.toFixed(1)} vs ${e.toFixed(1)}`);
+
+  // An outlined gap: body disc → dark ring → transparent centre. The body must not show through the gap.
+  const rr = (x: number, y: number) => Math.hypot(x - 60, y - 60);
+  const SKIN: [number, number, number] = [250, 210, 180];
+  const gap = render(120, 120, null, [
+    { color: SKIN, inside: (x, y) => rr(x, y) < 50 && rr(x, y) > 18 },
+    { color: BLACK, inside: (x, y) => rr(x, y) < 24 && rr(x, y) > 18 },
+  ]);
+  for (const layering of ['stacked', 'cutouts'] as const) {
+    const vg = vectorize(gap, 120, 120, { ...DEFAULT_OPTIONS, layering }).vector;
+    writeFileSync(`${out}/outlined-gap-${layering}.svg`, toSVG(vg, { gapFiller: false }));
+    const body = vg.shapes.find((x) => x.r > 200)!;
+    const covers = vg.shapes.filter((x) => insideNonZero(x.path, 60, 60)).length;
+    check(`[${layering}] an outlined transparent gap stays open`, covers === 0 && insideNonZero(body.path, 60, 95), `${covers} shapes cover the gap`);
+  }
+  // Nothing transparent inside: the stacked body still has no hole (the ring just sits on top).
+  const filled = render(120, 120, null, [{ color: SKIN, inside: (x, y) => rr(x, y) < 50 }, { color: BLACK, inside: (x, y) => rr(x, y) < 24 && rr(x, y) > 18 }]);
+  const vf = vectorize(filled, 120, 120, { ...DEFAULT_OPTIONS, layering: 'stacked' }).vector;
+  check('[stacked] a hole that shows nothing is still dropped', insideNonZero(vf.shapes[0].path, 60, 39), `${vf.shapes.length} shapes`);
 
   const img2 = render(120, 120, WHITE, [{ color: RED, inside: (x, y) => Math.abs(x - 60) + Math.abs(y - 60) < 40 }]);
   const v2 = vectorize(img2, 120, 120, { ...DEFAULT_OPTIONS, removeBackground: true }).vector;
@@ -309,6 +350,10 @@ for (const layering of ['cutouts', 'stacked'] as const) {
   const eps = toEPS(vector, { gapFiller: false });
   check('EPS bounding box', eps.includes(`%%BoundingBox: 0 0 ${W} ${H}`) && eps.trim().endsWith('%%EOF'));
   writeFileSync(`${out}/logo.eps`, eps);
+  // Every 8-bit level must survive: a brand colour opened in Illustrator has to read back as the same hex.
+  const greys: VectorImage = { ...vector, shapes: Array.from({ length: 256 }, (_, v) => ({ r: v, g: 255 - v, b: v, path: vector.shapes[0].path })) };
+  const back = [...toEPS(greys, { gapFiller: false }).matchAll(/^newpath ([\d.]+) ([\d.]+) ([\d.]+) rgb$/gm)].map((m) => m.slice(1).map((c) => Math.round(Number(c) * 255)));
+  check('EPS colours round-trip exactly (0..255)', back.length === 256 && back.every(([r, g, b], v) => r === v && g === 255 - v && b === v), `${back.filter(([r], v) => r !== v).length} levels off`);
   const dxf = toDXF(vector);
   check('DXF structure', dxf.includes('POLYLINE') && dxf.trim().endsWith('EOF'));
   writeFileSync(`${out}/logo.dxf`, dxf);
