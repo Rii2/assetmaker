@@ -17,7 +17,7 @@ export interface FlatOptions {
 export const FLAT_DEFAULT: FlatOptions = { gap: 'auto', small: 'auto', ink: 0.3 };
 export const GAP_MAX = 80;
 export const SMALL_MAX = 60;
-export const autoGap = (w: number, h: number): number => Math.min(GAP_MAX, Math.max(4, Math.round(Math.max(w, h) * 0.006)));
+export const autoGap = (w: number, h: number): number => Math.min(GAP_MAX, Math.max(6, Math.round(Math.max(w, h) * 0.009)));
 export const autoSmall = (w: number, h: number): number => Math.min(SMALL_MAX, Math.max(3, Math.round(Math.max(w, h) * 0.004)));
 
 /** 「区切る」の 1 筆。points は元の絵の画素の x0,y0,x1,y1,…。 */

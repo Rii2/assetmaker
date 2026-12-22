@@ -150,6 +150,7 @@ function mergeSmall(lab: Int32Array, w: number, h: number, s: Sets, side: number
     const list = roots.filter((k) => parent[k] === k && size[k] >= 0 && size[k] < min).sort((a, b) => size[a] - size[b]);
     for (const k of list) {
       if (parent[k] !== k || size[k] >= min) continue; // 先にまとまって大きくなった
+      if (cur > side && left <= MAX_REGIONS) break; // 多すぎる分だけ減らす
       const sum = new Map<number, number>();
       for (const [b, len] of touch[k] ?? []) { const r = find(b); if (r !== k && size[r] >= 0) sum.set(r, (sum.get(r) ?? 0) + len); }
       let best = 0; let len = 0; for (const [r, l] of sum) if (l > len || (l === len && size[r] > size[best])) { best = r; len = l; }

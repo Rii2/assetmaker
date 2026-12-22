@@ -1147,6 +1147,19 @@ function openRelief(): void {
 shell.onChange(syncNormal); onWorkingImageChange(syncNormal); syncNormal();
 // ==== [P12] 立体感とノーマルマップ ここまで ====
 
+// ==== [P14] 線画の下塗り ====
+// 今の絵を src/flat/editor.ts の窓で開く（最初の画面・切り抜きの線画の「次にすること」・07 書き出し）。
+const flatBtn = $<HTMLButtonElement>('btn-flat');
+const syncFlat = (): void => { flatBtn.disabled = getWorkingImage() === null; };
+flatBtn.addEventListener('click', () => openFlat());
+function openFlat(): void {
+  const w = getWorkingImage();
+  if (!w) return;
+  void import('./flat/editor.ts').then((m) => m.openFlatEditor({ name: w.name.replace(/\.[^.]+$/, ''), image: w.image, toast: (msg, kind, ms) => toast(msg, kind, ms), save: (blob, name) => save(blob, name), openLayers: openPsdInLayers }), () => toast('下塗りの画面を読み込めませんでした', 'error'));
+}
+shell.onChange(syncFlat); onWorkingImageChange(syncFlat); syncFlat();
+// ==== [P14] 線画の下塗り ここまで ====
+
 let toastTimer = 0;
 let toastMs = 3200;
 function armToast(ms: number) {
@@ -2504,6 +2517,7 @@ const NEXT_RUN: Record<NextId, () => void> = {
   color: () => shell.set('color'),
   vector: () => shell.set('vector'),
   relief: () => openRelief(),
+  flat: () => openFlat(),
   parts: () => splitParts(),
   layers: () => partsPanel?.openLayers(),
   rig: () => moveCharacter(),
@@ -2563,6 +2577,9 @@ const home = createHome({
 });
 $('btn-hero-light').addEventListener('click', () => {
   if (source) openRelief(); else openPicker({ to: 'restore', then: () => openRelief() });
+});
+$('btn-hero-flat').addEventListener('click', () => {
+  if (source) openFlat(); else openPicker({ to: 'cutout', then: () => openFlat() });
 });
 $('btn-hero-scene-light').addEventListener('click', () => {
   shell.set('scene');
