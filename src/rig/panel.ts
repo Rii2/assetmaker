@@ -638,6 +638,9 @@ export function createRigPanel(host: RigHost): RigPanel {
   // ---- 段 ----
   const mounts: Record<Step, RigSectionMount> = { 1: mountSetup, 2: mountBones, 3: mountMotion, 4: mountExport };
   const sections: RigSection[] = [];
+  // 段はステージより先にできるので、時刻は後からつなぐ
+  let stageTime = (): number => 0;
+  const timeSubs = new Set<(t: number) => void>();
   for (const n of STEPS) {
     const ctx: RigSectionCtx = {
       ...actions,
@@ -654,12 +657,16 @@ export function createRigPanel(host: RigHost): RigPanel {
       prefs: ctxPrefs,
       setPrefs: ctxSetPrefs,
       lastNotes: () => [...notes],
+      time: () => stageTime(),
+      onTime: (cb) => { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     };
     sections.push(mounts[n](ctx));
   }
 
   // ---- ステージ ----
   const stage = createRigStage({ root: host.stage, store, animations, actions });
+  stageTime = () => stage.time();
+  stage.onTime((t) => { for (const cb of timeSubs) cb(t); });
   const timeline = mountTimeline({ root: stage.timelineHost, store, stage, animations, actions, save: (blob, name) => host.save(blob, name) });
 
   // スタジオの間だけ、自分の動き（animId）が要る。③ を離れたとき・動きが消えたとき（元に戻す・消す）は終わる。

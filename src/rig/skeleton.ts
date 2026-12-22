@@ -3,7 +3,7 @@
 import { deformItems, deformOn } from './deform/items.ts';
 import { meshBounds } from './deform/mesh.ts';
 import { faceItems } from './face/warp.ts';
-import { faceAt } from './face/params.ts';
+import { faceAt, LID_SHUT } from './face/params.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
@@ -66,9 +66,6 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
   return bones;
 }
 
-/** この値から先は「閉じた目」。 */
-const LID_SHUT = 0.85;
-
 export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): SolvedPose {
   const bones = solveBones(c, t, pose, opt);
   const items: DrawItem[] = [];
@@ -97,6 +94,11 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
   // 顔の向き・視線・まぶた・まゆ（描いたままの顔なら何もしない）
   if (pose) faceItems(c, t, pose, bones, items);
   return { bones, items };
+}
+
+/** 何も動かしていない姿。いつもの顔だけは掛ける（無ければ描いたまま）。 */
+export function solveStill(c: RigCharacter, t: RigTemplate): SolvedPose {
+  return c.face ? solve(c, t, { bones: {}, slots: {} }, { match: 0 }) : solve(c, t, null);
 }
 
 /** 不透明な画素（α > 0）の凸包の頂点（画素の四隅・画像の左上が原点）。絵ごとに 1 回だけ求めて覚える。 */

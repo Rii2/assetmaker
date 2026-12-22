@@ -192,7 +192,7 @@ export function eyeWarp(s: EyeShape, gazeX: number, gazeY: number, lid: number):
       const l = lookup(s.left, y) + inset; const r = lookup(s.right, y) - inset; const u = B + inset * 0.5; const d = F - inset;
       if (x > l && x < r && y > u && y < d) {
         // 瞳の幅と高さの中は同じだけ動かして形を保ち、外は縁取りへ向かって 0 に。上を見た瞳は、まつ毛の裏へ入る
-        const wx = Math.min(1, (x - l) / Math.max(ir.x0 - l, Math.abs(dx) * 1.6), (r - x) / Math.max(r - ir.x1, Math.abs(dx) * 1.6));
+        const wx = Math.min(1, (x - l) / Math.max(ir.x0 - l, Math.abs(dx) * 1.9), (r - x) / Math.max(r - ir.x1, Math.abs(dx) * 1.9));
         const wb = Math.min(1, (d - y) / Math.max(d - ir.y1, Math.abs(dy) * 1.8, H * 0.08));
         const wu = Math.min(1, (y - u) / (H * 0.07));
         const wt = dy > 0 ? ramp((y - u) / Math.max(1, (ir.y1 - B) * 0.45)) : wu;

@@ -12,6 +12,9 @@ export const FACE_REST: Readonly<FaceState> = { turnX: 0, turnY: 0, gazeX: 0, ga
 export const BROW_RISE = 0.1;
 export const BROW_TILT = 16;
 
+/** まぶたがこの値から先は「閉じた目」。閉じた目の絵があれば、それを出す。 */
+export const LID_SHUT = 0.85;
+
 const unit1 = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(-1, v)) : 0);
 /** 1/1000 に丸める（保存したときに長い数を残さない）。 */
 const tidy = (v: number): number => Math.round(unit1(v) * 1000) / 1000 || 0;

@@ -4,12 +4,14 @@
 import { allSlots, boneOrder, slotDef, unitOf, variantTag } from '../family.ts';
 import { opaqueBox } from './box.ts';
 import { eyeShape, eyeWarp } from './eye.ts';
-import { BROW_RISE, BROW_TILT, faceAt, isRestFace } from './params.ts';
+import { BROW_RISE, BROW_TILT, LID_SHUT, faceAt, isRestFace } from './params.ts';
 import type { FaceState } from './params.ts';
+import { sampleAnimation } from '../anim.ts';
+import { FACE_CONTROLS, REST_BONE } from '../types.ts';
 import { applyMat, invert, mul, rotate, translate } from '../math.ts';
 import { buildMesh, cellFor } from '../deform/mesh.ts';
 import type { RGBAImage } from '../../core/types.ts';
-import type { Attachment, DrawItem, FramePose, Mat, Rect, RestMesh, RigCharacter, RigTemplate, SlotDef, Vec2 } from '../types.ts';
+import type { Attachment, BoneTrack, DrawItem, FramePose, Key, Mat, Rect, RestMesh, RigAnimation, RigCharacter, RigTemplate, SlotDef, SlotTrack, Vec2, VariantTag } from '../types.ts';
 
 /** 向き 1 のときの角度（ラジアン）と、頭ごとずれる量（頭の幅・高さの半分の比）。 */
 const YAW = 0.36; const PITCH = 0.3; const SLIDE_X = 0.05; const SLIDE_Y = 0.03;
@@ -186,7 +188,7 @@ const PART_BONES: readonly string[] = ['eyeL', 'eyeR', 'browL', 'browR', 'mouth'
 export function rigidFace(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
   const f = faceAt(c, pose);
   if (isRestFace(f)) return pose;
-  const g = headShape(c, t); const u = unitOf(c.joints); const bones = { ...pose.bones };
+  const g = headShape(c, t); const u = unitOf(c.joints); const bones = { ...pose.bones }; const tags = { ...pose.slots };
   const turn = canTurn(c); const slots = allSlots(c);
   for (const id of PART_BONES) {
     const j = c.joints[id] ?? t.joints[id];
@@ -198,7 +200,9 @@ export function rigidFace(c: RigCharacter, t: RigTemplate, pose: FramePose): Fra
       const lid = id === 'eyeL' ? f.lidL : f.lidR; const a = shown(c, id);
       const w = a ? a.image.width : 0;
       b.tx += (f.gazeX * w * 0.05) / u; b.ty += (f.gazeY * w * 0.04) / u;
-      b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
+      const shut = lid >= LID_SHUT && c.slots[id]?.variants.some((v) => variantTag(v.name) === 'closed');
+      if (shut && !tags[id]?.tag) tags[id] = { ...tags[id], tag: 'closed' };
+      if (tags[id]?.tag !== 'closed') b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
     }
     if (id === 'browL' || id === 'browR') {
       b.ty -= ((id === 'browL' ? f.browL : f.browR) * BROW_RISE * g.ry) / u;
@@ -207,5 +211,36 @@ export function rigidFace(c: RigCharacter, t: RigTemplate, pose: FramePose): Fra
     bones[id] = b;
   }
   for (const id of ['faceTurn', 'gaze', 'lidL', 'lidR']) delete bones[id];
-  return { ...pose, bones };
+  return { ...pose, bones, slots: tags };
 }
+
+/** 網を持てない形式へ渡す動き。顔の動きがあれば、骨のキーへ焼き込む（1/15 秒ごと）。無ければ同じ物。 */
+export function rigidFaceMotion(c: RigCharacter, t: RigTemplate, a: RigAnimation): RigAnimation {
+  const ids: readonly string[] = FACE_CONTROLS.map((b) => b.id);
+  if (!c.face && !a.tracks.some((x) => ids.includes(x.bone))) return a;
+  const keep = new Set(PART_BONES);
+  const n = Math.max(1, Math.ceil(a.duration * 15));
+  const rows = Array.from({ length: n + 1 }, (_, i) => {
+    const at = (a.duration * i) / n;
+    // 繰り返す動きの最後は、最初と同じ
+    return { at, pose: rigidFace(c, t, sampleAnimation(a, a.loop && i === n ? 0 : at)) };
+  });
+  const tracks: BoneTrack[] = a.tracks.filter((x) => !ids.includes(x.bone) && !keep.has(x.bone));
+  for (const bone of PART_BONES) for (const prop of ['rot', 'tx', 'ty', 'sx', 'sy'] as const) {
+    const rest = REST_BONE[prop];
+    const keys = rows.map((r): Key => ({ t: r.at, v: Math.round((r.pose.bones[bone]?.[prop] ?? rest) * 1e5) / 1e5, ease: 'linear' }));
+    if (keys.some((k) => Math.abs(k.v - rest) > 1e-5)) tracks.push({ bone, prop, keys });
+  }
+  // まぶたで閉じた目は、閉じた絵の印にする
+  const slotTracks: SlotTrack[] = [...(a.slotTracks ?? [])];
+  for (const slot of ['eyeL', 'eyeR']) {
+    const plain = sampleTags(a, slot);
+    if (!rows.some((r) => r.pose.slots[slot]?.tag === 'closed' && plain(r.at) !== 'closed')) continue;
+    const tags: { t: number; tag: VariantTag | null }[] = [];
+    for (const r of rows) { const tag = r.pose.slots[slot]?.tag ?? null; if (!tags.length || tags[tags.length - 1].tag !== tag) tags.push({ t: r.at, tag }); }
+    const i = slotTracks.findIndex((s) => s.slot === slot);
+    if (i >= 0) slotTracks[i] = { ...slotTracks[i], tags }; else slotTracks.push({ slot, tags });
+  }
+  return { ...a, tracks, ...(slotTracks.length ? { slotTracks } : {}) };
+}
+const sampleTags = (a: RigAnimation, slot: string) => (t: number): VariantTag | null => sampleAnimation(a, t).slots[slot]?.tag ?? null;

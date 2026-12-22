@@ -94,7 +94,7 @@ check('見積もり: 桁区切り', measureText({ ...m1, frames: 12000 }).starts
 // ---- RigExportJob の組み立て ----
 const front = animationsFor('front');
 const side = animationsFor('side');
-check('向きの数: 正面 14 以上・横向き 8 以上・重ならない', front.length >= 14 && side.length >= 8 && !front.some((a) => side.includes(a)));
+check('向きの数: 正面 14 以上・横向き 8 以上・顔だけの動きのほかは重ならない', front.length >= 14 && side.length >= 8 && !front.some((a) => a.group !== 'face' && side.includes(a)));
 const skinIds = ['skin1', 'skin2'];
 {
   const j = buildJob(ui({ animIds: ['walk'] }), skinIds, AUTO_DEFAULT, front);

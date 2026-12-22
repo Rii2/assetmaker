@@ -14,12 +14,11 @@ const BREATH_PERIOD = 3.2;
 const BREATH_AMP = 0.012;
 const BREATH_RISE = 0.004; // 胸が上へ動く量（unit の比）
 const BLINK_TIME = 0.2;
-const BLINK_MIN_SY = 0.1;
 const SIM_STEP = 1 / 120;
 /** 親の動きがばねへ伝わる強さ（度 / (unit/秒²)・度 / (度/秒²)）。 */
 const DRIVE_LIN = 120;
 const DRIVE_ANG = 1.0;
-const EYES: readonly { slot: string; bone: string }[] = [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }];
+const EYES: readonly { slot: string; lid: string }[] = [{ slot: 'eyeL', lid: 'lidL' }, { slot: 'eyeR', lid: 'lidR' }];
 
 /** 種から作る乱数（mulberry32）。 */
 function nextRand(s: { rng: number }): number {
@@ -143,8 +142,9 @@ export function breathAndBlink(s: AutoState, c: RigCharacter, t: RigTemplate, ou
         if (hasClosed(c, e.slot)) {
           if (amt >= 0.5 && (sp.tag === undefined || sp.tag === null)) sp.tag = 'closed';
         } else {
-          const eb = boneOf(out, e.bone);
-          eb.sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
+          // 閉じた目の絵が無ければ、まぶたを下ろす（目の絵をつぶさない。docs/assetmaker/face-contract.md）
+          const lid = boneOf(out, e.lid);
+          lid.ty += (1 - lid.ty) * Math.min(1, m.blink) * amt;
         }
       }
     }

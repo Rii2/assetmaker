@@ -74,6 +74,9 @@ export interface RigSectionCtx extends RigActions {
   setPrefs(patch: Partial<RigImportPrefs>): void;
   /** 直前の取り込みの知らせ（buildCharacter の notes）。無ければ空。store の 'character' の後に読む。 */
   lastNotes(): string[];
+  /** ステージの今の時刻（秒）と、その知らせ（スタジオで今の時刻にキーを打つ欄が使う）。ステージができる前は 0。 */
+  time?(): number;
+  onTime?(cb: (t: number) => void): () => void;
 }
 export interface RigSection { dispose(): void }
 /** 段の入口の形。ui-setup.ts = mountSetup／ui-bones.ts = mountBones／ui-motion.ts = mountMotion／ui-export.ts = mountExport。 */
