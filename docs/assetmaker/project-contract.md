@@ -69,5 +69,6 @@
 ## 5. 試験
 
 - `tests/project-autosave.test.ts`: 段取り（書く時期・3 つの控え・保存や移動との重なり・空き不足）
+- `tests/project-drafts.test.ts`: 置き場（別のタブとの取り合い・手放した直後・空き不足）
 - `tests/project-file.test.ts`: 作品ファイルの行き来・壊れたファイル・worker・`.amchar` のバイト列が変わらないこと
 - `scripts/e2e-project.mjs`: 実際の画面で、閉じて開き直す・Ctrl+S・作品ファイル・空き不足

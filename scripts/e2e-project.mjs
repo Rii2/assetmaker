@@ -269,7 +269,7 @@ async function main() {
     await intoRig();
     await sample();
     await editRig('作品の子');
-    await rigX(`(d.store.addMotion({ version: 1, id: 'own-test', name: '自分の動き', family: 'humanoid', views: ['front'], duration: 1.5, loop: true, builtin: false, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 33.25 }] }] }, '足す'), 0)`);
+    await rigX(`(d.store.addMotion({ version: 1, id: 'user-00000001', name: '自分の動き', family: 'humanoid', views: ['front'], duration: 1.5, loop: true, builtin: false, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 33.25 }, { t: 1.5, v: 0 }] }] }, '足す'), 0)`);
     await intoScene();
     await clickText('.sg-empty button', 'サンプルで試す');
     await waitFor(`${S}.store.project.cuts.length === 3`, 15000, '動画のサンプル');
