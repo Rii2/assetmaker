@@ -705,6 +705,20 @@ async function main() {
     await shot('n-restore-ws');
   });
 
+  await step('v', '06 で目を切り替えてすぐ Ctrl+S: 切り替える前のベクターを保存しない', async () => {
+    await openFile(opt.psd);
+    await captureDownloads();
+    const save = async () => { await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 }); return downloaded(90000); };
+    const before = await save();
+    await toLayers();
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '背景'); r.querySelector('.ly-eye').click(); return true; })()`); // いちばん上の行は「空」で、絵が変わらない
+    await sleep(1500);
+    const right = await save();
+    await sleep(3000);
+    const after = await save();
+    check('保存した SVG は、目を切り替えた後の絵', /\.svg$/.test(before.name) && !right.buf.equals(before.buf) && right.buf.equals(after.buf), `${before.buf.length} → ${right.buf.length} / ${after.buf.length} バイト`);
+  });
+
   await step('o', '開いてすぐレイヤーへ → ベクター化が終わっても比較にならない', async () => {
     await openFile(opt.psd, 'vector', null);
     await toLayers();

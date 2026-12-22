@@ -254,3 +254,38 @@ def test_default_http_does_not_follow_redirect():
         assert "/b" not in hits
     finally:
         srv.shutdown()
+
+
+def test_mouth_tags_joined_opens_are_one():
+    """短い閉じをつないだ後の開きは 1 つとして長さを見る（声が続く所で口を閉じない）。"""
+    tags = voice.mouth_tags([(0, 0.1, True), (0.1, 0.12, False), (0.12, 0.145, True), (0.145, 0.165, False),
+                             (0.165, 0.265, True), (0.265, 0.4, False)])
+    assert tags == [{"t": 0.0, "tag": "open"}, {"t": 0.265, "tag": "closed"}]
+    # 音量が 1 窓ごとに揺れる声（1/60 秒の窓）
+    w = 1 / 60
+    flicker = [(i * w, (i + 1) * w, c == "o") for i, c in enumerate("ooooococococooo")]
+    assert voice.mouth_tags(flicker) == [{"t": 0.0, "tag": "open"}]
+
+
+def test_timeout_is_not_reported_as_not_running():
+    import urllib.error
+    for err in (TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+        def slow(method, url, body, headers, err=err):
+            raise err
+        with pytest.raises(ApiError) as e:
+            voice.list_speakers(cfg(), slow)
+        assert e.value.code == "timeout" and "起動していません" not in e.value.message
+
+
+def test_synthesis_waits_longer(monkeypatch):
+    import urllib.error
+    seen = {}
+
+    class Opener:
+        def open(self, req, timeout):
+            seen[req.full_url.rsplit("/", 1)[1].split("?")[0]] = timeout
+            raise urllib.error.HTTPError(req.full_url, 422, "", {}, io.BytesIO(b""))
+    monkeypatch.setattr(voice.urllib.request, "build_opener", lambda *_a: Opener())
+    for path in ("speakers", "synthesis?speaker=1"):
+        assert voice._default_http("GET", f"http://127.0.0.1:1/{path}", None, {})[0] == 422
+    assert seen == {"speakers": voice.TIMEOUT, "synthesis": voice.SYNTH_TIMEOUT}

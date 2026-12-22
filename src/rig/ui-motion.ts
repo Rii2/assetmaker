@@ -483,6 +483,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
         (d, t) => show('バリエーションを足しています', t > 0 ? d / t : undefined));
       stop = c2.cancel;
       const reply = await c2.promise;
+      if (store.character !== base) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
       store.commit(reply.character, 'バリエーションを足す');
       note = addedLine(reply.notes, totalVariants(reply.character) - before);
       psdNote.textContent = note;

@@ -491,3 +491,21 @@ def test_stale_parts_are_swept_at_startup_and_install(tmp_path):
         assert e.finish(e.install())["state"] == "done"                  # 取り込みの開始でも掃除
         assert not list(d.glob("*.part")) or [p.name for p in d.glob("*.part")] == ["other.part"]
         assert all(p.exists() for p in keep)
+
+
+def test_sweep_keeps_parts_of_another_live_server(tmp_path):
+    """別の AI サーバ（生きているプロセス）が取り込み中の .part は消さない。持ち主が居なければ消す。"""
+    import subprocess
+    import sys
+    e = Env(tmp_path)
+    e.dir.mkdir(parents=True)
+    p = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    part = e.dir / f"vision_encoder.onnx.{p.pid:08x}{'a' * 8}.part"
+    part.write_bytes(b"x")
+    try:
+        with e.client:
+            assert part.exists()
+    finally:
+        p.communicate()
+    with e.client:
+        assert not part.exists()

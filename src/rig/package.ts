@@ -73,6 +73,19 @@ function strRecord(v: unknown, what: string): Record<string, string> | undefined
   return out;
 }
 
+/** 可動域: 骨 → [下限, 上限]（度）。 */
+function limitRecord(v: unknown, what: string): Record<string, readonly [number, number]> {
+  const out: Record<string, readonly [number, number]> = {};
+  for (const [k, r] of Object.entries(obj(v, what))) {
+    if (k === '__proto__') continue;
+    const a = arr(r, `${what}.${k}`);
+    const lo = num(a[0], `${what}.${k}[0]`), hi = num(a[1], `${what}.${k}[1]`);
+    if (a.length !== 2 || lo > hi) throw bad(`${what}.${k} が [下限, 上限] ではありません`);
+    out[k] = [lo, hi];
+  }
+  return out;
+}
+
 // ---- テンプレート --------------------------------------------------------------------------
 
 /** 形を確かめて RigTemplate にする（足りなければ RigError('bad_file')・知らない版は 'unsupported'）。 */
@@ -98,6 +111,7 @@ export function templateFromUnknown(v: unknown): RigTemplate {
   if (o.z !== undefined) t.z = numRecord(o.z, 'テンプレートの z');
   const names = strRecord(o.slotNames, 'テンプレートの slotNames');
   if (names) t.slotNames = names;
+  if (o.limits !== undefined) t.limits = limitRecord(o.limits, 'テンプレートの limits');
   return t;
 }
 
@@ -117,8 +131,12 @@ function fnv(s: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** キャラクターの関節・重なり・大きさから素体テンプレートを作る。id は名前と中身から決まる（同じ物は同じ id）。 */
-export function templateFromCharacter(c: RigCharacter, name: string): RigTemplate {
+/**
+ * キャラクターの関節・重なり・大きさから素体テンプレートを作る。id は名前と中身から決まる（同じ物は同じ id）。
+ * base = 今使っている素体。重なり（横向きの奥の腕・手前の脚など）・スロットの名前・可動域は素体が持つので引き継ぐ（キャラクターの z が勝つ）。
+ */
+export function templateFromCharacter(c: RigCharacter, name: string, base?: RigTemplate): RigTemplate {
+  const from = base && base.view === c.view ? base : undefined;
   const nm = String(name ?? '').trim().slice(0, RIG_NAME_MAX).trim() || 'マイ素体';
   const joints: Record<string, Vec2> = {};
   for (const b of boneOrder()) {
@@ -136,8 +154,12 @@ export function templateFromCharacter(c: RigCharacter, name: string): RigTemplat
     joints,
     builtin: false,
   };
-  if (Object.keys(c.z).length) t.z = { ...c.z };
-  t.id = `user-${fnv(JSON.stringify([nm, c.view, c.width, c.height, joints, t.z ?? null]))}`;
+  const z = { ...from?.z, ...c.z };
+  if (Object.keys(z).length) t.z = z;
+  if (from?.slotNames) t.slotNames = { ...from.slotNames };
+  if (from?.limits) t.limits = { ...from.limits };
+  const extra = [t.slotNames, t.limits].filter(Boolean); // 無い時は前と同じ id になるように足さない
+  t.id = `user-${fnv(JSON.stringify([nm, c.view, c.width, c.height, joints, t.z ?? null, ...extra]))}`;
   return t;
 }
 
@@ -203,7 +225,13 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
   ]);
 }
 
-const MAX_LOOSE = 256;
+/**
+ * 未割り当ての枚数の上限。取り込みは 2,000 レイヤーまで（source.ts の PSD_MAX_LAYERS）受けるので、それより小さくしない
+ * （小さいと、保存できたのに二度と開けない包みになる）。項目数は unzip の 4,096 でも止まる。
+ */
+export const MAX_LOOSE = 4000;
+/** 位置（px）の上限。PSD はキャンバスの外に置いたレイヤーも持てる（座標は 30 万 px まで）ので、大きさの比では断らない。 */
+const MAX_POS = 500_000;
 const clampZ = (n: number): number => Math.min(1e6, Math.max(-1e6, n));
 
 /** PNG の先頭 24 バイトの幅・高さ（PNG でなければ null）。復号の前に大きさを見る。 */
@@ -280,7 +308,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     if (m) maxNum = Math.max(maxNum, Number(m[1]));
     const x = num(o.x, `${what}.x`);
     const y = num(o.y, `${what}.y`);
-    if (Math.abs(x) > width * 2 || Math.abs(y) > height * 2) throw bad(`${what} の位置がキャンバスから大きく外れています`);
+    if (Math.abs(x) > MAX_POS || Math.abs(y) > MAX_POS) throw bad(`${what} の位置がキャンバスから大きく外れています`);
     const name = cleanName(str(o.name, `${what}.name`));
     return { id, name: name || '基本', image: await load(o.file, what), x, y };
   };

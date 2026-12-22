@@ -191,6 +191,7 @@ export async function health(opts: ClientOptions = {}): Promise<AiHealth> {
   }
 }
 
+const errorCode = (e: JobStatus['error']): string | undefined => (e && typeof e === 'object' ? e.code : undefined);
 function errorText(e: unknown): string {
   if (typeof e === 'string' && e) return e;
   if (e && typeof e === 'object' && 'message' in e && (e as { message: unknown }).message) return String((e as { message: unknown }).message);
@@ -214,16 +215,32 @@ export async function restore(png: Blob, params: ServerParams, opts: RestoreOpti
   const form = new FormData();
   form.append('image', png, 'input.png');
   form.append('params', JSON.stringify(params));
-  const res = await call(`${base}/api/restore`, { method: 'POST', body: form }, signal);
-  const body = await readJson(res, signal);
-  if (!res.ok) throw errorFrom(res.status, body);
-  const jobId = (body as { job_id?: string } | null)?.job_id;
-  if (!jobId) throw new AiError('bad_server', 'AI サーバの応答が読めません');
+  // 後始末なので signal は付けない・失敗しても構わない。
+  const deleteJob = (id: string) => { fetch(`${base}/api/jobs/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(3000) }).catch(() => {}); };
+  // POST は中止の信号を渡さずに送る（応答の job_id が無いと DELETE を送れず、GPU の仕事が残るため。cutout/client.ts の matte と同じ）。
+  // 中止されたら呼び出し側にはすぐ canceled を返し、応答が来た時点で job を DELETE する。
+  const post = (async (): Promise<string> => {
+    const res = await call(`${base}/api/restore`, { method: 'POST', body: form }, undefined, opts.timeoutMs ?? 660_000);
+    const body = await readJson(res);
+    if (!res.ok) throw errorFrom(res.status, body);
+    const id = (body as { job_id?: string } | null)?.job_id;
+    if (!id) throw new AiError('bad_server', 'AI サーバの応答が読めません');
+    return id;
+  })();
+  post.catch(() => {});
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_res, rej) => { onAbort = () => rej(canceled()); signal?.addEventListener('abort', onAbort, { once: true }); });
+  let jobId: string;
+  try {
+    jobId = await Promise.race([post, aborted]);
+  } catch (e) {
+    if (signal?.aborted) post.then(deleteJob, () => {});
+    throw e;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
 
-  const cancel = () => {
-    // 後始末なので signal は付けない・失敗しても構わない。
-    fetch(`${base}/api/jobs/${jobId}`, { method: 'DELETE', signal: AbortSignal.timeout(3000) }).catch(() => {});
-  };
+  const cancel = () => deleteJob(jobId);
   /** 1 回の問い合わせ。一時的な失敗・結果の未準備（not_ready）は retry 回までやり直す。 */
   async function request<T>(fn: () => Promise<T>, retryable: (e: unknown) => boolean): Promise<T> {
     for (let n = 0; ; n++) {
@@ -251,7 +268,7 @@ export async function restore(png: Blob, params: ServerParams, opts: RestoreOpti
         last = key;
         onProgress?.(job);
       }
-      if (job.state === 'error') { serverDone = true; throw new AiError('job_failed', errorText(job.error)); }
+      if (job.state === 'error') { serverDone = true; throw new AiError(errorCode(job.error) === 'gpu_busy' ? 'gpu_busy' : 'job_failed', errorText(job.error)); } // 受け付けた後に GPU を取られた時も、受け付けの時と同じ案内（Real-CUGAN・一括の停止）へ回す
       if (job.state === 'canceled') { serverDone = true; throw canceled(); }
       if (job.state === 'done') {
         const out = await request(async () => {

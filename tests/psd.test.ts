@@ -205,5 +205,31 @@ check('up: composite resized', u.imageData!.width === 240 && u.imageData!.height
   check('upscale: ai が null を返したら補間', upNull.report.find((r) => r.name === 'グラデ')?.method === 'smooth' && upNull.warnings.length === 0);
 }
 
+// ---- 4. 影・光（1 色でも半透明）はベクターにしない・塗りの不透明度・グループのマスク ---------------------------
+{
+  const s4 = writePsdUint8Array({
+    width: 80, height: 80,
+    imageData: mk(80, 80, () => [255, 255, 255, 255]),
+    children: [
+      { name: '頬の赤み', left: 8, top: 8, imageData: mk(64, 64, (x, y) => { const a = Math.max(0, Math.min(255, Math.round((34 - Math.hypot(x - 32, y - 32)) * 12))); return a ? [240, 120, 120, a] : [0, 0, 0, 0]; }) },
+      { name: '塗り 50%', left: 0, top: 0, fillOpacity: 0.5, imageData: mk(20, 20, () => [20, 20, 200, 255]) },
+      { name: 'マスク付きの組', opened: true, mask: { left: 0, top: 0, right: 10, bottom: 12, defaultColor: 0, imageData: mk(10, 12, () => [255, 255, 255, 255]) }, children: [
+        { name: '中身', left: 0, top: 0, imageData: mk(30, 30, () => [40, 180, 60, 255]) },
+      ] },
+    ] as Layer[],
+  }, { noBackground: true });
+  const r4 = await upscalePsd(s4, { scale: 2, render: renderSharp, vectorize });
+  const p4 = read(r4.bytes);
+  const L4 = (n: string) => p4.children!.find((l) => l.name === n)!;
+  check('soft: 1 色のぼかしは vector にしない', r4.report.find((r) => r.name === '頬の赤み')?.method === 'smooth' && r4.report.find((r) => r.name === '中身')?.method === 'vector', JSON.stringify(r4.report));
+  const soft = L4('頬の赤み').imageData!.data;
+  let mid = 0;
+  for (let i = 3; i < soft.length; i += 4) if (soft[i] > 40 && soft[i] < 215) mid++;
+  check('soft: 途中の濃さが残る', mid > 1500, `${mid} px`);
+  check('up: 塗りの不透明度を保つ', Math.abs((L4('塗り 50%').fillOpacity ?? 1) - 0.5) < 0.01, String(L4('塗り 50%').fillOpacity));
+  const gm = L4('マスク付きの組').mask;
+  check('up: グループのマスクを保つ（倍率つき）', !!gm?.imageData && gm.imageData.width === 20 && gm.imageData.height === 24 && gm.defaultColor === 0, JSON.stringify({ w: gm?.imageData?.width, h: gm?.imageData?.height }));
+}
+
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

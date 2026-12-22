@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 
+def is_timeout(e: BaseException) -> bool:
+    """つながったのに返事が時間内に来なかったのか（起動していないのとは別に伝える）。urllib は接続中の時間切れを URLError に包む。"""
+    return isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)

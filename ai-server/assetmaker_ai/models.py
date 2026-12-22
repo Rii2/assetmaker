@@ -21,6 +21,7 @@ from typing import Callable, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from .config import Config
+from .engines import owner_alive
 from .errors import ApiError
 
 ALLOWED_HOSTS = ("huggingface.co", "*.huggingface.co", "*.hf.co")
@@ -176,6 +177,9 @@ class UrllibFetcher:
 
 
 # ---- 置き場と取り込み ----------------------------------------------------------------
+PART_TAG_RE = re.compile(r"\.([0-9a-f]{16})\.part$")     # job ごとの名前（engines.new_job_id の先頭 16 桁）
+
+
 class ModelStore:
     def __init__(self, cfg: Config, registry: dict[str, ModelSpec] | None = None,
                  fetcher: Fetcher | None = None, policy: FetchPolicy | None = None,
@@ -230,6 +234,9 @@ class ModelStore:
             return 0
         for p in d.iterdir():
             if p.is_file() and p.name.endswith(".part") and any(p.name.startswith(f.name) for f in spec.files):
+                tag = PART_TAG_RE.search(p.name)
+                if tag and int(tag[1][:8], 16) != os.getpid() and owner_alive(tag[1]):
+                    continue                    # 別の AI サーバが今取り込んでいる物
                 try:
                     p.unlink()
                     n += 1

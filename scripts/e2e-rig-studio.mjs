@@ -255,8 +255,11 @@ async function pullHand(S, deg, frac) {
   const tgt = [sh[0] + sgn * r * Math.sin(a), sh[1] + r * Math.cos(a)];
   const p0 = await clientOf(j0, 'hand' + S);
   const p1 = await toClient(tgt[0], tgt[1]);
+  const hit = await ev(`(() => { const e = document.elementFromPoint(${p0.x}, ${p0.y}); return e ? e.tagName + '.' + e.className : null; })()`);
+  const j00 = await J();
   await drag(p0.x, p0.y, p1.x, p1.y);
   const j1 = await J();
+  if (dist(j1['hand' + S], tgt) > 1) console.log(`      [引けていない] 押した所の要素 ${hit}・押す直前の手 ${j00['hand' + S]}（読んだ時 ${hd}）・${JSON.stringify(await view())}・関節の札 ${await ev(`${CV}.dataset.xf`)}`);
   return { j0, j1, tgt, L1, L2, sgn };
 }
 const midWord = (sel) => ev(`(() => { const out = []; const seg = new Intl.Segmenter('ja', { granularity: 'word' }); for (const el of document.querySelectorAll(${JSON.stringify(sel)})) { if (!el.getClientRects().length) continue; const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) { for (const w of seg.segment(n.data)) { if (!w.isWordLike) continue; const r = document.createRange(); const tops = new Set(); for (let i = w.index; i < w.index + w.segment.length; i++) { r.setStart(n, i); r.setEnd(n, i + 1); const rr = r.getClientRects()[0]; if (rr) tops.add(Math.round(rr.top / 3)); } if (tops.size > 1) out.push(w.segment); } } } return out; })()`);

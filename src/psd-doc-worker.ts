@@ -9,7 +9,7 @@ import type { RGBAImage, VectorShape } from './core/types.ts';
 // import するだけで initializeCanvas が走る（canvas 無しの ImageData 風実装）。
 import { isFlatColor, LAYER_VECTORIZE_OPTIONS, upscalePsd, type UpscaleAi, type VectorizeFn } from './export/psd.ts';
 import { renderCanvas, type Renderer } from './export/render.ts';
-import { baseState, compositePsd, isGroup, layerKey, listLayers, type CompositeImage, type LayerEntry, type LayerState, type PixelOverride } from './export/psd-composite.ts';
+import { baseState, compositePsd, isGroup, layerKey, listLayers, withFlatLayer, type CompositeImage, type LayerEntry, type LayerState, type PixelOverride } from './export/psd-composite.ts';
 import { createMatteFn } from './cutout/client.ts';
 import type { MatteFn } from './cutout/types.ts';
 import { canvasCodec, createAiFn, enlargeWithAi } from './layers/ai.ts';
@@ -202,7 +202,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const encodePng = deps.encodePng ?? defaultEncodePng;
   const maxStaged = deps.maxStagedBytes ?? MAX_STAGED_BYTES;
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const psd = readPsd(u8, { useImageData: true, skipThumbnail: true });
+  const psd = withFlatLayer(readPsd(u8, { useImageData: true, skipThumbnail: true }));
   const entries = listLayers(psd);
   const byKey = new Map<LayerKey, LayerEntry>(entries.map((e) => [e.key, e]));
   const kinds = new Map<LayerKey, LayerKind>(entries.map((e) => [e.key, kindOf(e.layer)]));
