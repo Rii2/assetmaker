@@ -538,6 +538,8 @@ function compactUsed(index: Uint16Array, rgb: Uint8Array, lab: Float32Array, k: 
  * edges, but relative to the local peak for faint thin strokes, so that a hairline whose pixels
  * never reach 50% coverage is kept, with about its visual width.
  */
+/** Noise allowance (squared RGB distance) when comparing unmix explanations; measured 2026-12-23. */
+const UNMIX_TOL = 300;
 function unmix(img: RGBAImage, index: Uint16Array, cls: Uint8Array, pal: Uint8Array, k: number, st: number) {
   // Per (colour C, surface S): Σ (p − S) and count; histogram of |p − S|.
   const dir = new Float64Array(k * k * 4);
@@ -612,6 +614,35 @@ function unmix(img: RGBAImage, index: Uint16Array, cls: Uint8Array, pal: Uint8Ar
           const res = rr * rr + rg * rg + rb * rb;
           if (res < best) { best = res; bS = S; bC = C; bt = t; bdd = dd; btRaw = tRaw; }
         }
+      }
+      // Occam: when colours lie on one line (dark, mid, light), "mid" can lose to "dark + light"
+      // by a hair of noise and a bright dot appears on a dark/mid edge. Among explanations whose
+      // residual is within noise of the best, prefer a pure colour, then the closer pair.
+      if (UNMIX_TOL > 0 && best <= 900 + 0.02 * bdd) {
+        const lim = best + UNMIX_TOL;
+        let pb2 = Infinity, pS = -1;
+        let xr = Infinity, xdd = Infinity, xS = -1, xC = -1, xt = 0, xtRaw = 0;
+        for (const S of surf) {
+          const s0 = pal[S * 3], s1 = pal[S * 3 + 1], s2 = pal[S * 3 + 2];
+          const er = pr - s0, eg = pg - s1, eb = pb - s2;
+          const pure = er * er + eg * eg + eb * eb;
+          if (pure <= lim && pure < pb2) { pb2 = pure; pS = S; }
+          if (pS >= 0) continue;
+          for (const C of cs) {
+            if (C === S) continue;
+            const dr = pal[C * 3] - s0, dg = pal[C * 3 + 1] - s1, db = pal[C * 3 + 2] - s2;
+            const dd = dr * dr + dg * dg + db * db;
+            if (dd < 400) continue;
+            const tRaw = (er * dr + eg * dg + eb * db) / dd;
+            if (tRaw <= 0) continue;
+            const t = Math.min(1, tRaw);
+            const rr = er - t * dr, rg = eg - t * dg, rb = eb - t * db;
+            const res = rr * rr + rg * rg + rb * rb;
+            if (res <= lim && (dd < xdd || (dd === xdd && res < xr))) { xr = res; xdd = dd; xS = S; xC = C; xt = t; xtRaw = tRaw; }
+          }
+        }
+        if (pS >= 0) { best = pb2; bS = pS; bC = -1; bt = 0; bdd = 0; btRaw = 0; }
+        else if (xS >= 0) { best = xr; bS = xS; bC = xC; bt = xt; bdd = xdd; btRaw = xtRaw; }
       }
       // Not a two-colour blend (a colour of its own, or a three-colour junction): keep nearest.
       if (best > 900 + 0.02 * bdd) continue;
