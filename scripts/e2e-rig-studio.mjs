@@ -185,7 +185,10 @@ const stageTime = () => rigX(`d.stage.time()`);
 async function mouse(type, x, y, extra = {}) { await send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra }); }
 async function clickAt(x, y) { await mouse('mouseMoved', x, y); await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y); await sleep(120); }
 /** 引く。midRead があれば、離す前（引いている最中）にそれを読んで返す。 */
+let diag = null;
 async function drag(x0, y0, x1, y1, midRead = null) {
+  await ev(`(() => { const cv = ${CV}; if (!window.__ev) { window.__ev = []; for (const t of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','gotpointercapture','blur']) window.addEventListener(t, (e) => { window.__ev.push(t + '@' + Math.round(performance.now()) + ':' + (e.target?.className?.baseVal ?? e.target?.className ?? e.target?.nodeName ?? 'win') + ':' + (e.button ?? '') ); }, true); } window.__ev.length = 0; return true; })()`);
+  diag = { from: [x0, y0], to: [x1, y1], before: await ev(`(() => { const cv = ${CV}; const e = document.elementFromPoint(${x0}, ${y0}); const v = window.__am.rig.debug.store.view; return { el: e?.tagName + '.' + e?.className, xf: cv.dataset.xf, handle: cv.dataset.handle, sel: v.selectedBone, play: v.playing, studio: v.studio, step: v.step, anim: v.animId, rect: JSON.stringify(cv.getBoundingClientRect()), now: performance.now() }; })()`) };
   await mouse('mouseMoved', x0, y0);
   await mouse('mousePressed', x0, y0);
   for (let i = 1; i <= 8; i++) await mouse('mouseMoved', x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8);
@@ -193,6 +196,7 @@ async function drag(x0, y0, x1, y1, midRead = null) {
   if (midRead) { await sleep(150); got = await midRead(); }
   await mouse('mouseReleased', x1, y1);
   await sleep(280);
+  diag.ev = await ev(`window.__ev.join(' ')`); diag.sel = await ev(`window.__am.rig.debug.store.view.selectedBone`); diag.hist = await ev(`window.__am.rig.debug.store.undoLabel`);
   return got;
 }
 const canvasRect = () => ev(`(() => { const r = ${CV}.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height }; })()`);
@@ -361,6 +365,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   await sleep(200);
   const [lo, hi] = lim[U];
   const rotU = async () => keyAt(await getM(), U, 0.25)?.v;
+  const elbowDiag = [];
   const elbowDrag = async (deg, abs) => {
     const j = await J();
     const sp = j[U], ep = j[Lw];
@@ -368,15 +373,18 @@ async function bodyRun(tpl, S, hipDy, tag) {
     const tgt = abs ?? [sp[0] + vx * Math.cos(a) - vy * Math.sin(a), sp[1] + vx * Math.sin(a) + vy * Math.cos(a)];
     const c0 = await clientOf(j, Lw), c1 = await toClient(tgt[0], tgt[1]);
     lastArcs = await drag(c0.x, c0.y, c1.x, c1.y, () => ev(`${CV}.dataset.arcs ?? ''`));
+    elbowDiag.push(JSON.stringify(diag));
     return tgt;
   };
   let lastArcs = '';
+  if (true) elbowDiag.length = 0;
   let clampedTgt = null, clampedDeg = 0, rotC = null, arcs = '';
   for (const deg of [150, -150, 170, -170, 120, -120]) {
     const tgt = await elbowDrag(deg);
     const r = await rotU();
     if (r !== undefined && (near(r, lo, 0.5) || near(r, hi, 0.5))) { clampedTgt = tgt; clampedDeg = deg; rotC = r; arcs = lastArcs; break; }
   }
+  if (!clampedTgt) console.log('DIAG elbow', elbowDiag.join('\n'), JSON.stringify((await getM()).tracks));
   checks(`可動域が入り: ひじを大きく回す → 上腕の rot が可動域の端で止まる（${lo}〜${hi}）`, clampedTgt !== null, `rot=${rotC}・arcs=${arcs}`);
   checks('端に当たっている間（引いている最中）、その関節に弧が出る（data-arcs）', arcs.split(',').includes(Lw) || arcs.split(',').includes(U), arcs);
   await shot(`1-${tag}-limit`);
@@ -406,7 +414,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   const jh1 = await J();
   const mh = await getM();
   const dFoot = Math.max(dist(jh1.footL, jh0.footL), dist(jh1.footR, jh0.footR));
-  checks(`腰を ${hipDy}px 下げる: 腰が下がる`, jh1.hip[1] - jh0.hip[1] > 1, `${(jh1.hip[1] - jh0.hip[1]).toFixed(2)}`);
+  checks(`腰を ${hipDy}px 下げる: 腰が下がる`, jh1.hip[1] - jh0.hip[1] > 1 || (console.log('DIAG hip', JSON.stringify(diag), JSON.stringify(jh0), JSON.stringify(mh.tracks)), false), `${(jh1.hip[1] - jh0.hip[1]).toFixed(2)}`);
   checks('ピンの両足の関節が 1px 以内に残る', pins === 'footL,footR' && dFoot <= 1, `pins=${pins}・ずれ ${dFoot.toFixed(3)}`);
   checks('ひざの曲がりが増える', bend(jh1) > bend(jh0) + 0.5, `${bend(jh0).toFixed(2)}° → ${bend(jh1).toFixed(2)}°`);
   checks('root のキー（tx・ty）ができる', !!keyAt(mh, 'root', 0.75, 'tx') && !!keyAt(mh, 'root', 0.75, 'ty'), JSON.stringify(mh.tracks.filter((x) => x.bone === 'root').map((x) => x.prop + ':' + x.keys.map((k) => k.t))));
