@@ -1,7 +1,7 @@
 import { aiFactorFor, aiUpscale } from '../ai-upscale.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { makeHelp } from '../help.ts';
-import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
+import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
 import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
 import { actionView, finishChanged, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
@@ -17,7 +17,8 @@ export interface RestoreHost {
   root: HTMLElement;
   statusChip: HTMLElement | null;
   getOriginal(): { image: RGBAImage; name: string } | null;
-  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null): void;
+  /** result = その絵の結果（適用中の物と同じかを履歴が見る）。 */
+  showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string; result: RestoreResult } | null): void;
   apply(result: RestoreResult | null): void;
   progress(text: string | null, fraction?: number): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
@@ -447,8 +448,9 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (gpuNote) {
       el.gpuText.textContent = GPU_SHORTFALL_REASON;
       const alt = cuganCpuParams(hl, params);
-      el.cugan.disabled = !alt || browserBusy;
-      setTip(el.cugan, alt ? '設定は変えず、この 1 回だけ Real-CUGAN（イラスト）を CPU で動かします' : 'Real-CUGAN が使えません（AI サーバの状態を確認してください）');
+      const why = alt && cuganCpuProblem(hl, alt, o.image.width, o.image.height);
+      el.cugan.disabled = !alt || !!why || browserBusy;
+      setTip(el.cugan, why ? why : alt ? '設定は変えず、この 1 回だけ Real-CUGAN（イラスト）を CPU で動かします' : 'Real-CUGAN が使えません（AI サーバの状態を確認してください）');
     }
     el.progWrap.hidden = !busy;
     if (busy) {
@@ -598,7 +600,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     };
     const prev = current;
     current = next;
-    host.showPreview({ url: next.url, width: image.width, height: image.height, scale: image.width / o.image.width, heatmapUrl: next.heatUrl, label: restoreLabel(p) });
+    host.showPreview({ url: next.url, width: image.width, height: image.height, scale: image.width / o.image.width, heatmapUrl: next.heatUrl, label: restoreLabel(p), result: res });
     revoke(prev);
     render();
   }
@@ -634,7 +636,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (!o || running || browserBusy || disposed) return;
     const p: RestoreParams = override ? { ...override } : { ...params };
     gpuFailed = false;
-    if (scaleProblem(p.scale) !== null) return;
+    if ((override ? cuganCpuProblem(hl, p, o.image.width, o.image.height) : scaleProblem(p.scale)) !== null) return;
     const my = ++serial;
     const ac = new AbortController();
     running = ac;
@@ -643,7 +645,6 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     render();
     const alive = () => my === serial && !ac.signal.aborted && !disposed;
     const snap: FinishParams = { ...fin }; // この実行に使う仕上げ（途中で動かされたら、終わってから掛け直す）
-    let refinish = false;
     try {
       let info: RestoreResult['info'];
       let f: Finished;
@@ -708,7 +709,6 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       // 受け取る。worker の確定と画面の更新は同じ tick で行う（間に中止が入らない）
       post({ type: 'commit', kind });
       setResult(f, p, info, snap);
-      refinish = !disposed && p.mode !== 'pixel' && finishChanged(snap, fin);
     } catch (e) {
       if (my !== serial) return; // 中止・片付け済み（abort() が discard を送っている）
       if (p.mode !== 'pixel') post({ type: 'discard' }); // 失敗: 前の結果はそのまま残す（worker の中身も）
@@ -729,10 +729,12 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
         running = null;
         host.progress(null);
         render();
-        if (refinish) scheduleFinish();
+        if (finishStale()) scheduleFinish(); // 失敗したときも、実行中に動かした分を前の結果に掛ける
       }
     }
   }
+  /** 見えている結果の仕上げが、今のつまみと合っていないか（実行中に動かした分は scheduleFinish が見送っている）。 */
+  const finishStale = () => !disposed && !!current?.refinable && finishChanged(current.res.finish, fin);
 
   function abort(): void {
     if (!running) return;
@@ -742,6 +744,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     post({ type: 'discard' }); // 実行中の準備だけ捨てる。前の結果は残る
     host.progress(null);
     render();
+    if (finishStale()) scheduleFinish();
   }
 
   // ---- 仕上げの掛け直し -----------------------------------------------------------------------

@@ -71,7 +71,8 @@ class Config:
 
     @property
     def work_path(self) -> Path:
-        return Path(self.work_dir) if self.work_dir else ROOT / ".run" / "jobs"
+        # エンジンは自分のフォルダを cwd にして動くので、必ず絶対パスにする（相対なら ai-server から）
+        return ROOT / self.work_dir if self.work_dir else ROOT / ".run" / "jobs"
 
 
 def _coerce(name: str, current, raw):
@@ -97,8 +98,7 @@ def load_config(root: Path | None = None, env: dict | None = None) -> Config:
     for fname in ("config.default.toml", "config.local.toml"):
         p = root / fname
         if p.is_file():
-            with p.open("rb") as f:
-                data = tomllib.load(f)
+            data = tomllib.loads(p.read_text(encoding="utf-8-sig"))     # PowerShell 5 や古いメモ帳は BOM を付ける
             for k, v in data.items():
                 if k in known:
                     setattr(cfg, k, _coerce(k, getattr(cfg, k), v))

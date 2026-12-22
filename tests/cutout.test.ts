@@ -578,6 +578,15 @@ function lineImg(): RGBAImage {
   const bothImg = make(W200, W200, (x, y) => { const a = Math.round(discCov(x, y, 100, 100, 80) * 255); const l = y >= 99 && y < 102 && x > 60 && x < 140; return l ? [0, 0, 0, 255] : [230, 200, 160, a]; });
   const rb = extractLineArt(bothImg, LA({ source: 'both', outlineWidth: 3 })), ri = extractLineArt(bothImg, LA({ source: 'inner' })), rou = extractLineArt(bothImg, LA({ source: 'outer', outlineWidth: 3 }));
   check('extractLineArt both: 中の線と外の輪郭の両方', px(rb.image, 100, 100)[3] > 200 && px(rb.image, 21, 100)[3] > 200 && ri.coverage > 0 && rou.coverage > 0 && rb.coverage > Math.max(ri.coverage, rou.coverage) * 0.99 && px(ri.image, 21, 100)[3] === 0 && px(rou.image, 100, 100)[3] === 0, `both=${rb.coverage.toFixed(4)} inner=${ri.coverage.toFixed(4)} outer=${rou.coverage.toFixed(4)}`);
+  // 透明な絵の線: 縁の半透明（アンチエイリアス）を不透明にしない
+  const lineOnClear = make(W200, W200, (x, y) => {
+    const cov = discCov(x, y, 100, 100, 74), fill = discCov(x, y, 100, 100, 70);
+    return cov ? [(250 * fill + 20 * (cov - fill)) / cov, (215 * fill + 15 * (cov - fill)) / cov, (190 * fill + 15 * (cov - fill)) / cov, Math.round(cov * 255)] : [0, 0, 0, 0];
+  });
+  const rt = extractLineArt(lineOnClear, LA());
+  let darker = 0, soft = 0;
+  for (let i = 3; i < rt.image.data.length; i += 4) { if (rt.image.data[i] > lineOnClear.data[i] + 1) darker++; if (rt.image.data[i] > 8 && rt.image.data[i] < 247) soft++; }
+  check('extractLineArt: 透明な絵の線の縁が、元の絵より濃くならない（なめらかなまま）', darker === 0 && soft > 100 && px(rt.image, 100, 28)[3] >= 250, `濃くなった画素 ${darker}・中間 ${soft}`);
   // 線が無い
   const blank = extractLineArt(solid(64, 64, [255, 255, 255, 255]), LA());
   check('extractLineArt: 線が無い → note「線が見つかりませんでした」', blank.note === '線が見つかりませんでした' && blank.coverage === 0 && alphaCount(blank.image, (a) => a !== 0) === 0);

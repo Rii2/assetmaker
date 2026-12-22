@@ -9,11 +9,11 @@ import type {
   BatchEvent, BatchItem, BatchSink, BatchStep, CurrentSettings, ItemState, Workflow, StepExecutors, StepKind,
 } from '../src/batch/types.ts';
 import {
-  BUILTIN_WORKFLOWS, STEP_DEFAULTS, describeWorkflow, emptyWorkflow, moveStep, needsAi, normalizeWorkflow, parseWorkflow, serializeWorkflow,
+  BUILTIN_WORKFLOWS, STEP_DEFAULTS, describeWorkflow, emptyWorkflow, moveStep, needsAi, normalizeWorkflow, outputSig, parseWorkflow, serializeWorkflow,
   validateWorkflow, workflowFromSettings,
 } from '../src/batch/workflow.ts';
 import { createWorkflowLibrary } from '../src/batch/library.ts';
-import { runBatch } from '../src/batch/runner.ts';
+import { forgetOutputs, runBatch } from '../src/batch/runner.ts';
 import { formatLogLine, logToText } from '../src/batch/log.ts';
 import { createZipSink } from '../src/batch/sink.ts';
 import { INPUT_EXTENSIONS, isSupportedName, outputPath, summaryText, uniquePath } from '../src/batch/files.ts';
@@ -113,6 +113,9 @@ function testWorkflow() {
   const rs = n.steps[1] as Extract<BatchStep, { kind: 'restore' }>;
   check('normalize: 復元 scale 9 → 4・device browser → auto・仕上げは 0..1', rs.scale === 4 && rs.device === 'auto' && rs.finish.strength === 1 && rs.finish.sharpen === 0);
   const op = n.steps[5] as Extract<BatchStep, { kind: 'optimize' }>;
+  const dn = (mode: string, scale: number, denoise: string) => (normalizeWorkflow({ ...emptyWorkflow(), steps: [{ ...STEP_DEFAULTS.restore, mode, scale, denoise, enabled: true }] as BatchStep[] }).steps[0] as { denoise: string }).denoise;
+  check('normalize: イラストの 3×・4× に無いノイズ除去（弱・中）は控えめに・ある物はそのまま',
+    dn('illustration', 4, 'denoise1') === 'conservative' && dn('illustration', 3, 'denoise2') === 'conservative' && dn('illustration', 2, 'denoise1') === 'denoise1' && dn('illustration', 4, 'denoise3') === 'denoise3' && dn('anime', 4, 'denoise1') === 'denoise1');
   check('normalize: 最適化の範囲（simplify 1・precision 3・角 90・minArea 0）', op.options.simplify === 1 && op.options.precision === 3 && op.options.cornerAngle === 90 && op.options.minArea === 0);
   const vz = n.steps[4] as Extract<BatchStep, { kind: 'vectorize' }>;
   check('normalize: VectorizeOptions は鍵を絞り paletteEdits を捨てる・colors 1 → 0（自動）',
@@ -591,6 +594,24 @@ async function testRetryAndWrite() {
     check('やり直し: summary.bytes は引き継いだ分も含めて全行の outputs から数える', r2.summary.bytes === all.reduce((n, o) => n + o.bytes, 0) && r2.summary.bytes === sink.bytes);
     const r3 = await runBatch(items, wf, exec, sink, { ...opts(), previous: r2.states, which: 'failed' });
     check('やり直し: 何も走らない回は書かず行もそのまま', sink.count === 6 && r3.states[0] === r2.states[0]);
+  }
+  // 手順を変えてからのやり直し: 前の設定で書けた分を引き継がない（1 枚の中で設定が混ざらない）
+  {
+    let failSvg = true;
+    const base = fakeExec([]);
+    const exec: StepExecutors = { ...base, toSvg: (v, p) => { if (failSvg) throw new BatchError('engine_failed', 'svg だめ'); return base.toSvg(v, p); } };
+    const sink = createZipSink();
+    const wf = wfOf(['reduce', 'vectorize'], { png: true, svg: true });
+    const wf2 = { ...wf, steps: wf.steps.map((s) => (s.kind === 'reduce' ? { ...s, colors: 8 } : s)) };
+    check('outputSig: 色数・末尾の文字で変わる・名前と切ってある手順では変わらない', outputSig(wf) !== outputSig(wf2) && outputSig(wf) !== outputSig({ ...wf, outputs: { ...wf.outputs, suffix: '-x' } })
+      && outputSig(wf) === outputSig({ ...wf, name: '別', steps: wf.steps.map((s) => (s.kind === 'restore' ? { ...s, scale: 4 } : s)) }));
+    const r1 = await runBatch([item('a.png'), item('b.png')], wf, exec, sink, opts());
+    failSvg = false;
+    const kept: ItemState = { ...r1.states[1], status: 'done' };
+    const prev = forgetOutputs([r1.states[0], kept], 'failed');
+    check('forgetOutputs: やり直す行だけ忘れる', r1.states[0].outputs.length === 1 && prev[0].outputs.length === 0 && prev[1] === kept);
+    const r2 = await runBatch([item('a.png'), item('b.png')], wf2, exec, sink, { ...opts(), previous: prev, which: 'failed' });
+    check('手順を変えたやり直し: PNG も書き直す（別名）', r2.states[0].outputs.map((o) => o.path).join() === 'a (2).png,a.svg', r2.states[0].outputs.map((o) => o.path).join());
   }
   // 中止された行でも同じ
   {

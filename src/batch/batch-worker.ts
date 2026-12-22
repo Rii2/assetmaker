@@ -7,7 +7,7 @@ import { readPsd } from 'ag-psd';
 import { vectorize } from '../core/pipeline.ts';
 import { optimizeVector } from '../core/optimize.ts';
 import type { RGBAImage, VectorImage, VectorizeOptions } from '../core/types.ts';
-import { compositePsd } from '../export/psd-composite.ts';
+import { compositePsd, withFlatLayer } from '../export/psd-composite.ts';
 import { buildLayeredPsd, DEFAULT_LINE_ART, psdVectorizeOptions } from '../export/psd.ts';
 import { renderCanvas } from '../export/render.ts';
 import { decodeFile, encodePng } from '../decode.ts';
@@ -106,7 +106,7 @@ async function decode(bytes: Uint8Array, name: string, scale = 1): Promise<RGBAI
     checkScaled(w, h, scale);
     let comp: RGBAImage;
     try {
-      const psd = readPsd(bytes, { useImageData: true, skipThumbnail: true });
+      const psd = withFlatLayer(readPsd(bytes, { useImageData: true, skipThumbnail: true }));
       const r = compositePsd(psd);
       comp = { data: r.image.data, width: r.image.width, height: r.image.height };
     } catch (e) {

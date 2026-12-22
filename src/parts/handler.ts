@@ -22,6 +22,12 @@ const NOT_OPEN = new PartsError('internal', '画像が開かれていません')
 
 const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer) as ArrayBuffer;
 
+/** 状態を変える頼みごと。1 つずつ順に流す（線のマスクを作る間に押した 2 回目のクリックを捨てないため）。open・cancel・絵の返事は待たせない。 */
+const SERIAL: ReadonlySet<PartsRequest['type']> = new Set<PartsRequest['type']>([
+  'add-part', 'remove-part', 'update-part', 'move-part', 'select-region', 'select-lasso', 'select-mask', 'brush', 'subtract-above', 'rest-to-part',
+  'auto', 'candidates', 'undo', 'redo', 'clear',
+]);
+
 export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
   let img: RGBAImage | null = null;
   let alpha = new Uint8Array(0);
@@ -32,6 +38,8 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
   let latestOverlay = -1;
   /** 走っている頼みごと（cancel の相手）。 */
   const running = new Map<number, AbortController>();
+  /** 走っている（待っている）SERIAL の最後の終わり。無ければ null。 */
+  let tail: Promise<void> | null = null;
   const tick = () => new Promise<void>((r) => setTimeout(r, 0));
   const cancelled = () => new PartsError('cancelled', '中止しました');
   /** 頼みごとを始めたときの履歴と状態。待ちのあとにこれと違えば、古い結果は入れない。 */
@@ -217,7 +225,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         const { img: im, history: h } = need();
         const idx = h.state.parts.findIndex((p) => p.id === req.partId);
         if (idx < 0) throw new PartsError('internal', 'パーツが見つかりません');
-        const exclude = req.exclusive ? h.state.parts.slice(0, idx).filter((p) => p.visible).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
+        const exclude = req.exclusive ? h.state.parts.slice(0, idx).filter((p) => p.visible || req.onlyVisible === false).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
         const r = cutPart(im, h.state.parts[idx], { trim: req.trim, exclude });
         post({ id, type: 'cut', image: { data: r.image.data.buffer as ArrayBuffer, width: r.image.width, height: r.image.height }, x: r.x, y: r.y }, [r.image.data.buffer as ArrayBuffer]);
         return;
@@ -244,12 +252,23 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       if (req.type === 'cancel') { running.get(req.target)?.abort(); return; }
       const ac = new AbortController();
       running.set(req.id, ac);
+      let release = () => {};
+      let mine: Promise<void> | null = null;
+      const before = SERIAL.has(req.type) ? tail : null;
+      if (SERIAL.has(req.type)) tail = mine = new Promise<void>((r) => { release = r; });
       try {
+        if (before) {
+          const h = history;
+          await before;
+          if (ac.signal.aborted || history !== h) throw cancelled(); // 待つ間に中止・別の絵
+        }
         await run(req, post, ac.signal);
       } catch (e) {
         const err = e instanceof PartsError ? e : null;
         post({ id: req.id, type: 'error', code: err ? err.code : 'internal', message: e instanceof Error ? e.message : String(e) });
       } finally {
+        release();
+        if (tail === mine && mine) tail = null;
         if (running.get(req.id) === ac) running.delete(req.id);
       }
     },

@@ -97,3 +97,14 @@ def test_parent_watch_stops_running_engine_then_exits(env, monkeypatch):
     assert not pid_alive(pid)                              # 子（エンジン）が止まっている
     assert not (env.cfg.work_path / jid).exists()          # 作業フォルダも片付いた
     t.join(2)
+
+
+def test_local_config_with_bom(tmp_path):
+    (tmp_path / "config.local.toml").write_text('port = 6000\n', encoding="utf-8-sig")
+    assert load_config(tmp_path, env={}).port == 6000
+
+
+def test_work_path_is_absolute(tmp_path):
+    from assetmaker_ai.config import ROOT, Config
+    assert Config(work_dir="jobs2").work_path == ROOT / "jobs2" and ROOT.is_absolute()
+    assert Config(work_dir=str(tmp_path)).work_path == tmp_path

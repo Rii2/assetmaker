@@ -209,7 +209,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       ctx.setBusy({ text: '素体の PSD を作っています', cancel: () => call.cancel() });
       const r = await call.promise;
       for (const f of r.files) ctx.save(new Blob([f.data as unknown as BlobPart], { type: 'image/vnd.adobe.photoshop' }), f.name || templatePsdName(t));
-    } catch (err) { ctx.showError(err); }
+    } catch (err) { ctx.showError(err, 'export'); }
     finally { ctx.setBusy(null); busy = false; if (alive) update(); }
   }
   async function loadTemplateFile(): Promise<void> {
@@ -222,7 +222,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       if (!store.templates.some((x) => x.id === t.id)) { ctx.toast('この素体は足せません', 'error'); return; }
       if (!store.character) store.setTemplate(t.id);
       ctx.toast(`素体「${t.name}」を足しました`);
-    } catch (err) { ctx.showError(err); }
+    } catch (err) { ctx.showError(err, 'template'); }
   }
   el.addEventListener('click', (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>('button[data-a]');

@@ -1,12 +1,12 @@
 // ③ スキンの「色違いを作る」（docs/assetmaker/top3-contract.md §2）。主な色を出し、行き先の色を選んで、色違いのスキンを作る。
 // 色の計算は worker（palette・recolor）。ここは画面だけ。作った物は 1 手として積む（元に戻せる）。
 import { RIG_MAX_SKINS } from './types.ts';
-import type { RigReply } from './types.ts';
+import type { RigCharacter, RigReply } from './types.ts';
 import type { PaletteColor, RGB } from './recolor.ts';
 import { hueRecipes } from './recolor.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { h } from './ui-motion-dom.ts';
-import { fromHex, nextColorName, toHex } from './ui-recolor-model.ts';
+import { fromHex, nextColorName, paletteStale, toHex } from './ui-recolor-model.ts';
 
 type PaletteReply = Extract<RigReply, { type: 'palette' }>;
 type CharacterReply = Extract<RigReply, { type: 'character' }>;
@@ -47,6 +47,7 @@ export function mountRecolor(ctx: RigSectionCtx): RecolorPanel {
 
   let colors: PaletteColor[] = [];
   let targets: (RGB | null)[] = [];
+  let paletteOf: RigCharacter | null = null; // 主な色を調べたキャラクター
   let busy = false;
   let alive = true;
 
@@ -88,11 +89,11 @@ export function mountRecolor(ctx: RigSectionCtx): RecolorPanel {
   async function loadPalette(): Promise<void> {
     const c = store.character;
     if (!c) return;
-    busy = true; paint();
+    busy = true; paletteOf = c; paint();
     note.textContent = '主な色を調べています…';
     try {
       const r = await ctx.request<'palette'>({ type: 'palette', character: c, max: 8 }).promise as PaletteReply;
-      if (!alive) return;
+      if (!alive || paletteOf !== c) return; // 待つ間に別のキャラクターに替わった
       colors = r.colors;
       targets = colors.map(() => null);
       note.textContent = colors.length
@@ -124,7 +125,7 @@ export function mountRecolor(ctx: RigSectionCtx): RecolorPanel {
       call = ctx.request<'character'>({ type: 'recolor', character: c, recipes });
       const r = await call.promise as CharacterReply;
       if (store.character !== c) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
-      store.commit(r.character, '色違いを作る');
+      if (r.character.skins.length > c.skins.length) store.commit(r.character, '色違いを作る'); // 1 つもできなければ 1 手にしない（やり直しも消さない）
       if (r.notes[0]) ctx.toast(r.notes[0]);
       for (const n of r.notes.slice(1)) ctx.toast(n, 'error');
       const after = store.character;
@@ -153,7 +154,10 @@ export function mountRecolor(ctx: RigSectionCtx): RecolorPanel {
     el,
     render() {
       // キャラクターが替わったら、主な色は古くなるので閉じる
-      if (!store.character) { box.hidden = true; colors = []; targets = []; }
+      if (paletteStale(store, paletteOf)) {
+        box.hidden = true; open.setAttribute('aria-expanded', 'false');
+        colors = []; targets = []; paletteOf = null;
+      }
       paint();
     },
     dispose() { alive = false; el.remove(); },

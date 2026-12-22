@@ -80,3 +80,14 @@ export function scaleLimitProblem(i: ScaleInput): string | null {
 export function finishChanged(a: { strength: number; colorLock: boolean; sharpen: number }, b: { strength: number; colorLock: boolean; sharpen: number }): boolean {
   return a.strength !== b.strength || a.colorLock !== b.colorLock || a.sharpen !== b.sharpen;
 }
+
+/**
+ * 履歴に出す復元の行。適用中の結果と、パネルに出ている結果（プレビュー）が別の物なら 2 行に分ける
+ * （1 行に混ぜると、名前と大きさは新しい結果なのに、保存されるのは適用中の絵になる）。
+ */
+export function restoreRows<T>(applied: T | null, preview: T | null): { result: T; applied: boolean }[] {
+  const rows: { result: T; applied: boolean }[] = [];
+  if (applied) rows.push({ result: applied, applied: true });
+  if (preview && preview !== applied) rows.push({ result: preview, applied: false });
+  return rows;
+}

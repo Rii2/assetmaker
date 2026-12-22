@@ -627,6 +627,32 @@ const C = mkChar();
   }
 }
 
+// ---- スキンの名前が「x」と「x_2」・大文字小文字だけ違うとき（Godot の 2 枚目のシート・Windows での展開）----
+{
+  const dec4 = new TextDecoder();
+  const eng4: ExportEngine = { ...fakeEngine(), applySkin: (c) => c };
+  const withSkins = (...names: string[]): RigCharacter => ({ ...C, skins: names.map((name, i) => ({ id: `k${i}`, name, pick: {} })) });
+  const lower = (l: readonly string[]) => new Set(l.map((n) => n.toLowerCase())).size === l.length;
+  for (const names of [['x', 'x_2'], ['x', 'x'], ['X', 'x_2', 'x_3']]) {
+    const ch = withSkins(...names);
+    const ids = names.map((_, i) => `k${i}`);
+    const base = job({ kind: 'godot', animIds: ['walk', 'jump'], skinIds: ids });
+    const one = measureExport(base, ch, TEMPLATE, ANIMS, eng4);
+    const jb = { ...base, maxSheet: Math.max(one.cellW, one.cellH) * 2 }; // 1 枚に 4 コマまで → 1 スキンが 2 枚以上
+    const fs4 = await runExport(jb, ch, TEMPLATE, ANIMS, eng4, png);
+    const all = fs4.map((f) => f.name);
+    const pngs = all.filter((n) => n.endsWith('.png'));
+    const refs = fs4.filter((f) => f.name.endsWith('.tres')).map((f) => [...dec4.decode(f.data).matchAll(/path="([^"]+)"/g)].map((m) => m[1].split('/').pop()!));
+    check(`godot: スキン ${names.join('・')}: 名前が重ならず・.tres は自分のシートだけを指す・見積もりと同じ`,
+      refs.length === names.length && refs.every((r) => r.length > 1 && r.every((n) => pngs.includes(n))) && refs.flat().length === pngs.length && new Set(refs.flat()).size === pngs.length
+      && lower(all) && measureExport(jb, ch, TEMPLATE, ANIMS, eng4).sheets.map((s) => s.name).join() === pngs.join(), all.join());
+  }
+  for (const [kind, layout] of [['frames', 'per-anim'], ['godot', 'per-anim'], ['sheet', 'all-in-one']] as const) {
+    const out = (await runExport(job({ kind, sheetLayout: layout, animIds: ['walk'], skinIds: ['k0', 'k1'] }), withSkins('Red', 'red'), TEMPLATE, ANIMS, eng4, png)).map((f) => f.name);
+    check(`${kind}: スキン Red と red は、大文字小文字を同じと見ても重ならない`, out.length > 0 && lower(out), out.slice(0, 4).join());
+  }
+}
+
 function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-3; }
 
 console.log(`\n${passes} passed, ${failures} failed`);

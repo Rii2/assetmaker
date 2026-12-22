@@ -25,7 +25,7 @@ import wave
 from typing import Callable
 
 from .config import Config
-from .errors import ApiError, bad_params, engine_missing
+from .errors import ApiError, bad_params, engine_missing, is_timeout
 
 TEXT_MAX = 200
 SPEED_RANGE = (0.5, 2.0)
@@ -39,6 +39,7 @@ RMS_OPEN_RATIO = 0.08              # 開きの基準 = WAV の最大音量のこ
 RMS_OPEN_CAP = 0.25
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 TIMEOUT = 30.0
+SYNTH_TIMEOUT = 55.0               # 声を作る所は長い（初回はモデルの読み込みも入る）。画面は 60 秒待つので、その前に理由を返す
 
 # http(method, url, body, headers) -> (status, bytes)。試験で差し替える。
 Http = Callable[[str, str, bytes | None, dict], tuple[int, bytes]]
@@ -56,7 +57,7 @@ def _default_http(method: str, url: str, body: bytes | None, headers: dict) -> t
     # ループバックだけなので proxy は通さない（gpu.py の Oracle と同じ）
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
-        with opener.open(req, timeout=TIMEOUT) as r:
+        with opener.open(req, timeout=SYNTH_TIMEOUT if urllib.parse.urlsplit(url).path == "/synthesis" else TIMEOUT) as r:
             return r.status, r.read(64 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         return e.code, e.read(64 * 1024)
@@ -88,6 +89,8 @@ def _call(cfg: Config, http: Http, method: str, path: str, query: dict | None = 
     try:
         status, data = http(method, url, body, headers or {})
     except (OSError, urllib.error.URLError, TimeoutError) as e:
+        if is_timeout(e):
+            raise ApiError(504, "timeout", "声のエンジンから応答がありません（時間切れ）。モデルの読み込み中かもしれません。少し待ってからもう一度") from e
         raise engine_missing(f"声のエンジン（AivisSpeech か VOICEVOX）が起動していません（{_base(cfg)}）") from e
     if status == 422:
         raise bad_params("声のエンジンがこの話者か文を受け付けませんでした")
@@ -224,21 +227,26 @@ def wav_segments(data: bytes) -> list[tuple[float, float, bool]]:
     return [(i * dt, min((i + 1) * dt, n / rate), r > thr) for i, r in enumerate(rms)]
 
 
+def _merge(segs: list[list]) -> list[list]:
+    """隣り合う同じ向きの区間をまとめる。"""
+    out: list[list] = []
+    for a, b, o in segs:
+        if out and out[-1][2] == o:
+            out[-1][1] = b
+        else:
+            out.append([a, b, o])
+    return out
+
+
 def mouth_tags(segs: list[tuple[float, float, bool]], scale: float = 1.0) -> list[dict]:
     """区間 → 口のバリエーションの印 [{t, tag: 'open'|'closed'}]（変わる所だけ・最初は 0 秒）。"""
-    s = [[a * scale, b * scale, o] for a, b, o in segs]
-    # 同じ向きをまとめる
-    merged: list[list] = []
-    for seg in s:
-        if merged and merged[-1][2] == seg[2]:
-            merged[-1][1] = seg[1]
-        else:
-            merged.append(seg)
+    merged = _merge([[a * scale, b * scale, o] for a, b, o in segs])
     # 開きと開きの間の短い閉じは開きにする（ぱくぱくしすぎない）
     for i in range(1, len(merged) - 1):
         a = merged[i]
         if not a[2] and a[1] - a[0] < MIN_CLOSED and merged[i - 1][2] and merged[i + 1][2]:
             a[2] = True
+    merged = _merge(merged)      # つないだ開きは 1 つとして長さを見る（細切れのまま見ると、声の続く所で口が閉じる）
     # 短すぎる開きは閉じにする
     for a in merged:
         if a[2] and a[1] - a[0] < MIN_OPEN:

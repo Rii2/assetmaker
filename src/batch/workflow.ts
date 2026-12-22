@@ -48,15 +48,20 @@ const RESTORE_MODES: readonly RestoreMode[] = ['illustration', 'anime', 'general
 const DENOISES: readonly Denoise[] = ['conservative', 'none', 'denoise1', 'denoise2', 'denoise3'];
 const LINE_SOURCES: readonly LineSource[] = ['inner', 'outer', 'both'];
 
+/** Real-CUGAN の「弱」「中」は 2× のモデルにしか無い（ほかの倍率で頼むと、サーバが 1 枚ごとに断る）。 */
+export const denoiseAllowed = (s: { mode: RestoreMode; scale: number }, d: Denoise): boolean =>
+  s.mode !== 'illustration' || s.scale === 2 || (d !== 'denoise1' && d !== 'denoise2');
+
 function sanitizeRestore(r: Record<string, unknown>): RestoreStep {
   const d = STEP_DEFAULTS.restore;
   const mode = pick(r.mode, RESTORE_MODES, d.mode);
   // pixel は 2..8、ほかは 2..4（整数）。
   const scale = mode === 'pixel' ? int(r.scale, 2, 8, d.scale) : int(r.scale, 2, 4, d.scale);
   const f = isObj(r.finish) ? r.finish : {};
+  const denoise = pick(r.denoise, DENOISES, d.denoise);
   return {
     kind: 'restore', mode, scale,
-    denoise: pick(r.denoise, DENOISES, d.denoise),
+    denoise: denoiseAllowed({ mode, scale }, denoise) ? denoise : 'conservative', // 02 復元と同じ直し方
     device: pick(r.device, ['auto', 'gpu', 'cpu'] as const, d.device), // browser は一括では使わない（auto に直す）
     finish: { strength: num(f.strength, 0, 1, d.finish.strength), colorLock: bool(f.colorLock, d.finish.colorLock), sharpen: num(f.sharpen, 0, 1, d.finish.sharpen) },
   };
@@ -279,6 +284,12 @@ export function validateWorkflow(w: Workflow, env: { ai: boolean }): WorkflowIss
     out.push({ level: 'warn', code: 'order', message: '線画の後に背景を除く手順があります。線だけの絵に背景の除去は不要です', step: 'cutout' });
   }
   return out;
+}
+
+/** 書き出した中身に効く設定の指紋（入れてある手順と末尾の文字）。前の回と違えば、書けた分を引き継がない。 */
+export function outputSig(w: Workflow): string {
+  const n = normalizeWorkflow(w);
+  return JSON.stringify([n.steps.filter((s) => s.enabled), n.outputs.suffix]);
 }
 
 /** 記録や一覧に出す、手順 1 つの短い名前（「復元 2×」「32 色」）。 */

@@ -216,6 +216,26 @@ function assemble(
   // Stacked: draw each region's outer boundary without holes, largest first, so that
   // smaller shapes sit on top of larger ones. Holes are only kept where they reveal
   // something that is not drawn (transparency / removed background).
+  // The hole may sit behind an outline (body → line → gap), so look at everything it encloses, not
+  // only the regions touching it: whatever is reachable from the hole without crossing r is inside it.
+  const anySkip = skip.includes(1);
+  const adj = anySkip ? traced.map((loops) => [...new Set(loops.flatMap((l) => l.neighbours))].filter((n) => n >= 0)) : [];
+  const seen = new Int32Array(anySkip ? traced.length : 0).fill(-1);
+  let stamp = 0;
+  const showsGap = (r: number, start: number[]): boolean => {
+    if (!anySkip) return false;
+    const id = stamp++;
+    const stack = start.filter((n) => n >= 0);
+    seen[r] = id;
+    while (stack.length) {
+      const n = stack.pop()!;
+      if (seen[n] === id) continue;
+      if (skip[n]) return true;
+      seen[n] = id;
+      for (const m of adj[n]) if (seen[m] !== id) stack.push(m);
+    }
+    return false;
+  };
   const items: { r: number; area: number; paths: number[][] }[] = [];
   traced.forEach((loops, r) => {
     if (skip[r]) return;
@@ -223,7 +243,7 @@ function assemble(
     const paths: number[][] = [];
     for (const l of loops) {
       if (l.area2 > 0) { paths.push(l.path); area = Math.max(area, l.area2); }
-      else if (l.neighbours.some((n) => n >= 0 && skip[n])) paths.push(l.path);
+      else if (showsGap(r, l.neighbours)) paths.push(l.path);
     }
     if (paths.length) items.push({ r, area, paths });
   });

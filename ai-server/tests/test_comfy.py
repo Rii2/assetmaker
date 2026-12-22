@@ -238,3 +238,31 @@ def test_job_grid_and_cleanup(tmp_path):
         assert not any(p.name.startswith("comfy-") for p in job.dir.iterdir())
     finally:
         m.shutdown()
+
+
+class Flaky(FakeComfy):
+    """進み具合の問い合わせだけ、最初の n 回が時間切れになる。"""
+    def __init__(self, n, **kw):
+        super().__init__(**kw)
+        self.n = n
+
+    def __call__(self, method, url, body, headers):
+        if "/history/" in url and self.n > 0:
+            self.n -= 1
+            self.calls.append((method, "/history/p1"))
+            raise TimeoutError("timed out")
+        return super().__call__(method, url, body, headers)
+
+
+def test_slow_poll_is_tolerated_then_cancelled(tmp_path):
+    cfg = make_cfg(tmp_path, job_timeout=300)
+    put(cfg, "toon", TOON)
+    imgs = {"image": Image.new("RGBA", (2, 2)), "image2": Image.new("RGBA", (2, 2))}
+    ok = Flaky(comfy.POLL_MISSES - 1)
+    assert len(client(cfg, ok).run("toon", imgs, {}, lambda: False, lambda _f: None)) == 3
+    assert ("POST", "/interrupt") not in ok.calls
+    hung = Flaky(99)
+    with pytest.raises(ApiError) as e:
+        client(cfg, hung).run("toon", imgs, {}, lambda: False, lambda _f: None)
+    assert e.value.code == "timeout_job" and "起動していません" not in e.value.message
+    assert ("POST", "/queue") in hung.calls and ("POST", "/interrupt") in hung.calls   # 流した物を残さない

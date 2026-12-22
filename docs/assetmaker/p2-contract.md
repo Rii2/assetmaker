@@ -99,9 +99,10 @@
   - 直前の `preview` と同じ key・op・元の rev なら、その結果を使い回す。
   - `gpu_busy` も `ai_unavailable` と同じく全体を error で返す（全レイヤーで同じ失敗を繰り返さない）。`too_large`・`engine_failed`・その他は 1 枚の `failed` で続ける。
   - 確定前にためている加工後の画素の合計が 1GB（`DocumentDeps.maxStagedBytes`）を超えたら、全体を error（code `too_large`・「一度に加工する枚数が多すぎます。分けて適用してください」）にして何も変えない。
+- **合成**: 土台が半透明か描画モード付きのとき、クリッピングした層は土台とまとめてから、土台の不透明度・モード・マスクを掛ける（Photoshop の既定と同じ）。レイヤーの無い PSD は、合成画像を 1 枚の「背景」レイヤーとして開く（`withFlatLayer`）。
 - **preview**: 状態を変えない。新しい preview が来たら前の計算結果は捨ててよい。
 - **export**: `svg` = キャンバスの大きさの 1 つの SVG。レイヤーごとに `<g id="…" data-name="レイヤー名">`（グループは入れ子・位置は translate・不透明度・非表示は `display="none"`・描画モードは CSS の `mix-blend-mode` にあるものだけ）。中身はレイヤーをベクター化した図形。`png` = keys だけを合成した 1 枚。表示の状態（非表示・不透明度）に従う。クリッピングされたレイヤーで土台が keys に無いものは、クリッピングなしで描く。SVG はマスク・クリッピング・塗りの不透明度を出さない。
-- **upscale**: `enlarge: 'ai'` のとき、塗りが平らでない画素レイヤーを AI で拡大する（`prepare` → AI（倍率は 2〜4 の整数で scale 以上の最小。足りなければ補間で合わせる）→ `finalize(DEFAULT_FINISH)`）。1 枚失敗したら補間に落として warnings に書く。report の method は `'ai'`。`progress` を出す。最初に `ai_unavailable` か `gpu_busy` が出たら、残りは AI を呼ばずに補間へ落とし、warnings は 1 行にする。
+- **upscale**: ベクターで描き直すのは、塗りが平ら（`isFlatColor`）で、奥まった半透明（`softAlphaRatio`・§3.6）が 10% 未満のレイヤーだけ（影・光は補間か AI）。`enlarge: 'ai'` のとき、塗りが平らでない画素レイヤーを AI で拡大する（`prepare` → AI（倍率は 2〜4 の整数で scale 以上の最小。足りなければ補間で合わせる）→ `finalize(DEFAULT_FINISH)`）。1 枚失敗したら補間に落として warnings に書く。report の method は `'ai'`。`progress` を出す。最初に `ai_unavailable` か `gpu_busy` が出たら、残りは AI を呼ばずに補間へ落とし、warnings は 1 行にする。
 - **AI**（`src/layers/ai.ts`）: `createAiFn(cfg): AiFn`。worker の中で PNG にして `src/restore/client.ts` の `restore()` を `baseUrl`・`signal` 付きで呼び、PNG を画素に戻す。`device: 'auto'`・`tile: 0`・`model: null`。エラーは code 付きにする。
 - 既存の `open/set/state/save/upscale` の返りは `types.ts` の形に広げる（項目が増えるだけ。今の画面が壊れないこと）。
 
