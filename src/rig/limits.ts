@@ -32,6 +32,30 @@ const SIDE: JointLimits = {
   footL: [-60, 45], footR: [-60, 45],
 };
 
-export const DEFAULT_LIMITS: Record<RigView, JointLimits> = { front: FRONT, side: SIDE };
+// 斜め: 骨の左右は正面と同じ。脚は前後（画面の左右）にも振るので、ひざは両側へ広めに取る。
+const QUARTER: JointLimits = {
+  ...FRONT,
+  armUpperL: [-100, 170], armUpperR: [-170, 100],
+  armLowerL: [-169, 90], armLowerR: [-120, 169],
+  legLowerL: [-75, 90], legLowerR: [-75, 90],
+  footL: [-60, 45], footR: [-60, 45],
+};
 
-export const limitsFor: LimitsForFn = (t) => t.limits ?? DEFAULT_LIMITS[t.view];
+// 四足・横向き（右向き）: 負の回転 = 足先が前へ・正 = 後ろへ。前脚のひじは後ろ（正）へは少しだけ、前足首は前足先を後ろへ畳む（正）。
+const QUAD: JointLimits = {
+  hip: [-100, 100],
+  chest: [-70, 60],
+  neck: [-90, 90],
+  head: [-90, 90],
+  armUpperL: [-110, 80], armUpperR: [-110, 80],
+  armLowerL: [-120, 60], armLowerR: [-120, 60],
+  handL: [-70, 130], handR: [-70, 130],
+  legUpperL: [-110, 90], legUpperR: [-110, 90],
+  legLowerL: [-60, 110], legLowerR: [-60, 110],
+  footL: [-110, 80], footR: [-110, 80],
+};
+
+export const DEFAULT_LIMITS: Record<RigView, JointLimits> = { front: FRONT, side: SIDE, quarter: QUARTER };
+export const QUAD_LIMITS: JointLimits = QUAD;
+
+export const limitsFor: LimitsForFn = (t) => t.limits ?? (t.family === 'quadruped' ? QUAD : DEFAULT_LIMITS[t.view]);

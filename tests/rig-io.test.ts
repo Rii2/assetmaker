@@ -442,7 +442,7 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   await writePng('build-fit.png', (() => {
     const img = compose(fit, T);
     const J = trueJoints(T, 2, 0, 0);
-    for (const b of HUMANOID_BONES) { dot(img, J[b.id], [0, 160, 0], 5); dot(img, fit.joints[b.id], [230, 0, 0], 3); }
+    for (const b of HUMANOID_BONES) { if (J[b.id]) dot(img, J[b.id], [0, 160, 0], 5); dot(img, fit.joints[b.id], [230, 0, 0], 3); }
     return img;
   })());
 }
@@ -517,7 +517,7 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   check('fitJoints: 重ならなければ長い軸の端（親の絵に近い方）', fs.armLowerL.y < lw.y + lw.image.height * 0.5 && fs.armLowerL.y >= lw.y, `${fs.armLowerL.y.toFixed(1)} in ${lw.y}..${lw.y + lw.image.height}`);
   await writePng('fit-joints.png', (() => {
     const img = compose(c0, T);
-    for (const b of HUMANOID_BONES) { dot(img, g[b.id], [0, 0, 255], 3); dot(img, J[b.id], [0, 170, 0], 6); dot(img, fj[b.id], [230, 0, 0], 3); }
+    for (const b of HUMANOID_BONES) { dot(img, g[b.id], [0, 0, 255], 3); if (J[b.id]) dot(img, J[b.id], [0, 170, 0], 6); dot(img, fj[b.id], [230, 0, 0], 3); }
     return img;
   })());
 }

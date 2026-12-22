@@ -8,7 +8,7 @@ import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
-import { boneDef, boneOrder, childrenOf, labelFor, slotDef, usedBones } from './family.ts';
+import { boneDef, boneOrder, childrenOf, boneLabel, slotDef, usedBones } from './family.ts';
 import { limitsFor } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
@@ -279,6 +279,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         selected: store.view.selectedBone,
         hover: hoverJoint,
         view: c.view,
+        family: c.family,
         rootY: (c.joints.root ?? store.template.joints.root)?.y ?? null,
       };
     }
@@ -534,7 +535,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const next = togglePin(store.view.pins, id);
     store.setView({ pins: next });
     const def = boneDef(id);
-    if (c && def) live.textContent = `${labelFor(c.view, def.name)}のピンを${next.includes(id) ? '付けました' : '外しました'}`;
+    if (c && def) live.textContent = `${boneLabel(c, id)}のピンを${next.includes(id) ? '付けました' : '外しました'}`;
   }
   canvas.addEventListener('dblclick', (e) => {
     e.preventDefault();
@@ -873,7 +874,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!cur) return;
     const a1 = setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]);
     const def = boneDef(sel);
-    const name = def ? labelFor(c.view, def.name) : sel;
+    const name = def ? boneLabel(c, sel) : sel;
     if (JSON.stringify(a1.tracks) === JSON.stringify(cur.tracks)) { live.textContent = `${name}のキーは ${clock.t.toFixed(2)} 秒にすでにあります`; return; }
     emitMotion(() => store.commitMotion(a1, 'キーを打つ'));
     live.textContent = `${name}のキーを ${clock.t.toFixed(2)} 秒に打ちました`;
@@ -954,7 +955,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (!id) return;
       store.setView({ selectedBone: id });
       const def = boneDef(id);
-      live.textContent = def ? `${labelFor(c.view, def.name)}を選びました` : '';
+      live.textContent = def ? `${boneLabel(c, id)}を選びました` : '';
       return;
     }
     if (studioOn()) {

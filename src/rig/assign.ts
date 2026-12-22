@@ -1,6 +1,6 @@
 // 取り込んだ絵（RigSource）をスロットへ割り当てる: 名前の辞書・グループ = バリエーション・左右なしの名前を位置で分ける・08 の種類。
 // 契約: docs/assetmaker/p9-contract.md §3「名前の読み方」「buildCharacter」「addVariants」。
-import { allSlots } from './family.ts';
+import { allSlots, completeJoints } from './family.ts';
 import { cleanName } from './character.ts';
 import { fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
@@ -313,7 +313,7 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
 
   const ratio = t.width > 0 ? source.width / t.width : 1;
   const tJoints: Record<string, Vec2> = {};
-  for (const [b, p] of Object.entries(t.joints)) tJoints[b] = { x: p.x * ratio, y: p.y * ratio };
+  for (const [b, p] of Object.entries(completeJoints(t.joints))) tJoints[b] = { x: p.x * ratio, y: p.y * ratio };
   let c: RigCharacter = {
     version: 1,
     name: cleanName(source.name) || '無題',

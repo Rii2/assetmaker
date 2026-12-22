@@ -112,7 +112,7 @@ function swapSide(id: string): string {
 }
 
 export const mirrorPose: MirrorPoseFn = (pose, view) => {
-  if (view !== 'front') return pose;
+  if (view === 'side') return pose;
   const bones: Record<string, BonePose> = {};
   for (const [id, b] of Object.entries(pose.bones)) {
     bones[swapSide(id)] = { ...b, rot: b.rot === 0 ? 0 : -b.rot, tx: b.tx === 0 ? 0 : -b.tx };

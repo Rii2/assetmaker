@@ -1,5 +1,6 @@
 // プリセットのアニメーション。待機 2 種 + 正面（front.ts）9 種 + 横向き（side.ts）5 種 = 16 種。
-import type { BoneProp, Key, RigAnimation, RigView } from '../types.ts';
+import type { BoneProp, Key, RigAnimation, RigFamily, RigView } from '../types.ts';
+import { motionFits } from '../family.ts';
 import { FRONT_PRESETS } from './front.ts';
 import { SIDE_PRESETS } from './side.ts';
 import { EXTRA_FRONT, EXTRA_SIDE } from './extra.ts';
@@ -41,6 +42,7 @@ const sideIdle: RigAnimation = {
 
 export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...EXTRA_FRONT, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE];
 
-export function animationsFor(view: RigView): RigAnimation[] {
-  return PRESET_ANIMATIONS.filter((a) => a.views.includes(view));
+/** その骨格の型・向きで使えるプリセット。 */
+export function animationsFor(view: RigView, family: RigFamily = 'humanoid'): RigAnimation[] {
+  return PRESET_ANIMATIONS.filter((a) => motionFits(a, view, family));
 }

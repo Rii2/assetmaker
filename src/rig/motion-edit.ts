@@ -7,8 +7,8 @@ import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
   SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from './types.ts';
-import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigView, SlotTrack, VariantTag } from './types.ts';
+import { HUMANOID_SLOTS, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError } from './types.ts';
+import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigFamily, RigView, SlotTrack, VariantTag } from './types.ts';
 
 const EPS = 1e-6;
 const SNAP_N = Math.round(1 / KEY_SNAP);
@@ -260,7 +260,7 @@ export const newMotion: NewMotionFn = (view: RigView, o) => ({
   version: 1,
   id: o.id ?? newMotionId(),
   name: cutName(String(o.name ?? ''), '新しい動き'),
-  family: 'humanoid',
+  family: o.family ?? 'humanoid',
   views: [view],
   duration: clampDuration(o.duration),
   loop: !!o.loop,
@@ -409,11 +409,11 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     a = v.animation;
   }
   if (a.version !== undefined && a.version !== 1) throw bad('知らない版の動きです');
-  if (a.family !== undefined && a.family !== 'humanoid') throw bad('family が humanoid ではありません');
+  if (a.family !== undefined && !(RIG_FAMILIES as readonly unknown[]).includes(a.family)) throw bad(`family が ${RIG_FAMILIES.join(' / ')} ではありません`);
   if (!isNum(a.duration)) throw bad('長さが数ではありません');
   const duration = clampDuration(a.duration);
   const views: RigView[] = [];
-  if (Array.isArray(a.views)) for (const x of a.views) if ((x === 'front' || x === 'side') && !views.includes(x)) views.push(x);
+  if (Array.isArray(a.views)) for (const x of a.views) if ((RIG_VIEWS as readonly unknown[]).includes(x) && !views.includes(x as RigView)) views.push(x as RigView);
   if (!views.length) throw bad('使える向きがありません');
   if (!Array.isArray(a.tracks)) throw bad('tracks が配列ではありません');
   if (a.tracks.length > MAX_TRACKS) throw bad('トラックが多すぎます');
@@ -437,7 +437,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     version: 1,
     id,
     name: cutName(typeof a.name === 'string' ? a.name : '', '自分の動き'),
-    family: 'humanoid',
+    family: (a.family as RigFamily | undefined) ?? 'humanoid',
     views,
     duration,
     loop,

@@ -1,6 +1,6 @@
 // アニメーションの読み取り。キーの間は ease（既定 inOut）。
 import { boneDef } from './family.ts';
-import { REST_BONE, HUMANOID_SLOTS } from './types.ts';
+import { REST_BONE, HUMANOID_SLOTS, RIG_FAMILIES } from './types.ts';
 import type { BonePose, BoneProp, Ease, FramePose, Key, RigAnimation, SlotPose, VariantTag } from './types.ts';
 
 const PROPS: readonly BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
@@ -104,7 +104,7 @@ export function validateAnimation(a: RigAnimation): string[] {
   const out: string[] = [];
   if (!a.id) out.push('id が空です');
   if (!a.name) out.push('名前が空です');
-  if (a.family !== 'humanoid') out.push(`知らない骨格「${String(a.family)}」`);
+  if (!RIG_FAMILIES.includes(a.family)) out.push(`知らない骨格「${String(a.family)}」`);
   if (!a.views || !a.views.length) out.push('使える向きがありません');
   if (!(Number.isFinite(a.duration) && a.duration > 0)) out.push('長さが 0 以下です');
   if (a.ground !== undefined && a.ground !== 'lock') out.push(`知らない ground「${String(a.ground)}」`);

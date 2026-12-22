@@ -82,7 +82,7 @@ const snap = (p: FramePose) => JSON.stringify(p);
   check('grabKind: 前腕・すね・胸・首・頭 = fk-parent', ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'chest', 'neck', 'head'].every((b) => kinds[b] === 'fk-parent'));
   check('grabKind: root・hip = move-body', kinds.root === 'move-body' && kinds.hip === 'move-body');
   check('grabKind: 目・眉・口・揺れ物・上腕・太もも = none', ['eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape', 'armUpperL', 'armUpperR', 'legUpperL', 'legUpperR'].every((b) => kinds[b] === 'none'));
-  check('grabKind: 29 本すべてに答える（未知の骨は none）', HUMANOID_BONES.length === 29 && grabKind('nothing') === 'none');
+  check('grabKind: 34 本すべてに答える（未知の骨は none）', HUMANOID_BONES.length === 34 && grabKind('nothing') === 'none');
 }
 
 // ---- jointWorld ----
@@ -92,9 +92,9 @@ const snap = (p: FramePose) => JSON.stringify(p);
     const w0 = jointWorld(s.c, s.t, null);
     for (const b of HUMANOID_BONES) { const r = s.c.joints[b.id] ?? s.t.joints[b.id]; if (dist(w0[b.id], r) > 1e-9) bad.push(`${s.name}.${b.id}`); }
     const w = jointWorld(s.c, s.t, s.pose, s.match);
-    if (Object.values(w).some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || Object.keys(w).length !== 29) bad.push(s.name + ' finite');
+    if (Object.values(w).some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || Object.keys(w).length !== 34) bad.push(s.name + ' finite');
   }
-  check('jointWorld: pose=null は基準の関節・29 本・有限', bad.length === 0, bad.slice(0, 4).join(' | '));
+  check('jointWorld: pose=null は基準の関節・34 本・有限', bad.length === 0, bad.slice(0, 4).join(' | '));
 }
 
 // ---- 長さの不変 ----

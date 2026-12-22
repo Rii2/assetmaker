@@ -1,7 +1,7 @@
 // 10 アニメの枠の、画面を触らない部分（拡張子の判定・失敗の文・ファイル名・絵を足す位置など）。Node で試験する（tests/rig-panel.test.ts）。
 import type { RGBAImage } from '../core/types.ts';
 import { RIG_MAX_SIDE, RIG_NAME_MAX } from './types.ts';
-import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigView } from './types.ts';
+import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigFamily, RigView } from './types.ts';
 
 export type FileKind = 'psd' | 'amchar' | 'png' | 'other';
 
@@ -96,8 +96,10 @@ export function psdOptions(p: BuildOptions): BuildOptions { return { ...p, fillH
 
 // ---- 取り込んだ後の行き先 ---------------------------------------------------------------------
 
-/** その向きの「待機」のアニメーション id。 */
-export function idleIdFor(view: RigView): string { return view === 'side' ? 'side-idle' : 'idle'; }
+/** その骨格の型と向きの「待機」のアニメーション id。 */
+export function idleIdFor(view: RigView, family: RigFamily = 'humanoid'): string {
+  return family === 'quadruped' ? 'quad-idle' : view === 'side' ? 'side-idle' : 'idle';
+}
 /** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。 */
 export function stepAfterLoad(c: RigCharacter): 2 | 3 { return c.loose.length > 0 ? 2 : 3; }
 

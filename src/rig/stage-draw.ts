@@ -1,10 +1,10 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
 import { applyMat, mul } from './math.ts';
-import { boneDef, labelFor } from './family.ts';
+import { boneDef, boneLabel } from './family.ts';
 import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
 import type { RGBAImage } from '../core/types.ts';
-import type { Attachment, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
+import type { Attachment, Mat, RigCharacter, RigFamily, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
 
 /** Attachment.id ごとの ImageBitmap（同じ id でも絵が差し替わっていれば作り直す）。 */
 export class BitmapCache {
@@ -80,6 +80,7 @@ export interface PaintArgs {
     selected: string | null;
     hover: string | null;
     view: RigView;
+    family?: RigFamily;
     rootY: number | null;
   };
   selectedBox: { x: number; y: number; w: number; h: number } | null;
@@ -261,7 +262,7 @@ function paintBones(a: PaintArgs, b: NonNullable<PaintArgs['bones']>): void {
   if (hot && b.pos[hot]) {
     const def = boneDef(hot);
     if (def) {
-      const text = labelFor(b.view, def.name);
+      const text = boneLabel({ family: b.family ?? 'humanoid', view: b.view }, hot);
       const s = toScreen(xf, b.pos[hot].x, b.pos[hot].y);
       ctx.save();
       ctx.font = '600 11px system-ui, "Yu Gothic UI", "Meiryo", sans-serif';

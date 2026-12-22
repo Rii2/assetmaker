@@ -1,15 +1,59 @@
 // 骨格の型（family）の引き出しと、スロット・バリエーションまわりの小さな道具。
 import { angleOf, dist } from './math.ts';
 import {
-  HUMANOID, HUMANOID_BONES, HUMANOID_SLOTS, VARIANT_TAG_WORDS,
+  ANIMAL_SLOT_IDS, HUMANOID, HUMANOID_BONES, HUMANOID_SLOTS, VARIANT_TAG_WORDS,
 } from './types.ts';
 import type {
-  Attachment, BoneDef, RigCharacter, RigFamily, RigFamilyDef, RigTemplate, RigView, Skin, SlotContent, SlotDef, Vec2, VariantTag,
+  Attachment, BoneDef, RigAnimation, RigCharacter, RigFamily, RigFamilyDef, RigTemplate, RigView, Skin, SlotContent, SlotDef, Vec2, VariantTag,
 } from './types.ts';
 
+// ---- 四足と獣人の呼び名（骨・スロットの id は人型と共通。名前と、使うスロットだけが違う）----------------
+
+const QUAD_BONE_NAMES: Readonly<Record<string, string>> = {
+  hip: '腰（後ろ半身）', chest: '胸（前半身）',
+  armUpperL: '前脚・上（左）', armLowerL: '前脚・下（左）', handL: '前足先（左）',
+  armUpperR: '前脚・上（右）', armLowerR: '前脚・下（右）', handR: '前足先（右）',
+  legUpperL: '後ろ脚・上（左）', legLowerL: '後ろ脚・下（左）', footL: '後ろ足先（左）',
+  legUpperR: '後ろ脚・上（右）', legLowerR: '後ろ脚・下（右）', footR: '後ろ足先（右）',
+  hairBack: 'たてがみ', earL: '耳（左）', earR: '耳（右）',
+};
+/** 四足のスロットの呼び名（書いていない物は骨の名前か、人型と同じ名前）。 */
+const QUAD_SLOT_NAMES: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(QUAD_BONE_NAMES).filter(([k]) => /^(arm|leg|hand|foot)/.test(k) || k === 'hairBack')),
+  hips: '腰', itemL: '前足の持ち物（左）', itemR: '前足の持ち物（右）', animalEarL: '耳（左）', animalEarR: '耳（右）',
+};
+/** 獣人（人型 + anatomy 'animal'）のスロットの呼び名。「耳」は動物の耳のこと。 */
+const ANIMAL_SLOT_NAMES: Readonly<Record<string, string>> = { animalEarL: '耳（左）', animalEarR: '耳（右）' };
+/** 四足で使わないスロット（人の耳・スカート・横髪）。 */
+const QUAD_SKIP_SLOTS: ReadonlySet<string> = new Set(['earL', 'earR', 'skirt', 'hairSideL', 'hairSideR']);
+
+export const QUADRUPED: RigFamilyDef = {
+  id: 'quadruped',
+  bones: HUMANOID_BONES.map((b) => (QUAD_BONE_NAMES[b.id] ? { ...b, name: QUAD_BONE_NAMES[b.id] } : b)),
+  slots: HUMANOID_SLOTS.filter((s) => !QUAD_SKIP_SLOTS.has(s.id)).map((s) => (QUAD_SLOT_NAMES[s.id] ? { ...s, name: QUAD_SLOT_NAMES[s.id] } : s)),
+};
+
 export function familyOf(id: RigFamily): RigFamilyDef {
-  void id;
-  return HUMANOID;
+  return id === 'quadruped' ? QUADRUPED : HUMANOID;
+}
+
+/** 動物の体か（獣人・四足）。 */
+export const isAnimal = (t: Pick<RigTemplate, 'family' | 'anatomy'>): boolean => t.family === 'quadruped' || t.anatomy === 'animal';
+
+/** この素体に描くスロット（素体の PSD に出す空のレイヤー）。人の素体には動物の部分を、動物の素体には人の耳を出さない。 */
+export function drawSlots(t: Pick<RigTemplate, 'family' | 'anatomy'>): SlotDef[] {
+  if (t.family === 'quadruped') return [...QUADRUPED.slots];
+  const animal = isAnimal(t);
+  return HUMANOID_SLOTS.filter((s) => (animal ? s.id !== 'earL' && s.id !== 'earR' : !ANIMAL_SLOT_IDS.has(s.id)));
+}
+
+/**
+ * 動き a を、骨格の型と向きの合う素体で使えるか。
+ * 自分の動きのうち正面で作った物は、斜めでもそのまま使える（骨の左右の決めが同じなので）。プリセットは views に書いた向きだけ。
+ */
+export function motionFits(a: Pick<RigAnimation, 'family' | 'views' | 'builtin'>, view: RigView, family: RigFamily = 'humanoid'): boolean {
+  if (a.family !== family) return false;
+  return a.views.includes(view) || (view === 'quarter' && !a.builtin && a.views.includes('front'));
 }
 
 export function boneDef(id: string): BoneDef | null {
@@ -49,15 +93,29 @@ export function slotsBackToFront(c: RigCharacter, t: RigTemplate): SlotDef[] {
     .map((e) => e.s);
 }
 
-/** 横向きは「（左）」→「（奥）」・「（右）」→「（手前）」。 */
+/** 横向きは「（左）」→「（奥）」・「（右）」→「（手前）」。斜めは正面と同じ（左 = 画面の左）。 */
 export function labelFor(view: RigView, name: string): string {
   if (view !== 'side') return name;
   return name.replaceAll('（左）', '（奥）').replaceAll('（右）', '（手前）');
 }
 
-/** t.slotNames が勝つ → labelFor。 */
+/** 骨格の型と体つきでの呼び名（左右はまだ正面の書き方）。 */
+function slotBaseName(t: Pick<RigTemplate, 'family' | 'anatomy'>, def: SlotDef): string {
+  if (def.custom) return def.name;
+  if (t.family === 'quadruped') return QUAD_SLOT_NAMES[def.id] ?? def.name;
+  if (t.anatomy === 'animal') return ANIMAL_SLOT_NAMES[def.id] ?? def.name;
+  return def.name;
+}
+
+/** t.slotNames が勝つ → 骨格の型と体つきの呼び名 → labelFor。 */
 export function slotLabel(t: RigTemplate, def: SlotDef): string {
-  return t.slotNames?.[def.id] ?? labelFor(t.view, def.name);
+  return t.slotNames?.[def.id] ?? labelFor(t.view, slotBaseName(t, def));
+}
+
+/** 骨の画面名（骨格の型と向きに合わせる）。知らない骨は id のまま。 */
+export function boneLabel(t: Pick<RigTemplate, 'family' | 'view'>, boneId: string): string {
+  const def = familyOf(t.family).bones.find((b) => b.id === boneId);
+  return def ? labelFor(t.view, def.name) : boneId;
 }
 
 /** 絵が付いている骨と、その親すべて（root を含む）。 */
@@ -129,6 +187,35 @@ export function unitOf(joints: Readonly<Record<string, Vec2>>): number {
   if (!a || !b) return 1;
   const d = dist(a, b);
   return Number.isFinite(d) && d >= 1 ? d : 1;
+}
+
+/**
+ * 後から足した骨（下あご・動物の耳・しっぽの中と先）の関節が無いときに補う。前の版で保存したキャラクターと素体を開くため。
+ * 足した物が 1 つも無ければ同じ物を返す。位置は、ほかの関節の外接から出ない所に置く（全体合わせの大きさが変わらない）。
+ */
+export function completeJoints<T extends Readonly<Record<string, Vec2>>>(joints: T): Record<string, Vec2> {
+  const need = ['jaw', 'earL', 'earR', 'tailMid', 'tailTip'].filter((b) => !joints[b]);
+  if (!need.length) return joints as Record<string, Vec2>;
+  const out: Record<string, Vec2> = { ...joints };
+  const J = out;
+  const head = J.head ?? { x: 0, y: 0 };
+  const top = J.hairFront ?? head;
+  const mouth = J.mouth ?? head;
+  const ear = (eye: Vec2 | undefined, back: number): Vec2 => {
+    const e = eye ?? head;
+    return { x: head.x + (e.x - head.x) * 1.4 + back, y: top.y + (e.y - top.y) * 0.4 };
+  };
+  const tail = J.tail ?? J.hip ?? head;
+  const u = unitOf(J);
+  const make: Record<string, () => Vec2> = {
+    jaw: () => ({ x: head.x + (mouth.x - head.x) * 0.2, y: mouth.y + (head.y - mouth.y) * 0.35 }),
+    earL: () => ear(J.eyeL, 0),
+    earR: () => ear(J.eyeR, 0),
+    tailMid: () => ({ x: tail.x, y: tail.y + u * 0.35 }),
+    tailTip: () => ({ x: tail.x, y: tail.y + u * 0.7 }),
+  };
+  for (const b of need) out[b] = make[b]();
+  return out;
 }
 
 /** 骨の向き（度）。aim が無い・関節が無いなら null。 */

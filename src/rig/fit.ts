@@ -1,6 +1,6 @@
 // 関節合わせ: まず全体の大きさをテンプレートに合わせ（fitGlobal）、次にパーツごとに親のパーツとの接点から直す（fitJoints）。
 // 契約: docs/assetmaker/p9-contract.md §3「fitJoints」。
-import { allSlots, boneDef, boneOrder } from './family.ts';
+import { allSlots, boneDef, boneOrder, completeJoints } from './family.ts';
 import { alphaBox } from './source.ts';
 import type { Attachment, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
@@ -28,7 +28,7 @@ export function fitGlobal(t: RigTemplate, bounds: Rect): Record<string, Vec2> {
   const ecx = e.x + e.w / 2, eb = e.y + e.h;
   const bcx = bounds.x + bounds.w / 2, bb = bounds.y + bounds.h;
   const out: Record<string, Vec2> = {};
-  for (const [b, p] of Object.entries(t.joints)) out[b] = { x: bcx + (p.x - ecx) * s, y: bb + (p.y - eb) * s };
+  for (const [b, p] of Object.entries(completeJoints(t.joints))) out[b] = { x: bcx + (p.x - ecx) * s, y: bb + (p.y - eb) * s };
   return out;
 }
 

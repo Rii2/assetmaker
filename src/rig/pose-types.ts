@@ -6,7 +6,7 @@
  * どれも DOM を触らない・引数を書き換えない（新しい物を返す）・Node で試験できる。
  * 座標と角度は types.ts と同じ（画素・y は下向き・正の回転は画面で時計回り）。
  */
-import type { BoneProp, Ease, FramePose, RigAnimation, RigCharacter, RigTemplate, RigView, Vec2 } from './types.ts';
+import type { BoneProp, Ease, FramePose, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, Vec2 } from './types.ts';
 
 // ---- 可動域（limits.ts）-------------------------------------------------------------------
 
@@ -65,7 +65,7 @@ export type DragJointFn = (c: RigCharacter, t: RigTemplate, pose: FramePose, bon
 export type RotateBoneFn = (pose: FramePose, bone: string, deltaDeg: number, limits: JointLimits | null) => FramePose;
 /** 全部の骨の rot を可動域に収める。 */
 export type ClampPoseFn = (pose: FramePose, limits: JointLimits) => FramePose;
-/** 左右の写し。正面 = L と R の骨の値を入れ替え、rot と tx の符号を変える（真ん中の骨も rot・tx の符号を変える）。横 = そのまま返す。2 回で元に戻る。 */
+/** 左右の写し。正面・斜め = L と R の骨の値を入れ替え、rot と tx の符号を変える（真ん中の骨も rot・tx の符号を変える）。横 = そのまま返す。2 回で元に戻る。 */
 export type MirrorPoseFn = (pose: FramePose, view: RigView) => FramePose;
 /** a と b で rot・tx・ty のどれかが 1e-6 より違う骨（自動のキーを打つ骨）。 */
 export type ChangedBonesFn = (a: FramePose, b: FramePose) => string[];
@@ -115,8 +115,8 @@ export type MoveKeysFn = (anim: RigAnimation, keys: readonly KeyRef[], dt: numbe
 export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease) => RigAnimation;
 /** キーのある時刻（昇順・同じ時刻は 1 つ）。bones を渡せばその骨だけ。 */
 export type KeyTimesFn = (anim: RigAnimation, bones?: readonly string[]) => number[];
-/** 空の自分の動き（id = 'user-' + 乱数 8 桁の 16 進・views = [view]・family humanoid・tracks 空・builtin false）。duration は範囲に収める。 */
-export type NewMotionFn = (view: RigView, o: { name: string; duration: number; loop: boolean; id?: string }) => RigAnimation;
+/** 空の自分の動き（id = 'user-' + 乱数 8 桁の 16 進・views = [view]・family は o.family（省略 = humanoid）・tracks 空・builtin false）。duration は範囲に収める。 */
+export type NewMotionFn = (view: RigView, o: { name: string; duration: number; loop: boolean; id?: string; family?: RigFamily }) => RigAnimation;
 /** 複製（新しい id・builtin false・baseId = src.baseId ?? src.id・名前の既定は「<元の名前>（コピー）」・中身は同じ）。プリセットを直す入口。 */
 export type DuplicateMotionFn = (src: RigAnimation, o?: { name?: string; id?: string }) => RigAnimation;
 /** 長さを変える。scale = キーの時刻も同じ比で伸び縮み・trim = キーはそのまま、外に出たキーは消して端に今の値のキーを打つ。範囲に収める。 */
@@ -133,5 +133,7 @@ export interface PoseLibraryItem {
   name: string;
   /** 使える向き。 */
   views: readonly RigView[];
+  /** 骨格の型（省略 = humanoid）。 */
+  family?: RigFamily;
   pose: FramePose;
 }

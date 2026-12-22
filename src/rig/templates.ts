@@ -1,12 +1,14 @@
 // 組み込みの素体テンプレート 3 種。関節の位置は「人として自然な所」を手で決めた物（骨は family.ts の 29 本ぜんぶ）。
 // 正面は画面で見た左／右。横向きは右向きで、L = 奥・R = 手前（z で奥の腕と脚を胴の後ろ・手前を前にする）。
+import { completeJoints } from './family.ts';
 import type { RigTemplate, Vec2 } from './types.ts';
 
 type J = [number, number];
 function joints(o: Record<string, J>): Record<string, Vec2> {
   const out: Record<string, Vec2> = {};
   for (const [k, v] of Object.entries(o)) out[k] = { x: v[0], y: v[1] };
-  return out;
+  // 人の素体は、動物の部分（耳・下あご・しっぽの中と先）の関節を書かない（ほかの関節から決まる）
+  return completeJoints(out);
 }
 
 /** 正面・約 6.5 頭身（600×900）。肩幅 136・足もとは y = 860。 */

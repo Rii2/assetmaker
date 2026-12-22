@@ -74,9 +74,9 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
 {
   check('テンプレート 3 種・id・向き', BUILTIN_TEMPLATES.length === 3 && FS.id === 'front-standard' && FD.id === 'front-sd' && SS.id === 'side-standard'
     && FS.view === 'front' && FD.view === 'front' && SS.view === 'side');
-  check('テンプレート: 全部の骨（29 本）の関節を持つ・builtin', BUILTIN_TEMPLATES.every((t) => HUMANOID_BONES.every((b) => {
+  check('テンプレート: 全部の骨（34 本）の関節を持つ・builtin', BUILTIN_TEMPLATES.every((t) => HUMANOID_BONES.every((b) => {
     const j = t.joints[b.id]; return j && Number.isFinite(j.x) && Number.isFinite(j.y) && j.x >= 0 && j.x <= t.width && j.y >= 0 && j.y <= t.height;
-  }) && t.builtin && Object.keys(t.joints).length === 29));
+  }) && t.builtin && Object.keys(t.joints).length === 34));
   check('キャンバス寸法: 標準 600×900・SD 512×512・横向き 600×900', FS.width === 600 && FS.height === 900 && FD.width === 512 && FD.height === 512 && SS.width === 600 && SS.height === 900);
   const headRatio = (t: RigTemplate) => (t.joints.root.y - t.joints.hairFront.y) / (t.joints.head.y - t.joints.hairFront.y + 8);
   check('頭身: 標準 約 6.5・SD 約 2.5', Math.abs(headRatio(FS) - 6.5) < 0.9 && Math.abs(headRatio(FD) - 2.5) < 0.6, `${headRatio(FS).toFixed(2)} / ${headRatio(FD).toFixed(2)}`);

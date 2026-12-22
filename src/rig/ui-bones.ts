@@ -2,7 +2,7 @@
 import {
   addCustomSlot, assignLoose, moveVariant, removeAttachment, setJoint, setPoseMatch, shiftZ, unassign,
 } from './character.ts';
-import { boneDef, boneOrder, labelFor } from './family.ts';
+import { boneDef, boneLabel, boneOrder } from './family.ts';
 import { templateFromCharacter } from './package.ts';
 import { aiFillCharacter } from './ai-fill.ts';
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
@@ -234,7 +234,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const f = document.createElement('div');
     f.className = 'ra-custom';
     f.innerHTML = `<input type="text" class="ra-input" maxlength="40" data-c="name" aria-label="自由なパーツの名前" value="${esc(customDraft.name)}" />
-      <select class="ra-sel ra-sel-bone" data-c="bone" aria-label="付ける骨">${boneOrder().map((b) => `<option value="${esc(b.id)}"${b.id === customDraft.bone ? ' selected' : ''}>${esc(labelFor(c.view, b.name))}</option>`).join('')}</select>
+      <select class="ra-sel ra-sel-bone" data-c="bone" aria-label="付ける骨">${boneOrder().map((b) => `<option value="${esc(b.id)}"${b.id === customDraft.bone ? ' selected' : ''}>${esc(boneLabel(c, b.id))}</option>`).join('')}</select>
       <button type="button" class="btn btn-secondary btn-sm" data-a="custom-add">足す</button>`;
     return f;
   }
@@ -397,7 +397,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const p = b ? c.joints[b] : undefined;
     jointEl.hidden = !def || !p;
     if (!def || !p) return;
-    q('[data-r="jname"]').textContent = labelFor(c.view, def.name);
+    q('[data-r="jname"]').textContent = boneLabel(c, def.id);
     if (document.activeElement !== jx) jx.value = String(Math.round(p.x));
     if (document.activeElement !== jy) jy.value = String(Math.round(p.y));
     jx.max = String(c.width); jy.max = String(c.height); jx.min = '0'; jy.min = '0';
