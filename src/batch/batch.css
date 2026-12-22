@@ -41,6 +41,11 @@
 .bt-name bdi { direction: ltr; unicode-bidi: isolate; }
 .bt-sub { display: none; }
 .bt-detail { display: block; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; line-height: 1.4; color: var(--text-2); } /* 理由は切らずに折り返す（行の高さは増えてよい） */
+.bt-dwrap { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; } /* 狭い時はボタンを下の行へ（一言は切らない） */
+.bt-dwrap .bt-detail { flex: 1 1 auto; min-width: 0; }
+.bt-open { flex: none; display: flex; gap: 4px; }
+.bt-open[hidden] { display: none; }
+.bt-open .btn { height: 28px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 .bt-row[data-status="failed"] .bt-detail, .bt-row[data-status="skipped"] .bt-detail { color: var(--warn); }
 .bt-badge { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 700; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
 .bt-st-running { background: var(--accent-soft); color: var(--accent-text); }

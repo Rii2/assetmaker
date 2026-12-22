@@ -20,11 +20,11 @@ import { createZipSink } from './sink.ts';
 import { BATCH_MAX_ITEMS, BATCH_ZIP_MAX_BYTES, RASTER_STEP_KINDS, STEP_META, WorkflowParseError, WORKFLOWS_MAX } from './types.ts';
 import type { BatchItem, BatchOutputs, BatchSink, BatchStep, BatchSummary, CurrentSettings, ItemState, LogLine, RasterStepKind, StepKind, Workflow } from './types.ts';
 import {
-  addItems, addToastText, hasUnsavedZip, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
-  LINE_SOURCE_NAME, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
+  addItems, addToastText, hasUnsavedZip, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, fileNameOf, finishedCount, finishToastText, fixFor, listHeadText,
+  LINE_SOURCE_NAME, OPEN_LABEL, openTargets, openTitle, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
   serializePrefs, STEP_LABEL, stepSub, tabBadgeText, workflowSig, zipFileName,
 } from './ui-model.ts';
-import type { DestKind, LiveStep } from './ui-model.ts';
+import type { DestKind, LiveStep, OpenTarget } from './ui-model.ts';
 import { BUILTIN_WORKFLOWS, denoiseAllowed, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, needsAi, serializeWorkflow, validateWorkflow, workflowFromSettings, outputSig } from './workflow.ts';
 
 export interface BatchHost {
@@ -36,6 +36,11 @@ export interface BatchHost {
   getCurrentSettings(): CurrentSettings;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 画像を開いているか（開いていれば、替える前に確かめる）。 */
+  hasImage(): boolean;
+  /** 結果を開く。PNG = 作業画像（01 で開いたのと同じ）・PSD = 06 レイヤー。開けなかったら Error。 */
+  openImage(bytes: Uint8Array, name: string): Promise<void>;
+  openPsd(bytes: Uint8Array, name: string): Promise<void>;
 }
 
 export interface BatchPanel {
@@ -931,7 +936,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   }
 
   // ---- 中央 -------------------------------------------------------------------------------------
-  interface RowEls { tr: HTMLTableRowElement; badge: HTMLElement; run: HTMLElement; spin: HTMLElement; bar: HTMLElement; barFill: HTMLElement; detail: HTMLElement; sub: HTMLElement; x: HTMLButtonElement; sig: string }
+  interface RowEls { tr: HTMLTableRowElement; badge: HTMLElement; run: HTMLElement; spin: HTMLElement; bar: HTMLElement; barFill: HTMLElement; detail: HTMLElement; open: HTMLElement; sub: HTMLElement; x: HTMLButtonElement; sig: string }
   const rowEls = new Map<string, RowEls>();
   const dirtyRows = new Set<string>();
   let frame = 0;
@@ -946,11 +951,11 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       <td class="c-name" title="${esc(it.path)}"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-sub"></span></td>
       <td class="c-size">${esc(formatBytes(it.bytes))}</td>
       <td class="c-st"><span class="bt-badge"></span><span class="bt-runtext"></span><span class="bt-spin" hidden></span><span class="bt-bar" hidden><i></i></span></td>
-      <td class="c-detail"><span class="bt-detail"></span></td>
+      <td class="c-detail"><div class="bt-dwrap"><span class="bt-detail"></span><span class="bt-open" hidden></span></div></td>
       <td class="c-x"><button type="button" class="bt-x" aria-label="${esc(it.path)} を外す" title="外す">×</button></td>`;
     const q = <T extends HTMLElement>(s: string) => tr.querySelector<T>(s)!;
     const els: RowEls = {
-      tr, badge: q('.bt-badge'), run: q('.bt-runtext'), spin: q('.bt-spin'), bar: q('.bt-bar'), barFill: q('.bt-bar i'), detail: q('.bt-detail'), sub: q('.bt-sub'), x: q('.bt-x'), sig: '',
+      tr, badge: q('.bt-badge'), run: q('.bt-runtext'), spin: q('.bt-spin'), bar: q('.bt-bar'), barFill: q('.bt-bar i'), detail: q('.bt-detail'), open: q('.bt-open'), sub: q('.bt-sub'), x: q('.bt-x'), sig: '',
     };
     return els;
   }
@@ -958,7 +963,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const els = rowEls.get(id);
     if (!els) return;
     const v = rowView(states.get(id), live.get(id) ?? null);
-    const sig = `${v.status}|${v.label}|${v.running}|${v.percent}|${v.detail}`;
+    const opens = sink?.read ? openTargets(states.get(id)) : [];
+    const sig = `${v.status}|${v.label}|${v.running}|${v.percent}|${v.detail}|${opens.map((o) => o.path).join('|')}`;
     if (sig === els.sig) return;
     els.sig = sig;
     els.tr.dataset.status = v.status;
@@ -970,7 +976,18 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     els.bar.hidden = v.percent === null;
     if (v.percent !== null) els.barFill.style.width = `${v.percent}%`;
     els.detail.textContent = nb(v.detail);
-    els.detail.parentElement!.title = v.detail;
+    els.detail.closest('td')!.title = v.detail;
+    els.open.hidden = opens.length === 0;
+    els.open.replaceChildren(...opens.map((o) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-secondary btn-sm';
+      b.dataset.open = o.kind;
+      b.textContent = OPEN_LABEL[o.kind];
+      b.title = openTitle(o);
+      b.setAttribute('aria-label', openTitle(o));
+      return b;
+    }));
     els.sub.textContent = v.status === 'failed' || v.status === 'skipped' ? nb(v.detail) : '';
   }
   function totalBytes(): number { let n = 0; for (const it of items) n += it.bytes; return n; }
@@ -1092,6 +1109,22 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncStage();
     syncSide();
   }
+  /** 結果の 1 つを、ファイルを選び直さずに開く。一括の一覧と、まだ保存していない ZIP はそのまま残る。 */
+  let opening = false;
+  async function openResult(id: string, kind: OpenTarget['kind']): Promise<void> {
+    const t = openTargets(states.get(id)).find((o) => o.kind === kind);
+    const from = sink;
+    if (opening || !t || !from?.read) return;
+    opening = true;
+    try {
+      const name = fileNameOf(t.path);
+      const bytes = await from.read(t.path); // 先に読む（ファイルが無いのに、今の絵を閉じるか尋ねない）
+      if (host.hasImage() && !(await confirmDialog(`今の絵を閉じて、${name} を開きます`, '開く', 'やめる'))) return;
+      await (kind === 'image' ? host.openImage(bytes, name) : host.openPsd(bytes, name));
+    } catch (e) {
+      toast(`開けませんでした: ${e instanceof Error ? e.message : String(e)}`, 'error', 6000);
+    } finally { opening = false; }
+  }
   function resetRun(): void {
     states.clear();
     live.clear();
@@ -1209,7 +1242,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const fresh = which === 'all' || !sink || sinkDest !== dest;
     if (fresh && which === 'all') { logs = []; runMs = 0; }
     if (fresh) { sink = makeSink(); sinkDest = dest; }
-    if (which === 'all') { states.clear(); live.clear(); }
+    if (which === 'all') { states.clear(); live.clear(); for (const id of rowEls.keys()) dirtyRows.add(id); schedule(); } // 前の回の「完了」と、もう読めない結果のボタンを残さない
     ranAny = true;
     zipSaved = false;
     destNote = '';
@@ -1375,6 +1408,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const t = e.target as Element;
     const x = t.closest<HTMLButtonElement>('.bt-x');
     if (x) { const id = x.closest<HTMLElement>('tr')?.dataset.id; if (id) void removeItem(id); return; }
+    const o = t.closest<HTMLButtonElement>('.bt-open [data-open]');
+    if (o) { const id = o.closest<HTMLElement>('tr')?.dataset.id; if (id) void openResult(id, o.dataset.open as OpenTarget['kind']); return; }
     const a = t.closest<HTMLButtonElement>('[data-bta]');
     if (!a || a.disabled) return;
     switch (a.dataset.bta) {

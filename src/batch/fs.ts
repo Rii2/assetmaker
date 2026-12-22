@@ -15,8 +15,8 @@ export interface WritableLike {
 }
 export interface FileHandleLike {
   readonly name?: string;
-  /** 今の大きさを見る（書けずに残った 0 バイトの物か確かめる）。 */
-  getFile?(): Promise<{ readonly size: number }>;
+  /** 今の大きさを見る（書けずに残った 0 バイトの物か確かめる）・中身を読み直す。 */
+  getFile?(): Promise<{ readonly size: number; arrayBuffer?(): Promise<ArrayBuffer> }>;
   createWritable(): Promise<WritableLike>;
 }
 export interface DirHandleLike {
@@ -121,6 +121,21 @@ export function createFolderSink(root: DirHandleLike): BatchSink & { readonly co
       } catch (e) {
         if (e instanceof BatchError) throw e;
         throw new BatchError('write_failed', `書き込めませんでした: ${errText(e)}`);
+      }
+    },
+    async read(path) {
+      try {
+        // 覚えてあるフォルダ（dirs）は使わず、根から辿り直す。消された後に作り直さないよう create は付けない。
+        const parts = path.split('/');
+        const file = parts.pop() as string;
+        let dir = root;
+        for (const p of parts) dir = await dir.getDirectoryHandle(p);
+        const f = await (await dir.getFileHandle(file)).getFile?.();
+        if (!f?.arrayBuffer) throw new Error('このブラウザでは読めません');
+        return new Uint8Array(await f.arrayBuffer());
+      } catch (e) {
+        const gone = errName(e) === 'NotFoundError' || errName(e) === 'TypeMismatchError';
+        throw new BatchError('read_failed', gone ? 'ファイルが見つかりません（移したか消したようです）' : `読めませんでした: ${errText(e)}`);
       }
     },
     get bytes() { return bytes; },

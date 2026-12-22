@@ -176,6 +176,8 @@ export interface StepContext {
 export interface BatchSink {
   /** path は保存先での相対パス。同じ path が来たら「名前 (2)」にして、実際に使った path を返す。 */
   write(path: string, data: Uint8Array): Promise<string>;
+  /** write が返した path の中身を読み直す（結果をほかの画面で開く）。もう無い・読めないは BatchError('read_failed')。 */
+  read?(path: string): Promise<Uint8Array>;
   /** ここまでに書いた合計（バイト）。 */
   readonly bytes: number;
 }
@@ -219,7 +221,7 @@ export interface RunOptions {
   now?(): number;
 }
 
-/** code: 'cancelled' | 'too_large' | 'unreadable' | 'ai_unavailable' | 'gpu_busy' | 'engine_failed' | 'write_failed' | 'zip_full' | 'internal' */
+/** code: 'cancelled' | 'too_large' | 'unreadable' | 'ai_unavailable' | 'gpu_busy' | 'engine_failed' | 'write_failed' | 'read_failed' | 'zip_full' | 'internal' */
 export class BatchError extends Error {
   code: string;
   constructor(code: string, message: string) {

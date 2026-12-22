@@ -381,6 +381,14 @@ async function openPsdInLayers(bytes: Uint8Array, name: string): Promise<void> {
   if (!layers.active || source?.name !== file.name) throw new Error('PSD をレイヤーとして開けませんでした');
   shell.set('layers');
 }
+/** 画像を作業画像として開き、04 へ移る（01 でファイルを選んだのと同じ扱い。09 の結果から）。開けなかったら Error。 */
+async function openAsWorkingImage(bytes: Uint8Array, name: string): Promise<void> {
+  const file = new File([bytes as BlobPart], name || 'image.png', { type: 'image/png' });
+  const before = source;
+  await loadFile(file);
+  if (source === before || source?.name !== file.name) throw new Error('画像を開けませんでした');
+  shell.set('vector');
+}
 /** 一括の「今の設定から作る」用。各画面の今の設定の写し（applied = その画面の結果を作業画像に使っているか）。 */
 function getCurrentSettings(): CurrentSettings {
   const rs = restoreUI.settings();
@@ -839,6 +847,9 @@ function syncBatch(): void {
       getCurrentSettings: () => stageApi.getCurrentSettings(),
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
+      hasImage: () => source !== null,
+      openImage: openAsWorkingImage,
+      openPsd: openPsdInLayers,
     });
     batchPanel.setActive(shell.current === 'batch');
   }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
