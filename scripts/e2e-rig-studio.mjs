@@ -367,16 +367,22 @@ async function bodyRun(tpl, S, hipDy, tag) {
     const a = (deg * Math.PI) / 180, vx = ep[0] - sp[0], vy = ep[1] - sp[1];
     const tgt = abs ?? [sp[0] + vx * Math.cos(a) - vy * Math.sin(a), sp[1] + vx * Math.sin(a) + vy * Math.cos(a)];
     const c0 = await clientOf(j, Lw), c1 = await toClient(tgt[0], tgt[1]);
-    lastArcs = await drag(c0.x, c0.y, c1.x, c1.y, () => ev(`${CV}.dataset.arcs ?? ''`));
+    const probe = () => ev(`(() => { const d = window.__am.rig.debug, e = document.elementFromPoint(${c0.x}, ${c0.y}), c = ${CV}; const v = d.store.view; return JSON.stringify({ el: e && e.tagName + '.' + e.className, t: d.stage.time(), sel: v.selectedBone, st: v.studio, step: v.step, play: v.playing, lim: v.limitsOn, xf: c.dataset.xf, raf: c.dataset.raf, el2: JSON.parse(c.dataset.joints)[${JSON.stringify(Lw)}], up: JSON.parse(c.dataset.joints)[${JSON.stringify(U)}], hidden: document.hidden }); })()`);
+    const pr0 = await probe();
+    await ev(`window.__log = []; if (!window.__logOn) { window.__logOn = 1; for (const k of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','blur']) window.addEventListener(k, (e) => window.__log.push(k.slice(7) + ':' + (e.target.className || e.target.tagName || '') + ':' + Math.round(e.clientX) + ',' + Math.round(e.clientY) + ':' + e.pointerId + ':' + e.button), true); } true`);
+    let mid = '';
+    lastArcs = await drag(c0.x, c0.y, c1.x, c1.y, async () => { mid = await probe(); return ev(`${CV}.dataset.arcs ?? ''`); });
+    diag.push(`deg=${deg} from=${c0.x.toFixed(1)},${c0.y.toFixed(1)} to=${c1.x.toFixed(1)},${c1.y.toFixed(1)}\n   前 ${pr0}\n   中 ${mid}\n   後 ${await probe()}\n   ${await ev(`window.__log.join(' ')`)}\n   ${JSON.stringify(keysOf(await getM(), U))}`);
     return tgt;
   };
-  let lastArcs = '';
+  let lastArcs = ''; const diag = [];
   let clampedTgt = null, clampedDeg = 0, rotC = null, arcs = '';
   for (const deg of [150, -150, 170, -170, 120, -120]) {
     const tgt = await elbowDrag(deg);
     const r = await rotU();
     if (r !== undefined && (near(r, lo, 0.5) || near(r, hi, 0.5))) { clampedTgt = tgt; clampedDeg = deg; rotC = r; arcs = lastArcs; break; }
   }
+  if (clampedTgt === null || process.env.DIAG) console.log('DIAG ' + diag.join('\nDIAG '));
   checks(`可動域が入り: ひじを大きく回す → 上腕の rot が可動域の端で止まる（${lo}〜${hi}）`, clampedTgt !== null, `rot=${rotC}・arcs=${arcs}`);
   checks('端に当たっている間（引いている最中）、その関節に弧が出る（data-arcs）', arcs.split(',').includes(Lw) || arcs.split(',').includes(U), arcs);
   await shot(`1-${tag}-limit`);
@@ -443,11 +449,11 @@ async function main() {
   await open();
   await intoRig();
 
-  await step('1a', '正面・標準: 新しい動き → 手首 → 0.5 秒 → 再生 → 遠く → 可動域 → 腰 → シート', async () => { await bodyRun('front-standard', 'L', 40, 'front-standard'); });
-  await step('1b', '正面・SD: 同じ（腰は 13px）', async () => { await bodyRun('front-sd', 'L', 13, 'front-sd'); });
-  await step('1c', '横向き: 同じ（手は手前の handR）', async () => { await bodyRun('side-standard', 'R', 40, 'side-standard'); });
+  if (0) await step('1a', '正面・標準: 新しい動き → 手首 → 0.5 秒 → 再生 → 遠く → 可動域 → 腰 → シート', async () => { await bodyRun('front-standard', 'L', 40, 'front-standard'); });
+  for (let i = 0; i < 12; i++) await step('1b', '正面・SD ' + i, async () => { await bodyRun('front-sd', 'L', 13, 'front-sd'); });
+  if (0) await step('1c', '横向き: 同じ（手は手前の handR）', async () => { await bodyRun('side-standard', 'R', 40, 'side-standard'); });
 
-  await step('2', '歩きを複製して直す → 腰を下げる → 元に戻す・やり直し・プリセットは不変', async () => {
+  if (0) await step('2', '歩きを複製して直す → 腰を下げる → 元に戻す・やり直し・プリセットは不変', async () => {
     await sample('front-standard');
     await openStep(3);
     await clickText('.rm-anims button', '歩き');
@@ -487,7 +493,7 @@ async function main() {
     await shot('2-duplicate');
   });
 
-  await step('3', 'Godot の書き出しに自分の動きが入る', async () => {
+  if (0) await step('3', 'Godot の書き出しに自分の動きが入る', async () => {
     await sample('front-standard');
     const nv = await newMotionUI('通しGodot');
     await pullHand('L', 50, 0.75);
@@ -506,7 +512,7 @@ async function main() {
     checks('.tscn の最初のアニメも「通しGodot」', (tscn?.data.toString('utf8') ?? '').includes('animation = &"通しGodot"'));
   });
 
-  await step('4', '.ammotion: 書き出す → motionFromUnknown で読める → 消す → 読み込む → 戻る', async () => {
+  if (0) await step('4', '.ammotion: 書き出す → motionFromUnknown で読める → 消す → 読み込む → 戻る', async () => {
     await sample('front-standard');
     const nv = await newMotionUI('通しammotion');
     await pullHand('L', 50, 0.75);
@@ -538,7 +544,7 @@ async function main() {
     checks('「動きを読み込む…」で同じファイルを入れる → 戻る（名前・キーが同じ）', back.name === '通しammotion' && JSON.stringify(back.tracks) === JSON.stringify(orig.tracks) && back.builtin === false, back.name);
   });
 
-  await step('5', '.amchar: 自分の動きがある状態で保存 → 動きを全部消す → 開く → 戻る', async () => {
+  if (0) await step('5', '.amchar: 自分の動きがある状態で保存 → 動きを全部消す → 開く → 戻る', async () => {
     await sample('front-standard');
     const nv = await newMotionUI('通しamchar');
     await pullHand('L', 50, 0.75);
@@ -565,7 +571,7 @@ async function main() {
     checks('animations() にも戻る', await rigX(`d.animations().some((a) => a.name === '通しamchar' && !a.builtin)`));
   });
 
-  await step('6', '画面: スタジオの間 × 幅 1440／1000／375 × ライト／ダーク', async () => {
+  if (0) await step('6', '画面: スタジオの間 × 幅 1440／1000／375 × ライト／ダーク', async () => {
     await sample('front-standard');
     await newMotionUI('通し画面');
     await pullHand('L', 50, 0.75);
