@@ -41,6 +41,10 @@ const open = (gap: number): Paper => new Paper(400, 300).line([[250, 150 - gap /
   check('すき間 0 px は、つながっていれば 1 つ', cut(open(3), { gap: 0 }).regions.length === 1);
   const s = cut(open(8), { gap: 12 }); let bad = 0; for (let y = 64; y < 236; y++) for (let x = 84; x < 246; x++) if (at(s, x, y) !== at(s, 150, 150)) bad++; for (let y = 0; y < 300; y++) for (let x = 256; x < 400; x++) if (at(s, x, y) !== at(s, 350, 150)) bad++;
   check('分かれ目は、すき間の所', bad === 0, `${bad} 画素`);
+  // ずれた 2 本の線の端: 分かれ目は端から端へのまっすぐな線（どちらの色も、相手の線の内側へ入り込まない）
+  const sk = cut(new Paper(400, 400).line([[150, 193], [170, 60], [330, 60], [330, 340], [130, 340], [142, 203]], 2), { gap: 16 }); const inside = at(sk, 250, 200); let slip = 0;
+  for (let y = 196; y <= 200; y++) { const edge = 149.5 - ((y - 193) / 10) * 8; for (let x = 100; x < 250; x++) if (Math.abs(x + 0.5 - edge) > 3 && (at(sk, x, y) === inside) !== (x > edge)) slip++; } for (let y = 206; y < 330; y++) { const e2 = 142 - ((y - 203) / 137) * 12; for (let x = Math.ceil(e2) + 1; x < 320; x++) if (at(sk, x, y) !== inside) slip++; }
+  check('ずれた線の端どうしは、まっすぐに分かれる', slip === 0 && at(sk, 100, 200) !== inside, `${slip} 画素`);
   check('背景は四隅につながる面だけ', s.regions.map((r) => r.corner).join() === (at(s, 1, 1) === 1 ? 'true,false' : 'false,true'));
 }
 // ---- 細くなる所・でこぼこで割らない ----------------------------------------------------------

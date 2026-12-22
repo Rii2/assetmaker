@@ -77,7 +77,7 @@ export function segment(sheet: LineSheet, o: FlatOptions, fences: readonly Fence
   for (let b = 0; b < bins; b++) start[b + 1] += start[b];
   const order = new Int32Array(start[bins]); const at = start.slice();
   for (let i = 0; i < n; i++) if (!wall[i] && !lab[i]) order[at[bin(dist[i])]++] = i;
-  const near = [0, 0, 0, 0];
+  const near = [0, 0, 0, 0]; const seam = new Uint8Array(n); const gaps: number[] = []; // gaps = [画素, 面, 面] の並び
   for (const p of order) {
     const x = p % w; const s = dist[p]; let m = 0;
     const see = (q: number): void => { if (lab[q]) { const r = find(lab[q]); for (let k = 0; k < m; k++) if (near[k] === r) return; near[m++] = r; } };
@@ -85,8 +85,13 @@ export function segment(sheet: LineSheet, o: FlatOptions, fences: readonly Fence
     if (m === 0) { lab[p] = born(s); continue; }
     let best = near[0]; for (let k = 1; k < m; k++) if (peak[near[k]] > peak[best]) best = near[k];
     const neck = Math.max(s * NECK_RATIO, s + NECK_STEP);
-    for (let k = 0; k < m; k++) { const r = near[k]; if (r !== best && peak[r] < neck) parent[r] = best; }
+    let other = 0;
+    for (let k = 0; k < m; k++) { const r = near[k]; if (r === best) continue; if (peak[r] < neck) parent[r] = best; else other = r; }
     lab[p] = best;
+    if (!other) continue;
+    // 広い順に来るので、1 本の分かれ目で最初に来るのが、くびれのいちばん広い所 = すき間のまん中
+    let known = false; for (let dy = -1; dy <= 1 && !known; dy++) for (let dx = -1; dx <= 1; dx++) { const q = p + dy * w + dx; if (q >= 0 && q < n && seam[q]) { known = true; break; } }
+    seam[p] = 1; if (!known) gaps.push(p, best, other);
   }
   onStage?.(0.6);
 
@@ -95,6 +100,8 @@ export function segment(sheet: LineSheet, o: FlatOptions, fences: readonly Fence
   let alive = 0; for (let k = 1; k <= count; k++) if (parent[k] === k) alive++;
   const minSide = mergeSmall(lab, w, h, { parent, size, find, count, alive }, small);
   for (let i = 0; i < n; i++) if (lab[i]) { const r = find(lab[i]); lab[i] = size[r] < 0 ? 0 : r; }
+  const ends: number[] = []; for (let k = 0; k < gaps.length; k += 3) if (find(gaps[k + 1]) !== find(gaps[k + 2])) ends.push(gaps[k]);
+  straighten(lab, wall, dist, w, h, ends, count, stack);
   onStage?.(0.75);
 
   // 5. 線の下まで色を広げる（近い面から 1 画素ずつ）。絵の外へは広げない
@@ -129,6 +136,49 @@ export function segment(sheet: LineSheet, o: FlatOptions, fences: readonly Fence
   const corners = new Set([labels[0], labels[w - 1], labels[n - w], labels[n - 1]]);
   const regions = ids.map((l, k): Region => ({ area: area[l], x0: box[l * 4], y0: box[l * 4 + 1], x1: box[l * 4 + 2], y1: box[l * 4 + 3], cx: seedAt[l] % w, cy: Math.floor(seedAt[l] / w), corner: corners.has(k + 1) }));
   return { width: w, height: h, labels, regions, resolved: { gap, small: minSide } };
+}
+
+/**
+ * すき間の分かれ目を、線の端から端へのまっすぐな線に直す。
+ * すき間のまん中から両側のいちばん近い線を探して仮の線で結び、仮の線で仕切った区画ごとに、よその面のはみ出しを区画の主の面へ入れる。
+ */
+function straighten(lab: Int32Array, wall: Uint8Array, dist: Float32Array, w: number, h: number, ends: readonly number[], count: number, stack: Int32Array): void {
+  if (ends.length === 0) return;
+  const n = w * h; const shut = new Uint8Array(n);
+  for (const p of ends) {
+    const x = p % w; const y = (p - x) / w; const reach = Math.ceil(dist[p] * 2 + 3); const solid = (u: number, v: number): boolean => u < 0 || v < 0 || u >= w || v >= h || wall[v * w + u] === 1;
+    let ax = 0; let ay = 0; let a = Infinity; const hits: number[] = [];
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) { const d = dx * dx + dy * dy; if (d === 0 || d > reach * reach || !solid(x + dx, y + dy)) continue; hits.push(dx, dy); if (d < a) { a = d; ax = dx; ay = dy; } }
+    let bx = 0; let by = 0; let b = Infinity;
+    for (let k = 0; k < hits.length; k += 2) { const dx = hits[k]; const dy = hits[k + 1]; const d = dx * dx + dy * dy; if (d < b && dx * ax + dy * ay < -0.3 * Math.sqrt(d * a)) { b = d; bx = dx; by = dy; } }
+    if (b === Infinity) continue;
+    // 上下左右でつながる線（斜めにすり抜けない）
+    let u = x + ax; let v = y + ay; const ex = x + bx; const ey = y + by; const sx = Math.sign(ex - u); const sy = Math.sign(ey - v); const lx = Math.abs(ex - u); const ly = Math.abs(ey - v); let ix = 0; let iy = 0;
+    for (;;) { if (u >= 0 && v >= 0 && u < w && v < h) shut[v * w + u] = 1; if (ix >= lx && iy >= ly) break; if (iy >= ly || (ix < lx && (ix + 0.5) * ly < (iy + 0.5) * lx)) { u += sx; ix++; } else { v += sy; iy++; } }
+  }
+  const total = new Float64Array(count + 1); for (let i = 0; i < n; i++) if (lab[i]) { if (shut[i]) lab[i] = 0; else total[lab[i]]++; }
+  // 区画ごとに、面積の半分より多くがここにある面を「主」とする。主でない面の画素は、近い主の面に入れる
+  const seen = new Uint8Array(n); const share = new Map<number, number>();
+  for (let st = 0; st < n; st++) {
+    if (seen[st] || !lab[st]) continue;
+    share.clear(); let end = 0; let head = 0; stack[end++] = st; seen[st] = 1;
+    while (head < end) {
+      const p = stack[head++]; const x = p % w; share.set(lab[p], (share.get(lab[p]) ?? 0) + 1);
+      if (x > 0 && lab[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[end++] = p - 1; } if (x < w - 1 && lab[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[end++] = p + 1; }
+      if (p >= w && lab[p - w] && !seen[p - w]) { seen[p - w] = 1; stack[end++] = p - w; } if (p < n - w && lab[p + w] && !seen[p + w]) { seen[p + w] = 1; stack[end++] = p + w; }
+    }
+    if (share.size < 2) continue;
+    const home = new Set<number>(); for (const [l, k] of share) if (k * 2 > total[l]) home.add(l);
+    if (home.size === 0 || home.size === share.size) continue;
+    const body = stack.slice(0, end); const q = new Int32Array(end); let tail = 0;
+    for (const p of body) if (!home.has(lab[p])) lab[p] = -1;
+    for (const p of body) { if (lab[p] < 0) continue; const x = p % w; if ((x > 0 && lab[p - 1] < 0) || (x < w - 1 && lab[p + 1] < 0) || (p >= w && lab[p - w] < 0) || (p < n - w && lab[p + w] < 0)) q[tail++] = p; }
+    for (let k = 0; k < tail; k++) {
+      const p = q[k]; const x = p % w; const l = lab[p];
+      if (x > 0 && lab[p - 1] < 0) { lab[p - 1] = l; q[tail++] = p - 1; } if (x < w - 1 && lab[p + 1] < 0) { lab[p + 1] = l; q[tail++] = p + 1; }
+      if (p >= w && lab[p - w] < 0) { lab[p - w] = l; q[tail++] = p - w; } if (p < n - w && lab[p + w] < 0) { lab[p + w] = l; q[tail++] = p + w; }
+    }
+  }
 }
 
 interface Sets { parent: Int32Array; size: Float64Array; find(a: number): number; count: number; alive: number }
