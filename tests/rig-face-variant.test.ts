@@ -62,6 +62,8 @@ function fakeAi(p: VariantPlan, mask: Uint8Array, noise = true): RGBAImage {
     if (m[Math.floor((cy - p.region.y + 0.5) * k) * MASK_SIZE + Math.floor((cx - p.region.x + 0.5) * k)]) brow++;
   } }
   check('まゆは塗らない（二重にしない）', brow === 0, String(brow));
+  const cols = p.old.map(({ box: b }) => { const x = Math.floor((b.x + b.w / 2 - p.region.x) * k); let runs = 0; for (let y = 1; y < MASK_SIZE; y++) if (m[y * MASK_SIZE + x] && !m[(y - 1) * MASK_SIZE + x]) runs++; return runs; });
+  check('まゆの上に、塗りの切れ端を残さない', cols.every((r) => r === 1), cols.join(','));
   check('塗りは顔の半分より小さい', m.reduce((s, v) => s + (v ? 1 : 0), 0) < m.length * 0.5);
   const mi = maskImage(m, 768); check('AI に渡す印は 768 四方の白黒', mi.width === 768 && mi.data[0] === 0 && mi.data[3] === 255);
   const e = new Uint8Array(MASK_SIZE ** 2); check('塗っていない', maskEmpty(e));
