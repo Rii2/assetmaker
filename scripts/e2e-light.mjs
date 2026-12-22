@@ -140,6 +140,7 @@ async function shot(name) {
   const r = await send('Page.captureScreenshot', { format: 'png' });
   const p = join(opt.out, `${name}.png`);
   writeFileSync(p, Buffer.from(r.data, 'base64'));
+  { const j = await send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }); writeFileSync(p.replace(/png$/, 'jpg'), Buffer.from(j.data, 'base64')); }
   console.log(`      [shot] ${p}`);
   return p;
 }
@@ -263,6 +264,7 @@ try {
     console.log(`      1 コマ（540×960）: 照明あり ${speed.lit.toFixed(1)} ms・なし ${speed.plain.toFixed(1)} ms`);
   });
 
+  for (const id of ['', 'day', 'dusk', 'night', 'neon', 'stage', 'fire', 'toon']) { await openStep(6); await ev(`(() => { const b = [...document.querySelectorAll('[data-step="6"] button')].find((x) => x.textContent === ${JSON.stringify({ '': '照明を外す', day: '昼', dusk: '夕方', night: '月夜', neon: 'ネオン', stage: '舞台', fire: 'たき火', toon: 'アニメ塗り' }[id])}); b.click(); return true; })()`); await sleep(200); const d = await ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = 432; c.height = 768; d.stage.painter.paintFrame(c.getContext('2d'), 432, 768, p, 150, { subtitles: false }); return c.toDataURL('image/jpeg', 0.9).split(',')[1]; })()`); writeFileSync(join(opt.out, `sample-${id || 'plain'}.jpg`), Buffer.from(d, 'base64')); }
   await step('3', '絵（透ける・流れる・背景・反転と傾き）でも WebGL = CPU', async () => {
     await addPicture('丸.png', `g.fillStyle = '#d8483c'; g.beginPath(); g.arc(200, 150, 120, 0, 7); g.fill(); g.strokeStyle = '#201010'; g.lineWidth = 8; g.stroke(); g.beginPath(); g.moveTo(90, 150); g.lineTo(310, 150); g.stroke()`);
     await idle();

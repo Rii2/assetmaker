@@ -1,0 +1,19 @@
+name: peek
+on: { push: { branches: ['tmp/light-peek'] } }
+permissions: { contents: read }
+concurrency: { group: peek, cancel-in-progress: true }
+jobs:
+  peek:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run e2e -- light scene
+      - if: always()
+        shell: bash
+        run: for f in tests/out/e2e/light/*.jpg; do echo "@@PEEK $(basename $f)"; base64 -w 4000 "$f"; done; echo "@@END"
