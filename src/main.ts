@@ -920,35 +920,6 @@ function sendPsdToRig(file: File): void {
 }
 // ==== [P9] アニメ ここまで ====
 
-// ==== [P11] 動画 ====
-// #scene-panel と #scene-stage に src/scene/panel.ts を入れる。11 を初めて開いたときに読む。
-import type { ScenePanel } from './scene/panel.ts';
-let scenePanel: ScenePanel | null = null;
-let sceneLoading: Promise<ScenePanel | null> | null = null;
-function loadScene(): Promise<ScenePanel | null> {
-  if (sceneLoading) return sceneLoading;
-  sceneLoading = import('./scene/panel.ts').then((m) => {
-    scenePanel = m.createScenePanel({
-      root: $('scene-panel'),
-      stage: $('scene-stage'),
-      shell,
-      getRigCharacter: () => rigPanel?.getCurrent() ?? null,
-      toast: (msg, kind, ms) => toast(msg, kind, ms),
-      save: (blob, name) => save(blob, name),
-    });
-    scenePanel.setActive(shell.current === 'scene');
-    return scenePanel;
-  }, () => { sceneLoading = null; toast('動画の画面を読み込めませんでした', 'error'); return null; });
-  return sceneLoading;
-}
-function syncScene(): void {
-  const on = shell.current === 'scene';
-  if (scenePanel) scenePanel.setActive(on); else if (on) void loadScene();
-}
-shell.onChange(() => syncScene());
-syncScene();
-// ==== [P11] 動画 ここまで ====
-
 // ==== [P12] 作品 ====
 // 作品ファイル（.amproj）と、01〜08 の作りかけの控え。段取りは src/project/session.ts。ここは 01〜08 の中身の出し入れだけ。
 /** 開いた PSD の元のファイル（レイヤーを直していなければ、これをそのまま入れる）。 */
@@ -1103,6 +1074,35 @@ window.addEventListener('drop', (e) => {
   void workSession.openFile(f);
 }, true);
 // ==== [P12] 作品 ここまで ====
+
+// ==== [P11] 動画 ====
+// #scene-panel と #scene-stage に src/scene/panel.ts を入れる。11 を初めて開いたときに読む。
+import type { ScenePanel } from './scene/panel.ts';
+let scenePanel: ScenePanel | null = null;
+let sceneLoading: Promise<ScenePanel | null> | null = null;
+function loadScene(): Promise<ScenePanel | null> {
+  if (sceneLoading) return sceneLoading;
+  sceneLoading = import('./scene/panel.ts').then((m) => {
+    scenePanel = m.createScenePanel({
+      root: $('scene-panel'),
+      stage: $('scene-stage'),
+      shell,
+      getRigCharacter: () => rigPanel?.getCurrent() ?? null,
+      toast: (msg, kind, ms) => toast(msg, kind, ms),
+      save: (blob, name) => save(blob, name),
+    });
+    scenePanel.setActive(shell.current === 'scene');
+    return scenePanel;
+  }, () => { sceneLoading = null; toast('動画の画面を読み込めませんでした', 'error'); return null; });
+  return sceneLoading;
+}
+function syncScene(): void {
+  const on = shell.current === 'scene';
+  if (scenePanel) scenePanel.setActive(on); else if (on) void loadScene();
+}
+shell.onChange(() => syncScene());
+syncScene();
+// ==== [P11] 動画 ここまで ====
 
 let toastTimer = 0;
 let toastMs = 3200;

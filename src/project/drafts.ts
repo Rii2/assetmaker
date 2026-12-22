@@ -46,6 +46,9 @@ export function openDraftBox(db: string): DraftBox {
   };
   let asked = false;
   const held = new Map<DraftSlot, () => void>();
+  /** 手放した錠は、少し遅れて外れる。外れる前に一覧を読むと「別のタブが使っている」に見えるので、待ってから読む。 */
+  const locked = new Map<DraftSlot, Promise<unknown>>();
+  const freed = async (): Promise<void> => { await Promise.allSettled([...locked].filter(([s]) => !held.has(s)).map(([, p]) => p)); };
   const locks = (): LockManager | null => (typeof navigator !== 'undefined' && 'locks' in navigator && navigator.locks ? navigator.locks : null);
   const read = async (slot: DraftSlot): Promise<Draft | null> => {
     const v = await tx<unknown>('readonly', (s) => s.get(slot));
@@ -65,6 +68,7 @@ export function openDraftBox(db: string): DraftBox {
     async list() {
       const out: DraftInfo[] = [];
       try {
+        await freed();
         const busy = await busyElsewhere();
         for (const slot of SLOTS) {
           if (busy.has(`${db}/${slot}`) && !held.has(slot)) continue;
@@ -77,15 +81,17 @@ export function openDraftBox(db: string): DraftBox {
       return out.sort((a, b) => b.at - a.at);
     },
     read: (slot) => read(slot).catch(() => null),
-    claim(slot) {
-      if (held.has(slot)) return Promise.resolve(true);
+    async claim(slot) {
+      if (held.has(slot)) return true;
       const l = locks();
-      if (!l) return Promise.resolve(true);
-      return new Promise((res) => {
-        l.request(`${db}/${slot}`, { ifAvailable: true }, (lock) => {
+      if (!l) return true;
+      await freed();
+      return new Promise<boolean>((res) => {
+        const p = l.request(`${db}/${slot}`, { ifAvailable: true }, (lock) => {
           if (!lock) { res(false); return undefined; }
           return new Promise<void>((done) => { held.set(slot, done); res(true); });
         }).catch(() => res(true));
+        locked.set(slot, p);
       });
     },
     release(slot) { held.get(slot)?.(); held.delete(slot); },

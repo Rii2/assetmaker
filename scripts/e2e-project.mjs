@@ -269,7 +269,7 @@ async function main() {
     await intoRig();
     await sample();
     await editRig('作品の子');
-    await rigX(`(d.store.addMotion({ version: 1, id: 'own-test', name: '自分の動き', family: 'humanoid', views: ['front'], duration: 1.5, loop: true, builtin: false, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 33.25 }] }] }, '足す'), 0)`);
+    await rigX(`(d.store.addMotion({ version: 1, id: 'user-00000001', name: '自分の動き', family: 'humanoid', views: ['front'], duration: 1.5, loop: true, builtin: false, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 33.25 }, { t: 1.5, v: 0 }] }] }, '足す'), 0)`);
     await intoScene();
     await clickText('.sg-empty button', 'サンプルで試す');
     await waitFor(`${S}.store.project.cuts.length === 3`, 15000, '動画のサンプル');
@@ -340,6 +340,29 @@ async function main() {
     await clickText('#work-drafts .pj-draft button', '捨てる');
     await waitDraft('work', 0);
     check('捨てると消える', (await row('#work-drafts')).length === 0);
+  });
+
+  await step('h', 'PSD: 06 で直して閉じる → 続きから開くと直した後の絵・もう一度閉じても残る', async () => {
+    await open({});
+    await setFile('#file-input', join(process.cwd(), 'tests', 'fixtures', 'layers', 'lea-layers.psd'));
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, 'PSD');
+    await sleep(800);
+    await gotoWs('layers');
+    const first = await t('img');
+    await sleep(5000);
+    check('開いただけの PSD は、控えに残さない', (await drafts('work')).length === 0);
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((x) => x.querySelector('.ly-name').textContent === '背景') ?? document.querySelector('.ly-row'); r.querySelector('.ly-eye').click(); return true; })()`);
+    const d = await waitDraft('work');
+    await sleep(1500);
+    const edited = await t('img');
+    check('絵が変わった', edited !== first);
+    await reload();
+    await waitFor(`document.querySelectorAll('#hero-drafts .pj-draft').length === 1`, 8000, '「前回の続き」');
+    await clickText('#hero-drafts .pj-draft button', '開く');
+    await waitFor(`document.getElementById('app').dataset.ws === 'layers' && !window.__am.work.loading && /続きを開きました/.test(document.getElementById('toast')?.textContent ?? '')`, 60000, '続きが開く');
+    check('直した後の絵・レイヤーも残る', (await t('img')) === edited && (await count('.ly-row')) > 1, `${edited} → ${await t('img')}`);
+    await sleep(6000);
+    check('何もしなくても控えは消えない', (await drafts('work')).length === 1, JSON.stringify([d, await drafts('work')]));
   });
 
   await step('g', '壊れた作品ファイル: 理由を出して、今の作業はそのまま', async () => {
