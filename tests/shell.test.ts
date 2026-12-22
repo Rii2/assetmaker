@@ -1,5 +1,5 @@
 // Run with: node --experimental-strip-types --no-warnings tests/shell.test.ts
-// index.html を文字列として調べる: 既存コードが掴む id が 1 回ずつ在る・契約の置き場がある・タブとパネルが 10 個ずつ・id の重複が無い。
+// index.html を文字列として調べる: 既存コードが掴む id が 1 回ずつ在る・契約の置き場がある・タブとパネルが 11 個ずつ・id の重複が無い。
 import { readFileSync } from 'node:fs';
 
 let failures = 0;
@@ -25,7 +25,7 @@ const bad = [...grabbed].filter((id) => count(id) !== 1);
 check('掴まれている id が全部 1 回ずつ存在する', bad.length === 0, bad.map((id) => `${id}×${count(id)}`).join(', '));
 
 // (b) 契約 5.3 の置き場
-const contract = ['ws-tabs', 'restore-panel', 'cutout-panel', 'color-panel', 'vecopt-panel', 'ai-status', 'history', 'file-card', 'tag-left', 'tag-right', 'btn-export-go', 'parts-panel', 'batch-panel', 'batch-stage', 'rig-panel', 'rig-stage'];
+const contract = ['ws-tabs', 'restore-panel', 'cutout-panel', 'color-panel', 'vecopt-panel', 'ai-status', 'history', 'file-card', 'tag-left', 'tag-right', 'btn-export-go', 'parts-panel', 'batch-panel', 'batch-stage', 'rig-panel', 'rig-stage', 'scene-panel', 'scene-stage'];
 const missing = contract.filter((id) => count(id) !== 1);
 check('契約 5.3 の id が 1 回ずつ存在する', missing.length === 0, missing.join(', '));
 check('ws-tabs は role=tablist', /id="ws-tabs"[^>]*role="tablist"|role="tablist"[^>]*id="ws-tabs"/.test(html));
@@ -33,27 +33,27 @@ check('ai-status は hidden の button.status-chip', /<button[^>]*id="ai-status"
 check('restore-panel は空の div', /<div id="restore-panel"><\/div>/.test(html));
 check('history は空の ol', /<ol[^>]*id="history"[^>]*><\/ol>/.test(html));
 
-// (c) 10 個のタブと 10 個のパネル（契約 p345 §6・p67 §6・p9 §5.1）
-const WS = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
+// (c) 11 個のタブと 11 個のパネル（契約 p345 §6・p67 §6・p9 §5.1）
+const WS = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig', 'scene'];
 const tabIds = [...html.matchAll(/<button[^>]*role="tab"[^>]*data-ws="([^"]+)"/g)].map((m) => m[1]);
-check('タブが 10 個（順序どおり）', tabIds.join() === WS.join(), tabIds.join());
+check('タブが 11 個（順序どおり）', tabIds.join() === WS.join(), tabIds.join());
 const panelIds = [...html.matchAll(/data-ws-panel="([^"]+)"/g)].map((m) => m[1]);
-check('data-ws-panel が 10 個（順序どおり）', panelIds.join() === WS.join(), panelIds.join());
+check('data-ws-panel が 11 個（順序どおり）', panelIds.join() === WS.join(), panelIds.join());
 // 置き場所: 空の div。色は欄の先頭・ベクターは欄の最後・切り抜きは欄の中
 check('cutout-panel・color-panel・vecopt-panel は空の div', ['cutout-panel', 'color-panel', 'vecopt-panel'].every((id) => new RegExp(`<div id="${id}"></div>`).test(html)));
 const panelBody = (ws: string) => html.split(`data-ws-panel="${ws}"`)[1].split('</section>')[0];
 check('color-panel は色の欄の先頭', /^[^<]*>\s*<div id="color-panel"><\/div>/.test(panelBody('color')));
 check('vecopt-panel はベクターの欄の最後', /<div id="vecopt-panel"><\/div>\s*$/.test(panelBody('vector')));
 check('切り抜きの欄に「画像を開くと使えます」', /class="ws-empty">画像を開くと使えます</.test(panelBody('cutout')));
-check('タブの Alt+数字が 1〜9・0 の順（10 番目は Alt+0）', WS.every((id, i) => new RegExp(`data-ws="${id}"[^>]*data-tip="[^"]*\\(Alt\\+${(i + 1) % 10}\\)"`).test(html)));
+check('タブの Alt+数字が 1〜9・0・- の順（10 番目は Alt+0・11 番目は Alt+-）', WS.every((id, i) => new RegExp(`data-ws="${id}"[^>]*data-tip="[^"]*\\(Alt\\+${i === 10 ? '-' : (i + 1) % 10}\\)"`).test(html)));
 
 // 枠のコード: ワークスペースの一覧・Alt+1〜7・第 2 波の区画
 const wsSrc = readFileSync(new URL('../src/shell/workspaces.ts', import.meta.url), 'utf8');
 const listed = /WORKSPACE_IDS: readonly WorkspaceId\[\] = \[([^\]]+)\]/.exec(wsSrc)?.[1].replace(/['\s]/g, '').split(',') ?? [];
-check('WORKSPACE_IDS が 10 個（順序どおり）', listed.join() === WS.join(), listed.join());
-check('Alt+1〜9・Alt+0 を受ける', wsSrc.includes('Digit([0-9])') && wsSrc.includes('(Number(m[1]) + 9) % 10'));
+check('WORKSPACE_IDS が 11 個（順序どおり）', listed.join() === WS.join(), listed.join());
+check('Alt+1〜9・Alt+0 を受ける', wsSrc.includes('Digit([0-9])') && wsSrc.includes('(Number(m[1]) + 9) % 10') && wsSrc.includes("e.code !== 'Minus'"));
 const mainSrc = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
-for (const [tag, name] of [['P3', '色'], ['P4', '最適化'], ['P5', '切り抜き'], ['P6', 'パーツ'], ['P7', '一括'], ['P9', 'アニメ']]) {
+for (const [tag, name] of [['P3', '色'], ['P4', '最適化'], ['P5', '切り抜き'], ['P6', 'パーツ'], ['P7', '一括'], ['P9', 'アニメ'], ['P11', '動画']]) {
   const a = mainSrc.indexOf(`// ==== [${tag}] ${name} ====`), b = mainSrc.indexOf(`// ==== [${tag}] ${name} ここまで ====`);
   check(`main.ts に [${tag}] の区画（開始と終了）がある`, a > 0 && b > a);
 }
@@ -79,8 +79,9 @@ check('rig の間はビューアを隠して rig-stage を出す', cssSrc.includ
 // p9 §5.1: 10 アニメの枠
 check('rig-stage は hidden の section（中央の .workspace の中）・rig-panel は空の div', /<section[^>]*id="rig-stage"[^>]*hidden/.test(html) && html.indexOf('id="rig-stage"') > html.indexOf('id="workspace"') && html.indexOf('id="rig-stage"') < html.indexOf('class="inspector"') && /<div id="rig-panel"><\/div>/.test(html));
 check('タブ 10 番目: tab-rig・番号 10・名前「アニメ」・data-tip「アニメ (Alt+0)」・区切りは 1 つのまま', /id="tab-rig" data-ws="rig"[^>]*data-tip="アニメ \(Alt\+0\)"><span class="ws-num">10<\/span><span class="ws-name">アニメ<\/span>/.test(html) && (tabsBlock.match(/class="ws-sep"/g) ?? []).length === 1);
-check('rig の間はベクター化を走らせない（deferRun）・window.__am.rig を出す', /ws === 'rig' \|\| \(ws === 'layers'/.test(mainSrc) && /get rig\(\) \{ return rigPanel; \}/.test(mainSrc));
-check('rig-stage・rig-panel の上へのドロップは既存のドロップ処理が横取りしない', mainSrc.includes("closest('#rig-stage, #rig-panel')") && /if \(inRigArea\(e\)\) return;/.test(mainSrc));
+check('rig の間はベクター化を走らせない（deferRun）・window.__am.rig を出す', /ws === 'rig' \|\| ws === 'scene' \|\| \(ws === 'layers'/.test(mainSrc) && /get rig\(\) \{ return rigPanel; \}/.test(mainSrc));
+check('rig-stage・rig-panel の上へのドロップは既存のドロップ処理が横取りしない', mainSrc.includes("closest('#rig-stage, #rig-panel, #scene-stage, #scene-panel')") && /if \(inRigArea\(e\)\) return;/.test(mainSrc));
+check('scene-stage は hidden の section・scene-panel は空の div・見ている間はほかを隠す', /<section[^>]*id="scene-stage"[^>]*hidden/.test(html) && /<div id="scene-panel"><\/div>/.test(html) && cssSrc.includes('.app[data-ws="scene"] .workspace > :not(.scene-stage)') && cssSrc.includes('.app[data-state="empty"][data-ws="scene"] .workspace'));
 check('main.ts: 08 の sendToRig から 10 の importFromParts を呼ぶ', /sendToRig: \(\) => sendToRig\(\)/.test(mainSrc) && /shell\.set\('rig'\);\s*void loadRig\(\)\.then\([^\n]*importFromParts\(\)/.test(mainSrc));
 const rigSrc = readFileSync(new URL('../src/rig/panel.ts', import.meta.url), 'utf8');
 check('src/rig/panel.ts に RigHost・RigPanel・createRigPanel（契約 §5.2 の口）', ['root: HTMLElement', 'stage: HTMLElement', 'shell: Shell', 'hasParts(): boolean', 'getPartsSource(): Promise<RigSource | null>', 'setActive(on: boolean): void', 'importFromParts(): Promise<void>', 'isBusy(): boolean', 'readonly debug: unknown', 'export function createRigPanel(host: RigHost): RigPanel'].every((t) => rigSrc.includes(t)) && /import type \{ Shell \} from '\.\.\/shell\/workspaces\.ts'/.test(rigSrc));
@@ -98,7 +99,7 @@ check('導入画面の見出し', html.includes('イラストを、使える素�
 // ---- T8-SHELL: 履歴の保存・仕事の札・ショートカットの一覧・最初の画面 ----
 const { SHORTCUTS, GROUPS, lintShortcuts, shortcutsHtml, isHelpKey } = await import('../src/shell/shortcuts.ts');
 const lint = lintShortcuts();
-check('ショートカットの表: 同じ組でキーが重ならない・文言とキーが空でない・組が決まった 7 つ', lint.length === 0 && GROUPS.join() === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ', lint.join(' / '));
+check('ショートカットの表: 同じ組でキーが重ならない・文言とキーが空でない・組が決まった 8 つ', lint.length === 0 && GROUPS.join() === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,動画', lint.join(' / '));
 check('ショートカットの表: 7 つの組すべてに 1 つ以上ある', GROUPS.every((g) => SHORTCUTS.some((x) => x.group === g)));
 check('ショートカットの表に Alt+1〜9 と Alt+0（10 アニメ）がある', SHORTCUTS.some((x) => x.keys.join('') === 'Alt+1〜Alt+9') && SHORTCUTS.some((x) => x.keys.join('') === 'Alt+0' && /アニメ/.test(x.label)));
 check('ショートカットの表に ? ・5（並べる）・P（画素表示）がある', SHORTCUTS.some((x) => x.keys.includes('?')) && SHORTCUTS.some((x) => x.keys.includes('5') && /並べる/.test(x.label)) && SHORTCUTS.some((x) => x.keys.includes('P') && /画素/.test(x.label)));

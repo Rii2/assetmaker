@@ -55,6 +55,8 @@ export interface RigPanel {
   /** PSD（.amchar）を開く。画面で開いたのと同じ（編集していれば確かめる・06 の「動きへ送る」から）。 */
   openFile(file: File): Promise<void>;
   isBusy(): boolean;
+  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
+  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
   dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
@@ -626,6 +628,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     importFromParts: () => actions.importFromParts(),
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
     dispose() { timeline.dispose(); },
     debug,
   };

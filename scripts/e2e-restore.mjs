@@ -800,7 +800,7 @@ async function main() {
       await step('t', '枠: タブ 10 個・Alt+1〜9・Alt+0・幅 1440〜1000px で上の帯が欠けない・幅 375px でタブの列だけ横スクロール・切り抜きの欄が空でも崩れない', async () => {
         await open();
         const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
-        check('タブが 10 個・01〜10・切り抜きが 3 番目・パーツ 08・一括 09・アニメ 10', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し parts:08:パーツ batch:09:一括 rig:10:アニメ', tabs);
+        check('タブが 11 個・01〜11・切り抜きが 3 番目・パーツ 08・一括 09・アニメ 10・動画 11', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し parts:08:パーツ batch:09:一括 rig:10:アニメ scene:11:動画', tabs);
         check('07 と 08 の間に区切り（縦 16px・幅 1px）が 1 つある', await ev(`(() => { const sp = [...document.querySelectorAll('#ws-tabs .ws-sep')]; if (sp.length !== 1) return false; const r = sp[0].getBoundingClientRect(); const a = document.getElementById('tab-export').getBoundingClientRect(), b = document.getElementById('tab-parts').getBoundingClientRect(); return Math.round(r.height) === 16 && Math.round(r.width) === 1 && r.left >= a.right && r.right <= b.left; })()`));
         check('?e2e=1 が無ければ試験用の口は出ない', (await ev(`typeof window.__am`)) === 'undefined');
         // 画像が無いとき: 切り抜きの欄は空（:empty）で、枠の「画像を開くと使えます」だけが残る
@@ -808,7 +808,7 @@ async function main() {
         check('画像なし: #cutout-panel は :empty・枠の「画像を開くと使えます」がある', noImg.empty && noImg.panelEmptyMatches && noImg.text === '画像を開くと使えます', JSON.stringify(noImg));
         // 画像が無くても 09 一括は開ける（01 読み込みと 09 一括だけ選べる）
         const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
-        check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメだけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on', dis);
+        check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメ・11 動画だけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on scene:on', dis);
         await click('#tab-parts');
         check('空の状態: 08 パーツは選べない', (await wsNow()) === 'import');
         await key('Digit9');

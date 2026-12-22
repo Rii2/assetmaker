@@ -6,7 +6,7 @@ import { createShortcuts } from './shortcuts.ts';
 import { fitStatusbar } from './statusbar-fit.ts';
 import { fitFloats } from './float-fit.ts';
 
-export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch' | 'rig';
+export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch' | 'rig' | 'scene';
 
 export interface Shell {
   readonly current: WorkspaceId;
@@ -20,8 +20,8 @@ export interface Shell {
   setJob(ws: WorkspaceId, job: { text: string; ratio?: number } | null): void;
 }
 
-export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
-const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括', rig: 'アニメ' };
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig', 'scene'];
+const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括', rig: 'アニメ', scene: '動画' };
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
@@ -57,6 +57,7 @@ export function createShell(): Shell {
   const exportGo = $<HTMLButtonElement>('btn-export-go');
   const batchStage = $('batch-stage');
   const rigStage = $('rig-stage');
+  const sceneStage = $('scene-stage');
   const leftpane = $('leftpane');
   const rail = $('rail');
   const railBtns = [...rail.querySelectorAll<HTMLButtonElement>('[data-lp]')];
@@ -66,11 +67,11 @@ export function createShell(): Shell {
   let stored: unknown = null;
   try { stored = localStorage.getItem(K_WS); } catch { /* ignore */ }
   // 空のとき保存値が batch でも、再読み込み後は今までどおり import から始める
-  let current: WorkspaceId = isWs(stored) && !((stored === 'batch' || stored === 'rig') && app.dataset.state === 'empty') ? stored : 'import';
+  let current: WorkspaceId = isWs(stored) && !((stored === 'batch' || stored === 'rig' || stored === 'scene') && app.dataset.state === 'empty') ? stored : 'import';
   const listeners = new Set<(id: WorkspaceId, prev: WorkspaceId) => void>();
   const isEmpty = () => app.dataset.state === 'empty';
   /** 画像を開いていなくても使える画面。 */
-  const standalone = (id: WorkspaceId) => id === 'import' || id === 'batch' || id === 'rig';
+  const standalone = (id: WorkspaceId) => id === 'import' || id === 'batch' || id === 'rig' || id === 'scene';
   const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
 
   /** タブの列が幅に収まらないか（収まらないときだけ、その場で横スクロールにする）。 */
@@ -87,7 +88,7 @@ export function createShell(): Shell {
 
   function render() {
     const empty = isEmpty();
-    // 画像が無くても使えるのは 01 読み込み・09 一括・10 アニメだけ（別の仕事の画面）
+    // 画像が無くても使えるのは 01 読み込み・09 一括・10 アニメ・11 動画だけ（別の仕事の画面）
     const shown: WorkspaceId = empty && !standalone(current) ? 'import' : current;
     app.dataset.ws = shown;
     title.textContent = NAMES[shown];
@@ -104,8 +105,9 @@ export function createShell(): Shell {
     exportGo.hidden = empty;
     // 09 一括は、中央をビューアの代わりに #batch-stage へ差し替える（ほかへ戻ればビューアは元の拡大率・位置のまま）
     batchStage.hidden = shown !== 'batch';
-    // 10 アニメも同じ
+    // 10 アニメ・11 動画も同じ
     rigStage.hidden = shown !== 'rig';
+    sceneStage.hidden = shown !== 'scene';
   }
 
   function set(id: WorkspaceId) {
@@ -136,12 +138,13 @@ export function createShell(): Shell {
   });
   exportGo.addEventListener('click', () => set('export'));
 
-  // Alt+1〜9・Alt+0
+  // Alt+1〜9・Alt+0・Alt+-
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const m = /^Digit([0-9])$/.exec(e.code);
-    if (!m || document.querySelector('dialog[open]')) return;
+    if ((!m && e.code !== 'Minus') || document.querySelector('dialog[open]')) return;
     e.preventDefault();
+    if (!m) { set('scene'); return; } // Alt+- = 11
     set(WORKSPACE_IDS[(Number(m[1]) + 9) % 10]); // Alt+1〜9 = 01〜09・Alt+0 = 10
   });
 
