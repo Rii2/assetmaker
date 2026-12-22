@@ -831,16 +831,18 @@ if (shell.current === 'parts') loadParts();
 // ==== [P7] 一括 ====
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
 // 画面の JS は、09 を初めて開いたときに読む（最初の画面を重くしない）。読み込みが終わる前に別の画面へ移っていたら、有効にしない。
-import type { BatchPanel } from './batch/panel.ts';
-let batchPanel: BatchPanel | null = null;
+import type { BatchTab } from './batch/tab.ts';
+let batchPanel: BatchTab | null = null;
+/** 10 から送られて、09 の画面を待っているキャラクター。 */
+const charsForBatch: File[] = [];
 let batchLoading = false;
 function syncBatch(): void {
   const on = shell.current === 'batch';
   if (batchPanel) { batchPanel.setActive(on); return; }
   if (!on || batchLoading) return;
   batchLoading = true;
-  import('./batch/panel.ts').then((m) => {
-    batchPanel = m.createBatchPanel({
+  import('./batch/tab.ts').then((m) => {
+    batchPanel = m.createBatchTab({
       root: $('batch-panel'),
       stage: $('batch-stage'),
       shell,
@@ -852,10 +854,17 @@ function syncBatch(): void {
       openPsd: openPsdInLayers,
     });
     batchPanel.setActive(shell.current === 'batch');
+    void batchPanel.addCharacters(charsForBatch.splice(0));
   }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
 }
 shell.onChange(() => syncBatch());
 syncBatch();
+/** 10 の「09 一括へ送る」。 */
+function sendCharacterToBatch(file: File): void {
+  charsForBatch.push(file);
+  shell.set('batch');
+  if (batchPanel) void batchPanel.addCharacters(charsForBatch.splice(0));
+}
 // ==== [P7] 一括 ここまで ====
 
 // ==== [P9] アニメ ====
@@ -874,6 +883,7 @@ function loadRig(): Promise<RigPanel | null> {
       hasParts: () => partsPanel?.hasParts() ?? false,
       getPartsSource: async () => (partsPanel ? partsPanel.getRigSource() : null),
       stageApi,
+      sendToBatch: sendCharacterToBatch,
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
     });

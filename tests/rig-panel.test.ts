@@ -105,10 +105,10 @@ check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じま
   check('fitToCanvas: 同じ大きさ・違う比は変えない', fit(600, 900) === 'null' && fit(600, 800) === 'null' && fit(900, 600) === 'null' && fit(1024, 1024) === 'null');
   check('fitToCanvas: 小さな絵は 1 px の差でも比が違えば変えない・0 は変えない', fit(9, 12) === 'null' && fit(7, 9) === 'null' && fit(0, 0) === 'null');
   const d = (character: boolean, busy: boolean) => Object.entries(menuDisabled({ character, busy })).filter(([, v]) => v).map(([k2]) => k2).join();
-  check('menuDisabled: キャラクターが居なければ「開く…」だけ選べる', d(false, false) === 'save,layers,close');
-  check('menuDisabled: 居れば全部・処理中は「06 レイヤーで開く」が選べない', d(true, false) === '' && d(true, true) === 'layers');
+  check('menuDisabled: キャラクターが居なければ「開く…」だけ選べる', d(false, false) === 'save,layers,batch,close');
+  check('menuDisabled: 居れば全部・処理中は、ほかの画面へ渡す物が選べない', d(true, false) === '' && d(true, true) === 'layers,batch');
   const panel = readFileSync(new URL('../src/rig/panel.ts', import.meta.url), 'utf8');
-  check('メニュー: 保存・開く…・06 レイヤーで開く・閉じる の順', /save: el\([^\n]*'保存（\.amchar）'\),\s*open: el\([^\n]*'開く…'\),\s*layers: el\([^\n]*'06 レイヤーで開く'\),\s*close: el\([^\n]*'閉じる'\)/.test(panel));
+  check('メニュー: 保存・開く…・06 レイヤーで開く・09 一括へ送る・閉じる の順', /save: el\([^\n]*'保存（\.amchar）'\),\s*open: el\([^\n]*'開く…'\),\s*layers: el\([^\n]*'06 レイヤーで開く'\),\s*batch: el\([^\n]*'09 一括へ送る'\),\s*close: el\([^\n]*'閉じる'\)/.test(panel));
   check('06 レイヤーで開く: 画像を開いていれば確かめる → PSD を書き出す → openPsdInLayers', /getWorkingImage\(\) && !\(await confirm\(TO_LAYERS_MESSAGE[\s\S]*kind: 'psd'[\s\S]*openPsdInLayers\(f\.data, f\.name\)/.test(panel) && TO_LAYERS_MESSAGE.startsWith('今の絵を閉じて'));
   check('RigPanel.openFile は画面で開くのと同じ入口（確かめ・大きさの検査つき）', /openFile: \(file\) => actions\.openFile\(file\)/.test(panel));
 }

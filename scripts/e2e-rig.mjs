@@ -211,7 +211,7 @@ async function main() {
     check('タブの印は出ていない', await ev(`document.querySelector('#tab-rig .ws-dot').hidden`));
     check('isBusy() は false', (await ev(`window.__am.rig.isBusy()`)) === false);
     await click('.rig-more');
-    check('… を押すとメニュー: 保存・06 レイヤーで開く・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on 06 レイヤーで開く:off 閉じる:off');
+    check('… を押すとメニュー: 保存・06 レイヤーで開く・09 一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on 06 レイヤーで開く:off 09 一括へ送る:off 閉じる:off');
     await pressEsc();
     await sleep(150);
     check('Esc でメニューが閉じる', await ev(`document.querySelector('.rig-menu').hidden`));

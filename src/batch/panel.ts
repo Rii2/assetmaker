@@ -78,7 +78,7 @@ interface Ctl {
 let uid = 0;
 const nextUid = (p: string): string => `${p}${++uid}`;
 
-function field(label: string, body: HTMLElement, help?: string): HTMLElement {
+export function field(label: string, body: HTMLElement, help?: string): HTMLElement {
   const f = document.createElement('div');
   f.className = 'field';
   const l = document.createElement('div');
@@ -92,7 +92,7 @@ function field(label: string, body: HTMLElement, help?: string): HTMLElement {
   return f;
 }
 
-function segment(label: string, opts: { v: string; t: string }[], pick: (v: string) => void): { el: HTMLElement; set(v: string | null, off?: boolean): void } {
+export function segment(label: string, opts: { v: string; t: string }[], pick: (v: string) => void): { el: HTMLElement; set(v: string | null, off?: boolean): void } {
   const seg = document.createElement('div');
   seg.className = 'seg';
   seg.setAttribute('role', 'radiogroup');
@@ -140,7 +140,7 @@ function slider(label: string, min: number, max: number, step: number, fmt: (v: 
   return { el: f, set(v) { r.value = String(v); paint(v); } };
 }
 
-function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement; set(on: boolean): void } {
+export function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement; set(on: boolean): void } {
   const l = document.createElement('label');
   l.className = 'switch';
   const t = document.createElement('span');
@@ -155,6 +155,25 @@ function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement;
   l.append(t, i, tr);
   i.addEventListener('change', () => change(i.checked));
   return { el: l, set(on) { i.checked = on; } };
+}
+
+/** 確かめる（「はい」なら true）。 */
+export function confirmDialog(message: string, okText: string, cancelText: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'dialog bt-confirm';
+    d.setAttribute('aria-labelledby', 'bt-confirm-t');
+    d.innerHTML = `<div class="dialog-head"><h2 id="bt-confirm-t">確認</h2></div><div class="dialog-body"><p></p></div><div class="dialog-foot"><button type="button" class="btn btn-ghost" data-v="no"></button><button type="button" class="btn btn-primary" data-v="yes"></button></div>`;
+    d.querySelector('p')!.textContent = message;
+    d.querySelector('[data-v="no"]')!.textContent = cancelText;
+    d.querySelector('[data-v="yes"]')!.textContent = okText;
+    let result = false;
+    d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
+    d.addEventListener('close', () => { d.remove(); resolve(result); });
+    document.body.append(d);
+    d.showModal();
+    d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
+  });
 }
 
 // ---- 本体 -----------------------------------------------------------------------------------
@@ -1346,24 +1365,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     flush();
     syncStage();
     syncSide();
-  }
-
-  function confirmDialog(message: string, okText: string, cancelText: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const d = document.createElement('dialog');
-      d.className = 'dialog bt-confirm';
-      d.setAttribute('aria-labelledby', 'bt-confirm-t');
-      d.innerHTML = `<div class="dialog-head"><h2 id="bt-confirm-t">確認</h2></div><div class="dialog-body"><p></p></div><div class="dialog-foot"><button type="button" class="btn btn-ghost" data-v="no"></button><button type="button" class="btn btn-primary" data-v="yes"></button></div>`;
-      d.querySelector('p')!.textContent = message;
-      d.querySelector('[data-v="no"]')!.textContent = cancelText;
-      d.querySelector('[data-v="yes"]')!.textContent = okText;
-      let result = false;
-      d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
-      d.addEventListener('close', () => { d.remove(); resolve(result); });
-      document.body.append(d);
-      d.showModal();
-      d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
-    });
   }
 
   async function pickFolder(): Promise<void> {

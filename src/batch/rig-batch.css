@@ -1,0 +1,28 @@
+/* 09 一括の「キャラクター」（src/batch/rig-panel.ts）。形は batch.css の bt-* を使い、足りない物だけ rb- で足す。 */
+.rb-table col.k-name { width: 36%; }
+.rb-table col.rk-kinds { width: auto; }
+.rb-table td.rc-kinds { white-space: normal; height: auto; padding-top: 7px; padding-bottom: 7px; }
+.rb-units { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.rb-unit { display: inline-flex; gap: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rb-unit b { font-weight: 700; }
+.rb-note { font-size: 12px; line-height: 1.4; color: var(--text-2); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rb-note:not(:empty) { margin-top: 4px; }
+.rb-note.is-bad { color: var(--warn); }
+
+.rb-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+.rb-checks .switch, .rb-side [data-rbs="own"] .switch, .rb-side [data-rbs="look"] > .switch { margin: 0; }
+.rb-checks .switch { min-width: 0; font-size: 12.5px; }
+.rb-side [data-rbs="own"] { margin-top: 10px; }
+.rb-side [data-rbs="look"] > * + * { margin-top: 14px; }
+.rb-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 6px; }
+.rb-mini { display: flex; gap: 2px; }
+.rb-mini .btn { height: 28px; padding: 0 8px; }
+.rb-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rb-chip { height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.rb-chip:hover:not(:disabled) { background: var(--surface-2); }
+.rb-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 650; }
+.rb-chip:focus-visible, .rb-select:focus-visible { outline: none; box-shadow: var(--ring); }
+.rb-chip:disabled { opacity: .5; cursor: not-allowed; }
+.rb-select { box-sizing: border-box; width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 13px; }
+
+@media (max-width: 760px) { .rb-table col.k-name { width: 40%; } }

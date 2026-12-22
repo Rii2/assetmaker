@@ -400,7 +400,7 @@ async function main() {
     await clickText('.rm-anims button', '歩き');
     await openStep(4);
     const kinds = await ev(`[...document.querySelectorAll('.re-kinds button')].map((b) => b.textContent)`);
-    check('種類は 9 つ（Godot はシートの次）', kinds.length === 9 && kinds[0] === 'スプライトシート' && kinds[1] === 'Godot' && kinds[5] === 'MP4' && kinds[8] === 'PSD', kinds.join(','));
+    check('種類は 12（Godot はシートの次・2 段目がゲーム用）', kinds.length === 12 && kinds[0] === 'スプライトシート' && kinds[1] === 'Godot' && kinds.slice(3, 6).join() === 'Web ゲーム,DragonBones,パーツ別シート' && kinds[8] === 'MP4' && kinds[11] === 'PSD', kinds.join(','));
     check('既定は今 再生している「歩き」だけ・12 コマ・100%', await ev(`[...document.querySelectorAll('.re-list-anim input')].filter((i) => i.checked).map((i) => i.dataset.id).join() === 'walk' && document.querySelector('.seg[aria-label="コマ数"] [aria-checked="true"]').textContent === '12' && document.querySelector('.seg[aria-label="大きさ"] [aria-checked="true"]').textContent === '100%'`));
     // GIF
     await pickKind('gif');
@@ -593,8 +593,8 @@ async function main() {
       const r = await ev(`(() => { const k = document.querySelector('.re-kinds'), kr = k.getBoundingClientRect(); const s = k.closest('.inspector-scroll') || document.documentElement; const bs = [...k.querySelectorAll('button')].map((b) => b.getBoundingClientRect()); let overlap = 0; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const a = bs[i], b = bs[j]; if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlap++; } const clipped = [...k.querySelectorAll('button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length; return { n: bs.length, overlap, clipped, out: bs.filter((b) => b.right > kr.right + 1 || b.left < kr.left - 1).length, sw: s.scrollWidth <= s.clientWidth, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }; })()`);
       const rowsInfo = await ev(`(() => { const bs = [...document.querySelectorAll('.re-kinds button')].map((b) => { const r = b.getBoundingClientRect(); return { t: Math.round(r.top), h: Math.round(r.height), w: Math.round(r.width) }; }); const rows = []; for (const b of bs) { const last = rows[rows.length - 1]; if (last && Math.abs(last[0].t - b.t) <= 1) last.push(b); else rows.push([b]); } return rows; })()`);
       const widthsEven = rowsInfo.every((row) => Math.max(...row.map((b) => b.w)) - Math.min(...row.map((b) => b.w)) <= 1);
-      check(w + 'px: 種類の札は 3・2・2・2 の段・同じ段の上端と高さがそろい・幅が等分', JSON.stringify(rowsInfo.map((r) => r.length)) === '[3,2,2,2]' && rowsInfo.every((row) => row.every((b) => Math.abs(b.t - row[0].t) <= 1 && b.h === row[0].h)) && widthsEven && new Set(rowsInfo.flat().map((b) => b.h)).size === 1, JSON.stringify(rowsInfo));
-      check(w + 'px: 種類の 9 つが重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 9 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
+      check(w + 'px: 種類の札は 3・3・2・2・2 の段・同じ段の上端と高さがそろい・幅が等分', JSON.stringify(rowsInfo.map((r) => r.length)) === '[3,3,2,2,2]' && rowsInfo.every((row) => row.every((b) => Math.abs(b.t - row[0].t) <= 1 && b.h === row[0].h)) && widthsEven && new Set(rowsInfo.flat().map((b) => b.h)).size === 1, JSON.stringify(rowsInfo));
+      check(w + 'px: 種類の 12 が重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 12 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
       await shot('13-godot-' + w);
     }
     await setSize(1280, 800, false);

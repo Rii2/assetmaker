@@ -99,6 +99,12 @@
 .bt-sec:last-child { border-bottom: 0; }
 .bt-sec-title { margin-bottom: 8px; font-size: 13px; font-weight: 650; color: var(--text-2); }
 
+/* 「画像／キャラクター」の切り替え（tab.ts）。見ていない方の組は隠すだけ */
+.bt-mode { padding: 14px 0 0; }
+.bt-pane { flex: 1 0 auto; display: flex; flex-direction: column; }
+.bt-spane { height: 100%; }
+.bt-pane[hidden], .bt-spane[hidden] { display: none; }
+
 /* プリセット */
 .bt-preset-row { display: flex; align-items: center; gap: 8px; }
 .bt-preset-btn {

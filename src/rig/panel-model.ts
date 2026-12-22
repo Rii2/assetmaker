@@ -191,9 +191,9 @@ export function addPngVariant(c: RigCharacter, slotId: string, name: string, img
   return { character: setActive(added, slotId, added.slots[slotId].variants.length - 1) };
 }
 
-/** 「…」のメニューの、選べない項目。06 へ渡すには書き出しが要るので、処理中は選べない。 */
-export function menuDisabled(o: { character: boolean; busy: boolean }): { save: boolean; open: boolean; layers: boolean; close: boolean } {
-  return { save: !o.character, open: false, layers: !o.character || o.busy, close: !o.character };
+/** 「…」のメニューの、選べない項目。06・09 へ渡すには書き出しが要るので、処理中は選べない。 */
+export function menuDisabled(o: { character: boolean; busy: boolean }): { save: boolean; open: boolean; layers: boolean; batch: boolean; close: boolean } {
+  return { save: !o.character, open: false, layers: !o.character || o.busy, batch: !o.character || o.busy, close: !o.character };
 }
 
 /** 確かめの文。 */
