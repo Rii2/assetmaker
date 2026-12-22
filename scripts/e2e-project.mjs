@@ -369,6 +369,8 @@ async function main() {
     const path = join(opt.out, 'broken.amproj'); writeFileSync(path, project ? project.buf.subarray(0, project.buf.length >> 1) : Buffer.from('x'));
     const before = await t('img');
     await setFile('#work-input', path);
+    await waitFor(`!!document.querySelector('dialog.pj-confirm[open]')`, 5000, '保存していない作品があるので確かめる');
+    await click('dialog.pj-confirm [data-v="yes"]');
     await waitFor(`/壊れています|切れている/.test(document.getElementById('toast')?.textContent ?? '')`, 15000, '知らせ');
     check('今の絵は変わらない', before !== null && (await t('img')) === before, await toastText());
   });
