@@ -201,7 +201,7 @@ async function probe(d, times) {
   })()`);
 }
 /** プレビューと同じ描き方で描いた、その時刻の平均の色（全部の画素の平均。小さく縮めて測ると、網点や細い線の拾い方で変わる）。 */
-const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, ${JSON.stringify(o)}); const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; return m.map((x) => Math.round(x / (px.length / 4))); })()`);
+const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, {}); const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; return m.map((x) => Math.round(x / (px.length / 4))); })()`);
 const closeColor = (a, b, tol = 12) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
 
 

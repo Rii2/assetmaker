@@ -208,7 +208,7 @@ const at = (p: SceneProject, t: number, id = B) => { const c = cut(p, id); retur
 
 // ---- タイムラインと選択 ------------------------------------------------------------------------------
 {
-  let p = L.applyLook(BASE, B, 'neon'); const [a, b] = lights(p); p = L.placeLight(p, B, a.id, 1, { x: 0.5 }, true); const rows = buildRows(p, B); const ls = rows.filter((r) => r.kind === 'lights');
+  let p = L.applyLook(BASE, B, 'dusk'); const [a, b] = lights(p); p = L.placeLight(p, B, a.id, 1, { x: 0.5 }, true); const rows = buildRows(p, B); const ls = rows.filter((r) => r.kind === 'lights');
   check('タイムライン: 光の数だけ行が出る・無い作品には出ない', ls.length === 2 && buildRows(BASE, B).every((r) => r.kind !== 'lights') && ls[0].blocks[0].id === a.id && ls[1].blocks[0].id === b.id);
   check('タイムライン: 2 つ以上のキーだけ ◆', ls[0].keys.length === 2 && ls[0].keys.every((k) => k.who === a.id) && ls[1].keys.length === 0);
   const pick = pickOf(ls[0].blocks[0]); check('選ぶ: 帯 → 光・照明の段が開く', JSON.stringify(pick) === JSON.stringify({ kind: 'light', id: a.id }) && isPicked(pick, ls[0].blocks[0]) && stepFor(pick) === 6 && stepFor({ kind: 'key', cutId: B, who: a.id, t: 0 } as never, p) === 6 && stepFor({ kind: 'key', cutId: B, who: null, t: 0 } as never, p) === 2);
