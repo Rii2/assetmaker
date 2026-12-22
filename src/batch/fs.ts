@@ -31,7 +31,15 @@ export function canWriteFolder(): boolean {
 }
 
 const errName = (e: unknown): string => (e && typeof e === 'object' && 'name' in e ? String((e as { name: unknown }).name) : '');
-const errText = (e: unknown): string => (e instanceof Error && e.message ? e.message : String(e));
+/** ブラウザの英語の理由を、次にやることの分かる文にする。 */
+const FS_REASON: Record<string, string> = {
+  NotAllowedError: '保存先へ書く許可がありません。保存先を選び直してください',
+  NotFoundError: 'フォルダかファイルが見つかりません（移したか消したようです）',
+  NotReadableError: 'ファイルが変わったか、ほかのアプリが使っています。入れ直してください',
+  QuotaExceededError: '空きがありません',
+  NoModificationAllowedError: 'ほかのアプリが使っています',
+};
+export const errText = (e: unknown): string => FS_REASON[errName(e)] ?? (e instanceof Error && e.message ? e.message : String(e));
 
 /** その名前のファイル（または同じ名前のフォルダ）が既にあるか。見つからないだけが「ない」。 */
 async function exists(dir: DirHandleLike, name: string): Promise<boolean> {

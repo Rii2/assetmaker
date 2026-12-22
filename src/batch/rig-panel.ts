@@ -2,12 +2,13 @@
 import { makeHelp } from '../help.ts';
 import type { Shell } from '../shell/workspaces.ts';
 import { BUILTIN_TEMPLATES } from '../rig/templates.ts';
+import { psdOptions, readPrefs } from '../rig/panel-model.ts';
 import { RIG_FPS_CHOICES } from '../rig/types.ts';
 import { usesFps } from '../rig/ui-export-model.ts';
 import type { UiKind } from '../rig/ui-export-model.ts';
 import { canWriteFolder, filesFromDataTransfer, filesFromList, pickReadFolder, pickWriteFolder } from './fs.ts';
 import type { DirHandleLike, PickedList } from './fs.ts';
-import { formatBytes } from './files.ts';
+import { cleanPath, formatBytes, uniquePath } from './files.ts';
 import { formatLogLine, logToText } from './log.ts';
 import { confirmDialog, field, segment, toggle } from './panel.ts';
 import { createRigPort } from './rig-port.ts';
@@ -30,12 +31,16 @@ export interface RigBatchHost {
   shell: Shell;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 走り終わった（中止・失敗も）。 */
+  onIdle?(): void;
 }
+/** 10 から送られたキャラクター。from = 10 で開いているキャラクターの印（同じ印なら、直して送り直した物）。 */
+export interface SentCharacter { file: File; from: string }
 export interface RigBatchPanel {
   setActive(on: boolean): void;
   isRunning(): boolean;
-  /** 10 から送られたキャラクターを足す（同じ名前があれば入れ替える）。 */
-  add(files: readonly File[]): void;
+  /** 10 から送られたキャラクターを足す。送り直した物は入れ替え、名前が同じ別の物は「名前 (2)」にする。 */
+  add(list: readonly SentCharacter[]): void;
 }
 
 const LOG_KEEP = 2000, LOG_SHOW = 300;
@@ -66,7 +71,10 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   let seq = 0;
 
   const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number): void => host.toast(nb(m), kind, ms);
-  const sigOf = (): string => settings.kinds.map((k) => unitSettings(settings, k, true)).join('\n') + dest + (folder?.name ?? '');
+  /** PSD の取り込みの設定は 10 の ① と同じ物を使う。その時の値を設定に写す（途中で 10 を触っても混ざらない・済みの印にも入る）。 */
+  const withBuild = (): RigBatchSettings => ({ ...settings, build: psdOptions(readPrefs(localStorage)) });
+  const sent = new Map<string, string>(); // 一覧の id → 10 の印
+  const sigOf = (s: RigBatchSettings = withBuild()): string => s.kinds.map((k) => unitSettings(s, k, true)).join('\n') + dest + (folder?.name ?? '');
 
   // ---- 中央 ----
   stage.innerHTML = `
@@ -190,9 +198,9 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   tplSel.setAttribute('aria-label', 'PSD の素体');
   for (const t of BUILTIN_TEMPLATES) tplSel.append(new Option(t.name, t.id));
   tplSel.addEventListener('change', () => edit({ templateId: tplSel.value }));
-  const tplField = field('PSD の素体', tplSel, 'PSD は、選んだ素体で組んでから書き出します。.amchar は保存したときの素体のままです');
+  const tplField = field('PSD の素体', tplSel, 'PSD は、選んだ素体で組んでから書き出します。関節などの取り込みの設定は 10 アニメの ① と同じです。.amchar は保存したときの素体のままです');
   r('look').append(field('スキン', skins.el), field('大きさ', scale.el), fpsField, auto.el, tplField);
-  const destSeg = segment('保存先', [{ v: 'folder', t: 'フォルダ' }, { v: 'zip', t: 'ZIP' }], (v) => void changeDest(() => { dest = v as DestKind; }));
+  const destSeg = segment('保存先', [{ v: 'folder', t: 'フォルダ' }, { v: 'zip', t: 'ZIP' }], (v) => { if (v !== dest) void changeDest(() => { dest = v as DestKind; }); });
   const folderRow = document.createElement('div');
   folderRow.className = 'bt-folder';
   folderRow.innerHTML = '<button type="button" class="btn btn-secondary btn-sm" data-rba="pick-folder">保存先を選ぶ…</button><span class="bt-folder-name"></span>';
@@ -202,12 +210,13 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   r('dest').append(destField);
 
   // ---- 状態 ----
-  /** 一覧か種類が変わったら、仕事を組み直す（済んだ状態は、同じ仕事なら残す）。 */
-  function replan(): void {
-    units = planUnits(items, settings);
-    const next = new Map<string, RigUnitState>();
-    for (const u of units) { const s = states.get(u.id); if (s) next.set(u.id, s); }
-    states = next;
+  /** 一覧か種類が変わったら、仕事を組み直す（種類を外して戻しても、済んだ状態は残す）。 */
+  function replan(): void { units = planUnits(items, settings); }
+  /** 一覧から外す。まだ保存していない ZIP に入っている分も外す（まとめの表と食い違わないように）。 */
+  function drop(ids: ReadonlySet<string>): void {
+    items = items.filter((it) => !ids.has(it.id));
+    for (const [id, s] of states) if (ids.has(id.slice(0, id.indexOf('/')))) { if (s.status === 'done') sink?.drop?.(s.dir); states.delete(id); }
+    for (const id of ids) sent.delete(id);
   }
   async function okToDiscard(message: string, ok: string): Promise<boolean> {
     if (!hasUnsavedZip({ sinkDest: sink?.kind ?? null, count: sink?.count ?? 0, saved: zipSaved })) return true;
@@ -220,12 +229,26 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
     forget();
     sync();
   }
-  function addPicked(files: PickedList, replace = false): void {
-    if (running || files.length === 0) return;
-    if (replace) { // 10 で直して送り直した物は、前の物と入れ替える
-      const gone = new Set(items.filter((it) => files.some((f) => f.path === it.path)).map((it) => it.id));
-      items = items.filter((it) => !gone.has(it.id));
+  function addSent(list: readonly SentCharacter[]): void {
+    if (running) return;
+    const words: string[] = [];
+    for (const { file, from } of list) {
+      const old = [...sent].find(([, f]) => f === from)?.[0];
+      if (old) drop(new Set([old]));
+      const used = new Set(items.map((i) => i.path.toLowerCase()));
+      const path = uniquePath(used, cleanPath(file.name));
+      const id = `c${++seq}`;
+      items = addCharacters(items, [{ path, name: path, bytes: file.size, read: async () => new Uint8Array(await file.arrayBuffer()) }], () => id).items;
+      if (!items.some((i) => i.id === id)) { words.push(`${RIG_BATCH_MAX} 体を超えるので、${path} は足しませんでした`); continue; }
+      sent.set(id, from);
+      words.push(old ? `${path} を入れ替えました` : `${path} を足しました`);
     }
+    replan();
+    if (words.length) toast(words.join('。'));
+    sync();
+  }
+  function addPicked(files: PickedList): void {
+    if (running || files.length === 0) return;
     const a = addCharacters(items, files, () => `c${++seq}`);
     items = a.items;
     replan();
@@ -376,29 +399,32 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
       if (why) { toast(why, 'error', 4000); return; }
       if (which === 'all' && !(await okToDiscard('まだ保存していない結果があります。最初から書き出すと、結果は消えます', '最初から書き出す'))) return;
       if (!(await writable())) { toast('保存先のフォルダを選び直してください', 'error', 6000); return; }
+      if (rigDisabledReason({ items: items.length, settings, dest, folderChosen: folder !== null })) return; // 許可を待つ間に一覧が変わった
       await run(which);
-    } finally { starting = false; }
+    } finally { starting = false; host.onIdle?.(); }
   }
   async function run(which: 'all' | 'rest'): Promise<void> {
-    if (which === 'all' || !sink) {
-      sink = dest === 'folder' && folder ? createUnitFolder(folder) : createUnitZip();
-      if (which === 'all') { states = new Map(); logs = []; runMs = 0; }
-    }
+    // フォルダは毎回作り直す（続きは印で分かる。前の回のフォルダの口を持ち続けると、消されたときに書けないままになる）
+    if (dest === 'folder' && folder) sink = createUnitFolder(folder);
+    else if (which === 'all' || !sink) sink = createUnitZip();
+    const kept = (id: string): boolean => { const s = states.get(id)?.status; return s === 'done' || s === 'kept'; };
+    if (which === 'all') { states = new Map(); logs = []; runMs = 0; }
+    else for (const u of units) if (!kept(u.id)) states.delete(u.id); // やり直す分は待ちに戻す（進みを数え直す）
+    const use = withBuild();
     zipSaved = false;
     ran = true;
     stopped = null;
-    ranSig = sigOf();
+    ranSig = sigOf(use);
     live.clear();
     const list = units;
     const ac = new AbortController();
-    const settled = (id: string): boolean => { const s = states.get(id)?.status; return s === 'done' || s === 'kept'; };
-    running = { ac, at: Date.now(), todo: list.filter((u) => !settled(u.id)).length, finished: 0, cancelling: false };
+    running = { ac, at: Date.now(), todo: list.filter((u) => !kept(u.id)).length, finished: 0, cancelling: false };
     sync();
     badge();
     const port = createRigPort();
     const t0 = Date.now();
     try {
-      const res = await runRigBatch(list, settings, port, sink, {
+      const res = await runRigBatch(list, use, port, sink, {
         signal: ac.signal, which, previous: states,
         onState(u, s) {
           states.set(u.id, s);
@@ -410,7 +436,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
         onProgress(u, ratio, text) { live.set(u.id, { ratio, text }); dirty.add(u.item.id); schedule(); },
         onLog(l) { logs.push(l); if (logs.length > LOG_KEEP) logs.splice(0, logs.length - LOG_KEEP); logDirty = true; schedule(); },
       });
-      states = res.states;
+      states = new Map([...states, ...res.states]);
       stopped = res.stopped;
     } catch (e) {
       toast(`一括を始められませんでした: ${e instanceof Error ? e.message : String(e)}`, 'error', 7000);
@@ -457,7 +483,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   async function removeItem(id: string): Promise<void> {
     if (running) return;
     if (items.length === 1 && !(await okToDiscard('まだ保存していない結果があります。最後の 1 体を外すと、結果も消えます', '外す'))) return;
-    items = items.filter((i) => i.id !== id);
+    drop(new Set([id]));
     if (items.length === 0) forget();
     replan();
     sync();
@@ -465,6 +491,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   async function clearAll(): Promise<void> {
     if (running || !(await okToDiscard('まだ保存していない結果があります。すべて外すと、結果も消えます', 'すべて外す'))) return;
     items = [];
+    sent.clear();
     forget();
     replan();
     sync();
@@ -514,7 +541,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   sync();
   return {
     setActive(on) { active = on; if (on) sync(); },
-    isRunning: () => running !== null,
-    add: (files) => addPicked(filesFromList(files), true),
+    isRunning: () => running !== null || starting,
+    add: addSent,
   };
 }

@@ -102,7 +102,7 @@ const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BAT
   check('動き: 全部 = その向きの全部 + 自分の動き', pickMotions(S({ motions: null }), { view: 'front' }, front, [own]).anims.length === PRESET_ANIMATIONS.filter((a) => a.views.includes('front')).length + 1 && MOTION_NAMES.length === new Set(MOTION_NAMES).size);
   const c = { skins: [{ id: 's1' }, { id: 's2' }] } as never;
   check('依頼: ゲーム向けは allVariants・シートはスキンを全部・今の見た目だけなら空', unitJob(S(), 'web', c, []).allVariants === true && eq(unitJob(S(), 'sheet', c, []).skinIds, ['s1', 's2']) && eq(unitJob(S({ skins: 'current' }), 'sheet', c, []).skinIds, []) && unitJob(S({ skins: 'current' }), 'web', c, []).allVariants === false);
-  check('印: コマ数は、コマ数を使う種類だけに効く・素体は PSD だけに効く', unitSettings(S(), 'web', false) === unitSettings(S({ fps: 30, templateId: 'side-standard' }), 'web', false) && unitSettings(S(), 'parts', false) !== unitSettings(S({ fps: 30 }), 'parts', false) && unitSettings(S(), 'web', true) !== unitSettings(S({ templateId: 'side-standard' }), 'web', true));
+  check('印: コマ数は、コマ数を使う種類だけに効く・素体と取り込みの設定は PSD だけに効く', unitSettings(S(), 'web', false) === unitSettings(S({ fps: 30, templateId: 'side-standard' }), 'web', false) && unitSettings(S(), 'parts', false) !== unitSettings(S({ fps: 30 }), 'parts', false) && unitSettings(S(), 'web', true) !== unitSettings(S({ templateId: 'side-standard' }), 'web', true) && unitSettings(S(), 'web', true) !== unitSettings(S({ build: { splitLimbs: false, fillHidden: false, joints: 'fit' } }), 'web', true));
   const why = (p: Partial<RigBatchSettings>, o: object = {}) => rigDisabledReason({ items: 1, settings: S(p), dest: 'zip', folderChosen: false, ...o });
   check('押せない理由', why({}) === null && why({ kinds: [] }) !== null && why({ motions: [], ownMotions: false }) !== null && why({ motions: [], ownMotions: false, kinds: ['package'] }) === null && why({}, { dest: 'folder' }) !== null && why({}, { items: 0 }) !== null);
 }
@@ -163,6 +163,36 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
   check('書けない: 直ってから続けると、半端なフォルダを避けて全部書く', c.sum.done === 4 && c.states.get('c1/web')!.dir === 'chars/akari/web (2)');
 }
 
+{
+  // 許可が切れた: 続けて書けない扱いで止め、理由は日本語
+  const root = memDir('out');
+  const get = root.getDirectoryHandle.bind(root);
+  let calls = 0;
+  root.getDirectoryHandle = async (n, o) => { if (++calls > 14) throw new DomErr('NotAllowedError'); return get(n, o); };
+  const r = await run([A, B], S({ kinds: ['web', 'dragonbones', 'package', 'gif'] }), root);
+  const bad = [...r.states.values()].filter((s) => s.status === 'failed');
+  check('許可が切れたら: 2 件で止まり、わけと次にやることを言う', r.stopped === 'write' && bad.length === 2 && bad.every((s) => /許可がありません。保存先を選び直してください/.test(s.message)), bad[0]?.message);
+}
+{
+  // 途中で消されたフォルダ: 新しい口で続ければ、作り直して全部そろう
+  const root = memDir('out');
+  const r = await run([A, B], S(), root, { hook: (n, ac) => { if (n === 3) ac.abort(); } });
+  root.dirs.delete('chars');
+  const c = await run([A, B], S(), root, { which: 'rest', previous: r.states });
+  check('消されたフォルダ: 続けると作り直す', c.sum.done === 4 && c.stopped === null && root.list().some((f) => f.startsWith('chars/yui_v2/parts/')));
+}
+{
+  // 名前の末尾が「.」でも、フォルダに書けて JSON の名前と食い違わない
+  const amD = await packCharacter({ ...buildMannequin(front), name: '山田 Jr.' }, front, png, []);
+  const root = memDir('out');
+  const r = await run([item('d', 'yamada.amchar', amD)], S({ kinds: ['parts', 'web'] }), root);
+  const d = root.dirs.get('yamada')?.dirs.get('parts');
+  const pj = [...(d?.files.keys() ?? [])].find((n) => /\.parts\.json$/.test(n));
+  const doc = pj ? JSON.parse(new TextDecoder().decode(d!.files.get(pj)!)) as { slots: { variants: { image: string }[] }[] } : null;
+  const all = new Set(d?.list() ?? []);
+  check('名前の末尾が「.」のキャラクターも書ける・JSON の中の名前 = ファイル', r.sum.done === 2 && !!doc && doc.slots.every((s) => s.variants.every((v) => all.has(v.image))), pj);
+}
+
 // ---- 3. ZIP -------------------------------------------------------------------------------------
 {
   const zip = createUnitZip();
@@ -171,6 +201,9 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
   const got = await unzip(bytes);
   const names = got.map((f) => f.name);
   check('ZIP: フォルダのまま入る・まとめの表つき・印は入れない', r.sum.done === 3 && names.includes('chars/akari/web/demo.html') && names.includes('chars/akari/amchar/あかり.amchar') && names.includes('まとめ.csv') && names.filter((n) => /\.gif$/.test(n)).length === 8 && !names.some((n) => n.includes(MARK_NAME)), `${names.length} ファイル`);
+  zip.drop!('chars/akari/web');
+  const after = (await unzip(zip.finish())).map((f) => f.name);
+  check('ZIP: 外したキャラクターの分は入れない・ほかは残る', !after.some((n) => n.startsWith('chars/akari/web/')) && after.some((n) => /\.amchar$/.test(n)) && zip.bytes > 0);
   const small = createUnitZip(300_000);
   const f = await run([A], S({ kinds: ['web', 'dragonbones', 'parts'] }), null, { zip: small });
   check('ZIP: 入り切らない 1 件は 1 つも書かずに止める・待ちのまま', f.stopped === 'zip' && f.sum.waiting > 0 && f.sum.failed === 0 && small.bytes === f.sum.bytes, `${f.sum.done} 件・${small.bytes} バイト`);

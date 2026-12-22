@@ -1,6 +1,7 @@
 // 「キャラクター」の一括の実行（DOM に依らない）。書き出しの中身は RigPort（rig-worker）、保存先は UnitSink として外から渡る。
 import type { RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigTemplate } from '../rig/types.ts';
 import { formatDuration } from './files.ts';
+import { errText } from './fs.ts';
 import { pickMotions, unitJob, unitSettings, waitingUnit } from './rig-model.ts';
 import type { RigBatchSettings, RigUnit, RigUnitState } from './rig-model.ts';
 import type { UnitSink } from './rig-sink.ts';
@@ -9,8 +10,8 @@ import type { LogLine } from './types.ts';
 
 export interface OpenedCharacter { character: RigCharacter; template: RigTemplate; motions: RigAnimation[]; notes: string[] }
 export interface RigPort {
-  /** .amchar か PSD を開く。PSD は templateId の素体で組む。 */
-  open(bytes: Uint8Array, name: string, templateId: string, signal: AbortSignal): Promise<OpenedCharacter>;
+  /** .amchar か PSD を開く。PSD は、設定の素体と取り込みの設定で組む。 */
+  open(bytes: Uint8Array, name: string, settings: Pick<RigBatchSettings, 'templateId' | 'build'>, signal: AbortSignal): Promise<OpenedCharacter>;
   /** 1 つの種類を書き出す（ZIP にまとめない）。 */
   export(job: RigExportJob, o: OpenedCharacter, anims: RigAnimation[], signal: AbortSignal, onProgress: (ratio: number, text: string) => void): Promise<{ files: RigExportFile[]; notes: string[] }>;
 }
@@ -61,7 +62,7 @@ export async function runRigBatch(units: readonly RigUnit[], settings: RigBatchS
       if (cur.bad) throw new BatchError(cur.bad.code, cur.bad.message);
       if (!cur.bytes) {
         try { cur.bytes = await u.item.read(); } catch (e) {
-          cur.bad = { code: 'unreadable', message: `読めませんでした: ${reason(e).message}` };
+          cur.bad = { code: 'unreadable', message: `読めませんでした: ${errText(e)}` };
           throw new BatchError(cur.bad.code, cur.bad.message);
         }
       }
@@ -74,7 +75,7 @@ export async function runRigBatch(units: readonly RigUnit[], settings: RigBatchS
       }
       if (!cur.got) {
         o.onProgress(u, 0, '開いています');
-        try { cur.got = await port.open(cur.bytes.slice(), u.item.name, settings.templateId, o.signal); } catch (e) {
+        try { cur.got = await port.open(cur.bytes, u.item.name, settings, o.signal); } catch (e) {
           if (!isCancel(e)) cur.bad = reason(e);
           throw e;
         }

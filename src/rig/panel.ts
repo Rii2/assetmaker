@@ -41,8 +41,8 @@ export interface RigHost {
   getPartsSource(): Promise<RigSource | null>;
   /** 開いている画像（絵を足す）と、PSD を 06 レイヤーで開く口。 */
   stageApi: Pick<StageApi, 'getWorkingImage' | 'onWorkingImageChange' | 'openPsdInLayers'>;
-  /** 今のキャラクター（.amchar）を 09 一括へ渡す。 */
-  sendToBatch(file: File): void;
+  /** 今のキャラクター（.amchar）を 09 一括へ渡す。from = 開いているキャラクターの印（直して送り直すと同じ・別の物を開くと変わる）。 */
+  sendToBatch(file: File, from: string): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
 }
@@ -413,8 +413,11 @@ export function createRigPanel(host: RigHost): RigPanel {
   async function sendToBatch(): Promise<void> {
     const c = store.character;
     if (!c || anyBusy()) return;
+    const from = String(loads);
     const r = await runJob(stepOfAction(), '09 一括へ送っています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save');
-    if (r?.files[0]) host.sendToBatch(new File([r.files[0].data as BlobPart], amcharFileName(c.name)));
+    if (!r?.files[0]) return;
+    for (const n of r.notes ?? []) host.toast(n, 'error', 6000);
+    host.sendToBatch(new File([r.files[0].data as BlobPart], amcharFileName(c.name)), from);
   }
   async function openFromMenu(): Promise<void> {
     const f = await pickFile('.psd,.amchar');

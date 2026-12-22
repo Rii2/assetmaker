@@ -350,9 +350,15 @@ async function main() {
     await shot('d1-sent');
     await intoRig();
     await sample('side-standard');
-    await rigX(`(d.store.commit({ ...d.store.character, name: 'よこ' }, '名前'), 0)`);
     await menuItem('09 一括へ送る');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch' && document.querySelectorAll('${B} tbody tr').length === 2`, 20000, '09 に 2 体目');
+    const rowNames = () => ev(`[...document.querySelectorAll('${B} tbody tr .c-name')].map((e) => e.title).join()`);
+    check('名前が同じ別のキャラクターは「(2)」で並ぶ', (await rowNames()) === '人形.amchar,人形 (2).amchar', await rowNames());
+    await intoRig();
+    await rigX(`(d.store.commit({ ...d.store.character, name: 'よこ' }, '名前'), 0)`);
+    await menuItem('09 一括へ送る');
+    await waitFor(`document.getElementById('app').dataset.ws === 'batch' && [...document.querySelectorAll('${B} tbody tr .c-name')].some((e) => e.title === 'よこ.amchar')`, 20000, '送り直し');
+    check('直して送り直した物は、入れ替わる', (await rowNames()) === '人形.amchar,よこ.amchar', await rowNames());
     await click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="zip"]`);
     await setKinds(['web', 'dragonbones', 'sheet']);
     await click(`${P} [data-rba="m-none"]`);
@@ -372,11 +378,25 @@ async function main() {
     for (const [w, dark] of [[1440, false], [1000, true], [760, false], [375, true]]) {
       await setSize(w, 860, dark);
       await sleep(300);
-      const bad = await ev(`(() => { const out = []; if (document.documentElement.scrollWidth > document.documentElement.clientWidth) out.push('page'); for (const e of document.querySelectorAll('#batch-stage, ${B} .bt-scroll, #batch-panel')) if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push(e.className + ' ' + e.scrollWidth + '/' + e.clientWidth); for (const e of document.querySelectorAll('${P} button, ${P} .switch-text, ${B} .rb-unit')) if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push('切れる: ' + e.textContent.trim().slice(0, 16)); return out; })()`);
+      const bad = await ev(`(() => { const out = []; if (document.documentElement.scrollWidth > document.documentElement.clientWidth) out.push('page'); for (const e of document.querySelectorAll('#batch-stage, ${B} .bt-scroll, .inspector-scroll')) if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push(e.className + ' ' + e.scrollWidth + '/' + e.clientWidth); for (const e of document.querySelectorAll('${P} button, ${P} .switch-text, ${B} .rb-unit')) if (e.getClientRects().length && e.scrollWidth > e.clientWidth + 1) out.push('切れる: ' + e.textContent.trim().slice(0, 16)); return out; })()`);
       check(`${w}px${dark ? '・ダーク' : ''}: はみ出し・切れなし`, bad.length === 0, bad.join(' / '));
       await shot(`d3-${w}${dark ? '-dark' : ''}`);
     }
     await setSize(1280, 800);
+    // 動いている間に 10 から送った物は、終わってから足す
+    await click(`${P} [data-rba="m-all"]`);
+    await click(`${P} [data-rba="go"]`);
+    if (await exists('dialog.bt-confirm[open]')) await click('dialog.bt-confirm [data-v="yes"]');
+    await waitFor(`!document.querySelector('${B} [data-rb="foot-run"]').hidden`, 5000, '走り始める');
+    await click('#batch-panel .bt-mode button[data-bv="image"]');
+    check('動いている間は「画像」へ切り替わらない', await ev(`document.querySelector('${B}').getClientRects().length > 0`));
+    await intoRig();
+    await sample('front-standard');
+    await rigX(`(d.store.commit({ ...d.store.character, name: 'あとから' }, '名前'), 0)`);
+    await menuItem('09 一括へ送る');
+    await waitFor(doneCond, 120000, '一括の終わり');
+    await waitFor(`document.querySelectorAll('${B} tbody tr').length === 3`, 10000, '待っていた 1 体が入る');
+    check('動いている間に送った物は、終わったら入る・ほかの結果は消えない', (await units()).filter((u) => /:done$/.test(u)).length === 6 && (await units()).length === 9, (await units()).join());
     await click('#batch-panel .bt-mode button[data-bv="image"]');
     await sleep(200);
     check('「画像」に戻すと、いつもの一括', await ev(`document.querySelector('#batch-stage .bt-drop p').getClientRects().length > 0 && !document.querySelector('${B}').getClientRects().length`));

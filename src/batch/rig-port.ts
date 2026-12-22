@@ -1,7 +1,7 @@
 // 「キャラクター」の一括から rig-worker を使う口（10 アニメとは別の worker。10 で編集していても止まらない）。
 import { BUILTIN_TEMPLATES } from '../rig/templates.ts';
 import { createRequester } from '../rig/requester.ts';
-import { errorCodeOf, errorText, psdOptions, readPrefs } from '../rig/panel-model.ts';
+import { errorCodeOf, errorText } from '../rig/panel-model.ts';
 import type { ErrorContext } from '../rig/panel-model.ts';
 import type { RigCall, RigProgressFn, RigRequestBody } from '../rig/ui-types.ts';
 import type { RigCharacter, RigReply, RigTemplate } from '../rig/types.ts';
@@ -26,7 +26,7 @@ export function createRigPort(): RigPort & { dispose(): void } {
     } finally { signal.removeEventListener('abort', stop); }
   }
   return {
-    async open(bytes, name, templateId, signal) {
+    async open(bytes, name, { templateId, build }, signal) {
       if (/\.amchar$/i.test(name)) {
         const u = await ask<'unpacked'>({ type: 'unpack', bytes }, signal, 'amchar');
         return { character: u.character, template: templateOf(u.character, u.template), motions: u.motions, notes: [] };
@@ -34,7 +34,7 @@ export function createRigPort(): RigPort & { dispose(): void } {
       const template = BUILTIN_TEMPLATES.find((t) => t.id === templateId) ?? BUILTIN_TEMPLATES[0];
       const base = name.replace(/\.[^.]+$/, '');
       const s = await ask<'source'>({ type: 'psd', bytes, name: base }, signal, 'psd');
-      const c = await ask<'character'>({ type: 'build', source: s.source, template, options: psdOptions(readPrefs(localStorage)) }, signal, 'psd');
+      const c = await ask<'character'>({ type: 'build', source: s.source, template, options: build }, signal, 'psd');
       return { character: c.character, template, motions: [], notes: c.notes };
     },
     async export(job, o, anims, signal, onProgress) {

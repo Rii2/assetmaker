@@ -41,6 +41,8 @@ export interface BatchHost {
   /** 結果を開く。PNG = 作業画像（01 で開いたのと同じ）・PSD = 06 レイヤー。開けなかったら Error。 */
   openImage(bytes: Uint8Array, name: string): Promise<void>;
   openPsd(bytes: Uint8Array, name: string): Promise<void>;
+  /** 走り終わった（中止・失敗も）。 */
+  onIdle?(): void;
 }
 
 export interface BatchPanel {
@@ -222,7 +224,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   };
 
   const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number) => host.toast(nb(m), kind, ms);
-  const isRunning = () => running !== null;
 
   // ---- 土台 -----------------------------------------------------------------------------------
   stage.innerHTML = `
@@ -967,10 +968,10 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     tr.className = 'bt-row';
     tr.dataset.id = it.id;
     tr.innerHTML = `
-      <td class="c-name" title="${esc(it.path)}"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-sub"></span></td>
+      <td class="c-name" title="${esc(it.path)}"><div class="bt-nwrap"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-open" hidden></span></div><span class="bt-sub"></span></td>
       <td class="c-size">${esc(formatBytes(it.bytes))}</td>
       <td class="c-st"><span class="bt-badge"></span><span class="bt-runtext"></span><span class="bt-spin" hidden></span><span class="bt-bar" hidden><i></i></span></td>
-      <td class="c-detail"><div class="bt-dwrap"><span class="bt-detail"></span><span class="bt-open" hidden></span></div></td>
+      <td class="c-detail"><span class="bt-detail"></span></td>
       <td class="c-x"><button type="button" class="bt-x" aria-label="${esc(it.path)} を外す" title="外す">×</button></td>`;
     const q = <T extends HTMLElement>(s: string) => tr.querySelector<T>(s)!;
     const els: RowEls = {
@@ -1238,7 +1239,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   async function start(which: 'all' | 'failed' | 'waiting'): Promise<void> {
     if (running || starting) return;
     starting = true;
-    try { if (which !== 'all' || (await okToDiscard('まだ保存していない結果があります。最初から処理すると、結果は消えます', '最初から処理する'))) await startRun(which); } finally { starting = false; }
+    try { if (which !== 'all' || (await okToDiscard('まだ保存していない結果があります。最初から処理すると、結果は消えます', '最初から処理する'))) await startRun(which); } finally { starting = false; host.onIdle?.(); }
   }
 
   /** フォルダへ書く権限（操作の中で確かめ直す。切れていれば頼む）。 */
@@ -1459,6 +1460,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
         void checkAi(true);
       } else closeMenu();
     },
-    isRunning,
+    isRunning: () => running !== null || starting, // 始める前の確かめ（許可・AI）を待っている間も
   };
 }

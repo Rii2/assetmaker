@@ -4,13 +4,14 @@ import { PRESET_ANIMATIONS } from '../rig/presets/index.ts';
 import { isGameUi, kindMeta, usesFps } from '../rig/ui-export-model.ts';
 import type { UiKind } from '../rig/ui-export-model.ts';
 import { RIG_EXPORT_DEFAULT } from '../rig/types.ts';
-import type { RigAnimation, RigCharacter, RigExportJob, RigTemplate } from '../rig/types.ts';
+import type { BuildOptions, RigAnimation, RigCharacter, RigExportJob, RigTemplate } from '../rig/types.ts';
 import { cleanPath, formatBytes, formatDuration, uniquePath } from './files.ts';
 import type { PickedFile } from './ui-model.ts';
 import type { BatchItem } from './types.ts';
 
 /** 書き出しの中身が変わる直しをしたら上げる（前の回の済みの印を使わず、書き出し直す）。 */
 export const RIG_BATCH_VERSION = 1;
+const BUILD_DEFAULT: Readonly<BuildOptions> = { splitLimbs: true, fillHidden: false, joints: 'auto' };
 export const RIG_BATCH_MAX = 200;
 /** 選べる種類（動画と連番は 1 体ずつ見ながら作る物なので入れない）。 */
 export const RIG_BATCH_KINDS: readonly UiKind[] = ['web', 'dragonbones', 'parts', 'sheet', 'godot', 'gif', 'package'];
@@ -31,9 +32,11 @@ export interface RigBatchSettings {
   auto: boolean;
   /** PSD を組むときの素体。 */
   templateId: string;
+  /** PSD の取り込みの設定（10 アニメの ① と同じ物。走らせるときに画面が入れる・ここでは覚えない）。 */
+  build: BuildOptions;
 }
 export const RIG_BATCH_DEFAULT: Readonly<RigBatchSettings> = {
-  kinds: ['web'], motions: null, ownMotions: true, skins: 'all', scale: 1, fps: RIG_EXPORT_DEFAULT.fps, auto: true, templateId: 'front-sd',
+  kinds: ['web'], motions: null, ownMotions: true, skins: 'all', scale: 1, fps: RIG_EXPORT_DEFAULT.fps, auto: true, templateId: 'front-sd', build: { ...BUILD_DEFAULT },
 };
 export const RIG_BATCH_PREFS_KEY = 'assetmaker.batch.rig';
 
@@ -56,6 +59,7 @@ export function parseRigSettings(raw: string | null, templates: readonly Pick<Ri
     fps: [8, 12, 15, 24, 30].includes(o.fps as number) ? (o.fps as number) : d.fps,
     auto: typeof o.auto === 'boolean' ? o.auto : d.auto,
     templateId: templates.some((t) => t.id === o.templateId) ? (o.templateId as string) : d.templateId,
+    build: { ...d.build },
   };
 }
 
@@ -67,7 +71,9 @@ export const isCharacterFile = (name: string): boolean => /\.(amchar|psd)$/i.tes
 export function addCharacters(current: readonly BatchItem[], incoming: readonly PickedFile[], nextId: () => string, max = RIG_BATCH_MAX): { items: BatchItem[]; added: number; unsupported: number; duplicate: number; over: number } {
   const key = (f: { path: string; bytes: number }): string => `${f.path}\u0000${f.bytes}`;
   const have = new Set(current.map(key));
-  const items = [...current];
+  // 同じ物を入れ直したら、読む口だけ新しくする（元のファイルが書き直されると、前の口では読めなくなる）
+  const fresh = new Map(incoming.map((f) => [key(f), f.read] as const));
+  const items = current.map((it) => { const read = fresh.get(key(it)); return read ? { ...it, read } : it; });
   let added = 0, unsupported = 0, duplicate = 0, over = 0;
   for (const f of incoming) {
     if (!isCharacterFile(f.name)) { unsupported++; continue; }
@@ -133,7 +139,7 @@ export function unitSettings(s: RigBatchSettings, kind: UiKind, psd: boolean): s
   return JSON.stringify({
     v: RIG_BATCH_VERSION, kind,
     ...(anim ? { motions: s.motions, own: s.ownMotions, skins: s.skins, scale: s.scale, auto: s.auto, ...(usesFps(kind) ? { fps: s.fps } : {}) } : {}),
-    ...(psd ? { template: s.templateId } : {}),
+    ...(psd ? { template: s.templateId, build: s.build } : {}),
   });
 }
 

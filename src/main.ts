@@ -832,9 +832,10 @@ if (shell.current === 'parts') loadParts();
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
 // 画面の JS は、09 を初めて開いたときに読む（最初の画面を重くしない）。読み込みが終わる前に別の画面へ移っていたら、有効にしない。
 import type { BatchTab } from './batch/tab.ts';
+import type { SentCharacter } from './batch/rig-panel.ts';
 let batchPanel: BatchTab | null = null;
 /** 10 から送られて、09 の画面を待っているキャラクター。 */
-const charsForBatch: File[] = [];
+const charsForBatch: SentCharacter[] = [];
 let batchLoading = false;
 function syncBatch(): void {
   const on = shell.current === 'batch';
@@ -860,8 +861,8 @@ function syncBatch(): void {
 shell.onChange(() => syncBatch());
 syncBatch();
 /** 10 の「09 一括へ送る」。 */
-function sendCharacterToBatch(file: File): void {
-  charsForBatch.push(file);
+function sendCharacterToBatch(file: File, from: string): void {
+  charsForBatch.push({ file, from });
   shell.set('batch');
   if (batchPanel) void batchPanel.addCharacters(charsForBatch.splice(0));
 }
