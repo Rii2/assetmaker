@@ -79,7 +79,7 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
 
 /** 不透明な画素（α > 0）の凸包の頂点（画素の四隅・画像の左上が原点）。絵ごとに 1 回だけ求めて覚える。 */
 const hullCache = new WeakMap<RGBAImage, readonly (readonly [number, number])[]>();
-function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
+export function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
   const hit = hullCache.get(img);
   if (hit) return hit;
   const { width: w, height: h, data } = img;

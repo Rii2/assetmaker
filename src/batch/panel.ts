@@ -20,11 +20,11 @@ import { createZipSink } from './sink.ts';
 import { BATCH_MAX_ITEMS, BATCH_ZIP_MAX_BYTES, RASTER_STEP_KINDS, STEP_META, WorkflowParseError, WORKFLOWS_MAX } from './types.ts';
 import type { BatchItem, BatchOutputs, BatchSink, BatchStep, BatchSummary, CurrentSettings, ItemState, LogLine, RasterStepKind, StepKind, Workflow } from './types.ts';
 import {
-  addItems, addToastText, hasUnsavedZip, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, fixFor, listHeadText,
-  LINE_SOURCE_NAME, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
+  addItems, addToastText, hasUnsavedZip, nb, BUILTIN_PREFIX, defaultPrefs, deriveSummary, etaText, exampleOutName, fileNameOf, finishedCount, finishToastText, fixFor, listHeadText,
+  LINE_SOURCE_NAME, OPEN_LABEL, openTargets, openTitle, optimizePresetOf, OPTIMIZE_NAME, parsePrefs, PREFS_KEY, progressLine, rowView, runButtonText, runDisabledReason, sanitizeSuffixInput,
   serializePrefs, STEP_LABEL, stepSub, tabBadgeText, workflowSig, zipFileName,
 } from './ui-model.ts';
-import type { DestKind, LiveStep } from './ui-model.ts';
+import type { DestKind, LiveStep, OpenTarget } from './ui-model.ts';
 import { BUILTIN_WORKFLOWS, denoiseAllowed, describeWorkflow, moveStep, normalizeWorkflow, parseWorkflow, needsAi, serializeWorkflow, validateWorkflow, workflowFromSettings, outputSig } from './workflow.ts';
 
 export interface BatchHost {
@@ -36,6 +36,13 @@ export interface BatchHost {
   getCurrentSettings(): CurrentSettings;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 画像を開いているか（開いていれば、替える前に確かめる）。 */
+  hasImage(): boolean;
+  /** 結果を開く。PNG = 作業画像（01 で開いたのと同じ）・PSD = 06 レイヤー。開けなかったら Error。 */
+  openImage(bytes: Uint8Array, name: string): Promise<void>;
+  openPsd(bytes: Uint8Array, name: string): Promise<void>;
+  /** 走り終わった（中止・失敗も）。 */
+  onIdle?(): void;
 }
 
 export interface BatchPanel {
@@ -73,7 +80,7 @@ interface Ctl {
 let uid = 0;
 const nextUid = (p: string): string => `${p}${++uid}`;
 
-function field(label: string, body: HTMLElement, help?: string): HTMLElement {
+export function field(label: string, body: HTMLElement, help?: string): HTMLElement {
   const f = document.createElement('div');
   f.className = 'field';
   const l = document.createElement('div');
@@ -87,7 +94,7 @@ function field(label: string, body: HTMLElement, help?: string): HTMLElement {
   return f;
 }
 
-function segment(label: string, opts: { v: string; t: string }[], pick: (v: string) => void): { el: HTMLElement; set(v: string | null, off?: boolean): void } {
+export function segment(label: string, opts: { v: string; t: string }[], pick: (v: string) => void): { el: HTMLElement; set(v: string | null, off?: boolean): void } {
   const seg = document.createElement('div');
   seg.className = 'seg';
   seg.setAttribute('role', 'radiogroup');
@@ -135,7 +142,7 @@ function slider(label: string, min: number, max: number, step: number, fmt: (v: 
   return { el: f, set(v) { r.value = String(v); paint(v); } };
 }
 
-function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement; set(on: boolean): void } {
+export function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement; set(on: boolean): void } {
   const l = document.createElement('label');
   l.className = 'switch';
   const t = document.createElement('span');
@@ -150,6 +157,25 @@ function toggle(text: string, change: (on: boolean) => void): { el: HTMLElement;
   l.append(t, i, tr);
   i.addEventListener('change', () => change(i.checked));
   return { el: l, set(on) { i.checked = on; } };
+}
+
+/** 確かめる（「はい」なら true）。 */
+export function confirmDialog(message: string, okText: string, cancelText: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'dialog bt-confirm';
+    d.setAttribute('aria-labelledby', 'bt-confirm-t');
+    d.innerHTML = `<div class="dialog-head"><h2 id="bt-confirm-t">確認</h2></div><div class="dialog-body"><p></p></div><div class="dialog-foot"><button type="button" class="btn btn-ghost" data-v="no"></button><button type="button" class="btn btn-primary" data-v="yes"></button></div>`;
+    d.querySelector('p')!.textContent = message;
+    d.querySelector('[data-v="no"]')!.textContent = cancelText;
+    d.querySelector('[data-v="yes"]')!.textContent = okText;
+    let result = false;
+    d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
+    d.addEventListener('close', () => { d.remove(); resolve(result); });
+    document.body.append(d);
+    d.showModal();
+    d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
+  });
 }
 
 // ---- 本体 -----------------------------------------------------------------------------------
@@ -198,7 +224,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   };
 
   const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number) => host.toast(nb(m), kind, ms);
-  const isRunning = () => running !== null;
 
   // ---- 土台 -----------------------------------------------------------------------------------
   stage.innerHTML = `
@@ -931,13 +956,17 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   }
 
   // ---- 中央 -------------------------------------------------------------------------------------
-  interface RowEls { tr: HTMLTableRowElement; badge: HTMLElement; run: HTMLElement; spin: HTMLElement; bar: HTMLElement; barFill: HTMLElement; detail: HTMLElement; sub: HTMLElement; x: HTMLButtonElement; sig: string }
+  interface RowEls { tr: HTMLTableRowElement; badge: HTMLElement; run: HTMLElement; spin: HTMLElement; bar: HTMLElement; barFill: HTMLElement; detail: HTMLElement; open: HTMLElement; sub: HTMLElement; x: HTMLButtonElement; sig: string }
   const rowEls = new Map<string, RowEls>();
   const dirtyRows = new Set<string>();
   let frame = 0;
   let footDirty = false;
   let logDirty = false;
 
+  /** 結果を開くボタンの置き場所。狭い幅では「一言」の列が隠れるので、名前の下へ移す。 */
+  const narrow = window.matchMedia('(max-width: 760px)');
+  const placeOpen = (e: RowEls): void => { if (narrow.matches) e.sub.after(e.open); else e.detail.after(e.open); };
+  narrow.addEventListener('change', () => { for (const e of rowEls.values()) placeOpen(e); });
   function buildRow(it: BatchItem): RowEls {
     const tr = document.createElement('tr');
     tr.className = 'bt-row';
@@ -946,19 +975,21 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
       <td class="c-name" title="${esc(it.path)}"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-sub"></span></td>
       <td class="c-size">${esc(formatBytes(it.bytes))}</td>
       <td class="c-st"><span class="bt-badge"></span><span class="bt-runtext"></span><span class="bt-spin" hidden></span><span class="bt-bar" hidden><i></i></span></td>
-      <td class="c-detail"><span class="bt-detail"></span></td>
+      <td class="c-detail"><div class="bt-dwrap"><span class="bt-detail"></span><span class="bt-open" hidden></span></div></td>
       <td class="c-x"><button type="button" class="bt-x" aria-label="${esc(it.path)} を外す" title="外す">×</button></td>`;
     const q = <T extends HTMLElement>(s: string) => tr.querySelector<T>(s)!;
     const els: RowEls = {
-      tr, badge: q('.bt-badge'), run: q('.bt-runtext'), spin: q('.bt-spin'), bar: q('.bt-bar'), barFill: q('.bt-bar i'), detail: q('.bt-detail'), sub: q('.bt-sub'), x: q('.bt-x'), sig: '',
+      tr, badge: q('.bt-badge'), run: q('.bt-runtext'), spin: q('.bt-spin'), bar: q('.bt-bar'), barFill: q('.bt-bar i'), detail: q('.bt-detail'), open: q('.bt-open'), sub: q('.bt-sub'), x: q('.bt-x'), sig: '',
     };
+    placeOpen(els);
     return els;
   }
   function paintRow(id: string): void {
     const els = rowEls.get(id);
     if (!els) return;
     const v = rowView(states.get(id), live.get(id) ?? null);
-    const sig = `${v.status}|${v.label}|${v.running}|${v.percent}|${v.detail}`;
+    const opens = sink?.read ? openTargets(states.get(id)) : [];
+    const sig = `${v.status}|${v.label}|${v.running}|${v.percent}|${v.detail}|${opens.map((o) => o.path).join('|')}`;
     if (sig === els.sig) return;
     els.sig = sig;
     els.tr.dataset.status = v.status;
@@ -970,7 +1001,18 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     els.bar.hidden = v.percent === null;
     if (v.percent !== null) els.barFill.style.width = `${v.percent}%`;
     els.detail.textContent = nb(v.detail);
-    els.detail.parentElement!.title = v.detail;
+    els.detail.closest('td')!.title = v.detail;
+    els.open.hidden = opens.length === 0;
+    els.open.replaceChildren(...opens.map((o) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-secondary btn-sm';
+      b.dataset.open = o.kind;
+      b.textContent = OPEN_LABEL[o.kind];
+      b.title = openTitle(o);
+      b.setAttribute('aria-label', openTitle(o));
+      return b;
+    }));
     els.sub.textContent = v.status === 'failed' || v.status === 'skipped' ? nb(v.detail) : '';
   }
   function totalBytes(): number { let n = 0; for (const it of items) n += it.bytes; return n; }
@@ -1092,6 +1134,22 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncStage();
     syncSide();
   }
+  /** 結果の 1 つを、ファイルを選び直さずに開く。一括の一覧と、まだ保存していない ZIP はそのまま残る。 */
+  let opening = false;
+  async function openResult(id: string, kind: OpenTarget['kind']): Promise<void> {
+    const t = openTargets(states.get(id)).find((o) => o.kind === kind);
+    const from = sink;
+    if (opening || !t || !from?.read) return;
+    opening = true;
+    try {
+      const name = fileNameOf(t.path);
+      const bytes = await from.read(t.path); // 先に読む（ファイルが無いのに、今の絵を閉じるか尋ねない）
+      if (host.hasImage() && !(await confirmDialog(`今の絵を閉じて、${name} を開きます`, '開く', 'やめる'))) return;
+      await (kind === 'image' ? host.openImage(bytes, name) : host.openPsd(bytes, name));
+    } catch (e) {
+      toast(`開けませんでした: ${e instanceof Error ? e.message : String(e)}`, 'error', 6000);
+    } finally { opening = false; }
+  }
   function resetRun(): void {
     states.clear();
     live.clear();
@@ -1186,7 +1244,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   async function start(which: 'all' | 'failed' | 'waiting'): Promise<void> {
     if (running || starting) return;
     starting = true;
-    try { if (which !== 'all' || (await okToDiscard('まだ保存していない結果があります。最初から処理すると、結果は消えます', '最初から処理する'))) await startRun(which); } finally { starting = false; }
+    try { if (which !== 'all' || (await okToDiscard('まだ保存していない結果があります。最初から処理すると、結果は消えます', '最初から処理する'))) await startRun(which); } finally { starting = false; host.onIdle?.(); }
   }
 
   /** フォルダへ書く権限（操作の中で確かめ直す。切れていれば頼む）。 */
@@ -1209,7 +1267,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const fresh = which === 'all' || !sink || sinkDest !== dest;
     if (fresh && which === 'all') { logs = []; runMs = 0; }
     if (fresh) { sink = makeSink(); sinkDest = dest; }
-    if (which === 'all') { states.clear(); live.clear(); }
+    if (which === 'all') { states.clear(); live.clear(); for (const id of rowEls.keys()) dirtyRows.add(id); schedule(); } // 前の回の「完了」と、もう読めない結果のボタンを残さない
     ranAny = true;
     zipSaved = false;
     destNote = '';
@@ -1315,24 +1373,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     syncSide();
   }
 
-  function confirmDialog(message: string, okText: string, cancelText: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const d = document.createElement('dialog');
-      d.className = 'dialog bt-confirm';
-      d.setAttribute('aria-labelledby', 'bt-confirm-t');
-      d.innerHTML = `<div class="dialog-head"><h2 id="bt-confirm-t">確認</h2></div><div class="dialog-body"><p></p></div><div class="dialog-foot"><button type="button" class="btn btn-ghost" data-v="no"></button><button type="button" class="btn btn-primary" data-v="yes"></button></div>`;
-      d.querySelector('p')!.textContent = message;
-      d.querySelector('[data-v="no"]')!.textContent = cancelText;
-      d.querySelector('[data-v="yes"]')!.textContent = okText;
-      let result = false;
-      d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
-      d.addEventListener('close', () => { d.remove(); resolve(result); });
-      document.body.append(d);
-      d.showModal();
-      d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
-    });
-  }
-
   async function pickFolder(): Promise<void> {
     if (running) return;
     try {
@@ -1375,6 +1415,8 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
     const t = e.target as Element;
     const x = t.closest<HTMLButtonElement>('.bt-x');
     if (x) { const id = x.closest<HTMLElement>('tr')?.dataset.id; if (id) void removeItem(id); return; }
+    const o = t.closest<HTMLButtonElement>('.bt-open [data-open]');
+    if (o) { const id = o.closest<HTMLElement>('tr')?.dataset.id; if (id) void openResult(id, o.dataset.open as OpenTarget['kind']); return; }
     const a = t.closest<HTMLButtonElement>('[data-bta]');
     if (!a || a.disabled) return;
     switch (a.dataset.bta) {
@@ -1423,6 +1465,6 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
         void checkAi(true);
       } else closeMenu();
     },
-    isRunning,
+    isRunning: () => running !== null || starting, // 始める前の確かめ（許可・AI）を待っている間も
   };
 }

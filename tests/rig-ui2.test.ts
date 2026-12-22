@@ -7,12 +7,12 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { AUTO_DEFAULT, RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { RigExportMeasure } from '../src/rig/types.ts';
 import {
-  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, KIND_ROWS, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, usesAnims,
+  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, hexToRgb, jobSig, KIND_META, KIND_ROWS, measureChunks, measureText, mimeOf, savedText, syncAnimIds, TOO_BIG_TEXT, isGameUi, usesAnims, usesFps,
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, poseDiffBones,
-  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
+  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, openImageReason, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
@@ -52,6 +52,9 @@ check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'ス
   check('見た目を変えると選べる', !isSameLook(c2, c2.skins[0]));
   check('上書きは名前・id・並びを変えない', eq(c1.skins.map((s) => [s.id, s.name]), c0.skins.map((s) => [s.id, s.name])));
 }
+
+// ---- 開いている画像を足す ----
+check('openImageReason: 画像を開いていなければ理由・開いていれば null', openImageReason(false) === '01 で画像を開くと使えます' && openImageReason(true) === null);
 
 // ---- バリエーションの並び ----
 {
@@ -188,21 +191,33 @@ check('状態の文: スタジオ中は名前つき・外は今までどおり',
 check('状態の文: スタジオでも名前が無ければ基準の姿勢', stepStatus(true, null, 0) === '基準の姿勢');
 
 // ---- 種類の段 ----
-check('種類の段は 3・2・2・2・合計が種類の数', eq(KIND_ROWS, [3, 2, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
+check('種類の段は 3・3・2・2・2・合計が種類の数', eq(KIND_ROWS, [3, 3, 2, 2, 2]) && KIND_ROWS.reduce((a, b) => a + b, 0) === KIND_META.length);
 {
   const rows: string[][] = [];
   let at = 0;
   for (const n of KIND_ROWS) { rows.push(KIND_META.slice(at, at + n).map((k) => k.kind)); at += n; }
   check('1 段目 = ゲーム用（シート・Godot・連番）', eq(rows[0], ['sheet', 'godot', 'frames']));
-  check('2 段目 = 共有用（GIF・APNG）', eq(rows[1], ['gif', 'apng']));
-  check('3 段目 = 動画（MP4・WebM）', eq(rows[2], ['mp4', 'webm']));
-  check('4 段目 = 保存用（キャラクター・PSD）', eq(rows[3], ['package', 'psd']));
+  check('2 段目 = ゲーム用（Web ゲーム・DragonBones・パーツ別シート）', eq(rows[1], ['web', 'dragonbones', 'parts']));
+  check('3 段目 = 共有用（GIF・APNG）', eq(rows[2], ['gif', 'apng']));
+  check('4 段目 = 動画（MP4・WebM）', eq(rows[3], ['mp4', 'webm']));
+  check('5 段目 = 保存用（キャラクター・PSD）', eq(rows[4], ['package', 'psd']));
 }
 
 // ---- 種類・ファイル ----
-check('種類は 9 つ（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 9 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[3].desc === '256 色・確認や SNS 用' && KIND_META[8].desc === '素体の名前のレイヤーで書き出す');
+check('種類は 12（Godot はシートの次）・説明は仕様のとおり', KIND_META.length === 12 && KIND_META[1].kind === 'godot' && KIND_META[1].name === 'Godot' && KIND_META[0].desc === 'PNG とコマの位置の JSON。ゲーム用' && KIND_META[6].desc === '256 色・確認や SNS 用' && KIND_META[11].desc === '素体の名前のレイヤーで書き出す');
 check('Godot: 説明は 1 行・状態の行は「Godot」', KIND_META[1].desc.length <= 40 && KIND_META[1].status === 'Godot');
 check('アニメーションを使う種類', usesAnims('sheet') && usesAnims('godot') && usesAnims('frames') && usesAnims('gif') && usesAnims('apng') && usesAnims('mp4') && usesAnims('webm') && !usesAnims('package') && !usesAnims('psd'));
+check('ゲーム向けの 3 種もアニメーションを使う・コマ数を使うのはパーツ別シートだけ', (['web', 'dragonbones', 'parts'] as const).every((k) => usesAnims(k) && isGameUi(k)) && usesFps('parts') && usesFps('sheet') && !usesFps('web') && !usesFps('dragonbones') && !usesFps('psd'));
+{
+  const anims = [{ id: 'idle' }, { id: 'walk' }];
+  const ui: ExportUi = { ...EXPORT_UI_DEFAULT, kind: 'web', animIds: ['walk'], skinMode: 'pick', skinPick: ['s2'], bgMode: 'color', flipX: true };
+  const all = buildJob(ui, ['s1', 's2'], { breath: 1, blink: 1, sway: 1 }, anims);
+  check('ゲーム向け: 全部入れるときはスキンを選ばない・背景と反転は使わない', all.allVariants === true && all.skinIds.length === 0 && all.background === null && all.flipX === false && exportReason(ui, all, 2, null) === null);
+  const one = buildJob({ ...ui, allVariants: false }, ['s1', 's2'], { breath: 1, blink: 1, sway: 1 }, anims);
+  check('ゲーム向け: 全部入れないときは選んだスキンだけ', one.allVariants === false && eq(one.skinIds, ['s2']));
+  check('ほかの種類の依頼は今までどおり（allVariants を持たない）', !('allVariants' in buildJob({ ...ui, kind: 'sheet' }, ['s1', 's2'], { breath: 1, blink: 1, sway: 1 }, anims)));
+  check('見積もり: 骨のまま渡す種類はコマの大きさを出さない', eq(measureChunks({ frames: 0, cellW: 0, cellH: 0, sheets: [{ name: 'a.png', w: 512, h: 400 }], files: 6, tooBig: false }), ['シート 512 × 400 px', '6 ファイル']));
+}
 check('MIME', mimeOf('a.png') === 'image/png' && mimeOf('a.GIF') === 'image/gif' && mimeOf('a.json') === 'application/json' && mimeOf('a.zip') === 'application/zip' && mimeOf('a.amchar') === 'application/octet-stream' && mimeOf('a.psd') === 'image/vnd.adobe.photoshop' && mimeOf('a.mp4') === 'video/mp4' && mimeOf('a.webm') === 'video/webm');
 check('保存の知らせ', savedText('人形.zip') === '人形.zip を保存しました');
 

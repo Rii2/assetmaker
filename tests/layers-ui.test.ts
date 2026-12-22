@@ -134,6 +134,17 @@ const none: SelState = { sel: [], anchor: -1 };
   check('深いグループを選んでから外側も選んでも重複しない', eq(expandLayers(nested, [1, 0]), [2, 3]));
 }
 
+// ---- 10 アニメへ渡す（パネルは DOM が要るので、書きぶりを読んで確かめる。実動作は scripts/e2e-handoff.mjs の a）----
+{
+  const { readFileSync } = await import('node:fs');
+  const panel = readFileSync(new URL('../src/layers/panel.ts', import.meta.url), 'utf8');
+  const ui = readFileSync(new URL('../src/layers-ui.ts', import.meta.url), 'utf8');
+  check('「動きへ送る（10 アニメ）」は「編集した PSD を保存」のすぐ下・同じ見た目', /data-r="save-psd">編集した PSD を保存<\/button>\s*\$\{host\.sendToRig \? '<button type="button" class="btn btn-secondary btn-block" data-act="to-rig" data-r="to-rig"[^>]*>動きへ送る（10 アニメ）</.test(panel));
+  check('選べないのは保存と同じとき（保存中・送っている間・書き出し中）', /const making = saving \|\| sending \|\| exporting !== null;/.test(panel) && /el\.savePsd\.disabled = making/.test(panel) && /el\.toRig\.disabled = making/.test(panel));
+  check('渡すファイルの名前は .psd で終わる・別の PSD に替わっていたら渡さない', /if \(epoch === docEpoch\) host\.sendToRig\(new File\(\[bytes\], `\$\{layers\.baseName \|\| 'image'\}\.psd`/.test(panel));
+  check('渡す PSD は保存する PSD と同じ物（savePsd も psdBytes を使う）', /savePsd\(\) \{\s*host\.save\(new Blob\(\[await api\.psdBytes\(\)\]/.test(ui));
+}
+
 if (failures) {
   console.log(`\nFAIL（${failures} 件）`);
   process.exit(1);

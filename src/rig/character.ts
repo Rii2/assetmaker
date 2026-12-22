@@ -13,7 +13,7 @@ import type {
 
 /** 制御文字を落とし、前後の空白を落として RIG_NAME_MAX 字まで。 */
 export function cleanName(s: string): string {
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).trim();
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).replace(/[\ud800-\udbff]$/, '').trim(); // 絵文字の途中で切らない
 }
 
 function finite(n: number): boolean { return typeof n === 'number' && Number.isFinite(n); }

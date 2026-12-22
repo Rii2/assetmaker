@@ -17,6 +17,7 @@ import {
   importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
+import { openImageReason } from './ui-motion-model.ts';
 
 const PSD_HELP = '同じ素体で描いた別の PSD から、同じ名前のパーツを替えの絵として足します。髪型だけ・表情だけの PSD でも使えます';
 
@@ -447,9 +448,26 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       const f = await ctx.pickFile('.png');
       if (f) await ctx.addImageVariant(slotId, f);
     });
-    panel.append(bar, add);
+    const open = h('button', 'btn btn-secondary btn-sm rm-add', '開いている画像を足す');
+    open.type = 'button';
+    open.dataset.act = 'add-open';
+    open.addEventListener('click', () => { const w = ctx.workingImage(); if (w) void ctx.addImageVariant(slotId, w); });
+    openBtn = open;
+    syncOpenBtn();
+    const adds = h('div', 'rm-adds');
+    adds.append(add, open);
+    panel.append(bar, adds);
     return panel;
   };
+  /** 画像を開いた・閉じたで変わるのはこのボタンだけ（一覧は作り直さない。開いている `…` や入力中の名前を消さない）。 */
+  let openBtn: HTMLButtonElement | null = null;
+  const syncOpenBtn = (): void => {
+    if (!openBtn) return;
+    const why = openImageReason(ctx.workingImage() !== null);
+    openBtn.disabled = why !== null;
+    openBtn.dataset.tip = why ?? '大きさを合わせて足します';
+  };
+  const offWorking = ctx.onWorkingImageChange(syncOpenBtn);
 
   // ---- 5. PSD から足す ----
   const psdBtn = h('button', 'btn btn-secondary btn-sm', 'バリエーションを足す（PSD）…');
@@ -547,6 +565,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   return {
     dispose() {
       off();
+      offWorking();
       document.removeEventListener('pointerdown', onDown, true);
       details?.removeEventListener('toggle', onToggle);
       if (openAnchor) closeMenu();

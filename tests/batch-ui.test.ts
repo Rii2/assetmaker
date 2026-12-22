@@ -2,7 +2,7 @@
 import { COLLECT_MAX_FILES, createFolderSink, filesFromList } from '../src/batch/fs.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import {
-  addItems, addToastText, nb, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, hasUnsavedZip, listHeadText, parsePrefs, progressLine,
+  addItems, addToastText, nb, defaultPrefs, deriveSummary, etaText, exampleOutName, fileNameOf, finishedCount, finishToastText, hasUnsavedZip, listHeadText, OPEN_LABEL, openTargets, openTitle, parsePrefs, progressLine,
   rowView, runButtonText, runDisabledReason, sanitizeSuffixInput, serializePrefs, tabBadgeText, workflowSig, zipFileName,
 } from '../src/batch/ui-model.ts';
 import type { PickedFile } from '../src/batch/ui-model.ts';
@@ -140,7 +140,7 @@ function fakeDir(name: string, o: { failWrite?: boolean } = {}): FakeDir {
       if (dirs.has(n)) throw new Mismatch(n);
       if (!files.has(n)) { if (!opts?.create) throw new NotFound(n); files.set(n, new Uint8Array(0)); }
       return {
-        async getFile() { return { size: files.get(n)!.length }; },
+        async getFile() { const d = files.get(n)!; return { size: d.length, arrayBuffer: async () => d.slice().buffer as ArrayBuffer }; },
         async createWritable() {
           let buf: Uint8Array = new Uint8Array(0);
           return {
@@ -190,6 +190,27 @@ function fakeDir(name: string, o: { failWrite?: boolean } = {}): FakeDir {
   once.failWrite = false;
   r3.files.set('b.png', new Uint8Array([9, 9, 9]));
   check('その間にほかで中身が入った物は触らない', (await s3.write('b.png', new Uint8Array([1]))) === 'b (2).png' && r3.files.get('b.png')!.length === 3);
+}
+
+// ---- 結果を読み直して、ほかの画面で開く ----
+{
+  const root = fakeDir('out');
+  const sink = createFolderSink(root);
+  const p = await sink.write('set/a-out.png', new Uint8Array([1, 2, 3]));
+  const p2 = await sink.write('set/a-out.png', new Uint8Array([4]));
+  check('read: 書いた物を実際の path で読む（下のフォルダ・(2) も）', [...await sink.read!(p)].join() === '1,2,3' && [...await sink.read!(p2)].join() === '4' && p2 === 'set/a-out (2).png');
+  const why = async (path: string): Promise<string> => { try { await sink.read!(path); return ''; } catch (e) { return e instanceof BatchError ? `${e.code}:${e.message}` : String(e); } };
+  root.dirs.get('set')!.files.delete('a-out.png');
+  check('read: ファイルが消されていたら read_failed', (await why(p)).startsWith('read_failed:ファイルが見つかりません'), await why(p));
+  root.dirs.delete('set');
+  check('read: フォルダごと消されていても read_failed・作り直さない', (await why(p2)).startsWith('read_failed:ファイルが見つかりません') && !root.dirs.has('set'), await why(p2));
+
+  const out = (...paths: string[]) => paths.map((path) => ({ path, bytes: 1 }));
+  const t = (s: ItemState | undefined) => openTargets(s).map((x) => `${x.kind}:${x.path}`).join();
+  check('openTargets: 完了した行の PNG と PSD（SVG は無し）', t(st('done', { outputs: out('d/a.png', 'd/a.svg', 'd/a.PSD') })) === 'image:d/a.png,layers:d/a.PSD');
+  check('openTargets: 完了でない・出力なし・SVG だけは無し', ['failed', 'running', 'waiting', 'cancelled', 'skipped'].every((k) => t(st(k as ItemState['status'], { outputs: out('a.png') })) === '') && t(undefined) === '' && t(st('done')) === '' && t(st('done', { outputs: out('a.svg') })) === '');
+  check('openTargets: 同じ種類が 2 つなら後の物', t(st('done', { outputs: out('a.png', 'a (2).png') })) === 'image:a (2).png');
+  check('ボタンの文字・説明・開くファイルの名前', OPEN_LABEL.image === '開く' && OPEN_LABEL.layers === '06 で開く' && openTitle({ kind: 'layers', path: 'd/a.psd' }) === 'd/a.psd をレイヤーとして開く' && fileNameOf('d/e/a.png') === 'a.png' && fileNameOf('a.png') === 'a.png');
 }
 
 // ---- フォルダに画像以外がたくさんある・上限 ----

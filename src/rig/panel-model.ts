@@ -150,6 +150,18 @@ export function cropImage(img: RGBAImage, r: Rect): RGBAImage {
   return { data: out, width: r.w, height: r.h };
 }
 
+/**
+ * 開いている画像を足す前に、変える大きさ（変えないなら null）。
+ * 縦横の比がキャンバスと同じなら、拡大・縮小しただけの同じ構図とみてキャンバスの大きさにする（placeVariant が位置を保つのは同じ大きさのときだけ）。
+ * 拡大・縮小の端数で 1 px ずれるので、1 px かつ 1% までの差は同じ比とみる。違う比の絵は、手で足した PNG と同じ扱い。
+ */
+export function fitToCanvas(canvas: { width: number; height: number }, img: { width: number; height: number }): { width: number; height: number } | null {
+  if (img.width < 1 || img.height < 1 || (img.width === canvas.width && img.height === canvas.height)) return null;
+  const want = (canvas.width * img.height) / canvas.height;
+  const off = Math.abs(img.width - want);
+  return off <= 1 && off <= want * 0.01 ? { width: canvas.width, height: canvas.height } : null;
+}
+
 export interface VariantPlacement { image: RGBAImage; x: number; y: number }
 /**
  * PNG をバリエーションとして足す位置。透明の余白は切る。
@@ -179,6 +191,12 @@ export function addPngVariant(c: RigCharacter, slotId: string, name: string, img
   return { character: setActive(added, slotId, added.slots[slotId].variants.length - 1) };
 }
 
+/** 「…」のメニューの、選べない項目。06・09 へ渡すには書き出しが要るので、処理中は選べない。 */
+export function menuDisabled(o: { character: boolean; busy: boolean }): { save: boolean; open: boolean; layers: boolean; batch: boolean; close: boolean } {
+  return { save: !o.character, open: false, layers: !o.character || o.busy, batch: !o.character || o.busy, close: !o.character };
+}
+
 /** 確かめの文。 */
+export const TO_LAYERS_MESSAGE = '今の絵を閉じて、キャラクターを PSD として開きます';
 export const CLOSE_MESSAGE = '今のキャラクターを閉じますか。保存していない変更は消えます';
 export const REPLACE_MESSAGE = '今のキャラクターを入れ替えますか。保存していない変更は消えます';

@@ -304,6 +304,8 @@ export interface RigAnimation {
   builtin: boolean;
   /** 自分の動き（builtin = false）を複製して作ったときの元の id（表示用）。 */
   baseId?: string;
+  /** ゲームへ渡す合図（当たり・効果音など）。Web ゲームと DragonBones の書き出しに入る（docs/assetmaker/game-contract.md §2.4）。 */
+  events?: { t: number; name: string }[];
 }
 
 export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
@@ -328,7 +330,7 @@ export interface SolvedPose {
 
 // ---- 書き出し --------------------------------------------------------------------------------
 
-export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'package' | 'psd' | 'template-psd';
+export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'web' | 'dragonbones' | 'parts' | 'package' | 'psd' | 'template-psd';
 export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
 export interface RigExportJob {
   kind: RigExportKind;
@@ -351,6 +353,8 @@ export interface RigExportJob {
   maxSheet: number;
   /** frames のファイル名の型: plain = 名前_0001.png・toonz = 名前.0001.png（OpenToonz・Tahoma2D が 1 つの連番として読む）。省略 = plain。 */
   frameNames?: 'plain' | 'toonz';
+  /** web・dragonbones・parts: 全部のバリエーションとスキンを入れる（ゲームの中で着せ替える）。省略 = skinIds で選んだ見た目だけ。 */
+  allVariants?: boolean;
 }
 export const RIG_EXPORT_DEFAULT: Readonly<RigExportJob> = {
   kind: 'sheet', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false,
@@ -454,10 +458,13 @@ export type RigRequest =
   /** 色違いのスキンを作る（§2）。 */
   | { id: number; type: 'recolor'; character: RigCharacter; recipes: ColorRecipe[] }
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
-  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
+  /** loose = ファイルが 2 つ以上でも ZIP にまとめず、そのまま返す（09 一括が自分で保存先へ書く）。 */
+  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
   /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
   | { id: number; type: 'decode-png'; bytes: Uint8Array }
+  /** 絵の大きさを変える（開いている画像をキャンバスに合わせる。大きな絵は 1 秒ほどかかるので画面で走らせない）。返事は image。 */
+  | { id: number; type: 'resize'; image: RGBAImage; width: number; height: number }
   | { id: number; type: 'cancel'; target: number };
 
 export type RigReply =

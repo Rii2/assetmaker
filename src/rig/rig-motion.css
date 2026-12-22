@@ -72,6 +72,12 @@
 .rm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .rm-bar .btn { white-space: nowrap; }
 .rm-add { margin-top: 8px; white-space: nowrap; }
+.rm-adds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rm-adds .rm-add { margin-top: 0; }
+/* 吹き出しは折り返して、設定欄の端からはみ出さないようにする */
+.rm-adds .rm-add[data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 220px; }
+.rm-adds .rm-add + .rm-add[data-tip]::after { left: auto; right: 0; }
+.rm-adds .rm-add[data-tip]:hover::after, .rm-adds .rm-add[data-tip]:focus-visible::after { transform: none; }
 
 /* 4. バリエーション（1 行 36 px・6 行まで見せてスクロール） */
 .rm-vlist {
@@ -119,7 +125,7 @@
 /* 意味でまとめた 3・2・2（ゲーム用／動画・共有用／保存用）。6 等分の格子に、1 段目は 2 つ分・2〜3 段目は 3 つ分ずつ置く */
 .re-kinds { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .re-kinds button { grid-column: span 3; }
-.re-kinds button:nth-child(-n+3) { grid-column: span 2; }
+.re-kinds button:nth-child(-n+6) { grid-column: span 2; }
 .re-kinds button { height: 56px; padding: 6px 4px; align-items: center; text-align: center; justify-content: center; }
 .re-kinds .rs-mode-name { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .re-desc { margin: -6px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); }

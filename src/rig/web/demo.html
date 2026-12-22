@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%TITLE%</title>
+<style>
+  :root { color-scheme: light dark; --bg: #eceef2; --panel: #fff; --text: #1d2026; --sub: #5c6370; --line: #d3d7df; --floor: #c3c8d2; --on: #2456d6; --on-text: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #15171b; --panel: #1f2228; --text: #eceef2; --sub: #a0a7b4; --line: #363b45; --floor: #3a404b; --on: #7ea2ff; --on-text: #10131a; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; background: var(--bg); color: var(--text); font: 14px/1.6 system-ui, "Yu Gothic UI", "Hiragino Sans", sans-serif; }
+  #stage { position: relative; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: pointer; }
+  #hint { position: absolute; left: 16px; top: 12px; margin: 0; color: var(--sub); }
+  aside { overflow: auto; padding: 16px; background: var(--panel); border-left: 1px solid var(--line); }
+  h1 { margin: 0 0 12px; font-size: 16px; }
+  h2 { margin: 20px 0 6px; font-size: 13px; font-weight: 600; color: var(--sub); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  button, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 32px; }
+  select { width: 100%; background: var(--panel); }
+  button { cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: var(--on-text); }
+  :focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
+  label.f { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); align-items: center; gap: 8px; margin: 6px 0; }
+  input[type="range"] { width: 100%; accent-color: var(--on); }
+  pre { margin: 0; padding: 10px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; font: 12px/1.6 ui-monospace, Consolas, monospace; }
+  @media (max-width: 720px) { body { grid-template-columns: 1fr; grid-template-rows: 55vh auto; height: auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv" role="img" aria-label="キャラクター"></canvas><p id="hint">床を押すと、そこまで動きます</p></div>
+<aside>
+  <h1 id="name"></h1>
+  <h2>動き</h2><div class="row" id="motions"></div>
+  <div id="over-box"><h2>重ねる動き</h2><select id="over" aria-label="重ねる動き"></select></div>
+  <div id="skin-box"><h2>スキン</h2><div class="row" id="skins"></div></div>
+  <div id="slot-box"><h2>着せ替え</h2><div id="slots"></div></div>
+  <h2>調整</h2>
+  <label class="f">速さ<input type="range" id="speed" min="0" max="2" step="0.05" value="1"></label>
+  <label class="f">大きさ<input type="range" id="size" min="0.2" max="1.6" step="0.02" value="1"></label>
+  <label class="f">揺れ<input type="range" id="sway" min="0" max="2" step="0.05" value="1"></label>
+  <h2>ゲームに入れるコード</h2>
+  <pre id="code"></pre>
+</aside>
+<script>/*%PLAYER%*/</script>
+<script>
+(async function () {
+  var DOC = /*%DOC%*/null, IMAGES = /*%IMAGES%*/{};
+  var $ = function (id) { return document.getElementById(id); };
+  var asset = await AmRig.load(DOC, { image: function (name) { return IMAGES[name]; } });
+  var hero = asset.create();
+  var doc = asset.doc;
+  $('name').textContent = doc.name;
+  $('sway').value = hero.auto.sway;
+
+  // ---- 動き ----
+  var current = doc.motions[0] ? doc.motions[0].id : null;
+  function find(re) { return doc.motions.find(function (m) { return re.test(m.id); }); }
+  var idle = find(/idle/) || doc.motions[0], walk = find(/walk/), run = find(/run/);
+  var home = idle ? idle.id : null; // 1 回きりの動きが終わったら戻る動き
+  function button(box, text, press) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = text; b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', press);
+    box.append(b);
+    return b;
+  }
+  function press(list, on) { list.forEach(function (b) { b.setAttribute('aria-pressed', String(b === on)); }); }
+  var motionButtons = doc.motions.map(function (m) {
+    return button($('motions'), m.name, function () { goal = null; start(m.id, true); });
+  });
+  function start(id, restart) {
+    var m = asset.motion(id);
+    if (!m) return;
+    current = id;
+    hero.play(id, { restart: restart, then: m.loop || m.id === home ? undefined : home });
+  }
+  $('over').append(new Option('なし', ''));
+  doc.motions.forEach(function (m) { $('over').append(new Option(m.name, m.id)); });
+  $('over-box').hidden = doc.motions.length < 2;
+  $('over').addEventListener('change', function () {
+    var ARMS = ['armUpperL', 'armLowerL', 'handL', 'armUpperR', 'armLowerR', 'handR', 'head'];
+    if (this.value) hero.play(this.value, { layer: 1, loop: true, bones: ARMS, restart: true }); else hero.stop(1);
+  });
+
+  // ---- 着せ替え ----
+  var skinButtons = doc.skins.map(function (s) {
+    return button($('skins'), s.name, function () { hero.setSkin(s.id); press(skinButtons, this); syncSlots(); });
+  });
+  $('skin-box').hidden = doc.skins.length === 0;
+  var selects = [];
+  doc.slots.forEach(function (s) {
+    var list = asset.variants(s.id);
+    if (list.length < 2) return;
+    var l = document.createElement('label'), sel = document.createElement('select');
+    l.className = 'f'; l.append(s.name, sel);
+    list.forEach(function (v) { sel.append(new Option(v.name, v.id)); });
+    sel.append(new Option('出さない', ''));
+    sel.addEventListener('change', function () { hero.setSlot(s.id, sel.value || null); press(skinButtons, null); });
+    $('slots').append(l);
+    selects.push([s.id, sel]);
+  });
+  function syncSlots() { var look = hero.look(); selects.forEach(function (p) { p[1].value = look[p[0]] || ''; }); }
+  $('slot-box').hidden = selects.length === 0;
+  syncSlots();
+  $('sway').addEventListener('input', function () { hero.auto.sway = Number(this.value); });
+  $('speed').addEventListener('input', function () { hero.speed = Number(this.value); });
+
+  // ---- 合図（足音・当たり）を小さな文字で見せる ----
+  var marks = [];
+  hero.on('event', function (e) { marks.push({ text: e.name, x: x, age: 0 }); });
+
+  // ---- 場面 ----
+  var cv = $('cv'), ctx = cv.getContext('2d');
+  var W = 0, H = 0, fit = 1, x = 0, flip = false, goal = null;
+  function resize() {
+    var r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    W = r.width; H = r.height;
+    cv.width = Math.round(W * d); cv.height = Math.round(H * d);
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    fit = Math.min((H * 0.74) / Math.max(1, -doc.bounds.y), (W * 0.9) / Math.max(1, doc.bounds.w));
+    if (!x) x = W / 2;
+    x = Math.min(Math.max(x, 0), W);
+  }
+  new ResizeObserver(resize).observe(cv);
+  resize();
+  cv.addEventListener('pointerdown', function (e) { goal = e.clientX - cv.getBoundingClientRect().left; });
+  $('hint').hidden = !(walk || run);
+  $('size').addEventListener('input', function () { goal = null; });
+
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    var scale = fit * Number($('size').value);
+    if (goal !== null && (walk || run)) {
+      var d = goal - x, far = Math.abs(d) > doc.unit * scale * 3 && run;
+      var speed = doc.unit * scale * (far ? 6 : 2.4) * hero.speed;
+      if (Math.abs(d) <= speed * dt + 0.5) { x = goal; goal = null; start(home); } else {
+        x += Math.sign(d) * speed * dt;
+        flip = d < 0 && doc.view !== 'front';
+        start((far || !walk ? run : walk).id);
+      }
+    }
+    hero.moveTo(x, { scale: scale, flipX: flip });
+    hero.update(dt);
+    motionButtons.forEach(function (b, i) { b.setAttribute('aria-pressed', String(doc.motions[i].id === hero.playing())); });
+
+    var css = getComputedStyle(document.documentElement), floor = Math.round(H * 0.86);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = css.getPropertyValue('--floor');
+    ctx.fillRect(0, floor, W, 2);
+    hero.draw(ctx, x, floor, { scale: scale, flipX: flip });
+    ctx.fillStyle = css.getPropertyValue('--sub');
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    marks = marks.filter(function (m) { m.age += dt; return m.age < 0.6; });
+    marks.forEach(function (m) { ctx.globalAlpha = 1 - m.age / 0.6; ctx.fillText(m.text, m.x, floor + 22 + m.age * 14); });
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  $('code').textContent = [
+    "import * as AmRig from './amrig-player.js';",
+    'const asset = await AmRig.load(' + JSON.stringify('%JSON%') + ');',
+    'const hero = asset.create();',
+    'hero.play(' + JSON.stringify(current) + ');',
+    '',
+    '// 毎フレーム（dt は秒・x と y は足もと）',
+    'hero.update(dt);',
+    'hero.draw(ctx, x, y, { scale: 0.5 });',
+  ].join('\n');
+  window.__demo = { asset: asset, hero: hero };
+})().catch(function (e) { document.getElementById('hint').textContent = 'うまく始められませんでした: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>

@@ -103,6 +103,8 @@ export interface LayersUI {
   upscale(scale: number, o?: RunOptions & { enlarge?: 'smooth' | 'ai' }): Promise<UpscaleOut>;
   /** 編集した PSD を保存する。 */
   savePsd(): Promise<void>;
+  /** 編集した PSD の中身（保存と同じ物）。ほかの画面へそのまま渡すとき用。 */
+  psdBytes(): Promise<ArrayBuffer>;
   selection(): SelectionInfo;
   selectAll(): void;
   clearSelection(): void;
@@ -788,8 +790,10 @@ export function createLayersUI(host: LayersHost): LayersUI {
       return r;
     },
     async savePsd() {
-      const m = await saveCall((mine) => mine.start<{ bytes: ArrayBuffer }>({ type: 'save' }).promise);
-      host.save(new Blob([m.bytes], { type: 'image/vnd.adobe.photoshop' }), `${fileBase || 'image'}-edited.psd`);
+      host.save(new Blob([await api.psdBytes()], { type: 'image/vnd.adobe.photoshop' }), `${fileBase || 'image'}-edited.psd`);
+    },
+    async psdBytes() {
+      return (await saveCall((mine) => mine.start<{ bytes: ArrayBuffer }>({ type: 'save' }).promise)).bytes;
     },
     selection,
     selectAll() { setSel({ sel: selectAllRows(selRows()), anchor: sel.anchor }, cursor); },

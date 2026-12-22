@@ -477,6 +477,12 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   const slotTracks = cleanSlotTracks(a.slotTracks, duration);
   if (slotTracks.length) out.slotTracks = slotTracks;
   if (a.ground === 'lock') out.ground = 'lock';
+  if (Array.isArray(a.events)) {
+    // 合図（ゲーム向けの書き出しに付く印）。読めない物だけ落とす
+    const events = a.events.filter((e): e is { t: number; name: string } => isObj(e) && isNum(e.t) && e.t >= 0 && e.t <= duration && typeof e.name === 'string' && e.name.trim() !== '')
+      .slice(0, 200).map((e) => ({ t: e.t, name: cutName(e.name, '') })).sort((x, y) => x.t - y.t);
+    if (events.length) out.events = events;
+  }
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
   // 継ぎ目の開いた loop は閉じてから検査する（断らない）
   const closed = closeLoop(out);

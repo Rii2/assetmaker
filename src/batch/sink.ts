@@ -18,6 +18,12 @@ export function createZipSink(maxBytes: number = BATCH_ZIP_MAX_BYTES): BatchSink
       bytes += data.length;
       return name;
     },
+    /** 保存前の ZIP は中身を手元に持っているので、そのまま返す。 */
+    async read(path) {
+      const f = files.find((x) => x.name === path);
+      if (!f) throw new BatchError('read_failed', 'ファイルが見つかりません');
+      return f.data;
+    },
     get bytes() { return bytes; },
     get count() { return files.length; },
     finish: () => zipStore(files),
