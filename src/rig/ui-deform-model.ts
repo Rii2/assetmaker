@@ -4,7 +4,7 @@ import { slotRig } from './deform/items.ts';
 import { ampOf, autoMode, deformOn, followSlot, modeOf, softSpec } from './deform/plan.ts';
 import type { DeformMode, RigCharacter, RigTemplate, SlotDeform } from './types.ts';
 
-export const DEFORM_HELP = 'ひじ・ひざ・胴をしならせ、髪や服・しっぽ・耳を揺らします。画像と動画の書き出しにも同じ動きで入ります。DragonBones など部品のままの書き出しでは、硬いパーツで動きます';
+export const DEFORM_HELP = 'ひじ・ひざ・胴をしならせ、髪や服・しっぽ・耳を揺らします。画像と動画の書き出しにも同じ動きで入ります。PSD など部品のままの書き出しでは、硬いパーツのままです';
 export const MODE_TEXT: Readonly<Record<DeformMode, string>> = { rigid: '硬い', bend: '曲がる', soft: '揺れる' };
 export const MODE_OPTS: readonly { v: 'auto' | DeformMode; t: string }[] = [
   { v: 'auto', t: '自動' }, { v: 'rigid', t: MODE_TEXT.rigid }, { v: 'bend', t: MODE_TEXT.bend }, { v: 'soft', t: MODE_TEXT.soft },
