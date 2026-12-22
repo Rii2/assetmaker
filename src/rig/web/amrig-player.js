@@ -1,0 +1,598 @@
+/*!
+ * AssetMaker Rig Player v1 — アセットメーカーの「Web ゲーム」の書き出し（*.amrig.json + PNG）を再生する。依存なし。
+ * 形式の正本: docs/assetmaker/game-contract.md。使い方は、いっしょに入っている README.txt と demo.html。
+ *
+ *   const asset = await AmRig.load('hero.amrig.json');
+ *   const hero = asset.create();
+ *   hero.play('walk');
+ *   // 毎フレーム: dt は秒。x・y は足もとの位置
+ *   hero.update(dt);
+ *   hero.draw(ctx, x, y, { scale: 0.5, flipX: false });
+ *
+ * 座標は画素・y は下向き・角度は度（正 = 時計回り）。計算は編集画面（src/rig/skeleton.ts・anim.ts・auto.ts）と同じで、
+ * tests/rig-game.test.ts が全部のプリセットで一致を確かめている。片方を直したら、もう片方も直す。
+ */
+const FORMAT = 'assetmaker-rig';
+const VERSION = 1;
+/** この版が分かる追加の機能（doc.needs）。知らない物を要る書き出しは、黙って崩れた絵を出さずに断る。 */
+const FEATURES = [];
+
+// 自動の動きの数（auto.ts と同じ）
+const BREATH_PERIOD = 3.2;
+const BREATH_AMP = 0.012;
+const BREATH_RISE = 0.004;
+const BLINK_TIME = 0.2;
+const BLINK_MIN_SY = 0.1;
+const SIM_STEP = 1 / 120;
+const DRIVE_LIN = 120;
+const DRIVE_ANG = 1;
+/** 1 回の update で進める長さの上限（秒）。別のタブから戻ったときに髪や服が暴れない。 */
+const MAX_STEP = 0.1;
+
+const PROPS = ['rot', 'tx', 'ty', 'sx', 'sy'];
+const REST = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
+
+// ---- 行列 [a, b, c, d, e, f]（Canvas の setTransform と同じ並び）----
+function mul(a, b) {
+  return [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+}
+function normDeg(d) {
+  let r = d % 360;
+  if (r > 180) r -= 360; else if (r <= -180) r += 360;
+  return r;
+}
+
+// ---- キーの読み取り ----
+function easeU(u, e) {
+  if (e === 'linear') return u;
+  if (e === 'in') return u * u;
+  if (e === 'out') return 1 - (1 - u) * (1 - u);
+  return u * u * (3 - 2 * u);
+}
+/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut）。 */
+function sampleKeys(keys, time) {
+  const n = keys.length;
+  if (time <= keys[0][0]) return keys[0][1];
+  if (time >= keys[n - 1][0]) return keys[n - 1][1];
+  let i = 0;
+  while (i < n - 2 && time >= keys[i + 1][0]) i++;
+  const a = keys[i], b = keys[i + 1];
+  const span = b[0] - a[0];
+  if (!(span > 0)) return b[1];
+  if (a[2] === 'step') return a[1];
+  return a[1] + (b[1] - a[1]) * easeU((time - a[0]) / span, a[2]);
+}
+/** 補間しない列（[[時刻, 値], …]）で、その時刻に効いている値。まだなら undefined。 */
+function sampleStep(keys, time) {
+  let v;
+  for (const k of keys) { if (k[0] > time) break; v = k[1]; }
+  return v;
+}
+
+/** 動き 1 つの、時刻 time での姿勢。無い骨・スロットは入れない。 */
+function samplePose(motion, time) {
+  const bones = {}, slots = {};
+  const mb = motion.bones || {}, ms = motion.slots || {};
+  for (const id in mb) {
+    const p = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
+    for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time);
+    bones[id] = p;
+  }
+  for (const id in ms) {
+    const s = {};
+    if (ms[id].alpha) s.alpha = Math.min(1, Math.max(0, sampleKeys(ms[id].alpha, time)));
+    if (ms[id].z) { const z = sampleStep(ms[id].z, time); if (z !== undefined) s.z = z; }
+    if (ms[id].tag) { const g = sampleStep(ms[id].tag, time); if (g !== undefined) s.tag = g; }
+    slots[id] = s;
+  }
+  return { bones, slots, ground: motion.ground ? 1 : 0 };
+}
+const emptyPose = () => ({ bones: {}, slots: {}, ground: 0 });
+
+/** a と b を w（0 = a・1 = b）で混ぜる。only（{ bones, slots }）があれば、そこにある骨とスロットだけを混ぜて、ほかは a のまま。 */
+function blendPose(a, b, w, only) {
+  if (w <= 0) return a;
+  if (w >= 1 && !only) return b;
+  const bones = {}, slots = {};
+  const mix = (id) => {
+    const p = a.bones[id] || REST, q = b.bones[id] || REST;
+    const o = {};
+    for (const k of PROPS) o[k] = p[k] + (q[k] - p[k]) * w;
+    return o;
+  };
+  for (const id in a.bones) bones[id] = only && !only.bones.has(id) ? a.bones[id] : mix(id);
+  for (const id in b.bones) if (!bones[id] && (!only || only.bones.has(id))) bones[id] = mix(id);
+  const late = w >= 0.5;
+  const pick = (id) => {
+    const p = a.slots[id] || {}, q = b.slots[id] || {};
+    const o = {};
+    const main = late ? q : p; // 補間できない物（印・重なり順）は、半分を超えた所で替わる
+    if (main.tag !== undefined) o.tag = main.tag;
+    if (main.z !== undefined) o.z = main.z;
+    if (p.alpha !== undefined || q.alpha !== undefined) {
+      const pa = p.alpha === undefined ? 1 : p.alpha, qa = q.alpha === undefined ? 1 : q.alpha;
+      o.alpha = pa + (qa - pa) * w;
+    }
+    return o;
+  };
+  for (const id in a.slots) slots[id] = only && !only.slots.has(id) ? a.slots[id] : pick(id);
+  for (const id in b.slots) if (!slots[id] && (!only || only.slots.has(id))) slots[id] = pick(id);
+  return { bones, slots, ground: only ? a.ground : a.ground + (b.ground - a.ground) * w };
+}
+
+// ---- 読み込んだ物 ----------------------------------------------------------------------------
+
+/** 書き出し 1 つ（JSON と絵）。create() で、何体でも作れる（絵は共有する）。 */
+class RigAsset {
+  constructor(doc, pages) {
+    if (!doc || doc.format !== FORMAT) throw new Error('AmRig: アセットメーカーの Web ゲーム用の書き出しではありません');
+    if (doc.version !== VERSION) throw new Error(`AmRig: この再生プログラムは version ${VERSION} 用です（ファイルは ${doc.version}）`);
+    for (const f of doc.needs || []) if (!FEATURES.includes(f)) throw new Error(`AmRig: 新しい再生プログラムが要ります（${f}）`);
+    if (pages && pages.length < doc.pages.length) throw new Error('AmRig: 絵が足りません');
+    this.doc = doc;
+    this.pages = pages || [];
+    this.name = doc.name;
+    this.bones = doc.bones;
+    this.slots = doc.slots;
+    this.skins = doc.skins || [];
+    this.motions = doc.motions || [];
+    this._bone = new Map(doc.bones.map((b) => [b.id, b]));
+    this._slot = new Map(doc.slots.map((s) => [s.id, s]));
+    this._image = new Map(doc.images.map((m) => [m.id, m]));
+    this._seq = 0;
+  }
+  /** 動きを id か名前で引く（無ければ null）。 */
+  motion(key) { return this.motions.find((m) => m.id === key) || this.motions.find((m) => m.name === key) || null; }
+  skin(key) { return this.skins.find((s) => s.id === key) || this.skins.find((s) => s.name === key) || null; }
+  slot(key) { return this._slot.get(key) || this.slots.find((s) => s.name === key) || null; }
+  image(id) { return this._image.get(id) || null; }
+  /** スロットに入れられる絵の一覧（[{ id, name, tag }]）。 */
+  variants(slotKey) { const s = this.slot(slotKey); return s ? s.images.map((id) => this._image.get(id)) : []; }
+  /**
+   * あとから絵を足す（別に読み込んだ帽子や武器など）。x・y は、書き出したときのキャンバスでの左上。
+   * 戻り値の id を hero.setSlot(slot, id) に渡す。
+   */
+  addImage(slotKey, o) {
+    const s = this.slot(slotKey);
+    if (!s) throw new Error(`AmRig: スロット「${slotKey}」がありません`);
+    const w = o.w === undefined ? o.image.width : o.w, h = o.h === undefined ? o.image.height : o.h;
+    let id;
+    do id = `x${++this._seq}`; while (this._image.has(id));
+    const page = this.pages.push(o.image) - 1;
+    this._image.set(id, {
+      id, name: o.name || id, tag: null, page,
+      src: [0, 0, o.image.width, o.image.height], at: [o.x, o.y, w, h],
+      hull: [o.x, o.y, o.x + w, o.y, o.x + w, o.y + h, o.x, o.y + h],
+    });
+    s.images = s.images.concat(id);
+    return id;
+  }
+  create(options) { return new RigCharacter(this, options); }
+}
+
+// ---- 1 体 --------------------------------------------------------------------------------------
+
+/** 動いている 1 体。play・setSkin・update・draw を使う。 */
+class RigCharacter {
+  constructor(asset, options) {
+    const o = options || {};
+    this.asset = asset;
+    const a = asset.doc.auto || {};
+    /** 自動の動きの強さ（0 = 切・1 = 標準・2 まで）。いつでも変えてよい。 */
+    this.auto = Object.assign({ breath: a.breath || 0, blink: a.blink || 0, sway: a.sway || 0 }, o.auto);
+    /** 全体の速さ（1 = そのまま・0 = 止まる）。 */
+    this.speed = 1;
+    /** 体の外の動き（歩いて進む・急に止まる）で髪や服を揺らす強さ。0 = 切。moveTo で位置を知らせる。 */
+    this.drag = o.drag === undefined ? 1 : o.drag;
+    this._look = {};
+    for (const s of asset.slots) this._look[s.id] = s.use;
+    this._layers = [];
+    this._fns = {};
+    this._seed(o.seed === undefined ? 1 : o.seed);
+    this._sway = {};
+    this._moved = 0;
+    this._last = null;
+    this._dirty = true;
+    if (o.skin) this.setSkin(o.skin);
+    const first = o.play === undefined ? (asset.motions[0] && asset.motions[0].id) : o.play;
+    if (first) this.play(first, { fade: 0 });
+    else this._compute(0);
+  }
+
+  // ---- 動き ----
+
+  /**
+   * 動きを始める。名前は id（'walk'）でも画面の名前（'歩き'）でもよい。無い名前なら false。
+   *   fade  前の動きから混ぜる秒数（既定 0.15）       loop  繰り返すか（既定 = 書き出しのまま）
+   *   speed この動きの速さ（既定 1）                  then  1 回きりの動きが終わったら続けて始める動き
+   *   layer 重ねる段（既定 0）。1 以上は 0 の上に重なり、その動きが触る骨だけを上書きする（歩きながら手を振る）
+   *   bones 重ねる骨とスロットの id の一覧（省略 = 動きが触る物ぜんぶ）
+   *   restart 同じ動きの再生中でも頭から始めるか（既定 false）
+   */
+  play(name, options) {
+    const o = options || {};
+    const m = this.asset.motion(name);
+    if (!m) return false;
+    const n = o.layer || 0;
+    const cur = this._layers[n];
+    const loop = o.loop === undefined ? !!m.loop : !!o.loop;
+    const speed = o.speed === undefined ? 1 : o.speed;
+    if (cur && !cur.out && cur.motion === m && !o.restart && (loop || !cur.done)) {
+      cur.speed = speed; cur.loop = loop; cur.then = o.then || null;
+      return true;
+    }
+    const fade = Math.max(0, o.fade === undefined ? 0.15 : o.fade);
+    const next = {
+      motion: m, time: 0, speed, loop, done: false, then: o.then || null, fade, mix: fade > 0 ? 0 : 1, from: null, out: 0,
+      only: n > 0 ? { bones: new Set(o.bones || Object.keys(m.bones || {})), slots: new Set(o.bones || Object.keys(m.slots || {})) } : null,
+      started: false,
+    };
+    if (n === 0 && cur && fade > 0) {
+      // 混ぜている途中でさらに替えたら、今の見た目（姿勢）から混ぜ直す
+      next.from = cur.mix < 1 ? { pose: this._layerPose(cur) } : cur;
+      if (next.from === cur) cur.from = null;
+    } else if (n === 0) next.mix = 1;
+    this._layers[n] = next;
+    this._dirty = true;
+    return true;
+  }
+  /** 重ねた段（1 以上）を外す。fade 秒で元へ戻る。 */
+  stop(layer, options) {
+    const l = this._layers[layer];
+    if (!l || layer === 0) return;
+    const fade = options && options.fade !== undefined ? options.fade : 0.15;
+    if (fade > 0) l.out = fade; else this._layers[layer] = null;
+    this._dirty = true;
+  }
+  /** 今の動きの id（段ごと）。 */
+  playing(layer) { const l = this._layers[layer || 0]; return l ? l.motion.id : null; }
+  /** 今の動きの時刻（秒）。 */
+  time(layer) { const l = this._layers[layer || 0]; return l ? l.time : 0; }
+  /** 時刻を動かす（合図は出さない）。 */
+  seek(time, layer) {
+    const l = this._layers[layer || 0];
+    if (!l) return;
+    l.time = l.loop ? ((time % l.motion.duration) + l.motion.duration) % l.motion.duration : Math.min(Math.max(time, 0), l.motion.duration);
+    l.done = !l.loop && l.time >= l.motion.duration;
+    l.started = true;
+    this._dirty = true;
+  }
+
+  // ---- 合図 ----
+
+  /** 'event'（動きに付いた印: 足音・当たり）・'loop'（1 周した）・'end'（1 回きりが終わった）。戻り値を呼ぶと外れる。 */
+  on(type, fn) {
+    (this._fns[type] = this._fns[type] || []).push(fn);
+    return () => { this._fns[type] = this._fns[type].filter((f) => f !== fn); };
+  }
+  _emit(type, e) { for (const f of (this._fns[type] || []).slice()) f(e); }
+
+  // ---- 着せ替え ----
+
+  /** スキン（着せ替えの組）を着る。id か名前。無ければ false。スキンに入っていないスロットは変えない。 */
+  setSkin(key) {
+    const s = this.asset.skin(key);
+    if (!s) return false;
+    for (const slot in s.pick) if (slot in this._look) this._look[slot] = s.pick[slot];
+    this._dirty = true;
+    return true;
+  }
+  /** スロット 1 つの絵を替える。絵は id か名前・null = 出さない。無ければ false。 */
+  setSlot(slotKey, image) {
+    const s = this.asset.slot(slotKey);
+    if (!s) return false;
+    if (image === null) this._look[s.id] = null;
+    else {
+      const list = s.images.map((id) => this.asset.image(id));
+      const hit = list.find((m) => m.id === image) || list.find((m) => m.name === image);
+      if (!hit) return false;
+      this._look[s.id] = hit.id;
+    }
+    this._dirty = true;
+    return true;
+  }
+  /** 今の見た目（スロット → 絵の id）。保存して、あとで setLook に渡すと戻る。 */
+  look() { return Object.assign({}, this._look); }
+  setLook(look) { for (const s in look) if (look[s] === null || this.asset.image(look[s])) this.setSlot(s, look[s]); }
+
+  // ---- 進める ----
+
+  /** 世界での足もとの位置を知らせる（髪や服が、進む・止まる動きに付いてくる）。draw と同じ x と、同じ scale・flipX を渡す。呼ばなければ体の中の動きだけで揺れる。 */
+  moveTo(x, options) {
+    const o = options || {};
+    const k = (o.flipX ? -1 : 1) / (o.scale || 1);
+    const d = this._last && this._last.k === k ? (x - this._last.x) * k : 0;
+    // 向きが変わったとき・遠くへ飛んだときは、揺れの元にしない
+    if (Math.abs(d) <= this.asset.doc.unit * 2) this._moved += d * this.drag;
+    this._last = { x, k };
+  }
+  /** dt 秒ぶん進める。 */
+  update(dt) {
+    const raw = dt > 0 && isFinite(dt) ? dt : 0;
+    const d = raw * this.speed;
+    for (let n = 0; n < this._layers.length; n++) if (this._layers[n]) this._advance(n, d);
+    this._compute(Math.min(d, MAX_STEP));
+  }
+  _advance(n, d) {
+    const l = this._layers[n];
+    if (l.mix < 1) l.mix = l.fade > 0 ? Math.min(1, l.mix + d / l.fade) : 1;
+    if (l.mix >= 1 && l.from) l.from = null;
+    if (l.from && l.from.motion) this._step(l.from, d, null);
+    const before = this._layers[n];
+    this._step(l, d, n);
+    if (this._layers[n] !== before) return; // 合図の中で別の動きが始まった
+    if (l.out > 0) {
+      l.gone = (l.gone || 0) + d;
+      if (l.gone >= l.out) this._layers[n] = null;
+    }
+  }
+  /** 時刻を進める。n = null は、消えていく側（合図を出さない）。 */
+  _step(l, d, n) {
+    const m = l.motion, dur = m.duration;
+    if (l.done || !(dur > 0)) return;
+    const from = l.started ? l.time : -1e-9;
+    let to = l.time + d * l.speed;
+    l.started = true;
+    let loops = 0;
+    if (l.loop) { loops = Math.max(0, Math.floor(to / dur)); if (loops) to -= loops * dur; if (to < 0) to = ((to % dur) + dur) % dur; }
+    else if (to >= dur) { to = dur; l.done = true; }
+    l.time = to;
+    if (n === null) return;
+    const fire = (a, b) => { for (const e of m.events || []) if (e.t > a && e.t <= b) this._emit('event', { name: e.name, motion: m.id, layer: n, time: e.t }); };
+    if (loops) { fire(from, dur - 1e-9); this._emit('loop', { motion: m.id, layer: n }); fire(-1e-9, to); } else fire(from, to);
+    if (l.done && this._layers[n] === l) {
+      if (l.then) this.play(l.then, { layer: n });
+      else if (n > 0 && !l.out) l.out = l.fade || 0.15;
+      this._emit('end', { motion: m.id, layer: n });
+    }
+  }
+  _layerPose(l) {
+    const cur = samplePose(l.motion, l.time);
+    if (!l.from) return cur;
+    return blendPose(l.from.pose || samplePose(l.from.motion, l.from.time), cur, l.mix);
+  }
+  /** 全部の段を重ねた姿勢（自動の動きの前）。 */
+  _basePose() {
+    let pose = this._layers[0] ? this._layerPose(this._layers[0]) : emptyPose();
+    for (let n = 1; n < this._layers.length; n++) {
+      const l = this._layers[n];
+      if (!l) continue;
+      const w = l.mix * (l.out > 0 ? Math.max(0, 1 - (l.gone || 0) / l.out) : 1);
+      pose = blendPose(pose, samplePose(l.motion, l.time), w, l.only);
+    }
+    return pose;
+  }
+
+  // ---- 自動の動き（呼吸・まばたき・揺れ）----
+
+  _seed(seed) {
+    this._rng = (seed >>> 0) ^ 0x9e3779b9;
+    this._clock = 0;
+    this._rand(); this._rand();
+    this._nextBlink = 0.6 + this._rand() * 2.4;
+  }
+  _rand() {
+    this._rng = (this._rng + 0x6d2b79f5) >>> 0;
+    let t = this._rng;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  _blink() {
+    while (this._clock >= this._nextBlink + BLINK_TIME) this._nextBlink += BLINK_TIME + 3 + this._rand() * 3;
+    if (this._clock < this._nextBlink) return 0;
+    return 1 - Math.abs((2 * (this._clock - this._nextBlink)) / BLINK_TIME - 1);
+  }
+  _applyAuto(pose, step) {
+    const doc = this.asset.doc, def = doc.auto || {}, m = this.auto;
+    const bones = Object.assign({}, pose.bones), slots = Object.assign({}, pose.slots);
+    const own = new Set();
+    const bone = (id) => {
+      if (!own.has(id)) { own.add(id); bones[id] = Object.assign({}, bones[id] || REST); }
+      return bones[id];
+    };
+    this._clock += step;
+    if (m.breath > 0 && this.asset._bone.has('chest')) {
+      const ph = Math.sin((2 * Math.PI * this._clock) / BREATH_PERIOD);
+      const chest = bone('chest');
+      const k = 1 + BREATH_AMP * m.breath * ph;
+      chest.sy *= k;
+      chest.ty -= BREATH_RISE * m.breath * ph;
+      for (const id in def.brace || {}) {
+        // 四足: 前脚は胸の伸び縮みを打ち消して、足先を地面に残す
+        const arm = bone(id);
+        arm.sy /= k;
+        arm.ty += (BREATH_RISE * m.breath * ph - def.brace[id] * (k - 1)) / k;
+      }
+    }
+    if (m.blink > 0) {
+      const amt = this._blink();
+      if (amt > 0) for (const e of def.eyes || []) {
+        const sd = this.asset._slot.get(e.slot);
+        if (sd && sd.images.some((id) => this.asset.image(id).tag === 'closed')) {
+          const cur = slots[e.slot];
+          if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
+        } else bone(e.bone).sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
+      }
+    }
+    if (m.sway > 0 && step > 0) {
+      const n = Math.max(1, Math.ceil(step / SIM_STEP - 1e-9));
+      const h = step / n;
+      const mats = this._solve({ bones, slots });
+      for (const b of doc.bones) {
+        if (!b.sway || !b.parent) continue;
+        const sw = b.sway, dm = mats[b.parent];
+        const px = dm[0] * b.x + dm[2] * b.y + dm[4] + this._moved;
+        const th = (Math.atan2(dm[1], dm[0]) * 180) / Math.PI;
+        let st = this._sway[b.id];
+        if (!st) st = this._sway[b.id] = { phi: 0, omega: 0, px, vx: 0, th, w: 0, steps: 0 };
+        const vx = (px - st.px) / step, w = normDeg(th - st.th) / step;
+        let ax = 0, al = 0;
+        if (st.steps >= 2) { ax = (vx - st.vx) / step; al = (w - st.w) / step; }
+        st.px = px; st.th = th; st.vx = vx; st.w = w; st.steps++;
+        const drive = sw.inertia * (DRIVE_LIN * (ax / doc.unit) - DRIVE_ANG * al);
+        for (let k = 0; k < n; k++) {
+          st.omega += (-sw.k * st.phi - sw.c * st.omega + drive) * h;
+          st.phi += st.omega * h;
+          if (st.phi > sw.max) { st.phi = sw.max; if (st.omega > 0) st.omega = 0; }
+          else if (st.phi < -sw.max) { st.phi = -sw.max; if (st.omega < 0) st.omega = 0; }
+        }
+        bone(b.id).rot += st.phi * m.sway;
+      }
+    }
+    return { bones, slots, ground: pose.ground };
+  }
+  // ---- 骨の計算 ----
+
+  /** 骨ごとの行列（基準の姿勢のキャンバス → 動かした後のキャンバス）。 */
+  _solve(pose) {
+    const doc = this.asset.doc, u = doc.unit;
+    const world = {}, out = {};
+    for (const b of doc.bones) {
+      const p = pose.bones[b.id] || REST;
+      const parent = b.parent ? this.asset._bone.get(b.parent) : null;
+      const r = ((p.rot + (b.rot || 0)) * Math.PI) / 180;
+      const cos = Math.cos(r), sin = Math.sin(r);
+      const lx = b.x - (parent ? parent.x : 0) + p.tx * u, ly = b.y - (parent ? parent.y : 0) + p.ty * u;
+      let w = [cos * p.sx, sin * p.sx, -sin * p.sy, cos * p.sy, lx, ly];
+      if (parent) w = mul(world[parent.id], w);
+      world[b.id] = w;
+      out[b.id] = mul(w, [1, 0, 0, 1, -b.x, -b.y]);
+    }
+    return out;
+  }
+  /** スロットに今出す絵。tag（閉じ・開き）があれば、その印の絵を先に選ぶ。 */
+  _imageOf(slot, tag) {
+    const id = this._look[slot.id];
+    if (id === null || id === undefined) return null;
+    if (tag) {
+      const hits = slot.images.filter((k) => this.asset.image(k).tag === tag);
+      if (hits.length) {
+        for (const s of this.asset.skins) {
+          const alts = s.alts && s.alts[slot.id];
+          if (!alts || !alts.length || s.pick[slot.id] !== id) continue;
+          const mine = hits.find((k) => alts.includes(k));
+          return this.asset.image(mine || hits[0]);
+        }
+        return this.asset.image(hits[0]);
+      }
+    }
+    return this.asset.image(id);
+  }
+  _items(pose, mats) {
+    const list = [];
+    this.asset.slots.forEach((s, i) => {
+      const sp = pose.slots[s.id];
+      const alpha = sp && sp.alpha !== undefined ? sp.alpha : 1;
+      if (alpha <= 0) return;
+      const image = this._imageOf(s, sp ? sp.tag : null);
+      if (image) list.push({ slot: s.id, image, matrix: mats[s.bone], alpha: Math.min(1, alpha), z: s.z + ((sp && sp.z) || 0), i });
+    });
+    return list.sort((a, b) => a.z - b.z || a.i - b.i);
+  }
+  /** 見えている絵の一番低い点。 */
+  _lowest(items) {
+    let low = -Infinity;
+    for (const it of items) {
+      const h = it.image.hull, m = it.matrix;
+      if (h) for (let k = 0; k < h.length; k += 2) low = Math.max(low, m[1] * h[k] + m[3] * h[k + 1] + m[5]);
+    }
+    return low;
+  }
+  _compute(step) {
+    let pose = this._applyAuto(this._basePose(), step);
+    let mats = this._solve(pose);
+    let items = this._items(pose, mats);
+    if (pose.ground > 0) {
+      // 接地: 一番低い点を、基準の姿勢の足の裏の高さにそろえる
+      const I = [1, 0, 0, 1, 0, 0], rest = {};
+      for (const b of this.asset.bones) rest[b.id] = I;
+      const dy = (this._lowest(this._items(emptyPose(), rest)) - this._lowest(items)) * pose.ground;
+      if (isFinite(dy) && dy !== 0) {
+        const root = this.asset.bones[0].id, p = pose.bones[root] || REST;
+        pose = { bones: Object.assign({}, pose.bones, { [root]: Object.assign({}, p, { ty: p.ty + dy / this.asset.doc.unit }) }), slots: pose.slots, ground: 0 };
+        mats = this._solve(pose);
+        items = this._items(pose, mats);
+      }
+    }
+    this._mats = mats;
+    this._list = items;
+    this._dirty = false;
+  }
+  _fresh() { if (this._dirty) this._compute(0); }
+
+  // ---- 描く ----
+
+  /**
+   * 今の絵の並び（奥 → 手前）。自分のエンジン（Pixi・Phaser・WebGL など）で描くときに使う。
+   * image.page = 何枚目の絵か・image.src = その中の [x, y, w, h]・image.at = 基準の姿勢での [x, y, w, h]・
+   * matrix = at の座標を動かす行列 [a, b, c, d, e, f]。足もとは asset.doc.origin。
+   */
+  items() { this._fresh(); return this._list; }
+  /** Canvas 2D に描く。x・y は足もとの位置。 */
+  draw(ctx, x, y, options) {
+    this._fresh();
+    const o = options || {}, s = o.scale === undefined ? 1 : o.scale, org = this.asset.doc.origin;
+    const alpha = ctx.globalAlpha, whole = o.alpha === undefined ? 1 : o.alpha;
+    ctx.save();
+    ctx.translate(x, y);
+    if (o.rotation) ctx.rotate((o.rotation * Math.PI) / 180);
+    ctx.scale(o.flipX ? -s : s, s);
+    ctx.translate(-org.x, -org.y);
+    for (const it of this._list) {
+      const page = this.asset.pages[it.image.page], a = it.image.src, b = it.image.at, m = it.matrix;
+      if (!page) continue;
+      ctx.save();
+      ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      ctx.globalAlpha = alpha * whole * it.alpha;
+      ctx.drawImage(page, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  /** 骨の付け根の位置（足もとが 0,0。draw と同じ scale・flipX を渡すと、描いた絵の上の位置になる）。手に効果を出す・頭に名札を出すのに使う。 */
+  point(boneId, options) {
+    this._fresh();
+    const b = this.asset._bone.get(boneId);
+    if (!b) return null;
+    const o = options || {}, s = o.scale === undefined ? 1 : o.scale, m = this._mats[boneId], org = this.asset.doc.origin;
+    return {
+      x: (m[0] * b.x + m[2] * b.y + m[4] - org.x) * (o.flipX ? -s : s),
+      y: (m[1] * b.x + m[3] * b.y + m[5] - org.y) * s,
+    };
+  }
+}
+
+// ---- 読み込み（ブラウザ）-------------------------------------------------------------------------
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (/^https?:/i.test(url)) img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`AmRig: 絵を読めません（${String(url).slice(0, 120)}）`));
+    img.src = url;
+  });
+}
+/** .amrig.json の URL か、読み込み済みの中身から RigAsset を作る。絵は JSON と同じ場所から読む（options.image(name) で変えられる）。 */
+async function load(source, options) {
+  let doc = source, base = '';
+  if (typeof source === 'string') {
+    const r = await fetch(source);
+    if (!r.ok) throw new Error(`AmRig: ${source} を読めません（${r.status}）`);
+    doc = await r.json();
+    base = new URL(source, document.baseURI).href;
+  }
+  const at = (name) => {
+    if (options && options.image) return options.image(name);
+    return /^(data|blob):/.test(name) || !base ? name : new URL(encodeURIComponent(name), base).href;
+  };
+  if (!doc || doc.format !== FORMAT) return new RigAsset(doc);
+  return new RigAsset(doc, await Promise.all(doc.pages.map((p) => loadImage(at(p.image)))));
+}
+
+export { load, RigAsset, RigCharacter, VERSION };
