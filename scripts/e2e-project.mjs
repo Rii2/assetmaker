@@ -342,6 +342,29 @@ async function main() {
     check('捨てると消える', (await row('#work-drafts')).length === 0);
   });
 
+  await step('h', 'PSD: 06 で直して閉じる → 続きから開くと直した後の絵・もう一度閉じても残る', async () => {
+    await open({});
+    await setFile('#file-input', join(process.cwd(), 'tests', 'fixtures', 'layers', 'lea-layers.psd'));
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, 'PSD');
+    await sleep(800);
+    await gotoWs('layers');
+    const first = await t('img');
+    await sleep(5000);
+    check('開いただけの PSD は、控えに残さない', (await drafts('work')).length === 0);
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((x) => x.querySelector('.ly-name').textContent === '背景') ?? document.querySelector('.ly-row'); r.querySelector('.ly-eye').click(); return true; })()`);
+    const d = await waitDraft('work');
+    await sleep(1500);
+    const edited = await t('img');
+    check('絵が変わった', edited !== first);
+    await reload();
+    await waitFor(`document.querySelectorAll('#hero-drafts .pj-draft').length === 1`, 8000, '「前回の続き」');
+    await clickText('#hero-drafts .pj-draft button', '開く');
+    await waitFor(`document.getElementById('app').dataset.ws === 'layers' && !window.__am.work.loading && /続きを開きました/.test(document.getElementById('toast')?.textContent ?? '')`, 60000, '続きが開く');
+    check('直した後の絵・レイヤーも残る', (await t('img')) === edited && (await count('.ly-row')) > 1, `${edited} → ${await t('img')}`);
+    await sleep(6000);
+    check('何もしなくても控えは消えない', (await drafts('work')).length === 1, JSON.stringify([d, await drafts('work')]));
+  });
+
   await step('g', '壊れた作品ファイル: 理由を出して、今の作業はそのまま', async () => {
     const path = join(opt.out, 'broken.amproj'); writeFileSync(path, project ? project.buf.subarray(0, project.buf.length >> 1) : Buffer.from('x'));
     const before = await t('img');

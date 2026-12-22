@@ -67,7 +67,9 @@ export function createSession(h: SessionHost): Session {
   let title = '';
   let loading = false;
   let working = false;
-  const unsaved = (): boolean => h.worth() && rev !== filed;
+  /** 控えから開いたまま、まだファイルに保存していない（直した PSD は開き直すと「直していない PSD」に見えるので、別に覚える）。 */
+  let resumed = false;
+  const unsaved = (): boolean => (h.worth() || resumed) && rev !== filed;
 
   // ---- 控え（01〜08） ----
   let others: DraftRow[] = [];
@@ -101,7 +103,7 @@ export function createSession(h: SessionHost): Session {
     await busyWith('前回の続きを開いています', async (progress) => {
       const { work, notes } = await h.client.unpackWork(d.bytes, progress);
       const lost = await load(work);
-      title = ''; filed = null;
+      title = ''; filed = null; resumed = work.source !== null;
       saver.adopt(slot, rev);
       const to = screenOf(work);
       if (work.source && to !== 'rig' && to !== 'scene') h.shell.set(to);
@@ -141,7 +143,7 @@ export function createSession(h: SessionHost): Session {
       const bytes = await h.client.packWork('work', { ...w, name, rig: rig?.bytes ?? null, scene: scene?.bytes ?? null }, progress);
       const file = workFileName(name);
       h.save(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }), file);
-      if (at === rev) { filed = at; saver.settle(at); }
+      if (at === rev) { filed = at; resumed = false; saver.settle(at); }
       rig?.done(); scene?.done();
       const inside = [w.source && '絵', w.parts && 'パーツ', rig && '10 アニメ', scene && '11 動画'].filter(Boolean).join('・');
       h.toast(`${file} を保存しました（${inside}）`, 'info', 5000);
@@ -154,7 +156,7 @@ export function createSession(h: SessionHost): Session {
     await busyWith('作品を開いています', async (progress) => {
       const { work, notes } = await h.client.unpackWork(new Uint8Array(await file.arrayBuffer()), progress); // 読めなければ、今の作業はそのまま
       const lost = await load(work);
-      title = stem(file.name); filed = rev;
+      title = stem(file.name); filed = rev; resumed = false;
       saver.settle();
       const put = async (label: string, bytes: Uint8Array | null, now: PartScreen | null, get: () => Promise<PartScreen | null>): Promise<void> => {
         if (!bytes) { now?.work.clear(); return; }
@@ -177,7 +179,7 @@ export function createSession(h: SessionHost): Session {
 
   return {
     touch() { rev = {}; if (!loading) { saver.touch(); } },
-    leave() { if (loading) return; title = ''; filed = null; saver.leave(); },
+    leave() { if (loading) return; title = ''; filed = null; resumed = false; saver.leave(); },
     save, openFile,
     get loading() { return loading; },
     refresh() { void readOthers(); },
