@@ -214,8 +214,11 @@ export function completeJoints<T extends Readonly<Record<string, Vec2>>>(joints:
     tailMid: () => ({ x: tail.x, y: tail.y + u * 0.35 }),
     tailTip: () => ({ x: tail.x, y: tail.y + u * 0.7 }),
   };
-  for (const b of need) out[b] = make[b]();
-  return out;
+  const xs = Object.values(joints).map((p) => p.x); const ys = Object.values(joints).map((p) => p.y);
+  const clamp = (v: number, list: readonly number[]): number => (list.length ? Math.min(Math.max(v, Math.min(...list)), Math.max(...list)) : v);
+  for (const b of need) { const p = make[b](); out[b] = { x: clamp(p.x, xs), y: clamp(p.y, ys) }; }
+  // 並びは骨の並びにそろえる（保存して開き直しても同じ並びになるように）
+  return Object.fromEntries([...HUMANOID_BONES.map((b) => b.id).filter((id) => out[id]), ...Object.keys(out).filter((id) => !boneDef(id))].map((id) => [id, out[id]]));
 }
 
 /** 骨の向き（度）。aim が無い・関節が無いなら null。 */

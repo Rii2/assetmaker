@@ -49,8 +49,10 @@ function jawTrack(view: RigView, tags: readonly { t: number; tag: VariantTag | n
   for (const g of tags) {
     const next = g.tag === 'open' ? open : 0;
     if (next === cur) continue;
-    put(g.t, cur);
-    put(g.t + RAMP, next);
+    // 声の終わりで閉じるときも、その直前まで開いたままにする
+    const at = Math.max(0, Math.min(g.t, duration - RAMP));
+    put(at, cur);
+    put(at + RAMP, next);
     cur = next;
   }
   if (keys.length < 2) return [];

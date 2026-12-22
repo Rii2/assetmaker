@@ -6,7 +6,7 @@ import { TAIL_BONES, fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
 import { cropOversize, scaleLayerImage } from './source.ts';
 import { splitLimbs } from './split.ts';
-import { HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX } from './types.ts';
+import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX } from './types.ts';
 import type { RigSourceX } from './source.ts';
 import type {
   Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, SlotDef, Vec2,
@@ -56,7 +56,7 @@ def('ashi?', '足');
 def('tail', 'しっぽ', '尻尾', 'しっぽの根元', 'しっぽ根元', 'tail');
 def('tailMid', 'しっぽの中', 'しっぽ中', 'しっぽの真ん中', '尻尾の中', '尻尾中', 'tailmid', 'midtail');
 def('tailTip', 'しっぽの先', 'しっぽ先', '尻尾の先', '尻尾先', 'tailtip', 'tipoftail');
-def('muzzle', 'マズル', '口先', '鼻先', '口もと', '口元', 'muzzle', 'snout');
+def('muzzle', 'マズル', '口先', '鼻先', 'muzzle', 'snout');
 def('jaw', '下あご', 'あご', '顎', '下顎', 'jaw', 'lowerjaw');
 def('animalEar?', '動物の耳', '獣耳', 'けも耳', 'ケモ耳', 'けもの耳', 'ケモノ耳', '猫耳', 'ネコ耳', '犬耳', 'うさ耳', '獣の耳', 'animalear');
 def('hairBack', 'たてがみ', 'mane');
@@ -177,19 +177,42 @@ function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 
   return slot.replace(/^legUpper/, 'armUpper').replace(/^legLower/, 'armLower').replace(/^foot/, 'hand');
 }
 
-function collect(source: RigSource, t: RigTemplate, custom: ReadonlyMap<string, string>): Collected {
+/** 前後の書いていない四足の脚の名前か（「脚」「すね」「足先（手前）」など）。 */
+function plainLeg(name: string, view: RigView): boolean {
+  const m = matchSlotName(name, view);
+  return !!m && /^(leg|foot|ashi)/.test(m.slot) && !/後|hind|back|rear/i.test(name.normalize('NFKC'));
+}
+
+/** 四足の前脚と後ろ脚の境（x）。脚の絵の並びのいちばん大きいすき間。脚が片方の側にしか無ければ、胴（無ければしっぽ・持ち物を除いた全体）の真ん中。 */
+function quadMidX(source: RigSource, view: RigView): number {
+  const use = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
+  const nameOf = (l: RigSourceLayer): { slot: string } | null => [...l.path].reverse().concat(l.name).map((n) => matchSlotName(n, view)).find(Boolean) ?? null;
+  const body = boundsOf(use.filter((l) => nameOf(l)?.slot === 'body')) ?? boundsOf(use.filter((l) => { const s = nameOf(l)?.slot; return !!s && !/^(tail|item|bodyAcc|headAcc|cape)/.test(s); }));
+  const width = body?.w ?? source.width;
+  const xs = use.filter((l) => [l.name, ...l.path].some((n) => plainLeg(n, view))).map((l) => l.x + l.image.width / 2).sort((a, b) => a - b);
+  let gap = 0, mid = 0;
+  for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > gap) { gap = xs[i] - xs[i - 1]; mid = (xs[i] + xs[i - 1]) / 2; }
+  if (gap > width * 0.3) return mid;
+  return body ? body.x + body.w / 2 : source.width / 2;
+}
+
+/** split = 四足の前後の境（分かっているとき。替え絵だけの PSD からは決められないので、今の関節から渡す）。 */
+function collect(source: RigSource, t: RigTemplate, custom: ReadonlyMap<string, string>, split?: number): Collected {
   const view = t.view;
-  // 四足の前後の境 = しっぽを除いた絵の外接の真ん中
-  const bodyBox = boundsOf(source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName) && !/しっぽ|尻尾|tail/i.test([l.name, ...l.path].join('/').normalize('NFKC'))));
-  const midX = bodyBox ? bodyBox.x + bodyBox.w / 2 : source.width / 2;
+  const midX = split ?? (t.family === 'quadruped' ? quadMidX(source, view) : 0);
+  const animal = isAnimal(t);
   const units: Unit[] = [];
   const loose: Placed[] = [];
   let ignored = 0;
   const resolve = (name: string, layer: RigSourceLayer): { slot: string; variant: string | null } | null => {
+    // 自分で足したパーツの名前が先（後から増えた読み名に取られないように）
+    const own = custom.get(normalizeName(name));
+    if (own) return { slot: own, variant: null };
     const m = matchSlotName(name, view);
+    // 人の素体で、パーツの種類（08）が分かっている絵は、動物の部分の名前より種類を信じる
+    if (m && !animal && layer.kind && ANIMAL_SLOT_IDS.has(m.slot.replace('?', 'L')) && kindKey(layer.kind)) return null;
     if (m) return { ...m, slot: animalSlot(m.slot, name, t, layer.x + layer.image.width / 2, midX) };
-    const id = custom.get(normalizeName(name));
-    return id ? { slot: id, variant: null } : null;
+    return null;
   };
   let lastG: string | null = null;
   let lastUnit: Unit | null = null;
@@ -406,7 +429,10 @@ export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, 
   const defs: SlotDef[] = allSlots(c);
   const custom = new Map<string, string>();
   for (const s of c.customSlots) custom.set(normalizeName(s.name), s.id);
-  const { units, loose, ignored } = collect(source, t, custom);
+  // 四足の前後の境は、今のキャラクターの前脚と後ろ脚の付け根の真ん中（取り込む PSD の大きさに直す）
+  const J = c.joints; const legs = [J.armUpperL, J.armUpperR, J.legUpperL, J.legUpperR];
+  const split = t.family === 'quadruped' && legs.every(Boolean) && c.width > 0 ? (legs.reduce((n, p) => n + p.x, 0) / 4) * (source.width / c.width) : undefined;
+  const { units, loose, ignored } = collect(source, t, custom, split);
   const act = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
   const bounds = boundsOf(act);
   const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };

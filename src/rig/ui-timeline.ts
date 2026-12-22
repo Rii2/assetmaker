@@ -224,10 +224,10 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   }
   mirrorBtn.addEventListener('click', () => {
     const a = anim();
-    if (!a || view() !== 'front') return;
+    if (!a || view() === 'side') return;
     const t = nowT(a);
     const p = sampleAnimation(a, t);
-    const m = mirrorPose(p, 'front');
+    const m = mirrorPose(p, view());
     if (poseDiffBones(p, m).length === 0) { actions.toast('左右で同じ姿勢です'); return; }
     keyChanged(a, t, p, m, '左右を写す');
   });

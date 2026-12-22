@@ -138,7 +138,7 @@ function fnv(s: string): string {
 }
 
 /** 獣人か: マズルの絵がある、または動物の耳があって人の耳が無い（人の耳もある獣耳のキャラクターは人のまま）。 */
-function hasAnimalParts(c: RigCharacter): boolean {
+export function hasAnimalParts(c: RigCharacter): boolean {
   const has = (s: string): boolean => (c.slots[s]?.variants.length ?? 0) > 0;
   return has('muzzle') || ((has('animalEarL') || has('animalEarR')) && !has('earL') && !has('earR'));
 }
@@ -161,7 +161,7 @@ export function templateFromCharacter(c: RigCharacter, name: string, base?: RigT
     name: nm,
     family: c.family,
     view: c.view,
-    ...(c.family === 'humanoid' && (from?.anatomy === 'animal' || hasAnimalParts(c)) ? { anatomy: 'animal' as const } : {}),
+    ...(c.family === 'humanoid' && (from ? from.anatomy === 'animal' : hasAnimalParts(c)) ? { anatomy: 'animal' as const } : {}),
     width: c.width,
     height: c.height,
     joints,

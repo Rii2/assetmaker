@@ -115,7 +115,7 @@ export function lowestPoint(items: readonly DrawItem[]): number | null {
   return Number.isFinite(low) ? low : null;
 }
 
-/** 接地の高さを測るときに数えないスロット。しっぽは体の下へ回っても体を持ち上げない。 */
+/** 接地の高さを測るときに数えない骨（そこに付いた自由なパーツも）。しっぽは体の下へ回っても体を持ち上げない。 */
 const NO_GROUND: ReadonlySet<string> = new Set(['tail', 'tailMid', 'tailTip']);
 /** 四足: 首から先（頭・耳・髪など）の骨か。頭は足ではないので、体の高さは頭を除いて決める。 */
 const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
@@ -132,7 +132,7 @@ export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): F
   const quad = c.family === 'quadruped';
   const ofHead = (it: DrawItem): boolean => NECK_UP.has(slotDef(c, it.slot)?.bone ?? '');
   const low = (p: FramePose | null, part: 'body' | 'head' | 'all'): number | null => lowestPoint(solve(c, t, p).items
-    .filter((it) => !NO_GROUND.has(it.slot) && (part === 'all' || ofHead(it) === (part === 'head'))));
+    .filter((it) => !NO_GROUND.has(slotDef(c, it.slot)?.bone ?? '') && (part === 'all' || ofHead(it) === (part === 'head'))));
   const split = quad && low(null, 'body') !== null;
   const rest = low(null, split ? 'body' : 'all');
   const now = low(pose, split ? 'body' : 'all');
@@ -145,7 +145,9 @@ export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): F
   }
   if (!split) return out;
   // 首から先の絵だけを、起こす角度を変えながら測る（二分探索）。届かないほど大きい頭は、あきらめて一番起こした所にする
-  const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > rest + 0.5;
+  // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す
+  const floor = Math.max(rest, low(null, 'head') ?? -Infinity) + 0.5;
+  const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > floor;
   if (!over(out)) return out;
   const raised = (a: number): FramePose => { const nb = out.bones.neck ?? REST_BONE; return { ...out, bones: { ...out.bones, neck: { ...nb, rot: nb.rot - a } } }; };
   let lo = 0; let hi = 90;
