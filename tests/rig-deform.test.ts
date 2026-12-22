@@ -245,6 +245,7 @@ function moved(it: DrawItem, x: number, y: number): Vec2 | null {
   check('前の版のキャラクターは、変形なしのまま開く', old.deform === undefined && !('deform' in old));
   const ids = new Set(['tail', 'body']);
   check('知らない版・形の違う物は、変形なしにする', [undefined, null, 3, [], {}, { version: 2, enabled: true, wind: 1, slots: {} }].every((v) => deformFromUnknown(v, ids) === undefined));
+  check('形の足りない設定を持つキャラクターは、硬いパーツとして動く', solve({ ...RIGID, deform: { enabled: true } } as unknown as RigCharacter, FS, posed({ armLowerL: 60 })).items.every((i) => !i.mesh));
   const cl = deformFromUnknown({ version: 1, enabled: true, wind: 99, slots: { tail: { mode: 'x', amp: -5, pin: 'a', stiff: 100 }, nope: { amp: 1 }, body: 7 } }, ids)!;
   check('範囲の外の値は収め、知らないスロットは捨てる', cl.wind === 2 && JSON.stringify(cl.slots) === '{"tail":{"amp":0,"stiff":4}}', JSON.stringify(cl));
   check('変わらない編集は同じ物を返す', setDeform(ONE, { enabled: true }) === ONE && setSlotDeform(ONE, 'tail', {}) === ONE && setSlotDeform(ONE, 'nope', { amp: 1 }) === ONE);

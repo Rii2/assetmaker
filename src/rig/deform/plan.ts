@@ -4,7 +4,8 @@ import type { SoftGeomOptions } from './soft-geom.ts';
 import type { Attachment, DeformMode, RigCharacter, RigDeform, RigTemplate, SlotDeform, SlotDef, Vec2 } from '../types.ts';
 
 export const DEFORM_DEFAULT: RigDeform = { version: 1, enabled: true, wind: 0.5, slots: {} };
-export const deformOn = (c: Pick<RigCharacter, 'deform'>): boolean => c.deform?.enabled === true;
+/** 変形を使うキャラクターか。形の足りない物・知らない版は、硬いパーツとして扱う。 */
+export const deformOn = (c: Pick<RigCharacter, 'deform'>): boolean => c.deform?.enabled === true && c.deform.version === 1 && !!c.deform.slots;
 
 const clamp = (v: unknown, lo: number, hi: number): number | undefined =>
   (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
