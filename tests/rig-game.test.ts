@@ -12,6 +12,7 @@ import type { PartsDoc } from '../src/rig/export/partsheet.ts';
 import { decodePng, encodePng, streamDeflate, streamInflate } from '../src/rig/png-browser.ts';
 import { renderFrame } from '../src/rig/raster.ts';
 import type { RGBAImage } from '../src/core/types.ts';
+import { motionFromUnknown } from '../src/rig/motion-edit.ts';
 import { PartsAsset } from '../src/rig/web/amparts-player.js';
 import { applySkin } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
@@ -259,6 +260,88 @@ const hero0 = { ...buildMannequin(front), name: '勇者 A' };
   check('draw: 全部の絵を 1 回ずつ・左右反転は横の倍率を負に', calls[0] === 'scale -0.5' && calls.filter((x) => x === 'draw 9').length === dr.items().length);
   const p1 = dr.point('handR', { scale: 0.5 })!, p2 = dr.point('handR', { scale: 0.5, flipX: true })!;
   check('point: 反転すると左右が入れ替わる・足もとは原点', Math.abs(p1.x + p2.x) < 1e-9 && p1.y === p2.y && Math.abs(dr.point('root')!.x) < 0.01);
+}
+
+// 見直しで見つかった所
+{
+  const anims = [...presets(front, 'idle', 'walk', 'attack', 'wave', 'joy'),
+    { ...presets(front, 'idle')[0], id: 'spin', name: '1 回転', loop: false, duration: 0.4, tracks: [{ bone: 'hip', prop: 'rot' as const, keys: [{ t: 0, v: 0 }, { t: 0.4, v: 360 }] }] }];
+  const asset = new RigAsset(docOf(hero0, front, anims));
+  const still = { auto: { breath: 0, blink: 0, sway: 0 } };
+  const at = (h: ReturnType<typeof asset.create>, bone: string): number[] => { const p = h.point(bone)!; return [p.x, p.y]; };
+  const far = (a: number[], b: number[]): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const hair = (h: ReturnType<typeof asset.create>): number => { const m = h.items().find((x) => x.slot === 'hairBack')!.matrix; return Math.atan2(m[1], m[0]) * 180 / Math.PI; };
+
+  const s = asset.create({ play: 'walk', auto: { breath: 0, blink: 0, sway: 1 } });
+  for (let i = 0; i < 20; i++) { s.moveTo(i * 5); s.update(1 / 60); }
+  const a0 = hair(s);
+  s.setSlot('hairFront', null);
+  const a1 = hair(s);
+  s.speed = 0; s.update(1 / 60);
+  check('揺れ: 着せ替えた直後・止めている間も、髪の角度は変わらない', Math.abs(a0 - a1) < 1e-9 && Math.abs(a0 - hair(s)) < 1e-9 && Math.abs(a0) > 2, `${a0.toFixed(2)} 度`);
+
+  const o = asset.create({ ...still, play: 'idle' });
+  o.play('wave', { layer: 1, fade: 0 });
+  for (let i = 0; i < 20; i++) o.update(1 / 60);
+  let p = at(o, 'handR'), jump = 0;
+  const go = (n: number): void => { for (let i = 0; i < n; i++) { o.update(1 / 240); const q = at(o, 'handR'); jump = Math.max(jump, far(p, q)); p = q; } };
+  o.play('joy', { layer: 1, fade: 0.2 }); jump = Math.max(jump, far(p, at(o, 'handR'))); go(20);
+  o.play('wave', { layer: 1, fade: 0.2 }); jump = Math.max(jump, far(p, at(o, 'handR'))); go(60);
+  o.stop(1); go(10);
+  o.play('wave', { layer: 1 }); go(60);
+  o.stop(1); go(60);
+  check('重ねる: 重ねた動きを替えても・外す途中で掛け直しても飛ばない（1/240 秒ごと）', jump < 25 && o.playing(1) === null, `1 コマで最大 ${jump.toFixed(1)} px`);
+
+  const sp = asset.create({ ...still, play: 'spin' });
+  sp.play('spin', { then: 'idle', restart: true, fade: 0 });
+  let worst = 0;
+  for (let i = 0; i < 90; i++) { sp.update(1 / 60); if (sp.playing() === 'idle') { const m = sp.items().find((x) => x.slot === 'body')!.matrix; worst = Math.max(worst, Math.abs(Math.atan2(m[1], m[0]) * 180 / Math.PI)); } }
+  check('混ぜる: 1 回転して終わった動きのあと、逆に回って戻らない', worst < 5, `${worst.toFixed(1)} 度`);
+
+  const log: string[] = [];
+  const e = asset.create({ ...still, play: 'walk' });
+  e.on('event', (x) => { log.push(x.name!); if (x.motion === 'walk') e.play('idle', { fade: 0 }); });
+  e.on('loop', (x) => log.push(`loop ${x.motion}`));
+  e.update(1.5);
+  check('合図: 受けた所で動きを替えたら、前の動きの残りは来ない', log.join() === 'step', log.join());
+  e.seek(NaN); e.update(0.01);
+  check('seek: 数でない時刻は無視する', Number.isFinite(e.time()) && e.items().every((x) => x.matrix.every(Number.isFinite)));
+  e.speed = -1;
+  for (let i = 0; i < 200; i++) e.update(0.05);
+  check('速さが負でも壊れない', e.items().every((x) => x.matrix.every(Number.isFinite)) && e.time() >= 0);
+
+  const b1 = new RigAsset(asset.doc), b2 = new RigAsset(asset.doc);
+  const added = b1.addImage('itemR', { image: { width: 4, height: 4 }, x: 0, y: 0 });
+  check('addImage: 同じ中身から作った別の物に影響しない・ページの番号がぶつからない', b2.variants('itemR').length === 0 && b1.image(added)!.page === asset.doc.pages.length);
+
+  // 目の骨に付けた、目のスロットでない絵もまばたきでつぶれる（編集画面と同じ）
+  const noEye = { ...hero0, slots: Object.fromEntries(Object.entries(hero0.slots).filter(([k]) => k !== 'eyeL')) };
+  check('まばたき: 目のスロットに絵が無くても、骨はつぶす', docOf(noEye, front, presets(front, 'idle')).auto.eyes.length === 2);
+}
+{
+  // 色違いの閉じ目: 対を持つスキンを入れない書き出しでも、正しい色
+  const eye = hero0.slots.eyeL, shut = eye.variants.find((v) => /閉じ/.test(v.name))!, open = eye.variants[0];
+  const red = { ...open, id: 'rO', name: '目 赤' }, redShut = { ...shut, id: 'rC', name: '閉じ目 赤' };
+  const c: RigCharacter = { ...hero0, slots: { ...hero0.slots, eyeL: { variants: [...eye.variants, red, redShut], active: 0 } }, skins: [
+    { id: 'k0', name: '基本', pick: { eyeL: open.id } }, { id: 'k1', name: '赤', pick: { eyeL: 'rO' }, alts: { eyeL: ['rC'] } }, { id: 'k2', name: '赤 2', pick: { eyeL: 'rO' } }] };
+  const l = collectLook(c, front, { skinIds: ['k0', 'k2'] });
+  check('絵: 閉じ目の対は、選ばなかったスキンからも引く', JSON.stringify(l.skins[1].alts?.eyeL) === '["rC"]' && l.skins[0].alts === undefined);
+}
+{
+  const crlf = await runGame({ ...JOB, kind: 'web', animIds: ['idle'] }, hero0, front, presets(front, 'idle'), png, { ...GAME, player: GAME.player.replace(/\n/g, '\r\n') });
+  const box: { window: { AmRig?: unknown } } = { window: {} };
+  runInNewContext(dec.decode(find(crlf, /player\.global\.js$/).data), box);
+  check('web: 改行が CRLF の再生プログラムでも壊れない', box.window.AmRig !== undefined);
+  const cut = await runGame({ ...JOB, kind: 'web', animIds: ['idle'] }, { ...hero0, name: `${'あ'.repeat(5)}\ud83d. ` }, front, presets(front, 'idle'), png, GAME);
+  const d = json<RigDoc>(cut, /amrig\.json$/);
+  check('名前: 切れた絵文字と末尾の「.」・空白を直す・JSON の名前 = ファイルの名前', cut.some((f) => f.name === d.pages[0].image) && encodeURIComponent(d.pages[0].image).length > 0 && !/[. ]$/.test(d.pages[0].image.replace(/\.png$/, '')));
+  const own = motionFromUnknown({ ...presets(front, 'walk')[0], id: 'user-1', events: [{ t: 0.5, name: ' 剣 ' }, { t: 99, name: 'x' }, { t: 'a', name: 'y' }, null] });
+  check('合図: 自分の動きの合図は、保存と読み込みで残る（読めない物だけ落とす）', JSON.stringify(own.events) === '[{"t":0.5,"name":"剣"}]');
+  const end = motionEvents(hero0, front, { ...presets(front, 'walk')[0], duration: 2 / 3, events: [{ t: 2 / 3, name: 'fin' }] });
+  check('合図: 終わりちょうどの合図は、書き出す長さの中に収まる', end[0].t <= 0.66667);
+  const big = { ...hero0, slots: { ...hero0.slots, body: { ...hero0.slots.body, variants: Array.from({ length: 40 }, (_, i) => ({ id: `B${i}`, name: `b${i}`, x: 0, y: 0, image: { width: 1800, height: 2000, data: new Uint8ClampedArray(0) } })) } } };
+  const m = measureGame({ ...JOB, kind: 'web', animIds: ['idle'] }, big as RigCharacter, front, presets(front, 'idle'));
+  check('大きすぎる: 絵の合計が上限を超えたら、描く前に断る', m.tooBig);
 }
 
 // ---- 5. 合図 ---------------------------------------------------------------------------------------

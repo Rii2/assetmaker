@@ -36,7 +36,7 @@ export interface PartsDoc {
     /** 最初に出す variants の番号（-1 = 出さない）。 */
     use: number;
   }[];
-  skins: { name: string; pick: Record<string, number> }[];
+  skins: { id: string; name: string; pick: Record<string, number> }[];
   /** 重なり順が slots の並びと違うコマの範囲（from〜to・slots の番号の並び）。 */
   order: { from: number; to: number; slots: number[] }[];
 }
@@ -110,7 +110,7 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
       if (id === null) pick[slot] = -1;
       else if (numberOf[i].has(id)) pick[slot] = numberOf[i].get(id)!;
     }
-    return { name: k.name, pick };
+    return { id: k.id, name: k.name, pick };
   });
   return {
     scale: s, pad, sheets,

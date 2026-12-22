@@ -3,7 +3,7 @@ import { RigError } from '../types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportKind, RigExportMeasure, RigTemplate } from '../types.ts';
 import { frameCount } from '../anim.ts';
 import { buildDragonBones, DB_FPS } from './dragonbones.ts';
-import { collectLook, drawPages, planAtlas } from './look.ts';
+import { collectLook, drawPage, planAtlas } from './look.ts';
 import { safeName } from './names.ts';
 import { drawPartSheet, partsJson, planParts } from './partsheet.ts';
 import { buildWebDoc, webJson } from './web.ts';
@@ -14,8 +14,9 @@ export interface GameFiles { player: string; partsPlayer: string; demo: string }
 const GAME_KINDS: readonly RigExportKind[] = ['web', 'dragonbones', 'parts'];
 export const isGameKind = (k: RigExportKind): boolean => GAME_KINDS.includes(k);
 
-/** パーツ別シートの画素の合計の上限（1 億 = 約 400 MB）。 */
+/** 書き出す絵の画素の合計の上限（1 億 = 4096 角で約 6 枚）。demo.html に全部を入れるので、これより大きいとページが重くて開けない。 */
 const MAX_PIXELS = 100_000_000;
+const pixels = (a: { layout: { pages: { w: number; h: number }[] } }): number => a.layout.pages.reduce((n, p) => n + p.w * p.h, 0);
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const pageName = (base: string, i: number): string => (i === 0 ? `${base}.png` : `${base}_${i + 1}.png`);
 
@@ -44,9 +45,9 @@ export function measureGame(job: RigExportJob, c: RigCharacter, t: RigTemplate, 
       };
     }
     const a = planAtlas(look, job.scale, job.maxSheet);
-    const sheets = a.layout.pages.map((p, i) => ({ name: pageName(base, i), w: p.w, h: p.h }));
+    const sheets = a.layout.pages.map((p, i) => ({ name: pageName(job.kind === 'dragonbones' ? `${base}_tex` : base, i), w: p.w, h: p.h }));
     const frames = job.kind === 'dragonbones' ? list.reduce((n, x) => n + frameCount(x, DB_FPS), 0) : 0;
-    return { frames, cellW: 0, cellH: 0, sheets, files: job.kind === 'web' ? sheets.length + 5 : sheets.length * 2 + 2, tooBig: false };
+    return { frames, cellW: 0, cellH: 0, sheets, files: job.kind === 'web' ? sheets.length + 5 : sheets.length * 2 + 2, tooBig: pixels(a) > MAX_PIXELS };
   } catch (e) {
     if (e instanceof RigError && e.code === 'too_large') return { frames: 0, cellW: 0, cellH: 0, sheets: [], files: 0, tooBig: true };
     throw e;
@@ -56,10 +57,12 @@ export function measureGame(job: RigExportJob, c: RigCharacter, t: RigTemplate, 
 // ---- 添える文 ----------------------------------------------------------------------------------
 
 /** ES モジュールの再生プログラムを、<script src> で読める形（window.<name>）にする。 */
-export function globalScript(src: string, name: string): string {
+export function globalScript(source: string, name: string): string {
+  const src = source.replace(/\r\n?/g, '\n'); // Windows で取り出したコードは CRLF のことがある
   const m = /\nexport \{([^}]*)\};\s*$/.exec(src);
-  if (!m) throw new Error('再生プログラムの形が違います');
-  return `${src.slice(0, m.index + 1).replace(/^(\/\*![\s\S]*?\*\/\n)/, `$1window.${name} = (function () {\n`)}return {${m[1]}};\n})();\n`;
+  const banner = /^\/\*![\s\S]*?\*\/\n/.exec(src);
+  if (!m || !banner) throw new Error('再生プログラムの形が違います');
+  return `${banner[0]}window.${name} = (function () {\n${src.slice(banner[0].length, m.index + 1)}return {${m[1]}};\n})();\n`;
 }
 
 /** <script> の中に置ける JSON（</script> や <!-- で閉じない）。 */
@@ -108,7 +111,9 @@ function dbReadme(base: string, pages: number, motions: { id: string; name: stri
     '■ 入っている動き', ...motions.map((m) => `  ${m.id}（${m.name}）`), '',
     '■ 着せ替え',
     '  スキンは factory.replaceSkin で替えます。',
-    '  スロットの displayIndex の決まり: 0 = 今の絵・1 = 閉じ・2 = 開き' + (all ? '・3 から = 全部の替えの絵（順番どおり）' : ''), '',
+    '  スロットの displayIndex の決まり: 0 = 今の絵・1 = 閉じ・2 = 開き' + (all ? '・3 から = 全部の替えの絵（順番どおり）' : ''),
+    ...(all ? ['  再生コードは play のたびに displayIndex を 0 に戻します。絵を 1 つだけ替えて残すときは、そのスロットの displayController に',
+      "  動きに無い名前（'none' など）を入れてから displayIndex を変えてください（そのスロットは、まばたきなどでも替わらなくなります）。"] : []), '',
     '  呼吸・まばたき・髪や服の揺れは、1 秒 30 コマで動きの中に焼いてあります。', '',
   ].join('\r\n');
 }
@@ -161,9 +166,10 @@ export async function runGame(job: RigExportJob, c: RigCharacter, t: RigTemplate
   }
 
   const atlas = planAtlas(look, job.scale, job.maxSheet);
-  const images = await drawPages(atlas, ticker(atlas.entries.length, '絵を詰めています'));
+  if (pixels(atlas) > MAX_PIXELS) throw new RigError('too_large', '絵が多すぎるか大きすぎます。大きさを下げるか、入れるスキンを選んでください');
   const pages: Uint8Array[] = [];
-  for (const im of images) { pages.push(await png.encode(im)); stop(); }
+  const tick = ticker(atlas.entries.length, '絵を詰めています');
+  for (let i = 0; i < atlas.layout.pages.length; i++) { pages.push(await png.encode(await drawPage(atlas, i, tick))); stop(); }
 
   if (job.kind === 'dragonbones') {
     const names = pages.map((_, i) => pageName(`${base}_tex`, i));

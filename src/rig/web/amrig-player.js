@@ -124,6 +124,29 @@ function blendPose(a, b, w, only) {
   return { bones, slots, ground: only ? a.ground : a.ground + (b.ground - a.ground) * w };
 }
 
+/** 重ねる骨とスロットの集まりを合わせる・分ける（{ bones, slots }）。 */
+function joined(a, b) {
+  return b ? { bones: new Set([...a.bones, ...b.bones]), slots: new Set([...a.slots, ...b.slots]) } : a;
+}
+function split(a, b, both) {
+  const f = (x, y) => new Set([...x].filter((k) => y.has(k) === both));
+  return { bones: f(a.bones, b.bones), slots: f(a.slots, b.slots) };
+}
+/** 1 回転して終わった動きから混ぜるとき、逆に 1 回転して戻らないように引く角度（360 の倍数。骨 → 度）。 */
+function turns(from, to) {
+  const out = {};
+  for (const id in from.bones) {
+    const k = Math.round((from.bones[id].rot - (to.bones[id] || REST).rot) / 360) * 360;
+    if (k) out[id] = k;
+  }
+  return out;
+}
+function unwind(pose, turn) {
+  let bones = pose.bones;
+  for (const id in turn || {}) if (bones[id]) bones = Object.assign({}, bones, { [id]: Object.assign({}, bones[id], { rot: bones[id].rot - turn[id] }) });
+  return bones === pose.bones ? pose : { bones, slots: pose.slots, ground: pose.ground };
+}
+
 // ---- 読み込んだ物 ----------------------------------------------------------------------------
 
 /** 書き出し 1 つ（JSON と絵）。create() で、何体でも作れる（絵は共有する）。 */
@@ -134,14 +157,14 @@ class RigAsset {
     for (const f of doc.needs || []) if (!FEATURES.includes(f)) throw new Error(`AmRig: 新しい再生プログラムが要ります（${f}）`);
     if (pages && pages.length < doc.pages.length) throw new Error('AmRig: 絵が足りません');
     this.doc = doc;
-    this.pages = pages || [];
+    this.pages = pages ? pages.slice() : [];
     this.name = doc.name;
     this.bones = doc.bones;
-    this.slots = doc.slots;
+    this.slots = doc.slots.map((s) => Object.assign({}, s, { images: s.images.slice() })); // addImage が、渡された doc を書き換えないように
     this.skins = doc.skins || [];
     this.motions = doc.motions || [];
     this._bone = new Map(doc.bones.map((b) => [b.id, b]));
-    this._slot = new Map(doc.slots.map((s) => [s.id, s]));
+    this._slot = new Map(this.slots.map((s) => [s.id, s]));
     this._image = new Map(doc.images.map((m) => [m.id, m]));
     this._seq = 0;
   }
@@ -162,7 +185,8 @@ class RigAsset {
     const w = o.w === undefined ? o.image.width : o.w, h = o.h === undefined ? o.image.height : o.h;
     let id;
     do id = `x${++this._seq}`; while (this._image.has(id));
-    const page = this.pages.push(o.image) - 1;
+    const page = Math.max(this.pages.length, this.doc.pages.length);
+    this.pages[page] = o.image;
     this._image.set(id, {
       id, name: o.name || id, tag: null, page,
       src: [0, 0, o.image.width, o.image.height], at: [o.x, o.y, w, h],
@@ -235,7 +259,14 @@ class RigCharacter {
       // 混ぜている途中でさらに替えたら、今の見た目（姿勢）から混ぜ直す
       next.from = cur.mix < 1 ? { pose: this._layerPose(cur) } : cur;
       if (next.from === cur) cur.from = null;
+      next.turn = turns(next.from.pose || samplePose(cur.motion, cur.time), samplePose(m, 0));
     } else if (n === 0) next.mix = 1;
+    else if (cur && fade > 0) {
+      // 重ねた段を替えるとき（外している途中も）は、今の見た目から混ぜる
+      const pose = this._basePose(n);
+      next.from = { pose, only: joined(cur.only, cur.from && cur.from.only) };
+      next.turn = turns(pose, samplePose(m, 0));
+    }
     this._layers[n] = next;
     this._dirty = true;
     return true;
@@ -255,7 +286,7 @@ class RigCharacter {
   /** 時刻を動かす（合図は出さない）。 */
   seek(time, layer) {
     const l = this._layers[layer || 0];
-    if (!l) return;
+    if (!l || !isFinite(time)) return;
     l.time = l.loop ? ((time % l.motion.duration) + l.motion.duration) % l.motion.duration : Math.min(Math.max(time, 0), l.motion.duration);
     l.done = !l.loop && l.time >= l.motion.duration;
     l.started = true;
@@ -315,18 +346,18 @@ class RigCharacter {
     const raw = dt > 0 && isFinite(dt) ? dt : 0;
     const d = raw * this.speed;
     for (let n = 0; n < this._layers.length; n++) if (this._layers[n]) this._advance(n, d);
-    this._compute(Math.min(d, MAX_STEP));
+    this._compute(Math.min(Math.abs(d), MAX_STEP));
   }
   _advance(n, d) {
     const l = this._layers[n];
-    if (l.mix < 1) l.mix = l.fade > 0 ? Math.min(1, l.mix + d / l.fade) : 1;
+    if (l.mix < 1) l.mix = l.fade > 0 ? Math.min(1, l.mix + Math.abs(d) / l.fade) : 1;
     if (l.mix >= 1 && l.from) l.from = null;
     if (l.from && l.from.motion) this._step(l.from, d, null);
     const before = this._layers[n];
     this._step(l, d, n);
     if (this._layers[n] !== before) return; // 合図の中で別の動きが始まった
     if (l.out > 0) {
-      l.gone = (l.gone || 0) + d;
+      l.gone = (l.gone || 0) + Math.abs(d);
       if (l.gone >= l.out) this._layers[n] = null;
     }
   }
@@ -339,11 +370,17 @@ class RigCharacter {
     l.started = true;
     let loops = 0;
     if (l.loop) { loops = Math.max(0, Math.floor(to / dur)); if (loops) to -= loops * dur; if (to < 0) to = ((to % dur) + dur) % dur; }
-    else if (to >= dur) { to = dur; l.done = true; }
+    else if (to >= dur) { to = dur; l.done = true; } else if (to < 0) to = 0;
     l.time = to;
     if (n === null) return;
-    const fire = (a, b) => { for (const e of m.events || []) if (e.t > a && e.t <= b) this._emit('event', { name: e.name, motion: m.id, layer: n, time: e.t }); };
-    if (loops) { fire(from, dur - 1e-9); this._emit('loop', { motion: m.id, layer: n }); fire(-1e-9, to); } else fire(from, to);
+    // 合図を受けた側が別の動きを始めたら（play・stop）、前の動きの残りの合図は出さない
+    const live = () => this._layers[n] === l;
+    const fire = (a, b) => { for (const e of m.events || []) if (e.t > a && e.t <= b && live()) this._emit('event', { name: e.name, motion: m.id, layer: n, time: e.t }); };
+    if (loops) {
+      fire(from, dur);
+      if (live()) this._emit('loop', { motion: m.id, layer: n });
+      fire(-1e-9, to);
+    } else fire(from, to);
     if (l.done && this._layers[n] === l) {
       if (l.then) this.play(l.then, { layer: n });
       else if (n > 0 && !l.out) l.out = l.fade || 0.15;
@@ -353,15 +390,21 @@ class RigCharacter {
   _layerPose(l) {
     const cur = samplePose(l.motion, l.time);
     if (!l.from) return cur;
-    return blendPose(l.from.pose || samplePose(l.from.motion, l.from.time), cur, l.mix);
+    return blendPose(unwind(l.from.pose || samplePose(l.from.motion, l.from.time), l.turn), cur, l.mix);
   }
-  /** 全部の段を重ねた姿勢（自動の動きの前）。 */
-  _basePose() {
+  /** 段を重ねた姿勢（自動の動きの前）。upto = その段まで（省略 = 全部）。 */
+  _basePose(upto) {
     let pose = this._layers[0] ? this._layerPose(this._layers[0]) : emptyPose();
-    for (let n = 1; n < this._layers.length; n++) {
+    for (let n = 1; n < this._layers.length && !(n > upto); n++) {
       const l = this._layers[n];
       if (!l) continue;
-      const w = l.mix * (l.out > 0 ? Math.max(0, 1 - (l.gone || 0) / l.out) : 1);
+      const left = l.out > 0 ? Math.max(0, 1 - (l.gone || 0) / l.out) : 1, w = l.mix * left;
+      if (l.from) {
+        // 替える前の見た目: 新しい動きも触る骨は、上から混ぜる・触らない骨は、下の段へ戻していく
+        const old = unwind(l.from.pose, l.turn);
+        pose = blendPose(pose, old, left, split(l.from.only, l.only, true));
+        pose = blendPose(pose, old, left * (1 - l.mix), split(l.from.only, l.only, false));
+      }
       pose = blendPose(pose, samplePose(l.motion, l.time), w, l.only);
     }
     return pose;
@@ -419,7 +462,10 @@ class RigCharacter {
         } else bone(e.bone).sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
       }
     }
-    if (m.sway > 0 && step > 0) {
+    if (m.sway > 0 && !(step > 0)) {
+      // 時間を進めずに計算し直すとき（止めている間・着せ替えた直後）も、今の揺れのまま
+      for (const id in this._sway) bone(id).rot += this._sway[id].phi * m.sway;
+    } else if (m.sway > 0) {
       const n = Math.max(1, Math.ceil(step / SIM_STEP - 1e-9));
       const h = step / n;
       const mats = this._solve({ bones, slots });

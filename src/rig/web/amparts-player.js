@@ -46,13 +46,15 @@ class PartsCharacter {
     const o = options || {};
     const m = this.asset.doc.motions.find((x) => x.id === name) || this.asset.doc.motions.find((x) => x.name === name);
     if (!m) return false;
-    if (this._motion === m && !o.restart && !this._done) return true;
+    const same = this._motion === m && !o.restart && !this._done;
+    this._loop = o.loop === undefined ? m.loop : !!o.loop;
+    this._then = o.then || null;
+    if (same) return true;
     this._motion = m;
     this._time = 0;
     this._seen = -1;
     this._done = false;
-    this._loop = o.loop === undefined ? m.loop : !!o.loop;
-    this._then = o.then || null;
+    this._run = (this._run || 0) + 1; // 合図の中で始め直したかを見る
     return true;
   }
   playing() { return this._motion ? this._motion.id : null; }
@@ -68,16 +70,19 @@ class PartsCharacter {
   }
   update(dt) {
     const m = this._motion;
-    if (!m || this._done || !(dt > 0)) return;
+    const d = dt * this.speed;
+    if (!m || this._done || !(d > 0) || !isFinite(d)) return;
     const n = m.to - m.from + 1, len = n / this.asset.doc.fps;
-    this._time += dt * this.speed;
+    this._time += d;
+    const run = this._run, live = () => this._run === run;
     const fire = (to) => {
-      for (const e of m.events || []) if (e.frame > this._seen && e.frame <= to) this._emit('event', { name: e.name, motion: m.id });
+      const after = this._seen;
       this._seen = to;
+      for (const e of m.events || []) if (e.frame > after && e.frame <= to && live()) this._emit('event', { name: e.name, motion: m.id });
     };
     if (this._time >= len) {
       fire(n - 1);
-      if (this._motion !== m) return;
+      if (!live()) return;
       if (this._loop) { this._time %= len; this._seen = -1; this._emit('loop', { motion: m.id }); } else {
         this._time = len;
         this._done = true;
@@ -85,7 +90,7 @@ class PartsCharacter {
         this._emit('end', { motion: m.id });
         return;
       }
-      if (this._motion !== m) return;
+      if (!live()) return;
     }
     fire(this.frame() - m.from);
   }
@@ -98,8 +103,9 @@ class PartsCharacter {
     this._look[s.id] = i;
     return true;
   }
-  setSkin(name) {
-    const k = this.asset.doc.skins.find((x) => x.name === name);
+  /** スキンを着る。id か名前。 */
+  setSkin(key) {
+    const k = this.asset.doc.skins.find((x) => x.id === key) || this.asset.doc.skins.find((x) => x.name === key);
     if (!k) return false;
     for (const id in k.pick) this._look[id] = k.pick[id];
     return true;

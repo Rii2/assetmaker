@@ -67,8 +67,10 @@ export function collectLook(c: RigCharacter, t: RigTemplate, job: Pick<RigExport
     const pick: Record<string, string | null> = {};
     for (const [slot, id] of Object.entries(s.pick)) if (has.has(slot) && (id === null || has.get(slot)!.has(id))) pick[slot] = id;
     const alts: Record<string, string[]> = {};
-    for (const [slot, ids] of Object.entries(s.alts ?? {})) {
-      const list = ids.filter((id) => has.get(slot)?.has(id));
+    // 閉じ・開きの対は、編集画面と同じにキャラクターの全部のスキンから引く（対を持つスキンを入れなくても、色が元に戻らないように）
+    for (const [slot, id] of Object.entries(pick)) {
+      const content = c.slots[slot], active = id === null ? -1 : content.variants.findIndex((v) => v.id === id);
+      const list = (wornAlts(c.skins, slot, { variants: content.variants, active }) ?? []).filter((k) => has.get(slot)!.has(k));
       if (list.length) alts[slot] = list;
     }
     return { id: s.id, name: s.name, pick, ...(Object.keys(alts).length ? { alts } : {}) };
@@ -123,15 +125,17 @@ export function blit(dst: RGBAImage, src: RGBAImage, x: number, y: number): void
   for (let r = 0; r < src.height; r++) dst.data.set(src.data.subarray(r * src.width * 4, (r + 1) * src.width * 4), ((y + r) * dst.width + x) * 4);
 }
 
-/** ページを 1 枚ずつ描く。tick は 1 枚の絵ごとに呼ぶ（中止と進み）。 */
-export async function drawPages(a: Atlas, tick: () => Promise<void>): Promise<RGBAImage[]> {
-  const pages = a.layout.pages.map((p): RGBAImage => ({ data: new Uint8ClampedArray(p.w * p.h * 4), width: p.w, height: p.h }));
+/** ページ 1 枚を描く（1 枚ずつ描いて符号化し、手放す。全部を同時に持たない）。tick は 1 枚の絵ごとに呼ぶ（中止と進み）。 */
+export async function drawPage(a: Atlas, page: number, tick: () => Promise<void>): Promise<RGBAImage> {
+  const { w, h } = a.layout.pages[page];
+  const out: RGBAImage = { data: new Uint8ClampedArray(w * h * 4), width: w, height: h };
   for (let i = 0; i < a.entries.length; i++) {
     const p = a.layout.places[i];
-    blit(pages[p.page], drawEntry(a.entries[i], a.scale), p.x, p.y);
+    if (p.page !== page) continue;
+    blit(out, drawEntry(a.entries[i], a.scale), p.x, p.y);
     await tick();
   }
-  return pages;
+  return out;
 }
 
 export const tagOf = (a: Attachment): VariantTag | null => variantTag(a.name);
@@ -139,7 +143,8 @@ export const tagOf = (a: Attachment): VariantTag | null => variantTag(a.name);
 /** 名前の重なりを避ける（大文字小文字は同じ扱い）。2 つ目からは _2・_3…。 */
 export function uniqueName(used: Set<string>, name: string): string {
   let n = name;
-  for (let i = 2; used.has(n.toLowerCase()); i++) n = `${name}_${i}`;
+  // 'constructor' のような名前は、名前を鍵に引く側（DragonBones の再生コード）で最初からある物とぶつかる
+  for (let i = 2; used.has(n.toLowerCase()) || n in {}; i++) n = `${name}_${i}`;
   used.add(n.toLowerCase());
   return n;
 }

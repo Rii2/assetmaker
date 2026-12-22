@@ -49,7 +49,8 @@ const ENDS = ['handL', 'handR', 'footL', 'footR'];
  *   hit  = 攻撃の振り抜き（id に attack を含む動きで、手足の先がいちばん速い時刻）
  */
 export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): { t: number; name: string }[] {
-  if (a.events) return a.events.filter((e) => e.t >= 0 && e.t <= a.duration && e.name).map((e) => ({ t: rnd(e.t, 4), name: e.name })).sort((x, y) => x.t - y.t);
+  const end = rnd(a.duration, 5); // 書き出す長さ。丸めで合図が終わりの外へ出ないように
+  if (a.events) return a.events.filter((e) => e.t >= 0 && e.t <= a.duration && e.name).map((e) => ({ t: Math.min(rnd(e.t, 4), end), name: e.name })).sort((x, y) => x.t - y.t);
   const n = Math.max(8, Math.round(a.duration * 60));
   const u = unitOf(c.joints);
   const pos: Record<string, Vec2[]> = {};
@@ -62,7 +63,7 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
     }
   }
   const out: { t: number; name: string }[] = [];
-  const time = (i: number): number => rnd((a.duration * i) / n, 4);
+  const time = (i: number): number => Math.min(rnd((a.duration * i) / n, 4), end);
   const down: number[] = [];
   for (const id of FEET) {
     const ys = pos[id].map((p) => p.y);
@@ -222,7 +223,7 @@ export function buildWebDoc(o: {
     motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, slotIds)),
     auto: {
       ...job.auto,
-      eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => inLook.has(e.slot)),
+      eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => used.has(e.bone)),
       ...(Object.keys(brace).length ? { brace } : {}),
     },
   };
