@@ -4,17 +4,19 @@ import { sampleAnimation } from '../rig/anim.ts';
 import { createAuto, stepAuto } from '../rig/auto.ts';
 import type { AutoState } from '../rig/auto.ts';
 import { applySkin } from '../rig/character.ts';
-import { MOUTH_SLOT, mouthReadiness } from '../rig/lipsync.ts';
+import { lipSyncMotion, mouthReadiness } from '../rig/lipsync.ts';
 import { animationsFor } from '../rig/presets/index.ts';
 import { solve } from '../rig/skeleton.ts';
 import { REST_BONE } from '../rig/types.ts';
-import type { BonePose, FramePose, RigAnimation, RigCharacter, SlotPose, SolvedPose } from '../rig/types.ts';
-import type { ActorItem, CastMember, Line, MotionClip, MouthKey } from './types.ts';
+import type { BonePose, FramePose, RigAnimation, RigCharacter, RigView, SlotPose, SolvedPose } from '../rig/types.ts';
+import type { ActorItem, CastMember, Line, MotionClip } from './types.ts';
 
 /** その出演者が使える動き（プリセット + 取り込んだ自分の動き）。 */
 export function castMotions(m: Pick<CastMember, 'character' | 'motions'>): RigAnimation[] {
-  const v = m.character.view;
-  return [...animationsFor(v), ...m.motions.filter((a) => a.views.includes(v))];
+  const v = m.character.view; const fam = m.character.family;
+  // 2 つ目の引数（骨格の型）は、型が増えた後の animationsFor のため。無い版では無視される
+  const presets = (animationsFor as (view: RigView, family?: string) => RigAnimation[])(v, fam);
+  return [...presets, ...m.motions.filter((a) => a.views.includes(v) && a.family === fam)];
 }
 
 const skinned = new WeakMap<RigCharacter, Map<string, RigCharacter>>();
@@ -78,13 +80,6 @@ export function motionPose(clips: readonly MotionClip[], t: number, find: (id: s
   return u < 1 ? blendPose(clipPose(clips[i - 1], t, find), cur, smooth(Math.max(0, u))) : cur;
 }
 
-/** 口の印（u = セリフの頭からの秒）。 */
-export function mouthAt(keys: readonly MouthKey[], u: number): 'open' | 'closed' {
-  let tag: 'open' | 'closed' = 'closed';
-  for (const k of keys) if (k.t <= u + 1e-9) tag = k.tag; else break;
-  return tag;
-}
-
 export interface TrackInput { member: CastMember; item: ActorItem; lines: readonly Line[]; fps: number }
 
 /** 種（id から）。 */
@@ -104,6 +99,8 @@ export class PoseTrack {
   private readonly find: (id: string) => RigAnimation | null;
   /** 口に「開き」の絵が無いとき、口の骨を伸ばして話しているように見せる。 */
   private readonly stretchMouth: boolean;
+  /** セリフ → 口の動き（10 アニメの口パクと同じ物。口のバリエーションや下あごの動かし方は lipsync.ts が決める）。 */
+  private readonly lips: readonly { start: number; end: number; anim: RigAnimation }[];
   private solvedAt = -1;
   private solved: SolvedPose | null = null;
 
@@ -114,6 +111,10 @@ export class PoseTrack {
     const list = castMotions(inp.member);
     this.find = (id) => list.find((a) => a.id === id) ?? null;
     this.stretchMouth = mouthReadiness(this.character) === 'no-open';
+    this.lips = inp.lines.filter((l) => l.mouth.length > 0).map((l) => ({
+      start: l.start, end: l.start + l.duration,
+      anim: lipSyncMotion(this.character.view, { name: 'セリフ', duration: l.duration, mouth: l.mouth, id: `line-${l.id}`, family: this.character.family } as Parameters<typeof lipSyncMotion>[1]),
+    }));
     const seed = seedOf(inp.item.id);
     this.auto = createAuto(seed);
     this.auto.time = (seed % 320) / 100; // 並んだキャラの呼吸がそろわないように
@@ -128,18 +129,17 @@ export class PoseTrack {
 
   private base(t: number): FramePose {
     const p = motionPose(this.inp.item.motions, t, this.find);
-    for (const l of this.inp.lines) {
-      const u = t - l.start;
-      if (u < 0 || u >= l.duration || !l.mouth.length) continue;
-      const tag = mouthAt(l.mouth, u);
-      if (this.stretchMouth) {
-        if (tag === 'closed') return p;
-        const m = p.bones.mouth ?? REST_BONE;
-        return { ...p, bones: { ...p.bones, mouth: { ...m, sy: m.sy * 1.7, sx: m.sx * 0.92 } } };
-      }
-      return { ...p, slots: { ...p.slots, [MOUTH_SLOT]: { ...p.slots[MOUTH_SLOT], tag } } };
+    const l = this.lips.find((x) => t >= x.start - 1e-9 && t < x.end - 1e-9);
+    if (!l) return p;
+    const lip = sampleAnimation(l.anim, t - l.start);
+    const bones = { ...p.bones, ...lip.bones };
+    if (this.stretchMouth && Object.values(lip.slots).some((x) => x.tag === 'open')) {
+      const m = bones.mouth ?? REST_BONE;
+      bones.mouth = { ...m, sy: m.sy * 1.7, sx: m.sx * 0.92 };
     }
-    return p;
+    const slots = { ...p.slots };
+    for (const [id, x] of Object.entries(lip.slots)) slots[id] = { ...slots[id], ...x };
+    return { ...p, bones, slots };
   }
 
   private step(t: number, dt: number): FramePose {
