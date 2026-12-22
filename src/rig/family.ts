@@ -72,6 +72,10 @@ export function usedBones(c: RigCharacter): Set<string> {
       out.add(b.id);
       b = b.parent ? boneDef(b.parent) : null;
     }
+    // なめらかに曲げる 1 枚の腕・脚は、絵の無い先の骨（ひじ・手首など）でも曲がる
+    if (c.deform?.enabled && !def.custom && (def.group === 'arm' || def.group === 'leg') && (c.deform.slots[slotId]?.mode ?? 'bend') === 'bend') {
+      for (let n = boneDef(def.bone); n?.aim && boneDef(n.aim)?.parent === n.id; n = boneDef(n.aim)) out.add(n.aim);
+    }
   }
   return out;
 }

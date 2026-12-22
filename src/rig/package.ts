@@ -4,6 +4,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { cleanName } from './character.ts';
+import { deformFromUnknown } from './deform/plan.ts';
 import { allSlots, boneOrder } from './family.ts';
 import { motionFromUnknown } from './motion-edit.ts';
 import {
@@ -214,6 +215,7 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     format: 'amchar', version: 1, name: c.name, family: c.family, templateId: c.templateId, view: c.view,
     width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
     skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
+    ...(c.deform ? { deform: c.deform } : {}),
   };
   const fit = fitMotionsJson(motions);
   if (fit.dropped > 0) onDropped?.(fit.dropped);
@@ -381,6 +383,8 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   });
 
   const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);
+  // なめらかな変形（無い・知らない版 = 硬いパーツのまま。p11-contract.md §1）
+  const deform = deformFromUnknown(doc.deform, known);
   const character: RigCharacter = {
     version: 1,
     name: cleanName(str(doc.name, 'name')) || 'キャラクター',
@@ -392,6 +396,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     skins, loose,
     poseMatch: Math.min(1, Math.max(0, num(doc.poseMatch, 'poseMatch'))),
     nextId,
+    ...(deform ? { deform } : {}),
   };
 
   let template: RigTemplate | null = null;

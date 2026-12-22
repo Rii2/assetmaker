@@ -5,7 +5,8 @@ import { frameCount, frameTime, sampleAnimation } from './anim.ts';
 import { applyGround, solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
 import { deformOn } from './deform/plan.ts';
-import { bakeTimeline } from './deform/timeline.ts';
+import { bakeTimeline, stepSoft } from './deform/timeline.ts';
+import type { SoftLive } from './deform/timeline.ts';
 import { REST_BONE } from './types.ts';
 import type { AutoMotion, BonePose, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotPose } from './types.ts';
 
@@ -50,6 +51,8 @@ export interface AutoState {
   /** period が無いときの次のまばたき。 */
   nextBlink: number;
   sway: Record<string, SwayState>;
+  /** なめらかな変形の揺れ（deform のあるキャラクターだけ）。 */
+  soft?: SoftLive;
 }
 
 export function createAuto(seed = 1): AutoState {
@@ -105,7 +108,8 @@ function hasClosed(c: RigCharacter, slot: string): boolean {
 export function angleOfMat(m: Mat): number { return (Math.atan2(m[1], m[0]) * 180) / Math.PI; }
 
 /** 呼吸とまばたきを out に重ねる（out を書き換える）。時刻は s.time。 */
-export function breathAndBlink(s: AutoState, c: RigCharacter, out: FramePose, m: AutoMotion): void {
+export function breathAndBlink(s: AutoState, c: RigCharacter, t: RigTemplate, out: FramePose, m: AutoMotion): void {
+  void t;
   const T = s.period;
   const clock = T !== null ? s.time % T : s.time;
 
@@ -141,7 +145,7 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
   const out = clonePose(base);
   const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
   s.time += step;
-  breathAndBlink(s, c, out, m);
+  breathAndBlink(s, c, t, out, m);
 
   // 揺れ: 親の画面上の動きにばねで付いていく。1/120 秒刻み
   if (m.sway > 0 && step > 0) {
@@ -149,7 +153,9 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
     const h = step / n;
     const unit = unitOf(c.joints);
     const mats = solveBones(c, t, out);
+    const soft = deformOn(c) ? stepSoft(s, c, t, out, mats, step, n, m) : null;
     for (const b of boneOrder()) {
+      if (soft?.has(b.id)) continue;
       const def = boneDef(b.id);
       if (!def || !def.sway || !def.parent) continue;
       const sw = def.sway;

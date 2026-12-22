@@ -8,6 +8,8 @@ import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
+import { deformOn } from './deform/plan.ts';
+import { stagePose } from './deform/timeline.ts';
 import { boneDef, boneOrder, childrenOf, labelFor, slotDef, usedBones } from './family.ts';
 import { limitsFor } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
@@ -242,10 +244,11 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     studioPose = null;
     onionSolved = [];
     if (frozen()) pose = null;
-    else if (canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
+    else if (!deformOn(c) && canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
     else {
       const anim = curAnim();
       if (!anim && autoOff()) pose = null;
+      else if (deformOn(c)) pose = stagePose(c, t, anim, v.auto, clock.t); // 書き出しと同じ計算
       else {
         const base = anim ? sampleAnimation(anim, clock.t) : EMPTY_POSE;
         pose = stepAuto(auto, c, t, base, dt, v.auto);
@@ -1048,7 +1051,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (c) {
         const tpl = store.template;
         let pose: FramePose | null = null;
-        if (!frozen() && (a || !autoOff())) {
+        if (deformOn(c) && !frozen() && (a || !autoOff())) pose = stagePose(c, tpl, a, store.view.auto, clock.t);
+        else if (!frozen() && (a || !autoOff())) {
           const sample = (at: number): FramePose => (a ? sampleAnimation(a, at) : EMPTY_POSE);
           let cur = 0;
           pose = stepAuto(auto, c, tpl, sample(0), 0, store.view.auto);

@@ -76,7 +76,7 @@ const SPEC: Record<string, SoftSpec> = {
   other: { joints: 4, columns: 1, pin: 0.1, rho: 1, path: true, down: false, hz: 1.7, zeta: 0.2, inertia: 1.4, gravity: 0.5, max: 16, wind: 1 },
 };
 function specKey(def: SlotDef): string {
-  if (def.kinds?.includes('ear') || /^ear/i.test(def.id)) return 'ear';
+  if (def.kinds?.includes('ear') || /^(animal)?ear/i.test(def.id)) return 'ear';
   if (/^hairSide/.test(def.bone)) return 'hairSide';
   return !def.custom && SPEC[def.bone] ? def.bone : 'other';
 }
@@ -133,9 +133,20 @@ export function softRoot(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Att
   return c0 ? { x: bx / c0, y: by / c0 } : j;
 }
 
-/** 同じ揺れる骨に付く飾り（リボンなど）が、付いて行く相手のスロット。無ければ null。 */
+/** 揺れる骨がつながっているとき（しっぽ → しっぽの先）の、一番根もとの揺れる骨。揺れない骨なら null。 */
+export function swayTop(bone: string): string | null {
+  let top: string | null = null;
+  for (let b = boneDef(bone); b?.sway; b = b.parent ? boneDef(b.parent) : null) top = b.id;
+  return top;
+}
+
+/**
+ * 1 本の鎖として付いて行く相手のスロット。無ければ null。
+ * 同じ揺れる骨に付く飾り（リボンなど）と、しっぽの先のように揺れる骨の先に付くパーツが、根もとの絵の鎖に付いて行く。
+ */
 export function followSlot(c: RigCharacter, def: SlotDef): SlotDef | null {
-  if (!def.custom || !boneDef(def.bone)?.sway || c.deform?.slots[def.id]?.mode) return null;
-  const main = allSlots(c).find((s) => !s.custom && s.bone === def.bone);
+  const top = swayTop(def.bone);
+  if (!top || c.deform?.slots[def.id]?.mode || (!def.custom && top === def.bone)) return null;
+  const main = allSlots(c).find((s) => !s.custom && s.bone === top);
   return main && (c.slots[main.id]?.variants.length ?? 0) > 0 && c.slots[main.id].active >= 0 && modeOf(c, main) === 'soft' ? main : null;
 }

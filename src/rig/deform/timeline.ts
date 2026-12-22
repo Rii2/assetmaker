@@ -7,10 +7,11 @@ import { allSlots, boneDef, boneOrder, unitOf } from '../family.ts';
 import { applyMat, normDeg } from '../math.ts';
 import { applyGround, solveBones } from '../skeleton.ts';
 import { REST_BONE } from '../types.ts';
+import type { AutoState } from '../auto.ts';
 import type { AutoMotion, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotDef } from '../types.ts';
 import { slotGeom } from './items.ts';
-import { closeLoop, simulateChain } from './physics.ts';
-import { ampOf, followSlot, modeOf } from './plan.ts';
+import { ChainSim, closeLoop, simulateChain } from './physics.ts';
+import { ampOf, followSlot, modeOf, swayTop } from './plan.ts';
 import type { SoftSpec } from './plan.ts';
 
 const STEP = 1 / 120;
@@ -28,6 +29,27 @@ export interface MotionTimeline {
 
 interface SoftTrack { slot: string; n: number; data: Float32Array; amp: number; spec: SoftSpec }
 interface BoneTrack { bone: string; data: Float32Array }
+
+interface Job { def: SlotDef; geom: NonNullable<ReturnType<typeof slotGeom>['geom']>; spec: SoftSpec }
+/** 揺れの鎖になるスロットと、その鎖が受け持つ骨（硬い揺れを掛けない骨）。 */
+function softJobs(c: RigCharacter, t: RigTemplate): { jobs: Job[]; bones: Set<string> } {
+  const jobs: Job[] = [];
+  const tops = new Set<string>();
+  for (const def of allSlots(c)) {
+    const ct = c.slots[def.id];
+    if (!ct || ct.active < 0 || ct.variants.length === 0 || modeOf(c, def) !== 'soft' || followSlot(c, def)) continue;
+    const { geom, spec } = slotGeom(c, t, def, ct.variants[ct.active]);
+    if (!geom) continue;
+    jobs.push({ def, geom, spec });
+    if (!def.custom && boneDef(def.bone)?.sway) tops.add(def.bone);
+  }
+  return { jobs, bones: new Set(boneOrder().filter((b) => tops.has(b.id) || tops.has(swayTop(b.id) ?? '')).map((b) => b.id)) };
+}
+/** 揺れの角度に、自動の動きの強さとスロットの強さを掛け、上限へなめらかに寄せる。 */
+function limited(v: number, sway: number, amp: number, max: number): number {
+  const k = sway * amp; const lim = max * Math.max(1, k);
+  return lim * Math.tanh((v * k) / lim);
+}
 
 const REST: Pick<RigAnimation, 'version' | 'family' | 'views' | 'tracks' | 'builtin'> = { version: 1, family: 'humanoid', views: ['front', 'side'], tracks: [], builtin: false };
 
@@ -52,7 +74,7 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
   const base = (time: number): FramePose => {
     const p = a ? sampleAnimation(a, time) : { bones: {}, slots: {} };
     auto.time = time;
-    breathAndBlink(auto, c, p, m);
+    breathAndBlink(auto, c, t, p, m);
     return p;
   };
 
@@ -66,17 +88,7 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
     ready = true;
     if (!(m.sway > 0) || !(duration > 0)) return;
     // 揺れる物の一覧
-    interface Job { def: SlotDef; geom: NonNullable<ReturnType<typeof slotGeom>['geom']>; spec: SoftSpec }
-    const jobs: Job[] = [];
-    const softBones = new Set<string>();
-    for (const def of allSlots(c)) {
-      const ct = c.slots[def.id];
-      if (!ct || ct.active < 0 || ct.variants.length === 0 || modeOf(c, def) !== 'soft' || followSlot(c, def)) continue;
-      const { geom, spec } = slotGeom(c, t, def, ct.variants[ct.active]);
-      if (!geom) continue;
-      jobs.push({ def, geom, spec });
-      if (!def.custom) softBones.add(def.bone);
-    }
+    const { jobs, bones: softBones } = softJobs(c, t);
     const swayBones = boneOrder().filter((b) => b.sway && b.parent && !softBones.has(b.id));
     if (jobs.length === 0 && swayBones.length === 0) return;
 
@@ -132,8 +144,7 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
         p.soft = {};
         for (const s of softs) {
           const v = new Float32Array(s.n);
-          const k = m.sway * s.amp; const lim = s.spec.max * Math.max(1, k);
-          for (let i = 0; i < s.n; i++) v[i] = lim * Math.tanh((read(s.data, s.n, i, u) * k) / lim);
+          for (let i = 0; i < s.n; i++) v[i] = limited(read(s.data, s.n, i, u), m.sway, s.amp, s.spec.max);
           p.soft[s.slot] = v;
         }
       }
@@ -169,6 +180,50 @@ function swayBone(id: string, parent: readonly Mat[], o: { c: RigCharacter; t: R
   }
   if (o.loop && pre > 0) closeLoop(out, 1, [first]);
   return out;
+}
+
+// ---- ステージの再生 -----------------------------------------------------------------------------
+
+/** 動きを選んでいないときの、繰り返しの長さ（呼吸の 4 回ぶん）。 */
+const IDLE_SECONDS = 12.8;
+let last: { c: RigCharacter; t: RigTemplate; a: RigAnimation | null; key: string; tl: MotionTimeline } | null = null;
+/** ステージが時刻の姿勢を取る口（同じ物を続けて聞く間は、計算を使い回す）。 */
+export function stagePose(c: RigCharacter, t: RigTemplate, a: RigAnimation | null, m: AutoMotion, time: number): FramePose {
+  const key = `${m.breath},${m.blink},${m.sway}`;
+  if (!last || last.c !== c || last.t !== t || last.a !== a || last.key !== key) last = { c, t, a, key, tl: createTimeline(c, t, a, m, { seconds: IDLE_SECONDS }) };
+  return last.tl.poseAt(time);
+}
+
+// ---- 1 コマずつ進める（stepAuto）----------------------------------------------------------------
+
+interface LiveChain { sim: ChainSim; nodes: unknown; m0: Mat | null; m1: Mat | null }
+export interface SoftLive { time: number; chains: Record<string, LiveChain> }
+
+/**
+ * 先の決まっていない動き（動画スタジオの演技など）で、揺れの鎖を step 秒進めて out.soft に入れる。
+ * 根もとの行列は、前の 2 コマと今のコマをなめらかにつないで n 回に分けて渡す。返すのは、鎖が受け持つ骨。
+ */
+export function stepSoft(s: AutoState, c: RigCharacter, t: RigTemplate, out: FramePose, mats: Record<string, Mat>, step: number, n: number, m: AutoMotion): Set<string> {
+  const live = (s.soft ??= { time: 0, chains: {} });
+  const { jobs, bones } = softJobs(c, t);
+  const unit = unitOf(c.joints); const h = step / n;
+  out.soft = {};
+  for (const j of jobs) {
+    const id = j.def.id;
+    let e = live.chains[id];
+    if (!e || e.nodes !== j.geom.nodes) { e = { sim: new ChainSim(j.spec, j.geom.nodes, unit), nodes: j.geom.nodes, m0: null, m1: null }; live.chains[id] = e; }
+    const m2 = mats[j.def.bone]; const m1 = e.m1 ?? m2; const m0 = e.m0 ?? m1;
+    for (let q = 1; q <= n; q++) {
+      const u = q / n; const u2 = u * u; const u3 = u2 * u;
+      const mat = m2.map((v, i) => (2 * u3 - 3 * u2 + 1) * m1[i] + (u3 - 2 * u2 + u) * (m1[i] - m0[i]) + (3 * u2 - 2 * u3) * v + (u3 - u2) * (v - m1[i])) as unknown as Mat;
+      e.sim.step(mat, h, c.deform?.wind ?? 0, live.time + q * h, null);
+    }
+    e.m0 = m1; e.m1 = m2;
+    const amp = ampOf(c, id);
+    out.soft[id] = e.sim.angles.map((v) => limited(v, m.sway, amp, j.spec.max));
+  }
+  live.time += step;
+  return bones;
 }
 
 /** 書き出しのコマごとの姿勢（コマの時刻は bakeFrames と同じ）。 */

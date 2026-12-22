@@ -1,10 +1,11 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
 import { applyMat, mul } from './math.ts';
+import { drawMeshItems } from './deform/gl-draw.ts';
 import { boneDef, labelFor } from './family.ts';
 import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
 import type { RGBAImage } from '../core/types.ts';
-import type { Attachment, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
+import type { Attachment, DrawItem, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
 
 /** Attachment.id ごとの ImageBitmap（同じ id でも絵が差し替わっていれば作り直す）。 */
 export class BitmapCache {
@@ -150,15 +151,25 @@ export function paint(a: PaintArgs): void {
 
 function drawSolved(a: PaintArgs, solved: SolvedPose, alphaMul: number): void {
   const { ctx, dpr, xf } = a;
-  const v: Mat = [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr];
-  ctx.imageSmoothingEnabled = smoothAt(xf.zoom);
+  drawItems(ctx, solved.items, [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr], a.cache, { alpha: alphaMul, smooth: smoothAt(xf.zoom) });
+}
+
+/**
+ * solve の絵を、行列 v（絵の座標 → キャンバスの画素）で奥から順に描く。ステージと動画スタジオの共通の口。
+ * document・window に触らない（worker の OffscreenCanvas でも動く）。描き終わると globalAlpha は 1 に戻る。
+ */
+export function drawItems(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, items: readonly DrawItem[], v: Mat, cache: BitmapCache,
+  opt: { alpha?: number; smooth?: boolean } = {}): void {
+  // なめらかな変形の網があるコマは、全部まとめて網の描画へ（奥と手前の順を守る）
+  if (items.some((it) => it.mesh)) { drawMeshItems(ctx, items, v, { alpha: opt.alpha ?? 1, smooth: opt.smooth ?? true }); return; }
+  ctx.imageSmoothingEnabled = opt.smooth ?? true;
   ctx.imageSmoothingQuality = 'high';
-  for (const it of solved.items) {
-    const bmp = a.cache.get(it.attachment);
+  for (const it of items) {
+    const bmp = cache.get(it.attachment);
     if (!bmp) continue;
     const m = mul(v, it.m);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-    ctx.globalAlpha = it.alpha * alphaMul;
+    ctx.globalAlpha = it.alpha * (opt.alpha ?? 1);
     ctx.drawImage(bmp, it.attachment.x, it.attachment.y);
   }
   ctx.globalAlpha = 1;

@@ -1,12 +1,12 @@
 // solve の結果（硬い行列）に、なめらかな変形の網を付ける。絵ごとの網と重みは 1 度作って覚える。契約は docs/assetmaker/p11-contract.md §2。
-import { allSlots, slotDef } from '../family.ts';
+import { allSlots, boneOrder, slotDef } from '../family.ts';
 import { mul, rotate, translate } from '../math.ts';
 import { bendChain, bendLimb, isStill } from './bend.ts';
 import type { BendWeights } from './bend.ts';
 import { limbCell, limbOrder, limbPlan, limbWeights } from './limb.ts';
 import type { LimbPlan } from './limb.ts';
 import { buildMesh, cellFor } from './mesh.ts';
-import { deformOn, followSlot, modeOf, softRoot, softSpec } from './plan.ts';
+import { deformOn, followSlot, modeOf, softRoot, softSpec, swayTop } from './plan.ts';
 import type { SoftSpec } from './plan.ts';
 import { softGeom, softWeights } from './soft-geom.ts';
 import type { SoftGeom } from './soft-geom.ts';
@@ -41,14 +41,39 @@ const shown = (c: RigCharacter, slotId: string): Attachment | null => {
   return s ? s.variants[Math.max(0, s.active)] ?? null : null;
 };
 
+/** 鎖の形を決める絵。しっぽの先のように分かれた絵があれば、つないだ 1 枚にする（飾りは入れない）。 */
+function chainArt(c: RigCharacter, def: SlotDef, att: Attachment): { key: string; art: () => Attachment } {
+  const list = allSlots(c).filter((s) => !s.custom && s.bone !== def.bone && (c.slots[s.id]?.active ?? -1) >= 0 && followSlot(c, s)?.id === def.id)
+    .map((s) => shown(c, s.id)).filter((a): a is Attachment => a !== null);
+  if (!list.length) return { key: '', art: () => att };
+  const all = [att, ...list];
+  return {
+    key: JSON.stringify(all.map((a) => [uid(a.image), a.x, a.y])),
+    art: () => {
+      const x0 = Math.floor(Math.min(...all.map((a) => a.x))); const y0 = Math.floor(Math.min(...all.map((a) => a.y)));
+      const width = Math.ceil(Math.max(...all.map((a) => a.x + a.image.width))) - x0; const height = Math.ceil(Math.max(...all.map((a) => a.y + a.image.height))) - y0;
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (const a of all) {
+        const ox = Math.round(a.x - x0); const oy = Math.round(a.y - y0);
+        for (let y = 0; y < a.image.height; y++) for (let x = 0; x < a.image.width; x++) {
+          const v = a.image.data[(y * a.image.width + x) * 4 + 3]; const k = ((y + oy) * width + x + ox) * 4 + 3;
+          if (v > data[k]) data[k] = v;
+        }
+      }
+      return { ...att, x: x0, y: y0, image: { width, height, data } };
+    },
+  };
+}
+
 /** スロットの鎖の形（出している絵で決める。目ぱちのような印の差し替えでは変えない）。 */
 export function slotGeom(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): { geom: SoftGeom | null; spec: SoftSpec } {
   const spec = softSpec(c, t, def, att);
   const root = softRoot(c, t, def, att);
-  const sig = JSON.stringify([att.x, att.y, root.x, root.y, spec.joints, spec.columns, spec.pin, spec.rho, spec.path, spec.down]);
+  const chain = chainArt(c, def, att);
+  const sig = JSON.stringify([chain.key, att.x, att.y, root.x, root.y, spec.joints, spec.columns, spec.pin, spec.rho, spec.path, spec.down]);
   const hit = geomCache.get(att.image)?.find((e) => e.sig === sig);
   if (hit) return { geom: hit.geom, spec };
-  const geom = softGeom(att, root, { ...spec, dir: spec.down ? { x: 0, y: 1 } : null });
+  const geom = softGeom(chain.art(), root, { ...spec, dir: spec.down ? { x: 0, y: 1 } : null });
   remember(geomCache, att.image, { sig, geom });
   return { geom, spec };
 }
@@ -84,7 +109,7 @@ function signature(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachmen
   const ids: (number | string)[] = [];
   for (const s of allSlots(c)) {
     const a = shown(c, s.id);
-    if (a && (s.group === 'arm' || s.group === 'leg' || s.group === 'body' || s.bone === def.bone || s.id === 'head')) ids.push(s.id, uid(a.image), a.x, a.y, c.slots[s.id].active < 0 ? 0 : 1);
+    if (a && (s.group === 'arm' || s.group === 'leg' || s.group === 'body' || s.bone === def.bone || (swayTop(s.bone) && swayTop(s.bone) === swayTop(def.bone)) || s.id === 'head')) ids.push(s.id, uid(a.image), a.x, a.y, c.slots[s.id].active < 0 ? 0 : 1);
   }
   return JSON.stringify([def.id, def.bone, att.x, att.y, c.joints, t.id, c.deform?.slots, ids]);
 }
@@ -117,6 +142,25 @@ function chainAsRigid(rig: Extract<SlotRig, { kind: 'soft' }>, angles: Float32Ar
   return mul(root, mul(translate(J.x, J.y), mul(rotate(sum / cols), translate(-J.x, -J.y))));
 }
 
+/**
+ * 鎖の角度: 揺れ（pose.soft）に、揺れる骨の先の骨（しっぽの先など）へ付けた動きを足す。
+ * 先の骨の関節に一番近い節へ足すので、1 枚の絵のしっぽでも、分けた絵のしっぽと同じに動く。
+ */
+function chainAngles(c: RigCharacter, t: RigTemplate, rig: Extract<SlotRig, { kind: 'soft' }>, soft: Float32Array | undefined, locals: Record<string, LocalMotion>): Float32Array | null {
+  const { n, cols } = rig.geom;
+  let out: Float32Array | null = soft && soft.length === n * cols ? soft : null;
+  for (const b of boneOrder()) {
+    if (!b.sway || b.id === rig.bone || swayTop(b.id) !== rig.bone) continue;
+    const rot = locals[b.id]?.rot ?? 0; const j = c.joints[b.id] ?? t.joints[b.id];
+    if (Math.abs(rot) < 1e-6 || !j) continue;
+    if (!out || out === soft) out = out ? out.slice() : new Float32Array(n * cols);
+    const u = Math.min(n - 1, Math.max(0, (rig.geom.field(j.x, j.y) - rig.geom.s0) / rig.geom.seg));
+    const i = Math.min(n - 1, Math.floor(u)); const f = Number.isFinite(u) ? u - i : 0;
+    for (let q = 0; q < cols; q++) { out[q * n + i] += rot * (1 - f); if (f > 0) out[q * n + i + 1] += rot * f; }
+  }
+  return out;
+}
+
 /** items に網を付ける（書き換える）。曲がっていない絵は硬いまま残す（画素が従来と同じになる）。 */
 export function deformItems(c: RigCharacter, t: RigTemplate, pose: FramePose, locals: Record<string, LocalMotion>, bones: Record<string, Mat>, items: DrawItem[]): void {
   if (!deformOn(c)) return;
@@ -130,9 +174,9 @@ export function deformItems(c: RigCharacter, t: RigTemplate, pose: FramePose, lo
       if (!root) continue;
       it.mesh = { grid: rig.mesh, xy: bendLimb(rig.mesh.rest, rig.weights, motions, root) };
     } else {
-      const angles = pose.soft?.[rig.source];
+      const angles = chainAngles(c, t, rig, pose.soft?.[rig.source], locals);
       const root = bones[rig.bone];
-      if (!root || !angles || angles.length !== rig.geom.n * rig.geom.cols || angles.every((v) => Math.abs(v) < 1e-6)) continue;
+      if (!root || !angles || angles.every((v) => Math.abs(v) < 1e-6)) continue;
       it.mesh = { grid: rig.mesh, xy: bendChain(rig.mesh.rest, rig.weights, rig.col, rig.geom.cols, angles, root) };
       it.m = chainAsRigid(rig, angles, root);
     }

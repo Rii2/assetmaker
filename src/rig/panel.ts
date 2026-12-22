@@ -9,6 +9,7 @@ import { renameCharacter } from './character.ts';
 import { createRigStore } from './store.ts';
 import { BUILTIN_TEMPLATES } from './templates.ts';
 import { animationsFor } from './presets/index.ts';
+import { setDeform } from './deform/plan.ts';
 import { browserPng } from './png-browser.ts';
 import { createRigStage } from './stage.ts';
 import { mountTimeline } from './ui-timeline.ts';
@@ -348,7 +349,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   async function buildAndLoad(source: RigSource, options: BuildOptions, step: Step): Promise<void> {
     const r = await runJob(step, 'キャラクターを作っています', (p) => request<'character'>({ type: 'build', source, template: store.template, options }, p));
-    if (r) loadCharacter(r.character, r.notes);
+    if (r) loadCharacter(setDeform(r.character, { enabled: true }), r.notes);
   }
 
   async function openPsd(file: File): Promise<void> {
@@ -385,7 +386,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       try {
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
-        loadCharacter(buildMannequin(store.template), []);
+        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), []);
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     hasParts: () => host.hasParts(),
