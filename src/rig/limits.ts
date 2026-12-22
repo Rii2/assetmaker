@@ -1,20 +1,21 @@
 // 関節の可動域（度・基準の姿勢からの pose の rot・[下限, 上限]）。型の正本は pose-types.ts。
-// 値は「人体として自然な範囲」を土台に、組み込みの動きの rot のキーが全部入る（キーの最大・最小 ± 5 度）まで広げてある。
+// 値は「人体として自然な範囲」を土台に、最初からある 22 種の動きの rot のキーが全部入る（キーの最大・最小 ± 5 度）まで広げてある。
+// 後から足した動き（あごへ手を当てる・けりなど）には、ここから出る角度もある。引いて直すときは widenLimits で今の姿勢まで広げてから渡す。
 // 正面は左右の鏡（L の [a, b] ↔ R の [-b, -a]）にそろえる（mirrorPose の後も範囲に入る）。
 // 揺れ物（髪・スカート・しっぽ・マント）・目・眉・口・root には付けない（自由）。
 import type { JointLimits, LimitsForFn } from './pose-types.ts';
-import type { RigView } from './types.ts';
+import type { FramePose, RigView } from './types.ts';
 
 const FRONT: JointLimits = {
   hip: [-93, 93],
   chest: [-30, 30],
   neck: [-35, 35],
   head: [-35, 35],
-  armUpperL: [-72, 170], armUpperR: [-170, 72],
-  armLowerL: [-183, 166], armLowerR: [-166, 183],
-  handL: [-67, 67], handR: [-67, 67],
-  legUpperL: [-60, 81], legUpperR: [-81, 60],
-  legLowerL: [-105, 5], legLowerR: [-5, 105],
+  armUpperL: [-60, 170], armUpperR: [-170, 60],
+  armLowerL: [-169, 90], armLowerR: [-90, 169],
+  handL: [-60, 60], handR: [-60, 60],
+  legUpperL: [-60, 60], legUpperR: [-60, 60],
+  legLowerL: [-75, 5], legLowerR: [-5, 75],
   footL: [-45, 45], footR: [-45, 45],
 };
 
@@ -24,20 +25,20 @@ const SIDE: JointLimits = {
   chest: [-30, 30],
   neck: [-35, 35],
   head: [-35, 35],
-  armUpperL: [-203, 111], armUpperR: [-203, 111],
-  armLowerL: [-160, 7], armLowerR: [-160, 7],
-  handL: [-75, 60], handR: [-75, 60],
-  legUpperL: [-132, 60], legUpperR: [-132, 60],
-  legLowerL: [-5, 129], legLowerR: [-5, 129],
+  armUpperL: [-203, 45], armUpperR: [-203, 45],
+  armLowerL: [-91, 7], armLowerR: [-91, 7],
+  handL: [-60, 60], handR: [-60, 60],
+  legUpperL: [-120, 60], legUpperR: [-120, 60],
+  legLowerL: [-5, 105], legLowerR: [-5, 105],
   footL: [-60, 45], footR: [-60, 45],
 };
 
-// 斜め: 骨の左右は正面と同じ。脚は前後（画面の左右）にも振るので、ひざは両側へ広めに取る。
+// 斜め（右を向く）: 腕と体は正面と同じ。脚は横向きと同じで、ひざは後ろへ曲がる（両側へ許すと、足を引いたときにひざの向きが飛ぶ）。
 const QUARTER: JointLimits = {
   ...FRONT,
-  armUpperL: [-100, 170], armUpperR: [-170, 100],
-  legLowerL: [-105, 90], legLowerR: [-75, 105],
-  footL: [-77, 45], footR: [-77, 45],
+  legUpperL: [-100, 60], legUpperR: [-100, 60],
+  legLowerL: [-10, 105], legLowerR: [-10, 105],
+  footL: [-60, 45], footR: [-60, 45],
 };
 
 // 四足・横向き（右向き）: 負の回転 = 足先が前へ・正 = 後ろへ。前脚のひじは後ろ（正）へは少しだけ、前足首は前足先を後ろへ畳む（正）。
@@ -58,3 +59,16 @@ export const DEFAULT_LIMITS: Record<RigView, JointLimits> = { front: FRONT, side
 export const QUAD_LIMITS: JointLimits = QUAD;
 
 export const limitsFor: LimitsForFn = (t) => t.limits ?? (t.family === 'quadruped' ? QUAD : DEFAULT_LIMITS[t.view]);
+
+/** 可動域を、今の姿勢の角度が入るところまで広げる。可動域の外の姿勢（組み込みの大きい動きなど）を引いたときに、端へ飛ばないようにする。 */
+export function widenLimits(lim: JointLimits, pose: FramePose | null): JointLimits {
+  if (!pose) return lim;
+  let out: Record<string, readonly [number, number]> | null = null;
+  for (const [b, [lo, hi]] of Object.entries(lim)) {
+    const r = pose.bones[b]?.rot;
+    if (r === undefined || !Number.isFinite(r) || (r >= lo && r <= hi)) continue;
+    out ??= { ...lim };
+    out[b] = [Math.min(lo, r), Math.max(hi, r)];
+  }
+  return out ?? lim;
+}

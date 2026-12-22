@@ -47,10 +47,10 @@ function punch(): RigAnimation {
   const d = 0.9;
   // 右の手をためて、手前（見る人の方）へ突き出す: こぶしを大きく見せる
   const load = p(wide(0.1, 9, 0.04, 3), FIST_L, flip(reach(-0.26, 0.24, 'out', 0.85)), { handL: -10, handR: { rot: 14, sx: 1, sy: 1 }, chest: { rot: 9, sy: 0.98 }, head: { rot: -7, ty: 0.02 } }, brow(16));
-  const big = p(wide(0.15, 12, -0.05, -3), reach(-0.06, 0.2, 'out', 0.8), flip(thrust(0.34, 0.2, 1.7)), { handL: -10, chest: { rot: -10, sy: 0.95 }, head: { rot: 7, ty: 0.045 } }, brow(20));
+  const big = p(wide(0.15, 12, -0.05, -3), reach(-0.06, 0.2, 'out', 0.8), flip(thrust(0.4, 0.3, 1.6)), { handL: -10, chest: { rot: -10, sy: 0.95 }, head: { rot: 7, ty: 0.045 } }, brow(20));
   const tracks = posed(d, false, [
     [0, REST], [0.12, p(wide(0.08, 8), guardArms, { handR: { rot: 10, sx: 1, sy: 1 }, chest: { rot: 0, sy: 1 }, head: { rot: 0, ty: 0.02 } }, brow(10)), 'out'],
-    [0.32, load, 'out'], [0.4, load], [0.48, big, 'in'], [0.6, p(big, flip(thrust(0.33, 0.22, 1.6)))], [0.85, REST],
+    [0.32, load, 'out'], [0.4, load], [0.48, big, 'in'], [0.6, p(big, flip(thrust(0.39, 0.32, 1.5)))], [0.85, REST],
   ]);
   tracks.push(...posed(d, false, [[0, REST], [0.35, p(sym({ earL: -14 }), { tail: 18 })], [0.48, p(sym({ earL: -40 }), { tail: -16, tailMid: -10 }), 'out'], [0.85, REST]]));
   return make('punch', 'パンチ', VIEWS, d, false, tracks, [...frontAt(0.06, 0.74, 'armUpperR', 'armLowerR', 'handR', 'armLowerL', 'handL'), mouth([[0.42, 'open'], [0.64, null]])], BAT);
@@ -144,7 +144,7 @@ function knockback(): RigAnimation {
   const d = 1.0;
   // 奥へ飛ばされる: 小さくなりながら浮いて、しりもちをつく。その後は座ったまま
   const fly = p({ root: { ty: -0.3, sx: 0.86, sy: 0.86 }, hip: { ty: 0.1, tx: 0 }, legUpperL: { rot: 24, sy: 0.6, tx: 0 }, legUpperR: { rot: -24, sy: 0.6, tx: 0 }, legLowerL: { rot: -8, sy: 1.1 }, legLowerR: { rot: 8, sy: 1.1 }, footL: { sx: 1.2, sy: 1.2 }, footR: { sx: 1.2, sy: 1.2 }, chest: { rot: -5, sy: 0.88 }, head: { rot: 6, ty: 0.05, sy: 1.1 } }, sym(reach(-0.72, 0.06, 'out', 0.8)), sym({ handL: 20 }));
-  const sat = p({ root: { ty: 0, sx: 0.86, sy: 0.86 }, hip: { ty: 0.86, tx: 0 }, legUpperL: { rot: 52, sy: 0.55, tx: 0 }, legUpperR: { rot: -52, sy: 0.55, tx: 0 }, legLowerL: { rot: -26, sy: 0.72 }, legLowerR: { rot: 26, sy: 0.72 }, footL: { sx: 1.25, sy: 1.5 }, footR: { sx: 1.25, sy: 1.5 }, chest: { rot: 4, sy: 0.94 }, head: { rot: -7, ty: 0.05, sy: 1.04 } }, sym(reach(-0.34, 0.86, 'out')), sym({ handL: 30 }));
+  const sat = p({ root: { ty: 0, sx: 0.86, sy: 0.86 }, hip: { ty: 0.74, tx: 0 }, legUpperL: { rot: 52, sy: 0.55, tx: 0 }, legUpperR: { rot: -52, sy: 0.55, tx: 0 }, legLowerL: { rot: -26, sy: 0.72 }, legLowerR: { rot: 26, sy: 0.72 }, footL: { sx: 1.25, sy: 1.5 }, footR: { sx: 1.25, sy: 1.5 }, chest: { rot: 4, sy: 0.94 }, head: { rot: -7, ty: 0.05, sy: 1.04 } }, sym(reach(-0.34, 0.86, 'out')), sym({ handL: 30 }));
   const tracks = posed(d, false, [[0, REST], [0.07, { chest: { rot: 0, sy: 0.93 }, head: { rot: 0, ty: 0.06, sy: 1.05 } }, 'out'], [0.3, fly, 'out'], [0.58, sat, 'in'], [0.68, p(sat, { chest: { rot: 3, sy: 0.86 }, head: { rot: -10, ty: 0.09, sy: 1.1 } }), 'out'], [0.84, sat]]);
   tracks.push(...posed(d, false, [[0, REST], [0.1, p(sym({ earL: -40 }), { tail: 20 }), 'out'], [0.6, p(sym({ earL: -20 }), { tail: 10 })], [0.84, p(sym({ earL: -36 }), { tail: 14 })]]));
   return make('knockback', '吹き飛ぶ', VIEWS, d, false, tracks, [...eyes([[0.04, 'closed'], [0.3, null], [0.58, 'closed'], [0.9, null]]), mouth([[0.05, 'open'], [0.74, null]]), ...farArmFront()], { group: 'battle' });

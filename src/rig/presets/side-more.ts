@@ -242,7 +242,7 @@ function punch(): RigAnimation {
 function kick(): RigAnimation {
   const d = 0.9;
   const up: Man = { y: -0.0, x: -0.05, rot: -8, chest: -4, head: 8, hand: [0.3, 0.1], handFar: [0.5, 0.1], leg: { x: 0.2, up: 0.62, pitch: 30, keep: 0.4 }, legFar: { x: -0.02 }, ear: -14, tail: [14, 4, 0] };
-  const hitK: Man = { y: 0.02, x: -0.02, rot: -30, chest: -10, neck: 12, head: 16, jaw: 10, hand: [-0.3, 0.72], handFar: [0.55, 0.5], leg: { x: 1.2, up: 1.05, pitch: -18, keep: 0 }, legFar: { x: -0.02 }, ear: -30, tail: [4, -6, -8] };
+  const hitK: Man = { y: 0.02, x: -0.02, rot: -30, chest: -10, neck: 12, head: 16, jaw: 10, hand: [-0.34, 0.92], handFar: [0.55, 0.5], leg: { x: 1.2, up: 1.05, pitch: -18, keep: 0 }, legFar: { x: -0.02 }, ear: -30, tail: [4, -6, -8] };
   return def('kick', 'キック', d, false, seq(d, false, [
     [0, {}], [0.14, at(READY, { x: 0.06, chest: 12 }), 'out'], [0.32, up, 'out'], [0.42, hitK, 'in'], [0.52, at(hitK, { rot: -29 })], [0.66, at(up, { rot: -4 }), 'out'], [0.86, {}],
   ]), [mouth([[0.36, 'open'], [0.56, null]])], BAT);
@@ -284,7 +284,7 @@ function charge(): RigAnimation {
 }
 function blast(): RigAnimation {
   const d = 1.2;
-  const draw: Man = { x: -0.12, y: 0.22, chest: -8, head: 6, hand: [-0.3, 0.52], handFar: [-0.02, 0.48], wrist: -30, wristFar: -30, leg: { x: -0.24 }, legFar: { x: 0.22 }, ear: -14, tail: [22, 8, 4] };
+  const draw: Man = { x: -0.12, y: 0.22, chest: -8, head: 6, hand: [-0.06, 0.66], handFar: [0.14, 0.62], wrist: -30, wristFar: -30, leg: { x: -0.24 }, legFar: { x: 0.22 }, ear: -14, tail: [22, 8, 4] };
   const out: Man = { x: 0.18, y: 0.18, chest: 14, head: -8, jaw: 12, hand: [1.09, 0.08], handFar: [1.1, -0.06], wrist: -58, wristFar: -58, leg: { x: -0.3, pitch: 14 }, legFar: { x: 0.36 }, ear: -34, tail: [-4, -8, -8] };
   return def('blast', '力を放つ', d, false, seq(d, false, [[0, {}], [0.3, draw, 'out'], [0.5, at(draw, { x: -0.14, chest: -10 })], [0.6, out, 'in'], [0.68, at(out, { x: 0.15, chest: 11 })], [0.95, at(out, { x: 0.16, chest: 12 })], [1.16, {}]]), [mouth([[0.52, 'open'], [1.0, null]])], BAT);
 }
@@ -302,7 +302,7 @@ function knockback(): RigAnimation {
   const flat: Man = { rot: -84, y: 1.06, chest: -5, neck: -4, head: -10, hand: [0.72, 0.2], handFar: [-0.86, 0.1], leg: { x: 1.1, up: 0.06, keep: 0 }, legFar: { x: 0.94, up: 0.05, keep: 0 }, ear: -22, tail: [-76, -8, -12] };
   return def('knockback', '吹き飛ぶ', d, false, [
     ...seq(d, false, [[0, {}], [0.08, { x: -0.1, chest: -14, neck: -12, head: -16, hand: [0.4, 0.5], handFar: [0.5, 0.5] }, 'out'], [0.3, fly], [0.62, at(flat, { y: 1.02 }), 'in'], [0.74, at(flat, { chest: 6, head: 6, leg: { x: 1.02, up: 0.2, keep: 0 }, legFar: { x: 0.9, up: 0.16, keep: 0 } }), 'out'], [0.92, flat, 'in']]),
-    ...root(d, false, [[0, {}], [0.08, { root: { tx: 0, ty: 0 } }], [0.32, { root: { tx: -0.7, ty: -0.42 } }, 'out'], [0.62, { root: { tx: -1.3, ty: 0 } }, 'in'], [0.92, { root: { tx: -1.55, ty: 0 } }, 'out']]),
+    ...root(d, false, [[0, {}], [0.08, { root: { tx: 0, ty: 0 } }], [0.32, { root: { tx: -0.3, ty: -0.42 } }, 'out'], [0.62, { root: { tx: -0.52, ty: 0 } }, 'in'], [0.92, { root: { tx: -0.6, ty: 0 } }, 'out']]),
   ], [...eyes([[0.04, 'closed'], [0.3, null], [0.62, 'closed']]), mouth([[0.04, 'open'], [0.7, null]])], AIR);
 }
 

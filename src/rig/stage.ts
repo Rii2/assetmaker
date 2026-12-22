@@ -9,7 +9,7 @@ import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
 import { boneDef, boneOrder, childrenOf, boneLabel, slotDef, usedBones } from './family.ts';
-import { limitsFor } from './limits.ts';
+import { limitsFor, widenLimits } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
 import type { JointLimits } from './pose-types.ts';
@@ -189,7 +189,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   /** スタジオ（ポーズ操作）か。 */
   const studioOn = (): boolean => !!store.character && store.view.studio && store.view.step === 3 && curMotion() !== null;
   const bonesShown = (): boolean => !!store.character && (frozen() || studioOn() || store.view.showBones);
-  const limitsNow = (): JointLimits | null => (store.view.limitsOn ? limitsFor(store.template) : null);
+  /** 引く前の姿勢 p0 が可動域の外なら、そこまで広げる（掴んだとたんに端へ飛ばないように）。 */
+  const limitsNow = (p0: FramePose): JointLimits | null => (store.view.limitsOn ? widenLimits(limitsFor(store.template), p0) : null);
   /** スタジオで掴める骨（絵のある骨のうち grabKind が none でない物）。 */
   const grabIds = (c: RigCharacter): string[] => [...usedBones(c)].filter((b) => grabKind(b) !== 'none');
   const autoOff = (): boolean => { const a = store.view.auto; return !(a.breath > 0 || a.blink > 0 || a.sway > 0); };
@@ -596,7 +597,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (m) {
         const t = clock.t;
         const p0 = sampleAnimation(m, t);
-        const limits = limitsNow();
+        const limits = limitsNow(p0);
         limitMarks = [];
         dragPrev.reset();
         const base = { a0: m, p0, t, sx: p.x, sy: p.y, moved: false, a1: m, limits };
@@ -847,7 +848,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!c || !m) return;
     if (!sel || !isRotatable(sel) || !usedBones(c).has(sel)) { live.textContent = '回せる骨を選んでください（[ と ]）'; return; }
     const p0 = sampleAnimation(m, clock.t);
-    const limits = limitsNow();
+    const limits = limitsNow(p0);
     const pose = rotateBone(p0, sel, deg, limits);
     limitMarks = limitHits(pose, limits, [sel]);
     drawDirty = true;
