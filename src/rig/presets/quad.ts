@@ -2,7 +2,7 @@
 // 足先は「地面のどこに置くか」で書き、脚の角度は標準の四足の寸法で逆算する（体を傾けても足が残る）。
 // 寸法の違う素体では少しずれるので、足が地面に居る動きは ground: 'lock' で高さをそろえる。
 import type { BoneTrack, RigAnimation, SlotTrack } from '../types.ts';
-import { TAU, both, make, posed, tagAlways } from './dsl.ts';
+import { REST, TAU, both, make, posed, tagAlways } from './dsl.ts';
 import type { MakeOpts, PoseKey, PoseSpec } from './dsl.ts';
 
 const sin = Math.sin;
@@ -74,7 +74,7 @@ export function quad(s: QuadSpec): PoseSpec {
 type QK = readonly [number, QuadSpec] | readonly [number, QuadSpec, 'in' | 'out' | 'linear'];
 /** 姿勢の並び。more = 足し算する骨のコマ（root など）。 */
 const seq = (d: number, isLoop: boolean, keys: readonly QK[]): BoneTrack[] =>
-  posed(d, isLoop, keys.map(([t, s, e]) => (e ? [t, quad(s), e] : [t, quad(s)]) as PoseKey));
+  posed(d, isLoop, keys.map(([t, s, e]) => { const p = Object.keys(s).length ? quad(s) : REST; return (e ? [t, p, e] : [t, p]) as PoseKey; }));
 /** 位相 0..1 の関数を等間隔に写す（歩き・走り）。 */
 const cycle = (d: number, n: number, f: (p: number) => QuadSpec): BoneTrack[] =>
   posed(d, true, Array.from({ length: n }, (_, i) => [(d * i) / n, quad(f(i / n)), 'linear'] as PoseKey));
@@ -241,12 +241,12 @@ function down(): RigAnimation {
 // ---- 演技 -------------------------------------------------------------------------------------
 
 /** お座り: 腰を落として体を起こす。 */
-const SIT: QuadSpec = {
+export const SIT: QuadSpec = {
   y: 0.52, x: 0.05, rot: -31, chest: -4, neck: 25, head: 8, tail: [30, -4, 4],
   front: { x: -0.05 }, frontFar: { x: -0.02 }, hind: { x: 0.16, up: -0.21, pitch: -72 }, hindFar: { x: 0.24, up: -0.2, pitch: -72 },
 };
 /** 伏せ: 胸も腰も下ろし、前脚を前へ伸ばす。 */
-const LIE: QuadSpec = {
+export const LIE: QuadSpec = {
   y: 0.62, x: 0, rot: -2.5, chest: 0, neck: 2, head: 2, tail: [-18, 8, 14],
   front: { x: 0.24, up: -0.2, pitch: -66 }, frontFar: { x: 0.32, up: -0.19, pitch: -66 }, hind: { x: 0.14, up: -0.235, pitch: -72 }, hindFar: { x: 0.24, up: -0.225, pitch: -72 },
 };

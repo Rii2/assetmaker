@@ -1,4 +1,4 @@
-// プリセットのアニメーション。待機 2 種 + 正面（front.ts）9 種 + 横向き（side.ts）5 種 = 16 種。
+// プリセットのアニメーション（並びは一覧の並び）。書き方の約束は docs/assetmaker/animal-contract.md。
 import type { BoneProp, Key, RigAnimation, RigFamily, RigView } from '../types.ts';
 import { motionFits } from '../family.ts';
 import { FRONT_PRESETS } from './front.ts';

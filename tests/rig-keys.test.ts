@@ -196,8 +196,8 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
 
 // ---- ポーズ集 ----
 {
-  check('ポーズ集: 6 つ・id が重ならない', POSE_LIBRARY.length === 6 && new Set(POSE_LIBRARY.map((p) => p.id)).size === 6);
-  check('ポーズ集: 名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
+  check('ポーズ集: id が重ならない・四足と斜めにもある', new Set(POSE_LIBRARY.map((p) => p.id)).size === POSE_LIBRARY.length && POSE_LIBRARY.some((p) => p.family === 'quadruped') && POSE_LIBRARY.some((p) => p.views.includes('quarter')));
+  check('ポーズ集: 最初の 6 つの名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.slice(0, 6).map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
   check('ポーズ集: 立つは空の姿勢で front/side・座るは side・他は front', POSE_LIBRARY[0].views.join() === 'front,side' && Object.keys(POSE_LIBRARY[0].pose.bones).length === 0 && POSE_LIBRARY[5].views.join() === 'side' && POSE_LIBRARY.slice(1, 5).every((p) => p.views.join() === 'front'));
   let allOk = true, why = '';
   for (const p of POSE_LIBRARY) {

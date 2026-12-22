@@ -322,7 +322,7 @@ function scared(): RigAnimation {
     loop('legUpperL', 'rot', d, () => 4, 2), loop('legUpperR', 'rot', d, () => -4, 2),
     loop('legLowerL', 'rot', d, (q) => -11 + 1.2 * sin(TAU * 12 * q), 72), loop('legLowerR', 'rot', d, (q) => 11 + 1.2 * sin(TAU * 12 * q), 72),
     ...hipDrop(d, true, [[0, 0.07], [0.6, 0.082]]),
-    ...posed(d, true, [[0, p(sym({ earL: -56 }), { tail: -62, tailMid: -24, tailTip: -26 })], [0.6, p(sym({ earL: -60 }), { tail: -66, tailMid: -26, tailTip: -30 })]]),
+    ...posed(d, true, [[0, p(sym({ earL: -56 }), { tail: -34, tailMid: -6, tailTip: 10 })], [0.6, p(sym({ earL: -60 }), { tail: -38, tailMid: -8, tailTip: 8 })]]),
   ];
   return make('scared', 'おびえる', VIEWS, d, true, tracks, farArmFront(), { ...EMO, lock: true });
 }

@@ -181,11 +181,12 @@ try {
   await openRig();
 
   await step_('a', '① の部品（札・設定・ボタン・素体のロック）', async () => {
-    check('① の札が 3 つ', (await count(`${S1} .ra-cards button`)) === 3);
+    const nCards = await ev(`${DBG}.store.templates.filter((t) => t.builtin).length`);
+    check('① の札 = 組み込みの素体の数・見出しは 人・獣人・四足', nCards >= 10 && (await count(`${S1} .ra-cards button`)) === nCards && (await ev(`[...document.querySelectorAll('${S1} .ra-card-h')].map((e) => e.textContent).join()`)) === '人,獣人,四足', String(nCards));
     const names = await ev(`[...document.querySelectorAll('${S1} .ra-card-name')].map((e) => e.textContent)`);
     const tn = await ev(`${DBG}.store.templates.filter((t) => t.builtin).map((t) => t.name)`);
     check('札の名前は template.name', names.join('|') === tn.join('|'), names.join('|'));
-    await waitFor(`document.querySelectorAll('${S1} .ra-card-slot img').length === 3`, 15000, '札の人形の絵');
+    await waitFor(`document.querySelectorAll('${S1} .ra-card-slot img').length === ${nCards}`, 15000, '札の人形の絵');
     const r0 = await rect(`${S1} .ra-cards button`);
     const im = await rect(`${S1} .ra-card-slot img`);
     check('札の高さ 76・人形の高さ 44', Math.abs(r0.h - 76) < 1 && Math.abs(im.h - 44) < 1.5, `${r0.h} ${im.h}`);
