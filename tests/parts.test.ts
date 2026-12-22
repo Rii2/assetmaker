@@ -1207,6 +1207,52 @@ const LM = lineMask(img);
   }
 }
 
+// ---- 続けて押しても捨てない（順に流す）----
+{
+  // 左右で色の違う絵。1 回目の計算を待たずに 2 回目を頼む
+  const W = 40;
+  const d = new Uint8ClampedArray(W * W * 4);
+  for (let i = 0; i < W * W; i++) d.set(i % W < W / 2 ? [200, 40, 40, 255] : [40, 40, 200, 255], i * 4);
+  const hnd = createPartsHandler({ encodePng });
+  let rid = 0;
+  const out: PartsReply[] = [];
+  const send = (req: Record<string, unknown>) => hnd.handle({ id: ++rid, ...req } as unknown as PartsRequest, (r) => out.push(r));
+  const region = (x: number) => ({ type: 'select-region', partId: 'p1', x, y: 5, op: 'add', options: { tolerance: 5, contiguous: true, includeLines: false } });
+  await send({ type: 'open', image: { data: d.slice().buffer, width: W, height: W } });
+  await send({ type: 'add-part', name: 'A', kind: 'custom' });
+  out.length = 0;
+  await Promise.all([send(region(5)), send(region(30)), send({ type: 'update-part', partId: 'p1', name: 'B' })]);
+  const last = out[out.length - 1];
+  check('続けて 2 回の色の面: 両方入る・後の頼みも入る・返事は頼んだ順', out.length === 3 && out.every((r) => r.type === 'state') && out.map((r) => r.id).join() === '3,4,5' && last.type === 'state' && last.state.parts[0].area === W * W && last.state.parts[0].name === 'B',
+    out.map((r) => (r.type === 'state' ? r.state.parts[0]?.area : r.type)).join());
+  // 待っている間の中止は、その頼みだけ止まる
+  out.length = 0;
+  const p1 = send({ type: 'undo' }), p2 = send(region(5)), p3 = send(region(30));
+  void hnd.handle({ id: 999, type: 'cancel', target: rid }, () => {});
+  await Promise.all([p1, p2, p3]);
+  check('待っている頼みの中止: それだけ cancelled', out.map((r) => r.type).join() === 'state,state,error' && out[2].id === rid, out.map((r) => r.type).join());
+  // 待っている間に別の絵を開いたら、前の絵への頼みは入らない
+  out.length = 0;
+  await Promise.all([send(region(5)), send({ type: 'add-part', name: 'X', kind: 'custom' }), send({ type: 'open', image: { data: d.slice().buffer, width: W, height: W } })]);
+  const ls = out.filter((r) => r.type === 'state');
+  check('待っている間に open: 前の頼みは入らない', ls.length === 1 && ls[0].type === 'state' && ls[0].state.parts.length === 0 && out.filter((r) => r.type === 'error').length === 2, out.map((r) => r.type).join());
+
+  // 書き出しの SVG（cut）と PNG・一覧（export）の抜き方が同じ
+  await send({ type: 'add-part', name: '奥', kind: 'body' });
+  await send({ type: 'select-lasso', partId: 'p1', points: [0, 0, 20, 0, 20, 20, 0, 20], op: 'replace' });
+  await send({ type: 'add-part', name: '手前', kind: 'head' });
+  await send({ type: 'select-lasso', partId: 'p2', points: [0, 0, 20, 0, 20, 10, 0, 10], op: 'replace' });
+  await send({ type: 'update-part', partId: 'p2', visible: false });
+  for (const onlyVisible of [true, false]) {
+    out.length = 0;
+    await send({ type: 'export', name: 'a.png', options: { ...PARTS_EXPORT_DEFAULT, exclusive: true, onlyVisible, trim: true } });
+    await send({ type: 'cut', partId: 'p1', trim: true, exclusive: true, onlyVisible });
+    const ex = out.find((r) => r.type === 'export'), cut = out[out.length - 1];
+    const box = ex?.type === 'export' ? ex.manifest.parts.find((p) => p.name === '奥')?.bbox : undefined;
+    check(`cut と export の範囲が同じ（表示だけ ${onlyVisible}・手前が非表示）`, !!box && cut.type === 'cut' && box.width === cut.image.width && box.height === cut.image.height && box.x === cut.x && box.y === cut.y && cut.image.height === (onlyVisible ? 20 : 10), JSON.stringify({ box, cut: cut.type === 'cut' ? [cut.x, cut.y, cut.image.width, cut.image.height] : cut }));
+  }
+}
+
 // ---- 被写体 = 透明でない画素から一色の背景を除いた物 ----
 {
   const W = 100;
