@@ -2,6 +2,7 @@
 //
 //   npm run build && npm run e2e                 … 全部
 //   node scripts/e2e-all.mjs rig rig-studio      … 選んだ物だけ
+//   node scripts/e2e-all.mjs --group 1/6         … GitHub Actions で分けて流すとき（下の GROUPS。書いていない通しは最後の組に入る）
 //
 // AI サーバは使わない（ASSETMAKER_AI=off。e2e-parts は中の偽サーバ）。本物の AI が要る手順は、これまでどおり各通しを --ai-url で流す。
 // ブラウザは Edge。別の場所の物を使うときは EDGE_PATH。出力とスクリーンショットは tests/out/e2e/<名前>/。
@@ -25,7 +26,14 @@ const EXTRA = {
 };
 
 const all = readdirSync(join(ROOT, 'scripts')).map((f) => /^e2e-(.+)\.mjs$/.exec(f)?.[1]).filter((n) => n && n !== 'all').sort();
-const names = process.argv.slice(2);
+const GROUPS = [['vecopt', 'restore', 'rig-timeline'], ['layers', 'cutout'], ['view', 'parts'], ['color', 'batch'], ['shell', 'presets', 'rig'], ['rig-studio', 'rig-parts', 'rig-stage', 'rig-motion']];
+let names = process.argv.slice(2);
+if (names[0] === '--group') {
+  const m = /^(\d+)\/(\d+)$/.exec(names[1] ?? '');
+  if (!m || +m[2] !== GROUPS.length || +m[1] < 1 || +m[1] > GROUPS.length) throw new Error(`--group は 1/${GROUPS.length} 〜 ${GROUPS.length}/${GROUPS.length}`);
+  names = GROUPS[+m[1] - 1].filter((n) => all.includes(n));
+  if (+m[1] === GROUPS.length) names.push(...all.filter((n) => !GROUPS.flat().includes(n)));
+}
 for (const n of names) if (!all.includes(n)) throw new Error(`通しがありません: ${n}（ある物: ${all.join(', ')}）`);
 if (!existsSync(join(ROOT, 'dist', 'index.html'))) throw new Error('dist がありません。先に npm run build');
 

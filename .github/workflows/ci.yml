@@ -80,31 +80,16 @@ jobs:
       - run: uv run --frozen pytest -q -ra
 
   # 通しは Edge と taskkill を前提に書いてあるので、ふだんの開発と同じ Windows で流す。
+  # 分け方は scripts/e2e-all.mjs の GROUPS（新しい e2e-*.mjs は置くだけで最後の組に入る）。
   e2e:
-    name: 画面の通し（${{ matrix.names }}）
+    name: 画面の通し ${{ matrix.group }}
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        names:
-          - batch
-          - color
-          - cutout
-          - layers
-          - parts
-          - presets
-          - restore
-          - rig
-          - rig-motion
-          - rig-parts
-          - rig-stage
-          - rig-studio
-          - rig-timeline
-          - shell
-          - vecopt
-          - view
+        group: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,14 +99,23 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # 文字の幅と折り返しを見る検査があるので、日本語の Windows と同じ字体を入れる。
+      - name: 日本語の字体を入れる
+        shell: powershell
+        run: |
+          Add-WindowsCapability -Online -Name 'Language.Fonts.Jpan~~~und-JPAN~0.0.1.0'
+          Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match 'yugoth|meiryo|msgothic|segoeui' | ForEach-Object Name
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist
-      - run: npm run e2e -- ${{ matrix.names }}
+      - run: npm run e2e -- --group ${{ matrix.group }}
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-${{ strategy.job-index }}
-          path: tests/out/e2e
+          path: |
+            tests/out/e2e/**/*.png
+            tests/out/e2e/**/log.txt
+            !tests/out/e2e/**/fixtures/**
           retention-days: 7
