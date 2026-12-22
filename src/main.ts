@@ -861,6 +861,7 @@ function loadRig(): Promise<RigPanel | null> {
       shell,
       hasParts: () => partsPanel?.hasParts() ?? false,
       getPartsSource: async () => (partsPanel ? partsPanel.getRigSource() : null),
+      stageApi,
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
     });

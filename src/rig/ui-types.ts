@@ -7,6 +7,7 @@
  *          スタジオ（docs/assetmaker/studio-contract.md）: ui-timeline.ts = TIMELINE（panel.ts の配線も）
  * 画面どうしは store を通して話す（互いの関数を呼ばない）。キャラクターの出し入れは枠（PANEL）が持ち、段とステージは ctx／actions を呼ぶだけ。
  */
+import type { RGBAImage } from '../core/types.ts';
 import type { BuildOptions, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -23,6 +24,9 @@ export type RigRequestFn = <T extends RigReply['type']>(req: RigRequestBody, onP
 /** 取り込みの設定（① の「取り込みの設定」）。枠が覚えて（localStorage）、取り込むときに使う。PSD のときは fillHidden を使わない。 */
 export type RigImportPrefs = BuildOptions;
 
+/** 開いている画像（作業画像）。name は拡張子つきのことがある。 */
+export interface RigOpenImage { image: RGBAImage; name: string }
+
 /** キャラクターの出し入れ（中身は枠が持つ）。どれも: 進みの表示・失敗の 1 行・終わった後に段を移す所まで枠がやる。reject しない。 */
 export interface RigActions {
   /** ファイルを開く（拡張子で分ける: .psd = 取り込む・.amchar = 開く・ほか = 「PSD・.amchar・PNG を入れられます」）。キャラクターが居れば確かめてから。 */
@@ -33,8 +37,15 @@ export interface RigActions {
   hasParts(): boolean;
   /** 08 のパーツを取り込む。 */
   importFromParts(): Promise<void>;
-  /** PNG を 1 枚、スロットのバリエーションとして足す（キャンバスと同じ大きさならその位置のまま・違えば今の絵の中心に合わせる）。1 手として積み、足した絵を選ぶ。 */
-  addImageVariant(slotId: string, file: File): Promise<void>;
+  /**
+   * 絵を 1 枚、スロットのバリエーションとして足す（キャンバスと同じ大きさならその位置のまま・違えば今の絵の中心に合わせる）。1 手として積み、足した絵を選ぶ。
+   * src = PNG のファイル、または開いている画像（workingImage）。開いている画像は、縦横の比がキャンバスと同じならキャンバスの大きさにしてから足す。
+   */
+  addImageVariant(slotId: string, src: File | RigOpenImage): Promise<void>;
+  /** 01 で開いている画像（作業画像）。無ければ null。 */
+  workingImage(): RigOpenImage | null;
+  /** 開いている画像が変わったら呼ぶ。戻り値で外す。 */
+  onWorkingImageChange(cb: () => void): () => void;
   /** ファイルを 1 つ選ばせる（accept は '.psd' のような形）。やめたら null。 */
   pickFile(accept: string): Promise<File | null>;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;

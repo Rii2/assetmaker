@@ -463,6 +463,8 @@ export type RigRequest =
   | { id: number; type: 'unpack'; bytes: Uint8Array }
   /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
   | { id: number; type: 'decode-png'; bytes: Uint8Array }
+  /** 絵の大きさを変える（開いている画像をキャンバスに合わせる。大きな絵は 1 秒ほどかかるので画面で走らせない）。返事は image。 */
+  | { id: number; type: 'resize'; image: RGBAImage; width: number; height: number }
   | { id: number; type: 'cancel'; target: number };
 
 export type RigReply =

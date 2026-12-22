@@ -72,6 +72,12 @@
 .rm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .rm-bar .btn { white-space: nowrap; }
 .rm-add { margin-top: 8px; white-space: nowrap; }
+.rm-adds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rm-adds .rm-add { margin-top: 0; }
+/* 吹き出しは折り返して、設定欄の端からはみ出さないようにする */
+.rm-adds .rm-add[data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 220px; }
+.rm-adds .rm-add + .rm-add[data-tip]::after { left: auto; right: 0; }
+.rm-adds .rm-add[data-tip]:hover::after, .rm-adds .rm-add[data-tip]:focus-visible::after { transform: none; }
 
 /* 4. バリエーション（1 行 36 px・6 行まで見せてスクロール） */
 .rm-vlist {

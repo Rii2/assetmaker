@@ -12,7 +12,7 @@ import {
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, poseDiffBones,
-  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
+  nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, openImageReason, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
@@ -52,6 +52,9 @@ check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'ス
   check('見た目を変えると選べる', !isSameLook(c2, c2.skins[0]));
   check('上書きは名前・id・並びを変えない', eq(c1.skins.map((s) => [s.id, s.name]), c0.skins.map((s) => [s.id, s.name])));
 }
+
+// ---- 開いている画像を足す ----
+check('openImageReason: 画像を開いていなければ理由・開いていれば null', openImageReason(false) === '01 で画像を開くと使えます' && openImageReason(true) === null);
 
 // ---- バリエーションの並び ----
 {

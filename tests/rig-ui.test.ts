@@ -823,6 +823,18 @@ console.log('--- handler: 包みで入らなかった動きの notes ---');
   check('package: 入りきる時は notes が無い', ok.reply.type === 'files' && ok.reply.notes === undefined);
 }
 
+console.log('--- handler: resize（開いている画像をキャンバスに合わせる）---');
+{
+  const { call } = setup();
+  const src: RGBAImage = { width: 40, height: 60, data: new Uint8ClampedArray(40 * 60 * 4) };
+  for (let y = 0; y < 30; y++) for (let x = 0; x < 20; x++) src.data.set([200, 10, 20, 255], (y * 40 + x) * 4); // 左上の 1/4 だけ
+  const r = await call((id) => ({ id, type: 'resize', image: src, width: 20, height: 30 }));
+  const img = r.reply.type === 'image' ? r.reply.image : null;
+  const at = (x: number, y: number) => (img ? [...img.data.subarray((y * 20 + x) * 4, (y * 20 + x) * 4 + 4)] : []);
+  check('resize: 頼んだ大きさ・絵の位置が割合どおり', !!img && img.width === 20 && img.height === 30 && at(3, 3).join() === '200,10,20,255' && at(15, 25)[3] === 0, `${img?.width}×${img?.height} ${at(3, 3)} ${at(15, 25)}`);
+  check('resize: 元の絵は空にならない（写しを返す）', src.data.length === 40 * 60 * 4 && !!img && img.data !== src.data);
+}
+
 console.log('--- handler: 返事の buffer を渡した後も、次の依頼に答えられる ---');
 {
   // worker の postMessage と同じに、transfer の buffer を本当に渡す（渡した側は空になる）

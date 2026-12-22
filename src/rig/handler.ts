@@ -1,5 +1,6 @@
 // 10 アニメの worker の本体（契約 p9 §6）。DOM にも worker にも依らない（Node で試験できる）。
 // RigRequest を全部さばいて RigReply を返す。前の結果は持たない（running は仕事の間だけ）。
+import { resize } from '../core/resample.ts';
 import { zipStore } from '../util/zip.ts';
 import { applySkin, setJoints } from './character.ts';
 import { fillHidden, planFill } from './fill.ts';
@@ -19,7 +20,7 @@ import type { ExportEngine } from './export/run.ts';
 import type { VideoFactory } from './export/video.ts';
 import { isGameKind, measureGame, runGame } from './export/game.ts';
 import type { GameFiles } from './export/game.ts';
-import { RIG_FPS_CHOICES, RigError } from './types.ts';
+import { RIG_FPS_CHOICES, RIG_MAX_SIDE, RigError } from './types.ts';
 import type {
   PngCodec, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigReply, RigRequest, RigSource,
 } from './types.ts';
@@ -237,6 +238,13 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
           console.error('[rig-worker]', e);
           throw new RigError('bad_file', 'PNG として読めませんでした');
         }
+      }
+      case 'resize': {
+        progress(0, 1, '大きさを合わせています');
+        const side = (v: number): number => Math.round(num(v, 1, RIG_MAX_SIDE, 1));
+        const image = resize(req.image, side(req.width), side(req.height));
+        guard();
+        return send({ id, type: 'image', image });
       }
       case 'unpack': {
         progress(0, 1, '開いています');
