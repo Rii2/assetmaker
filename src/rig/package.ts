@@ -1,10 +1,10 @@
 // .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
 // 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
+import { deformFromUnknown } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { cleanName } from './character.ts';
-import { deformFromUnknown } from './deform/plan.ts';
 import { allSlots, boneOrder } from './family.ts';
 import { motionFromUnknown } from './motion-edit.ts';
 import {

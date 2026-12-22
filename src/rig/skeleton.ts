@@ -1,9 +1,9 @@
 // 姿勢の計算。式は rig-design.md §2.1。
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
-import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
-import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import { deformItems, deformOn } from './deform/items.ts';
 import { meshBounds } from './deform/mesh.ts';
+import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
+import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 

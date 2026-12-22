@@ -1,6 +1,7 @@
 // 10 アニメの画面の枠（契約 p9 §5.2・§6／画面の仕様 p9-ui-spec.md §1・§3）。
 // 右の欄の枠（名前・元に戻す・4 段の見出し・進みの帯・失敗の 1 行）・worker とのやりとり・キャラクターの出し入れ（RigActions）を持つ。
 // 中央（stage.ts）と 4 つの段（ui-*.ts）は store と ctx を通して話す。互いの関数は呼ばない。
+import { setDeform } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { Shell } from '../shell/workspaces.ts';
 import './rig.css';
@@ -9,7 +10,6 @@ import { renameCharacter } from './character.ts';
 import { createRigStore } from './store.ts';
 import { BUILTIN_TEMPLATES } from './templates.ts';
 import { animationsFor } from './presets/index.ts';
-import { setDeform } from './deform/plan.ts';
 import { browserPng } from './png-browser.ts';
 import { createRigStage } from './stage.ts';
 import { mountTimeline } from './ui-timeline.ts';

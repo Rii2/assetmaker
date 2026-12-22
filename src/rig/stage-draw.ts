@@ -1,11 +1,12 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
-import { applyMat, mul } from './math.ts';
 import { drawMeshItems } from './deform/gl-draw.ts';
+import type { DrawItem } from './types.ts';
+import { applyMat, mul } from './math.ts';
 import { boneDef, labelFor } from './family.ts';
 import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
 import type { RGBAImage } from '../core/types.ts';
-import type { Attachment, DrawItem, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
+import type { Attachment, Mat, RigCharacter, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
 
 /** Attachment.id ごとの ImageBitmap（同じ id でも絵が差し替わっていれば作り直す）。 */
 export class BitmapCache {

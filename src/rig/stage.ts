@@ -3,13 +3,13 @@
 // 自動の動きは auto.ts の stepAuto で 1 コマずつ進める（bakeFrames は使わない）。renderAt は時刻 0 から 1/60 秒刻みで同じ種から進め直す。
 // スタジオ（view.studio && step 3 && 今の動きが自分の動き）: 再生を止め、姿勢 = その動きの今の時刻そのまま（自動の動きと接地は掛けない）。
 // 関節を引く・回す取っ手・ピン・K でキー・可動域の弧・オニオンはここ（docs/assetmaker/studio-contract.md §3）。
+import { deformOn } from './deform/plan.ts';
+import { stagePose } from './deform/timeline.ts';
 import './rig-stage.css';
 import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
-import { deformOn } from './deform/plan.ts';
-import { stagePose } from './deform/timeline.ts';
 import { boneDef, boneOrder, childrenOf, labelFor, slotDef, usedBones } from './family.ts';
 import { limitsFor } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
