@@ -7,6 +7,7 @@ import { bakeFrames } from '../auto.ts';
 import { itemsBounds } from '../raster.ts';
 import { opaqueHull, solve, solveBones } from '../skeleton.ts';
 import { sampleAnimation } from '../anim.ts';
+import { rigidFaceMotion } from '../face/warp.ts';
 import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, Vec2 } from '../types.ts';
 import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigKey } from '../web/amrig-player.js';
 import { EDGE, tagOf, wearLook } from './look.ts';
@@ -161,8 +162,9 @@ export function reach(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims:
 export function buildWebDoc(o: {
   job: RigExportJob; character: RigCharacter; template: RigTemplate; anims: readonly RigAnimation[]; look: Look; atlas: Atlas; pageNames: readonly string[];
 }): RigDoc {
-  const { job, template: t, anims, look, atlas } = o;
+  const { job, template: t, look, atlas } = o;
   const c = wearLook(o.character, look);
+  const anims = o.anims.map((a) => rigidFaceMotion(c, t, a)); // 顔の動きは、骨のキーに直して渡す
   const s = atlas.scale;
   const joint = (id: string): Vec2 => c.joints[id] ?? t.joints[id] ?? { x: 0, y: 0 };
   const rot = restRotation(c, t);

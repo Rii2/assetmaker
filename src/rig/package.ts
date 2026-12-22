@@ -1,6 +1,7 @@
 // .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
 // 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
 import { deformFromUnknown } from './deform/plan.ts';
+import { faceFromUnknown } from './face/params.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
@@ -229,6 +230,7 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
     skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
     ...(c.deform ? { deform: c.deform } : {}),
+    ...(c.face ? { face: c.face } : {}),
   };
   const fit = fitMotionsJson(motions);
   if (fit.dropped > 0) onDropped?.(fit.dropped);
@@ -398,6 +400,8 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);
   // なめらかな変形（無い・知らない版 = 硬いパーツのまま。p11-contract.md §1）
   const deform = deformFromUnknown(doc.deform, known);
+  // いつもの顔（無い = 描いたまま。face-contract.md §1）
+  const face = faceFromUnknown(doc.face);
   const character: RigCharacter = {
     version: 1,
     name: cleanName(str(doc.name, 'name')) || 'キャラクター',
@@ -410,6 +414,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     poseMatch: Math.min(1, Math.max(0, num(doc.poseMatch, 'poseMatch'))),
     nextId,
     ...(deform ? { deform } : {}),
+    ...(face ? { face } : {}),
   };
 
   let template: RigTemplate | null = null;

@@ -1,5 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-game.test.ts
 // ゲーム向けの書き出し（web・dragonbones・parts）の試験。契約は docs/assetmaker/game-contract.md。依存なしで走る。
+import { rigidFaceMotion } from '../src/rig/face/warp.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { packAtlas } from '../src/rig/export/atlas.ts';
@@ -66,7 +67,8 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
     const c: RigCharacter = { ...c0, joints: { ...c0.joints, armLowerL: { x: c0.joints.armLowerL.x + 9, y: c0.joints.armLowerL.y - 14 }, footR: { x: c0.joints.footR.x - 6, y: c0.joints.footR.y } } };
     const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t));
     const asset = new RigAsset(docOf(c, t, anims));
-    for (const a of anims) {
+    for (const own of anims) {
+      const a = rigidFaceMotion(c, t, own); // 顔の動きは、骨のキーに直した物が渡る（tests/rig-face.test.ts）
       const hero = asset.create({ play: a.id });
       const auto = createAuto(1);
       let time = 0;

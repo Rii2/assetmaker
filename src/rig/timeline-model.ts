@@ -100,7 +100,7 @@ export interface GroupDef { id: string; bones: readonly string[] }
 /** 体の 7 区分。目・眉・口は頭に入れる（どの区分にも入らない骨を作らない）。 */
 export const GROUPS: readonly GroupDef[] = [
   { id: 'body', bones: ['root', 'hip', 'chest'] },
-  { id: 'head', bones: ['neck', 'head', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'jaw', 'earL', 'earR'] },
+  { id: 'head', bones: ['neck', 'head', 'faceTurn', 'gaze', 'lidL', 'lidR', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'jaw', 'earL', 'earR'] },
   { id: 'armL', bones: ['armUpperL', 'armLowerL', 'handL'] },
   { id: 'armR', bones: ['armUpperR', 'armLowerR', 'handR'] },
   { id: 'legL', bones: ['legUpperL', 'legLowerL', 'footL'] },

@@ -1,6 +1,7 @@
 // DragonBones 5.5 の JSON（*_ske.json + *_tex.json + ページの PNG）。形式は docs/assetmaker/game-contract.md §3。
 // 自動の動き（呼吸・まばたき・揺れ）と接地は相手の形式に無いので、30 コマ／秒で焼いてから、直線でつないで変わらないキーを間引く。
 import { applySkin } from '../character.ts';
+import { rigidFace } from '../face/warp.ts';
 import { activeAttachment, boneOrder, unitOf, wornAlts } from '../family.ts';
 import { bakeFrames } from '../auto.ts';
 import { REST_BONE } from '../types.ts';
@@ -99,7 +100,7 @@ export function buildDragonBones(o: {
   const labels = motionLabels(anims);
   const bones = boneOrder();
   const animation = anims.map((a) => {
-    const poses = bakeFrames(c, t, a, DB_FPS, job.auto);
+    const poses = bakeFrames(c, t, a, DB_FPS, job.auto).map((p) => rigidFace(c, t, p)); // 顔の動きは、骨のずれと伸び縮みに直して渡す
     if (a.loop) poses.push(poses[0]);
     const last = poses.length - 1;
     const bone: Record<string, unknown>[] = [];

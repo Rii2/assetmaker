@@ -7,6 +7,7 @@ npm と Python の部品は、それぞれの `package.json`・`pyproject.toml` 
 
 - **Anime2.5DRig**（852wa） — https://github.com/852wa/Anime2.5DRig — MIT License
   `src/see-through/names.ts` のレイヤー名の別名（`hairf`・`eye_close`・`mouth_open` など）を、このアプリの PSD が読めるように合わせました。
+  `src/rig/face/warp.ts` の「頭のパーツ全部を 1 つのふくらみに乗せて回す」考え方も、`deformer.js` を参考にしました。
 
 ## 計算の考え方を借りて、書き直した物
 

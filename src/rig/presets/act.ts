@@ -102,6 +102,7 @@ function think(): RigAnimation {
     ]),
     loop('head', 'ty', d, (q) => 0.014 + 0.004 * sin(TAU * q)),
     ...posed(d, true, [[0, { earL: 0, earR: 0 }], [1.2, { earL: -10, earR: 3 }], [1.5, { earL: 4, earR: 0 }], [2.4, { earL: 0, earR: 12 }], [2.6, { earL: 0, earR: -3 }]]),
+    ...posed(d, true, [[0, { gaze: { tx: 0.45, ty: -0.7 } }], [1.1, { gaze: { tx: 0.55, ty: -0.75 } }], [1.4, { gaze: { tx: -0.4, ty: -0.7 } }, 'out'], [2.5, { gaze: { tx: -0.45, ty: -0.7 } }]]),
     ...wag(d, 6, 1, -4),
   ];
   return make('think', '考える', VIEWS, d, true, tracks, [...farArmFront(), zAt('armLowerL', [[0, 30]]), zAt('handL', [[0, 30]]), zAt('handR', [[0, Z_FRONT]])], ACT);
@@ -203,6 +204,11 @@ function lookAround(): RigAnimation {
       [1.7, p(R, face(1, 0.022)), 'out'], [2.5, p(R, face(1, 0.022))], [2.95, p({ head: { rot: 0, tx: 0 }, chest: 0 }, face(0, 1))],
     ]),
     ...posed(d, true, [[0, { earL: 0, earR: 0 }], [0.5, { earL: -14, earR: 8 }], [1.1, { earL: -12, earR: 6 }], [1.75, { earL: -8, earR: 14 }], [2.5, { earL: -6, earR: 12 }], [2.95, { earL: 0, earR: 0 }]]),
+    // 目が先に行って、顔の向きが付いて行く
+    ...posed(d, true, [
+      [0, { faceTurn: { tx: 0 }, gaze: { tx: 0 } }], [0.18, { faceTurn: { tx: -0.1 }, gaze: { tx: -0.8 } }, 'out'], [0.5, { faceTurn: { tx: -0.6 }, gaze: { tx: -0.5 } }, 'out'], [1.1, { faceTurn: { tx: -0.6 }, gaze: { tx: -0.5 } }],
+      [1.3, { faceTurn: { tx: -0.35 }, gaze: { tx: 0.7 } }, 'out'], [1.75, { faceTurn: { tx: 0.6 }, gaze: { tx: 0.5 } }, 'out'], [2.5, { faceTurn: { tx: 0.6 }, gaze: { tx: 0.5 } }], [2.95, { faceTurn: { tx: 0 }, gaze: { tx: 0 } }],
+    ]),
     ...wag(d, 6, 1, 6),
   ];
   return make('look-around', '見回す', VIEWS, d, true, tracks, [], ACT);

@@ -15,7 +15,7 @@ import { limitsFor, widenLimits } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
 import type { JointLimits } from './pose-types.ts';
-import { solve } from './skeleton.ts';
+import { solve, solveStill } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import type { StudioMarks } from './stage-draw.ts';
 import {
@@ -256,7 +256,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       }
       lastPose = { pose, t: clock.t, animId: v.animId, anim };
     }
-    solved = solve(c, t, pose);
+    solved = pose || frozen() ? solve(c, t, pose) : solveStill(c, t);
   }
 
   function doPaint(): void {
@@ -1069,7 +1069,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
             pose = stepAuto(auto, c, tpl, sample(cur), step, store.view.auto);
           }
         }
-        solved = solve(c, tpl, pose);
+        solved = pose || frozen() ? solve(c, tpl, pose) : solveStill(c, tpl);
         lastPose = { pose, t: clock.t, animId: store.view.animId, anim: a };
       } else solved = null;
       poseDirty = false;

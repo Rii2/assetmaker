@@ -7,7 +7,7 @@
 import { applyMat, dist, invert, normDeg } from './math.ts';
 import { boneDef, boneOrder, unitOf } from './family.ts';
 import { solveBones } from './skeleton.ts';
-import { HUMANOID_BONES, REST_BONE } from './types.ts';
+import { FACE_CONTROLS, HUMANOID_BONES, REST_BONE } from './types.ts';
 import type {
   ChangedBonesFn, ClampPoseFn, DragJointFn, GrabKind, GrabKindFn, JointLimits, JointWorldFn, MirrorPoseFn, PoseEditOptions, RotateBoneFn,
 } from './pose-types.ts';
@@ -103,7 +103,7 @@ export const clampPose: ClampPoseFn = (pose, limits) => {
 
 // ---- 左右の写し -------------------------------------------------------------------------------
 
-const BONE_IDS = new Set(HUMANOID_BONES.map((b) => b.id));
+const BONE_IDS = new Set([...HUMANOID_BONES, ...FACE_CONTROLS].map((b) => b.id));
 function swapSide(id: string): string {
   const m = /^(.*)([LR])$/.exec(id);
   if (!m) return id;

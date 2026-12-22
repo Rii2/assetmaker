@@ -114,6 +114,17 @@ export const HUMANOID_BONES: readonly BoneDef[] = [
   { id: 'cape', name: 'マント', parent: 'chest', sway: { k: 35, c: 3.5, inertia: 1.0, max: 18 } },
 ];
 
+/**
+ * 顔の動きの操作つまみ（docs/assetmaker/face-contract.md）。骨と同じ形のキー（bone と tx・ty）で動きに書けるが、絵は付かず、
+ * 骨の並び（HUMANOID_BONES・boneOrder）には入らない。顔の向き・視線は tx = 右へ、ty = 下へ（-1〜1）。まぶたは ty（0 = 描いたまま・1 = 閉じる・負 = 見開く）。
+ */
+export const FACE_CONTROLS: readonly BoneDef[] = [
+  { id: 'faceTurn', name: '顔の向き', parent: 'head' },
+  { id: 'gaze', name: '視線', parent: 'head' },
+  { id: 'lidL', name: 'まぶた（左）', parent: 'head' },
+  { id: 'lidR', name: 'まぶた（右）', parent: 'head' },
+];
+
 /** 人型のスロット（奥 → 手前の順。z は並びの番号 × 10）。 */
 const S = (id: string, name: string, bone: string, group: SlotGroup, extra: Partial<SlotDef> = {}): Omit<SlotDef, 'z'> => ({ id, name, bone, group, ...extra });
 const HUMANOID_SLOT_ORDER: readonly Omit<SlotDef, 'z'>[] = [
@@ -257,6 +268,25 @@ export interface RigCharacter {
   readonly nextId: number;
   /** なめらかな変形（Phase 11・docs/assetmaker/p11-contract.md）。無い・enabled でないキャラクターは、従来どおり硬いパーツで動く。 */
   readonly deform?: RigDeform;
+  /** いつもの顔（向き・視線・まぶた・まゆ）。どの動きにも足される。無ければ描いたまま。docs/assetmaker/face-contract.md。 */
+  readonly face?: RigFace;
+}
+
+/** 顔の表情。書いていない項目は 0（描いたまま）。どれも -1〜1。 */
+export interface RigFace {
+  /** 顔の向き（+ = 画面の右・+ = 下）。 */
+  readonly turnX?: number;
+  readonly turnY?: number;
+  readonly gazeX?: number;
+  readonly gazeY?: number;
+  /** まぶた（1 = 閉じる・負 = 見開く）。 */
+  readonly lidL?: number;
+  readonly lidR?: number;
+  /** まゆの高さ（+ = 上）。 */
+  readonly browL?: number;
+  readonly browR?: number;
+  /** まゆの傾き（+ = 怒り・- = 困り）。 */
+  readonly browTilt?: number;
 }
 
 // ---- なめらかな変形（docs/assetmaker/p11-contract.md。実装は src/rig/deform/）-----------------
@@ -346,8 +376,8 @@ export interface BoneTrack { bone: string; prop: BoneProp; keys: Key[] }
 export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[]; z?: { t: number; z: number }[] }
 
 /** 画面での分け方（中身には効かない）。 */
-export type MotionGroup = 'basic' | 'act' | 'emotion' | 'battle' | 'animal';
-export const MOTION_GROUP_TITLE: Record<MotionGroup, string> = { basic: '基本', act: '演技・会話', emotion: '感情', battle: 'バトル', animal: '動物' };
+export type MotionGroup = 'basic' | 'act' | 'emotion' | 'face' | 'battle' | 'animal';
+export const MOTION_GROUP_TITLE: Record<MotionGroup, string> = { basic: '基本', act: '演技・会話', emotion: '感情', face: '顔', battle: 'バトル', animal: '動物' };
 
 export interface RigAnimation {
   version: 1;

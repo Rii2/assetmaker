@@ -10,6 +10,7 @@ import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
 import { closeMenu, showMenu } from './ui-a-kit.ts';
 import { mountDeform } from './ui-deform.ts';
+import { mountFace } from './face/ui-face.ts';
 import { mountRecolor } from './ui-recolor.ts';
 import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
@@ -536,6 +537,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const ownField = h('div', 'field rm-own-field');
   ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote, voice.el);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
+  const face = mountFace(ctx);
   const deform = mountDeform(ctx);
   const skinField = h('div', 'field');
   const recolor = mountRecolor(ctx);
@@ -544,7 +546,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   varField.append(varHead.head, varList);
   const psdRow = h('div', 'rm-psd');
   psdRow.append(psdBtn, help(PSD_HELP, 'バリエーションを足す'));
-  body.append(motionHead.el, ownField, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
+  body.append(motionHead.el, ownField, face.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
   wrap.append(empty, body);
 
   const animName = (): string | null => findAnim(store.view.animId)?.name ?? null;
@@ -561,6 +563,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     else for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
     renderAnims();
     renderAuto();
+    face.render();
     deform.render();
     ctx.setStatus(stepStatus(store.view.studio, animName(), c.skins.length));
   };
@@ -577,6 +580,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       document.removeEventListener('pointerdown', onDown, true);
       details?.removeEventListener('toggle', onToggle);
       if (openAnchor) closeMenu();
+      face.dispose();
       deform.dispose();
       recolor.dispose();
       voice.dispose();
