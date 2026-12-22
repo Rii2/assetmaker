@@ -27,7 +27,7 @@ from typing import Callable
 from PIL import Image
 
 from .config import ROOT, Config
-from .errors import ApiError, bad_params, engine_missing, not_found
+from .errors import ApiError, bad_params, engine_missing, is_timeout, not_found
 
 COMFY_ENGINE = "comfyui"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -40,6 +40,7 @@ MAX_WORKFLOW_BYTES = 512 * 1024
 MAX_OUTPUTS = 120
 TEXT_MAX = 2000
 POLL = 1.0
+POLL_MISSES = 3                    # 進み具合の問い合わせが続けてこの回数駄目ならあきらめる
 META_KEY = "_assetmaker"
 
 # http(method, url, body, headers) -> (status, bytes)。試験で差し替える。
@@ -226,6 +227,8 @@ class ComfyClient:
         try:
             status, data = self.http(method, url, body, headers or {})
         except (OSError, urllib.error.URLError, TimeoutError) as e:
+            if is_timeout(e):
+                raise ApiError(504, "timeout_job", "ComfyUI から応答がありません（時間切れ）") from e
             raise engine_missing(f"ComfyUI が起動していません（{self._base()}）") from e
         if status not in ok:
             raise ApiError(502, "engine_failed", f"ComfyUI が {status} を返しました")
@@ -278,12 +281,22 @@ class ComfyClient:
 
     def wait(self, pid: str, cancelled: Callable[[], bool], progress: Callable[[float], None]) -> dict | None:
         deadline = self.clock() + self.cfg.job_timeout
-        n = 0
+        n = misses = 0
         while True:
             if cancelled():
                 self.cancel(pid)
                 return None
-            _, data = self._call("GET", f"/history/{urllib.parse.quote(pid)}")
+            try:
+                _, data = self._call("GET", f"/history/{urllib.parse.quote(pid)}")
+            except ApiError as e:
+                # 重い計算の間は返事が遅れることがある。続けて駄目なときだけあきらめ、流した物も止める
+                misses += 1
+                if e.code == "engine_failed" or misses >= POLL_MISSES or self.clock() > deadline:
+                    self.cancel(pid)
+                    raise
+                self.sleep(POLL)
+                continue
+            misses = 0
             h = self._json(data, "記録")
             item = h.get(pid) if isinstance(h, dict) else None
             if isinstance(item, dict):

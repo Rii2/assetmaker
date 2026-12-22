@@ -45,7 +45,7 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `GET /api/jobs/{id}/result` | 結果の PNG（`segment/session`・`models/install` の job は JSON）。done のときだけ。他は 409 |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |
 
-エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found` `model_missing`（503）`session_expired`（404）
+エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found` `model_missing`（503）`session_expired`（404）`timeout`（504・声のエンジンの時間切れ）
 （ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。`host`（bind 先）は 127.0.0.1 / ::1 / localhost 以外だと起動しない。`POST` は `Content-Length` 必須（無ければ 411 `bad_params`）。`params` は 4KB まで。
 
 ## AI の切り抜き（`/api/matte`）

@@ -46,5 +46,5 @@ job_timeout = 600             # 秒
 result_ttl = 600              # 秒
 result_keep = 8               # 残す結果の数
 
-# 一時ファイル（空なら ai-server/.run/jobs）
+# 一時ファイル（空なら ai-server/.run/jobs。相対なら ai-server から）
 work_dir = ""

@@ -30,7 +30,7 @@ Rii2 の依頼（12-21「他も進められるもの全て進めて」）で、�
 - 声のエンジン: 提案では Style-Bert-VITS2（AGPL-3.0）だったが、Rii2 の PC で既に動いている AivisSpeech Engine（VOICEVOX 互換の API）に替えた。VOICEVOX（:50021）でも同じに動く。ai-server は中継するだけで、声のモデルは持たない。
 - ai-server: `voice.py`・`GET /api/voice/speakers`・`POST /api/voice`（JSON `{text 1〜200 文字, speaker, speed 0.5〜2.0}` → `{duration, mouth: [{t, tag}], wav: base64}`）。設定 `voice_url`（既定 `http://127.0.0.1:10101`）。エンジンへの接続は転送（3xx）をたどらない（`comfy.py` も同じ。ループバックの外へ出さないため）。
 - 口の時刻: `audio_query` の長さから出す（`pauseLength` で句読点の間を上書きしている時は、その長さで数える）。母音（a i u e o）の間は `open`、子音・ん・っ・無声の母音・間・前後の無音は `closed`。0.05 秒より短い閉じは開いたまま・0.03 秒より短い開きは閉じにする。計算の長さと WAV の長さがずれたら全体を同じ比で合わせる。
-  - **AivisSpeech 1.3.1 は `consonant_length`・`vowel_length` を全部 0 で返す**（この PC で確かめた）。モーラの長さの合計が 0.05 秒未満の時は、合成した WAV の音量から口を出す: 1/60 秒ごとの RMS を取り、開きの基準は WAV の中から決める（最大音量の 8% と、いちばん静かな 1 割の平均の 3 倍の大きい方。ただし最大の 25% まで）。基準を超えた窓が開き・それ以下が閉じ。そのあと、上の「0.05 秒より短い閉じは開いたまま・0.03 秒より短い開きは閉じ」の決まりで整える。VOICEVOX のように長さがある時は今どおり長さから出す。20 秒を超える声は断る（動きの長さの上限）。
+  - **AivisSpeech 1.3.1 は `consonant_length`・`vowel_length` を全部 0 で返す**（この PC で確かめた）。モーラの長さの合計が 0.05 秒未満の時は、合成した WAV の音量から口を出す: 1/60 秒ごとの RMS を取り、開きの基準は WAV の中から決める（最大音量の 8% と、いちばん静かな 1 割の平均の 3 倍の大きい方。ただし最大の 25% まで）。基準を超えた窓が開き・それ以下が閉じ。そのあと、上の「0.05 秒より短い閉じは開いたまま・0.03 秒より短い開きは閉じ」の決まりで整える。VOICEVOX のように長さがある時は今どおり長さから出す。20 秒を超える声は断る（動きの長さの上限）。短い閉じを開きに変えたら、つながった開きを 1 つにまとめてから短い開きを見る。エンジンの時間切れ（声を作る所は 55 秒）は「起動していません」と別の文（`504 timeout`）にする。
 - ③ 自分の動き →「＋ セリフから口パクを作る…」: セリフ・声・速さを選ぶ → 声の長さの「自分の動き」（名前「セリフ: …」・繰り返さない）を足して選ぶ。中身は「口」スロットのバリエーションの印（`slotTracks: [{slot: 'mouth', tags}]`）だけ。骨の動きは付けない（ほかの動きと重ねるのはこれから）。
 - 口のバリエーションの名前に「開き」「あ」「open」と「閉じ」「closed」を入れておく。閉じが無ければ、いつもの口（印の無いバリエーション）が閉じの代わりになる。開きが無ければ知らせる（動きは作れる）。
 - 声は「声を WAV で保存」で別に保存できる。MP4・WebM にはまだ音を入れない（入れ物に音の道を足すのは次の段）。
@@ -39,7 +39,7 @@ Rii2 の依頼（12-21「他も進められるもの全て進めて」）で、�
 
 - ai-server: `comfy.py`・`GET /api/comfy/workflows`・`POST /api/comfy/run`（multipart `image`・`image2`・`params {workflow, prompt, negative, seed}` → job。結果は出てきた絵を全部格子に並べた PNG と `X-Assetmaker-Info {frames, w, h, cols, workflow, resized}`）。設定 `comfy_url`（既定 `http://127.0.0.1:8188`）・`comfy_workflows`（既定 `ai-server/comfy-workflows`）。
 - 流すのは利用者が `comfy-workflows/<id>.json` に置いた物だけ（ComfyUI の「API 形式で保存」）。文字列の値がちょうど `{{image}}`・`{{image2}}`・`{{prompt}}`・`{{negative}}`・`{{seed}}` の所を差し替える。説明は `_assetmaker: {name, note, includes_ends}`（ComfyUI へは送らない）。画面用の形の JSON は断る。置き方は `ai-server/comfy-workflows/README.md`。
-- 流れ: `/upload/image` → `/prompt` → `/history/{id}` を 1 秒ごとに待つ（`job_timeout` まで）→ `/view` で `type: output` の画像を全部受け取る（120 枚まで）。中止は `/queue` の delete と `/interrupt`（古い ComfyUI は prompt_id を見ずに今の物を止める）。
+- 流れ: `/upload/image` → `/prompt` → `/history/{id}` を 1 秒ごとに待つ（`job_timeout` まで。問い合わせが続けて 3 回駄目ならあきらめ、流した物も止める）→ `/view` で `type: output` の画像を全部受け取る（120 枚まで）。中止は `/queue` の delete と `/interrupt`（古い ComfyUI は prompt_id を見ずに今の物を止める）。
 - GPU の空き（VRAM）は見ない。ComfyUI が自分で GPU を持つため。ただし **Oracle の lane（`/api/gpu` の busy）が使用中なら、投入の時に `409 gpu_busy`（「Oracle が GPU を使っているので ComfyUI に流しません」）で断る**（Oracle と ComfyUI が同じ GPU を取り合わないため）。Oracle に届かない・読めない時は今どおり流す。順番は ai-server のほかの job と同じ列。
 - ① 手描きのコマ: 絵 2 枚（`{{image}}` と `{{image2}}`）のワークフローを置くと「作り方」に「ComfyUI: 名前」が出る。キー 2 枚ずつ流してつなぐ（`includes_ends` が true なら重なるキーを 1 枚に、false ならキーを挟む）。出力の大きさがキーと違ってもよい（そのまま使う）。つないだコマが 120 枚を超える時は、1 組目のコマの数で分かるので、残りの組を流す前に止める。
 - 絵 1 枚のワークフロー（ControlNet の塗り・IC-Light）は API までで、画面の入口はまだ無い。
