@@ -107,6 +107,15 @@ export function defaultMask(p: VariantPlan, grow = 1): Uint8Array {
       if (u ** 4 + v ** 4 <= 1) out[y * n + x] = 255;
     }
   }
+  // まゆは別のパーツなので塗らない（描き直されると、まゆが二重になる）。目に重なっている所は、目を優先する
+  const alphaAt = (a: Attachment, x: number, y: number): number => { const i = Math.floor(x) - a.x; const j = Math.floor(y) - a.y; return i < 0 || j < 0 || i >= a.image.width || j >= a.image.height ? 0 : a.image.data[(j * a.image.width + i) * 4 + 3]; };
+  const brows = p.kind.part === 'eyes' ? p.face.filter((it) => it.slot === 'browL' || it.slot === 'browR') : [];
+  if (brows.length) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (!out[y * n + x]) continue;
+    const cx = (x + 0.5) / k + p.region.x; const cy = (y + 0.5) / k + p.region.y;
+    if (p.old.some((o) => alphaAt(o.a, cx, cy) > 0)) continue;
+    if (brows.some((b) => [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].some(([dx, dy]) => alphaAt(b.attachment, cx + dx, cy + dy) > 0))) out[y * n + x] = 0;
+  }
   return out;
 }
 /** 丸い筆で塗る（add = false は消す）。書き換える。 */

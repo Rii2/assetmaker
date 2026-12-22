@@ -73,7 +73,7 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
   const tools = h('div', 'rv-tools'); tools.append(tool.el, reset);
   const canvasNote = h('p', 'ra-note', '色の付いた所だけが変わります。まつ毛や口が入りきらないときは、塗り足してください');
 
-  const model = h('select', 'ra-input'); model.id = nextId('rv-m');
+  const model = h('select', 'ra-sel'); model.id = nextId('rv-m');
   model.addEventListener('change', () => { writeLs(LS_MODEL, model.value); paint(); });
   const modelRow = h('label', 'rv-row', '絵のモデル'); modelRow.append(model);
   const licence = h('p', 'ra-note', '仕事の絵に使うときは、そのモデルが商用で使えるかを配布元で確かめてください');

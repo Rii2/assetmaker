@@ -55,6 +55,13 @@ function fakeAi(p: VariantPlan, mask: Uint8Array, noise = true): RGBAImage {
     if (a.image.data[(y * a.image.width + x) * 4 + 3] > 128 && !m[Math.floor((y + a.y - p.region.y + 0.5) * k) * MASK_SIZE + Math.floor((x + a.x - p.region.x + 0.5) * k)]) miss++;
   }
   check('はじめの塗りは、今の目を全部覆う', miss === 0, `${miss}`);
+  let brow = 0;
+  for (const it of p.face.filter((i) => /^brow/.test(i.slot))) { const a = it.attachment; for (let y = 0; y < a.image.height; y++) for (let x = 0; x < a.image.width; x++) {
+    const cx = x + a.x; const cy = y + a.y; if (a.image.data[(y * a.image.width + x) * 4 + 3] < 128) continue;
+    if (p.old.some((o) => cx >= o.a.x && cy >= o.a.y && cx < o.a.x + o.a.image.width && cy < o.a.y + o.a.image.height && o.a.image.data[((cy - o.a.y) * o.a.image.width + cx - o.a.x) * 4 + 3] > 0)) continue;
+    if (m[Math.floor((cy - p.region.y + 0.5) * k) * MASK_SIZE + Math.floor((cx - p.region.x + 0.5) * k)]) brow++;
+  } }
+  check('まゆは塗らない（二重にしない）', brow === 0, String(brow));
   check('塗りは顔の半分より小さい', m.reduce((s, v) => s + (v ? 1 : 0), 0) < m.length * 0.5);
   const mi = maskImage(m, 768); check('AI に渡す印は 768 四方の白黒', mi.width === 768 && mi.data[0] === 0 && mi.data[3] === 255);
   const e = new Uint8Array(MASK_SIZE ** 2); check('塗っていない', maskEmpty(e));
