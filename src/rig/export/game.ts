@@ -88,7 +88,7 @@ function webReadme(json: string, motions: { id: string; name: string }[], skins:
     '  const hero = asset.create();            // 何体でも作れます（絵は共有）',
     `  hero.play(${JSON.stringify(motions[0]?.id ?? 'idle')});`,
     '  hero.update(dt);                        // 毎フレーム。dt は秒',
-    '  hero.draw(ctx, x, y, { scale: 0.5, flipX: false });   // x・y は足もと', '',
+    '  hero.draw(ctx, x, y, { scale: 0.5, flipX: false });   // x・y は足もと。alpha: 0.5 で全体を薄く', '',
     "  hero.play('attack', { then: 'idle' })   1 回きりの動きのあとに戻る",
     "  hero.play('wave', { layer: 1 })         今の動きに重ねる（hero.stop(1) で外す）",
     "  hero.setSkin('名前') / hero.setSlot('hairFront', '絵の名前')   着せ替え",

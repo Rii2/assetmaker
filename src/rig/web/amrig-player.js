@@ -579,10 +579,25 @@ class RigCharacter {
    * matrix = at の座標を動かす行列 [a, b, c, d, e, f]。足もとは asset.doc.origin。
    */
   items() { this._fresh(); return this._list; }
-  /** Canvas 2D に描く。x・y は足もとの位置。 */
+  /** Canvas 2D に描く。x・y は足もとの位置。options.alpha = 全体の透け（パーツの重なりは透けない）。 */
   draw(ctx, x, y, options) {
     this._fresh();
-    const o = options || {}, s = o.scale === undefined ? 1 : o.scale, org = this.asset.doc.origin;
+    const o = options || {};
+    if (o.alpha !== undefined && o.alpha < 1) {
+      if (o.alpha <= 0) return;
+      const sheet = scratch(ctx);
+      if (sheet) {
+        // 1 枚の絵にまとめてから薄くする（パーツごとに薄くすると、下のパーツが透けて見える）
+        this.draw(sheet, x, y, Object.assign({}, o, { alpha: 1 }));
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha *= o.alpha;
+        ctx.drawImage(sheet.canvas, 0, 0);
+        ctx.restore();
+        return;
+      }
+    }
+    const s = o.scale === undefined ? 1 : o.scale, org = this.asset.doc.origin;
     const alpha = ctx.globalAlpha, whole = o.alpha === undefined ? 1 : o.alpha;
     ctx.save();
     ctx.translate(x, y);
@@ -611,6 +626,24 @@ class RigCharacter {
       y: (m[1] * b.x + m[3] * b.y + m[5] - org.y) * s,
     };
   }
+}
+
+// ---- 全体を薄くするときの下書き ----
+let spare = null;
+/** ctx と同じ大きさ・同じ変形の、空の Canvas（使い回す）。作れない環境では null（パーツごとに薄くする）。 */
+function scratch(ctx) {
+  const c = ctx.canvas;
+  if (!c || !ctx.getTransform || !ctx.setTransform || !(c.width > 0 && c.height > 0)) return null;
+  if (!spare) {
+    const made = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : typeof document === 'object' ? document.createElement('canvas') : null;
+    spare = made && made.getContext('2d');
+    if (!spare) return null;
+  }
+  spare.canvas.width = c.width; // 大きさを入れ直すと、空になり変形も元に戻る
+  spare.canvas.height = c.height;
+  spare.setTransform(ctx.getTransform());
+  spare.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+  return spare;
 }
 
 // ---- 読み込み（ブラウザ）-------------------------------------------------------------------------
