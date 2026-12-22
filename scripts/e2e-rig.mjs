@@ -393,6 +393,12 @@ async function main() {
     check('1 手として積まれる（「絵を足す」）', (await ev(`${D}.store.undoLabel`)) === '絵を足す');
     await ev(`${D}.store.undo(); true`);
     check('元に戻すと元の数・元の選び', (await chr(`c.slots[${JSON.stringify(slot)}].variants.length`)) === before.n && (await chr(`c.slots[${JSON.stringify(slot)}].active`)) === before.act);
+    // 続けて 2 枚落とす: 1 枚目を読んでいる間の 2 枚目が、1 枚目を消さない
+    await ev(`Promise.all([1, 2].map((i) => ${D}.actions.addImageVariant(${JSON.stringify(slot)}, new File([window.__f], '続けて' + i + '.png')))).then(() => true)`);
+    await sleep(300);
+    const two = await chr(`c.slots[${JSON.stringify(slot)}].variants.map((v) => v.name)`);
+    check('PNG を続けて 2 枚足すと、両方残る', two.length === before.n + 2 && two.includes('続けて1') && two.includes('続けて2'), JSON.stringify(two));
+    await ev(`${D}.store.undo(); ${D}.store.undo(); true`);
     await mkPng(before.w, before.h, [[100, 120, 20, 16]], 'same.png');
     await ev(`${D}.actions.addImageVariant(${JSON.stringify(slot)}, window.__f).then(() => true)`);
     await sleep(300);

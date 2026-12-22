@@ -5,7 +5,7 @@ import type { RGBAImage } from '../core/types.ts';
 import type { Shell } from '../shell/workspaces.ts';
 import './rig.css';
 import { buildMannequin } from './mannequin.ts';
-import { addVariant, renameCharacter, setActive } from './character.ts';
+import { renameCharacter } from './character.ts';
 import { createRigStore } from './store.ts';
 import { BUILTIN_TEMPLATES } from './templates.ts';
 import { animationsFor } from './presets/index.ts';
@@ -17,9 +17,10 @@ import { mountBones } from './ui-bones.ts';
 import { mountMotion } from './ui-motion.ts';
 import { mountExport } from './ui-export.ts';
 import {
-  CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, UNSUPPORTED_FILE_TEXT, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind,
-  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
+  CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, UNSUPPORTED_FILE_TEXT, addPngVariant, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind,
+  historyKey, idleIdFor, psdOptions, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
 } from './panel-model.ts';
+import type { ErrorContext } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
 import type { BuildOptions, RigAnimation, RigCharacter, RigErrorCode, RigReply, RigSource } from './types.ts';
 import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigProgressFn, RigRequestBody, RigRequestFn, RigSection, RigSectionCtx, RigSectionMount } from './ui-types.ts';
@@ -257,12 +258,12 @@ export function createRigPanel(host: RigHost): RigPanel {
     secs[step].status.textContent = text;
     secs[step].status.title = text;
   }
-  function showErrorAt(step: Step, err: unknown, context?: 'psd' | 'amchar' | 'png' | 'save'): void {
+  function showErrorAt(step: Step, err: unknown, context?: ErrorContext): void {
     const s = secs[step];
     if (err === null || err === undefined) { s.err.hidden = true; s.err.textContent = ''; return; }
     const code = errorCodeOf(err);
     if (code === 'cancelled') { s.err.hidden = true; host.toast('中止しました'); return; }
-    const msg = errorText(code, context);
+    const msg = errorText(code, context, err instanceof RigError ? err.message : undefined);
     s.err.textContent = msg;
     s.err.hidden = false;
     if (!s.details.open) host.toast(msg, 'error');
@@ -313,15 +314,18 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!store.character || !isDirty()) return true;
     return confirm(REPLACE_MESSAGE, '入れ替える', 'やめる');
   }
+  let loads = 0;   // キャラクターを入れ替えた・閉じた回数（待っている間に別のキャラクターになったかを見る）
+  let pngJobs = 0; // 読んでいる途中の「PNG を足す」の数
   function loadCharacter(c: RigCharacter, newNotes: string[]): void {
     notes = newNotes;
+    loads++;
     for (const n of STEPS) showErrorAt(n, null);
     store.load(c);
     cleanRef = store.character;
     store.setView({ animId: idleIdFor(c.view), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
   }
   /** 依頼 1 つを、進みの帯と中止つきで走らせる。失敗は段の 1 行にして null を返す。 */
-  async function runJob<T>(step: Step, text: string, start: (onProgress: RigProgressFn) => RigCall<T>, context?: 'psd' | 'amchar' | 'png' | 'save'): Promise<T | null> {
+  async function runJob<T>(step: Step, text: string, start: (onProgress: RigProgressFn) => RigCall<T>, context?: ErrorContext): Promise<T | null> {
     let call: RigCall<T> | null = null;
     let finished = false;
     const cancel = (): void => call?.cancel();
@@ -400,23 +404,23 @@ export function createRigPanel(host: RigHost): RigPanel {
       try {
         const c = store.character;
         if (!c) { host.toast('先に絵を入れます'); return; }
+        if (anyBusy() && pngJobs === 0) { host.toast('処理中です'); return; } // PNG を続けて落とすのはよい
         if (c.slots[slotId] && c.slots[slotId].variants.length >= RIG_MAX_VARIANTS) { host.toast(`1 つのスロットに足せるのは ${RIG_MAX_VARIANTS} 枚までです`, 'error'); return; }
         if (tooLargeFile('png', file.size)) { showErrorAt(step, new RigError('too_large', 'ファイルが大きすぎます')); return; }
         // 復号は worker で（4096 角で main thread が約 1.1 秒塞がっていた）。進みの帯と中止は runJob が出す。
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const decoded = await runJob(step, 'PNG を読んでいます', () => request<'image'>({ type: 'decode-png', bytes }), 'png');
+        const at = loads;
+        pngJobs++;
+        let decoded: Extract<RigReply, { type: 'image' }> | null;
+        try { decoded = await runJob(step, 'PNG を読んでいます', () => request<'image'>({ type: 'decode-png', bytes }), 'png'); } finally { pngJobs--; }
         if (!decoded) return;
         const img: RGBAImage = decoded.image;
         if (tooLargeImage(img)) { showErrorAt(step, new RigError('too_large', '長辺が 4096 を超えています'), 'png'); return; }
-        const cur = c.slots[slotId];
-        const att = cur && cur.active >= 0 ? cur.variants[cur.active] : cur?.variants[0];
-        const target = att ? { x: att.x + att.image.width / 2, y: att.y + att.image.height / 2 } : null;
-        const placed = placeVariant(c, img, target);
-        if (!placed) { showErrorAt(step, new RigError('empty', '透明'), 'png'); return; }
-        const added = addVariant(c, slotId, baseName(file.name), placed.image, placed.x, placed.y);
-        if (added === c) { host.toast('絵を足せませんでした', 'error'); return; }
-        const last = added.slots[slotId].variants.length - 1;
-        store.commit(setActive(added, slotId, last), '絵を足す');
+        const now = store.character; // 待っている間の編集（続けて足した PNG など）を消さないよう、今の物に足す
+        if (!now || at !== loads) { host.toast('途中でキャラクターが替わったので、反映しませんでした', 'error'); return; }
+        const r = addPngVariant(now, slotId, baseName(file.name), img);
+        if ('fail' in r) { if (r.fail === 'empty') showErrorAt(step, new RigError('empty', '透明'), 'png'); else host.toast('絵を足せませんでした', 'error'); return; }
+        store.commit(r.character, '絵を足す');
         showErrorAt(step, null);
       } catch (e) { showErrorAt(step, e); }
     },
@@ -445,6 +449,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     notes = [];
     for (const n of STEPS) showErrorAt(n, null);
     store.load(null);
+    loads++;
     cleanRef = null;
     store.setView({ step: 1, animId: null, selectedSlot: null, selectedBone: null });
   }
@@ -574,7 +579,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       png,
       setBusy: (job) => setBusy(n, job),
       setStatus: (text) => setStatus(n, text),
-      showError: (err) => showErrorAt(n, err),
+      showError: (err, context) => showErrorAt(n, err, context),
       confirm,
       prefs: ctxPrefs,
       setPrefs: ctxSetPrefs,
