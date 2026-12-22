@@ -2,6 +2,8 @@
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
 import { deformItems, deformOn } from './deform/items.ts';
 import { meshBounds } from './deform/mesh.ts';
+import { faceItems } from './face/warp.ts';
+import { faceAt } from './face/params.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
@@ -64,16 +66,22 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
   return bones;
 }
 
+/** この値から先は「閉じた目」。 */
+const LID_SHUT = 0.85;
+
 export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): SolvedPose {
   const bones = solveBones(c, t, pose, opt);
   const items: DrawItem[] = [];
+  const face = pose ? faceAt(c, pose) : null;
   for (const def of slotsBackToFront(c, t)) {
     const content = c.slots[def.id];
     if (!content) continue;
     const sp = pose?.slots[def.id];
     const alpha = sp?.alpha ?? 1;
     if (alpha <= 0) continue;
-    const att = activeAttachment(content, sp?.tag ?? null, sp?.tag ? wornAlts(c.skins, def.id, content) : undefined);
+    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す
+    const tag = sp?.tag ?? (face && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT)) ? 'closed' : null);
+    const att = activeAttachment(content, tag, tag ? wornAlts(c.skins, def.id, content) : undefined);
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
@@ -86,6 +94,8 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
   }
   // なめらかな変形（deform のあるキャラクターだけ。無ければ items はそのまま）
   if (pose && deformOn(c)) deformItems(c, t, pose, localMotions(c, t, pose, opt), bones, items);
+  // 顔の向き・視線・まぶた・まゆ（描いたままの顔なら何もしない）
+  if (pose) faceItems(c, t, pose, bones, items);
   return { bones, items };
 }
 

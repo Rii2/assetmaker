@@ -1,7 +1,7 @@
 // 骨格の型（family）の引き出しと、スロット・バリエーションまわりの小さな道具。
 import { angleOf, dist } from './math.ts';
 import {
-  ANIMAL_SLOT_IDS, HUMANOID, HUMANOID_BONES, HUMANOID_SLOTS, VARIANT_TAG_WORDS,
+  ANIMAL_SLOT_IDS, FACE_CONTROLS, HUMANOID, HUMANOID_BONES, HUMANOID_SLOTS, VARIANT_TAG_WORDS,
 } from './types.ts';
 import type {
   Attachment, BoneDef, RigAnimation, RigCharacter, RigFamily, RigFamilyDef, RigTemplate, RigView, Skin, SlotContent, SlotDef, Vec2, VariantTag,
@@ -57,8 +57,11 @@ export function motionFits(a: Pick<RigAnimation, 'family' | 'views' | 'builtin'>
 }
 
 export function boneDef(id: string): BoneDef | null {
-  return HUMANOID_BONES.find((b) => b.id === id) ?? null;
+  return HUMANOID_BONES.find((b) => b.id === id) ?? FACE_CONTROLS.find((b) => b.id === id) ?? null;
 }
+
+/** 顔の動きの操作つまみか（絵の付かない「骨」。キーだけを持つ）。 */
+export const isFaceControl = (id: string): boolean => FACE_CONTROLS.some((b) => b.id === id);
 
 /** 親が先。 */
 export function boneOrder(): readonly BoneDef[] { return HUMANOID_BONES; }
@@ -114,7 +117,7 @@ export function slotLabel(t: RigTemplate, def: SlotDef): string {
 
 /** 骨の画面名（骨格の型と向きに合わせる）。知らない骨は id のまま。 */
 export function boneLabel(t: Pick<RigTemplate, 'family' | 'view'>, boneId: string): string {
-  const def = familyOf(t.family).bones.find((b) => b.id === boneId);
+  const def = familyOf(t.family).bones.find((b) => b.id === boneId) ?? FACE_CONTROLS.find((b) => b.id === boneId);
   return def ? labelFor(t.view, def.name) : boneId;
 }
 
