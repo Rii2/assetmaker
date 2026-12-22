@@ -7,6 +7,7 @@ import { createBrush } from '../cutout/brush.ts';
 import { makeHelp } from '../help.ts';
 import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
 import type { RigSource, RigSourceLayer } from '../rig/types.ts';
+import { attachFor } from '../see-through/names.ts';
 import type { StageApi } from '../shell/stage.ts';
 import { zipStore } from '../util/zip.ts';
 import type { Viewer, ViewerTool } from '../viewer.ts';
@@ -551,25 +552,30 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     } catch (e) { fail(e); }
   }
 
-  /** 10 アニメへ渡す元。パーツごとに「書き出しと同じ切り方」（余白を切り詰める・重なりは手前が勝つ）で切る。 */
+  /**
+   * 10 アニメへ渡す元。パーツごとに「書き出しと同じ切り方」（余白を切り詰める・重なりは手前が勝つ）で切る。
+   * AI で全部分けた物（full）があれば、隠れていた所の絵も入れて、分けた重なりの順のまま渡す（autosplit-contract.md §4）。
+   */
   async function getRigSource(): Promise<RigSource | null> {
     if (!cur || !snap) return null;
     const infos = snap.parts.filter((p) => !isEmptyPart(p));
     if (infos.length === 0) return null;
     const my = epoch;
+    const full = infos.some((p) => p.full);
     try {
       const layers: RigSourceLayer[] = [];
       for (const p of infos) {
-        const rep = await track(call({ type: 'cut', partId: p.id, trim: true, exclusive: true }));
+        const rep = await track(call({ type: 'cut', partId: p.id, trim: true, exclusive: !full }));
         if (my !== epoch || !cur) return null;
         if (rep.type !== 'cut' || rep.image.width <= 0 || rep.image.height <= 0) continue;
+        const attach = full ? attachFor(p.name) : null;
         layers.push({
-          name: p.name, path: [], x: rep.x, y: rep.y, hidden: !p.visible, kind: p.kind,
+          name: p.name, path: [], x: rep.x, y: rep.y, hidden: !p.visible, kind: p.kind, ...(attach ? { attach } : {}),
           image: { data: new Uint8ClampedArray(rep.image.data), width: rep.image.width, height: rep.image.height },
         });
       }
       if (layers.length === 0) return null;
-      return { name: stem(cur.name), width: cur.width, height: cur.height, layers, scale: 1, skipped: 0 };
+      return { name: stem(cur.name), width: cur.width, height: cur.height, layers, scale: 1, skipped: 0, ...(full ? { keepOrder: true } : {}) };
     } catch (e) { fail(e); return null; }
   }
 

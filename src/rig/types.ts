@@ -303,6 +303,8 @@ export interface RigSourceLayer {
   hidden: boolean;
   /** 08 から来たときの種類。 */
   kind?: PartKind;
+  /** 標準のスロットが無い物（眼鏡・羽など）を、自由なパーツとして付ける骨（AI の自動パーツ分け。autosplit-contract.md）。 */
+  attach?: { bone: string; group: SlotGroup };
 }
 /** layers は上（手前）から順。 */
 export interface RigSource {
@@ -314,6 +316,8 @@ export interface RigSource {
   scale: number;
   /** 読み飛ばした物（空のレイヤー・ガイド・調整レイヤーなど）の数。 */
   skipped: number;
+  /** レイヤーの重なりの順を、素体の既定より優先する（1 枚の絵を分けた物。重ね戻すと元の絵になる）。隠れた所も描いてあるので「埋める」も掛けない。 */
+  keepOrder?: boolean;
 }
 
 export interface BuildOptions {

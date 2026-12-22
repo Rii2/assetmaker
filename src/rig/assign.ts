@@ -1,11 +1,14 @@
 // 取り込んだ絵（RigSource）をスロットへ割り当てる: 名前の辞書・グループ = バリエーション・左右なしの名前を位置で分ける・08 の種類。
 // 契約: docs/assetmaker/p9-contract.md §3「名前の読み方」「buildCharacter」「addVariants」。
 import { allSlots, completeJoints, isAnimal } from './family.ts';
-import { cleanName } from './character.ts';
+import { addCustomSlot, cleanName } from './character.ts';
 import { TAIL_BONES, fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
-import { cropOversize, scaleLayerImage } from './source.ts';
+import { zFromOrder } from './keep-order.ts';
+import { cropOversize, scaleLayerImage } from './layer-image.ts';
 import { splitLimbs } from './split.ts';
+import { arrangeSeeThrough } from '../see-through/arrange.ts';
+import { isSeeThrough } from '../see-through/names.ts';
 import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX } from './types.ts';
 import type { RigSourceX } from './source.ts';
 import type {
@@ -72,7 +75,7 @@ def('ashi?', '後ろ足', '後足');
 def('cape', 'マント', 'cape');
 def('item?', '前足の持ち物', '持ち物', '武器', 'item', 'weapon');
 def('headAcc', '頭の飾り', '帽子', 'headacc', 'hat');
-def('bodyAcc', '体の飾り', 'bodyacc');
+def('bodyAcc', '体の飾り', '首飾り', 'bodyacc');
 
 type Side = 'L' | 'R';
 
@@ -232,7 +235,7 @@ function collect(source: RigSource, t: RigTemplate, custom: ReadonlyMap<string, 
     }
     lastG = null;
     const m = resolve(layer.name, layer);
-    const kk = kindKey(layer.kind);
+    const kk = layer.attach ? null : kindKey(layer.kind); // 付ける骨が決まっている物は、種類では読まない
     const key = m?.slot ?? (kk ? animalSlot(kk, '', t, layer.x + layer.image.width / 2, midX) : null);
     if (!key) { loose.push({ index, layer, variant: null }); return; }
     units.push({ key, layers: [{ index, layer, variant: m?.variant ?? null }], box: boxOf(layer), first: index, ambig: !!m && /^(foot|hand)[LR]$/.test(key) && isAmbigName(layer.name) });
@@ -329,7 +332,13 @@ function uniqueName(base: string, used: Set<string>): string {
 
 // ---- buildCharacter ---------------------------------------------------------------------------
 
-export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
+/** See-through の PSD なら、骨のスロットの名前へ組み替える（docs/assetmaker/autosplit-contract.md §2）。 */
+function arranged(source: RigSource, t: RigTemplate): { source: RigSource; notes: string[] } {
+  return isSeeThrough(source) ? arrangeSeeThrough(source, { view: t.view }) : { source, notes: [] };
+}
+
+export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
+  const { source, notes: before } = arranged(given, t);
   const { units, loose: looseIn, ignored } = collect(source, t, new Map());
   const active = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
   const bounds = boundsOf(active);
@@ -343,7 +352,9 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
   const att = (p: Placed, name: string): Attachment => ({ id: ids.get(p.index)!, name, image: p.layer.image, x: p.layer.x, y: p.layer.y });
 
   const slots: Record<string, SlotContent> = {};
-  const loose: Attachment[] = looseIn.map((p) => att(p, cleanName(p.layer.name) || '無題'));
+  const free = looseIn.filter((p) => p.layer.attach); // 眼鏡・羽など: 下で自由なパーツにする
+  const loose: Attachment[] = looseIn.filter((p) => !p.layer.attach).map((p) => att(p, cleanName(p.layer.name) || '無題'));
+  const orderOf = new Map<string, number>(); // スロット → 元の並び（keepOrder）
   let assigned = 0;
   const known = new Set(allSlots(null).map((s) => s.id));
   for (const [slotId, list] of placed) {
@@ -366,6 +377,8 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
     if (variants.length === 0) continue;
     const firstVisible = flags.findIndex((h) => !h);
     slots[slotId] = { variants, active: firstVisible >= 0 ? firstVisible : 0 };
+    const placedLayers = list.flatMap((u) => u.layers);
+    orderOf.set(slotId, Math.min(...(firstVisible >= 0 ? placedLayers.filter((p) => !p.layer.hidden) : placedLayers).map((p) => p.index)));
   }
   loose.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
 
@@ -389,6 +402,15 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
     poseMatch: 1,
     nextId: next,
   };
+  for (const p of free) {
+    const name = cleanName(p.layer.name) || '無題';
+    const r = Object.keys(c.slots).length < RIG_MAX_SLOTS ? addCustomSlot(c, name, p.layer.attach!.bone) : { character: c, slotId: '' };
+    if (!r.slotId) { c = { ...c, loose: [...c.loose, att(p, name)] }; continue; }
+    const customSlots = r.character.customSlots.map((s) => (s.id === r.slotId ? { ...s, group: p.layer.attach!.group } : s));
+    c = { ...r.character, customSlots, slots: { ...r.character.slots, [r.slotId]: { variants: [att(p, '基本')], active: p.layer.hidden ? -1 : 0 } } };
+    orderOf.set(r.slotId, p.index);
+    assigned++;
+  }
   let useFit = o.joints === 'fit';
   if (o.joints === 'auto') {
     const a = source.width / Math.max(1, source.height);
@@ -402,15 +424,22 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
     c = { ...c, joints: fitGlobal(t, core) };
     c = { ...c, joints: fitJoints(c, t) };
   }
-  const notes: string[] = [];
+  const notes: string[] = [...before];
   if (assigned > 0) notes.push(`${assigned} 枚を割り当て`);
-  if (loose.length > 0) notes.push(`未割り当て ${loose.length}`);
+  if (c.loose.length > 0) notes.push(`未割り当て ${c.loose.length}`);
   if (o.splitLimbs) {
     const r = splitLimbs(c, t);
     c = r.character;
     if (r.count > 0) notes.push(`${r.count} か所で分けました`);
   }
-  if (o.fillHidden) {
+  if (source.keepOrder) {
+    for (const [up, low] of [['armUpper', 'armLower'], ['legUpper', 'legLower']]) for (const s of ['L', 'R']) {
+      const n = orderOf.get(up + s);
+      if (n !== undefined && !orderOf.has(low + s)) orderOf.set(low + s, n); // ひじ・ひざで分けた先
+    }
+    c = { ...c, z: zFromOrder(c, t, orderOf) };
+  }
+  if (o.fillHidden && !source.keepOrder) { // 分けた絵は、隠れた所も描いてある
     const r = fillHidden(c, t);
     c = r.character;
     if (r.filled > 0) notes.push(`${r.filled} か所を埋めました`);
@@ -425,7 +454,8 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
 // ---- addVariants ------------------------------------------------------------------------------
 
 /** 別の PSD の絵を、名前の合うスロットへバリエーションとして足す。 */
-export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, label: string): { character: RigCharacter; added: number; notes: string[] } {
+export function addVariants(c: RigCharacter, t: RigTemplate, given: RigSource, label: string): { character: RigCharacter; added: number; notes: string[] } {
+  const { source, notes: before } = arranged(given, t);
   const defs: SlotDef[] = allSlots(c);
   const custom = new Map<string, string>();
   for (const s of c.customSlots) custom.set(normalizeName(s.name), s.id);
@@ -463,7 +493,7 @@ export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, 
     }
     if (variants.length !== cur.variants.length) slots[slotId] = { variants, active: cur.active === -1 && cur.variants.length === 0 ? 0 : cur.active };
   }
-  const notes: string[] = [];
+  const notes: string[] = [...before];
   if (added > 0) notes.push(`${added} 枚をバリエーションに足しました`);
   if (unmatched > 0) notes.push(`${unmatched} 枚は名前が合いませんでした`);
   if (overLimit > 0) notes.push(`${overLimit} 枚は上限のため足せませんでした`);
