@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import sharp from 'sharp';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // Node には canvas が無い。ag-psd は画素を ImageData で読むだけなので、中身の無い canvas を渡す（サムネイル・合成画像は読まない）。
@@ -96,6 +97,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
   if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
@@ -165,7 +167,7 @@ const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textCo
 const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
 const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
 /** ワークスペースへ移る（番号に頼らず、タブの data-ws で選ぶ）。 */
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });

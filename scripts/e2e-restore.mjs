@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -89,6 +90,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
   if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
@@ -149,7 +151,7 @@ const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textCo
 const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
 const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
 /** ワークスペースへ移る（番号に頼らず、タブの data-ws で選ぶ）。 */
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -794,30 +796,24 @@ async function main() {
       const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const cs = getComputedStyle(tl);
         const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
         const next = document.querySelector('.topbar-actions').getBoundingClientRect();
-        const de = document.documentElement; const bs = [...tl.querySelectorAll('button')]; const last = bs[bs.length - 1];
+        const de = document.documentElement; const bs = [...tl.querySelectorAll('button:not([hidden])')]; const last = bs[bs.length - 1];
         return { over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, sw: tl.scrollWidth, cw: tl.clientWidth, ox: cs.overflowX, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null,
           pageSw: de.scrollWidth, iw: innerWidth, sameRow: next.top < r.bottom && next.bottom > r.top, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top,
-          cut: [...tl.querySelectorAll('.ws-name')].filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: [...tl.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 40).length }; })()`);
+          cut: [...tl.querySelectorAll('button:not([hidden]) .ws-name')].filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: [...tl.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 40).length }; })()`);
       await step('t', '枠: タブ 10 個・Alt+1〜9・Alt+0・幅 1440〜1000px で上の帯が欠けない・幅 375px でタブの列だけ横スクロール・切り抜きの欄が空でも崩れない', async () => {
         await open();
-        const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
-        check('タブが 11 個・01〜11・切り抜きが 3 番目・パーツ 08・一括 09・アニメ 10・動画 11', tabs === 'import:01:読み込み restore:02:復元 cutout:03:切り抜き vector:04:ベクター color:05:色 layers:06:レイヤー export:07:書き出し parts:08:パーツ batch:09:一括 rig:10:アニメ scene:11:動画', tabs);
-        check('07 と 08 の間に区切り（縦 16px・幅 1px）が 1 つある', await ev(`(() => { const sp = [...document.querySelectorAll('#ws-tabs .ws-sep')]; if (sp.length !== 1) return false; const r = sp[0].getBoundingClientRect(); const a = document.getElementById('tab-export').getBoundingClientRect(), b = document.getElementById('tab-parts').getBoundingClientRect(); return Math.round(r.height) === 16 && Math.round(r.width) === 1 && r.left >= a.right && r.right <= b.left; })()`));
+        const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
+        check('タブが 9 個・番号なし・組の並び', tabs === 'restore:復元 cutout:切り抜き color:色 vector:ベクター layers:レイヤー parts:パーツ rig:アニメ scene:動画 batch:一括', tabs);
         check('?e2e=1 が無ければ試験用の口は出ない', (await ev(`typeof window.__am`)) === 'undefined');
         // 画像が無いとき: 切り抜きの欄は空（:empty）で、枠の「画像を開くと使えます」だけが残る
         const noImg = await ev(`(() => { const p = document.getElementById('cutout-panel'); const e = document.querySelector('[data-ws-panel="cutout"] .ws-empty'); return { empty: p.childNodes.length === 0, text: e ? e.textContent : null, panelEmptyMatches: p.matches(':empty') }; })()`);
         check('画像なし: #cutout-panel は :empty・枠の「画像を開くと使えます」がある', noImg.empty && noImg.panelEmptyMatches && noImg.text === '画像を開くと使えます', JSON.stringify(noImg));
-        // 画像が無くても 09 一括は開ける（01 読み込みと 09 一括だけ選べる）
-        const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
-        check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメ・11 動画だけ（02〜08 は aria-disabled）', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on scene:on', dis);
-        await click('#tab-parts');
-        check('空の状態: 08 パーツは選べない', (await wsNow()) === 'import');
         await key('Digit9');
         await waitFor(`document.getElementById('app').dataset.ws === 'batch'`, 5000, '空で Alt+9');
         const eb = await ev(`(() => { const vis = (e) => getComputedStyle(e).display !== 'none'; const st = document.getElementById('batch-stage'), ws = document.getElementById('workspace'), ins = document.querySelector('.inspector'); const r = st.getBoundingClientRect(), w = ws.getBoundingClientRect(), i = ins.getBoundingClientRect(); return { stage: !st.hidden && vis(st) && r.width > 300 && r.height > 300, full: Math.abs(r.width - w.width) < 1, hero: vis(document.getElementById('hero')), rail: vis(document.getElementById('rail')), left: vis(document.getElementById('leftpane')), status: vis(document.querySelector('.statusbar')), exportGo: !document.getElementById('btn-export-go').hidden, panel: vis(document.getElementById('batch-panel')), title: document.getElementById('ws-title').textContent, side: i.left >= w.right - 1, pageSw: document.documentElement.scrollWidth <= innerWidth }; })()`);
-        check('空のまま一括: #batch-stage と右の欄が出る・導入画面・帯・左欄・状態欄・書き出しボタンは出ない・横にはみ出さない', eb.stage && eb.full && !eb.hero && !eb.rail && !eb.left && !eb.status && !eb.exportGo && eb.panel && eb.title === '一括' && eb.side && eb.pageSw, JSON.stringify(eb));
+        check('空のまま一括: #batch-stage と右の欄が出る・導入画面・帯・左欄・状態欄は出ない・横にはみ出さない', eb.stage && eb.full && !eb.hero && !eb.rail && !eb.left && !eb.status && eb.panel && eb.title === '一括' && eb.side && eb.pageSw, JSON.stringify(eb));
         await shot('t-empty-batch');
-        await click('#tab-import');
+        await gotoWs('import');
         await waitFor(`document.getElementById('app').dataset.ws === 'import'`, 5000, '01 へ戻る');
         check('空の一括から 01 読み込みへ戻ると導入画面に戻る', await ev(`getComputedStyle(document.getElementById('hero')).display !== 'none' && document.getElementById('batch-stage').hidden && getComputedStyle(document.getElementById('workspace')).display === 'none'`));
         // 上の帯の幅を測るので、名前が 30 文字のファイルを開く（契約 p67 §6-2）
@@ -836,11 +832,11 @@ async function main() {
           await setSize(w, 800, dark);
           await sleep(500);
           const tag = `@${w}px${dark ? ' dark' : ''}`;
-          for (const id of WS7) {
+          for (const id of WS7.filter((x) => x !== 'import' && x !== 'export')) {
             await gotoWs(id);
             const b = await tabBox();
             check(`${tag} ${id}: 選んだタブが見える位置・ページは横スクロールしない`, b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
-            if (id === 'cutout' || id === 'export' || id === 'import') await shot(`t-tabs-${w}${dark ? '-dark' : ''}-${id}`);
+            if (id === 'cutout') await shot(`t-tabs-${w}${dark ? '-dark' : ''}-${id}`);
           }
           const b = await tabBox();
           check(`${tag} タブの名前が切れず・折り返さず・次の欄と重ならない`, b.cut === 0 && b.tall === 0 && !b.overlapNext, JSON.stringify(b));
@@ -851,8 +847,8 @@ async function main() {
             // 契約 p67 §6-2: ファイルを開いた状態（名前 30 文字）でも、タブが 1 つも欠けない（scrollWidth <= clientWidth）・ページは横スクロールしない
             check(`${tag} 上の帯: #ws-tabs の scrollWidth(${b.sw}) <= clientWidth(${b.cw})`, b.sw <= b.cw && !b.over && b.pageSw <= b.iw, JSON.stringify(b));
             const o = await ev(`(() => { const q = (s) => document.querySelector(s); const vis = (e) => e && getComputedStyle(e).display !== 'none'; const tb = q('.topbar'), act = q('.topbar-actions').getBoundingClientRect(), chip = q('#file-chip').getBoundingClientRect();
-              return { num: vis(q('.ws-num')), pad: parseFloat(getComputedStyle(q('#tab-import')).paddingLeft), meta: vis(q('#file-meta')), name: vis(q('#file-name')), chipIn: chip.right <= act.right + 1 && chip.left >= q('#ws-tabs').getBoundingClientRect().right - 1, actIn: act.right <= tb.getBoundingClientRect().right, top: tb.scrollWidth <= tb.clientWidth, h: Math.round(tb.getBoundingClientRect().height), tip: q('#file-chip').dataset.tip }; })()`);
-            check(`${tag} 縮める順: 番号は 1440 以上だけ・余白は 1100 未満で 8px・札の大きさの行は 1280 以上だけ・札の名前は 1100 以上だけ`, o.num === (w >= 1440) && o.pad === (w < 1100 ? 8 : 12) && o.meta === (w >= 1280) && o.name === (w >= 1100), JSON.stringify(o));
+              return { meta: vis(q('#file-meta')), name: vis(q('#file-name')), chipIn: chip.right <= act.right + 1 && chip.left >= q('#ws-groups').getBoundingClientRect().right - 1, actIn: act.right <= tb.getBoundingClientRect().right, top: tb.scrollWidth <= tb.clientWidth, h: Math.round(tb.getBoundingClientRect().height), tip: q('#file-chip').dataset.tip }; })()`);
+            check(`${tag} 縮める順: 札の大きさの行は 1100 以上だけ・札の名前は 900 以上だけ`, o.meta === (w >= 1100) && o.name === (w >= 900), JSON.stringify(o));
             check(`${tag} 札は帯の中・帯は 1 行（高さ 48px）・名前は data-tip で全部読める`, o.chipIn && o.actIn && o.top && o.h === 48 && o.tip === longName, JSON.stringify(o));
           }
           // 画像があるとき: 切り抜きの欄に中身があり、枠の空文言（.ws-empty）は見えない・設定欄が横にずれない

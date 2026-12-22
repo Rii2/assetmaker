@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
 import sharp from 'sharp';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const mkImage = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
@@ -225,6 +226,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   if (opt.mock) await send('Fetch.enable', { patterns: [{ urlPattern: `${FAKE}/*` }] });
   const ai = opt.mock ? FAKE : opt.aiUrl || (opt.aiOff ? 'http://127.0.0.1:5198' : '');
@@ -296,7 +298,7 @@ async function setFile(sel, path) {
   await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: [path] });
 }
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 const P = '#parts-panel';
 const rows = () => ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => ({ id: r.dataset.id, name: r.querySelector('.pt-name, .pt-rename')?.textContent || r.querySelector('.pt-rename')?.value, share: r.querySelector('.pt-share').textContent, sel: r.getAttribute('aria-selected') === 'true', vis: r.querySelector('[data-a=eye]').getAttribute('aria-pressed') === 'true' }))`);
 const pct = (s) => (s === '—' ? 0 : s === '<1%' ? 0.5 : parseInt(s, 10));
@@ -392,7 +394,7 @@ async function main() {
     check('選び方の札が 4 つ（AI・色の面・ブラシ・囲む）', (await ev(`[...document.querySelectorAll('${P} [data-tool] .rs-mode-name')].map((b) => b.textContent).join()`)) === 'AI,色の面,ブラシ,囲む');
     check('既定の選び方: AI が使えれば AI・使えなければ色の面', (await toolOn()) === (ai ? 'ai' : 'region'), await toolOn());
     check('AI の札: ' + (ai ? '選べる' : '選べず理由が出る'), ai ? !(await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) : (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
-    check('「アニメで動かす」がある（副のボタン・data-tip「パーツに骨を入れて動かします」）・0 件は選べない', await ev(`(() => { const b = document.querySelector('${P} [data-act="to-rig"]'); return !!b && b.disabled && b.textContent === 'アニメで動かす' && b.dataset.tip === 'パーツに骨を入れて動かします' && b.classList.contains('btn-secondary'); })()`));
+    check('0 件の間は「次にすること」が出ない', await ev(`document.getElementById('next').hidden`));
     check('書き出す・レイヤーは選べない（0 件）', (await ev(`document.querySelector('${P} [data-act="export"]').disabled && document.querySelector('${P} [data-act="to-layers"]').disabled`)));
     check('元に戻す・やり直すは選べない', await ev(`document.querySelector('${P} [data-act="undo"]').disabled && document.querySelector('${P} [data-act="redo"]').disabled`));
     await shot('a1-empty-light');
@@ -722,7 +724,7 @@ async function main() {
       await waitFor(has('go'), 8000, '始める前');
       const ready = await text();
       check('始める前に、止める物と「元に戻します」を見せる', /Ollama/.test(ready) && /gemma3:12b/.test(ready) && /AivisSpeech/.test(ready) && /元に戻します/.test(ready) && /3\.1GB/.test(ready), ready.replace(/\s+/g, ' ').slice(0, 200));
-      check('背景つきの絵なら、先に切り抜くよう勧める', /03 切り抜き/.test(ready));
+      check('背景つきの絵なら、先に切り抜くよう勧める', /先に背景を消す/.test(ready));
       check('横にはみ出さない', await ev(`(() => { const b = document.querySelector('${D} .dialog-body'); return b.scrollWidth <= b.clientWidth; })()`));
       await shot('v2-ready');
       // 中止
@@ -1002,7 +1004,7 @@ async function main() {
     await tool('region');
     await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
     await chipByName('目'); await sleep(200); await tool('lasso'); await dragImg([[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]); await waitShare((s) => s !== '—');
-    check('パーツがあると「アニメで動かす」が押せる', await ev(`!document.querySelector('${P} [data-act="to-rig"]').disabled`));
+    check('パーツがあると「アニメで動かす」が押せる', await ev(`(() => { const n = document.getElementById('next'); return !n.hidden && n.querySelector('[data-next="main"]').textContent === 'アニメで動かす'; })()`));
     const rs = await ev(`(async () => { const r = await window.__am.parts.getRigSource(); if (!r) return null; return { name: r.name, w: r.width, h: r.height, scale: r.scale, skipped: r.skipped, layers: r.layers.map((l) => { let a = 0; for (let i = 3; i < l.image.data.length; i += 4) if (l.image.data[i] > 0) a++; return { name: l.name, kind: l.kind, hidden: l.hidden, x: l.x, y: l.y, w: l.image.width, h: l.image.height, path: l.path.length, area: a, dataOk: l.image.data.length === l.image.width * l.image.height * 4 }; }) }; })()`);
     check('getRigSource: 名前 = 作業画像の拡張子なし・大きさ 900×900・scale 1・skipped 0', !!rs && rs.name === 'bear' && rs.w === 900 && rs.h === 900 && rs.scale === 1 && rs.skipped === 0, JSON.stringify(rs && { n: rs.name, w: rs.w, h: rs.h, s: rs.scale, k: rs.skipped }));
     check('getRigSource: 2 パーツ・上（手前）から順（目 → 頭）・種類・hidden false・画像の大きさが data と合う', !!rs && rs.layers.length === 2 && rs.layers[0].kind === 'eye' && rs.layers[1].kind === 'head' && rs.layers.every((l) => l.hidden === false && l.dataOk && l.w > 0 && l.h > 0 && l.path === 0), JSON.stringify(rs?.layers));
@@ -1016,14 +1018,14 @@ async function main() {
     console.log(`      非表示にしたあとの hidden: ${hid.join(' ')}`);
     check('非表示にしても 2 パーツのまま返る（選んでいた目に hidden: true・頭は false）', hid.length === 2 && hid[0].endsWith(':true') && hid[1].endsWith(':false'), hid.join());
     // 押すと 10 へ移る
-    await click(`${P} [data-act="to-rig"]`);
+    await click('#next [data-next="main"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 アニメへ');
     await waitFor(`window.__am.rig !== null`, 8000, '10 の読み込み');
     check('「アニメで動かす」を押すと 10 へ移り、10 の画面が読み込まれる', (await ev(`document.getElementById('ws-title').textContent`)) === 'アニメ' && (await ev(`!document.getElementById('rig-stage').hidden`)));
     check('10 から戻っても 08 のパーツは残る', await (async () => { await gotoWs('parts'); await sleep(300); return (await ev(`document.querySelectorAll('${P} .pt-row').length`)) === 2; })());
     // 0 件では押せない・getRigSource は null
     await startFresh();
-    check('0 件: 押せない・getRigSource は null', (await ev(`document.querySelector('${P} [data-act="to-rig"]').disabled`)) && (await ev(`(async () => (await window.__am.parts.getRigSource()) === null)()`)));
+    check('0 件: 押せない・getRigSource は null', (await ev(`document.getElementById('next').hidden`)) && (await ev(`(async () => (await window.__am.parts.getRigSource()) === null)()`)));
   });
 
   await step('l', '絵が変わったとき・ワークスペースの出入り', async () => {

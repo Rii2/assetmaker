@@ -15,6 +15,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -80,6 +81,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(DEAD_AI)}); } catch {}` });
   // ダウンロード（a.click）を拾う・worker への依頼を記録する・window.__hold の間は 'psd' の依頼を worker へ渡さない（進みの帯と中止を見るため）
@@ -126,7 +128,7 @@ async function setFile(sel, path) {
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
 async function key(k, code, vk, { ctrl = false, shift = false } = {}) {
   const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
@@ -436,7 +438,7 @@ async function main() {
     await waitFor(`!!window.__am.rig`, 10000, '10 の読み込み');
     await ev(`${D}.actions.importFromParts().then(() => true)`);
     check('08 にパーツが無いとき: toast「「パーツ」で分けた物がありません」・キャラクターは入らない', /「パーツ」で分けた物がありません/.test(await toastText()) && !(await chr('1')));
-    await click('#tab-import');
+    await gotoWs('import');
     await setFile('#file-input', opt.bear);
     await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '読み込み');
     await sleep(400);
@@ -472,7 +474,7 @@ async function main() {
     const rowInfo = await ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => (r.querySelector('.pt-name')?.textContent ?? '?') + ' ' + r.querySelector('.pt-share').textContent).join(' / ')`);
     check('08 にパーツが 3 つ（頭・目・口）', nRows === 3, rowInfo);
     await ev(`window.__posted.length = 0; true`);
-    await click(`${P} [data-act="to-rig"]`);
+    await click('#next [data-next="main"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 へ移る');
     await waitFor(`!!${D}.store.character`, 30000, 'キャラクターができる').catch(() => {});
     const built = await posted('build');

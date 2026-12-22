@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -69,6 +70,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
@@ -120,7 +122,7 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -275,7 +277,7 @@ async function main() {
     await waitFor(`${S}.store.project.cuts.length === 3`, 15000, '動画のサンプル');
     await sleep(800);
     await gotoWs('import');
-    await waitFor(`document.querySelector('#btn-work-save').getClientRects().length > 0`, 5000, '01 のボタン');
+    await waitFor(`document.querySelector('#btn-work-save').getClientRects().length > 0`, 5000, '最初の画面のボタン');
     await shot('d-import');
     await gotoWs('parts');
     want = { img: await t('img'), rig: await t('rig'), parts: await t('parts'), scene: await t('scene'), motions: await rigX(`d.store.motions.filter((m) => m.builtin === false).length`) };
@@ -283,7 +285,7 @@ async function main() {
     check('.amproj が保存される', /\.amproj$/.test(project.name), `${project.name} ${project.buf.length}`);
     check('自分の動きが入っている', want.motions === 1, String(want.motions));
     await sleep(500);
-    check('入った物を知らせる', /絵・パーツ・10 アニメ・11 動画/.test(await toastText()), await toastText());
+    check('入った物を知らせる', /絵・パーツ・アニメ・動画/.test(await toastText()), await toastText());
     await sleep(5000);
     check('保存したら、3 つの控えは消える', (await drafts('work')).length + (await drafts('rig')).length + (await drafts('scene')).length === 0, JSON.stringify([await drafts('work'), await drafts('rig'), await drafts('scene')]));
     const path = join(opt.out, 'saved.amproj'); writeFileSync(path, project.buf);
@@ -336,10 +338,10 @@ async function main() {
     await setFile('#file-input', png);
     await sleep(2500);
     await gotoWs('import');
-    check('別の絵を開いても、前の絵の控えは 01 に残る', (await row('#work-drafts')).length === 1, (await row('#work-drafts')).join());
-    await clickText('#work-drafts .pj-draft button', '捨てる');
+    check('別の絵を開いても、前の絵の控えは最初の画面に残る', (await row('#hero-drafts')).length === 1, (await row('#hero-drafts')).join());
+    await clickText('#hero-drafts .pj-draft button', '捨てる');
     await waitDraft('work', 0);
-    check('捨てると消える', (await row('#work-drafts')).length === 0);
+    check('捨てると消える', (await row('#hero-drafts')).length === 0);
   });
 
   await step('h', 'PSD: 06 で直して閉じる → 続きから開くと直した後の絵・もう一度閉じても残る', async () => {
