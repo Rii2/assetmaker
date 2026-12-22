@@ -234,7 +234,7 @@ async function run() {
 
   await step('3', '大きく開いた所は「区切る」で分ける・決めた色は残る・分け方のつまみ', async () => {
     check('しっぽは背景とつながっている（開いた所が大きい）', near(await color(...TAIL), [250, 250, 250], 12), String(await color(...TAIL)));
-    await inDialog('区切る'); await drag([[1070, 1322], [1050, 1370], [1000, 1424], [950, 1424]]); await sleep(200); await ready();
+    await inDialog('区切る'); await drag([[1088, 1330], [1064, 1354]]); await sleep(200); await ready(); await drag([[968, 1426], [950, 1398]]); await sleep(200); await ready();
     await shot('3-fence');
     await inDialog('選ぶ');
     if (near(await color(...TAIL), [250, 250, 250], 12)) { await inDialog('新しい色'); await tap(...TAIL); }
