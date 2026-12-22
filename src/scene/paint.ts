@@ -1,14 +1,17 @@
 // 1 コマを描く。プレビュー（画面の canvas）と書き出し（worker の OffscreenCanvas）が同じこの関数を通る。
 // DOM は触らない（canvas を作る関数は受け取る）。キャラクターは rig の solve と drawItems で描く。
-import { mul, applyMat, translate } from '../rig/math.ts';
+import { mul, applyMat, invert, translate } from '../rig/math.ts';
 import { BitmapCache, drawItems } from '../rig/stage-draw.ts';
 import { itemsBounds } from '../rig/raster.ts';
 import type { Mat, Vec2 } from '../rig/types.ts';
+import { autoSpot, layoutBubble, paintBubble } from './bubble.ts';
+import type { Area, BubbleLayout, Head, Spot } from './bubble.ts';
+import { effectLevel, paintEffect } from './effects.ts';
 import { PoseTrack } from './pose-track.ts';
 import { FONT_STACK, FONT_WEIGHT, letters, typedCount, wrapText } from './text.ts';
 import { layoutOf, planFrame } from './timeline.ts';
 import type { CutFrame } from './timeline.ts';
-import type { ActorItem, CastMember, Cut, ImageAsset, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
+import type { ActorItem, CastMember, Cut, Effect, ImageAsset, ImageItem, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, isActor, samplePlace, viewMat } from './view.ts';
 import type { CutView } from './view.ts';
 
@@ -20,7 +23,7 @@ export interface PaintEnv {
   image(a: ImageAsset): CanvasImageSource | null;
 }
 export interface PaintOptions {
-  /** 字幕を描く（既定 true）。 */
+  /** 字幕を描く（既定 true）。吹き出しは絵の一部なので、いつも描く。 */
   subtitles?: boolean;
   /** 背景が「なし」の所を透明のままにする（既定 = 黒で塗る）。 */
   transparent?: boolean;
@@ -34,6 +37,10 @@ export class ScenePainter {
   private readonly tracks = new Map<string, PoseTrack>();
   private readonly scratches: ({ w: number; h: number; ctx: Ctx2D; source: CanvasImageSource } | null)[] = [];
   private readonly wraps = new Map<string, string[]>();
+  private readonly bubbles = new Map<string, { cut: Cut; cast: SceneProject['cast']; st: SubtitleStyle; w: number; h: number; fps: number; layout: BubbleLayout; at: Spot }>();
+  private measure: Ctx2D | null = null;
+  /** 網点は点が多いので、1 枚にして使い回す。 */
+  private readonly tones = new Map<string, CanvasImageSource>();
 
   constructor(env: PaintEnv) { this.env = env; }
 
@@ -47,12 +54,13 @@ export class ScenePainter {
     for (const cut of p.cuts) for (const it of cut.items) if (isActor(it)) live.add(`${cut.id}/${it.id}`);
     for (const k of [...this.tracks.keys()]) if (!live.has(k)) this.tracks.delete(k);
     if (this.wraps.size > 500) this.wraps.clear();
+    for (const [k, b] of [...this.bubbles]) if (b.cast !== p.cast || !p.cuts.includes(b.cut)) this.bubbles.delete(k);
   }
   /** frame より前に終わったカットの覚え書きを捨てる（頭から順に書き出すとき）。 */
   release(p: SceneProject, frame: number): void {
     for (const s of layoutOf(p).spans) if (s.start + s.frames + p.fps * 6 < frame) for (const it of s.cut.items) this.tracks.delete(`${s.cut.id}/${it.id}`);
   }
-  dispose(): void { for (const c of this.bitmaps.values()) c.clear(); this.bitmaps.clear(); this.tracks.clear(); this.scratches.length = 0; this.wraps.clear(); }
+  dispose(): void { for (const c of this.bitmaps.values()) c.clear(); this.bitmaps.clear(); this.tracks.clear(); this.scratches.length = 0; this.wraps.clear(); this.bubbles.clear(); this.tones.clear(); }
 
   /** 切り替え・終わりの暗転も含めた、全体の frame 番目のコマ。 */
   paintFrame(ctx: Ctx2D, w: number, h: number, p: SceneProject, frame: number, opt: PaintOptions = {}): void {
@@ -125,9 +133,40 @@ export class ScenePainter {
     const t = at.local / p.fps;
     const v = cutView(cut, t, p);
     this.paintBackground(ctx, w, h, p, cut, v, dev, opt);
+    this.paintEffects(ctx, p, cut, t, dev, 'back');
     for (const it of drawOrder(cut.items)) if (!it.hidden) this.paintItem(ctx, w, h, p, cut, it, at.local, v, dev);
+    this.paintEffects(ctx, p, cut, t, dev, 'front');
     if (opt.subtitles !== false) this.paintLines(ctx, p, cut, t, dev);
+    this.paintBubbles(ctx, p, cut, at.local, dev);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+  }
+
+  private paintEffects(ctx: Ctx2D, p: SceneProject, cut: Cut, t: number, dev: Mat, layer: 'back' | 'front'): void {
+    for (const e of cut.effects) {
+      if (e.layer !== layer || e.start >= cut.duration - 1e-9) continue;
+      px(ctx, dev);
+      ctx.globalAlpha = 1;
+      if (e.kind === 'tone') this.paintTone(ctx, p, cut, e, t, dev);
+      else paintEffect(ctx, p.width, p.height, e, t, cut.duration);
+    }
+  }
+
+  private paintTone(ctx: Ctx2D, p: SceneProject, cut: Cut, e: Effect, t: number, dev: Mat): void {
+    const k = effectLevel(e, t, cut.duration);
+    if (k <= 0) return;
+    const w = Math.round(p.width * dev[0]); const h = Math.round(p.height * dev[3]); const key = [e.color, e.amount, e.angle, w, h].join();
+    let img = this.tones.get(key);
+    if (!img) {
+      const c = this.env.createCanvas(w, h);
+      c.ctx.setTransform(dev[0], 0, 0, dev[3], 0, 0);
+      paintEffect(c.ctx, p.width, p.height, { ...e, start: 0, duration: null }, 0, 1);
+      if (this.tones.size >= 12) this.tones.delete(this.tones.keys().next().value!);
+      img = c.source;
+    }
+    this.tones.delete(key); this.tones.set(key, img); // 使った順に並べて、古い物から捨てる
+    ctx.globalAlpha = k;
+    ctx.drawImage(img, 0, 0, p.width, p.height);
     ctx.globalAlpha = 1;
   }
 
@@ -172,11 +211,20 @@ export class ScenePainter {
       const a = p.images.find((x) => x.id === it.imageId);
       const src = a ? this.env.image(a) : null;
       if (!a || !src) return;
-      px(ctx, mul(view, imageMat(a.width, a.height, pl, p)));
+      const m = mul(view, imageMat(a.width, a.height, pl, p));
+      px(ctx, m);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.globalAlpha = pl.alpha;
-      ctx.drawImage(src, 0, 0, a.width, a.height);
+      if (it.scroll && pl.alpha < 1) {
+        // 半透明: つなぎ目の重なりが濃くならないように、1 枚に並べてから薄くする
+        const s = this.scratch(1, w, h);
+        px(s.ctx, m); s.ctx.imageSmoothingEnabled = true; s.ctx.imageSmoothingQuality = 'high';
+        tiled(s.ctx, src, a.width, a.height, m, w, h, it.scroll, local / p.fps);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(s.source, 0, 0);
+      } else if (it.scroll) tiled(ctx, src, a.width, a.height, m, w, h, it.scroll, local / p.fps);
+      else ctx.drawImage(src, 0, 0, a.width, a.height);
       ctx.globalAlpha = 1;
       return;
     }
@@ -227,6 +275,58 @@ export class ScenePainter {
     return [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([x, y]) => applyMat(m, { x, y }));
   }
 
+  /** 口と顔（髪も含む）の場所（枠の画素）。居ない・見えない人は null。 */
+  headOf(p: SceneProject, cut: Cut, itemId: string | null, local: number): Head | null {
+    const it = cut.items.find((i) => i.id === itemId);
+    if (!it || !isActor(it) || it.hidden) return null;
+    const member = p.cast.find((c) => c.id === it.castId);
+    const pl = samplePlace(it.keys, local / p.fps);
+    if (!member || pl.alpha <= 0) return null;
+    const track = this.trackOf(p, cut, it, member);
+    const solved = track.solve(local);
+    const m = mul(viewMat(cutView(cut, local / p.fps, p), it.depth, p), actorMat(track.character, pl, p));
+    const face = itemsBounds(solved.items.filter((d) => /^(head|hair|ear)/.test(d.slot))) ?? itemsBounds(solved.items);
+    if (!face) return null;
+    const j = track.character.joints.mouth; const bone = solved.bones.mouth;
+    const mouth = applyMat(m, j && bone ? applyMat(bone, j) : { x: face.x + face.w / 2, y: face.y + face.h * 0.7 });
+    const cs = [[face.x, face.y], [face.x + face.w, face.y], [face.x, face.y + face.h], [face.x + face.w, face.y + face.h]].map(([x, y]) => applyMat(m, { x, y }));
+    const x0 = Math.min(...cs.map((c) => c.x)); const x1 = Math.max(...cs.map((c) => c.x)); const y0 = Math.min(...cs.map((c) => c.y)); const y1 = Math.max(...cs.map((c) => c.y));
+    return { mouth, face: { x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 } };
+  }
+
+  /** 吹き出しの組み方と中心（枠の画素）。自動の場所は、話している間の顔をよけて決めて、出ている間は動かさない。 */
+  bubbleOf(p: SceneProject, cut: Cut, l: Line): { layout: BubbleLayout; at: Spot } | null {
+    const b = l.bubble;
+    if (!b || !l.subtitle || l.text.trim() === '') return null;
+    const key = `${cut.id}/${l.id}`; const old = this.bubbles.get(key);
+    if (old && old.cut === cut && old.cast === p.cast && old.st === p.subtitle && old.w === p.width && old.h === p.height && old.fps === p.fps) return old;
+    this.measure ??= this.env.createCanvas(4, 4).ctx;
+    const layout = layoutBubble(this.measure, p.width, p.height, p.subtitle, b, l.text);
+    const n = cut.lines.indexOf(l);
+    // 話している間の頭・中ほど・終わりの顔をよける（カメラや人が動いても重ならないように）
+    const a = Math.round(l.start * p.fps); const z = Math.max(a, Math.round(Math.min(cut.duration, l.start + l.duration) * p.fps) - 1); const when = [...new Set([a, Math.round((a + z) / 2), z])];
+    // 先に出ている吹き出しをよける
+    const taken: Area[] = b.at ? [] : cut.lines.slice(0, Math.max(0, n)).filter((o) => o.start + o.duration > l.start + 1e-6).map((o) => this.bubbleOf(p, cut, o)).filter((o) => o !== null).map((o) => ({ ...o.at, w: o.layout.w, h: o.layout.h }));
+    const at = b.at ? { x: b.at.x * p.width, y: b.at.y * p.height } : autoSpot(p.width, p.height, layout, this.headOf(p, cut, l.actorId, when[when.length >> 1]), when.flatMap((f) => cut.items.map((i) => { const h = this.headOf(p, cut, i.id, f); return h && { ...h.face, own: i.id === l.actorId }; })).filter((f) => f !== null), taken);
+    const v = { cut, cast: p.cast, st: p.subtitle, w: p.width, h: p.height, fps: p.fps, layout, at };
+    this.bubbles.set(key, v);
+    return v;
+  }
+  /** 今出ているセリフか。 */
+  static showing(l: Line, cut: Cut, t: number): boolean { return l.subtitle && l.start < cut.duration && l.text.trim() !== '' && t >= l.start - 1e-9 && t < l.start + l.duration - 1e-9; }
+
+  private paintBubbles(ctx: Ctx2D, p: SceneProject, cut: Cut, local: number, dev: Mat): void {
+    const t = local / p.fps;
+    for (const l of cut.lines) {
+      if (!l.bubble || !ScenePainter.showing(l, cut, t)) continue;
+      const b = this.bubbleOf(p, cut, l);
+      if (!b) continue;
+      px(ctx, dev);
+      const who = this.headOf(p, cut, l.actorId, local);
+      paintBubble(ctx, p.subtitle, l.bubble, b.layout, b.at, who && { ...who.mouth, r: Math.min(who.face.w, who.face.h) * 0.42 }, t - l.start, l.duration);
+    }
+  }
+
   private scratch(i: number, w: number, h: number): { ctx: Ctx2D; source: CanvasImageSource } {
     let s = this.scratches[i] ?? null;
     if (!s || s.w !== w || s.h !== h) { s = { w, h, ...this.env.createCanvas(w, h) }; this.scratches[i] = s; }
@@ -239,7 +339,7 @@ export class ScenePainter {
   // ---- 字幕 ----------------------------------------------------------------------------------
 
   private paintLines(ctx: Ctx2D, p: SceneProject, cut: Cut, t: number, dev: Mat): void {
-    const on = cut.lines.filter((l) => l.subtitle && l.start < cut.duration && l.text.trim() !== '' && t >= l.start - 1e-9 && t < l.start + l.duration - 1e-9);
+    const on = cut.lines.filter((l) => !l.bubble && ScenePainter.showing(l, cut, t));
     if (!on.length) return;
     const st = p.subtitle;
     ctx.globalAlpha = 1;
@@ -336,6 +436,23 @@ function clipped(ctx: Ctx2D, path: (c: Ctx2D) => void, draw: () => void): void {
   ctx.clip();
   draw();
   ctx.restore();
+}
+
+/** 流れる絵: 枠を埋めるだけ並べて描く。t = カットの中の秒。m = 絵の画素 → 描く画素。 */
+function tiled(ctx: Ctx2D, src: CanvasImageSource, iw: number, ih: number, m: Mat, w: number, h: number, scroll: NonNullable<ImageItem['scroll']>, t: number): void {
+  const sec = t + (scroll.from ?? 0); const ox = scroll.x * sec; const oy = scroll.y * sec; const alongX = scroll.x !== 0; const alongY = scroll.y !== 0;
+  if (Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-9) return;
+  const inv = invert(m); const c = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyMat(inv, { x, y }));
+  const range = (v: number[], size: number, o: number, on: boolean): [number, number, number] => {
+    if (!on) return [0, 0, 0];
+    const f = (o - Math.floor(o)) * size;
+    const a = Math.floor((Math.min(...v) - f) / size);
+    return [a, Math.min(a + (alongX && alongY ? 120 : 400), Math.floor((Math.max(...v) - f) / size)), f];
+  };
+  const [x0, x1, fx] = range(c.map((q) => q.x), iw, ox, alongX); const [y0, y1, fy] = range(c.map((q) => q.y), ih, oy, alongY);
+  // つなぎ目に細い線が出ないように、描く画素で 1 つぶんだけ重ねる
+  const e = 1 / Math.max(1e-6, Math.hypot(m[0], m[1]));
+  for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) ctx.drawImage(src, i * iw + fx, j * ih + fy, iw + (i < x1 ? e : 0), ih + (j < y1 ? e : 0));
 }
 
 /** 全体の長さ（秒）。 */

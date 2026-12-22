@@ -194,10 +194,10 @@ async function probe(d, times) {
     const ok = await new Promise((r) => { v.onloadeddata = () => r(true); v.onerror = () => r(false); setTimeout(() => r(false), 15000); });
     const out = { ok, err: v.error?.message ?? '', duration: v.duration, w: v.videoWidth, h: v.videoHeight, colors: [], audio: null };
     if (!ok) return out;
-    const c = document.createElement('canvas'); c.width = 8; c.height = 8; const g = c.getContext('2d', { willReadFrequently: true });
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; const g = c.getContext('2d', { willReadFrequently: true });
     for (const t of ${JSON.stringify(times)}) {
       await new Promise((r) => { v.onseeked = r; v.currentTime = t; setTimeout(r, 5000); });
-      g.clearRect(0, 0, 8, 8); g.drawImage(v, 0, 0, 8, 8); const px = g.getImageData(0, 0, 8, 8).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k] / 64; out.colors.push(m.map(Math.round));
+      g.clearRect(0, 0, c.width, c.height); g.drawImage(v, 0, 0, c.width, c.height); const px = g.getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; out.colors.push(m.map((x) => Math.round(x / (px.length / 4))));
     }
     try {
       const a = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(u8.slice().buffer); const x = a.getChannelData(0); const on = []; let quiet = 1e9;
@@ -207,8 +207,8 @@ async function probe(d, times) {
     return out;
   })()`);
 }
-/** プレビューと同じ描き方で描いた、その時刻の平均の色。 */
-const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, {}); const s = document.createElement('canvas'); s.width = s.height = 8; const g = s.getContext('2d'); g.drawImage(c, 0, 0, 8, 8); const px = g.getImageData(0, 0, 8, 8).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k] / 64; return m.map(Math.round); })()`);
+/** プレビューと同じ描き方で描いた、その時刻の平均の色（全部の画素の平均。小さく縮めて測ると、網点や細い線の拾い方で変わる）。 */
+const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, {}); const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; return m.map((x) => Math.round(x / (px.length / 4))); })()`);
 const closeColor = (a, b, tol = 12) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
 
 // ---- 本体 ----------------------------------------------------------------------------------
@@ -360,15 +360,75 @@ try {
     check('そのあと書き出せる', /\.png$/.test(d.name));
   });
 
+  await step('11', '効果と吹き出し: ボタンで足す・画面で引く・消す・戻す・書き出しがプレビューと同じ', async () => {
+    await setSize(1440, 900, false);
+    await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'none' }, step: 2 }), 1)`); await sleep(300);
+    await ev(`${S}.ctx.seek(110); true`); await sleep(200);
+    const hash = () => ev(`(() => { const c = document.querySelector('.sg-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 41) h = (h * 31 + d[i]) | 0; return h; })()`);
+    const h0 = await hash();
+    for (const n of ['集中線', '雨', 'トーン', '周りを暗く']) { await clickText('#scene-panel', `＋ ${n}`); await sleep(150); }
+    const e = await sx(`p.cuts[1].effects.map((x) => x.kind).sort().join()`);
+    check('4 つの効果が入る・絵が変わる', e === 'focus,rain,tone,vignette' && (await hash()) !== h0, e);
+    check('タイムラインに「効果」の行と塊が出る', (await ev(`document.querySelectorAll('.st-k-effect').length`)) === 4);
+    // 「終わりまで」の雨は残し、集中線だけ消す
+    await sx(`(st.setView({ pick: { kind: 'effect', id: p.cuts[1].effects.find((x) => x.kind === 'focus').id } }), 1)`); await sleep(100);
+    await ev(`document.querySelector('.sg-canvas').focus(); true`); await press('Delete', 'Delete', 46); await sleep(150);
+    check('Delete で選んだ効果だけ消える', (await sx(`p.cuts[1].effects.length`)) === 3);
+    await pressUndo(); await sleep(150);
+    check('Ctrl+Z で戻る', (await sx(`p.cuts[1].effects.length`)) === 4);
+    // 吹き出し
+    await sx(`(st.setView({ pick: { kind: 'line', id: p.cuts[1].lines[0].id }, step: 4 }), 1)`); await sleep(200);
+    await clickText('#scene-panel [data-step="4"]', '吹き出し'); await sleep(200);
+    check('セリフが吹き出しになる', await sx(`p.cuts[1].lines[0].bubble?.kind === 'round' && p.cuts[1].lines[0].bubble.at === null`));
+    const start = await sx(`p.cuts.slice(0, 1).reduce((n, c) => n + Math.round(c.duration * p.fps), 0) + Math.round((p.cuts[1].lines[0].start + 0.5) * p.fps)`);
+    await ev(`${S}.ctx.seek(${start}); true`); await sleep(300);
+    const at = await sx(`(() => { const c = p.cuts[1]; const b = d.stage.painter.bubbleOf(p, c, c.lines[0]); return { x: b.at.x / p.width, y: b.at.y / p.height, w: b.layout.w / p.width, h: b.layout.h / p.height }; })()`);
+    check('吹き出しは枠の中', at.x - at.w / 2 > -0.01 && at.x + at.w / 2 < 1.01 && at.y - at.h / 2 > -0.01 && at.y + at.h / 2 < 1.01, JSON.stringify(at));
+    await shot('11-effects');
+    const cv = await box('.sg-canvas');
+    await dragMouse(cv.x + cv.w * at.x, cv.y + cv.h * at.y, cv.x + cv.w * 0.5, cv.y + cv.h * 0.75);
+    const at2 = await sx(`p.cuts[1].lines[0].bubble.at`);
+    check('画面で引くと吹き出しが動く', at2 && Math.abs(at2.x - 0.5) < 0.05 && Math.abs(at2.y - 0.75) < 0.05, JSON.stringify(at2));
+    const n = await sx(`p.cuts[1].items.length`);
+    await clickText('#scene-panel', '場所を自動に戻す'); await sleep(100);
+    check('場所を自動に戻せる・人は増えも減りもしない', (await sx(`p.cuts[1].lines[0].bubble.at`)) === null && (await sx(`p.cuts[1].items.length`)) === n);
+    const ms = await ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width; c.height = p.height; const g = c.getContext('2d', { willReadFrequently: false }); const t = performance.now(); for (let i = 0; i < 40; i++) d.stage.painter.paintFrame(g, c.width, c.height, p, ${start} + i, {}); g.getImageData(0, 0, 1, 1); return (performance.now() - t) / 40; })()`);
+    console.log(`      1080×1920 の 1 コマ: ${ms.toFixed(1)} ms（効果 4・吹き出しつき）`);
+    // 効果と吹き出しの入ったカットを書き出して、プレビューと比べる
+    const id = await sx(`p.cuts[1].id`); const first = await sx(`Math.round(p.cuts[0].duration * p.fps)`);
+    await ev(`window.__dl = null; ${S}.ctx.export({ kind: 'mp4', scale: 0.5, quality: 'high', subtitles: true, sound: false, transparent: false, cutId: ${JSON.stringify(id)}, frame: 0 }); true`);
+    const d = await downloaded(240000); await idle();
+    const r = await probe(d, [1.5, 3]);
+    for (const [i, t] of [1.5, 3].entries()) { const c = await previewColor(first + t * 30); check(`効果つきの書き出し: ${t} 秒の絵の色がプレビューと同じ`, r.ok && closeColor(r.colors[i], c), `${r.colors[i]} / ${c}`); }
+  });
+
+  await step('12', '台本からカットを作る・もう一度戻す', async () => {
+    const before = await sx(`p.cuts.length`); const cast = await sx(`p.cast.map((m) => m.name).join()`);
+    await openStep(1);
+    await ev(`(() => { const s = [...document.querySelectorAll('#scene-panel summary')].find((x) => x.textContent.includes('台本から')); s.parentElement.open = true; const t = document.querySelector('#scene-panel textarea[aria-label="台本"]'); t.focus(); t.value = ${JSON.stringify('# 朝の道\nアキ「おはよう！」\nハル「おはよう。いい天気だね」\nミナ（ねむい…）\n---\nその日の夕方。\nアキ：また明日ね！！')}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await sleep(500);
+    const who = await ev(`[...document.querySelectorAll('.se-castrow')].map((r) => r.textContent.slice(0, 2) + ':' + r.querySelector('select').selectedOptions[0].textContent)`);
+    check('配役が出る（同じ名前のキャラは自動で選ばれる）', who.length === 3 && who[0] === 'アキ:アキ' && who[1] === 'ハル:ハル' && /人形/.test(who[2]), JSON.stringify(who));
+    check('打った文が残っている', await ev(`document.querySelector('#scene-panel textarea[aria-label="台本"]').value.startsWith('# 朝の道')`));
+    await shot('12-script');
+    await clickText('#scene-panel', 'カットを作る'); await sleep(500);
+    const r = await sx(`({ n: p.cuts.length, names: p.cuts.map((c) => c.name).slice(${before}), cast: p.cast.map((m) => m.name).join(), text: p.cuts.slice(${before}).flatMap((c) => c.lines.map((l) => l.text)), cut: st.view.cutId === p.cuts[${before}].id })`);
+    check('セリフの数だけカットが後ろに足される・足りない人は人形になる', r.n === before + 5 && r.text.join('|') === 'おはよう！|おはよう。いい天気だね|ねむい…|その日の夕方。|また明日ね！！' && r.cast === `${cast},ミナ` && r.cut, JSON.stringify(r));
+    await shot('12-made');
+    await ev(`document.querySelector('.sg-canvas').focus(); true`); await pressUndo(); await sleep(200);
+    check('Ctrl+Z の 1 回で元どおり', (await sx(`p.cuts.length`)) === before && (await sx(`p.cast.map((m) => m.name).join()`)) === cast);
+  });
+
   await step('10', 'カットを大量に・右の欄 5 段・4 つの幅・明暗で崩れない', async () => {
     for (const [w, dark] of [[1440, false], [1280, true], [1000, false], [760, false], [375, true]]) {
       await setSize(w, w <= 760 ? 900 : 800, dark);
       await sleep(400);
       for (const n of [1, 2, 3, 4, 5]) {
+        if (n === 2) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'effect', id: p.cuts[1].effects.find((x) => x.kind === 'rain').id } }), 1)`);
         if (n === 3) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'motion', itemId: p.cuts[1].items[0].id, id: p.cuts[1].items[0].motions[0].id } }), 1)`);
         if (n === 4) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'line', id: p.cuts[1].lines[0].id } }), 1)`);
         await openStep(n);
-        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => e.className || e.tagName).slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && !b.closest('.se-chips')).filter((b) => { const s = b.querySelector('.se-ell') ?? (b.dataset.tip ? null : b); return s && s.scrollWidth > s.clientWidth + 1; }).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
+        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => (e.className || e.tagName) + '「' + e.textContent.slice(0, 12) + '」').slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && !b.closest('.se-chips')).filter((b) => { const s = b.querySelector('.se-ell') ?? (b.dataset.tip ? null : b); return s && s.scrollWidth > s.clientWidth + 1; }).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
         check(`@${w}${dark ? ' 暗' : ''} ${n} 段目: はみ出さない・ボタンの字が切れない`, o.page && o.bad.length === 0 && o.cut.length === 0, JSON.stringify(o));
         await shot(`10-${w}-${n}`);
       }

@@ -20,6 +20,7 @@
 | `timeline.ts` / `view.ts` | コマの割り当てと切り替え / カメラと置き場所の行列 | なし |
 | `pose-track.ts` / `text.ts` / `lips.ts` | 動き・自動の動き・口 / 字幕の折り返し / 録音した声から口 | なし |
 | `paint.ts` / `mix.ts` | 1 コマの絵 / 音の混合 | canvas だけ・なし |
+| `effects.ts` `bubble.ts` / `layouts.ts` `script.ts` | 効果・吹き出し / 並び・登場・退場・台本 | canvas だけ・なし |
 | `package.ts` | `.amscene` の読み書き | なし |
 | `export/job.ts` `run.ts` `encode.ts` | 設定・本体・WebCodecs | worker |
 | `scene-worker.ts` `protocol.ts` `client.ts` | worker とのやりとり | worker |
@@ -51,6 +52,16 @@
 無圧縮 ZIP: `project.json`（`format: "amscene"`, `version: 1`）・`cast/<id>.amchar`（10 でも開ける）・`images/<id>`・`sounds/<id>`（元のファイルのまま）。
 読むときは全部の値を範囲の中に直し、足りない素材は知らせて外す。新しい版は `unsupported`。
 
-## 7. 試験
+## 7. 演出と台本（あとから足した物）
+
+- **効果**（`effects.ts`・`Cut.effects`）: 集中線・流線・ベタフラ・閃光・トーン／雨・雪・花びら／キラキラ・周りを暗く・映画の帯。画面に貼り付き、カメラでは動かない。粒の並びは `seed` と時刻だけで決まる（どのコマから描いても同じ）。`duration: null` = カットの終わりまで。重なりは 背景 → 後ろの効果 → 人と絵 → 前の効果 → 字幕 → 吹き出し。
+- **吹き出し**（`bubble.ts`・`Line.bubble`）: ふつう・叫び・心の声・四角、縦書きと横書き。あるときは下の字幕の代わりに出る（SRT には今までどおり入る）。`at: null` は、話している間の全員の顔と先に出ている吹き出しをよけて自動で置く。「字幕なし」の書き出しでも出る。
+- **背景の層**: 絵を枠いっぱいに置いて（`makeLayer`）奥行きを付ける。`ImageItem.scroll` は 1 秒に流す量（絵の幅・高さの倍）で、同じ絵を並べてつなぐ。
+- **並び・登場・退場**（`layouts.ts`）: キーと動きを置き換えるだけ（新しいデータは持たない）。付け直しても行き先はずれない。
+- **台本**（`script.ts`）: 決まった書き方を読むだけで、AI は使わない。名前「セリフ」・名前：セリフ・名前（心の声）・`# 題`・`---`・（ト書き = 使わない）・その他 = ナレーション。
+- カットを分けたとき: 効果は負の `start` で続き、流れる絵は `scroll.from` で続く。
+- `.amscene` は版 1 のまま。足した項目は無くてもよく、知らない種類の効果は捨てる。
+
+## 8. 試験
 
 `tests/scene-*.test.ts`（Node）と `scripts/e2e-scene.mjs`（Edge。書き出した MP4・WebM を開き直して、長さ・絵の色・音の始まりを測る）。
