@@ -1,5 +1,5 @@
 // タイムライン（中央の下）。行と塊は timeline-model.ts。引いている間は store.preview、離したら 1 手。
-import { moveClipToCut, moveCut, moveKey, moveLineToCut, setClip, setCutDuration, setLine, setMotion, setShake } from './edit.ts';
+import { moveClipToCut, moveCut, moveKey, moveLineToCut, setClip, setCutDuration, setLine, setMotion, setEffect, setShake } from './edit.ts';
 import { peaks } from './mix.ts';
 import type { Pcm } from './mix.ts';
 import type { Pick, SceneStore } from './store.ts';
@@ -33,7 +33,7 @@ function realStart(p: SceneProject, b: TlBlock): number {
   if (b.kind === 'cut') return 0;
   if (b.kind === 'music') return p.music.find((x) => x.id === b.id)?.start ?? b.start;
   const c = p.cuts.find((x) => x.id === b.cutId);
-  const list: readonly { id: string; start: number }[] = (b.kind === 'line' ? c?.lines : b.kind === 'sound' ? c?.sounds : c?.shakes) ?? [];
+  const list: readonly { id: string; start: number }[] = (b.kind === 'line' ? c?.lines : b.kind === 'sound' ? c?.sounds : b.kind === 'effect' ? c?.effects : c?.shakes) ?? [];
   return list.find((x) => x.id === b.id)?.start ?? 0;
 }
 
@@ -198,6 +198,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
       switch (b.kind) {
         case 'cut': d.next = setCutDuration(p, b.id, len); d.label = 'カットの長さ'; break;
         case 'line': d.next = setLine(p, b.cutId!, b.id, { duration: len }); d.label = 'セリフの長さ'; break;
+        case 'effect': d.next = setEffect(p, b.cutId!, b.id, { duration: len }); d.label = '効果の長さ'; break;
         case 'shake': d.next = setShake(p, b.cutId!, b.id, { duration: len }); d.label = '揺れの長さ'; break;
         case 'sound': case 'music': d.next = setClip(p, b.kind === 'music' ? null : b.cutId, b.id, { duration: len }); d.label = '音の長さ'; break;
         default: return;
@@ -218,6 +219,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     const start = Math.max(0, snapBlock(b.start + dt, b.end - b.start, targets, tol));
     switch (b.kind) {
       case 'motion': d.next = setMotion(p, b.cutId!, b.itemId!, b.id, { start: Math.max(0, start - base) }); d.label = '動きの時刻'; break;
+      case 'effect': d.next = setEffect(p, b.cutId!, b.id, { start: Math.max(0, start - base) }); d.label = '効果の時刻'; break;
       case 'shake': d.next = setShake(p, b.cutId!, b.id, { start: Math.max(0, start - base) }); d.label = '揺れの時刻'; break;
       case 'music': d.next = setClip(p, null, b.id, { start }); d.label = 'BGM の時刻'; break;
       case 'line': case 'sound': {

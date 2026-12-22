@@ -13,7 +13,7 @@ import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
 import { createSceneClient } from './client.ts';
 import {
-  addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeShake, replaceCast, setCut, splitCut,
+  addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCast, setCut, splitCut,
 } from './edit.ts';
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
@@ -473,6 +473,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       case 'line': n = removeLine(p, c, k.id); label = 'セリフを消す'; break;
       case 'sound': n = removeClip(p, c, k.id); label = '効果音を消す'; break;
       case 'music': n = removeClip(p, null, k.id); label = 'BGM を消す'; break;
+      case 'effect': n = removeEffect(p, c, k.id); label = '効果を消す'; break;
       case 'shake': n = removeShake(p, c, k.id); label = '揺れを消す'; break;
       case 'key': n = removeKey(p, c, k.who, k.t); label = 'キーを消す'; break;
       case 'cut': n = removeCut(p, c); label = 'カットを消す'; if (n === p) host.toast('最後の 1 つは消せません'); break;

@@ -7,16 +7,17 @@ export interface EffectInfo {
   /** 置いたときの長さ（秒）。null = カットの終わりまで。 */
   duration: number | null;
   amount: number;
+  angle?: number;
   /** 使う項目。 */
   has: readonly ('center' | 'angle' | 'speed' | 'color')[];
 }
 export const EFFECTS: readonly EffectInfo[] = [
   { id: 'focus', name: '集中線', group: '漫画', layer: 'front', color: '#111118', duration: 1.2, amount: 0.5, has: ['center', 'speed', 'color'] },
-  { id: 'speed', name: '流線', group: '漫画', layer: 'back', color: '#ffffff', duration: null, amount: 0.5, has: ['angle', 'speed', 'color'] },
+  { id: 'speed', name: '流線', group: '漫画', layer: 'back', color: '#ffffff', duration: null, amount: 0.5, angle: 180, has: ['angle', 'speed', 'color'] },
   { id: 'burst', name: 'ベタフラ', group: '漫画', layer: 'back', color: '#111118', duration: 1, amount: 0.5, has: ['center', 'speed', 'color'] },
   { id: 'flash', name: '閃光', group: '漫画', layer: 'front', color: '#ffffff', duration: 0.35, amount: 1, has: ['color'] },
-  { id: 'tone', name: 'トーン', group: '漫画', layer: 'back', color: '#111118', duration: null, amount: 0.5, has: ['angle', 'color'] },
-  { id: 'rain', name: '雨', group: '天気', layer: 'front', color: '#dfe9ff', duration: null, amount: 0.5, has: ['angle', 'speed', 'color'] },
+  { id: 'tone', name: 'トーン', group: '漫画', layer: 'back', color: '#111118', duration: null, amount: 0.5, angle: 90, has: ['angle', 'color'] },
+  { id: 'rain', name: '雨', group: '天気', layer: 'front', color: '#dfe9ff', duration: null, amount: 0.5, angle: 100, has: ['angle', 'speed', 'color'] },
   { id: 'snow', name: '雪', group: '天気', layer: 'front', color: '#ffffff', duration: null, amount: 0.5, has: ['speed', 'color'] },
   { id: 'petals', name: '花びら', group: '天気', layer: 'front', color: '#ffc4d6', duration: null, amount: 0.4, has: ['speed', 'color'] },
   { id: 'sparkle', name: 'キラキラ', group: '光', layer: 'front', color: '#fff6c8', duration: 2, amount: 0.5, has: ['center', 'speed', 'color'] },
@@ -31,7 +32,8 @@ export function rand(seed: number, n: number): number {
   x ^= x >>> 15; x = Math.imul(x, 0x2c1b3c6d); x ^= x >>> 12; x = Math.imul(x, 0x297a2d39); x ^= x >>> 15;
   return (x >>> 0) / 4294967296;
 }
-const seedOf = (id: string): number => { let h = 2166136261; for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+/** 降り始めの 1 コマ目から、もう散らばっているようにするための時刻のずれ。 */
+const T0 = 7.3;
 const mod = (a: number, n: number): number => ((a % n) + n) % n;
 
 /** 効いている間の強さ（出入りをなだらかに）。効いていなければ 0。 */
@@ -49,7 +51,7 @@ export function effectLevel(e: Effect, t: number, cutDuration: number): number {
 export function paintEffect(ctx: Ctx2D, W: number, H: number, e: Effect, t: number, cutDuration: number): void {
   const k = effectLevel(e, t, cutDuration);
   if (k <= 0 || !(e.amount > 0)) return;
-  const S = Math.min(W, H); const seed = seedOf(e.id); const u = Math.max(0, t - e.start); const a = e.amount;
+  const S = Math.min(W, H); const seed = e.seed; const u = Math.max(0, t - e.start); const a = e.amount;
   ctx.save();
   ctx.fillStyle = e.color; ctx.strokeStyle = e.color; ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
   switch (e.kind) {
@@ -87,7 +89,7 @@ export function paintEffect(ctx: Ctx2D, W: number, H: number, e: Effect, t: numb
       ctx.translate(W / 2, H / 2); ctx.rotate(th);
       for (let i = 0; i < n; i++) {
         const z = 0.45 + rand(seed, i * 4) * 0.55; const len = S * (rain ? 0.045 + 0.06 * z : 0.25 + 0.6 * rand(seed, i * 4 + 1)); const v = L * (rain ? 1.5 : 2.6) * z * e.speed;
-        const x = mod(rand(seed, i * 4 + 2) * (L + len) + u * v + t0(e) * v, L + len) - L / 2 - len; const y = (rand(seed, i * 4 + 3) - 0.5) * L; const w = S * (rain ? 0.0022 : 0.002 + 0.008 * rand(seed, i * 4 + 1)) * z;
+        const x = mod(rand(seed, i * 4 + 2) * (L + len) + u * v, L + len) - L / 2 - len; const y = (rand(seed, i * 4 + 3) - 0.5) * L; const w = S * (rain ? 0.0022 : 0.002 + 0.008 * rand(seed, i * 4 + 1)) * z;
         ctx.globalAlpha = k * (rain ? 0.25 + 0.5 * z : 0.35 + 0.6 * z);
         if (rain) ctx.fillRect(x, y, len, w);
         else { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y - w); ctx.lineTo(x + len, y + w); ctx.closePath(); ctx.fill(); }
@@ -98,14 +100,14 @@ export function paintEffect(ctx: Ctx2D, W: number, H: number, e: Effect, t: numb
       const n = Math.round(40 + a * 220);
       for (let i = 0; i < n; i++) {
         const z = 0.3 + rand(seed, i * 4) ** 2 * 0.7; const r = S * 0.011 * z; const v = H * 0.16 * z * e.speed;
-        const y = mod(rand(seed, i * 4 + 1) * (H + r * 4) + (u + t0(e)) * v, H + r * 4) - r * 2; const x = mod(rand(seed, i * 4 + 2) * W + Math.sin((u + t0(e)) * (0.5 + z) * e.speed + rand(seed, i * 4 + 3) * 6.28) * S * 0.03, W);
+        const y = mod(rand(seed, i * 4 + 1) * (H + r * 4) + (u + T0) * v, H + r * 4) - r * 2; const x = mod(rand(seed, i * 4 + 2) * W + Math.sin((u + T0) * (0.5 + z) * e.speed + rand(seed, i * 4 + 3) * 6.28) * S * 0.03, W);
         ctx.globalAlpha = k * (0.45 + 0.5 * z);
         ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
     case 'petals': {
-      const n = Math.round(12 + a * 70); const T = u + t0(e);
+      const n = Math.round(12 + a * 70); const T = u + T0;
       for (let i = 0; i < n; i++) {
         const z = 0.45 + rand(seed, i * 5) * 0.55; const r = S * 0.02 * z; const v = H * 0.13 * z * e.speed;
         const y = mod(rand(seed, i * 5 + 1) * (H + r * 4) + T * v, H + r * 4) - r * 2; const x = mod(rand(seed, i * 5 + 2) * (W + r * 4) - T * W * 0.05 * z * e.speed + Math.sin(T * 1.3 * z * e.speed + i) * S * 0.05, W + r * 4) - r * 2;
@@ -156,5 +158,3 @@ export function paintEffect(ctx: Ctx2D, W: number, H: number, e: Effect, t: numb
   }
   ctx.restore();
 }
-/** 途中から始まる雨や雪も、初めから降っていたように見せるための時刻のずれ。 */
-const t0 = (e: Effect): number => (e.start < 0 ? -e.start : 0) + 7.3;

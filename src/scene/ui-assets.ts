@@ -1,9 +1,13 @@
 // ① 作品と素材: 枠の大きさ・出演者・絵・音。
 import { inlineInput } from '../rig/ui-motion-dom.ts';
 import {
-  addActor, addClip, addImageItem, castUses, removeCast, removeImage, removeSound, renameCast, setCut, setProject,
+  addActor, addClip, addLayer, addImageItem, castUses, removeCast, removeImage, removeSound, renameCast, setCut, setProject,
 } from './edit.ts';
 import { IMAGE_ACCEPT, SOUND_ACCEPT } from './media.ts';
+import { addMannequin } from './sample.ts';
+import { buildFromScript, parseScript } from './script.ts';
+import type { Script } from './script.ts';
+import { layoutOf, spanOfCut } from './timeline.ts';
 import { FRAME_MAX, FRAME_MIN, FRAME_SIZES, SCENE_FPS } from './types.ts';
 import type { Ending } from './types.ts';
 import { Form, h, objId, sec } from './ui-form.ts';
@@ -27,6 +31,34 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
     store.setView({ pick: { kind, id: r.id }, step });
   };
 
+  // ---- 台本 ----
+  const script: { text: string; read: Script; cast: Record<string, string>; unit: 'scene' | 'line'; look: 'subtitle' | 'v' | 'h'; shots: boolean; replace: boolean } = { text: '', read: parseScript(''), cast: {}, unit: 'line', look: 'subtitle', shots: true, replace: false };
+  /** 名前 → 出演者。選んでいなければ、同じ名前の人 → まだ使っていない人 → 新しい人形（6 人まで）。 */
+  function rolesOf(people: readonly string[]): Record<string, string> {
+    const out: Record<string, string> = {}; const cast = p().cast; const used = new Set<string>();
+    const put = (w: string, id: string): void => { out[w] = id; used.add(id); };
+    for (const w of people) { const v = script.cast[w]; const same = cast.find((m) => m.name === w); if (v !== undefined && (v === '' || v === 'new' || cast.some((m) => m.id === v))) put(w, v); else if (same) put(w, same.id); }
+    let made = 0;
+    for (const w of people) if (out[w] === undefined) { const m = cast.find((x) => !used.has(x.id)); if (m) put(w, m.id); else out[w] = made++ < 6 ? 'new' : ''; }
+    return out;
+  }
+  function build(): void {
+    const s = parseScript(script.text); const roles = rolesOf(s.people);
+    let q = p(); const cast: Record<string, string | null> = {}; const skins: Record<string, string | null> = {}; let n = 0;
+    for (const w of s.people) {
+      if (roles[w] !== 'new') { cast[w] = roles[w] || null; continue; }
+      const r = addMannequin(q, w); q = r.p; cast[w] = r.id;
+      // 同じ人形が並ばないように、1 人おきに色違いにする
+      const look = r.id ? q.cast.find((m) => m.id === r.id)!.character.skins : [];
+      if (n++ % 2 && look.length) skins[w] = look[look.length - 1].id;
+    }
+    const b = buildFromScript(q, s, { unit: script.unit, cast, skins, look: script.look === 'subtitle' ? 'subtitle' : 'bubble', vertical: script.look === 'v', shots: script.shots, replace: script.replace }, store.view.cutId);
+    if (!b.first) { ctx.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
+    ctx.commit(b.p, '台本からカットを作る');
+    store.setView({ cutId: b.first, pick: { kind: 'cut' }, frame: spanOfCut(layoutOf(p()), b.first)!.start });
+    ctx.toast(b.dropped ? `カットを ${b.made} 個作りました。長さがいっぱいで、セリフ ${b.dropped} 個は入りませんでした` : `カットを ${b.made} 個作りました`, b.dropped ? 'error' : 'info');
+  }
+
   return {
     status: () => `${p().width}×${p().height}・キャラ ${p().cast.length}`,
     render() {
@@ -45,6 +77,38 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
         );
         f.seg('1 秒のコマ数', SCENE_FPS.map((n) => ({ id: String(n), name: String(n) })), () => String(p().fps), (v) => ctx.commit(setProject(p(), { fps: Number(v) }), 'コマ数を変える'), '12 は手描きアニメ風、30 は普通の動画、60 はなめらか');
         f.seg('終わり方', [{ id: 'none', name: 'そのまま' }, { id: 'black', name: '暗く' }, { id: 'white', name: '白く' }], () => p().ending.kind, (v) => ctx.commit(setProject(p(), { ending: { ...p().ending, kind: v as Ending['kind'] } }), '終わり方'));
+
+        f.fold('台本からカットを作る', () => {
+          f.note('名前「セリフ」か 名前：セリフ を 1 行ずつ。# 題 か --- で場面を分けます');
+          const box = f.add(h('textarea', 'ra-input se-script')); box.rows = 7; box.dataset.fid = 'script'; box.setAttribute('aria-label', '台本'); box.maxLength = 60_000; box.value = script.text;
+          box.placeholder = '# 放課後の教室\nアキ「ねえ、もう帰る？」\nハル「うん。いっしょに行こう」\n（夕焼け）\n---\nハル：待ってよ！！';
+          const who = f.add(h('div', 'se-cast')); let shownFor = '';
+          let wait = 0;
+          box.addEventListener('input', () => { script.text = box.value; clearTimeout(wait); wait = window.setTimeout(() => { script.read = parseScript(script.text); this.render(); }, 200); });
+          // 文を打っている間に欄ごと作り直さない（変換中の字が消えるため）。変わるのは配役だけ
+          f.on(() => {
+            const people = script.read.people; const key2 = JSON.stringify([people, p().cast.map((m) => [m.id, m.name])]);
+            if (key2 !== shownFor) {
+              shownFor = key2;
+              who.replaceChildren(...people.map((w) => {
+                const row = h('label', 'se-castrow'); const s = h('select', 'ra-input'); s.setAttribute('aria-label', `${w} を演じるキャラ`); s.dataset.who = w;
+                for (const o of [...p().cast.map((m) => ({ id: m.id, name: m.name })), { id: 'new', name: '＋ 人形を足す' }, { id: '', name: '画面に出さない' }]) { const e = h('option', undefined, o.name); e.value = o.id; s.append(e); }
+                s.addEventListener('change', () => { script.cast[w] = s.value; });
+                row.append(h('span', 'se-ell', w), s);
+                return row;
+              }));
+            }
+            const roles = rolesOf(people);
+            for (const s of who.querySelectorAll('select')) s.value = roles[s.dataset.who!] ?? '';
+          });
+          f.seg('カットの分け方', [{ id: 'line', name: 'セリフごと' }, { id: 'scene', name: '場面ごと' }], () => script.unit, (x) => { script.unit = x as 'line' | 'scene'; this.render(); });
+          f.seg('文字の出し方', [{ id: 'subtitle', name: '字幕' }, { id: 'v', name: '吹き出し（縦）' }, { id: 'h', name: '吹き出し（横）' }], () => script.look, (x) => { script.look = x as typeof script.look; this.render(); });
+          f.toggle('話す人に寄ったり引いたりする', () => script.shots, (x) => { script.shots = x; this.render(); });
+          f.toggle('今のカットを消して作り直す', () => script.replace, (x) => { script.replace = x; this.render(); }, '入れないと、今のカットの後ろに足します。どちらも Ctrl+Z で戻せます');
+          const say = f.note('');
+          f.on(() => { const r = script.read; const n = r.scenes.reduce((a, x) => a + x.lines.length, 0); say.textContent = n ? `場面 ${r.scenes.length}・セリフ ${n}${r.notes ? `・使わないト書き ${r.notes}` : ''}` : 'まだセリフがありません'; });
+          f.row(f.button('カットを作る', () => build(), { cls: 'btn-primary', disabled: () => !script.read.scenes.some((x) => x.lines.length) }));
+        });
 
         f.title('キャラ', '10 アニメのキャラの写しです。10 で直した後は「10 の今のキャラに入れ替える」で新しくできます');
         for (const m of q.cast) {
@@ -70,6 +134,8 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
             f.button('置く', () => place(addImageItem(p(), store.view.cutId, a.id), '絵を置く', 3, 'item'), { tip: '今のカットに置く' }),
             f.more(`${a.name} の操作`, () => [
               { label: '今のカットの背景にする', run: () => { ctx.commit(setCut(p(), store.view.cutId, { bg: { kind: 'image', imageId: a.id } }), '背景を変える'); } },
+              { label: '背景の層として重ねる（奥）', run: () => place(addLayer(p(), store.view.cutId, a.id, 0.5), '層を重ねる', 3, 'item') },
+              { label: '手前の層として重ねる', run: () => place(addLayer(p(), store.view.cutId, a.id, -0.3), '層を重ねる', 3, 'item') },
               { label: 'すべてのカットの背景にする', run: () => { let z = p(); for (const c of z.cuts) z = setCut(z, c.id, { bg: { kind: 'image', imageId: a.id } }); ctx.commit(z, '背景を変える'); } },
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(a.name, imageUses(a.id), () => ctx.commit(removeImage(p(), a.id), '絵を消す')); } },

@@ -147,7 +147,7 @@ export interface ActorItem extends ItemBase {
 export interface ImageItem extends ItemBase {
   readonly kind: 'image';
   readonly imageId: string;
-  /** 流し続ける速さ（1 秒に絵の幅・高さの何倍か）。絵は端で折り返してつながる。 */
+  /** 流し続ける速さ（1 秒に絵の幅・高さの何倍か）。同じ絵を並べて、すき間なくつなぐ。 */
   readonly scroll?: { readonly x: number; readonly y: number };
 }
 export type SceneItem = ActorItem | ImageItem;
@@ -182,6 +182,8 @@ export interface Effect {
   readonly x: number;
   readonly y: number;
   readonly color: string;
+  /** 線や粒の並びを決める番号（カットを分けても同じ並びで続く）。 */
+  readonly seed: number;
   /** back = 背景とキャラの間・front = キャラの手前（字幕よりは奥）。 */
   readonly layer: 'back' | 'front';
 }

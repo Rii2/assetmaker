@@ -2,13 +2,14 @@
 import { applyMat, invert } from '../rig/math.ts';
 import type { Vec2 } from '../rig/types.ts';
 import { h } from '../rig/ui-motion-dom.ts';
-import { camera, cutOf, place } from './edit.ts';
+import { camera, cutOf, place, setEffect, setLine } from './edit.ts';
+import { effectInfo } from './effects.ts';
 import type { SceneMedia } from './media.ts';
 import { ScenePainter } from './paint.ts';
 import type { ScenePlayer } from './player.ts';
 import type { SceneStore } from './store.ts';
 import { clockText, layoutOf, spanOfCut } from './timeline.ts';
-import type { PlaceKey, SceneItem, SceneProject } from './types.ts';
+import type { Effect, Line, PlaceKey, SceneItem, SceneProject } from './types.ts';
 import { cutView, drawOrder, sampleCamera, samplePlace, viewMat } from './view.ts';
 
 const ICON = {
@@ -50,7 +51,7 @@ export interface SceneStage {
   dispose(): void;
 }
 
-type Mode = 'move' | 'scale' | 'rotate' | 'camera';
+type Mode = 'move' | 'scale' | 'rotate' | 'camera' | 'bubble' | 'effect';
 interface Drag { pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string; other: string | undefined }
 
 export function createSceneStage(host: StageHost): SceneStage {
@@ -156,6 +157,17 @@ export function createSceneStage(host: StageHost): SceneStage {
     const len = Math.hypot(top.x - center.x, top.y - center.y) || 1;
     return { pts, center, rot: { x: top.x + ((top.x - center.x) / len) * 22, y: top.y + ((top.y - center.y) / len) * 22 } };
   }
+  // ---- 吹き出し・効果の中心 ----
+  /** 今出ている吹き出し（手前から）。at・w・h は枠の画素。 */
+  function bubbles(): { l: Line; x: number; y: number; w: number; h: number }[] {
+    const p = store.project; const lo = local(); const cut = cutOf(p, lo.cutId)!; const out: { l: Line; x: number; y: number; w: number; h: number }[] = [];
+    for (const l of cut.lines) { if (!l.bubble || !ScenePainter.showing(l, cut, lo.t)) continue; const b = painter.bubbleOf(p, cut, l); if (b) out.unshift({ l, ...b.at, w: b.layout.w, h: b.layout.h }); }
+    return out;
+  }
+  const bubbleAt = (q: Vec2): ReturnType<typeof bubbles>[number] | undefined => bubbles().find((b) => { const c = toView(b); return Math.abs(q.x - c.x) < b.w / k / 2 && Math.abs(q.y - c.y) < b.h / k / 2; });
+  /** 選んでいる効果のうち、中心を持つ物。 */
+  const pickedFx = (): Effect | null => { const v = store.view.pick; const e = v.kind === 'effect' ? cutOf(store.project, store.view.cutId)?.effects.find((x) => x.id === v.id) : undefined; return e && effectInfo(e.kind).has.includes('center') ? e : null; };
+  const fxPoint = (e: Effect): Vec2 => toView({ x: e.x * store.project.width, y: e.y * store.project.height });
   function overlay(): void {
     octx.clearRect(0, 0, view.clientWidth, view.clientHeight);
     if (player.playing) return;
@@ -170,6 +182,11 @@ export function createSceneStage(host: StageHost): SceneStage {
       octx.globalAlpha = 0.5; octx.stroke(); octx.globalAlpha = 1;
       return;
     }
+    octx.strokeStyle = accent; octx.lineWidth = 1.5;
+    const pk = store.view.pick; const bb = pk.kind === 'line' ? bubbles().find((x) => x.l.id === pk.id) : undefined;
+    if (bb) { const c = toView(bb); octx.setLineDash([5, 4]); octx.strokeRect(c.x - bb.w / k / 2 - 4, c.y - bb.h / k / 2 - 4, bb.w / k + 8, bb.h / k + 8); octx.setLineDash([]); return; }
+    const fx = pickedFx();
+    if (fx) { const c = fxPoint(fx); octx.beginPath(); octx.arc(c.x, c.y, 8, 0, Math.PI * 2); octx.moveTo(c.x - 14, c.y); octx.lineTo(c.x + 14, c.y); octx.moveTo(c.x, c.y - 14); octx.lineTo(c.x, c.y + 14); octx.stroke(); return; }
     const id = pickedId();
     const it = id ? cutOf(store.project, store.view.cutId)?.items.find((x) => x.id === id) : null;
     const b = it ? boxOf(it) : null;
@@ -258,6 +275,14 @@ export function createSceneStage(host: StageHost): SceneStage {
       e.preventDefault();
     };
     if (cameraMode) { begin('camera', null, q); return; }
+    const fx = pickedFx();
+    if (fx && near(q, fxPoint(fx), 16)) { begin('effect', null, q); drag = { ...drag!, itemId: fx.id, at: { x: fx.x, y: fx.y, size: 1, rot: 0, zoom: 1 } }; return; }
+    const bub = bubbleAt(q);
+    if (bub) {
+      if (store.view.pick.kind !== 'line' || store.view.pick.id !== bub.l.id) store.setView({ pick: { kind: 'line', id: bub.l.id }, step: 4 });
+      begin('bubble', null, q); drag = { ...drag!, itemId: bub.l.id, at: { x: bub.x / p.width, y: bub.y / p.height, size: 1, rot: 0, zoom: 1 } };
+      return;
+    }
     const cur = cut.items.find((i) => i.id === pickedId());
     const b = cur ? boxOf(cur) : null;
     if (cur && b) {
@@ -282,14 +307,20 @@ export function createSceneStage(host: StageHost): SceneStage {
       if (cameraMode || store.view.playing || !area(e)) { view.style.cursor = ''; return; }
       const cur = cutOf(store.project, store.view.cutId)?.items.find((i) => i.id === pickedId());
       const b = cur ? boxOf(cur) : null;
-      view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : hits(q).length ? 'move' : '';
+      view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : bubbleAt(q) || (pickedFx() && near(q, fxPoint(pickedFx()!), 16)) || hits(q).length ? 'move' : '';
       return;
     }
     const d = drag; const p = d.base; const lo = local(); const cut = cutOf(p, lo.cutId)!;
     const dx = q.x - d.x; const dy = q.y - d.y;
     if (!d.next && Math.hypot(dx, dy) < 3) return;
     const auto = store.view.autoKey;
-    if (d.mode === 'camera') {
+    if (d.mode === 'effect' || d.mode === 'bubble') {
+      const x = d.at.x + (dx * k) / p.width; const y = d.at.y + (dy * k) / p.height;
+      if (d.mode === 'effect') { d.next = setEffect(p, lo.cutId, d.itemId!, { x, y }); d.label = '効果の中心'; } else {
+        const l = cut.lines.find((z) => z.id === d.itemId)!;
+        d.next = setLine(p, lo.cutId, l.id, { bubble: { ...l.bubble!, at: { x, y } } }); d.label = '吹き出しの場所';
+      }
+    } else if (d.mode === 'camera') {
       const rot = (sampleCamera(cut.camera, lo.t).rot * Math.PI) / 180; const co = Math.cos(rot); const si = Math.sin(rot);
       const wx = (dx * co - dy * si) * k; const wy = (dx * si + dy * co) * k;
       d.next = camera(p, lo.cutId, lo.t, { x: d.at.x - wx / p.width / d.at.zoom, y: d.at.y - wy / p.height / d.at.zoom }, auto); d.label = 'カメラを動かす';

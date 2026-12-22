@@ -1,8 +1,10 @@
 // ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。
-import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, setItem, setKeyEase, setMotion, shiftItem } from './edit.ts';
+import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
+import { ENTRANCES, EXITS, applyEntrance, applyExit } from './layouts.ts';
+import type { LayoutInfo } from './layouts.ts';
 import { castMotions } from './pose-track.ts';
 import { motionName } from './timeline-model.ts';
-import type { ActorItem, Ease, PlaceKey } from './types.ts';
+import type { ActorItem, Ease, ImageItem, PlaceKey } from './types.ts';
 import { EASE_OPTIONS, Form, deg, h, pct, pickedItem, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
 import { drawOrder, samplePlace } from './view.ts';
@@ -93,6 +95,20 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
         f.row(f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, {}, true), 'キーを打つ'); }, { tip: '2 か所にキーを打つと、その間を動きます' }),
           f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, it.id, n.t), 'キーを消す'); }, { show: () => now().keys.length > 1 }),
           f.button('カメラをここへ寄せる', () => { const n = ctx.now(); ctx.commit(cameraToItem(p(), n.cut.id, it.id, n.t, 1.8, store.view.autoKey), 'カメラを寄せる'); }));
+        const hop = (title: string, list: readonly LayoutInfo[], run: typeof applyEntrance): void => {
+          const box = f.add(h('div', 'se-chips')); box.append(h('span', 'se-chiplab', title));
+          for (const e of list) box.append(f.button(e.name, () => ctx.commit(run(p(), cut().id, it.id, e.id), e.name), { tip: e.tip }));
+        };
+        hop('登場', ENTRANCES, applyEntrance); hop('退場', EXITS, applyExit);
+        if (it.kind === 'image') {
+          const img = () => now() as ImageItem;
+          f.title('層と流れ', '枠いっぱいの絵を奥行き違いで重ねると、カメラが動いたとき立体に見えます。雲や街並みは流し続けられます');
+          f.row(f.button('枠いっぱいの層にする', () => ctx.commit(makeLayer(p(), cut().id, it.id, now().depth || 0.4), '層にする')));
+          f.seg('層の深さ', [{ id: '0.8', name: '遠く' }, { id: '0.4', name: '中ほど' }, { id: '0', name: '人と同じ' }, { id: '-0.3', name: '手前' }], () => String(now().depth), (x) => ctx.commit(setItem(p(), cut().id, it.id, { depth: Number(x) }), '奥行き'));
+          const flow = (x: number): string => (x ? `${x > 0 ? '＋' : '−'}${pct(Math.abs(x))}` : '止める');
+          f.range('横に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.x ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, x, img().scroll?.y ?? 0), '絵を流す', `sc-${it.id}-x`), help: '1 秒に絵の幅の何 % 動くか。同じ絵をつなげて、すき間なく流します' });
+          f.range('縦に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.y ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, img().scroll?.x ?? 0, x), '絵を流す', `sc-${it.id}-y`) });
+        }
         if (key) {
           f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), '動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, it.id, key.t), 'キーを消す')));

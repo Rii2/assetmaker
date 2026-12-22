@@ -1,15 +1,16 @@
 // 作品の編集。どれも引数を書き換えず新しい物を返す。できない操作（上限・無い id）は同じ物を返す。DOM なし・Node で試験できる。
 import { AUTO_DEFAULT } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
+import { effectInfo } from './effects.ts';
 import { castMotions } from './pose-track.ts';
 import { guessMouth, readSeconds } from './text.ts';
 import { cleanFps, layoutOf } from './timeline.ts';
 import {
-  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
+  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
   SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_NAME_MAX, SCENE_TEXT_MAX,
 } from './types.ts';
 import type {
-  ActorItem, Background, CameraKey, CastMember, Cut, ImageAsset, ImageItem, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip,
+  ActorItem, Background, Bubble, CameraKey, CastMember, Cut, Effect, EffectKind, ImageAsset, ImageItem, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip,
   SubtitleStyle, Transition,
 } from './types.ts';
 import { samplePlace, sampleCamera, parallax } from './view.ts';
@@ -31,7 +32,7 @@ export const SUBTITLE_DEFAULT: SubtitleStyle = { look: 'outline', font: 'gothic'
 export const CUT_SECONDS = 3;
 
 function blankCut(id: string, n: number): Cut {
-  return { id, name: `カット ${n}`, duration: CUT_SECONDS, bg: BG_DEFAULT, items: [], camera: [CAMERA_DEFAULT], shakes: [], transition: { kind: 'cut', duration: 0.5 }, lines: [], sounds: [] };
+  return { id, name: `カット ${n}`, duration: CUT_SECONDS, bg: BG_DEFAULT, items: [], camera: [CAMERA_DEFAULT], shakes: [], effects: [], transition: { kind: 'cut', duration: 0.5 }, lines: [], sounds: [] };
 }
 export function newProject(o: Partial<Pick<SceneProject, 'name' | 'width' | 'height' | 'fps'>> = {}): SceneProject {
   return {
@@ -178,7 +179,7 @@ function reid(p: SceneProject, c: Cut): { p: SceneProject; cut: Cut } {
     return it.kind === 'actor' ? { ...it, id: nid, motions: it.motions.map((m) => ({ ...m, id: next('v') })) } : { ...it, id: nid };
   });
   const cut: Cut = {
-    ...c, id, items, shakes: c.shakes.map((s) => ({ ...s, id: next('k') })), sounds: c.sounds.map((s) => ({ ...s, id: next('e') })),
+    ...c, id, items, shakes: c.shakes.map((s) => ({ ...s, id: next('k') })), effects: c.effects.map((s) => ({ ...s, id: next('f') })), sounds: c.sounds.map((s) => ({ ...s, id: next('e') })),
     lines: c.lines.map((l) => ({ ...l, id: next('l'), actorId: l.actorId ? map.get(l.actorId) ?? null : null })),
   };
   return { p: q, cut };
@@ -240,7 +241,7 @@ export function splitCut(p: SceneProject, id: string, t: number): Added {
   if (at < CUT_MIN - EPS || c.duration - at < CUT_MIN - EPS) return { p, id: null };
   const r = reid(p, c);
   const isLater = (x: { start: number }): boolean => x.start >= at - EPS;
-  const before: Cut = { ...c, duration: at, lines: c.lines.filter((l) => !isLater(l)), sounds: c.sounds.filter((s) => !isLater(s)), shakes: c.shakes.filter((s) => !isLater(s)) };
+  const before: Cut = { ...c, duration: at, lines: c.lines.filter((l) => !isLater(l)), sounds: c.sounds.filter((s) => !isLater(s)), shakes: c.shakes.filter((s) => !isLater(s)), effects: c.effects.filter((s) => !isLater(s)) };
   const head = <K extends { t: number }>(keys: readonly K[], now: K): K[] => [{ ...now, t: 0 }, ...keys.filter((k) => k.t > at + EPS).map((k) => ({ ...k, t: k.t - at }))];
   const easeAt = (keys: readonly { t: number; ease?: PlaceKey['ease'] }[]): PlaceKey['ease'] => { let e: PlaceKey['ease']; for (const k of keys) if (k.t <= at + EPS) e = k.ease; return e; };
   // 境目ちょうどのキーがあれば、その値から始める
@@ -252,6 +253,7 @@ export function splitCut(p: SceneProject, id: string, t: number): Added {
     ...r.cut, name: cleanName(`${[...c.name].slice(0, SCENE_NAME_MAX - 4).join('')} の続き`, 'カット'), duration: snapSec(c.duration - at, p.fps), transition: { kind: 'cut', duration: c.transition.duration },
     camera: head(c.camera, { ...sampleCamera(c.camera, from(c.camera)), t: 0, ease: easeAt(c.camera) }),
     shakes: [...going(r.cut.shakes, (s) => s.start + s.duration > at + EPS), ...later(r.cut.shakes)],
+    effects: [...going(r.cut.effects, (s) => s.duration === null || s.start + s.duration > at + EPS), ...later(r.cut.effects)],
     lines: later(r.cut.lines),
     sounds: [...going(r.cut.sounds, (s) => s.loop && s.duration === null), ...later(r.cut.sounds)],
     items: r.cut.items.map((it, k): SceneItem => {
@@ -314,6 +316,28 @@ export function addImageItem(p: SceneProject, cutId: string, imageId: string): A
   const size = Math.min(0.8, (0.8 * p.width * img.height) / Math.max(1, img.width * p.height), img.height / p.height);
   const item: ImageItem = { kind: 'image', id: a.id, name: img.name, imageId, depth: 0, hidden: false, keys: [{ t: 0, x: 0.5, y: 0.5, size: Math.max(0.02, size), rot: 0, alpha: 1, flip: false }] };
   return { p: editCut(a.p, cutId, (k) => ({ ...k, items: [...k.items, item] })), id: a.id };
+}
+/** 背景の層にする大きさ（枠を埋めて、カメラが少し動いても端が出ない）。 */
+export function layerSize(p: Pick<SceneProject, 'width' | 'height'>, img: Pick<ImageAsset, 'width' | 'height'>): number {
+  return clamp(Math.max(1, (p.width / p.height) * (img.height / Math.max(1, img.width))) * 1.12, 0.02, 6);
+}
+/** 絵を、枠いっぱいの層として足す（奥行き違いで重ねると、カメラが動いたとき立体に見える）。 */
+export function addLayer(p: SceneProject, cutId: string, imageId: string, depth: number): Added {
+  const r = addImageItem(p, cutId, imageId);
+  return r.id ? { p: makeLayer(r.p, cutId, r.id, depth), id: r.id } : r;
+}
+export function makeLayer(p: SceneProject, cutId: string, itemId: string, depth?: number): SceneProject {
+  return editItem(p, cutId, itemId, (it) => {
+    const img = it.kind === 'image' ? p.images.find((a) => a.id === it.imageId) : undefined;
+    return img ? { ...it, depth: depth === undefined ? it.depth : clamp(depth, -0.5, 1), keys: [{ t: 0, x: 0.5, y: 0.5, size: layerSize(p, img), rot: 0, alpha: samplePlace(it.keys, 0).alpha, flip: it.keys[0].flip }] } : it;
+  });
+}
+export function setScroll(p: SceneProject, cutId: string, itemId: string, x: number, y: number): SceneProject {
+  return editItem(p, cutId, itemId, (it) => {
+    if (it.kind !== 'image' || ((it.scroll?.x ?? 0) === x && (it.scroll?.y ?? 0) === y)) return it;
+    const { scroll: _s, ...rest } = it;
+    return x || y ? { ...rest, scroll: { x: clamp(x, -4, 4), y: clamp(y, -4, 4) } } : rest;
+  });
 }
 export function removeItem(p: SceneProject, cutId: string, itemId: string): SceneProject {
   return editCut(p, cutId, (c) => (c.items.some((i) => i.id === itemId)
@@ -451,6 +475,27 @@ export function setShake(p: SceneProject, cutId: string, id: string, patch: Part
 }
 export const removeShake = (p: SceneProject, cutId: string, id: string): SceneProject => editCut(p, cutId, (c) => (c.shakes.some((s) => s.id === id) ? { ...c, shakes: c.shakes.filter((s) => s.id !== id) } : c));
 
+// ---- 効果 ----------------------------------------------------------------------------------
+
+export function addEffect(p: SceneProject, cutId: string, t: number, kind: EffectKind, o: Partial<Omit<Effect, 'id' | 'kind'>> = {}): Added {
+  const c = cutOf(p, cutId);
+  if (!c || c.effects.length >= SCENE_MAX_EFFECTS) return { p, id: null };
+  const a = take(p, 'f'); const d = effectInfo(kind);
+  // 天気や帯のように続く物は、カットの頭から
+  const e: Effect = limEffect({ id: a.id, kind, start: d.duration === null ? 0 : snapSec(clamp(t, 0, Math.max(0, c.duration - 1 / p.fps)), p.fps), duration: d.duration, amount: d.amount, speed: 1, angle: d.angle ?? 0, x: 0.5, y: 0.4, color: d.color, seed: p.nextId, layer: d.layer, ...o });
+  return { p: editCut(a.p, cutId, (x) => ({ ...x, effects: [...x.effects, e].sort((m, n) => m.start - n.start) })), id: a.id };
+}
+const limEffect = (e: Effect): Effect => ({ ...e, duration: e.duration === null ? null : clamp(e.duration, 0.05, CUT_MAX), amount: clamp(e.amount, 0, 1), speed: clamp(e.speed, 0, 5), angle: clamp(e.angle, -360, 360), x: clamp(e.x, -0.5, 1.5), y: clamp(e.y, -0.5, 1.5) });
+export function setEffect(p: SceneProject, cutId: string, id: string, patch: Partial<Omit<Effect, 'id'>>): SceneProject {
+  return editCut(p, cutId, (c) => {
+    const cur = c.effects.find((e) => e.id === id);
+    if (!cur) return c;
+    const n = merged(cur, limEffect({ ...cur, ...patch, start: patch.start === undefined ? cur.start : snapSec(clamp(patch.start, 0, Math.max(0, c.duration - 1 / p.fps)), p.fps) }));
+    return n === cur ? c : { ...c, effects: c.effects.map((e) => (e === cur ? n : e)).sort((a, b) => a.start - b.start) };
+  });
+}
+export const removeEffect = (p: SceneProject, cutId: string, id: string): SceneProject => editCut(p, cutId, (c) => (c.effects.some((e) => e.id === id) ? { ...c, effects: c.effects.filter((e) => e.id !== id) } : c));
+
 // ---- 動き ----------------------------------------------------------------------------------
 
 function editMotions(p: SceneProject, cutId: string, itemId: string, f: (ms: readonly MotionClip[]) => readonly MotionClip[]): SceneProject {
@@ -490,7 +535,7 @@ export const removeMotion = (p: SceneProject, cutId: string, itemId: string, id:
 
 // ---- セリフ --------------------------------------------------------------------------------
 
-export function addLine(p: SceneProject, cutId: string, t: number, o: { text?: string; actorId?: string | null; position?: Line['position'] } = {}): Added {
+export function addLine(p: SceneProject, cutId: string, t: number, o: { text?: string; actorId?: string | null; position?: Line['position']; bubble?: Bubble | null } = {}): Added {
   const c = cutOf(p, cutId);
   if (!c || c.lines.length >= SCENE_MAX_LINES) return { p, id: null };
   const a = take(p, 'l');
@@ -501,8 +546,10 @@ export function addLine(p: SceneProject, cutId: string, t: number, o: { text?: s
     id: a.id, text, actorId: actor?.id ?? null, speaker: actor?.name ?? '', start: snapSec(clamp(t, 0, Math.max(0, c.duration - 1 / p.fps)), p.fps), duration, soundId: null, volume: 1,
     mouth: guessMouth(text, duration), subtitle: true, position: o.position ?? 'bottom',
   };
+  if (o.bubble) (line as { bubble?: Bubble }).bubble = limBubble(o.bubble);
   return { p: editCut(a.p, cutId, (x) => ({ ...x, lines: [...x.lines, line].sort((m, n) => m.start - n.start) })), id: a.id };
 }
+const limBubble = (b: Bubble): Bubble => ({ ...b, size: clamp(b.size, 0.4, 3), at: b.at ? { x: clamp(b.at.x, 0, 1), y: clamp(b.at.y, 0, 1) } : null });
 export function setLine(p: SceneProject, cutId: string, id: string, patch: Partial<Omit<Line, 'id'>>): SceneProject {
   const c = cutOf(p, cutId);
   if (!c?.lines.some((l) => l.id === id)) return p;
@@ -519,7 +566,9 @@ export function setLine(p: SceneProject, cutId: string, id: string, patch: Parti
       // 声が無いセリフは、文を直すと長さと口もその文に合わせる
       if (!soundId && patch.text !== undefined && patch.duration === undefined) duration = snapSec(readSeconds(text || 'セリフ'), p.fps);
       const mouth = patch.mouth ?? (!soundId && (text !== l.text || duration !== l.duration || patch.soundId === null) ? guessMouth(text, duration) : l.mouth);
-      return { ...l, ...patch, text, actorId, speaker, duration, soundId, mouth, volume: clamp(patch.volume ?? l.volume, 0, 2), start: snapSec(clamp(patch.start ?? l.start, 0, Math.max(0, x.duration - 1 / p.fps)), p.fps) };
+      const { bubble: _b, ...rest } = { ...l, ...patch };
+      const bubble = patch.bubble === undefined ? l.bubble : patch.bubble;
+      return { ...rest, ...(bubble ? { bubble: limBubble(bubble) } : {}), text, actorId, speaker, duration, soundId, mouth, volume: clamp(patch.volume ?? l.volume, 0, 2), start: snapSec(clamp(patch.start ?? l.start, 0, Math.max(0, x.duration - 1 / p.fps)), p.fps) };
     }).sort((m, n) => m.start - n.start),
   }));
 }

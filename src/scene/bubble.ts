@@ -25,8 +25,8 @@ export function layoutBubble(ctx: Ctx2D, W: number, H: number, st: SubtitleStyle
     let lines: string[]; let textW: number; let textH: number;
     if (b.vertical) {
       const n = letters(text.replace(/\s+/g, '')).length;
-      // 1 行の長さは、文の長さに合わせて 4〜11 字（正方形より少し縦長にする）
-      const per = Math.max(4, Math.min(11, Math.ceil(Math.sqrt(n * 1.9))));
+      // 1 行の長さは、文の長さに合わせて 6〜11 字（正方形より少し縦長にする）。短い文は 1 行
+      const per = n <= 8 ? n : Math.max(6, Math.min(11, Math.ceil(Math.sqrt(n * 1.9))));
       lines = wrapText(text, per + 0.01, (s) => letters(s).length);
       textW = lines.length * adv; textH = Math.max(1, ...lines.map((s) => letters(s).length)) * px * 1.06;
     } else {
@@ -42,18 +42,36 @@ export function layoutBubble(ctx: Ctx2D, W: number, H: number, st: SubtitleStyle
 }
 
 export interface Spot { x: number; y: number }
-/** 自動の置き場所: 頭の斜め上。枠からはみ出さない。mouth = 口のあたり・top = 頭のてっぺん（どちらも画面の画素。null = 話し手なし）。 */
-export function autoSpot(W: number, H: number, l: Pick<BubbleLayout, 'w' | 'h'>, who: { mouth: Spot; top: number } | null, taken: readonly { x: number; y: number; w: number; h: number }[] = []): Spot {
-  const mx = W * 0.03; const my = H * 0.04;
-  const clampX = (x: number): number => Math.max(mx + l.w / 2, Math.min(W - mx - l.w / 2, x)); const clampY = (y: number): number => Math.max(my + l.h / 2, Math.min(H - my - l.h / 2, y));
-  if (!who) return { x: W / 2, y: clampY(H * 0.2) };
-  const side = who.mouth.x < W / 2 ? 1 : -1; const gap = l.h * 0.12 + H * 0.01;
-  const above = { x: clampX(who.mouth.x + side * l.w * 0.28), y: clampY(who.top - l.h / 2 - gap) };
-  // 頭の上に入りきらなければ、顔の横（空いている側）へ
-  const hits = above.y + l.h / 2 > who.top + (who.mouth.y - who.top) * 0.45;
-  let at = hits ? { x: clampX(who.mouth.x + side * (l.w / 2 + W * 0.17)), y: clampY(who.mouth.y - l.h * 0.25) } : above;
-  for (const o of taken) if (Math.abs(at.x - o.x) < (l.w + o.w) / 2 && Math.abs(at.y - o.y) < (l.h + o.h) / 2) at = { x: at.x, y: clampY(o.y - (o.h + l.h) / 2 - gap > my ? o.y - (o.h + l.h) / 2 - gap * 0.5 : o.y + (o.h + l.h) / 2 + gap * 0.5) };
-  return at;
+/** 中心と大きさの長方形。 */
+export interface Area { x: number; y: number; w: number; h: number }
+export interface Head { mouth: Spot; face: Area }
+const overlap = (a: Area, b: Area): number => Math.max(0, (a.w + b.w) / 2 - Math.abs(a.x - b.x)) * Math.max(0, (a.h + b.h) / 2 - Math.abs(a.y - b.y));
+/** 線分 a→b の、c の中を通る割合（およそ）。 */
+const through = (a: Spot, b: Spot, c: Area): number => { let n = 0; for (let i = 1; i < 12; i++) { const u = i / 12; if (Math.abs(a.x + (b.x - a.x) * u - c.x) < c.w / 2 && Math.abs(a.y + (b.y - a.y) * u - c.y) < c.h / 2) n++; } return n / 11; };
+
+/**
+ * 自動の置き場所: 話し手の口の近くで、だれの顔にも、先に出ている吹き出しにも重ならない所。
+ * who = 話し手（null = ナレーション = 上の中央）・faces = 見えている全員の顔（話している間に動く先も。own = 話し手）・taken = 先に出ている吹き出し。
+ */
+export function autoSpot(W: number, H: number, l: Pick<BubbleLayout, 'w' | 'h'>, who: Head | null, faces: readonly (Area & { own: boolean })[] = [], taken: readonly Area[] = []): Spot {
+  const x0 = Math.min(W / 2, W * 0.03 + l.w / 2); const x1 = Math.max(W / 2, W * 0.97 - l.w / 2); const y0 = Math.min(H / 2, H * 0.04 + l.h / 2); const y1 = Math.max(y0, Math.min(H * 0.96, H * 0.82) - l.h / 2);
+  let best: Spot = { x: W / 2, y: y0 }; let low = Infinity;
+  const side = who && who.mouth.x < W / 2 ? 1 : -1; const NX = 14; const NY = 20;
+  for (let j = 0; j <= NY; j++) for (let i = 0; i <= NX; i++) {
+    const at = { x: x0 + ((x1 - x0) * i) / NX, y: y0 + ((y1 - y0) * j) / NY }; const me = { ...at, w: l.w * 0.94, h: l.h * 0.94 };
+    let c = 0;
+    for (const f of faces) c += (80 * overlap(me, f)) / Math.max(1, Math.min(f.w * f.h, me.w * me.h));
+    for (const o of taken) { const v = overlap({ ...at, w: l.w * 1.04, h: l.h * 1.04 }, o); if (v > 0) c += 200 + (200 * v) / Math.max(1, o.w * o.h); }
+    if (who) {
+      // 顔の端から吹き出しの端までのすき間
+      const gx = Math.max(0, Math.abs(at.x - who.face.x) - (l.w + who.face.w) / 2); const gy = Math.max(0, Math.abs(at.y - who.face.y) - (l.h + who.face.h) / 2);
+      c += (Math.hypot(gx, gy) / Math.min(W, H)) * 40 + (at.y > who.mouth.y ? 10 : 0) + (Math.abs(at.x - who.mouth.x - side * l.w * 0.25) / W) * 6 + (Math.abs(at.y - who.face.y) / H) * 4;
+      for (const f of faces) if (!f.own) c += 25 * through(at, who.mouth, f);
+      for (const o of taken) c += 60 * through(at, who.mouth, o);
+    } else c += (Math.abs(at.x - W / 2) / W) * 20 + (Math.abs(at.y - H * 0.2) / H) * 20;
+    if (c < low - 1e-9) { low = c; best = at; }
+  }
+  return best;
 }
 
 function shape(ctx: Ctx2D, k: BubbleKind, w: number, h: number): void {
@@ -79,8 +97,8 @@ function shape(ctx: Ctx2D, k: BubbleKind, w: number, h: number): void {
   ctx.ellipse(0, 0, a, b, 0, 0, Math.PI * 2);
 }
 
-/** 吹き出しを描く。u = 出てからの秒・d = 出ている長さ。target = しっぽの先（null = しっぽなし）。 */
-export function paintBubble(ctx: Ctx2D, st: SubtitleStyle, b: Bubble, l: BubbleLayout, at: Spot, target: Spot | null, u: number, d: number): void {
+/** 吹き出しを描く。u = 出てからの秒・d = 出ている長さ。target = しっぽの向く所と、手前で止める距離（null = しっぽなし）。 */
+export function paintBubble(ctx: Ctx2D, st: SubtitleStyle, b: Bubble, l: BubbleLayout, at: Spot, target: (Spot & { r: number }) | null, u: number, d: number): void {
   const pop = Math.min(1, Math.max(0, u) / 0.13); const k = 0.82 + 0.18 * (1 - (1 - pop) ** 2);
   const line = Math.max(1, l.px * 0.075);
   ctx.save();
@@ -91,12 +109,12 @@ export function paintBubble(ctx: Ctx2D, st: SubtitleStyle, b: Bubble, l: BubbleL
   if (target && b.kind !== 'box') {
     const dx = target.x - at.x; const dy = target.y - at.y; const dist = Math.hypot(dx, dy) || 1; const ex = dx / dist; const ey = dy / dist;
     const edge = 1 / Math.hypot(ex / (l.w / 2), ey / (l.h / 2));
-    const room = dist - edge;
-    if (room > l.px * 0.3) {
+    const room = Math.max(dist - edge - target.r, Math.min(dist - edge, l.px * 0.9));
+    if (dist - edge > l.px * 0.3) {
       if (b.kind === 'think') {
-        tail = () => { for (let i = 1; i <= 3; i++) { const q = edge * 1.12 + Math.min(room * 0.8, l.px * 3.2) * (i / 3); const r = l.px * (0.42 - 0.1 * i); ctx.moveTo(ex * q + r, ey * q); ctx.arc(ex * q, ey * q, r, 0, Math.PI * 2); } };
+        tail = () => { for (let i = 1; i <= 3; i++) { const q = edge * 1.12 + Math.min(room * 0.95, l.px * 3.2) * (i / 3); const r = l.px * (0.42 - 0.1 * i); ctx.moveTo(ex * q + r, ey * q); ctx.arc(ex * q, ey * q, r, 0, Math.PI * 2); } };
       } else {
-        const len = Math.min(room * 0.72, l.px * 2.6); const w = Math.min(l.px * 0.62, Math.min(l.w, l.h) * 0.16); const q = edge + len;
+        const len = Math.min(room * 0.95, l.px * 2.6); const w = Math.min(l.px * 0.62, Math.min(l.w, l.h) * 0.16); const q = edge + len;
         tail = () => { const i = edge * 0.8; ctx.moveTo(ex * i - ey * w, ey * i + ex * w); ctx.quadraticCurveTo(ex * edge - ey * w * 0.5, ey * edge + ex * w * 0.5, ex * q, ey * q); ctx.quadraticCurveTo(ex * edge + ey * w * 0.7, ey * edge - ex * w * 0.7, ex * i + ey * w, ey * i - ex * w); ctx.closePath(); };
       }
     }
