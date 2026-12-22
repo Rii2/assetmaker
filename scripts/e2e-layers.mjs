@@ -711,7 +711,7 @@ async function main() {
     const save = async () => { await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 }); return downloaded(90000); };
     const before = await save();
     await toLayers();
-    await click('.ly-row:not([hidden]) .ly-eye');
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '背景'); r.querySelector('.ly-eye').click(); return true; })()`); // いちばん上の行は「空」で、絵が変わらない
     await sleep(1500);
     const right = await save();
     await sleep(3000);
