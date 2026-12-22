@@ -46,6 +46,7 @@
 | `restore/image.png`・`restore/diff.png` | 使っている復元の結果 |
 | `cutout/image.png` | 使っている切り抜き・線画の結果 |
 | `parts/<id>.bin` | 08 のマスク（1 画素 1 バイト・deflate） |
+| `parts/<id>.layer.png`・`parts/<id>.layer.bin` | 「AI で全部分ける」のパーツだけ: 隠れた所も入った絵と、見えていた割合（1 画素 1 バイト・deflate）。左上は `work.json` の `layer: [x, y]`（autosplit-contract.md §5） |
 | `rig/character.amchar`・`scene/scene.amscene` | 10・11 のファイルをそのまま。取り出せば単体で開ける |
 
 - PNG は自前の読み書き（`src/rig/png-browser.ts`）で、透けた画素の色まで 1 画素も変わらない。canvas は使わない（α を掛けて戻すので変わる）。

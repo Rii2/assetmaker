@@ -13,7 +13,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeCanvas, readPsd } from 'ag-psd';
+import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
 import sharp from 'sharp';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,12 +65,24 @@ const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
 
 // ---- 偽の AI サーバ -------------------------------------------------------------------------
-const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, scores: null, predicts: [] };
+const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, scores: null, predicts: [],
+  split: { have: false, hold: false, fail: null, phase: 'idle', n: 0, posts: 0 } };
+// ---- 「AI で全部分ける」の偽物: 本家と同じ、正方形のキャンバス・種類の名前のレイヤー
+function splitPsd() {
+  const L = (name, x, y, w, h, c) => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < w * h; i++) data.set([...c, 255], i * 4); return { name, left: x, top: y, imageData: { data, width: w, height: h } }; };
+  return Buffer.from(writePsdUint8Array({ width: 1280, height: 1280, children: [L('back hair', 400, 200, 480, 500, [90, 60, 40]), L('topwear', 420, 700, 440, 400, [60, 90, 160]), L('face', 440, 300, 400, 400, [240, 210, 180]),
+    { name: 'handwear', left: 300, top: 720, imageData: (() => { const w = 680, h = 260, data = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < 100 || x >= w - 100) data.set([60, 90, 160, 255], (y * w + x) * 4); return { data, width: w, height: h }; })() },
+    { name: 'eyewhite', left: 520, top: 440, imageData: (() => { const w = 240, h = 40, data = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < 60 || x >= w - 60) data.set([255, 255, 255, 255], (y * w + x) * 4); return { data, width: w, height: h }; })() },
+    L('front hair', 420, 200, 440, 160, [100, 70, 50])] }, { noBackground: true }));
+}
+const GPU_ITEMS = (state) => [{ app: 'Ollama', name: 'gemma3:12b', mb: 7600, state }, { app: 'AivisSpeech', name: '声', mb: null, state }];
+const splitGpu = () => ({ phase: mock.split.phase, before_mb: 3100, after_mb: mock.split.phase === 'freeing' ? null : 10400, items: mock.split.phase === 'idle' ? [] : GPU_ITEMS({ paused: 'paused', restoring: 'restoring', restored: 'restored' }[mock.split.phase] ?? 'stopping') });
 const CORS = [['Access-Control-Allow-Origin', '*'], ['Access-Control-Allow-Headers', '*'], ['Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS'], ['Access-Control-Expose-Headers', 'X-Assetmaker-Info']].map(([name, value]) => ({ name, value }));
 function health() {
   const seg = mock.seg === 'ok' ? { available: true, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: null } : { available: false, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: 'model_missing' };
   return { ok: true, name: 'assetmaker-ai', version: 'mock', api: 1, engines: {}, modes: {}, gpu: { present: false, name: null, total_mb: 0, free_mb: 0, lane: { reachable: false, busy: false, holder: null } },
-    limits: { max_input_px: 100000000, max_output_px: 100000000, max_upload_mb: 100 }, queue: { running: 0, queued: 0 }, segment: seg };
+    limits: { max_input_px: 100000000, max_output_px: 100000000, max_upload_mb: 100 }, queue: { running: 0, queued: 0 }, segment: seg,
+    autosplit: mock.split.have ? { available: true, reason: null, need_mb: 9000, timeout: 3600 } : { available: false, reason: 'See-through が入っていません。ai-server/tools/setup-see-through.ps1 で入れてください', need_mb: 9000, timeout: 3600 } };
 }
 const modelsBody = () => ({ models: [
   { id: 'sam2.1-hiera-small', title: 'SAM 2.1 Small', purpose: 'segment', license: 'Apache-2.0', source: 'huggingface.co', bytes: 184115050, installed: mock.installed, active: true, files: [{ name: 'vision_encoder.onnx', bytes: 184115050, present: mock.installed }] },
@@ -129,6 +141,17 @@ async function fetchPaused(p) {
     if ((mm = /^\/api\/jobs\/([^/]+)$/.exec(path))) {
       const jid = mm[1];
       if (m === 'DELETE') { const j = mock.jobs.get(jid); if (j) j.cancelled = true; return void (await fulfill(p, 200, { ok: true })); }
+      if (jid.startsWith('5911')) {
+        const j = mock.jobs.get(jid) ?? { n: 0, cancelled: false };
+        await sleep(150);
+        j.n++;
+        if (j.cancelled) return void (await fulfill(p, 200, jobBody(jid, { state: 'canceled' })));
+        if (mock.split.fail) return void (await fulfill(p, 200, jobBody(jid, { state: 'error', error: mock.split.fail })));
+        mock.split.phase = 'paused';
+        if (mock.split.hold || j.n < 4) return void (await fulfill(p, 200, jobBody(jid, { state: 'running', stage: 'processing', progress: 0.2 + j.n * 0.01, text: `体を分けています ${j.n}/30`, gpu: splitGpu() })));
+        mock.split.phase = 'restoring';
+        return void (await fulfill(p, 200, jobBody(jid, { state: 'done' })));
+      }
       if (jid === 'inst') {
         const j = mock.jobs.get('inst') ?? { n: 0, cancelled: false };
         await sleep(200);
@@ -144,6 +167,7 @@ async function fetchPaused(p) {
     }
     if ((mm = /^\/api\/jobs\/([^/]+)\/result$/.exec(path))) {
       const jid = mm[1];
+      if (jid.startsWith('5911')) return void (await fulfill(p, 200, splitPsd(), 'image/vnd.adobe.photoshop', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ ms: 9, parts: ['layers', 'depth'] }) }]));
       if (jid.startsWith('sess')) return void (await fulfill(p, 200, { session: 's' + jid, width: mock.imgW, height: mock.imgH, engine: 'sam2.1', device: 'cpu', ms: 5 }));
       if (jid.startsWith('auto')) return void (await fulfill(p, 200, await labelsPng(mock.imgW, mock.imgH), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ count: 3, ms: 9 }) }]));
       return void (await fulfill(p, 200, {}));
@@ -166,6 +190,15 @@ async function fetchPaused(p) {
       const orig = keep[pick];
       const scores = mock.scores ?? (req.box ? RAW_SCORES.box : RAW_SCORES.point);
       return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box, n === 1 ? 1 : SCALES[orig]), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: scores[orig], choices: n, choice: pick }) }]));
+    }
+    if (path === '/api/autosplit/gpu') {
+      if (mock.split.phase === 'restoring' && ++mock.split.n > 2) mock.split.phase = 'restored';
+      return void (await fulfill(p, 200, { present: true, free_mb: 3100, need_mb: 9000, free_gpu: true, oracle_busy: false, loaded: GPU_ITEMS('x').map(({ app, name, mb }) => ({ app, name, mb })), yield: splitGpu() }));
+    }
+    if (path === '/api/autosplit' && m === 'POST') {
+      const jid = `5911${String(++mock.split.posts).padStart(28, '0')}`;
+      mock.jobs.set(jid, { n: 0, cancelled: false });
+      return void (await fulfill(p, 202, { job_id: jid }));
     }
     if (path === '/api/segment/auto' && m === 'POST') return void (await fulfill(p, 202, { job_id: `auto${++mock.session}` }));
     await fulfill(p, 404, { error: { code: 'not_found', message: 'mock: ' + path } });
@@ -673,6 +706,69 @@ async function main() {
       check('パーツの履歴（undo）は動かない', (await ev(`window.__posts.filter((t) => t === 'undo').length`)) === u0);
     });
 
+    await step('v', '「AI で全部分ける」: 入っていない・止める物を先に見せる・中止・閉じて待つ・結果・元に戻す', async () => {
+      const D = '#parts-autosplit-dialog', B = `${P} [data-act="autosplit"]`;
+      const has = (r) => `!!document.querySelector('${D} [data-r="${r}"]')`;
+      const text = () => ev(`document.querySelector('${D}').innerText`);
+      const openDlg = () => click(B);
+      Object.assign(mock.split, { have: false, hold: false, fail: null, phase: 'idle', n: 0 });
+      await startFresh();
+      await openDlg();
+      await waitFor(`/setup-see-through/.test(document.querySelector('${D}').innerText)`, 8000, '入れ方');
+      check('入っていないときは、入れ方を出し、分けるボタンは無い', !(await ev(has('go'))));
+      await shot('v1-missing');
+      mock.split.have = true;
+      await click(`${D} [data-r="again"]`);
+      await waitFor(has('go'), 8000, '始める前');
+      const ready = await text();
+      check('始める前に、止める物と「元に戻します」を見せる', /Ollama/.test(ready) && /gemma3:12b/.test(ready) && /AivisSpeech/.test(ready) && /元に戻します/.test(ready) && /3\.1GB/.test(ready), ready.replace(/\s+/g, ' ').slice(0, 200));
+      check('背景つきの絵なら、先に切り抜くよう勧める', /03 切り抜き/.test(ready));
+      check('横にはみ出さない', await ev(`(() => { const b = document.querySelector('${D} .dialog-body'); return b.scrollWidth <= b.clientWidth; })()`));
+      await shot('v2-ready');
+      // 中止
+      mock.split.hold = true;
+      await click(`${D} [data-r="go"]`);
+      await waitFor(`/体を分けています/.test(document.querySelector('${D}').innerText)`, 8000, '進み具合');
+      const run = await text();
+      check('進み具合と、止めている物・空きの前後が出る', /3\.1GB → 10\.4GB/.test(run) && /止めました/.test(run), run.replace(/\s+/g, ' ').slice(0, 200));
+      await shot('v3-running');
+      await click(`${D} [data-r="stop"]`);
+      await waitFor(`/中止しました/.test(document.querySelector('${D}').innerText)`, 8000, '中止');
+      check('中止はサーバへ届き、パーツは増えない', mock.calls.some((c) => /^DELETE \/api\/jobs\/5911/.test(c)) && (await rows()).length === 0);
+      // 閉じて待つ → 結果
+      Object.assign(mock.split, { hold: false, phase: 'idle', n: 0 });
+      await click(`${D} [data-r="again"]`);
+      await waitFor(has('go'), 8000, '始める前 2');
+      await click(`${D} [data-r="go"]`);
+      await waitFor(`document.querySelector('${D} .pt-m-bar') !== null`, 8000, '進み具合 2');
+      await click(`${D} [data-r="close"]`);
+      check('閉じている間は、ボタンに進み具合が出る', /分けています/.test(await ev(`document.querySelector('${B}').textContent`)));
+      await waitFor(`document.querySelectorAll('${P} .pt-row').length > 3`, 30000, '分け終わり');
+      const names = (await rows()).map((x) => x.name);
+      check('名前の付いたパーツになる', ['前髪', '後ろ髪', '顔', '胴体', '腕（左）', '腕（右）', '目（左）', '目（右）'].every((n) => names.includes(n)), names.join('・'));
+      check('ボタンの文が戻る', (await ev(`document.querySelector('${B}').textContent`)) === 'AI で全部分ける');
+      await waitFor(`[...document.querySelectorAll('body *')].some((e) => e.children.length === 0 && /止めていた AI を元に戻しました/.test(e.textContent))`, 15000, '戻した知らせ');
+      check('止めた物が戻ったら知らせる', true);
+      await sleep(400);
+      await shot('v4-done');
+      await openDlg();
+      await waitFor(has('save'), 8000, '前の結果');
+      await click(`${D} [data-r="save"]`);
+      const f = await waitDownload(/-layers\.psd$/);
+      check('レイヤー分けの PSD を保存できる', readPsd(readFileSync(f), { useImageData: true, skipThumbnail: true, skipCompositeImageData: true }).children.length === 6);
+      await click(`${D} [data-r="close"]`);
+      await click(`${P} [data-act="undo"]`); await sleep(500);
+      check('1 回の「元に戻す」で、分ける前に戻る', (await rows()).length === 0);
+      await click(`${P} [data-act="redo"]`); await sleep(500);
+      // 失敗の理由
+      mock.split.fail = { code: 'gpu_busy', message: 'GPU の空きが足りないので始めませんでした（空き 3.1GB・必要 9.0GB）' };
+      await openDlg(); await waitFor(has('go'), 8000, '始める前 3'); await click(`${D} [data-r="go"]`);
+      await waitFor(`/始めませんでした/.test(document.querySelector('${D}').innerText)`, 8000, '失敗の理由');
+      check('失敗しても、今のパーツは残る', (await rows()).length === names.length);
+      await shot('v5-failed');
+      await click(`${D} [data-r="close"]`);
+      Object.assign(mock.split, { have: false, fail: null, phase: 'idle' });
+    });
     await step('t', '狭く／広く: 同じ点で候補の番号を替える・端で押せない・[ ]・点を足すと戻る・1 つだけなら出ない', async () => {
       mock.seg = 'ok'; mock.down = false; mock.choices = 3; mock.predicts = [];
       mock.scores = [0.77, 0.89, 0.7];                      // まず 3 候補とも使える絵（自信が全部 0.25 以上）で番号の送り方を見る
