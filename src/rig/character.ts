@@ -163,6 +163,26 @@ export function moveVariant(c: RigCharacter, fromSlot: string, attachmentId: str
   };
 }
 
+/**
+ * スロットの絵を全部、別のスロットへ移す。空のスロットへなら、出している絵（出さない = -1 も）とスキンの選びも一緒に移る。
+ * 絵のあるスロットへなら、後ろのバリエーションとして足し、移し先の出している絵を保つ（moveVariant と同じ）。全部入らなければ何もしない。
+ */
+export function moveSlot(c: RigCharacter, fromSlot: string, toSlot: string): RigCharacter {
+  const from = c.slots[fromSlot];
+  if (fromSlot === toSlot || !from || !slotDef(c, toSlot)) return c;
+  const to = c.slots[toSlot];
+  if ((to?.variants.length ?? 0) + from.variants.length > RIG_MAX_VARIANTS) return c;
+  if (hasPicture(to)) return from.variants.reduce((x, v) => moveVariant(x, fromSlot, v.id, toSlot), c);
+  const slots: Record<string, SlotContent> = { ...c.slots };
+  delete slots[fromSlot];
+  slots[toSlot] = from;
+  const rekey = <V>(r: Readonly<Record<string, V>>): Record<string, V> => {
+    const { [fromSlot]: v, ...rest } = r;
+    return Object.hasOwn(r, fromSlot) ? { ...rest, [toSlot]: v } : rest;
+  };
+  return { ...c, slots, skins: c.skins.map((s) => ({ ...s, pick: rekey(s.pick), ...(s.alts ? { alts: rekey(s.alts) } : {}) })) };
+}
+
 /** スロットからも未割り当てからも消す。スキンの pick がその絵を指していたら、その項目も消す。 */
 export function removeAttachment(c: RigCharacter, attachmentId: string): RigCharacter {
   let found = false;
