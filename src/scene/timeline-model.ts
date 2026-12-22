@@ -1,15 +1,16 @@
 // タイムラインの計算（DOM なし）。時刻は全体の秒。
+import { effectInfo } from './effects.ts';
 import { castMotions } from './pose-track.ts';
 import { layoutOf } from './timeline.ts';
 import type { SceneLayout } from './timeline.ts';
 import type { CastMember, SceneProject } from './types.ts';
 import type { Pick } from './store.ts';
 
-export type RowKind = 'cuts' | 'camera' | 'item' | 'lines' | 'sounds' | 'music';
+export type RowKind = 'cuts' | 'camera' | 'effects' | 'item' | 'lines' | 'sounds' | 'music';
 export interface TlBlock {
   /** 同じ行の中で決まる鍵。 */
   key: string;
-  kind: 'cut' | 'shake' | 'item' | 'motion' | 'line' | 'sound' | 'music';
+  kind: 'cut' | 'shake' | 'effect' | 'item' | 'motion' | 'line' | 'sound' | 'music';
   cutId: string | null;
   id: string;
   /** motion のとき、その持ち主。 */
@@ -39,6 +40,8 @@ export function motionName(m: CastMember | undefined, id: string | null): string
 export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = layoutOf(p)): TlRow[] {
   const cuts: TlRow = { kind: 'cuts', index: 0, label: 'カット', blocks: [], keys: [] };
   const cam: TlRow = { kind: 'camera', index: 0, label: 'カメラ', blocks: [], keys: [] };
+  /** 重なる効果は 4 行まで分けて並べる（どれも押せるように）。 */
+  const effects: TlRow[] = [];
   const lines: TlRow = { kind: 'lines', index: 0, label: 'セリフ', blocks: [], keys: [] };
   const sounds: TlRow = { kind: 'sounds', index: 0, label: '効果音', blocks: [], keys: [] };
   const music: TlRow = { kind: 'music', index: 0, label: 'BGM', blocks: [], keys: [] };
@@ -51,6 +54,14 @@ export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = 
     cuts.blocks.push({ key: c.id, kind: 'cut', cutId: c.id, id: c.id, start: a, end: b, label: c.name, resize: true, move: true });
     if (c.camera.length > 1) for (const k of c.camera) if (k.t <= c.duration + 1e-6) cam.keys.push({ cutId: c.id, who: null, t: k.t, at: a + k.t, step: k.ease === 'step' });
     for (const k of c.shakes) if (k.start < c.duration) cam.blocks.push({ key: k.id, kind: 'shake', cutId: c.id, id: k.id, start: a + Math.max(0, k.start), end: Math.min(b, a + k.start + k.duration), label: '揺れ', resize: true, move: true });
+    const fx = c.effects.filter((e) => e.start < c.duration).map((e) => ({ e, from: Math.max(0, e.start), to: Math.min(c.duration, e.duration === null ? c.duration : e.start + e.duration) })); const until: number[] = [];
+    for (const { e, from, to } of fx) {
+      if (!(to > from)) continue;
+      const free = until.findIndex((u) => u <= from + 1e-6); const n = free >= 0 ? free : Math.min(3, until.length);
+      until[n] = Math.max(until[n] ?? 0, to);
+      while (effects.length <= n) effects.push({ kind: 'effects', index: effects.length, label: effects.length ? '' : '効果', blocks: [], keys: [] });
+      effects[n].blocks.push({ key: e.id, kind: 'effect', cutId: c.id, id: e.id, start: a + from, end: Math.min(b, a + to), label: effectInfo(e.kind).name, resize: true, move: true });
+    }
     c.items.forEach((it, i) => {
       const row = items[i];
       if (c.id === cutId) { row.label = it.name; row.itemId = it.id; }
@@ -80,7 +91,7 @@ export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = 
     const len = x.duration ?? (x.loop ? layout.seconds - x.start : Math.max(0.05, (snd?.duration ?? 0) - x.offset));
     music.blocks.push({ key: x.id, kind: 'music', cutId: null, id: x.id, start: x.start, end: Math.min(layout.seconds, x.start + len), label: snd?.name ?? 'BGM', resize: true, move: true, soundId: x.soundId });
   }
-  return [cuts, cam, ...items, lines, sounds, music];
+  return [cuts, cam, ...effects, ...items, lines, sounds, music];
 }
 
 /** 目盛りの間（秒）。1 目盛りが 56 px 以上になる、きりのいい間。 */
@@ -137,7 +148,7 @@ export function isPicked(pick: Pick, b: Pick2): boolean {
   switch (b.kind) {
     case 'motion': return pick.kind === 'motion' && pick.id === b.id;
     case 'item': return pick.kind === 'item' && pick.id === b.id;
-    case 'line': case 'sound': case 'music': case 'shake': return pick.kind === b.kind && (pick as { id: string }).id === b.id;
+    case 'line': case 'sound': case 'music': case 'shake': case 'effect': return pick.kind === b.kind && (pick as { id: string }).id === b.id;
     default: return false;
   }
 }

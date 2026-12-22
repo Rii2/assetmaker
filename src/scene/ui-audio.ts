@@ -4,11 +4,12 @@ import type { VoiceSpeaker } from '../ai/voice-client.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { MOUTH_READINESS_TEXT, mouthReadiness } from '../rig/lipsync.ts';
 import { addClip, addLine, nextLineTime, removeClip, removeLine, setCastVoice, setClip, setLine, setLineVoice, setProject, cutOf, setCutDuration } from './edit.ts';
+import { BUBBLES, BUBBLE_DEFAULT } from './bubble.ts';
 import { mouthFromPcm } from './lips.ts';
 import { SOUND_ACCEPT } from './media.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import { SCENE_TEXT_MAX, SceneError } from './types.ts';
-import type { ActorItem, CastMember, Line, LinePosition, SceneProject, SoundClip, SubtitleStyle, VoiceChoice } from './types.ts';
+import type { ActorItem, Bubble, BubbleKind, CastMember, Line, LinePosition, SceneProject, SoundClip, SubtitleStyle, VoiceChoice } from './types.ts';
 import { Form, h, pct, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
 
@@ -110,7 +111,9 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
   }
   const newLine = (actorId: string | null): void => {
     const c = cut(); const t = Math.min(nextLineTime(c), Math.max(0, c.duration - 0.1));
-    const r = addLine(p(), c.id, c.lines.length ? t : ctx.now().t, { actorId });
+    // 前のセリフが吹き出しなら、続きも吹き出しに
+    const near = c.lines.at(-1) ?? p().cuts.flatMap((x) => x.lines).at(-1);
+    const r = addLine(p(), c.id, c.lines.length ? t : ctx.now().t, { actorId, bubble: near?.bubble ? { ...near.bubble, kind: actorId ? 'round' : 'box', at: null } : null });
     if (!r.id) { ctx.toast('これ以上はセリフを足せません', 'error'); return; }
     let q = r.p; const l = cutOf(q, c.id)!.lines.find((x) => x.id === r.id)!;
     // 前のセリフの後ろに入りきらないときは、カットを伸ばす
@@ -187,7 +190,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
         list.row(list.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }));
 
       });
-      detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, speakers.length, voiceNote, asked]), () => {
+      detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
           const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => ctx.commit(setLine(p(), cut().id, line.id, patch), label, m && `ln-${line.id}-${m}`);
@@ -209,8 +212,22 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           }
           detail.range('声の大きさ', { min: 0, max: 2, step: 0.01, fmt: pct, get: () => get().volume, set: (x) => set({ volume: x }, '声の大きさ', 'v') });
           detail.row(detail.number('始まり', () => get().start, (x) => set({ start: x }, 'セリフの時刻'), { min: 0, max: 120, step: 0.1, unit: '秒' }), detail.number('長さ', () => get().duration, (x) => set({ duration: x }, 'セリフの長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }));
-          detail.toggle('字幕を出す', () => get().subtitle, (x) => set({ subtitle: x }, '字幕'));
-          detail.seg('字幕の場所', [{ id: 'bottom', name: '下' }, { id: 'center', name: '中央' }, { id: 'top', name: '上' }], () => get().position, (x) => set({ position: x as LinePosition }, '字幕の場所'), '中央は見出しに使えます');
+          const how = (l: Line): string => (!l.subtitle ? 'none' : l.bubble ? 'bubble' : 'sub');
+          detail.seg('文字の出し方', [{ id: 'sub', name: '字幕' }, { id: 'bubble', name: '吹き出し' }, { id: 'none', name: '出さない' }], () => how(get()),
+            (x) => set(x === 'none' ? { subtitle: false } : { subtitle: true, bubble: x === 'bubble' ? get().bubble ?? { ...BUBBLE_DEFAULT, kind: get().actorId ? 'round' : 'box' } : null }, '文字の出し方'));
+          if (line.bubble && line.subtitle) {
+            const b = (): Bubble => get().bubble ?? BUBBLE_DEFAULT;
+            const setB = (patch: Partial<Bubble>, m?: string): void => set({ bubble: { ...b(), ...patch } }, '吹き出し', m);
+            detail.seg('形', BUBBLES, () => b().kind, (x) => setB({ kind: x as BubbleKind }));
+            detail.seg('組み方', [{ id: 'v', name: '縦書き' }, { id: 'h', name: '横書き' }], () => (b().vertical ? 'v' : 'h'), (x) => setB({ vertical: x === 'v' }));
+            detail.range('字の大きさ', { min: 0.4, max: 3, step: 0.05, fmt: pct, get: () => b().size, set: (x) => setB({ size: x }, 'bs') });
+            detail.row(detail.button('場所を自動に戻す', () => setB({ at: null }), { disabled: () => b().at === null, tip: '顔をよけて、話す人の近くに置きます' }),
+              detail.button('全部のセリフをこの形に', () => { let q = p(); for (const c2 of q.cuts) for (const l of c2.lines) if (l.subtitle && l.position !== 'center' && l.id !== line.id) q = setLine(q, c2.id, l.id, { bubble: { ...b(), kind: l.actorId ? b().kind : 'box', at: null } }); ctx.commit(q, '吹き出しをそろえる'); }, { cls: 'btn-ghost', tip: '見出し（中央の字幕）は変えません' }));
+            detail.note('画面の上で引いて動かせます');
+          } else if (line.subtitle) {
+            detail.seg('字幕の場所', [{ id: 'bottom', name: '下' }, { id: 'center', name: '中央' }, { id: 'top', name: '上' }], () => get().position, (x) => set({ position: x as LinePosition }, '字幕の場所'), '中央は見出しに使えます');
+            if (p().cuts.some((x) => x.lines.some((l) => l.bubble))) detail.row(detail.button('全部のセリフを字幕に', () => { let q = p(); for (const c2 of q.cuts) for (const l of c2.lines) if (l.bubble) q = setLine(q, c2.id, l.id, { bubble: null }); ctx.commit(q, '字幕にそろえる'); }, { cls: 'btn-ghost' }));
+          }
           detail.text('字幕に出す名前', () => get().speaker, (x) => set({ speaker: x }, '名前', 'n'), { placeholder: 'なし' });
         }
       });

@@ -5,13 +5,14 @@ import { AUTO_DEFAULT, RigError } from '../rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
+import { EFFECTS, effectInfo } from './effects.ts';
 import { BG_DEFAULT, CAMERA_DEFAULT, SUBTITLE_DEFAULT, clamp, cleanText, dropUnusedVoices } from './edit.ts';
 import { cleanFps } from './timeline.ts';
 import {
-  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
+  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
   SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX, SceneError, TRANSITIONS,
 } from './types.ts';
-import type { Background, CameraKey, CastMember, Cut, Ease, ImageAsset, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip } from './types.ts';
+import type { Background, Bubble, CameraKey, CastMember, Cut, Ease, Effect, ImageAsset, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip } from './types.ts';
 
 const bad = (m: string): SceneError => new SceneError('bad_file', m);
 const enc = new TextEncoder();
@@ -131,11 +132,23 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
 
   const placeKey = (o: Obj): PlaceKey => ({ t: num(o.t, 0, CUT_MAX, 0), x: num(o.x, -2, 3, 0.5), y: num(o.y, -2, 3, 0.5), size: num(o.size, 0.02, 6, 0.5), rot: num(o.rot, -3600, 3600, 0), alpha: num(o.alpha, 0, 1, 1), flip: bool(o.flip, false), ...ease(o.ease) });
   const cameraKey = (o: Obj): CameraKey => ({ t: num(o.t, 0, CUT_MAX, 0), x: num(o.x, -1, 2, 0.5), y: num(o.y, -1, 2, 0.5), zoom: num(o.zoom, 0.3, 6, 1), rot: num(o.rot, -360, 360, 0), ...ease(o.ease) });
+  const scroll = (v: unknown): { scroll?: { x: number; y: number } } => { const s = isObj(v) ? { x: num(v.x, -4, 4, 0), y: num(v.y, -4, 4, 0) } : null; return s && (s.x || s.y) ? { scroll: { ...s, ...(isObj(v) && typeof v.from === 'number' ? { from: num(v.from, 0, 120, 0) } : {}) } } : {}; };
+  const bubble = (v: unknown): { bubble?: Bubble } => (isObj(v) ? { bubble: { kind: oneOf(v.kind, ['round', 'shout', 'think', 'box'] as const, 'round'), vertical: bool(v.vertical, true), size: num(v.size, 0.4, 3, 1), at: isObj(v.at) ? { x: num(v.at.x, 0, 1, 0.5), y: num(v.at.y, 0, 1, 0.3) } : null } } : {});
+  // 知らない種類の効果は捨てる
+  const effect = (o: Obj): Effect | null => {
+    const kind = EFFECTS.find((e) => e.id === o.kind)?.id; const id = own(o.id);
+    if (!kind || !id) return null;
+    const d = effectInfo(kind);
+    return {
+      id, kind, start: num(o.start, -CUT_MAX, CUT_MAX, 0), duration: o.duration === null ? null : num(o.duration, 0.05, CUT_MAX, d.duration ?? 1), amount: num(o.amount, 0, 1, d.amount), speed: num(o.speed, 0, 5, 1), angle: num(o.angle, -360, 360, d.angle ?? 0),
+      x: num(o.x, -0.5, 1.5, 0.5), y: num(o.y, -0.5, 1.5, 0.4), color: color(o.color, d.color), seed: Math.round(num(o.seed, 0, 1e12, 1)), layer: oneOf(o.layer, ['back', 'front'] as const, d.layer),  ...(o.soft === true ? { soft: true } : {}),
+    };
+  };
   const item = (o: Obj): SceneItem | null => {
     const id = own(o.id);
     if (!id) return null;
     const base = { id, name: str(o.name) || '置いた物', depth: num(o.depth, -0.5, 1, 0), hidden: bool(o.hidden, false), keys: keysOf(o.keys, placeKey, placeKey({})) };
-    if (o.kind === 'image') return images.some((a) => a.id === o.imageId) ? { kind: 'image', ...base, imageId: o.imageId as string } : null;
+    if (o.kind === 'image') return images.some((a) => a.id === o.imageId) ? { kind: 'image', ...base, imageId: o.imageId as string, ...scroll(o.scroll) } : null;
     const m = cast.find((c) => c.id === o.castId);
     if (o.kind !== 'actor' || !m) return null;
     const a = isObj(o.auto) ? o.auto : {};
@@ -175,12 +188,13 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
         .map((k) => ({ t: num(k.t, 0, CUT_MAX, 0), tag: k.tag as 'open' | 'closed' })).sort((x, y) => x.t - y.t);
       return {
         id: lid, text: str(o.text, SCENE_TEXT_MAX), actorId: items.some((x) => x.id === o.actorId && x.kind === 'actor') ? (o.actorId as string) : null, speaker: str(o.speaker), start: num(o.start, 0, CUT_MAX, 0), duration: dur,
-        soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth, subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'),
+        soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth, subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'), ...bubble(o.bubble),
       };
     }));
     cuts.push({
       id, name: str(c.name) || `カット ${i + 1}`, duration, bg, items, camera: keysOf(c.camera, cameraKey, CAMERA_DEFAULT), lines,
       shakes: byStart(some(c.shakes, SCENE_MAX_CLIPS, (o): Shake | null => { const sid = own(o.id); return sid ? { id: sid, start: num(o.start, -30, CUT_MAX, 0), duration: num(o.duration, 0.05, 30, 0.5), amp: num(o.amp, 0, 0.2, 0.02), freq: num(o.freq, 1, 30, 14) } : null; })),
+      effects: byStart(some(c.effects, SCENE_MAX_EFFECTS, effect)),
       transition: { kind: oneOf(tr.kind, TRANSITIONS.map((t) => t.id), 'cut'), duration: num(tr.duration, 0.1, 5, 0.5) },
       sounds: byStart(some(c.sounds, SCENE_MAX_CLIPS, clip)),
     });
