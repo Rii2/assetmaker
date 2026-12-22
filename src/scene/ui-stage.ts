@@ -34,6 +34,8 @@ export interface StageHost {
   empty: { sample(): void; cast(): void; open(): void };
   zoom(k: number): void;
   zoomFit(): void;
+  /** 描き残したカットの小さな絵を、もう一度求めてほしい。 */
+  thumbsReady(): void;
 }
 export interface SceneStage {
   readonly timelineHost: HTMLElement;
@@ -52,7 +54,7 @@ export interface SceneStage {
 }
 
 type Mode = 'move' | 'scale' | 'rotate' | 'camera' | 'bubble' | 'effect';
-interface Drag { pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string; other: string | undefined }
+interface Drag { cutId: string; pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string; other: string | undefined }
 
 export function createSceneStage(host: StageHost): SceneStage {
   const { store, media, player } = host;
@@ -168,6 +170,8 @@ export function createSceneStage(host: StageHost): SceneStage {
   /** 選んでいる効果のうち、中心を持つ物。 */
   const pickedFx = (): Effect | null => { const v = store.view.pick; const e = v.kind === 'effect' ? cutOf(store.project, store.view.cutId)?.effects.find((x) => x.id === v.id) : undefined; return e && effectInfo(e.kind).has.includes('center') ? e : null; };
   const fxPoint = (e: Effect): Vec2 => toView({ x: e.x * store.project.width, y: e.y * store.project.height });
+  /** 選んでいる吹き出し（出ていれば）。 */
+  const pickedBubble = (): ReturnType<typeof bubbles>[number] | undefined => { const v = store.view.pick; return v.kind === 'line' ? bubbles().find((b) => b.l.id === v.id) : undefined; };
   function overlay(): void {
     octx.clearRect(0, 0, view.clientWidth, view.clientHeight);
     if (player.playing) return;
@@ -183,7 +187,7 @@ export function createSceneStage(host: StageHost): SceneStage {
       return;
     }
     octx.strokeStyle = accent; octx.lineWidth = 1.5;
-    const pk = store.view.pick; const bb = pk.kind === 'line' ? bubbles().find((x) => x.l.id === pk.id) : undefined;
+    const bb = pickedBubble();
     if (bb) { const c = toView(bb); octx.setLineDash([5, 4]); octx.strokeRect(c.x - bb.w / k / 2 - 4, c.y - bb.h / k / 2 - 4, bb.w / k + 8, bb.h / k + 8); octx.setLineDash([]); return; }
     const fx = pickedFx();
     if (fx) { const c = fxPoint(fx); octx.beginPath(); octx.arc(c.x, c.y, 8, 0, Math.PI * 2); octx.moveTo(c.x - 14, c.y); octx.lineTo(c.x + 14, c.y); octx.moveTo(c.x, c.y - 14); octx.lineTo(c.x, c.y + 14); octx.stroke(); return; }
@@ -270,7 +274,7 @@ export function createSceneStage(host: StageHost): SceneStage {
     const q = pos(e); const p = store.project; const lo = local(); const cut = cutOf(p, lo.cutId)!;
     const begin = (mode: Mode, it: SceneItem | null, center: Vec2, other?: string): void => {
       const pl = it ? samplePlace(it.keys, lo.t) : null; const cam = sampleCamera(cut.camera, lo.t);
-      drag = { pointer: e.pointerId, mode, x: q.x, y: q.y, base: p, next: null, itemId: it?.id ?? null, at: pl ? { x: pl.x, y: pl.y, size: pl.size, rot: pl.rot, zoom: 1 } : { x: cam.x, y: cam.y, size: 1, rot: cam.rot, zoom: cam.zoom }, center, label: '', other };
+      drag = { cutId: lo.cutId, pointer: e.pointerId, mode, x: q.x, y: q.y, base: p, next: null, itemId: it?.id ?? null, at: pl ? { x: pl.x, y: pl.y, size: pl.size, rot: pl.rot, zoom: 1 } : { x: cam.x, y: cam.y, size: 1, rot: cam.rot, zoom: cam.zoom }, center, label: '', other };
       try { view.setPointerCapture(e.pointerId); } catch { /* 合成の操作では持てない */ }
       e.preventDefault();
     };
@@ -310,7 +314,9 @@ export function createSceneStage(host: StageHost): SceneStage {
       view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : bubbleAt(q) || (pickedFx() && near(q, fxPoint(pickedFx()!), 16)) || hits(q).length ? 'move' : '';
       return;
     }
-    const d = drag; const p = d.base; const lo = local(); const cut = cutOf(p, lo.cutId)!;
+    const d = drag; const p = d.base; const lo = local(); const cut = cutOf(p, d.cutId)!;
+    if (lo.cutId !== d.cutId) return; // 引いている途中でほかのカットへ移った
+
     const dx = q.x - d.x; const dy = q.y - d.y;
     if (!d.next && Math.hypot(dx, dy) < 3) return;
     const auto = store.view.autoKey;
@@ -366,6 +372,8 @@ export function createSceneStage(host: StageHost): SceneStage {
       store.commit(camera(store.project, lo.cutId, lo.t, { zoom: sampleCamera(cut.camera, lo.t).zoom * f }, store.view.autoKey), 'カメラの寄り', `wheel-cam-${lo.cutId}`);
       return;
     }
+    const bb = pickedBubble();
+    if (bb) { e.preventDefault(); store.commit(setLine(store.project, lo.cutId, bb.l.id, { bubble: { ...bb.l.bubble!, size: bb.l.bubble!.size * f } }), '吹き出し', `wheel-${bb.l.id}`); return; }
     const it = cut.items.find((i) => i.id === id);
     if (!it) return;
     e.preventDefault();
@@ -373,22 +381,27 @@ export function createSceneStage(host: StageHost): SceneStage {
   }, { passive: false });
 
   // ---- カットの小さな絵 ----
-  const thumbs = new Map<string, { cut: unknown; cast: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
-  let mediaVer = 0;
+  const thumbs = new Map<string, { cut: unknown; cast: unknown; sub: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
+  let mediaVer = 0; let spent = 0; let spentAt = 0; let rest = 0;
   media.onChange(() => { mediaVer++; draw(); });
   function thumb(cutId: string, hgt: number): HTMLCanvasElement | null {
     const p = store.project; const cut = cutOf(p, cutId);
     if (!cut) return null;
     const w = Math.max(1, Math.round((hgt * p.width) / p.height));
     const old = thumbs.get(cutId);
-    if (old && ((old.cut === cut && old.cast === p.cast && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
+    if (old && ((old.cut === cut && old.cast === p.cast && old.sub === p.subtitle && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
+    // たくさんのカットを一度に描いて画面を止めない: 1 回に 30 ms まで。残りは次のコマで
+    if (performance.now() - spentAt > 80) { spent = 0; spentAt = performance.now(); }
+    if (spent > 30) { if (!rest) rest = window.setTimeout(() => { rest = 0; spent = 0; host.thumbsReady(); }, 30); return old?.c ?? null; }
+    const t0 = performance.now();
     const dpr = 2;
     const c = old?.c ?? document.createElement('canvas');
     c.width = w * dpr; c.height = hgt * dpr;
     c.style.width = `${w}px`; c.style.height = `${hgt}px`;
     const s = spanOfCut(layoutOf(p), cutId)!;
     thumbPainter.paintCut(c.getContext('2d')!, c.width, c.height, p, { index: s.index, local: Math.floor(s.frames / 3) }, { subtitles: false });
-    thumbs.set(cutId, { cut, cast: p.cast, w, h: hgt, ver: mediaVer, c });
+    spent += performance.now() - t0;
+    thumbs.set(cutId, { cut, cast: p.cast, sub: p.subtitle, w, h: hgt, ver: mediaVer, c });
     if (thumbs.size > p.cuts.length + 20) for (const id of [...thumbs.keys()]) if (!p.cuts.some((x) => x.id === id)) thumbs.delete(id);
     return c;
   }
@@ -410,6 +423,9 @@ export function createSceneStage(host: StageHost): SceneStage {
         store.commit(camera(p, lo.cutId, lo.t, { x: c.x + dx / p.width, y: c.y + dy / p.height }, auto), 'カメラを動かす', 'nudge-cam');
         return true;
       }
+      const bb = pickedBubble(); const fx = pickedFx();
+      if (bb) { store.commit(setLine(p, lo.cutId, bb.l.id, { bubble: { ...bb.l.bubble!, at: { x: (bb.x + dx) / p.width, y: (bb.y + dy) / p.height } } }), '吹き出しの場所', `nudge-${bb.l.id}`); return true; }
+      if (fx) { store.commit(setEffect(p, lo.cutId, fx.id, { x: fx.x + dx / p.width, y: fx.y + dy / p.height }), '効果の中心', `nudge-${fx.id}`); return true; }
       const it = cutOf(p, lo.cutId)?.items.find((i) => i.id === pickedId());
       if (!it) return false;
       const pl = samplePlace(it.keys, lo.t);
@@ -418,6 +434,6 @@ export function createSceneStage(host: StageHost): SceneStage {
     },
     cancel() { if (!drag) return false; finish(false); return true; },
     setActive(on) { active = on; if (on) { sync(); draw(); } },
-    dispose() { cancelAnimationFrame(raf); clearTimeout(pruneT); ro.disconnect(); painter.dispose(); thumbPainter.dispose(); },
+    dispose() { cancelAnimationFrame(raf); clearTimeout(pruneT); clearTimeout(rest); ro.disconnect(); painter.dispose(); thumbPainter.dispose(); },
   };
 }

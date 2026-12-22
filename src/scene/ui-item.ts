@@ -11,7 +11,9 @@ import { drawOrder, samplePlace } from './view.ts';
 
 export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
   const { store } = ctx;
-  const f = new Form(root);
+  // 一覧と、選んでいる物の欄を分ける（奥行きのつまみを引いている間に並びが変わっても、つまみを作り直さない）
+  const parts = [h('div', 'se-sec'), h('div', 'se-sec')]; root.append(...parts);
+  const top = new Form(parts[0]); const f = new Form(parts[1]);
   const p = () => store.project;
   const cut = () => ctx.now().cut;
   const add = (r: { p: typeof store.project; id: string | null }, label: string): void => {
@@ -28,16 +30,15 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
       const motion = v.kind === 'motion' && it?.kind === 'actor' ? it.motions.find((m) => m.id === v.id) : undefined;
       const key = v.kind === 'key' && v.who !== null ? v : null;
       const order = drawOrder(c.items).reverse();
-      f.build(JSON.stringify([c.id, order.map((i) => [i.id, i.name]), it?.id, motion?.id, key?.t, p().cast.map((m) => [m.id, m.name]), p().images.map((a) => [a.id, a.name]),
-        member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
+      top.build(JSON.stringify([c.id, order.map((i) => [i.id, i.name]), it?.id, p().cast.map((m) => [m.id, m.name]), p().images.map((a) => [a.id, a.name])]), () => {
         // 足す
-        const chips = f.add(h('div', 'se-chips'));
-        for (const m of p().cast) chips.append(f.button(`＋ ${m.name}`, () => add(addActor(p(), cut().id, m.id), 'キャラを置く')));
-        for (const a of p().images) chips.append(f.button(`＋ ${a.name}`, () => add(addImageItem(p(), cut().id, a.id), '絵を置く')));
-        if (!p().cast.length && !p().images.length) f.note('① でキャラか絵を足すと、ここからカットに置けます');
+        const chips = top.add(h('div', 'se-chips'));
+        for (const m of p().cast) chips.append(top.button(`＋ ${m.name}`, () => add(addActor(p(), cut().id, m.id), 'キャラを置く')));
+        for (const a of p().images) chips.append(top.button(`＋ ${a.name}`, () => add(addImageItem(p(), cut().id, a.id), '絵を置く')));
+        if (!p().cast.length && !p().images.length) top.note('① でキャラか絵を足すと、ここからカットに置けます');
         // 一覧（上 = 手前）
         if (order.length) {
-          const list = f.add(h('div', 'se-list'));
+          const list = top.add(h('div', 'se-list'));
           list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', '置いた物（上が手前）');
           for (const x of order) {
             const row = h('div', 'se-item');
@@ -46,8 +47,8 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             const cur = () => cut().items.find((i) => i.id === x.id) ?? x;
             const eye = h('button', 'se-eye'); eye.type = 'button';
             eye.addEventListener('click', () => ctx.commit(setItem(p(), cut().id, x.id, { hidden: !cur().hidden }), '見せる・隠す'));
-            f.on(() => { eye.textContent = cur().hidden ? '隠す中' : '見せる'; eye.setAttribute('aria-pressed', String(cur().hidden)); });
-            row.append(sel, eye, f.more(`${x.name} の操作`, () => [
+            top.on(() => { eye.textContent = cur().hidden ? '隠す中' : '見せる'; eye.setAttribute('aria-pressed', String(cur().hidden)); });
+            row.append(sel, eye, top.more(`${x.name} の操作`, () => [
               { label: '1 つ手前へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, 1), '重なりの順') },
               { label: '1 つ奥へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, -1), '重なりの順') },
               { label: '消す', danger: true, run: () => ctx.commit(removeItem(p(), cut().id, x.id), '置いた物を消す') },
@@ -55,6 +56,8 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             list.append(row);
           }
         }
+      });
+      f.build(JSON.stringify([c.id, it?.id, motion?.id, key?.t, member?.id, member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
         if (!it) return;
 
         const now = () => cut().items.find((i) => i.id === it.id) ?? it;
@@ -97,14 +100,14 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           f.button('カメラをここへ寄せる', () => { const n = ctx.now(); ctx.commit(cameraToItem(p(), n.cut.id, it.id, n.t, 1.8, store.view.autoKey), 'カメラを寄せる'); }));
         const hop = (title: string, list: readonly LayoutInfo[], run: typeof applyEntrance): void => {
           const box = f.add(h('div', 'se-chips')); box.append(h('span', 'se-chiplab', title));
-          for (const e of list) box.append(f.button(e.name, () => ctx.commit(run(p(), cut().id, it.id, e.id), e.name), { tip: e.tip }));
+          for (const e of list) box.append(f.button(e.name, () => ctx.commit(run(p(), cut().id, it.id, e.id), e.name), { hint: e.tip }));
         };
         hop('登場', ENTRANCES, applyEntrance); hop('退場', EXITS, applyExit);
         if (it.kind === 'image') {
           const img = () => now() as ImageItem;
           f.title('層と流れ', '枠いっぱいの絵を奥行き違いで重ねると、カメラが動いたとき立体に見えます。雲や街並みは流し続けられます');
           f.row(f.button('枠いっぱいの層にする', () => ctx.commit(makeLayer(p(), cut().id, it.id, now().depth || 0.4), '層にする')));
-          f.seg('層の深さ', [{ id: '0.8', name: '遠く' }, { id: '0.4', name: '中ほど' }, { id: '0', name: '人と同じ' }, { id: '-0.3', name: '手前' }], () => String(now().depth), (x) => ctx.commit(setItem(p(), cut().id, it.id, { depth: Number(x) }), '奥行き'));
+          f.seg('層の深さ', [{ id: '0.8', name: '遠く' }, { id: '0.4', name: '中ほど' }, { id: '0', name: '人と同じ' }, { id: '-0.3', name: '手前' }], () => String([0.8, 0.4, 0, -0.3].reduce((a, b) => (Math.abs(b - now().depth) < Math.abs(a - now().depth) ? b : a))), (x) => ctx.commit(setItem(p(), cut().id, it.id, { depth: Number(x) }), '奥行き'));
           const flow = (x: number): string => (x ? `${x > 0 ? '＋' : '−'}${pct(Math.abs(x))}` : '止める');
           f.range('横に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.x ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, x, img().scroll?.y ?? 0), '絵を流す', `sc-${it.id}-x`), help: '1 秒に絵の幅の何 % 動くか。同じ絵をつなげて、すき間なく流します' });
           f.range('縦に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.y ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, img().scroll?.x ?? 0, x), '絵を流す', `sc-${it.id}-y`) });

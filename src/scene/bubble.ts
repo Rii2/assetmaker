@@ -17,27 +17,40 @@ export interface BubbleLayout { px: number; lines: string[]; vertical: boolean; 
 
 const fontOf = (st: SubtitleStyle, px: number): string => `${FONT_WEIGHT[st.font]} ${px}px ${FONT_STACK[st.font]}`;
 
+/** 飾り（とげ・もくもく）が、だ円からはみ出す倍率。 */
+const REACH: Record<BubbleKind, number> = { round: 1, box: 1, shout: 1.3, think: 1.1 };
+
 export function layoutBubble(ctx: Ctx2D, W: number, H: number, st: SubtitleStyle, b: Bubble, text: string): BubbleLayout {
-  let px = Math.max(6, st.size * 0.86 * b.size * Math.min(W, H));
-  for (let i = 0; ; i++) {
+  // だ円に文字の四角が収まる大きさ（√2 倍）。四角は少しの余白だけ
+  const k = (b.kind === 'box' ? 1 : 1.3) * REACH[b.kind]; const padK = (b.kind === 'box' ? 0.6 : 0.5) * REACH[b.kind];
+  const maxW = W * 0.86; const maxH = H * 0.6;
+  const n = letters(text.replace(/\s+/g, '')).length;
+  const own = new Set(text.split('\n').map((s) => s.trim())); const stub = (ls: readonly string[]): boolean => ls.length > 1 && ls.some((s) => letters(s).length <= 2 && !own.has(s));
+  for (let px = Math.max(6, st.size * 0.86 * b.size * Math.min(W, H)), i = 0; ; px *= 0.92, i++) {
     ctx.font = fontOf(st, px);
-    const adv = px * 1.32;
-    let lines: string[]; let textW: number; let textH: number;
+    const adv = px * 1.32; const pad = px * padK; const cell = px * 1.06;
+    let lines: string[] = []; let textW = 0; let textH = 0;
+    const done = (): boolean => textW * k + pad * 2 <= maxW && textH * k + pad * 2 <= maxH;
     if (b.vertical) {
-      const n = letters(text.replace(/\s+/g, '')).length;
-      // 1 行の長さは、文の長さに合わせて 6〜11 字（正方形より少し縦長にする）。短い文は 1 行
-      const per = n <= 8 ? n : Math.max(6, Math.min(11, Math.ceil(Math.sqrt(n * 1.9))));
-      lines = wrapText(text, per + 0.01, (s) => letters(s).length);
-      textW = lines.length * adv; textH = Math.max(1, ...lines.map((s) => letters(s).length)) * px * 1.06;
+      // 1 行の長さは、文の長さに合わせて 6 字から（正方形より少し縦長にする）。短い文は 1 行。横に入りきらなければ 1 行を長くする
+      const most = Math.max(1, Math.floor((maxH - pad * 2) / k / cell));
+      for (let per = Math.min(most, n <= 8 ? Math.max(1, n) : Math.max(6, Math.min(11, Math.ceil(Math.sqrt(n * 1.9))))); ; per = Math.min(most, per + 2)) {
+        const wrap = (n2: number): string[] => wrapText(text, n2 + 0.01, (s) => letters(s).length);
+        lines = wrap(per);
+        // 1〜2 字だけの行が残るなら、少し長くしてみる
+        for (let q = per + 1; stub(lines) && q <= Math.min(most, per + 3); q++) { const x = wrap(q); if (!stub(x)) lines = x; }
+        textW = lines.length * adv; textH = Math.max(1, ...lines.map((s) => letters(s).length)) * cell;
+        if (per >= most || done()) break;
+      }
     } else {
-      lines = wrapText(text, Math.min(W * 0.62, px * 12), (s) => ctx.measureText(s).width);
-      textW = Math.max(1, ...lines.map((s) => ctx.measureText(s).width)); textH = lines.length * adv;
+      const most = (maxW - pad * 2) / k;
+      for (let per = Math.min(most, px * 12); ; per = Math.min(most, per * 1.25)) {
+        lines = wrapText(text, per, (s) => ctx.measureText(s).width);
+        textW = Math.max(1, ...lines.map((s) => ctx.measureText(s).width)); textH = lines.length * adv;
+        if (per >= most - 1e-6 || done()) break;
+      }
     }
-    // だ円に文字の四角が収まる大きさ（√2 倍）。四角は少しの余白だけ
-    const k = b.kind === 'box' ? 1 : b.kind === 'shout' ? 1.36 : 1.3; const pad = px * (b.kind === 'box' ? 0.6 : 0.5);
-    const w = textW * k + pad * 2; const h = textH * k + pad * 2;
-    if ((w <= W * 0.86 && h <= H * 0.6) || i >= 14) return { px, lines, vertical: b.vertical, textW, textH, w, h, advance: adv };
-    px *= 0.9;
+    if (done() || i >= 60) return { px, lines, vertical: b.vertical, textW, textH, w: textW * k + pad * 2, h: textH * k + pad * 2, advance: adv };
   }
 }
 
@@ -101,6 +114,8 @@ function shape(ctx: Ctx2D, k: BubbleKind, w: number, h: number): void {
 export function paintBubble(ctx: Ctx2D, st: SubtitleStyle, b: Bubble, l: BubbleLayout, at: Spot, target: (Spot & { r: number }) | null, u: number, d: number): void {
   const pop = Math.min(1, Math.max(0, u) / 0.13); const k = 0.82 + 0.18 * (1 - (1 - pop) ** 2);
   const line = Math.max(1, l.px * 0.075);
+  // 飾りを除いた、だ円の大きさ
+  const bw = l.w / REACH[b.kind]; const bh = l.h / REACH[b.kind];
   ctx.save();
   ctx.translate(at.x, at.y); ctx.scale(k, k); ctx.globalAlpha = Math.min(1, 0.35 + pop);
   ctx.lineJoin = 'round'; ctx.lineWidth = line * 2; ctx.strokeStyle = INK; ctx.fillStyle = PAPER;
@@ -108,18 +123,18 @@ export function paintBubble(ctx: Ctx2D, st: SubtitleStyle, b: Bubble, l: BubbleL
   let tail: (() => void) | null = null;
   if (target && b.kind !== 'box') {
     const dx = target.x - at.x; const dy = target.y - at.y; const dist = Math.hypot(dx, dy) || 1; const ex = dx / dist; const ey = dy / dist;
-    const edge = 1 / Math.hypot(ex / (l.w / 2), ey / (l.h / 2));
+    const edge = (b.kind === 'shout' ? 1.12 : 1) / Math.hypot(ex / (bw / 2), ey / (bh / 2));
     const room = Math.max(dist - edge - target.r, Math.min(dist - edge, l.px * 0.9));
     if (dist - edge > l.px * 0.3) {
       if (b.kind === 'think') {
-        tail = () => { for (let i = 1; i <= 3; i++) { const q = edge * 1.12 + Math.min(room * 0.95, l.px * 3.2) * (i / 3); const r = l.px * (0.42 - 0.1 * i); ctx.moveTo(ex * q + r, ey * q); ctx.arc(ex * q, ey * q, r, 0, Math.PI * 2); } };
+        tail = () => { for (let i = 1; i <= 3; i++) { const q = edge * 1.14 + Math.min(room * 0.95, l.px * 3.2) * (i / 3); const r = l.px * (0.42 - 0.1 * i); ctx.moveTo(ex * q + r, ey * q); ctx.arc(ex * q, ey * q, r, 0, Math.PI * 2); } };
       } else {
-        const len = Math.min(room * 0.95, l.px * 2.6); const w = Math.min(l.px * 0.62, Math.min(l.w, l.h) * 0.16); const q = edge + len;
+        const len = Math.min(room * 0.95, l.px * 2.6); const w = Math.min(l.px * 0.62, Math.min(bw, bh) * 0.16); const q = edge + len;
         tail = () => { const i = edge * 0.8; ctx.moveTo(ex * i - ey * w, ey * i + ex * w); ctx.quadraticCurveTo(ex * edge - ey * w * 0.5, ey * edge + ex * w * 0.5, ex * q, ey * q); ctx.quadraticCurveTo(ex * edge + ey * w * 0.7, ey * edge - ex * w * 0.7, ex * i + ey * w, ey * i - ex * w); ctx.closePath(); };
       }
     }
   }
-  const body = (paint: () => void): void => { ctx.beginPath(); shape(ctx, b.kind, l.w, l.h); paint(); if (tail) { ctx.beginPath(); tail(); paint(); } };
+  const body = (paint: () => void): void => { ctx.beginPath(); shape(ctx, b.kind, bw, bh); paint(); if (tail) { ctx.beginPath(); tail(); paint(); } };
   body(() => ctx.stroke()); body(() => ctx.fill());
   // 文字
   ctx.fillStyle = INK; ctx.font = fontOf(st, l.px); ctx.textBaseline = 'middle';

@@ -132,7 +132,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
 
   const placeKey = (o: Obj): PlaceKey => ({ t: num(o.t, 0, CUT_MAX, 0), x: num(o.x, -2, 3, 0.5), y: num(o.y, -2, 3, 0.5), size: num(o.size, 0.02, 6, 0.5), rot: num(o.rot, -3600, 3600, 0), alpha: num(o.alpha, 0, 1, 1), flip: bool(o.flip, false), ...ease(o.ease) });
   const cameraKey = (o: Obj): CameraKey => ({ t: num(o.t, 0, CUT_MAX, 0), x: num(o.x, -1, 2, 0.5), y: num(o.y, -1, 2, 0.5), zoom: num(o.zoom, 0.3, 6, 1), rot: num(o.rot, -360, 360, 0), ...ease(o.ease) });
-  const scroll = (v: unknown): { scroll?: { x: number; y: number } } => { const s = isObj(v) ? { x: num(v.x, -4, 4, 0), y: num(v.y, -4, 4, 0) } : null; return s && (s.x || s.y) ? { scroll: s } : {}; };
+  const scroll = (v: unknown): { scroll?: { x: number; y: number } } => { const s = isObj(v) ? { x: num(v.x, -4, 4, 0), y: num(v.y, -4, 4, 0) } : null; return s && (s.x || s.y) ? { scroll: { ...s, ...(isObj(v) && typeof v.from === 'number' ? { from: num(v.from, 0, 120, 0) } : {}) } } : {}; };
   const bubble = (v: unknown): { bubble?: Bubble } => (isObj(v) ? { bubble: { kind: oneOf(v.kind, ['round', 'shout', 'think', 'box'] as const, 'round'), vertical: bool(v.vertical, true), size: num(v.size, 0.4, 3, 1), at: isObj(v.at) ? { x: num(v.at.x, 0, 1, 0.5), y: num(v.at.y, 0, 1, 0.3) } : null } } : {});
   // 知らない種類の効果は捨てる
   const effect = (o: Obj): Effect | null => {
@@ -141,7 +141,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     const d = effectInfo(kind);
     return {
       id, kind, start: num(o.start, -CUT_MAX, CUT_MAX, 0), duration: o.duration === null ? null : num(o.duration, 0.05, CUT_MAX, d.duration ?? 1), amount: num(o.amount, 0, 1, d.amount), speed: num(o.speed, 0, 5, 1), angle: num(o.angle, -360, 360, d.angle ?? 0),
-      x: num(o.x, -0.5, 1.5, 0.5), y: num(o.y, -0.5, 1.5, 0.4), color: color(o.color, d.color), seed: Math.round(num(o.seed, 0, 1e12, 1)), layer: oneOf(o.layer, ['back', 'front'] as const, d.layer),
+      x: num(o.x, -0.5, 1.5, 0.5), y: num(o.y, -0.5, 1.5, 0.4), color: color(o.color, d.color), seed: Math.round(num(o.seed, 0, 1e12, 1)), layer: oneOf(o.layer, ['back', 'front'] as const, d.layer),  ...(o.soft === true ? { soft: true } : {}),
     };
   };
   const item = (o: Obj): SceneItem | null => {

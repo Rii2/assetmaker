@@ -11,7 +11,7 @@ import { PoseTrack } from './pose-track.ts';
 import { FONT_STACK, FONT_WEIGHT, letters, typedCount, wrapText } from './text.ts';
 import { layoutOf, planFrame } from './timeline.ts';
 import type { CutFrame } from './timeline.ts';
-import type { ActorItem, CastMember, Cut, Effect, ImageAsset, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
+import type { ActorItem, CastMember, Cut, Effect, ImageAsset, ImageItem, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, isActor, samplePlace, viewMat } from './view.ts';
 import type { CutView } from './view.ts';
 
@@ -37,7 +37,7 @@ export class ScenePainter {
   private readonly tracks = new Map<string, PoseTrack>();
   private readonly scratches: ({ w: number; h: number; ctx: Ctx2D; source: CanvasImageSource } | null)[] = [];
   private readonly wraps = new Map<string, string[]>();
-  private readonly bubbles = new Map<string, { cut: Cut; cast: SceneProject['cast']; st: SubtitleStyle; w: number; h: number; layout: BubbleLayout; at: Spot }>();
+  private readonly bubbles = new Map<string, { cut: Cut; cast: SceneProject['cast']; st: SubtitleStyle; w: number; h: number; fps: number; layout: BubbleLayout; at: Spot }>();
   private measure: Ctx2D | null = null;
   /** 網点は点が多いので、1 枚にして使い回す。 */
   private readonly tones = new Map<string, CanvasImageSource>();
@@ -54,7 +54,7 @@ export class ScenePainter {
     for (const cut of p.cuts) for (const it of cut.items) if (isActor(it)) live.add(`${cut.id}/${it.id}`);
     for (const k of [...this.tracks.keys()]) if (!live.has(k)) this.tracks.delete(k);
     if (this.wraps.size > 500) this.wraps.clear();
-    if (this.bubbles.size > 300) this.bubbles.clear();
+    for (const [k, b] of [...this.bubbles]) if (b.cast !== p.cast || !p.cuts.includes(b.cut)) this.bubbles.delete(k);
   }
   /** frame より前に終わったカットの覚え書きを捨てる（頭から順に書き出すとき）。 */
   release(p: SceneProject, frame: number): void {
@@ -144,7 +144,7 @@ export class ScenePainter {
 
   private paintEffects(ctx: Ctx2D, p: SceneProject, cut: Cut, t: number, dev: Mat, layer: 'back' | 'front'): void {
     for (const e of cut.effects) {
-      if (e.layer !== layer) continue;
+      if (e.layer !== layer || e.start >= cut.duration - 1e-9) continue;
       px(ctx, dev);
       ctx.globalAlpha = 1;
       if (e.kind === 'tone') this.paintTone(ctx, p, cut, e, t, dev);
@@ -161,9 +161,10 @@ export class ScenePainter {
       const c = this.env.createCanvas(w, h);
       c.ctx.setTransform(dev[0], 0, 0, dev[3], 0, 0);
       paintEffect(c.ctx, p.width, p.height, { ...e, start: 0, duration: null }, 0, 1);
-      if (this.tones.size >= 6) this.tones.clear();
-      this.tones.set(key, img = c.source);
+      if (this.tones.size >= 12) this.tones.delete(this.tones.keys().next().value!);
+      img = c.source;
     }
+    this.tones.delete(key); this.tones.set(key, img); // 使った順に並べて、古い物から捨てる
     ctx.globalAlpha = k;
     ctx.drawImage(img, 0, 0, p.width, p.height);
     ctx.globalAlpha = 1;
@@ -215,7 +216,14 @@ export class ScenePainter {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.globalAlpha = pl.alpha;
-      if (it.scroll) tiled(ctx, src, a.width, a.height, m, w, h, it.scroll.x * (local / p.fps), it.scroll.y * (local / p.fps), it.scroll.x !== 0, it.scroll.y !== 0);
+      if (it.scroll && pl.alpha < 1) {
+        // 半透明: つなぎ目の重なりが濃くならないように、1 枚に並べてから薄くする
+        const s = this.scratch(1, w, h);
+        px(s.ctx, m); s.ctx.imageSmoothingEnabled = true; s.ctx.imageSmoothingQuality = 'high';
+        tiled(s.ctx, src, a.width, a.height, m, w, h, it.scroll, local / p.fps);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(s.source, 0, 0);
+      } else if (it.scroll) tiled(ctx, src, a.width, a.height, m, w, h, it.scroll, local / p.fps);
       else ctx.drawImage(src, 0, 0, a.width, a.height);
       ctx.globalAlpha = 1;
       return;
@@ -291,7 +299,7 @@ export class ScenePainter {
     const b = l.bubble;
     if (!b || !l.subtitle || l.text.trim() === '') return null;
     const key = `${cut.id}/${l.id}`; const old = this.bubbles.get(key);
-    if (old && old.cut === cut && old.cast === p.cast && old.st === p.subtitle && old.w === p.width && old.h === p.height) return old;
+    if (old && old.cut === cut && old.cast === p.cast && old.st === p.subtitle && old.w === p.width && old.h === p.height && old.fps === p.fps) return old;
     this.measure ??= this.env.createCanvas(4, 4).ctx;
     const layout = layoutBubble(this.measure, p.width, p.height, p.subtitle, b, l.text);
     const n = cut.lines.indexOf(l);
@@ -300,7 +308,7 @@ export class ScenePainter {
     // 先に出ている吹き出しをよける
     const taken: Area[] = b.at ? [] : cut.lines.slice(0, Math.max(0, n)).filter((o) => o.start + o.duration > l.start + 1e-6).map((o) => this.bubbleOf(p, cut, o)).filter((o) => o !== null).map((o) => ({ ...o.at, w: o.layout.w, h: o.layout.h }));
     const at = b.at ? { x: b.at.x * p.width, y: b.at.y * p.height } : autoSpot(p.width, p.height, layout, this.headOf(p, cut, l.actorId, when[when.length >> 1]), when.flatMap((f) => cut.items.map((i) => { const h = this.headOf(p, cut, i.id, f); return h && { ...h.face, own: i.id === l.actorId }; })).filter((f) => f !== null), taken);
-    const v = { cut, cast: p.cast, st: p.subtitle, w: p.width, h: p.height, layout, at };
+    const v = { cut, cast: p.cast, st: p.subtitle, w: p.width, h: p.height, fps: p.fps, layout, at };
     this.bubbles.set(key, v);
     return v;
   }
@@ -430,15 +438,16 @@ function clipped(ctx: Ctx2D, path: (c: Ctx2D) => void, draw: () => void): void {
   ctx.restore();
 }
 
-/** 流れる絵: 枠を埋めるだけ並べて描く。ox・oy = ずれ（絵の幅・高さの倍）。m = 絵の画素 → 描く画素。 */
-function tiled(ctx: Ctx2D, src: CanvasImageSource, iw: number, ih: number, m: Mat, w: number, h: number, ox: number, oy: number, alongX: boolean, alongY: boolean): void {
+/** 流れる絵: 枠を埋めるだけ並べて描く。t = カットの中の秒。m = 絵の画素 → 描く画素。 */
+function tiled(ctx: Ctx2D, src: CanvasImageSource, iw: number, ih: number, m: Mat, w: number, h: number, scroll: NonNullable<ImageItem['scroll']>, t: number): void {
+  const sec = t + (scroll.from ?? 0); const ox = scroll.x * sec; const oy = scroll.y * sec; const alongX = scroll.x !== 0; const alongY = scroll.y !== 0;
   if (Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-9) return;
   const inv = invert(m); const c = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyMat(inv, { x, y }));
   const range = (v: number[], size: number, o: number, on: boolean): [number, number, number] => {
     if (!on) return [0, 0, 0];
     const f = (o - Math.floor(o)) * size;
     const a = Math.floor((Math.min(...v) - f) / size);
-    return [a, Math.min(a + 60, Math.floor((Math.max(...v) - f) / size)), f];
+    return [a, Math.min(a + (alongX && alongY ? 120 : 400), Math.floor((Math.max(...v) - f) / size)), f];
   };
   const [x0, x1, fx] = range(c.map((q) => q.x), iw, ox, alongX); const [y0, y1, fy] = range(c.map((q) => q.y), ih, oy, alongY);
   // つなぎ目に細い線が出ないように、描く画素で 1 つぶんだけ重ねる

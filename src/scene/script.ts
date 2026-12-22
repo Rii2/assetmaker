@@ -18,7 +18,7 @@ export function splitLong(text: string, max = 60): string[] {
   const parts = text.match(/[^。！？!?\n]+[。！？!?」』…]*\n?|[。！？!?\n]+/gu) ?? [text];
   const out: string[] = [];
   for (const s of parts) { const last = out[out.length - 1]; if (last !== undefined && letters(last + s).length <= max) out[out.length - 1] += s; else out.push(s); }
-  return out.map((s) => s.trim()).filter(Boolean);
+  return out.flatMap((s) => { const cs = letters(s.trim()); return cs.length <= max ? [cs.join('')] : Array.from({ length: Math.ceil(cs.length / max) }, (_, i) => cs.slice(i * max, (i + 1) * max).join('')); }).filter(Boolean);
 }
 const toneOf = (t: string): ScriptLine['tone'] => (/^[（(].*[）)]$/su.test(t) ? 'think' : /(！！|!!|！？|!\?|ッ！|っ！|ー！)[」』]?$/u.test(t) ? 'shout' : 'say');
 const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slice(1, -1).trim() : t);
@@ -44,27 +44,29 @@ export function parseScript(src: string): Script {
   };
   const rows = src.replace(/\r\n?/g, '\n').split('\n');
   for (let i = 0; i < rows.length; i++) {
-    const s = rows[i].replace(/^[\s　]+|[\s　]+$/gu, '');
+    const s = rows[i].trim();
     if (!s) continue;
     if (/^([-－ー―—*＊=＝]\s*){3,}$/u.test(s)) { cur = null; scene(''); continue; }
     const h = /^[#＃]+[\s　]*(.*)$/u.exec(s) ?? /^【(.+)】$/u.exec(s) ?? /^[○◯〇●■□◆◇][\s　]*(.+)$/u.exec(s) ?? /^((?:第[\d０-９一二三四五六七八九十百]+[話章場幕]|シーン[\s　]*[\d０-９]+|場面[\s　]*[\d０-９]+).{0,30})$/u.exec(s);
-    if (h && !/[「『]/u.test(s)) { scene(h[1].trim()); continue; }
+    if (h && (/^[#＃]/u.test(s) || /^第[\d０-９一二三四五六七八九十百]+[話章場幕]/u.test(s) || !/[「『]/u.test(s))) { scene(h[1].trim()); continue; }
     if (/^[（(].*[）)]$/u.test(s)) { notes++; continue; }
     // 名前「セリフ」（閉じるまで次の行も読む）
     const q = [...s].findIndex((c) => OPEN.includes(c));
     if (q >= 0) {
       const cs = [...s]; const name = cs.slice(0, q).join('').replace(/[（(][^）)]*[）)]/gu, '').replace(/[\s　：:]+/gu, '');
       if (name === '' || NAME.test(name)) {
-        const close = CLOSE[cs[q]]; let body = cs.slice(q + 1).join('');
+        const close = CLOSE[cs[q]]; let body = cs.slice(q + 1).join(''); const i0 = i; const open = cs[q]; const depth = (t: string): number => { let n = 1; for (const x of t) { if (x === open) n++; else if (x === close) n--; } return n; };
         // 閉じるかっこが無ければ、空行か 12 行先までの間に探す。無ければこの行だけ
-        if (!body.includes(close)) for (let j = i + 1; j < Math.min(rows.length, i + 12) && rows[j].trim(); j++) if (rows[j].includes(close)) { body = [body, ...rows.slice(i + 1, j + 1).map((r) => r.trim())].join('\n'); i = j; break; }
+        if (depth(body) > 0) for (let j = i + 1; j < Math.min(rows.length, i + 12) && rows[j].trim(); j++) { const all = [body, ...rows.slice(i + 1, j + 1).map((r) => r.trim())].join('\n'); if (depth(all) <= 0) { body = all; i = j; break; } }
         const at = body.lastIndexOf(close); const rest = at < 0 ? '' : body.slice(at + 1).replace(/^[。、\s　]+/u, '').trim();
         // 「〜」と言った。のような地の文は、丸ごとナレーション
         if (name !== '' || !rest) { push(name, at < 0 ? body : body.slice(0, at)); if (rest && !/^[（(].*[）)]$/u.test(rest)) push('', rest); continue; }
+        if (i > i0) { push('', rows.slice(i0, i + 1).map((r) => r.trim()).join('\n')); continue; }
       }
     }
-    const c = /\d[：:]\d/u.test(s.slice(0, 26)) ? null : /^([^：:]{1,24})[：:][\s　]*(.+)$/u.exec(s);
-    if (c) { const name = c[1].replace(/[（(][^）)]*[）)]/gu, '').trim(); if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) { push(name, c[2]); continue; } }
+    const c = /^[^：:]*\d[：:]\d/u.test(s) ? null : /^([^：:]{1,24})[：:][\s　]*(.+)$/u.exec(s);
+    if (c) { const raw = c[1].replace(/[（(][^）)]*[）)]/gu, '').trim(); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
+      if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) { push(name, c[2]); continue; } }
     const th = /^([^（(]{1,16})[（(](.+)[）)]$/u.exec(s);
     if (th && people.includes(th[1].trim())) { push(th[1].trim(), `（${th[2]}）`); continue; }
     push('', s);
@@ -97,6 +99,7 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
   const model = cutOf(p0, from) ?? p0.cuts[p0.cuts.length - 1];
   // 作り直すときは、手本のカットだけを短く残して始める（最後に消す）
   let p: SceneProject = o.replace ? { ...p0, cuts: [{ ...model, duration: CUT_MIN }] } : p0; let made = 0; let dropped = 0; let first: string | null = null; let last: string | null = p.cuts[p.cuts.length - 1].id;
+  const stub = o.replace ? p.cuts[0] : null;
   const total = s.scenes.reduce((n, x) => n + x.lines.length, 0);
   const jobs: { title: string; head: boolean; people: string[]; lines: ScriptLine[]; n: number }[] = [];
   for (const sc of s.scenes) {
@@ -110,7 +113,9 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
     }
   }
   let used = 0;
-  for (const [j, job] of jobs.entries()) {
+  for (let j = 0; j < jobs.length; j++) {
+    const job = jobs[j];
+    if (stub && p.cuts.length > 1 && p.cuts[0] === stub) p = { ...p, cuts: p.cuts.slice(1) };
     const c = addCut(p, last);
     if (!c.id) break;
     const id = c.id;
@@ -121,10 +126,10 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
     order.forEach((w, i) => {
       const a = addActor(q, id, o.cast[w]!, { x: xs[i], y: p.height > p.width ? 0.8 : 0.93 });
       if (!a.id) return;
-      q = setItem(a.p, id, a.id, { shadow: 0.35, skinId: o.skins?.[w] ?? null }); item.set(w, a.id);
+      q = setItem(a.p, id, a.id, { shadow: 0.35, skinId: o.skins && Object.hasOwn(o.skins, w) ? o.skins[w] : null }); item.set(w, a.id);
     });
     let t = job.head ? 0.4 : 0.15;
-    for (const l of job.lines) {
+    for (const [n, l] of job.lines.entries()) {
       const actorId = item.get(l.who) ?? null;
       const kind: BubbleKind = l.tone === 'shout' ? 'shout' : l.tone === 'think' ? 'think' : actorId ? 'round' : 'box';
       const bubble: Bubble | null = o.look === 'bubble' ? { kind, vertical: o.vertical, size: 1, at: null } : null;
@@ -132,17 +137,17 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
       const room = setCutDuration(q, id, Math.min(CUT_MAX, t + 25));
       const a = addLine(room, id, t, { text: l.text, actorId, bubble });
       const x = a.id ? cutOf(a.p, id)!.lines.find((y) => y.id === a.id)! : null;
-      if (!x || x.start < t - 0.05) { dropped++; continue; }
+      if (!x || x.start < t - 0.05 || x.start + x.duration > cutOf(a.p, id)!.duration + 1e-6) { if (n > 0) { jobs.splice(j + 1, 0, { ...job, head: false, lines: job.lines.slice(n) }); break; } dropped++; continue; }
       q = l.who && !actorId ? setLine(a.p, id, x.id, { speaker: l.who }) : a.p;
       t = x.start + x.duration + 0.25;
     }
     const done = cutOf(q, id)!;
     q = done.lines.length ? fitCut(q, id, 0.35) : setCutDuration(q, id, 2);
-    if (cutOf(q, id)!.lines.length < job.lines.length && !done.lines.length && job.lines.length) break; // 全体の長さがいっぱい
+    if (!done.lines.length && job.lines.length) break; // 全体の長さがいっぱい
     if (o.shots) q = shoot(q, id, o.unit, job.n);
     p = q; last = id; first ??= id; made++; used += cutOf(q, id)!.lines.length;
   }
-  if (o.replace && first) p = { ...p, cuts: p.cuts.slice(1) };
+  if (o.replace && first) p = { ...p, cuts: p.cuts.filter((c) => c !== stub) };
   return { p: made ? p : p0, made, dropped: total - used, first };
 }
 

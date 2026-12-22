@@ -236,7 +236,9 @@ export function fitCut(p: SceneProject, id: string, pad = 0.4): SceneProject {
 export function splitCut(p: SceneProject, id: string, t: number): Added {
   const i = p.cuts.findIndex((c) => c.id === id);
   if (i < 0 || p.cuts.length >= SCENE_MAX_CUTS) return { p, id: null };
-  const c = p.cuts[i];
+  // 効果は、分けても見え方が変わらないように直してから分ける: 終わりまで続く閃光は長さを決め、途中から出る物は「なだらかに出る」印を付ける
+  const c0 = p.cuts[i];
+  const c: Cut = c0.effects.some((e) => (e.kind === 'flash' && e.duration === null) || e.start > 0) ? { ...c0, effects: c0.effects.map((e) => ({ ...e, ...(e.kind === 'flash' && e.duration === null ? { duration: c0.duration - e.start } : {}), ...(e.start > 0 ? { soft: true } : {}) })) } : c0;
   const at = snapSec(t, p.fps);
   if (at < CUT_MIN - EPS || c.duration - at < CUT_MIN - EPS) return { p, id: null };
   const r = reid(p, c);
@@ -259,7 +261,7 @@ export function splitCut(p: SceneProject, id: string, t: number): Added {
     items: r.cut.items.map((it, k): SceneItem => {
       const src = c.items[k];
       const keys = head(src.keys, { ...samplePlace(src.keys, from(src.keys)), t: 0, ease: easeAt(src.keys) });
-      if (it.kind !== 'actor') return { ...it, keys };
+      if (it.kind !== 'actor') return { ...it, keys, ...(it.scroll ? { scroll: { ...it.scroll, from: (it.scroll.from ?? 0) + at } } : {}) };
       const n = it.motions.filter((m) => m.start <= at + EPS).length - 1;
       const cur = it.motions[n];
       const mixing = n > 0 && at - cur.start < cur.blend - EPS;
@@ -329,7 +331,9 @@ export function addLayer(p: SceneProject, cutId: string, imageId: string, depth:
 export function makeLayer(p: SceneProject, cutId: string, itemId: string, depth?: number): SceneProject {
   return editItem(p, cutId, itemId, (it) => {
     const img = it.kind === 'image' ? p.images.find((a) => a.id === it.imageId) : undefined;
-    return img ? { ...it, depth: depth === undefined ? it.depth : clamp(depth, -0.5, 1), keys: [{ t: 0, x: 0.5, y: 0.5, size: layerSize(p, img), rot: 0, alpha: samplePlace(it.keys, 0).alpha, flip: it.keys[0].flip }] } : it;
+    if (!img) return it;
+    const n: SceneItem = { ...it, depth: depth === undefined ? it.depth : clamp(depth, -0.5, 1), keys: [{ t: 0, x: 0.5, y: 0.5, size: layerSize(p, img), rot: 0, alpha: samplePlace(it.keys, 0).alpha, flip: it.keys[0].flip }] };
+    return JSON.stringify([n.depth, n.keys]) === JSON.stringify([it.depth, it.keys]) ? it : n;
   });
 }
 export function setScroll(p: SceneProject, cutId: string, itemId: string, x: number, y: number): SceneProject {
@@ -430,7 +434,7 @@ export const CAMERA_MOVES: readonly { id: string; name: string }[] = [
   { id: 'pan-right', name: '右へ流す' }, { id: 'pan-left', name: '左へ流す' }, { id: 'tilt-up', name: '下から上へ' }, { id: 'punch', name: '一気に寄る' },
 ];
 export function applyCameraMove(p: SceneProject, cutId: string, move: string): SceneProject {
-  return editCut(p, cutId, (c) => {
+  const q = editCut(p, cutId, (c) => {
     // もとの構図: 2 つ以上のキーがあれば、両端の真ん中・いちばん引いた寄り（同じボタンを何度押しても、ずれていかない）
     const a0 = c.camera[0]; const z0 = c.camera[c.camera.length - 1]; const d = c.duration;
     const now = { x: (a0.x + z0.x) / 2, y: (a0.y + z0.y) / 2, zoom: Math.min(...c.camera.map((q) => q.zoom)) };
@@ -447,6 +451,7 @@ export function applyCameraMove(p: SceneProject, cutId: string, move: string): S
       default: return { ...c, camera: [k(0, {})] };
     }
   });
+  return JSON.stringify(cutOf(q, cutId)?.camera) === JSON.stringify(cutOf(p, cutId)?.camera) ? p : q;
 }
 /** 出ているキャラの上半身に寄る（t の時刻のキーか、カット全体）。 */
 export function cameraToItem(p: SceneProject, cutId: string, itemId: string, t: number, zoom = 1.8, key = false): SceneProject {
@@ -553,7 +558,7 @@ const limBubble = (b: Bubble): Bubble => ({ ...b, size: clamp(b.size, 0.4, 3), a
 export function setLine(p: SceneProject, cutId: string, id: string, patch: Partial<Omit<Line, 'id'>>): SceneProject {
   const c = cutOf(p, cutId);
   if (!c?.lines.some((l) => l.id === id)) return p;
-  return editCut(p, cutId, (x) => ({
+  const q = editCut(p, cutId, (x) => ({
     ...x,
     lines: x.lines.map((l) => {
       if (l.id !== id) return l;
@@ -571,7 +576,12 @@ export function setLine(p: SceneProject, cutId: string, id: string, patch: Parti
       return { ...rest, ...(bubble ? { bubble: limBubble(bubble) } : {}), text, actorId, speaker, duration, soundId, mouth, volume: clamp(patch.volume ?? l.volume, 0, 2), start: snapSec(clamp(patch.start ?? l.start, 0, Math.max(0, x.duration - 1 / p.fps)), p.fps) };
     }).sort((m, n) => m.start - n.start),
   }));
+  // 何も変わらないなら元の物（空の 1 手を積まない）
+  const a = c.lines.find((l) => l.id === id)!; const b = cutOf(q, cutId)!.lines.find((l) => l.id === id)!;
+  return sameLine(a, b) ? p : q;
 }
+const sameLine = (a: Line, b: Line): boolean => a.text === b.text && a.start === b.start && a.duration === b.duration && a.soundId === b.soundId && a.actorId === b.actorId && a.speaker === b.speaker && a.volume === b.volume && a.subtitle === b.subtitle
+  && a.position === b.position && JSON.stringify(a.bubble ?? null) === JSON.stringify(b.bubble ?? null) && (a.mouth === b.mouth || JSON.stringify(a.mouth) === JSON.stringify(b.mouth));
 export const removeLine = (p: SceneProject, cutId: string, id: string): SceneProject => editCut(p, cutId, (c) => (c.lines.some((l) => l.id === id) ? { ...c, lines: c.lines.filter((l) => l.id !== id) } : c));
 /** 作った声をセリフに付ける（古い声は捨てる）。 */
 export function setLineVoice(p: SceneProject, cutId: string, id: string, v: Omit<SoundAsset, 'id' | 'name'> & { mouth: Line['mouth'] }): SceneProject {

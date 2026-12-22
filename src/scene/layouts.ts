@@ -1,8 +1,9 @@
 // ひと押しの組み方: 並び（カットの人の置き方とカメラ）・登場と退場（置いた物のキーと動き）・見た目の写し。DOM なし。
 import { camera, clamp, cutOf, editCut, editItem, idleOf, putMotion, snapSec } from './edit.ts';
 import { castMotions } from './pose-track.ts';
+import { SCENE_MAX_KEYS } from './types.ts';
 import type { ActorItem, CameraKey, Cut, MotionClip, PlaceKey, SceneItem, SceneProject } from './types.ts';
-import { isActor, parallax, samplePlace } from './view.ts';
+import { isActor, parallax } from './view.ts';
 
 const wide = (p: SceneProject): boolean => p.width > p.height;
 const FEET = (p: SceneProject): number => (wide(p) ? 0.93 : 0.8);
@@ -31,12 +32,12 @@ export const LAYOUTS: readonly LayoutInfo[] = [
   { id: 'depth', name: '手前と奥', tip: '1 人目を手前に大きく、残りを奥に小さく置きます' },
 ];
 /** 並びを当てる。人が居ない・隠れているだけなら同じ物を返す。 */
-export function applyLayout(p: SceneProject, cutId: string, id: string, itemId: string | null = null): SceneProject {
+function applyLayout0(p: SceneProject, cutId: string, id: string, itemId: string | null = null): SceneProject {
   const c = cutOf(p, cutId);
   const who = c?.items.filter((i): i is ActorItem => isActor(i) && !i.hidden) ?? [];
   if (!c || !who.length) return p;
   if (id === 'close') {
-    const it = who.find((i) => i.id === itemId) ?? who[0]; const pl = samplePlace(it.keys, 0); const k = parallax(it.depth);
+    const it = who.find((i) => i.id === itemId) ?? who[0]; const pl = settled(it, c); const k = parallax(it.depth);
     return camera(editCut(p, cutId, (x) => ({ ...x, camera: still() })), cutId, 0, { x: 0.5 + (pl.x - 0.5) / k, y: 0.5 + (pl.y - pl.size * 0.78 - 0.5) / k, zoom: 2.1 });
   }
   const xs = spread(who.length, p);
@@ -76,71 +77,87 @@ const walkOf = (p: SceneProject, it: ActorItem): string | null => { const m = p.
 const isSide = (p: SceneProject, it: SceneItem): boolean => isActor(it) && p.cast.find((m) => m.id === it.castId)?.character.view === 'side';
 const motionAt = (ms: readonly MotionClip[], t: number): MotionClip | null => { let r: MotionClip | null = null; for (const m of ms) if (m.start <= t + 1e-6) r = m; return r; };
 
-/** 登場: カットの頭から今の場所まで。前に付けた登場のキーは置き換える。 */
-export function applyEntrance(p: SceneProject, cutId: string, itemId: string, id: string): SceneProject {
+/** 枠の外・透明・とても小さい = 登場の頭か退場の終わりのキー。 */
+const away = (p: SceneProject, it: SceneItem, k: PlaceKey): boolean => k.alpha <= 0 || k.x <= outside(p, it, k.size, true) + 1e-6 || k.x >= outside(p, it, k.size, false) - 1e-6 || k.x <= -2 || k.x >= 3 || k.y >= Math.min(3, 1 + k.size) || k.size <= Math.max(0.02, 0.051 * Math.max(...it.keys.map((x) => x.size)));
+const lim = (k: PlaceKey): PlaceKey => ({ ...k, x: clamp(k.x, -2, 3), y: clamp(k.y, -2, 3), size: clamp(k.size, 0.02, 6) });
+/** 動きのうち、前の登場・退場が足した「歩き」を片付ける。 */
+const setMotions = (p: SceneProject, cutId: string, itemId: string, f: (ms: readonly MotionClip[]) => readonly MotionClip[]): SceneProject => editItem(p, cutId, itemId, (x) => (isActor(x) ? { ...x, motions: f(x.motions) } : x));
+
+/** 登場: カットの頭から今の場所まで。前に付けた登場は置き換える。 */
+function applyEntrance0(p: SceneProject, cutId: string, itemId: string, id: string): SceneProject {
   const c = cutOf(p, cutId); const it = c?.items.find((i) => i.id === itemId);
   if (!c || !it) return p;
-  const rest = settled(it, c);
-  const walk = id.startsWith('walk'); const left = id === 'walk-left';
+  const rest = settled(it, c); const walk = id.startsWith('walk'); const left = id === 'walk-left';
   const from = walk ? outside(p, it, rest.size, left) : rest.x;
   const d = snapSec(clamp(walk ? Math.abs(rest.x - from) / 0.42 : id === 'fade' ? 0.6 : 0.35, 0.2, Math.max(0.2, c.duration * 0.7)), p.fps);
-  const base: PlaceKey = { ...rest, t: d };
-  const keys: PlaceKey[] = ((): PlaceKey[] => {
-    switch (id) {
-      case 'pop': return [{ ...rest, t: 0, size: Math.max(0.02, rest.size * 0.05), ease: 'out' }, { ...rest, t: snapSec(d * 0.62, p.fps), size: rest.size * 1.12, ease: 'inOut' }, base];
-      case 'fade': return [{ ...rest, t: 0, alpha: 0, ease: 'linear' }, base];
-      case 'rise': return [{ ...rest, t: 0, y: 1 + rest.size + 0.05, ease: 'out' }, base];
-      default: return [{ ...rest, t: 0, x: from, flip: isSide(p, it) ? !left : rest.flip, ease: isActor(it) ? 'linear' : 'out' }, base];
-    }
-  })();
-  let q = editItem(p, cutId, itemId, (x) => ({ ...x, keys: [...keys, ...x.keys.filter((k) => k.t > d + 1e-4 && x.keys.length > 1)].sort((a, b) => a.t - b.t) }));
-  if (walk && isActor(it)) {
-    const w = walkOf(p, it); const after = motionAt(it.motions, d); const m = p.cast.find((x) => x.id === it.castId)!;
-    if (w) { q = putMotion(q, cutId, itemId, 0, w).p; if (d < c.duration - 1 / p.fps) q = putMotion(q, cutId, itemId, d, after && after.motionId !== w ? after.motionId : idleOf(m)).p; }
+  const n = it.keys.length; const out = n > 1 && away(p, it, it.keys[n - 1]) ? it.keys[n - 2] : null; const over = !!out && out.t <= d + 1e-4;
+  const base: PlaceKey = over ? { ...out, t: d } : { ...rest, t: d };
+  const flip0 = isSide(p, it) && walk ? !left : rest.flip;
+  const head: PlaceKey[] = id === 'pop' ? [{ ...rest, t: 0, size: rest.size * 0.05, ease: 'out' }, { ...rest, t: snapSec(d * 0.62, p.fps), size: rest.size * 1.12, ease: 'inOut' }]
+    : [id === 'fade' ? { ...rest, t: 0, alpha: 0, ease: 'linear' } : id === 'rise' ? { ...rest, t: 0, y: 1 + rest.size + 0.05, ease: 'out' } : { ...rest, t: 0, x: from, flip: flip0, ease: isActor(it) ? 'linear' : 'out' }];
+  const w = isActor(it) ? walkOf(p, it) : null; const was = n > 1 && away(p, it, it.keys[0]) && it.keys[0].alpha > 0 && Math.abs(it.keys[0].x - rest.x) > 1e-6;
+  let q = editItem(p, cutId, itemId, (x) => ({ ...x, keys: [...[...head, base].map(lim), ...x.keys.filter((k) => k.t > d + 1e-4 && x.keys.length > 1).slice(-(SCENE_MAX_KEYS - 3))] }));
+  if (isActor(it) && w) {
+    const idle = idleOf(p.cast.find((x) => x.id === it.castId)!); const after = motionAt(it.motions, d)?.motionId ?? idle;
+    if (walk) { q = setMotions(q, cutId, itemId, (ms) => ms.filter((m) => m.start <= 1e-6 || m.start > d - 1e-4)); q = putMotion(q, cutId, itemId, 0, w).p; if (d < c.duration - 1 / p.fps && !over) q = putMotion(q, cutId, itemId, d, after !== w ? after : idle).p; }
+    else if (was && it.motions[0]?.motionId === w) q = setMotions(q, cutId, itemId, (ms) => (ms.length > 1 && ms[1].motionId !== w ? ms.slice(1).map((m, i) => (i ? m : { ...m, start: 0 })) : ms.map((m, i) => (i ? m : { ...m, motionId: idle }))));
   }
   return q;
 }
-/** 退場: 今の場所から、カットの終わりまでに居なくなる。 */
-export function applyExit(p: SceneProject, cutId: string, itemId: string, id: string): SceneProject {
+/** 退場: 今の場所から、カットの終わりまでに居なくなる。前に付けた退場は置き換える。 */
+function applyExit0(p: SceneProject, cutId: string, itemId: string, id: string): SceneProject {
   const c = cutOf(p, cutId); const it = c?.items.find((i) => i.id === itemId);
   if (!c || !it) return p;
-  const walk = id.startsWith('walk'); const left = id === 'walk-left';
-  const rest = settled(it, c);
+  const walk = id.startsWith('walk'); const left = id === 'walk-left'; const rest = settled(it, c);
   const to = walk ? outside(p, it, rest.size, left) : rest.x;
-  const d = clamp(walk ? Math.abs(rest.x - to) / 0.42 : 0.6, 0.2, Math.max(0.2, c.duration * 0.7));
-  const s = snapSec(Math.max(0, c.duration - d), p.fps); const end = snapSec(c.duration, p.fps);
+  const d = clamp(walk ? Math.abs(rest.x - to) / 0.42 : 0.6, 0.2, Math.max(0.2, c.duration * 0.7)); const s = snapSec(Math.max(0, c.duration - d), p.fps); const end = snapSec(c.duration, p.fps);
+  const n = it.keys.length; const had = n > 1 && away(p, it, it.keys[n - 1]); const core = had ? it.keys.slice(0, n - 2) : it.keys; const oldGo = had ? it.keys[n - 2] : null;
   const go: PlaceKey = { ...rest, t: s, ease: walk && isActor(it) ? 'linear' : 'in', flip: walk && isSide(p, it) ? left : rest.flip };
-  let q = editItem(p, cutId, itemId, (x) => {
-    const before = x.keys.length > 1 ? x.keys.filter((k) => k.t < s - 1e-4) : [];
-    const head = before.length ? before : s > 0 ? [{ ...rest, t: 0 }] : [];
-    return { ...x, keys: [...head, go, { ...rest, t: end, x: to, alpha: id === 'fade' ? 0 : rest.alpha, flip: go.flip }] };
-  });
-  if (walk && isActor(it)) { const w = walkOf(p, it); if (w) q = putMotion(q, cutId, itemId, s, w).p; }
+  const before = n > 1 ? core.filter((k) => k.t < s - 1e-4).slice(0, SCENE_MAX_KEYS - 3) : [];
+  if (oldGo && oldGo.t < s - 1e-4 && before.length === 1 && away(p, it, before[0])) before.push({ ...rest, t: oldGo.t });
+  const head = before.length ? before : s > 0 ? [{ ...rest, t: 0 }] : [];
+  let q = editItem(p, cutId, itemId, (x) => ({ ...x, keys: [...head, go, { ...rest, t: end, x: to, alpha: id === 'fade' ? 0 : rest.alpha, flip: go.flip }].map(lim) }));
+  const w = isActor(it) ? walkOf(p, it) : null;
+  if (isActor(it) && w) {
+    if (oldGo) q = setMotions(q, cutId, itemId, (ms) => ms.filter((m) => !(m.start > 1e-6 && m.motionId === w && Math.abs(m.start - oldGo.t) < 1e-4)));
+    if (walk) { q = setMotions(q, cutId, itemId, (ms) => ms.filter((m) => m.start <= s + 1e-4 || m.start <= 0)); q = putMotion(q, cutId, itemId, s, w).p; }
+  }
   return q;
 }
-/** 落ち着いている場所: 画面の中で、いちばん濃くて長く居る所（付け直しても、行き先がずれない）。 */
+/** 落ち着いている場所: 見えていて、いちばん長く動かない所。 */
 function settled(it: SceneItem, c: Cut): Omit<PlaceKey, 't' | 'ease'> {
-  const ks = it.keys; let best = 0; let long = -1;
+  const ks = it.keys; const top = Math.max(...ks.map((k) => k.size)); let best = 0; let long = -1; const mid = ks.length > 2 && ks[0].size <= Math.max(0.02, 0.051 * top);
   if (ks.length > 1) ks.forEach((k, i) => {
     if (k.t > c.duration + 1e-6) return;
-    const next = ks[i + 1]; const same = !next || (Math.abs(next.x - k.x) < 1e-4 && Math.abs(next.y - k.y) < 1e-4);
-    const stay = (same ? Math.min(c.duration, next?.t ?? c.duration) - k.t : 0) + (k.x >= 0 && k.x <= 1 && k.alpha > 0 && k.y - k.alpha <= 1.4 ? 0.01 : -1);
-    if (stay > long + 1e-9) { long = stay; best = i; }
+    const next = ks[i + 1]; const same = !next || (Math.abs(next.x - k.x) < 1e-4 && Math.abs(next.y - k.y) < 1e-4 && Math.abs(next.size - k.size) < 1e-4);
+    const seen = k.x >= 0 && k.x <= 1 && k.alpha > 0 && k.y - k.size < 1 && !(mid && (i === 0 || (i === 1 && Math.abs(k.size - top) < 1e-9)));
+    const stay = (same ? Math.min(c.duration, next?.t ?? c.duration) - k.t : 0) + (seen ? 0.01 : -1000);
+    if (stay >= long - 1e-9 || long === -1) { long = stay; best = i; }
   });
   const { t: _t, ease: _e, ...rest } = ks[best];
   return rest;
 }
+
+/** 番号のほかに変わった所が無ければ、元の物を返す（空の 1 手を積まない）。 */
+function kept(p: SceneProject, q: SceneProject, cutId: string): SceneProject {
+  const look = (x: SceneProject): string => JSON.stringify(cutOf(x, cutId), (k, v: unknown) => (k === 'motions' ? (v as MotionClip[]).map((m) => ({ ...m, id: '' })) : v));
+  return q === p || look(p) === look(q) ? p : q;
+}
+export const applyLayout = (p: SceneProject, cutId: string, id: string, itemId: string | null = null): SceneProject => kept(p, applyLayout0(p, cutId, id, itemId), cutId);
+export const applyEntrance = (p: SceneProject, cutId: string, itemId: string, id: string): SceneProject => kept(p, applyEntrance0(p, cutId, itemId, id), cutId);
+export const applyExit = (p: SceneProject, cutId: string, itemId: string, id: string): SceneProject => kept(p, applyExit0(p, cutId, itemId, id), cutId);
 
 /** 今のカットの見た目を、ほかの全部のカットにも。 */
 export function copyLook(p: SceneProject, cutId: string, what: { bg?: boolean; effects?: boolean }): SceneProject {
   const c = cutOf(p, cutId);
   if (!c) return p;
   let n = p.nextId; let changed = false;
+  const on = c.effects.filter((e) => e.duration === null).map((e) => ({ ...e, start: 0 })); const plain = (es: Cut['effects']): string => JSON.stringify(es.map((e) => ({ ...e, id: '' })));
   const cuts = p.cuts.map((x) => {
     if (x.id === cutId) return x;
     let y = x;
     if (what.bg && x.bg !== c.bg) y = { ...y, bg: c.bg };
-    if (what.effects) y = { ...y, effects: c.effects.filter((e) => e.duration === null).map((e) => ({ ...e, id: `f${n++}`, start: 0 })) };
+    if (what.effects && plain(x.effects) !== plain(on)) y = { ...y, effects: on.map((e) => ({ ...e, id: `f${n++}` })) };
     if (y !== x) changed = true;
     return y;
   });

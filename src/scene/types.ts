@@ -148,7 +148,7 @@ export interface ImageItem extends ItemBase {
   readonly kind: 'image';
   readonly imageId: string;
   /** 流し続ける速さ（1 秒に絵の幅・高さの何倍か）。同じ絵を並べて、すき間なくつなぐ。 */
-  readonly scroll?: { readonly x: number; readonly y: number };
+  readonly scroll?: { readonly x: number; readonly y: number; /** 分けたカットの続き: 前のカットで流れた秒。 */ readonly from?: number };
 }
 export type SceneItem = ActorItem | ImageItem;
 
@@ -186,6 +186,8 @@ export interface Effect {
   readonly seed: number;
   /** back = 背景とキャラの間・front = キャラの手前（字幕よりは奥）。 */
   readonly layer: 'back' | 'front';
+  /** 頭（start = 0 以前）からでも、なだらかに出る（出てくる途中で分けたカットの続き）。 */
+  readonly soft?: boolean;
 }
 
 export type BubbleKind = 'round' | 'shout' | 'think' | 'box';

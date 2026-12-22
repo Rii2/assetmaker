@@ -131,7 +131,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
         e.title = b.label;
         if (b.kind === 'cut') {
           e.classList.toggle('on', b.id === v.cutId);
-          const t = (b.end - b.start) * z > 34 ? host.thumb(b.id, 34) : null;
+          const t = (b.end - b.start) * z > 34 && b.end * z > scroll.scrollLeft - 100 && b.start * z < scroll.scrollLeft + width() + 100 ? host.thumb(b.id, 34) : null;
           if (t) { t.className = 'st-thumb'; e.append(t); }
           const cut = p.cuts.find((c) => c.id === b.id)!;
           if (cut.transition.kind !== 'cut') { const m = h('i', 'st-trans'); m.style.width = `${Math.min(cut.transition.duration, cut.duration) * z}px`; e.append(m); }
@@ -198,7 +198,11 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
       switch (b.kind) {
         case 'cut': d.next = setCutDuration(p, b.id, len); d.label = 'カットの長さ'; break;
         case 'line': d.next = setLine(p, b.cutId!, b.id, { duration: len }); d.label = 'セリフの長さ'; break;
-        case 'effect': d.next = setEffect(p, b.cutId!, b.id, { duration: len }); d.label = '効果の長さ'; break;
+        case 'effect': {
+          // 「カットの終わりまで」の物は、終わりまで戻したら元どおり「終わりまで」
+          const cut = l.spans.find((x) => x.cut.id === b.cutId)!; const open = cut.cut.effects.find((x) => x.id === b.id)?.duration === null;
+          d.next = setEffect(p, b.cutId!, b.id, { duration: open && end >= base + cut.cut.duration - 1e-6 ? null : len }); d.label = '効果の長さ'; break;
+        }
         case 'shake': d.next = setShake(p, b.cutId!, b.id, { duration: len }); d.label = '揺れの長さ'; break;
         case 'sound': case 'music': d.next = setClip(p, b.kind === 'music' ? null : b.cutId, b.id, { duration: len }); d.label = '音の長さ'; break;
         default: return;

@@ -100,11 +100,12 @@ export class Form {
     return d;
   }
   row(...els: HTMLElement[]): HTMLElement { const r = h('div', 'se-row'); r.append(...els); return this.add(r); }
-  button(text: string, run: () => void, o: { cls?: string; disabled?: () => boolean; show?: () => boolean; tip?: string } = {}): HTMLButtonElement {
+  button(text: string, run: () => void, o: { cls?: string; disabled?: () => boolean; show?: () => boolean; tip?: string; hint?: string } = {}): HTMLButtonElement {
     const b = h('button', `btn btn-sm ${o.cls ?? 'btn-secondary'}`);
     b.append(h('span', 'se-ell', text));
     b.type = 'button';
     if (o.tip) { b.dataset.tip = o.tip; }
+    if (o.hint) b.title = o.hint; // 長い説明（欄の端で切れないように、ブラウザの吹き出しで出す）
     b.addEventListener('click', run);
     if (o.disabled) this.on(() => { b.disabled = o.disabled!(); });
     if (o.show) this.on(() => { b.hidden = !o.show!(); });
@@ -126,7 +127,7 @@ export class Form {
     return s;
   }
   seg(label: string, opts: readonly { id: string; name: string }[], get: () => string, set: (v: string) => void, helpText?: string): void {
-    const s = segEl(label, opts.map((o) => ({ v: o.id, t: o.name })), set);
+    const s = segEl(label, opts.map((o) => ({ v: o.id, t: o.name })), (v) => { if (v !== get()) set(v); });
     this.on(() => s.set(get()));
     this.add(fieldEl(label, s.el, helpText).el);
   }

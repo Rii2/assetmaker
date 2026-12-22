@@ -403,7 +403,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   const stage = createSceneStage({
     root: host.stage, store, media, player, seek, toggle,
     empty: { sample: () => { void replaceWith(() => sampleProject(store.project)); }, cast: () => { const r = rigOrToast(); if (r) putCast(r); }, open: () => { void openPicker(); } },
-    zoom: (k) => timeline.zoomBy(k), zoomFit: () => timeline.fit(),
+    zoom: (k) => timeline.zoomBy(k), zoomFit: () => timeline.fit(), thumbsReady: () => timeline.render(),
   });
   const timeline = mountSceneTimeline({ root: stage.timelineHost, store, seek, pcm: bank, thumb: (id, hgt) => stage.thumb(id, hgt) });
 
@@ -465,6 +465,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
     pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
   function removePicked(): void {
+    if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
     const v = store.view; const p = store.project; const k = v.pick; const c = v.cutId;
     let n = p; let label = '消す';
     switch (k.kind) {
@@ -508,7 +509,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
         if (onRange) return;
         const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0; const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
         const k = e.shiftKey ? 20 : 2;
-        if (inStage && (pickedItem(store) || stage.cameraMode) && stage.nudge(dx * k, dy * k)) { e.preventDefault(); return; }
+        if (inStage && stage.nudge(dx * k, dy * k)) { e.preventDefault(); return; }
         if (dx) go(f + dx * (e.shiftKey ? p.fps : 1));
         return;
       }

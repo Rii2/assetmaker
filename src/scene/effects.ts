@@ -40,9 +40,9 @@ const mod = (a: number, n: number): number => ((a % n) + n) % n;
 export function effectLevel(e: Effect, t: number, cutDuration: number): number {
   const u = t - e.start; const d = e.duration ?? Math.max(0, cutDuration - e.start);
   if (u < -1e-9 || (e.duration !== null && u >= d - 1e-9)) return 0;
-  if (e.kind === 'flash') return Math.max(0, 1 - u / d) ** 1.5;
+  if (e.kind === 'flash') return !(d > 0) ? 0 : Math.max(0, 1 - u / d) ** 1.5;
   if (e.kind === 'focus' || e.kind === 'burst') return 1; // パッと出て、パッと消える
-  const inn = Math.min(1, Math.max(0, u) / 0.25 + (e.start <= 0 ? 1 : 0)); // カットの頭からの物は、初めから出ている
+  const inn = Math.min(1, Math.max(0, u) / 0.25 + (e.start <= 0 && !e.soft ? 1 : 0)); // カットの頭からの物は、初めから出ている
   const out = e.duration === null ? 1 : Math.min(1, (d - u) / 0.25);
   return Math.max(0, Math.min(inn, out));
 }
@@ -135,12 +135,12 @@ export function paintEffect(ctx: Ctx2D, W: number, H: number, e: Effect, t: numb
     case 'tone': {
       // 向きに沿って濃くなる網点
       const step = S * 0.022; const L = Math.hypot(W, H); const n = Math.ceil(L / step / 2) + 1; const th = (e.angle * Math.PI) / 180; const dx = Math.cos(th); const dy = Math.sin(th); const span = Math.abs(dx) * W + Math.abs(dy) * H;
-      ctx.globalAlpha = k; ctx.beginPath();
+      ctx.globalAlpha = k; ctx.beginPath(); let dots = 0;
       for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
         const x = W / 2 + ((i + j) * step) / Math.SQRT2; const y = H / 2 + ((i - j) * step) / Math.SQRT2;
         if (x < -step || y < -step || x > W + step || y > H + step) continue;
         const g = ((x - W / 2) * dx + (y - H / 2) * dy) / span + 0.5; const r = step * 0.62 * Math.max(0, Math.min(1, (g - (1 - a)) / 0.8));
-        if (r > step * 0.05) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2); }
+        if (r > step * 0.05) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2); if (++dots % 100 === 0) { ctx.fill(); ctx.beginPath(); } } // 1 つの線に点をまとめすぎると、とても遅い
       }
       ctx.fill();
       break;

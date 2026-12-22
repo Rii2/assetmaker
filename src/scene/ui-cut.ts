@@ -27,7 +27,7 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
   const setCam = (patch: Parameters<typeof camera>[3], m: string): void => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, patch, store.view.autoKey), 'カメラを変える', `cam-${n.cut.id}-${m}-${n.cut.camera.length > 1 || store.view.autoKey ? n.frame : 0}`); };
   /** 選んでいる人（いなければ最初の人）の顔の場所。効果の中心にする。 */
   const faceNow = (): { x: number; y: number } | null => {
-    const n = ctx.now(); const it = pickedItem(store) ?? n.cut.items.find((i) => i.kind === 'actor' && !i.hidden);
+    const n = ctx.now(); const pk = pickedItem(store); const it = pk?.kind === 'actor' ? pk : n.cut.items.find((i) => i.kind === 'actor' && !i.hidden);
     const v = it ? ctx.stage.painter.headOf(p(), n.cut, it.id, Math.round(n.t * p().fps)) : null;
     return v && { x: v.face.x / p().width, y: v.face.y / p().height };
   };
@@ -78,7 +78,7 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
         if (actors) {
           f.title('並び', '人の置き方とカメラを、まとめて置き直します。場所のキーは消えます');
           const box = f.add(h('div', 'se-chips'));
-          for (const l of LAYOUTS) box.append(f.button(l.name, () => ctx.commit(applyLayout(p(), cut().id, l.id, pickedItem(store)?.id ?? null), `並び: ${l.name}`), { tip: l.tip }));
+          for (const l of LAYOUTS) box.append(f.button(l.name, () => ctx.commit(applyLayout(p(), cut().id, l.id, pickedItem(store)?.id ?? null), `並び: ${l.name}`), { hint: l.tip }));
         }
 
         f.title('入り方');
@@ -128,13 +128,13 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
           const set = (patch: Partial<Omit<Effect, 'id'>>, m: string): void => ctx.commit(setEffect(p(), cut().id, fx.id, patch), '効果を変える', `fx-${fx.id}-${m}`);
           f.range(fx.kind === 'bars' ? '帯の太さ' : fx.kind === 'flash' || fx.kind === 'vignette' ? '濃さ' : '量', { min: 0, max: 1, step: 0.01, fmt: pct, get: () => s().amount, set: (x) => set({ amount: x }, 'a') });
           if (info.has.includes('speed')) f.range('速さ', { min: 0, max: 3, step: 0.05, fmt: (x) => (x > 0 ? `${x.toFixed(2)} 倍` : '止める'), get: () => s().speed, set: (x) => set({ speed: x }, 's') });
-          if (info.has.includes('angle')) f.range('向き', { min: 0, max: 360, step: 5, fmt: deg, get: () => (s().angle + 360) % 360, set: (x) => set({ angle: x }, 'r') });
+          if (info.has.includes('angle')) f.range('向き', { min: 0, max: 355, step: 5, fmt: deg, get: () => (s().angle + 720) % 360, set: (x) => set({ angle: x }, 'r') });
           if (info.has.includes('center')) { f.range('中心の横', { min: 0, max: 1, step: 0.01, fmt: pct, get: () => s().x, set: (x) => set({ x }, 'x') }); f.range('中心の縦', { min: 0, max: 1, step: 0.01, fmt: pct, get: () => s().y, set: (x) => set({ y: x }, 'y') }); }
           f.seg('重なり', [{ id: 'back', name: '人の後ろ' }, { id: 'front', name: '人の前' }], () => s().layer, (x) => set({ layer: x as Effect['layer'] }, 'l'));
           f.toggle('カットの終わりまで', () => s().duration === null, (x) => set({ duration: x ? null : Math.max(0.2, Math.min(info.duration ?? 2, cut().duration - s().start)) }, 'e'));
           f.row(f.color('色', () => s().color, (x) => set({ color: x }, 'c')), f.number('始まり', () => Math.max(0, s().start), (x) => set({ start: x }, 't'), { min: 0, max: CUT_MAX, step: 0.1, unit: '秒' }));
           f.row(f.button('効果を消す', () => ctx.commit(removeEffect(p(), cut().id, fx.id), '効果を消す')),
-            f.button('続く効果を全部のカットに', () => ctx.commit(copyLook(p(), cut().id, { effects: true }), '効果を写す'), { cls: 'btn-ghost', disabled: () => p().cuts.length < 2 || !cut().effects.some((e) => e.duration === null), tip: '「カットの終わりまで」の効果だけを、ほかのカットの効果と入れ替えます' }));
+            f.button('続く効果を全部のカットに', () => ctx.commit(copyLook(p(), cut().id, { effects: true }), '効果を写す'), { cls: 'btn-ghost', disabled: () => p().cuts.length < 2 || !cut().effects.some((e) => e.duration === null), hint: '「カットの終わりまで」の効果だけを、ほかのカットの効果と入れ替えます' }));
         }
       });
     },
