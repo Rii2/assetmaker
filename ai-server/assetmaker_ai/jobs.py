@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import threading
 import time
-import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,6 +108,7 @@ NO_GPU_DECIDE = CPU_ONLY_PLANS + (COMFY_PLAN,)
 # 走り終えたら消す一時ファイル（結果は result.png）
 TEMP_NAMES = ("input.png", "engine_out.png", "mask.png")
 TEMP_PREFIXES = ("frame-", "rife-", "comfy-")
+JOB_DIR_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def install_plan(model_id: str) -> EnginePlan:
@@ -187,11 +188,13 @@ class JobManager:
         self._thread.start()
 
     def sweep_work_dir(self) -> None:
-        """前回の取り残し（落ちたときの一時フォルダ）を消す。"""
+        """前回の取り残し（落ちたときの一時フォルダ）を消す。
+        消すのは job の名前（32 桁の 16 進）で、持ち主のプロセスがもう居ない物だけ。work_dir に利用者のフォルダがあっても、
+        同じ置き場を使う別の AI サーバ（2 つ目の vite・ポートが使用中で起きられない serve）が動いていても、触らない。"""
         root = self.cfg.work_path
         if root.is_dir():
             for p in root.iterdir():
-                if p.is_dir() and p.name not in self.jobs:
+                if JOB_DIR_RE.match(p.name) and p.is_dir() and not engines.owner_alive(p.name):
                     shutil.rmtree(p, ignore_errors=True)
 
     def shutdown(self) -> None:
@@ -251,7 +254,7 @@ class JobManager:
             if len(self.queue) >= self.cfg.queue_max:
                 raise queue_full()
         # 重い PNG 保存はロックの外（ロックの中は登録だけ）
-        job_id = uuid.uuid4().hex
+        job_id = engines.new_job_id()
         d = self.cfg.work_path / job_id
         try:
             d.mkdir(parents=True, exist_ok=True)
@@ -286,7 +289,7 @@ class JobManager:
             self._install_threads = {k: t for k, t in self._install_threads.items() if t.is_alive()}
             if self._install_threads:
                 raise ApiError(409, "install_busy", "前の取り込みを止めている最中です。少し待ってからもう一度")
-            job_id = uuid.uuid4().hex
+            job_id = engines.new_job_id()
             d = self.cfg.work_path / job_id
             try:
                 d.mkdir(parents=True, exist_ok=True)
@@ -362,16 +365,26 @@ class JobManager:
             finally:
                 with self.cond:
                     self.running = None
-                    for name in TEMP_NAMES:
-                        (job.dir / name).unlink(missing_ok=True)
-                    for f in job.dir.glob("*.png") if job.dir.is_dir() else ():
-                        if f.name.startswith(TEMP_PREFIXES):
-                            f.unlink(missing_ok=True)
+                    self._drop_temps(job)
                     if job.id not in self.jobs:      # 走っている間に DELETE された
                         shutil.rmtree(job.dir, ignore_errors=True)
                     elif job.state in ("error", "canceled"):
                         shutil.rmtree(job.dir, ignore_errors=True)
                     self.cond.notify_all()
+
+    @staticmethod
+    def _drop_temps(job: Job) -> None:
+        """一時ファイルを消す。Windows では誰か（ウイルス対策・止めきれないエンジン）が掴んでいると消せないが、ワーカーは落とさない
+        （残りはフォルダごと後で消える）。"""
+        try:
+            for f in list(job.dir.glob("*.png")):
+                if f.name in TEMP_NAMES or f.name.startswith(TEMP_PREFIXES):
+                    try:
+                        f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
     def _fail(self, job: Job, code: str, message: str) -> None:
         with self.cond:
@@ -554,7 +567,7 @@ class JobManager:
 
         try:
             self.store.sweep_parts(spec)      # 古いスレッドは居ない（submit_install が確かめた）
-            finished = self.store.install(spec, job.cancel.is_set, prog, tag=job.id[:12])
+            finished = self.store.install(spec, job.cancel.is_set, prog, tag=job.id[:16])
         except ApiError as e:
             self._fail(job, e.code, e.message)
             return
