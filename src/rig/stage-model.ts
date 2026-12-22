@@ -1,6 +1,7 @@
 // ステージ（中央）の純粋な部分。DOM を触らない（Node で試験する）。仕様は p9-ui-spec.md §2。
 import { boneDef } from './family.ts';
 import { applyMat, invert, normDeg } from './math.ts';
+import { meshBounds, meshRestPoint } from './deform/mesh.ts';
 import { grabKind } from './pose-edit.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import type { JointLimits, SnapMotionTimeFn } from './pose-types.ts';
@@ -145,8 +146,8 @@ export function hitJoint(positions: Readonly<Record<string, Vec2>>, ids: Iterabl
 /** 絵の点 w（絵の座標）が item の絵の α > SLOT_HIT_ALPHA の画素に当たるか。 */
 export function itemHitsPoint(item: DrawItem, w: Vec2): boolean {
   const a = item.attachment;
-  const inv = invert(item.m as Mat);
-  const p = applyMat(inv, w);
+  const p = item.mesh ? meshRestPoint(item.mesh, w.x, w.y) : applyMat(invert(item.m as Mat), w);
+  if (!p) return false;
   const x = Math.floor(p.x - a.x);
   const y = Math.floor(p.y - a.y);
   const { width, height, data } = a.image;
@@ -163,6 +164,8 @@ export function hitSlot(items: readonly DrawItem[], w: Vec2): string | null {
 /** 動かした後の絵の外接（四隅を動かして囲む。整数に広げない）。 */
 export function itemBox(item: DrawItem): Rect {
   const a = item.attachment;
+  const mb = item.mesh ? meshBounds(item.mesh) : null;
+  if (mb) return { x: mb[0], y: mb[1], w: mb[2] - mb[0], h: mb[3] - mb[1] };
   const w = a.image.width;
   const h = a.image.height;
   const pts = [applyMat(item.m as Mat, { x: a.x, y: a.y }), applyMat(item.m as Mat, { x: a.x + w, y: a.y }),

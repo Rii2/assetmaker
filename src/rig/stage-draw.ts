@@ -1,4 +1,6 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
+import { drawMeshItems, releaseMeshTextures } from './deform/gl-draw.ts';
+import type { DrawItem } from './types.ts';
 import { applyMat, mul } from './math.ts';
 import { boneDef, labelFor } from './family.ts';
 import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
@@ -36,7 +38,7 @@ export class BitmapCache {
   }
 
   get size(): number { return this.map.size; }
-  clear(): void { for (const e of this.map.values()) e.bmp.close(); this.map.clear(); }
+  clear(): void { for (const e of this.map.values()) e.bmp.close(); this.map.clear(); releaseMeshTextures(); }
 }
 
 let checkerCache: { dpr: number; pattern: CanvasPattern } | null = null;
@@ -150,15 +152,25 @@ export function paint(a: PaintArgs): void {
 
 function drawSolved(a: PaintArgs, solved: SolvedPose, alphaMul: number): void {
   const { ctx, dpr, xf } = a;
-  const v: Mat = [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr];
-  ctx.imageSmoothingEnabled = smoothAt(xf.zoom);
+  drawItems(ctx, solved.items, [xf.zoom * dpr, 0, 0, xf.zoom * dpr, xf.ox * dpr, xf.oy * dpr], a.cache, { alpha: alphaMul, smooth: smoothAt(xf.zoom) });
+}
+
+/**
+ * 絵を奥 → 手前に描く。v = キャラクターのキャンバス座標 → 描く先の画素（反転・傾きを含んでよい）。
+ * ステージと 11 動画（worker の OffscreenCanvas）の両方がここを通る。DOM は触らない。globalAlpha は 1 に戻す。
+ */
+export function drawItems(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, items: readonly DrawItem[], v: Mat, cache: BitmapCache,
+  opt: { alpha?: number; smooth?: boolean } = {}): void {
+  ctx.imageSmoothingEnabled = opt.smooth ?? true;
   ctx.imageSmoothingQuality = 'high';
-  for (const it of solved.items) {
-    const bmp = a.cache.get(it.attachment);
+  // なめらかな変形の網があるコマは、全部まとめて網の描画へ（奥と手前の順を守る）
+  if (items.some((it) => it.mesh)) { drawMeshItems(ctx, items, v, { alpha: opt.alpha ?? 1, smooth: opt.smooth ?? true }); return; }
+  for (const it of items) {
+    const bmp = cache.get(it.attachment);
     if (!bmp) continue;
     const m = mul(v, it.m);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-    ctx.globalAlpha = it.alpha * alphaMul;
+    ctx.globalAlpha = it.alpha * (opt.alpha ?? 1);
     ctx.drawImage(bmp, it.attachment.x, it.attachment.y);
   }
   ctx.globalAlpha = 1;

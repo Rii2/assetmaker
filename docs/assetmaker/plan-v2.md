@@ -91,7 +91,7 @@ RTX 4070（12 GB・ほかの仕事と共用で、調べた時点の空きは 0.6
 | Canvas 2D | 画面の再生（硬いパーツ） | 採用（Phase 9・10）。メッシュは Phase 11 で WebGL。 |
 | ag-psd（既にある） | テンプレート PSD の読み書き | 採用。 |
 | 自作の GIF / APNG の書き出し | アニメーションの絵 | 採用。依存を増やさない（APNG はブラウザの PNG を組み直す）。 |
-| delaunator / earcut（ISC） | メッシュの三角形分割 | Phase 11 で採用の予定。 |
+| 自作の升目の網（`src/rig/deform/`） | メッシュの三角形分割 | 採用（Phase 11・`p11-contract.md`）。delaunator / earcut は足さずに済んだ。 |
 | ONNX Runtime（既にある） | LaMa・姿勢推定 | Phase 11・12。 |
 | See-through | 自動パーツ分け | Phase 12・別プロセス。 |
 | Gemini API（Nano Banana 3） | 自動パーツ分け（有料・任意） | Phase 12・既定は切。 |
