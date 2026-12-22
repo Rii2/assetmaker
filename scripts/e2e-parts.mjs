@@ -359,7 +359,7 @@ async function main() {
     check('選び方の札が 4 つ（AI・色の面・ブラシ・囲む）', (await ev(`[...document.querySelectorAll('${P} [data-tool] .rs-mode-name')].map((b) => b.textContent).join()`)) === 'AI,色の面,ブラシ,囲む');
     check('既定の選び方: AI が使えれば AI・使えなければ色の面', (await toolOn()) === (ai ? 'ai' : 'region'), await toolOn());
     check('AI の札: ' + (ai ? '選べる' : '選べず理由が出る'), ai ? !(await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) : (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
-    check('「10 アニメで動かす」がある（副のボタン・data-tip「パーツに骨を入れて動かします」）・0 件は選べない', await ev(`(() => { const b = document.querySelector('${P} [data-act="to-rig"]'); return !!b && b.disabled && b.textContent === '10 アニメで動かす' && b.dataset.tip === 'パーツに骨を入れて動かします' && b.classList.contains('btn-secondary'); })()`));
+    check('「アニメで動かす」がある（副のボタン・data-tip「パーツに骨を入れて動かします」）・0 件は選べない', await ev(`(() => { const b = document.querySelector('${P} [data-act="to-rig"]'); return !!b && b.disabled && b.textContent === 'アニメで動かす' && b.dataset.tip === 'パーツに骨を入れて動かします' && b.classList.contains('btn-secondary'); })()`));
     check('書き出す・レイヤーは選べない（0 件）', (await ev(`document.querySelector('${P} [data-act="export"]').disabled && document.querySelector('${P} [data-act="to-layers"]').disabled`)));
     check('元に戻す・やり直すは選べない', await ev(`document.querySelector('${P} [data-act="undo"]').disabled && document.querySelector('${P} [data-act="redo"]').disabled`));
     await shot('a1-empty-light');
@@ -901,12 +901,12 @@ async function main() {
     check('レイヤー数 = パーツ 2 + 元の絵 1', n === 3, String(n));
   });
 
-  await step('u', '10 アニメで動かす: getRigSource（切り方・順・hidden）・押すと 10 へ移る・0 件では押せない', async () => {
+  await step('u', 'アニメで動かす: getRigSource（切り方・順・hidden）・押すと 10 へ移る・0 件では押せない', async () => {
     await startFresh();
     await tool('region');
     await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
     await chipByName('目'); await sleep(200); await tool('lasso'); await dragImg([[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]); await waitShare((s) => s !== '—');
-    check('パーツがあると「10 アニメで動かす」が押せる', await ev(`!document.querySelector('${P} [data-act="to-rig"]').disabled`));
+    check('パーツがあると「アニメで動かす」が押せる', await ev(`!document.querySelector('${P} [data-act="to-rig"]').disabled`));
     const rs = await ev(`(async () => { const r = await window.__am.parts.getRigSource(); if (!r) return null; return { name: r.name, w: r.width, h: r.height, scale: r.scale, skipped: r.skipped, layers: r.layers.map((l) => { let a = 0; for (let i = 3; i < l.image.data.length; i += 4) if (l.image.data[i] > 0) a++; return { name: l.name, kind: l.kind, hidden: l.hidden, x: l.x, y: l.y, w: l.image.width, h: l.image.height, path: l.path.length, area: a, dataOk: l.image.data.length === l.image.width * l.image.height * 4 }; }) }; })()`);
     check('getRigSource: 名前 = 作業画像の拡張子なし・大きさ 900×900・scale 1・skipped 0', !!rs && rs.name === 'bear' && rs.w === 900 && rs.h === 900 && rs.scale === 1 && rs.skipped === 0, JSON.stringify(rs && { n: rs.name, w: rs.w, h: rs.h, s: rs.scale, k: rs.skipped }));
     check('getRigSource: 2 パーツ・上（手前）から順（目 → 頭）・種類・hidden false・画像の大きさが data と合う', !!rs && rs.layers.length === 2 && rs.layers[0].kind === 'eye' && rs.layers[1].kind === 'head' && rs.layers.every((l) => l.hidden === false && l.dataOk && l.w > 0 && l.h > 0 && l.path === 0), JSON.stringify(rs?.layers));
@@ -923,7 +923,7 @@ async function main() {
     await click(`${P} [data-act="to-rig"]`);
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 アニメへ');
     await waitFor(`window.__am.rig !== null`, 8000, '10 の読み込み');
-    check('「10 アニメで動かす」を押すと 10 へ移り、10 の画面が読み込まれる', (await ev(`document.getElementById('ws-title').textContent`)) === 'アニメ' && (await ev(`!document.getElementById('rig-stage').hidden`)));
+    check('「アニメで動かす」を押すと 10 へ移り、10 の画面が読み込まれる', (await ev(`document.getElementById('ws-title').textContent`)) === 'アニメ' && (await ev(`!document.getElementById('rig-stage').hidden`)));
     check('10 から戻っても 08 のパーツは残る', await (async () => { await gotoWs('parts'); await sleep(300); return (await ev(`document.querySelectorAll('${P} .pt-row').length`)) === 2; })());
     // 0 件では押せない・getRigSource は null
     await startFresh();

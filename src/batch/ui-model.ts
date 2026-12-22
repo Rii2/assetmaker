@@ -133,7 +133,7 @@ export function openTargets(s: ItemState | undefined): OpenTarget[] {
   const png = last(/\.png$/i), psd = last(/\.psd$/i);
   return [...(png !== undefined ? [{ kind: 'image' as const, path: png }] : []), ...(psd !== undefined ? [{ kind: 'layers' as const, path: psd }] : [])];
 }
-export const OPEN_LABEL: Record<OpenTarget['kind'], string> = { image: '開く', layers: '06 で開く' };
+export const OPEN_LABEL: Record<OpenTarget['kind'], string> = { image: '開く', layers: 'レイヤーで開く' };
 export const openTitle = (t: OpenTarget): string => `${t.path} を${t.kind === 'image' ? '画像として' : 'レイヤーとして'}開く`;
 /** path の最後の名前（開いたファイルの名前にする）。 */
 export const fileNameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);

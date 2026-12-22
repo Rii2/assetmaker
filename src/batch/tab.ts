@@ -63,6 +63,7 @@ export function createBatchTab(host: BatchHost): BatchTab {
   return {
     setActive(on) { active = on; show(); },
     isRunning: () => image.isRunning() || (chars?.isRunning() ?? false),
+    exportNow: () => (mode === 'character' ? (chars?.exportNow() ?? false) : image.exportNow()),
     async addCharacters(list) {
       if (list.length === 0) return;
       waiting.push(...list);

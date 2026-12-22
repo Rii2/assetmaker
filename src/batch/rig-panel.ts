@@ -39,6 +39,8 @@ export interface SentCharacter { file: File; from: string }
 export interface RigBatchPanel {
   setActive(on: boolean): void;
   isRunning(): boolean;
+  /** 「ZIP で保存」と同じ。まだ出ていなければ false。 */
+  exportNow(): boolean;
   /** 10 から送られたキャラクターを足す。送り直した物は入れ替え、名前が同じ別の物は「名前 (2)」にする。 */
   add(list: readonly SentCharacter[]): void;
 }
@@ -198,7 +200,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   tplSel.setAttribute('aria-label', 'PSD の素体');
   for (const t of BUILTIN_TEMPLATES) tplSel.append(new Option(t.name, t.id));
   tplSel.addEventListener('change', () => edit({ templateId: tplSel.value }));
-  const tplField = field('PSD の素体', tplSel, 'PSD は、選んだ素体で組んでから書き出します。関節などの取り込みの設定は 10 アニメの ① と同じです。.amchar は保存したときの素体のままです');
+  const tplField = field('PSD の素体', tplSel, 'PSD は、選んだ素体で組んでから書き出します。関節などの取り込みの設定は「アニメ」の ① と同じです。.amchar は保存したときの素体のままです');
   r('look').append(field('スキン', skins.el), field('大きさ', scale.el), fpsField, auto.el, tplField);
   const destSeg = segment('保存先', [{ v: 'folder', t: 'フォルダ' }, { v: 'zip', t: 'ZIP' }], (v) => { if (v !== dest) void changeDest(() => { dest = v as DestKind; }); });
   const folderRow = document.createElement('div');
@@ -541,6 +543,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
   sync();
   return {
     setActive(on) { active = on; if (on) sync(); },
+    exportNow() { if (S.zip.hidden) return false; saveZip(); return true; },
     isRunning: () => running !== null || starting,
     add: addSent,
   };

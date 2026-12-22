@@ -200,10 +200,10 @@ try {
     await click(`${S1} .ra-cards button[data-t="front-standard"]`);
     check('見出しの右 = 素体の名前', (await text(`${S1} .rig-sec-status`)) === tn[0]);
     const labels = await ev(`[...document.querySelectorAll('${S1} .ra-imports .btn')].map((b) => b.textContent.trim())`);
-    check('絵を入れるボタン 4 つ', labels.join('|') === 'PSD を開く…|08 のパーツから|サンプルで試す|保存した物を開く…', labels.join('|'));
+    check('絵を入れるボタン 4 つ', labels.join('|') === 'PSD を開く…|分けたパーツから|サンプルで試す|保存した物を開く…', labels.join('|'));
     const hs = await ev(`[...document.querySelectorAll('${S1} .ra-imports .btn')].map((b) => Math.round(b.getBoundingClientRect().height))`);
     check('ボタンの高さ 36', hs.every((h) => h === 36), hs.join());
-    check('08 にパーツが無ければ「08 のパーツから」は選べない', await ev(`document.querySelector('${S1} [data-a="parts"]').disabled === true && !!document.querySelector('${S1} [data-a="parts"]').dataset.tip`));
+    check('08 にパーツが無ければ「分けたパーツから」は選べない', await ev(`document.querySelector('${S1} [data-a="parts"]').disabled === true && !!document.querySelector('${S1} [data-a="parts"]').dataset.tip`));
     check('設定は既定で閉じている', !(await ev(`document.querySelector('${S1} .ra-details').open`)));
     await ev(`document.querySelector('${S1} .ra-details').open = true; true`);
     await click(`${S1} input[data-p="splitLimbs"]`);

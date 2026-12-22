@@ -49,6 +49,8 @@ export interface BatchPanel {
   /** 09 一括を見始めた・離れた。見始めたとき AI サーバへの接続を確かめ直す。 */
   setActive(on: boolean): void;
   isRunning(): boolean;
+  /** 「ZIP で保存」と同じ。まだ出ていなければ false。 */
+  exportNow(): boolean;
 }
 
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
@@ -1465,6 +1467,7 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
         void checkAi(true);
       } else closeMenu();
     },
+    exportNow() { if (S.zip.hidden) return false; saveZip(); return true; },
     isRunning: () => running !== null || starting, // 始める前の確かめ（許可・AI）を待っている間も
   };
 }

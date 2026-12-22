@@ -4,7 +4,7 @@
 //
 // 手順: 1 画像なしで Alt+0（空の案内・②〜④ が選べない）／ 2 「サンプルで試す」を素体 3 種で（絵・左上の文・タブの印）／
 //       c 枠: 名前・元に戻す・やり直す・… のメニュー・確かめ・段の開け閉め・進みの帯と中止／ d 取り込みの失敗・PNG を足す／
-//       8 08 のパーツから（色の面でパーツを 3 つ → 「10 アニメで動かす」）／ 9 保存（.amchar）→ 閉じる → 開く／
+//       8 分けたパーツから（色の面でパーツを 3 つ → 「アニメで動かす」）／ 9 保存（.amchar）→ 閉じる → 開く／
 //       11 5 つの幅 × ライト・ダーク／ 12 コンソールのエラー 0（最後に必ず）
 // --stub-stage = ステージが仮の間、絵・左上の文・空の案内の検査を飛ばす（SKIP と出す）。--stub-worker = worker が仮の間、worker が要る検査を飛ばす。
 // --mock-ai は受け付けるだけ（この通しは AI サーバに繋がない。08 のパーツは色の面で作る）。
@@ -211,7 +211,7 @@ async function main() {
     check('タブの印は出ていない', await ev(`document.querySelector('#tab-rig .ws-dot').hidden`));
     check('isBusy() は false', (await ev(`window.__am.rig.isBusy()`)) === false);
     await click('.rig-more');
-    check('… を押すとメニュー: 保存・06 レイヤーで開く・09 一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on 06 レイヤーで開く:off 09 一括へ送る:off 閉じる:off');
+    check('… を押すとメニュー: 保存・レイヤーで開く・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 一括へ送る:off 閉じる:off');
     await pressEsc();
     await sleep(150);
     check('Esc でメニューが閉じる', await ev(`document.querySelector('.rig-menu').hidden`));
@@ -430,12 +430,12 @@ async function main() {
   });
 
   // ---- 8 ----
-  await step('8', '08 のパーツから「10 アニメで動かす」→ キャラクターができる', async () => {
+  await step('8', '分けたパーツから「アニメで動かす」→ キャラクターができる', async () => {
     await open({});
     await altKey('Digit0');
     await waitFor(`!!window.__am.rig`, 10000, '10 の読み込み');
     await ev(`${D}.actions.importFromParts().then(() => true)`);
-    check('08 にパーツが無いとき: toast「08 にパーツがありません」・キャラクターは入らない', /08 にパーツがありません/.test(await toastText()) && !(await chr('1')));
+    check('08 にパーツが無いとき: toast「「パーツ」で分けた物がありません」・キャラクターは入らない', /「パーツ」で分けた物がありません/.test(await toastText()) && !(await chr('1')));
     await click('#tab-import');
     await setFile('#file-input', opt.bear);
     await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '読み込み');

@@ -46,7 +46,7 @@ export function variantRows(c: RigCharacter, t: RigTemplate): VariantRow[] {
 }
 
 /** 「開いている画像を足す」が選べない理由（選べるなら null）。 */
-export const openImageReason = (open: boolean): string | null => (open ? null : '01 で画像を開くと使えます');
+export const openImageReason = (open: boolean): string | null => (open ? null : '画像を開くと使えます');
 
 export function totalVariants(c: RigCharacter): number {
   let n = 0;

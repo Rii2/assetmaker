@@ -4,8 +4,10 @@
 .rig-root > .pj-drafts { margin: 0 0 8px; }
 .pj-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .pj-draft span { flex: 1 1 100%; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
-.hero > .pj-drafts { width: min(640px, 100%); box-sizing: border-box; }
-@media (min-width: 560px) { .hero > .pj-drafts .pj-draft span { flex: 1 1 0; } }
-.pj-work { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
-.pj-work .btn { flex: 1 1 auto; }
-.pj-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+/* 最初の画面の「続きから」: 絵つきの札 */
+#hero-drafts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pj-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.pj-card .home-thumb { width: 72px; height: 72px; }
+.pj-card-body { min-width: 0; flex: 1; }
+.pj-card-btns { display: flex; gap: 6px; margin-top: 6px; }
+@media (max-width: 560px) { #hero-drafts { grid-template-columns: minmax(0, 1fr); gap: 8px; } }

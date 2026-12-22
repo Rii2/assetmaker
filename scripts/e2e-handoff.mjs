@@ -2,10 +2,10 @@
 //
 //   node scripts/e2e-handoff.mjs --url http://127.0.0.1:5196/ --out-dir tests/out/e2e-handoff [--steps a,b,c,e]
 //
-// 手順: a 06 → 10「動きへ送る（10 アニメ）」（編集した内容が渡る・ファイルの名前がキャラクターの名前・10 を編集していれば確かめる）/
+// 手順: a 06 → 10「アニメで動かす」（編集した内容が渡る・ファイルの名前がキャラクターの名前・10 を編集していれば確かめる）/
 //       b 開いている画像 → 10 のバリエーション「開いている画像を足す」（開いていなければ選べない・同じ比は大きさを合わせて同じ位置・違う比は今の絵の中心）/
-//       c 10 → 06「06 レイヤーで開く」（画像が無ければそのまま・あれば確かめる・キャラクターは 10 に残る・開いた物をまた 10 へ送れる）/
-//       e 09 の結果 →「開く」（作業画像）「06 で開く」（ZIP・フォルダ・ファイルが消されていたとき）/ z コンソールのエラー 0
+//       c 10 → 06「レイヤーで開く」（画像が無ければそのまま・あれば確かめる・キャラクターは 10 に残る・開いた物をまた 10 へ送れる）/
+//       e 09 の結果 →「開く」（作業画像）「レイヤーで開く」（ZIP・フォルダ・ファイルが消されていたとき）/ z コンソールのエラー 0
 // URL には ?e2e=1 を自動で足す。AI サーバは使わない。
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -198,7 +198,7 @@ const stageOverflow = () => ev(`[...document.querySelectorAll('#batch-stage .bt-
 await connect();
 let exitCode = 0;
 try {
-  await step_('a', '06 → 10「動きへ送る（10 アニメ）」', async () => {
+  await step_('a', '06 → 10「アニメで動かす」', async () => {
     await open();
     await openRig();
     await sample();
@@ -208,7 +208,7 @@ try {
     await waitFor(`document.getElementById('app').dataset.state === 'loaded' && document.querySelectorAll('.ly-row').length > 10`, 60000, 'PSD の読み込み');
     await gotoWs('layers');
     const b = await ev(`(() => { const s = document.querySelector('${L} [data-act="save-psd"]'); const b = s.nextElementSibling; return { act: b.dataset.act, text: b.textContent, cls: b.className, same: b.className === s.className, off: b.disabled }; })()`);
-    check('「編集した PSD を保存」のすぐ下に、同じ見た目の「動きへ送る（10 アニメ）」・押せる', b.act === 'to-rig' && b.text === '動きへ送る（10 アニメ）' && b.same && !b.off, JSON.stringify(b));
+    check('「編集した PSD を保存」のすぐ下に、同じ見た目の「アニメで動かす」・押せる', b.act === 'to-rig' && b.text === 'アニメで動かす' && b.same && !b.off, JSON.stringify(b));
     await ev(`document.querySelector('${L} [data-r="savebox"]').open = true; true`);
     await sleep(300);
     check('設定欄に横スクロールが出ない', (await stageOverflow()).length === 0, (await stageOverflow()).join());
@@ -240,7 +240,7 @@ try {
     await waitFor(`${DBG}.store.character?.name === 'hero'`, 30000, '入れ替わる');
     check('「入れ替える」で入れ替わる', true);
     await gotoWs('layers');
-    check('送り終わったらボタンは元の文字に戻る', (await text(TO_RIG)) === '動きへ送る（10 アニメ）' && !(await ev(`document.querySelector('${TO_RIG}').disabled`)));
+    check('送り終わったらボタンは元の文字に戻る', (await text(TO_RIG)) === 'アニメで動かす' && !(await ev(`document.querySelector('${TO_RIG}').disabled`)));
   });
 
   await step_('b', '開いている画像 → 10 のバリエーション', async () => {
@@ -254,7 +254,7 @@ try {
     await waitFor(`!!document.querySelector('${BTN}')`, 3000, '行が開く');
     const variants = () => ev(`(() => { const s = ${DBG}.store.character.slots.${SLOT}; return { active: s.active, list: s.variants.map((v) => ({ name: v.name, x: v.x, y: v.y, w: v.image.width, h: v.image.height })) }; })()`);
     const b0 = await ev(`(() => { const b = document.querySelector('${BTN}'); return { text: b.textContent, off: b.disabled, tip: b.dataset.tip, prev: b.previousElementSibling.textContent }; })()`);
-    check('「＋ 絵を足す」の隣に「開いている画像を足す」・画像を開いていなければ選べず、理由が出る', b0.text === '開いている画像を足す' && b0.prev === '＋ 絵を足す' && b0.off && b0.tip === '01 で画像を開くと使えます', JSON.stringify(b0));
+    check('「＋ 絵を足す」の隣に「開いている画像を足す」・画像を開いていなければ選べず、理由が出る', b0.text === '開いている画像を足す' && b0.prev === '＋ 絵を足す' && b0.off && b0.tip === '画像を開くと使えます', JSON.stringify(b0));
     // キャンバス（600×900）の 2 倍・同じ比。四角は 2 倍の座標で (400, 500) から 160×80
     await setFile('#file-input', await writeBoxPng('pose.png', 1200, 1800, { x: 400, y: 500, w: 160, h: 80 }));
     await waitFor(`!document.querySelector('${BTN}').disabled`, 30000, '画像を開くと選べるようになる');
@@ -285,27 +285,27 @@ try {
     await shot('b2-added');
   });
 
-  await step_('c', '10 → 06「06 レイヤーで開く」', async () => {
+  await step_('c', '10 → 06「レイヤーで開く」', async () => {
     await open();
     await openRig();
     await sample();
     await renameChar('ミナ');
     const before = await ch();
-    await rigMenu('06 レイヤーで開く');
+    await rigMenu('レイヤーで開く');
     await waitWs('layers', 60000);
-    check('画像を開いていなければ、確かめずに 06 で開く', !(await ev(dlgOpen('rig-confirm'))) && (await fileName()) === 'ミナ.psd', await fileName());
+    check('画像を開いていなければ、確かめずに レイヤーで開く', !(await ev(dlgOpen('rig-confirm'))) && (await fileName()) === 'ミナ.psd', await fileName());
     const groups = await ev(`[...document.querySelectorAll('.ly-row')].filter((r) => r.getAttribute('aria-level') === '1').map((r) => r.querySelector('.ly-name').textContent)`);
     check('スロットごとのグループが並ぶ', groups.length === before.slots.length && groups.includes('口') && groups.includes('胴体'), `${groups.length} / ${before.slots.length}`);
     await shot('c1-layers');
     await gotoWs('rig');
     check('キャラクターは 10 に残る（編集した印も）', (await ch()).name === 'ミナ' && (await ev(`${DBG}.store.canUndo`)));
     // 画像を開いているときは確かめる
-    await rigMenu('06 レイヤーで開く');
+    await rigMenu('レイヤーで開く');
     await waitFor(dlgOpen('rig-confirm'), 5000, '確かめ');
     check('画像を開いていれば確かめる', (await text('dialog.rig-confirm p')) === '今の絵を閉じて、キャラクターを PSD として開きます', await text('dialog.rig-confirm p'));
     await answer('rig-confirm', 'no');
     check('「やめる」なら 10 のまま', (await wsNow()) === 'rig');
-    await rigMenu('06 レイヤーで開く');
+    await rigMenu('レイヤーで開く');
     await waitFor(dlgOpen('rig-confirm'), 5000, '確かめ');
     await answer('rig-confirm', 'yes');
     await waitWs('layers', 60000);
@@ -343,7 +343,7 @@ try {
     await setup([true, true, true]);
     check('走らせる前はボタンが無い', (await buttons()).length === 0);
     await run();
-    check('完了した行に「開く」（PNG）と「06 で開く」（PSD）', (await buttons()).join() === 'image:開く,layers:06 で開く', (await buttons()).join());
+    check('完了した行に「開く」（PNG）と「レイヤーで開く」（PSD）', (await buttons()).join() === 'image:開く,layers:レイヤーで開く', (await buttons()).join());
     for (const [w, h] of [[1280, 800], [1000, 800], [800, 800], [375, 700]]) {
       await setSize(w, h);
       await sleep(250);
@@ -370,7 +370,7 @@ try {
     await waitFor(dlgOpen('bt-confirm'), 5000, '確かめ');
     await answer('bt-confirm', 'yes');
     await waitWs('layers', 60000);
-    check('「06 で開く」: レイヤーとして開く', (await fileName()) === 'pic-out.psd' && (await layerRows()) >= 1, `${await fileName()} ${await layerRows()} 行`);
+    check('「レイヤーで開く」: レイヤーとして開く', (await fileName()) === 'pic-out.psd' && (await layerRows()) >= 1, `${await fileName()} ${await layerRows()} 行`);
     await shot('e2-layers');
 
     // フォルダへ書いたとき（選ぶ画面は出せないので、ブラウザの中の仮のフォルダを渡す）

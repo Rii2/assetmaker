@@ -117,7 +117,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
       });
       const key = JSON.stringify([renaming, q.cast.map((c) => [c.id, c.name, objId(c.character)]), q.images.map((a) => [a.id, a.name, !!ctx.media.image(a)]), shown.map((a) => [a.id, a.name]), ctx.media.broken]);
       f.build(key, () => {
-        f.title('キャラ', '10 アニメのキャラの写しです。10 で直した後は「10 の今のキャラに入れ替える」で新しくできます');
+        f.title('キャラ', '「アニメ」のキャラの写しです。直した後は「アニメの今のキャラに入れ替える」で新しくできます');
         for (const m of q.cast) {
           const row = h('div', 'se-asset');
           if (renaming === m.id) {
@@ -126,14 +126,14 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
             f.button('置く', () => place(addActor(p(), store.view.cutId, m.id), 'キャラを置く', 3, 'item'), { tip: '今のカットに置く' }),
             f.more(`${m.name} の操作`, () => [
               { label: '名前を変える', run: () => { renaming = m.id; this.render(); } },
-              { label: '10 の今のキャラに入れ替える', run: () => ctx.replaceWithRig(m.id) },
+              { label: 'アニメの今のキャラに入れ替える', run: () => ctx.replaceWithRig(m.id) },
               { label: '立体感とノーマルマップ…', run: () => ctx.editRelief('cast', m.id) },
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(m.name, castUses(p(), m.id), () => ctx.commit(removeCast(p(), m.id), 'キャラを消す')); } },
             ]));
           f.add(row);
         }
-        f.row(f.button('＋ 10 アニメから', () => ctx.addRigCast()), f.button('＋ .amchar', () => { void ctx.pickFiles('.amchar', true).then((x) => ctx.addFiles(x)); }), f.button('＋ サンプル', () => ctx.addSampleCast()));
+        f.row(f.button('＋ アニメから', () => ctx.addRigCast()), f.button('＋ .amchar', () => { void ctx.pickFiles('.amchar', true).then((x) => ctx.addFiles(x)); }), f.button('＋ サンプル', () => ctx.addSampleCast()));
 
         f.title('絵', '背景・小物・ロゴなど。PNG（透明も）・JPEG・WebP');
         for (const a of q.images) {

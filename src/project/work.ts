@@ -93,7 +93,7 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
     settings: w.settings,
   };
   if (files.reduce((n, f) => n + f.data.length, 0) > WORK_MAX - 16 * 1024 * 1024 || files.some((f) => f.data.length > ENTRY_MAX)) {
-    throw new WorkError('too_large', '作品が大きすぎて 1 つにまとめられません（1.8 GB まで）。10 アニメと 11 動画は、それぞれの画面で保存してください');
+    throw new WorkError('too_large', '作品が大きすぎて 1 つにまとめられません（1.8 GB まで）。アニメと動画は、それぞれの画面で保存してください');
   }
   const out = zipStore([{ name: 'work.json', data: new TextEncoder().encode(JSON.stringify(doc)) }, ...files]);
   onProgress?.(total, total);

@@ -54,7 +54,7 @@ check('スキン名: 重なれば番号を進める', nextSkinName([{ name: 'ス
 }
 
 // ---- 開いている画像を足す ----
-check('openImageReason: 画像を開いていなければ理由・開いていれば null', openImageReason(false) === '01 で画像を開くと使えます' && openImageReason(true) === null);
+check('openImageReason: 画像を開いていなければ理由・開いていれば null', openImageReason(false) === '画像を開くと使えます' && openImageReason(true) === null);
 
 // ---- バリエーションの並び ----
 {

@@ -5,15 +5,15 @@ import { WORKSPACE_IDS } from '../shell/workspaces.ts';
 import { createAutosaver } from './autosaver.ts';
 import type { ProjectClient } from './client.ts';
 import { askDialog } from './dialog.ts';
-import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftRows } from './draft-rows.ts';
-import type { DraftRow } from './draft-rows.ts';
+import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftCards } from './draft-rows.ts';
+import type { DraftLook, DraftRow } from './draft-rows.ts';
 import { openDraftBox } from './drafts.ts';
 import type { DraftInfo, DraftSlot } from './drafts.ts';
 import type { WorkPart } from './part.ts';
 import { WORK_MAX, WorkError } from './work.ts';
 import type { Work } from './work.ts';
 
-interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart }
+interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; /** 今開いている物の控え（「続きから」には並べない）。 */ slot?(): DraftSlot | null }
 export interface SessionHost {
   shell: Shell;
   client: ProjectClient;
@@ -35,8 +35,10 @@ export interface SessionHost {
   loadRig(): Promise<PartScreen | null>;
   scene(): PartScreen | null;
   loadScene(): Promise<PartScreen | null>;
-  /** 「前回の続き」の行の置き場所（最初の画面・01 読み込み）。 */
-  rows: readonly HTMLElement[];
+  /** 控えの札に出す、小さい絵とどこまで進んだか（控えを書くときに 1 回だけ呼ぶ）。 */
+  look(w: Work): DraftLook;
+  /** 「続きから」の札の置き場所（最初の画面）。 */
+  rows: HTMLElement;
 }
 export interface Session {
   /** 01〜08 の中身が変わった。 */
@@ -52,7 +54,11 @@ export interface Session {
   readonly debug: unknown;
 }
 
-const screenOf = (w: Work): WorkspaceId => ((WORKSPACE_IDS as readonly string[]).includes(w.screen) ? (w.screen as WorkspaceId) : 'import');
+/** 開いた後に見せる画面。最初の画面で保存した絵は、復元から始める。 */
+const screenOf = (w: Work): WorkspaceId => {
+  const s = (WORKSPACE_IDS as readonly string[]).includes(w.screen) ? (w.screen as WorkspaceId) : 'import';
+  return s === 'import' && w.source ? 'restore' : s;
+};
 const stem = (s: string): string => s.replace(/\.[^.]+$/, '');
 export function workFileName(name: string): string {
   const s = Array.from(name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim()).slice(0, 60).join('').replace(/[. ]+$/, '');
@@ -73,12 +79,18 @@ export function createSession(h: SessionHost): Session {
 
   // ---- 控え（01〜08） ----
   let others: DraftRow[] = [];
+  let look: { ref: object; meta: DraftLook } = { ref: rev, meta: {} };
   const saver = createAutosaver({
     box: openDraftBox('assetmaker.work'),
     delay: 4000,
-    current: () => (unsaved() ? { ref: rev, name: h.name() } : null),
+    current: () => {
+      if (!unsaved()) return null;
+      if (look.ref !== rev) look = { ref: rev, meta: {} };
+      return { ref: rev, name: h.name(), meta: look.meta };
+    },
     async pack(ref) {
       const w = await h.capture();
+      if (w?.source && look.ref === ref) Object.assign(look.meta, h.look(w)); // 札の絵は、書くときに 1 回だけ作る
       return w?.source && ref === rev ? h.client.packWork('work', w) : null;
     },
     ready: () => !loading && !working && !h.busy(),
@@ -87,12 +99,12 @@ export function createSession(h: SessionHost): Session {
   });
   function renderRows(): void {
     const mine: DraftRow[] = saver.drafts.map((info) => ({ info, open: () => { void resume(info.slot); }, discard: () => { void saver.discard(info.slot); } }));
-    for (const el of h.rows) renderDraftRows(el, [...mine, ...others].sort((a, b) => b.info.at - a.info.at));
+    renderDraftCards(h.rows, [...mine, ...others].sort((a, b) => b.info.at - a.info.at));
   }
   async function readOthers(): Promise<void> {
     const row = (where: string, screen: WorkspaceId, load: () => Promise<PartScreen | null>) => (info: DraftInfo): DraftRow => ({ info, where, open: () => { h.shell.set(screen); void load().then((p) => p?.resume(info.slot)); } });
     const [rig, scene] = await Promise.all([openDraftBox('assetmaker.rig').list(), openDraftBox('assetmaker.scene').list()]);
-    others = [...rig.map(row('10 アニメ', 'rig', h.loadRig)), ...scene.map(row('11 動画', 'scene', h.loadScene))];
+    others = [...rig.map(row('アニメ', 'rig', h.loadRig)), ...scene.filter((d) => d.slot !== h.scene()?.slot?.()).map(row('動画', 'scene', h.loadScene))];
     renderRows();
   }
   async function resume(slot: DraftSlot): Promise<void> {
@@ -145,7 +157,7 @@ export function createSession(h: SessionHost): Session {
       h.save(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }), file);
       if (at === rev) { filed = at; resumed = false; saver.settle(at); }
       rig?.done(); scene?.done();
-      const inside = [w.source && '絵', w.parts && 'パーツ', rig && '10 アニメ', scene && '11 動画'].filter(Boolean).join('・');
+      const inside = [w.source && '絵', w.parts && 'パーツ', rig && 'アニメ', scene && '動画'].filter(Boolean).join('・');
       h.toast(`${file} を保存しました（${inside}）`, 'info', 5000);
     });
   }
@@ -163,8 +175,8 @@ export function createSession(h: SessionHost): Session {
         const p = await get();
         if (!p || !(await p.work.open(bytes))) lost.push(`${label} を開けませんでした`);
       };
-      await put('10 アニメ', work.rig, h.rig(), h.loadRig);
-      await put('11 動画', work.scene, h.scene(), h.loadScene);
+      await put('アニメ', work.rig, h.rig(), h.loadRig);
+      await put('動画', work.scene, h.scene(), h.loadScene);
       const to = screenOf(work);
       h.shell.set(work.source || to === 'rig' || to === 'scene' ? to : work.rig ? 'rig' : 'scene');
       h.loaded();

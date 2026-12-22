@@ -210,7 +210,7 @@ function fakeDir(name: string, o: { failWrite?: boolean } = {}): FakeDir {
   check('openTargets: 完了した行の PNG と PSD（SVG は無し）', t(st('done', { outputs: out('d/a.png', 'd/a.svg', 'd/a.PSD') })) === 'image:d/a.png,layers:d/a.PSD');
   check('openTargets: 完了でない・出力なし・SVG だけは無し', ['failed', 'running', 'waiting', 'cancelled', 'skipped'].every((k) => t(st(k as ItemState['status'], { outputs: out('a.png') })) === '') && t(undefined) === '' && t(st('done')) === '' && t(st('done', { outputs: out('a.svg') })) === '');
   check('openTargets: 同じ種類が 2 つなら後の物', t(st('done', { outputs: out('a.png', 'a (2).png') })) === 'image:a (2).png');
-  check('ボタンの文字・説明・開くファイルの名前', OPEN_LABEL.image === '開く' && OPEN_LABEL.layers === '06 で開く' && openTitle({ kind: 'layers', path: 'd/a.psd' }) === 'd/a.psd をレイヤーとして開く' && fileNameOf('d/e/a.png') === 'a.png' && fileNameOf('a.png') === 'a.png');
+  check('ボタンの文字・説明・開くファイルの名前', OPEN_LABEL.image === '開く' && OPEN_LABEL.layers === 'レイヤーで開く' && openTitle({ kind: 'layers', path: 'd/a.psd' }) === 'd/a.psd をレイヤーとして開く' && fileNameOf('d/e/a.png') === 'a.png' && fileNameOf('a.png') === 'a.png');
 }
 
 // ---- フォルダに画像以外がたくさんある・上限 ----

@@ -341,23 +341,23 @@ async function main() {
     await shot('c1-parts');
   });
 
-  await step('d', '10 → 09 一括へ送る → 2 体 × 3 種類 → ZIP', async () => {
+  await step('d', '10 → 一括へ送る → 2 体 × 3 種類 → ZIP', async () => {
     await open({});
     await intoRig();
     await sample('front-sd');
-    await menuItem('09 一括へ送る');
+    await menuItem('一括へ送る');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch' && document.querySelectorAll('${B} tbody tr').length === 1`, 20000, '09 に 1 体入る');
     check('10 から送ると 09 の「キャラクター」に入る', (await ev(`document.querySelector('#batch-panel .bt-mode [aria-checked="true"]').textContent`)) === 'キャラクター');
     await shot('d1-sent');
     await intoRig();
     await sample('side-standard');
-    await menuItem('09 一括へ送る');
+    await menuItem('一括へ送る');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch' && document.querySelectorAll('${B} tbody tr').length === 2`, 20000, '09 に 2 体目');
     const rowNames = () => ev(`[...document.querySelectorAll('${B} tbody tr .c-name')].map((e) => e.title).join()`);
     check('名前が同じ別のキャラクターは「(2)」で並ぶ', (await rowNames()) === '人形.amchar,人形 (2).amchar', await rowNames());
     await intoRig();
     await rigX(`(d.store.commit({ ...d.store.character, name: 'よこ' }, '名前'), 0)`);
-    await menuItem('09 一括へ送る');
+    await menuItem('一括へ送る');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch' && [...document.querySelectorAll('${B} tbody tr .c-name')].some((e) => e.title === 'よこ.amchar')`, 20000, '送り直し');
     check('直して送り直した物は、入れ替わる', (await rowNames()) === '人形.amchar,よこ.amchar', await rowNames());
     await click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="zip"]`);
@@ -394,7 +394,7 @@ async function main() {
     await intoRig();
     await sample('front-standard');
     await rigX(`(d.store.commit({ ...d.store.character, name: 'あとから' }, '名前'), 0)`);
-    await menuItem('09 一括へ送る');
+    await menuItem('一括へ送る');
     await waitFor(doneCond, 120000, '一括の終わり');
     await waitFor(`document.querySelectorAll('${B} tbody tr').length === 3`, 10000, '待っていた 1 体が入る');
     check('動いている間に送った物は、終わったら入る・ほかの結果は消えない', (await units()).filter((u) => /:done$/.test(u)).length === 6 && (await units()).length === 9, (await units()).join());
@@ -411,7 +411,7 @@ async function main() {
       await waitFor(`document.querySelector('${P} .bt-folder-name').textContent === 'chars-out'`, 5000, '保存先');
     };
     const list = () => ev(`(async () => { const out = []; const walk = async (d, p) => { for await (const [n, h] of d.entries()) { if (h.kind === 'directory') await walk(h, p + n + '/'); else out.push(p + n); } }; await walk(window.__dir, ''); return out.sort(); })()`);
-    const send1 = async () => { await intoRig(); await sample('front-sd'); await menuItem('09 一括へ送る'); await waitFor(`document.getElementById('app').dataset.ws === 'batch' && document.querySelectorAll('${B} tbody tr').length === 1`, 20000, '09 に入る'); };
+    const send1 = async () => { await intoRig(); await sample('front-sd'); await menuItem('一括へ送る'); await waitFor(`document.getElementById('app').dataset.ws === 'batch' && document.querySelectorAll('${B} tbody tr').length === 1`, 20000, '09 に入る'); };
     await open({});
     await ev(`(async () => { const r = await navigator.storage.getDirectory(); try { await r.removeEntry('chars-out', { recursive: true }); } catch { /* まだ無い */ } return true; })()`);
     await send1();

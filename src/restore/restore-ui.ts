@@ -22,6 +22,8 @@ export interface RestoreHost {
   showPreview(p: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string; result: RestoreResult } | null): void;
   apply(result: RestoreResult | null): void;
   progress(text: string | null, fraction?: number): void;
+  /** 結果が出た・使った・外した（下の「次にすること」を出し直す）。 */
+  changed?(): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
 }
@@ -37,6 +39,10 @@ export interface RestoreUI {
   setApplied(on: boolean): boolean;
   /** 作品ファイル・控えから戻した結果を、適用中の結果として出す（host.apply は呼ばない）。AI の途中の値は無いので、仕上げのつまみは掛け直せない。 */
   adopt(result: RestoreResult): Promise<void>;
+  /** 次の画面へ持っていける結果があるか（「元に戻す」を押した結果は除く）。 */
+  ready(): boolean;
+  /** 「保存」と同じ。結果が無ければ false。 */
+  saveNow(): boolean;
   dispose(): void;
 }
 
@@ -360,7 +366,8 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
 
   // ---- 描画 -----------------------------------------------------------------------------------
 
-  function render(): void {
+  function render(): void { draw(); host.changed?.(); }
+  function draw(): void {
     if (disposed) return;
     const o = orig();
     el.empty.hidden = !!o;
@@ -783,15 +790,24 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   }
 
   // ---- 適用 -----------------------------------------------------------------------------------
+  function save(): void {
+    if (!current) return;
+    const name = (orig()?.name ?? 'image').replace(/\.[^.]+$/, '');
+    host.save(current.png, `${name}-restore-${current.res.params.scale}x.png`);
+  }
+  /** 「元に戻す」を押した結果。次の画面へは勝手に持っていかない。 */
+  let declined: RestoreResult | null = null;
   function doApply(): boolean {
     if (!current || applied === current.res) return false;
     applied = current.res;
+    declined = null;
     host.apply(current.res);
     render();
     return true;
   }
   function doRevert(): boolean {
     if (!applied) return false;
+    declined = applied;
     applied = null;
     host.apply(null);
     render();
@@ -836,10 +852,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       case 'reconnect': void checkHealth(true); break;
       case 'use': doApply(); break;
       case 'revert': doRevert(); break;
-      case 'save': if (current) {
-        const name = (orig()?.name ?? 'image').replace(/\.[^.]+$/, '');
-        host.save(current.png, `${name}-restore-${current.res.params.scale}x.png`);
-      } break;
+      case 'save': save(); break;
     }
   });
   root.addEventListener('keydown', (e) => {
@@ -886,6 +899,8 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       if (on) startPolling(); else { stopPolling(); closePop(); }
     },
     applied: () => applied,
+    ready: () => !!orig() && current !== null && current.res !== declined,
+    saveNow() { if (!current) return false; save(); return true; },
     setApplied(on) {
       return on ? doApply() : doRevert();
     },

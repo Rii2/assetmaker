@@ -11,11 +11,11 @@ export const SHORTCUTS: readonly Shortcut[] = [
   // ---- 共通 ----
   { group: '共通', keys: ['Ctrl+O'], label: '画像・作品を開く' },
   { group: '共通', keys: ['Ctrl+V'], label: '画像を貼り付ける' },
-  { group: '共通', keys: ['Ctrl+S'], label: '作品を 1 つのファイルに保存する（01〜09）' },
-  { group: '共通', keys: ['Ctrl+E'], label: '07 の設定で書き出す（01〜08）' },
-  { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える（01〜09）' },
-  { group: '共通', keys: ['Alt+0'], label: '10 アニメへ切り替える' },
-  { group: '共通', keys: ['Alt+-'], label: '11 動画へ切り替える' },
+  { group: '共通', keys: ['Ctrl+S'], label: '作品を 1 つのファイルに保存する（アニメ・動画では、その物だけを保存）' },
+  { group: '共通', keys: ['Ctrl+E'], label: '今の画面の物を書き出す' },
+  { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: '画面を切り替える（最初の画面・復元・切り抜き・ベクター・色・レイヤー・書き出し・パーツ・一括）' },
+  { group: '共通', keys: ['Alt+0'], label: 'アニメへ切り替える' },
+  { group: '共通', keys: ['Alt+-'], label: '動画へ切り替える' },
   { group: '共通', keys: ['?'], label: 'この一覧を開く' },
   { group: '共通', keys: ['Esc'], label: '吹き出し・ダイアログを閉じる／実行中の AI を中止する' },
   // ---- 表示 ----

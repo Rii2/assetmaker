@@ -31,7 +31,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
     </div>
     <div class="ra-imports">
       <button type="button" class="btn btn-primary" data-a="psd" data-tip="レイヤーの名前でパーツを割り当てます">PSD を開く…</button>
-      <button type="button" class="btn btn-secondary" data-a="parts">08 のパーツから</button>
+      <button type="button" class="btn btn-secondary" data-a="parts">分けたパーツから</button>
       <button type="button" class="btn btn-secondary" data-a="sample">サンプルで試す</button>
       <button type="button" class="btn btn-secondary" data-a="amchar">保存した物を開く…</button>
     </div>
@@ -39,7 +39,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       <summary><span>取り込みの設定</span>${CHEV}</summary>
       <div class="ra-details-body">
         <label class="switch"><span class="switch-text"><span class="label-text">ひじ・ひざで分ける${helpSpan('腕や脚が 1 枚のとき、曲がるように 2 枚に分けます', 'ひじ・ひざで分ける')}</span></span><input type="checkbox" role="switch" data-p="splitLimbs" /><span class="track" aria-hidden="true"></span></label>
-        <label class="switch"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('08 のパーツは、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
+        <label class="switch"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('「パーツ」で分けた物は、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
         <div class="field ra-joints">
           <div class="label"><span class="label-text">関節${helpSpan('自動: 素体の PSD に描いた絵なら素体どおり、それ以外は絵の形から合わせます', '関節')}</span></div>
           <div class="seg" role="radiogroup" aria-label="関節の決め方">${JOINT_CHOICES.map((j) => `<button type="button" role="radio" data-j="${j.v}" aria-checked="false">${j.label}</button>`).join('')}</div>
@@ -184,7 +184,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
   function refreshParts(): void {
     const has = ctx.hasParts();
     partsBtn.disabled = !has;
-    if (has) delete partsBtn.dataset.tip; else partsBtn.dataset.tip = '08 でパーツを分けると使えます';
+    if (has) delete partsBtn.dataset.tip; else partsBtn.dataset.tip = '「パーツ」で分けると使えます';
   }
 
   function update(): void {

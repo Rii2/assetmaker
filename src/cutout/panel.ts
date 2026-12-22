@@ -41,6 +41,8 @@ export interface CutoutHost {
   save(blob: Blob, filename: string): void;
   /** 下の帯の仕事の札。AI の切り抜きが動いている間だけ {text}・終わったら（成功・失敗・中止・入力が変わった）null。 */
   setJob?: (j: { text: string; ratio?: number } | null) => void;
+  /** 結果が出た・使った・外した（下の「次にすること」を出し直す）。 */
+  changed?: () => void;
 }
 export interface CutoutPanel {
   /** 今の設定の写し（読むだけ。一括の「今の設定から作る」用）。method = 今使っている方法。 */
@@ -48,6 +50,12 @@ export interface CutoutPanel {
   /** 設定を外から当てる（名前付きプリセット・元に戻す）。手で同じ値にしたのと同じ（AI の実行はしない・色で抜く方法と線画は計算し直す）。AI の実行中は当てずに false。 */
   apply(v: CutoutPresetValue): boolean;
   setActive(on: boolean): void;
+  /** 次の画面へ持っていける結果があれば、その種類。「元に戻す」を押した後・結果が空のときは null。 */
+  ready(): 'bg' | 'line' | null;
+  /** 今の結果を使う（もう使っていれば何もしない）。 */
+  use(): Promise<void>;
+  /** 「PNG で保存」と同じ。結果が無ければ false。 */
+  savePng(): boolean;
   dispose(): void;
 }
 
@@ -718,6 +726,12 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     el.saveSvg.textContent = saving === 'svg' ? 'SVG を作成中…' : 'SVG で保存';
     el.savePsd.textContent = saving === 'psd' ? 'PSD を作成中…' : 'PSD で保存';
     if (saving) for (const b of ctRoot.querySelectorAll<HTMLButtonElement>('.ct-save button')) b.disabled = true;
+    host.changed?.();
+  }
+  /** 今の作業で使える結果（消えて何も残っていない物は除く）。 */
+  function usable(): Result | null {
+    const r = S.task === 'bg' ? res.bg : res.line;
+    return r && !(S.task === 'bg' && isNothingLeft(r.kept ?? 1)) ? r : null;
   }
 
   function renderDots(): void {
@@ -839,13 +853,17 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     const r = S.task === 'bg' ? res.bg : res.line;
     if (!r || !curInput) return;
     const my = epoch;
+    declined = null;
     used = { image: r.image, task: S.task };
     await host.apply({ image: r.image, label: LABEL[S.task], detail: S.task === 'bg' ? CUTOUT_METHOD_META[method].title : '線画を取り出す' });
     if (my !== epoch) return;
     sawApplied = host.getApplied();
     render();
   }
+  /** 「元に戻す」を押したときの結果（同じ結果を、次の画面へ勝手に持っていかない）。 */
+  let declined: RGBAImage | null = null;
   async function doRevert(): Promise<void> {
+    declined = usable()?.image ?? null;
     await host.apply(null);
     used = null;
     sawApplied = host.getApplied();
@@ -990,6 +1008,12 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
       render();
       return true;
     },
+    ready() {
+      const r = usable();
+      return curInput && r && r.image !== declined ? S.task : null;
+    },
+    async use() { if (usable() && !(usingNow() && used?.image === usable()!.image)) await doUse(); },
+    savePng() { if (!usable()) return false; void save('png'); return true; },
     setActive(on) {
       if (on === active || disposed) return;
       active = on;

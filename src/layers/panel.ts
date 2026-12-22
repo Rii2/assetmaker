@@ -32,6 +32,9 @@ export interface PanelHost {
 export interface LayersPanel {
   /** レイヤーワークスペースにいるか。出たらプレビューを消し、AI の確認も止める。 */
   setActive(on: boolean): void;
+  /** 「編集した PSD を保存」「アニメで動かす」のボタンと同じ。 */
+  savePsd(): Promise<void>;
+  sendToRig(): Promise<void>;
 }
 
 type Params = { [K in LayerOpId]: Extract<LayerOp, { id: K }>['params'] };
@@ -166,7 +169,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
           <summary><span>保存と書き出し</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg></summary>
           <div class="section-body lp-save-body">
             <button type="button" class="btn btn-secondary btn-block" data-act="save-psd" data-r="save-psd">編集した PSD を保存</button>
-            ${host.sendToRig ? '<button type="button" class="btn btn-secondary btn-block" data-act="to-rig" data-r="to-rig" data-tip="レイヤーをパーツにして動かします">動きへ送る（10 アニメ）</button>' : ''}
+            ${host.sendToRig ? '<button type="button" class="btn btn-secondary btn-block" data-act="to-rig" data-r="to-rig" data-tip="レイヤーをパーツにして動かします">アニメで動かす</button>' : ''}
             <div class="lp-export">
               <button type="button" class="btn btn-secondary btn-sm" data-act="exp-svg" data-r="exp-svg">SVG に書き出す</button>
               <button type="button" class="btn btn-secondary btn-sm" data-act="exp-png" data-r="exp-png">PNG に書き出す</button>
@@ -392,7 +395,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     el.savePsd.textContent = saving ? '保存中…' : '編集した PSD を保存';
     if (el.toRig) {
       el.toRig.disabled = making;
-      el.toRig.textContent = sending ? '送っています…' : '動きへ送る（10 アニメ）';
+      el.toRig.textContent = sending ? '送っています…' : 'アニメで動かす';
     }
     for (const [b, f, label] of [[el.expSvg, 'svg', 'SVG に書き出す'], [el.expPng, 'png', 'PNG に書き出す']] as const) {
       b.disabled = none || making;
@@ -574,7 +577,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       const bytes = await layers.psdBytes();
       if (epoch === docEpoch) host.sendToRig(new File([bytes], `${layers.baseName || 'image'}.psd`, { type: 'image/vnd.adobe.photoshop' }));
     } catch (e) {
-      if (epoch === docEpoch) host.toast(`10 アニメへ送れませんでした: ${e instanceof Error ? e.message : e}`, 'error', 6000);
+      if (epoch === docEpoch) host.toast(`アニメへ送れませんでした: ${e instanceof Error ? e.message : e}`, 'error', 6000);
     } finally { sending = false; render(); }
   }
   async function exportAs(fmt: 'svg' | 'png') {
@@ -708,6 +711,8 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
 
   render();
   return {
+    savePsd,
+    sendToRig,
     setActive(on) {
       if (on === active) return;
       active = on;

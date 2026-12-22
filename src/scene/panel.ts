@@ -11,7 +11,9 @@ import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
+import { castPicture } from './cast-thumb.ts';
 import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
+import type { DraftLook } from '../project/draft-rows.ts';
 import { isFull } from '../project/drafts.ts';
 import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
@@ -23,14 +25,13 @@ import type { SceneExportJob } from './export/job.ts';
 import { safeName } from '../rig/export/names.ts';
 import { createMedia, mediaKind } from './media.ts';
 import type { Pcm } from './mix.ts';
-import { ScenePainter } from './paint.ts';
 import { createPlayer } from './player.ts';
 import { addMannequin, sampleProject } from './sample.ts';
 import { createSceneStore } from './store.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import { cutView } from './view.ts';
 import { AUDIO_RATE, SceneError } from './types.ts';
-import type { CastMember, SceneProject } from './types.ts';
+import type { SceneProject } from './types.ts';
 import { mountAssets } from './ui-assets.ts';
 import { mountAudio } from './ui-audio.ts';
 import { mountCut } from './ui-cut.ts';
@@ -61,6 +62,15 @@ export interface ScenePanel {
   setActive(on: boolean): void; isBusy(): boolean; dispose(): void; readonly debug: unknown;
   /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
   resume(slot: DraftSlot): Promise<void>;
+  /** 「書き出し」「照明」の段を開く。 */
+  openExport(): void;
+  openLight(): void;
+  /** アニメの今のキャラを、出演者に足す（いれば入れ替える）。 */
+  takeFromRig(): void;
+  /** 開いている作品（空なら null）。最初の画面の行に出す。 */
+  current(): { name: string; thumb?: string } | null;
+  /** この画面が今書いている控えの所（最初の画面の「続きから」に、開いている物を並べないため）。 */
+  slot(): DraftSlot | null;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
   readonly work: WorkPart;
 }
@@ -256,8 +266,13 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       if (busyStep !== null || store.previewing || player.playing) { autosave(); return; }
       // 前回の控えが残っている間は、空いている所へ書く（全部ふさがっていたら、いちばん古い物の所）
       const slot = mySlot ??= SLOTS.find((x) => !drafts.some((d) => d.slot === x)) ?? drafts[drafts.length - 1].slot;
-      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes })).then(() => { autoRef = p; autoFailed = false; if (store.project === p && !store.dirty) void clearDraft(slot).catch(() => {}); /* 書いている間にファイルへ保存した */ }, (e) => { if (!autoFailed) { autoFailed = true; host.toast(isFull(e) ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000); } });
+      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes, meta: look(p) })).then(() => { autoRef = p; autoFailed = false; if (store.project === p && !store.dirty) void clearDraft(slot).catch(() => {}); /* 書いている間にファイルへ保存した */ }, (e) => { if (!autoFailed) { autoFailed = true; host.toast(isFull(e) ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000); } });
     }, ms);
+  }
+  /** 「続きから」の札に出す、最初のカットの絵。 */
+  function look(p: SceneProject): DraftLook {
+    const c = stage.thumb(p.cuts[0].id, 112);
+    return { stage: '動画の途中', ...(c ? { thumb: c.toDataURL('image/png') } : {}) };
   }
   function openDraft(slot: DraftSlot): Promise<void> {
     const d = drafts.find((x) => x.slot === slot)?.draft;
@@ -344,9 +359,19 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     store.commit(a.p, 'キャラを足す');
     if (a.id) store.setView({ pick: { kind: 'item', id: a.id } });
   }
+  /** アニメのキャラを、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。 */
+  function takeFromRig(): void {
+    const r = rigOrToast();
+    if (!r) return;
+    const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
+    if (!old) { putCast(r); return; }
+    if (old.character === r.character) return;
+    store.commit(replaceCast(store.project, old.id, r), 'キャラを入れ替える');
+    host.toast(`動画の「${old.name}」を、今の姿に入れ替えました`);
+  }
   function rigOrToast(): RigSnapshot | null {
     const r = host.getRigCharacter();
-    if (!r) host.toast('10 アニメにキャラがいません。10 で絵を入れてから、もう一度押します', 'error', 5000);
+    if (!r) host.toast('「アニメ」にキャラがいません。「アニメ」で絵を入れてから、もう一度押します', 'error', 5000);
     return r;
   }
 
@@ -357,13 +382,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (!m) return box;
     let c = thumbs.get(m.character);
     if (!c) {
-      c = document.createElement('canvas'); c.width = 72; c.height = 72;
-      const mini: CastMember = { ...m, id: 'm1' };
-      const q = addActor({ ...newProject({ width: 512, height: 512 }), cast: [mini] }, 'c1', 'm1', { x: 0.5, y: 0.98 }).p;
-      const p = setCut(place(q, 'c1', q.cuts[0].items[0].id, 0, { size: 0.95 }), 'c1', { bg: { kind: 'none' } });
-      const painter = new ScenePainter({ createCanvas: (w, hh) => { const x = document.createElement('canvas'); x.width = w; x.height = hh; return { ctx: x.getContext('2d')!, source: x }; }, image: () => null });
-      painter.paintCut(c.getContext('2d')!, 72, 72, p, { index: 0, local: 0 }, { transparent: true });
-      painter.dispose();
+      c = castPicture(m, 72);
       thumbs.set(m.character, c);
     }
     const v = document.createElement('canvas'); v.width = 72; v.height = 72; v.getContext('2d')!.drawImage(c, 0, 0);
@@ -623,6 +642,11 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       if (on) { renderPanel(); timeline.render(); stage.sync(); }
     },
     isBusy: () => busyStep !== null,
+    openExport() { store.setView({ step: 5 }); },
+    openLight() { store.setView({ step: 6 }); },
+    takeFromRig,
+    current: () => (blank(store.project) ? null : { name: store.project.name, thumb: look(store.project).thumb }),
+    slot: () => (blank(store.project) ? null : mySlot),
     resume: (slot) => draftsRead.then(() => openDraft(slot)),
     work: {
       dirty: () => store.dirty && !blank(store.project),

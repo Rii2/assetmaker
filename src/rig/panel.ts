@@ -29,6 +29,7 @@ import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './
 import type { BuildOptions, RigAnimation, RigCharacter, RigSource } from './types.ts';
 import { projectClient } from '../project/client.ts';
 import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftRows } from '../project/draft-rows.ts';
+import type { DraftLook } from '../project/draft-rows.ts';
 import { openDraftBox } from '../project/drafts.ts';
 import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
@@ -54,6 +55,8 @@ export interface RigHost {
   sendToBatch(file: File, from: string): void;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** キャラクター・段が変わった（下の「次にすること」を出し直す）。 */
+  changed?(): void;
 }
 export interface RigPanel {
   setActive(on: boolean): void;
@@ -66,6 +69,14 @@ export interface RigPanel {
   getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
   /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
   resume(slot: DraftSlot): Promise<void>;
+  /** 「書き出し」の段を開く（キャラがいなければ false）。 */
+  openExport(): boolean;
+  /** 今のキャラクターを一括へ送る。 */
+  sendToBatch(): Promise<void>;
+  /** 「動きと着せ替え」より先まで進んでいるか。 */
+  moving(): boolean;
+  /** 札に出す、小さい絵とどこまで進んだか。 */
+  look(): Promise<DraftLook>;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
   readonly work: WorkPart;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
@@ -139,8 +150,8 @@ export function createRigPanel(host: RigHost): RigPanel {
   const menuItems = {
     save: el('button', 'rig-mi', '保存（.amchar）'),
     open: el('button', 'rig-mi', '開く…'),
-    layers: el('button', 'rig-mi', '06 レイヤーで開く'),
-    batch: el('button', 'rig-mi', '09 一括へ送る'),
+    layers: el('button', 'rig-mi', 'レイヤーで開く'),
+    batch: el('button', 'rig-mi', '一括へ送る'),
     close: el('button', 'rig-mi', '閉じる'),
   };
   for (const b of Object.values(menuItems)) { b.type = 'button'; b.setAttribute('role', 'menuitem'); menu.append(b); }
@@ -350,10 +361,10 @@ export function createRigPanel(host: RigHost): RigPanel {
     async importFromParts() {
       try {
         if (anyBusy()) { host.toast('処理中です'); return; }
-        if (!host.hasParts()) { host.toast('08 にパーツがありません'); return; }
+        if (!host.hasParts()) { host.toast('「パーツ」で分けた物がありません'); return; }
         if (!(await confirmReplace())) return;
         const src = await host.getPartsSource();
-        if (!src || src.layers.length === 0) { host.toast('08 にパーツがありません'); return; }
+        if (!src || src.layers.length === 0) { host.toast('「パーツ」で分けた物がありません'); return; }
         await buildAndLoad(src, prefs, stepOfAction());
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
@@ -448,7 +459,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     const c = store.character;
     if (!c || anyBusy()) return;
     const from = String(loads);
-    const r = await runJob(stepOfAction(), '09 一括へ送っています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save');
+    const r = await runJob(stepOfAction(), '一括へ送っています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save');
     if (!r?.files[0]) return;
     for (const n of r.notes ?? []) host.toast(n, 'error', 6000);
     host.sendToBatch(new File([r.files[0].data as BlobPart], amcharFileName(c.name)), from);
@@ -460,12 +471,27 @@ export function createRigPanel(host: RigHost): RigPanel {
 
   // ---- 作りかけの控え ----
   const ownMotions = (): RigAnimation[] => store.motions.filter((m) => m.builtin === false);
+  /** 控えの札に出す物（段・動き・小さい絵）。中身の印ごとに 1 つ。 */
+  let meta: { ref: RigSettled | null; of: Record<string, unknown> } = { ref: null, of: {} };
+  async function look(): Promise<DraftLook> {
+    const c = store.character;
+    if (!c) return {};
+    const anim = store.view.step >= 3 ? animations().find((a) => a.id === store.view.animId) : undefined;
+    const { castPicture } = await import('../scene/cast-thumb.ts');
+    return { stage: anim ? `「${anim.name}」の途中` : 'アニメの途中', thumb: castPicture({ character: c, template: store.template, motions: ownMotions() }, 112).toDataURL('image/png') };
+  }
   const autosaver = createAutosaver({
     box: openDraftBox('assetmaker.rig'),
     delay: 3000,
-    current: () => { const s = store.settled; return s.c && s !== clean ? { ref: s, name: s.c.name, meta: { step: store.view.step, animId: store.view.animId } } : null; },
+    current: () => {
+      const s = store.settled;
+      if (!s.c || s === clean) return null;
+      if (meta.ref !== s) meta = { ref: s, of: {} };
+      return { ref: s, name: s.c.name, meta: Object.assign(meta.of, { step: store.view.step, animId: store.view.animId }) };
+    },
     async pack(ref) {
       const { c } = ref as RigSettled;
+      if (meta.ref === ref) { const m = meta.of; await look().then((l) => Object.assign(m, l), () => {}); } // 札の絵が作れなくても、控えは残す
       return c && ref === store.settled ? projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions() }) : null;
     },
     ready: () => !store.previewing && !anyBusy(),
@@ -599,7 +625,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!c && store.view.step !== 1) store.setView({ step: 1 });
     if (!c) closeMenu();
   }
-  store.subscribe((what) => { sync(); if (what === 'character' || what === 'motions') autosaver.touch(); });
+  store.subscribe((what) => { sync(); host.changed?.(); if (what === 'character' || what === 'motions') autosaver.touch(); });
   void autosaver.init();
 
   // ---- 取り込みの設定 ----
@@ -717,6 +743,10 @@ export function createRigPanel(host: RigHost): RigPanel {
     isBusy: anyBusy,
     getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
     resume,
+    openExport() { if (!store.character) return false; store.setView({ step: 4 }); return true; },
+    sendToBatch,
+    moving: () => store.character !== null && store.view.step >= 3,
+    look,
     work,
     dispose() { timeline.dispose(); autosaver.dispose(); },
     debug,

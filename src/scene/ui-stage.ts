@@ -75,7 +75,7 @@ export function createSceneStage(host: StageHost): SceneStage {
   const emptyBtns = h('div', 'sg-empty-btns');
   const mk = (t: string, cls: string, run: () => void): HTMLButtonElement => { const b = h('button', `btn btn-sm ${cls}`, t); b.type = 'button'; b.addEventListener('click', run); emptyBtns.append(b); return b; };
   mk('サンプルで試す', 'btn-primary', () => host.empty.sample());
-  mk('10 アニメのキャラを入れる', 'btn-secondary', () => host.empty.cast());
+  mk('アニメのキャラを入れる', 'btn-secondary', () => host.empty.cast());
   mk('作品を開く', 'btn-secondary', () => host.empty.open());
   empty.append(h('p', 'sg-empty-title', 'カットに絵やキャラを置く'), emptyBtns);
   view.append(canvas, over, info, camNote, empty);
