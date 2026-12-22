@@ -227,6 +227,32 @@ export interface RigCharacter {
   readonly poseMatch: number;
   /** 次に振る絵の id の番号（'a1'・'a2'…。消しても戻さない）。 */
   readonly nextId: number;
+  /** なめらかな変形（Phase 11・docs/assetmaker/p11-contract.md）。無い・enabled でないキャラクターは、従来どおり硬いパーツで動く。 */
+  readonly deform?: RigDeform;
+}
+
+// ---- なめらかな変形（docs/assetmaker/p11-contract.md。実装は src/rig/deform/）-----------------
+
+/** rigid = 硬いまま・bend = 関節で曲がる・soft = 根もとから先へ鎖で揺れる（髪・服・耳・しっぽ）。 */
+export type DeformMode = 'rigid' | 'bend' | 'soft';
+/** スロットごとの手直し。無い項目は自動（形と骨から決める）。 */
+export interface SlotDeform {
+  readonly mode?: DeformMode;
+  /** bend: 曲がる幅の倍率（0.25〜3・既定 1）。 */
+  readonly width?: number;
+  /** soft: 根もとで動かない長さの割合（0〜0.9）。 */
+  readonly pin?: number;
+  /** soft: 揺れの大きさの倍率（0〜3・既定 1）。 */
+  readonly amp?: number;
+  /** soft: 戻る強さの倍率（0.25〜4・既定 1）。 */
+  readonly stiff?: number;
+}
+export interface RigDeform {
+  readonly version: 1;
+  readonly enabled: boolean;
+  /** 風の強さ（0〜2）。揺れる物だけに効く。繰り返す動きでは周期に合わせて閉じる。 */
+  readonly wind: number;
+  readonly slots: Readonly<Record<string, SlotDeform>>;
 }
 
 /** バリエーションの名前から読む印。アニメーションと自動の動きが使う。 */
@@ -313,14 +339,28 @@ export const REST_BONE: Readonly<BonePose> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 
 /** z = そのコマでのスロットの z の足し分（キャラクターの z 〔上書き込み〕に足して並べ直す）。 */
 export interface SlotPose { alpha?: number; tag?: VariantTag | null; z?: number }
 /** 1 コマの姿勢。無い骨は基準のまま。 */
-export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose>; /** アニメーションの ground: 'lock' が写る。stepAuto が最後に接地をそろえる。 */ ground?: boolean }
+export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose>; /** アニメーションの ground: 'lock' が写る。stepAuto が最後に接地をそろえる。 */ ground?: boolean; /** 揺れの鎖の角度（度・スロット → 列 × 節を 1 本に並べた物）。deform のあるキャラクターだけ。 */ soft?: Record<string, Float32Array> }
 
 /** 自動の動きの強さ（0 = 切・1 = 標準・2 まで）。 */
 export interface AutoMotion { breath: number; blink: number; sway: number }
 export const AUTO_DEFAULT: Readonly<AutoMotion> = { breath: 1, blink: 1, sway: 1 };
 
+/** 変形の網（基準の形）。頂点は基準の姿勢のキャンバス座標。書き換えない（絵ごとに覚えて使い回す）。 */
+export interface RestMesh {
+  /** 頂点の x, y。 */
+  readonly rest: Float32Array;
+  /** 三角形の頂点の番号（3 つずつ・奥 → 手前の順）。 */
+  readonly tris: Uint16Array;
+  /** 輪郭の点: 頂点の番号 3 つ（probeTri）と、その混ぜ具合（probeW）。外接と接地に使う。 */
+  readonly probeTri: Uint16Array;
+  readonly probeW: Float32Array;
+}
 /** 描く 1 枚。m は「基準の姿勢のキャンバス座標 → 動かした後のキャンバス座標」。 */
-export interface DrawItem { slot: string; attachment: Attachment; m: Mat; alpha: number }
+export interface DrawItem {
+  slot: string; attachment: Attachment; m: Mat; alpha: number;
+  /** なめらかな変形: あれば m の代わりに、網の頂点 xy（動かした後のキャンバス座標）で描く。m は一番近い硬い動き（網を扱えない書き出しが使う）。 */
+  mesh?: { grid: RestMesh; xy: Float32Array };
+}
 export interface SolvedPose {
   /** 骨ごとの m（上と同じ意味）。 */
   bones: Record<string, Mat>;

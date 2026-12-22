@@ -1,5 +1,7 @@
 // 姿勢の計算。式は rig-design.md §2.1。
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
+import { deformItems, deformOn } from './deform/items.ts';
+import { meshBounds } from './deform/mesh.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import type { RGBAImage } from '../core/types.ts';
@@ -24,6 +26,20 @@ function jointOf(c: RigCharacter, t: RigTemplate, id: string): Vec2 {
   return c.joints[id] ?? t.joints[id] ?? { x: 0, y: 0 };
 }
 
+/** 骨ごとの、親に対する動き（寄せも入れた角度・移動は画素）。なめらかな変形が関節ごとに配る。 */
+export interface LocalMotion { rot: number; tx: number; ty: number; sx: number; sy: number }
+export function localMotions(c: RigCharacter, t: RigTemplate, pose: FramePose, opt?: { match?: number }): Record<string, LocalMotion> {
+  const match = Math.max(0, Math.min(1, opt?.match ?? c.poseMatch));
+  const align = match > 0 ? alignAngles(c, t, match) : null;
+  const u = unitOf(c.joints);
+  const out: Record<string, LocalMotion> = {};
+  for (const b of boneOrder()) {
+    const p = pose.bones[b.id];
+    out[b.id] = { rot: (p?.rot ?? 0) + (align?.[b.id] ?? 0), tx: (p?.tx ?? 0) * u, ty: (p?.ty ?? 0) * u, sx: p?.sx ?? 1, sy: p?.sy ?? 1 };
+  }
+  return out;
+}
+
 /** 骨ごとの描く行列 D だけを計算する（揺れの元の計算が使う）。pose = null は全部 IDENTITY。 */
 export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): Record<string, Mat> {
   const bones: Record<string, Mat> = {};
@@ -31,18 +47,11 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
     for (const b of boneOrder()) bones[b.id] = IDENTITY;
     return bones;
   }
-  const match = Math.max(0, Math.min(1, opt?.match ?? c.poseMatch));
-  const align = match > 0 ? alignAngles(c, t, match) : null;
-  const u = unitOf(c.joints);
+  const locals = localMotions(c, t, pose, opt);
   const world: Record<string, Mat> = {};
   for (const b of boneOrder()) {
     const j = jointOf(c, t, b.id);
-    const p = pose.bones[b.id];
-    const tx = (p?.tx ?? 0) * u;
-    const ty = (p?.ty ?? 0) * u;
-    const rot = (p?.rot ?? 0) + (align?.[b.id] ?? 0);
-    const sx = p?.sx ?? 1;
-    const sy = p?.sy ?? 1;
+    const { rot, tx, ty, sx, sy } = locals[b.id];
     const parentW = b.parent ? world[b.parent] : null;
     const pj = b.parent ? jointOf(c, t, b.parent) : null;
     const local = pj ? translate(j.x - pj.x, j.y - pj.y) : translate(j.x, j.y);
@@ -74,6 +83,8 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
     const idx = new Map(items.map((it, i) => [it, i] as const));
     items.sort((a, b) => key(a) - key(b) || idx.get(a)! - idx.get(b)!);
   }
+  // なめらかな変形（deform のあるキャラクターだけ。無ければ items はそのまま）
+  if (pose && deformOn(c)) deformItems(c, t, pose, localMotions(c, t, pose, opt), bones, items);
   return { bones, items };
 }
 
@@ -107,6 +118,7 @@ export function opaqueHull(img: RGBAImage): readonly (readonly [number, number])
 export function lowestPoint(items: readonly DrawItem[]): number | null {
   let low = -Infinity;
   for (const it of items) {
+    if (it.mesh) { const b = meshBounds(it.mesh); if (b) low = Math.max(low, b[3]); continue; }
     const m = it.m;
     const ox = it.attachment.x; const oy = it.attachment.y;
     for (const p of opaqueHull(it.attachment.image)) low = Math.max(low, m[1] * (ox + p[0]) + m[3] * (oy + p[1]) + m[5]);

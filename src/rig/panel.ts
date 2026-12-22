@@ -1,6 +1,7 @@
 // 10 アニメの画面の枠（契約 p9 §5.2・§6／画面の仕様 p9-ui-spec.md §1・§3）。
 // 右の欄の枠（名前・元に戻す・4 段の見出し・進みの帯・失敗の 1 行）・worker とのやりとり・キャラクターの出し入れ（RigActions）を持つ。
 // 中央（stage.ts）と 4 つの段（ui-*.ts）は store と ctx を通して話す。互いの関数は呼ばない。
+import { setDeform } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { StageApi } from '../shell/stage.ts';
 import type { Shell } from '../shell/workspaces.ts';
@@ -281,7 +282,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   async function buildAndLoad(source: RigSource, options: BuildOptions, step: Step): Promise<void> {
     const r = await runJob(step, 'キャラクターを作っています', (p) => request<'character'>({ type: 'build', source, template: store.template, options }, p));
-    if (r) loadCharacter(r.character, r.notes);
+    if (r) loadCharacter(setDeform(r.character, { enabled: true }), r.notes);
   }
 
   async function openPsd(file: File): Promise<void> {
@@ -318,7 +319,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       try {
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
-        loadCharacter(buildMannequin(store.template), []);
+        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), []);
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     hasParts: () => host.hasParts(),
