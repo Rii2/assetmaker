@@ -11,6 +11,7 @@ import { attachFor } from '../see-through/names.ts';
 import type { StageApi } from '../shell/stage.ts';
 import { zipStore } from '../util/zip.ts';
 import type { Viewer, ViewerTool } from '../viewer.ts';
+import { createAutosplitDialog } from './autosplit-dialog.ts';
 import { autoSegment, openSession, predict } from './client.ts';
 import { createModelsDialog, type ModelsDialog } from './models-dialog.ts';
 import './parts.css';
@@ -101,6 +102,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
           <button type="button" class="icon-btn" data-act="redo" data-tip="やり直す（Ctrl+Shift+Z）" aria-label="やり直す" disabled>${I_REDO}</button>
         </div>
       </div>
+      <div class="pt-auto"><button type="button" class="btn btn-secondary btn-block" data-act="autosplit" aria-haspopup="dialog">AI で全部分ける</button></div>
       <div class="pt-kinds" role="group" aria-label="パーツの名前" data-r="kinds">
         ${PART_KINDS.map((k) => `<button type="button" class="pt-kind" data-kind="${k}" aria-pressed="false">${PART_KIND_META[k].title}</button>`).join('')}
         <button type="button" class="pt-kind pt-kind-plus" data-kind="custom" aria-label="自由な名前で足す" data-tip="自由な名前で足す">＋</button>
@@ -1341,6 +1343,25 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     onInstalled: () => { void refreshHealth(); },
   });
 
+  // AI で全部分ける（docs/assetmaker/autosplit-contract.md §8）
+  const autosplit = createAutosplitDialog({
+    baseUrl: () => aiBaseUrl(),
+    toast: (m, k, ms) => host.toast(m, k, ms),
+    save: (b, n) => host.save(b, n),
+    image: () => (cur && opened ? { image: cur.image, name: stem(cur.name), parts: snap?.parts.length ?? 0 } : null),
+    async apply(img, psd) {
+      if (!cur || !opened || cur.width !== img.width || cur.height !== img.height || !sameBytes(cur.data, img.data)) return null;
+      dropCandidate();
+      closeMenu();
+      const r = await track(call({ type: 'autosplit', psd }, undefined, [psd]));
+      if (r.type !== 'state') return null;
+      applyState(r);
+      return { count: r.state.parts.length, note: r.state.note ?? '' };
+    },
+    onBusy(text) { act('autosplit').textContent = text ?? 'AI で全部分ける'; },
+    toRig: host.sendToRig ? () => host.sendToRig!() : undefined,
+  });
+
   // ---- 入力の配線 ------------------------------------------------------------------------------
   el.kinds.addEventListener('click', (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>('.pt-kind');
@@ -1373,6 +1394,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         case 'rest': void run({ type: 'rest-to-part', name: '残り' }); break;
         case 'cands': void makeCandidates(); break;
         case 'stop': candCtl?.abort(); break;
+        case 'autosplit': autosplit.open(b); break;
         case 'models': models.open(b); break;
         case 'ai-accept': void acceptCandidate(); break;
         case 'ai-cancel': dropCandidate(); break;
@@ -1505,6 +1527,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       stage.setOverlay('parts-ai', null);
       worker?.terminate();
       models.dispose();
+      autosplit.dispose();
       exportDlg.remove();
       confirmDlg.remove();
       closeMenu();
