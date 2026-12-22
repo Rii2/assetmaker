@@ -2,7 +2,7 @@
 import type { RGBAImage } from '../core/types.ts';
 import { addVariant, setActive } from './character.ts';
 import { RIG_MAX_SIDE, RIG_NAME_MAX } from './types.ts';
-import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigView } from './types.ts';
+import type { BuildOptions, Rect, RigCharacter, RigErrorCode, RigFamily, RigView } from './types.ts';
 
 export type FileKind = 'psd' | 'amchar' | 'png' | 'other';
 
@@ -102,8 +102,10 @@ export function psdOptions(p: BuildOptions): BuildOptions { return { ...p, fillH
 
 // ---- 取り込んだ後の行き先 ---------------------------------------------------------------------
 
-/** その向きの「待機」のアニメーション id。 */
-export function idleIdFor(view: RigView): string { return view === 'side' ? 'side-idle' : 'idle'; }
+/** その骨格の型と向きの「待機」のアニメーション id。 */
+export function idleIdFor(view: RigView, family: RigFamily = 'humanoid'): string {
+  return family === 'quadruped' ? 'quad-idle' : view === 'side' ? 'side-idle' : 'idle';
+}
 /** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。 */
 export function stepAfterLoad(c: RigCharacter): 2 | 3 { return c.loose.length > 0 ? 2 : 3; }
 

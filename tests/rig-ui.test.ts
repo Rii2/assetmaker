@@ -14,7 +14,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { decodePng, encodePng, browserPng, streamDeflate, streamInflate, unfilter } from '../src/rig/png-browser.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
+import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigStoreEvent, RigTemplate } from '../src/rig/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 
@@ -500,7 +500,7 @@ console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 
   const W = 4096, H = 2560;
   const T = { ...T0, width: W, height: H, joints: Object.fromEntries(Object.entries(T0.joints).map(([k, v]) => [k, { x: (v.x / T0.width) * W, y: (v.y / T0.height) * H }])) } as RigTemplate;
   let big = emptyCharacter(T, '大', W, H);
-  const slotIds: string[] = HUMANOID_SLOTS.map((s) => s.id);
+  const slotIds: string[] = HUMANOID_SLOTS.filter((s) => !ANIMAL_SLOT_IDS.has(s.id)).map((s) => s.id);
   for (let k = 0; k < 4; k++) { const r = addCustomSlot(big, `自由${k}`, 'head'); big = r.character; slotIds.push(r.slotId); }
   let n = 0;
   for (const sid of slotIds) {

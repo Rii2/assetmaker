@@ -22,7 +22,8 @@
 .ra-card-slot { display: flex; align-items: center; justify-content: center; height: 44px; width: 100%; }
 .ra-card-img { display: inline-flex; height: 44px; }
 .ra-card-img img { height: 44px; width: auto; max-width: 100%; object-fit: contain; }
-.ra-card-name { white-space: nowrap; font-size: 11px; }
+.ra-card-name { white-space: nowrap; font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ra-card-h { grid-column: 1 / -1; margin-top: 2px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 
 /* 自分の素体（1 行 32px・3 行まで） */
 .ra-users { max-height: 98px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-bottom: 8px; }

@@ -3,7 +3,7 @@
 import { labelFor } from './family.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import type { KeyRef } from './pose-types.ts';
-import type { RigAnimation, RigView } from './types.ts';
+import type { RigAnimation, RigFamily, RigView } from './types.ts';
 
 // ---- 大きさ（px）------------------------------------------------------------------------------
 export const TOP_H = 32;
@@ -100,17 +100,19 @@ export interface GroupDef { id: string; bones: readonly string[] }
 /** 体の 7 区分。目・眉・口は頭に入れる（どの区分にも入らない骨を作らない）。 */
 export const GROUPS: readonly GroupDef[] = [
   { id: 'body', bones: ['root', 'hip', 'chest'] },
-  { id: 'head', bones: ['neck', 'head', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth'] },
+  { id: 'head', bones: ['neck', 'head', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'jaw', 'earL', 'earR'] },
   { id: 'armL', bones: ['armUpperL', 'armLowerL', 'handL'] },
   { id: 'armR', bones: ['armUpperR', 'armLowerR', 'handR'] },
   { id: 'legL', bones: ['legUpperL', 'legLowerL', 'footL'] },
   { id: 'legR', bones: ['legUpperR', 'legLowerR', 'footR'] },
-  { id: 'sway', bones: ['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape'] },
+  { id: 'sway', bones: ['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'tailMid', 'tailTip', 'cape'] },
 ];
 
 const GROUP_FRONT: Record<string, string> = { body: '体', head: '頭', armL: '左腕', armR: '右腕', legL: '左脚', legR: '右脚', sway: '揺れ物' };
 const GROUP_SIDE: Record<string, string> = { body: '体', head: '頭', armL: '奥の腕', armR: '手前の腕', legL: '奥の脚', legR: '手前の脚', sway: '揺れ物' };
-export const groupLabel = (view: RigView, id: string): string => (view === 'side' ? GROUP_SIDE : GROUP_FRONT)[id] ?? id;
+const GROUP_QUAD: Record<string, string> = { ...GROUP_SIDE, armL: '奥の前脚', armR: '手前の前脚', legL: '奥の後ろ脚', legR: '手前の後ろ脚', sway: '揺れ物・しっぽ' };
+export const groupLabel = (view: RigView, id: string, family: RigFamily = 'humanoid'): string =>
+  (family === 'quadruped' ? GROUP_QUAD : view === 'side' ? GROUP_SIDE : GROUP_FRONT)[id] ?? id;
 
 export const ALL_BONES: readonly string[] = GROUPS.flatMap((g) => g.bones);
 
@@ -133,6 +135,7 @@ export type BoneNameFn = (bone: string) => string;
 
 export interface RowOpts {
   view: RigView;
+  family?: RigFamily;
   /** 全部の行を開いているか（区分の行が出る）。 */
   openAll: boolean;
   /** 開いている区分の id。 */
@@ -150,7 +153,7 @@ export function buildRows(o: RowOpts): Row[] {
   if (o.compact || !o.openAll) return rows;
   for (const g of GROUPS) {
     const open = o.openGroups.has(g.id);
-    rows.push({ id: `g:${g.id}`, kind: 'group', label: groupLabel(o.view, g.id), bones: g.bones, expandable: true, expanded: open, depth: 1 });
+    rows.push({ id: `g:${g.id}`, kind: 'group', label: groupLabel(o.view, g.id, o.family), bones: g.bones, expandable: true, expanded: open, depth: 1 });
     if (!open) continue;
     for (const b of g.bones) rows.push({ id: `b:${b}`, kind: 'bone', label: o.boneName(b), bones: [b], expandable: false, expanded: false, depth: 2 });
   }

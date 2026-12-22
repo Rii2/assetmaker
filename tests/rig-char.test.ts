@@ -9,7 +9,7 @@ import {
   removeAttachment, removeCustomSlot, removeSkin, renameCharacter, renameSkin, renameVariant, setActive, setJoint, setJoints,
   setPoseMatch, shiftZ, unassign, updateSkin,
 } from '../src/rig/character.ts';
-import { slotsBackToFront } from '../src/rig/family.ts';
+import { drawSlots, slotsBackToFront } from '../src/rig/family.ts';
 import { MAX_LOOSE, packCharacter, parseTemplate, serializeTemplate, templateFromCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
@@ -647,11 +647,12 @@ function richChar(): RigCharacter {
   const withGuide = readBack(buildRigPsd(C0, T, { guide: img(W, H, [0, 0, 255, 255]) }));
   const gl = withGuide.children![0];
   check('PSD: guide は一番下・「ガイド」・不透明度 40%', gl.name === 'ガイド' && Math.abs((gl.opacity ?? 1) - 0.4) < 0.01 && withGuide.children!.length === one.children!.length + 1, `${gl.name} ${gl.opacity}`);
+  const NDRAW = drawSlots(T).length;
   const emptyPsd = readBack(buildRigPsd(C0, T, { empty: true, guide: img(W, H, [0, 0, 255, 255]) }));
   const eg = emptyPsd.children!.filter((x) => x.name !== 'ガイド');
-  check('PSD: empty は全スロットのグループに空の「基本」を入れる（絵は入れない）', eg.length === NSLOTS && eg.every((x) => x.children!.length === 1 && x.children![0].name === '基本' && !x.children![0].imageData) && emptyPsd.children![0].name === 'ガイド', String(eg.length));
+  check('PSD: empty はその体つきで描く全スロットのグループに空の「基本」を入れる（絵は入れない）', eg.length === NDRAW && eg.every((x) => x.children!.length === 1 && x.children![0].name === '基本' && !x.children![0].imageData) && emptyPsd.children![0].name === 'ガイド', String(eg.length));
   const emptyCustom = readBack(buildRigPsd(richChar(), T, { empty: true }));
-  check('PSD: empty に自由なパーツも入る', emptyCustom.children!.some((x) => x.name === '剣') && emptyCustom.children!.length === NSLOTS + 1, emptyCustom.children!.length + ' ' + NSLOTS);
+  check('PSD: empty に自由なパーツも入る', emptyCustom.children!.some((x) => x.name === '剣') && emptyCustom.children!.length === NDRAW + 1, emptyCustom.children!.length + ' ' + NDRAW);
   const noPic = readBack(buildRigPsd(emptyCharacter(T, 'x', W, H), T));
   check('PSD: 絵が 1 枚も無くても書ける', (noPic.children ?? []).every((x) => !x.children) && noPic.width === W);
   const comp = psd.imageData!;

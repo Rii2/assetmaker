@@ -1,9 +1,10 @@
 // 関節の可動域（度・基準の姿勢からの pose の rot・[下限, 上限]）。型の正本は pose-types.ts。
-// 値は「人体として自然な範囲」を土台に、組み込みの動き 22 種の rot のキーが全部入る（キーの最大・最小 ± 5 度）まで広げてある。
+// 値は「人体として自然な範囲」を土台に、最初からある 22 種の動きの rot のキーが全部入る（キーの最大・最小 ± 5 度）まで広げてある。
+// 後から足した動き（あごへ手を当てる・けりなど）には、ここから出る角度もある。引いて直すときは widenLimits で今の姿勢まで広げてから渡す。
 // 正面は左右の鏡（L の [a, b] ↔ R の [-b, -a]）にそろえる（mirrorPose の後も範囲に入る）。
 // 揺れ物（髪・スカート・しっぽ・マント）・目・眉・口・root には付けない（自由）。
 import type { JointLimits, LimitsForFn } from './pose-types.ts';
-import type { RigView } from './types.ts';
+import type { FramePose, RigView } from './types.ts';
 
 const FRONT: JointLimits = {
   hip: [-93, 93],
@@ -32,6 +33,42 @@ const SIDE: JointLimits = {
   footL: [-60, 45], footR: [-60, 45],
 };
 
-export const DEFAULT_LIMITS: Record<RigView, JointLimits> = { front: FRONT, side: SIDE };
+// 斜め（右を向く）: 腕と体は正面と同じ。脚は横向きと同じで、ひざは後ろへ曲がる（両側へ許すと、足を引いたときにひざの向きが飛ぶ）。
+const QUARTER: JointLimits = {
+  ...FRONT,
+  legUpperL: [-100, 60], legUpperR: [-100, 60],
+  legLowerL: [-10, 105], legLowerR: [-10, 105],
+  footL: [-60, 45], footR: [-60, 45],
+};
 
-export const limitsFor: LimitsForFn = (t) => t.limits ?? DEFAULT_LIMITS[t.view];
+// 四足・横向き（右向き）: 負の回転 = 足先が前へ・正 = 後ろへ。前脚のひじは後ろ（正）へは少しだけ、前足首は前足先を後ろへ畳む（正）。
+const QUAD: JointLimits = {
+  hip: [-100, 100],
+  chest: [-70, 60],
+  neck: [-90, 90],
+  head: [-90, 90],
+  armUpperL: [-110, 80], armUpperR: [-110, 80],
+  armLowerL: [-130, 60], armLowerR: [-130, 60],
+  handL: [-75, 140], handR: [-75, 140],
+  legUpperL: [-110, 90], legUpperR: [-110, 90],
+  legLowerL: [-60, 110], legLowerR: [-60, 110],
+  footL: [-125, 91], footR: [-125, 91],
+};
+
+export const DEFAULT_LIMITS: Record<RigView, JointLimits> = { front: FRONT, side: SIDE, quarter: QUARTER };
+export const QUAD_LIMITS: JointLimits = QUAD;
+
+export const limitsFor: LimitsForFn = (t) => t.limits ?? (t.family === 'quadruped' ? QUAD : DEFAULT_LIMITS[t.view]);
+
+/** 可動域を、今の姿勢の角度が入るところまで広げる。可動域の外の姿勢（組み込みの大きい動きなど）を引いたときに、端へ飛ばないようにする。 */
+export function widenLimits(lim: JointLimits, pose: FramePose | null): JointLimits {
+  if (!pose) return lim;
+  let out: Record<string, readonly [number, number]> | null = null;
+  for (const [b, [lo, hi]] of Object.entries(lim)) {
+    const r = pose.bones[b]?.rot;
+    if (r === undefined || !Number.isFinite(r) || (r >= lo && r <= hi)) continue;
+    out ??= { ...lim };
+    out[b] = [Math.min(lo, r), Math.max(hi, r)];
+  }
+  return out ?? lim;
+}

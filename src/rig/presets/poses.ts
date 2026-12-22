@@ -3,6 +3,9 @@
 import type { PoseLibraryItem } from '../pose-types.ts';
 import { REST_BONE } from '../types.ts';
 import type { BonePose, FramePose } from '../types.ts';
+import { LIE, SIT, quad } from './quad.ts';
+import { AIM, READY, SEAT, man } from './side-more.ts';
+import type { PoseSpec } from './dsl.ts';
 
 /** bone → rot の対応から姿勢を作る（書かない骨は基準のまま）。 */
 function pose(rots: Readonly<Record<string, number>>, extra: Readonly<Record<string, Partial<BonePose>>> = {}): FramePose {
@@ -12,7 +15,7 @@ function pose(rots: Readonly<Record<string, number>>, extra: Readonly<Record<str
   return { bones, slots: {} };
 }
 
-export const POSE_LIBRARY: readonly PoseLibraryItem[] = [
+const BASIC: readonly PoseLibraryItem[] = [
   { id: 'pose-stand', name: '立つ', views: ['front', 'side'], pose: pose({}) },
   {
     // ガードの組み込みの動きを少し弱めた形（腕を顔の前へ・足を少し開く）
@@ -45,3 +48,33 @@ export const POSE_LIBRARY: readonly PoseLibraryItem[] = [
     ),
   },
 ];
+
+/** 動きの 1 コマの書き方から姿勢にする。キーに打てるのは rot と root の tx・ty だけなので、腰の移動は root へ移す（脚は腰に付いているので同じ形になる）。 */
+function fromSpec(s: PoseSpec): FramePose {
+  const rots: Record<string, number> = {};
+  let move: Partial<BonePose> = {};
+  for (const [id, v] of Object.entries(s)) {
+    const rot = typeof v === 'number' ? v : v.rot ?? 0;
+    if (rot !== 0) rots[id] = Math.round(rot * 10) / 10;
+    if (id === 'hip' && typeof v !== 'number') move = { tx: v.tx ?? 0, ty: v.ty ?? 0 };
+  }
+  return pose(rots, move.tx || move.ty ? { root: move } : {});
+}
+/** 正面の姿勢のうち、斜めでもそのまま使える物。 */
+const QUARTER: readonly PoseLibraryItem[] = BASIC.filter((p) => p.views.includes('front')).map((p) => ({ ...p, id: `${p.id}-quarter`, views: ['quarter'] }));
+const SIDE_ITEMS: readonly PoseLibraryItem[] = [
+  { id: 'pose-ready-side', name: '構える', views: ['side'], pose: fromSpec(man(READY)) },
+  { id: 'pose-point-side', name: '指さす', views: ['side'], pose: fromSpec(man({ hand: [1.11, -0.04], chest: 5, head: -4, x: 0.05, y: 0.01 })) },
+  { id: 'pose-aim-side', name: 'ねらう', views: ['side'], pose: fromSpec(man(AIM)) },
+  { id: 'pose-seat-side', name: 'いすに座る', views: ['side'], pose: fromSpec(man(SEAT)) },
+];
+const QUAD: readonly PoseLibraryItem[] = ([
+  ['stand', '立つ', {}], ['sit', 'お座り', SIT], ['lie', '伏せ', LIE],
+  ['threat', '威嚇', { x: -0.06, y: 0.13, rot: 5, chest: 2, neck: 20, head: -18, tail: [30, 16, 10], ear: -40, front: { x: 0.1 }, frontFar: { x: 0.14 }, hind: { x: -0.05 }, hindFar: { x: -0.1 } }],
+  ['howl', '遠ぼえ', { ...SIT, neck: -16, head: -34, jaw: 15, ear: -36, tail: [14, 0, 4] }],
+  ['paw', '前足を上げる', { rot: -4, neck: -4, front: { x: 0.14, up: 0.3, pitch: 30 } }],
+  ['bow', '前を低くする', { x: -0.08, rot: 19, chest: 3, neck: -26, head: 2, tail: [40, 10, 10], front: { x: 0.3, up: -0.12, pitch: -50 }, frontFar: { x: 0.36, up: -0.11, pitch: -50 } }],
+] as const).map(([id, name, s]) => ({ id: `pose-quad-${id}`, name, views: ['side'], family: 'quadruped', pose: Object.keys(s).length ? fromSpec(quad(s)) : pose({}) }));
+
+/** 最初の 6 つは前からの並び。 */
+export const POSE_LIBRARY: readonly PoseLibraryItem[] = [...BASIC, ...QUARTER, ...SIDE_ITEMS, ...QUAD];

@@ -5,7 +5,7 @@ import './rig-setup.css';
 import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
 import { duplicateMotion, motionFromJson, motionToJson, newMotion, simplifyMotion } from './motion-edit.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
-import type { AutoMotion, RigAnimation, RigCharacter, RigView } from './types.ts';
+import type { AutoMotion, RigAnimation, RigCharacter, RigFamily, RigView } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
 import { closeMenu, showMenu } from './ui-a-kit.ts';
@@ -15,7 +15,7 @@ import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
-  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn,
+  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, presetGroups, shouldRebuildOwn,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 import { openImageReason } from './ui-motion-model.ts';
@@ -76,6 +76,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   let animSig = '';
   const presetList = (): RigAnimation[] => ctx.animations().filter((a) => a.builtin);
   const currentView = (): RigView => store.character?.view ?? store.template.view;
+  const currentFamily = (): RigFamily => store.character?.family ?? store.template.family;
   /** いま選んでいる動き（プリセットか自分の動き）。 */
   const findAnim = (id: string | null): RigAnimation | null => {
     if (!id) return null;
@@ -98,7 +99,11 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const cur = store.view.animId;
     if (sig !== animSig) {
       animSig = sig;
-      animsBox.replaceChildren(animBtn(null, 'なし'), ...anims.map((a) => animBtn(a.id, a.name)));
+      // 数が多いので、分け方の見出しをはさむ（1 つの分け方しか無ければ見出しは出さない）
+      const groups = presetGroups(anims);
+      animsBox.replaceChildren(animBtn(null, 'なし'), ...groups.flatMap((g) => [
+        ...(groups.length > 1 ? [h('div', 'rm-anim-h', g.title)] : []), ...g.items.map((a) => animBtn(a.id, a.name)),
+      ]));
     }
     for (const b of animsBox.querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-checked', String((b.dataset.anim || null) === cur));
@@ -129,8 +134,8 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const say = (text: string): void => { ownNote.textContent = text; ownNote.hidden = !text; };
   let ownSig: string | null = null;
   const renderOwn = (): void => {
-    ownSig = ownListSig(store.motions, currentView());
-    const list = ownMotionsFor(store.motions, currentView());
+    ownSig = ownListSig(store.motions, currentView(), currentFamily());
+    const list = ownMotionsFor(store.motions, currentView(), currentFamily());
     ownCount.textContent = ownCountText(list.length);
     if (openAnchor) closeMenu();
     ownGrid.replaceChildren();
@@ -252,7 +257,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     const chk = checkNewMotion({ name: nameIn.value, duration: formSeconds, loop: loopSw.input.checked });
     if (!chk.ok) { formNote.textContent = chk.reason; formNote.hidden = false; nameIn.focus(); return; }
     if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    const m = newMotion(currentView(), { name: chk.name, duration: chk.duration, loop: chk.loop });
+    const m = newMotion(currentView(), { name: chk.name, duration: chk.duration, loop: chk.loop, family: currentFamily() });
     if (!store.addMotion(m, '新しい動き')) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
     closeForm(false);
     store.setView({ animId: m.id, studio: true });
@@ -527,7 +532,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   motionHead.el.append(dupBtn);
   const ownHead = fieldEl('自分の動き', null, '自分で作った動きです。スタジオで直せます。プリセットは複製して直します');
   ownHead.head.append(ownCount);
-  const voice = mountVoice(ctx, currentView);
+  const voice = mountVoice(ctx, currentView, currentFamily);
   const ownField = h('div', 'field rm-own-field');
   ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote, voice.el);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
@@ -549,7 +554,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     empty.hidden = !!c;
     if (!c) { ctx.setStatus(''); return; }
     if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); voice.render(); }
-    if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView()))) {
+    if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView(), currentFamily()))) {
       // 中のキーが変わっただけ: 一覧は作り直さない（開いている … のメニューを閉じない）
       for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
     } else if (what !== 'view') renderOwn();

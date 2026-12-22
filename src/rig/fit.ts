@@ -1,15 +1,20 @@
 // 関節合わせ: まず全体の大きさをテンプレートに合わせ（fitGlobal）、次にパーツごとに親のパーツとの接点から直す（fitJoints）。
 // 契約: docs/assetmaker/p9-contract.md §3「fitJoints」。
-import { allSlots, boneDef, boneOrder } from './family.ts';
+import { allSlots, boneDef, boneOrder, completeJoints, isAnimal } from './family.ts';
 import { alphaBox } from './source.ts';
 import type { Attachment, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 // ---- 全体 -------------------------------------------------------------------------------------
 
+/** 動物の素体の大きさ合わせで数えない骨。しっぽの長さと向きは絵ごとに大きく違うため（buildCharacter も、しっぽの絵を外接から外す）。 */
+export const TAIL_BONES: ReadonlySet<string> = new Set(['tail', 'tailMid', 'tailTip']);
+
 /** テンプレートの人の外接 = 関節の外接を、頭の上・足の下・横へ少し広げた物。 */
 export function templateBox(t: RigTemplate): Rect {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const p of Object.values(t.joints)) {
+  const animal = isAnimal(t);
+  for (const [b, p] of Object.entries(t.joints)) {
+    if (animal && TAIL_BONES.has(b)) continue;
     if (p.x < x0) x0 = p.x;
     if (p.x > x1) x1 = p.x;
     if (p.y < y0) y0 = p.y;
@@ -28,7 +33,7 @@ export function fitGlobal(t: RigTemplate, bounds: Rect): Record<string, Vec2> {
   const ecx = e.x + e.w / 2, eb = e.y + e.h;
   const bcx = bounds.x + bounds.w / 2, bb = bounds.y + bounds.h;
   const out: Record<string, Vec2> = {};
-  for (const [b, p] of Object.entries(t.joints)) out[b] = { x: bcx + (p.x - ecx) * s, y: bb + (p.y - eb) * s };
+  for (const [b, p] of Object.entries(completeJoints(t.joints))) out[b] = { x: bcx + (p.x - ecx) * s, y: bb + (p.y - eb) * s };
   return out;
 }
 
@@ -225,6 +230,7 @@ export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2>
   const all = [...art.values()].flat();
   const center = (list: Attachment[]): Vec2 | null => { const b = artBox(list); return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : null; };
   const set = (id: string, p: Vec2): void => { out[id] = p; fitted.add(id); };
+  const quad = t.family === 'quadruped';
   const upperLimb = new Map(LIMBS.map(([u, l, e]) => [u, [l, e] as const]));
 
   // 1. 絵のある骨（胸・髪・手足の付け根は後で決める）
@@ -232,8 +238,15 @@ export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2>
     const id = b.id;
     const mine = art.get(id) ?? [];
     if (mine.length === 0 || id === 'root' || id === 'chest' || HAIR_BONES.has(id) || upperLimb.has(id)) continue;
+    // 四足の胴は横に長く、腰の絵の真ん中や首と胴の重なりは関節から離れる。脚の付け根と頭から決める（5 へ）
+    if (quad && ((id === 'hip' && (has('legUpperL') || has('legUpperR'))) || (id === 'neck' && has('head')))) continue;
     const box = artBox(mine);
     if (!box) continue;
+    if (id === 'jaw') {
+      // ちょうつがい: 正面・斜めは絵の上の端の中央、横向き（右向き）は後ろの端
+      set(id, t.view === 'side' ? { x: box.x + box.w * 0.08, y: box.y + box.h * 0.35 } : { x: box.x + box.w / 2, y: box.y + box.h * 0.12 });
+      continue;
+    }
     if (CENTER_BONES.has(id)) { set(id, { x: box.x + box.w / 2, y: box.y + box.h / 2 }); continue; }
     const par = parentArt(id);
     if (id === 'hip' && !par) { set(id, { x: box.x + box.w / 2, y: box.y + box.h / 2 }); continue; }
@@ -256,8 +269,8 @@ export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2>
     if (p) set(up, p);
   }
 
-  // 3. 足もと = 両足の絵の下端の中央（無ければ全体の下端の中央）
-  const feet = [...(art.get('footL') ?? []), ...(art.get('footR') ?? [])];
+  // 3. 足もと = 両足（四足は 4 本の足先）の絵の下端の中央（無ければ全体の下端の中央）
+  const feet = [...(art.get('footL') ?? []), ...(art.get('footR') ?? []), ...(quad ? [...(art.get('handL') ?? []), ...(art.get('handR') ?? [])] : [])];
   const fb = artBox(feet.length ? feet : all);
   if (fb) set('root', { x: fb.x + fb.w / 2, y: fb.y + fb.h });
 
@@ -302,8 +315,14 @@ export function fitJoints(c: RigCharacter, t: RigTemplate): Record<string, Vec2>
     const th = t.joints.hip, tc = t.joints.chest, tn = t.joints.neck;
     const dx = tn.x - th.x, dy = tn.y - th.y;
     const len2 = dx * dx + dy * dy;
+    if (quad && len2 > 0) {
+      // 四足の胸は腰 → 首の線より下にある。線の向きと長さに合わせて、テンプレートの三角形を写す
+      const ex = out.neck.x - out.hip.x, ey = out.neck.y - out.hip.y;
+      const a = ((tc.x - th.x) * dx + (tc.y - th.y) * dy) / len2, b = ((tc.y - th.y) * dx - (tc.x - th.x) * dy) / len2;
+      set('chest', { x: out.hip.x + ex * a - ey * b, y: out.hip.y + ey * a + ex * b });
+    }
     const f = len2 > 0 ? Math.min(1, Math.max(0, Math.hypot(tc.x - th.x, tc.y - th.y) / Math.sqrt(len2))) : 0.5;
-    set('chest', { x: out.hip.x + (out.neck.x - out.hip.x) * f, y: out.hip.y + (out.neck.y - out.hip.y) * f });
+    if (!quad) set('chest', { x: out.hip.x + (out.neck.x - out.hip.x) * f, y: out.hip.y + (out.neck.y - out.hip.y) * f });
   }
 
   // 7. 残り（絵の無い骨・髪の骨）は親のずれを足す
