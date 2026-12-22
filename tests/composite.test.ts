@@ -1,6 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/composite.test.ts
 import { existsSync, readFileSync } from 'node:fs';
-import { readPsd, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
+import { readPsd, type Layer, type Psd } from 'ag-psd';
 import { compositePsd, layerKey, listLayers, withFlatLayer } from '../src/export/psd-composite.ts';
 import { createDocument } from '../src/psd-doc-worker.ts';
 import { renderSharp } from '../src/export/render-node.ts';
@@ -86,7 +86,12 @@ check('fillOpacity 0.5', near(px(doc([solid(N, N, B), solid(N, N, S, 0, 0, { fil
 
 // ---- レイヤーの無い PSD（背景だけ・統合した物）----
 {
-  const flat = writePsdUint8Array({ width: N, height: N, imageData: solid(N, N, [200, 40, 30]).imageData }, { noBackground: true });
+  // ag-psd で書くと空のレイヤーが 1 枚付くので、本物の「背景だけ」の PSD（レイヤーの節の長さ 0・無圧縮）を手で組む
+  const flat = new Uint8Array(26 + 4 * 3 + 2 + N * N * 3);
+  const fv = new DataView(flat.buffer);
+  flat.set([0x38, 0x42, 0x50, 0x53, 0, 1]); // 8BPS・版 1
+  fv.setUint16(12, 3); fv.setUint32(14, N); fv.setUint32(18, N); fv.setUint16(22, 8); fv.setUint16(24, 3); // 3 チャンネル・高さ・幅・8bit・RGB
+  [200, 40, 30].forEach((v, c) => flat.fill(v, 40 + c * N * N, 40 + (c + 1) * N * N));
   const back = readPsd(flat, { useImageData: true, skipThumbnail: true });
   check('flat: ag-psd は children なし・合成画像ありで返す（この前提で背景を作る）', !back.children?.length && !!back.imageData && back.imageData.width === N);
   check('flat: 1 枚の背景として合成に出る', near(px(withFlatLayer(back)), [200, 40, 30, 255]), `${px(withFlatLayer(back))}`);

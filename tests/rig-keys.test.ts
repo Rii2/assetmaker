@@ -379,7 +379,7 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
       if (!valid(n)) { off.push(src.id + ' 無効'); continue; }
       const p = sampleAnimation(n, t);
       for (const [b, v] of Object.entries(p.bones)) {
-        const w = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1, ...stand.bones[b] };
+        const w = { ...{ rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 }, ...stand.bones[b] };
         if ((['rot', 'tx', 'ty', 'sx', 'sy'] as const).some((k) => Math.abs(v[k] - w[k]) > 1e-6)) off.push(`${src.id}@${r}:${b}`);
       }
     }
