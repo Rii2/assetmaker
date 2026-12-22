@@ -23,6 +23,7 @@ const EXTRA = {
   layers: ['--ai-off', '--ai-url', 'http://127.0.0.1:5184'],
   parts: ['--mock-ai'],
   restore: ['--ai-off', '--ai-url', 'http://127.0.0.1:5184', '--image', join(FIX, 'restore', 'full-w.png'), '--psd', join(FIX, 'layers', 'lea-layers.psd')],
+  view: ['--ai-off'],
 };
 
 const all = readdirSync(join(ROOT, 'scripts')).map((f) => /^e2e-(.+)\.mjs$/.exec(f)?.[1]).filter((n) => n && n !== 'all').sort();
