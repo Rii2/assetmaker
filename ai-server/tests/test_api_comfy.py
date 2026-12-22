@@ -67,3 +67,9 @@ def test_run_refused_when_oracle_gpu_busy(tmp_path):
         r = c.post("/api/comfy/run", files=files, data={"params": json.dumps({"workflow": "toon"})}, headers=ORIGIN)
         assert r.status_code == 409 and r.json()["error"]["code"] == "gpu_busy"
         assert "Oracle が GPU を使っている" in r.json()["error"]["message"]
+
+
+def test_face_status_over_http(tmp_path):
+    with make(tmp_path) as c:
+        r = c.get("/api/comfy/face", headers=ORIGIN).json()
+        assert r["state"] == "ready" and r["checkpoints"] == ["anime.safetensors"]

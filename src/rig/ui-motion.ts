@@ -11,6 +11,7 @@ import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } fro
 import { closeMenu, showMenu } from './ui-a-kit.ts';
 import { mountDeform } from './ui-deform.ts';
 import { mountFace } from './face/ui-face.ts';
+import { mountVariantAi } from './face/ui-variant.ts';
 import { mountRecolor } from './ui-recolor.ts';
 import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
@@ -538,6 +539,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote, voice.el);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
   const face = mountFace(ctx);
+  const variantAi = mountVariantAi(ctx);
   const deform = mountDeform(ctx);
   const skinField = h('div', 'field');
   const recolor = mountRecolor(ctx);
@@ -546,7 +548,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   varField.append(varHead.head, varList);
   const psdRow = h('div', 'rm-psd');
   psdRow.append(psdBtn, help(PSD_HELP, 'バリエーションを足す'));
-  body.append(motionHead.el, ownField, face.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
+  body.append(motionHead.el, ownField, face.el, variantAi.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
   wrap.append(empty, body);
 
   const animName = (): string | null => findAnim(store.view.animId)?.name ?? null;
@@ -564,6 +566,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     renderAnims();
     renderAuto();
     face.render();
+    variantAi.render();
     deform.render();
     ctx.setStatus(stepStatus(store.view.studio, animName(), c.skins.length));
   };
@@ -581,6 +584,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       details?.removeEventListener('toggle', onToggle);
       if (openAnchor) closeMenu();
       face.dispose();
+      variantAi.dispose();
       deform.dispose();
       recolor.dispose();
       voice.dispose();

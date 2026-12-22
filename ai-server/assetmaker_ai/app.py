@@ -406,6 +406,11 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
         ok, reason = comfy_mod.comfy_url_status(cfg)
         return {"available": ok, "reason": reason, "workflows": comfy_mod.list_workflows(cfg) if ok else []}
 
+    @app.get("/api/comfy/face")
+    def comfy_face():
+        # 目と口の差分（face-contract.md §9）: ComfyUI が動いているか・使えるモデル
+        return comfy_mod.face_status(cfg, manager.comfy)
+
     @app.post("/api/comfy/run", status_code=202)
     def comfy_run(image: UploadFile = File(...), image2: UploadFile | None = File(None), params: str = Form("{}")):
         # 結果 = 出てきた絵を全部格子に並べた RGBA の PNG。X-Assetmaker-Info の frames・w・h・cols で切る

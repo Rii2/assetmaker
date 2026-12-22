@@ -20,3 +20,24 @@
 .rf-knobs { display: flex; flex-direction: column; gap: 10px; }
 .rf-bar { flex-wrap: wrap; }
 @media (pointer: coarse) { .rf-chip { height: 40px; } }
+
+/* 目と口の差分を AI で作る（ui-variant.ts） */
+.rv-root [hidden] { display: none !important; }
+.rv-work { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.rv-work .field { margin: 0; }
+.rv-guide { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; }
+.rv-title { margin: 0; font-size: 13px; font-weight: 650; }
+.rv-guide ol { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.7; }
+.rv-guide .ra-saverow { flex-wrap: wrap; }
+.rv-guide a.btn { text-decoration: none; }
+.rv-paint { width: 100%; max-width: 288px; aspect-ratio: 1; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); touch-action: none; cursor: crosshair; }
+.rv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rv-tools .seg { flex: 1 1 120px; }
+.rv-tools .btn { flex: none; }
+.rv-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0; }
+.rv-row .ra-input { flex: none; width: 100%; height: 32px; }
+.rv-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.rv-pair figure { margin: 0; }
+.rv-pair canvas { width: 100%; aspect-ratio: 1; border: 1px solid var(--border); border-radius: var(--radius-sm); display: block; }
+.rv-pair figcaption { margin-top: 4px; font-size: 12px; text-align: center; color: var(--muted); }
+.rv-result .ra-saverow { flex-wrap: wrap; }

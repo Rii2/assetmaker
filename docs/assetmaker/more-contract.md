@@ -42,7 +42,8 @@ Rii2 の依頼（12-21「他も進められるもの全て進めて」）で、�
 - 流れ: `/upload/image` → `/prompt` → `/history/{id}` を 1 秒ごとに待つ（`job_timeout` まで。問い合わせが続けて 3 回駄目ならあきらめ、流した物も止める）→ `/view` で `type: output` の画像を全部受け取る（120 枚まで）。中止は `/queue` の delete と `/interrupt`（古い ComfyUI は prompt_id を見ずに今の物を止める）。
 - GPU の空き（VRAM）は見ない。ComfyUI が自分で GPU を持つため。ただし **Oracle の lane（`/api/gpu` の busy）が使用中なら、投入の時に `409 gpu_busy`（「Oracle が GPU を使っているので ComfyUI に流しません」）で断る**（Oracle と ComfyUI が同じ GPU を取り合わないため）。Oracle に届かない・読めない時は今どおり流す。順番は ai-server のほかの job と同じ列。
 - ① 手描きのコマ: 絵 2 枚（`{{image}}` と `{{image2}}`）のワークフローを置くと「作り方」に「ComfyUI: 名前」が出る。キー 2 枚ずつ流してつなぐ（`includes_ends` が true なら重なるキーを 1 枚に、false ならキーを挟む）。出力の大きさがキーと違ってもよい（そのまま使う）。つないだコマが 120 枚を超える時は、1 組目のコマの数で分かるので、残りの組を流す前に止める。
-- 絵 1 枚のワークフロー（ControlNet の塗り・IC-Light）は API までで、画面の入口はまだ無い。
+- 目と口の差分（絵 1 枚と、塗った所の印）は ③ の「目と口の差分を AI で作る」から使う（face-contract.md §9）。`{{checkpoint}}`・`{{denoise}}` と `_assetmaker.mask` はそのために足した。
+- ほかの絵 1 枚のワークフロー（ControlNet の塗り・IC-Light）は API までで、画面の入口はまだ無い。
 
 ## 5. 作らなかった物と理由
 

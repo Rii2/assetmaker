@@ -45,8 +45,10 @@ def put(cfg, name, data):
 
 
 class FakeComfy:
-    def __init__(self, frames=3, history_after=2, fail=None):
+    def __init__(self, frames=3, history_after=2, fail=None, models=("anime.safetensors",), only_port=None, combo=False):
         self.frames, self.history_after, self.fail = frames, history_after, fail
+        self.models, self.only_port, self.combo = list(models), only_port, combo
+        self.ports: list[int | None] = []
         self.calls: list[tuple[str, str]] = []
         self.prompt: dict | None = None
         self.polls = 0
@@ -55,8 +57,13 @@ class FakeComfy:
     def __call__(self, method, url, body, headers):
         path = urllib.parse.urlsplit(url).path
         self.calls.append((method, path))
-        if self.fail == "down":
+        port = urllib.parse.urlsplit(url).port
+        self.ports.append(port)
+        if self.fail == "down" or (self.only_port and port != self.only_port):
             raise ConnectionRefusedError()
+        if path == "/object_info/CheckpointLoaderSimple":
+            spec = ["COMBO", {"options": self.models}] if self.combo else [self.models, {"tooltip": "x"}]
+            return 200, json.dumps({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": spec}}}}).encode()
         if path == "/upload/image":
             self.uploads.append(body)
             name = "assetmaker-x-image2.png" if b"image2.png" in body else "assetmaker-x-image.png"
@@ -266,3 +273,65 @@ def test_slow_poll_is_tolerated_then_cancelled(tmp_path):
         client(cfg, hung).run("toon", imgs, {}, lambda: False, lambda _f: None)
     assert e.value.code == "timeout_job" and "起動していません" not in e.value.message
     assert ("POST", "/queue") in hung.calls and ("POST", "/interrupt") in hung.calls   # 流した物を残さない
+
+
+# ---- 目と口の差分（face-contract.md §9）----
+
+def test_face_status(tmp_path):
+    cfg = make_cfg(tmp_path)
+    assert comfy.face_status(cfg, client(cfg, FakeComfy()))["state"] == "ready"
+    assert comfy.face_status(cfg, client(cfg, FakeComfy(combo=True)))["checkpoints"] == ["anime.safetensors"]
+    assert comfy.face_status(cfg, client(cfg, FakeComfy(models=())))["state"] == "no_model"
+    down = comfy.face_status(cfg, client(cfg, FakeComfy(fail="down")))
+    assert down["state"] == "not_running" and "起動していません" in down["reason"]
+    assert comfy.face_status(make_cfg(tmp_path, comfy_url="http://10.0.0.1:1"), client(cfg, FakeComfy()))["state"] == "bad_url"
+    # 自分の手順は、2 枚目が印（mask）の物だけ
+    put(cfg, "toon", TOON)
+    put(cfg, "mine", {**TOON, "_assetmaker": {"name": "自分の描き直し", "mask": True}})
+    assert [w["id"] for w in comfy.face_status(cfg, client(cfg, FakeComfy(models=())))["workflows"]] == ["mine"]
+
+
+def test_face_not_comfy_is_not_running(tmp_path):
+    cfg = make_cfg(tmp_path)
+    other = comfy.ComfyClient(cfg, lambda *_a: (200, b'{"hello": 1}'), sleep=lambda _s: None)
+    assert comfy.face_status(cfg, other)["state"] == "not_running"
+
+
+def test_desktop_port_is_tried_only_for_default_url(tmp_path):
+    cfg = make_cfg(tmp_path)
+    fake = FakeComfy(only_port=8000, frames=1)
+    c = client(cfg, fake)
+    assert comfy.face_status(cfg, c)["state"] == "ready" and fake.ports == [8188, 8000]
+    im = Image.new("RGB", (4, 3))
+    outs = c.run(comfy.FACE_ID, {"image": im, "image2": im}, {"checkpoint": "anime.safetensors"}, lambda: False, lambda _f: None)
+    assert len(outs) == 1
+    own = make_cfg(tmp_path, comfy_url="http://127.0.0.1:9999")
+    assert comfy.face_status(own, client(own, FakeComfy(only_port=8000)))["state"] == "not_running"
+
+
+def test_face_run_fills_mask_model_and_strength(tmp_path):
+    cfg = make_cfg(tmp_path)
+    fake = FakeComfy(frames=1)
+    im = Image.new("RGB", (4, 3))
+    params = comfy.parse_comfy_params(json.dumps({"workflow": comfy.FACE_ID, "prompt": "closed eyes", "seed": 5,
+                                                  "checkpoint": "anime.safetensors", "denoise": 0.75}))
+    client(cfg, fake).run(comfy.FACE_ID, {"image": im, "image2": im}, params, lambda: False, lambda _f: None)
+    g = fake.prompt["prompt"]
+    assert g["1"]["inputs"]["ckpt_name"] == "anime.safetensors" and g["9"]["inputs"]["denoise"] == 0.75
+    assert g["9"]["inputs"]["seed"] == 5 and g["2"]["inputs"]["text"] == "closed eyes"
+    assert g["4"]["inputs"]["image"] == "assetmaker-x-image.png" and g["5"]["inputs"]["image"] == "assetmaker-x-image2.png"
+    assert "{{" not in json.dumps(g) and comfy.FACE_GRAPH["1"]["inputs"]["ckpt_name"] == "{{checkpoint}}"
+    # 組み込みの手順は、中割りの一覧には出ない
+    assert comfy.list_workflows(cfg) == []
+
+
+def test_face_run_refuses_unknown_model_before_upload(tmp_path):
+    cfg = make_cfg(tmp_path)
+    fake = FakeComfy()
+    im = Image.new("RGB", (4, 3))
+    with pytest.raises(ApiError) as e:
+        client(cfg, fake).run(comfy.FACE_ID, {"image": im, "image2": im}, {"checkpoint": "nope"}, lambda: False, lambda _f: None)
+    assert e.value.code == "bad_params" and fake.uploads == []
+    for bad in ('{"workflow":"t","denoise":0}', '{"workflow":"t","denoise":true}', '{"workflow":"t","checkpoint":""}', '{"workflow":"t","checkpoint":"a\\nb"}'):
+        with pytest.raises(ApiError):
+            comfy.parse_comfy_params(bad)

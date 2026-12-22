@@ -49,3 +49,17 @@ Web ゲームと DragonBones は網を持たないので、`rigidFace`・`rigidF
 ## 8. 確かめ方
 
 `tests/rig-face.test.ts` と `scripts/e2e-rig-face.mjs`。
+
+## 9. 目と口の差分を絵の AI で作る（`variant.ts`・`ui-variant.ts`）
+
+ComfyUI（この PC）に、塗った所だけを描き直してもらい、返った絵から差分のパーツを切り出して、バリエーションに足す。
+
+- **塗った所の外は 1 画素も変えない。** 切り出すパーツは、塗った所の外では今のパーツの画素をそのまま写す（はみ出したまつ毛なども残る）。塗った所では、肌（パーツを抜いた顔）と違う画素だけを残し、同じ所は透明にする。絵を通しただけで起きる全体の色のずれは、塗っていない所で測って戻す。
+- 渡す絵: 髪・頭の飾り・自由なパーツを除いた、描いたままの顔。パーツを囲む正方形を 768 四方（名前から XL 系と分かるモデルは 1024）にする。いつもの顔（向き・まぶた）は掛けない。
+- 差分は 6 種（閉じた目・笑った目・驚いた目・開いた口・閉じた口・笑った口）。「閉じ（AI）」「開き（AI）」は名前の印（`variantTag`）で、まばたき・まぶた 0.85 以上・口パクがそのまま使う。同じ印の絵が前からあれば、後から足した方を先に置く。出している絵は変えない。両目は 1 手で入る。
+- AI サーバ: `GET /api/comfy/face` → `{state: ready|no_model|not_running|bad_url, reason, checkpoints, workflows}`。モデルの一覧は ComfyUI の `/object_info/CheckpointLoaderSimple`。`comfy_url` が既定（8188）で返事が無ければ、デスクトップ版の `127.0.0.1:8000` も試し、相手が ComfyUI だと確かめてから使う。
+- 作るのは今までの `POST /api/comfy/run`。手順の id `assetmaker-face` は組み込み（`comfy.py` の `FACE_GRAPH`。ComfyUI に初めから入っているノードだけ）で、`comfy-workflows/assetmaker-face.json` を置けばそちらを使う。`params` に `checkpoint` と `denoise`（0.05〜1）を足した。選んだモデルが無ければ、絵を渡す前に断る。
+- 自分の手順: `_assetmaker.mask: true` の付いた、絵 2 枚（顔と、白 = 描き直す所の印）の手順は「自分の手順: 名前」としてモデルの欄に出る。中割りの「作り方」には出さない。
+- 使えない時は、その理由と次にすることを画面に出す（`guideOf`）。アセメは ComfyUI もモデルも入れない。モデルの使える条件はモデルごとに違うので、仕事で使う前に確かめるよう書く。
+
+試験: `tests/rig-face-variant.test.ts`・`ai-server/tests/test_comfy.py`・`scripts/e2e-rig-variant.mjs`（偽の AI サーバ）。
