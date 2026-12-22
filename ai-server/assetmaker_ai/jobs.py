@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
+from . import autosplit as split_mod
 from . import comfy as comfy_mod
 from . import engines
 from . import inpaint as inpaint_mod
@@ -24,6 +25,7 @@ from .config import Config
 from .engines import EnginePlan
 from .errors import ApiError, bad_params, gpu_busy, not_found, queue_full, too_large
 from .gpu import Decision, GpuProbe, decide
+from .gpu_yield import GpuApps, GpuYield, start_guard
 from .inpaint import InpaintRunner
 from .matte import MatteRunner
 from .models import ModelSpec, ModelStore
@@ -102,12 +104,14 @@ INTERP_PLAN = EnginePlan(engine=interp_mod.RIFE_ENGINE, mode="interpolate", mode
                          model_label=interp_mod.RIFE_ENGINE, scale=1, denoise="none", tile_key="rife", native_scale=1)
 COMFY_PLAN = EnginePlan(engine=comfy_mod.COMFY_ENGINE, mode="comfy", model=comfy_mod.COMFY_ENGINE,
                         model_label=comfy_mod.COMFY_ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
+SPLIT_PLAN = EnginePlan(engine=split_mod.ENGINE, mode="autosplit", model=split_mod.ENGINE,
+                        model_label=split_mod.ENGINE, scale=1, denoise="none", tile_key="", native_scale=1)
 CPU_ONLY_PLANS = (MATTE_PLAN, SEGMENT_SESSION_PLAN, SEGMENT_AUTO_PLAN, INPAINT_PLAN)
 # GPU の空きを見ずに受ける物（CPU だけの物と、GPU を ComfyUI 側が自分で持つ物）
-NO_GPU_DECIDE = CPU_ONLY_PLANS + (COMFY_PLAN,)
+NO_GPU_DECIDE = CPU_ONLY_PLANS + (COMFY_PLAN, SPLIT_PLAN)     # 自動パーツ分けは自分で空きを作ってから見る
 # 走り終えたら消す一時ファイル（結果は result.png）
 TEMP_NAMES = ("input.png", "engine_out.png", "mask.png")
-TEMP_PREFIXES = ("frame-", "rife-", "comfy-")
+TEMP_PREFIXES = ("frame-", "rife-", "comfy-", "autosplit-")
 JOB_DIR_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -134,7 +138,9 @@ class Job:
     error: dict | None = None
     info: dict | None = None        # 結果の X-Assetmaker-Info（matte・segment/auto のとき）
     result_json: dict | None = None  # 結果が JSON の job（segment/session・install）
+    files: dict[str, Path] | None = None   # 結果が画像でない job（autosplit: layers・depth の PSD）
     text: str | None = None         # 進み具合の文（install: 「120 / 184 MB」）
+    gpu: dict | None = None         # GPU を空けている様子（autosplit。gpu_yield.GpuYield.status）
     params: dict | None = None      # 画像のほかに渡す物（segment/auto の session と max）
     created: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
@@ -157,19 +163,24 @@ class Job:
             "input": {"w": self.size_in[0], "h": self.size_in[1]},
             "output": {"w": self.size_out[0], "h": self.size_out[1]}, "error": self.error,
             **({"text": self.text} if self.text is not None else {}),
+            **({"gpu": self.gpu} if self.gpu is not None else {}),
         }
 
 
 class JobManager:
     def __init__(self, cfg: Config, probe: GpuProbe, matte_runner: MatteRunner | None = None,
                  segment_runner: SegmentRunner | None = None, store: ModelStore | None = None,
-                 inpaint_runner: InpaintRunner | None = None, comfy_client: comfy_mod.ComfyClient | None = None):
+                 inpaint_runner: InpaintRunner | None = None, comfy_client: comfy_mod.ComfyClient | None = None,
+                 gpu_apps: GpuApps | None = None):
         self.cfg, self.probe = cfg, probe
         self.comfy = comfy_client or comfy_mod.ComfyClient(cfg)
         self.matte = matte_runner or MatteRunner(cfg)
         self.store = store or (segment_runner.store if segment_runner else ModelStore(cfg))
         self.segment = segment_runner or SegmentRunner(cfg, self.store)
         self.inpaint = inpaint_runner or InpaintRunner(cfg, self.store)
+        self.gpu_yield = GpuYield(gpu_apps or GpuApps(cfg.ollama_url, cfg.voice_url), cfg.work_path / "gpu-yield.json")
+        self.gpu_yield.on_change = self._bump_running
+        self._guarded = False          # サーバが急に落ちたときに元へ戻す見張りが居るか
         self.cond = threading.Condition()
         self.jobs: dict[str, Job] = {}
         self.queue: deque[Job] = deque()
@@ -184,6 +195,7 @@ class JobManager:
         self.sweep_work_dir()
         for spec in self.store.registry.values():       # 落ちたときに残った古い .part
             self.store.sweep_parts(spec)
+        threading.Thread(target=self.gpu_yield.restore_leftovers, args=(engines.pid_alive,), name="gpu-restore", daemon=True).start()
         self._thread = threading.Thread(target=self._loop, name="assetmaker-worker", daemon=True)
         self._thread.start()
 
@@ -204,7 +216,8 @@ class JobManager:
                 j.cancel.set()
             self.cond.notify_all()
         if self._thread:
-            self._thread.join(timeout=15)
+            # 見張りが居れば、GPU の載せ直しは任せて閉じる。居なければ、戻し終わるまで待つ
+            self._thread.join(timeout=15 if self._guarded or not self.gpu_yield.journal.exists() else 120)
         with self.cond:
             for j in list(self.jobs.values()):
                 shutil.rmtree(j.dir, ignore_errors=True)
@@ -412,6 +425,8 @@ class JobManager:
             return self._run_interpolate(job, t0)
         if plan is COMFY_PLAN:
             return self._run_comfy(job, t0)
+        if plan is SPLIT_PLAN:
+            return self._run_autosplit(job, t0)
         # キューで待つ間に空きが変わるので、始める直前に測り直す
         self.probe._smi.clear()
         self.probe._lane.clear()
@@ -751,6 +766,121 @@ class JobManager:
             job.seconds = round(ms / 1000, 2)
             job.progress = 1.0
             self._finish_locked(job, "done")
+
+    # ---- 1 枚の絵の自動パーツ分け（docs/assetmaker/autosplit-contract.md §6・§7）----
+    def _bump_running(self) -> None:
+        with self.cond:
+            j = self.running
+            if j is not None and j.plan is SPLIT_PLAN:
+                j.gpu = self.gpu_yield.status()
+                self._bump(j)
+
+    def _say(self, job: Job, text: str, p: float | None = None, stage: str | None = None) -> None:
+        with self.cond:
+            if job.state != "running":
+                return
+            job.text = text
+            job.stage = stage or job.stage
+            if p is not None:
+                job.progress = max(job.progress, p)
+            self._bump(job)
+
+    def _free_mb(self) -> int:
+        self.probe._smi.clear()
+        s = self.probe.smi()
+        return int(s.get("free_mb") or 0) if s.get("present") else 0
+
+    def _run_autosplit(self, job: Job, t0: float) -> None:
+        """空きを確かめる → 足りなければ Ollama・声の AI を下ろす → See-through → 結果を返す → 下ろした物を載せ直す。
+        載せ直しは、成功・失敗・中止・時間切れのどれでも必ず通る（サーバごと落ちたときは見張りがやる）。"""
+        cfg, p = self.cfg, job.params or {}
+        self.probe._lane.clear()
+        self.probe._smi.clear()
+        lane = self.probe.lane()
+        if lane.get("busy"):
+            who = lane.get("holder")
+            raise gpu_busy("Oracle が GPU を使っているので始めません" + (f"（{who}）" if who else "") + "。終わってからもう一度")
+        if not self.probe.smi().get("present"):
+            raise gpu_busy("GPU が見つかりません。自動のパーツ分けには NVIDIA の GPU が要ります")
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.device, job.stage, job.text = "gpu", "preparing", "GPU の空きを確かめています"
+            self._bump(job)
+        need, free = cfg.autosplit_need_mb, self._free_mb()
+        freed = False
+        try:
+            if free < need and p.get("free_gpu", True) and cfg.autosplit_free_gpu:
+                self._say(job, "GPU を空けています（Ollama・声の AI）")
+                freed = True
+                items = self.gpu_yield.free(self._free_mb, job.cancel.is_set)
+                self._guarded = bool(items) and cfg.autosplit_guard and start_guard(self.gpu_yield.journal, cfg.ollama_url, cfg.voice_url)
+                if items and cfg.autosplit_guard and not self._guarded:
+                    self.gpu_yield.log("GPU を元に戻す見張りを起こせませんでした（サーバが急に落ちたときは、次の起動で戻します）")
+                free = self._free_mb()
+            if job.cancel.is_set():
+                return
+            if free < need:
+                raise gpu_busy(f"GPU の空きが足りないので始めませんでした（空き {free / 1000:.1f}GB・必要 {need / 1000:.1f}GB）。"
+                               + ("Ollama と声の AI を下ろしても足りません。" if freed else "")
+                               + "ほかに GPU を使っているアプリ（ゲーム・動画編集・ComfyUI など）を閉じてからもう一度")
+            self._split_and_store(job, p, t0, keep_free=freed)
+        finally:
+            if freed:
+                self._put_back(job)
+                self._guarded = False
+
+    def _split_and_store(self, job: Job, p: dict, t0: float, keep_free: bool) -> None:
+        cfg = self.cfg
+        out_dir = job.dir / "split"
+        src = job.dir / "autosplit-input.png"            # この名前が結果の名前になる
+        cmd = split_mod.build_command(cfg, src, out_dir, p["resolution"], p["steps"])
+        stop = threading.Event()
+
+        def keeper() -> None:
+            while not stop.wait(10.0):                    # 途中で呼ばれて載ってきたモデルを下ろす
+                try:
+                    self.gpu_yield.keep_free()
+                except Exception:  # noqa: BLE001 - 見回りの失敗で本体を止めない
+                    pass
+
+        self._say(job, "AI を読み込んでいます", 0.02, "processing")
+        if keep_free:
+            threading.Thread(target=keeper, name="gpu-keeper", daemon=True).start()
+        try:
+            res = split_mod.run_split(cmd, str(Path(cfg.seethrough_dir)), split_mod.child_env(cfg), p["steps"], cfg.autosplit_timeout,
+                                      lambda v, text: self._say(job, text, v), job.cancel, self.gpu_yield.note_child)
+        finally:
+            stop.set()
+        if res.canceled or job.cancel.is_set():
+            return
+        if res.timed_out:
+            raise ApiError(500, "timeout", f"{int(cfg.autosplit_timeout // 60)} 分以内に終わらず止めました")
+        layers, depth = out_dir / "autosplit-input.psd", out_dir / "autosplit-input_depth.psd"
+        if res.returncode != 0:
+            raise split_mod.explain_failure(res.returncode, res.tail)
+        if not split_mod.looks_like_psd(layers):
+            raise ApiError(500, "engine_failed", "パーツ分けの結果（PSD）が見つかりません")
+        shutil.rmtree(out_dir / "autosplit-input", ignore_errors=True)      # 途中の絵（何百 MB にもなる）
+        ms = int(round((time.monotonic() - t0) * 1000))
+        with self.cond:
+            if job.cancel.is_set():
+                return
+            job.files = {"layers": layers, **({"depth": depth} if split_mod.looks_like_psd(depth) else {})}
+            job.info = {"engine": split_mod.ENGINE, "device": "gpu", "ms": ms, "resolution": p["resolution"], "parts": list(job.files)}
+            job.seconds = round(ms / 1000, 2)
+            job.progress, job.text = 1.0, None
+            self._finish_locked(job, "done")
+
+    def _put_back(self, job: Job) -> None:
+        """下ろした物を載せ直す。サーバを閉じるところなら、見張りに任せる（載せ直しは何十秒もかかるため）。"""
+        if self._stop and self._guarded:
+            return
+        self._say(job, "Ollama と声の AI を元に戻しています")
+        try:
+            self.gpu_yield.restore()
+        except Exception as e:  # noqa: BLE001 - 結果は出来ているので、載せ直しの失敗で消さない
+            self.gpu_yield.log(f"GPU を元に戻せませんでした: {type(e).__name__}")
 
     def _finalize_output(self, job: Job, out: Path) -> None:
         """出力が 入力×倍率 か確かめる。x4plus 系で 2/3 倍を頼まれたときは縮める。"""
