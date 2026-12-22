@@ -13,7 +13,8 @@ export function itemsBounds(items: readonly DrawItem[]): Rect | null {
     if (image.width <= 0 || image.height <= 0) continue;
     if (it.mesh) {
       const b = meshBounds(it.mesh);
-      if (b) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+      // 網の外接は輪郭の代表の点から出すので、丸い輪郭では 1〜2 画素足りないことがある
+      if (b) { x0 = Math.min(x0, b[0] - 2); y0 = Math.min(y0, b[1] - 2); x1 = Math.max(x1, b[2] + 2); y1 = Math.max(y1, b[3] + 2); }
       continue;
     }
     const m = it.m;

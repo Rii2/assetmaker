@@ -156,8 +156,8 @@ function drawSolved(a: PaintArgs, solved: SolvedPose, alphaMul: number): void {
 }
 
 /**
- * solve の絵を、行列 v（絵の座標 → キャンバスの画素）で奥から順に描く。ステージと動画スタジオの共通の口。
- * document・window に触らない（worker の OffscreenCanvas でも動く）。描き終わると globalAlpha は 1 に戻る。
+ * 絵を奥 → 手前に描く。v = キャラクターのキャンバス座標 → 描く先の画素（反転・傾きを含んでよい）。
+ * ステージと 11 動画（worker の OffscreenCanvas）の両方がここを通る。DOM は触らない。globalAlpha は 1 に戻す。
  */
 export function drawItems(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, items: readonly DrawItem[], v: Mat, cache: BitmapCache,
   opt: { alpha?: number; smooth?: boolean } = {}): void {
