@@ -676,9 +676,16 @@ async function main() {
     const dir = join(opt.out, 'fixtures');
     mkdirSync(dir, { recursive: true });
     const dots = join(dir, 'dots-200.png');
-    // 白地に 4×4 の濃い点を 10 画素おきに並べた絵（小さな図形を除く・座標を荒くすると形が変わる）
+    // 白地に半径 1.4 画素（面積 約 6・強の minArea 8 未満・標準の 2 以上）の濃い丸を 7 画素おきに並べた絵（縁はなめらか・強で消え、標準で残り、座標を荒くすると曲線の形が変わる）。
+    // 前は 4×4 の四角だったが、整数の座標に乗る四角は丸めても形が変わらず、警告は減色の縁の色（境目の点・12-23 に直した）頼みだった
     const W = 200, px = Buffer.alloc(W * W * 3, 255);
-    for (let y = 3; y < W - 4; y += 10) for (let x = 3; x < W - 4; x += 10) for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) { const o = ((y + dy) * W + x + dx) * 3; px[o] = 20; px[o + 1] = 40; px[o + 2] = 120; }
+    for (let cy = 4; cy < W - 3; cy += 7) for (let cx = 4; cx < W - 3; cx += 7) for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) {
+      let cov = 0;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) if (Math.hypot(x + (sx + 0.5) / 4 - cx, y + (sy + 0.5) / 4 - cy) <= 1.4) cov++;
+      if (!cov) continue;
+      const t = cov / 16, o = (y * W + x) * 3;
+      px[o] = Math.round(255 + t * (20 - 255)); px[o + 1] = Math.round(255 + t * (40 - 255)); px[o + 2] = Math.round(255 + t * (120 - 255));
+    }
     await sharp(px, { raw: { width: W, height: W, channels: 3 } }).png().toFile(dots);
     await open();
     await onSwitch(true);
