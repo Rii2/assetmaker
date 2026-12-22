@@ -1,4 +1,4 @@
-// 組み込みの素体テンプレート 3 種。関節の位置は「人として自然な所」を手で決めた物（骨は family.ts の 29 本ぜんぶ）。
+// 組み込みの素体テンプレート。関節の位置は「人として自然な所」を手で決めた物（骨は family.ts の骨ぜんぶ）。
 // 正面は画面で見た左／右。横向きは右向きで、L = 奥・R = 手前（z で奥の腕と脚を胴の後ろ・手前を前にする）。
 import { completeJoints } from './family.ts';
 import type { RigTemplate, Vec2 } from './types.ts';
@@ -125,7 +125,7 @@ const BEAST_FRONT: RigTemplate = {
 const BEAST_SD: RigTemplate = {
   version: 1, id: 'beast-sd', name: '獣人・正面の SD', family: 'humanoid', view: 'front', anatomy: 'animal', width: 512, height: 560, builtin: true,
   joints: joints({
-    root: [256, 534], hip: [256, 400], chest: [256, 356], neck: [256, 304], head: [256, 288],
+    root: [256, 534], hip: [256, 400], chest: [256, 356], neck: [256, 304], head: [256, 282],
     eyeL: [204, 194], eyeR: [308, 194], browL: [204, 158], browR: [308, 158], mouth: [256, 246], jaw: [256, 250],
     earL: [184, 100], earR: [328, 100],
     hairBack: [256, 84], hairSideL: [146, 160], hairSideR: [366, 160], hairFront: [256, 72],
@@ -159,7 +159,7 @@ const BEAST_SIDE: RigTemplate = {
   version: 1, id: 'beast-side', name: '獣人・横向き', family: 'humanoid', view: 'side', anatomy: 'animal', width: 600, height: 900, builtin: true,
   joints: joints({
     root: [300, 862], hip: [298, 520], chest: [298, 430], neck: [300, 288], head: [306, 262],
-    eyeL: [366, 178], eyeR: [354, 178], browL: [366, 150], browR: [354, 150], mouth: [396, 222], jaw: [340, 232],
+    eyeL: [366, 178], eyeR: [354, 178], browL: [366, 150], browR: [354, 150], mouth: [381, 222], jaw: [340, 232],
     earL: [324, 106], earR: [288, 110],
     hairBack: [270, 94], hairSideL: [290, 150], hairSideR: [290, 150], hairFront: [312, 84],
     armUpperL: [308, 316], armLowerL: [304, 440], handL: [312, 556],
@@ -188,7 +188,7 @@ const QUAD_STANDARD: RigTemplate = {
   version: 1, id: 'quad-standard', name: '四足', family: 'quadruped', view: 'side', width: 800, height: 640, builtin: true,
   joints: joints({
     root: [388, 600], hip: [252, 322], chest: [408, 322], neck: [520, 288], head: [590, 214],
-    eyeL: [636, 170], eyeR: [626, 170], browL: [636, 148], browR: [626, 148], mouth: [680, 206], jaw: [628, 214],
+    eyeL: [636, 170], eyeR: [626, 170], browL: [636, 148], browR: [626, 148], mouth: [662, 206], jaw: [628, 214],
     earL: [598, 122], earR: [572, 126],
     hairBack: [540, 200], hairSideL: [580, 160], hairSideR: [580, 160], hairFront: [600, 108],
     armUpperL: [518, 356], armLowerL: [502, 436], handL: [516, 516],
@@ -205,7 +205,7 @@ const QUAD_SD: RigTemplate = {
   version: 1, id: 'quad-sd', name: '四足の SD', family: 'quadruped', view: 'side', width: 640, height: 560, builtin: true,
   joints: joints({
     root: [280, 524], hip: [196, 374], chest: [276, 372], neck: [346, 346], head: [392, 302],
-    eyeL: [462, 216], eyeR: [450, 216], browL: [462, 184], browR: [450, 184], mouth: [510, 270], jaw: [440, 284],
+    eyeL: [462, 216], eyeR: [450, 216], browL: [462, 184], browR: [450, 184], mouth: [477, 270], jaw: [440, 284],
     earL: [414, 116], earR: [370, 124],
     hairBack: [350, 240], hairSideL: [390, 200], hairSideR: [390, 200], hairFront: [408, 92],
     armUpperL: [348, 408], armLowerL: [340, 446], handL: [346, 482],

@@ -52,9 +52,9 @@ const tint = (c: Rgb, k: number): Rgb => (k === 1 ? c : dark(c, k));
 function headGeo(t: RigTemplate): G {
   const J = t.joints;
   const top = J.hairFront.y;
-  const bottom = J.head.y + 6;
+  const chibi = (J.head.y + 6 - top) / Math.max(1, J.root.y - top) > 0.34;
+  const bottom = J.head.y + (chibi ? 12 : 6);
   const ry = (bottom - top) / 2;
-  const chibi = (bottom - top) / Math.max(1, J.root.y - top) > 0.34;
   const rx = ry * (t.view === 'front' ? 1.12 : 1.06);
   return { J, view: t.view, chibi, u: unitOf(J), cx: t.view === 'front' ? J.head.x : J.hairFront.x, cy: (top + bottom) / 2, rx, ry };
 }
@@ -288,7 +288,7 @@ function beastHead(g: G): SlotArt[] {
   const q = view === 'quarter';
   const skull = blob(ovalOf(cx, cy, rx, ry), FUR, LINE);
   add('head', base([skull]));
-  const nx = q ? m.x + rx * 0.3 : m.x + rx * 0.36; // 鼻の先
+  const nx = q ? m.x + rx * 0.3 : m.x + rx * 0.51; // 鼻の先（横向きの口の関節は、口の線の真ん中）
   const bridge = J.eyeR.y + (m.y - J.eyeR.y) * (q ? 0.36 : 0.32);
   const back = q ? m.x - rx * 0.46 : cx + rx * 0.42; // マズルの付け根
   const faceR = cx + rx;
@@ -403,7 +403,7 @@ function quadArt(t: RigTemplate): SlotArt[] {
   // 頭
   const skull = blob(ovalOf(cx, cy, rx, ry, 0.92), FUR, LINE);
   const m = J.mouth; const jw = J.jaw;
-  const nx = m.x + rx * 0.2; const bridge = J.eyeR.y + (m.y - J.eyeR.y) * 0.36; const back = cx + rx * 0.35;
+  const nx = m.x + rx * 0.45; const bridge = J.eyeR.y + (m.y - J.eyeR.y) * 0.36; const back = cx + rx * 0.35;
   add('head', base([skull]));
   add('face', base([inside(skull, blob([[cx - rx * 0.05, cy + ry * 0.42], [cx + rx * 0.4, cy + ry * 0.16], [cx + rx + 4, cy + ry * 0.05], [cx + rx, cy + ry * 0.85], [cx + rx * 0.3, cy + ry * 1.05], [cx - rx * 0.2, cy + ry * 0.95]], LIGHT, null))]));
   add('muzzle', base([blob([[back, bridge - ry * 0.12], [(back + nx) / 2, bridge + ry * 0.0], [nx - rx * 0.08, bridge + ry * 0.08], [nx + rx * 0.02, bridge + ry * 0.24], [nx - rx * 0.05, m.y + ry * 0.02], [(back + nx) / 2, m.y + ry * 0.08], [back, m.y + ry * 0.12], [back - rx * 0.14, m.y - ry * 0.16]], LIGHT, LINE)]));

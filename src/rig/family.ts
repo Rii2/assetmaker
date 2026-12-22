@@ -23,7 +23,7 @@ const QUAD_SLOT_NAMES: Readonly<Record<string, string>> = {
   hips: '腰', itemL: '前足の持ち物（左）', itemR: '前足の持ち物（右）', animalEarL: '耳（左）', animalEarR: '耳（右）',
 };
 /** 獣人（人型 + anatomy 'animal'）のスロットの呼び名。「耳」は動物の耳のこと。 */
-const ANIMAL_SLOT_NAMES: Readonly<Record<string, string>> = { animalEarL: '耳（左）', animalEarR: '耳（右）' };
+const ANIMAL_SLOT_NAMES: Readonly<Record<string, string>> = { animalEarL: '耳（左）', animalEarR: '耳（右）', earL: '人の耳（左）', earR: '人の耳（右）' };
 /** 四足で使わないスロット（人の耳・スカート・横髪）。 */
 const QUAD_SKIP_SLOTS: ReadonlySet<string> = new Set(['earL', 'earR', 'skirt', 'hairSideL', 'hairSideR']);
 

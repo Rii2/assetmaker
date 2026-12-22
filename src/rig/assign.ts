@@ -1,8 +1,8 @@
 // 取り込んだ絵（RigSource）をスロットへ割り当てる: 名前の辞書・グループ = バリエーション・左右なしの名前を位置で分ける・08 の種類。
 // 契約: docs/assetmaker/p9-contract.md §3「名前の読み方」「buildCharacter」「addVariants」。
-import { allSlots, completeJoints } from './family.ts';
+import { allSlots, completeJoints, isAnimal } from './family.ts';
 import { cleanName } from './character.ts';
-import { fitGlobal, fitJoints } from './fit.ts';
+import { TAIL_BONES, fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
 import { cropOversize, scaleLayerImage } from './source.ts';
 import { splitLimbs } from './split.ts';
@@ -37,7 +37,7 @@ def('eye?', '目', 'eye', 'eyes');
 def('brow?', '眉', '眉毛', 'brow', 'eyebrow');
 def('mouth', '口', 'mouth');
 def('nose', '鼻', 'nose');
-def('ear?', '耳', 'ear');
+def('ear?', '耳', '人の耳', 'ear');
 def('hairFront', '前髪', 'hairfront', 'bangs', 'fringe');
 def('hairBack', '後ろ髪', '後髪', '後ろがみ', 'hairback');
 def('hairSide?', '横髪', 'もみあげ', 'サイドヘア', 'hairside');
@@ -53,28 +53,47 @@ def('legUpper?', '太もも', 'もも', '太腿', '腿', '大腿', '脚', 'legup
 def('legLower?', 'すね', 'ふくらはぎ', '脛', 'leglower', 'lowerleg', 'shin', 'calf');
 def('foot?', '足先', '足首', '靴', 'foot');
 def('ashi?', '足');
-def('tail', 'しっぽ', '尻尾', 'tail');
+def('tail', 'しっぽ', '尻尾', 'しっぽの根元', 'しっぽ根元', 'tail');
+def('tailMid', 'しっぽの中', 'しっぽ中', 'しっぽの真ん中', '尻尾の中', '尻尾中', 'tailmid', 'midtail');
+def('tailTip', 'しっぽの先', 'しっぽ先', '尻尾の先', '尻尾先', 'tailtip', 'tipoftail');
+def('muzzle', 'マズル', '口先', '鼻先', '口もと', '口元', 'muzzle', 'snout');
+def('jaw', '下あご', 'あご', '顎', '下顎', 'jaw', 'lowerjaw');
+def('animalEar?', '動物の耳', '獣耳', 'けも耳', 'ケモ耳', 'けもの耳', 'ケモノ耳', '猫耳', 'ネコ耳', '犬耳', 'うさ耳', '獣の耳', 'animalear');
+def('hairBack', 'たてがみ', 'mane');
+// 四足の脚。前 = 腕の骨・後ろ = 脚の骨
+def('armUpper?', '前脚', '前あし', '前脚上', '前脚の上', '前もも', 'frontleg', 'foreleg', 'frontlegupper', 'frontupperleg');
+def('armLower?', '前脚下', '前脚の下', '前すね', 'frontleglower', 'frontlowerleg');
+def('hand?', '前足先', '前足首', 'frontpaw', 'forepaw', 'frontfoot');
+def('te?', '前足');
+def('legUpper?', '後ろ脚', '後脚', '後ろあし', '後ろ脚上', '後ろ脚の上', '後脚上', '後ろもも', 'hindleg', 'backleg', 'rearleg', 'hindlegupper', 'hindupperleg');
+def('legLower?', '後ろ脚下', '後ろ脚の下', '後脚下', '後ろすね', 'hindleglower', 'hindlowerleg');
+def('foot?', '後ろ足先', '後足先', '後ろ足首', 'hindpaw', 'backpaw', 'rearpaw', 'hindfoot');
+def('ashi?', '後ろ足', '後足');
 def('cape', 'マント', 'cape');
-def('item?', '持ち物', '武器', 'item', 'weapon');
+def('item?', '前足の持ち物', '持ち物', '武器', 'item', 'weapon');
 def('headAcc', '頭の飾り', '帽子', 'headacc', 'hat');
 def('bodyAcc', '体の飾り', 'bodyacc');
 
 type Side = 'L' | 'R';
 
 /** 名前から左右の印を取り除く。 */
-function stripSide(n: string): { rest: string; side: Side | null } {
+function stripSide(n: string, view: RigView = 'front'): { rest: string; side: Side | null } {
   let side: Side | null = null;
   let s = n;
   const take = (word: string, v: Side): void => { if (s.includes(word)) { side ??= v; s = s.split(word).join(' '); } };
-  take('手前', 'R');
-  take('奥', 'L');
+  // 横向きは L = 奥。斜め（右を向く）は L = 画面の左 = 手前
+  const near: Side = view === 'quarter' ? 'L' : 'R'; const far: Side = near === 'L' ? 'R' : 'L';
+  take('手前', near);
+  take('奥', far);
   take('左', 'L');
   take('右', 'R');
   const tokens = s.split(' ').filter(Boolean);
   const kept: string[] = [];
   for (const t of tokens) {
-    if (t === 'l' || t === 'left' || t === 'far') { side ??= 'L'; continue; }
-    if (t === 'r' || t === 'right' || t === 'near') { side ??= 'R'; continue; }
+    if (t === 'l' || t === 'left') { side ??= 'L'; continue; }
+    if (t === 'far') { side ??= far; continue; }
+    if (t === 'near') { side ??= near; continue; }
+    if (t === 'r' || t === 'right') { side ??= 'R'; continue; }
     kept.push(t);
   }
   let rest = kept.join('');
@@ -89,14 +108,13 @@ function pairId(key: string, side: Side): string { return key.slice(0, -1) + sid
  * 左右が決まらない対の名前は slot に `eye?` のような形を返す（`buildCharacter` が位置で決める）。「足」は `ashi?`。読めなければ null。
  */
 export function matchSlotName(name: string, view: RigView): { slot: string; variant: string | null } | null {
-  void view;
   const parts = name.normalize('NFKC').split('/');
   const head = parts[0] ?? '';
   const variantRaw = parts.slice(1).join('/').trim();
   const variant = variantRaw ? variantRaw : null;
   const n = normalizeName(head);
   if (!n) return null;
-  const { rest, side } = stripSide(n);
+  const { rest, side } = stripSide(n, view);
   let key = BASE.get(rest);
   let sd: Side | null = side;
   if (!key && !side) {
@@ -117,10 +135,11 @@ interface Placed { index: number; layer: RigSourceLayer; variant: string | null 
 /** ambig = 「足」「手」だけの名前（左右付き）。同じ側に太もも・すね・足先（腕・前腕・手）が無ければ脚（腕）1 枚とみなす。 */
 interface Unit { key: string; layers: Placed[]; box: Rect; first: number; ambig?: boolean }
 
+const AMBIG: ReadonlySet<string> = new Set(['足', '手', '前足', '後ろ足', '後足']);
 /** 名前の中身が「足」「手」だけか（左右の印を除いて）。 */
 function isAmbigName(name: string): boolean {
   const rest = stripSide(normalizeName(name.normalize('NFKC').split('/')[0] ?? '')).rest;
-  return rest === '足' || rest === '手';
+  return AMBIG.has(rest);
 }
 
 /** 取り込みの入口で名前を整える（キャラクターの編集と同じ決まり。character.ts の物を使う）。 */
@@ -149,13 +168,26 @@ function kindKey(kind: RigSourceLayer['kind']): string | null {
 
 interface Collected { units: Unit[]; loose: Placed[]; ignored: number }
 
-function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, string>): Collected {
+/** 動物の素体での読み替え: 「耳」は動物の耳。四足で前後の書いていない「脚」「足」は、体の前（右）半分なら前脚。 */
+function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 'anatomy'>, x: number, midX: number): string {
+  if (!isAnimal(t)) return slot;
+  if (/^ear[LR?]$/.test(slot) && !name.includes('人')) return 'animalEar' + slot.slice(3);
+  if (t.family !== 'quadruped' || x <= midX || /後|hind|back|rear/i.test(name.normalize('NFKC'))) return slot;
+  if (slot === 'ashi?') return 'te?';
+  return slot.replace(/^legUpper/, 'armUpper').replace(/^legLower/, 'armLower').replace(/^foot/, 'hand');
+}
+
+function collect(source: RigSource, t: RigTemplate, custom: ReadonlyMap<string, string>): Collected {
+  const view = t.view;
+  // 四足の前後の境 = しっぽを除いた絵の外接の真ん中
+  const bodyBox = boundsOf(source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName) && !/しっぽ|尻尾|tail/i.test([l.name, ...l.path].join('/').normalize('NFKC'))));
+  const midX = bodyBox ? bodyBox.x + bodyBox.w / 2 : source.width / 2;
   const units: Unit[] = [];
   const loose: Placed[] = [];
   let ignored = 0;
-  const resolve = (name: string): { slot: string; variant: string | null } | null => {
+  const resolve = (name: string, layer: RigSourceLayer): { slot: string; variant: string | null } | null => {
     const m = matchSlotName(name, view);
-    if (m) return m;
+    if (m) return { ...m, slot: animalSlot(m.slot, name, t, layer.x + layer.image.width / 2, midX) };
     const id = custom.get(normalizeName(name));
     return id ? { slot: id, variant: null } : null;
   };
@@ -165,7 +197,7 @@ function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, s
     if (isIgnoredName(layer.name) || layer.path.some(isIgnoredName)) { ignored++; lastG = null; return; }
     let gHit: { slot: string; gkey: string; ambig: boolean } | null = null;
     for (let d = layer.path.length - 1; d >= 0; d--) {
-      const m = resolve(layer.path[d]);
+      const m = resolve(layer.path[d], layer);
       if (m) { gHit = { slot: m.slot, gkey: layer.path.slice(0, d + 1).join('\u0000'), ambig: /^(foot|hand)[LR]$/.test(m.slot) && isAmbigName(layer.path[d]) }; break; }
     }
     if (gHit) {
@@ -176,15 +208,16 @@ function collect(source: RigSource, view: RigView, custom: ReadonlyMap<string, s
       return;
     }
     lastG = null;
-    const m = resolve(layer.name);
-    const key = m?.slot ?? kindKey(layer.kind);
+    const m = resolve(layer.name, layer);
+    const kk = kindKey(layer.kind);
+    const key = m?.slot ?? (kk ? animalSlot(kk, '', t, layer.x + layer.image.width / 2, midX) : null);
     if (!key) { loose.push({ index, layer, variant: null }); return; }
     units.push({ key, layers: [{ index, layer, variant: m?.variant ?? null }], box: boxOf(layer), first: index, ambig: !!m && /^(foot|hand)[LR]$/.test(key) && isAmbigName(layer.name) });
   });
   return { units, loose, ignored };
 }
 
-interface PlaceCtx { view: RigView; center: Vec2; occupied: ReadonlySet<string> }
+interface PlaceCtx { view: RigView; quad: boolean; center: Vec2; occupied: ReadonlySet<string> }
 
 /** 左右が決まっていない物を位置で決め、スロット → 単位の並びにする。 */
 function placeUnits(units: Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
@@ -202,7 +235,9 @@ function placeUnits(units: Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
     // 絵が重なる単位は同じ場所の替え絵とみなす
     const merged: Unit[] = [];
     for (const u of list) {
-      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5);
+      // 四足の横向きは、手前と奥の脚がほとんど重なる。両方見えている絵なら別の脚とみなす
+      const shown = (x: Unit): boolean => x.layers.some((p) => !p.layer.hidden);
+      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5 && !(ctx.quad && shown(m) && shown(u)));
       if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); }
       else merged.push({ ...u, layers: [...u.layers] });
     }
@@ -272,11 +307,11 @@ function uniqueName(base: string, used: Set<string>): string {
 // ---- buildCharacter ---------------------------------------------------------------------------
 
 export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
-  const { units, loose: looseIn, ignored } = collect(source, t.view, new Map());
+  const { units, loose: looseIn, ignored } = collect(source, t, new Map());
   const active = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
   const bounds = boundsOf(active);
   const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
-  const placed = placeUnits(units, { view: t.view, center, occupied: new Set() });
+  const placed = placeUnits(units, { view: t.view, quad: t.family === 'quadruped', center, occupied: new Set() });
 
   // id は上から順に、読み飛ばさなかった絵へ振る
   const ids = new Map<number, string>();
@@ -338,7 +373,10 @@ export function buildCharacter(source: RigSource, t: RigTemplate, o: BuildOption
     useFit = Math.abs(a / b - 1) > 0.01;
   }
   if (useFit && bounds) {
-    c = { ...c, joints: fitGlobal(t, bounds) };
+    // 動物の素体は、しっぽの絵を大きさ合わせに数えない（templateBox と同じ）
+    const tails = new Set([...placed].filter(([k]) => TAIL_BONES.has(k)).flatMap(([, l]) => l.flatMap((u) => u.layers.map((p) => p.layer))));
+    const core = isAnimal(t) ? boundsOf(active.filter((l) => !tails.has(l))) ?? bounds : bounds;
+    c = { ...c, joints: fitGlobal(t, core) };
     c = { ...c, joints: fitJoints(c, t) };
   }
   const notes: string[] = [];
@@ -368,12 +406,12 @@ export function addVariants(c: RigCharacter, t: RigTemplate, source: RigSource, 
   const defs: SlotDef[] = allSlots(c);
   const custom = new Map<string, string>();
   for (const s of c.customSlots) custom.set(normalizeName(s.name), s.id);
-  const { units, loose, ignored } = collect(source, t.view, custom);
+  const { units, loose, ignored } = collect(source, t, custom);
   const act = source.layers.filter((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName));
   const bounds = boundsOf(act);
   const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
   const occupied = new Set(Object.entries(c.slots).filter(([, v]) => v.variants.length > 0).map(([k]) => k));
-  const placed = placeUnits(units, { view: t.view, center, occupied });
+  const placed = placeUnits(units, { view: t.view, quad: t.family === 'quadruped', center, occupied });
   const f = source.width > 0 ? c.width / source.width : 1;
   const ok = new Set(defs.map((s) => s.id));
 
