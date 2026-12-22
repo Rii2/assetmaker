@@ -104,7 +104,7 @@ jobs:
           name: dist
           path: dist
       - run: npm run e2e -- --group ${{ matrix.group }}
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-${{ strategy.job-index }}
