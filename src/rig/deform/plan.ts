@@ -60,20 +60,20 @@ export function setSlotDeform(c: RigCharacter, slotId: string, patch: { [K in ke
 /** 揺れの決まり: 形（節・列・根もとの固定・横のずれ方・細い物か・向き）と、ばね。 */
 export interface SoftSpec extends Omit<SoftGeomOptions, 'dir'> {
   down: boolean;
-  /** 1 節の戻りの速さ（回／秒）と、減り方（1 = 行き過ぎない）。 */
+  /** 鎖全体のゆっくりした揺れの速さ（回／秒）と、減り方（1 = 行き過ぎない）。 */
   hz: number; zeta: number;
-  /** 根もとの動きの効き（1 = 物理どおり）・重さで垂れる強さ・1 節の曲がりの上限（度）・風の受けやすさ。 */
+  /** 根もとの動きの効き（1 = 物理どおり）・傾いたとき下へ垂れる強さ（1 = ばねと同じ強さ）・1 節の曲がりの上限（度）・風の受けやすさ。 */
   inertia: number; gravity: number; max: number; wind: number;
 }
 const SPEC: Record<string, SoftSpec> = {
-  hairBack: { joints: 5, columns: 5, pin: 0.3, rho: 0.35, path: false, down: true, hz: 2.0, zeta: 0.22, inertia: 1.5, gravity: 1.2, max: 16, wind: 1 },
-  hairSide: { joints: 4, columns: 1, pin: 0.12, rho: 1, path: false, down: false, hz: 2.3, zeta: 0.2, inertia: 1.5, gravity: 1.2, max: 18, wind: 1 },
-  hairFront: { joints: 3, columns: 5, pin: 0.35, rho: 0.5, path: false, down: true, hz: 3.0, zeta: 0.24, inertia: 1.4, gravity: 0.8, max: 14, wind: 0.8 },
-  skirt: { joints: 4, columns: 5, pin: 0.1, rho: 0.25, path: false, down: true, hz: 2.4, zeta: 0.26, inertia: 1.4, gravity: 1, max: 13, wind: 0.8 },
-  cape: { joints: 5, columns: 5, pin: 0.06, rho: 0.3, path: false, down: true, hz: 1.8, zeta: 0.22, inertia: 1.5, gravity: 1, max: 16, wind: 1.4 },
-  tail: { joints: 6, columns: 1, pin: 0.04, rho: 1, path: true, down: false, hz: 1.9, zeta: 0.18, inertia: 1.6, gravity: 0.5, max: 22, wind: 0.7 },
-  ear: { joints: 3, columns: 1, pin: 0.25, rho: 1, path: true, down: false, hz: 4.2, zeta: 0.2, inertia: 1.8, gravity: 0.15, max: 14, wind: 0.35 },
-  other: { joints: 4, columns: 1, pin: 0.1, rho: 1, path: true, down: false, hz: 2.2, zeta: 0.2, inertia: 1.5, gravity: 1, max: 18, wind: 1 },
+  hairBack: { joints: 5, columns: 5, pin: 0.3, rho: 0.35, path: false, down: true, hz: 1.5, zeta: 0.2, inertia: 2.2, gravity: 0.6, max: 15, wind: 1 },
+  hairSide: { joints: 4, columns: 1, pin: 0.12, rho: 1, path: false, down: false, hz: 1.7, zeta: 0.2, inertia: 1.8, gravity: 0.6, max: 16, wind: 1 },
+  hairFront: { joints: 3, columns: 5, pin: 0.35, rho: 0.5, path: false, down: true, hz: 2.2, zeta: 0.24, inertia: 1.2, gravity: 0.4, max: 13, wind: 0.8 },
+  skirt: { joints: 4, columns: 5, pin: 0.1, rho: 0.25, path: false, down: true, hz: 1.9, zeta: 0.26, inertia: 1.8, gravity: 0.5, max: 12, wind: 0.7 },
+  cape: { joints: 5, columns: 5, pin: 0.06, rho: 0.3, path: false, down: true, hz: 1.3, zeta: 0.22, inertia: 2, gravity: 0.6, max: 15, wind: 1.3 },
+  tail: { joints: 6, columns: 1, pin: 0.04, rho: 1, path: true, down: false, hz: 1.3, zeta: 0.18, inertia: 2.2, gravity: 0.15, max: 16, wind: 0.6 },
+  ear: { joints: 3, columns: 1, pin: 0.25, rho: 1, path: true, down: false, hz: 3.2, zeta: 0.2, inertia: 1.3, gravity: 0.1, max: 12, wind: 0.5 },
+  other: { joints: 4, columns: 1, pin: 0.1, rho: 1, path: true, down: false, hz: 1.7, zeta: 0.2, inertia: 1.4, gravity: 0.5, max: 16, wind: 1 },
 };
 function specKey(def: SlotDef): string {
   if (def.kinds?.includes('ear') || /^ear/i.test(def.id)) return 'ear';

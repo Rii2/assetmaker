@@ -29,6 +29,7 @@ export interface SoftGeom {
 }
 
 const GRID = 144;
+const BEND_SPAN = 1.7;
 
 interface Mask { d: number; w: number; h: number; x: number; y: number; on: Uint8Array; count: number }
 function maskOf(a: Attachment): Mask {
@@ -244,7 +245,8 @@ export function softWeights(g: SoftGeom, rest: Float32Array): { weights: BendWei
   const col = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const s = g.field(rest[i * 2], rest[i * 2 + 1]);
-    for (let j = 0; j < g.n; j++) w[j][i] = smooth01((s - g.s0 - g.seg * j) / g.seg + 0.5);
+    // 1 節の 1.7 倍の幅でなめらかに曲げる（せまいと、太いしっぽが節ごとに折れて見える）
+    for (let j = 0; j < g.n; j++) w[j][i] = smooth01((s - g.s0 - g.seg * j) / (g.seg * BEND_SPAN) + 0.5);
     col[i] = g.column(rest[i * 2], rest[i * 2 + 1]);
   }
   return { weights: { joints: g.joints, w, wa: w, bump: w }, col };

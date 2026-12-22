@@ -9,7 +9,7 @@ import { applyGround, solveBones } from '../skeleton.ts';
 import { REST_BONE } from '../types.ts';
 import type { AutoMotion, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotDef } from '../types.ts';
 import { slotGeom } from './items.ts';
-import { simulateChain } from './physics.ts';
+import { closeLoop, simulateChain } from './physics.ts';
 import { ampOf, followSlot, modeOf } from './plan.ts';
 import type { SoftSpec } from './plan.ts';
 
@@ -104,13 +104,12 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
       for (const b of need) { const x = all[b]; mats[b].push(dy ? [x[0], x[1], x[2], x[3], x[4], x[5] + dy] : x); }
     }
     const unit = unitOf(c.joints);
-    const settle = loop ? Math.max(SETTLE, Math.min(duration, SETTLE)) : SETTLE;
     for (const j of jobs) {
-      const data = simulateChain({ spec: j.spec, nodes: j.geom.nodes, roots: mats[j.def.bone] }, { h, unit, loop, settle, wind: c.deform?.wind ?? 0, duration });
+      const data = simulateChain(j.spec, j.geom.nodes, mats[j.def.bone], { h, unit, loop, settle: SETTLE, wind: c.deform?.wind ?? 0 });
       softs.push({ slot: j.def.id, n: j.geom.n * j.geom.cols, data, amp: ampOf(c, j.def.id), spec: j.spec });
     }
     for (const b of swayBones) {
-      const data = swayBone(b.id, mats[b.parent!], { c, t, h, loop, unit, settle });
+      const data = swayBone(b.id, mats[b.parent!], { c, t, h, loop, unit, settle: SETTLE });
       if (data) bones.push({ bone: b.id, data });
     }
   };
@@ -168,7 +167,7 @@ function swayBone(id: string, parent: readonly Mat[], o: { c: RigCharacter; t: R
     if (phi > sw.max) { phi = sw.max; omega = Math.min(0, omega); } else if (phi < -sw.max) { phi = -sw.max; omega = Math.max(0, omega); }
     if (q >= 0) out[q] = phi; else if (q === -1) first = phi;
   }
-  if (o.loop && pre > 0) { const d = out[N - 1] - first; for (let q = 0; q < N; q++) out[q] -= (d * (q + 1)) / N; }
+  if (o.loop && pre > 0) closeLoop(out, 1, [first]);
   return out;
 }
 
