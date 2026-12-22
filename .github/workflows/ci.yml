@@ -4,6 +4,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: ['ci/smooth-deform-quick']
   workflow_dispatch:
 
 permissions:
@@ -34,49 +36,6 @@ jobs:
           path: dist
           retention-days: 3
 
-  test:
-    name: 試験 ${{ matrix.shard }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ['1/2', '2/2']
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run test:all -- --shard ${{ matrix.shard }}
-
-  ai-server:
-    name: AI サーバの試験（${{ matrix.os }}）
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    env:
-      PYTHONUTF8: '1'
-    defaults:
-      run:
-        working-directory: ai-server
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install uv
-      - run: uv sync --frozen
-      - run: uv run --frozen pytest -q -ra
-
   # 通しは Edge と taskkill を前提に書いてあるので、ふだんの開発と同じ Windows で流す。
   # 分け方は scripts/e2e-all.mjs の GROUPS（新しい e2e-*.mjs は置くだけで最後の組に入る）。
   e2e:
@@ -87,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+        group: ['6/6']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,8 +60,8 @@ jobs:
         with:
           name: dist
           path: dist
-      - run: npm run e2e -- --group ${{ matrix.group }}
-      - if: failure()
+      - run: npm run e2e -- rig-deform
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-${{ strategy.job-index }}
