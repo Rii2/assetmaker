@@ -7,8 +7,8 @@ import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
   SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from './types.ts';
-import type { BoneProp, BoneTrack, Ease, FramePose, Key, RigAnimation, RigView, SlotTrack, VariantTag } from './types.ts';
+import { HUMANOID_SLOTS, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError } from './types.ts';
+import type { BoneProp, BoneTrack, Ease, FramePose, Key, RigAnimation, RigFamily, RigView, SlotTrack, VariantTag } from './types.ts';
 
 const EPS = 1e-6;
 const SNAP_N = Math.round(1 / KEY_SNAP);
@@ -290,7 +290,7 @@ export const newMotion: NewMotionFn = (view: RigView, o) => ({
   version: 1,
   id: o.id ?? newMotionId(),
   name: cutName(String(o.name ?? ''), '新しい動き'),
-  family: 'humanoid',
+  family: o.family ?? 'humanoid',
   views: [view],
   duration: clampDuration(o.duration),
   loop: !!o.loop,
@@ -439,11 +439,11 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     a = v.animation;
   }
   if (a.version !== undefined && a.version !== 1) throw bad('知らない版の動きです');
-  if (a.family !== undefined && a.family !== 'humanoid') throw bad('family が humanoid ではありません');
+  if (a.family !== undefined && !(RIG_FAMILIES as readonly unknown[]).includes(a.family)) throw bad(`family が ${RIG_FAMILIES.join(' / ')} ではありません`);
   if (!isNum(a.duration)) throw bad('長さが数ではありません');
   const duration = clampDuration(a.duration);
   const views: RigView[] = [];
-  if (Array.isArray(a.views)) for (const x of a.views) if ((x === 'front' || x === 'side') && !views.includes(x)) views.push(x);
+  if (Array.isArray(a.views)) for (const x of a.views) if ((RIG_VIEWS as readonly unknown[]).includes(x) && !views.includes(x as RigView)) views.push(x as RigView);
   if (!views.length) throw bad('使える向きがありません');
   if (!Array.isArray(a.tracks)) throw bad('tracks が配列ではありません');
   if (a.tracks.length > MAX_TRACKS) throw bad('トラックが多すぎます');
@@ -467,7 +467,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     version: 1,
     id,
     name: cutName(typeof a.name === 'string' ? a.name : '', '自分の動き'),
-    family: 'humanoid',
+    family: (a.family as RigFamily | undefined) ?? 'humanoid',
     views,
     duration,
     loop,
@@ -477,6 +477,12 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   const slotTracks = cleanSlotTracks(a.slotTracks, duration);
   if (slotTracks.length) out.slotTracks = slotTracks;
   if (a.ground === 'lock') out.ground = 'lock';
+  if (Array.isArray(a.events)) {
+    // 合図（ゲーム向けの書き出しに付く印）。読めない物だけ落とす
+    const events = a.events.filter((e): e is { t: number; name: string } => isObj(e) && isNum(e.t) && e.t >= 0 && e.t <= duration && typeof e.name === 'string' && e.name.trim() !== '')
+      .slice(0, 200).map((e) => ({ t: e.t, name: cutName(e.name, '') })).sort((x, y) => x.t - y.t);
+    if (events.length) out.events = events;
+  }
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
   // 継ぎ目の開いた loop は閉じてから検査する（断らない）
   const closed = closeLoop(out);

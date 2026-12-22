@@ -226,7 +226,7 @@ export function runExport(job: RigExportJob, c: RigCharacter, t: RigTemplate, an
 
 - 扱う種類は `sheet`・`frames`・`gif`・`apng`（`package`・`psd`・`template-psd` は handler が IMPORT の関数で作る）。
 - **コマの枠**: 選んだアニメーション全部（スキンを選んでいれば全スキン）の全コマの `itemsBounds` の和 → その範囲で描く → 実際の α の和まで詰める → `padding` を足す。**全コマ同じ大きさ**。`origin` = 枠の中の足もと（root の関節）の位置（scale 後）。
-- `measureExport` は描かない（`itemsBounds` の和だけで見積もる）。`tooBig` = シートが `maxSheet` に入らない、または 1 コマが 4096 を超える、またはコマの合計が 1 億画素を超える。`tooBig` のまま `runExport` を呼んだら RigError('too_large')。
+- `measureExport` は描かない（`itemsBounds` の和だけで見積もる）。`tooBig` = シートが `maxSheet` に入らない、または 1 コマが 4096 を超える、またはコマの合計が 6 億画素を超える（GIF は 1 つの動きで 1 億画素も。描いたコマは 1 枚ずつ手放す）。`tooBig` のまま `runExport` を呼んだら RigError('too_large')。
 - 名前（ファイル名に使えない字は `_` に）: 基 = `<キャラクター名>` + スキンがあれば `_<スキン名>`。
   sheet（per-anim）= `<基>_<アニメ id>.png` と `.json`／sheet（all-in-one）= `<基>.png` と `.json`（tags にアニメーションごとの範囲）／frames = `<基>/<アニメ id>/<アニメ id>_0001.png`…／gif = `<基>_<アニメ id>.gif`／apng = `<基>_<アニメ id>_apng.png`。
 - **sheet の JSON**: `frames`（配列。`filename`・`frame {x,y,w,h}`・`rotated: false`・`trimmed: false`・`spriteSourceSize`・`sourceSize`・`duration`〔ミリ秒〕）と `meta`（`app: "AssetMaker"`・`image`・`format: "RGBA8888"`・`size {w,h}`・`scale`・`frameTags [{ name, from, to, direction: "forward" }]`・`assetmaker { fps, cell, origin, loops, character, skin }`）。

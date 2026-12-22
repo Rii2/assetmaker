@@ -239,12 +239,12 @@ async function main() {
   await sample('front-standard');
   await openStep(3);
 
-  await step('1', 'サンプル（正面）→ ③: 札が 15（なし + 14）・横向きで 9。選ぶと animId が変わり canvas が動く', async () => {
+  await step('1', 'サンプル（正面）→ ③: 札は、なし + その素体で使える動き。選ぶと animId が変わり canvas が動く', async () => {
     await sample('front-standard');
     await openStep(3);
     check('③ が開く・段の状態が出る', (await text('.rig-sec[data-step="3"] .rig-sec-status')) !== '', await text('.rig-sec[data-step="3"] .rig-sec-status'));
     const names = await ev(`[...document.querySelectorAll('.rm-anims button')].map((b) => b.textContent)`);
-    check('動きの札は 15（なし + 14）', names.length === 15 && names[0] === 'なし', `${names.length}: ${names.join(',')}`);
+    check('動きの札は なし + 14 以上・待機が先・分け方の見出しがある', names.length >= 15 && names[0] === 'なし' && names[1] === '待機' && (await count('.rm-anims .rm-anim-h')) >= 4, `${names.length}: ${names.join(',')}`);
     await clickText('.rm-anims button', '歩き');
     const v = await view();
     check('「歩き」を押す → animId が walk・再生を始める', v.animId === 'walk' && v.playing === true, JSON.stringify(v.animId));
@@ -260,7 +260,17 @@ async function main() {
     await sample('side-standard');
     await openStep(3);
     const n2 = await count('.rm-anims button');
-    check('横向きは札が 9（なし + 8）', n2 === 9, String(n2));
+    check('横向きは札が 9 以上（なし + 8 以上）', n2 >= 9, String(n2));
+    await sample('quad-standard');
+    await openStep(3);
+    const qn = await ev(`[...document.querySelectorAll('.rm-anims button')].map((b) => b.textContent)`);
+    check('四足: 四足の動きだけが並ぶ・「お座り」を選べる', qn.includes('お座り') && qn.includes('ほえる') && !qn.includes('ガード'), qn.join(','));
+    await clickText('.rm-anims button', 'お座り');
+    check('「お座り」→ animId が quad-sit', (await view()).animId === 'quad-sit');
+    await shot('1-quad-step3');
+    await sample('beast-front');
+    await openStep(3);
+    await shot('1-beast-step3');
     await sample('front-standard');
     await openStep(3);
   });
@@ -400,7 +410,7 @@ async function main() {
     await clickText('.rm-anims button', '歩き');
     await openStep(4);
     const kinds = await ev(`[...document.querySelectorAll('.re-kinds button')].map((b) => b.textContent)`);
-    check('種類は 9 つ（Godot はシートの次）', kinds.length === 9 && kinds[0] === 'スプライトシート' && kinds[1] === 'Godot' && kinds[5] === 'MP4' && kinds[8] === 'PSD', kinds.join(','));
+    check('種類は 12（Godot はシートの次・2 段目がゲーム用）', kinds.length === 12 && kinds[0] === 'スプライトシート' && kinds[1] === 'Godot' && kinds.slice(3, 6).join() === 'Web ゲーム,DragonBones,パーツ別シート' && kinds[8] === 'MP4' && kinds[11] === 'PSD', kinds.join(','));
     check('既定は今 再生している「歩き」だけ・12 コマ・100%', await ev(`[...document.querySelectorAll('.re-list-anim input')].filter((i) => i.checked).map((i) => i.dataset.id).join() === 'walk' && document.querySelector('.seg[aria-label="コマ数"] [aria-checked="true"]').textContent === '12' && document.querySelector('.seg[aria-label="大きさ"] [aria-checked="true"]').textContent === '100%'`));
     // GIF
     await pickKind('gif');
@@ -593,8 +603,8 @@ async function main() {
       const r = await ev(`(() => { const k = document.querySelector('.re-kinds'), kr = k.getBoundingClientRect(); const s = k.closest('.inspector-scroll') || document.documentElement; const bs = [...k.querySelectorAll('button')].map((b) => b.getBoundingClientRect()); let overlap = 0; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const a = bs[i], b = bs[j]; if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlap++; } const clipped = [...k.querySelectorAll('button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length; return { n: bs.length, overlap, clipped, out: bs.filter((b) => b.right > kr.right + 1 || b.left < kr.left - 1).length, sw: s.scrollWidth <= s.clientWidth, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }; })()`);
       const rowsInfo = await ev(`(() => { const bs = [...document.querySelectorAll('.re-kinds button')].map((b) => { const r = b.getBoundingClientRect(); return { t: Math.round(r.top), h: Math.round(r.height), w: Math.round(r.width) }; }); const rows = []; for (const b of bs) { const last = rows[rows.length - 1]; if (last && Math.abs(last[0].t - b.t) <= 1) last.push(b); else rows.push([b]); } return rows; })()`);
       const widthsEven = rowsInfo.every((row) => Math.max(...row.map((b) => b.w)) - Math.min(...row.map((b) => b.w)) <= 1);
-      check(w + 'px: 種類の札は 3・2・2・2 の段・同じ段の上端と高さがそろい・幅が等分', JSON.stringify(rowsInfo.map((r) => r.length)) === '[3,2,2,2]' && rowsInfo.every((row) => row.every((b) => Math.abs(b.t - row[0].t) <= 1 && b.h === row[0].h)) && widthsEven && new Set(rowsInfo.flat().map((b) => b.h)).size === 1, JSON.stringify(rowsInfo));
-      check(w + 'px: 種類の 9 つが重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 9 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
+      check(w + 'px: 種類の札は 3・3・2・2・2 の段・同じ段の上端と高さがそろい・幅が等分', JSON.stringify(rowsInfo.map((r) => r.length)) === '[3,3,2,2,2]' && rowsInfo.every((row) => row.every((b) => Math.abs(b.t - row[0].t) <= 1 && b.h === row[0].h)) && widthsEven && new Set(rowsInfo.flat().map((b) => b.h)).size === 1, JSON.stringify(rowsInfo));
+      check(w + 'px: 種類の 12 が重ならない・はみ出さない・文字が切れない・横スクロールなし', r.n === 12 && r.overlap === 0 && r.out === 0 && r.clipped === 0 && r.sw && r.page, JSON.stringify(r));
       await shot('13-godot-' + w);
     }
     await setSize(1280, 800, false);
@@ -824,7 +834,7 @@ async function main() {
 
     // 5. 7 つ以上でその場スクロール
     const sizeOf = (sel) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })()`);
-    const pre = await sizeOf('.rm-anims button:nth-child(2)');
+    const pre = await sizeOf('.rm-anims button:nth-of-type(2)');
     const own1 = await sizeOf('.rm-own-main');
     check('札の大きさはプリセットの札と同じ（幅・高さ 44）', Math.abs(pre.w - own1.w) <= 1 && pre.h === 44 && own1.h === 44, JSON.stringify({ pre, own1 }));
     check('札は 1 行に 3 つ（4 つ目は次の行）', await ev(`(() => { const t = [...document.querySelectorAll('.rm-own-card')].map((c) => Math.round(c.getBoundingClientRect().top)); return t[0] === t[1] && t[1] === t[2] && t[3] > t[2]; })()`));
@@ -940,3 +950,4 @@ async function main() {
 
 try { await main(); } catch (e) { console.error('e2e-rig-motion 失敗:', e.message); failed++; }
 await cleanup();
+process.exit(failed ? 1 : 0);

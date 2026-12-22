@@ -4,6 +4,7 @@ import { deformItems, deformOn } from './deform/items.ts';
 import { meshBounds } from './deform/mesh.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
+import { REST_BONE } from './types.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 
@@ -90,7 +91,7 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
 
 /** 不透明な画素（α > 0）の凸包の頂点（画素の四隅・画像の左上が原点）。絵ごとに 1 回だけ求めて覚える。 */
 const hullCache = new WeakMap<RGBAImage, readonly (readonly [number, number])[]>();
-function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
+export function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
   const hit = hullCache.get(img);
   if (hit) return hit;
   const { width: w, height: h, data } = img;
@@ -126,16 +127,42 @@ export function lowestPoint(items: readonly DrawItem[]): number | null {
   return Number.isFinite(low) ? low : null;
 }
 
+/** 接地の高さを測るときに数えない骨（そこに付いた自由なパーツも）。しっぽは体の下へ回っても体を持ち上げない。 */
+const NO_GROUND: ReadonlySet<string> = new Set(['tail', 'tailMid', 'tailTip']);
+/** 四足: 首から先（頭・耳・髪など）の骨か。頭は足ではないので、体の高さは頭を除いて決める。 */
+const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
+  for (let p: string | null = b.id; p; p = boneOrder().find((x) => x.id === p)?.parent ?? null) if (p === 'neck') return true;
+  return false;
+}).map((b) => b.id));
+
 /**
  * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
+ * 四足は頭を除いて測り、頭が地面より下へ出るとき（頭の大きい素体で、下を向く動き）はその分だけ首を起こす。
  * stepAuto が最後に 1 回だけ掛ける（ステージの再生も書き出しもここを通る）。pose を書き換えず新しい物を返す。
  */
 export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
-  const rest = lowestPoint(solve(c, t, null).items);
-  const now = lowestPoint(solve(c, t, pose).items);
+  const quad = c.family === 'quadruped';
+  const ofHead = (it: DrawItem): boolean => NECK_UP.has(slotDef(c, it.slot)?.bone ?? '');
+  const low = (p: FramePose | null, part: 'body' | 'head' | 'all'): number | null => lowestPoint(solve(c, t, p).items
+    .filter((it) => !NO_GROUND.has(slotDef(c, it.slot)?.bone ?? '') && (part === 'all' || ofHead(it) === (part === 'head'))));
+  const split = quad && low(null, 'body') !== null;
+  const rest = low(null, split ? 'body' : 'all');
+  const now = low(pose, split ? 'body' : 'all');
   if (rest === null || now === null) return pose;
   const dy = rest - now;
-  if (Math.abs(dy) < 1e-9) return pose;
-  const rb = pose.bones.root ?? { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-  return { ...pose, bones: { ...pose.bones, root: { ...rb, ty: rb.ty + dy / unitOf(c.joints) } } };
+  let out = pose;
+  if (Math.abs(dy) >= 1e-9) {
+    const rb = pose.bones.root ?? REST_BONE;
+    out = { ...pose, bones: { ...pose.bones, root: { ...rb, ty: rb.ty + dy / unitOf(c.joints) } } };
+  }
+  if (!split) return out;
+  // 首から先の絵だけを、起こす角度を変えながら測る（二分探索）。届かないほど大きい頭は、あきらめて一番起こした所にする
+  // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す
+  const floor = Math.max(rest, low(null, 'head') ?? -Infinity) + 0.5;
+  const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > floor;
+  if (!over(out)) return out;
+  const raised = (a: number): FramePose => { const nb = out.bones.neck ?? REST_BONE; return { ...out, bones: { ...out.bones, neck: { ...nb, rot: nb.rot - a } } }; };
+  let lo = 0; let hi = 90;
+  for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; if (over(raised(m))) lo = m; else hi = m; }
+  return raised(hi);
 }

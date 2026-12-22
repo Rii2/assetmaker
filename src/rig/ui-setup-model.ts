@@ -11,6 +11,10 @@ export function cardName(t: RigTemplate): string {
   return t.name;
 }
 export const builtinTemplates = (all: readonly RigTemplate[]): RigTemplate[] => all.filter((t) => t.builtin);
+/** 札の見出しの分け方。人（人型）・獣人（人型の体に動物の頭としっぽ）・四足。 */
+export function templateKind(t: RigTemplate): '人' | '獣人' | '四足' {
+  return t.family === 'quadruped' ? '四足' : t.anatomy === 'animal' ? '獣人' : '人';
+}
 export const userTemplates = (all: readonly RigTemplate[]): RigTemplate[] => all.filter((t) => !t.builtin);
 
 /** 段の見出しの右の文。 */

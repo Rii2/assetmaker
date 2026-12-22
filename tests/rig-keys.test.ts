@@ -185,7 +185,7 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('壊れた入力: ちょうど上限のキー数は読める', (() => { const r = motionFromUnknown(mk2((a) => { a.duration = 20; a.tracks[0].keys = Array.from({ length: MOTION_MAX_KEYS }, (_, i) => ({ t: i / 100, v: i % 7 })); })); return r.tracks[0].keys.length === MOTION_MAX_KEYS; })());
   check('読み込み: loop なのに最初と最後が違う（継ぎ目が開いた）物は閉じて読む（断らない）', (() => { const r = motionFromUnknown(mk2((a) => { a.loop = true; a.tracks[0].keys = [{ t: 0, v: 0 }, { t: 1, v: 5 }]; })); return valid(r) && r.tracks[0].keys.at(-1)!.v === 0; })());
   check('壊れた入力: 型が違う入力はすべて bad_file', [null, 1, 'x', [], {}, { animation: 3 }, { format: 'other', animation: {} }, { format: 'assetmaker-motion', version: 2, animation: {} },
-    mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'quadruped'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
+    mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'dragon'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
   check('壊れた入力: 入力を書き換えない', (() => { const x = mk2((a) => { a.builtin = true; a.id = 'walk'; }); const before = JSON.stringify(x); motionFromUnknown(x); return JSON.stringify(x) === before; })());
   check('壊れた入力: __proto__ などの余計な項目は結果に入らない', (() => { const r = motionFromUnknown(JSON.parse('{"__proto__":{"x":1},"views":["front"],"duration":1,"tracks":[],"name":"a","extra":1}')) as unknown as Record<string, unknown>; return r.extra === undefined && ({} as Record<string, unknown>).x === undefined; })());
   check('slotTracks: 知らないスロット・範囲外の alpha は直す', (() => {
@@ -196,8 +196,8 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
 
 // ---- ポーズ集 ----
 {
-  check('ポーズ集: 6 つ・id が重ならない', POSE_LIBRARY.length === 6 && new Set(POSE_LIBRARY.map((p) => p.id)).size === 6);
-  check('ポーズ集: 名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
+  check('ポーズ集: id が重ならない・四足と斜めにもある', new Set(POSE_LIBRARY.map((p) => p.id)).size === POSE_LIBRARY.length && POSE_LIBRARY.some((p) => p.family === 'quadruped') && POSE_LIBRARY.some((p) => p.views.includes('quarter')));
+  check('ポーズ集: 最初の 6 つの名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.slice(0, 6).map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
   check('ポーズ集: 立つは空の姿勢で front/side・座るは side・他は front', POSE_LIBRARY[0].views.join() === 'front,side' && Object.keys(POSE_LIBRARY[0].pose.bones).length === 0 && POSE_LIBRARY[5].views.join() === 'side' && POSE_LIBRARY.slice(1, 5).every((p) => p.views.join() === 'front'));
   let allOk = true, why = '';
   for (const p of POSE_LIBRARY) {

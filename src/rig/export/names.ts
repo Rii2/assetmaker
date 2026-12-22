@@ -4,7 +4,9 @@ import type { RigAnimation } from '../types.ts';
 /** ファイル名に使えない字を _ にする。 */
 const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 export const safeName = (s: string): string => {
-  const n = s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_';
+  const n = s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_')
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '_') // 半分に切れた絵文字は URL にも UTF-8 にもできない
+    .replace(/[. ]+$/, '') || '_'; // Windows は末尾の「.」と空白を落とす（フォルダの名前にすると、JSON の中の名前と食い違う）
   // Windows の予約名（拡張子付き・大小文字違いも）は末尾に _ を足す
   const dot = n.indexOf('.');
   const stem = dot < 0 ? n : n.slice(0, dot);

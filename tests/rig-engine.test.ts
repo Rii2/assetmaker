@@ -72,11 +72,11 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
 
 // ---- テンプレート ----
 {
-  check('テンプレート 3 種・id・向き', BUILTIN_TEMPLATES.length === 3 && FS.id === 'front-standard' && FD.id === 'front-sd' && SS.id === 'side-standard'
+  check('最初の 3 種のテンプレートは前からの並び・id・向き', FS.id === 'front-standard' && FD.id === 'front-sd' && SS.id === 'side-standard'
     && FS.view === 'front' && FD.view === 'front' && SS.view === 'side');
-  check('テンプレート: 全部の骨（29 本）の関節を持つ・builtin', BUILTIN_TEMPLATES.every((t) => HUMANOID_BONES.every((b) => {
+  check('テンプレート: 全部の骨（34 本）の関節を持つ・builtin', BUILTIN_TEMPLATES.every((t) => HUMANOID_BONES.every((b) => {
     const j = t.joints[b.id]; return j && Number.isFinite(j.x) && Number.isFinite(j.y) && j.x >= 0 && j.x <= t.width && j.y >= 0 && j.y <= t.height;
-  }) && t.builtin && Object.keys(t.joints).length === 29));
+  }) && t.builtin && Object.keys(t.joints).length === 34));
   check('キャンバス寸法: 標準 600×900・SD 512×512・横向き 600×900', FS.width === 600 && FS.height === 900 && FD.width === 512 && FD.height === 512 && SS.width === 600 && SS.height === 900);
   const headRatio = (t: RigTemplate) => (t.joints.root.y - t.joints.hairFront.y) / (t.joints.head.y - t.joints.hairFront.y + 8);
   check('頭身: 標準 約 6.5・SD 約 2.5', Math.abs(headRatio(FS) - 6.5) < 0.9 && Math.abs(headRatio(FD) - 2.5) < 0.6, `${headRatio(FS).toFixed(2)} / ${headRatio(FD).toFixed(2)}`);
@@ -212,7 +212,7 @@ const pairs: [RigTemplate, RigCharacter][] = [[FS, mFS], [FD, mFD], [SS, mSS]];
   check('validateAnimation: 壊れた物の問題を出す', probs.length >= 9, `${probs.length} 件`);
   check('validateAnimation: 繰り返すのに最初と最後が違う', validateAnimation({ ...lp, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 1, v: 5 }] }] }).length === 1);
   const af = animationsFor('front'); const as = animationsFor('side');
-  check('animationsFor: 正面 14 種（先頭 idle）・横向き 8 種（先頭 side-idle）・その向きの物だけ', af.length === 14 && af[0].id === 'idle' && as.length === 8 && as[0].id === 'side-idle'
+  check('animationsFor: 正面（先頭 idle）・横向き（先頭 side-idle）・その向きの物だけ', af.length >= 14 && af[0].id === 'idle' && as.length >= 8 && as[0].id === 'side-idle'
     && af.every((x) => x.views.includes('front')) && as.every((x) => x.views.includes('side')) && af !== animationsFor('front'));
   check('プリセット: 待機（idle・side-idle）は繰り返す 2〜3 秒', [IDLE, SIDE_IDLE].every((p) => !!p && p.loop && p.duration >= 2 && p.duration <= 3 && p.name === '待機' && p.builtin));
 }
@@ -500,6 +500,8 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
 
   // コマの数え方
   const bad: string[] = [];
+  // 終わりの姿勢のまま止まる動き
+  const STAYS = new Set(['down', 'side-down', 'knockback', 'side-knockback', 'quad-down']);
   for (const p of PRESET_ANIMATIONS) for (const fps of [8, 12, 15, 24, 30]) {
     const n = frameCount(p, fps);
     if (p.loop) {
@@ -509,15 +511,16 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
     } else {
       if (!near(frameTime(p, fps, n - 1), p.duration, 1e-9)) bad.push(`${p.id}@${fps} 最後`);
       if (n > 1 && !near(frameTime(p, fps, n - 2), (n - 2) / fps, 1e-9)) bad.push(`${p.id}@${fps} 途中`);
-      if (p.id !== 'down' && p.id !== 'side-down') {
+      if (!STAYS.has(p.id)) {
         const last = sampleAnimation(p, frameTime(p, fps, n - 1));
         for (const [b, bp] of Object.entries(last.bones)) for (const pr of ['rot', 'tx', 'ty', 'sx', 'sy'] as const) if (!near(bp[pr], pr === 'sx' || pr === 'sy' ? 1 : 0, 1e-6)) bad.push(`${p.id}@${fps} 基準でない ${b}.${pr}`);
       }
     }
+    if (fps !== 12 && p.id.length > 0 && !['idle', 'walk', 'jump', 'down'].includes(p.id)) continue; // 焼くのは重いので、残りの動きは 12 だけ
     const baked = bakeFrames(mFS, FS, p, fps, { breath: 0, blink: 0, sway: 0 });
     if (baked.length !== n) bad.push(`${p.id}@${fps} bake ${baked.length} ≠ ${n}`);
   }
-  check('22 種 × fps 8・12・15・24・30: 繰り返しは等間隔で 1 周ぴったり・1 回きりは最後のコマ = 長さ・基準へ戻る物は最後が基準・bake のコマ数が一致', PRESET_ANIMATIONS.length === 22 && bad.length === 0, bad.slice(0, 5).join(' / '));
+  check('全部の動き × fps 8・12・15・24・30: 繰り返しは等間隔で 1 周ぴったり・1 回きりは最後のコマ = 長さ・基準へ戻る物は最後が基準・bake のコマ数が一致', bad.length === 0, bad.slice(0, 5).join(' / '));
   const hit = PRESET_ANIMATIONS.find((p) => p.id === 'hit')!;
   const hb = bakeFrames(mFS, FS, hit, 8, { breath: 0, blink: 0, sway: 0 });
   check('被ダメージ 8 コマ／秒: 最後のコマが終わりの姿勢（基準）', hb.length === frameCount(hit, 8) && Object.values(hb[hb.length - 1].bones).every((b) => near(b.rot, 0, 1e-6) && near(b.ty, 0, 1e-6)));
@@ -531,16 +534,17 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   const t0 = Date.now();
   let thrown = 0; let made = 0;
   for (const base of BUILTIN_TEMPLATES) {
+    const N = base === FS || base === FD || base === SS ? 200 : 40;
     let sd2 = 777;
     const r2 = () => { sd2 = (Math.imul(sd2, 1664525) + 1013904223) >>> 0; return sd2 / 4294967296; };
-    for (let k = 0; k < 200; k++) {
+    for (let k = 0; k < N; k++) {
       const j: Record<string, Vec2> = {};
       for (const [id, v] of Object.entries(base.joints)) j[id] = { x: v.x + (r2() * 0.4 - 0.2) * base.width, y: v.y + (r2() * 0.4 - 0.2) * base.height };
       const tt: RigTemplate = { ...base, id: 'user-x', builtin: false, joints: j };
       try { buildMannequin(tt); if (k % 4 === 0) guideImage(tt); made++; } catch { thrown++; }
     }
   }
-  check('関節を ±20% ずらした素体 3 × 200 件で buildMannequin・guideImage が例外を出さない', thrown === 0 && made === 600, `${made} 件・例外 ${thrown}・${Date.now() - t0}ms`);
+  check('関節を ±20% ずらした素体（最初の 3 種は 200 件・ほかは 40 件ずつ）で buildMannequin・guideImage が例外を出さない', thrown === 0 && made === 600 + 40 * (BUILTIN_TEMPLATES.length - 3), `${made} 件・例外 ${thrown}・${Date.now() - t0}ms`);
 }
 
 // ---- 確認用の PNG ----

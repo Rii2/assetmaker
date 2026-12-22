@@ -193,6 +193,7 @@ const layersPanel = createLayersPanel({
   upscaleBtn: $('btn-psd-upscale'),
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
+  sendToRig: (file) => sendPsdToRig(file),
   showPreview: (p) => void showLayerPreview(p),
   undo: () => pal.undo(),
   setJob: (j) => shell.setJob('layers', j),
@@ -379,6 +380,14 @@ async function openPsdInLayers(bytes: Uint8Array, name: string): Promise<void> {
   await loadFile(file);
   if (!layers.active || source?.name !== file.name) throw new Error('PSD をレイヤーとして開けませんでした');
   shell.set('layers');
+}
+/** 画像を作業画像として開き、04 へ移る（01 でファイルを選んだのと同じ扱い。09 の結果から）。開けなかったら Error。 */
+async function openAsWorkingImage(bytes: Uint8Array, name: string): Promise<void> {
+  const file = new File([bytes as BlobPart], name || 'image.png', { type: 'image/png' });
+  const before = source;
+  await loadFile(file);
+  if (source === before || source?.name !== file.name) throw new Error('画像を開けませんでした');
+  shell.set('vector');
 }
 /** 一括の「今の設定から作る」用。各画面の今の設定の写し（applied = その画面の結果を作業画像に使っているか）。 */
 function getCurrentSettings(): CurrentSettings {
@@ -822,28 +831,41 @@ if (shell.current === 'parts') loadParts();
 // ==== [P7] 一括 ====
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
 // 画面の JS は、09 を初めて開いたときに読む（最初の画面を重くしない）。読み込みが終わる前に別の画面へ移っていたら、有効にしない。
-import type { BatchPanel } from './batch/panel.ts';
-let batchPanel: BatchPanel | null = null;
+import type { BatchTab } from './batch/tab.ts';
+import type { SentCharacter } from './batch/rig-panel.ts';
+let batchPanel: BatchTab | null = null;
+/** 10 から送られて、09 の画面を待っているキャラクター。 */
+const charsForBatch: SentCharacter[] = [];
 let batchLoading = false;
 function syncBatch(): void {
   const on = shell.current === 'batch';
   if (batchPanel) { batchPanel.setActive(on); return; }
   if (!on || batchLoading) return;
   batchLoading = true;
-  import('./batch/panel.ts').then((m) => {
-    batchPanel = m.createBatchPanel({
+  import('./batch/tab.ts').then((m) => {
+    batchPanel = m.createBatchTab({
       root: $('batch-panel'),
       stage: $('batch-stage'),
       shell,
       getCurrentSettings: () => stageApi.getCurrentSettings(),
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
+      hasImage: () => source !== null,
+      openImage: openAsWorkingImage,
+      openPsd: openPsdInLayers,
     });
     batchPanel.setActive(shell.current === 'batch');
+    void batchPanel.addCharacters(charsForBatch.splice(0));
   }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
 }
 shell.onChange(() => syncBatch());
 syncBatch();
+/** 10 の「09 一括へ送る」。 */
+function sendCharacterToBatch(file: File, from: string): void {
+  charsForBatch.push({ file, from });
+  shell.set('batch');
+  if (batchPanel) void batchPanel.addCharacters(charsForBatch.splice(0));
+}
 // ==== [P7] 一括 ここまで ====
 
 // ==== [P9] アニメ ====
@@ -861,6 +883,8 @@ function loadRig(): Promise<RigPanel | null> {
       shell,
       hasParts: () => partsPanel?.hasParts() ?? false,
       getPartsSource: async () => (partsPanel ? partsPanel.getRigSource() : null),
+      stageApi,
+      sendToBatch: sendCharacterToBatch,
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
     });
@@ -881,6 +905,11 @@ sendToRig = () => {
   shell.set('rig');
   void loadRig().then((p) => { if (p && shell.current === 'rig') return p.importFromParts(); });
 };
+/** 06 の「動きへ送る」: 10 へ移り、その PSD を 10 で開いたのと同じに取り込む。 */
+function sendPsdToRig(file: File): void {
+  shell.set('rig');
+  void loadRig().then((p) => { if (p && shell.current === 'rig') return p.openFile(file); });
+}
 // ==== [P9] アニメ ここまで ====
 
 // ==== [P11] 動画 ====

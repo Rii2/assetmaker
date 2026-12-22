@@ -124,6 +124,20 @@ export function progressLine(index: number, total: number, name: string, running
 /** タブの印「3/12」。 */
 export const tabBadgeText = (done: number, total: number): string => `${done}/${total}`;
 
+/** 結果をほかの画面で開くボタン。image = 作業画像として開く（01 と同じ）・layers = 06 レイヤーで開く。 */
+export interface OpenTarget { kind: 'image' | 'layers'; path: string }
+/** 完了した行だけ・PNG と PSD だけ（SVG は開ける画面が無い）。やり直しで同じ種類が 2 つあれば後の物。 */
+export function openTargets(s: ItemState | undefined): OpenTarget[] {
+  if (s?.status !== 'done') return [];
+  const last = (ext: RegExp): string | undefined => s.outputs.filter((o) => ext.test(o.path)).pop()?.path;
+  const png = last(/\.png$/i), psd = last(/\.psd$/i);
+  return [...(png !== undefined ? [{ kind: 'image' as const, path: png }] : []), ...(psd !== undefined ? [{ kind: 'layers' as const, path: psd }] : [])];
+}
+export const OPEN_LABEL: Record<OpenTarget['kind'], string> = { image: '開く', layers: '06 で開く' };
+export const openTitle = (t: OpenTarget): string => `${t.path} を${t.kind === 'image' ? '画像として' : 'レイヤーとして'}開く`;
+/** path の最後の名前（開いたファイルの名前にする）。 */
+export const fileNameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
 /** 終わった数（棒の長さ）= 完了・失敗・省いた・中止のどれかになった行。 */
 export function finishedCount(states: readonly (ItemState | undefined)[]): number {
   let n = 0;

@@ -6,7 +6,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import {
   CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, addPngVariant, alphaBounds, amcharFileName, baseName, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
   MAX_PACKAGE_BYTES, MAX_PNG_BYTES, tooLargeFile, tooLargeImage,
-  historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
+  TO_LAYERS_MESSAGE, fitToCanvas, menuDisabled, historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
 } from '../src/rig/panel-model.ts';
 import { RigError } from '../src/rig/types.ts';
 import type { RigCharacter } from '../src/rig/types.ts';
@@ -94,6 +94,23 @@ check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じま
   const src = readFileSync(new URL('../src/rig/panel.ts', import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('async addImageVariant('), src.indexOf('pickFile,', src.indexOf('async addImageVariant(')));
   check('addImageVariant: 復号の後は、今のキャラクターに足す・替わっていたら足さない', /const now = store\.character;[\s\S]*at !== loads[\s\S]*addPngVariant\(now,/.test(body));
+}
+// ---- 開いている画像を足す・メニュー・06 とのやりとり ----
+{
+  const cv = { width: 600, height: 900 };
+  const fit = (width: number, height: number) => JSON.stringify(fitToCanvas(cv, { width, height }));
+  const full = '{"width":600,"height":900}';
+  check('fitToCanvas: 同じ比で大きさが違えばキャンバスの大きさ（拡大も縮小も）', fit(1200, 1800) === full && fit(300, 450) === full);
+  check('fitToCanvas: 端数で 1 px ずれた物は同じ比', fit(683, 1024) === full && fit(682, 1024) === full);
+  check('fitToCanvas: 同じ大きさ・違う比は変えない', fit(600, 900) === 'null' && fit(600, 800) === 'null' && fit(900, 600) === 'null' && fit(1024, 1024) === 'null');
+  check('fitToCanvas: 小さな絵は 1 px の差でも比が違えば変えない・0 は変えない', fit(9, 12) === 'null' && fit(7, 9) === 'null' && fit(0, 0) === 'null');
+  const d = (character: boolean, busy: boolean) => Object.entries(menuDisabled({ character, busy })).filter(([, v]) => v).map(([k2]) => k2).join();
+  check('menuDisabled: キャラクターが居なければ「開く…」だけ選べる', d(false, false) === 'save,layers,batch,close');
+  check('menuDisabled: 居れば全部・処理中は、ほかの画面へ渡す物が選べない', d(true, false) === '' && d(true, true) === 'layers,batch');
+  const panel = readFileSync(new URL('../src/rig/panel.ts', import.meta.url), 'utf8');
+  check('メニュー: 保存・開く…・06 レイヤーで開く・09 一括へ送る・閉じる の順', /save: el\([^\n]*'保存（\.amchar）'\),\s*open: el\([^\n]*'開く…'\),\s*layers: el\([^\n]*'06 レイヤーで開く'\),\s*batch: el\([^\n]*'09 一括へ送る'\),\s*close: el\([^\n]*'閉じる'\)/.test(panel));
+  check('06 レイヤーで開く: 画像を開いていれば確かめる → PSD を書き出す → openPsdInLayers', /getWorkingImage\(\) && !\(await confirm\(TO_LAYERS_MESSAGE[\s\S]*kind: 'psd'[\s\S]*openPsdInLayers\(f\.data, f\.name\)/.test(panel) && TO_LAYERS_MESSAGE.startsWith('今の絵を閉じて'));
+  check('RigPanel.openFile は画面で開くのと同じ入口（確かめ・大きさの検査つき）', /openFile: \(file\) => actions\.openFile\(file\)/.test(panel));
 }
 const noVideo = 'このブラウザは動画を作れません（WebCodecs がありません）';
 check('errorText: 書き出し・素体の読み込みは、投げた側の理由をそのまま出す', errorText('unsupported', 'export', noVideo) === noVideo && errorText('bad_file', 'template', 'テンプレートの JSON を読めません') === 'テンプレートの JSON を読めません');

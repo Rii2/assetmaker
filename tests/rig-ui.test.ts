@@ -14,7 +14,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { decodePng, encodePng, browserPng, streamDeflate, streamInflate, unfilter } from '../src/rig/png-browser.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
+import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigStoreEvent, RigTemplate } from '../src/rig/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 
@@ -500,7 +500,7 @@ console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 
   const W = 4096, H = 2560;
   const T = { ...T0, width: W, height: H, joints: Object.fromEntries(Object.entries(T0.joints).map(([k, v]) => [k, { x: (v.x / T0.width) * W, y: (v.y / T0.height) * H }])) } as RigTemplate;
   let big = emptyCharacter(T, '大', W, H);
-  const slotIds: string[] = HUMANOID_SLOTS.map((s) => s.id);
+  const slotIds: string[] = HUMANOID_SLOTS.filter((s) => !ANIMAL_SLOT_IDS.has(s.id)).map((s) => s.id);
   for (let k = 0; k < 4; k++) { const r = addCustomSlot(big, `自由${k}`, 'head'); big = r.character; slotIds.push(r.slotId); }
   let n = 0;
   for (const sid of slotIds) {
@@ -821,6 +821,18 @@ console.log('--- handler: 包みで入らなかった動きの notes ---');
   check('package: 小さい動きは入る', got.length === 1 && got[0].id === small.id);
   const ok = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [small] }));
   check('package: 入りきる時は notes が無い', ok.reply.type === 'files' && ok.reply.notes === undefined);
+}
+
+console.log('--- handler: resize（開いている画像をキャンバスに合わせる）---');
+{
+  const { call } = setup();
+  const src: RGBAImage = { width: 40, height: 60, data: new Uint8ClampedArray(40 * 60 * 4) };
+  for (let y = 0; y < 30; y++) for (let x = 0; x < 20; x++) src.data.set([200, 10, 20, 255], (y * 40 + x) * 4); // 左上の 1/4 だけ
+  const r = await call((id) => ({ id, type: 'resize', image: src, width: 20, height: 30 }));
+  const img = r.reply.type === 'image' ? r.reply.image : null;
+  const at = (x: number, y: number) => (img ? [...img.data.subarray((y * 20 + x) * 4, (y * 20 + x) * 4 + 4)] : []);
+  check('resize: 頼んだ大きさ・絵の位置が割合どおり', !!img && img.width === 20 && img.height === 30 && at(3, 3).join() === '200,10,20,255' && at(15, 25)[3] === 0, `${img?.width}×${img?.height} ${at(3, 3)} ${at(15, 25)}`);
+  check('resize: 元の絵は空にならない（写しを返す）', src.data.length === 40 * 60 * 4 && !!img && img.data !== src.data);
 }
 
 console.log('--- handler: 返事の buffer を渡した後も、次の依頼に答えられる ---');

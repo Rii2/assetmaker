@@ -27,8 +27,15 @@ export const RIG_NAME_MAX = 40;
 
 // ---- 骨格の型（family）: 骨とスロットの決まり -----------------------------------------------
 
-export type RigFamily = 'humanoid';
-export type RigView = 'front' | 'side';
+/**
+ * humanoid = 人型（人・獣人）・quadruped = 四足。骨の id は共通（四足は 前脚 = arm*・後ろ脚 = leg*）。
+ * 動きは family が同じ素体どうしで共有する（docs/assetmaker/animal-contract.md）。
+ */
+export type RigFamily = 'humanoid' | 'quadruped';
+export const RIG_FAMILIES: readonly RigFamily[] = ['humanoid', 'quadruped'];
+/** quarter = 斜め（右を向く・L = 画面の左 = 手前・R = 画面の右 = 奥）。 */
+export type RigView = 'front' | 'side' | 'quarter';
+export const RIG_VIEWS: readonly RigView[] = ['front', 'side', 'quarter'];
 
 /** 揺れ物のばね（髪・スカート・しっぽ）。k = 戻る強さ・c = 止まる強さ・inertia = 親の動きの受けやすさ・max = 振れ幅の上限（度）。 */
 export interface SwayDef { k: number; c: number; inertia: number; max: number }
@@ -81,6 +88,9 @@ export const HUMANOID_BONES: readonly BoneDef[] = [
   { id: 'browL', name: '眉（左）', parent: 'head' },
   { id: 'browR', name: '眉（右）', parent: 'head' },
   { id: 'mouth', name: '口', parent: 'head' },
+  { id: 'jaw', name: '下あご', parent: 'head' },
+  { id: 'earL', name: '動物の耳（左）', parent: 'head', sway: { k: 95, c: 6.5, inertia: 0.55, max: 16 } },
+  { id: 'earR', name: '動物の耳（右）', parent: 'head', sway: { k: 95, c: 6.5, inertia: 0.55, max: 16 } },
   { id: 'hairBack', name: '後ろ髪', parent: 'head', sway: { k: 40, c: 4, inertia: 1.0, max: 26 } },
   { id: 'hairSideL', name: '横髪（左）', parent: 'head', sway: { k: 55, c: 4.5, inertia: 0.9, max: 22 } },
   { id: 'hairSideR', name: '横髪（右）', parent: 'head', sway: { k: 55, c: 4.5, inertia: 0.9, max: 22 } },
@@ -99,6 +109,8 @@ export const HUMANOID_BONES: readonly BoneDef[] = [
   { id: 'footR', name: '足（右）', parent: 'legLowerR' },
   { id: 'skirt', name: 'スカート', parent: 'hip', sway: { k: 60, c: 4.5, inertia: 0.5, max: 12 } },
   { id: 'tail', name: 'しっぽ', parent: 'hip', sway: { k: 30, c: 3, inertia: 1.2, max: 30 } },
+  { id: 'tailMid', name: 'しっぽ（中）', parent: 'tail', sway: { k: 34, c: 3.4, inertia: 0.5, max: 18 } },
+  { id: 'tailTip', name: 'しっぽ（先）', parent: 'tailMid', sway: { k: 38, c: 3.6, inertia: 0.5, max: 20 } },
   { id: 'cape', name: 'マント', parent: 'chest', sway: { k: 35, c: 3.5, inertia: 1.0, max: 18 } },
 ];
 
@@ -142,7 +154,21 @@ const HUMANOID_SLOT_ORDER: readonly Omit<SlotDef, 'z'>[] = [
   S('hairFront', '前髪', 'hairFront', 'hair', { kinds: ['hair'] }),
   S('headAcc', '頭の飾り', 'head', 'other'),
 ];
-export const HUMANOID_SLOTS: readonly SlotDef[] = HUMANOID_SLOT_ORDER.map((s, i) => ({ ...s, z: (i + 1) * 10 }));
+/**
+ * 動物の体の部分。人の素体にも付けられる（獣耳のキャラクターなど）。
+ * z は前からあるスロットの間の数を直に書く（前からあるスロットの z は動かさない = 保存した重なり順がそのまま生きる）。
+ */
+const ANIMAL_SLOT_ORDER: readonly SlotDef[] = [
+  { ...S('tailTip', 'しっぽ（先）', 'tailTip', 'other'), z: 26 },
+  { ...S('tailMid', 'しっぽ（中）', 'tailMid', 'other'), z: 28 },
+  { ...S('animalEarL', '動物の耳（左）', 'earL', 'head', { side: 'L', pair: 'animalEarR' }), z: 244 },
+  { ...S('animalEarR', '動物の耳（右）', 'earR', 'head', { side: 'R', pair: 'animalEarL' }), z: 246 },
+  { ...S('jaw', '下あご', 'jaw', 'face'), z: 262 },
+  { ...S('muzzle', 'マズル', 'head', 'face'), z: 265 },
+];
+export const ANIMAL_SLOT_IDS: ReadonlySet<string> = new Set(ANIMAL_SLOT_ORDER.map((s) => s.id));
+export const HUMANOID_SLOTS: readonly SlotDef[] = [...HUMANOID_SLOT_ORDER.map((s, i) => ({ ...s, z: (i + 1) * 10 })), ...ANIMAL_SLOT_ORDER]
+  .sort((a, b) => a.z - b.z);
 export const HUMANOID: RigFamilyDef = { id: 'humanoid', bones: HUMANOID_BONES, slots: HUMANOID_SLOTS };
 
 // ---- テンプレート（素体）--------------------------------------------------------------------
@@ -153,11 +179,13 @@ export const HUMANOID: RigFamilyDef = { id: 'humanoid', bones: HUMANOID_BONES, s
  */
 export interface RigTemplate {
   version: 1;
-  /** 組み込み: 'front-standard'・'front-sd'・'side-standard'。自分の物は 'user-…'。 */
+  /** 組み込みは templates.ts（'front-standard'・'beast-front'・'quad-standard' など）。自分の物は 'user-…'。 */
   id: string;
   name: string;
   family: RigFamily;
   view: RigView;
+  /** 'animal' = 獣人（人型の体に、動物の耳・マズル・しっぽ）。四足はいつも動物なので書かなくてよい。省略 = 人。 */
+  anatomy?: 'animal';
   width: number;
   height: number;
   /** 全部の骨の関節（基準の姿勢）。 */
@@ -313,6 +341,10 @@ export interface BoneTrack { bone: string; prop: BoneProp; keys: Key[] }
 /** z = 描く順の切り替え（足し分。補間しない・前のキーの値が次のキーまで続く）。 */
 export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[]; z?: { t: number; z: number }[] }
 
+/** 画面での分け方（中身には効かない）。 */
+export type MotionGroup = 'basic' | 'act' | 'emotion' | 'battle' | 'animal';
+export const MOTION_GROUP_TITLE: Record<MotionGroup, string> = { basic: '基本', act: '演技・会話', emotion: '感情', battle: 'バトル', animal: '動物' };
+
 export interface RigAnimation {
   version: 1;
   id: string;
@@ -328,8 +360,12 @@ export interface RigAnimation {
   /** 'lock' = 各コマで、見えている絵の一番低い点を基準の姿勢の一番低い点（足の裏）と同じ高さにそろえる（倒れる）。省略 = そろえない。 */
   ground?: 'lock';
   builtin: boolean;
+  /** プリセットの分け方（無ければ basic）。 */
+  group?: MotionGroup;
   /** 自分の動き（builtin = false）を複製して作ったときの元の id（表示用）。 */
   baseId?: string;
+  /** ゲームへ渡す合図（当たり・効果音など）。Web ゲームと DragonBones の書き出しに入る（docs/assetmaker/game-contract.md §2.4）。 */
+  events?: { t: number; name: string }[];
 }
 
 export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
@@ -368,7 +404,7 @@ export interface SolvedPose {
 
 // ---- 書き出し --------------------------------------------------------------------------------
 
-export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'package' | 'psd' | 'template-psd';
+export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'web' | 'dragonbones' | 'parts' | 'package' | 'psd' | 'template-psd';
 export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
 export interface RigExportJob {
   kind: RigExportKind;
@@ -391,6 +427,8 @@ export interface RigExportJob {
   maxSheet: number;
   /** frames のファイル名の型: plain = 名前_0001.png・toonz = 名前.0001.png（OpenToonz・Tahoma2D が 1 つの連番として読む）。省略 = plain。 */
   frameNames?: 'plain' | 'toonz';
+  /** web・dragonbones・parts: 全部のバリエーションとスキンを入れる（ゲームの中で着せ替える）。省略 = skinIds で選んだ見た目だけ。 */
+  allVariants?: boolean;
 }
 export const RIG_EXPORT_DEFAULT: Readonly<RigExportJob> = {
   kind: 'sheet', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false,
@@ -494,10 +532,13 @@ export type RigRequest =
   /** 色違いのスキンを作る（§2）。 */
   | { id: number; type: 'recolor'; character: RigCharacter; recipes: ColorRecipe[] }
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
-  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
+  /** loose = ファイルが 2 つ以上でも ZIP にまとめず、そのまま返す（09 一括が自分で保存先へ書く）。 */
+  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
   /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
   | { id: number; type: 'decode-png'; bytes: Uint8Array }
+  /** 絵の大きさを変える（開いている画像をキャンバスに合わせる。大きな絵は 1 秒ほどかかるので画面で走らせない）。返事は image。 */
+  | { id: number; type: 'resize'; image: RGBAImage; width: number; height: number }
   | { id: number; type: 'cancel'; target: number };
 
 export type RigReply =

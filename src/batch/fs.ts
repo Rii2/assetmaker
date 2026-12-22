@@ -15,8 +15,8 @@ export interface WritableLike {
 }
 export interface FileHandleLike {
   readonly name?: string;
-  /** 今の大きさを見る（書けずに残った 0 バイトの物か確かめる）。 */
-  getFile?(): Promise<{ readonly size: number }>;
+  /** 今の大きさを見る（書けずに残った 0 バイトの物か確かめる）・中身を読み直す。 */
+  getFile?(): Promise<{ readonly size: number; arrayBuffer?(): Promise<ArrayBuffer> }>;
   createWritable(): Promise<WritableLike>;
 }
 export interface DirHandleLike {
@@ -31,7 +31,15 @@ export function canWriteFolder(): boolean {
 }
 
 const errName = (e: unknown): string => (e && typeof e === 'object' && 'name' in e ? String((e as { name: unknown }).name) : '');
-const errText = (e: unknown): string => (e instanceof Error && e.message ? e.message : String(e));
+/** ブラウザの英語の理由を、次にやることの分かる文にする。 */
+const FS_REASON: Record<string, string> = {
+  NotAllowedError: '保存先へ書く許可がありません。保存先を選び直してください',
+  NotFoundError: 'フォルダかファイルが見つかりません（移したか消したようです）',
+  NotReadableError: 'ファイルが変わったか、ほかのアプリが使っています。入れ直してください',
+  QuotaExceededError: '空きがありません',
+  NoModificationAllowedError: 'ほかのアプリが使っています',
+};
+export const errText = (e: unknown): string => FS_REASON[errName(e)] ?? (e instanceof Error && e.message ? e.message : String(e));
 
 /** その名前のファイル（または同じ名前のフォルダ）が既にあるか。見つからないだけが「ない」。 */
 async function exists(dir: DirHandleLike, name: string): Promise<boolean> {
@@ -121,6 +129,21 @@ export function createFolderSink(root: DirHandleLike): BatchSink & { readonly co
       } catch (e) {
         if (e instanceof BatchError) throw e;
         throw new BatchError('write_failed', `書き込めませんでした: ${errText(e)}`);
+      }
+    },
+    async read(path) {
+      try {
+        // 覚えてあるフォルダ（dirs）は使わず、根から辿り直す。消された後に作り直さないよう create は付けない。
+        const parts = path.split('/');
+        const file = parts.pop() as string;
+        let dir = root;
+        for (const p of parts) dir = await dir.getDirectoryHandle(p);
+        const f = await (await dir.getFileHandle(file)).getFile?.();
+        if (!f?.arrayBuffer) throw new Error('このブラウザでは読めません');
+        return new Uint8Array(await f.arrayBuffer());
+      } catch (e) {
+        const gone = errName(e) === 'NotFoundError' || errName(e) === 'TypeMismatchError';
+        throw new BatchError('read_failed', gone ? 'ファイルが見つかりません（移したか消したようです）' : `読めませんでした: ${errText(e)}`);
       }
     },
     get bytes() { return bytes; },

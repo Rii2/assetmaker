@@ -2,7 +2,7 @@
 // 上 = 手前。グループ名 = slotLabel、中 = バリエーション（active 以外は非表示。variants[0] が一番上）。
 import { initializeCanvas, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
 import type { RGBAImage } from '../core/types.ts';
-import { slotLabel, slotsBackToFront } from './family.ts';
+import { drawSlots, slotLabel, slotsBackToFront } from './family.ts';
 import type { RigCharacter, RigTemplate } from './types.ts';
 
 // ag-psd は canvas を使う。Node・worker には無いので imageData だけで足りるようにする（src/parts/export.ts と同じ）。
@@ -56,7 +56,10 @@ export function buildRigPsd(c: RigCharacter, t: RigTemplate, opt?: { guide?: RGB
       .map((a) => layerOf(a.name, a.image, a.x, a.y, true));
     if (kids.length) children.push({ name: '未割り当て', hidden: true, opened: false, children: kids });
   }
+  // 空の素体には、その体つきで描く物だけを出す（人の素体に動物の耳、動物の素体に人の耳は出さない）
+  const draw = new Set(drawSlots(t).map((s) => s.id));
   for (const def of slotsBackToFront(c, t)) {
+    if (opt?.empty && !def.custom && !draw.has(def.id)) continue;
     const label = slotLabel(t, def);
     if (opt?.empty) {
       children.push({ name: label, opened: true, children: [{ name: '基本', left: 0, top: 0 }] });

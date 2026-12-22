@@ -2,7 +2,7 @@
 // 計算は timeline-model.ts（純粋）。ここは DOM と store をつなぐだけ。どの操作も store.commitMotion の 1 手。
 import './rig-timeline.css';
 import { sampleAnimation } from './anim.ts';
-import { boneDef } from './family.ts';
+import { boneLabel, motionFits } from './family.ts';
 import { applyPoseAt, clampMoveDt, closeLoop, deleteKeys, keyTimes, moveKeys, setDuration, setEase, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type { KeyRef } from './pose-types.ts';
@@ -13,11 +13,11 @@ import { showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   COMPACT_W, LABEL_W, LABEL_W_NARROW, TOP_ITEMS, TRACK_PAD,
-  adjacentMarkIndex, boneNameFor, buildMarks, buildRows, dragDt, hitMark, markSelected, movedRef, placePop, planTopRow, pruneSelection, pxPerSec, refId,
+  adjacentMarkIndex, buildMarks, buildRows, dragDt, hitMark, markSelected, movedRef, placePop, planTopRow, pruneSelection, pxPerSec, refId,
   rovingIndex, rulerKeyTarget, selectMark, stepKeyTime, ticks, xToTime,
 } from './timeline-model.ts';
 import type { Mark, Row, TopItemId } from './timeline-model.ts';
-import type { Ease, FramePose, RigAnimation, RigView } from './types.ts';
+import type { Ease, FramePose, RigAnimation, RigFamily, RigView } from './types.ts';
 import type { RigTimeline, RigTimelineFactory } from './ui-types.ts';
 
 const SVG_CHEV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>';
@@ -46,7 +46,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   let sel = new Map<string, KeyRef>();
   let openAll = false;
   const openGroups = new Set<string>();
-  let clip: { view: RigView; pose: FramePose } | null = null;
+  let clip: { view: RigView; family: RigFamily; pose: FramePose } | null = null;
   let curT = 0;
   let width = 0;
   let rows: Row[] = [];
@@ -58,6 +58,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   let popOpen = false;
 
   const view = (): RigView => store.character?.view ?? store.template.view;
+  const family = (): RigFamily => store.character?.family ?? store.template.family;
   const anim = (): RigAnimation | null => {
     const id = store.view.animId;
     if (!id) return null;
@@ -223,10 +224,10 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   }
   mirrorBtn.addEventListener('click', () => {
     const a = anim();
-    if (!a || view() !== 'front') return;
+    if (!a || view() === 'side') return;
     const t = nowT(a);
     const p = sampleAnimation(a, t);
-    const m = mirrorPose(p, 'front');
+    const m = mirrorPose(p, view());
     if (poseDiffBones(p, m).length === 0) { actions.toast('左右で同じ姿勢です'); return; }
     keyChanged(a, t, p, m, '左右を写す');
   });
@@ -234,13 +235,13 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const a = anim();
     if (!a) return;
     const p = sampleAnimation(a, nowT(a));
-    clip = { view: view(), pose: { bones: Object.fromEntries(Object.entries(p.bones).map(([k, v]) => [k, { ...v }])), slots: {} } };
+    clip = { view: view(), family: family(), pose: { bones: Object.fromEntries(Object.entries(p.bones).map(([k, v]) => [k, { ...v }])), slots: {} } };
     actions.toast('ポーズをコピーしました');
     syncTop();
   });
   pasteBtn.addEventListener('click', () => {
     const a = anim();
-    if (!a || !clip || clip.view !== view()) return;
+    if (!a || !clip || clip.view !== view() || clip.family !== family()) return;
     const t = nowT(a);
     keyChanged(a, t, sampleAnimation(a, t), clip.pose, 'ポーズを貼り付ける');
   });
@@ -248,7 +249,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const a = anim();
     if (!a) return;
     const v = view();
-    const items: MenuItem[] = POSE_LIBRARY.filter((p) => p.views.includes(v)).map((p) => ({
+    const items: MenuItem[] = POSE_LIBRARY.filter((p) => motionFits({ family: p.family ?? 'humanoid', views: p.views, builtin: true }, v, family())).map((p) => ({
       label: p.name,
       run() {
         const cur = anim();
@@ -443,7 +444,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const had = tl.contains(document.activeElement) && document.activeElement !== tl;
     const v = view();
     const compact = width <= COMPACT_W;
-    rows = buildRows({ view: v, openAll, openGroups, compact, boneName: (b) => boneNameFor(v, boneDef(b)?.name ?? b) });
+    rows = buildRows({ view: v, openAll, openGroups, compact, family: family(), boneName: (b) => boneLabel({ view: v, family: family() }, b) });
     rowMarks.clear();
     markEls.clear();
     const frag = document.createDocumentFragment();
@@ -543,7 +544,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     const side = view() === 'side';
     mirrorBtn.disabled = none || side;
     mirrorBtn.title = side ? '横向きでは使えません' : '';
-    pasteBtn.disabled = none || !clip || clip.view !== view();
+    pasteBtn.disabled = none || !clip || clip.view !== view() || clip.family !== family();
   }
   function renderAll(): void {
     const a = anim();

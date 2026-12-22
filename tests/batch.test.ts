@@ -287,6 +287,7 @@ async function testSink() {
   let code = '';
   try { await z.write('b.png', new Uint8Array(21)); } catch (e) { code = (e as BatchError).code; }
   check('zipSink: 上限を超える write は zip_full（書かない）', code === 'zip_full' && z.count === 2 && z.bytes === 80);
+  check('zipSink: read は write が返した path の中身・無い path は read_failed', (await z.read!('a (2).png')).length === 40 && (await z.read!('nai.png').then(() => '', (e) => (e as BatchError).code)) === 'read_failed');
   await z.write('c.png', new Uint8Array(20)); // ちょうど上限は通る
   const out = z.finish();
   const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);

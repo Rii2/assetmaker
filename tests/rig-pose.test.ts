@@ -8,7 +8,7 @@ import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { solveBones } from '../src/rig/skeleton.ts';
 import { HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
 import { boneDef } from '../src/rig/family.ts';
-import { DEFAULT_LIMITS, limitsFor } from '../src/rig/limits.ts';
+import { DEFAULT_LIMITS, QUAD_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
 import { changedBones, clampPose, dragJoint, grabKind, jointWorld, mirrorPose, rotateBone } from '../src/rig/pose-edit.ts';
 import type { JointLimits, PoseEditOptions } from '../src/rig/pose-types.ts';
 import type { FramePose, RigAnimation, RigCharacter, RigTemplate, Vec2 } from '../src/rig/types.ts';
@@ -32,6 +32,8 @@ const CHAIN: Record<string, [string, string]> = { handL: ['armUpperL', 'armLower
 const SAMPLES: Record<string, [string, number][]> = {
   front: [['walk', 0.3], ['attack', 0.2], ['crouch', 0.4], ['cry', 0.5]],
   side: [['side-walk', 0.3], ['side-attack', 0.2], ['side-crouch', 0.4], ['side-down', 0.5]],
+  quarter: [['quarter-walk', 0.3], ['think', 0.4]],
+  quadruped: [['quad-walk', 0.3], ['quad-sit', 0.4]],
 };
 const MATCHES = [0, 0.5, 1];
 
@@ -42,7 +44,7 @@ for (const t of BUILTIN_TEMPLATES) {
   for (const match of MATCHES) {
     const c: RigCharacter = { ...m, poseMatch: match };
     scenes.push({ name: `${t.id}/match${match}/rest`, t, c, pose: { bones: {}, slots: {} }, match });
-    for (const [id, time] of SAMPLES[t.view]) scenes.push({ name: `${t.id}/match${match}/${id}@${time}`, t, c, pose: sampleAnimation(anim(id), time), match });
+    for (const [id, time] of SAMPLES[t.family === 'quadruped' ? 'quadruped' : t.view]) scenes.push({ name: `${t.id}/match${match}/${id}@${time}`, t, c, pose: sampleAnimation(anim(id), time), match });
   }
 }
 const optOf = (t: RigTemplate, o: Partial<PoseEditOptions> = {}): PoseEditOptions => ({ limits: limitsFor(t), pins: [], ...o });
@@ -51,11 +53,11 @@ const snap = (p: FramePose) => JSON.stringify(p);
 
 // ---- 可動域の表 ----
 {
-  const v = ['front', 'side'] as const;
+  const v = ['front', 'side', 'quarter'] as const;
   const free = ['hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape', 'eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'root'];
-  check('DEFAULT_LIMITS: 正面・横の 2 向き・揺れ物・目・眉・口・root は自由', v.every((k) => free.every((b) => DEFAULT_LIMITS[k][b] === undefined)));
+  check('DEFAULT_LIMITS: 正面・横・斜めの 3 向き・揺れ物・目・眉・口・root は自由', v.every((k) => free.every((b) => DEFAULT_LIMITS[k][b] === undefined)));
   check('DEFAULT_LIMITS: 骨 id が実在・下限 ≤ 0 ≤ 上限', v.every((k) => Object.entries(DEFAULT_LIMITS[k]).every(([b, [lo, hi]]) => boneDef(b) && lo <= 0 && hi >= 0 && lo < hi)));
-  check('limitsFor: t.limits が勝つ・無ければ向きの既定', BUILTIN_TEMPLATES.every((t) => limitsFor(t) === DEFAULT_LIMITS[t.view])
+  check('limitsFor: t.limits が勝つ・無ければ向きの既定', BUILTIN_TEMPLATES.every((t) => limitsFor(t) === (t.family === 'quadruped' ? QUAD_LIMITS : DEFAULT_LIMITS[t.view]))
     && limitsFor({ ...BUILTIN_TEMPLATES[0], limits: { head: [-1, 1] } }).head[1] === 1);
   const sym = Object.entries(DEFAULT_LIMITS.front).filter(([b]) => /L$/.test(b)).every(([b, [lo, hi]]) => {
     const r = DEFAULT_LIMITS.front[b.slice(0, -1) + 'R'];
@@ -63,8 +65,10 @@ const snap = (p: FramePose) => JSON.stringify(p);
   });
   check('正面の可動域は左右の鏡（L の [a,b] ↔ R の [-b,-a]）', sym);
   const out: string[] = [];
-  for (const a of PRESET_ANIMATIONS) for (const view of a.views) {
-    const lim = DEFAULT_LIMITS[view];
+  // 最初からある動き（正面・横）と、四足の動きは全部この中。後から足した大きい動きは widenLimits で受ける
+  const LATER = PRESET_ANIMATIONS.filter((a) => a.group && a.family === 'humanoid');
+  for (const a of PRESET_ANIMATIONS.filter((x) => !LATER.includes(x))) for (const view of a.views.filter((v) => v !== 'quarter')) {
+    const lim = a.family === 'quadruped' ? QUAD_LIMITS : DEFAULT_LIMITS[view];
     for (const tr of a.tracks) {
       if (tr.prop !== 'rot') continue;
       const l = lim[tr.bone];
@@ -72,7 +76,9 @@ const snap = (p: FramePose) => JSON.stringify(p);
       for (const k of tr.keys) if (k.v < l[0] || k.v > l[1]) out.push(`${a.id}(${view}).${tr.bone}=${k.v.toFixed(1)} ∉ [${l}]`);
     }
   }
-  check('組み込みの動き 22 種（各向き）の rot のキーが全部 DEFAULT_LIMITS の中', out.length === 0, [...new Set(out)].slice(0, 6).join(' | '));
+  const wide = LATER.flatMap((a) => a.views.flatMap((view) => [0.2, 0.5, 0.8].flatMap((k) => { const p = sampleAnimation(a, a.duration * k); return inLimits(p, widenLimits(DEFAULT_LIMITS[view], p)); })));
+  check('widenLimits: どの動きの途中の姿勢も入る・入っている姿勢では同じ物を返す', wide.length === 0 && widenLimits(DEFAULT_LIMITS.front, { bones: { head: { ...REST_BONE, rot: 10 } }, slots: {} }) === DEFAULT_LIMITS.front, wide.slice(0, 4).join(' | '));
+  check('基本の動き（正面・横・四足）の rot のキーが全部 DEFAULT_LIMITS の中', out.length === 0, [...new Set(out)].slice(0, 6).join(' | '));
 }
 
 // ---- grabKind ----
@@ -82,7 +88,7 @@ const snap = (p: FramePose) => JSON.stringify(p);
   check('grabKind: 前腕・すね・胸・首・頭 = fk-parent', ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'chest', 'neck', 'head'].every((b) => kinds[b] === 'fk-parent'));
   check('grabKind: root・hip = move-body', kinds.root === 'move-body' && kinds.hip === 'move-body');
   check('grabKind: 目・眉・口・揺れ物・上腕・太もも = none', ['eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'hairBack', 'hairSideL', 'hairSideR', 'hairFront', 'skirt', 'tail', 'cape', 'armUpperL', 'armUpperR', 'legUpperL', 'legUpperR'].every((b) => kinds[b] === 'none'));
-  check('grabKind: 29 本すべてに答える（未知の骨は none）', HUMANOID_BONES.length === 29 && grabKind('nothing') === 'none');
+  check('grabKind: 34 本すべてに答える（未知の骨は none）', HUMANOID_BONES.length === 34 && grabKind('nothing') === 'none');
 }
 
 // ---- jointWorld ----
@@ -92,9 +98,9 @@ const snap = (p: FramePose) => JSON.stringify(p);
     const w0 = jointWorld(s.c, s.t, null);
     for (const b of HUMANOID_BONES) { const r = s.c.joints[b.id] ?? s.t.joints[b.id]; if (dist(w0[b.id], r) > 1e-9) bad.push(`${s.name}.${b.id}`); }
     const w = jointWorld(s.c, s.t, s.pose, s.match);
-    if (Object.values(w).some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || Object.keys(w).length !== 29) bad.push(s.name + ' finite');
+    if (Object.values(w).some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || Object.keys(w).length !== 34) bad.push(s.name + ' finite');
   }
-  check('jointWorld: pose=null は基準の関節・29 本・有限', bad.length === 0, bad.slice(0, 4).join(' | '));
+  check('jointWorld: pose=null は基準の関節・34 本・有限', bad.length === 0, bad.slice(0, 4).join(' | '));
 }
 
 // ---- 長さの不変 ----

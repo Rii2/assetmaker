@@ -1,5 +1,5 @@
 // ② パーツと骨の、DOM を使わない部分（Node で試験できる）。
-import { allSlots, slotDef, slotLabel, slotsBackToFront } from './family.ts';
+import { allSlots, drawSlots, isAnimal, slotDef, slotLabel, slotsBackToFront } from './family.ts';
 import { RIG_NAME_MAX, SLOT_GROUP_TITLE } from './types.ts';
 import type { Attachment, RigCharacter, RigTemplate, SlotGroup } from './types.ts';
 
@@ -37,7 +37,9 @@ export interface TargetGroup { group: SlotGroup; title: string; slots: { id: str
 /** 入れ先の候補を組ごとに（組の中は既定の並び）。 */
 export function targetGroups(c: RigCharacter, t: RigTemplate): TargetGroup[] {
   const out: TargetGroup[] = [];
-  const defs = allSlots(c);
+  // 動物の素体では、使わないスロット（四足のスカート・人の耳など）を候補に出さない。絵が入っていれば出す
+  const draw = new Set(drawSlots(t).map((d) => d.id));
+  const defs = allSlots(c).filter((d) => !isAnimal(t) || d.custom || draw.has(d.id) || (c.slots[d.id]?.variants.length ?? 0) > 0);
   for (const g of GROUP_ORDER) {
     const slots = defs.filter((d) => d.group === g).map((d) => ({ id: d.id, label: slotLabel(t, d) }));
     if (slots.length) out.push({ group: g, title: SLOT_GROUP_TITLE[g], slots });

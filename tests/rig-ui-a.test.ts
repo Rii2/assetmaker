@@ -10,7 +10,7 @@ import {
   GROUP_CHAR, GROUP_ORDER, bonesStatus, canSplit, partCount, defaultTemplateName, partRows, percentToPose, poseToPercent, roundJoint, targetGroups, uniqueSlotName,
 } from '../src/rig/ui-bones-model.ts';
 import {
-  builtinTemplates, cardName, nextStepAfterImport, notesLine, safeFileStem, setupStatus, templateJsonName, templatePsdName, userTemplates,
+  builtinTemplates, cardName, nextStepAfterImport, notesLine, safeFileStem, setupStatus, templateJsonName, templateKind, templatePsdName, userTemplates,
 } from '../src/rig/ui-setup-model.ts';
 
 let passes = 0;
@@ -26,16 +26,19 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
 
 // ---- ① ---------------------------------------------------------------------------------------
 {
+  const N = BUILTIN_TEMPLATES.length;
   const all = [...BUILTIN_TEMPLATES, { ...T, id: 'user-1', name: 'マイ素体', builtin: false }, { ...T, id: 'user-2', name: '二つ目', builtin: false }];
-  check('素体: 組み込み 3・自分の 2 に分ける', builtinTemplates(all).length === 3 && userTemplates(all).length === 2);
+  check('素体: 組み込みと自分の 2 に分ける', builtinTemplates(all).length === N && userTemplates(all).length === 2);
+  const kinds = builtinTemplates(all).map(templateKind);
+  check('素体: 札は 人 → 獣人 → 四足 の順にまとまる', kinds.join() === [...kinds].sort((a, b) => ['人', '獣人', '四足'].indexOf(a) - ['人', '獣人', '四足'].indexOf(b)).join() && new Set(kinds).size === 3);
   check('素体: 札の名前は template.name そのまま', BUILTIN_TEMPLATES.every((t) => cardName(t) === t.name));
-  check('素体: 自分の素体は名前そのまま', cardName(all[3]) === 'マイ素体' && setupStatus(all[3]) === 'マイ素体');
+  check('素体: 自分の素体は名前そのまま', cardName(all[N]) === 'マイ素体' && setupStatus(all[N]) === 'マイ素体');
   check('取り込みの後の 1 行は「・」でつなぐ', notesLine(['18 枚を割り当て', '未割り当て 2', '4 か所で分けました']) === '18 枚を割り当て・未割り当て 2・4 か所で分けました');
   check('取り込みの後の 1 行: 空・空白は落とす', notesLine([]) === '' && notesLine(['  ', 'a', '']) === 'a');
   const c0 = emptyCharacter(T, 'x', 600, 900);
   check('取り込みの後: 未割り当てが無ければ ③・有れば ②', nextStepAfterImport({ ...c0, loose: [] }) === 3 && nextStepAfterImport({ ...c0, loose: [att('a1')] }) === 2 && nextStepAfterImport(null) === 3);
   check('ファイル名: 使えない字を替える', safeFileStem('a/b:c*?', 'x') === 'a_b_c__' && safeFileStem('  ', 'x') === 'x' && safeFileStem('..', 'x') === 'x');
-  check('ファイル名: json・psd', templateJsonName(all[3]) === 'マイ素体.json' && templatePsdName(T) === '正面の標準.psd');
+  check('ファイル名: json・psd', templateJsonName(all[N]) === 'マイ素体.json' && templatePsdName(T) === '正面の標準.psd');
 }
 
 // ---- ② ---------------------------------------------------------------------------------------

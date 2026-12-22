@@ -121,6 +121,17 @@ export function breathAndBlink(s: AutoState, c: RigCharacter, t: RigTemplate, ou
     const chest = boneOf(out, 'chest');
     chest.sy *= 1 + BREATH_AMP * m.breath * ph;
     chest.ty -= BREATH_RISE * m.breath * ph;
+    // 四足: 前脚は胸の下で体を支えているので、胸の伸び縮みと上下を打ち消して足先を地面に残す
+    if (t.family === 'quadruped') {
+      const k = 1 + BREATH_AMP * m.breath * ph;
+      for (const b of ['armUpperL', 'armUpperR']) {
+        const arm = boneOf(out, b);
+        const jc = c.joints.chest; const ja = c.joints[b];
+        const dy = jc && ja ? (ja.y - jc.y) / unitOf(c.joints) : 0;
+        arm.sy /= k;
+        arm.ty += (BREATH_RISE * m.breath * ph - dy * (k - 1)) / k;
+      }
+    }
   }
 
   // まばたき
@@ -198,7 +209,7 @@ export function bakeFrames(c: RigCharacter, t: RigTemplate, a: RigAnimation | nu
   const f = fps > 0 && Number.isFinite(fps) ? fps : 12;
   const seconds = opt?.seconds && opt.seconds > 0 ? opt.seconds : 2;
   // a = null は「基準の姿勢 + 自動の動き」を繰り返す物として扱う
-  const anim: RigAnimation = a ?? { version: 1, id: '', name: '', family: 'humanoid', views: ['front', 'side'], duration: seconds, loop: true, tracks: [], builtin: false };
+  const anim: RigAnimation = a ?? { version: 1, id: '', name: '', family: t.family, views: [t.view], duration: seconds, loop: true, tracks: [], builtin: false };
   const dur = anim.duration;
   const loop = anim.loop && dur > 0;
   const n = frameCount(anim, f);
