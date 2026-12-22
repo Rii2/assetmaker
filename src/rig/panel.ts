@@ -27,6 +27,13 @@ import {
 import type { ErrorContext } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
 import type { BuildOptions, RigAnimation, RigCharacter, RigSource } from './types.ts';
+import { projectClient } from '../project/client.ts';
+import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftRows } from '../project/draft-rows.ts';
+import { openDraftBox } from '../project/drafts.ts';
+import type { DraftSlot } from '../project/drafts.ts';
+import { createAutosaver } from '../project/autosaver.ts';
+import type { WorkPart } from '../project/part.ts';
+import type { RigSettled } from './types.ts';
 import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount } from './ui-types.ts';
 
 export type { DistributiveOmit } from './ui-types.ts';
@@ -57,6 +64,10 @@ export interface RigPanel {
   isBusy(): boolean;
   /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
   getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
+  /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
+  resume(slot: DraftSlot): Promise<void>;
+  /** 作品ファイル（.amproj）に入れる・戻す口。 */
+  readonly work: WorkPart;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
   dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
@@ -98,6 +109,10 @@ export function createRigPanel(host: RigHost): RigPanel {
   let notes: string[] = [];
   /** 読み込んだとき・保存したときの character（これと違えば「編集している」）。 */
   let cleanRef: RigCharacter | null = null;
+  /** 控えに残さなくてよい中身（.amchar にある・触っていないサンプル）。 */
+  let clean: RigSettled | null = null;
+  /** 前回の続きから開いた物（1 手も直していなくても、ファイルには無い）。 */
+  let resumed = false;
   const jobs: Record<Step, BusyJob | null> = { 1: null, 2: null, 3: null, 4: null };
 
   // ---- DOM ----
@@ -169,7 +184,9 @@ export function createRigPanel(host: RigHost): RigPanel {
     stepsBox.append(details);
     secs[n] = { details, summary, status, root, err, busy, barFill, busyText, cancelBtn };
   }
-  host.root.append(top, stepsBox);
+  const draftBox = el('div');
+  draftBox.hidden = true;
+  host.root.append(top, draftBox, stepsBox);
 
   // ---- 下の表示（段ごとの帯・shell の札）----
   function setBusy(step: Step, job: BusyJob | null): void {
@@ -244,7 +261,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
 
   // ---- キャラクターの出し入れ ----
-  const isDirty = (): boolean => (store.canUndo || store.canRedo) && store.character !== cleanRef;
+  const isDirty = (): boolean => store.character !== null && (store.canUndo || store.canRedo || resumed) && store.character !== cleanRef;
   const stepOfAction = (): Step => (store.character ? store.view.step : 1);
   /** キャラクターが居て編集していれば確かめる。進んでよければ true。 */
   async function confirmReplace(): Promise<boolean> {
@@ -253,12 +270,16 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   let loads = 0;   // キャラクターを入れ替えた・閉じた回数（待っている間に別のキャラクターになったかを見る）
   let pngJobs = 0; // 読んでいる途中の「PNG を足す」の数
-  function loadCharacter(c: RigCharacter, newNotes: string[]): void {
+  /** filed = ファイルにある物・触っていないサンプル（控えに残さなくてよい）。 */
+  function loadCharacter(c: RigCharacter, newNotes: string[], filed = false): void {
     notes = newNotes;
     loads++;
     for (const n of STEPS) showErrorAt(n, null);
+    resumed = false;
     store.load(c);
     cleanRef = store.character;
+    clean = filed ? store.settled : null;
+    autosaver.touch();
     store.setView({ animId: idleIdFor(c.view, c.family), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
   }
   /** 依頼 1 つを、進みの帯と中止つきで走らせる。失敗は段の 1 行にして null を返す。 */
@@ -295,16 +316,16 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!src) return;
     await buildAndLoad(src.source, psdOptions(prefs), step);
   }
-  async function openAmchar(file: File): Promise<void> {
+  async function openAmchar(bytes: Uint8Array): Promise<boolean> {
     const step = stepOfAction();
-    const bytes = new Uint8Array(await file.arrayBuffer());
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
-    if (!r) return;
+    if (!r) return false;
     if (r.template && !store.templates.some((t) => t.id === r.template!.id)) store.addTemplate(r.template);
     // 自分の動きは、キャラクターを入れる前に足す（load は動きを残す・開いた直後の「元に戻す」で動きが消えないように）
     const added = r.motions.length ? store.importMotions(r.motions, '動きを読み込む') : 0;
-    loadCharacter(r.character, []);
+    loadCharacter(r.character, [], true);
     if (added > 0) host.toast(`自分の動きを ${added} 個足しました`);
+    return true;
   }
 
   const actions: RigActions = {
@@ -315,14 +336,14 @@ export function createRigPanel(host: RigHost): RigPanel {
         if (tooLargeFile(kind, file.size)) { showErrorAt(stepOfAction(), new RigError('too_large', 'ファイルが大きすぎます'), kind); return; }
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
-        if (kind === 'psd') await openPsd(file); else await openAmchar(file);
+        if (kind === 'psd') await openPsd(file); else await openAmchar(new Uint8Array(await file.arrayBuffer()));
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     async loadSample() {
       try {
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
-        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), []);
+        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), [], true);
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     hasParts: () => host.hasParts(),
@@ -380,20 +401,29 @@ export function createRigPanel(host: RigHost): RigPanel {
   async function saveCharacter(): Promise<void> {
     const c = store.character;
     if (!c || anyBusy()) return;
+    const at = store.settled;
     const step = stepOfAction();
     const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save'); // 自分の動き（builtin でない物）は handler が .amchar に入れる
     if (!r || r.files.length === 0) return;
     const f = r.files[0];
     const name = /\.amchar$/i.test(f.name) ? f.name : amcharFileName(c.name);
     host.save(new Blob([f.data as BlobPart], { type: 'application/octet-stream' }), name);
-    cleanRef = c;
+    markFiled(c, at);
     sync();
     host.toast(`${name} を保存しました`);
     for (const n of r.notes ?? []) host.toast(n, 'error'); // 入らなかった動きの数（注意の色）
   }
+  /** c（履歴の at）はファイルに入った。 */
+  function markFiled(c: RigCharacter, at: RigSettled): void {
+    cleanRef = c; clean = at; resumed = false;
+    autosaver.settle(at);
+  }
   async function closeCharacter(): Promise<void> {
     if (!store.character || anyBusy()) return;
     if (isDirty() && !(await confirm(CLOSE_MESSAGE, '閉じる', 'やめる'))) return;
+    emptyOut();
+  }
+  function emptyOut(): void {
     notes = [];
     for (const n of STEPS) showErrorAt(n, null);
     store.load(null);
@@ -427,6 +457,47 @@ export function createRigPanel(host: RigHost): RigPanel {
     const f = await pickFile('.psd,.amchar');
     if (f) await actions.openFile(f);
   }
+
+  // ---- 作りかけの控え ----
+  const ownMotions = (): RigAnimation[] => store.motions.filter((m) => m.builtin === false);
+  const autosaver = createAutosaver({
+    box: openDraftBox('assetmaker.rig'),
+    delay: 3000,
+    current: () => { const s = store.settled; return s.c && s !== clean ? { ref: s, name: s.c.name, meta: { step: store.view.step, animId: store.view.animId } } : null; },
+    async pack(ref) {
+      const { c } = ref as RigSettled;
+      return c && ref === store.settled ? projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions() }) : null;
+    },
+    ready: () => !store.previewing && !anyBusy(),
+    onFail: (full) => host.toast(full ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000),
+    onList: (list) => renderDraftRows(draftBox, list.map((info) => ({ info, open: () => { void resume(info.slot); }, discard: () => { void autosaver.discard(info.slot); } }))),
+  });
+  async function resume(slot: DraftSlot): Promise<void> {
+    if (anyBusy()) { host.toast('処理中です'); return; }
+    if (!(await confirmReplace())) return;
+    const d = await autosaver.take(slot);
+    if (!d) { host.toast(DRAFT_GONE, 'error', 6000); return; }
+    if (!(await openAmchar(d.bytes))) return;
+    resumed = true; cleanRef = null; clean = null;
+    autosaver.adopt(slot, store.settled);
+    const m = (d.meta ?? {}) as { step?: unknown; animId?: unknown };
+    store.setView({
+      ...(m.step === 1 || m.step === 2 || m.step === 3 || m.step === 4 ? { step: m.step } : {}),
+      ...(typeof m.animId === 'string' && animations().some((a) => a.id === m.animId) ? { animId: m.animId } : {}),
+    });
+    sync();
+  }
+  const work: WorkPart = {
+    dirty: isDirty,
+    async pack() {
+      const at = store.settled;
+      if (!at.c) return null;
+      const c = at.c;
+      return { name: c.name, bytes: await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions() }), done: () => { markFiled(c, at); sync(); } };
+    },
+    open: (bytes) => openAmchar(bytes),
+    clear: () => { if (store.character) emptyOut(); },
+  };
 
   // ---- 名前 ----
   function startRename(): void {
@@ -528,7 +599,8 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!c && store.view.step !== 1) store.setView({ step: 1 });
     if (!c) closeMenu();
   }
-  store.subscribe(() => sync());
+  store.subscribe((what) => { sync(); if (what === 'character' || what === 'motions') autosaver.touch(); });
+  void autosaver.init();
 
   // ---- 取り込みの設定 ----
   const ctxPrefs = (): RigImportPrefs => ({ ...prefs });
@@ -605,6 +677,18 @@ export function createRigPanel(host: RigHost): RigPanel {
   const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
   document.addEventListener('keydown', (e) => {
     if (!active || e.defaultPrevented) return; // ステージが先に受けた物は二重に効かせない
+    const file = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : '';
+    if (file === 's' || file === 'o') {
+      e.preventDefault();
+      if (e.repeat || document.querySelector('dialog[open]')) return;
+      if (typingIn(document.activeElement)) (document.activeElement as HTMLElement).blur(); // 打ちかけの名前や数を決めてから
+      stage.flushPending();
+      if (anyBusy()) host.toast('処理中です');
+      else if (file === 'o') void openFromMenu();
+      else if (store.character) void saveCharacter();
+      else host.toast('保存するキャラクターがいません');
+      return;
+    }
     if (typingIn(e.target) || document.querySelector('dialog[open]')) return;
     const h = historyKey(e);
     if (!h) return;
@@ -612,6 +696,9 @@ export function createRigPanel(host: RigHost): RigPanel {
     stage.flushPending();
     if (h === 'undo') store.undo(); else store.redo();
   });
+
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') void autosaver.flush(); });
+  window.addEventListener('beforeunload', (e) => { if (isDirty() && !autosaver.covered()) e.preventDefault(); }); // 控えに入っていれば、続きから開けるので聞かない
 
   sync();
 
@@ -629,7 +716,9 @@ export function createRigPanel(host: RigHost): RigPanel {
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
     getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
-    dispose() { timeline.dispose(); },
+    resume,
+    work,
+    dispose() { timeline.dispose(); autosaver.dispose(); },
     debug,
   };
 }

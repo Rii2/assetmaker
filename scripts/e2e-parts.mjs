@@ -187,7 +187,7 @@ async function connect() {
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     else if (m.method === 'Page.javascriptDialogOpening') void send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); // beforeunload（パーツがあるとき）
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
@@ -214,7 +214,7 @@ async function open(initLs = {}) {
   await Promise.race([l, sleep(20000)]);
   // about:blank の load が遅れて届くと、まだ空白のページの localStorage を触って SecurityError になる。目的のページに着くまで待つ
   await waitFor(`location.href.startsWith(${JSON.stringify(new URL(opt.url).origin)}) && document.readyState === 'complete'`, 20000, '目的のページ');
-  await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);

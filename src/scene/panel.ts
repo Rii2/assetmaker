@@ -11,6 +11,9 @@ import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
+import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
+import { isFull } from '../project/drafts.ts';
+import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
 import {
   addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCast, setCut, splitCut,
@@ -47,7 +50,13 @@ export interface SceneHost {
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
 }
-export interface ScenePanel { setActive(on: boolean): void; isBusy(): boolean; dispose(): void; readonly debug: unknown }
+export interface ScenePanel {
+  setActive(on: boolean): void; isBusy(): boolean; dispose(): void; readonly debug: unknown;
+  /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
+  resume(slot: DraftSlot): Promise<void>;
+  /** 作品ファイル（.amproj）に入れる・戻す口。 */
+  readonly work: WorkPart;
+}
 
 const STEPS: readonly Step[] = [1, 2, 3, 4, 5];
 const NAMES: Record<Step, string> = { 1: '作品と素材', 2: 'カット', 3: 'キャラと絵', 4: 'セリフと音', 5: '書き出し' };
@@ -212,8 +221,14 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     const r = await run<Uint8Array>(5, '保存しています', async (progress, signal) => pack(p, signal, (d, t) => progress(t ? d / t : undefined)));
     if (!r) return;
     host.save(new Blob([r as BlobPart], { type: 'application/octet-stream' }), `${safeName(p.name)}.amscene`);
-    if (store.project === p) { store.markSaved(); clearTimeout(autoT); autoRef = p; const s0 = mySlot; if (s0) void clearDraft(s0).catch(() => {}); }
+    filed(p);
     host.toast(`${safeName(p.name)}.amscene を保存しました`);
+  }
+  /** p はファイルに入った。続きを直していなければ、控えを消す。 */
+  function filed(p: SceneProject): void {
+    if (store.project !== p) return;
+    store.markSaved(); clearTimeout(autoT); autoRef = p;
+    const s0 = mySlot; if (s0) void clearDraft(s0).catch(() => {});
   }
   async function pack(p: SceneProject, signal?: AbortSignal, onProgress?: (d: number, t: number) => void): Promise<Uint8Array> {
     const r = await client.request({ type: 'pack', project: p }, { signal, onProgress });
@@ -222,8 +237,9 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
 
   // ---- 作りかけの控え ----
+  let autoFailed = false;
   let autoT = 0; let autoRef: SceneProject | null = null; let mySlot: DraftSlot | null = null;
-  function autosave(): void {
+  function autosave(ms = AUTOSAVE_MS): void {
     clearTimeout(autoT);
     if (disposed) return;
     autoT = window.setTimeout(() => {
@@ -232,8 +248,13 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       if (busyStep !== null || store.previewing || player.playing) { autosave(); return; }
       // 前回の控えが残っている間は、空いている所へ書く（全部ふさがっていたら、いちばん古い物の所）
       const slot = mySlot ??= SLOTS.find((x) => !drafts.some((d) => d.slot === x)) ?? drafts[drafts.length - 1].slot;
-      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes })).then(() => { autoRef = p; }, () => { /* 容量が無い・使えない環境 */ });
-    }, AUTOSAVE_MS);
+      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes })).then(() => { autoRef = p; autoFailed = false; if (store.project === p && !store.dirty) void clearDraft(slot).catch(() => {}); /* 書いている間にファイルへ保存した */ }, (e) => { if (!autoFailed) { autoFailed = true; host.toast(isFull(e) ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000); } });
+    }, ms);
+  }
+  function openDraft(slot: DraftSlot): Promise<void> {
+    const d = drafts.find((x) => x.slot === slot)?.draft;
+    if (!d) return Promise.resolve();
+    return okToReplace().then((ok) => (ok ? openBytes(d.bytes, false) : false)).then((ok) => { if (ok) { mySlot = slot; drafts = drafts.filter((v) => v.slot !== slot); showDrafts(); } });
   }
   function showDrafts(): void {
     draftBox.hidden = drafts.length === 0;
@@ -242,13 +263,13 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       const row = h('div', 'se-draft-row');
       const o = h('button', 'btn btn-secondary btn-sm', '開く'); const x = h('button', 'btn btn-ghost btn-sm', '捨てる'); o.type = x.type = 'button';
       const gone = (): void => { drafts = drafts.filter((v) => v.slot !== slot); showDrafts(); };
-      o.addEventListener('click', () => { void okToReplace().then((ok) => (ok ? openBytes(d.bytes, false) : false)).then((ok) => { if (ok) { mySlot = slot; gone(); } }); });
+      o.addEventListener('click', () => { void openDraft(slot); });
       x.addEventListener('click', () => { gone(); void clearDraft(slot).catch(() => {}); });
       row.append(h('span', undefined, `前回の続き「${d.name}」（${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}）`), o, x);
       return row;
     }));
   }
-  void loadDrafts().then((d) => { drafts = d.filter((x) => x.slot !== mySlot); showDrafts(); });
+  const draftsRead = loadDrafts().then((d) => { drafts = d.filter((x) => x.slot !== mySlot); showDrafts(); });
 
   // ---- 素材を入れる ----
   const now: SceneCtx['now'] = () => {
@@ -553,6 +574,8 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   document.addEventListener('paste', onPaste);
   const onLeave = (e: BeforeUnloadEvent): void => { if (store.dirty && !blank(store.project) && autoRef !== store.project) e.preventDefault(); };
   window.addEventListener('beforeunload', onLeave);
+  const onHide = (): void => { if (document.visibilityState === 'hidden' && store.dirty) autosave(0); };
+  document.addEventListener('visibilitychange', onHide);
 
   renderPanel();
   return {
@@ -563,9 +586,16 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       if (on) { renderPanel(); timeline.render(); stage.sync(); }
     },
     isBusy: () => busyStep !== null,
+    resume: (slot) => draftsRead.then(() => openDraft(slot)),
+    work: {
+      dirty: () => store.dirty && !blank(store.project),
+      async pack() { const p = store.project; return blank(p) ? null : { name: p.name, bytes: await pack(p), done: () => filed(p) }; },
+      open: (bytes) => openBytes(bytes, true),
+      clear: () => load(newProject(), true),
+    },
     dispose() {
       disposed = true; clearTimeout(autoT); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
-      document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave);
+      document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave); document.removeEventListener('visibilitychange', onHide);
     },
     debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts } : null,
   };

@@ -9,9 +9,10 @@ export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き',
 // keys は 1 つの操作に使う「同じ意味の別のキー」の並び（どれか 1 つでよい）。「+」でつなぐ物は同時押し。
 export const SHORTCUTS: readonly Shortcut[] = [
   // ---- 共通 ----
-  { group: '共通', keys: ['Ctrl+O'], label: '画像を開く' },
+  { group: '共通', keys: ['Ctrl+O'], label: '画像・作品を開く' },
   { group: '共通', keys: ['Ctrl+V'], label: '画像を貼り付ける' },
-  { group: '共通', keys: ['Ctrl+S'], label: '書き出す' },
+  { group: '共通', keys: ['Ctrl+S'], label: '作品を 1 つのファイルに保存する（01〜09）' },
+  { group: '共通', keys: ['Ctrl+E'], label: '07 の設定で書き出す（01〜08）' },
   { group: '共通', keys: ['Alt+1', '〜', 'Alt+9'], label: 'ワークスペースを切り替える（01〜09）' },
   { group: '共通', keys: ['Alt+0'], label: '10 アニメへ切り替える' },
   { group: '共通', keys: ['Alt+-'], label: '11 動画へ切り替える' },
@@ -62,6 +63,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: '一括', keys: ['Enter'], label: '手順の名前を決める' },
   { group: '一括', keys: ['Esc'], label: '名前の入力を取りやめる・メニューを閉じる' },
   // ---- 10 アニメ ----
+  { group: 'アニメ', keys: ['Ctrl+S'], label: 'キャラクターを保存する（.amchar）' },
+  { group: 'アニメ', keys: ['Ctrl+O'], label: 'PSD・.amchar を開く' },
   { group: 'アニメ', keys: ['Space'], label: '再生／停止' },
   { group: 'アニメ', keys: ['B'], label: '骨の表示の入／切' },
   { group: 'アニメ', keys: ['Ctrl+Z'], label: '元に戻す' },

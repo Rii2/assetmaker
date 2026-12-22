@@ -83,7 +83,7 @@
           <span class="file-name" id="file-name">image.png</span>
           <span class="muted" id="file-meta"></span>
         </div>
-        <button id="btn-export-go" class="btn btn-primary btn-sm" type="button" hidden data-tip="書き出し (Ctrl+S)">
+        <button id="btn-export-go" class="btn btn-primary btn-sm" type="button" hidden data-tip="書き出し (Ctrl+E)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download" /></svg>書き出し
         </button>
         <div class="seg seg-icons" role="radiogroup" aria-label="テーマ" id="theme">
@@ -109,6 +109,7 @@
     <main class="app" id="app" data-state="empty" data-ws="import">
       <!-- ============ Empty state ============ -->
       <section class="hero" id="hero" aria-labelledby="hero-title">
+        <div id="hero-drafts" hidden></div>
         <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="画像を開く: クリック、ファイルのドロップ、または貼り付け">
           <div class="dz-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-upload" /></svg></div>
           <h1 id="hero-title">イラストを、使える素材に</h1>
@@ -122,6 +123,8 @@
           </div>
           <p class="hint-line"><span class="nw">ファイルはどこにでもドロップできます ·</span> <span class="nw">貼り付けは <kbd>Ctrl</kbd> <kbd>V</kbd></span></p>
           <button type="button" class="hero-link" id="btn-hero-batch"><span class="nw">たくさんの画像を</span><wbr /><span class="nw">まとめて処理する</span></button>
+          <button type="button" class="hero-link" id="btn-hero-work"><span class="nw">保存した作品を</span><wbr /><span class="nw">開く</span></button>
+          <button type="button" class="hero-link" id="btn-hero-save" hidden><span class="nw">アニメと動画を</span><wbr /><span class="nw">作品として保存する</span></button>
           <div class="dz-loading" id="dz-loading" hidden><span class="spinner" aria-hidden="true"></span><span id="dz-loading-text">画像を読み込み中…</span></div>
         </div>
         <ul class="features">
@@ -129,7 +132,8 @@
           <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sparkle" /></svg><div><b>AI 復元</b><span>小さい・荒い絵を、<br />絵柄を変えずに 2〜4 倍へ。</span></div></li>
           <li><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-files" /></svg><div><b>あらゆる形式</b><span>HEIC・TIFF・PSD を入力、<br />SVG・PDF・PSD で出力。</span></div></li>
         </ul>
-        <input type="file" id="file-input" accept="image/*,.heic,.heif,.avif,.jxl,.tif,.tiff,.psd,.xcf,.tga,.dds,.pcx,.qoi,.exr,.hdr,.jp2,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.raw,.ico,.svg" hidden />
+        <input type="file" id="file-input" accept="image/*,.heic,.heif,.avif,.jxl,.tif,.tiff,.psd,.xcf,.tga,.dds,.pcx,.qoi,.exr,.hdr,.jp2,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.raw,.ico,.svg,.amproj" hidden />
+        <input type="file" id="work-input" accept=".amproj" hidden />
       </section>
 
       <!-- ============ Left rail / left pane ============ -->
@@ -236,6 +240,12 @@
               <div><dt>形式</dt><dd data-info="format">—</dd></div>
               <div><dt>大きさ</dt><dd data-info="size">—</dd></div>
             </dl>
+            <div class="pj-work">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-work-save" data-tip="作品を保存 (Ctrl+S)">作品を保存</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-work-open">作品を開く…</button>
+            </div>
+            <p class="pj-note">絵、パーツ、10 アニメ、11 動画を 1 つのファイル（.amproj）にまとめます</p>
+            <div id="work-drafts" hidden></div>
             <p class="ws-foot">貼り付け: <kbd>Ctrl</kbd>+<kbd>V</kbd> ・ ドロップ: どこでも</p>
           </section>
 

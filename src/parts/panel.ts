@@ -16,7 +16,7 @@ import './parts.css';
 import { labelsToCandidates } from './select.ts';
 import {
   AUTO_DEFAULT, PARTS_MAX, PARTS_MAX_PIXELS, PART_KINDS, PART_KIND_META, PART_TOOL_META, PartsError,
-  type PartInfo, type PartKind, type PartTool, type PartsReply, type PartsRequest, type PartsSnapshot, type SegmentSession,
+  type PartInfo, type PartKind, type PartTool, type PartsReply, type PartsRequest, type PartsSnapshot, type PartsState, type SegmentSession,
 } from './types.ts';
 import {
   aiStateFromHealth, aiTip, candidateOverlay, candidateText, chipAction, clamp, effectiveTool, exportSummary, grayFromRgba,
@@ -36,12 +36,18 @@ export interface PartsHost {
   save(blob: Blob, filename: string): void;
   /** 「10 アニメで動かす」（main.ts が 10 へ移って取り込ませる）。無ければボタンは出さない。 */
   sendToRig?(): void;
+  /** パーツの状態が変わった（控えを書く側が見る。閉じる前の確認も呼ぶ側がする）。 */
+  changed(): void;
 }
 export interface PartsPanel {
   setActive(on: boolean): void;
   hasParts(): boolean;
   /** 10 アニメへ渡す元（書き出しと同じ切り方: 重なりは手前が勝つ・非表示のパーツも hidden: true で含む）。パーツが無ければ null。 */
   getRigSource(): Promise<RigSource | null>;
+  /** 作品ファイル・控えに入れる今の状態（マスクごと）。パーツが無ければ null。 */
+  saveState(): Promise<{ state: PartsState; activeId: string | null } | null>;
+  /** 作品ファイル・控えから戻す。今の作業画像と大きさが合わなければ false。 */
+  loadState(state: PartsState, active: string | null): Promise<boolean>;
   dispose(): void;
 }
 
@@ -326,7 +332,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     setNote(snap.note ?? '');
     renderAll();
     requestOverlay();
+    saved = null;
+    host.changed();
   }
+  /** saveState の写し（状態が変わるまで同じ物を返す = 控えを書き直すとき、マスクを渡し直さない）。 */
+  let saved: PartsState | null = null;
 
   // ---- 描画 -----------------------------------------------------------------------------------
   function renderKinds(): void {
@@ -1126,6 +1136,8 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     stage.setOverlay('parts', null);
     host.setBadge(null);
     renderAll();
+    saved = null;
+    host.changed();
   }
   /** keep = 同じ大きさならパーツを残して絵だけ差し替える（履歴は空になる）。 */
   async function openImage(w: { image: RGBAImage; name: string; token: number }, keep = false): Promise<void> {
@@ -1443,10 +1455,6 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('blur', onBlur);
-  const onBeforeUnload = (e: BeforeUnloadEvent) => {
-    if ((snap?.parts.length ?? 0) > 0) { e.preventDefault(); e.returnValue = ''; }
-  };
-  window.addEventListener('beforeunload', onBeforeUnload);
   const onFocus = () => { if (active) void refreshHealth(); };
   window.addEventListener('focus', onFocus);
   const offChange = stage.onWorkingImageChange(syncImage);
@@ -1481,6 +1489,26 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     },
     hasParts: () => (snap?.parts.length ?? 0) > 0,
     getRigSource,
+    async saveState() {
+      if (!snap?.parts.length) return null;
+      if (!saved) {
+        const my = epoch;
+        const r = await call({ type: 'dump' });
+        if (r.type !== 'dump' || my !== epoch) throw cancelled();
+        saved = r.state;
+      }
+      return { state: saved, activeId };
+    },
+    async loadState(state, want) {
+      // 08 をまだ一度も開いていなくても、ここで今の絵を渡す
+      syncing = syncing.then(async () => { const w = stage.getWorkingImage(); if (w && !(opened && cur?.token === w.token)) await openImage(w); }).catch((e) => console.error(e));
+      await syncing;
+      if (!opened || !cur || cur.width !== state.width || cur.height !== state.height) return false;
+      const r = await run({ type: 'load', state });
+      if (r?.type !== 'state') return false;
+      if (want && snap?.parts.some((p) => p.id === want)) selectPart(want);
+      return true;
+    },
     dispose() {
       disposed = true;
       active = false;
@@ -1489,7 +1517,6 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('focus', onFocus);
       marksRo.disconnect();
       marks.remove();

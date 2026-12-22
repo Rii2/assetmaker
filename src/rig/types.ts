@@ -474,8 +474,14 @@ export const RIG_MAX_MOTIONS = 200;
 export type RigStoreEvent = 'character' | 'view' | 'template' | 'motions';
 
 /** 画面の状態の置き場（DOM を触らない。Node で試験できる）。実装は src/rig/store.ts。 */
+/** 履歴に積んだ 1 手の中身（書き換えない・同じ物 = 同じ中身）。自動の控えが「前に書いた時と同じか」を見る。 */
+export interface RigSettled { readonly c: RigCharacter | null; readonly motions: readonly RigAnimation[] }
 export interface RigStore {
   readonly character: RigCharacter | null;
+  /** 積んである今の 1 手（ドラッグの途中の姿は含まない）。 */
+  readonly settled: RigSettled;
+  /** 積まずに差し替えている途中（ドラッグ中）。 */
+  readonly previewing: boolean;
   readonly template: RigTemplate;
   readonly view: RigViewState;
   /** 組み込み + 自分のテンプレート。 */

@@ -68,9 +68,10 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
@@ -91,7 +92,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -579,7 +580,7 @@ async function main() {
     await setSize(1440, 900);
   });
 
-  await step('g', 'ダイアログ・吹き出しと ? / Ctrl+S: 一覧を開いている間は書き出さない・吹き出しは先に閉じて Esc 1 回・focus は開いたボタンへ', async () => {
+  await step('g', 'ダイアログ・吹き出しと ? / Ctrl+S・Ctrl+E: 一覧を開いている間は保存も書き出しもしない・吹き出しは先に閉じて Esc 1 回・focus は開いたボタンへ', async () => {
     await open({});
     await click('#btn-sample');
     await waitFor(loaded, 20000, 'サンプル');
@@ -590,9 +591,10 @@ async function main() {
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '一覧');
     const defaultPrevented = await ev(`(() => { const e = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }); document.getElementById('shortcuts-dialog').dispatchEvent(e); return e.defaultPrevented; })()`);
     await pressKey('s', 'KeyS', 83, { ctrl: true });
+    await pressKey('e', 'KeyE', 69, { ctrl: true });
     await pressKey('o', 'KeyO', 79, { ctrl: true });
     await sleep(1500);
-    check('一覧を開いたまま Ctrl+S・Ctrl+O: 書き出しは走らず（ダウンロード記録なし）、ブラウザの既定も止める', (await ev(`window.__dl`)) === null && defaultPrevented);
+    check('一覧を開いたまま Ctrl+S・Ctrl+E・Ctrl+O: 保存も書き出しも走らず（ダウンロード記録なし）、ブラウザの既定も止める', (await ev(`window.__dl`)) === null && defaultPrevented);
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
     // ⓘ の吹き出しを開いたまま ?
