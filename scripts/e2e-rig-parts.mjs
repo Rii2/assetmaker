@@ -521,7 +521,7 @@ try {
             const sc = document.querySelector('.inspector-scroll');
             const root = document.querySelector('.rig-sec[data-step="${st}"] .ra-root');
             const sr = sc.getBoundingClientRect();
-            const over = [...root.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && e.offsetParent !== null && (r.right > sr.right + 1 || r.left < sr.left - 1) && !e.closest('.ra-list') && !e.closest('.ra-users'); }).map((e) => e.className || e.tagName).slice(0, 5);
+            const over = [...root.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && e.offsetParent !== null && getComputedStyle(e).visibility !== 'hidden' && (r.right > sr.right + 1 || r.left < sr.left - 1) && !e.closest('.ra-list') && !e.closest('.ra-users'); }).map((e) => e.className || e.tagName).slice(0, 5);
             const overList = [...root.querySelectorAll('.ra-list, .ra-users')].filter((l) => l.scrollWidth > l.clientWidth + 1).map((l) => l.dataset.r || l.className);
             const bad = (e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX === 'visible';
             const wide = [...sc.querySelectorAll('*:not(.help-pop)')].filter((e) => bad(e) && ![...e.children].some(bad)).map((e) => (typeof e.className === 'string' ? e.className : e.tagName) + '[' + e.textContent.trim().slice(0, 12) + ']:' + e.scrollWidth + '/' + e.clientWidth + ' ' + getComputedStyle(e).flex + ' w=' + getComputedStyle(e).width + ' ' + getComputedStyle(e).paddingLeft + ' pd=' + getComputedStyle(e.parentElement).display + ' pw=' + e.parentElement.clientWidth).slice(0, 6);

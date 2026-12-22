@@ -543,6 +543,9 @@ async function main() {
       await setFile('#file-input', opt.image);
       await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
       await sleep(500);
+      // 既定（アニメ・Real-ESRGAN）はノイズ除去が初めから「なし」で、下の「なし」が設定の変更にならない。この手順は古い結果の扱いを見るので、ノイズ除去のあるイラスト（Real-CUGAN）で流す
+      await click('[data-mode="illustration"]');
+      await waitFor(`document.querySelector('[data-denoise="conservative"]')?.getAttribute('aria-checked') === 'true'`, 5000, 'イラストのノイズ除去（控えめ）');
       await click('[data-r="go"]');
       await restoreDone();
       const before = { meta: await metaOf(), src: await ev(`document.getElementById('img-vec').getAttribute('src')`), row: await text('[data-r="row-color"]') };
