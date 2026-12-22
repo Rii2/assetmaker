@@ -3,10 +3,11 @@
 //   restore/image.png・restore/diff.png … 使っている復元の結果
 //   cutout/image.png                    … 使っている切り抜き・線画の結果
 //   parts/<id>.bin                      … 08 パーツのマスク（deflate・1 画素 1 バイト）
+//   parts/<id>.layer.png・.layer.bin     … AI で全部分けたパーツの、隠れた所も入った絵と、見えていた割合（autosplit-contract.md §5）
 //   rig/character.amchar・scene/scene.amscene … 10 アニメ・11 動画のファイルをそのまま（取り出せば単体でも開ける）
 import type { PaletteEdits, RGB, RGBAImage } from '../core/types.ts';
 import { PART_KIND_META, PARTS_MAX, PARTS_MAX_PIXELS } from '../parts/types.ts';
-import type { Part, PartKind, PartsState } from '../parts/types.ts';
+import type { Part, PartKind, PartLayer, PartsState } from '../parts/types.ts';
 import type { RestoreResult } from '../restore/types.ts';
 import type { PngCodec } from '../rig/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
@@ -80,6 +81,7 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
   if (w.cutout) { files.push({ name: 'cutout/image.png', data: await png.encode(w.cutout.image) }); step(); }
   if (w.parts) {
     for (const p of w.parts.parts) if (p.mask.width > 0) files.push({ name: `parts/${p.id}.bin`, data: await zlib.deflate(p.mask.data) });
+    for (const p of w.parts.parts) if (p.layer) files.push({ name: `parts/${p.id}.layer.png`, data: await png.encode(p.layer.image) }, { name: `parts/${p.id}.layer.bin`, data: await zlib.deflate(p.layer.visible) });
     step();
   }
   if (w.rig) files.push({ name: 'rig/character.amchar', data: w.rig });
@@ -89,7 +91,7 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
     ...(s ? { source: { name: s.name, via: s.via, kind: s.psd ? 'psd' : 'image', ...(s.originalSize ? { originalSize: s.originalSize } : {}) } } : {}),
     ...(w.restore ? { restore: { params: w.restore.params, finish: w.restore.finish, report: w.restore.report, info: w.restore.info } } : {}),
     ...(w.cutout ? { cutout: { label: w.cutout.label, ...(w.cutout.detail ? { detail: w.cutout.detail } : {}) } } : {}),
-    ...(w.parts ? { parts: { width: w.parts.width, height: w.parts.height, nextId: w.parts.nextId, active: w.activePart, list: w.parts.parts.map(({ mask: m, ...p }) => ({ ...p, box: [m.x, m.y, m.width, m.height] })) } } : {}),
+    ...(w.parts ? { parts: { width: w.parts.width, height: w.parts.height, nextId: w.parts.nextId, active: w.activePart, list: w.parts.parts.map(({ mask: m, layer: l, ...p }) => ({ ...p, box: [m.x, m.y, m.width, m.height], ...(l ? { layer: [l.x, l.y] } : {}) })) } } : {}),
     settings: w.settings,
   };
   if (files.reduce((n, f) => n + f.data.length, 0) > WORK_MAX - 16 * 1024 * 1024 || files.some((f) => f.data.length > ENTRY_MAX)) {
@@ -187,7 +189,7 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
   if (source && isObj(raw.parts)) {
     const o = raw.parts; const W = int(o.width) ?? 0; const H = int(o.height) ?? 0;
     if (W > 0 && H > 0 && W * H <= PARTS_MAX_PIXELS) {
-      const list: Part[] = []; let lost = 0; let maxId = 0;
+      const list: Part[] = []; let lost = 0; let flat = 0; let maxId = 0;
       for (const p of (Array.isArray(o.list) ? o.list : []).filter(isObj).slice(0, PARTS_MAX)) {
         const id = typeof p.id === 'string' && /^p\d{1,9}$/.test(p.id) && !list.some((x) => x.id === p.id) ? p.id : null;
         const box = Array.isArray(p.box) && p.box.length === 4 ? p.box.map(int) : [];
@@ -199,14 +201,23 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
           try { data = d ? new Uint8Array(await zlib.inflate(d, w * h)) : data; } catch { /* 下で数える */ }
           if (data.length !== w * h) { lost++; continue; }
         }
+        let layer: PartLayer | undefined;
+        if (Array.isArray(p.layer)) {
+          const lx = int(p.layer[0]), ly = int(p.layer[1]); const image = await picture(`parts/${id}.layer.png`); const vis = files.get(`parts/${id}.layer.bin`);
+          if (image && vis && lx !== null && ly !== null && lx >= 0 && ly >= 0 && lx + image.width <= W && ly + image.height <= H) {
+            try { const visible = new Uint8Array(await zlib.inflate(vis, image.width * image.height)); if (visible.length === image.width * image.height) layer = { image, x: lx, y: ly, visible }; } catch { /* 下で数える */ }
+          }
+          if (!layer) flat++;
+        }
         maxId = Math.max(maxId, Number(id.slice(1)));
         list.push({
           id, name: str(p.name, 40) || 'パーツ', kind: Object.hasOwn(PART_KIND_META, p.kind as string) ? (p.kind as PartKind) : 'custom',
           color: typeof p.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0090ff', visible: p.visible !== false,
-          mask: w * h > 0 ? { x, y, width: w, height: h, data } : { x: 0, y: 0, width: 0, height: 0, data },
+          mask: w * h > 0 ? { x, y, width: w, height: h, data } : { x: 0, y: 0, width: 0, height: 0, data }, ...(layer ? { layer } : {}),
         });
       }
       if (lost) notes.push(`読めないパーツが ${lost} 個ありました`);
+      if (flat) notes.push(`${flat} 個のパーツは、隠れていた所の絵を読めませんでした`);
       if (list.length) parts = { width: W, height: H, parts: list, nextId: Math.max(int(o.nextId) ?? 1, maxId + 1) };
       if (list.some((p) => p.id === o.active)) activePart = o.active as string;
     } else notes.push('パーツを読めませんでした');

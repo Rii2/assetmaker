@@ -31,7 +31,7 @@ export function createProjectHandler(deps: { png: PngCodec; zlib: Zlib; post(r: 
       const bufs = new Set<ArrayBuffer>();
       const add = (v: ArrayBufferView | undefined): void => { if (v && v.buffer instanceof ArrayBuffer && v.buffer.byteLength > 0) bufs.add(v.buffer); };
       add(r.work.source?.image?.data); add(r.work.source?.psd); add(r.work.restore?.image.data); add(r.work.restore?.heatmap.data); add(r.work.cutout?.image.data); add(r.work.rig ?? undefined); add(r.work.scene ?? undefined);
-      for (const p of r.work.parts?.parts ?? []) add(p.mask.data);
+      for (const p of r.work.parts?.parts ?? []) { add(p.mask.data); add(p.layer?.image.data); add(p.layer?.visible); }
       deps.post({ id: req.id, type: 'work', ...r }, [...bufs]);
       return;
     }

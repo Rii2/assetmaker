@@ -6,6 +6,8 @@ import { createHistory, type PartsHistory } from './history.ts';
 import { clipMask, cropMask, isEmptyMask } from './mask.ts';
 import { renderOverlay } from './overlay.ts';
 import { autoCandidates, backgroundMask, dropBackgroundCandidates, floodSelect, lassoSelect, lineMask } from './select.ts';
+import { sourceFromPsd } from '../rig/source.ts';
+import { splitWithOriginal } from '../see-through/split.ts';
 import { addPart, applySelection, brushPart, createState, movePart, removePart, restMask, snapshot, subtractAbove, updatePart } from './state.ts';
 import {
   PARTS_MAX, PARTS_MAX_PIXELS, PartsError,
@@ -25,7 +27,7 @@ const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLe
 /** 状態を変える頼みごと。1 つずつ順に流す（線のマスクを作る間に押した 2 回目のクリックを捨てないため）。open・cancel・絵の返事は待たせない。 */
 const SERIAL: ReadonlySet<PartsRequest['type']> = new Set<PartsRequest['type']>([
   'add-part', 'remove-part', 'update-part', 'move-part', 'select-region', 'select-lasso', 'select-mask', 'brush', 'subtract-above', 'rest-to-part',
-  'auto', 'candidates', 'undo', 'redo', 'clear', 'dump', 'load',
+  'auto', 'autosplit', 'candidates', 'undo', 'redo', 'clear', 'dump', 'load',
 ]);
 
 export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
@@ -178,6 +180,24 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         const cands: Candidate[] = autoCandidates(im, req.options);
         await settle(b, signal);
         addCandidates(id, post, cands.map((c) => c.mask), '候補');
+        return;
+      }
+      case 'autosplit': {
+        const { img: im, history: h0 } = need();
+        const b = begin();
+        post({ id, type: 'progress', done: 0, total: 1, label: 'パーツにしています' });
+        await tick();
+        if (signal.aborted) throw cancelled();
+        const r = splitWithOriginal(sourceFromPsd(new Uint8Array(req.psd), 'autosplit'), im, signal);
+        // 奥から足す（足した物が一番手前になる）。見えている所が無い物は入れない
+        const use = r.parts.map((p) => ({ p, mask: cropMask({ data: p.visible, width: p.image.width, height: p.image.height }) })).filter((e) => !isEmptyMask(e.mask));
+        if (use.length === 0) throw new PartsError('engine_failed', 'AI の結果からパーツを作れませんでした');
+        let s: PartsState = { ...createState(im.width, im.height), nextId: h0.state.nextId };
+        for (const { p, mask } of use.slice(0, PARTS_MAX).reverse()) {
+          s = addPart(s, { name: p.name, kind: p.kind, mask: { ...mask, x: mask.x + p.x, y: mask.y + p.y }, layer: { image: p.image, x: p.x, y: p.y, visible: p.visible } }).state;
+        }
+        await settle(b, signal);
+        commit(id, post, s, { activeId: s.parts[0].id, note: [`${s.parts.length} 個のパーツに分けました`, ...r.notes.slice(1)].join('。') });
         return;
       }
       case 'candidates': {

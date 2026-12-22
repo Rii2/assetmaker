@@ -67,6 +67,22 @@ const full: Work = {
   const names = (await unzip(bytes)).map((e) => e.name);
   check('ZIP として取り出せる・中の .amchar の名前', names[0] === 'work.json' && names.includes('rig/character.amchar') && names.includes('scene/scene.amscene') && names.includes('source/image.png'));
 }
+{ // AI で全部分けたパーツ（隠れた所の絵を持つ）
+  const layer = { image: noise(12, 9), x: 2, y: 3, visible: maskOf(108) };
+  const w: Work = { ...full, parts: { ...parts, parts: [{ ...parts.parts[0], layer }, ...parts.parts.slice(1)] } };
+  const bytes = await packWork(w, png, zlib);
+  const r = await unpackWork(bytes, png, zlib);
+  const l = r.work.parts!.parts[0].layer;
+  check('隠れた所の絵と、見えていた割合も戻る', !!l && same(l.image.data, layer.image.data) && l.image.width === 12 && l.x === 2 && l.y === 3 && same(l.visible, layer.visible) && r.work.parts!.parts[1].layer === undefined && r.notes.length === 0);
+  const files = await unzip(bytes);
+  check('絵の画素を work.json に書かない', files.find((f) => f.name === 'work.json')!.data.length < 5000);
+  const broken = zipStore(files.filter((f) => f.name !== 'parts/p2.layer.bin'));
+  const b = await unpackWork(broken, png, zlib);
+  check('隠れた所が欠けていても、パーツは開く・理由を返す', b.work.parts!.parts.length === 3 && b.work.parts!.parts[0].layer === undefined && b.notes.length === 1, b.notes.join());
+  const { client } = fakeWorker();
+  const viaWorker = await client.unpackWork(await client.packWork('work', w));
+  check('worker を通しても同じ', same(viaWorker.work.parts!.parts[0].layer!.image.data, layer.image.data) && same(viaWorker.work.parts!.parts[0].layer!.visible, layer.visible));
+}
 { // PSD・何かだけ
   const psd = new Uint8Array(500).map((_, i) => i);
   const r = await unpackWork(await packWork({ ...EMPTY_WORK, name: 'p', source: { name: 'a.psd', via: 'PSD', psd } }, png, zlib), png, zlib);

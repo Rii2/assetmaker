@@ -168,6 +168,7 @@ async function openStep(n) {
 async function intoRig() {
   await altKey('Digit0');
   await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, 'Alt+0');
+  await waitFor(`!!window.__am?.rig?.debug`, 10000, '10 の読み込み'); // 画面が替わった後も、10 の部品はまだ読んでいる途中のことがある
   await sleep(300);
 }
 async function sample(template = 'front-standard') {

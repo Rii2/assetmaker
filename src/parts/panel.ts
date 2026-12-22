@@ -7,9 +7,11 @@ import { createBrush } from '../cutout/brush.ts';
 import { makeHelp } from '../help.ts';
 import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
 import type { RigSource, RigSourceLayer } from '../rig/types.ts';
+import { attachFor } from '../see-through/names.ts';
 import type { StageApi } from '../shell/stage.ts';
 import { zipStore } from '../util/zip.ts';
 import type { Viewer, ViewerTool } from '../viewer.ts';
+import { createAutosplitDialog } from './autosplit-dialog.ts';
 import { autoSegment, openSession, predict } from './client.ts';
 import { createModelsDialog, type ModelsDialog } from './models-dialog.ts';
 import './parts.css';
@@ -36,6 +38,8 @@ export interface PartsHost {
   save(blob: Blob, filename: string): void;
   /** 「10 アニメで動かす」（main.ts が 10 へ移って取り込ませる）。無ければボタンは出さない。 */
   sendToRig?(): void;
+  /** 切り抜きの画面へ（自動のパーツ分けの前に、背景を消す）。 */
+  toCutout?(): void;
   /** パーツの状態が変わった（控えを書く側が見る。閉じる前の確認も呼ぶ側がする）。 */
   changed(): void;
 }
@@ -46,6 +50,8 @@ export interface PartsPanel {
   openExport(): void;
   /** 「レイヤーとして開く」の確かめを出す。 */
   openLayers(): void;
+  /** 「AI で全部分ける」の窓を開く。guide = 自分で選んで分ける道も出す（パーツが無いときだけ開く）。 */
+  openAutosplit(guide?: boolean): Promise<void>;
   /** 10 アニメへ渡す元（書き出しと同じ切り方: 重なりは手前が勝つ・非表示のパーツも hidden: true で含む）。パーツが無ければ null。 */
   getRigSource(): Promise<RigSource | null>;
   /** 作品ファイル・控えに入れる今の状態（マスクごと）。パーツが無ければ null。 */
@@ -110,6 +116,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
           <button type="button" class="icon-btn" data-act="redo" data-tip="やり直す（Ctrl+Shift+Z）" aria-label="やり直す" disabled>${I_REDO}</button>
         </div>
       </div>
+      <div class="pt-auto"><button type="button" class="btn btn-secondary btn-block" data-act="autosplit" aria-haspopup="dialog">AI で全部分ける</button></div>
       <div class="pt-kinds" role="group" aria-label="パーツの名前" data-r="kinds">
         ${PART_KINDS.map((k) => `<button type="button" class="pt-kind" data-kind="${k}" aria-pressed="false">${PART_KIND_META[k].title}</button>`).join('')}
         <button type="button" class="pt-kind pt-kind-plus" data-kind="custom" aria-label="自由な名前で足す" data-tip="自由な名前で足す">＋</button>
@@ -563,25 +570,30 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     } catch (e) { fail(e); }
   }
 
-  /** 10 アニメへ渡す元。パーツごとに「書き出しと同じ切り方」（余白を切り詰める・重なりは手前が勝つ）で切る。 */
+  /**
+   * 10 アニメへ渡す元。パーツごとに「書き出しと同じ切り方」（余白を切り詰める・重なりは手前が勝つ）で切る。
+   * AI で全部分けた物（full）があれば、隠れていた所の絵も入れて、分けた重なりの順のまま渡す（autosplit-contract.md §4）。
+   */
   async function getRigSource(): Promise<RigSource | null> {
     if (!cur || !snap) return null;
     const infos = snap.parts.filter((p) => !isEmptyPart(p));
     if (infos.length === 0) return null;
     const my = epoch;
+    const full = infos.some((p) => p.full);
     try {
       const layers: RigSourceLayer[] = [];
       for (const p of infos) {
-        const rep = await track(call({ type: 'cut', partId: p.id, trim: true, exclusive: true }));
+        const rep = await track(call({ type: 'cut', partId: p.id, trim: true, exclusive: !full }));
         if (my !== epoch || !cur) return null;
         if (rep.type !== 'cut' || rep.image.width <= 0 || rep.image.height <= 0) continue;
+        const attach = full ? attachFor(p.name) : null;
         layers.push({
-          name: p.name, path: [], x: rep.x, y: rep.y, hidden: !p.visible, kind: p.kind,
+          name: p.name, path: [], x: rep.x, y: rep.y, hidden: !p.visible, kind: p.kind, ...(attach ? { attach } : {}),
           image: { data: new Uint8ClampedArray(rep.image.data), width: rep.image.width, height: rep.image.height },
         });
       }
       if (layers.length === 0) return null;
-      return { name: stem(cur.name), width: cur.width, height: cur.height, layers, scale: 1, skipped: 0 };
+      return { name: stem(cur.name), width: cur.width, height: cur.height, layers, scale: 1, skipped: 0, ...(full ? { keepOrder: true } : {}) };
     } catch (e) { fail(e); return null; }
   }
 
@@ -1350,6 +1362,26 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     onInstalled: () => { void refreshHealth(); },
   });
 
+  // AI で全部分ける（docs/assetmaker/autosplit-contract.md §8）
+  const autosplit = createAutosplitDialog({
+    baseUrl: () => aiBaseUrl(),
+    toast: (m, k, ms) => host.toast(m, k, ms),
+    save: (b, n) => host.save(b, n),
+    image: () => (cur && opened ? { image: cur.image, name: stem(cur.name), parts: snap?.parts.length ?? 0 } : null),
+    async apply(img, psd) {
+      if (!cur || !opened || cur.width !== img.width || cur.height !== img.height || !sameBytes(cur.data, img.data)) return null;
+      dropCandidate();
+      closeMenu();
+      const r = await track(call({ type: 'autosplit', psd }, undefined, [psd]));
+      if (r.type !== 'state') return null;
+      applyState(r);
+      return { count: r.state.parts.length, note: r.state.note ?? '' };
+    },
+    onBusy(text) { act('autosplit').textContent = text ?? 'AI で全部分ける'; },
+    toRig: host.sendToRig ? () => host.sendToRig!() : undefined,
+    toCutout: host.toCutout,
+  });
+
   // ---- 入力の配線 ------------------------------------------------------------------------------
   el.kinds.addEventListener('click', (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>('.pt-kind');
@@ -1382,6 +1414,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         case 'rest': void run({ type: 'rest-to-part', name: '残り' }); break;
         case 'cands': void makeCandidates(); break;
         case 'stop': candCtl?.abort(); break;
+        case 'autosplit': autosplit.open(b); break;
         case 'models': models.open(b); break;
         case 'ai-accept': void acceptCandidate(); break;
         case 'ai-cancel': dropCandidate(); break;
@@ -1492,6 +1525,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     hasParts: () => (snap?.parts.length ?? 0) > 0,
     openExport,
     openLayers: askLayers,
+    async openAutosplit(guide = false) {
+      await syncing; // 絵を読み終わってから（読む前だと「分ける」を押せない）
+      if (disposed || (guide && ((snap?.parts.length ?? 0) > 0 || !active || document.querySelector('dialog[open]')))) return;
+      autosplit.open(null, guide);
+    },
     getRigSource,
     async saveState() {
       if (!snap?.parts.length) return null;
@@ -1530,6 +1568,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
       stage.setOverlay('parts-ai', null);
       worker?.terminate();
       models.dispose();
+      autosplit.dispose();
       exportDlg.remove();
       confirmDlg.remove();
       closeMenu();

@@ -1,6 +1,7 @@
 // パーツの書き出し（Phase 6・契約 §3.6）。DOM なし・Node と worker で動く。ZIP にするのは呼ぶ側（src/util/zip.ts の zipStore）。
 import { initializeCanvas, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
 import type { RGBAImage } from '../core/types.ts';
+import { cutLayer } from './layer-cut.ts';
 import { combine, isEmptyMask, maskArea } from './mask.ts';
 import {
   PART_KIND_META, PartsError,
@@ -41,10 +42,14 @@ export function partFileBase(number: number, part: Part, used: Set<string>): str
 // ------------------------------------------------------------------------------------------
 // 切り出し
 
-/** アルファ = min(絵のアルファ, マスク)。exclude（手前のパーツ）の分は抜く。アルファ 0 の画素の RGB は 0。 */
+/** アルファ = min(絵のアルファ, マスク)。隠れた所の絵を持つパーツ（layer）は、exclude が無ければ（重なりを抜かなければ）その絵も入れる。exclude（手前のパーツ）の分は抜く。アルファ 0 の画素の RGB は 0。 */
 export function cutPart(img: RGBAImage, part: Part, o: { trim: boolean; exclude?: PartMask[] }): { image: RGBAImage; x: number; y: number } {
   const { width: W, height: H, data: src } = img;
   const empty = { image: { data: new Uint8ClampedArray(0), width: 0, height: 0 }, x: 0, y: 0 };
+  if (part.layer && !o.exclude) {
+    const full = cutLayer(img, part)!;
+    return o.trim ? full : { image: placeOnCanvas(full, W, H), x: 0, y: 0 };
+  }
   const m = part.mask;
   if (isEmptyMask(m) || W <= 0 || H <= 0) {
     if (o.trim) return empty;
@@ -158,7 +163,7 @@ function contentBBox(pm: PartMask, alpha: Uint8Array, width: number): { x: numbe
   return x1 < 0 ? null : { x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 };
 }
 
-function planParts(width: number, parts: readonly Part[], alpha: Uint8Array, o: PartsExportOptions): Planned[] {
+function planParts(width: number, parts: readonly Part[], alpha: Uint8Array, o: PartsExportOptions, img?: RGBAImage): Planned[] {
   const picked: Omit<Planned, 'number' | 'base' | 'order'>[] = [];
   const frontMasks: PartMask[] = [];
   for (const part of parts) {
@@ -168,8 +173,9 @@ function planParts(width: number, parts: readonly Part[], alpha: Uint8Array, o: 
     for (const e of exclude) mask = combine(mask, e, 'subtract');
     const area = maskArea(mask, alpha, width);
     if (area === 0) continue;
-    const bbox = contentBBox(mask, alpha, width);
+    let bbox = contentBBox(mask, alpha, width);
     if (!bbox) continue;
+    if (part.layer && img && !o.exclusive) { const c = cutLayer(img, part)!; bbox = { x: c.x, y: c.y, width: c.image.width, height: c.image.height }; }
     picked.push({ part, mask, exclude, bbox, area });
     frontMasks.push(part.mask);
   }
@@ -281,7 +287,7 @@ export async function exportParts(
   check();
   const alpha = new Uint8Array(img.width * img.height);
   for (let i = 0; i < alpha.length; i++) alpha[i] = img.data[i * 4 + 3];
-  const plan = planParts(img.width, s.parts, alpha, o);
+  const plan = planParts(img.width, s.parts, alpha, o, img);
   const manifest = manifestOf({ name, width: img.width, height: img.height }, plan, o);
   const files: { name: string; data: Uint8Array }[] = [];
   const enc = new TextEncoder();
@@ -301,7 +307,7 @@ export async function exportParts(
     for (let k = plan.length - 1; k >= 0; k--) {
       check();
       const p = plan[k];
-      const cut = cutPart(img, { ...p.part, mask: p.part.mask }, { trim: true, exclude: p.exclude });
+      const cut = cutPart(img, { ...p.part, mask: p.part.mask }, { trim: true, exclude: o.exclusive ? p.exclude : undefined });
       if (o.png) {
         const target = o.trim ? cut.image : placeOnCanvas(cut, img.width, img.height);
         check();

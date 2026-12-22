@@ -79,6 +79,21 @@ export function renderOverlay(s: PartsState, alpha: Uint8Array, o: OverlayOption
         out[p + 3] = Math.round(cover * 255);
       }
     }
+    // 隠れていた所の絵も見せる（AI で全部分けたパーツ）
+    const L = active.layer;
+    if (L) for (let y = 0; y < h; y++) {
+      const ly = srcOf(y, h, H) - L.y;
+      if (ly < 0 || ly >= L.image.height) continue;
+      for (let x = 0; x < w; x++) {
+        const lx = srcOf(x, w, W) - L.x;
+        if (lx < 0 || lx >= L.image.width) continue;
+        const li = ly * L.image.width + lx, d = L.image.data;
+        if (L.visible[li] >= 128 || d[li * 4 + 3] === 0) continue;
+        const la = d[li * 4 + 3] / 255, p = (y * w + x) * 4, under = (out[p + 3] / 255) * (1 - la), oa = la + under;
+        for (let k = 0; k < 3; k++) out[p + k] = (d[li * 4 + k] * la + out[p + k] * under) / oa;
+        out[p + 3] = Math.round(oa * 255);
+      }
+    }
     return { data: out, width: w, height: h };
   }
 

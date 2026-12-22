@@ -4,7 +4,7 @@ import type { BrushStroke, Mask } from '../cutout/types.ts';
 import { cropMask, combine, EMPTY_MASK, isEmptyMask, maskArea, tighten } from './mask.ts';
 import {
   PART_COLORS, PART_KIND_META, PARTS_MAX, PartsError,
-  type Part, type PartInfo, type PartKind, type PartMask, type PartsSnapshot, type PartsState, type SelectOp,
+  type Part, type PartInfo, type PartKind, type PartLayer, type PartMask, type PartsSnapshot, type PartsState, type SelectOp,
 } from './types.ts';
 
 export const NAME_MAX = 40;
@@ -29,7 +29,7 @@ function uniqueName(parts: readonly Part[], base: string): string {
   }
 }
 
-export function addPart(s: PartsState, init: { name?: string; kind: PartKind; mask?: PartMask }): { state: PartsState; id: string } {
+export function addPart(s: PartsState, init: { name?: string; kind: PartKind; mask?: PartMask; layer?: PartLayer }): { state: PartsState; id: string } {
   if (s.parts.length >= PARTS_MAX) throw new PartsError('too_many', `パーツは ${PARTS_MAX} 個までです`);
   const kind = Object.hasOwn(PART_KIND_META, init.kind) ? init.kind : 'custom';
   const name = uniqueName(s.parts, cleanName(init.name) ?? PART_KIND_META[kind].title);
@@ -39,6 +39,7 @@ export function addPart(s: PartsState, init: { name?: string; kind: PartKind; ma
     color: PART_COLORS[(s.nextId - 1) % PART_COLORS.length],
     visible: true,
     mask: init.mask ?? EMPTY_MASK,
+    ...(init.layer ? { layer: init.layer } : {}),
   };
   return { state: { ...s, parts: [part, ...s.parts], nextId: s.nextId + 1 }, id };
 }
@@ -85,6 +86,7 @@ export function applySelection(s: PartsState, id: string, sel: PartMask, op: Sel
   const p = s.parts[i];
   const mask = combine(p.mask, sel, op);
   if (mask === p.mask) return s;
+  if (op === 'replace' && p.layer) { const { layer: _gone, ...plain } = p; void _gone; return replacePart(s, i, { ...plain, mask }); } // 選び直した所は、前の絵とは別の物
   return replacePart(s, i, { ...p, mask });
 }
 
@@ -214,6 +216,7 @@ export function partInfo(p: Part, alpha: Uint8Array, width: number, subject: num
     bbox: empty ? null : { x: p.mask.x, y: p.mask.y, width: p.mask.width, height: p.mask.height },
     area,
     share: subject > 0 ? area / subject : 0,
+    ...(p.layer ? { full: true } : {}),
   };
 }
 

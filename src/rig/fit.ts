@@ -1,7 +1,7 @@
 // 関節合わせ: まず全体の大きさをテンプレートに合わせ（fitGlobal）、次にパーツごとに親のパーツとの接点から直す（fitJoints）。
 // 契約: docs/assetmaker/p9-contract.md §3「fitJoints」。
 import { allSlots, boneDef, boneOrder, completeJoints, isAnimal } from './family.ts';
-import { alphaBox } from './source.ts';
+import { alphaBox } from './layer-image.ts';
 import type { Attachment, Rect, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 // ---- 全体 -------------------------------------------------------------------------------------

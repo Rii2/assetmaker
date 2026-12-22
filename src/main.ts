@@ -833,6 +833,7 @@ function loadParts(): Promise<PartsPanel | null> {
       toast: (m2, kind, ms) => toast(m2, kind, ms),
       save: (blob, name) => save(blob, name),
       sendToRig: () => sendToRig(),
+      toCutout: () => shell.set('cutout'),
       changed: () => { session.touch(); syncNext(); },
     });
     if (shell.current === 'parts') partsPanel.setActive(true); // 読み込み中に別へ移っていたら有効にしない
@@ -1434,8 +1435,6 @@ $('zoom-label').addEventListener('click', () => viewer.setZoom(1));
 /** 開いた後にすること。to = 見せる画面・rig = キャラを動かす（PSD はそのままアニメへ）・then = 開いた後に呼ぶ。 */
 interface Opening { to?: WorkspaceId; rig?: boolean; then?(): void }
 
-const PARTS_FIRST = 'まず、動かす所をパーツに分けます。分けると、下に「アニメで動かす」が出ます';
-
 function setHeroLoading(text: string | null) {
   $('dz-loading').hidden = text === null;
   if (text) $('dz-loading-text').textContent = text;
@@ -1497,7 +1496,7 @@ async function loadFile(file: File, how: Opening = {}) {
       via: decoded.via === 'imagemagick' ? (/\.([a-z0-9]+)$/i.exec(file.name)?.[1] ?? 'file').toUpperCase() : (file.type.split('/')[1] || 'image').toUpperCase().replace('SVG+XML', 'SVG').replace('JPEG', 'JPG'),
       originalSize: decoded.originalSize,
     }, false, how.to);
-    if (how.rig) toast(PARTS_FIRST, 'info', 6000);
+    if (how.rig) splitParts();
     how.then?.();
   } catch (e) {
     if (!live()) return;
@@ -2491,7 +2490,12 @@ function openInRig(file: File): void { setHeroLoading(null); hideProgress(); sen
 function moveCharacter(): void {
   if (layers.active) void layersPanel.sendToRig();
   else if (partsPanel?.hasParts()) sendToRig();
-  else { shell.set('parts'); toast(PARTS_FIRST, 'info', 6000); }
+  else splitParts();
+}
+/** パーツ分けへ。まだ 1 つも無ければ、自動で分ける窓を開く（始めるのは押してから。AI が無ければ、入れ方と自分で分ける道を出す）。 */
+function splitParts(): void {
+  shell.set('parts');
+  void loadParts().then((p) => { if (p && shell.current === 'parts') return p.openAutosplit(true); });
 }
 
 const nextBar = createNextBar($('next'));
@@ -2500,7 +2504,7 @@ const NEXT_RUN: Record<NextId, () => void> = {
   color: () => shell.set('color'),
   vector: () => shell.set('vector'),
   relief: () => openRelief(),
-  parts: () => shell.set('parts'),
+  parts: () => splitParts(),
   layers: () => partsPanel?.openLayers(),
   rig: () => moveCharacter(),
   scene: () => { shell.set('scene'); void loadScene().then((p) => { if (shell.current === 'scene') p?.takeFromRig(); }); },
@@ -2580,6 +2584,21 @@ async function showHome(): Promise<void> {
 }
 shell.onChange((id) => { if (id === 'import') void showHome(); });
 onWorkingImageChange(() => { if (shell.current === 'import') void showHome(); });
+// 「キャラを動かす」の自動のパーツ分けが使えないときは、札の下に理由と入れ方への入口を出す
+let splitAsked = 0;
+async function syncSplitNote(): Promise<void> {
+  const my = ++splitAsked;
+  const [{ autosplitHealth }, { aiBaseUrl }] = await Promise.all([import('./see-through/client.ts'), import('./restore/client.ts')]);
+  const h = await autosplitHealth(aiBaseUrl());
+  if (my !== splitAsked) return;
+  $('home-split').hidden = h.available;
+  $('home-split-text').textContent = h.reason === 'unreachable' || h.reason === 'old_server'
+    ? '「キャラを動かす」の自動パーツ分けは、AI サーバが動いていると使えます。'
+    : '「キャラを動かす」の自動パーツ分けは、一度だけ準備が要ります。';
+}
+$('btn-split-setup').addEventListener('click', () => { void loadParts().then((p) => p?.openAutosplit()); });
+shell.onChange((id) => { if (id === 'import') void syncSplitNote(); });
+void syncSplitNote();
 // ==== [P13] 入口 ここまで ====
 
 // =============================================================================================

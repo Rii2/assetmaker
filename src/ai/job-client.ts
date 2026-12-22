@@ -14,6 +14,8 @@ export interface AiJobOptions {
   signal?: AbortSignal;
   /** 進み具合。fraction は 0..1（無ければ未定）。 */
   onProgress?: (text: string, fraction?: number) => void;
+  /** サーバが返した job そのもの（変わるたび）。自動パーツ分けの GPU の様子など、進み具合のほかに要る物を読む。 */
+  onJob?: (job: Record<string, unknown>) => void;
   /** 試験用: fetch の差し替え。 */
   fetch?: typeof fetch;
   /** 1 回の長い待ちの秒数（サーバ上限 10）。 */
@@ -24,7 +26,7 @@ export interface AiJobOptions {
   retryDelayMs?: number;
 }
 
-export interface AiJobResult { blob: Blob; info: Record<string, unknown> }
+export interface AiJobResult { blob: Blob; info: Record<string, unknown>; jobId: string }
 
 class ServerFail extends Error {
   readonly code: string;
@@ -92,7 +94,7 @@ function parseInfo(header: string | null): Record<string, unknown> {
 const STAGE_TEXT: Record<string, string> = { queued: '順番待ち', loading: '準備', processing: '処理中', saving: '仕上げ' };
 
 /**
- * path（'/api/inpaint' など）へ form を POST し、ジョブが終わるまで待って結果（PNG）を返す。
+ * path（'/api/inpaint' など）へ form を POST し、ジョブが終わるまで待って結果（多くは PNG。自動パーツ分けは PSD）を返す。
  * 失敗は AiJobError。ジョブができたあとで中止・あきらめたときは DELETE を送る。
  */
 export async function runAiJob(path: string, form: FormData, o: AiJobOptions): Promise<AiJobResult> {
@@ -167,18 +169,19 @@ export async function runAiJob(path: string, form: FormData, o: AiJobOptions): P
           const r = await call(`${base}/api/jobs/${jobId}?wait=${wait}`, {}, signal);
           const j = await readJson(r);
           if (!r.ok) throw errorFrom(r.status, j);
-          return j as { state?: string; stage?: string; progress?: number; error?: { code?: string; message?: string } | null };
+          return j as { state?: string; stage?: string; progress?: number; text?: string; gpu?: unknown; error?: { code?: string; message?: string } | null };
         }, transient);
         const frac = typeof job.progress === 'number' ? job.progress : undefined;
-        const key = `${job.state}|${job.stage}|${frac}`;
+        const key = `${job.state}|${job.stage}|${frac}|${job.text ?? ''}|${job.gpu ? JSON.stringify(job.gpu) : ''}`;
         if (key !== last) {
           last = key;
-          onProgress?.(STAGE_TEXT[job.stage ?? ''] ?? job.state ?? '', frac);
+          o.onJob?.(job as Record<string, unknown>);
+          onProgress?.((job.state === 'running' && job.text) || (STAGE_TEXT[job.stage ?? ''] ?? job.state ?? ''), frac);
         }
         if (job.state === 'error') {
           serverDone = true;
           const raw = job.error?.code;
-          const code = raw === 'model_missing' || raw === 'too_large' ? raw : raw === 'timeout' ? 'timeout_job' : 'job_failed';
+          const code = raw === 'model_missing' || raw === 'too_large' || raw === 'gpu_busy' || raw === 'engine_missing' ? raw : raw === 'timeout' ? 'timeout_job' : 'job_failed';
           throw new ServerFail(code, job.error?.message || 'AI の処理に失敗しました');
         }
         if (job.state === 'canceled') { serverDone = true; throw new ServerFail('canceled', '中止しました'); }
@@ -187,7 +190,7 @@ export async function runAiJob(path: string, form: FormData, o: AiJobOptions): P
             const rr = await call(`${base}/api/jobs/${jobId}/result`, {}, signal);
             if (!rr.ok) throw errorFrom(rr.status, await readJson(rr));
             const blob = await rr.blob().catch((e: unknown) => { throw mapFetchError(e, signal); });
-            return { blob, info: parseInfo(rr.headers.get('x-assetmaker-info')) };
+            return { blob, info: parseInfo(rr.headers.get('x-assetmaker-info')), jobId };
           }, (e) => transient(e) || (e instanceof ServerFail && e.code === 'not_ready'));
         }
       }
