@@ -119,7 +119,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     const game = isGameKind(job.kind);
     if (game || RUN_KINDS.includes(job.kind)) {
       if (game && !deps.gameFiles) throw new RigError('unsupported', 'この環境ではゲーム向けに書き出せません');
-      const files = game ? await runGame(job, c, t, req.animations, deps.png, deps.gameFiles!, { onProgress: progress, signal: sig })
+      const files = game ? await runGame(job, c, t, req.animations, deps.png, deps.gameFiles!, { onProgress: progress, signal: sig, onNote })
         : await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote });
       return files.length >= 2 && !req.loose ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }

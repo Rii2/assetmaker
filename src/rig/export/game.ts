@@ -139,9 +139,11 @@ function partsReadme(json: string, dir: string, motions: { id: string; name: str
 // ---- 実行 ----------------------------------------------------------------------------------------
 
 export async function runGame(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], png: PngCodec, files: GameFiles,
-  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal }): Promise<RigExportFile[]> {
+  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; onNote?(text: string): void }): Promise<RigExportFile[]> {
   const stop = (): void => { if (hooks?.signal?.aborted) throw new RigError('cancelled', '書き出しを止めました'); };
   stop();
+  // なめらかな変形（Phase 11）は、まだ形式に入れていない（game-contract.md §2.5）。黙って硬い動きにしない
+  if ((c as { deform?: { enabled?: boolean } }).deform?.enabled) hooks?.onNote?.('なめらかな変形は入らず、硬いパーツの動きで書き出しました');
   const list = pick(job, anims);
   const look = collectLook(c, t, job);
   const base = safeName(c.name);
