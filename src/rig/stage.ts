@@ -753,7 +753,18 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     store.setView({ selectedSlot: slot, selectedBone: null });
   }
   canvas.addEventListener('pointerup', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, false); });
-  canvas.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === dragPointer) endDrag(e, true); });
+  // 掴んだ直後に画面が組み替わる（選んだ骨の欄が開くなど）と、ボタンを押したままなのにブラウザが捕まえを外すことがある。
+  // すぐには取り消さず、次のポインターの知らせで決める: 押したままなら掴み直して続ける・離していれば終える。
+  let regrab = false;
+  const onAfterLost = (e: PointerEvent): void => {
+    if (!regrab || e.pointerId !== dragPointer) return;
+    regrab = false;
+    if (!drag) return;
+    if (e.type === 'pointermove' && e.buttons !== 0) { try { canvas.setPointerCapture(e.pointerId); return; } catch { /* もう押していない */ } }
+    endDrag(e, e.type !== 'pointerup');
+  };
+  for (const k of ['pointermove', 'pointerup', 'pointercancel'] as const) document.addEventListener(k, onAfterLost, true);
+  canvas.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === dragPointer) regrab = true; });
   canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, true); });
   canvas.addEventListener('pointerleave', () => {
     if (hoverJoint && !drag) { hoverJoint = null; canvas.classList.remove('rg-over-joint'); drawDirty = true; kick(); }
@@ -1096,6 +1107,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       ro.disconnect();
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
+      for (const k of ['pointermove', 'pointerup', 'pointercancel'] as const) document.removeEventListener(k, onAfterLost, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
       document.removeEventListener('input', onDocPointerDown, true);
       document.removeEventListener('change', onDocPointerDown, true);
