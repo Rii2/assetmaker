@@ -6,7 +6,7 @@
 .lt-tools, .lt-row, .lt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .lt-view { height: min(56vh, 520px); display: grid; place-items: center; overflow: hidden; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface-3); }
 .lt-canvas { display: block; outline: none; touch-action: none; }
-.lt-canvas:focus-visible { box-shadow: var(--ring); }
+.lt-view:has(.lt-canvas:focus-visible) { box-shadow: var(--ring); }
 .lt-tip, .lt-note { margin: 0; font-size: 12px; color: var(--muted); }
 .lt-right, .lt-maker { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lt-h { margin: 6px 0 0; font-size: 13px; font-weight: 650; }

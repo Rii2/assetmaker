@@ -36,6 +36,7 @@ import { h, pickedItem, pickedLight } from './ui-form.ts';
 import type { SceneCtx, Section, Slot, Step } from './ui-form.ts';
 import { mountItem } from './ui-item.ts';
 import { setSoftLit } from '../light/gl-lit.ts';
+import { setDeform } from '../rig/deform/plan.ts';
 import { openReliefEditor, readImageFile } from '../light/editor.ts';
 import { RELIEF_DEFAULT } from '../light/types.ts';
 import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
@@ -603,6 +604,6 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       disposed = true; clearTimeout(autoT); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
       document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave);
     },
-    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts, setSoftLit, lightPoint, cutView } : null,
+    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts, setSoftLit, setDeform, lightPoint, cutView } : null,
   };
 }

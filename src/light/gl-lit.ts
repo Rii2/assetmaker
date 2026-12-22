@@ -2,7 +2,7 @@
 // document・window に触らない（worker の OffscreenCanvas でも同じに動く）。式は shade.ts の shadePixel と 1 行ずつ同じにする（試験 e2e-light が画素で比べる）。
 import type { RGBAImage } from '../core/types.ts';
 import type { Mat } from '../rig/types.ts';
-import { K, PAD, STRIDE, clipBox, geometry, lightZ, renderLit } from './shade.ts';
+import { K, PAD, STRIDE, clipBox, geometry, lightGain, lightZ, renderLit } from './shade.ts';
 import type { LitOptions, LitPiece } from './shade.ts';
 import { MAX_LIGHTS } from './types.ts';
 import type { NormalMap } from './types.ts';
@@ -183,7 +183,7 @@ function drawGl(ctx: Ctx2D, pieces: readonly ScreenPiece[], v: Mat, o: LitOption
   const { light } = o; const back = o.backdrop === true; const ls = light.lights.slice(0, MAX_LIGHTS);
   gl.uniform3f(u.ambient, ...light.ambient); gl.uniform4f(u.mode, light.gloss, light.look === 'toon' && !back ? 1 : 0, back ? 1 : 0, ls.length);
   const a = new Float32Array(MAX_LIGHTS * 4); const b = new Float32Array(MAX_LIGHTS * 4); const c = new Float32Array(MAX_LIGHTS * 4);
-  ls.forEach((l, i) => { a.set([l.x, l.y, lightZ(l, o.depth, back), l.radius], i * 4); b.set([l.r, l.g, l.b, l.kind === 'point' ? 0 : l.kind === 'sun' ? 1 : 2], i * 4); c.set([l.dx, l.dy, l.cosOut, l.cosIn], i * 4); });
+  ls.forEach((l, i) => { a.set([l.x, l.y, lightZ(l, o.depth, back), l.radius], i * 4); const gain = lightGain(l, back); b.set([l.r * gain, l.g * gain, l.b * gain, l.kind === 'point' ? 0 : l.kind === 'sun' ? 1 : 2], i * 4); c.set([l.dx, l.dy, l.cosOut, l.cosIn], i * 4); });
   gl.uniform4fv(u.la, a); gl.uniform4fv(u.lb, b); gl.uniform4fv(u.lc, c);
   gl.bufferData(gl.ARRAY_BUFFER, g.vert, gl.STREAM_DRAW); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, g.index, gl.STREAM_DRAW);
   for (const { piece, from, count } of g.runs) {

@@ -206,7 +206,7 @@ const closeColor = (a, b, tol = 12) => a.slice(0, 3).every((v, i) => Math.abs(v 
 
 
 /** 画面と同じ描き方で描いた画素（__px[名前] に置く）。soft = WebGL を使わない式で。 */
-const grab = (name, frame, { soft = false, scale = 0.25 } = {}) => ev(`(() => { const d = ${S}; const p = d.store.project; d.setSoftLit(${soft}); try { const c = document.createElement('canvas'); c.width = Math.round(p.width * ${scale}); c.height = Math.round(p.height * ${scale}); d.stage.painter.paintFrame(c.getContext('2d', { willReadFrequently: false }), c.width, c.height, p, ${frame}, {}); (window.__px ??= {})[${JSON.stringify(name)}] = c.getContext('2d').getImageData(0, 0, c.width, c.height); } finally { d.setSoftLit(false); } return true; })()`);
+const grab = (name, frame, { soft = false, scale = 0.25, opt: o = {} } = {}) => ev(`(() => { const d = ${S}; const p = d.store.project; d.setSoftLit(${soft}); try { const c = document.createElement('canvas'); c.width = Math.round(p.width * ${scale}); c.height = Math.round(p.height * ${scale}); d.stage.painter.paintFrame(c.getContext('2d', { willReadFrequently: false }), c.width, c.height, p, ${frame}, ${JSON.stringify(o)}); (window.__px ??= {})[${JSON.stringify(name)}] = c.getContext('2d').getImageData(0, 0, c.width, c.height); } finally { d.setSoftLit(false); } return true; })()`);
 /** 2 枚の違い: 平均・大きく違う画素（どれかの色が tol を越える）の割合・いちばん大きな差。 */
 const compare = (a, b, tol = 16) => ev(`(() => { const x = window.__px[${JSON.stringify(a)}].data; const y = window.__px[${JSON.stringify(b)}].data; let s = 0; let n = 0; let m = 0; for (let i = 0; i < x.length; i += 4) { let e = 0; for (let k = 0; k < 4; k++) e = Math.max(e, Math.abs(x[i + k] - y[i + k])); s += e; if (e > ${tol}) n++; if (e > m) m = e; } return { same: x.length === y.length, mean: s / (x.length / 4), far: n / (x.length / 4), max: m }; })()`);
 const say = (r) => `平均 ${r.mean.toFixed(2)}・大きな差 ${(r.far * 100).toFixed(2)}%・最大 ${r.max}`;
@@ -254,6 +254,13 @@ try {
       check(`${id}: WebGL と CPU が同じ`, d.mean < 1.2 && d.far < 0.004, `${say(d)}・${ms} ms`);
       await shot(`2-${id}`);
     }
+    // 網で曲がるキャラ（なめらかな変形）
+    const bent = await ev(`(() => { const d = ${S}; const p = d.store.project; const cast = p.cast.map((m) => ({ ...m, character: d.setDeform(m.character, { enabled: true }) })); d.store.commit({ ...p, cast }, '試験'); return true; })()`);
+    await sleep(500); await grab('gl', 150, { scale: 0.5 }); await grab('soft', 150, { scale: 0.5, soft: true }); const m = await compare('gl', 'soft');
+    check('なめらかに曲がるキャラでも WebGL と CPU が同じ', bent && m.mean < 1.2 && m.far < 0.004, say(m));
+    await shot('2-bent');
+    const speed = await ev(`(async () => { const d = ${S}; const p = d.store.project; const dark = { ...p, cuts: p.cuts.map((c) => { const { lighting: _l, ...r } = c; return r; }) }; const c = document.createElement('canvas'); c.width = 540; c.height = 960; const g = c.getContext('2d'); const run = (q) => { const t = performance.now(); for (let i = 0; i < 30; i++) d.stage.painter.paintFrame(g, c.width, c.height, q, 100 + i, {}); g.getImageData(0, 0, 1, 1); return (performance.now() - t) / 30; }; run(p); const a = run(p); run(dark); return { lit: a, plain: run(dark) }; })()`);
+    console.log(`      1 コマ（540×960）: 照明あり ${speed.lit.toFixed(1)} ms・なし ${speed.plain.toFixed(1)} ms`);
   });
 
   await step('3', '絵（透ける・流れる・背景・反転と傾き）でも WebGL = CPU', async () => {
@@ -288,7 +295,6 @@ try {
     await grab('a', f); await grab('b', f + 30); const d = await compare('a', 'b');
     check('光が動いて、絵が変わる', d.mean > 0.5, say(d));
     await shot('4-keys');
-    await press('Delete', 'Delete', 46); await sleep(200);
     await ev(`document.activeElement?.blur?.(); true`);
     const before = await sx(`p.cuts[1].lighting.lights.length`); await sx(`(st.setView({ pick: { kind: 'light', id: ${JSON.stringify(id)} } }), 1)`); await press('Delete', 'Delete', 46); await sleep(200);
     check('Delete で光が消える・Ctrl+Z で戻る', (await sx(`p.cuts[1].lighting.lights.length`)) === before - 1);
@@ -298,18 +304,20 @@ try {
 
   await step('5', '書き出し: 静止画は画面と同じ絵・MP4 の色も同じ・保存して開き直しても同じ', async () => {
     const cid = await sx(`p.cuts[1].id`); const start = await sx(`Math.round(p.cuts[0].duration * p.fps)`); const fr = start + 60;
-    await grab('screen', fr, { scale: 0.5 });
-    await ev(`window.__dl = null; ${S}.ctx.export({ kind: 'still', scale: 0.5, quality: 'high', subtitles: true, sound: false, transparent: false, cutId: null, frame: ${fr} }); true`);
+    // 字の縁の濃さは画面と worker で少し違うので（照明の無いときから）、字幕を外して比べる
+    await grab('screen', fr, { scale: 0.5, opt: { subtitles: false } });
+    await ev(`window.__dl = null; ${S}.ctx.export({ kind: 'still', scale: 0.5, quality: 'high', subtitles: false, sound: false, transparent: false, cutId: null, frame: ${fr} }); true`);
     const st = await downloaded(120000); await idle();
     writeFileSync(join(opt.out, 'still.png'), st.buf);
     await ev(`(async () => { const b = await createImageBitmap(await (await fetch('data:image/png;base64,${st.buf.toString('base64')}')).blob()); const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const g = c.getContext('2d'); g.drawImage(b, 0, 0); window.__px.still = g.getImageData(0, 0, c.width, c.height); return true; })()`);
     const d = await compare('screen', 'still', 8);
-    check('静止画 = 画面', d.same && d.mean < 0.6 && d.far < 0.002, say(d));
+    const where = await ev(`(() => { const x = window.__px.screen; const y = window.__px.still; let a = 1e9; let b = 1e9; let c = -1; let e = -1; for (let i = 0; i < x.data.length; i += 4) { if (Math.max(Math.abs(x.data[i] - y.data[i]), Math.abs(x.data[i + 1] - y.data[i + 1]), Math.abs(x.data[i + 2] - y.data[i + 2])) <= 8) continue; const px = (i / 4) % x.width; const py = Math.floor(i / 4 / x.width); a = Math.min(a, px); b = Math.min(b, py); c = Math.max(c, px); e = Math.max(e, py); } return [a, b, c, e, x.width, x.height].join(); })()`);
+    check('静止画 = 画面', d.same && d.mean < 0.6 && d.far < 0.002, `${say(d)}・違う所 ${where}`);
     await ev(`window.__dl = null; ${S}.ctx.export({ kind: 'mp4', scale: 0.5, quality: 'high', subtitles: true, sound: false, transparent: false, cutId: ${JSON.stringify(cid)}, frame: 0 }); true`);
     const t0 = Date.now(); const m = await downloaded(240000); await idle(); console.log(`      MP4 ${m.buf.length} バイト・${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
     const r = await probe(m, [2]); const pc = await previewColor(fr);
     check('MP4 の色 = 画面', r.ok && closeColor(r.colors[0], pc), `${JSON.stringify(r.colors[0])} / ${pc}`);
-    const same = await ev(`(async () => { const d = ${S}; const p = d.store.project; const a = await d.client.request({ type: 'pack', project: p }); const b = await d.client.request({ type: 'unpack', bytes: a.data }); const x = b.project; const strip = (q) => JSON.stringify([q.cuts.map((c) => c.lighting ?? null), q.images.map((i) => i.relief ?? null), q.cuts.map((c) => c.items.map((i) => i.unlit ?? null))]); return { same: strip(x) === strip(p), notes: b.notes }; })()`);
+    const same = await ev(`(async () => { const d = ${S}; const p = d.store.project; const a = await d.client.request({ type: 'pack', project: p }); const b = await d.client.request({ type: 'unpack', bytes: a.data }); const x = b.project; const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v); const strip = (q) => JSON.stringify(sorted([q.cuts.map((c) => c.lighting ?? null), q.images.map((i) => i.relief ?? null), q.cuts.map((c) => c.items.map((i) => i.unlit ?? null))])); return { same: strip(x) === strip(p), notes: b.notes }; })()`);
     check('.amscene に照明と立体感が残る', same.same && same.notes.length === 0, JSON.stringify(same));
   });
 
