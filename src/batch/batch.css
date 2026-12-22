@@ -41,8 +41,8 @@
 .bt-name bdi { direction: ltr; unicode-bidi: isolate; }
 .bt-sub { display: none; }
 .bt-detail { display: block; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; line-height: 1.4; color: var(--text-2); } /* 理由は切らずに折り返す（行の高さは増えてよい） */
-.bt-nwrap { display: flex; align-items: center; gap: 2px 8px; min-width: 0; } /* 結果を開くボタンは名前の横（狭い幅では一言の列が無いので、そこには置かない） */
-.bt-nwrap .bt-name { flex: 1 1 0; min-width: 0; }
+.bt-dwrap { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; } /* 狭い時はボタンを下の行へ（一言は切らない） */
+.bt-dwrap .bt-detail { flex: 1 1 auto; min-width: 0; }
 .bt-open { flex: none; display: flex; gap: 4px; }
 .bt-open[hidden] { display: none; }
 .bt-open .btn { height: 28px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
@@ -211,8 +211,7 @@
   .bt-table td { height: auto; min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
   .bt-sub { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--warn); white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
   .bt-sub:empty { display: none; }
-  .bt-nwrap { flex-wrap: wrap; }
-  .bt-nwrap .bt-name { flex-basis: 100%; }
+  .bt-name + .bt-sub + .bt-open:not([hidden]) { margin-top: 4px; flex-wrap: wrap; }
   .bt-runtext { display: block; margin: 2px 0 0; }
   .bt-root { padding: 10px; }
   .bt-table col.k-size, .bt-table col.k-detail, .bt-table th.c-size, .bt-table td.c-size, .bt-table th.c-detail, .bt-table td.c-detail { display: none; }

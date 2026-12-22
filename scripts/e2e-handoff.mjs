@@ -343,7 +343,7 @@ try {
     check('走らせる前はボタンが無い', (await buttons()).length === 0);
     await run();
     check('完了した行に「開く」（PNG）と「06 で開く」（PSD）', (await buttons()).join() === 'image:開く,layers:06 で開く', (await buttons()).join());
-    for (const [w, h] of [[1280, 800], [1000, 800], [800, 800]]) {
+    for (const [w, h] of [[1280, 800], [1000, 800], [800, 800], [375, 700]]) {
       await setSize(w, h);
       await sleep(250);
       const fit = await ev(`[...document.querySelectorAll('${B} tbody .bt-open button')].every((b) => { const r = b.getBoundingClientRect(), t = b.closest('td').getBoundingClientRect(); return r.width > 0 && r.left >= t.left - 0.5 && r.right <= t.right + 0.5 && r.bottom <= t.bottom + 0.5; })`);

@@ -963,20 +963,25 @@ export function createBatchPanel(host: BatchHost): BatchPanel {
   let footDirty = false;
   let logDirty = false;
 
+  /** 結果を開くボタンの置き場所。狭い幅では「一言」の列が隠れるので、名前の下へ移す。 */
+  const narrow = window.matchMedia('(max-width: 760px)');
+  const placeOpen = (e: RowEls): void => { if (narrow.matches) e.sub.after(e.open); else e.detail.after(e.open); };
+  narrow.addEventListener('change', () => { for (const e of rowEls.values()) placeOpen(e); });
   function buildRow(it: BatchItem): RowEls {
     const tr = document.createElement('tr');
     tr.className = 'bt-row';
     tr.dataset.id = it.id;
     tr.innerHTML = `
-      <td class="c-name" title="${esc(it.path)}"><div class="bt-nwrap"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-open" hidden></span></div><span class="bt-sub"></span></td>
+      <td class="c-name" title="${esc(it.path)}"><span class="bt-name"><bdi>${esc(it.path)}</bdi></span><span class="bt-sub"></span></td>
       <td class="c-size">${esc(formatBytes(it.bytes))}</td>
       <td class="c-st"><span class="bt-badge"></span><span class="bt-runtext"></span><span class="bt-spin" hidden></span><span class="bt-bar" hidden><i></i></span></td>
-      <td class="c-detail"><span class="bt-detail"></span></td>
+      <td class="c-detail"><div class="bt-dwrap"><span class="bt-detail"></span><span class="bt-open" hidden></span></div></td>
       <td class="c-x"><button type="button" class="bt-x" aria-label="${esc(it.path)} を外す" title="外す">×</button></td>`;
     const q = <T extends HTMLElement>(s: string) => tr.querySelector<T>(s)!;
     const els: RowEls = {
       tr, badge: q('.bt-badge'), run: q('.bt-runtext'), spin: q('.bt-spin'), bar: q('.bt-bar'), barFill: q('.bt-bar i'), detail: q('.bt-detail'), open: q('.bt-open'), sub: q('.bt-sub'), x: q('.bt-x'), sig: '',
     };
+    placeOpen(els);
     return els;
   }
   function paintRow(id: string): void {
