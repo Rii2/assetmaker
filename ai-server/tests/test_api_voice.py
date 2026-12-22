@@ -16,7 +16,7 @@ def make_client(tmp_path, engine=None, url="http://127.0.0.1:10101"):
     cfg.work_dir = str(tmp_path / "jobs")
     cfg.models_dir = str(tmp_path / "models")
     cfg.voice_url = url
-    probe = GpuProbe(cfg, smi=lambda: {"present": False},
+    probe = GpuProbe(cfg, smi=lambda: {"present": False, "name": None, "total_mb": 0, "free_mb": 0},
                      lane=lambda: {"reachable": False, "busy": False, "holder": None})
     app = create_app(cfg, probe, voice_http=engine or FakeEngine())
     return TestClient(app, base_url="http://127.0.0.1:5181")

@@ -196,6 +196,11 @@ export interface Skin {
   readonly id: string;
   readonly name: string;
   readonly pick: Readonly<Record<string, string | null>>;
+  /**
+   * 色違いのスキンだけ: 動きの印（閉じ・開き）で選ばれる、このスキンの色の写しの絵の id（スロット → id の列）。
+   * このスキンを着ている（pick の絵が出ている）スロットでは、印で選ぶときもここにある絵を先に選ぶ。無ければ従来どおり。
+   */
+  readonly alts?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** キャラクター。書き換えない（編集は src/rig/character.ts の関数が新しい物を返す）。 */

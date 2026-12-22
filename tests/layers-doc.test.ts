@@ -12,6 +12,7 @@ import type { RGBAImage } from '../src/core/types.ts';
 import { renderSharp } from '../src/export/render-node.ts';
 import { compositePsd, listLayers } from '../src/export/psd-composite.ts';
 import { CutoutError, type MatteFn } from '../src/cutout/types.ts';
+import { PSD_GPU_SHORTFALL } from '../src/ai/gpu-guard.ts';
 import { createAiFn, enlargeWithAi, type AiCodec } from '../src/layers/ai.ts';
 import { runOp as realRunOp } from '../src/layers/ops.ts';
 import { buildLayersSvg } from '../src/layers/svg.ts';
@@ -427,7 +428,7 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
     const dd = createDocument(bytes2, mkDeps({ ai: () => f }));
     const ur = await dd.upscale(2, { enlarge: 'ai', ai: { baseUrl: 'http://127.0.0.1:5181' } });
     const aiWarn = ur.warnings.filter((w) => w.includes('AI '));
-    if (code === 'gpu_busy') check('upscale ai: gpu_busy も 1 枚目で打ち切り・警告は 1 行', n === 1 && aiWarn.length === 1 && aiWarn[0] === 'AI が使えないため補間で拡大しました（理由X）', `n=${n} ${aiWarn.join(' / ')}`);
+    if (code === 'gpu_busy') check('upscale ai: gpu_busy も 1 枚目で打ち切り・警告は 1 行', n === 1 && aiWarn.length === 1 && aiWarn[0] === PSD_GPU_SHORTFALL && aiWarn[0].includes('Oracle が使用中・空き不足'), `n=${n} ${aiWarn.join(' / ')}`);
     else check('upscale ai: その 1 枚だけの失敗は 1 枚ごと', n === 2 && aiWarn.length === 2 && aiWarn.every((w) => w.includes('AI で拡大できなかった')), `n=${n}`);
   }
   let e1: unknown = null;

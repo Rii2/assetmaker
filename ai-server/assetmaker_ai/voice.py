@@ -13,9 +13,11 @@
 
 from __future__ import annotations
 
+import array
 import base64
 import io
 import json
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +33,10 @@ MAX_SECONDS = 20.0                 # 動きの長さの上限（src/rig/pose-typ
 MIN_CLOSED = 0.05                  # これより短い閉じ（開きと開きの間）は開いたままにする
 MIN_OPEN = 0.03                    # これより短い開きは閉じたままにする
 OPEN_VOWELS = frozenset("aiueo")
+MIN_MORA_SECONDS = 0.05            # モーラの長さの合計がこれより短い（AivisSpeech は全部 0 で返す）なら WAV の音量から口を出す
+RMS_WINDOW = 1 / 60                # 音量の窓（秒）
+RMS_OPEN_RATIO = 0.08              # 開きの基準 = WAV の最大音量のこの割合（と、静かな所の 3 倍の大きい方）
+RMS_OPEN_CAP = 0.25
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 TIMEOUT = 30.0
 
@@ -38,10 +44,17 @@ TIMEOUT = 30.0
 Http = Callable[[str, str, bytes | None, dict], tuple[int, bytes]]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """転送（3xx）はたどらない（ループバックの外へ出さない）。3xx はそのまま HTTPError になる。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _default_http(method: str, url: str, body: bytes | None, headers: dict) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     # ループバックだけなので proxy は通さない（gpu.py の Oracle と同じ）
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
         with opener.open(req, timeout=TIMEOUT) as r:
             return r.status, r.read(64 * 1024 * 1024)
@@ -136,6 +149,8 @@ def segments(query: dict) -> list[tuple[float, float, bool]]:
     """audio_query → [(始め, 終わり, 開き)]（秒・速さを割った後）。"""
     speed = _num(query.get("speedScale"), 1.0) or 1.0
     pause_scale = _num(query.get("pauseLengthScale"), 1.0)
+    pause_fixed = query.get("pauseLength")          # 句読点の無音の上書き（null なら使わない）
+    pause_fixed = float(pause_fixed) if isinstance(pause_fixed, (int, float)) and not isinstance(pause_fixed, bool) and pause_fixed >= 0 else None
     segs: list[tuple[float, float, bool]] = []
     t = 0.0
 
@@ -157,9 +172,56 @@ def segments(query: dict) -> list[tuple[float, float, bool]]:
             push(_num(m.get("vowel_length")) / speed, m.get("vowel") in OPEN_VOWELS)
         pm = ap.get("pause_mora")
         if isinstance(pm, dict):
-            push(_num(pm.get("vowel_length")) * pause_scale / speed, False)
+            plen = pause_fixed if pause_fixed is not None else _num(pm.get("vowel_length")) * pause_scale
+            push(plen / speed, False)
     push(_num(query.get("postPhonemeLength")) / speed, False)
     return segs
+
+
+def mora_seconds(query: dict) -> float:
+    """モーラ（と句読点の間）の長さの合計。前後の無音は含めない。"""
+    pre = _num(query.get("prePhonemeLength")) / (_num(query.get("speedScale"), 1.0) or 1.0)
+    post = _num(query.get("postPhonemeLength")) / (_num(query.get("speedScale"), 1.0) or 1.0)
+    segs = segments(query)
+    total = segs[-1][1] if segs else 0.0
+    return max(0.0, total - pre - post)
+
+
+def wav_segments(data: bytes) -> list[tuple[float, float, bool]]:
+    """WAV の音量（1/60 秒ごとの RMS）から [(始め, 終わり, 開き)]。無音の基準は WAV の中から決める。"""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            rate, ch, width, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+            raw = w.readframes(n)
+    except (wave.Error, EOFError):
+        return []
+    if rate <= 0 or ch <= 0 or width not in (1, 2, 4) or n <= 0:
+        return []
+    if width == 1:
+        samples = [b - 128 for b in raw]
+    else:
+        arr = array.array("h" if width == 2 else "i")
+        arr.frombytes(raw[: len(raw) // width * width])
+        if sys.byteorder == "big":
+            arr.byteswap()
+        samples = arr
+    win = max(1, int(round(rate * RMS_WINDOW)))
+    step = win * ch
+    rms: list[float] = []
+    for i in range(0, len(samples), step):
+        chunk = samples[i:i + step]
+        if chunk:
+            rms.append((sum(x * x for x in chunk) / len(chunk)) ** 0.5)
+    if not rms:
+        return []
+    peak = max(rms)
+    if peak <= 0:
+        return [(0.0, n / rate, False)]
+    low = sorted(rms)[: max(1, len(rms) // 10)]
+    floor = sum(low) / len(low)
+    thr = min(max(floor * 3, peak * RMS_OPEN_RATIO), peak * RMS_OPEN_CAP)
+    dt = win / rate
+    return [(i * dt, min((i + 1) * dt, n / rate), r > thr) for i, r in enumerate(rms)]
 
 
 def mouth_tags(segs: list[tuple[float, float, bool]], scale: float = 1.0) -> list[dict]:
@@ -223,6 +285,14 @@ def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
         raise ApiError(502, "engine_failed", "声のエンジンの WAV が読めません")
     if dur > MAX_SECONDS + 0.05:
         raise bad_params(f"声が {MAX_SECONDS:.0f} 秒を超えます（{dur:.1f} 秒）。セリフを分けてください")
+    if mora_seconds(query) < MIN_MORA_SECONDS:
+        # AivisSpeech などは長さを全部 0 で返す。声の長さが分からないので、合成した WAV の音量から口を出す
+        wsegs = wav_segments(wav)
+        return {
+            "duration": round(dur, 4),
+            "mouth": [t for t in mouth_tags(wsegs) if t["t"] <= dur],
+            "wav": base64.b64encode(wav).decode("ascii"),
+        }
     # 計算の長さと WAV の長さのずれ（丸め・前後の無音の扱い）は全体を同じ比で伸び縮みさせて合わせる
     scale = dur / est if est > 0 and 0.5 < dur / est < 2.0 else 1.0
     return {

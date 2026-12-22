@@ -1,7 +1,7 @@
 // 姿勢の計算。式は rig-design.md §2.1。
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
-import { activeAttachment, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
+import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 
@@ -63,7 +63,7 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
     const sp = pose?.slots[def.id];
     const alpha = sp?.alpha ?? 1;
     if (alpha <= 0) continue;
-    const att = activeAttachment(content, sp?.tag ?? null);
+    const att = activeAttachment(content, sp?.tag ?? null, sp?.tag ? wornAlts(c.skins, def.id, content) : undefined);
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });

@@ -4,7 +4,7 @@ import {
   HUMANOID, HUMANOID_BONES, HUMANOID_SLOTS, VARIANT_TAG_WORDS,
 } from './types.ts';
 import type {
-  Attachment, BoneDef, RigCharacter, RigFamily, RigFamilyDef, RigTemplate, RigView, SlotContent, SlotDef, Vec2, VariantTag,
+  Attachment, BoneDef, RigCharacter, RigFamily, RigFamilyDef, RigTemplate, RigView, Skin, SlotContent, SlotDef, Vec2, VariantTag,
 } from './types.ts';
 
 export function familyOf(id: RigFamily): RigFamilyDef {
@@ -93,11 +93,30 @@ export function variantTag(name: string): VariantTag | null {
   return null;
 }
 
-/** content なし・active -1 → null。tag があり、その印のバリエーションがあればそれ。無ければ variants[active]。 */
-export function activeAttachment(content: SlotContent | undefined, tag?: VariantTag | null): Attachment | null {
+/**
+ * 今着ているスキンの、このスロットの色の写し（Skin.alts）の id。出ている絵がスキンの pick の絵のときだけ（着ていなければ undefined）。
+ * 同じ絵を pick するスキンが複数あっても、alts を持つのは色違いを作ったスキンだけで、その pick の絵はそのスキンのもの。
+ */
+export function wornAlts(skins: readonly Skin[], slotId: string, content: SlotContent | undefined): readonly string[] | undefined {
+  const cur = content && content.active >= 0 ? content.variants[content.active] : undefined;
+  if (!cur) return undefined;
+  for (const s of skins) {
+    const alts = s.alts?.[slotId];
+    if (alts && alts.length > 0 && s.pick[slotId] === cur.id) return alts;
+  }
+  return undefined;
+}
+
+/**
+ * content なし・active -1 → null。tag があり、その印のバリエーションがあればそれ。無ければ variants[active]。
+ * owned（wornAlts）があり、印のバリエーションの中にその絵があれば、それを先に選ぶ（色違いのスキンの口・目）。
+ */
+export function activeAttachment(content: SlotContent | undefined, tag?: VariantTag | null, owned?: readonly string[]): Attachment | null {
   if (!content || content.active === -1) return null;
   if (tag) {
-    const hit = content.variants.find((v) => variantTag(v.name) === tag);
+    const hits = content.variants.filter((v) => variantTag(v.name) === tag);
+    const mine = owned && owned.length > 0 ? hits.find((v) => owned.includes(v.id)) : undefined;
+    const hit = mine ?? hits[0];
     if (hit) return hit;
   }
   return content.variants[content.active] ?? null;

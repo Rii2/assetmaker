@@ -70,7 +70,7 @@ export async function runBatch(
   log('info', null, `${todo.length} 枚を処理します`);
 
   let aiFails = 0;
-  let stoppedBy: 'cancel' | 'ai' | 'zip' | null = null;
+  let stoppedBy: 'cancel' | 'ai' | 'gpu' | 'zip' | null = null;
 
   // 1 枚ぶん。絵はこの関数の中だけで持ち、戻ったら手放す。
   const processItem = async (index: number, carried: ItemState['outputs']): Promise<ItemState> => {
@@ -192,6 +192,12 @@ export async function runBatch(
     if (aiFails >= AI_UNAVAILABLE_STOP) {
       stoppedBy = 'ai';
       log('error', null, 'AI サーバに届かないので止めました');
+      break;
+    }
+    if (st.code === 'gpu_busy') {
+      // Oracle が GPU を使用中・空き不足。Real-ESRGAN は GPU でしか動かない（黙って Real-CUGAN には落とさない）ので、残りを失敗にせず待たせたまま止める
+      stoppedBy = 'gpu';
+      log('error', null, 'GPU が使えないので止めました（Oracle が使用中・空き不足）。空いてから「残りを続ける」か、AI を Real-CUGAN（CPU）に替えてください');
       break;
     }
     if (st.code === 'zip_full') {

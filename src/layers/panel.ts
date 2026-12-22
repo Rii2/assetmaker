@@ -2,6 +2,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { makeHelp } from '../help.ts';
 import { DocError, type LayersUI, type SelectionInfo } from '../layers-ui.ts';
 import { health as fetchHealth } from '../restore/client.ts';
+import { LAYER_GPU_SHORTFALL } from '../ai/gpu-guard.ts';
 import './layers.css';
 import { OP_DEFAULTS, OP_META, type LayerOp, type LayerOpId, type ProcessEntry } from './types.ts';
 
@@ -458,7 +459,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       if (code === 'cancelled') { pv.error = ''; }
       else {
         if (code === 'ai_unavailable') { aiOk = false; matteOk = false; aiWhy = NEED_SERVER; }
-        pv.error = code === 'gpu_busy' ? 'GPU が使用中です。少し待ってからもう一度' : code === 'ai_unavailable' ? NEED_SERVER : e instanceof Error ? e.message : String(e);
+        pv.error = code === 'gpu_busy' ? LAYER_GPU_SHORTFALL : code === 'ai_unavailable' ? NEED_SERVER : e instanceof Error ? e.message : String(e);
         if (pv.shown) host.showPreview(null);
         pv.shown = false;
       }
@@ -528,7 +529,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       const code = e instanceof DocError ? e.code : undefined;
       if (code === 'cancelled') host.toast('中止しました');
       else if (code === 'ai_unavailable') { aiOk = false; matteOk = false; aiWhy = NEED_SERVER; host.toast(NEED_SERVER, 'error', 6000); }
-      else if (code === 'gpu_busy') host.toast('GPU が使用中です。少し待ってからもう一度', 'error', 6000);
+      else if (code === 'gpu_busy') host.toast(LAYER_GPU_SHORTFALL, 'error', 9000);
       else if (code === 'too_large') host.toast(e instanceof Error ? e.message : '一度に加工する枚数が多すぎます', 'error', 7000);
       else host.toast(`加工に失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 7000);
     } finally {

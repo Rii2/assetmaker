@@ -165,3 +165,92 @@ def test_synthesize_too_long_or_rejected():
     with pytest.raises(ApiError) as e:
         voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(fail="422"))
     assert e.value.code == "bad_params"
+
+
+def tone_wav(parts, rate=24000):
+    """parts = [(秒, 振幅 0〜1)] をつないだ 440Hz の WAV（振幅 0 は無音）。"""
+    import math
+    frames = bytearray()
+    n0 = 0
+    for secs, amp in parts:
+        for i in range(int(round(secs * rate))):
+            v = int(amp * 20000 * math.sin(2 * math.pi * 440 * (n0 + i) / rate))
+            frames += int(v).to_bytes(2, "little", signed=True)
+        n0 += int(round(secs * rate))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+ZERO_QUERY = {
+    "accent_phrases": [{"moras": [mora("コ", "k", 0.0, "o", 0.0), mora("ン", None, 0.0, "N", 0.0)], "pause_mora": None}],
+    "speedScale": 1.0, "prePhonemeLength": 0.1, "postPhonemeLength": 0.1, "pauseLengthScale": 1.0,
+}
+
+
+def test_pause_length_override_counts():
+    q = dict(QUERY, pauseLength=0.5)
+    base = voice.segments(QUERY)[-1][1]
+    assert round(voice.segments(q)[-1][1] - base, 3) == 0.3      # 間 0.2 → 0.5
+    assert round(voice.segments(dict(q, speedScale=2.0))[-1][1], 3) == round(voice.segments(q)[-1][1] / 2, 3)
+
+
+def test_wav_segments_find_voice_and_silence():
+    wav = tone_wav([(0.3, 0.0), (0.4, 0.5), (0.2, 0.0), (0.3, 0.9), (0.3, 0.0)])
+    tags = voice.mouth_tags(voice.wav_segments(wav))
+    got = [(t["tag"], round(t["t"], 1)) for t in tags]
+    assert got == [("closed", 0.0), ("open", 0.3), ("closed", 0.7), ("open", 0.9), ("closed", 1.2)]
+
+
+def test_synthesize_zero_lengths_uses_wav_volume():
+    wav = tone_wav([(0.2, 0.0), (0.5, 0.6), (0.3, 0.0)])
+    eng = FakeEngine(query=ZERO_QUERY, wav_seconds=1.0)
+    eng2 = lambda m, u, b, h: (200, wav) if "/synthesis?" in u else eng(m, u, b, h)   # noqa: E731
+    r = voice.synthesize(cfg(), {"text": "こん", "speaker": 1, "speed": 1.0}, eng2)
+    assert r["duration"] == 1.0
+    assert [(t["tag"], round(t["t"], 1)) for t in r["mouth"]] == [("closed", 0.0), ("open", 0.2), ("closed", 0.7)]
+
+
+def test_synthesize_keeps_mora_timing_when_lengths_exist():
+    r = voice.synthesize(cfg(), {"text": "こんにちは", "speaker": 1, "speed": 1.0}, FakeEngine())
+    assert [t["tag"] for t in r["mouth"]][:3] == ["closed", "open", "closed"] and abs(r["mouth"][1]["t"] - 0.15) < 0.01
+
+
+def test_silent_wav_is_closed_only():
+    assert voice.mouth_tags(voice.wav_segments(tone_wav([(0.5, 0.0)]))) == [{"t": 0.0, "tag": "closed"}]
+
+
+def test_default_http_does_not_follow_redirect():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    hits = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path == "/a":
+                self.send_response(302)
+                self.send_header("Location", "/b")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        from assetmaker_ai import comfy
+        for http in (voice._default_http, comfy._default_http):
+            status, _ = http("GET", f"http://127.0.0.1:{srv.server_port}/a", None, {})
+            assert status == 302
+        assert "/b" not in hits
+    finally:
+        srv.shutdown()

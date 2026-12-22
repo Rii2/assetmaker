@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-restore.mjs --url http://127.0.0.1:5192/ --out-dir C:\tmp\e2e [--steps a,b,c] [--ai-off]
 //
-// 通常は a〜i・k・l〜v を流す（t = 枠: タブ 10 個・Alt+1〜9・Alt+0・上の帯が幅 1440〜1000px で欠けない・幅 375px、u = 切り抜きの段、v = 中央の道具の口、w = 08・09 の枠の口（作業画像・重ね絵・SVG・設定の写し・一括の中央の差し替え）。u・v・w は URL に ?e2e=1 を付けて window.__am を出す）（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
+// 通常は a・b0（既定の Real-ESRGAN のまま 1 回・GPU が使えない時は案内を検査）・b〜i・k・l〜v を流す（t = 枠: タブ 10 個・Alt+1〜9・Alt+0・上の帯が幅 1440〜1000px で欠けない・幅 375px、u = 切り抜きの段、v = 中央の道具の口、w = 08・09 の枠の口（作業画像・重ね絵・SVG・設定の写し・一括の中央の差し替え）。u・v・w は URL に ?e2e=1 を付けて window.__am を出す）（AI サーバが動いていること）。--ai-off は j だけ（ASSETMAKER_AI=off の preview を別に起こして使う）。
 // 各手順を PASS/FAIL で出し、失敗が 1 つでもあれば exit 1。スクリーンショットは --out-dir に残す。
 // 素材: --image（既定 D:\AI\outputs\oracle\matte\20260823-114104-TMA-004-Lea-white.png）/ --psd（既定 D:\AI\outputs\vectorize\Lea-layers.psd）
 import { spawn, spawnSync } from 'node:child_process';
@@ -238,6 +238,35 @@ async function main() {
       await waitFor(`/図形/.test(document.getElementById('stats').textContent)`, 60000, 'ベクター化の完了');
       check('ベクターへ移ると保留していたベクター化が走る', (await workers()) >= 1);
       await gotoWs('restore');
+    });
+
+    // 既定（Real-ESRGAN・anime）のまま 1 回流す。GPU が使えない（Oracle 使用中・空き不足）なら案内が出ることを、使えるなら結果の札が出ることを見る。どちらになったかはログに出す。
+    await step('b0', '「復元する」（既定のまま = アニメ・Real-ESRGAN・2×）', async () => {
+      check('既定の AI はアニメ（Real-ESRGAN）', await ev(`document.querySelector('[data-mode="anime"]').getAttribute('aria-checked') === 'true'`));
+      await click('[data-r="go"]');
+      await waitFor(`document.querySelector('[data-r="go"]').textContent !== '中止' && (!document.querySelector('[data-r="card"]').hidden || !document.querySelector('[data-r="gpu"]').hidden)`, 240000, '既定の復元の完了か GPU の案内');
+      const guided = await ev(`!document.querySelector('[data-r="gpu"]').hidden`);
+      const gpuNote = await text('[data-r="gpu-text"]');
+      if (guided) {
+        console.log(`      結果: GPU が使えない → 案内が出た「${gpuNote}」`);
+        check('GPU の案内に理由（Oracle が使用中・空き不足）が出る', /Real-ESRGAN/.test(gpuNote) && /Oracle が使用中・空き不足/.test(gpuNote), gpuNote);
+        check('「Real-CUGAN（CPU）で復元する」のボタンがある', /Real-CUGAN（CPU）で復元する/.test(await text('[data-r="cugan"]')));
+        check('設定の既定は変わらない（まだアニメ）', await ev(`document.querySelector('[data-mode="anime"]').getAttribute('aria-checked') === 'true'`));
+        check('黙って Real-CUGAN には落ちていない（結果の札なし）', await ev(`document.querySelector('[data-r="card"]').hidden`));
+      } else {
+        const meta = await metaOf();
+        console.log(`      結果: GPU で復元できた / ${meta}`);
+        check('結果の札（忠実度）が出る', await ev(`!document.querySelector('[data-r="card"]').hidden`));
+        check('実行先が GPU（Real-ESRGAN は GPU だけ）', /GPU/.test(meta) && /1300×1300/.test(meta), meta);
+        check('案内は出ていない', await ev(`document.querySelector('[data-r="gpu"]').hidden`));
+      }
+      await shot('b0-default-esrgan');
+      // 次の手順のために、画像を開き直して結果と案内を空にする
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.image);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await gotoWs('restore');
+      await sleep(800);
     });
 
     await step('b', '「復元する」（イラスト・2×）', async () => {

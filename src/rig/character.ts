@@ -50,11 +50,24 @@ function pruneSkins(skins: readonly Skin[], drop: (slot: string, id: string | nu
   let changed = false;
   const next = skins.map((s) => {
     const keys = Object.keys(s.pick).filter((k) => drop(k, s.pick[k]));
-    if (keys.length === 0) return s;
+    let alts = s.alts;
+    if (alts) {
+      const kept: Record<string, readonly string[]> = {};
+      let altChanged = false;
+      for (const [k, ids] of Object.entries(alts)) {
+        const left = ids.filter((id) => !drop(k, id));
+        if (left.length !== ids.length) altChanged = true;
+        if (left.length > 0) kept[k] = left;
+      }
+      if (altChanged) alts = Object.keys(kept).length > 0 ? kept : undefined;
+    }
+    if (keys.length === 0 && alts === s.alts) return s;
     changed = true;
     const pick: Record<string, string | null> = { ...s.pick };
     for (const k of keys) delete pick[k];
-    return { ...s, pick };
+    const { alts: _old, ...rest } = s;
+    void _old;
+    return alts ? { ...rest, pick, alts } : { ...rest, pick };
   });
   return changed ? next : skins;
 }
@@ -305,7 +318,17 @@ function currentPick(c: RigCharacter): Record<string, string | null> {
 export function updateSkin(c: RigCharacter, skinId: string): RigCharacter {
   if (!c.skins.some((s) => s.id === skinId)) return c;
   const pick = currentPick(c);
-  return { ...c, skins: c.skins.map((s) => (s.id === skinId ? { ...s, pick } : s)) };
+  return {
+    ...c,
+    skins: c.skins.map((s) => {
+      if (s.id !== skinId) return s;
+      // 絵の選び方が変わったスロットの色の写し（alts）は外す
+      const { alts, ...rest } = s;
+      const kept: Record<string, readonly string[]> = {};
+      for (const [k, ids] of Object.entries(alts ?? {})) if (s.pick[k] === pick[k]) kept[k] = ids;
+      return Object.keys(kept).length > 0 ? { ...rest, pick, alts: kept } : { ...rest, pick };
+    }),
+  };
 }
 
 /** 絵のある全スロットの今の見た目（active の絵の id・-1 なら null）を写す。名前が重なれば「名前 2」。 */

@@ -16,7 +16,7 @@ def make(tmp_path, fake=None):
     cfg.work_dir = str(tmp_path / "jobs")
     cfg.models_dir = str(tmp_path / "models")
     put(cfg, "toon", TOON)
-    probe = GpuProbe(cfg, smi=lambda: {"present": False},
+    probe = GpuProbe(cfg, smi=lambda: {"present": False, "name": None, "total_mb": 0, "free_mb": 0},
                      lane=lambda: {"reachable": False, "busy": False, "holder": None})
     app = create_app(cfg, probe, comfy_client=client(cfg, fake or FakeComfy(frames=2)))
     return TestClient(app, base_url="http://127.0.0.1:5181")
@@ -51,3 +51,19 @@ def test_run_unknown_workflow(tmp_path):
         files = [("image", ("a.png", png(), "image/png"))]
         r = c.post("/api/comfy/run", files=files, data={"params": json.dumps({"workflow": "nope"})}, headers=ORIGIN)
         assert r.status_code == 404
+
+
+def test_run_refused_when_oracle_gpu_busy(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.work_dir = str(tmp_path / "jobs")
+    cfg.models_dir = str(tmp_path / "models")
+    put(cfg, "toon", TOON)
+    fake = FakeComfy(frames=2)
+    probe = GpuProbe(cfg, smi=lambda: {"present": False, "name": None, "total_mb": 0, "free_mb": 0},
+                     lane=lambda: {"reachable": True, "busy": True, "holder": "illustration"})
+    app = create_app(cfg, probe, comfy_client=client(cfg, fake))
+    with TestClient(app, base_url="http://127.0.0.1:5181") as c:
+        files = [("image", ("a.png", png(), "image/png")), ("image2", ("b.png", png(), "image/png"))]
+        r = c.post("/api/comfy/run", files=files, data={"params": json.dumps({"workflow": "toon"})}, headers=ORIGIN)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "gpu_busy"
+        assert "Oracle が GPU を使っている" in r.json()["error"]["message"]

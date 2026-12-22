@@ -1,6 +1,7 @@
 import { aiFactorFor, aiUpscale } from '../ai-upscale.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { makeHelp } from '../help.ts';
+import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
 import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
 import { actionView, finishChanged, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
@@ -163,6 +164,10 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
             <button type="button" class="btn btn-secondary btn-sm" data-act="save">PNG で保存</button>
           </div>
         </div>
+        <div class="rs-gpu" data-r="gpu" hidden>
+          <p class="rs-reason" data-r="gpu-text"></p>
+          <button type="button" class="btn btn-secondary btn-sm" data-r="cugan" data-act="cugan">${CUGAN_BUTTON}</button>
+        </div>
         <button type="button" class="btn btn-primary btn-block rs-go" data-r="go" data-act="go">復元する</button>
       </div>
     </div>
@@ -178,7 +183,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     lock: $<HTMLInputElement>('lock'), details: $<HTMLDetailsElement>('details'), device: $('device'), modelField: $('model-field'),
     model: $<HTMLSelectElement>('model'), progWrap: $('progwrap'), barFill: $('bar-fill'), prog: $('prog'), go: $<HTMLButtonElement>('go'),
     card: $('card'), badge: $('applied-badge'), verdict: $('verdict'), rowColor: $('row-color'), rowEdge: $('row-edge'),
-    rowAlpha: $('row-alpha'), reasons: $('reasons'), meta: $('meta'), use: $<HTMLButtonElement>('use'), revert: $<HTMLButtonElement>('revert'),
+    rowAlpha: $('row-alpha'), reasons: $('reasons'), gpu: $('gpu'), gpuText: $('gpu-text'), cugan: $<HTMLButtonElement>('cugan'), meta: $('meta'), use: $<HTMLButtonElement>('use'), revert: $<HTMLButtonElement>('revert'),
   };
   const modeBtns = [...el.modes.querySelectorAll<HTMLButtonElement>('button')];
   const scaleBtns = [...el.scale.querySelectorAll<HTMLButtonElement>('button')];
@@ -196,6 +201,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   const fin: FinishParams = { ...DEFAULT_FINISH };
   let hl: AiHealth | null = null; // 最後に取れた health（null = 未接続）
   let healthChecked = false;
+  let gpuFailed = false; // 直前の実行が GPU の使用中・空き不足で失敗した（Real-ESRGAN）
   let forcedBrowser = false; // サーバが落ちたので実行先を「ブラウザ内」に寄せた
   let active = false;
   let disposed = false;
@@ -435,6 +441,15 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     el.go.className = `btn ${v.go.primary ? 'btn-primary' : 'btn-secondary'} btn-block rs-go`;
     el.go.disabled = v.go.disabled;
     if (browserBusy && !busy) el.go.dataset.tip = 'ブラウザ内の処理が終わるまでお待ちください'; else delete el.go.dataset.tip;
+    // GPU が使えない（Oracle 使用中・空き不足）時の案内。押す前の health からも、直前の失敗からも出す
+    const gpuNote = !busy && isAiMode() && isGpuOnlyMode(params.mode) && (gpuFailed || gpuShortfallBeforeRun(hl, params));
+    el.gpu.hidden = !gpuNote;
+    if (gpuNote) {
+      el.gpuText.textContent = GPU_SHORTFALL_REASON;
+      const alt = cuganCpuParams(hl, params);
+      el.cugan.disabled = !alt || browserBusy;
+      setTip(el.cugan, alt ? '設定は変えず、この 1 回だけ Real-CUGAN（イラスト）を CPU で動かします' : 'Real-CUGAN が使えません（AI サーバの状態を確認してください）');
+    }
     el.progWrap.hidden = !busy;
     if (busy) {
       el.prog.textContent = runInfo.text;
@@ -613,10 +628,12 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     return { code, message: e instanceof Error ? e.message : String(e) };
   }
 
-  async function run(): Promise<void> {
+  /** override = 「Real-CUGAN（CPU）で復元する」の 1 回分（設定の params は変えない）。 */
+  async function run(override?: RestoreParams): Promise<void> {
     const o = orig();
     if (!o || running || browserBusy || disposed) return;
-    const p: RestoreParams = { ...params };
+    const p: RestoreParams = override ? { ...override } : { ...params };
+    gpuFailed = false;
     if (scaleProblem(p.scale) !== null) return;
     const my = ++serial;
     const ac = new AbortController();
@@ -697,11 +714,16 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       if (p.mode !== 'pixel') post({ type: 'discard' }); // 失敗: 前の結果はそのまま残す（worker の中身も）
       const { code, message } = describe(e);
       if (code === 'canceled') return;
-      if (code === 'unreachable') {
-        hl = null;
-        healthChecked = true;
+      if (code === 'gpu_busy') {
+        gpuFailed = isGpuOnlyMode(p.mode); // 理由と「Real-CUGAN（CPU）で復元する」を出す
+        host.toast(isGpuOnlyMode(p.mode) ? `${GPU_SHORTFALL_REASON}。「${CUGAN_BUTTON}」で続けられます` : `復元に失敗しました: ${message}`, 'error', 8000);
+      } else {
+        if (code === 'unreachable') {
+          hl = null;
+          healthChecked = true;
+        }
+        host.toast(code === 'too_large' ? message : `復元に失敗しました: ${message}`, 'error', 7000);
       }
-      host.toast(code === 'too_large' ? message : `復元に失敗しました: ${message}`, 'error', 7000);
     } finally {
       if (my === serial) {
         running = null;
@@ -778,6 +800,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   };
   el.modes.addEventListener('click', onSeg(modeBtns, 'mode', (v) => {
     params.mode = v as RestoreMode;
+    gpuFailed = false;
     params.model = null;
     if (params.mode === 'illustration') params.denoise = 'conservative';
     else if (params.mode !== 'pixel') params.denoise = 'none';
@@ -788,6 +811,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   el.denoise.addEventListener('click', onSeg(denoiseBtns, 'denoise', (v) => { params.denoise = v as Denoise; render(); }));
   el.device.addEventListener('click', onSeg(deviceBtns, 'device', (v) => {
     params.device = v as Device;
+    gpuFailed = false;
     forcedBrowser = false;
     if (params.device === 'browser' && params.mode === 'illustration' && !usesLocalDenoise()) params.denoise = 'none';
     render();
@@ -802,6 +826,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (!b || b.disabled) return;
     switch (b.dataset.act) {
       case 'go': if (running) abort(); else void run(); break;
+      case 'cugan': { const alt = cuganCpuParams(hl, params); if (alt && !running) void run(alt); break; }
       case 'reconnect': void checkHealth(true); break;
       case 'use': doApply(); break;
       case 'revert': doRevert(); break;

@@ -219,9 +219,9 @@ def test_job_grid_and_cleanup(tmp_path):
     cfg.work_dir = str(tmp_path / "jobs")
     cfg.models_dir = str(tmp_path / "models")
     put(cfg, "toon", TOON)
-    # GPU が塞がっていても受ける（ComfyUI が自分の GPU を持つ）
+    # VRAM の空きが少なくても受ける（ComfyUI が自分の GPU を持つ）。Oracle の lane が busy の時は断る（test_api_comfy.py）
     probe = GpuProbe(cfg, smi=lambda: {"present": True, "name": "t", "total_mb": 12000, "free_mb": 10},
-                     lane=lambda: {"reachable": True, "busy": True, "holder": "other"})
+                     lane=lambda: {"reachable": True, "busy": False, "holder": None})
     m = JobManager(cfg, probe, comfy_client=client(cfg, FakeComfy(frames=4)))
     m.start()
     try:

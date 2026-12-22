@@ -22,7 +22,7 @@ from . import matte as matte_mod
 from . import segment as segment_mod
 from .config import Config
 from .engines import EnginePlan
-from .errors import ApiError, bad_params, not_found, queue_full, too_large
+from .errors import ApiError, bad_params, gpu_busy, not_found, queue_full, too_large
 from .gpu import Decision, GpuProbe, decide
 from .inpaint import InpaintRunner
 from .matte import MatteRunner
@@ -240,6 +240,12 @@ class JobManager:
         # extra = input.png のほかに置く絵（描き足しの mask・中割りの frame-NN）。名前は呼び出し側の決まった物だけ
         if not any(plan is p for p in NO_GPU_DECIDE):
             decide(plan, device, tile, self.probe.smi(), self.probe.lane())
+        elif plan is COMFY_PLAN:
+            # ComfyUI は自分で GPU を持つ。Oracle が GPU を使っている間は流さない（届かない時は今どおり流す）
+            lane = self.probe.lane()
+            if lane.get("reachable") and lane.get("busy"):
+                who = lane.get("holder")
+                raise gpu_busy("Oracle が GPU を使っているので ComfyUI に流しません" + (f"（{who}）" if who else "") + "。少し待ってからもう一度")
         with self.cond:               # 満杯なら保存の前に断る
             self._prune_locked()
             if len(self.queue) >= self.cfg.queue_max:

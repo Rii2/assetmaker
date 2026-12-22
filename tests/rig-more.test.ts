@@ -4,12 +4,17 @@
 import { cleanMouth, listSpeakers, synthVoice, VoiceError } from '../src/ai/voice-client.ts';
 import { isPairWorkflow, listComfyWorkflows } from '../src/ai/comfy-client.ts';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
-import { addVariant, emptyCharacter } from '../src/rig/character.ts';
+import { addVariant, applySkin, emptyCharacter, removeAttachment } from '../src/rig/character.ts';
+import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
+import type { RGB } from '../src/rig/recolor.ts';
+import { solve } from '../src/rig/skeleton.ts';
 import { runExport } from '../src/rig/export/run.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { lipSyncMotion, lipSyncName, mouthReadiness, voiceFileName } from '../src/rig/lipsync.ts';
 import { motionFromJson, motionToJson } from '../src/rig/motion-edit.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { bytesOf } from '../src/rig/export/video.ts';
 import { RIG_EXPORT_DEFAULT } from '../src/rig/types.ts';
 import type { PngCodec } from '../src/rig/types.ts';
 import { buildJob, EXPORT_UI_DEFAULT } from '../src/rig/ui-export-model.ts';
@@ -166,6 +171,60 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   const { f: far, calls } = fakeFetch(() => json({}));
   const r4 = await listComfyWorkflows({ baseUrl: 'http://10.0.0.2:5181', fetch: far });
   check('ComfyUI の一覧: AI サーバが無い・古い・外は投げずに使えない扱い', !r2.available && !r3.available && r3.reason!.includes('古い') && !r4.available && calls.length === 0);
+}
+
+
+// ---- 色違いのスキンと動きの印（口パク・まばたき）----
+{
+  const red = (): RGBAImage => solid(6, 6, [220, 40, 40, 255]);
+  let c = emptyCharacter(T, '色', 100, 100);
+  for (const [slot, names] of [['mouth', ['基本', '閉じ', '開き']], ['eyeL', ['基本', '閉じ目']]] as const) {
+    for (const n of names) c = addVariant(c, slot, n, red(), 10, 10);
+  }
+  const sources: RGB[] = [[220, 40, 40]];
+  const made = makeColorSkins(c, [{ name: '赤→緑', sources, targets: [[40, 200, 60]] }]);
+  const mc = made.character;
+  const skin = mc.skins[mc.skins.length - 1];
+  check('色違い: 口は基本・閉じ・開きの 3 枚、目は基本・閉じ目の 2 枚が色違いで足される', made.skins === 1 && made.variants === 5
+    && mc.slots.mouth.variants.length === 6 && mc.slots.eyeL.variants.length === 4, `variants ${made.variants}`);
+  check('色違い: 印は同じ名前で付く（閉じ・開き）', mc.slots.mouth.variants.slice(3).map((v) => v.name).join() === '基本 赤→緑,閉じ 赤→緑,開き 赤→緑');
+  check('色違い: スキンが写しの id を持つ（alts）', skin.alts?.mouth?.length === 2 && skin.alts?.eyeL?.length === 1);
+  const worn = applySkin(mc, skin.id);
+  const greenOf = (item: { attachment: { image: RGBAImage } } | undefined) => !!item && item.attachment.image.data[1] > 150 && item.attachment.image.data[0] < 100;
+  const pick = (ch: typeof mc, slot: string, tag: 'closed' | 'open' | null) => solve(ch, T, { bones: {}, slots: { [slot]: { tag } } }).items.find((i) => i.slot === slot);
+  for (const tag of [null, 'closed', 'open'] as const) {
+    check(`色違い: スキンを着た口は印 ${tag ?? 'なし'} でも緑`, greenOf(pick(worn, 'mouth', tag)));
+  }
+  check('色違い: スキンを着た目の閉じも緑', greenOf(pick(worn, 'eyeL', 'closed')) && greenOf(pick(worn, 'eyeL', null)));
+  check('色違い: スキンを着ていなければ印の口は元の赤のまま', !greenOf(pick(mc, 'mouth', 'closed')) && pick(mc, 'mouth', 'closed')?.attachment.name === '閉じ');
+  // 保存・読み込みで alts が残る・古い形（alts なし）も読める
+  const png: PngCodec = { async encode(img) { return Uint8Array.from([img.width, img.height]); }, async decode() { return solid(1, 1, [0, 0, 0, 255]); } };
+  const back = await unpackCharacter(await packCharacter(mc, T, png), png);
+  const bs = back.character.skins[back.character.skins.length - 1];
+  check('色違い: .amchar に保存して読み直しても alts が残る', JSON.stringify(bs.alts) === JSON.stringify(skin.alts));
+  const old = await unpackCharacter(await packCharacter({ ...mc, skins: mc.skins.map(({ alts: _a, ...rest }) => { void _a; return rest; }) }, T, png), png);
+  check('色違い: alts の無い古い .amchar も読める', old.character.skins.every((k) => k.alts === undefined));
+  // 絵を消すと alts からも消える
+  const gone = removeAttachment(mc, skin.alts!.mouth[0]);
+  check('色違い: 写しの絵を消すと alts からも外れる', gone.skins[gone.skins.length - 1].alts?.mouth?.length === 1 && !gone.slots.mouth.variants.some((v: { id: string }) => v.id === skin.alts!.mouth[0]));
+  // 上限（24）を数えに入れる: 22 枚入っていると 基本 + 閉じ + 開き の写し（3 枚）が収まらないので、そのスロットは変えない
+  let big = emptyCharacter(T, '多', 100, 100);
+  for (const n of ['基本', '閉じ', '開き']) big = addVariant(big, 'mouth', n, red(), 0, 0);
+  for (let i = 0; i < 19; i++) big = addVariant(big, 'mouth', `ほか${i}`, solid(2, 2, [0, 0, 0, 255]), 0, 0);   // 計 22 枚
+  const bm = makeColorSkins(big, [{ name: '緑', sources, targets: [[40, 200, 60]] }]);
+  check('色違い: 写しが上限に収まらなければそのスロットは変えない・知らせる', bm.character.slots.mouth.variants.length === 22 && bm.skins === 0 && bm.notes.some((n) => n.includes('24')), bm.notes.join());
+  let fit = emptyCharacter(T, '収', 100, 100);
+  for (const n of ['基本', '閉じ', '開き']) fit = addVariant(fit, 'mouth', n, red(), 0, 0);
+  for (let i = 0; i < 18; i++) fit = addVariant(fit, 'mouth', `ほか${i}`, solid(2, 2, [0, 0, 0, 255]), 0, 0);   // 計 21 枚 + 3 = 24
+  const fm = makeColorSkins(fit, [{ name: '緑', sources, targets: [[40, 200, 60]] }]);
+  check('色違い: ちょうど 24 枚に収まる時は作る', fm.character.slots.mouth.variants.length === 24 && fm.skins === 1);
+}
+
+// ---- WebCodecs の description の写し（byteOffset・byteLength を見る）----
+{
+  const big = new Uint8Array([9, 9, 1, 2, 3, 9]);
+  const view = new Uint8Array(big.buffer, 2, 3);
+  check('bytesOf: ビューの範囲だけ写す（buffer 全体ではない）', Array.from(bytesOf(view)).join() === '1,2,3' && Array.from(bytesOf(new DataView(big.buffer, 3, 2))).join() === '2,3');
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

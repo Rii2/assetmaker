@@ -6,6 +6,7 @@
 import { oklabToRgb, rgbToOklab } from '../core/color.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { addSkin, addVariant, setActive } from './character.ts';
+import { variantTag } from './family.ts';
 import { RIG_MAX_SKINS, RIG_MAX_VARIANTS } from './types.ts';
 import type { RigCharacter } from './types.ts';
 
@@ -169,7 +170,9 @@ export interface ColorSkinResult { character: RigCharacter; skins: number; varia
 
 /**
  * recipes ごとに、出している絵を塗り替えたバリエーションを足し、それを選んだスキンを足す。元の見た目（active）は戻す。
- * 塗り替えても変わらないスロットは、スキンでも今の絵のまま。スロットのバリエーションが上限なら、そのスロットは変えない（notes に出す）。
+ * そのスロットの動きの印（閉じ・開き。口パク・まばたき）を持つバリエーションも、同じ色で写しを作ってスキンに持たせる（Skin.alts）。
+ * 着ている間は、印で選ぶときもこの写しが出る。
+ * 塗り替えても変わらないスロットは、スキンでも今の絵のまま。写しを含めて上限（RIG_MAX_VARIANTS）に収まらないスロットは変えない（notes に出す）。
  */
 export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[], tol = RECOLOR_TOL): ColorSkinResult {
   let cur = c;
@@ -181,6 +184,7 @@ export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[],
   for (const r of recipes) {
     if (cur.skins.length >= RIG_MAX_SKINS) { notes.push(`スキンは ${RIG_MAX_SKINS} 個までなので、「${r.name}」から先は作りませんでした`); break; }
     const made: Record<string, number> = {};
+    const alts: Record<string, string[]> = {};
     for (const [slotId, content] of Object.entries(cur.slots)) {
       const active = before[slotId] ?? content.active;
       if (active < 0) continue;
@@ -188,20 +192,45 @@ export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[],
       if (!att) continue;
       const { image, changed } = recolorImage(att.image, r, tol);
       if (changed === 0) continue;
-      if (content.variants.length >= RIG_MAX_VARIANTS) { full.add(slotId); continue; }
-      const next = addVariant(cur, slotId, `${att.name} ${r.name}`, image, att.x, att.y);
+      // 印を持つ（閉じ・開き）ほかのバリエーションも同じ色で写す（変わらない物は元のままで同じ見た目なので写さない）
+      const tagged: { name: string; image: RGBAImage; x: number; y: number }[] = [];
+      for (const v of content.variants) {
+        if (v.id === att.id || variantTag(v.name) === null) continue;
+        const t = recolorImage(v.image, r, tol);
+        if (t.changed > 0) tagged.push({ name: v.name, image: t.image, x: v.x, y: v.y });
+      }
+      if (content.variants.length + 1 + tagged.length > RIG_MAX_VARIANTS) { full.add(slotId); continue; }
+      let next = addVariant(cur, slotId, `${att.name} ${r.name}`, image, att.x, att.y);
       if (next === cur) continue;
-      cur = next;
-      made[slotId] = cur.slots[slotId].variants.length - 1;
+      const mine: string[] = [];
+      const baseId = next.slots[slotId].variants[next.slots[slotId].variants.length - 1].id;
+      if (variantTag(att.name) !== null) mine.push(baseId);
       variants++;
+      for (const t of tagged) {
+        const n2 = addVariant(next, slotId, `${t.name} ${r.name}`, t.image, t.x, t.y);
+        if (n2 === next) break;
+        next = n2;
+        const vs = next.slots[slotId].variants;
+        mine.push(vs[vs.length - 1].id);
+        variants++;
+      }
+      cur = next;
+      made[slotId] = cur.slots[slotId].variants.findIndex((v) => v.id === baseId);
+      if (mine.length > 0) alts[slotId] = mine;
     }
     if (Object.keys(made).length === 0) { notes.push(`「${r.name}」は変わる色がありませんでした`); continue; }
     for (const [slotId, index] of Object.entries(made)) cur = setActive(cur, slotId, index);
     const n0 = cur.skins.length;
     cur = addSkin(cur, r.name);
-    if (cur.skins.length > n0) skins++;
+    if (cur.skins.length > n0) {
+      skins++;
+      if (Object.keys(alts).length > 0) {
+        const last = cur.skins[cur.skins.length - 1];
+        cur = { ...cur, skins: [...cur.skins.slice(0, -1), { ...last, alts }] };
+      }
+    }
     for (const slotId of Object.keys(made)) cur = setActive(cur, slotId, before[slotId] ?? 0);
   }
-  if (full.size > 0) notes.push(`バリエーションが ${RIG_MAX_VARIANTS} 枚に達したパーツ（${full.size} 個）は元の色のままです`);
+  if (full.size > 0) notes.push(`バリエーションが ${RIG_MAX_VARIANTS} 枚に収まらないパーツ（${full.size} 個）は元の色のままです`);
   return { character: cur, skins, variants, notes };
 }

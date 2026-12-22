@@ -339,7 +339,17 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
       if (p !== null && !slots[k].variants.some((a) => a.id === p)) continue;
       pick[k] = p;
     }
-    return { id: str(o.id, `skins[${i}].id`), name: cleanName(str(o.name, `skins[${i}].name`)) || 'スキン', pick };
+    // 色の写し（alts・任意）: 絵が実在するスロットの、実在する id だけ
+    const alts: Record<string, string[]> = {};
+    if (o.alts !== undefined) {
+      for (const [k, ids] of Object.entries(obj(o.alts, `skins[${i}].alts`))) {
+        if (!Object.hasOwn(slots, k)) continue;
+        const list = arr(ids, `skins[${i}].alts.${k}`).filter((x): x is string => typeof x === 'string' && slots[k].variants.some((a) => a.id === x));
+        if (list.length > 0) alts[k] = list;
+      }
+    }
+    const base = { id: str(o.id, `skins[${i}].id`), name: cleanName(str(o.name, `skins[${i}].name`)) || 'スキン', pick };
+    return Object.keys(alts).length > 0 ? { ...base, alts } : base;
   });
 
   const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);

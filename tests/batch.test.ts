@@ -380,10 +380,19 @@ async function testRunner() {
     check('runner: 止めた残りは処理しない・summary.waiting', !calls.some((c) => c.endsWith('d.png')) && r.summary.waiting === 2 && r.summary.failed === 2);
     const lg = events.filter((e): e is Extract<BatchEvent, { type: 'log' }> => e.type === 'log').map((e) => e.line.text);
     check('runner: 記録に「AI サーバに届かないので止めました」', lg.includes('AI サーバに届かないので止めました'));
-    // 間に成功が挟まれば止まらない・gpu_busy は止めない
-    const fail2 = { 'a.png': mk('a.png')[1], 'c.png': mk('c.png')[1], 'd.png': { at: 'restore', err: new BatchError('gpu_busy', 'GPU が使用中') }, 'e.png': { at: 'restore', err: new BatchError('gpu_busy', 'GPU が使用中') }, 'f.png': mk('f.png')[1] };
+    // 間に成功が挟まれば止まらない（ai_unavailable は連続した時だけ）
+    const fail2 = { 'a.png': mk('a.png')[1], 'c.png': mk('c.png')[1], 'f.png': mk('f.png')[1] };
     const r2 = await runBatch(['a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png', 'g.png'].map((p) => item(p)), wfOf(['restore']), fakeExec([], { fail: fail2 }), fakeSink(), opts());
-    check('runner: 成功が間にあれば続ける・gpu_busy は止めない', r2.states.map((s) => s.status).join() === 'failed,done,failed,failed,failed,failed,done' && r2.summary.waiting === 0, r2.states.map((s) => s.status).join());
+    check('runner: 成功が間にあれば ai_unavailable では止まらない', r2.states.map((s) => s.status).join() === 'failed,done,failed,done,done,failed,done' && r2.summary.waiting === 0, r2.states.map((s) => s.status).join());
+    // gpu_busy は 1 枚で止める（残りは failed にせず waiting のまま・記録に理由）
+    const ev3: BatchEvent[] = [];
+    const calls3: string[] = [];
+    const gb = { 'c.png': { at: 'restore', err: new BatchError('gpu_busy', 'GPU が使用中') } };
+    const r3 = await runBatch(['a.png', 'b.png', 'c.png', 'd.png', 'e.png'].map((p) => item(p)), wfOf(['restore']), fakeExec(calls3, { fail: gb }), fakeSink(), opts(ev3));
+    check('runner: gpu_busy は 1 枚で止める（残りは waiting）', r3.states.map((s) => s.status).join() === 'done,done,failed,waiting,waiting' && r3.states[2].code === 'gpu_busy', r3.states.map((s) => s.status).join());
+    check('runner: gpu_busy で止めた残りは処理しない・failed は 1 枚だけ', !calls3.some((c) => c.endsWith('d.png') || c.endsWith('e.png')) && r3.summary.failed === 1 && r3.summary.waiting === 2);
+    const lg3 = ev3.filter((e): e is Extract<BatchEvent, { type: 'log' }> => e.type === 'log').map((e) => e.line.text);
+    check('runner: 記録に「GPU が使えないので止めました」', lg3.some((t) => t.includes('GPU が使えないので止めました')));
   }
   // zip_full で止まる
   {

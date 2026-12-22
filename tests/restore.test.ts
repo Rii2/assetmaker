@@ -8,6 +8,7 @@ import type { RGBAImage } from '../src/core/types.ts';
 import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '../src/restore/alpha.ts';
 import { finish } from '../src/restore/blend.ts';
 import { aiBaseUrl, AiError, health, isLocalAiUrl, restore, type ServerParams } from '../src/restore/client.ts';
+import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, gpuShortfallBeforeRun, isGpuOnlyMode, isGpuShortfall } from '../src/ai/gpu-guard.ts';
 import { actionView, finishChanged, scaleLimitProblem } from '../src/restore/panel-state.ts';
 import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
@@ -399,6 +400,24 @@ await withFakeServer(async (base, st) => {
   e = null;
   try { await restore(png, sp(), { baseUrl: base, signal: pre.signal }); } catch (x) { e = x; }
   check('client: 開始前に中止済みなら何も送らない', e instanceof AiError && e.code === 'canceled' && st.posted.length === 10);
+  // GPU の使用中・空き不足（偽の gpu_busy）→ 理由と Real-CUGAN（CPU）への道（黙って落とさない）
+  {
+    let g: unknown = null;
+    try { await restore(png, { ...sp('err:gpu_busy'), mode: 'anime' }, { baseUrl: base }); } catch (x) { g = x; }
+    check('gpu-guard: 偽の gpu_busy は GPU 不足と判定される', isGpuShortfall(g) && isGpuOnlyMode('anime') && !isGpuOnlyMode('illustration'));
+    check('gpu-guard: 案内の文は理由とボタン名を持つ', GPU_SHORTFALL_REASON.includes('Real-ESRGAN') && GPU_SHORTFALL_REASON.includes('Oracle が使用中・空き不足') && CUGAN_BUTTON === 'Real-CUGAN（CPU）で復元する');
+    const hl = (busy: boolean, free: number, cpuOk = true) => ({
+      gpu: { present: true, free_mb: free, lane: { busy } },
+      modes: { anime: { available: true, devices: ['auto', 'gpu'], scales: [2, 3, 4] }, illustration: { available: cpuOk, devices: ['auto', 'gpu', 'cpu'], scales: [2, 3, 4] } },
+    });
+    const base0 = { mode: 'anime' as const, scale: 3, denoise: 'none' as const, device: 'auto' as const, model: null };
+    check('gpu-guard: Oracle 使用中なら押す前から分かる', gpuShortfallBeforeRun(hl(true, 9000), base0));
+    check('gpu-guard: 空きが足りなくても分かる', gpuShortfallBeforeRun(hl(false, 100), base0));
+    check('gpu-guard: 空いていれば出さない・Real-CUGAN とブラウザ内は対象外・health なしは出さない', !gpuShortfallBeforeRun(hl(false, 9000), base0) && !gpuShortfallBeforeRun(hl(true, 9000), { ...base0, mode: 'illustration' }) && !gpuShortfallBeforeRun(hl(true, 9000), { ...base0, device: 'browser' }) && !gpuShortfallBeforeRun(null, base0));
+    const alt = cuganCpuParams(hl(true, 0), base0);
+    check('gpu-guard: Real-CUGAN（CPU）の 1 回分は illustration・cpu・同じ倍率', alt?.mode === 'illustration' && alt.device === 'cpu' && alt.scale === 3 && alt.denoise === 'conservative' && base0.mode === 'anime');
+    check('gpu-guard: Real-CUGAN が使えなければ null（黙って別の物にしない）', cuganCpuParams(hl(true, 0, false), base0) === null && cuganCpuParams(null, base0) === null);
+  }
 
   // JSON でない本文は bad_server（TypeError にしない）
   const settle = () => new Promise((r) => setTimeout(r, 120)); // DELETE は待たずに送る後始末なので、届くのを待ってから数える

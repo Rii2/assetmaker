@@ -46,9 +46,16 @@ META_KEY = "_assetmaker"
 Http = Callable[[str, str, bytes | None, dict], tuple[int, bytes]]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """転送（3xx）はたどらない（ループバックの外へ出さない）。3xx はそのまま HTTPError になる。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _default_http(method: str, url: str, body: bytes | None, headers: dict) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # ループバックだけ・proxy は通さない
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)   # ループバックだけ・proxy は通さない
     try:
         with opener.open(req, timeout=30) as r:
             return r.status, r.read(256 * 1024 * 1024)

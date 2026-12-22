@@ -25,6 +25,11 @@ export interface VideoSink {
 /** 動画の作り手（worker は WebCodecs の版・試験は偽物）。 */
 export type VideoFactory = (o: VideoOptions) => Promise<VideoSink>;
 
+/** ビューの byteOffset・byteLength だけの写し（buffer 全体ではない）。 */
+export function bytesOf(v: ArrayBufferView): Uint8Array {
+  return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+}
+
 export const even = (n: number): number => n + (n % 2);
 
 /** 偶数の大きさに広げ、alpha でなければ地の色に重ねた RGBA（アルファ 255）。 */
@@ -90,9 +95,9 @@ export const webCodecsVideo: VideoFactory = async (o) => {
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
       const desc = meta?.decoderConfig?.description;
-      if (desc && !avcC) avcC = desc instanceof ArrayBuffer ? new Uint8Array(desc.slice(0)) : new Uint8Array((desc as ArrayBufferView).buffer.slice(0));
+      if (desc && !avcC) avcC = desc instanceof ArrayBuffer ? new Uint8Array(desc.slice(0)) : bytesOf(desc as ArrayBufferView);
       const side = (meta as { alphaSideData?: BufferSource } | undefined)?.alphaSideData;
-      const alpha = side ? (side instanceof ArrayBuffer ? new Uint8Array(side.slice(0)) : new Uint8Array((side as ArrayBufferView).buffer.slice(0))) : undefined;
+      const alpha = side ? (side instanceof ArrayBuffer ? new Uint8Array(side.slice(0)) : bytesOf(side as ArrayBufferView)) : undefined;
       chunks.push({ data, key: chunk.type === 'key', alpha });
     },
     error: (e) => { failure = e instanceof Error ? e : new Error(String(e)); },

@@ -127,18 +127,26 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     if (!c || busy) return;
     ctx.showError(null);
     const base = aiBaseUrl();
-    const st = await featureStatus(base, 'inpaint');
-    if (!st.available) {
-      if (st.reason === 'model_missing') {
-        const ok = await ctx.confirm('AI の描き足しには LaMa のモデル（約 207MB・Hugging Face から）が要ります。モデルの一覧を開きますか？', '開く');
-        if (ok) {
-          modelsDlg ??= createModelsDialog({ baseUrl: aiBaseUrl, toast: ctx.toast, onInstalled: () => ctx.toast('入れました。もう一度「AI で描き足す」を押してください') });
-          modelsDlg.open(aiFillBtn);
-        }
-      } else ctx.toast(featureReasonText('inpaint', st.reason), 'error');
+    busy = true; renderTools();      // await の前に立てる（状態を調べている間の二重押しで、2 本走らせない）
+    let st: Awaited<ReturnType<typeof featureStatus>>;
+    try {
+      st = await featureStatus(base, 'inpaint');
+      if (!st.available) {
+        if (st.reason === 'model_missing') {
+          const ok = await ctx.confirm('AI の描き足しには LaMa のモデル（約 207MB・Hugging Face から）が要ります。モデルの一覧を開きますか？', '開く');
+          if (ok) {
+            modelsDlg ??= createModelsDialog({ baseUrl: aiBaseUrl, toast: ctx.toast, onInstalled: () => ctx.toast('入れました。もう一度「AI で描き足す」を押してください') });
+            modelsDlg.open(aiFillBtn);
+          }
+        } else ctx.toast(featureReasonText('inpaint', st.reason), 'error');
+        busy = false; renderTools();
+        return;
+      }
+    } catch (err) {
+      busy = false; renderTools();
+      ctx.showError(err);
       return;
     }
-    busy = true; renderTools();
     const ctl = new AbortController();
     const cancel = (): void => ctl.abort();
     let planCall: ReturnType<typeof ctx.request<'fill-plan'>> | null = null;
