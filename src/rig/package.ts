@@ -231,7 +231,7 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
  */
 export const MAX_LOOSE = 4000;
 /** 位置（px）の上限。PSD はキャンバスの外に置いたレイヤーも持てる（座標は 30 万 px まで）ので、大きさの比では断らない。 */
-const MAX_POS = 1_000_000;
+const MAX_POS = 500_000;
 const clampZ = (n: number): number => Math.min(1e6, Math.max(-1e6, n));
 
 /** PNG の先頭 24 バイトの幅・高さ（PNG でなければ null）。復号の前に大きさを見る。 */
