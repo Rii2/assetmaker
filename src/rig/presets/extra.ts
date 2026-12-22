@@ -135,6 +135,9 @@ function sideDown(): RigAnimation {
     H('armUpperL', 'rot', [[0, 0], [0.2, -35, 'out'], [0.6, -70], [1, -4]]),
     H('armLowerR', 'rot', [[0, 0], [0.2, -18], [0.75, -30], [1, -4]]),
     H('armLowerL', 'rot', [[0, 0], [0.2, -14], [0.75, -24], [1, -3]]),
+    // しっぽは脚の側へ寝かせ、耳は寝かせる（絵が無ければ何も起きない）
+    H('tail', 'rot', [[0, 0], [0.2, 18, 'out'], [0.75, -70, 'in'], [1, -76]]), H('tailMid', 'rot', [[0, 0], [0.75, -4], [1, -8]]), H('tailTip', 'rot', [[0, 0], [0.75, -4], [1, -12]]),
+    H('earL', 'rot', [[0, 0], [0.2, -24, 'out'], [1, -18]]), H('earR', 'rot', [[0, 0], [0.2, -24, 'out'], [1, -18]]),
   ];
   return locked(make('side-down', '倒れる', ['side'], d, false, tracks,
     [tagSpan('eyeL', d, 'closed', 0.2, null), tagSpan('eyeR', d, 'closed', 0.2, null)]));

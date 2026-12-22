@@ -183,7 +183,11 @@ export function reach(x: number, y: number, elbow: 'out' | 'in' = 'out', k = 1):
   // 親が縦に k 倍なので、前腕の向きは (sin, k·cos) に傾いて長さも変わる。その逆を入れる
   const phi = Math.atan2(Math.sin(rel), Math.cos(rel) / k);
   const len = Math.hypot(Math.sin(phi), k * Math.cos(phi));
-  return { armUpperL: { rot: up, sy: k }, armLowerL: { rot: near180(-phi * DEG + 2), sy: Math.min(1.6, 1 / len) } };
+  // 前腕は、曲げる側へ続けて測る（180 度を越えても反対側へ回り込まない）
+  let lo = near180(-phi * DEG + 2);
+  if (elbow === 'out' && lo > 90) lo -= 360;
+  if (elbow === 'in' && lo < -90) lo += 360;
+  return { armUpperL: { rot: up, sy: k }, armLowerL: { rot: lo, sy: Math.min(1.6, 1 / len) } };
 }
 /** 左の値を右の値にする（正面用）。 */
 export function flip(s: PoseSpec): PoseSpec {

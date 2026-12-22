@@ -4,7 +4,9 @@ import { motionFits } from '../family.ts';
 import { FRONT_PRESETS } from './front.ts';
 import { SIDE_PRESETS } from './side.ts';
 import { ACT_PRESETS } from './act.ts';
+import { SIDE_MORE } from './side-more.ts';
 import { QUAD_PRESETS } from './quad.ts';
+import { BATTLE_PRESETS, QUARTER_PRESETS } from './battle.ts';
 import { EXTRA_FRONT, EXTRA_SIDE } from './extra.ts';
 
 /** 繰り返しのトラック: 値の並び（最初と最後は同じ）を等間隔のキーにする。 */
@@ -42,7 +44,7 @@ const sideIdle: RigAnimation = {
   ],
 };
 
-export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...QUAD_PRESETS];
+export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...QUARTER_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, ...BATTLE_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...SIDE_MORE, ...QUAD_PRESETS];
 
 /** その骨格の型・向きで使えるプリセット。 */
 export function animationsFor(view: RigView, family: RigFamily = 'humanoid'): RigAnimation[] {

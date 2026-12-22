@@ -197,6 +197,10 @@ function down(): RigAnimation {
     once('armUpperR', 'rot', d, [[0, 0], [0.22, -30, 'out'], [0.78, 4], [1, 4]], { hold: true }),
     once('armLowerL', 'rot', d, [[0, 0], [0.22, -10], [0.78, -6], [1, -6]], { hold: true }),
     once('armLowerR', 'rot', d, [[0, 0], [0.22, 10], [0.78, 6], [1, 6]], { hold: true }),
+    // しっぽは足の側へ寝かせ、耳は寝かせる（絵が無ければ何も起きない）
+    once('tail', 'rot', d, [[0, 0], [0.22, 20, 'out'], [0.78, -62, 'in'], [1, -66]], { hold: true }),
+    once('tailMid', 'rot', d, [[0, 0], [0.78, -8], [1, -14]], { hold: true }), once('tailTip', 'rot', d, [[0, 0], [0.78, -8], [1, -14]], { hold: true }),
+    once('earL', 'rot', d, [[0, 0], [0.22, -30, 'out'], [1, -20]], { hold: true }), once('earR', 'rot', d, [[0, 0], [0.22, 30, 'out'], [1, 20]], { hold: true }),
   ];
   const a = make('down', '倒れる', ['front', 'quarter'], d, false, tracks,
     [tagSpan('eyeL', d, 'closed', 0.2, null), tagSpan('eyeR', d, 'closed', 0.2, null)]);
