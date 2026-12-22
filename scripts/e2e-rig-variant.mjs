@@ -224,6 +224,8 @@ const view = () => rigX(`JSON.parse(JSON.stringify(d.store.view))`);
 const canvasHash = (t) => ev(`(() => { const s = window.__am.rig.debug.stage; s.renderAt(${t}); const c = s.canvas; if (!c || !c.width) return null; const x = c.getContext('2d'); if (!x) return null; const d = x.getImageData(0, 0, c.width, c.height).data; let h = 2166136261, n = 0; for (let i = 0; i < d.length; i += 4) { if (d[i + 3] > 0) n++; h = Math.imul(h ^ d[i] ^ (d[i + 1] << 8) ^ (d[i + 2] << 16) ^ (d[i + 3] << 24), 16777619); } return n > 1000 ? h : null; })()`);
 async function main() {
   await connect();
+  /** 語の途中で折り返している語（Intl.Segmenter の語が 2 行にまたがる）。 */
+  const midWord = (sel) => ev(`(() => { const out = []; const seg = new Intl.Segmenter('ja', { granularity: 'word' }); for (const el of document.querySelectorAll(${JSON.stringify(sel)})) { if (!el.getClientRects().length) continue; const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) { for (const w of seg.segment(n.data)) { if (!w.isWordLike) continue; const r = document.createRange(); const tops = new Set(); for (let i = w.index; i < w.index + w.segment.length; i++) { r.setStart(n, i); r.setEnd(n, i + 1); const rr = r.getClientRects()[0]; if (rr) tops.add(Math.round(rr.top / 3)); } if (tops.size > 1) out.push(w.segment); } } } return out; })()`);
   const RV = '.rv-root';
   const openPanel = async () => { await openStep(3); await ev(`(() => { const d = document.querySelector('${RV}'); if (!d.open) d.querySelector('summary').click(); d.scrollIntoView({ block: 'start' }); return true; })()`); await sleep(250); };
   const slot = (id) => rigX(`(d.store.character.slots.${id}.variants.map((v) => v.name))`);
@@ -317,6 +319,8 @@ async function main() {
       if (state !== 'ready') { mock.state = state; await ev(`(() => { const d = document.querySelector('${RV}'); d.open = false; return true; })()`); await sleep(150); await openPanel(); await waitFor(`!!document.querySelector('${RV} .rv-title')`, 8000, '案内'); }
       const r = await ev(`(() => { const f = document.querySelector('${RV}'), fr = f.getBoundingClientRect(); const all = [...f.querySelectorAll('button, input, select, canvas, a')].filter((e) => e.offsetParent); return { n: all.length, out: all.filter((e) => { const b = e.getBoundingClientRect(); return b.right > fr.right + 1 || b.left < fr.left - 1; }).length, cut: [...f.querySelectorAll('.rf-chip, .btn, .seg button')].filter((b) => b.offsetParent && b.scrollWidth > b.clientWidth + 1).length, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth }; })()`);
       check(`${w}px${dark ? '・ダーク' : ''}・${state}: はみ出さない・切れない・横スクロールなし`, r.n > 2 && r.out === 0 && r.cut === 0 && r.page, JSON.stringify(r));
+      const mid = await midWord(`${RV} .ra-note, ${RV} .rv-title, ${RV} .rv-guide li, ${RV} .rv-row`);
+      check(`${w}px・${state}: 語の途中で折り返さない`, mid.length === 0, mid.join(','));
       await shot(`5-${w}${dark ? '-dark' : ''}${state === 'ready' ? '' : '-guide'}`);
     }
     await setSize(1280, 800, false); mock.state = 'ready';

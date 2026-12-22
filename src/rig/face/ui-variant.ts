@@ -76,7 +76,7 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
   const model = h('select', 'ra-sel'); model.id = nextId('rv-m');
   model.addEventListener('change', () => { writeLs(LS_MODEL, model.value); paint(); });
   const modelRow = h('label', 'rv-row', '絵のモデル'); modelRow.append(model);
-  const licence = h('p', 'ra-note', '仕事の絵に使うときは、そのモデルが商用で使えるかを配布元で確かめてください');
+  const licence = h('p', 'ra-note', '仕事の絵に使うときは、商用で使えるモデルかを、配布元で確かめてください');
   const force = rangeEl('描き直しの強さ', 0.3, 1, 0.05, strengthText, (v) => { strength = v; });
   const words = h('input', 'ra-input'); words.type = 'text'; words.maxLength = 300; words.placeholder = '例: thick eyelashes, red eyes';
   const wordsField = h('label', 'rv-row', '足す言葉（英語・なくてもよい）'); wordsField.append(words);

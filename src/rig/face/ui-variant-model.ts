@@ -12,7 +12,7 @@ export function guideOf(s: FaceAiStatus): Guide | null {
     case 'no_server': return { title: 'AI サーバにつながりません', steps: ['ai-server を起こす（ほかの AI の機能と同じ物です）', '「もう一度調べる」を押す'], link: false };
     case 'old_server': return { title: 'AI サーバが古いので、まだ使えません', steps: ['ai-server を止めて、この版で起こし直す', '「もう一度調べる」を押す'], link: false };
     case 'bad_url': return { title: 'ComfyUI の場所の設定が使えません', steps: ['AI サーバの設定の comfy_url を、この PC の中の場所（http://127.0.0.1:番号）にする', '「もう一度調べる」を押す'], link: false };
-    case 'no_model': return { title: 'ComfyUI は動いていますが、絵のモデルがありません', steps: ['アニメ調の絵のモデル（.safetensors）を 1 つ用意する', 'ComfyUI の models の中の checkpoints フォルダに入れる', 'ComfyUI を開き直して、「もう一度調べる」を押す'], link: false, note: 'モデルごとに使える条件が違います。仕事の絵に使うときは、商用で使えるかを配布元で確かめてください' };
+    case 'no_model': return { title: 'ComfyUI は動いていますが、絵のモデルがありません', steps: ['アニメ調の絵のモデル（.safetensors）を 1 つ用意する', 'ComfyUI の models の中の checkpoints フォルダに入れる', 'ComfyUI を開き直して、「もう一度調べる」を押す'], link: false, note: 'モデルごとに使える条件が違います。仕事の絵に使うときは、商用で使えるかを、配布元で確かめてください' };
     default: return { title: 'ComfyUI が動いていません', steps: ['入れてある場合は、ComfyUI を開く（開いたままにする）', 'まだの場合は、デスクトップ版を入れて、アニメ調の絵のモデルを 1 つ入れる', '「もう一度調べる」を押す'], link: true, note: '入れなくても、上の「顔の動き」のまぶた・視線・まゆは使えます' };
   }
 }

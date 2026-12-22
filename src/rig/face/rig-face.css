@@ -23,6 +23,7 @@
 
 /* 目と口の差分を AI で作る（ui-variant.ts） */
 .rv-root [hidden] { display: none !important; }
+.rv-root .ra-note, .rv-title, .rv-guide li, .rv-row { word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .rv-work { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .rv-work .field { margin: 0; }
 .rv-guide { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; }
