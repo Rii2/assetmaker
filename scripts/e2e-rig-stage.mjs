@@ -436,6 +436,8 @@ async function main() {
     check('② 以外では骨を出していても関節はドラッグできない', Math.abs((await joint('armLowerL')).x - e3.x) < 1e-6);
     // ② の矢印で溜めた 1 手の後、すぐ「元に戻す」: 矢印の分だけ戻り、やり直せる（前の手まで戻らない）
     await setView({ step: 2, selectedBone: 'handL', selectedSlot: null });
+    await sleep(100);
+    await drag(q3.x, q3.y, q3.x + 12, q3.y); // 前の手（これまで戻ってはいけない）。履歴が空だと「元に戻す」は押せない
     await ev(`${CV}.focus(); true`);
     const jn0 = await joint('handL');
     const je0 = await joint('armLowerL');
@@ -445,12 +447,11 @@ async function main() {
     await sleep(100);
     const jn2 = await joint('handL');
     const je2 = await joint('armLowerL');
-    check('② 矢印の直後の「元に戻す」: 矢印の分だけ戻る', jn1.x > jn0.x && jn2.x === jn0.x && je2.x === je0.x && je2.y === je0.y, JSON.stringify({ jn0, jn1, jn2 }));
+    check('② 矢印の直後の「元に戻す」: 矢印の分だけ戻る', jn1.x > jn0.x && jn2.x === jn0.x && je0.x > e3.x + 6 && je2.x === je0.x && je2.y === je0.y, JSON.stringify({ jn0, jn1, jn2 }));
     await ev(`document.querySelector('.rig-redo').click(); true`);
     await sleep(100);
     check('② 「やり直す」で矢印の分が戻る', (await joint('handL')).x === jn1.x);
-    await ev(`document.querySelector('.rig-undo').click(); true`);
-    await sleep(100);
+    for (let i = 0; i < 2; i++) { await ev(`document.querySelector('.rig-undo').click(); true`); await sleep(100); }
     await setView({ showBones: false, step: 1, animId: 'idle', auto: AUTO1 });
   });
 
