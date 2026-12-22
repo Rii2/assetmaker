@@ -71,6 +71,8 @@ export interface RigPanel {
   resume(slot: DraftSlot): Promise<void>;
   /** 「書き出し」の段を開く（キャラがいなければ false）。 */
   openExport(): boolean;
+  /** 「動きと着せ替え」の段を開いて、「顔の動き」の欄を見せる（キャラがいなければ false）。 */
+  openFace(): boolean;
   /** 今のキャラクターを一括へ送る。 */
   sendToBatch(): Promise<void>;
   /** 「動きと着せ替え」より先まで進んでいるか（ポーズを付けている間は false）。 */
@@ -750,6 +752,16 @@ export function createRigPanel(host: RigHost): RigPanel {
     isBusy: anyBusy,
     getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
     resume,
+    openFace() {
+      if (!store.character) return false;
+      store.setView({ step: 3 });
+      requestAnimationFrame(() => {
+        const f = secs[3].root.querySelector<HTMLElement>('.rf-field');
+        f?.scrollIntoView({ block: 'start' });
+        f?.querySelector<HTMLElement>('.rf-chip')?.focus({ preventScroll: true });
+      });
+      return true;
+    },
     openExport() { if (!store.character) return false; store.setView({ step: 4 }); return true; },
     sendToBatch,
     moving: () => store.character !== null && store.view.step >= 3 && !store.view.studio, // ポーズを付けている間は、絵を広く見せる

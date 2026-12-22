@@ -271,9 +271,8 @@ const dPose = (a: FramePose, b: FramePose): number => { const x = flat(a); const
   check('まばたき: 1 回は約 0.2 秒（24fps で 1〜6 コマ）・3〜6 秒おき', runs.length >= 1 && runs.length <= 3 && runs.every((r) => r >= 1 && r <= 6) && fr10[0].slots.eyeL?.tag !== 'closed' && fr10[fr10.length - 1].slots.eyeL?.tag !== 'closed', `${runs.join(',')}`);
   const noVar = buildMannequin(FS, { variants: false });
   const frN = bakeFrames(noVar, FS, null, 24, AUTO_DEFAULT, { seconds: 10, seed: 11 });
-  const minSy = Math.min(...frN.map((p) => p.bones.eyeL?.sy ?? 1));
-  check('まばたき（閉じ目なし）: 目の骨の sy が 0.1 まで下がり、タグは出ない', minSy < 0.3 && minSy >= 0.1 - 1e-9 && frN.every((p) => !p.slots.eyeL?.tag)
-    && (frN[0].bones.eyeL?.sy ?? 1) === 1);
+  const lids = frN.map((p) => p.bones.lidL?.ty ?? 0);
+  check('まばたき（閉じ目なし）: まぶたが 1 近くまで下り（目の絵は縮めない）、タグは出ない', Math.max(...lids) > 0.7 && Math.max(...lids) <= 1 + 1e-9 && lids[0] === 0 && frN.every((p) => !p.slots.eyeL?.tag && (p.bones.eyeL?.sy ?? 1) === 1));
   check('まばたきを切ると出ない', bakeFrames(mFS, FS, null, 24, { breath: 1, blink: 0, sway: 1 }, { seconds: 10, seed: 11 }).every((p) => !p.slots.eyeL?.tag));
   const frHit = stepAuto(createAuto(2), mFS, FS, { bones: {}, slots: { eyeL: { tag: 'open' } } }, 0.01, AUTO_DEFAULT);
   check('まばたき: 動きの側でタグが指定済みなら上書きしない', frHit.slots.eyeL.tag === 'open');

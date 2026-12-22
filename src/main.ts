@@ -2507,6 +2507,7 @@ const NEXT_RUN: Record<NextId, () => void> = {
   parts: () => splitParts(),
   layers: () => partsPanel?.openLayers(),
   rig: () => moveCharacter(),
+  face: () => { rigPanel?.openFace(); },
   scene: () => { shell.set('scene'); void loadScene().then((p) => { if (shell.current === 'scene') p?.takeFromRig(); }); },
   batch: () => void rigPanel?.sendToBatch(),
   export: () => exportHere(),
