@@ -1,5 +1,5 @@
 // 11 動画の画面の枠（契約 docs/assetmaker/scene-contract.md）。
-// 右の欄の枠（名前・元に戻す・5 段の見出し・進みの帯）・保存と開く・ファイルの受け取り・近道キー・再生のつなぎ。
+// 右の欄の枠（名前・元に戻す・6 段の見出し・進みの帯）・保存と開く・ファイルの受け取り・近道キー・再生のつなぎ。
 import type { Shell } from '../shell/workspaces.ts';
 import '../rig/rig.css';
 import '../rig/rig-setup.css';
