@@ -5,6 +5,18 @@ import { createConnection } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 /**
+ * 使用中のポートが空くのを少し待つ。vite は設定が変わると、新しいサーバを作ってから古いサーバを閉じる
+ * （古い側の AI サーバが止まるのは、こちらが起きた後）。ずっと使用中なら別の誰かの物なので false。closed が true になったら止める。
+ */
+export async function waitPortFree(inUse: () => Promise<boolean>, closed: () => boolean, tries = 20, waitMs = 500): Promise<boolean> {
+  for (let i = 0; i < tries && !closed(); i++) {
+    if (!(await inUse())) return !closed();
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  return false;
+}
+
+/**
  * `vite dev` / `vite preview` の起動時に AI サーバ (ai-server/, Python) を子プロセスで起こす。
  * 起こさない条件: ASSETMAKER_AI=off / ai-server/.venv が無い / ポート (既定 5181) が使用中。`vite build` では何もしない。
  * ポートは環境変数 ASSETMAKER_AI_PORT で変えられる (サーバ側の設定と同じ名前)。ログは ai-server/.run/server.log。
@@ -13,8 +25,10 @@ function assetmakerAi(): Plugin {
   const aiDir = fileURLToPath(new URL('./ai-server/', import.meta.url));
   const python = `${aiDir}.venv/Scripts/python.exe`;
   let child: ChildProcess | null = null;
+  let closed = false;
 
   const stop = () => {
+    closed = true;
     const c = child;
     child = null;
     if (!c || c.pid === undefined || c.exitCode !== null) return;
@@ -40,7 +54,8 @@ function assetmakerAi(): Plugin {
     if (process.env.ASSETMAKER_AI === 'off') return log('[assetmaker-ai] ASSETMAKER_AI=off のため AI サーバは起こしません');
     if (!existsSync(python)) return log('[assetmaker-ai] ai-server/.venv が無いため AI サーバは起こしません (ai-server で `uv sync`)');
     const port = Number(process.env.ASSETMAKER_AI_PORT) || 5181;
-    if (await portInUse(port)) return log(`[assetmaker-ai] ポート ${port} が使用中のため AI サーバは起こしません`);
+    closed = false;
+    if (!(await waitPortFree(() => portInUse(port), () => closed))) return closed ? undefined : log(`[assetmaker-ai] ポート ${port} が使用中のため AI サーバは起こしません`);
     mkdirSync(`${aiDir}.run`, { recursive: true });
     const out = openSync(`${aiDir}.run/server.log`, 'a');
     try {
