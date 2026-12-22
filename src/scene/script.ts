@@ -27,11 +27,17 @@ const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slic
  * 読める書き方:
  *  場面の区切り  `# 題`・`【題】`・`○題`・`---`（題なし）・`第1話 …`・`シーン1 …`
  *  セリフ        `名前「…」`（次の行に続いてもよい）・`名前：…`・`名前: …`
- *  心の声        `名前（…）`・`名前「（…）」`
+ *  心の声        `名前（…）`（ほかの行に出てくる名前・出演者の名前・カタカナだけの名前）・`名前「（…）」`
  *  ト書き        行全体が（…）の物・`名前（小声で）「…」` のかっこ → 使わない
  *  その他の文    ナレーション
  */
-export function parseScript(src: string): Script {
+export function parseScript(src: string, cast: readonly string[] = []): Script {
+  // 名前（…）は、ほかの行か出演者にその名前があるときだけ心の声と読む。後ろの行で初めて名前が出ることもあるので、2 回読む
+  const first = readScript(src, cast);
+  return readScript(src, [...cast, ...first.people]);
+}
+function readScript(src: string, known: readonly string[]): Script {
+  const names = new Set(known);
   const scenes: ScriptScene[] = []; let cur: ScriptScene | null = null; const people: string[] = []; let notes = 0;
   const scene = (title: string): void => { if (cur && !cur.lines.length && !cur.title) cur.title = title; else { cur = { title, lines: [] }; scenes.push(cur); } };
   const push = (name: string, raw: string): void => {
@@ -68,7 +74,7 @@ export function parseScript(src: string): Script {
     if (c) { const raw = c[1].replace(/[（(][^）)]*[）)]/gu, '').trim(); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
       if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) { push(name, c[2]); continue; } }
     const th = /^([^（(]{1,16})[（(](.+)[）)]$/u.exec(s);
-    if (th && people.includes(th[1].trim())) { push(th[1].trim(), `（${th[2]}）`); continue; }
+    if (th && (names.has(th[1].trim()) || /^[ァ-ヶー・]{2,10}$/u.test(th[1].trim()))) { push(th[1].trim(), `（${th[2]}）`); continue; }
     push('', s);
   }
   const all = scenes.filter((x) => x.lines.length || x.title);

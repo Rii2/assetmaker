@@ -46,7 +46,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
     return out;
   }
   function build(): void {
-    const s = parseScript(script.text); const roles = rolesOf(s.people);
+    const s = parseScript(script.text, p().cast.map((m) => m.name)); const roles = rolesOf(s.people);
     let q = p(); const cast = Object.create(null) as Record<string, string | null>; const skins = Object.create(null) as Record<string, string | null>; const made: [string, string][] = []; let n = 0;
     for (const w of s.people) {
       if (roles[w] !== 'new') { cast[w] = roles[w] || null; continue; }
@@ -88,7 +88,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
           box.placeholder = '# 放課後の教室\nアキ「ねえ、もう帰る？」\nハル「うん。いっしょに行こう」\n（夕焼け）\n---\nハル：待ってよ！！';
           const who = sf.add(h('div', 'se-cast')); let shownFor = '';
           let wait = 0;
-          box.addEventListener('input', () => { script.text = box.value; clearTimeout(wait); wait = window.setTimeout(() => { script.read = parseScript(script.text); this.render(); }, 200); });
+          box.addEventListener('input', () => { script.text = box.value; clearTimeout(wait); wait = window.setTimeout(() => { script.read = parseScript(script.text, p().cast.map((m) => m.name)); this.render(); }, 200); });
           // 文を打っている間に欄ごと作り直さない（変換中の字が消えるため）。変わるのは配役だけ
           sf.on(() => {
             const people = script.read.people; const key2 = JSON.stringify([people, p().cast.map((m) => [m.id, m.name])]);

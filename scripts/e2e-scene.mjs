@@ -378,7 +378,7 @@ try {
     check('Ctrl+Z で戻る', (await sx(`p.cuts[1].effects.length`)) === 4);
     // 吹き出し
     await sx(`(st.setView({ pick: { kind: 'line', id: p.cuts[1].lines[0].id }, step: 4 }), 1)`); await sleep(200);
-    await clickText('#scene-panel', '吹き出し'); await sleep(200);
+    await clickText('#scene-panel [data-step="4"]', '吹き出し'); await sleep(200);
     check('セリフが吹き出しになる', await sx(`p.cuts[1].lines[0].bubble?.kind === 'round' && p.cuts[1].lines[0].bubble.at === null`));
     const start = await sx(`p.cuts.slice(0, 1).reduce((n, c) => n + Math.round(c.duration * p.fps), 0) + Math.round((p.cuts[1].lines[0].start + 0.5) * p.fps)`);
     await ev(`${S}.ctx.seek(${start}); true`); await sleep(300);

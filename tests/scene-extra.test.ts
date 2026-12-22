@@ -565,6 +565,11 @@ function builtBad(p: SceneProject): string[] {
   const run = 'きょうはとてもよいてんき'.repeat(90); const r = buildFromScript(BASE.p, parseScript(`アキ「${run}」`), { ...OPT, replace: true }, 'c1'); const kept = textsOf(r.p.cuts); check('句読点の無い長いセリフ: 黙って字を捨てない（全部入れるか、入らなかったと数える）', kept === run || r.dropped > 0, `${run.length} 字のうち ${kept.length} 字だけ・入らない ${r.dropped}`);
 }
 
+{
+  const t = (src: string, cast: string[] = []): string => parseScript(src, cast).scenes.flatMap((x) => x.lines.map((l) => `${l.who}:${l.tone}:${l.text}`)).join('|');
+  check('台本: 名前（…）は、後ろの行で出る名前・出演者・カタカナの名前なら心の声', t('花子（ねむい）\n花子「おはよう」') === '花子:think:ねむい|花子:say:おはよう' && t('花子（ねむい）', ['花子']) === '花子:think:ねむい' && t('ミナ（ねむい…）') === 'ミナ:think:ねむい…' && t('夕方（17 時ごろ）') === ':say:夕方（17 時ごろ）');
+}
+
 // ---- タイムライン・履歴 ----
 {
   let p = room(3); p = must(E.addCut(p, 'c1')).p; p = must(E.addEffect(p, 'c1', 0, 'rain')).p; p = must(E.addEffect(p, 'c1', 1, 'focus')).p; p = must(E.addEffect(p, 'c1', 2.8, 'flash')).p; p = must(E.splitCut(p, 'c1', 1.5)).p; freeze(p);
