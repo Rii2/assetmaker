@@ -3,6 +3,8 @@
 // 自動の動きは auto.ts の stepAuto で 1 コマずつ進める（bakeFrames は使わない）。renderAt は時刻 0 から 1/60 秒刻みで同じ種から進め直す。
 // スタジオ（view.studio && step 3 && 今の動きが自分の動き）: 再生を止め、姿勢 = その動きの今の時刻そのまま（自動の動きと接地は掛けない）。
 // 関節を引く・回す取っ手・ピン・K でキー・可動域の弧・オニオンはここ（docs/assetmaker/studio-contract.md §3）。
+import { deformOn } from './deform/plan.ts';
+import { stagePose } from './deform/timeline.ts';
 import './rig-stage.css';
 import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
@@ -242,10 +244,11 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     studioPose = null;
     onionSolved = [];
     if (frozen()) pose = null;
-    else if (canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
+    else if (!deformOn(c) && canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
     else {
       const anim = curAnim();
       if (!anim && autoOff()) pose = null;
+      else if (deformOn(c)) pose = stagePose(c, t, anim, v.auto, clock.t); // 書き出しと同じ計算
       else {
         const base = anim ? sampleAnimation(anim, clock.t) : EMPTY_POSE;
         pose = stepAuto(auto, c, t, base, dt, v.auto);
@@ -1048,7 +1051,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (c) {
         const tpl = store.template;
         let pose: FramePose | null = null;
-        if (!frozen() && (a || !autoOff())) {
+        if (deformOn(c) && !frozen() && (a || !autoOff())) pose = stagePose(c, tpl, a, store.view.auto, clock.t);
+        else if (!frozen() && (a || !autoOff())) {
           const sample = (at: number): FramePose => (a ? sampleAnimation(a, at) : EMPTY_POSE);
           let cur = 0;
           pose = stepAuto(auto, c, tpl, sample(0), 0, store.view.auto);

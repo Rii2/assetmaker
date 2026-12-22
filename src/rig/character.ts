@@ -1,5 +1,6 @@
 // キャラクターの編集（契約 §3）。どれも引数を書き換えず、新しい RigCharacter を返す。
 // 変わらない画像・スロットは同じ物を共有する。上限を超える操作・無い id は何もせず同じ物を返す。
+import { moveSlotDeform } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { boneDef, allSlots, childrenOf, slotDef, slotsBackToFront } from './family.ts';
 import {
@@ -180,7 +181,7 @@ export function moveSlot(c: RigCharacter, fromSlot: string, toSlot: string): Rig
     const { [fromSlot]: v, ...rest } = r;
     return Object.hasOwn(r, fromSlot) ? { ...rest, [toSlot]: v } : rest;
   };
-  return { ...c, slots, skins: c.skins.map((s) => ({ ...s, pick: rekey(s.pick), ...(s.alts ? { alts: rekey(s.alts) } : {}) })) };
+  return moveSlotDeform({ ...c, slots, skins: c.skins.map((s) => ({ ...s, pick: rekey(s.pick), ...(s.alts ? { alts: rekey(s.alts) } : {}) })) }, fromSlot, toSlot);
 }
 
 /** スロットからも未割り当てからも消す。スキンの pick がその絵を指していたら、その項目も消す。 */
@@ -313,7 +314,7 @@ export function removeCustomSlot(c: RigCharacter, slotId: string): RigCharacter 
   const z: Record<string, number> = { ...c.z };
   delete z[slotId];
   return {
-    ...c,
+    ...moveSlotDeform(c, slotId, null),
     customSlots: c.customSlots.filter((s) => s.id !== slotId),
     slots,
     z,

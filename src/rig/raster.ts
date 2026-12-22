@@ -1,5 +1,7 @@
 // 書き出し用のソフトウェア描画（DOM・canvas を使わない）。逆行列で出力の画素から元の絵を引くバイリニア。乗算済みアルファで重ねる。
 import { invert } from './math.ts';
+import { meshBounds } from './deform/mesh.ts';
+import { rasterMesh } from './deform/raster-mesh.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, Rect } from './types.ts';
 
@@ -9,6 +11,12 @@ export function itemsBounds(items: readonly DrawItem[]): Rect | null {
   for (const it of items) {
     const { image, x, y } = it.attachment;
     if (image.width <= 0 || image.height <= 0) continue;
+    if (it.mesh) {
+      const b = meshBounds(it.mesh);
+      // 網の外接は輪郭の代表の点から出すので、丸い輪郭では 1〜2 画素足りないことがある
+      if (b) { x0 = Math.min(x0, b[0] - 2); y0 = Math.min(y0, b[1] - 2); x1 = Math.max(x1, b[2] + 2); y1 = Math.max(y1, b[3] + 2); }
+      continue;
+    }
     const m = it.m;
     for (const [cx, cy] of [[x, y], [x + image.width, y], [x, y + image.height], [x + image.width, y + image.height]] as const) {
       const px = m[0] * cx + m[2] * cy + m[4];
@@ -60,6 +68,7 @@ export function renderFrame(items: readonly DrawItem[], region: Rect,
     const iw = image.width;
     const ih = image.height;
     if (iw <= 0 || ih <= 0 || it.alpha <= 0) continue;
+    if (it.mesh) { rasterMesh(it, { acc, W, H, region, sx, sy, flip }); continue; }
     const m = it.m;
     // 出力の範囲を、絵の四隅から絞る
     let bx0 = Infinity; let by0 = Infinity; let bx1 = -Infinity; let by1 = -Infinity;

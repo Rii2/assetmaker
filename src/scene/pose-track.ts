@@ -93,6 +93,21 @@ function seedOf(id: string): number {
 }
 /** 口パクを区切る長さ（秒）。 */
 const LIP_PART = 15;
+/** 型（クラス）を保った深い写し。 */
+function dup<T>(v: T): T {
+  if (typeof v !== 'object' || v === null) return v;
+  if (ArrayBuffer.isView(v)) return (v as unknown as Float32Array).slice() as unknown as T;
+  if (Array.isArray(v)) return v.map(dup) as unknown as T;
+  const o = Object.create(Object.getPrototypeOf(v) as object | null) as Record<string, unknown>;
+  for (const [k, x] of Object.entries(v)) o[k] = dup(x);
+  return o as T;
+}
+/** 自動の動きの状態の写し。なめらかな変形の鎖は、網の節（nodes）を同じ物のまま持つ（違う物だと揺れが初めからになる）。 */
+function cloneAuto(s: AutoState): AutoState {
+  const { soft, ...rest } = s;
+  return { ...structuredClone(rest), ...(soft ? { soft: { ...soft, chains: Object.fromEntries(Object.entries(soft.chains).map(([k, e]) => [k, { ...e, sim: dup(e.sim) }])) } } : {}) };
+}
+
 const PRE_ROLL = 1; // 揺れが落ち着くまでの助走（秒）
 
 export class PoseTrack {
@@ -137,7 +152,7 @@ export class PoseTrack {
     if (old && mark) {
       this.marks = old.marks.filter((m) => m.frame <= mark.frame);
       this.poses = old.poses.slice(0, mark.frame + 1);
-      this.auto = structuredClone(mark.auto);
+      this.auto = cloneAuto(mark.auto);
     } else {
       this.auto = createAuto(seed);
       this.auto.time = (seed % 320) / 100; // 並んだキャラの呼吸がそろわないように
@@ -202,7 +217,7 @@ export class PoseTrack {
       let p: FramePose = this.poses[i - 1];
       for (let q = 1; q <= this.k; q++) p = this.step((i - 1) / this.inp.fps + q * h, h);
       this.poses.push(p);
-      if (i % Math.round(this.inp.fps * 2) === 0) this.marks.push({ frame: i, auto: structuredClone(this.auto) });
+      if (i % Math.round(this.inp.fps * 2) === 0) this.marks.push({ frame: i, auto: cloneAuto(this.auto) });
     }
     return this.poses[f];
   }
