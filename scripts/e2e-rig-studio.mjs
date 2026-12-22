@@ -187,7 +187,7 @@ async function clickAt(x, y) { await mouse('mouseMoved', x, y); await mouse('mou
 /** 引く。midRead があれば、離す前（引いている最中）にそれを読んで返す。 */
 let diag = null;
 async function drag(x0, y0, x1, y1, midRead = null) {
-  await ev(`(() => { const cv = ${CV}; if (!window.__ev) { window.__ev = []; for (const t of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','gotpointercapture','blur']) window.addEventListener(t, (e) => { window.__ev.push(t + '@' + Math.round(performance.now()) + ':' + (e.target?.className?.baseVal ?? e.target?.className ?? e.target?.nodeName ?? 'win') + ':' + (e.button ?? '') ); }, true); } window.__ev.length = 0; return true; })()`);
+  await ev(`(() => { const cv = ${CV}; if (!window.__ev) { window.__ev = []; for (const t of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','gotpointercapture','blur']) window.addEventListener(t, (e) => { window.__ev.push(t + '@' + Math.round(performance.now()) + ':' + (e.target?.className?.baseVal ?? e.target?.className ?? e.target?.nodeName ?? 'win') + ':' + (e.button ?? '') + ':b' + (e.buttons ?? '')); if (t === 'lostpointercapture') window.__lost = (window.__lost ?? 0) + 1; }, true); } window.__ev.length = 0; return true; })()`);
   diag = { from: [x0, y0], to: [x1, y1], before: await ev(`(() => { const cv = ${CV}; const e = document.elementFromPoint(${x0}, ${y0}); const v = window.__am.rig.debug.store.view; return { el: e?.tagName + '.' + e?.className, xf: cv.dataset.xf, handle: cv.dataset.handle, sel: v.selectedBone, play: v.playing, studio: v.studio, step: v.step, anim: v.animId, rect: JSON.stringify(cv.getBoundingClientRect()), now: performance.now() }; })()`) };
   await mouse('mouseMoved', x0, y0);
   await mouse('mousePressed', x0, y0);
@@ -418,6 +418,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   checks('ピンの両足の関節が 1px 以内に残る', pins === 'footL,footR' && dFoot <= 1, `pins=${pins}・ずれ ${dFoot.toFixed(3)}`);
   checks('ひざの曲がりが増える', bend(jh1) > bend(jh0) + 0.5, `${bend(jh0).toFixed(2)}° → ${bend(jh1).toFixed(2)}°`);
   checks('root のキー（tx・ty）ができる', !!keyAt(mh, 'root', 0.75, 'tx') && !!keyAt(mh, 'root', 0.75, 'ty'), JSON.stringify(mh.tracks.filter((x) => x.bone === 'root').map((x) => x.prop + ':' + x.keys.map((k) => k.t))));
+  console.log('DIAG lost', await ev(`window.__lost ?? 0`), JSON.stringify(diag.ev));
   await shot(`1-${tag}-hip`);
 
   // ---- ④ 書き出し: シート ----
