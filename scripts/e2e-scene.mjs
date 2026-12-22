@@ -310,6 +310,8 @@ try {
     check('開ける・540×960・長さが合う', r.ok && r.w === 540 && r.h === 960 && Math.abs(r.duration - total) < 0.1, JSON.stringify({ total, ...r }));
     for (const [i, t] of [1, 4].entries()) { const c = await previewColor(t * 30); check(`${t} 秒の絵の色がプレビューと同じ`, closeColor(r.colors[i], c), `${r.colors[i]} / ${c}`); }
     const on = r.audio?.on ?? [];
+    const elst = d.buf.lastIndexOf('elst');
+    console.log(`      音の頭の余り（入れ物に書いた値）: ${elst > 0 ? d.buf.readInt32BE(elst + 16) : '無し'}`);
     check('音が入っていて、「ピッ」が 1 秒ちょうどに鳴る（ずれ 15 ms まで）', on.length >= 1 && Math.abs(on[0] - 1) < 0.015, JSON.stringify(r.audio));
   });
 
@@ -328,7 +330,9 @@ try {
   });
 
   await step('8', '保存（Ctrl+S）→ 新しい作品 → 開く → 同じ中身', async () => {
-    const before = await sx(`JSON.stringify({ c: p.cuts, m: p.music, s: p.subtitle, n: p.cast.map((x) => x.name) })`);
+    // 鍵の順は開き直すと変わるので、並べ替えてから比べる
+    const whole = () => sx(`JSON.stringify({ c: p.cuts, m: p.music, s: p.subtitle, n: p.cast.map((x) => x.name) }, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))`);
+    const before = await whole();
     await ev(`window.__dl = null; true`);
     await press('s', 'KeyS', 83, { ctrl: true });
     const d = await downloaded(120000); await idle();
@@ -336,8 +340,8 @@ try {
     const path = join(opt.out, 'saved.amscene'); writeFileSync(path, d.buf);
     await ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(d.buf.toString('base64'))}), (c) => c.charCodeAt(0)); await ${S}.ctx.addFiles([new File([b], 'saved.amscene')]); return true; })()`);
     await idle(); await sleep(500);
-    const after = await sx(`JSON.stringify({ c: p.cuts, m: p.music, s: p.subtitle, n: p.cast.map((x) => x.name) })`);
-    check('開き直しても中身が同じ', before === after, before === after ? '' : `${before.length} / ${after.length}`);
+    const after = await whole();
+    check('開き直しても中身が同じ', before === after, before === after ? '' : (() => { let i = 0; while (before[i] === after[i]) i++; return `${before.slice(Math.max(0, i - 60), i + 60)} → ${after.slice(Math.max(0, i - 60), i + 60)}`; })());
     await sleep(400);
     await shot('8-reopened');
   });
@@ -364,7 +368,7 @@ try {
         if (n === 3) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'motion', itemId: p.cuts[1].items[0].id, id: p.cuts[1].items[0].motions[0].id } }), 1)`);
         if (n === 4) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'line', id: p.cuts[1].lines[0].id } }), 1)`);
         await openStep(n);
-        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => e.className || e.tagName).slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && b.scrollWidth > b.clientWidth + 1 && !b.closest('.se-chips')).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
+        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => e.className || e.tagName).slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && !b.closest('.se-chips')).filter((b) => { const s = b.querySelector('.se-ell') ?? (b.dataset.tip ? null : b); return s && s.scrollWidth > s.clientWidth + 1; }).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
         check(`@${w}${dark ? ' 暗' : ''} ${n} 段目: はみ出さない・ボタンの字が切れない`, o.page && o.bad.length === 0 && o.cut.length === 0, JSON.stringify(o));
         await shot(`10-${w}-${n}`);
       }

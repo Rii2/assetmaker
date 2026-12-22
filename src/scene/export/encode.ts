@@ -44,8 +44,53 @@ export function defaultOpusHead(preSkip = 312): Uint8Array {
 }
 /** AAC-LC・48 kHz・2 本の AudioSpecificConfig。 */
 export const AAC_CONFIG = Uint8Array.from([0x11, 0x90]);
-/** AAC の頭に付く余り。WebCodecs は値を教えてくれないので、AAC-LC の 1 コマ。 */
+/** AAC の頭に付く余り。符号化器で違い（0・1024・2112 など）、WebCodecs は値を教えてくれない。測れないときの既定。 */
 export const AAC_DELAY = 1024;
+
+/** 元の音 a が、b の中で何サンプル遅れて出てくるか（0〜most）。はっきりしなければ null。 */
+export function lagOf(a: Float32Array, b: Float32Array, from: number, len: number, most: number): number | null {
+  let best = -1; let top = 0; let ea = 0;
+  for (let i = 0; i < len; i++) ea += a[from + i] ** 2;
+  for (let lag = 0; lag <= most && from + lag + len <= b.length; lag++) {
+    let s = 0; let eb = 0;
+    for (let i = 0; i < len; i++) { const y = b[from + lag + i]; s += a[from + i] * y; eb += y * y; }
+    const c = s / Math.sqrt(ea * eb + 1e-12);
+    if (c > top) { top = c; best = lag; }
+  }
+  return top > 0.7 ? best : null;
+}
+let aacDelay: Promise<number> | null = null;
+/** 短い音を符号化して戻し、頭の余りを測る（1 回だけ・数十 ms）。 */
+function measureAacDelay(config: AudioEncoderConfig): Promise<number> {
+  return (aacDelay ??= (async () => {
+    if (typeof AudioDecoder === 'undefined') return AAC_DELAY;
+    const from = 12288; const len = 960; const n = 24576; const a = new Float32Array(n);
+    // 高さが変わる短い音（同じ波がくり返さないので、ずれが 1 つに決まる）
+    for (let i = 0; i < len; i++) { const t = i / AUDIO_RATE; a[from + i] = 0.5 * Math.sin((Math.PI * i) / len) ** 2 * Math.sin(2 * Math.PI * (400 * t + 90_000 * t * t)); }
+    const packets: EncodedAudioChunk[] = []; const out: Float32Array[] = []; let description: Uint8Array = AAC_CONFIG;
+    const enc = new AudioEncoder({ output: (c, meta) => { const d = meta?.decoderConfig?.description; if (d) description = copy(d); packets.push(c); }, error: () => undefined });
+    const dec = new AudioDecoder({ output: (d) => { const x = new Float32Array(d.numberOfFrames); d.copyTo(x, { planeIndex: 0, format: 'f32-planar' }); out.push(x); d.close(); }, error: () => undefined });
+    try {
+      const work = (async (): Promise<number> => {
+        enc.configure(config);
+        const data = new Float32Array(n * 2); data.set(a); data.set(a, n);
+        const src = new AudioData({ format: 'f32-planar', sampleRate: AUDIO_RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: 0, data });
+        enc.encode(src); src.close();
+        await enc.flush();
+        dec.configure({ codec: config.codec, sampleRate: AUDIO_RATE, numberOfChannels: 2, description });
+        packets.forEach((p) => dec.decode(p));
+        await dec.flush();
+        const b = new Float32Array(out.reduce((s, x) => s + x.length, 0)); let at = 0;
+        for (const x of out) { b.set(x, at); at += x.length; }
+        return lagOf(a, b, from, len, 4608) ?? AAC_DELAY;
+      })();
+      return await Promise.race([work, sleep(4000).then(() => AAC_DELAY)]);
+    } catch { return AAC_DELAY; } finally {
+      if (enc.state !== 'closed') enc.close();
+      if (dec.state !== 'closed') dec.close();
+    }
+  })());
+}
 
 interface AudioPart { feed(l: Float32Array<ArrayBuffer>, r: Float32Array<ArrayBuffer>): Promise<void>; done(): Promise<Mp4Audio | null>; close(): void }
 
@@ -59,6 +104,7 @@ async function openAudio(format: 'mp4' | 'webm', notes: string[]): Promise<Audio
   if (!picked) { notes.push('このブラウザは音を入れられないので、音なしで作りました。「音だけ」の WAV を別に書き出せます'); return null; }
   if (format === 'mp4' && picked.codec === 'opus') notes.push('このブラウザは AAC の音を作れないので、Opus の音を入れました。古い再生ソフトや編集ソフトでは鳴らないことがあります');
   const { codec, config } = picked;
+  const aacSkip = codec === 'aac' ? await measureAacDelay(config) : 0;
   const chunks: { data: Uint8Array; samples: number }[] = [];
   let head: Uint8Array | null = null;
   let failure: Error | null = null;
@@ -95,7 +141,7 @@ async function openAudio(format: 'mp4' | 'webm', notes: string[]): Promise<Audio
       if (failure) throw failure;
       enc.close();
       if (!chunks.length) return null;
-      if (codec === 'aac') return { codec, sampleRate: AUDIO_RATE, channels: 2, config: head ?? AAC_CONFIG, chunks, delay: AAC_DELAY };
+      if (codec === 'aac') return { codec, sampleRate: AUDIO_RATE, channels: 2, config: head ?? AAC_CONFIG, chunks, delay: aacSkip };
       const h = head && head.length >= 19 ? head : defaultOpusHead();
       return { codec, sampleRate: AUDIO_RATE, channels: 2, config: h, chunks, delay: new DataView(h.buffer, h.byteOffset).getUint16(10, true) };
     },

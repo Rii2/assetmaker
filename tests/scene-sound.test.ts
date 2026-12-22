@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-sound.test.ts
 // 11 動画の音と書き出しの試験: 混ぜる（mix）・口（lips）・書き出しの設定（job）・本体（run）・符号化の小物（encode）。符号化・PNG・canvas は偽物を渡す。
 import * as E from '../src/scene/edit.ts';
-import { AAC_CONFIG, colorOf, defaultOpusHead } from '../src/scene/export/encode.ts';
+import { AAC_CONFIG, colorOf, defaultOpusHead, lagOf } from '../src/scene/export/encode.ts';
 import type { AvFactory, AvOptions } from '../src/scene/export/encode.ts';
 import { AUDIO_BITS, EXPORT_DEFAULT, MAX_FRAMES_ZIP, buildSrt, exportName, exportRange, exportSize, guessBytes, videoBits } from '../src/scene/export/job.ts';
 import type { SceneExportJob } from '../src/scene/export/job.ts';
@@ -320,6 +320,11 @@ for (const fps of [24, 30]) {
   // AudioSpecificConfig: 5 bit = 種類（2 = LC）・4 bit = 速さの番号（3 = 48000）・4 bit = 本数
   const bits = (AAC_CONFIG[0] << 8) | AAC_CONFIG[1];
   check('AAC の設定: LC・48 kHz・2 本', bits >> 11 === 2 && ((bits >> 7) & 15) === 3 && ((bits >> 3) & 15) === 2);
+  // 頭の余りを測る: 元の音が何サンプル遅れて出てくるか
+  const r = rng(5); const x = new Float32Array(16000); for (let i = 0; i < 960; i++) x[8000 + i] = 0.5 * Math.sin((Math.PI * i) / 960) ** 2 * Math.sin(2 * Math.PI * ((400 * i) / 48000 + 90000 * (i / 48000) ** 2));
+  const late = (d: number): Float32Array => { const y = new Float32Array(16000 + 4700); for (let i = 0; i < 16000; i++) y[i + d] = x[i] * 0.7 + (r() - 0.5) * 0.03; return y; };
+  check('頭の余り: 0・1024・2112 サンプルのずれを当てる', [0, 1024, 2112].every((d) => lagOf(x, late(d), 8000, 960, 4608) === d));
+  check('頭の余り: 音が違えば分からない（null）', lagOf(x, new Float32Array(20000).map(() => r() - 0.5), 8000, 960, 4608) === null && lagOf(x, new Float32Array(20000), 8000, 960, 4608) === null);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
