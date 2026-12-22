@@ -230,7 +230,7 @@ export type PartsRequest =
   | { id: number; type: 'undo' }
   | { id: number; type: 'redo' }
   | { id: number; type: 'overlay'; options: OverlayOptions; activeId: string | null }
-  | { id: number; type: 'cut'; partId: string; trim: boolean; exclusive: boolean }
+  | { id: number; type: 'cut'; partId: string; trim: boolean; exclusive: boolean; /** false = 非表示の手前も抜く（書き出しで「表示しているパーツだけ」を切ったときと合わせる）。既定 true。 */ onlyVisible?: boolean }
   | { id: number; type: 'export'; name: string; options: PartsExportOptions }
   | { id: number; type: 'clear' }
   /** 走っている頼みごと（export・auto・select-region など時間のかかる物）を止める。target = 止めたい頼みごとの id。止まった頼みごとは error（code 'cancelled'）で返る。この頼みごと自身には返事を出さない。 */

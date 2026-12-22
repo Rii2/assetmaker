@@ -55,8 +55,8 @@ export interface RigSectionCtx extends RigActions {
   setBusy(job: { text: string; ratio?: number; cancel?(): void } | null): void;
   /** 段の見出しの右の状態の文（「歩き・スキン 2」など）。 */
   setStatus(text: string): void;
-  /** 失敗を、その段の中の 1 行で出す（RigError の code を文に直す。cancelled は toast「中止しました」だけ）。null で消す。 */
-  showError(err: unknown): void;
+  /** 失敗を、その段の中の 1 行で出す（RigError の code を文に直す。cancelled は toast「中止しました」だけ）。context を付けると、投げた側の文をそのまま出す。null で消す。 */
+  showError(err: unknown, context?: 'export' | 'template'): void;
   /** 既存の確認の作り（dialog）で尋ねる。 */
   confirm(message: string, okText?: string, cancelText?: string): Promise<boolean>;
   prefs(): RigImportPrefs;

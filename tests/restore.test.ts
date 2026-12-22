@@ -8,8 +8,8 @@ import type { RGBAImage } from '../src/core/types.ts';
 import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '../src/restore/alpha.ts';
 import { finish } from '../src/restore/blend.ts';
 import { aiBaseUrl, AiError, health, isLocalAiUrl, restore, type ServerParams } from '../src/restore/client.ts';
-import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, gpuShortfallBeforeRun, isGpuOnlyMode, isGpuShortfall } from '../src/ai/gpu-guard.ts';
-import { actionView, finishChanged, scaleLimitProblem } from '../src/restore/panel-state.ts';
+import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode, isGpuShortfall } from '../src/ai/gpu-guard.ts';
+import { actionView, finishChanged, restoreRows, scaleLimitProblem } from '../src/restore/panel-state.ts';
 import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
 import { assertWithinLimit, attachAi, finalize, prepare, RestoreSession, SizeLimitError } from '../src/restore/process.ts';
@@ -335,6 +335,7 @@ async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>
         return send(res, codes[e[1]], { error: { code: e[1], message: `日本語のメッセージ ${e[1]}` } });
       }
       const id = `job${st.jobs.size + 1}`;
+      if (params?.model === 'slowpost') await new Promise((r) => setTimeout(r, 200)); // 受け付けの返事が遅い
       st.jobs.set(id, { polls: 0, mode: params?.model ?? 'ok', cancelWait: params?.model === 'hold', cuts: 0, hangs: 0, nr: 0 });
       return send(res, 202, { job_id: id, state: 'queued' });
     }
@@ -356,6 +357,7 @@ async function withFakeServer<T>(fn: (base: string, st: FakeState) => Promise<T>
       const base = { job_id: jm[1], stage: 'processing', engine: 'realcugan', model: 'models-se/up2x-conservative', device: 'gpu', tile: 64, seconds: 1.9, error: null };
       if (job.cancelWait) { await new Promise((r) => setTimeout(r, 150)); return send(res, 200, { ...base, state: 'running', progress: 0.3 }); }
       if (job.mode === 'fail' && job.polls >= 2) return send(res, 200, { ...base, state: 'error', progress: 0.3, error: { code: 'engine_failed', message: 'エンジンが失敗しました' } });
+      if (job.mode === 'gpulate' && job.polls >= 2) return send(res, 200, { ...base, state: 'error', progress: 0, error: { code: 'gpu_busy', message: 'GPU の空きが足りません' } });
       if (job.polls === 1) return send(res, 200, { ...base, state: 'queued', progress: 0, stage: 'queued' });
       if (job.polls === 2) return send(res, 200, { ...base, state: 'running', progress: 0.42 });
       return send(res, 200, { ...base, state: 'done', progress: 1, stage: 'saving' });
@@ -417,6 +419,25 @@ await withFakeServer(async (base, st) => {
     const alt = cuganCpuParams(hl(true, 0), base0);
     check('gpu-guard: Real-CUGAN（CPU）の 1 回分は illustration・cpu・同じ倍率', alt?.mode === 'illustration' && alt.device === 'cpu' && alt.scale === 3 && alt.denoise === 'conservative' && base0.mode === 'anime');
     check('gpu-guard: Real-CUGAN が使えなければ null（黙って別の物にしない）', cuganCpuParams(hl(true, 0, false), base0) === null && cuganCpuParams(null, base0) === null);
+  }
+
+  // 受け付けた後（順番待ちの間）に GPU を取られた: 受け付けの時に断られたのと同じ gpu_busy にする
+  {
+    let g: unknown = null;
+    try { await restore(png, sp('gpulate'), { baseUrl: base, waitSeconds: 1 }); } catch (x) { g = x; }
+    check('client: ジョブが gpu_busy で終わったら gpu_busy（Real-CUGAN の案内・一括の停止が効く）', isGpuShortfall(g) && (g as Error).message === 'GPU の空きが足りません', String((g as AiError)?.code));
+  }
+  // 送信中（job_id をもらう前）の中止: すぐ戻り、返事が来たら DELETE を送る（GPU の仕事を残さない）
+  {
+    const n0 = st.deleted.length;
+    const acp = new AbortController();
+    setTimeout(() => acp.abort(), 60);
+    const tp = Date.now();
+    let g: unknown = null;
+    try { await restore(png, sp('slowpost'), { baseUrl: base, signal: acp.signal }); } catch (x) { g = x; }
+    const took = Date.now() - tp;
+    await new Promise((r) => setTimeout(r, 400));
+    check('client: 送信中に中止するとすぐ canceled・後から DELETE が届く', g instanceof AiError && g.code === 'canceled' && took < 180 && st.deleted.length === n0 + 1, `${took}ms・DELETE ${st.deleted.length - n0}`);
   }
 
   // JSON でない本文は bad_server（TypeError にしない）
@@ -558,6 +579,17 @@ await withFakeServer(async (base, st) => {
   }))))));
   check('panel: 適用中は常に「元画像に戻す」（全組み合わせ）', [false, true].every((hc) => [false, true].every((ac) => [false, true].every((st) => [false, true].every((bz) => v({ hasCurrent: hc, appliedAny: true, appliedIsCurrent: hc && ac, stale: st, busy: bz }).revert.show)))));
   check('panel: finishChanged', !finishChanged({ strength: 0.7, colorLock: true, sharpen: 0 }, { strength: 0.7, colorLock: true, sharpen: 0 }) && finishChanged({ strength: 0.7, colorLock: true, sharpen: 0 }, { strength: 0.6, colorLock: true, sharpen: 0 }));
+
+  const A = { n: 'A' }, B = { n: 'B' };
+  const rowsOf = (x: object | null, y: object | null) => restoreRows(x, y).map((r) => `${(r.result as { n: string }).n}${r.applied ? '*' : ''}`).join(',');
+  check('履歴: 適用中の結果と出ている結果が別なら 2 行（混ぜない）・同じなら 1 行', rowsOf(A, B) === 'A*,B' && rowsOf(A, A) === 'A*' && rowsOf(null, B) === 'B' && rowsOf(A, null) === 'A*' && rowsOf(null, null) === '');
+
+  // 2480×3508（A4 300dpi）: Real-ESRGAN は中で 4 倍にするので上限を超えるが、Real-CUGAN の 2 倍は通る。ボタンの可否は Real-CUGAN の側で見る
+  const big = { gpu: { present: true, free_mb: 0, lane: { busy: true } }, limits: { max_output_px: 36_000_000, max_engine_px: 64_000_000 },
+    modes: { anime: { available: true, devices: ['auto', 'gpu'], scales: [2, 3, 4], native_scale: { '2': 4 } }, illustration: { available: true, devices: ['auto', 'gpu', 'cpu'], scales: [2, 3, 4], native_scale: { '2': 2, '3': 3, '4': 4 } } } };
+  const cu = cuganCpuParams(big, { mode: 'anime', scale: 2, denoise: 'none', device: 'auto', model: null })!;
+  check('gpu-guard: Real-CUGAN の可否は Real-CUGAN の内部倍率で見る（大きな絵でも押せる・本当に大きすぎれば理由を返す）',
+    scaleLimitProblem({ w: 2480, h: 3508, scale: 2, maxOut: 36_000_000, maxEngine: 64_000_000, native: 4 }) !== null && cuganCpuProblem(big, cu, 2480, 3508) === null && /36M/.test(cuganCpuProblem(big, cu, 4000, 4000) ?? ''));
 
   const sl = (o: Partial<Parameters<typeof scaleLimitProblem>[0]>) => scaleLimitProblem({ w: 650, h: 650, scale: 2, maxOut: 36_000_000, maxEngine: 64_000_000, native: 4, ...o });
   check('scale: 650×650・内部 4 倍は通る', sl({}) === null && sl({ scale: 4, native: 4 }) === null);

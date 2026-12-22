@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import re
 import subprocess
 import sys
@@ -267,6 +268,17 @@ def run_process(cmd: list[str], cwd: str | None, timeout: float, on_progress: Ca
         if proc.stderr:
             proc.stderr.close()
     return RunResult(proc.returncode, tail.decode("utf-8", "replace").strip(), canceled, timed_out)
+
+
+def new_job_id() -> str:
+    """32 桁の 16 進。先頭 8 桁は自分の PID（一時フォルダと .part の持ち主。落ちた後の片付けで使う）。"""
+    return f"{os.getpid() & 0xFFFFFFFF:08x}{secrets.token_hex(12)}"
+
+
+def owner_alive(name: str) -> bool:
+    """new_job_id で始まる名前の持ち主のプロセスがまだ居るか。"""
+    pid = int(name[:8], 16)
+    return 0 < pid < 2**31 and pid_alive(pid)
 
 
 def pid_alive(pid: int) -> bool:

@@ -12,7 +12,7 @@ import type { RGBAImage } from '../src/core/types.ts';
 import type { PngCodec, RigCharacter } from '../src/rig/types.ts';
 import { muxMp4 } from '../src/rig/export/mp4.ts';
 import { muxWebm, vint } from '../src/rig/export/webm.ts';
-import { even, prepareFrame } from '../src/rig/export/video.ts';
+import { even, prepareFrame, webCodecsVideo } from '../src/rig/export/video.ts';
 import type { VideoFactory } from '../src/rig/export/video.ts';
 import { runExport } from '../src/rig/export/run.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
@@ -330,6 +330,39 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   const old = await featureStatus('http://127.0.0.1:5181', 'interpolate', { fetch: f });
   const down = await featureStatus('http://127.0.0.1:5181', 'inpaint', { fetch: (async () => { throw new TypeError('x'); }) as typeof fetch });
   check('health の読み: 理由・古いサーバ・届かない', s.reason === 'model_missing' && old.reason === 'old_server' && down.reason === 'unreachable');
+}
+
+// ---- 動画: 符号化器が最後に止まったら、本当の理由を出す ----
+{
+  const g = globalThis as Record<string, unknown>;
+  const old = { e: g.VideoEncoder, f: g.VideoFrame };
+  class FakeEncoder {
+    static async isConfigSupported() { return { supported: true }; }
+    state = 'configured'; encodeQueueSize = 0;
+    init: { error(e: Error): void };
+    constructor(init: { error(e: Error): void }) { this.init = init; }
+    configure() { /* なし */ }
+    encode() { /* なし */ }
+    async flush() {
+      if (lateError) { this.state = 'closed'; this.init.error(new Error('GPU の符号化器が止まりました')); }
+      if (this.state === 'closed') throw new Error("Cannot call 'flush' on a closed codec");
+    }
+    close() { if (this.state === 'closed') throw new Error("Cannot call 'close' on a closed codec"); this.state = 'closed'; }
+  }
+  let lateError = false;
+  let made: FakeEncoder | null = null;
+  g.VideoEncoder = class extends FakeEncoder { constructor(i: { error(e: Error): void }) { super(i); made = this; } };
+  g.VideoFrame = class { close() { /* なし */ } };
+  const reason = async (late: boolean): Promise<string> => {
+    lateError = late;
+    const sink = await webCodecsVideo({ format: 'webm', fps: 12, width: 8, height: 8, alpha: false, background: [255, 255, 255] });
+    await sink.add(solid(8, 8, [1, 2, 3, 255]));
+    if (!late) { made!.state = 'closed'; made!.init.error(new Error('GPU の符号化器が止まりました')); }
+    try { await sink.finish(); return ''; } catch (e) { return (e as Error).message; }
+  };
+  const r1 = await reason(false), r2 = await reason(true);
+  g.VideoEncoder = old.e; g.VideoFrame = old.f;
+  check('動画: 最後のコマの後・flush の間に符号化器が止まったら、その理由のまま失敗する', r1 === 'GPU の符号化器が止まりました' && r2 === r1, `${r1} / ${r2}`);
 }
 
 console.log(failures === 0 ? `\nALL PASS  ${passes} 件 PASS・0 件 FAIL` : `\n${failures} 件 FAIL・${passes} 件 PASS`);

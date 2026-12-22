@@ -273,7 +273,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
       if (files.length) ctx.toast(savedText(files[0].name));
       for (const n of notes ?? []) ctx.toast(n, 'error'); // 入らなかった動きの数など（注意の色）
     } catch (e) {
-      ctx.showError(e);
+      ctx.showError(e, 'export');
     } finally {
       running = false;
       ctx.setBusy(null);

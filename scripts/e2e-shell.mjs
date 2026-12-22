@@ -618,6 +618,19 @@ async function main() {
     check('もう 1 回 Esc を押しても何も起きない（一覧は開いたまま残らない）', !(await ev(`document.getElementById('shortcuts-dialog').open`)));
   });
 
+  await step('i', '遅い読み込みの途中で別の画像を開く: 後から選んだ画像が残る', async () => {
+    await open({});
+    for (const [n, c] of [['slow', '#cc3344'], ['quick', '#3344cc']]) await sharp({ create: { width: 64, height: 48, channels: 3, background: c } }).png().toFile(join(FIX, `${n}.png`));
+    // slow.png だけ中身の読み取りを 3 秒遅らせる（HEIC や大きな PSD の代わり）
+    await ev(`(() => { const ab = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = async function () { if (this.name === 'slow.png') await new Promise((r) => setTimeout(r, 3000)); return ab.call(this); }; return true; })()`);
+    await setFile('#file-input', join(FIX, 'slow.png'));
+    await sleep(300);
+    await setFile('#file-input', join(FIX, 'quick.png'));
+    await waitFor(loaded, 20000, '後の画像');
+    await sleep(4500);
+    check('遅れて終わった前の画像に入れ替わらない', (await text('.file-name')) === 'quick.png', await text('.file-name'));
+  });
+
   // ---- h: 10 アニメの枠（契約 p9 §5.1） ----
   await step('h', '10 アニメの枠: タブ 10 個・Alt+0・幅 1440/1280/1145/1000 で欠けない・375 で横スクロールしない・中央の差し替えと拡大率・画像なしで開く', async () => {
     const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];

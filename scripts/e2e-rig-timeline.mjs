@@ -633,6 +633,32 @@ async function main() {
     check('取り消されたドラッグは離しても 1 手を積まない', JSON.stringify(keysAfter) === JSON.stringify(keysBefore) && (await rigX(`d.store.undoLabel`)) !== 'キーを動かす', JSON.stringify({ keysBefore, keysAfter, l: await rigX(`d.store.undoLabel`) }));
   });
 
+  await step('L', 'ドラッグ中の Esc・2 本目の指', async () => {
+    const before = JSON.stringify(await mot());
+    const label0 = await rigX(`d.store.undoLabel`);
+    let ks = await keyBtns('all');
+    let k = ks[1];
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y);
+    for (let i = 1; i <= 4; i++) await mouse('mouseMoved', k.x - i * 15, k.y);
+    await press('Escape', 'Escape', 27);
+    await mouse('mouseReleased', k.x - 60, k.y);
+    await sleep(150);
+    check('ドラッグ中の Esc: 動かさずにやめる・1 手を積まない', JSON.stringify(await mot()) === before && (await rigX(`d.store.undoLabel`)) === label0);
+    ks = await keyBtns('all');
+    k = ks[1];
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y);
+    for (let i = 1; i <= 4; i++) await mouse('mouseMoved', k.x - i * 15, k.y);
+    const ghost0 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
+    await ev(`(() => { for (const type of ['pointermove', 'pointerup']) window.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: 5, clientY: 5, bubbles: true })); return true; })()`);
+    const ghost1 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
+    check('引いている間の 2 本目の指は無視（印は動かない・離しても確定しない）', ghost0 !== '' && ghost1 === ghost0 && JSON.stringify(await mot()) === before, JSON.stringify({ ghost0, ghost1 }));
+    await mouse('mouseReleased', k.x - 60, k.y);
+    await sleep(150);
+    check('最初の指を離すと 1 手', JSON.stringify(await mot()) !== before && (await rigX(`d.store.undoLabel`)) === 'キーを動かす');
+  });
+
   await step('J', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));

@@ -3,6 +3,7 @@ import { rgbToOklab } from '../core/color.ts';
 import { resize } from '../core/resample.ts';
 import { DEFAULT_OPTIONS, type RGBAImage, type VectorImage, type VectorizeOptions, type VectorShape } from '../core/types.ts';
 import { cropToOpaque, countOpaque, type Renderer } from './render.ts';
+import { SOFT_WARN, softAlphaRatio } from '../layers/soft-alpha.ts';
 import { PSD_GPU_SHORTFALL } from '../ai/gpu-guard.ts';
 import { rasterSize } from './raster.ts';
 
@@ -243,6 +244,7 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
       name,
       hidden: layer.hidden,
       opacity: layer.opacity,
+      fillOpacity: layer.fillOpacity,
       blendMode: layer.blendMode,
       clipping: layer.clipping,
       left: Math.round((layer.left ?? 0) * s),
@@ -253,16 +255,6 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
     if (layer.effects) warnings.push(`${name}: レイヤー効果は失われます`);
     if (layer.vectorMask || layer.vectorOrigination || layer.vectorStroke || layer.vectorFill) warnings.push(`${name}: ベクターシェイプの編集情報は失われます`);
     if (layer.placedLayer) warnings.push(`${name}: スマートオブジェクトの編集情報は失われます`);
-
-    if (layer.children) {
-      report.push({ name, method: 'skipped', note: 'グループ' });
-      out.children = [];
-      for (const c of layer.children) out.children.push(await convert(c));
-      out.opened = layer.opened;
-      delete out.left;
-      delete out.top;
-      return out;
-    }
 
     if (layer.mask?.imageData) {
       const m = layer.mask;
@@ -278,6 +270,16 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
       warnings.push(`${name}: マスクの画素を読めなかったため省きました`);
     }
 
+    if (layer.children) {
+      report.push({ name, method: 'skipped', note: 'グループ' });
+      out.children = [];
+      for (const c of layer.children) out.children.push(await convert(c));
+      out.opened = layer.opened;
+      delete out.left;
+      delete out.top;
+      return out;
+    }
+
     const id = layer.imageData;
     if (!id || id.width === 0 || id.height === 0) {
       report.push({ name, method: 'skipped', note: '画素なし' });
@@ -285,7 +287,8 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
     }
     const img = asRGBA(id);
     const nw = Math.max(1, Math.round(id.width * s)), nh = Math.max(1, Math.round(id.height * s));
-    if (isFlatColor(img)) {
+    // isFlatColor は不透明な画素しか見ない。影・光は 1 色でも、ベクターにすると不透明な塊になるので回さない
+    if (isFlatColor(img) && softAlphaRatio(img) < SOFT_WARN) {
       try {
         const { vector } = o.vectorize(img, id.width, id.height, LAYER_VECTORIZE_OPTIONS);
         const big = await o.render(vector.shapes, id.width, id.height, s);

@@ -95,8 +95,8 @@ export interface LayersUI {
   readonly processedCount: number;
   /** 加工の状態の署名（rev の並び）。外から変わったかを見る。 */
   revSignature(): string;
-  /** PSD を worker で開く。成功するまで今の PSD には触らない。 */
-  open(bytes: ArrayBuffer, fileName: string): Promise<RGBAImage>;
+  /** PSD を worker で開く。成功するまで今の PSD には触らない。wanted が偽を返したら（読む間に別のファイルが選ばれた）、入れ替えずに DocError('cancelled')。 */
+  open(bytes: ArrayBuffer, fileName: string, wanted?: () => boolean): Promise<RGBAImage>;
   /** PSD を閉じ、worker を終了し、欄を消す。 */
   close(): void;
   /** 開いている PSD（編集後）を高解像度化する。signal で中止（worker に cancel を送る）。 */
@@ -106,6 +106,8 @@ export interface LayersUI {
   selection(): SelectionInfo;
   selectAll(): void;
   clearSelection(): void;
+  /** 加工の実行中か（setBusy で入れた値）。 */
+  readonly busy: boolean;
   /** 実行中は一覧を触れなくする。 */
   setBusy(on: boolean): void;
   /** keys に加工を掛ける。成功したら履歴に 1 つ積む。中止・失敗は DocError（code 付き）で投げ、何も変わらない。 */
@@ -714,16 +716,18 @@ export function createLayersUI(host: LayersHost): LayersUI {
     get active() { return rpc !== null; },
     get baseName() { return fileBase; },
     get size() { return rpc ? canvas : null; },
+    get busy() { return busy; },
     get layerCount() { return rows.reduce((n, r, i) => n + (!r.isGroup && !gone(i) ? 1 : 0), 0); },
     get processedCount() { return rows.reduce((n, r, i) => n + (!r.isGroup && !gone(i) && r.rev > 0 ? 1 : 0), 0); },
     revSignature: () => rows.map((r) => r.rev).join(','),
-    async open(bytes, fileName) {
+    async open(bytes, fileName, wanted) {
       const next = makeRpc();
       try {
         const r = await next.start<{ width: number; height: number; layers: LayerInfo[]; composite: Composite; warnings: string[] }>(
           { type: 'open', bytes },
           [bytes],
         ).promise;
+        if (wanted && !wanted()) throw stale();
         // 成功したので、前の PSD を片付けて入れ替える。
         clearTimeout(timer);
         timer = 0;
