@@ -34,7 +34,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
   };
 
   // ---- 台本 ----
-  const script: { text: string; read: Script; cast: Record<string, string>; unit: 'scene' | 'line'; look: 'subtitle' | 'v' | 'h'; shots: boolean; replace: boolean } = { text: '', read: parseScript(''), cast: Object.create(null) as Record<string, string>, unit: 'line', look: 'subtitle', shots: true, replace: false };
+  const script: { text: string; read: Script; cast: Record<string, string>; unit: 'scene' | 'line'; look: 'subtitle' | 'bubble'; vertical: boolean; shots: boolean; replace: boolean } = { text: '', read: parseScript(''), cast: Object.create(null) as Record<string, string>, unit: 'line', look: 'subtitle', vertical: true, shots: true, replace: false };
   store.subscribe((what) => { if (what === 'load') script.cast = Object.create(null) as Record<string, string>; }); // 出演者の番号は作品ごとの物
   /** 名前 → 出演者。選んでいなければ、同じ名前の人 → まだ使っていない人 → 新しい人形（6 人まで）。 */
   function rolesOf(people: readonly string[]): Record<string, string> {
@@ -55,7 +55,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
       const look = r.id ? q.cast.find((m) => m.id === r.id)!.character.skins : [];
       if (n++ % 2 && look.length) skins[w] = look[look.length - 1].id;
     }
-    const b = buildFromScript(q, s, { unit: script.unit, cast, skins, look: script.look === 'subtitle' ? 'subtitle' : 'bubble', vertical: script.look === 'v', shots: script.shots, replace: script.replace }, store.view.cutId);
+    const b = buildFromScript(q, s, { unit: script.unit, cast, skins, look: script.look, vertical: script.vertical, shots: script.shots, replace: script.replace }, store.view.cutId);
     if (!b.first) { ctx.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
     ctx.commit(b.p, '台本からカットを作る');
     for (const [w, id] of made) script.cast[w] = id; // もう一度作るときは、同じ人形を使う
@@ -106,7 +106,8 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
             for (const s of who.querySelectorAll('select')) s.value = roles[s.dataset.who!] ?? '';
           });
           sf.seg('カットの分け方', [{ id: 'line', name: 'セリフごと' }, { id: 'scene', name: '場面ごと' }], () => script.unit, (x) => { script.unit = x as 'line' | 'scene'; this.render(); });
-          sf.seg('文字の出し方', [{ id: 'subtitle', name: '字幕' }, { id: 'v', name: '吹き出し（縦）' }, { id: 'h', name: '吹き出し（横）' }], () => script.look, (x) => { script.look = x as typeof script.look; this.render(); });
+          sf.seg('文字の出し方', [{ id: 'subtitle', name: '字幕' }, { id: 'bubble', name: '吹き出し' }], () => script.look, (x) => { script.look = x as typeof script.look; this.render(); });
+          const tate = sf.toggle('縦書きにする', () => script.vertical, (x) => { script.vertical = x; this.render(); }); sf.on(() => { tate.hidden = script.look !== 'bubble'; });
           sf.toggle('話す人に寄ったり引いたりする', () => script.shots, (x) => { script.shots = x; this.render(); });
           sf.toggle('今あるカットを全部消して作り直す', () => script.replace, (x) => { script.replace = x; this.render(); }, '入れないと、いちばん後ろに足します。どちらも Ctrl+Z で戻せます');
           const say = sf.note('');

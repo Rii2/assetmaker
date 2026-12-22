@@ -194,10 +194,10 @@ async function probe(d, times) {
     const ok = await new Promise((r) => { v.onloadeddata = () => r(true); v.onerror = () => r(false); setTimeout(() => r(false), 15000); });
     const out = { ok, err: v.error?.message ?? '', duration: v.duration, w: v.videoWidth, h: v.videoHeight, colors: [], audio: null };
     if (!ok) return out;
-    const c = document.createElement('canvas'); c.width = 8; c.height = 8; const g = c.getContext('2d', { willReadFrequently: true });
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; const g = c.getContext('2d', { willReadFrequently: true });
     for (const t of ${JSON.stringify(times)}) {
       await new Promise((r) => { v.onseeked = r; v.currentTime = t; setTimeout(r, 5000); });
-      g.clearRect(0, 0, 8, 8); g.drawImage(v, 0, 0, 8, 8); const px = g.getImageData(0, 0, 8, 8).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k] / 64; out.colors.push(m.map(Math.round));
+      g.clearRect(0, 0, c.width, c.height); g.drawImage(v, 0, 0, c.width, c.height); const px = g.getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; out.colors.push(m.map((x) => Math.round(x / (px.length / 4))));
     }
     try {
       const a = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(u8.slice().buffer); const x = a.getChannelData(0); const on = []; let quiet = 1e9;
@@ -207,8 +207,8 @@ async function probe(d, times) {
     return out;
   })()`);
 }
-/** プレビューと同じ描き方で描いた、その時刻の平均の色。 */
-const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, {}); const s = document.createElement('canvas'); s.width = s.height = 8; const g = s.getContext('2d'); g.drawImage(c, 0, 0, 8, 8); const px = g.getImageData(0, 0, 8, 8).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k] / 64; return m.map(Math.round); })()`);
+/** プレビューと同じ描き方で描いた、その時刻の平均の色（全部の画素の平均。小さく縮めて測ると、網点や細い線の拾い方で変わる）。 */
+const previewColor = (frame) => ev(`(() => { const d = ${S}; const p = d.store.project; const c = document.createElement('canvas'); c.width = p.width / 2; c.height = p.height / 2; d.stage.painter.paintFrame(c.getContext('2d'), c.width, c.height, p, ${frame}, {}); const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const m = [0, 0, 0, 0]; for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) m[k] += px[i + k]; return m.map((x) => Math.round(x / (px.length / 4))); })()`);
 const closeColor = (a, b, tol = 12) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
 
 // ---- 本体 ----------------------------------------------------------------------------------
@@ -405,7 +405,7 @@ try {
   await step('12', '台本からカットを作る・もう一度戻す', async () => {
     const before = await sx(`p.cuts.length`); const cast = await sx(`p.cast.map((m) => m.name).join()`);
     await openStep(1);
-    await ev(`(() => { const s = [...document.querySelectorAll('#scene-panel summary')].find((x) => x.textContent.includes('台本から')); s.parentElement.open = true; const t = document.querySelector('#scene-panel textarea[aria-label="台本"]'); t.focus(); t.value = '# 朝の道\nアキ「おはよう！」\nハル「おはよう。いい天気だね」\nミナ（ねむい…）\n---\nその日の夕方。\nアキ：また明日ね！！'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await ev(`(() => { const s = [...document.querySelectorAll('#scene-panel summary')].find((x) => x.textContent.includes('台本から')); s.parentElement.open = true; const t = document.querySelector('#scene-panel textarea[aria-label="台本"]'); t.focus(); t.value = ${JSON.stringify('# 朝の道\nアキ「おはよう！」\nハル「おはよう。いい天気だね」\nミナ（ねむい…）\n---\nその日の夕方。\nアキ：また明日ね！！')}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await sleep(500);
     const who = await ev(`[...document.querySelectorAll('.se-castrow')].map((r) => r.textContent.slice(0, 2) + ':' + r.querySelector('select').selectedOptions[0].textContent)`);
     check('配役が出る（同じ名前のキャラは自動で選ばれる）', who.length === 3 && who[0] === 'アキ:アキ' && who[1] === 'ハル:ハル' && /人形/.test(who[2]), JSON.stringify(who));
@@ -428,7 +428,7 @@ try {
         if (n === 3) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'motion', itemId: p.cuts[1].items[0].id, id: p.cuts[1].items[0].motions[0].id } }), 1)`);
         if (n === 4) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'line', id: p.cuts[1].lines[0].id } }), 1)`);
         await openStep(n);
-        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => e.className || e.tagName).slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && !b.closest('.se-chips')).filter((b) => { const s = b.querySelector('.se-ell') ?? (b.dataset.tip ? null : b); return s && s.scrollWidth > s.clientWidth + 1; }).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
+        const o = await ev(`(() => { const root = document.getElementById('scene-panel'); const r = root.getBoundingClientRect(); const bad = [...root.querySelectorAll('*')].filter((e) => { const q = e.getBoundingClientRect(); return q.width > 0 && !e.closest('.help-pop, [role=tooltip], .se-motions') && (q.right > r.right + 1.5 || q.left < r.left - 9); }).map((e) => (e.className || e.tagName) + '「' + e.textContent.slice(0, 12) + '」').slice(0, 5); const cut = [...root.querySelectorAll('.btn, .seg button')].filter((b) => b.getClientRects().length && !b.closest('.se-chips')).filter((b) => { const s = b.querySelector('.se-ell') ?? (b.dataset.tip ? null : b); return s && s.scrollWidth > s.clientWidth + 1; }).map((b) => b.textContent).slice(0, 5); return { page: document.documentElement.scrollWidth <= innerWidth, bad, cut }; })()`);
         check(`@${w}${dark ? ' 暗' : ''} ${n} 段目: はみ出さない・ボタンの字が切れない`, o.page && o.bad.length === 0 && o.cut.length === 0, JSON.stringify(o));
         await shot(`10-${w}-${n}`);
       }
