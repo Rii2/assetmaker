@@ -14,14 +14,14 @@ import { renderFrame } from '../src/rig/raster.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 import { motionFromUnknown } from '../src/rig/motion-edit.ts';
 import { PartsAsset } from '../src/rig/web/amparts-player.js';
-import { applySkin } from '../src/rig/character.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
-import { RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
+import { HUMANOID_BONES, RIG_EXPORT_DEFAULT, RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigTemplate, SolvedPose } from '../src/rig/types.ts';
 import { RigAsset } from '../src/rig/web/amrig-player.js';
 import type { RigDoc, RigItem } from '../src/rig/web/amrig-player.js';
@@ -85,6 +85,59 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   }
   check('全部の素体 × 全部のプリセットで、編集画面と同じ絵になる（自動の動き・接地こみ）', worst < 0.15 && cases > 1000, `${cases} コマ・最大のずれ ${worst.toFixed(4)} px（${worstAt}）`);
 }
+// ---- 1b. でたらめなキャラクターと動きでも同じ -----------------------------------------------------
+// 関節をずらす・基準の寄せ・重なり順・自分のスロット・出さないスロット・スキン・全部の変わり方・1 回転を超える角度・透け・印・接地を混ぜる（種は固定）。
+{
+  let seed = 20261223;
+  const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const I = (n: number): number => Math.floor(R() * n);
+  const one = <T>(a: readonly T[]): T => a[I(a.length)];
+  const EASE = ['linear', 'in', 'out', 'inOut', 'step', undefined] as const;
+  const times = (dur: number, n: number): number[] => [...new Set(Array.from({ length: n }, () => Math.round(R() * dur * 100) / 100))].filter((t) => t <= dur).sort((x, y) => x - y);
+  const motion = (k: number, view: RigTemplate['view'], slots: string[]): RigAnimation => {
+    const dur = Math.round((0.25 + R() * 1.5) * 1000) / 1000;
+    const keys = (v: () => number) => times(dur, 1 + I(6)).map((t) => ({ t, v: v(), ease: one(EASE) }));
+    const tracks = HUMANOID_BONES.flatMap((b) => (['rot', 'tx', 'ty', 'sx', 'sy'] as const).filter(() => R() < 0.15)
+      .map((prop) => ({ bone: b.id, prop, keys: keys(() => (prop === 'rot' ? (R() - 0.5) * (R() < 0.2 ? 900 : 120) : prop[0] === 't' ? (R() - 0.5) * 0.6 : 0.05 + R() * 2)) })));
+    const slotTracks = slots.filter(() => R() < 0.3).map((slot) => ({
+      slot, alpha: keys(() => one([0, 1, R()])), tags: times(dur, 3).map((t) => ({ t, tag: one(['closed', 'open', null] as const) })), z: times(dur, 2).map((t) => ({ t, z: Math.round((R() - 0.5) * 400) })),
+    }));
+    return motionFromUnknown({ version: 1, id: `user-${k}`, name: `動き ${k}`, family: 'humanoid', views: [view], duration: dur, loop: R() < 0.5, tracks, slotTracks, ...(R() < 0.4 ? { ground: 'lock' } : {}), builtin: false });
+  };
+  let worst = 0, wrong = '', frames = 0;
+  for (let n = 0; n < 10; n++) {
+    const t = BUILTIN_TEMPLATES[n % BUILTIN_TEMPLATES.length];
+    let c: RigCharacter = buildMannequin(t);
+    c = setPoseMatch(setJoints(c, Object.fromEntries(HUMANOID_BONES.filter(() => R() < 0.3).map((b) => [b.id, { x: c.joints[b.id].x + (R() - 0.5) * 30, y: c.joints[b.id].y + (R() - 0.5) * 30 }]))), one([0, 0.5, 1]));
+    c = { ...c, z: Object.fromEntries(Object.keys(c.slots).filter(() => R() < 0.3).map((k) => [k, I(40) * 10])) };
+    const extra = addCustomSlot(c, '剣', one(HUMANOID_BONES).id), im = c.slots.body.variants[0];
+    c = addVariant(extra.character, extra.slotId, '基本', im.image, im.x, im.y);
+    for (let k = 0; k < 2; k++) {
+      for (const id of Object.keys(c.slots)) if (R() < 0.2) c = setActive(c, id, I(c.slots[id].variants.length + 1) - 1);
+      c = addSkin(c, one(['default', '基本']));
+    }
+    const ms = [motion(0, t.view, Object.keys(t.joints).length ? Object.keys(c.slots).filter((k) => !k.startsWith('custom')) : []), motion(1, t.view, [])];
+    const asset = new RigAsset(docOf(c, t, ms));
+    ms.forEach((m, mi) => {
+      for (const skin of [null, ...c.skins.map((k) => k.id)]) {
+        const w = skin ? applySkin(c, skin) : c, h = asset.create({ play: asset.motions[mi].id, ...(skin ? { skin } : {}) }), st = createAuto(1);
+        for (let i = 0; i < 40; i++) {
+          const dt = one([0.016, 0.033, 0.05]);
+          h.update(dt);
+          const e: SolvedPose['items'] = solve(w, t, stepAuto(st, w, t, sampleAnimation(m, h.time()), dt, JOB.auto)).items, g = h.items();
+          frames++;
+          if (e.length !== g.length || e.some((x, k) => x.slot !== g[k].slot || x.attachment.id !== g[k].image.id || Math.abs(x.alpha - g[k].alpha) > 1e-3)) { wrong ||= `${n}/${m.id}/${skin} ${i}`; continue; }
+          e.forEach((x, k) => {
+            const q = g[k].matrix, a = x.attachment;
+            for (const [px, py] of [[a.x, a.y], [a.x + a.image.width, a.y + a.image.height]]) worst = Math.max(worst, Math.hypot((q[0] - x.m[0]) * px + (q[2] - x.m[2]) * py + q[4] - x.m[4], (q[1] - x.m[1]) * px + (q[3] - x.m[3]) * py + q[5] - x.m[5]));
+          });
+        }
+      }
+    });
+  }
+  check('でたらめなキャラクターと動きでも、編集画面と同じ絵になる', !wrong && worst < 0.5, `${frames} コマ・最大のずれ ${worst.toFixed(3)} px ${wrong}`);
+}
+
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------
 const read = (f: string): string => readFileSync(new URL(`../src/rig/web/${f}`, import.meta.url), 'utf8');
 const GAME: GameFiles = { player: read('amrig-player.js'), partsPlayer: read('amparts-player.js'), demo: read('demo.html') };
