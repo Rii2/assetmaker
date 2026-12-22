@@ -186,6 +186,23 @@ const tpl = BUILTIN_TEMPLATES[0]; const man = buildMannequin(tpl);
   none('なめらかな変形: 硬いパーツのときと、光の当たり方がほぼ同じ', bad); check('なめらかな変形: 網を使っている（試験が甘くない）', meshes > 0, String(meshes));
 }
 {
+  // 動物の素体も含む全部の素体: つながる組・つなぎ目・動かしたときの計算
+  const bad: string[] = []; const still = { ...RELIEF_DEFAULT, lines: 0, detail: 0 }; let seams = 0;
+  for (const t of BUILTIN_TEMPLATES) {
+    const c = setDeform(buildMannequin(t), { enabled: true }); const parts = shownParts(c, t); const k = 120 / Math.max(c.width, c.height);
+    for (const [x, y] of [['tail', 'tailMid'], ['tailMid', 'tailTip'], ['legUpperL', 'legLowerL'], ['armUpperL', 'armLowerL']]) {
+      const a = parts.find((p) => p.slot === x)?.att; const b = parts.find((p) => p.slot === y)?.att; if (!a || !b) continue;
+      if (solidGroup(c, x) !== solidGroup(c, y)) bad.push(`${t.id}: ${x} と ${y} が別の組`);
+      const na = partNormal(c, x, a, still, 256); const nb = partNormal(c, y, b, still, 256); let s = 0; let n = 0;
+      for (let v = 0; v < a.image.height; v += 2) for (let u = 0; u < a.image.width; u += 2) { const bx = a.x + u + 0.5 - b.x; const by = a.y + v + 0.5 - b.y; if (bx < 0 || by < 0 || bx >= b.image.width || by >= b.image.height || a.image.data[(v * a.image.width + u) * 4 + 3] < 200 || b.image.data[(Math.floor(by) * b.image.width + Math.floor(bx)) * 4 + 3] < 200) continue; const p = slopeAt(na, (u + 0.5) / a.image.width, (v + 0.5) / a.image.height); const q = slopeAt(nb, bx / b.image.width, by / b.image.height); s += Math.hypot(p[0] - q[0], p[1] - q[1]); n++; }
+      if (n > 10) { seams++; if (s / n > 0.15) bad.push(`${t.id}: ${x} と ${y} のつなぎ目 ${num(s / n)}`); }
+    }
+    const an = animationsFor(c.view, t.family)[1]; const it = solve(c, t, sampleAnimation(an, 0.2)).items.map((d) => ({ image: d.attachment.image, normal: partNormal(c, d.slot, d.attachment, RELIEF_DEFAULT, 256), x: d.attachment.x, y: d.attachment.y, m: d.m, mesh: d.mesh, alpha: d.alpha }));
+    const im = (x: number): RGBAImage => renderLit(it, [k, 0, 0, k, 0, 0], { x: 0, y: 0, w: 120, h: 120 }, opts(lighting([light({ kind: 'sun', dx: x, dy: 0, depth: -0.3 })]), 120)); if (gap(im(-0.6), im(0.6)).mean < 1) bad.push(`${t.id}: 光を左右に動かしても変わらない`);
+  }
+  none(`全部の素体 ${BUILTIN_TEMPLATES.length} 個: つなぎ目が続き、光を動かすと陰が変わる`, bad); check('全部の素体: つなぎ目を測れている（試験が甘くない）', seams >= BUILTIN_TEMPLATES.length, String(seams));
+}
+{
   const w = wholeFigure(man, tpl, RELIEF_DEFAULT, 512); check('全身: キャラと同じ大きさの色とノーマルマップ', w.color.width === man.width && w.normal.height === man.height && w.normal.data.some((v, i) => i % 4 === 0 && Math.abs(v - 128) > 40));
   const seen: RGBAImage[] = []; const png: PngCodec = { encode: async (i: RGBAImage) => { seen.push(i); return new Uint8Array([1, 2, 3, seen.length]); }, decode: async () => { throw new Error('使わない'); } } as unknown as PngCodec; let last = 0;
   const list = (await unzip(await exportCharacterNormals(man, tpl, { ...RELIEF_DEFAULT, width: 0.1 }, 'gl', png, (d) => { last = d; }))).map((f) => f.name);
