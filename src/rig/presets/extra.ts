@@ -30,7 +30,7 @@ function crouch(): RigAnimation {
     ...lr(['armUpperL', 'armUpperR'], 'rot', d, (p) => 14 + 1.5 * sin(TAU * p + 0.5)),
     ...lr(['armLowerL', 'armLowerR'], 'rot', d, () => -6),
   ];
-  return locked(make('crouch', 'しゃがみ', ['front'], d, true, tracks));
+  return locked(make('crouch', 'しゃがみ', ['front', 'quarter'], d, true, tracks));
 }
 
 // ---- ガード（正面・繰り返し）---------------------------------------------------------------------
@@ -52,7 +52,7 @@ function guard(): RigAnimation {
     ...lr(['armLowerL', 'armLowerR'], 'rot', d, (p) => -118 - 3 * sin(TAU * p + 0.4)),
     ...lr(['handL', 'handR'], 'rot', d, () => -10),
   ];
-  return locked(make('guard', 'ガード', ['front'], d, true, tracks));
+  return locked(make('guard', 'ガード', ['front', 'quarter'], d, true, tracks));
 }
 
 // ---- 詠唱（正面・1 回きり）-----------------------------------------------------------------------
@@ -81,7 +81,7 @@ function cast(): RigAnimation {
     ...['legUpperL', 'legUpperR'].map((b) => L(b, 'sy', [[0, 1], [0.25, 1 - 0.015 / LEG_RATIO], [0.55, 1 + 0.01 / LEG_RATIO], [0.82, 1 - 0.06 / LEG_RATIO, 'in'], [0.92, 1 - 0.03 / LEG_RATIO], [1, 1]])),
   ];
   // 手と前腕は、合わせる・突き出すときに顔・胴の前へ
-  return make('cast', '詠唱', ['front'], d, false, tracks, [
+  return make('cast', '詠唱', ['front', 'quarter'], d, false, tracks, [
     ...['handL', 'handR', 'armLowerL', 'armLowerR'].map((sl) => zAt(sl, [[0, 0], [0.1 * 0.8 * d, Z_FRONT], [0.3 * 0.8 * d, 0], [0.74 * 0.8 * d, Z_FRONT], [0.96 * 0.8 * d, 0]])),
   ]);
 }
@@ -108,7 +108,7 @@ function cry(): RigAnimation {
     ...['legUpperL', 'legUpperR'].map((b) => loop(b, 'sy', d, (p) => 1 - 0.004 * sin(TAU * k * p) / LEG_RATIO, N)),
   ];
   // 前腕と手は顔・前髪より前へ（目元を覆う）
-  return make('cry', '泣く', ['front'], d, true, tracks, [
+  return make('cry', '泣く', ['front', 'quarter'], d, true, tracks, [
     tagAlways('eyeL', 'closed'), tagAlways('eyeR', 'closed'),
     ...['armLowerL', 'armLowerR', 'handL', 'handR'].map((sl) => zAt(sl, [[0, Z_FRONT]])),
   ]);

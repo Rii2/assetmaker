@@ -114,13 +114,16 @@ export function lowestPoint(items: readonly DrawItem[]): number | null {
   return Number.isFinite(low) ? low : null;
 }
 
+/** 接地の高さを測るときに数えないスロット。しっぽは体の下へ回っても体を持ち上げない。 */
+const NO_GROUND: ReadonlySet<string> = new Set(['tail', 'tailMid', 'tailTip']);
 /**
  * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
  * stepAuto が最後に 1 回だけ掛ける（ステージの再生も書き出しもここを通る）。pose を書き換えず新しい物を返す。
  */
 export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
-  const rest = lowestPoint(solve(c, t, null).items);
-  const now = lowestPoint(solve(c, t, pose).items);
+  const body = (p: FramePose | null): number | null => lowestPoint(solve(c, t, p).items.filter((it) => !NO_GROUND.has(it.slot)));
+  const rest = body(null);
+  const now = body(pose);
   if (rest === null || now === null) return pose;
   const dy = rest - now;
   if (Math.abs(dy) < 1e-9) return pose;
