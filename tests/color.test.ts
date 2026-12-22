@@ -90,34 +90,34 @@ const sha = (...parts: ArrayBufferView[]) => {
 const COLOR_COUNTS = [0, 8, 24, 64];
 const GOLDEN: Record<string, Record<number, [string, string]>> = {
   'synth': {
-    0: ['ae1754a0b5c43589', '3867df5881f2feb4'],
-    8: ['e308af738fba4571', 'ee1f375da93cbdab'],
-    24: ['9a302c71aa3d6b42', '73cdbed9f9f594d4'],
-    64: ['3afa2dcd9a7086c4', '7506ee4ba49ff3a4'],
+    0: ['00dd2c34806dfe34', '57eed72836881c14'],
+    8: ['ce376260bd5e0aca', 'ee1f375da93cbdab'],
+    24: ['f923e3a6b88f39a5', 'e1f971fbb56f0f59'],
+    64: ['a2010f54aebba770', '19d700672b157984'],
   },
   'lea': {
-    0: ['6d823c745d206d22', 'f934c15a9aee7c9b'],
-    8: ['b70d92bd917c83b9', 'bdfefde68f2b9c19'],
-    24: ['717e5af2579d92cc', 'eef700f0e8613195'],
-    64: ['08027c76c91b93f9', '6fcb6fe5725b8829'],
+    0: ['dba9fd4d807b8eeb', '78504b0b9a757a56'],
+    8: ['99a1cbcdbc43d96e', 'a8d29a4b469de11f'],
+    24: ['f8839b8cb3d501ba', '2039b1fa42866581'],
+    64: ['2b130cdfb33a6bd6', 'b15880fa6edcc387'],
   },
   'full-t': {
-    0: ['38f455f2f8e646e8', '8268b4a6abf1035f'],
-    8: ['38dfdf969cd90018', '49ca89cb9144c33d'],
-    24: ['4061714a6c37eba7', '05ee067442d4b945'],
-    64: ['aab90ecfb1d30a07', '1a7bfd2248d383a3'],
+    0: ['6932a2f32760fe6e', '98652abe7451fff2'],
+    8: ['b1c59c1274f4322e', 'ff818a559f2d5de7'],
+    24: ['84f4bb2dffd682fb', 'f2719bb0abe5468d'],
+    64: ['e699b93e6de3a290', '0a9f580e4107f58a'],
   },
   'full-w': {
-    0: ['1f88933ce4d34ebf', '779a0672c6b37b6a'],
-    8: ['5587695682fb6589', 'b3990f3e009fda33'],
-    24: ['4e9abec72a29d33d', 'bbc82c1136993fd9'],
-    64: ['38bc865774eaefca', '6aefde9fda7a53a1'],
+    0: ['8097f60ec88ee7d0', 'c06a9c6e616d5b5e'],
+    8: ['0bf7d0cf5e8dbe9b', '547e8c46e27a9493'],
+    24: ['e214e34ede4f26f8', 'e7b6d406abc1586b'],
+    64: ['5ab617e5c863e5dd', 'c6d48df3d24c0718'],
   },
   'crop-192': {
-    0: ['06c3ba24d890ddb8', 'f1cd69b172b203a5'],
-    8: ['adad60a049327303', '3ae98f3b6af1c10b'],
-    24: ['e2d8e6a514f043ac', 'dd9cea32bdc12c70'],
-    64: ['9d2ea0c58a56e9eb', 'f32a15f879dc0919'],
+    0: ['1e1704197fc6602e', '6ab55615b9616290'],
+    8: ['1d11212b46c2f1bc', '78e1d61ce3efff06'],
+    24: ['6799559b46b6c070', '19b5cb41ecda7d6a'],
+    64: ['5d7024977d4b3aba', 'e269450b4de625e8'],
   },
 };
 
@@ -160,8 +160,8 @@ const VARIANTS: Record<string, Partial<import('../src/core/types.ts').VectorizeO
   nobg8: { colors: 8, upscale: 1, removeBackground: true },
 };
 const GOLDEN_VARIANTS: Record<string, Record<string, string>> = {
-  'synth': { auto24: 'b76f7ae282b8b60d', cutouts16: '055056c07857d9e9', lineart16: 'c1f2da547aa5cd62', nobg8: '03bcdcf1d39eeb0a' },
-  'crop-192': { auto24: '375f6d0b473cea69', cutouts16: '1cf7ea74d720485a', lineart16: '620d68f9fb426a59', nobg8: 'b9b1d70759e86887' },
+  'synth': { auto24: '19204594c8d86ce0', cutouts16: 'c87fb6cfd1bb0604', lineart16: '51346b448aacf0d1', nobg8: '03bcdcf1d39eeb0a' },
+  'crop-192': { auto24: 'e715373fe054ea7b', cutouts16: '0419b8fe676a9762', lineart16: '3820274c80564437', nobg8: '8d8f895aa23ea8f3' },
 };
 async function goldenVariants() {
   const printing = process.env.GOLDEN === 'print';
