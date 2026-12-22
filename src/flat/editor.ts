@@ -12,6 +12,7 @@ import type { Fence, FlatOptions, LineKind, Segmentation } from './types.ts';
 export interface FlatEditorInput {
   name: string;
   image: RGBAImage;
+  /** 窓を閉じた後の知らせ（開いている間は、窓の中に出す）。 */
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
   /** PSD をレイヤーの画面で開く。 */
@@ -52,7 +53,10 @@ export function openFlatEditor(o: FlatEditorInput): void {
   outBtn.setAttribute('aria-label', '小さく見る'); inBtn.setAttribute('aria-label', '大きく見る');
   const tools = h('div', 'fl-tools'); const zoomRow = h('div', 'fl-zoom'); zoomRow.append(undoBtn, redoBtn, outBtn, inBtn, fitBtn); tools.append(toolSeg.el, zoomRow);
   const view = h('div', 'fl-view'); const canvas = h('canvas', 'fl-canvas'); canvas.tabIndex = 0; canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '下塗りの見本。面を押して色を選びます');
-  const wait = h('div', 'fl-wait'); const waitText = h('span'); const spin = h('span', 'spinner'); spin.setAttribute('aria-hidden', 'true'); wait.append(spin, waitText); wait.setAttribute('role', 'status'); view.append(canvas, wait);
+  const wait = h('div', 'fl-wait'); const waitText = h('span'); const spin = h('span', 'spinner'); spin.setAttribute('aria-hidden', 'true'); wait.append(spin, waitText); wait.setAttribute('role', 'status'); const said = h('div', 'fl-say'); said.setAttribute('role', 'status'); said.hidden = true; view.append(canvas, wait, said);
+  let saidTimer = 0;
+  /** 知らせ。画面の知らせ（トースト）は窓の後ろに隠れるので、絵の下の端に出す。 */
+  function tell(text: string, kind: 'info' | 'error' = 'info'): void { if (closed) { o.toast(text, kind); return; } said.textContent = text; said.classList.toggle('error', kind === 'error'); said.hidden = false; clearTimeout(saidTimer); saidTimer = window.setTimeout(() => { said.hidden = true; }, kind === 'error' ? 9000 : 4000); }
   const tip = h('p', 'fl-tip'); left.append(tools, view, tip);
 
   const px = (auto: boolean) => (v: number): string => `${v} px${auto ? '（自動）' : ''}`;
@@ -137,8 +141,8 @@ export function openFlatEditor(o: FlatEditorInput): void {
       const { seg } = await client.ask({ type: 'segment', options: opts, fences: [...fences] });
       if (my !== turn || closed) return;
       if (from && cur) commit({ seg, opts, fences, plan: carry({ seg: cur.seg, plan: cur.plan }, seg) }); else { cur = { seg, opts, fences, plan: firstPlan(seg.regions) }; after(); }
-      if (seg.regions.length === 0 || cur!.plan.paints.length === 0) o.toast('塗れる面が見つかりませんでした。線画を開いているか確かめてください');
-    } catch (e) { if (!closed) { console.error(e); o.toast(`面を分けられませんでした。${e instanceof Error ? e.message : ''}`, 'error'); } } finally { if (my === turn && !closed) setBusy(''); }
+      if (seg.regions.length === 0 || cur!.plan.paints.length === 0) tell('塗れる面が見つかりませんでした。線画を開いているか確かめてください');
+    } catch (e) { if (!closed) { console.error(e); tell(`面を分けられませんでした。${e instanceof Error ? e.message : ''}`, 'error'); } } finally { if (my === turn && !closed) setBusy(''); }
   }
   function setBusy(text: string): void { busy = text !== ''; wait.hidden = !busy; if (text) waitText.textContent = text; sync(); }
   function setTool(t: Tool): void { tool = t; sync(); }
@@ -190,7 +194,7 @@ export function openFlatEditor(o: FlatEditorInput): void {
     if (drag || e.button > 1) return; const [x, y] = at(e); const pan = e.button === 1 || space;
     e.preventDefault(); canvas.focus({ preventScroll: true }); canvas.setPointerCapture(e.pointerId); drag = { id: e.pointerId, pan, x: e.clientX, y: e.clientY, key: `drag${++dragNo}` };
     if (pan || busy || !cur) return;
-    if (tool === 'pick') { const r = faceAt(x, y); sel = r ? cur.plan.of[r - 1] : 0; if (r && !sel) o.toast('ここは塗っていません。「塗る」で押すと色が付きます', 'info', 3000); sync(); } else if (tool === 'fence') { stroke = [x, y]; redraw(); } else dab(x, y, drag.key);
+    if (tool === 'pick') { const r = faceAt(x, y); sel = r ? cur.plan.of[r - 1] : 0; if (r && !sel) tell('ここは塗っていません。「塗る」で押すと色が付きます'); sync(); } else if (tool === 'fence') { stroke = [x, y]; redraw(); } else dab(x, y, drag.key);
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.id) return;
@@ -222,14 +226,14 @@ export function openFlatEditor(o: FlatEditorInput): void {
       const { bytes } = await client.ask({ type: 'psd', labels: s.seg.labels, regions: s.seg.regions, plan: s.plan, rows: rows(s.plan, s.seg.regions), paper });
       if (closed) return;
       if (toLayers) { d.close(); await o.openLayers(bytes, file); } else o.save(new Blob([bytes as BlobPart], { type: 'image/vnd.adobe.photoshop' }), file);
-    } catch (e) { console.error(e); o.toast(`PSD を作れませんでした。${e instanceof Error ? e.message : ''}`, 'error'); } finally { if (!closed) setBusy(''); }
+    } catch (e) { console.error(e); tell(`PSD を作れませんでした。${e instanceof Error ? e.message : ''}`, 'error'); } finally { if (!closed) setBusy(''); }
   }
 
   const ro = new ResizeObserver(() => { if (whole) z = 0; redraw(); }); ro.observe(view);
-  d.addEventListener('close', () => { closed = true; clearTimeout(timer); cancelAnimationFrame(raf); ro.disconnect(); client.close(); if (cur) last = { image: o.image, state: cur, undo, redo, paper }; d.remove(); });
+  d.addEventListener('close', () => { closed = true; clearTimeout(timer); clearTimeout(saidTimer); cancelAnimationFrame(raf); ro.disconnect(); client.close(); if (cur) last = { image: o.image, state: cur, undo, redo, paper }; d.remove(); });
   document.body.append(d); d.showModal(); setBusy('線を読み取っています…'); canvas.focus({ preventScroll: true });
   void client.ask({ type: 'open', image: o.image }).then(async (r) => {
     if (closed) return; kind = r.kind; lineC.getContext('2d')!.putImageData(new ImageData(r.line.data as Uint8ClampedArray<ArrayBuffer>, W, H), 0, 0);
     if (last && last.image === o.image) { cur = last.state; after(); setBusy(''); } else await resplit([]);
-  }).catch((e: unknown) => { if (closed) return; console.error(e); setBusy(''); o.toast(`線画を読めませんでした。${e instanceof Error ? e.message : ''}`, 'error'); });
+  }).catch((e: unknown) => { if (closed) return; console.error(e); setBusy(''); tell(`線画を読めませんでした。${e instanceof Error ? e.message : ''}`, 'error'); });
 }

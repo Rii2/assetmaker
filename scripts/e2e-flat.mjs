@@ -219,6 +219,7 @@ async function run() {
   });
 
   await step('2', '面を選んで色と名前を変える・同じ色で塗る・塗らない・元に戻す', async () => {
+    await tap(...OUT); check('塗っていない所を選ぶと、窓の中に知らせが出る', await ev(`!document.querySelector('.fl-say').hidden && /塗っていません/.test(document.querySelector('.fl-say').textContent)`));
     await tap(...FUR); await setColor('#e8893a'); await setName('毛');
     check('選んだ面の色が変わる', near(await color(...FUR), [232, 137, 58]), String(await color(...FUR)));
     check('一覧の先頭に名前', (await list())[0] === '毛');
