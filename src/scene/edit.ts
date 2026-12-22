@@ -2,6 +2,7 @@
 import { AUTO_DEFAULT } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { effectInfo } from './effects.ts';
+import { editLight, isLight, sampleLightKey } from './lights.ts';
 import { castMotions } from './pose-track.ts';
 import { guessMouth, readSeconds } from './text.ts';
 import { cleanFps, layoutOf } from './timeline.ts';
@@ -117,7 +118,7 @@ export function addSound(p: SceneProject, a: Omit<SoundAsset, 'id'>): Added {
 export function removeImage(p: SceneProject, id: string): SceneProject {
   if (!p.images.some((a) => a.id === id)) return p;
   return {
-    ...p, images: p.images.filter((a) => a.id !== id),
+    ...p, images: p.images.filter((a) => a.id !== id).map((a) => { if (a.normalId !== id) return a; const { normalId: _n, ...rest } = a; return rest; }),
     cuts: p.cuts.map((c) => {
       const bg = c.bg.imageId === id ? { ...c.bg, imageId: null, kind: 'color' as const } : c.bg;
       const items = c.items.some((i) => i.kind === 'image' && i.imageId === id) ? c.items.filter((i) => !(i.kind === 'image' && i.imageId === id)) : c.items;
@@ -179,7 +180,7 @@ function reid(p: SceneProject, c: Cut): { p: SceneProject; cut: Cut } {
     return it.kind === 'actor' ? { ...it, id: nid, motions: it.motions.map((m) => ({ ...m, id: next('v') })) } : { ...it, id: nid };
   });
   const cut: Cut = {
-    ...c, id, items, shakes: c.shakes.map((s) => ({ ...s, id: next('k') })), effects: c.effects.map((s) => ({ ...s, id: next('f') })), sounds: c.sounds.map((s) => ({ ...s, id: next('e') })),
+    ...c, id, items, shakes: c.shakes.map((s) => ({ ...s, id: next('k') })), effects: c.effects.map((s) => ({ ...s, id: next('f') })), ...(c.lighting ? { lighting: { ...c.lighting, lights: c.lighting.lights.map((l) => ({ ...l, id: next('g') })) } } : {}), sounds: c.sounds.map((s) => ({ ...s, id: next('e') })),
     lines: c.lines.map((l) => ({ ...l, id: next('l'), actorId: l.actorId ? map.get(l.actorId) ?? null : null })),
   };
   return { p: q, cut };
@@ -256,6 +257,7 @@ export function splitCut(p: SceneProject, id: string, t: number): Added {
     camera: head(c.camera, { ...sampleCamera(c.camera, from(c.camera)), t: 0, ease: easeAt(c.camera) }),
     shakes: [...going(r.cut.shakes, (s) => s.start + s.duration > at + EPS), ...later(r.cut.shakes)],
     effects: [...going(r.cut.effects, (s) => s.duration === null || s.start + s.duration > at + EPS), ...later(r.cut.effects)],
+    ...(r.cut.lighting ? { lighting: { ...r.cut.lighting, lights: r.cut.lighting.lights.map((l) => ({ ...l, from: (l.from ?? 0) + at, keys: head(l.keys, { ...sampleLightKey(l.keys, from(l.keys)), t: 0, ease: easeAt(l.keys) }) })) } } : {}),
     lines: later(r.cut.lines),
     sounds: [...going(r.cut.sounds, (s) => s.loop && s.duration === null), ...later(r.cut.sounds)],
     items: r.cut.items.map((it, k): SceneItem => {
@@ -348,9 +350,9 @@ export function removeItem(p: SceneProject, cutId: string, itemId: string): Scen
     ? { ...c, items: c.items.filter((i) => i.id !== itemId), lines: c.lines.some((l) => l.actorId === itemId) ? c.lines.map((l) => (l.actorId === itemId ? { ...l, actorId: null } : l)) : c.lines }
     : c));
 }
-export function setItem(p: SceneProject, cutId: string, itemId: string, patch: { name?: string; depth?: number; hidden?: boolean; skinId?: string | null; auto?: ActorItem['auto']; shadow?: number }): SceneProject {
+export function setItem(p: SceneProject, cutId: string, itemId: string, patch: { name?: string; depth?: number; hidden?: boolean; skinId?: string | null; auto?: ActorItem['auto']; shadow?: number; unlit?: boolean }): SceneProject {
   return editItem(p, cutId, itemId, (it): SceneItem => {
-    const base = { name: patch.name !== undefined ? cleanName(patch.name, it.name) : it.name, depth: patch.depth !== undefined ? clamp(patch.depth, -0.5, 1) : it.depth, hidden: patch.hidden ?? it.hidden };
+    const base = { name: patch.name !== undefined ? cleanName(patch.name, it.name) : it.name, depth: patch.depth !== undefined ? clamp(patch.depth, -0.5, 1) : it.depth, hidden: patch.hidden ?? it.hidden, ...(patch.unlit !== undefined && patch.unlit !== (it.unlit === true) ? { unlit: patch.unlit } : {}) };
     if (it.kind === 'image') return merged(it, base);
     return merged(it, { ...base, ...(patch.skinId !== undefined ? { skinId: patch.skinId } : {}), ...(patch.auto ? { auto: merged(it.auto, patch.auto) } : {}), ...(patch.shadow !== undefined ? { shadow: clamp(patch.shadow, 0, 1) } : {}) });
   });
@@ -406,9 +408,10 @@ function shiftKey<K extends { t: number }>(keys: readonly K[], from: number, to:
   if (!k || Math.abs(from - to) < EPS) return keys;
   return [...keys.filter((x) => x !== k && Math.abs(x.t - to) >= EPS), { ...k, t: to }].sort((a, b) => a.t - b.t);
 }
-/** who = null はカメラ。 */
+/** who = null はカメラ・置いた物か照明の id。 */
 export function removeKey(p: SceneProject, cutId: string, who: string | null, t: number): SceneProject {
   if (who === null) return editCut(p, cutId, (c) => { const camera_ = dropKey(c.camera, t); return camera_ === c.camera ? c : { ...c, camera: camera_ }; });
+  if (isLight(cutOf(p, cutId), who)) return editLight(p, cutId, who, (l) => { const keys = dropKey(l.keys, t); return keys === l.keys ? l : { ...l, keys }; });
   return editItem(p, cutId, who, (it) => { const keys = dropKey(it.keys, t); return keys === it.keys ? it : { ...it, keys }; });
 }
 export function moveKey(p: SceneProject, cutId: string, who: string | null, from: number, to: number): SceneProject {
@@ -416,15 +419,18 @@ export function moveKey(p: SceneProject, cutId: string, who: string | null, from
   if (!c) return p;
   const at = snapSec(clamp(to, 0, c.duration), p.fps);
   if (who === null) return editCut(p, cutId, (x) => { const k = shiftKey(x.camera, from, at); return k === x.camera ? x : { ...x, camera: k }; });
+  if (isLight(c, who)) return editLight(p, cutId, who, (l) => { const keys = shiftKey(l.keys, from, at); return keys === l.keys ? l : { ...l, keys }; });
   return editItem(p, cutId, who, (it) => { const keys = shiftKey(it.keys, from, at); return keys === it.keys ? it : { ...it, keys }; });
 }
 export function setKeyEase(p: SceneProject, cutId: string, who: string | null, t: number, ease: PlaceKey['ease']): SceneProject {
   const f = <K extends { t: number; ease?: PlaceKey['ease'] }>(keys: readonly K[]): readonly K[] => (keys.some((k) => Math.abs(k.t - t) < EPS) ? keys.map((k) => (Math.abs(k.t - t) < EPS ? { ...k, ease } : k)) : keys);
   if (who === null) return editCut(p, cutId, (c) => { const k = f(c.camera); return k === c.camera ? c : { ...c, camera: k }; });
+  if (isLight(cutOf(p, cutId), who)) return editLight(p, cutId, who, (l) => { const keys = f(l.keys); return keys === l.keys ? l : { ...l, keys }; });
   return editItem(p, cutId, who, (it) => { const keys = f(it.keys); return keys === it.keys ? it : { ...it, keys }; });
 }
 export function clearKeys(p: SceneProject, cutId: string, who: string | null, t: number): SceneProject {
   if (who === null) return editCut(p, cutId, (c) => (c.camera.length <= 1 ? c : { ...c, camera: [{ ...sampleCamera(c.camera, t), t: 0 }] }));
+  if (isLight(cutOf(p, cutId), who)) return editLight(p, cutId, who, (l) => (l.keys.length <= 1 ? l : { ...l, keys: [{ ...sampleLightKey(l.keys, t), t: 0 }] }));
   return editItem(p, cutId, who, (it) => (it.keys.length <= 1 ? it : { ...it, keys: [{ ...samplePlace(it.keys, t), t: 0 }] }));
 }
 

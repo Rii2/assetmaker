@@ -25,7 +25,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
     if (uses > 0 && !(await ctx.confirm(`「${what}」は使われています。消すとカットからも無くなります`, '消す'))) return;
     run();
   };
-  const imageUses = (id: string): number => p().cuts.filter((c) => c.bg.imageId === id || c.items.some((i) => i.kind === 'image' && i.imageId === id)).length;
+  const imageUses = (id: string): number => p().cuts.filter((c) => c.bg.imageId === id || c.items.some((i) => i.kind === 'image' && i.imageId === id)).length + p().images.filter((a) => a.normalId === id).length;
   const soundUses = (id: string): number => p().music.filter((m) => m.soundId === id).length + p().cuts.filter((c) => c.sounds.some((s) => s.soundId === id) || c.lines.some((l) => l.soundId === id)).length;
   const place = (r: { p: typeof store.project; id: string | null }, label: string, step: 3 | 4, kind: 'item' | 'sound' | 'music'): void => {
     if (!r.id) { ctx.toast('これ以上は置けません', 'error'); return; }
@@ -127,6 +127,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
             f.more(`${m.name} の操作`, () => [
               { label: '名前を変える', run: () => { renaming = m.id; this.render(); } },
               { label: '10 の今のキャラに入れ替える', run: () => ctx.replaceWithRig(m.id) },
+              { label: '立体感とノーマルマップ…', run: () => ctx.editRelief('cast', m.id) },
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(m.name, castUses(p(), m.id), () => ctx.commit(removeCast(p(), m.id), 'キャラを消す')); } },
             ]));
@@ -143,6 +144,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
               { label: '今のカットの背景にする', run: () => { ctx.commit(setCut(p(), store.view.cutId, { bg: { kind: 'image', imageId: a.id } }), '背景を変える'); } },
               { label: '背景の層として重ねる（奥）', run: () => place(addLayer(p(), store.view.cutId, a.id, 0.4), '層を重ねる', 3, 'item') },
               { label: '手前の層として重ねる', run: () => place(addLayer(p(), store.view.cutId, a.id, -0.3), '層を重ねる', 3, 'item') },
+              { label: '立体感とノーマルマップ…', run: () => ctx.editRelief('image', a.id) },
               { label: 'すべてのカットの背景にする', run: () => { let z = p(); for (const c of z.cuts) z = setCut(z, c.id, { bg: { kind: 'image', imageId: a.id } }); ctx.commit(z, '背景を変える'); } },
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(a.name, imageUses(a.id), () => ctx.commit(removeImage(p(), a.id), '絵を消す')); } },

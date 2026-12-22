@@ -3,6 +3,7 @@
 import { fieldEl, h, help, nextId, rangeEl, segEl, switchEl } from '../rig/ui-motion-dom.ts';
 import type { MenuItem } from '../rig/ui-a-kit.ts';
 import { moreButton, showMenu } from '../rig/ui-a-kit.ts';
+import { isLight } from './lights.ts';
 import type { ScenePlayer } from './player.ts';
 import type { SceneMedia } from './media.ts';
 import type { SceneStage } from './ui-stage.ts';
@@ -37,13 +38,15 @@ export interface SceneCtx {
   addSampleCast(): void;
   castThumb(id: string): HTMLElement;
   imageThumb(id: string): HTMLElement;
+  /** 立体感の窓を開く。 */
+  editRelief(kind: 'cast' | 'image', id: string): void;
   export(job: SceneExportJob): Promise<void>;
   audition(soundId: string): void;
   saveProject(): Promise<void>;
 }
 /** 足した物の置き方: 今のカットの背景・置く（絵は画面に・音は効果音に）・効果音・BGM。 */
 export type Slot = 'bg' | 'place' | 'se' | 'bgm';
-export type Step = 1 | 2 | 3 | 4 | 5;
+export type Step = 1 | 2 | 3 | 4 | 5 | 6;
 export interface Section { render(): void; status(): string; dispose?(): void }
 
 export class Form {
@@ -185,6 +188,11 @@ export function pickedItem(store: SceneStore): SceneItem | null {
   const v = store.view; const p = v.pick;
   const id = p.kind === 'item' ? p.id : p.kind === 'motion' ? p.itemId : p.kind === 'key' ? p.who : null;
   return id ? store.project.cuts.find((c) => c.id === v.cutId)?.items.find((i) => i.id === id) ?? null : null;
+}
+/** 今のカットで選んでいる照明の id（照明のキーを選んでいるときも）。 */
+export function pickedLight(store: SceneStore): string | null {
+  const v = store.view; const p = v.pick; const id = p.kind === 'light' ? p.id : p.kind === 'key' ? p.who : null;
+  return isLight(store.project.cuts.find((c) => c.id === v.cutId), id) ? id : null;
 }
 export const EASE_OPTIONS = [
   { id: 'inOut', name: 'なめらか' }, { id: 'linear', name: '一定の速さ' }, { id: 'in', name: 'だんだん速く' }, { id: 'out', name: 'だんだん遅く' }, { id: 'step', name: '次のキーで切り替わる' },

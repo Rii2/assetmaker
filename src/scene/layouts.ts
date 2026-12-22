@@ -148,7 +148,7 @@ export const applyEntrance = (p: SceneProject, cutId: string, itemId: string, id
 export const applyExit = (p: SceneProject, cutId: string, itemId: string, id: string): SceneProject => kept(p, applyExit0(p, cutId, itemId, id), cutId);
 
 /** 今のカットの見た目を、ほかの全部のカットにも。 */
-export function copyLook(p: SceneProject, cutId: string, what: { bg?: boolean; effects?: boolean }): SceneProject {
+export function copyLook(p: SceneProject, cutId: string, what: { bg?: boolean; effects?: boolean; lighting?: boolean }): SceneProject {
   const c = cutOf(p, cutId);
   if (!c) return p;
   let n = p.nextId; let changed = false;
@@ -158,6 +158,10 @@ export function copyLook(p: SceneProject, cutId: string, what: { bg?: boolean; e
     let y = x;
     if (what.bg && x.bg !== c.bg) y = { ...y, bg: c.bg };
     if (what.effects && plain(x.effects) !== plain(on)) y = { ...y, effects: on.map((e) => ({ ...e, id: `f${n++}` })) };
+    if (what.lighting) {
+      const bare = (l: Cut['lighting']): string => JSON.stringify(l ? { ...l, lights: l.lights.map((g) => ({ ...g, id: '' })) } : null);
+      if (bare(x.lighting) !== bare(c.lighting)) { const { lighting: _l, ...rest } = y; y = c.lighting ? { ...rest, lighting: { ...c.lighting, lights: c.lighting.lights.map((g) => ({ ...g, id: `g${n++}` })) } } : rest; }
+    }
     if (y !== x) changed = true;
     return y;
   });

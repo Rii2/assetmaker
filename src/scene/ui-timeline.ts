@@ -150,7 +150,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
         e.dataset.cut = k.cutId; e.dataset.who = k.who ?? ''; e.dataset.t = String(k.t);
         e.classList.toggle('on', v.pick.kind === 'key' && v.cutId === k.cutId && v.pick.who === k.who && Math.abs(v.pick.t - k.t) < 1e-4);
         if (k.step) e.dataset.ease = 'step';
-        e.setAttribute('aria-label', `${k.who === null ? 'カメラ' : r.label || '置いた物'}のキー ${k.t.toFixed(2)} 秒`);
+        e.setAttribute('aria-label', `${k.who === null ? 'カメラ' : r.kind === 'lights' ? '照明' : r.label || '置いた物'}のキー ${k.t.toFixed(2)} 秒`);
         track.append(e);
       }
       row.append(lab, track);
@@ -264,8 +264,8 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     }
     if (d.key) {
       const k = d.key; const c = next.cuts.find((x) => x.id === k.cutId);
-      const keys = k.who === null ? c?.camera : c?.items.find((i) => i.id === k.who)?.keys;
-      const old = new Set((k.who === null ? d.base.cuts.find((x) => x.id === k.cutId)?.camera : d.base.cuts.find((x) => x.id === k.cutId)?.items.find((i) => i.id === k.who)?.keys)?.map((x) => x.t));
+      const keysOf = (x: typeof c): readonly { t: number }[] | undefined => (k.who === null ? x?.camera : (x?.items.find((i) => i.id === k.who) ?? x?.lighting?.lights.find((l) => l.id === k.who))?.keys); const keys = keysOf(c);
+      const old = new Set(keysOf(d.base.cuts.find((x) => x.id === k.cutId))?.map((x) => x.t));
       const moved = keys?.find((x) => !old.has(x.t));
       if (moved) store.setView({ pick: { kind: 'key', who: k.who, t: moved.t } });
     }
@@ -295,7 +295,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
       const s = layoutOf(p).spans.find((x) => x.cut.id === k.cutId)!;
       const pick = { kind: 'key', who: k.who, t: k.t } as const;
       host.seek(s.start + Math.min(s.frames - 1, Math.round(k.t * p.fps)));
-      store.setView({ cutId: k.cutId, pick, step: stepFor(pick) });
+      store.setView({ cutId: k.cutId, pick, step: stepFor(pick, store.project) });
       start({ mode: 'key', key: { ...k, at: s.start / p.fps + k.t } });
       e.preventDefault();
       return;
@@ -305,8 +305,8 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     if (!b) { start({ mode: 'seek' }); host.seek(frameAt(timeAt(e.clientX))); e.preventDefault(); return; }
     const pick = pickOf(b);
     const f = frameAt(timeAt(e.clientX));
-    if (b.cutId) store.setView({ cutId: b.cutId, pick, step: stepFor(pick) }); else store.setView({ pick, step: stepFor(pick) });
-    if (b.kind === 'cut' || b.kind === 'motion' || b.kind === 'item') host.seek(f);
+    if (b.cutId) store.setView({ cutId: b.cutId, pick, step: stepFor(pick, store.project) }); else store.setView({ pick, step: stepFor(pick, store.project) });
+    if (b.kind === 'cut' || b.kind === 'motion' || b.kind === 'item' || b.kind === 'light') host.seek(f);
     const r = bEl!.getBoundingClientRect();
     if (b.resize && r.right - e.clientX <= Math.min(EDGE, r.width / 3)) start({ mode: 'resize', block: b });
     else if (b.move) start({ mode: 'move', block: b });
@@ -326,7 +326,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     if (k && e.detail === 0) { // キーボードで押したとき
       const pick = { kind: 'key', who: k.dataset.who || null, t: Number(k.dataset.t) } as const;
       const s = layoutOf(store.project).spans.find((x) => x.cut.id === k.dataset.cut);
-      if (s) { host.seek(s.start + Math.min(s.frames - 1, Math.round(pick.t * store.project.fps))); store.setView({ cutId: s.cut.id, pick, step: stepFor(pick) }); }
+      if (s) { host.seek(s.start + Math.min(s.frames - 1, Math.round(pick.t * store.project.fps))); store.setView({ cutId: s.cut.id, pick, step: stepFor(pick, store.project) }); }
       return;
     }
     const b = (e.target as HTMLElement).closest<HTMLElement>('.st-labbtn');

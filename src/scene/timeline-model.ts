@@ -1,16 +1,17 @@
 // タイムラインの計算（DOM なし）。時刻は全体の秒。
 import { effectInfo } from './effects.ts';
+import { isLight, lightKindName } from './lights.ts';
 import { castMotions } from './pose-track.ts';
 import { layoutOf } from './timeline.ts';
 import type { SceneLayout } from './timeline.ts';
 import type { CastMember, SceneProject } from './types.ts';
 import type { Pick } from './store.ts';
 
-export type RowKind = 'cuts' | 'camera' | 'effects' | 'item' | 'lines' | 'sounds' | 'music';
+export type RowKind = 'cuts' | 'camera' | 'lights' | 'effects' | 'item' | 'lines' | 'sounds' | 'music';
 export interface TlBlock {
   /** 同じ行の中で決まる鍵。 */
   key: string;
-  kind: 'cut' | 'shake' | 'effect' | 'item' | 'motion' | 'line' | 'sound' | 'music';
+  kind: 'cut' | 'shake' | 'light' | 'effect' | 'item' | 'motion' | 'line' | 'sound' | 'music';
   cutId: string | null;
   id: string;
   /** motion のとき、その持ち主。 */
@@ -40,6 +41,8 @@ export function motionName(m: CastMember | undefined, id: string | null): string
 export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = layoutOf(p)): TlRow[] {
   const cuts: TlRow = { kind: 'cuts', index: 0, label: 'カット', blocks: [], keys: [] };
   const cam: TlRow = { kind: 'camera', index: 0, label: 'カメラ', blocks: [], keys: [] };
+  /** 照明は、使っているときだけ「各カットの n 番目の照明」の行を出す。 */
+  const lights: TlRow[] = Array.from({ length: Math.max(0, ...p.cuts.map((c) => c.lighting?.lights.length ?? 0)) }, (_, i) => ({ kind: 'lights' as const, index: i, label: i ? '' : '照明', blocks: [], keys: [] }));
   /** 重なる効果は 4 行まで分けて並べる（どれも押せるように）。 */
   const effects: TlRow[] = [];
   const lines: TlRow = { kind: 'lines', index: 0, label: 'セリフ', blocks: [], keys: [] };
@@ -54,6 +57,10 @@ export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = 
     cuts.blocks.push({ key: c.id, kind: 'cut', cutId: c.id, id: c.id, start: a, end: b, label: c.name, resize: true, move: true });
     if (c.camera.length > 1) for (const k of c.camera) if (k.t <= c.duration + 1e-6) cam.keys.push({ cutId: c.id, who: null, t: k.t, at: a + k.t, step: k.ease === 'step' });
     for (const k of c.shakes) if (k.start < c.duration) cam.blocks.push({ key: k.id, kind: 'shake', cutId: c.id, id: k.id, start: a + Math.max(0, k.start), end: Math.min(b, a + k.start + k.duration), label: '揺れ', resize: true, move: true });
+    c.lighting?.lights.forEach((l, i) => {
+      lights[i].blocks.push({ key: l.id, kind: 'light', cutId: c.id, id: l.id, start: a, end: b, label: l.name || lightKindName(l.kind), resize: false, move: false, dim: l.off || !c.lighting!.on });
+      if (l.keys.length > 1) for (const k of l.keys) if (k.t <= c.duration + 1e-6) lights[i].keys.push({ cutId: c.id, who: l.id, t: k.t, at: a + k.t, step: k.ease === 'step' });
+    });
     const fx = c.effects.filter((e) => e.start < c.duration).map((e) => ({ e, from: Math.max(0, e.start), to: Math.min(c.duration, e.duration === null ? c.duration : e.start + e.duration) })); const until: number[] = [];
     for (const { e, from, to } of fx) {
       if (!(to > from)) continue;
@@ -91,7 +98,7 @@ export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = 
     const len = x.duration ?? (x.loop ? layout.seconds - x.start : Math.max(0.05, (snd?.duration ?? 0) - x.offset));
     music.blocks.push({ key: x.id, kind: 'music', cutId: null, id: x.id, start: x.start, end: Math.min(layout.seconds, x.start + len), label: snd?.name ?? 'BGM', resize: true, move: true, soundId: x.soundId });
   }
-  return [cuts, cam, ...effects, ...items, lines, sounds, music];
+  return [cuts, cam, ...lights, ...effects, ...items, lines, sounds, music];
 }
 
 /** 目盛りの間（秒）。1 目盛りが 56 px 以上になる、きりのいい間。 */
@@ -109,7 +116,7 @@ export const fitZoom = (width: number, seconds: number): number => clampZoom((Ma
 export function snapTargets(rows: readonly TlRow[], playhead: number, except: string, own?: number): number[] {
   const out = new Set<number>([0, playhead]);
   for (const r of rows) {
-    for (const b of r.blocks) if (b.key !== except && (b.kind !== 'item')) { out.add(b.start); out.add(b.end); }
+    for (const b of r.blocks) if (b.key !== except && b.kind !== 'item' && b.kind !== 'light') { out.add(b.start); out.add(b.end); }
     for (const k of r.keys) out.add(k.at);
   }
   return [...out].filter((x) => own === undefined || Math.abs(x - own) > 1e-4).sort((a, b) => a - b);
@@ -148,7 +155,7 @@ export function isPicked(pick: Pick, b: Pick2): boolean {
   switch (b.kind) {
     case 'motion': return pick.kind === 'motion' && pick.id === b.id;
     case 'item': return pick.kind === 'item' && pick.id === b.id;
-    case 'line': case 'sound': case 'music': case 'shake': case 'effect': return pick.kind === b.kind && (pick as { id: string }).id === b.id;
+    case 'line': case 'sound': case 'music': case 'shake': case 'effect': case 'light': return pick.kind === b.kind && (pick as { id: string }).id === b.id;
     default: return false;
   }
 }
@@ -163,11 +170,12 @@ export function pickOf(b: TlBlock): Pick {
   }
 }
 /** pick → 右の欄の段。 */
-export function stepFor(pick: Pick): 1 | 2 | 3 | 4 | 5 {
+export function stepFor(pick: Pick, p?: SceneProject): 1 | 2 | 3 | 4 | 5 | 6 {
   switch (pick.kind) {
     case 'item': case 'motion': return 3;
     case 'line': case 'sound': case 'music': return 4;
-    case 'key': return pick.who === null ? 2 : 3;
+    case 'light': return 6;
+    case 'key': return pick.who === null ? 2 : p?.cuts.some((c) => isLight(c, pick.who)) ? 6 : 3;
     default: return 2;
   }
 }
