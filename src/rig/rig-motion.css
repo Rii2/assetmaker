@@ -13,7 +13,7 @@
 .rg-input:focus-visible { outline: none; box-shadow: var(--ring); }
 
 /* 1. 動き（.presets の作り・3 列・高さ 44 px・文字だけ） */
-.presets.rm-anims { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -2px; padding: 2px; max-height: 318px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; }
+.presets.rm-anims { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -2px; padding: 2px; max-height: 318px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: thin; }
 .rm-anims button { height: 44px; padding: 0 4px; justify-content: center; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .rm-anim-h { grid-column: 1 / -1; margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 
@@ -24,7 +24,7 @@
 .rm-note, .rm-own-note { word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .rm-own-field > .rm-bar { margin-top: 8px; }
 .rm-own-field > .rm-own-note { margin-top: 6px; }
-.rm-own { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 2px -2px 0; padding: 2px; max-height: 98px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; }
+.rm-own { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 2px -2px 0; padding: 2px; max-height: 98px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: thin; }
 .rm-own-card { position: relative; min-width: 0; }
 .rm-own-main {
   display: flex; align-items: center; justify-content: center; width: 100%; height: 44px; padding: 0 22px 0 4px; min-width: 0; overflow: hidden;

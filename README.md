@@ -15,7 +15,7 @@ Upscale and convert any raster image into a clean vector — entirely in the bro
 - **Clean curves** – Gaussian-smoothed pixel staircases, sharp-corner and obtuse-corner detection with sub-pixel corner placement, straight-line detection, least-squares Bézier fitting (Schneider's algorithm), and tolerances that adapt to the thickness of each shape so thin strokes never collapse.
 - **Presets** (Auto, Logo, Text & lines, Illustration, Photo) plus fine controls: stacked or cutout layering, gap filler, background removal, speckle filter, smoothness and corner sharpness. Settings are remembered.
 - **Editor UI** with light / dark / system theme, before/after compare slider, zoom (wheel, pinch, keys), pan, transparency / white / black preview backgrounds and an outline view to inspect the geometry.
-- **Keyboard shortcuts:** `Ctrl+O` open, `Ctrl+S` download, `1`–`4` view modes, `0` fit, `+`/`−` zoom, paste an image with `Ctrl+V`.
+- **Keyboard shortcuts:** `Ctrl+O` open, `Ctrl+S` save the project, `Ctrl+E` export, `1`–`4` view modes, `0` fit, `+`/`−` zoom, paste an image with `Ctrl+V`.
 - Heavy work runs in a Web Worker; ImageMagick (~15 MB) and TensorFlow (~1 MB) load only when needed.
 
 ## Develop

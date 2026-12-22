@@ -23,7 +23,10 @@ export interface ExportEngine {
 }
 
 const MAX_CELL = 4096;
-const MAX_PIXELS = 100_000_000;
+/** 全部のコマの画素の合計。描いたコマは 1 枚ずつ行き先へ移して手放すので記憶ではなく時間の上限（動きを全部選んだ既定の書き出し = 40 種あまりが入る所）。 */
+const MAX_PIXELS = 600_000_000;
+/** GIF は 1 つの動きのコマを全部持ってから色を決めるので、動きごとの上限も見る。 */
+const MAX_GIF_PIXELS = 100_000_000;
 const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'mp4', 'webm', 'godot'];
 
 interface Group { label: string; skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
@@ -118,7 +121,8 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
   const bases = baseNames(c, p.skins);
   const stems = groupStems(p.groups, bases, p.groups.length / p.skins.length);
   const sheets: { name: string; w: number; h: number }[] = [];
-  let tooBig = p.cellW > MAX_CELL || p.cellH > MAX_CELL || p.frames * p.cellW * p.cellH > MAX_PIXELS;
+  let tooBig = p.cellW > MAX_CELL || p.cellH > MAX_CELL || p.frames * p.cellW * p.cellH > MAX_PIXELS
+    || (job.kind === 'gif' && p.groups.some((g) => g.solved.length * p.cellW * p.cellH > MAX_GIF_PIXELS));
   let files = 0;
   const skinCount = p.skins.length;
   const per = p.groups.length / skinCount;

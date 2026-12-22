@@ -226,6 +226,8 @@ export function createRigStore(opt: {
 
   const store: RigStore = {
     get character() { return current(); },
+    get settled() { return stack[at]; },
+    get previewing() { return live !== undefined || motions !== stack[at].motions; },
     get template() { return resolveTemplate(); },
     get view() { return view; },
     get templates() { return all(); },

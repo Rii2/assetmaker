@@ -64,9 +64,10 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
@@ -87,7 +88,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -362,13 +363,13 @@ async function main() {
     await click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="zip"]`);
     await setKinds(['web', 'dragonbones', 'sheet']);
     await click(`${P} [data-rba="m-none"]`);
-    for (const n of ['待機', '歩き', '手を振る']) await clickText(`${P} .rb-chip`, n);
+    for (const n of ['待機', '歩き', '詠唱']) await clickText(`${P} .rb-chip`, n);
     await click(`${P} [role="radiogroup"][aria-label="大きさ"] button[data-bv="0.25"]`);
     check('ボタンに件数', (await text(`${P} [data-rba="go"]`)) === '6 件を書き出す', await text(`${P} [data-rba="go"]`));
     await runBatch();
     check('6 件とも完了', (await units()).every((u) => /:done$/.test(u)) && (await units()).length === 6, (await units()).join());
     check('まとめの文', /2 体 × 3 種類のうち 6 が完了/.test(await sumText()), await sumText());
-    check('向きに無い動きは一言で', /「手を振る」/.test(await text(`${B} tbody tr:nth-child(2) .rb-note`)));
+    check('向きに無い動きは一言で', /「詠唱」/.test(await text(`${B} tbody tr:nth-child(2) .rb-note`)));
     await shot('d2-done');
     await ev(`window.__dl = null; true`);
     await click(`${B} [data-rba="zip"]`);
@@ -415,6 +416,8 @@ async function main() {
     await ev(`(async () => { const r = await navigator.storage.getDirectory(); try { await r.removeEntry('chars-out', { recursive: true }); } catch { /* まだ無い */ } return true; })()`);
     await send1();
     await setKinds(['web', 'parts']);
+    await click(`${P} [data-rba="m-none"]`); // パーツ別シートは 1 枚に全部のコマを入れるので、動きを全部にすると入らない
+    for (const n of ['待機', '歩き', '走り', 'ジャンプ']) await clickText(`${P} .rb-chip`, n);
     await click(`${P} [role="radiogroup"][aria-label="大きさ"] button[data-bv="0.25"]`);
     await pickOut();
     await runBatch();

@@ -27,7 +27,7 @@ const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLe
 /** 状態を変える頼みごと。1 つずつ順に流す（線のマスクを作る間に押した 2 回目のクリックを捨てないため）。open・cancel・絵の返事は待たせない。 */
 const SERIAL: ReadonlySet<PartsRequest['type']> = new Set<PartsRequest['type']>([
   'add-part', 'remove-part', 'update-part', 'move-part', 'select-region', 'select-lasso', 'select-mask', 'brush', 'subtract-above', 'rest-to-part',
-  'auto', 'autosplit', 'candidates', 'undo', 'redo', 'clear',
+  'auto', 'autosplit', 'candidates', 'undo', 'redo', 'clear', 'dump', 'load',
 ]);
 
 export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
@@ -228,6 +228,15 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       case 'clear': {
         const { history: h } = need();
         commit(id, post, createState(h.state.width, h.state.height));
+        return;
+      }
+      case 'dump': post({ id, type: 'dump', state: need().history.state }); return;
+      case 'load': {
+        const { history: h } = need();
+        const s = req.state;
+        if (s.width !== h.state.width || s.height !== h.state.height) throw new PartsError('internal', 'パーツの大きさが絵と合いません');
+        h.clear(s);
+        reply(id, post, { activeId: s.parts[0]?.id });
         return;
       }
       case 'overlay': {

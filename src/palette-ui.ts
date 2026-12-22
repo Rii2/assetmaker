@@ -172,6 +172,8 @@ export interface PaletteUI {
   sync(fingerprint: string): boolean;
   /** 入力画像が替わった。全部捨てる。捨てた（編集が空でなかった）なら true。 */
   reset(): boolean;
+  /** 作品ファイル・控えから戻す編集。次の結果が出たときに、その色へ当てる（それまでは edits() がこれを返す）。 */
+  restore(edits: PaletteEdits): void;
   /** ベクター化の結果。sent はその依頼に載せた edits。 */
   setResult(vector: VectorImage, sent: PaletteEdits | undefined): void;
   /** 履歴に載せたい別の状態（PSD のレイヤー操作など）の出し入れ口。 */
@@ -247,6 +249,8 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   let base: BaseColor[] | null = null;
   let baseRaw = '';
   let E: PaletteEdits = emptyEdits();
+  /** restore で受け取って、まだ当てていない編集。 */
+  let waitingEdits: PaletteEdits | null = null;
   let model: Model = { groups: new Map(), order: [], topOf: new Map() };
   let hist: HistoryEntry[] = [{ palette: emptyEdits() }]; // ベクター化の結果（base）が無い間も、レイヤーの操作は積める・戻せる
   let hi = 0;
@@ -458,6 +462,12 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       selected.clear();
       baseRaw = raw;
       base = buildBase();
+      if (waitingEdits) {
+        E = remapEdits(waitingEdits, base.map((b) => rgbOf(b.key))).edits;
+        waitingEdits = null;
+        retrace = traceSig(E) !== traceSig(sentEdits);
+        resetHistory();
+      }
       if (hist.length <= 1 && !hist[0]?.extra) resetHistory(); // 先にレイヤーの操作が積まれていたら、その履歴を残す
     } else if (!samePalette(raw)) {
       // 同じ指紋のまま基準の色だけが少しずれた（PSD のレイヤー操作で合成画像が変わったとき）。
@@ -945,8 +955,8 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   renderBar();
 
   return {
-    edits: () => (isEmpty(E) ? undefined : cloneEdits(E)),
-    hasEdits: () => !isEmpty(E),
+    edits: () => { const e = waitingEdits ?? E; return isEmpty(e) ? undefined : cloneEdits(e); }, // 作品から戻して、まだ結果が出ていない分も含める
+    hasEdits: () => !isEmpty(waitingEdits ?? E),
     sync(fp) {
       if (fingerprint === fp) return false;
       const had = !isEmpty(E);
@@ -955,11 +965,13 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       return had;
     },
     reset() {
-      const had = !isEmpty(E);
+      const had = !isEmpty(waitingEdits ?? E);
       fingerprint = null;
+      waitingEdits = null;
       dropAll();
       return had;
     },
+    restore(edits) { waitingEdits = isEmpty(edits) ? null : cloneEdits(edits); },
     setResult,
     setExtraHandler(h) { extra = h; resetHistory(); },
     commit,

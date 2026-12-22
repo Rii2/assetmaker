@@ -1,5 +1,6 @@
 import { aiFactorFor, aiUpscale } from '../ai-upscale.ts';
 import type { RGBAImage } from '../core/types.ts';
+import { encodePng } from '../decode.ts';
 import { makeHelp } from '../help.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
 import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
@@ -34,6 +35,8 @@ export interface RestoreUI {
   applied(): RestoreResult | null;
   /** 左欄「履歴」から。on=true で適用（パネルの「この結果を使う」と同じ）、false で元に戻す。変わらなければ false。 */
   setApplied(on: boolean): boolean;
+  /** 作品ファイル・控えから戻した結果を、適用中の結果として出す（host.apply は呼ばない）。AI の途中の値は無いので、仕上げのつまみは掛け直せない。 */
+  adopt(result: RestoreResult): Promise<void>;
   dispose(): void;
 }
 
@@ -885,6 +888,18 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     applied: () => applied,
     setApplied(on) {
       return on ? doApply() : doRevert();
+    },
+    async adopt(res) {
+      const my = serial;
+      const [png, heat] = await Promise.all([encodePng(res.image), encodePng(res.heatmap)]);
+      const o = orig();
+      if (disposed || my !== serial || !o) return;
+      const prev = current;
+      current = { refinable: false, res, png, url: URL.createObjectURL(png), heatUrl: URL.createObjectURL(heat) };
+      applied = res;
+      host.showPreview({ url: current.url, width: res.image.width, height: res.image.height, scale: res.image.width / o.image.width, heatmapUrl: current.heatUrl, label: restoreLabel(res.params), result: res });
+      revoke(prev);
+      render();
     },
     dispose() {
       disposed = true;
