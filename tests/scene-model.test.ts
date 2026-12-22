@@ -1,9 +1,9 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-model.test.ts
 // 11 動画の土台の試験: 時刻（timeline）・カメラと置き場所（view）・編集（edit）・字幕の折り返し（text）・履歴（store）。
 import { applyMat, invert } from '../src/rig/math.ts';
-import type { RigAnimation } from '../src/rig/types.ts';
+import type { RigAnimation, RigDeform } from '../src/rig/types.ts';
 import * as E from '../src/scene/edit.ts';
-import { castMotions, motionPose } from '../src/scene/pose-track.ts';
+import { PoseTrack, castMotions, motionPose } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
 import { createSceneStore } from '../src/scene/store.ts';
 import type { SceneEvent, SceneStore } from '../src/scene/store.ts';
@@ -603,6 +603,21 @@ const named = (p: SceneProject, name: string): SceneProject => ({ ...p, name });
   check('途中をやめて再生位置が変わったら、画面にも知らせる', c.s.view.frame === f || c.seen.includes('view'), `${f} → ${c.s.view.frame}・知らせ ${c.seen.join()}`);
 }
 
+
+// ---- なめらかな変形（10 アニメ）のキャラ ----
+{
+  const m0 = addMannequin(E.newProject()); const deform: RigDeform = { version: 1, enabled: true, wind: 1, slots: {} };
+  let p: SceneProject = { ...m0.p, cast: m0.p.cast.map((m) => ({ ...m, character: { ...m.character, deform } })) };
+  const a = E.addActor(p, 'c1', m0.id!); p = a.p;
+  p = E.putMotion(p, 'c1', a.id!, 0.5, castMotions(p.cast[0]).find((m) => m.name === '歩き')!.id).p;
+  const inp = (): ConstructorParameters<typeof PoseTrack>[0] => ({ member: p.cast[0], item: p.cuts[0].items[0] as ActorItem, lines: [], fps: 24 });
+  const sig = (t: PoseTrack, f: number): string => JSON.stringify(t.solve(f).items.map((i) => [i.slot, i.m, i.mesh ? [...i.mesh.xy] : null]));
+  const seq = new PoseTrack(inp()); const all = Array.from({ length: 80 }, (_, f) => sig(seq, f));
+  check('なめらかな変形: 網で動く', seq.solve(20).items.some((i) => i.mesh !== undefined));
+  const any = new PoseTrack(inp()); check('なめらかな変形: どのコマから描いても同じ', [79, 5, 50, 0].every((f) => sig(any, f) === all[f]));
+  p = E.putMotion(p, 'c1', a.id!, 2.6, null).p; const cont = new PoseTrack(inp(), seq); const fresh = new PoseTrack(inp());
+  check('なめらかな変形: 後ろだけ直しても、頭から計算した物と同じ', [79, 64, 55, 30].every((f) => sig(cont, f) === sig(fresh, f)) && sig(cont, 60) === all[60]);
+}
 
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures) process.exit(1);
