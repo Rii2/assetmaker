@@ -1,0 +1,141 @@
+// スロットごとの曲げ方（自動の決め方と手直し）。DOM も時刻も持たない。契約は docs/assetmaker/p11-contract.md §2・§4。
+import { allSlots, boneDef, slotDef } from '../family.ts';
+import type { SoftGeomOptions } from './soft-geom.ts';
+import type { Attachment, DeformMode, RigCharacter, RigDeform, RigTemplate, SlotDeform, SlotDef, Vec2 } from '../types.ts';
+
+export const DEFORM_DEFAULT: RigDeform = { version: 1, enabled: true, wind: 0.5, slots: {} };
+export const deformOn = (c: Pick<RigCharacter, 'deform'>): boolean => c.deform?.enabled === true;
+
+const clamp = (v: unknown, lo: number, hi: number): number | undefined =>
+  (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
+
+/** 1 つのスロットの手直しを正す（知らない項目・数でない値は捨てる）。 */
+export function cleanSlotDeform(v: unknown): SlotDeform {
+  const o = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>;
+  const out: { -readonly [K in keyof SlotDeform]: SlotDeform[K] } = {};
+  if (o.mode === 'rigid' || o.mode === 'bend' || o.mode === 'soft') out.mode = o.mode;
+  const width = clamp(o.width, 0.25, 3); if (width !== undefined) out.width = width;
+  const pin = clamp(o.pin, 0, 0.9); if (pin !== undefined) out.pin = pin;
+  const amp = clamp(o.amp, 0, 3); if (amp !== undefined) out.amp = amp;
+  const stiff = clamp(o.stiff, 0.25, 4); if (stiff !== undefined) out.stiff = stiff;
+  return out;
+}
+/** 読み込んだ物を正す。形が違う・知らない版なら undefined（= 硬いパーツのまま開く）。 */
+export function deformFromUnknown(v: unknown, slotIds: ReadonlySet<string>): RigDeform | undefined {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (o.version !== 1) return undefined;
+  const slots: Record<string, SlotDeform> = {};
+  if (typeof o.slots === 'object' && o.slots !== null && !Array.isArray(o.slots)) {
+    for (const [k, s] of Object.entries(o.slots)) {
+      if (!slotIds.has(k)) continue;
+      const d = cleanSlotDeform(s);
+      if (Object.keys(d).length) slots[k] = d;
+    }
+  }
+  return { version: 1, enabled: o.enabled === true, wind: clamp(o.wind, 0, 2) ?? DEFORM_DEFAULT.wind, slots };
+}
+
+// ---- 編集（新しいキャラクターを返す。変わらなければ同じ物）---------------------------------------
+
+export function setDeform(c: RigCharacter, patch: Partial<Pick<RigDeform, 'enabled' | 'wind'>>): RigCharacter {
+  const cur = c.deform ?? { ...DEFORM_DEFAULT, enabled: false };
+  const next: RigDeform = { ...cur, enabled: patch.enabled ?? cur.enabled, wind: clamp(patch.wind, 0, 2) ?? cur.wind };
+  if (c.deform && next.enabled === cur.enabled && next.wind === cur.wind) return c;
+  return { ...c, deform: next };
+}
+/** undefined の項目は自動へ戻す。 */
+export function setSlotDeform(c: RigCharacter, slotId: string, patch: { [K in keyof SlotDeform]?: SlotDeform[K] | undefined }): RigCharacter {
+  if (!slotDef(c, slotId)) return c;
+  const cur = c.deform ?? DEFORM_DEFAULT;
+  const merged = cleanSlotDeform({ ...cur.slots[slotId], ...patch });
+  const slots: Record<string, SlotDeform> = { ...cur.slots };
+  if (Object.keys(merged).length) slots[slotId] = merged; else delete slots[slotId];
+  if (JSON.stringify(slots) === JSON.stringify(cur.slots) && c.deform) return c;
+  return { ...c, deform: { ...cur, slots } };
+}
+
+// ---- 自動の決め方 ------------------------------------------------------------------------------
+
+/** 揺れの決まり: 形（節・列・根もとの固定・横のずれ方・細い物か・向き）と、ばね。 */
+export interface SoftSpec extends Omit<SoftGeomOptions, 'dir'> {
+  down: boolean;
+  /** 1 節の戻りの速さ（回／秒）と、減り方（1 = 行き過ぎない）。 */
+  hz: number; zeta: number;
+  /** 根もとの動きの効き（1 = 物理どおり）・重さで垂れる強さ・1 節の曲がりの上限（度）・風の受けやすさ。 */
+  inertia: number; gravity: number; max: number; wind: number;
+}
+const SPEC: Record<string, SoftSpec> = {
+  hairBack: { joints: 5, columns: 5, pin: 0.3, rho: 0.35, path: false, down: true, hz: 2.0, zeta: 0.22, inertia: 1.5, gravity: 1.2, max: 16, wind: 1 },
+  hairSide: { joints: 4, columns: 1, pin: 0.12, rho: 1, path: false, down: false, hz: 2.3, zeta: 0.2, inertia: 1.5, gravity: 1.2, max: 18, wind: 1 },
+  hairFront: { joints: 3, columns: 5, pin: 0.35, rho: 0.5, path: false, down: true, hz: 3.0, zeta: 0.24, inertia: 1.4, gravity: 0.8, max: 14, wind: 0.8 },
+  skirt: { joints: 4, columns: 5, pin: 0.1, rho: 0.25, path: false, down: true, hz: 2.4, zeta: 0.26, inertia: 1.4, gravity: 1, max: 13, wind: 0.8 },
+  cape: { joints: 5, columns: 5, pin: 0.06, rho: 0.3, path: false, down: true, hz: 1.8, zeta: 0.22, inertia: 1.5, gravity: 1, max: 16, wind: 1.4 },
+  tail: { joints: 6, columns: 1, pin: 0.04, rho: 1, path: true, down: false, hz: 1.9, zeta: 0.18, inertia: 1.6, gravity: 0.5, max: 22, wind: 0.7 },
+  ear: { joints: 3, columns: 1, pin: 0.25, rho: 1, path: true, down: false, hz: 4.2, zeta: 0.2, inertia: 1.8, gravity: 0.15, max: 14, wind: 0.35 },
+  other: { joints: 4, columns: 1, pin: 0.1, rho: 1, path: true, down: false, hz: 2.2, zeta: 0.2, inertia: 1.5, gravity: 1, max: 18, wind: 1 },
+};
+function specKey(def: SlotDef): string {
+  if (def.kinds?.includes('ear') || /^ear/i.test(def.id)) return 'ear';
+  if (/^hairSide/.test(def.bone)) return 'hairSide';
+  return !def.custom && SPEC[def.bone] ? def.bone : 'other';
+}
+
+/** 自動のときの曲げ方。 */
+export function autoMode(def: SlotDef): DeformMode {
+  if (boneDef(def.bone)?.sway || specKey(def) === 'ear') return 'soft';
+  if (def.custom ? def.bone === 'head' : def.group === 'head' && def.id !== 'head') return 'rigid';
+  if (!def.custom && def.group === 'other' && def.id !== 'bodyAcc') return 'rigid'; // 持ち物・頭の飾り
+  return 'bend';
+}
+export function modeOf(c: Pick<RigCharacter, 'deform'>, def: SlotDef): DeformMode {
+  return c.deform?.slots[def.id]?.mode ?? autoMode(def);
+}
+
+/** 揺れの決まり（手直しを掛けた物）。att = 出している絵。 */
+export function softSpec(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): SoftSpec {
+  const base = SPEC[specKey(def)];
+  const d = c.deform?.slots[def.id];
+  let pin = base.pin;
+  if (def.bone === 'hairBack') {
+    // 頭に重なる所は動かさない: あごの高さまでの 7 割
+    const root = c.joints.hairBack ?? t.joints.hairBack; const chin = c.joints.head ?? t.joints.head;
+    const len = att.y + att.image.height - root.y;
+    if (len > 1) pin = Math.min(0.7, Math.max(0.12, (0.7 * (chin.y - root.y)) / len));
+  }
+  const stiff = d?.stiff ?? 1;
+  return { ...base, pin: d?.pin ?? pin, hz: base.hz * Math.sqrt(stiff) };
+}
+export function ampOf(c: RigCharacter, slotId: string): number { return c.deform?.slots[slotId]?.amp ?? 1; }
+
+/** 鎖の根もと。揺れる骨の関節。耳や飾りは、絵の中で付く骨（頭など）に一番近い所。 */
+export function softRoot(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): Vec2 {
+  const j = c.joints[def.bone] ?? t.joints[def.bone] ?? { x: 0, y: 0 };
+  if (boneDef(def.bone)?.sway && !def.custom) return j;
+  // 頭の骨は首もとにあるので、耳は頭の絵の真ん中へ向かって測る
+  let to = j;
+  if (def.bone === 'head') {
+    const h = c.slots.head; const a = h?.variants[Math.max(0, h.active)];
+    if (a) to = { x: a.x + a.image.width / 2, y: a.y + a.image.height / 2 };
+  }
+  const { width: w, height: h, data } = att.image;
+  const step = Math.max(1, Math.floor(Math.max(w, h) / 160));
+  let best = Infinity; let bx = 0; let by = 0; let c0 = 0;
+  const near: [number, number, number][] = [];
+  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
+    if (data[(y * w + x) * 4 + 3] < 48) continue;
+    const d = Math.hypot(att.x + x + 0.5 - to.x, att.y + y + 0.5 - to.y);
+    near.push([d, att.x + x + 0.5, att.y + y + 0.5]);
+    if (d < best) best = d;
+  }
+  const r = best + Math.max(w, h) * 0.12;
+  for (const [d, x, y] of near) if (d <= r) { bx += x; by += y; c0++; }
+  return c0 ? { x: bx / c0, y: by / c0 } : j;
+}
+
+/** 同じ揺れる骨に付く飾り（リボンなど）が、付いて行く相手のスロット。無ければ null。 */
+export function followSlot(c: RigCharacter, def: SlotDef): SlotDef | null {
+  if (!def.custom || !boneDef(def.bone)?.sway || c.deform?.slots[def.id]?.mode) return null;
+  const main = allSlots(c).find((s) => !s.custom && s.bone === def.bone);
+  return main && (c.slots[main.id]?.variants.length ?? 0) > 0 && c.slots[main.id].active >= 0 && modeOf(c, main) === 'soft' ? main : null;
+}

@@ -4,6 +4,8 @@ import { boneDef, boneOrder, variantTag } from './family.ts';
 import { frameCount, frameTime, sampleAnimation } from './anim.ts';
 import { applyGround, solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
+import { deformOn } from './deform/plan.ts';
+import { bakeTimeline } from './deform/timeline.ts';
 import { REST_BONE } from './types.ts';
 import type { AutoMotion, BonePose, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotPose } from './types.ts';
 
@@ -58,7 +60,7 @@ export function createAuto(seed = 1): AutoState {
 }
 
 /** 繰り返す長さを決める（まばたきをこの中に収める）。 */
-function setPeriod(s: AutoState, period: number): void {
+export function setPeriod(s: AutoState, period: number): void {
   s.period = period;
   s.blinks = [];
   let cur = 0.4 + nextRand(s) * 1.6;
@@ -84,7 +86,7 @@ function blinkAmount(s: AutoState): number {
   return 1 - Math.abs(2 * u - 1);
 }
 
-function clonePose(p: FramePose): FramePose {
+export function clonePose(p: FramePose): FramePose {
   const bones: Record<string, BonePose> = {};
   for (const [k, v] of Object.entries(p.bones)) bones[k] = { ...v };
   const slots: Record<string, SlotPose> = {};
@@ -100,13 +102,10 @@ function hasClosed(c: RigCharacter, slot: string): boolean {
   return !!content && content.variants.some((v) => variantTag(v.name) === 'closed');
 }
 
-function angleOfMat(m: Mat): number { return (Math.atan2(m[1], m[0]) * 180) / Math.PI; }
+export function angleOfMat(m: Mat): number { return (Math.atan2(m[1], m[0]) * 180) / Math.PI; }
 
-/** base に自動の動きを重ねた新しい姿勢（base は書き換えない）。dt 秒ぶん進める。 */
-export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: FramePose, dt: number, m: AutoMotion): FramePose {
-  const out = clonePose(base);
-  const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
-  s.time += step;
+/** 呼吸とまばたきを out に重ねる（out を書き換える）。時刻は s.time。 */
+export function breathAndBlink(s: AutoState, c: RigCharacter, out: FramePose, m: AutoMotion): void {
   const T = s.period;
   const clock = T !== null ? s.time % T : s.time;
 
@@ -135,6 +134,14 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
       }
     }
   }
+}
+
+/** base に自動の動きを重ねた新しい姿勢（base は書き換えない）。dt 秒ぶん進める。 */
+export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: FramePose, dt: number, m: AutoMotion): FramePose {
+  const out = clonePose(base);
+  const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
+  s.time += step;
+  breathAndBlink(s, c, out, m);
 
   // 揺れ: 親の画面上の動きにばねで付いていく。1/120 秒刻み
   if (m.sway > 0 && step > 0) {
@@ -180,6 +187,8 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
  */
 export function bakeFrames(c: RigCharacter, t: RigTemplate, a: RigAnimation | null, fps: number, m: AutoMotion,
   opt?: { seed?: number; seconds?: number }): FramePose[] {
+  // なめらかな変形のあるキャラクターは、再生と同じ「時刻 → 姿勢」から取る（docs/assetmaker/p11-contract.md §5）
+  if (deformOn(c)) return bakeTimeline(c, t, a, fps, m, opt);
   const f = fps > 0 && Number.isFinite(fps) ? fps : 12;
   const seconds = opt?.seconds && opt.seconds > 0 ? opt.seconds : 2;
   // a = null は「基準の姿勢 + 自動の動き」を繰り返す物として扱う

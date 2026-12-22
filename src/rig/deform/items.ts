@@ -1,0 +1,140 @@
+// solve の結果（硬い行列）に、なめらかな変形の網を付ける。絵ごとの網と重みは 1 度作って覚える。契約は docs/assetmaker/p11-contract.md §2。
+import { allSlots, slotDef } from '../family.ts';
+import { mul, rotate, translate } from '../math.ts';
+import { bendChain, bendLimb, isStill } from './bend.ts';
+import type { BendWeights } from './bend.ts';
+import { limbCell, limbOrder, limbPlan, limbWeights } from './limb.ts';
+import type { LimbPlan } from './limb.ts';
+import { buildMesh, cellFor } from './mesh.ts';
+import { deformOn, followSlot, modeOf, softRoot, softSpec } from './plan.ts';
+import type { SoftSpec } from './plan.ts';
+import { softGeom, softWeights } from './soft-geom.ts';
+import type { SoftGeom } from './soft-geom.ts';
+import type { RGBAImage } from '../../core/types.ts';
+import type { LocalMotion } from '../skeleton.ts';
+import type { Attachment, DrawItem, FramePose, Mat, RestMesh, RigCharacter, RigTemplate, SlotDef } from '../types.ts';
+
+export { deformOn } from './plan.ts';
+
+/** 絵 1 枚の変形の形。 */
+export type SlotRig =
+  | { kind: 'bend'; mesh: RestMesh; weights: BendWeights; plan: LimbPlan }
+  /** source = 角度を読むスロット（付いて行く飾りは相手のスロット）。 */
+  | { kind: 'soft'; mesh: RestMesh; weights: BendWeights; col: Float32Array; geom: SoftGeom; source: string; bone: string };
+
+const uids = new WeakMap<RGBAImage, number>();
+let uidNext = 1;
+const uid = (img: RGBAImage): number => { let n = uids.get(img); if (!n) { n = uidNext++; uids.set(img, n); } return n; };
+
+/** 絵 → 作った形（作った条件の印つき・新しい順に少しだけ）。 */
+const rigCache = new WeakMap<RGBAImage, { sig: string; rig: SlotRig | null }[]>();
+const geomCache = new WeakMap<RGBAImage, { sig: string; geom: SoftGeom | null }[]>();
+const KEEP = 6;
+function remember<T extends { sig: string }>(map: WeakMap<RGBAImage, T[]>, img: RGBAImage, e: T): T {
+  const list = map.get(img) ?? [];
+  map.set(img, [e, ...list.filter((x) => x.sig !== e.sig)].slice(0, KEEP));
+  return e;
+}
+
+const shown = (c: RigCharacter, slotId: string): Attachment | null => {
+  const s = c.slots[slotId];
+  return s ? s.variants[Math.max(0, s.active)] ?? null : null;
+};
+
+/** スロットの鎖の形（出している絵で決める。目ぱちのような印の差し替えでは変えない）。 */
+export function slotGeom(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): { geom: SoftGeom | null; spec: SoftSpec } {
+  const spec = softSpec(c, t, def, att);
+  const root = softRoot(c, t, def, att);
+  const sig = JSON.stringify([att.x, att.y, root.x, root.y, spec.joints, spec.columns, spec.pin, spec.rho, spec.path, spec.down]);
+  const hit = geomCache.get(att.image)?.find((e) => e.sig === sig);
+  if (hit) return { geom: hit.geom, spec };
+  const geom = softGeom(att, root, { ...spec, dir: spec.down ? { x: 0, y: 1 } : null });
+  remember(geomCache, att.image, { sig, geom });
+  return { geom, spec };
+}
+
+function build(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): SlotRig | null {
+  const mode = modeOf(c, def);
+  if (mode === 'rigid') return null;
+  if (mode === 'soft') {
+    const lead = followSlot(c, def);
+    const src = lead ?? def;
+    const srcAtt = lead ? shown(c, lead.id) : att;
+    if (!srcAtt) return null;
+    const { geom, spec } = slotGeom(c, t, src, srcAtt);
+    // 出している絵と節・列の数がそろわない替えの絵は、角度の並びが合わないので、出している絵の形を使う
+    const cur = shown(c, src.id);
+    const main = cur && cur !== srcAtt ? slotGeom(c, t, src, cur).geom : geom;
+    const g = geom && main && geom.n === main.n && geom.cols === main.cols ? geom : main;
+    if (!g) return null;
+    const cell = cellFor(att.image, Math.min(g.seg / 2.5, spec.columns > 1 ? att.image.width / (g.cols * 2.5) : Infinity));
+    const mesh = buildMesh(att.image, att.x, att.y, cell, (x, y) => g.field(x, y));
+    if (!mesh) return null;
+    const { weights, col } = softWeights(g, mesh.rest);
+    return { kind: 'soft', mesh, weights, col, geom: g, source: src.id, bone: src.bone };
+  }
+  const plan = limbPlan(c, t, def, allSlots(c), c.deform?.slots[def.id]?.width ?? 1, att);
+  if (!plan) return null;
+  const mesh = buildMesh(att.image, att.x, att.y, cellFor(att.image, limbCell(plan)), limbOrder(plan));
+  return mesh ? { kind: 'bend', mesh, weights: limbWeights(plan, mesh.rest), plan } : null;
+}
+
+/** この絵の形に効く物を全部並べた印。 */
+function signature(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): string {
+  const ids: (number | string)[] = [];
+  for (const s of allSlots(c)) {
+    const a = shown(c, s.id);
+    if (a && (s.group === 'arm' || s.group === 'leg' || s.group === 'body' || s.bone === def.bone || s.id === 'head')) ids.push(s.id, uid(a.image), a.x, a.y, c.slots[s.id].active < 0 ? 0 : 1);
+  }
+  return JSON.stringify([def.id, def.bone, att.x, att.y, c.joints, t.id, c.deform?.slots, ids]);
+}
+
+const charCache = new WeakMap<RigCharacter, { t: RigTemplate; map: Map<string, SlotRig | null> }>();
+/** 絵の変形の形（無ければ null = 硬いまま）。同じキャラクターでは 1 度だけ作る。 */
+export function slotRig(c: RigCharacter, t: RigTemplate, slotId: string, att: Attachment): SlotRig | null {
+  let e = charCache.get(c);
+  if (!e || e.t !== t) { e = { t, map: new Map() }; charCache.set(c, e); }
+  const key = `${slotId}\n${att.id}`;
+  const hit = e.map.get(key);
+  if (hit !== undefined) return hit;
+  const def = slotDef(c, slotId);
+  let rig: SlotRig | null = null;
+  if (def) {
+    const sig = signature(c, t, def, att);
+    const old = rigCache.get(att.image)?.find((x) => x.sig === sig);
+    rig = old ? old.rig : remember(rigCache, att.image, { sig, rig: build(c, t, def, att) }).rig;
+  }
+  e.map.set(key, rig);
+  return rig;
+}
+
+/** 揺れの鎖を、硬い 1 枚の回転で近似した行列（網を扱えない描き手のため）。 */
+function chainAsRigid(rig: Extract<SlotRig, { kind: 'soft' }>, angles: Float32Array, root: Mat): Mat {
+  const { n, cols, joints } = rig.geom;
+  let sum = 0;
+  for (let k = 0; k < cols; k++) for (let j = 0; j < n; j++) sum += angles[k * n + j] * (1 - j / n);
+  const J = joints[0];
+  return mul(root, mul(translate(J.x, J.y), mul(rotate(sum / cols), translate(-J.x, -J.y))));
+}
+
+/** items に網を付ける（書き換える）。曲がっていない絵は硬いまま残す（画素が従来と同じになる）。 */
+export function deformItems(c: RigCharacter, t: RigTemplate, pose: FramePose, locals: Record<string, LocalMotion>, bones: Record<string, Mat>, items: DrawItem[]): void {
+  if (!deformOn(c)) return;
+  for (const it of items) {
+    const rig = slotRig(c, t, it.slot, it.attachment);
+    if (!rig) continue;
+    if (rig.kind === 'bend') {
+      const motions = rig.plan.joints.map((j) => locals[j.bone]);
+      if (motions.every(isStill)) continue;
+      const root = bones[rig.plan.root];
+      if (!root) continue;
+      it.mesh = { grid: rig.mesh, xy: bendLimb(rig.mesh.rest, rig.weights, motions, root) };
+    } else {
+      const angles = pose.soft?.[rig.source];
+      const root = bones[rig.bone];
+      if (!root || !angles || angles.length !== rig.geom.n * rig.geom.cols || angles.every((v) => Math.abs(v) < 1e-6)) continue;
+      it.mesh = { grid: rig.mesh, xy: bendChain(rig.mesh.rest, rig.weights, rig.col, rig.geom.cols, angles, root) };
+      it.m = chainAsRigid(rig, angles, root);
+    }
+  }
+}
