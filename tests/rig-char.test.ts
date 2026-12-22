@@ -463,7 +463,7 @@ function richChar(): RigCharacter {
   for (const [nm, w] of [['0', 0], ['小数', 100.5], ['巨大', 100000], ['負', -5]] as const) {
     check(`敵対的: width ${nm} → bad_file`, await mut((d) => { d.width = w; }) === 'bad_file' && await mut((d) => { d.height = w; }) === 'bad_file');
   }
-  check('敵対的: 絵の位置がキャンバスの 2 倍より外 → bad_file', await mut((d) => { d.slots.head.variants[0].x = 1e6; }) === 'bad_file' && await mut((d) => { d.slots.head.variants[0].y = -1e6; }) === 'bad_file');
+  check('敵対的: 絵の位置がキャンバスから大きく外れている（±50 万画素を超える）→ bad_file', await mut((d) => { d.slots.head.variants[0].x = 1e6; }) === 'bad_file' && await mut((d) => { d.slots.head.variants[0].y = -1e6; }) === 'bad_file');
   check('敵対的: 位置が NaN 相当・文字 → bad_file', await mut((d) => { d.slots.head.variants[0].x = null; }) === 'bad_file');
   check('敵対的: NaN の関節（JSON の null）→ bad_file・巨大な関節はキャンバスに収める', await mut((d) => { d.joints.hip.y = null; }) === 'bad_file' && (await ok((d) => { d.joints.hip.y = 1e12; d.joints.hip.x = -5; })).character.joints.hip.y === H);
   check('敵対的: 数でない z・poseMatch → bad_file、巨大な poseMatch は丸める', await mut((d) => { d.z = { body: 'x' }; }) === 'bad_file' && await mut((d) => { d.poseMatch = null; }) === 'bad_file' && (await ok((d) => { d.poseMatch = 99; })).character.poseMatch === 1);
