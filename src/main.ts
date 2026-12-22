@@ -938,6 +938,18 @@ shell.onChange(() => syncScene());
 syncScene();
 // ==== [P11] 動画 ここまで ====
 
+// ==== [P12] 立体感とノーマルマップ ====
+// 07 書き出しのボタン。今の絵（復元・切り抜きの後）を src/light/editor.ts の窓で開く。
+const normalBtn = $<HTMLButtonElement>('btn-normal');
+const syncNormal = (): void => { normalBtn.disabled = getWorkingImage() === null; };
+normalBtn.addEventListener('click', () => {
+  const w = getWorkingImage();
+  if (!w) return;
+  void Promise.all([import('./light/editor.ts'), import('./light/types.ts')]).then(([m, t]) => m.openReliefEditor({ name: w.name.replace(/\.[^.]+$/, ''), subject: { kind: 'image', image: w.image }, relief: t.RELIEF_DEFAULT, toast: (msg, kind, ms) => toast(msg, kind, ms), save: (blob, name) => save(blob, name) }), () => toast('立体感の画面を読み込めませんでした', 'error'));
+});
+shell.onChange(syncNormal); onWorkingImageChange(syncNormal); syncNormal();
+// ==== [P12] 立体感とノーマルマップ ここまで ====
+
 let toastTimer = 0;
 let toastMs = 3200;
 function armToast(ms: number) {

@@ -3,15 +3,24 @@
 import { mul, applyMat, invert, translate } from '../rig/math.ts';
 import { BitmapCache, drawItems } from '../rig/stage-draw.ts';
 import { itemsBounds } from '../rig/raster.ts';
+import { drawLit, releaseLit } from '../light/gl-lit.ts';
+import type { ScreenPiece } from '../light/gl-lit.ts';
+import { FLAT_NORMAL, HEIGHT_MAX_SIDE, fitSide, imageNormal } from '../light/height.ts';
+import { partNormal } from '../light/parts.ts';
+import type { LitSpace } from '../light/shade.ts';
+import { RELIEF_DEFAULT, RELIEF_FLAT, reliefKey } from '../light/types.ts';
+import type { FrameLighting, NormalMap } from '../light/types.ts';
+import type { DrawItem } from '../rig/types.ts';
 import type { Mat, Vec2 } from '../rig/types.ts';
 import { autoSpot, layoutBubble, paintBubble } from './bubble.ts';
 import type { Area, BubbleLayout, Head, Spot } from './bubble.ts';
 import { effectLevel, paintEffect } from './effects.ts';
+import { frameLighting, flickerAt, lightPoint, sampleLightKey } from './lights.ts';
 import { PoseTrack } from './pose-track.ts';
 import { FONT_STACK, FONT_WEIGHT, letters, typedCount, wrapText } from './text.ts';
 import { layoutOf, planFrame } from './timeline.ts';
 import type { CutFrame } from './timeline.ts';
-import type { ActorItem, CastMember, Cut, Effect, ImageAsset, ImageItem, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
+import type { ActorItem, CastMember, Cut, Effect, ImageAsset, ImageItem, Line, SceneItem, SceneLight, SceneProject, SubtitleStyle } from './types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, isActor, samplePlace, viewMat } from './view.ts';
 import type { CutView } from './view.ts';
 
@@ -60,7 +69,7 @@ export class ScenePainter {
   release(p: SceneProject, frame: number): void {
     for (const s of layoutOf(p).spans) if (s.start + s.frames + p.fps * 6 < frame) for (const it of s.cut.items) this.tracks.delete(`${s.cut.id}/${it.id}`);
   }
-  dispose(): void { for (const c of this.bitmaps.values()) c.clear(); this.bitmaps.clear(); this.tracks.clear(); this.scratches.length = 0; this.wraps.clear(); this.bubbles.clear(); this.tones.clear(); }
+  dispose(): void { for (const c of this.bitmaps.values()) c.clear(); this.bitmaps.clear(); this.tracks.clear(); this.scratches.length = 0; this.wraps.clear(); this.bubbles.clear(); this.tones.clear(); releaseLit(); }
 
   /** 切り替え・終わりの暗転も含めた、全体の frame 番目のコマ。 */
   paintFrame(ctx: Ctx2D, w: number, h: number, p: SceneProject, frame: number, opt: PaintOptions = {}): void {
@@ -132,9 +141,17 @@ export class ScenePainter {
     const cut = p.cuts[at.index];
     const t = at.local / p.fps;
     const v = cutView(cut, t, p);
-    this.paintBackground(ctx, w, h, p, cut, v, dev, opt);
+    const light = frameLighting(cut, t, v, p);
+    const lit: Lit | null = light && { light, space: { ox: dev[4], oy: dev[5], kx: 1 / (dev[0] * p.height), ky: 1 / (dev[3] * p.height) } };
+    if (lit) this.paintLitBackground(ctx, w, h, p, cut, v, dev, opt, lit); else this.paintBackground(ctx, w, h, p, cut, v, dev, opt);
     this.paintEffects(ctx, p, cut, t, dev, 'back');
-    for (const it of drawOrder(cut.items)) if (!it.hidden) this.paintItem(ctx, w, h, p, cut, it, at.local, v, dev);
+    const glows = lit ? (cut.lighting?.lights ?? []).filter((l) => l.glow > 0 && !l.off && l.kind !== 'sun').sort((a, b) => b.depth - a.depth) : [];
+    for (const it of drawOrder(cut.items)) {
+      // 光の玉は、その奥行きの所に重ねる（人の後ろの光は、人に隠れる）
+      while (glows.length && glows[0].depth >= it.depth) paintGlow(ctx, p, glows.shift()!, t, v, dev);
+      if (!it.hidden) this.paintItem(ctx, w, h, p, cut, it, at.local, v, dev, it.unlit ? null : lit);
+    }
+    for (const l of glows) paintGlow(ctx, p, l, t, v, dev);
     this.paintEffects(ctx, p, cut, t, dev, 'front');
     if (opt.subtitles !== false) this.paintLines(ctx, p, cut, t, dev);
     this.paintBubbles(ctx, p, cut, at.local, dev);
@@ -195,6 +212,58 @@ export class ScenePainter {
     void w;
   }
 
+  /** 照明のあるカットの背景: いつもの背景を 1 枚に描いてから、板として光を当てる。凹凸のある絵なら、その上に絵だけをもう一度、凹凸つきで重ねる。 */
+  private paintLitBackground(ctx: Ctx2D, w: number, h: number, p: SceneProject, cut: Cut, v: CutView, dev: Mat, opt: PaintOptions, lit: Lit): void {
+    const bg = cut.bg;
+    if (bg.kind === 'none') { this.paintBackground(ctx, w, h, p, cut, v, dev, opt); return; }
+    const s = this.scratch(2, w, h);
+    this.paintBackground(s.ctx, w, h, p, cut, v, dev, opt);
+    const o = { ...lit, depth: bg.depth, backdrop: true }; const whole = { image: { data: NO_DATA, width: w, height: h }, normal: FLAT_NORMAL, x: 0, y: 0, m: IDENTITY, alpha: 1, source: { canvas: s.ctx.canvas, live: true } };
+    drawLit(ctx, [whole], IDENTITY, o);
+    const a = bg.kind === 'image' && !(bg.blur > 0) ? p.images.find((x) => x.id === bg.imageId) : undefined; const ph = a && this.photo(p, a);
+    if (a && ph && ph.normal !== FLAT_NORMAL) drawLit(ctx, [this.photoPiece(a, ph)], mul(dev, backgroundMat(bg, a.width, a.height, v, p)), o);
+  }
+
+  /** 絵の写しとノーマルマップ（同じ絵と設定なら覚えた物）。まだ読めていなければ null。 */
+  private photo(p: SceneProject, a: ImageAsset): Photo | null {
+    const src = this.env.image(a);
+    if (!src) return null;
+    const map = a.normalId ? p.images.find((x) => x.id === a.normalId) : undefined; const mapSrc = map && this.env.image(map);
+    const key = map && mapSrc ? `map|${map.id}` : a.relief ? reliefKey(a.relief) : 'auto';
+    const old = photos.get(src);
+    if (old?.key === key) return old;
+    const canvas = old?.canvas ?? this.copyOf(src, a.width, a.height);
+    if (!canvas) return null;
+    let normal: NormalMap = FLAT_NORMAL;
+    if (map && mapSrc) normal = this.pixelsOf(mapSrc, map.width, map.height, 2048) ?? FLAT_NORMAL;
+    else {
+      const small = a.relief && !(a.relief.strength > 0) ? null : this.pixelsOf(src, a.width, a.height, HEIGHT_MAX_SIDE);
+      if (small) normal = imageNormal(small, a.relief ?? (seeThrough(small.data) ? RELIEF_DEFAULT : RELIEF_FLAT));
+    }
+    const ph: Photo = { key, canvas, normal };
+    photos.set(src, ph);
+    return ph;
+  }
+  private copyOf(src: CanvasImageSource, w: number, h: number): HTMLCanvasElement | OffscreenCanvas | null {
+    const c = this.env.createCanvas(w, h).ctx;
+    c.drawImage(src, 0, 0, w, h);
+    return c.canvas ?? null;
+  }
+  private pixelsOf(src: CanvasImageSource, w: number, h: number, max: number): NormalMap | null {
+    const q = fitSide(w, h, max); const c = this.env.createCanvas(q.w, q.h).ctx;
+    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; c.drawImage(src, 0, 0, q.w, q.h);
+    const d = typeof c.getImageData === 'function' ? c.getImageData(0, 0, q.w, q.h) : null;
+    return d ? { data: d.data, width: q.w, height: q.h } : null;
+  }
+  private photoPiece(a: ImageAsset, ph: Photo, tile?: ScreenPiece['tile']): ScreenPiece {
+    return { image: { data: NO_DATA, width: a.width, height: a.height }, normal: ph.normal, x: 0, y: 0, m: IDENTITY, alpha: 1, source: { canvas: ph.canvas, live: false }, ...(tile ? { tile } : {}) };
+  }
+  /** キャラを、パーツごとのノーマルマップつきで描く。 */
+  private litActor(ctx: Ctx2D, items: readonly DrawItem[], member: CastMember, m: Mat, depth: number, lit: Lit, alpha: number): void {
+    const r = member.relief ?? RELIEF_DEFAULT;
+    drawLit(ctx, items.map((d): ScreenPiece => ({ image: d.attachment.image, normal: partNormal(member.character, d.slot, d.attachment, r), x: d.attachment.x, y: d.attachment.y, m: d.m, alpha: d.alpha, ...(d.mesh ? { mesh: d.mesh } : {}) })), m, { ...lit, depth }, alpha);
+  }
+
   trackOf(p: SceneProject, cut: Cut, it: ActorItem, member: CastMember): PoseTrack {
     const key = `${cut.id}/${it.id}`;
     const inp = { member, item: it, lines: cut.lines.filter((l) => l.actorId === it.id && l.start < cut.duration), fps: p.fps };
@@ -203,7 +272,7 @@ export class ScenePainter {
     return tr;
   }
 
-  private paintItem(ctx: Ctx2D, w: number, h: number, p: SceneProject, cut: Cut, it: SceneItem, local: number, v: CutView, dev: Mat): void {
+  private paintItem(ctx: Ctx2D, w: number, h: number, p: SceneProject, cut: Cut, it: SceneItem, local: number, v: CutView, dev: Mat, lit: Lit | null): void {
     const pl = samplePlace(it.keys, local / p.fps);
     if (pl.alpha <= 0) return;
     const view = mul(dev, viewMat(v, it.depth, p));
@@ -212,6 +281,8 @@ export class ScenePainter {
       const src = a ? this.env.image(a) : null;
       if (!a || !src) return;
       const m = mul(view, imageMat(a.width, a.height, pl, p));
+      const ph = lit && this.photo(p, a);
+      if (lit && ph) { drawLit(ctx, [this.photoPiece(a, ph, it.scroll && tileOf(a.width, a.height, m, w, h, it.scroll, local / p.fps))], m, { ...lit, depth: it.depth }, pl.alpha); return; }
       px(ctx, m);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
@@ -245,6 +316,7 @@ export class ScenePainter {
       ctx.fillStyle = g;
       ctx.fillRect(-r, -r, r * 2, r * 2);
     }
+    if (lit) { this.litActor(ctx, solved.items, member, m, it.depth, lit, pl.alpha); return; }
     if (pl.alpha >= 1) { drawItems(ctx, solved.items, m, cache); return; }
     // 半透明: 1 体を 1 枚にしてから重ねる（パーツの重なりが透けて見えない）
     const s = this.scratch(1, w, h);
@@ -436,6 +508,32 @@ function clipped(ctx: Ctx2D, path: (c: Ctx2D) => void, draw: () => void): void {
   ctx.clip();
   draw();
   ctx.restore();
+}
+
+interface Lit { light: FrameLighting; space: LitSpace }
+/** 復号した絵 → 照明で使う写しとノーマルマップ（画面と一覧の小さな絵で分け合う）。 */
+const photos = new WeakMap<CanvasImageSource, Photo>();
+interface Photo { key: string; canvas: HTMLCanvasElement | OffscreenCanvas; normal: NormalMap }
+const IDENTITY: Mat = [1, 0, 0, 1, 0, 0];
+const NO_DATA = new Uint8ClampedArray(0);
+/** 透ける所のある絵か（1% 以上）。 */
+function seeThrough(d: Uint8ClampedArray): boolean { let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 128) n++; return n > d.length / 400; }
+/** 光の玉（にじみ）。 */
+function paintGlow(ctx: Ctx2D, p: SceneProject, l: SceneLight, t: number, v: CutView, dev: Mat): void {
+  const k = Math.min(1, sampleLightKey(l.keys, t).level * flickerAt(l, t) * l.glow);
+  if (k <= 0) return;
+  const c = applyMat(dev, lightPoint(l, t, v, p)); const vm = viewMat(v, l.depth, p); const r = Math.max(1, l.radius * 0.55 * p.height * Math.sqrt(Math.abs(vm[0] * vm[3] - vm[1] * vm[2])) * dev[3]);
+  const [cr, cg, cb] = [1, 3, 5].map((i) => parseInt(l.color.slice(i, i + 2), 16));
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, r);
+  for (const [at, a] of [[0, 1], [0.06, 0.8], [0.2, 0.36], [0.5, 0.1], [1, 0]] as const) g.addColorStop(at, `rgba(${cr},${cg},${cb},${a * k})`);
+  ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = g; ctx.fillRect(c.x - r, c.y - r, r * 2, r * 2); ctx.restore();
+}
+/** 流れる絵を 1 枚で描くための範囲（絵の幅・高さを 1 とした数）。 */
+function tileOf(iw: number, ih: number, m: Mat, w: number, h: number, scroll: NonNullable<ImageItem['scroll']>, t: number): NonNullable<ScreenPiece['tile']> | undefined {
+  if (Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-9) return undefined;
+  const sec = t + (scroll.from ?? 0); const inv = invert(m); const c = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyMat(inv, { x, y })); const xs = c.map((q) => q.x / iw); const ys = c.map((q) => q.y / ih);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), wrapX: scroll.x !== 0, wrapY: scroll.y !== 0, dx: scroll.x * sec - Math.floor(scroll.x * sec), dy: scroll.y * sec - Math.floor(scroll.y * sec) };
 }
 
 /** 流れる絵: 枠を埋めるだけ並べて描く。t = カットの中の秒。m = 絵の画素 → 描く画素。 */

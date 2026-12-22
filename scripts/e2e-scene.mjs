@@ -221,7 +221,7 @@ try {
     await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 10000, '11 が開く');
     await sleep(400);
     const b = await ev(`(() => { const v = (e) => e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0; return { stage: v(document.getElementById('scene-stage')), rig: v(document.getElementById('rig-stage')), empty: v(document.querySelector('.sg-empty')), panel: v(document.querySelector('#scene-panel .rig-steps')), steps: document.querySelectorAll('#scene-panel .rig-sec').length, title: document.getElementById('ws-title').textContent, over: document.documentElement.scrollWidth <= innerWidth }; })()`);
-    check('中央と右の欄が出る・5 段・見出し「動画」・横にはみ出さない', b.stage && !b.rig && b.empty && b.panel && b.steps === 5 && b.title === '動画' && b.over, JSON.stringify(b));
+    check('中央と右の欄が出る・6 段・見出し「動画」・横にはみ出さない', b.stage && !b.rig && b.empty && b.panel && b.steps === 6 && b.title === '動画' && b.over, JSON.stringify(b));
     await shot('1-empty');
   });
 
@@ -419,11 +419,11 @@ try {
     check('Ctrl+Z の 1 回で元どおり', (await sx(`p.cuts.length`)) === before && (await sx(`p.cast.map((m) => m.name).join()`)) === cast);
   });
 
-  await step('10', 'カットを大量に・右の欄 5 段・4 つの幅・明暗で崩れない', async () => {
+  await step('10', 'カットを大量に・右の欄 6 段・4 つの幅・明暗で崩れない', async () => {
     for (const [w, dark] of [[1440, false], [1280, true], [1000, false], [760, false], [375, true]]) {
       await setSize(w, w <= 760 ? 900 : 800, dark);
       await sleep(400);
-      for (const n of [1, 2, 3, 4, 5]) {
+      for (const n of [1, 2, 3, 6, 4, 5]) {
         if (n === 2) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'effect', id: p.cuts[1].effects.find((x) => x.kind === 'rain').id } }), 1)`);
         if (n === 3) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'motion', itemId: p.cuts[1].items[0].id, id: p.cuts[1].items[0].motions[0].id } }), 1)`);
         if (n === 4) await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'line', id: p.cuts[1].lines[0].id } }), 1)`);
