@@ -19,6 +19,8 @@ export interface PanelHost {
   upscaleBtn: HTMLElement;
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
   save(blob: Blob, filename: string): void;
+  /** 編集した PSD を 10 アニメへ渡す（無ければボタンを出さない）。 */
+  sendToRig?(file: File): void;
   /** 中央の表示（加工前・加工後）。null で合成画像だけに戻す。 */
   showPreview(p: { before: RGBAImage; after: RGBAImage } | null): void;
   /** Ctrl+Z と同じ。 */
@@ -103,6 +105,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
   let solo = false;
   let busy = false;
   let saving = false;
+  let sending = false; // 10 アニメへ渡す PSD を作っている
   let exporting: 'svg' | 'png' | null = null;
   let prog = { done: 0, total: 0, name: '' };
   let result: Result | null = null;
@@ -163,6 +166,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
           <summary><span>保存と書き出し</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg></summary>
           <div class="section-body lp-save-body">
             <button type="button" class="btn btn-secondary btn-block" data-act="save-psd" data-r="save-psd">編集した PSD を保存</button>
+            ${host.sendToRig ? '<button type="button" class="btn btn-secondary btn-block" data-act="to-rig" data-r="to-rig" data-tip="レイヤーをパーツにして動かします">動きへ送る（10 アニメ）</button>' : ''}
             <div class="lp-export">
               <button type="button" class="btn btn-secondary btn-sm" data-act="exp-svg" data-r="exp-svg">SVG に書き出す</button>
               <button type="button" class="btn btn-secondary btn-sm" data-act="exp-png" data-r="exp-png">PNG に書き出す</button>
@@ -197,6 +201,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     settings: $('settings'), prev: $('prev'), pvSwitch: $('pv-switch'), pvOn: $<HTMLInputElement>('pv-on'), tryBtn: $<HTMLButtonElement>('try'),
     spin: $('spin'), solo: $<HTMLButtonElement>('solo'), target: $('target'), tName: $('t-name'), tSuffix: $('t-suffix'),
     note: $('note'), fid: $('fid'), noteText: $('note-text'), savebox: $<HTMLDetailsElement>('savebox'), savePsd: $<HTMLButtonElement>('save-psd'),
+    toRig: root.querySelector<HTMLButtonElement>('[data-r="to-rig"]'),
     expSvg: $<HTMLButtonElement>('exp-svg'), expPng: $<HTMLButtonElement>('exp-png'), slotSave: $('slot-save'),
     dock: $('dock'), progWrap: $('progwrap'), bar: $('bar'), prog: $('prog'), card: $('card'), cardTitle: $('card-title'),
     cardMeta: $('card-meta'), entries: $('entries'), go: $<HTMLButtonElement>('go'),
@@ -382,10 +387,15 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     renderPreview();
     // 保存と書き出し
     const none = s.layers === 0;
-    el.savePsd.disabled = saving || exporting !== null;
+    const making = saving || sending || exporting !== null;
+    el.savePsd.disabled = making;
     el.savePsd.textContent = saving ? '保存中…' : '編集した PSD を保存';
+    if (el.toRig) {
+      el.toRig.disabled = making;
+      el.toRig.textContent = sending ? '送っています…' : '動きへ送る（10 アニメ）';
+    }
     for (const [b, f, label] of [[el.expSvg, 'svg', 'SVG に書き出す'], [el.expPng, 'png', 'PNG に書き出す']] as const) {
-      b.disabled = none || saving || exporting !== null;
+      b.disabled = none || making;
       b.textContent = exporting === f ? '書き出し中…' : label;
       setTip(b, none ? 'レイヤーを選ぶと使えます' : null);
     }
@@ -546,7 +556,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
 
   // ---- 保存・書き出し -------------------------------------------------------------------------
   async function savePsd() {
-    if (saving || exporting) return;
+    if (saving || sending || exporting) return;
     const epoch = docEpoch;
     saving = true;
     render();
@@ -554,9 +564,22 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     catch (e) { if (epoch === docEpoch) host.toast(`PSD の保存に失敗しました: ${e instanceof Error ? e.message : e}`, 'error', 6000); }
     finally { saving = false; render(); }
   }
+  /** 保存したファイルを 10 で開くのと同じ物を、ファイルを経ずに渡す。名前は「-edited」を付けない（キャラクターの名前になる）。 */
+  async function sendToRig() {
+    if (!host.sendToRig || saving || sending || exporting) return;
+    const epoch = docEpoch;
+    sending = true;
+    render();
+    try {
+      const bytes = await layers.psdBytes();
+      if (epoch === docEpoch) host.sendToRig(new File([bytes], `${layers.baseName || 'image'}.psd`, { type: 'image/vnd.adobe.photoshop' }));
+    } catch (e) {
+      if (epoch === docEpoch) host.toast(`10 アニメへ送れませんでした: ${e instanceof Error ? e.message : e}`, 'error', 6000);
+    } finally { sending = false; render(); }
+  }
   async function exportAs(fmt: 'svg' | 'png') {
     const s = info();
-    if (saving || exporting || s.layers === 0) return;
+    if (saving || sending || exporting || s.layers === 0) return;
     const epoch = docEpoch;
     exporting = fmt;
     render();
@@ -623,6 +646,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       case 'try': if (pv.running) { pv.ctl?.abort(); pv.token++; pv.running = false; render(); } else void runPreview(); break;
       case 'solo': solo = !solo; touch(); break;
       case 'save-psd': void savePsd(); break;
+      case 'to-rig': void sendToRig(); break;
       case 'exp-svg': void exportAs('svg'); break;
       case 'exp-png': void exportAs('png'); break;
       case 'undo': host.undo(); break;

@@ -193,6 +193,7 @@ const layersPanel = createLayersPanel({
   upscaleBtn: $('btn-psd-upscale'),
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
+  sendToRig: (file) => sendPsdToRig(file),
   showPreview: (p) => void showLayerPreview(p),
   undo: () => pal.undo(),
   setJob: (j) => shell.setJob('layers', j),
@@ -882,6 +883,11 @@ sendToRig = () => {
   shell.set('rig');
   void loadRig().then((p) => { if (p && shell.current === 'rig') return p.importFromParts(); });
 };
+/** 06 の「動きへ送る」: 10 へ移り、その PSD を 10 で開いたのと同じに取り込む。 */
+function sendPsdToRig(file: File): void {
+  shell.set('rig');
+  void loadRig().then((p) => { if (p && shell.current === 'rig') return p.openFile(file); });
+}
 // ==== [P9] アニメ ここまで ====
 
 let toastTimer = 0;
