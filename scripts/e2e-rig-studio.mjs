@@ -404,7 +404,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   }, 0) * (180 / Math.PI);
   const pins = await ev(`${CV}.dataset.pins ?? ''`);
   const hc = await clientOf(jh0, 'hip');
-  await drag(hc.x, hc.y, hc.x, hc.y + hipDy);
+  await drag(hc.x, hc.y, hc.x, hc.y + Math.min(hipDy, 60 * (await xfNow()).zoom)); // 足が届く分だけ（画面が低いと、同じ px でも大きく動く）
   const jh1 = await J();
   const mh = await getM();
   const dFoot = Math.max(dist(jh1.footL, jh0.footL), dist(jh1.footR, jh0.footR));

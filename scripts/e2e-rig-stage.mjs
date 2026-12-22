@@ -746,11 +746,12 @@ async function main() {
     check('既定のピンは両足（footL・footR）', (await data('pins')) === 'footL,footR');
     const jh0 = await J();
     const hip = await clientOf('hip');
-    await drag(hip.x, hip.y, hip.x, hip.y + 40);
+    const dHip = Math.min(40, 60 * z); // 足が届く分だけ（画面が低いと、同じ px でも大きく動く）
+    await drag(hip.x, hip.y, hip.x, hip.y + dHip);
     await sleep(250);
     const jh1 = await J();
     const mh = await getM();
-    check('腰を 40 px 下げる: 腰が下がる', Math.abs(jh1.hip[1] - jh0.hip[1] - 40 / z) < 2 && Math.abs(jh1.hip[0] - jh0.hip[0]) < 2, JSON.stringify({ a: jh0.hip, b: jh1.hip }));
+    check('腰を下げる: 引いた分だけ腰が下がる', Math.abs(jh1.hip[1] - jh0.hip[1] - dHip / z) < 2 && Math.abs(jh1.hip[0] - jh0.hip[0]) < 2, JSON.stringify({ a: jh0.hip, b: jh1.hip }));
     check('腰を下げる: 両足の関節がほぼ元の位置（2 px 以内）', dist(jh1.footL, jh0.footL) < 2 && dist(jh1.footR, jh0.footR) < 2, JSON.stringify({ l: dist(jh1.footL, jh0.footL), r: dist(jh1.footR, jh0.footR) }));
     check('腰を下げる: root のキー（tx・ty）ができる', keysOf(mh, 'root', 'tx').length >= 1 && keysOf(mh, 'root', 'ty').length >= 1 && keysOf(mh, 'root', 'ty')[0].t === 0);
 

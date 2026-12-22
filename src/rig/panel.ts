@@ -73,7 +73,7 @@ export interface RigPanel {
   openExport(): boolean;
   /** 今のキャラクターを一括へ送る。 */
   sendToBatch(): Promise<void>;
-  /** 「動きと着せ替え」より先まで進んでいるか。 */
+  /** 「動きと着せ替え」より先まで進んでいるか（ポーズを付けている間は false）。 */
   moving(): boolean;
   /** 札に出す、小さい絵とどこまで進んだか。 */
   look(): Promise<DraftLook>;
@@ -745,7 +745,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     resume,
     openExport() { if (!store.character) return false; store.setView({ step: 4 }); return true; },
     sendToBatch,
-    moving: () => store.character !== null && store.view.step >= 3,
+    moving: () => store.character !== null && store.view.step >= 3 && !store.view.studio, // ポーズを付けている間は、絵を広く見せる
     look,
     work,
     dispose() { timeline.dispose(); autosaver.dispose(); },
