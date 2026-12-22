@@ -20,6 +20,7 @@ export const SCENE_MAX_SOUNDS = 400;
 export const SCENE_MAX_KEYS = 200;
 export const SCENE_MAX_LINES = 100;
 export const SCENE_MAX_CLIPS = 100;
+export const SCENE_MAX_EFFECTS = 40;
 export const SCENE_NAME_MAX = 40;
 export const SCENE_TEXT_MAX = 400;
 /** カット 1 つの長さ（秒）。 */
@@ -146,6 +147,8 @@ export interface ActorItem extends ItemBase {
 export interface ImageItem extends ItemBase {
   readonly kind: 'image';
   readonly imageId: string;
+  /** 流し続ける速さ（1 秒に絵の幅・高さの何倍か）。絵は端で折り返してつながる。 */
+  readonly scroll?: { readonly x: number; readonly y: number };
 }
 export type SceneItem = ActorItem | ImageItem;
 
@@ -160,6 +163,39 @@ export interface CameraKey {
 }
 /** 揺れ。amp = 振れ幅（枠の高さの比）・freq = 1 秒の揺れの数。終わりに向けて弱まる。 */
 export interface Shake { readonly id: string; readonly start: number; readonly duration: number; readonly amp: number; readonly freq: number }
+
+export type EffectKind = 'focus' | 'speed' | 'burst' | 'flash' | 'tone' | 'rain' | 'snow' | 'petals' | 'sparkle' | 'vignette' | 'bars';
+/** 画面の効果（effects.ts）。画面に貼り付いていて、カメラでは動かない。 */
+export interface Effect {
+  readonly id: string;
+  readonly kind: EffectKind;
+  /** 負 = 前のカットから続いている（分けたカット）。 */
+  readonly start: number;
+  /** null = カットの終わりまで。 */
+  readonly duration: number | null;
+  /** 量・濃さ（0〜1）。 */
+  readonly amount: number;
+  readonly speed: number;
+  /** 向き（度・0 = 右・90 = 下）。 */
+  readonly angle: number;
+  /** 中心（枠の比）。 */
+  readonly x: number;
+  readonly y: number;
+  readonly color: string;
+  /** back = 背景とキャラの間・front = キャラの手前（字幕よりは奥）。 */
+  readonly layer: 'back' | 'front';
+}
+
+export type BubbleKind = 'round' | 'shout' | 'think' | 'box';
+/** 吹き出し。あるときは、下の字幕の代わりに出る。 */
+export interface Bubble {
+  readonly kind: BubbleKind;
+  readonly vertical: boolean;
+  /** 字の大きさ（字幕の大きさからの倍率）。 */
+  readonly size: number;
+  /** 中心（枠の比）。null = 話している人の頭の近くに自動で置く。 */
+  readonly at: { readonly x: number; readonly y: number } | null;
+}
 
 export type TransitionKind = 'cut' | 'fade' | 'black' | 'white' | 'wipe-left' | 'wipe-right' | 'wipe-up' | 'wipe-down' | 'slide-left' | 'slide-right' | 'iris';
 export const TRANSITIONS: readonly { id: TransitionKind; name: string }[] = [
@@ -197,6 +233,7 @@ export interface Line {
   /** 字幕を出す。 */
   readonly subtitle: boolean;
   readonly position: LinePosition;
+  readonly bubble?: Bubble | null;
 }
 
 /** 音の置き方。duration = null は音の終わりまで（loop なら入れ物の終わりまで）。 */
@@ -223,6 +260,7 @@ export interface Cut {
   /** 時刻の昇順・1 つ以上。 */
   readonly camera: readonly CameraKey[];
   readonly shakes: readonly Shake[];
+  readonly effects: readonly Effect[];
   readonly transition: Transition;
   readonly lines: readonly Line[];
   /** 効果音。 */
