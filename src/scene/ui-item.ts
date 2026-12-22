@@ -1,5 +1,5 @@
 // ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。
-import { addActor, addImageItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, setItem, setKeyEase, setMotion, shiftItem } from './edit.ts';
+import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, setItem, setKeyEase, setMotion, shiftItem } from './edit.ts';
 import { castMotions } from './pose-track.ts';
 import { motionName } from './timeline-model.ts';
 import type { ActorItem, Ease, PlaceKey } from './types.ts';
@@ -26,7 +26,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
       const motion = v.kind === 'motion' && it?.kind === 'actor' ? it.motions.find((m) => m.id === v.id) : undefined;
       const key = v.kind === 'key' && v.who !== null ? v : null;
       const order = drawOrder(c.items).reverse();
-      f.build(JSON.stringify([c.id, order.map((i) => [i.id, i.name]), it?.id, motion?.id, key?.t, (it?.keys.length ?? 0) > 1, p().cast.map((m) => [m.id, m.name]), p().images.map((a) => [a.id, a.name]),
+      f.build(JSON.stringify([c.id, order.map((i) => [i.id, i.name]), it?.id, motion?.id, key?.t, p().cast.map((m) => [m.id, m.name]), p().images.map((a) => [a.id, a.name]),
         member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
         // 足す
         const chips = f.add(h('div', 'se-chips'));
@@ -57,7 +57,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
 
         const now = () => cut().items.find((i) => i.id === it.id) ?? it;
         const pl = () => samplePlace(now().keys, ctx.now().t);
-        const set = (patch: Partial<Omit<PlaceKey, 't'>>, m: string): void => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, patch, store.view.autoKey), '置き場所', `pl-${it.id}-${m}-${now().keys.length > 1 ? n.frame : 0}`); };
+        const set = (patch: Partial<Omit<PlaceKey, 't'>>, m: string): void => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, patch, store.view.autoKey), '置き場所', `pl-${it.id}-${m}-${now().keys.length > 1 || store.view.autoKey ? n.frame : 0}`); };
         if (it.kind === 'actor' && member) {
           const act = () => now() as ActorItem;
           f.title('動き', '押すと、今の時刻からその動きになります。次の動きまで続きます');
@@ -90,9 +90,9 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
         f.range('傾き', { min: -180, max: 180, step: 1, fmt: deg, get: () => pl().rot, set: (x) => set({ rot: x }, 'r') });
         f.range('濃さ', { min: 0, max: 1, step: 0.01, fmt: pct, get: () => pl().alpha, set: (x) => set({ alpha: x }, 'a') });
         f.toggle('左右を反転', () => pl().flip, (x) => set({ flip: x }, 'f'));
-        const row = [f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, {}, true), 'キーを打つ'); }, { tip: '2 か所にキーを打つと、その間を動きます' })];
-        if (it.keys.length > 1) row.push(f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, it.id, n.t), 'キーを消す'); }));
-        f.row(...row);
+        f.row(f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(place(p(), n.cut.id, it.id, n.t, {}, true), 'キーを打つ'); }, { tip: '2 か所にキーを打つと、その間を動きます' }),
+          f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, it.id, n.t), 'キーを消す'); }, { show: () => now().keys.length > 1 }),
+          f.button('カメラをここへ寄せる', () => { const n = ctx.now(); ctx.commit(cameraToItem(p(), n.cut.id, it.id, n.t, 1.8, store.view.autoKey), 'カメラを寄せる'); }));
         if (key) {
           f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), '動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, it.id, key.t), 'キーを消す')));

@@ -14,6 +14,8 @@ export interface AvSink {
   addFrame(canvas: OffscreenCanvas): Promise<void>;
   /** 続きの音（48 kHz・左右）。 */
   addAudio(l: Float32Array<ArrayBuffer>, r: Float32Array<ArrayBuffer>): Promise<void>;
+  /** 音はここまで（絵を描く前に、音の符号化を終わらせてしまう = 失敗に早く気づける）。 */
+  endAudio(): Promise<void>;
   finish(): Promise<{ data: Uint8Array; notes: string[] }>;
   close(): void;
 }
@@ -132,7 +134,9 @@ export const webCodecsAv: AvFactory = async (o) => {
   const keyEvery = Math.max(1, Math.round(o.fps * 2));
   const us = 1_000_000 / o.fps;
   let n = 0;
+  let sound: Mp4Audio | null = null;
   return {
+    async endAudio() { if (audio) sound = await audio.done(); },
     async addFrame(canvas) {
       if (failure) throw failure;
       const frame = new VideoFrame(canvas, { timestamp: Math.round(n * us), duration: Math.round(us), alpha: chosen.alpha ? 'keep' : 'discard' });
@@ -147,7 +151,7 @@ export const webCodecsAv: AvFactory = async (o) => {
       if (failure) throw failure;
       enc.close();
       if (chunks.length !== n) throw new Error(`コマが欠けました（${chunks.length} / ${n}）`);
-      const a = audio ? await audio.done() : null;
+      const a = sound;
       if (o.format === 'mp4') {
         if (!avcC) throw new Error('H.264 の設定（avcC）を受け取れませんでした');
         return { data: muxMp4({ width: o.width, height: o.height, fps: o.fps, avcC, chunks, audio: a, color }), notes };

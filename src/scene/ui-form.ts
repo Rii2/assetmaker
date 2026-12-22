@@ -22,12 +22,16 @@ export interface SceneCtx {
   pickFiles(accept: string, many: boolean): Promise<File[]>;
   seek(frame: number): void;
   /** 今のカットと、その中の時刻。 */
+  /** 今の時刻でカットを分ける。 */
+  split(): void;
   now(): { cut: Cut; t: number; frame: number };
   commit(next: SceneProject, label: string, merge?: string): void;
   /** 進みの帯と中止つきで 1 つ走らせる。失敗は段の 1 行に出して null。 */
   run<T>(step: Step, text: string, f: (progress: (ratio: number | undefined, text?: string) => void, signal: AbortSignal) => Promise<T>): Promise<T | null>;
   readonly busy: boolean;
-  addFiles(files: File[], how?: { slot?: 'bg' | 'item' | 'se' | 'bgm' }): Promise<void>;
+  addFiles(files: File[], how?: { slot?: Slot }): Promise<void>;
+  /** 引いている途中なら終わるまで待つ（待っている間に積むと、離したときに消えてしまう）。 */
+  settled(): Promise<void>;
   addRigCast(): void;
   replaceWithRig(castId: string): void;
   addSampleCast(): void;
@@ -37,6 +41,8 @@ export interface SceneCtx {
   audition(soundId: string): void;
   saveProject(): Promise<void>;
 }
+/** 足した物の置き方: 今のカットの背景・置く（絵は画面に・音は効果音に）・効果音・BGM。 */
+export type Slot = 'bg' | 'place' | 'se' | 'bgm';
 export type Step = 1 | 2 | 3 | 4 | 5;
 export interface Section { render(): void; status(): string; dispose?(): void }
 
@@ -51,10 +57,25 @@ export class Form {
     if (key !== this.key) {
       this.key = key; this.sets = [];
       const active = document.activeElement;
-      const id = active instanceof HTMLElement && this.root.contains(active) ? active.dataset.fid : undefined;
+      const had = active instanceof HTMLElement && this.root.contains(active) ? active : null;
+      const id = had?.dataset.fid; const text = had instanceof HTMLTextAreaElement || (had instanceof HTMLInputElement && had.type === 'text') ? had : null;
+      const caret = text ? [text.selectionStart, text.selectionEnd] : null;
       this.root.replaceChildren(); this.box = this.root;
       make(this);
-      if (id) this.root.querySelector<HTMLElement>(`[data-fid="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      // 作り直しても同じ所にフォーカスを戻せるよう、名前と順番で印を付ける
+      const n = new Map<string, number>();
+      for (const e of this.root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary')) {
+        if (e.dataset.fid) continue;
+        const k = `${e.tagName}|${e.getAttribute('aria-label') ?? e.textContent}`; const c = n.get(k) ?? 0; n.set(k, c + 1);
+        e.dataset.fid = `${k}|${c}`;
+      }
+      for (const s of this.sets) s(); // 値を入れてからフォーカスする（フォーカス中の欄には値を入れないため）
+      if (id) {
+        const e = this.root.querySelector<HTMLElement>(`[data-fid="${CSS.escape(id)}"]`);
+        e?.focus({ preventScroll: true });
+        if (caret && (e instanceof HTMLTextAreaElement || e instanceof HTMLInputElement)) e.setSelectionRange(caret[0], caret[1]);
+      }
+      return;
     }
     for (const s of this.sets) s();
   }
@@ -79,12 +100,14 @@ export class Form {
     return d;
   }
   row(...els: HTMLElement[]): HTMLElement { const r = h('div', 'se-row'); r.append(...els); return this.add(r); }
-  button(text: string, run: () => void, o: { cls?: string; disabled?: () => boolean; tip?: string } = {}): HTMLButtonElement {
-    const b = h('button', `btn btn-sm ${o.cls ?? 'btn-secondary'}`, text);
+  button(text: string, run: () => void, o: { cls?: string; disabled?: () => boolean; show?: () => boolean; tip?: string } = {}): HTMLButtonElement {
+    const b = h('button', `btn btn-sm ${o.cls ?? 'btn-secondary'}`);
+    b.append(h('span', 'se-ell', text));
     b.type = 'button';
     if (o.tip) { b.dataset.tip = o.tip; }
     b.addEventListener('click', run);
     if (o.disabled) this.on(() => { b.disabled = o.disabled!(); });
+    if (o.show) this.on(() => { b.hidden = !o.show!(); });
     return b;
   }
   range(label: string, o: { min: number; max: number; step: number; fmt(v: number): string; get(): number; set(v: number): void; help?: string }): HTMLElement {
@@ -165,3 +188,7 @@ export function pickedItem(store: SceneStore): SceneItem | null {
 export const EASE_OPTIONS = [
   { id: 'inOut', name: 'なめらか' }, { id: 'linear', name: '一定の速さ' }, { id: 'in', name: 'だんだん速く' }, { id: 'out', name: 'だんだん遅く' }, { id: 'step', name: '次のキーで切り替わる' },
 ] as const;
+
+const ids = new WeakMap<object, number>(); let idN = 0;
+/** 同じ物なら同じ番号（作り直しの鍵に使う）。 */
+export const objId = (o: object): number => { let n = ids.get(o); if (n === undefined) { n = ++idN; ids.set(o, n); } return n; };

@@ -23,7 +23,10 @@ export function needsVoice(p: SceneProject, l: Line): boolean {
 
 export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
   const { store } = ctx;
-  const f = new Form(root);
+  const parts = [h('div', 'se-sec'), h('div', 'se-sec'), h('div', 'se-sec')];
+  root.append(...parts);
+  // 3 つに分ける: セリフの一覧・選んでいるセリフ・音と字幕（一覧の文を打っている間、選択や声の知らせで作り直さない）
+  const list = new Form(parts[0]); const detail = new Form(parts[1]); const f = new Form(parts[2]);
   const p = () => store.project;
   const cut = () => ctx.now().cut;
   let speakers: VoiceSpeaker[] = [];
@@ -49,34 +52,36 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
       speakers = [];
       voiceNote = e instanceof VoiceError && e.code === 'voice_unavailable' ? `${e.message}。AivisSpeech か VOICEVOX を起動してください` : e instanceof Error ? e.message : String(e);
     }
-    f.reset(); self.render();
+    self.render();
     return speakers.length > 0;
   }
 
   /** セリフ（カットの id とセリフの id）の声を順に作る。 */
-  async function makeVoices(list: { cutId: string; id: string }[]): Promise<void> {
-    if (!list.length) { ctx.toast('新しく作る声はありません'); return; }
+  let jobN = 0;
+  async function makeVoices(todo: { cutId: string; id: string }[]): Promise<void> {
+    if (!todo.length) { ctx.toast('新しく作る声はありません'); return; }
     if (!speakers.length && !(await loadSpeakers())) { ctx.toast(voiceNote || '声のエンジンが見つかりません', 'error'); return; }
-    const long = list.filter((x) => [...(cutOf(p(), x.cutId)?.lines.find((l) => l.id === x.id)?.text ?? '')].length > VOICE_TEXT_MAX);
-    let done = 0;
+    const long = todo.filter((x) => [...(cutOf(p(), x.cutId)?.lines.find((l) => l.id === x.id)?.text ?? '')].length > VOICE_TEXT_MAX);
+    let done = 0; const job = ++jobN;
     await ctx.run(4, '声を作っています', async (progress, signal) => {
-      for (const x of list) {
+      for (const x of todo) {
         if (signal.aborted) throw new SceneError('cancelled', '中止しました');
         const l = cutOf(p(), x.cutId)?.lines.find((y) => y.id === x.id); // 待っている間に消えた・直した物は、今の文で
         const v = l ? voiceOf(l, x.cutId) : undefined;
         if (!l || !v || !l.text.trim() || long.includes(x)) continue;
-        progress(done / list.length, `声を作っています（${done + 1} / ${list.length}）`);
+        progress(done / todo.length, `声を作っています（${done + 1} / ${todo.length}）`);
         let r;
         try { r = await synthVoice({ text: l.text, speaker: v.speaker, speed: v.speed }, { baseUrl: aiBaseUrl(), signal }); } catch (e) {
           if (e instanceof VoiceError) throw new SceneError(e.code === 'cancelled' ? 'cancelled' : 'unsupported', e.message);
           throw e;
         }
+        await ctx.settled();
         const q = p();
         if (!cutOf(q, x.cutId)?.lines.some((y) => y.id === x.id)) continue;
         const bytes = new Uint8Array(await r.wav.arrayBuffer());
         let n = setLineVoice(q, x.cutId, x.id, { mime: 'audio/wav', bytes, duration: r.duration, voice: { text: l.text, speaker: v.speaker, speed: v.speed }, mouth: r.mouth });
         n = grow(n, x.cutId, x.id);
-        store.commit(n, '声を作る', list.length > 1 ? `voices-${list[0].id}` : undefined);
+        store.commit(n, '声を作る', todo.length > 1 ? `job-voices-${job}` : undefined);
         done++;
       }
       await ctx.media.ensure(p());
@@ -98,6 +103,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     await ctx.run(4, '声を読んでいます', async () => {
       const a = await ctx.media.readSound(file);
       const pcm = ctx.media.pcm({ ...a, id: '' });
+      await ctx.settled();
       const n = setLineVoice(p(), id, l.id, { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth: pcm ? mouthFromPcm(pcm) : [] });
       ctx.commit(grow(n, id, l.id), '声を付ける');
     });
@@ -111,7 +117,8 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     if (c.lines.length) q = setLine(setCutDuration(q, c.id, Math.max(c.duration, nextLineTime(c) + l.duration + 0.2)), c.id, r.id, { start: nextLineTime(c) });
     ctx.commit(q, 'セリフを足す');
     store.setView({ pick: { kind: 'line', id: r.id }, frame: spanOfCut(layoutOf(p()), c.id)!.start + Math.round((cutOf(p(), c.id)!.lines.find((x) => x.id === r.id)!.start) * p().fps) });
-    f.root.querySelector<HTMLElement>(`[data-fid="line-${r.id}"]`)?.focus();
+    self.render();
+    list.root.querySelector<HTMLElement>(`[data-fid="line-${r.id}"]`)?.focus();
   };
   const pickLine = (l: Line): void => {
     const s = spanOfCut(layoutOf(p()), cut().id)!;
@@ -138,12 +145,11 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
       const se = pick.kind === 'sound' ? c.sounds.find((x) => x.id === pick.id) : undefined;
       const bgm = pick.kind === 'music' ? q.music.find((x) => x.id === pick.id) : undefined;
       const files = q.sounds.filter((s) => !s.voice);
-      f.build(JSON.stringify([c.id, c.lines.map((l) => [l.id, l.actorId]), line?.id, line && memberOf(line)?.id, se?.id, bgm?.id, actors.map((a) => [a.id, a.name]), speakers.length, voiceNote, files.map((s) => [s.id, s.name]), c.sounds.map((s) => s.id), q.music.map((s) => s.id)]), () => {
-        f.title('セリフ', '話すキャラを選ぶと、口が声に合わせて動きます。声が無いセリフも、読む長さに合わせて口が動きます');
+      list.build(JSON.stringify([c.id, c.lines.map((l) => l.id), actors.map((a) => [a.id, a.name])]), () => {
+        list.title('セリフ', '話すキャラを選ぶと、口が声に合わせて動きます。声が無いセリフも、読む長さに合わせて口が動きます');
         for (const l of c.lines) {
           const get = () => cut().lines.find((x) => x.id === l.id) ?? l;
-          const card = f.add(h('div', 'se-line'));
-          card.classList.toggle('on', l.id === line?.id);
+          const card = list.add(h('div', 'se-line'));
           const who = h('select', 'ra-input'); who.setAttribute('aria-label', '話す人');
           for (const o of [{ id: '', name: 'ナレーション' }, ...actors]) { const e = h('option', undefined, o.name); e.value = o.id; who.append(e); }
           who.addEventListener('change', () => ctx.commit(setLine(p(), cut().id, l.id, { actorId: who.value || null }), '話す人'));
@@ -151,19 +157,20 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           const text = h('textarea', 'ra-input se-text'); text.rows = 2; text.maxLength = SCENE_TEXT_MAX; text.placeholder = 'セリフ'; text.setAttribute('aria-label', 'セリフ'); text.dataset.fid = `line-${l.id}`;
           text.addEventListener('focus', () => { if (store.view.pick.kind !== 'line' || store.view.pick.id !== l.id) pickLine(get()); });
           text.addEventListener('input', () => ctx.commit(setLine(p(), cut().id, l.id, { text: text.value }), 'セリフを直す', `line-${l.id}`));
-          const make = f.button('声を作る', () => { void makeVoices([{ cutId: cut().id, id: l.id }]); });
-          const play = f.button('▶', () => { const s = get().soundId; if (s) ctx.audition(s); }, { cls: 'btn-ghost' });
+          const make = list.button('声を作る', () => { void makeVoices([{ cutId: cut().id, id: l.id }]); });
+          const play = list.button('▶', () => { const s = get().soundId; if (s) ctx.audition(s); }, { cls: 'btn-ghost' });
           play.setAttribute('aria-label', '声を聞く');
           const head = h('div', 'se-row'); head.append(who, when);
-          const foot = h('div', 'se-row'); foot.append(make, play, f.more('セリフの操作', () => [
+          const foot = h('div', 'se-row'); foot.append(make, play, list.more('セリフの操作', () => [
             { label: '録音した声を付ける…', run: () => { void fileVoice(get()); } },
             { label: '声を外す', disabled: !get().soundId, run: () => ctx.commit(setLine(p(), cut().id, l.id, { soundId: null }), '声を外す') },
             { sep: true, label: '', run: () => {} },
             { label: 'セリフを消す', danger: true, run: () => ctx.commit(removeLine(p(), cut().id, l.id), 'セリフを消す') },
           ]));
           card.append(head, text, foot);
-          f.on(() => {
-            const n = get();
+          list.on(() => {
+            const n = get(); const pk = store.view.pick;
+            card.classList.toggle('on', pk.kind === 'line' && pk.id === l.id);
             who.value = n.actorId ?? ''; when.textContent = `${n.start.toFixed(1)}〜${(n.start + n.duration).toFixed(1)} 秒`;
             if (document.activeElement !== text) text.value = n.text;
             const need = needsVoice(p(), n);
@@ -172,18 +179,23 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
             play.disabled = !n.soundId;
           });
         }
-        const addRow = f.add(h('div', 'se-chips'));
-        for (const a of actors) addRow.append(f.button(`＋ ${a.name} のセリフ`, () => newLine(a.id)));
-        addRow.append(f.button(actors.length ? '＋ ナレーション' : '＋ セリフ・見出し', () => newLine(null)));
+        const addRow = list.add(h('div', 'se-chips'));
+        for (const a of actors) addRow.append(list.button(`＋ ${a.name} のセリフ`, () => newLine(a.id)));
+        addRow.append(list.button(actors.length ? '＋ ナレーション' : '＋ セリフ・見出し', () => newLine(null)));
 
+        const all = (one: boolean): { cutId: string; id: string }[] => p().cuts.filter((x) => !one || x.id === cut().id).flatMap((x) => x.lines.filter((l) => needsVoice(p(), l)).map((l) => ({ cutId: x.id, id: l.id })));
+        list.row(list.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }));
+
+      });
+      detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
           const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => ctx.commit(setLine(p(), cut().id, line.id, patch), label, m && `ln-${line.id}-${m}`);
           const m = memberOf(line);
-          if (m) { const r = mouthReadiness(m.character); if (r !== 'ok') f.note(MOUTH_READINESS_TEXT[r]); }
-          f.title('選んでいるセリフ');
-          if (!asked || !speakers.length) f.row(f.button(asked ? '声のエンジンをもう一度探す' : '声のエンジンを探す', () => { void loadSpeakers(); }));
-          if (voiceNote) f.note(voiceNote);
+          if (m) { const r = mouthReadiness(m.character); if (r !== 'ok') detail.note(MOUTH_READINESS_TEXT[r]); }
+          detail.title('選んでいるセリフ');
+          if (!asked || !speakers.length) detail.row(detail.button(asked ? '声のエンジンをもう一度探す' : '声のエンジンを探す', () => { void loadSpeakers(); }));
+          if (voiceNote) detail.note(voiceNote);
           if (speakers.length) {
             const opts = speakers.flatMap((s) => s.styles.map((st) => ({ id: String(st.id), name: `${s.name}（${st.name}）` })));
             const setVoice = (patch: Partial<VoiceChoice>): void => {
@@ -191,19 +203,18 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
               if (mm) ctx.commit(setCastVoice(p(), mm.id, nv), '声を選ぶ', `voice-${mm.id}`);
               else { narrator = nv; try { localStorage.setItem(LAST, JSON.stringify(nv)); } catch { /* 使えない環境 */ } self.render(); }
             };
-            f.select(m ? `${m.name} の声` : 'ナレーションの声', opts, () => String(voiceOf(get())?.speaker ?? ''), (x) => setVoice({ speaker: Number(x) }), 'キャラごとに覚えます。選んだ後に「声を作り直す」で変わります');
-            f.range('話す速さ', { min: 0.5, max: 2, step: 0.05, fmt: (x) => `${x.toFixed(2)} 倍`, get: () => voiceOf(get())?.speed ?? 1, set: (x) => setVoice({ speed: x }) });
-            f.row(f.button('この声で作り直す', () => { void makeVoices([{ cutId: cut().id, id: line.id }]); }, { disabled: () => ctx.busy || !get().text.trim() }));
+            detail.select(m ? `${m.name} の声` : 'ナレーションの声', opts, () => String(voiceOf(get())?.speaker ?? ''), (x) => setVoice({ speaker: Number(x) }), 'キャラごとに覚えます。選んだ後に「声を作り直す」で変わります');
+            detail.range('話す速さ', { min: 0.5, max: 2, step: 0.05, fmt: (x) => `${x.toFixed(2)} 倍`, get: () => voiceOf(get())?.speed ?? 1, set: (x) => setVoice({ speed: x }) });
+            detail.row(detail.button('この声で作り直す', () => { void makeVoices([{ cutId: cut().id, id: line.id }]); }, { disabled: () => ctx.busy || !get().text.trim() }));
           }
-          f.range('声の大きさ', { min: 0, max: 2, step: 0.01, fmt: pct, get: () => get().volume, set: (x) => set({ volume: x }, '声の大きさ', 'v') });
-          f.row(f.number('始まり', () => get().start, (x) => set({ start: x }, 'セリフの時刻'), { min: 0, max: 120, step: 0.1, unit: '秒' }), f.number('長さ', () => get().duration, (x) => set({ duration: x }, 'セリフの長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }));
-          f.toggle('字幕を出す', () => get().subtitle, (x) => set({ subtitle: x }, '字幕'));
-          f.seg('字幕の場所', [{ id: 'bottom', name: '下' }, { id: 'center', name: '中央' }, { id: 'top', name: '上' }], () => get().position, (x) => set({ position: x as LinePosition }, '字幕の場所'), '中央は見出しに使えます');
-          f.text('字幕に出す名前', () => get().speaker, (x) => set({ speaker: x }, '名前', 'n'), { placeholder: 'なし' });
+          detail.range('声の大きさ', { min: 0, max: 2, step: 0.01, fmt: pct, get: () => get().volume, set: (x) => set({ volume: x }, '声の大きさ', 'v') });
+          detail.row(detail.number('始まり', () => get().start, (x) => set({ start: x }, 'セリフの時刻'), { min: 0, max: 120, step: 0.1, unit: '秒' }), detail.number('長さ', () => get().duration, (x) => set({ duration: x }, 'セリフの長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }));
+          detail.toggle('字幕を出す', () => get().subtitle, (x) => set({ subtitle: x }, '字幕'));
+          detail.seg('字幕の場所', [{ id: 'bottom', name: '下' }, { id: 'center', name: '中央' }, { id: 'top', name: '上' }], () => get().position, (x) => set({ position: x as LinePosition }, '字幕の場所'), '中央は見出しに使えます');
+          detail.text('字幕に出す名前', () => get().speaker, (x) => set({ speaker: x }, '名前', 'n'), { placeholder: 'なし' });
         }
-        const all = (one: boolean): { cutId: string; id: string }[] => p().cuts.filter((x) => !one || x.id === cut().id).flatMap((x) => x.lines.filter((l) => needsVoice(p(), l)).map((l) => ({ cutId: x.id, id: l.id })));
-        f.row(f.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }));
-
+      });
+      f.build(JSON.stringify([c.id, se?.id, bgm?.id, files.map((s) => [s.id, s.name]), q.music.map((s) => s.id)]), () => {
         f.title('効果音');
         const soundChips = f.add(h('div', 'se-chips'));
         for (const s of files) soundChips.append(f.button(`＋ ${s.name}`, () => { const r = addClip(p(), cut().id, s.id, ctx.now().t); if (r.id) { ctx.commit(r.p, '効果音を置く'); store.setView({ pick: { kind: 'sound', id: r.id } }); } }, { tip: '今の時刻に置く' }));

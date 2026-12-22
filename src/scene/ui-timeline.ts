@@ -2,7 +2,7 @@
 import { moveClipToCut, moveCut, moveKey, moveLineToCut, setClip, setCutDuration, setLine, setMotion, setShake } from './edit.ts';
 import { peaks } from './mix.ts';
 import type { Pcm } from './mix.ts';
-import type { SceneStore } from './store.ts';
+import type { Pick, SceneStore } from './store.ts';
 import { layoutOf } from './timeline.ts';
 import { buildRows, clampZoom, dropIndex, fitZoom, isPicked, localOf, pickOf, snapBlock, snapTargets, snapTo, stepFor, tickStep } from './timeline-model.ts';
 import type { TlBlock, TlRow } from './timeline-model.ts';
@@ -17,7 +17,7 @@ export interface TimelineHost {
   /** カットの小さな絵（まだなら null。用意ができたら render が呼ばれる）。 */
   thumb(cutId: string, hgt: number): HTMLCanvasElement | null;
 }
-export interface SceneTimeline { render(): void; renderHead(): void; zoomBy(k: number): void; fit(): void; cancel(): boolean; dispose(): void }
+export interface SceneTimeline { readonly dragging: boolean; render(): void; renderHead(): void; zoomBy(k: number): void; fit(): void; cancel(): boolean; dispose(): void }
 
 const LAB = 84;
 const EDGE = 7;
@@ -25,7 +25,16 @@ const WAVE_H = 20;
 
 interface Drag {
   pointer: number; mode: 'move' | 'resize' | 'key' | 'seek'; block?: TlBlock; key?: { cutId: string; who: string | null; t: number; at: number };
-  x0: number; moved: boolean; base: SceneProject; next: SceneProject | null; label: string; drop?: number;
+  x0: number; moved: boolean; z: number; view: { cutId: string; pick: Pick }; base: SceneProject; next: SceneProject | null; label: string; drop?: number;
+}
+
+/** その物の本当の始まり（カットの頭からの秒。BGM は全体の頭から）。 */
+function realStart(p: SceneProject, b: TlBlock): number {
+  if (b.kind === 'cut') return 0;
+  if (b.kind === 'music') return p.music.find((x) => x.id === b.id)?.start ?? b.start;
+  const c = p.cuts.find((x) => x.id === b.cutId);
+  const list: readonly { id: string; start: number }[] = (b.kind === 'line' ? c?.lines : b.kind === 'sound' ? c?.sounds : c?.shakes) ?? [];
+  return list.find((x) => x.id === b.id)?.start ?? 0;
 }
 
 export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
@@ -55,7 +64,8 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
   const waves = new WeakMap<Pcm, Float32Array>();
 
   const width = (): number => Math.max(80, scroll.clientWidth - LAB);
-  const pps = (): number => (zoom > 0 ? zoom : fitZoom(width(), layoutOf(store.project).seconds));
+  // 引いている間は拡大率を固定する（長さが変わるたびに縮尺が変わると、指に付いてこない）
+  const pps = (): number => (drag && drag.mode !== 'seek' ? drag.z : zoom > 0 ? zoom : fitZoom(width(), layoutOf(store.project).seconds));
   const timeAt = (clientX: number): number => (clientX - rulerTrack.getBoundingClientRect().left) / pps();
 
   function drawWave(c: HTMLCanvasElement, soundId: string, b: TlBlock, z: number): void {
@@ -147,8 +157,11 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
       out.push(row);
     }
     const top = scroll.scrollTop;
+    const act = document.activeElement instanceof HTMLElement && rowsBox.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
     rowsBox.replaceChildren(...out);
     scroll.scrollTop = top;
+    // 作り直しても、同じ見出し・キーにフォーカスを残す
+    if (act) [...rowsBox.querySelectorAll<HTMLElement>('.st-labbtn, .st-key')].find((x) => x.dataset.item === act.item && x.dataset.camera === act.camera && x.dataset.cut === act.cut && x.dataset.who === act.who && x.dataset.t === act.t)?.focus({ preventScroll: true });
     renderHead();
   }
   function renderHead(): void {
@@ -171,7 +184,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     const ph = store.view.frame / p.fps;
     if (d.mode === 'key') {
       const k = d.key!; const s = l.spans.find((x) => x.cut.id === k.cutId)!;
-      const at = snapTo(k.at + dt, snapTargets(rows0, ph, ''), tol) - s.start / p.fps;
+      const at = snapTo(k.at + dt, snapTargets(rows0, ph, '', k.at), tol) - s.start / p.fps;
       d.next = moveKey(p, k.cutId, k.who, k.t, at); d.label = 'キーを動かす';
       store.preview(d.next);
       return;
@@ -179,7 +192,9 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     const b = d.block!; const base = b.cutId ? l.spans.find((x) => x.cut.id === b.cutId)!.start / p.fps : 0;
     const targets = snapTargets(rows0, ph, b.key);
     if (d.mode === 'resize') {
-      const end = snapTo(b.end + dt, targets, tol); const len = Math.max(0.05, end - b.start);
+      const end = snapTo(b.end + dt, targets, tol);
+      // 分けたカットで続いている音・揺れは、見えている頭より前から始まっている
+      const len = Math.max(0.05, end - (base + realStart(p, b)));
       switch (b.kind) {
         case 'cut': d.next = setCutDuration(p, b.id, len); d.label = 'カットの長さ'; break;
         case 'line': d.next = setLine(p, b.cutId!, b.id, { duration: len }); d.label = 'セリフの長さ'; break;
@@ -228,7 +243,11 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     root.classList.remove('is-dragging');
     try { scroll.releasePointerCapture(d.pointer); } catch { /* 済み */ }
     if (d.mode === 'seek') return;
-    if (!ok || !d.moved || !d.next) { store.cancelPreview(); later(); return; }
+    if (!ok || !d.moved || !d.next) {
+      store.cancelPreview();
+      if (!ok && d.moved && store.project.cuts.some((c) => c.id === d.view.cutId)) store.setView({ cutId: d.view.cutId, pick: d.view.pick });
+      later(); return;
+    }
     const next = d.next;
     // 引いた物が別のカットへ移ったら、そのカットを開く
     const b = d.block;
@@ -254,13 +273,15 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     if (lab) return;
     const track = el.closest<HTMLElement>('.st-track');
     if (!track) return;
-    const p = store.project;
-    const start = (d: Omit<Drag, 'pointer' | 'x0' | 'moved' | 'base' | 'next' | 'label'>): void => {
-      drag = { pointer: e.pointerId, x0: e.clientX, moved: false, base: p, next: null, label: '', ...d };
+    // 先に入力欄から離れる（書きかけの数を、前のカットの物として決めさせてから選び替える）
+    scroll.focus({ preventScroll: true });
+    const p = store.project; const view0 = { cutId: store.view.cutId, pick: store.view.pick };
+    const start = (d: Omit<Drag, 'pointer' | 'x0' | 'moved' | 'base' | 'next' | 'label' | 'z' | 'view'>): void => {
+      drag = { z: pps(), view: view0, pointer: e.pointerId, x0: e.clientX, moved: false, base: p, next: null, label: '', ...d };
       rows0 = rows;
       try { scroll.setPointerCapture(e.pointerId); } catch { /* 合成の操作では持てない */ }
     };
-    if (track === rulerTrack) { start({ mode: 'seek' }); host.seek(frameAt(timeAt(e.clientX))); e.preventDefault(); scroll.focus({ preventScroll: true }); return; }
+    if (track === rulerTrack) { start({ mode: 'seek' }); host.seek(frameAt(timeAt(e.clientX))); e.preventDefault(); return; }
     const row = rows[Number(track.parentElement!.dataset.row)];
     const keyEl = el.closest<HTMLElement>('.st-key');
     if (keyEl) {
@@ -275,7 +296,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     }
     const bEl = el.closest<HTMLElement>('.st-b');
     const b = bEl ? row?.blocks.find((x) => x.key === bEl.dataset.key) : undefined;
-    if (!b) { start({ mode: 'seek' }); host.seek(frameAt(timeAt(e.clientX))); e.preventDefault(); scroll.focus({ preventScroll: true }); return; }
+    if (!b) { start({ mode: 'seek' }); host.seek(frameAt(timeAt(e.clientX))); e.preventDefault(); return; }
     const pick = pickOf(b);
     const f = frameAt(timeAt(e.clientX));
     if (b.cutId) store.setView({ cutId: b.cutId, pick, step: stepFor(pick) }); else store.setView({ pick, step: stepFor(pick) });
@@ -284,7 +305,6 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     if (b.resize && r.right - e.clientX <= Math.min(EDGE, r.width / 3)) start({ mode: 'resize', block: b });
     else if (b.move) start({ mode: 'move', block: b });
     e.preventDefault();
-    scroll.focus({ preventScroll: true });
   });
   scroll.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.pointer) return;
@@ -296,6 +316,13 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
   scroll.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.pointer) finish(false); });
   scroll.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === drag.pointer) finish(false); });
   rowsBox.addEventListener('click', (e) => {
+    const k = (e.target as HTMLElement).closest<HTMLElement>('.st-key');
+    if (k && e.detail === 0) { // キーボードで押したとき
+      const pick = { kind: 'key', who: k.dataset.who || null, t: Number(k.dataset.t) } as const;
+      const s = layoutOf(store.project).spans.find((x) => x.cut.id === k.dataset.cut);
+      if (s) { host.seek(s.start + Math.min(s.frames - 1, Math.round(pick.t * store.project.fps))); store.setView({ cutId: s.cut.id, pick, step: stepFor(pick) }); }
+      return;
+    }
     const b = (e.target as HTMLElement).closest<HTMLElement>('.st-labbtn');
     if (!b) return;
     if (b.dataset.camera) store.setView({ pick: { kind: 'camera' }, step: 2 });
@@ -323,6 +350,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
   ro.observe(scroll);
 
   return {
+    get dragging() { return drag !== null && drag.mode !== 'seek'; },
     render, renderHead,
     zoomBy: (k) => zoomAt(k),
     fit() { zoom = 0; scroll.scrollLeft = 0; render(); },

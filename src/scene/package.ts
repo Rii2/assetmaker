@@ -16,6 +16,8 @@ import type { Background, CameraKey, CastMember, Cut, Ease, ImageAsset, Line, Mo
 const bad = (m: string): SceneError => new SceneError('bad_file', m);
 const enc = new TextEncoder();
 
+/** 包みの大きさの上限。 */
+const PACKAGE_MAX = 1536 * 1024 * 1024;
 export async function packScene(project: SceneProject, png: PngCodec, onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
   const p = dropUnusedVoices(project);
   const files: { name: string; data: Uint8Array }[] = [];
@@ -32,6 +34,8 @@ export async function packScene(project: SceneProject, png: PngCodec, onProgress
     images: p.images.map(({ bytes: _b, ...a }) => a),
     sounds: p.sounds.map(({ bytes: _b, ...a }) => a),
   };
+  // 読むときの上限（unpackScene）より大きい物は作らない = 保存した物は必ず開ける
+  if (files.reduce((s, x) => s + x.data.length, 0) > PACKAGE_MAX - 16 * 1024 * 1024) throw new SceneError('too_large', '素材の合計が大きすぎて保存できません（1.5 GB まで）。使っていない音や絵を消してください');
   const out = zipStore([{ name: 'project.json', data: enc.encode(JSON.stringify(doc)) }, ...files]);
   onProgress?.(n, n);
   return out;
@@ -65,7 +69,7 @@ export interface Loaded { project: SceneProject; notes: string[] }
 export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?: (done: number, total: number) => void): Promise<Loaded> {
   let entries: { name: string; data: Uint8Array }[];
   try {
-    entries = await unzip(bytes, { maxTotal: 1536 * 1024 * 1024, maxEntry: 1024 * 1024 * 1024 });
+    entries = await unzip(bytes, { maxTotal: PACKAGE_MAX, maxEntry: 1024 * 1024 * 1024 });
   } catch (e) {
     if (e instanceof UnzipLimitError) throw new SceneError('too_large', 'ファイルが大きすぎます');
     throw bad('作品のファイルとして開けませんでした');
@@ -150,8 +154,9 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
   for (const [i, c] of arr(d.cuts, SCENE_MAX_CUTS).filter(isObj).entries()) {
     const id = own(c.id);
     if (!id) continue;
-    const duration = num(c.duration, CUT_MIN, CUT_MAX, Math.max(CUT_MIN, 3));
-    if (seconds + duration > SCENE_MAX_SECONDS + 1e-6) { notes.push('長すぎる所を切りました'); break; }
+    const full = num(c.duration, CUT_MIN, CUT_MAX, Math.max(CUT_MIN, 3)); const duration = Math.min(full, SCENE_MAX_SECONDS - seconds);
+    if (duration < CUT_MIN - 1e-6) { notes.push('長すぎる所を切りました'); break; }
+    if (full - duration > 0.1) notes.push('長すぎる所を切りました');
     seconds += duration;
     const b = isObj(c.bg) ? c.bg : {};
     const imageId = images.some((a) => a.id === b.imageId) ? (b.imageId as string) : null;

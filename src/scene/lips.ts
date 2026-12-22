@@ -5,7 +5,7 @@ import type { Pcm } from './mix.ts';
 
 /** 50 ms ごとの大きさが、声の区間の平均の 6 割を超えたら開く。続けて開いている所は 0.12 秒ごとに小さく閉じる。 */
 export function mouthFromPcm(pcm: Pcm): MouthKey[] {
-  const d = pcm.channels[0];
+  const d = pcm.channels[0]; const e = pcm.channels[1] ?? d;
   const out: MouthKey[] = [{ t: 0, tag: 'closed' }];
   if (!d) return out;
   const hop = AUDIO_RATE / 20;
@@ -14,7 +14,7 @@ export function mouthFromPcm(pcm: Pcm): MouthKey[] {
   let top = 0;
   for (let i = 0; i < n; i++) {
     let s = 0;
-    for (let k = i * hop; k < (i + 1) * hop; k += 4) s += d[k] * d[k];
+    for (let k = i * hop; k < (i + 1) * hop; k += 4) s += Math.max(d[k] * d[k], e[k] * e[k]);
     const v = Math.sqrt(s / (hop / 4));
     rms.push(v); if (v > top) top = v;
   }

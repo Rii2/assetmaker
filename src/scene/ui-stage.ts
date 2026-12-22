@@ -37,6 +37,7 @@ export interface StageHost {
 export interface SceneStage {
   readonly timelineHost: HTMLElement;
   readonly painter: ScenePainter;
+  readonly dragging: boolean;
   /** カメラを動かすモード。 */
   readonly cameraMode: boolean;
   setCameraMode(on: boolean): void;
@@ -50,7 +51,7 @@ export interface SceneStage {
 }
 
 type Mode = 'move' | 'scale' | 'rotate' | 'camera';
-interface Drag { pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string }
+interface Drag { pointer: number; mode: Mode; x: number; y: number; base: SceneProject; next: SceneProject | null; itemId: string | null; at: { x: number; y: number; size: number; rot: number; zoom: number }; center: Vec2; label: string; other: string | undefined }
 
 export function createSceneStage(host: StageHost): SceneStage {
   const { store, media, player } = host;
@@ -237,13 +238,11 @@ export function createSceneStage(host: StageHost): SceneStage {
   };
   const near = (a: Vec2, b: Vec2, r = 11): boolean => Math.hypot(a.x - b.x, a.y - b.y) <= r;
   const pos = (e: MouseEvent): Vec2 => { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-  function hit(q: Vec2): SceneItem | null {
+  /** q にある物（手前から）。 */
+  function hits(q: Vec2): SceneItem[] {
     const cut = cutOf(store.project, store.view.cutId)!;
     const list = drawOrder(cut.items).filter((i) => !i.hidden).reverse();
-    const hits = list.filter((i) => { const b = boxOf(i); return !!b && inside(b.pts, q); });
-    // 小さい物を先に（大きな絵の下に隠れて選べないのを防ぐ）。今選んでいる物はそのまま掴める
-    const cur = pickedId(); const same = hits.find((i) => i.id === cur);
-    return same ?? hits[0] ?? null;
+    return list.filter((i) => { const b = boxOf(i); return !!b && inside(b.pts, q); });
   }
   const area = (e: Event): boolean => e.target === canvas || e.target === over || e.target === view;
 
@@ -252,9 +251,9 @@ export function createSceneStage(host: StageHost): SceneStage {
     canvas.focus({ preventScroll: true });
     if (store.view.playing) { host.toggle(); return; }
     const q = pos(e); const p = store.project; const lo = local(); const cut = cutOf(p, lo.cutId)!;
-    const begin = (mode: Mode, it: SceneItem | null, center: Vec2): void => {
+    const begin = (mode: Mode, it: SceneItem | null, center: Vec2, other?: string): void => {
       const pl = it ? samplePlace(it.keys, lo.t) : null; const cam = sampleCamera(cut.camera, lo.t);
-      drag = { pointer: e.pointerId, mode, x: q.x, y: q.y, base: p, next: null, itemId: it?.id ?? null, at: pl ? { x: pl.x, y: pl.y, size: pl.size, rot: pl.rot, zoom: 1 } : { x: cam.x, y: cam.y, size: 1, rot: cam.rot, zoom: cam.zoom }, center, label: '' };
+      drag = { pointer: e.pointerId, mode, x: q.x, y: q.y, base: p, next: null, itemId: it?.id ?? null, at: pl ? { x: pl.x, y: pl.y, size: pl.size, rot: pl.rot, zoom: 1 } : { x: cam.x, y: cam.y, size: 1, rot: cam.rot, zoom: cam.zoom }, center, label: '', other };
       try { view.setPointerCapture(e.pointerId); } catch { /* 合成の操作では持てない */ }
       e.preventDefault();
     };
@@ -266,10 +265,11 @@ export function createSceneStage(host: StageHost): SceneStage {
       if (near(q, b.rot)) { begin('rotate', cur, foot); return; }
       if (b.pts.some((c) => near(q, c))) { begin('scale', cur, foot); return; }
     }
-    const it = hit(q);
-    if (!it) { store.setView({ pick: { kind: 'cut' } }); return; }
+    // 今選んでいる物はそのまま掴める。引かずに離したら、その下（いちばん奥なら手前）の物を選ぶ
+    const at = hits(q); const i = at.findIndex((x) => x.id === cur?.id); const it = at[Math.max(0, i)];
+    if (!it) { store.setView({ pick: { kind: 'none' } }); return; }
     if (pickedId() !== it.id) store.setView({ pick: { kind: 'item', id: it.id }, step: 3 });
-    begin('move', it, q);
+    begin('move', it, q, i >= 0 && at.length > 1 ? at[(i + 1) % at.length].id : undefined);
   });
   /** 置き場所の点（足もと・絵の中心）の、画面の位置。 */
   function anchorOf(it: SceneItem, t: number): Vec2 {
@@ -282,7 +282,7 @@ export function createSceneStage(host: StageHost): SceneStage {
       if (cameraMode || store.view.playing || !area(e)) { view.style.cursor = ''; return; }
       const cur = cutOf(store.project, store.view.cutId)?.items.find((i) => i.id === pickedId());
       const b = cur ? boxOf(cur) : null;
-      view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : hit(q) ? 'move' : '';
+      view.style.cursor = b && near(q, b.rot) ? 'grab' : b && b.pts.some((c) => near(q, c)) ? 'nwse-resize' : hits(q).length ? 'move' : '';
       return;
     }
     const d = drag; const p = d.base; const lo = local(); const cut = cutOf(p, lo.cutId)!;
@@ -320,7 +320,8 @@ export function createSceneStage(host: StageHost): SceneStage {
     if (!d) return;
     drag = null;
     try { view.releasePointerCapture(d.pointer); } catch { /* 済み */ }
-    if (ok && d.next) store.commit(d.next, d.label); else store.cancelPreview();
+    if (ok && d.next) store.commit(d.next, d.label);
+    else { store.cancelPreview(); if (ok && d.other) store.setView({ pick: { kind: 'item', id: d.other }, step: 3 }); }
   }
   view.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointer) finish(true); });
   view.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.pointer) finish(false); });
@@ -341,7 +342,7 @@ export function createSceneStage(host: StageHost): SceneStage {
   }, { passive: false });
 
   // ---- カットの小さな絵 ----
-  const thumbs = new Map<string, { cut: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
+  const thumbs = new Map<string, { cut: unknown; cast: unknown; w: number; h: number; ver: number; c: HTMLCanvasElement }>();
   let mediaVer = 0;
   media.onChange(() => { mediaVer++; draw(); });
   function thumb(cutId: string, hgt: number): HTMLCanvasElement | null {
@@ -349,14 +350,14 @@ export function createSceneStage(host: StageHost): SceneStage {
     if (!cut) return null;
     const w = Math.max(1, Math.round((hgt * p.width) / p.height));
     const old = thumbs.get(cutId);
-    if (old && ((old.cut === cut && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
+    if (old && ((old.cut === cut && old.cast === p.cast && old.w === w && old.h === hgt && old.ver === mediaVer) || store.previewing || player.playing)) return old.c;
     const dpr = 2;
     const c = old?.c ?? document.createElement('canvas');
     c.width = w * dpr; c.height = hgt * dpr;
     c.style.width = `${w}px`; c.style.height = `${hgt}px`;
     const s = spanOfCut(layoutOf(p), cutId)!;
     thumbPainter.paintCut(c.getContext('2d')!, c.width, c.height, p, { index: s.index, local: Math.floor(s.frames / 3) }, { subtitles: false });
-    thumbs.set(cutId, { cut, w, h: hgt, ver: mediaVer, c });
+    thumbs.set(cutId, { cut, cast: p.cast, w, h: hgt, ver: mediaVer, c });
     if (thumbs.size > p.cuts.length + 20) for (const id of [...thumbs.keys()]) if (!p.cuts.some((x) => x.id === id)) thumbs.delete(id);
     return c;
   }
@@ -368,6 +369,7 @@ export function createSceneStage(host: StageHost): SceneStage {
 
   return {
     timelineHost, painter,
+    get dragging() { return drag !== null; },
     get cameraMode() { return cameraMode; },
     setCameraMode, draw, sync, thumb,
     nudge(dx, dy) {

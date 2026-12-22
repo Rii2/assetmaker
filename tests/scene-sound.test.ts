@@ -241,6 +241,7 @@ function fakes(bank: PcmBank, o: Bend = {}): { deps: SceneExportDeps; log: Log }
     log.open.push(a);
     let n = 0;
     return {
+      async endAudio() { log.order.push('e'); },
       async addFrame() { if (o.frameFails && n === 3) throw o.frameFails; log.order.push(`v${state.shown}`); o.onFrame?.(n); n++; },
       async addAudio(l, r) { if (l.length !== r.length) throw new Error('左右の長さが違います'); log.samples += l.length; log.audio.push(l); log.order.push('a'); o.onAudio?.(); },
       async finish() { log.finished++; o.onFinish?.(); return { data: Uint8Array.from([1, 2, 3]), notes: ['しらせ'] }; },
@@ -255,7 +256,7 @@ const range = (a: number, b: number): string => Array.from({ length: b - a }, (_
 for (const fps of [24, 30]) {
   const { p, bank, cuts } = busy(fps); const l = layoutOf(p); const { deps, log } = fakes(bank); const seen: number[] = [];
   const r = await runSceneExport(p, job({ scale: 0.5 }), deps, { onProgress: (d, t) => { if (t !== l.frames) throw new Error('全体の数が違います'); seen.push(d); } });
-  check(`${fps} コマ MP4: 全部のコマを 1 回ずつ順に・渡した絵はその時のコマ`, log.frames.join() === range(0, l.frames) && log.order.filter((x) => x !== 'a').join() === log.frames.map((f) => `v${f}`).join());
+  check(`${fps} コマ MP4: 全部のコマを 1 回ずつ順に・渡した絵はその時のコマ`, log.frames.join() === range(0, l.frames) && log.order.filter((x) => x !== 'a' && x !== 'e').join() === log.frames.map((f) => `v${f}`).join());
   check(`${fps} コマ MP4: 音の長さ = コマ数 / 速さ × 48000`, log.samples === Math.round((l.frames / fps) * AUDIO_RATE), `${log.samples}`);
   const plan = mixPlan(p); const [all] = mixRange(plan, bank, 0, plan.length); let at = 0;
   check(`${fps} コマ MP4: 渡した音はプレビューと同じ物`, log.audio.every((a) => { const ok = a.every((v, i) => v === all[at + i]); at += a.length; return ok; }));

@@ -91,10 +91,14 @@ export function wrapText(text: string, max: number, m: Measure): string[] {
   return out;
 }
 
-/** 1 文字ずつ出すとき、u 秒で何字まで出すか。セリフの 7 割の時間で出し切る（1 字 0.03〜0.09 秒）。 */
+const seg = new Intl.Segmenter('ja', { granularity: 'grapheme' });
+/** 見た目の 1 文字ずつに分ける（絵文字・旗を割らない）。 */
+export const letters = (s: string): string[] => Array.from(seg.segment(s), (x) => x.segment);
+
+/** 1 文字ずつ出すとき、u 秒で何字まで出すか。セリフの 7 割の時間で出し切る（1 字 0.09 秒まで）。 */
 export function typedCount(total: number, duration: number, u: number): number {
   if (total <= 0) return 0;
-  const per = Math.min(0.09, Math.max(0.03, (duration * 0.7) / total));
+  const per = Math.min(0.09, Math.max(0.005, (duration * 0.7) / total));
   return Math.max(1, Math.min(total, Math.floor(u / per + 1e-6) + 1));
 }
 

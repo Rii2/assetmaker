@@ -52,7 +52,7 @@
 .st-labbtn:hover { color: var(--text); }
 .st-labbtn[aria-pressed="true"] { color: var(--accent-text); }
 .st-labbtn:focus-visible { outline: none; box-shadow: inset var(--ring); }
-.st-track { position: relative; flex: 1 1 auto; min-width: 0; touch-action: none; }
+.st-track { position: relative; flex: 1 1 auto; min-width: 0; touch-action: pan-y; }
 .st-rtrack { cursor: ew-resize; }
 .st-tick { position: absolute; top: 0; height: 100%; padding-left: 4px; border-left: 1px solid var(--border-strong); font-size: 11px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; }
 .st-b { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface-2); color: var(--text); cursor: grab; user-select: none; }
@@ -82,14 +82,17 @@
 /* ---- 右の欄 ---- */
 .se-name { box-sizing: border-box; border: 0; cursor: text; }
 .se-name:hover { background: var(--surface-2); }
-.se-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12px; color: var(--text-2); }
+.se-draft { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12px; color: var(--text-2); }
+.se-draft-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .se-draft span { flex: 1 1 100%; word-break: keep-all; overflow-wrap: anywhere; }
 .se-sec { display: flex; flex-direction: column; gap: 10px; }
 .se-sec .field, .se-sec .switch { margin: 0; }
 .se-h { margin: 8px 0 0; font-size: 13px; font-weight: 650; color: var(--text); }
 .se-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .se-row, .se-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.se-chips .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.se-root .btn { max-width: 100%; }
+.se-ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.se-busy { margin: 0 0 8px; }
 .se-chips .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .se-motions { max-height: 168px; overflow-y: auto; scrollbar-width: thin; padding: 2px; margin: -2px; }
 .se-select, .se-line select { width: 100%; height: 32px; padding: 0 28px 0 8px; }

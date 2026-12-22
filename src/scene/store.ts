@@ -4,6 +4,9 @@ import type { SceneProject } from './types.ts';
 
 /** 選んでいる物。cutId は今のカット（いつも 1 つ選ばれている）。 */
 export type Pick =
+  /** 何も選んでいない。 */
+  | { kind: 'none' }
+  /** カットそのもの（タイムラインで押したとき。Delete で消せる）。 */
   | { kind: 'cut' }
   | { kind: 'item'; id: string }
   | { kind: 'motion'; itemId: string; id: string }
@@ -40,7 +43,7 @@ export interface SceneStore {
   /** 作品ごと置き換える（新しく作る・開く）。履歴は空にする。saved = 開いたばかり（変更なし）。 */
   load(p: SceneProject, saved?: boolean): void;
   /**
-   * 1 手積む。merge を渡すと、同じ merge の続き（1.2 秒以内）は 1 手にまとめる（つまみを動かしている間・文字を打っている間）。
+   * 1 手積む。merge を渡すと、同じ merge の続き（1.2 秒以内。「job-」で始まる物は時間を問わない）は 1 手にまとめる（つまみを動かしている間・文字を打っている間）。
    * 作品が変わらなければ何もしない。
    */
   commit(next: SceneProject, label: string, merge?: string): void;
@@ -65,7 +68,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
   let saved: SceneProject | null = initial;
   let mergeKey: string | null = null;
   let mergeAt = 0;
-  let view: SceneView = { frame: 0, playing: false, cutId: initial.cuts[0].id, pick: { kind: 'cut' }, autoKey: false, step: 1 };
+  let view: SceneView = { frame: 0, playing: false, cutId: initial.cuts[0].id, pick: { kind: 'none' }, autoKey: false, step: 1 };
   const subs = new Set<(w: SceneEvent) => void>();
   const emit = (w: SceneEvent): void => { for (const cb of [...subs]) cb(w); };
   const cur = (): SceneProject => live ?? stack[at].p;
@@ -80,7 +83,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     if (!p.cuts.some((c) => c.id === cutId)) {
       frame = Math.min(frame, l.frames - 1);
       cutId = l.spans.reduce((a, s) => (s.start <= frame ? s : a), l.spans[0]).cut.id;
-      pick = { kind: 'cut' };
+      pick = { kind: 'none' };
     }
     const c = p.cuts.find((x) => x.id === cutId)!;
     const ok = ((): boolean => {
@@ -95,7 +98,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         default: return true;
       }
     })();
-    if (!ok) pick = pick.kind === 'motion' && c.items.some((i) => i.id === (pick as { itemId: string }).itemId) ? { kind: 'item', id: (pick as { itemId: string }).itemId } : { kind: 'cut' };
+    if (!ok) pick = pick.kind === 'motion' && c.items.some((i) => i.id === (pick as { itemId: string }).itemId) ? { kind: 'item', id: (pick as { itemId: string }).itemId } : { kind: 'none' };
     const s = spanOfCut(l, cutId)!;
     if (cutId === view.cutId) frame = s.start + Math.min(s.frames - 1, local);
     if (cutId === view.cutId && pick === view.pick && frame === view.frame) return false;
@@ -112,7 +115,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     // 直した所が見えるように、その手のカットへ移る
     const cutId = stack[Math.max(from, to)].cutId;
     const s = spanOfCut(layoutOf(cur()), cutId);
-    if (s && cutId !== view.cutId) { view = { ...view, cutId, frame: s.start, pick: { kind: 'cut' } }; mark(); }
+    if (s && cutId !== view.cutId) { view = { ...view, cutId, frame: s.start, pick: { kind: 'none' } }; mark(); }
     settle(); emit('project'); emit('view');
   };
 
@@ -126,7 +129,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     get previewing() { return live !== null; },
     load(p, isSaved = true) {
       stack = [{ p, label: '', cutId: p.cuts[0].id }]; at = 0; live = null; mergeKey = null; saved = isSaved ? p : null;
-      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'cut' } }; local = 0;
+      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'none' } }; local = 0;
       emit('load'); emit('project'); emit('view');
     },
     commit(next, label, merge) {
@@ -134,7 +137,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
       live = null;
       if (next === stack[at].p) { if (had) put(); return; }
       const t = now();
-      if (merge && merge === mergeKey && t - mergeAt < MERGE_MS && at > 0 && at === stack.length - 1) stack[at] = { ...stack[at], p: next };
+      if (merge && merge === mergeKey && (merge.startsWith('job-') || t - mergeAt < MERGE_MS) && at > 0 && at === stack.length - 1) stack[at] = { ...stack[at], p: next };
       else {
         stack = [...stack.slice(0, at + 1), { p: next, label, cutId: view.cutId }];
         if (stack.length > maxSteps + 1) stack = stack.slice(stack.length - maxSteps - 1);
@@ -155,14 +158,14 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
       if (patch.cutId !== undefined && patch.cutId !== view.cutId) {
         const s = spanOfCut(l, patch.cutId);
         if (!s) return;
-        if (patch.pick === undefined) next.pick = { kind: 'cut' };
+        if (patch.pick === undefined) next.pick = { kind: 'none' };
         if (patch.frame === undefined && (view.frame < s.start || view.frame >= s.start + s.frames)) next.frame = s.start;
       } else if (patch.frame !== undefined) {
         const f = Math.max(0, Math.min(l.frames - 1, Math.round(patch.frame)));
         next.frame = f;
         // 再生位置のカットが今のカット
         const s = l.spans.reduce((a, x) => (x.start <= f ? x : a), l.spans[0]);
-        if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music') next.pick = { kind: 'cut' }; }
+        if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music') next.pick = { kind: 'none' }; }
       }
       if ((Object.keys(next) as (keyof SceneView)[]).every((k) => next[k] === before[k])) return;
       view = next; mark(); settle(); emit('view');

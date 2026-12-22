@@ -5,7 +5,7 @@ import { BitmapCache, drawItems } from '../rig/stage-draw.ts';
 import { itemsBounds } from '../rig/raster.ts';
 import type { Mat, Vec2 } from '../rig/types.ts';
 import { PoseTrack } from './pose-track.ts';
-import { FONT_STACK, FONT_WEIGHT, typedCount, wrapText } from './text.ts';
+import { FONT_STACK, FONT_WEIGHT, letters, typedCount, wrapText } from './text.ts';
 import { layoutOf, planFrame } from './timeline.ts';
 import type { CutFrame } from './timeline.ts';
 import type { ActorItem, CastMember, Cut, ImageAsset, Line, SceneItem, SceneProject, SubtitleStyle } from './types.ts';
@@ -48,6 +48,10 @@ export class ScenePainter {
     for (const k of [...this.tracks.keys()]) if (!live.has(k)) this.tracks.delete(k);
     if (this.wraps.size > 500) this.wraps.clear();
   }
+  /** frame より前に終わったカットの覚え書きを捨てる（頭から順に書き出すとき）。 */
+  release(p: SceneProject, frame: number): void {
+    for (const s of layoutOf(p).spans) if (s.start + s.frames + p.fps * 6 < frame) for (const it of s.cut.items) this.tracks.delete(`${s.cut.id}/${it.id}`);
+  }
   dispose(): void { for (const c of this.bitmaps.values()) c.clear(); this.bitmaps.clear(); this.tracks.clear(); this.scratches.length = 0; this.wraps.clear(); }
 
   /** 切り替え・終わりの暗転も含めた、全体の frame 番目のコマ。 */
@@ -75,9 +79,16 @@ export class ScenePainter {
           const s = this.scratch(0, w, h);
           one(s.ctx, plan.main);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
+          if (opt.transparent) {
+            // 透けている所があるので、前の絵も 1 - k に薄めてから足す（背景がある所は、ふつうの重ね方と同じ色になる）
+            ctx.globalCompositeOperation = 'destination-in';
+            fill(ctx, w, h, '#000000', 1 - tr.k);
+            ctx.globalCompositeOperation = 'lighter';
+          }
           ctx.globalAlpha = tr.k;
           ctx.drawImage(s.source, 0, 0);
           ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
           break;
         }
         case 'slide-left': case 'slide-right': {
@@ -90,12 +101,12 @@ export class ScenePainter {
           from(ctx);
           clipped(ctx, (c) => {
             if (tr.kind === 'iris') { c.arc(w / 2, h / 2, Math.hypot(w, h) / 2 * e, 0, Math.PI * 2); return; }
-            const dx = w * e; const dy = h * e;
+            const dx = Math.round(w * e); const dy = Math.round(h * e);
             if (tr.kind === 'wipe-left') c.rect(w - dx, 0, dx, h);
             else if (tr.kind === 'wipe-right') c.rect(0, 0, dx, h);
             else if (tr.kind === 'wipe-up') c.rect(0, h - dy, w, dy);
             else c.rect(0, 0, w, dy);
-          }, () => { ctx.clearRect(0, 0, w, h); one(ctx, plan.main); });
+          }, () => { if (opt.transparent) ctx.clearRect(0, 0, w, h); one(ctx, plan.main); }); // 透けないときは消さずに塗り重ねる（境目に暗い線を出さない）
         }
       }
     }
@@ -136,7 +147,7 @@ export class ScenePainter {
     const src = a ? this.env.image(a) : null;
     if (!a || !src) return;
     const blur = Math.max(0, bg.blur) * p.height;
-    px(ctx, mul(dev, backgroundMat(bg, a.width, a.height, v, p, blur * 2)));
+    px(ctx, mul(dev, backgroundMat(bg, a.width, a.height, v, p, blur * 3)));
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     if (blur > 0) ctx.filter = `blur(${(blur * h) / p.height}px)`;
@@ -147,9 +158,9 @@ export class ScenePainter {
 
   trackOf(p: SceneProject, cut: Cut, it: ActorItem, member: CastMember): PoseTrack {
     const key = `${cut.id}/${it.id}`;
-    const inp = { member, item: it, lines: cut.lines.filter((l) => l.actorId === it.id), fps: p.fps };
+    const inp = { member, item: it, lines: cut.lines.filter((l) => l.actorId === it.id && l.start < cut.duration), fps: p.fps };
     let tr = this.tracks.get(key);
-    if (!tr || !tr.matches(inp)) { tr = new PoseTrack(inp); this.tracks.set(key, tr); }
+    if (!tr || !tr.matches(inp)) { tr = new PoseTrack(inp, tr); this.tracks.set(key, tr); }
     return tr;
   }
 
@@ -228,7 +239,7 @@ export class ScenePainter {
   // ---- 字幕 ----------------------------------------------------------------------------------
 
   private paintLines(ctx: Ctx2D, p: SceneProject, cut: Cut, t: number, dev: Mat): void {
-    const on = cut.lines.filter((l) => l.subtitle && l.text.trim() !== '' && t >= l.start - 1e-9 && t < l.start + l.duration - 1e-9);
+    const on = cut.lines.filter((l) => l.subtitle && l.start < cut.duration && l.text.trim() !== '' && t >= l.start - 1e-9 && t < l.start + l.duration - 1e-9);
     if (!on.length) return;
     const st = p.subtitle;
     ctx.globalAlpha = 1;
@@ -250,15 +261,21 @@ export class ScenePainter {
   private font(st: SubtitleStyle, size: number): string { return `${FONT_WEIGHT[st.font]} ${size}px ${FONT_STACK[st.font]}`; }
 
   private block(ctx: Ctx2D, p: SceneProject, st: SubtitleStyle, l: Line): { lines: string[]; px: number; lh: number; h: number; name: string; nameH: number } {
-    const size = Math.round(st.size * Math.min(p.width, p.height) * (l.position === 'center' ? 1.6 : 1) * 10) / 10;
+    let size = Math.round(st.size * Math.min(p.width, p.height) * (l.position === 'center' ? 1.6 : 1) * 10) / 10;
     const max = p.width * 0.88;
-    const key = `${st.font}|${size}|${max}|${l.text}`;
-    let lines = this.wraps.get(key);
-    if (!lines) {
-      ctx.font = this.font(st, size);
-      lines = wrapText(l.text, max, (s) => ctx.measureText(s).width);
-      this.wraps.set(key, lines);
-    }
+    const wrap = (z: number): string[] => {
+      const key = `${st.font}|${z}|${max}|${l.text}`;
+      let v = this.wraps.get(key);
+      if (!v) {
+        ctx.font = this.font(st, z);
+        v = wrapText(l.text, max, (s) => ctx.measureText(s).width);
+        this.wraps.set(key, v);
+      }
+      return v;
+    };
+    let lines = wrap(size);
+    // 長い文は、枠の 7 割に収まるまで字を小さくする
+    for (let i = 0; i < 12 && lines.length * size * 1.36 > p.height * 0.7; i++) { size = Math.round(size * 0.88 * 10) / 10; lines = wrap(size); }
     const lh = size * 1.36;
     const name = st.showSpeaker && l.speaker.trim() ? l.speaker.trim() : '';
     const nameH = name ? size * 0.95 : 0;
@@ -281,7 +298,7 @@ export class ScenePainter {
       ctx.fill();
       ctx.globalAlpha = 1;
     }
-    let left = st.typing ? typedCount(b.lines.reduce((n, s) => n + [...s].length, 0), l.duration, u) : Infinity;
+    let left = st.typing ? typedCount(b.lines.reduce((n, s) => n + letters(s).length, 0), l.duration, u) : Infinity;
     const draw = (s: string, x: number, yy: number, size: number, outline: boolean): void => {
       if (outline) { ctx.lineWidth = size * 0.2; ctx.strokeStyle = st.edge; ctx.strokeText(s, x, yy); }
       ctx.fillStyle = st.color;
@@ -289,7 +306,7 @@ export class ScenePainter {
     };
     b.lines.forEach((s, i) => {
       if (left <= 0) return;
-      const cs = [...s];
+      const cs = letters(s);
       const shown = left >= cs.length ? s : cs.slice(0, left).join('');
       left -= cs.length;
       draw(shown, cx - widths[i] / 2, top + b.lh * (i + 0.5), b.px, st.look === 'outline');
@@ -298,7 +315,8 @@ export class ScenePainter {
       const ns = b.px * 0.66;
       ctx.font = this.font(st, ns);
       const nw = ctx.measureText(b.name).width;
-      draw(b.name, st.look === 'box' ? cx - wide / 2 - b.px * 0.4 : cx - nw / 2, y + b.nameH * 0.36, ns, true);
+      const x = st.look === 'box' ? cx - wide / 2 - b.px * 0.4 : cx - nw / 2;
+      draw(b.name, Math.max(p.width * 0.03, Math.min(x, p.width * 0.97 - nw)), y + b.nameH * 0.36, ns, true);
     }
   }
 }

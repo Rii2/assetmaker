@@ -932,7 +932,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       if (isRedo) redo(); else undo();
       return;
     }
-    if (mod || e.altKey || !base) return;
+    if (mod || e.altKey || !base || (host.historyKeys && !host.historyKeys())) return; // 08〜11 では Delete も自分の画面の物
     if (t.closest('input, select, textarea, [contenteditable]')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) {
       e.preventDefault();

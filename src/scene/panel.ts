@@ -9,8 +9,8 @@ import { unpackCharacter } from '../rig/package.ts';
 import { browserPng } from '../rig/png-browser.ts';
 import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
-import { clearDraft, loadDraft, saveDraft } from './autosave.ts';
-import type { Draft } from './autosave.ts';
+import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
+import type { Draft, DraftSlot } from './autosave.ts';
 import { createSceneClient } from './client.ts';
 import {
   addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeShake, replaceCast, setCut, splitCut,
@@ -32,7 +32,7 @@ import { mountAudio } from './ui-audio.ts';
 import { mountCut } from './ui-cut.ts';
 import { mountExport } from './ui-export.ts';
 import { h, pickedItem } from './ui-form.ts';
-import type { SceneCtx, Section, Step } from './ui-form.ts';
+import type { SceneCtx, Section, Slot, Step } from './ui-form.ts';
 import { mountItem } from './ui-item.ts';
 import { createSceneStage } from './ui-stage.ts';
 import { mountSceneTimeline } from './ui-timeline.ts';
@@ -67,7 +67,8 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   });
   let active = false;
   let busyStep: Step | null = null;
-  let draft: Draft | null = null;
+  /** まだ開くか捨てるか決めていない、前回の控え。 */
+  let drafts: { slot: DraftSlot; draft: Draft }[] = [];
   let disposed = false;
 
   // ---- 枠 ----
@@ -90,8 +91,15 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   const acts = h('div', 'rig-top-actions'); acts.append(undoB, redoB, more);
   top.append(nameIn, acts);
   const draftBox = h('div', 'se-draft'); draftBox.hidden = true;
+  // 進みの帯は段の外に 1 つ（どの段を開いていても、中止できる）
+  const busyBox = h('div', 'rig-busy se-busy'); busyBox.hidden = true;
+  const bar = h('div', 'rig-bar'); bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', '進み具合'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+  const fill = h('i'); bar.append(fill);
+  const busyText = h('span', 'rig-busy-text'); busyText.setAttribute('aria-live', 'polite');
+  const cancelB = h('button', 'btn btn-secondary btn-sm', '中止'); cancelB.type = 'button'; cancelB.addEventListener('click', () => abort?.abort());
+  busyBox.append(bar, busyText, cancelB);
   const steps = h('div', 'rig-steps');
-  interface Sec { details: HTMLDetailsElement; status: HTMLElement; root: HTMLElement; err: HTMLElement; busy: HTMLElement; fill: HTMLElement; text: HTMLElement; cancel: HTMLButtonElement }
+  interface Sec { details: HTMLDetailsElement; status: HTMLElement; root: HTMLElement; err: HTMLElement }
   const secs = {} as Record<Step, Sec>;
   let abort: AbortController | null = null;
   for (const n of STEPS) {
@@ -102,28 +110,23 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     sum.append(num, h('span', 'rig-sec-name', NAMES[n]), status); sum.insertAdjacentHTML('beforeend', CHEV);
     const body = h('div', 'section-body rig-sec-body'); const root = h('div', 'rig-sec-root se-sec');
     const err = h('p', 'rig-err'); err.setAttribute('role', 'alert'); err.hidden = true;
-    const busy = h('div', 'rig-busy'); busy.hidden = true;
-    const bar = h('div', 'rig-bar'); bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', `${NAMES[n]}の進み具合`);
-    const fill = h('i'); bar.append(fill);
-    const text = h('span', 'rig-busy-text'); text.setAttribute('aria-live', 'polite');
-    const cancel = h('button', 'btn btn-secondary btn-sm', '中止'); cancel.type = 'button'; cancel.addEventListener('click', () => abort?.abort());
-    busy.append(bar, text, cancel); body.append(root, err, busy); details.append(sum, body); steps.append(details);
+    body.append(root, err); details.append(sum, body); steps.append(details);
     sum.addEventListener('click', (e) => { e.preventDefault(); store.setView({ step: n }); });
-    secs[n] = { details, status, root, err, busy, fill, text, cancel };
+    secs[n] = { details, status, root, err };
   }
-  host.root.append(top, draftBox, steps);
+  host.root.append(top, busyBox, draftBox, steps);
   nameIn.addEventListener('input', () => { if (nameIn.value.trim()) store.commit({ ...store.project, name: nameIn.value.trim() }, '作品の名前', 'name'); });
   nameIn.addEventListener('blur', () => { nameIn.value = store.project.name; });
   nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameIn.blur(); });
 
   // ---- 仕事 1 つ ----
-  function setBusy(step: Step, job: { text: string; ratio?: number } | null): void {
-    const s = secs[step];
-    s.busy.hidden = job === null;
+  function setBusy(job: { text: string; ratio?: number } | null): void {
+    busyBox.hidden = job === null;
     if (job) {
-      s.text.textContent = job.text; s.err.hidden = true;
-      s.fill.classList.toggle('indeterminate', job.ratio === undefined);
-      s.fill.style.width = job.ratio === undefined ? '' : `${Math.round(job.ratio * 100)}%`;
+      busyText.textContent = job.text;
+      fill.classList.toggle('indeterminate', job.ratio === undefined);
+      fill.style.width = job.ratio === undefined ? '' : `${Math.round(job.ratio * 100)}%`;
+      if (job.ratio === undefined) bar.removeAttribute('aria-valuenow'); else bar.setAttribute('aria-valuenow', String(Math.round(job.ratio * 100)));
     }
     host.shell.setJob('scene', job);
   }
@@ -132,10 +135,11 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     busyStep = step;
     const ac = new AbortController(); abort = ac;
     let label = text;
-    setBusy(step, { text });
+    for (const n of STEPS) secs[n].err.hidden = true;
+    setBusy({ text });
     renderPanel();
     try {
-      return (await f((r, t) => { if (abort !== ac) return; label = t ?? label; setBusy(step, { text: label, ...(r !== undefined ? { ratio: Math.max(0, Math.min(1, r)) } : {}) }); }, ac.signal)) as T;
+      return (await f((r, t) => { if (abort !== ac) return; label = t ?? label; setBusy({ text: label, ...(r !== undefined ? { ratio: Math.max(0, Math.min(1, r)) } : {}) }); }, ac.signal)) as T;
     } catch (e) {
       if ((e instanceof SceneError || e instanceof RigError) && e.code === 'cancelled') host.toast('中止しました');
       else {
@@ -147,7 +151,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       return null;
     } finally {
       busyStep = null; abort = null;
-      setBusy(step, null);
+      setBusy(null);
       renderPanel();
     }
   }
@@ -186,6 +190,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     void media.ensure(store.project);
   }
   async function replaceWith(make: () => SceneProject): Promise<void> {
+    if (busyStep !== null) { host.toast('処理中です'); return; }
     if (!(await okToReplace())) return;
     load(make(), true);
   }
@@ -207,7 +212,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     const r = await run<Uint8Array>(5, '保存しています', async (progress, signal) => pack(p, signal, (d, t) => progress(t ? d / t : undefined)));
     if (!r) return;
     host.save(new Blob([r as BlobPart], { type: 'application/octet-stream' }), `${safeName(p.name)}.amscene`);
-    if (store.project === p) store.markSaved();
+    if (store.project === p) { store.markSaved(); clearTimeout(autoT); autoRef = p; const s0 = mySlot; if (s0) void clearDraft(s0).catch(() => {}); }
     host.toast(`${safeName(p.name)}.amscene を保存しました`);
   }
   async function pack(p: SceneProject, signal?: AbortSignal, onProgress?: (d: number, t: number) => void): Promise<Uint8Array> {
@@ -217,7 +222,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
 
   // ---- 作りかけの控え ----
-  let autoT = 0; let autoRef: SceneProject | null = null;
+  let autoT = 0; let autoRef: SceneProject | null = null; let mySlot: DraftSlot | null = null;
   function autosave(): void {
     clearTimeout(autoT);
     if (disposed) return;
@@ -225,20 +230,25 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       const p = store.project;
       if (blank(p) || p === autoRef || !store.dirty) return;
       if (busyStep !== null || store.previewing || player.playing) { autosave(); return; }
-      pack(p).then((bytes) => saveDraft({ name: p.name, at: Date.now(), bytes })).then(() => { autoRef = p; hideDraft(); }, () => { /* 容量が無い・使えない環境 */ });
+      // 前回の控えが残っている間は、空いている所へ書く（全部ふさがっていたら、いちばん古い物の所）
+      const slot = mySlot ??= SLOTS.find((x) => !drafts.some((d) => d.slot === x)) ?? drafts[drafts.length - 1].slot;
+      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes })).then(() => { autoRef = p; }, () => { /* 容量が無い・使えない環境 */ });
     }, AUTOSAVE_MS);
   }
-  function hideDraft(): void { draft = null; draftBox.hidden = true; }
-  void loadDraft().then((d) => {
-    if (!d || !blank(store.project)) return;
-    draft = d;
-    const at = new Date(d.at);
-    const t = h('span', undefined, `前回の続き「${d.name}」（${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}）`);
-    const o = h('button', 'btn btn-secondary btn-sm', '開く'); const x = h('button', 'btn btn-ghost btn-sm', '捨てる'); o.type = x.type = 'button';
-    o.addEventListener('click', () => { const v = draft; if (v) void okToReplace().then((ok) => (ok ? openBytes(v.bytes, false) : false)).then((ok) => { if (ok) hideDraft(); }); });
-    x.addEventListener('click', () => { hideDraft(); void clearDraft().catch(() => {}); });
-    draftBox.replaceChildren(t, o, x); draftBox.hidden = false;
-  });
+  function showDrafts(): void {
+    draftBox.hidden = drafts.length === 0;
+    draftBox.replaceChildren(...drafts.map(({ slot, draft: d }) => {
+      const at = new Date(d.at);
+      const row = h('div', 'se-draft-row');
+      const o = h('button', 'btn btn-secondary btn-sm', '開く'); const x = h('button', 'btn btn-ghost btn-sm', '捨てる'); o.type = x.type = 'button';
+      const gone = (): void => { drafts = drafts.filter((v) => v.slot !== slot); showDrafts(); };
+      o.addEventListener('click', () => { void okToReplace().then((ok) => (ok ? openBytes(d.bytes, false) : false)).then((ok) => { if (ok) { mySlot = slot; gone(); } }); });
+      x.addEventListener('click', () => { gone(); void clearDraft(slot).catch(() => {}); });
+      row.append(h('span', undefined, `前回の続き「${d.name}」（${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}）`), o, x);
+      return row;
+    }));
+  }
+  void loadDrafts().then((d) => { drafts = d.filter((x) => x.slot !== mySlot); showDrafts(); });
 
   // ---- 素材を入れる ----
   const now: SceneCtx['now'] = () => {
@@ -246,7 +256,8 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     const frame = Math.max(0, Math.min(s.frames - 1, store.view.frame - s.start));
     return { cut: s.cut, t: frame / store.project.fps, frame };
   };
-  async function addFiles(files: File[], how: { slot?: 'bg' | 'item' | 'se' | 'bgm' } = {}): Promise<void> {
+  async function settled(): Promise<void> { while (stage.dragging || timeline.dragging || store.previewing) await new Promise((res) => setTimeout(res, 80)); }
+  async function addFiles(files: File[], how: { slot?: Slot } = {}): Promise<void> {
     if (!files.length) return;
     const kinds = files.map((f) => ({ f, k: mediaKind(f) }));
     const scene = kinds.find((x) => x.k === 'amscene');
@@ -266,23 +277,26 @@ export function createScenePanel(host: SceneHost): ScenePanel {
         try {
           if (k === 'image') {
             const a = await media.readImage(f);
+            await settled();
             const r = addImage(store.project, a);
             if (!r.id) { failed.push(f.name); continue; }
             let p = r.p;
             if (how.slot === 'bg') p = setCut(p, cutId, { bg: { kind: 'image', imageId: r.id } });
-            const it = how.slot === 'item' ? addImageItem(p, cutId, r.id) : null;
+            const it = how.slot === 'place' ? addImageItem(p, cutId, r.id) : null;
             store.commit(it?.p ?? p, '絵を足す');
             if (it?.id) store.setView({ pick: { kind: 'item', id: it.id }, step: 3 });
           } else if (k === 'sound') {
             const a = await media.readSound(f);
+            await settled();
             const r = addSound(store.project, a);
             if (!r.id) { failed.push(f.name); continue; }
-            const c = how.slot === 'bgm' ? addClip(r.p, null, r.id, 0) : how.slot === 'se' ? addClip(r.p, cutId, r.id, now().t) : null;
+            const c = how.slot === 'bgm' ? addClip(r.p, null, r.id, 0) : how.slot === 'se' || how.slot === 'place' ? addClip(r.p, cutId, r.id, now().t) : null;
             store.commit(c?.p ?? r.p, '音を足す');
             if (c?.id) store.setView({ pick: how.slot === 'bgm' ? { kind: 'music', id: c.id } : { kind: 'sound', id: c.id }, step: 4 });
           } else {
             const u = await unpackCharacter(new Uint8Array(await f.arrayBuffer()), browserPng);
             if (!u.template) { failed.push(f.name); continue; }
+            await settled();
             putCast({ character: u.character, template: u.template, motions: u.motions });
           }
         } catch (e) {
@@ -352,13 +366,14 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   function toggle(): void {
     if (store.view.playing) { pause(); return; }
     if (one) { try { one.stop(); } catch { /* 済み */ } one = null; }
+    if (store.view.frame >= layoutOf(store.project).frames - 1 && !player.loop) store.setView({ frame: 0 });
     store.setView({ playing: true });
     void player.play(store.view.frame);
   }
   function seek(frame: number): void {
     const was = player.playing;
     store.setView({ frame });
-    if (was) void player.play(store.view.frame);
+    if (was) { stage.sync(); void player.play(store.view.frame); } // sync = 繰り返す範囲を、移った先のカットに合わせる
   }
 
   // ---- 書き出し ----
@@ -376,9 +391,9 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       const x = await client.request({ type: 'export', project: p, job, pcm }, { signal, onProgress: (d, t, l) => progress(d > 0 && t > 0 ? d / t : undefined, d > 0 && range.to > range.from ? `${l}（${d} / ${t}）` : l) });
       if (x.type !== 'file') throw new SceneError('internal', '書き出せませんでした');
       host.save(new Blob([x.data as BlobPart], { type: x.mime }), x.name);
-      for (const n of x.notes) host.toast(n, 'error', 8000);
-      if (missing.length) host.toast(`読めない音 ${missing.length} 個は入っていません`, 'error', 6000);
-      else if (!x.notes.length) host.toast(`${x.name} を書き出しました`);
+      const notes = [...x.notes, ...(missing.length ? [`読めない音 ${missing.length} 個は入っていません`] : [])];
+      if (notes.length) host.toast(notes.join('。'), 'error', 9000);
+      else host.toast(`${x.name} を書き出しました`);
       return { name: x.name };
     });
     void r;
@@ -400,7 +415,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
     replaceWithRig: (id) => { const r = rigOrToast(); if (r) store.commit(replaceCast(store.project, id, r), 'キャラを入れ替える'); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
-    castThumb, imageThumb, export: doExport, audition, saveProject,
+    settled, split, castThumb, imageThumb, export: doExport, audition, saveProject,
   };
   const sections: Record<Step, Section> = {
     1: mountAssets(secs[1].root, ctx), 2: mountCut(secs[2].root, ctx), 3: mountItem(secs[3].root, ctx), 4: mountAudio(secs[4].root, ctx), 5: mountExport(secs[5].root, ctx),
@@ -439,7 +454,16 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   media.onChange(later);
 
   // ---- キー・貼り付け・ドロップ ----
-  function history(d: -1 | 1): void { pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
+  function split(): void {
+    const n = now(); const r = splitCut(store.project, n.cut.id, n.t);
+    if (!r.id) { host.toast('カットの途中へ再生位置を動かしてから分けます'); return; }
+    if (n.cut.lines.some((l) => l.start < n.t - 1e-6 && l.start + l.duration > n.t + 0.05)) host.toast('セリフの途中で分けました。字幕は前のカットの終わりで消えます');
+    store.commit(r.p, 'カットを分ける');
+    store.setView({ cutId: r.id, frame: spanOfCut(layoutOf(store.project), r.id)!.start });
+  }
+  function history(d: -1 | 1): void {
+    if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
+    pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
   function removePicked(): void {
     const v = store.view; const p = store.project; const k = v.pick; const c = v.cutId;
     let n = p; let label = '消す';
@@ -456,6 +480,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     }
     store.commit(n, label);
   }
+  const isSelect = (t: EventTarget | null): boolean => t instanceof HTMLSelectElement;
   const typing = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input:not([type="range"]):not([type="checkbox"]):not([type="color"]), select, textarea, [contenteditable]') !== null;
   function onKey(e: KeyboardEvent): void {
     if (!active || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], .ra-menu')) return;
@@ -463,14 +488,16 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (mod && !e.altKey) {
       if (key === 's' && !e.shiftKey) { e.preventDefault(); void saveProject(); return; }
       if (key === 'o') { e.preventDefault(); void openPicker(); return; }
-      if (typing(e.target)) return;
+      if (typing(e.target) && !isSelect(e.target)) return;
       if (key === 'z') { e.preventDefault(); history(e.shiftKey ? 1 : -1); return; }
       if (key === 'y') { e.preventDefault(); history(1); return; }
-      if (key === 'd') { e.preventDefault(); const r = duplicateCut(store.project, store.view.cutId); if (r.id) { store.commit(r.p, 'カットを複製'); store.setView({ cutId: r.id }); } return; }
+      if (key === 'd') { e.preventDefault(); const r = duplicateCut(store.project, store.view.cutId); if (r.id) { store.commit(r.p, 'カットを複製'); store.setView({ cutId: r.id, pick: { kind: 'cut' } }); } return; }
       return;
     }
     if (typing(e.target) || e.altKey) return;
-    const onRange = e.target instanceof HTMLInputElement; const onButton = e.target instanceof Element && e.target.closest('button, summary') !== null;
+    const onRange = e.target instanceof HTMLInputElement && e.target.type === 'range';
+    if (e.target instanceof HTMLInputElement && !onRange && (e.key === ' ' || e.key.startsWith('Arrow'))) return; // 切り替え・色は、その部品のキー
+    const onButton = e.target instanceof Element && e.target.closest('button, summary') !== null && e.target.matches(':focus-visible'); // マウスで押した後の Space は再生に使う
     const inStage = document.activeElement?.classList.contains('sg-canvas') ?? false;
     const p = store.project; const f = store.view.frame;
     const go = (to: number): void => { e.preventDefault(); seek(Math.max(0, Math.min(layoutOf(p).frames - 1, to))); };
@@ -486,19 +513,23 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       }
       case 'Home': if (!onRange) go(0); return;
       case 'End': if (!onRange) go(layoutOf(p).frames - 1); return;
-      case 'Delete': case 'Backspace': e.preventDefault(); removePicked(); return;
+      case 'Delete': case 'Backspace': e.preventDefault(); if (!e.repeat) removePicked(); return; // 押しっぱなしで次々消さない
       case 'Escape':
         if (timeline.cancel() || stage.cancel()) { e.preventDefault(); return; }
-        if (stage.cameraMode) stage.setCameraMode(false); else store.setView({ pick: { kind: 'cut' } });
+        if (stage.cameraMode) stage.setCameraMode(false); else store.setView({ pick: { kind: 'none' } });
         return;
       default:
     }
-    if (key === 's') { const n = now(); const r = splitCut(p, n.cut.id, n.t); if (r.id) { store.commit(r.p, 'カットを分ける'); store.setView({ cutId: r.id, frame: spanOfCut(layoutOf(store.project), r.id)!.start }); } else host.toast('カットの途中へ再生位置を動かしてから分けます'); }
+    if (key === 's') split();
     else if (key === 'k') { const n = now(); const it = pickedItem(store); store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
     else if (key === 'c') stage.setCameraMode(!stage.cameraMode);
     else return;
     e.preventDefault();
   }
+  // 再生しながら直すと、直す時刻が動いていってしまう。右の欄を触ったら止める
+  host.root.addEventListener('focusin', (e) => { if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || isSelect(e.target)) pause(); });
+  host.root.addEventListener('pointerdown', (e) => { if (e.target instanceof HTMLInputElement) pause(); }, true);
+  host.root.addEventListener('input', () => pause(), true);
   document.addEventListener('keydown', onKey);
   const hasFiles = (e: DragEvent): boolean => [...(e.dataTransfer?.types ?? [])].includes('Files');
   const areas = [host.root, host.stage];
@@ -509,14 +540,13 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       el.classList.remove('se-over');
       if (!hasFiles(e)) return;
       e.preventDefault(); e.stopPropagation();
-      const onTl = e.target instanceof Element ? e.target.closest('.sg-timeline') : null;
-      void addFiles([...(e.dataTransfer?.files ?? [])], el === host.stage ? { slot: onTl ? 'se' : 'item' } : {});
+      void addFiles([...(e.dataTransfer?.files ?? [])], el === host.stage ? { slot: 'place' } : {});
     });
   }
   function onPaste(e: ClipboardEvent): void {
     if (!active || typing(e.target)) return;
     const fs = [...(e.clipboardData?.files ?? [])];
-    if (fs.length) { e.preventDefault(); void addFiles(fs, { slot: 'item' }); }
+    if (fs.length) { e.preventDefault(); void addFiles(fs, { slot: 'place' }); }
   }
   document.addEventListener('paste', onPaste);
   const onLeave = (e: BeforeUnloadEvent): void => { if (store.dirty && !blank(store.project) && autoRef !== store.project) e.preventDefault(); };
@@ -535,6 +565,6 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       disposed = true; clearTimeout(autoT); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
       document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave);
     },
-    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, saveDraft, loadDraft } : null,
+    debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts } : null,
   };
 }

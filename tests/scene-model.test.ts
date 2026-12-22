@@ -581,8 +581,8 @@ const named = (p: SceneProject, name: string): SceneProject => ({ ...p, name });
     ['人', { kind: 'item', id: a2 }, E.removeItem(WITH, c2, a2)], ['セリフ', { kind: 'line', id: line2 }, E.removeLine(WITH, c2, line2)], ['揺れ', { kind: 'shake', id: shake }, E.removeShake(WITH, c2, shake)],
     ['効果音', { kind: 'sound', id: clip }, E.removeClip(WITH, c2, clip)], ['BGM', { kind: 'music', id: WITH.music[0].id }, E.removeClip(WITH, null, WITH.music[0].id)], ['キー', { kind: 'key', who: null, t: 0 }, E.clearKeys(WITH, c2, null, 0)],
   ];
-  const bad = cases.filter(([, pick, next]) => { const x = open(WITH).s; x.setView({ cutId: c2, pick }); const held = x.view.pick === pick; x.commit(next, '消す'); return !held || x.view.pick.kind !== 'cut'; }).map(([n]) => n);
-  check('選んでいた物が消えたら、カットを選んだ状態に戻る（6 種）', bad.length === 0, bad.join());
+  const bad = cases.filter(([, pick, next]) => { const x = open(WITH).s; x.setView({ cutId: c2, pick }); const held = x.view.pick === pick; x.commit(next, '消す'); return !held || x.view.pick.kind !== 'none'; }).map(([n]) => n);
+  check('選んでいた物が消えたら、何も選んでいない状態に戻る（6 種）', bad.length === 0, bad.join());
   const x = open(WITH).s; x.setView({ cutId: c2, pick: { kind: 'motion', itemId: a2, id: mo } }); x.commit(E.removeMotion(WITH, c2, a2, mo), '消す');
   check('選んでいた動きが消えたら、その人を選んだ状態になる', x.view.pick.kind === 'item' && x.view.pick.id === a2);
   const y = open(WITH).s; y.setView({ cutId: c3 }); y.commit(E.removeCut(WITH, c3), '消す');

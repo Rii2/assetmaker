@@ -94,14 +94,14 @@ export const clampZoom = (z: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM
 /** 全体が幅に収まる拡大率。 */
 export const fitZoom = (width: number, seconds: number): number => clampZoom((Math.max(50, width) - 24) / Math.max(0.5, seconds));
 
-/** 引いたときに吸い付く時刻（カットの境目・再生位置・ほかの物の端）。except は自分。 */
-export function snapTargets(rows: readonly TlRow[], playhead: number, except: string): number[] {
+/** 引いたときに吸い付く時刻（カットの境目・再生位置・ほかの物の端）。except は自分・own は自分の今の時刻（そこへ戻ってしまわないように外す）。 */
+export function snapTargets(rows: readonly TlRow[], playhead: number, except: string, own?: number): number[] {
   const out = new Set<number>([0, playhead]);
   for (const r of rows) {
     for (const b of r.blocks) if (b.key !== except && (b.kind !== 'item')) { out.add(b.start); out.add(b.end); }
     for (const k of r.keys) out.add(k.at);
   }
-  return [...out].sort((a, b) => a - b);
+  return [...out].filter((x) => own === undefined || Math.abs(x - own) > 1e-4).sort((a, b) => a - b);
 }
 /** 近い目印に吸い付ける。 */
 export function snapTo(t: number, targets: readonly number[], tol: number): number {

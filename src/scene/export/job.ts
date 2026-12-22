@@ -30,6 +30,8 @@ export const EXPORT_KINDS: readonly { id: SceneExportKind; name: string; note: s
 ];
 
 export const MAX_FRAMES_ZIP = 3600;
+/** 動画の大きさの上限（目安の大きさで断る）。 */
+export const MAX_VIDEO_BYTES = 2_500_000_000;
 
 /** 書き出すコマの範囲 [from, to)。 */
 export function exportRange(p: SceneProject, job: Pick<SceneExportJob, 'cutId'>): { from: number; to: number } {

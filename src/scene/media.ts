@@ -15,7 +15,7 @@ export function mediaKind(f: { name: string; type: string }): 'image' | 'sound' 
   if (/\.amscene$/i.test(f.name)) return 'amscene';
   if (/\.amchar$/i.test(f.name)) return 'amchar';
   if (/^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name)) return 'image';
-  if (/^audio\//.test(f.type) || /\.(wav|mp3|m4a|aac|ogg|opus|flac)$/i.test(f.name)) return 'sound';
+  if (/^(audio\/|video\/webm$)/.test(f.type) || /\.(wav|mp3|m4a|aac|ogg|opus|flac|webm)$/i.test(f.name)) return 'sound';
   return null;
 }
 const mimeOf = (f: File, dflt: string): string => {

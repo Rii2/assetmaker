@@ -7,7 +7,7 @@ import type { ScenePainter, Ctx2D } from '../paint.ts';
 import { AUDIO_RATE, SceneError } from '../types.ts';
 import type { SceneProject } from '../types.ts';
 import type { AvFactory, AvSink } from './encode.ts';
-import { MAX_FRAMES_ZIP, buildSrt, exportName, exportRange, exportSize, videoBits } from './job.ts';
+import { MAX_FRAMES_ZIP, MAX_VIDEO_BYTES, buildSrt, exportName, exportRange, exportSize, guessBytes, videoBits } from './job.ts';
 import type { SceneExportJob } from './job.ts';
 
 export interface ExportCanvas { readonly canvas: OffscreenCanvas; readonly ctx: Ctx2D }
@@ -22,7 +22,8 @@ export interface SceneExportHooks { onProgress?(done: number, total: number, lab
 export interface SceneExportResult { name: string; mime: string; data: Uint8Array; notes: string[] }
 
 const cancelled = (): SceneError => new SceneError('cancelled', '中止しました');
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+/** 知らせ（中止）を受け取れるように 1 回手放す。setTimeout は続けて使うと 4 ms ずつ待たされるので使わない。 */
+const tick = (): Promise<void> => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 const CHUNK = AUDIO_RATE / 2;
 const MIME: Record<SceneExportJob['kind'], string> = { mp4: 'video/mp4', webm: 'video/webm', frames: 'application/zip', wav: 'audio/wav', srt: 'application/x-subrip', still: 'image/png' };
 
@@ -83,6 +84,8 @@ export async function runSceneExport(p: SceneProject, job: SceneExportJob, d: Sc
     if (job.sound && audible) files.push({ name: 'sound.wav', data: await wav() });
     return { name, mime, data: zipStore(files), notes };
   }
+  const guess = guessBytes(p, job) ?? 0;
+  if (guess > MAX_VIDEO_BYTES) throw new SceneError('too_large', `大きすぎます（およそ ${(guess / 1e9).toFixed(1)} GB）。大きさか画質を下げるか、カットごとに書き出してください`);
   let sink: AvSink;
   try {
     sink = await d.av({ format: job.kind, width: w, height: h, fps: p.fps, bits: videoBits(w, h, p.fps, job.quality), alpha: transparent, audio: job.sound && audible });
@@ -91,11 +94,12 @@ export async function runSceneExport(p: SceneProject, job: SceneExportJob, d: Sc
     throw new SceneError('unsupported', e instanceof Error ? e.message : '動画を作れません');
   }
   try {
-    if (job.sound && audible) await sound((l, r) => sink.addAudio(l, r));
+    if (job.sound && audible) { await sound((l, r) => sink.addAudio(l, r)); await sink.endAudio(); }
     for (let i = 0; i < total; i++) {
       guard();
       d.painter.paintFrame(c.ctx, w, h, p, from + i, opt);
       await sink.addFrame(c.canvas);
+      if (i % 300 === 299) d.painter.release(p, from + i);
       onProgress?.(i + 1, total, '動画を作っています');
       // worker が中止を受け取れるように、ときどき手放す
       if (i % 4 === 3) await tick();

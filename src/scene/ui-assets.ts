@@ -6,13 +6,13 @@ import {
 import { IMAGE_ACCEPT, SOUND_ACCEPT } from './media.ts';
 import { FRAME_MAX, FRAME_MIN, FRAME_SIZES, SCENE_FPS } from './types.ts';
 import type { Ending } from './types.ts';
-import { Form, h, sec } from './ui-form.ts';
+import { Form, h, objId, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
 
 export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
   const { store } = ctx;
   const f = new Form(root);
-  let renaming: string | null = null;
+  let renaming: string | null = null; let freeOpen = false;
   const p = () => store.project;
 
   const drop = async (what: string, uses: number, run: () => void): Promise<void> => {
@@ -31,13 +31,13 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
     status: () => `${p().width}×${p().height}・キャラ ${p().cast.length}`,
     render() {
       const q = p();
-      const free = !FRAME_SIZES.some((s) => s.w === q.width && s.h === q.height);
+      const free = freeOpen || !FRAME_SIZES.some((s) => s.w === q.width && s.h === q.height);
       const shown = q.sounds.filter((s) => !s.voice);
-      const key = JSON.stringify([free, renaming, q.cast.map((c) => [c.id, c.name]), q.images.map((a) => [a.id, a.name]), shown.map((a) => [a.id, a.name]), ctx.media.broken]);
+      const key = JSON.stringify([free, renaming, q.cast.map((c) => [c.id, c.name, objId(c.character)]), q.images.map((a) => [a.id, a.name, !!ctx.media.image(a)]), shown.map((a) => [a.id, a.name]), ctx.media.broken]);
       f.build(key, () => {
-        f.select('大きさ', [...FRAME_SIZES.map((s) => ({ id: s.id, name: `${s.name}（${s.w}×${s.h}）` })), { id: 'free', name: free ? `自由（${q.width}×${q.height}）` : '自由' }],
-          () => FRAME_SIZES.find((s) => s.w === p().width && s.h === p().height)?.id ?? 'free',
-          (v) => { const s = FRAME_SIZES.find((x) => x.id === v); ctx.commit(s ? setProject(p(), { width: s.w, height: s.h }) : setProject(p(), { width: p().width + 2 }), '大きさを変える'); },
+        f.select('大きさ', [...FRAME_SIZES.map((s) => ({ id: s.id, name: `${s.name}（${s.w}×${s.h}）` })), { id: 'free', name: '自由' }],
+          () => (freeOpen ? 'free' : FRAME_SIZES.find((s) => s.w === p().width && s.h === p().height)?.id ?? 'free'),
+          (v) => { const s = FRAME_SIZES.find((x) => x.id === v); freeOpen = !s; if (s) ctx.commit(setProject(p(), { width: s.w, height: s.h }), '大きさを変える'); this.render(); },
           '置いた物の場所と大きさは、枠に対する割合で覚えています。後から縦横を変えても、だいたい同じ所に出ます');
         if (free) f.row(
           f.number('幅', () => p().width, (v) => ctx.commit(setProject(p(), { width: v }), '大きさを変える'), { min: FRAME_MIN, max: FRAME_MAX, step: 2, digits: 0 }),

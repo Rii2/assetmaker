@@ -17,11 +17,13 @@ function canvas(w: number, h: number, alpha: boolean): { canvas: OffscreenCanvas
   if (!ctx) throw new SceneError('internal', '描く場所を用意できませんでした');
   return { canvas: c, ctx };
 }
-async function bitmaps(p: SceneProject): Promise<Map<string, ImageBitmap>> {
+async function bitmaps(p: SceneProject, bad: string[]): Promise<Map<string, ImageBitmap>> {
   const out = new Map<string, ImageBitmap>();
   const used = new Set<string>();
   for (const c of p.cuts) { if (c.bg.kind === 'image' && c.bg.imageId) used.add(c.bg.imageId); for (const i of c.items) if (i.kind === 'image') used.add(i.imageId); }
-  for (const a of p.images) if (used.has(a.id)) out.set(a.id, await createImageBitmap(new Blob([a.bytes as BlobPart], { type: a.mime })));
+  for (const a of p.images) if (used.has(a.id)) {
+    try { out.set(a.id, await createImageBitmap(new Blob([a.bytes as BlobPart], { type: a.mime }))); } catch { bad.push(a.name); } // 読めない絵は画面と同じく描かない
+  }
   return out;
 }
 /** 読んだ作品の大きなバッファ（コピーせずに渡す）。 */
@@ -55,7 +57,8 @@ async function handle(req: Exclude<SceneRequest, { type: 'cancel' }>, signal: Ab
     scope.postMessage({ id, type: 'project', project: r.project, notes: r.notes }, buffers(r.project));
     return;
   }
-  const maps = await bitmaps(req.project);
+  const bad: string[] = [];
+  const maps = req.job.kind === 'wav' || req.job.kind === 'srt' ? new Map<string, ImageBitmap>() : await bitmaps(req.project, bad);
   const pcm = new Map(req.pcm);
   const painter = new ScenePainter({
     createCanvas: (w, h) => { const c = canvas(w, h, true); return { ctx: c.ctx, source: c.canvas }; },
@@ -66,6 +69,7 @@ async function handle(req: Exclude<SceneRequest, { type: 'cancel' }>, signal: Ab
       painter, pcm: (k) => pcm.get(k) ?? null, createCanvas: canvas, av: webCodecsAv,
       png: async (c) => new Uint8Array(await (await c.canvas.convertToBlob({ type: 'image/png' })).arrayBuffer()),
     }, { signal, onProgress: progress });
+    if (bad.length) r.notes.push(`読めない絵 ${bad.length} 枚は入っていません（${bad.slice(0, 3).join('・')}）`);
     scope.postMessage({ id, type: 'file', ...r }, [r.data.buffer as ArrayBuffer]);
   } finally {
     painter.dispose();

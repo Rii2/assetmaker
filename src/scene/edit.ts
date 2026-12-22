@@ -12,7 +12,7 @@ import type {
   ActorItem, Background, CameraKey, CastMember, Cut, ImageAsset, ImageItem, Line, MotionClip, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip,
   SubtitleStyle, Transition,
 } from './types.ts';
-import { samplePlace, sampleCamera } from './view.ts';
+import { samplePlace, sampleCamera, parallax } from './view.ts';
 
 /** 同じ時刻とみなす幅（秒）。 */
 const EPS = 1e-4;
@@ -42,15 +42,18 @@ export function newProject(o: Partial<Pick<SceneProject, 'name' | 'width' | 'hei
 
 // ---- 全体 ----------------------------------------------------------------------------------
 
+/** patch で何も変わらないなら元の物（空の 1 手を積まないため）。 */
+const merged = <T extends object>(o: T, patch: Partial<T>): T => ((Object.keys(patch) as (keyof T)[]).every((k) => o[k] === patch[k]) ? o : { ...o, ...patch });
 export function setProject(p: SceneProject, patch: Partial<Pick<SceneProject, 'name' | 'width' | 'height' | 'fps' | 'ducking' | 'subtitle' | 'ending'>>): SceneProject {
-  return {
-    ...p, ...patch,
-    name: patch.name !== undefined ? cleanName(patch.name, p.name) : p.name,
-    width: patch.width !== undefined ? even(clamp(patch.width, FRAME_MIN, FRAME_MAX)) : p.width,
-    height: patch.height !== undefined ? even(clamp(patch.height, FRAME_MIN, FRAME_MAX)) : p.height,
-    fps: patch.fps !== undefined ? cleanFps(patch.fps) : p.fps,
-    ducking: patch.ducking !== undefined ? clamp(patch.ducking, 0, 1) : p.ducking,
-  };
+  return merged(p, {
+    ...(patch.name !== undefined ? { name: cleanName(patch.name, p.name) } : {}),
+    ...(patch.width !== undefined ? { width: even(clamp(patch.width, FRAME_MIN, FRAME_MAX)) } : {}),
+    ...(patch.height !== undefined ? { height: even(clamp(patch.height, FRAME_MIN, FRAME_MAX)) } : {}),
+    ...(patch.fps !== undefined ? { fps: cleanFps(patch.fps) } : {}),
+    ...(patch.ducking !== undefined ? { ducking: clamp(patch.ducking, 0, 1) } : {}),
+    ...(patch.subtitle ? { subtitle: merged(p.subtitle, patch.subtitle) } : {}),
+    ...(patch.ending ? { ending: merged(p.ending, patch.ending) } : {}),
+  });
 }
 
 /** 新しい id を振る。 */
@@ -202,16 +205,16 @@ export function setCutDuration(p: SceneProject, id: string, sec: number): SceneP
   const c = cutOf(p, id);
   if (!c) return p;
   const room = SCENE_MAX_SECONDS - (total(p) - c.duration);
-  const d = snapSec(clamp(sec, CUT_MIN, Math.min(CUT_MAX, Math.max(CUT_MIN, room))), p.fps);
+  const top = Math.min(CUT_MAX, Math.max(CUT_MIN, room));
+  const d = Math.min(snapSec(clamp(sec, CUT_MIN, top), p.fps), Math.floor(top * p.fps + 1e-6) / p.fps);
   const v = Math.max(Math.ceil(CUT_MIN * p.fps - 1e-6) / p.fps, d);
   return Math.abs(v - c.duration) < 1e-9 ? p : editCut(p, id, (x) => ({ ...x, duration: v }));
 }
 export function setCut(p: SceneProject, id: string, patch: { name?: string; bg?: Partial<Background>; transition?: Partial<Transition> }): SceneProject {
-  return editCut(p, id, (c) => ({
-    ...c,
+  return editCut(p, id, (c) => merged(c, {
     ...(patch.name !== undefined ? { name: cleanName(patch.name, c.name) } : {}),
-    ...(patch.bg ? { bg: { ...c.bg, ...patch.bg } } : {}),
-    ...(patch.transition ? { transition: { ...c.transition, ...patch.transition, duration: clamp(patch.transition.duration ?? c.transition.duration, 0.1, 5) } } : {}),
+    ...(patch.bg ? { bg: merged(c.bg, patch.bg) } : {}),
+    ...(patch.transition ? { transition: merged(c.transition, { ...patch.transition, duration: clamp(patch.transition.duration ?? c.transition.duration, 0.1, 5) }) } : {}),
   }));
 }
 /** 中身（セリフと声・効果音）が収まる長さ。 */
@@ -318,10 +321,10 @@ export function removeItem(p: SceneProject, cutId: string, itemId: string): Scen
     : c));
 }
 export function setItem(p: SceneProject, cutId: string, itemId: string, patch: { name?: string; depth?: number; hidden?: boolean; skinId?: string | null; auto?: ActorItem['auto']; shadow?: number }): SceneProject {
-  return editItem(p, cutId, itemId, (it) => {
+  return editItem(p, cutId, itemId, (it): SceneItem => {
     const base = { name: patch.name !== undefined ? cleanName(patch.name, it.name) : it.name, depth: patch.depth !== undefined ? clamp(patch.depth, -0.5, 1) : it.depth, hidden: patch.hidden ?? it.hidden };
-    if (it.kind === 'image') return { ...it, ...base };
-    return { ...it, ...base, ...(patch.skinId !== undefined ? { skinId: patch.skinId } : {}), ...(patch.auto ? { auto: patch.auto } : {}), ...(patch.shadow !== undefined ? { shadow: clamp(patch.shadow, 0, 1) } : {}) };
+    if (it.kind === 'image') return merged(it, base);
+    return merged(it, { ...base, ...(patch.skinId !== undefined ? { skinId: patch.skinId } : {}), ...(patch.auto ? { auto: merged(it.auto, patch.auto) } : {}), ...(patch.shadow !== undefined ? { shadow: clamp(patch.shadow, 0, 1) } : {}) });
   });
 }
 /** 同じ奥行きの中での前後。 */
@@ -427,7 +430,9 @@ export function cameraToItem(p: SceneProject, cutId: string, itemId: string, t: 
   if (!it) return p;
   const pl = samplePlace(it.keys, t);
   const cy = it.kind === 'actor' ? pl.y - pl.size * 0.72 : pl.y;
-  return camera(p, cutId, t, { x: pl.x, y: cy, zoom }, key);
+  // 奥の物ほどカメラの動きが効かない分だけ、大きく動かす
+  const k = parallax(it.depth);
+  return camera(p, cutId, t, { x: 0.5 + (pl.x - 0.5) / k, y: 0.5 + (cy - 0.5) / k, zoom }, key);
 }
 
 export function addShake(p: SceneProject, cutId: string, t: number, o: Partial<Omit<Shake, 'id'>> = {}): Added {

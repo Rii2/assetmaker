@@ -347,7 +347,7 @@ try {
     await ev(`window.__dl = null; ${S}.ctx.export({ kind: 'mp4', scale: 1, quality: 'high', subtitles: true, sound: true, transparent: false, cutId: null, frame: 0 }); true`);
     await waitFor(`window.__am.scene.isBusy()`, 5000, '始まる');
     await sleep(700);
-    await clickText('[data-step="5"] .rig-busy', '中止');
+    await clickText('#scene-panel .rig-busy', '中止');
     await idle();
     await sleep(300);
     check('中止するとファイルは出ない', (await ev(`window.__dl`)) === null);

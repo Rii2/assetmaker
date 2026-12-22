@@ -1,6 +1,6 @@
 // ② カット: 長さ・背景・入り方・カメラ・揺れ。
 import {
-  CAMERA_MOVES, addCut, addShake, applyCameraMove, camera, clearKeys, duplicateCut, fitCut, removeCut, removeKey, removeShake, setCut, setCutDuration, setKeyEase, setShake, splitCut,
+  CAMERA_MOVES, addCut, addShake, applyCameraMove, camera, clearKeys, duplicateCut, fitCut, removeCut, removeKey, removeShake, setCut, setCutDuration, setKeyEase, setShake,
 } from './edit.ts';
 import { IMAGE_ACCEPT } from './media.ts';
 import { spanOfCut, layoutOf } from './timeline.ts';
@@ -18,11 +18,11 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
   const open = (r: { p: typeof store.project; id: string | null }, label: string): void => {
     if (!r.id) { ctx.toast('これ以上は増やせません', 'error'); return; }
     ctx.commit(r.p, label);
-    store.setView({ cutId: r.id, frame: spanOfCut(layoutOf(p()), r.id)!.start, pick: { kind: 'cut' } });
+    store.setView({ cutId: r.id, pick: { kind: 'cut' }, frame: spanOfCut(layoutOf(p()), r.id)!.start });
   };
   const bg = (patch: Partial<Background>, merge?: string): void => ctx.commit(setCut(p(), cut().id, { bg: patch }), '背景を変える', merge && `bg-${cut().id}-${merge}`);
   const cam = (): ReturnType<typeof sampleCamera> => { const n = ctx.now(); return sampleCamera(n.cut.camera, n.t); };
-  const setCam = (patch: Parameters<typeof camera>[3], m: string): void => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, patch, store.view.autoKey), 'カメラを変える', `cam-${n.cut.id}-${m}-${n.cut.camera.length > 1 ? n.frame : 0}`); };
+  const setCam = (patch: Parameters<typeof camera>[3], m: string): void => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, patch, store.view.autoKey), 'カメラを変える', `cam-${n.cut.id}-${m}-${n.cut.camera.length > 1 || store.view.autoKey ? n.frame : 0}`); };
 
   return {
     status: () => `${cut().name}・${sec(cut().duration)}`,
@@ -30,9 +30,9 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
       const c = cut(); const v = store.view; const pick = v.pick;
       const shake = pick.kind === 'shake' ? c.shakes.find((s) => s.id === pick.id) : undefined;
       const key = pick.kind === 'key' && pick.who === null ? pick : null;
-      f.build(JSON.stringify([c.id, c.bg.kind, c.bg.fit, c.transition.kind === 'cut', shake?.id, key?.t, c.camera.length > 1, p().images.map((a) => [a.id, a.name]), p().cuts.length > 1]), () => {
+      f.build(JSON.stringify([c.id, c.bg.kind, c.bg.fit, c.transition.kind === 'cut', shake?.id, key?.t, p().images.map((a) => [a.id, a.name])]), () => {
         f.row(f.button('＋ カット', () => open(addCut(p(), cut().id), 'カットを足す'), { cls: 'btn-primary' }), f.button('複製', () => open(duplicateCut(p(), cut().id), 'カットを複製')),
-          f.button('ここで分ける', () => { const n = ctx.now(); const r = splitCut(p(), n.cut.id, n.t); if (r.id) open(r, 'カットを分ける'); else ctx.toast('カットの途中へ再生位置を動かしてから分けます'); }),
+          f.button('ここで分ける', () => ctx.split()),
           f.button('消す', () => ctx.commit(removeCut(p(), cut().id), 'カットを消す'), { disabled: () => p().cuts.length <= 1 }));
         f.text('カットの名前', () => cut().name, (x) => ctx.commit(setCut(p(), cut().id, { name: x }), '名前を変える', `cutname-${cut().id}`));
         f.row(f.number('長さ', () => cut().duration, (x) => ctx.commit(setCutDuration(p(), cut().id, x), 'カットの長さ'), { min: CUT_MIN, max: CUT_MAX, step: 0.1, unit: '秒' }),
@@ -74,9 +74,8 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
         f.range('横', { min: -0.5, max: 1.5, step: 0.005, fmt: pct, get: () => cam().x, set: (x) => setCam({ x }, 'x') });
         f.range('縦', { min: -0.5, max: 1.5, step: 0.005, fmt: pct, get: () => cam().y, set: (x) => setCam({ y: x }, 'y') });
         f.range('傾き', { min: -45, max: 45, step: 0.5, fmt: deg, get: () => cam().rot, set: (x) => setCam({ rot: x }, 'r') });
-        const kr = [f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, {}, true), 'カメラのキー'); })];
-        if (c.camera.length > 1) kr.push(f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, null, n.t), 'カメラのキーを消す'); }));
-        f.row(...kr);
+        f.row(f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, {}, true), 'カメラのキー'); }),
+          f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, null, n.t), 'カメラのキーを消す'); }, { show: () => cut().camera.length > 1 }));
         if (key) {
           f.select('このキーから次まで', EASE_OPTIONS, () => cut().camera.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, null, key.t, x as Ease), '動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, null, key.t), 'キーを消す')));

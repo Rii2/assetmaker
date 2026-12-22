@@ -71,13 +71,16 @@ function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) =>
 }
 /** 動きだけの姿勢（自動の動きと口を掛ける前）。 */
 export function motionPose(clips: readonly MotionClip[], t: number, find: (id: string) => RigAnimation | null): FramePose {
-  const i = clipIndexAt(clips, t);
-  // 頭より前（揺れの助走）は、最初の動きの頭から続いていた物として扱う
-  if (i < 0) return t < 0 && clips[0]?.start <= 0 ? clipPose(clips[0], t, find) : REST;
-  const cur = clipPose(clips[i], t, find);
-  const c = clips[i];
-  const u = c.blend > 0 && (i > 0 || c.start > 0) ? (t - c.start) / c.blend : 1;
-  return u < 1 ? blendPose(clipPose(clips[i - 1], t, find), cur, smooth(Math.max(0, u))) : cur;
+  const at = (i: number): FramePose => {
+    // 頭より前（揺れの助走）は、最初の動きの頭から続いていた物として扱う
+    if (i < 0) return t < 0 && clips[0]?.start <= 0 ? clipPose(clips[0], t, find) : REST;
+    const c = clips[i];
+    const cur = clipPose(c, t, find);
+    const u = c.blend > 0 && (i > 0 || c.start > 0) ? (t - c.start) / c.blend : 1;
+    // 前の動きもまだ移っている途中なら、その途中の姿勢から移る
+    return u < 1 ? blendPose(at(i - 1), cur, smooth(Math.max(0, u))) : cur;
+  };
+  return at(clipIndexAt(clips, t));
 }
 
 export interface TrackInput { member: CastMember; item: ActorItem; lines: readonly Line[]; fps: number }
@@ -96,17 +99,20 @@ export class PoseTrack {
   readonly character: RigCharacter;
   private readonly inp: TrackInput;
   private readonly auto: AutoState;
-  private readonly poses: FramePose[] = [];
+  private poses: FramePose[] = [];
   private readonly k: number;
   private readonly find: (id: string) => RigAnimation | null;
   /** 口に「開き」の絵が無いとき、口の骨を伸ばして話しているように見せる。 */
   private readonly stretchMouth: boolean;
   /** セリフ → 口の動き（10 アニメの口パクと同じ物。口のバリエーションや下あごの動かし方は lipsync.ts が決める）。 */
   private readonly lips: readonly { start: number; end: number; anim: RigAnimation }[];
+  /** 途中の状態の控え（2 秒ごと）。後ろだけ直したときに、そこから計算し直す。 */
+  private marks: { frame: number; auto: AutoState }[] = [];
   private solvedAt = -1;
   private solved: SolvedPose | null = null;
 
-  constructor(inp: TrackInput) {
+  /** old = 直す前の物。変わった時刻より前は計算し直さない。 */
+  constructor(inp: TrackInput, old?: PoseTrack) {
     this.inp = inp;
     this.character = skinnedCharacter(inp.member.character, inp.item.skinId);
     this.k = Math.max(1, Math.ceil(120 / inp.fps - 1e-9));
@@ -126,8 +132,16 @@ export class PoseTrack {
     }
     this.lips = lips;
     const seed = seedOf(inp.item.id);
-    this.auto = createAuto(seed);
-    this.auto.time = (seed % 320) / 100; // 並んだキャラの呼吸がそろわないように
+    const keep = old ? old.sameUntil(inp) : 0;
+    const mark = old?.marks.filter((m) => m.frame / inp.fps < keep - 1e-6).at(-1);
+    if (old && mark) {
+      this.marks = old.marks.filter((m) => m.frame <= mark.frame);
+      this.poses = old.poses.slice(0, mark.frame + 1);
+      this.auto = structuredClone(mark.auto);
+    } else {
+      this.auto = createAuto(seed);
+      this.auto.time = (seed % 320) / 100; // 並んだキャラの呼吸がそろわないように
+    }
   }
 
   /** 同じ結果になる入力か（なれば作り直さない）。 */
@@ -135,6 +149,23 @@ export class PoseTrack {
     const a = this.inp;
     return a.member === o.member && a.fps === o.fps && a.item.id === o.item.id && a.item.motions === o.item.motions && a.item.auto === o.item.auto && a.item.skinId === o.item.skinId
       && a.lines.length === o.lines.length && a.lines.every((l, i) => l === o.lines[i] || (l.start === o.lines[i].start && l.duration === o.lines[i].duration && l.mouth === o.lines[i].mouth));
+  }
+
+  /** o と同じ姿勢になる時刻（秒・これより前は同じ）。 */
+  private sameUntil(o: TrackInput): number {
+    const a = this.inp;
+    if (a.member !== o.member || a.fps !== o.fps || a.item.id !== o.item.id || a.item.auto !== o.item.auto || a.item.skinId !== o.item.skinId) return 0;
+    let t = Infinity;
+    const x = a.item.motions; const y = o.item.motions;
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const m = x[i]; const n = y[i];
+      if (m === n || (m && n && m.motionId === n.motionId && m.start === n.start && m.speed === n.speed && m.blend === n.blend)) continue;
+      t = Math.min(t, m?.start ?? Infinity, n?.start ?? Infinity);
+      break;
+    }
+    const key = (l: Line): string => `${l.start}|${l.duration}`;
+    for (const [p, q] of [[a.lines, o.lines], [o.lines, a.lines]] as const) for (const l of p) if (!q.some((z) => z.mouth === l.mouth && key(z) === key(l))) t = Math.min(t, l.start);
+    return t;
   }
 
   private base(t: number): FramePose {
@@ -171,6 +202,7 @@ export class PoseTrack {
       let p: FramePose = this.poses[i - 1];
       for (let q = 1; q <= this.k; q++) p = this.step((i - 1) / this.inp.fps + q * h, h);
       this.poses.push(p);
+      if (i % Math.round(this.inp.fps * 2) === 0) this.marks.push({ frame: i, auto: structuredClone(this.auto) });
     }
     return this.poses[f];
   }
