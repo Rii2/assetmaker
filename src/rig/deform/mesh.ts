@@ -6,6 +6,7 @@ import type { RestMesh } from '../types.ts';
 /** 1 枚の絵の頂点の上限（升目を粗くして収める）。 */
 export const MESH_MAX_VERTS = 4000;
 export const MESH_MIN_CELL = 2;
+const EXT = 16;
 
 /** 升目の大きさ（画素）を決める。want = 曲がる幅から決めた細かさ。 */
 export function cellFor(img: { width: number; height: number }, want: number): number {
@@ -30,8 +31,8 @@ export function buildMesh(img: RGBAImage, ax: number, ay: number, cell: number, 
   const n = cols * rows;
   const touch = new Uint8Array(n);      // バイリニアで色が出る升
   const count = new Uint32Array(n);     // 不透明な画素の数
-  // 升ごとの端の画素: 上 [x, y]・下・左・右
-  const ext = new Int32Array(n * 8);
+  // 升ごとの端の画素: 上 [x, y]・下・左・右と、斜めの 4 つ（x + y の最小・最大、x − y の最小・最大）
+  const ext = new Int32Array(n * EXT);
   const cx = new Int32Array(w); const cx0 = new Int32Array(w); const cx1 = new Int32Array(w);
   const colOf = (v: number): number => Math.min(cols - 1, Math.max(0, Math.floor(v / cell)));
   const rowOf = (v: number): number => Math.min(rows - 1, Math.max(0, Math.floor(v / cell)));
@@ -46,14 +47,17 @@ export function buildMesh(img: RGBAImage, ax: number, ay: number, cell: number, 
       touch[r0 * cols + cx0[x]] = 1; touch[r0 * cols + cx1[x]] = 1;
       touch[r1 * cols + cx0[x]] = 1; touch[r1 * cols + cx1[x]] = 1;
       const k = r * cols + cx[x];
-      const o = k * 8;
+      const o = k * EXT;
       if (count[k]++ === 0) {
-        ext[o] = ext[o + 2] = ext[o + 4] = ext[o + 6] = x;
-        ext[o + 1] = ext[o + 3] = ext[o + 5] = ext[o + 7] = y;
+        for (let e = 0; e < EXT; e += 2) { ext[o + e] = x; ext[o + e + 1] = y; }
       } else {
         ext[o + 2] = x; ext[o + 3] = y; // 行は上から来るので、上端は最初の画素・下端は最後の画素
         if (x < ext[o + 4]) { ext[o + 4] = x; ext[o + 5] = y; }
         if (x > ext[o + 6]) { ext[o + 6] = x; ext[o + 7] = y; }
+        if (x + y < ext[o + 8] + ext[o + 9]) { ext[o + 8] = x; ext[o + 9] = y; }
+        if (x + y > ext[o + 10] + ext[o + 11]) { ext[o + 10] = x; ext[o + 11] = y; }
+        if (x - y < ext[o + 12] - ext[o + 13]) { ext[o + 12] = x; ext[o + 13] = y; }
+        if (x - y > ext[o + 14] - ext[o + 15]) { ext[o + 14] = x; ext[o + 15] = y; }
       }
     }
   }
@@ -93,7 +97,7 @@ export function buildMesh(img: RGBAImage, ax: number, ay: number, cell: number, 
     if (!flip) { tris[q++] = a; tris[q++] = b; tris[q++] = d; tris[q++] = a; tris[q++] = d; tris[q++] = c; }
     else { tris[q++] = a; tris[q++] = b; tris[q++] = c; tris[q++] = b; tris[q++] = d; tris[q++] = c; }
     if (!count[k] || (full(i, j) && full(i - 1, j) && full(i + 1, j) && full(i, j - 1) && full(i, j + 1))) continue;
-    const e = k * 8;
+    const e = k * EXT;
     const add = (px: number, py: number): void => {
       // 升の中の位置（0..1）→ 三角形の混ぜ具合。画素の角は升の外へ 0.5 画素まで出ることがある（そのまま外へ延ばす）
       const u = (px + 1 - i * cell) / cell; const v = (py + 1 - j * cell) / cell;
@@ -105,6 +109,7 @@ export function buildMesh(img: RGBAImage, ax: number, ay: number, cell: number, 
     add(ext[e + 2], ext[e + 3] + 1); add(ext[e + 2] + 1, ext[e + 3] + 1);
     add(ext[e + 4], ext[e + 5]); add(ext[e + 4], ext[e + 5] + 1);
     add(ext[e + 6] + 1, ext[e + 7]); add(ext[e + 6] + 1, ext[e + 7] + 1);
+    add(ext[e + 8], ext[e + 9]); add(ext[e + 10] + 1, ext[e + 11] + 1); add(ext[e + 12], ext[e + 13] + 1); add(ext[e + 14] + 1, ext[e + 15]);
   }
   return { rest: Float32Array.from(pts), tris, probeTri: Uint16Array.from(pTri), probeW: Float32Array.from(pW) };
 }

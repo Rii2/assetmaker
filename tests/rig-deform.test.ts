@@ -1,6 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-deform.test.ts
 // なめらかな変形（関節の曲げ・揺れの鎖・保存・再生と書き出しの一致）の試験。docs/assetmaker/p11-contract.md。
-import { addCustomSlot, addVariant, emptyCharacter, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addVariant, emptyCharacter, moveSlot, removeCustomSlot, setActive } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { frameCount, frameTime, sampleAnimation } from '../src/rig/anim.ts';
 import { slotRig } from '../src/rig/deform/items.ts';
@@ -259,6 +259,63 @@ function moved(it: DrawItem, x: number, y: number): Vec2 | null {
   check('欄: 自動の決め方（しっぽ = 揺れる・腕 = 曲がる・頭 = 硬い）', row(ONE, 'tail')!.knobs === 'soft' && row(ONE, 'armUpperL')!.knobs === 'bend' && row(ONE, 'head')!.knobs === 'none');
   check('欄: 手直しがあれば「自動に戻す」', row(setSlotDeform(ONE, 'tail', { amp: 2 }), 'tail')!.custom && !row(ONE, 'tail')!.custom);
   check('かたさのつまみ: 真ん中が 1・端が 1/4 と 4', stiffToKnob(1) === 0 && knobToStiff(100) === 4 && knobToStiff(-100) === 0.25 && [-100, -45, 0, 70].every((k) => stiffToKnob(knobToStiff(k)) === k));
+}
+
+// ---- 8b. 見直しで見つかった所 ---------------------------------------------------------------------
+{
+  // 道のりの計算が、絵の大きさによって終わらなくならない
+  const t0 = performance.now(); let n = 0;
+  for (let w = 150; w <= 2000; w = Math.round(w * 1.13)) for (const id of ['tail', 'earL']) {
+    const s = w / 180; const o = id === 'tail' ? J.tail : J.head;
+    const a = tube([[o.x, o.y], [o.x + 60 * s, o.y + 30 * s], [o.x + 130 * s, o.y + 10 * s], [o.x + 150 * s, o.y - 70 * s]], [8 * s, 14 * s, 16 * s, 5 * s], [9, 9, 9]);
+    const c = addVariant(emptyCharacter(FS, 'x', 4000, 4000), id, '基本', a.image, a.x, a.y);
+    if (slotRig(setDeform(c, { enabled: true }), FS, id, c.slots[id].variants[0])) n++;
+    if (performance.now() - t0 > 60000) break;
+  }
+  check('しっぽ・耳の道のりは、どの大きさの絵でもすぐ終わる', n > 30, `${n} 枚・${((performance.now() - t0) / 1000).toFixed(1)} 秒（絵を作る時間も含む）`);
+
+  let shake = 0; let who = '';
+  for (const id of ['hairBack', 'tail', 'skirt', 'earL', 'earR']) {
+    const c = setSlotDeform(ONE, id, { stiff: 4 });
+    for (const an of ['idle', 'walk', 'run', 'attack', 'down']) {
+      const tl = createTimeline(c, FS, preset(an), AUTO_DEFAULT); let p0: Float32Array | null = null; let p1: Float32Array | null = null;
+      for (let t = 0; t < Math.min(1, tl.duration); t += 1 / 120) {
+        const v = tl.poseAt(t).soft![id];
+        // 行ったり来たり（2 階の差）
+        if (p0 && p1) for (let k = 0; k < v.length; k++) { const d = Math.abs(v[k] - 2 * p1[k] + p0[k]); if (d > shake) { shake = d; who = `${an} ${id}`; } }
+        p0 = p1; p1 = v;
+      }
+    }
+  }
+  check('いちばんかたくしても震えない', shake < 1.5, `${shake.toFixed(2)} 度（${who}）`);
+
+  const r = addCustomSlot(ONE, '杖', 'handL'); const staff = box(J.handL.x - 5, J.handL.y - 250, 10, 300, [90, 60, 30]); const held = addVariant(r.character, r.slotId!, '基本', staff.image, staff.x, staff.y);
+  const it = item(solve(held, FS, posed({ armLowerL: 50, handL: 40 })).items, r.slotId!);
+  check('手に持たせた自由なパーツは曲がらない', !it.mesh);
+  check('自由なパーツを消すと、その手直しも消える・移すと付いて行く', !removeCustomSlot(setSlotDeform(held, r.slotId!, { mode: 'bend' }), r.slotId!).deform!.slots[r.slotId!]
+    && moveSlot(setSlotDeform(ONE, 'tail', { amp: 2 }), 'tail', 'cape').deform!.slots.cape?.amp === 2);
+
+  const rb = addCustomSlot(ONE, 'リボン', 'hairBack'); const rib = box(J.head.x - 12, 330, 24, 24, [200, 30, 60]);
+  const stiffHair = setSlotDeform(addVariant(rb.character, rb.slotId!, '基本', rib.image, rib.x, rib.y), 'hairBack', { mode: 'rigid' });
+  const f = bakeFrames(stiffHair, FS, preset('run'), 12, AUTO_DEFAULT)[3]; const its = solve(stiffHair, FS, f).items;
+  check('髪を硬くすると、飾りも一緒に硬いまま動く', !item(its, rb.slotId!).mesh && JSON.stringify(item(its, rb.slotId!).m) === JSON.stringify(item(its, 'hairBack').m) && Math.abs(f.bones.hairBack?.rot ?? 0) > 0.1);
+
+  const live = createAuto(1); let c = ONE; const tail: number[] = [];
+  for (let i = 0; i < 240; i++) { if (i === 120) c = setSlotDeform(c, 'tail', { stiff: 0.25 }); const x = stepAuto(live, c, FS, sampleAnimation(preset('jump'), (i / 60) % 0.9), 1 / 60, AUTO_DEFAULT); tail.push(x.soft!.tail[0]); }
+  const live2 = createAuto(1); let far = 0; let pop = 0;
+  for (let i = 0; i < 240; i++) { const x = stepAuto(live2, ONE, FS, sampleAnimation(preset('jump'), (i / 60) % 0.9), 1 / 60, AUTO_DEFAULT); far = Math.max(far, Math.abs(x.soft!.tail[0] - tail[i])); if (i) pop = Math.max(pop, Math.abs(tail[i] - tail[i - 1])); }
+  check('1 コマずつ進めている途中でかたさを変えても効く・跳ねない', far > 0.5 && pop < 4, `${far.toFixed(1)} / ${pop.toFixed(1)} 度`);
+
+  const zero: RigCharacter = { ...TWO, joints: { ...TWO.joints, armLowerL: { ...TWO.joints.armUpperL } } };
+  check('ひじが肩と同じ所にあっても、前腕は自分の骨で動く', !item(solve(zero, FS, posed({ armLowerL: 60, handL: 1 })).items, 'armLowerL').mesh);
+
+  let over = 0;
+  for (const deg of [20, 45, 70, 100]) for (const id of ['armUpperL', 'hairBack', 'tail']) {
+    const pose = posed({ root: deg, armLowerL: 40 }); pose.soft = Object.fromEntries(Object.entries(bakeFrames(ONE, FS, preset('down'), 6, AUTO_DEFAULT)[3].soft!));
+    const i = solve(ONE, FS, pose).items.filter((x) => x.slot === id); const b = itemsBounds(i)!; const im = renderFrame(i, { x: b.x - 30, y: b.y - 30, w: b.w + 60, h: b.h + 60 }); const a = alphaBounds(im)!;
+    over = Math.max(over, 30 - a.x, 30 - a.y, a.x + a.w - 30 - b.w, a.y + a.h - 30 - b.h);
+  }
+  check('回した絵の外接も、絵からはみ出さない', over <= 0, `${over} 画素`);
 }
 
 // ---- 9. 素体（正面・SD・横向き）--------------------------------------------------------------------

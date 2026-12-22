@@ -19,10 +19,14 @@ export function mountDeform(ctx: RigSectionCtx): { el: HTMLElement; render(): vo
   };
   /** 動かしている間は見せるだけ・離したら 1 手。 */
   const knob = (label: string, min: number, max: number, step: number, fmt: (v: number) => string, f: (c: RigCharacter, v: number) => RigCharacter, undo: string): ReturnType<typeof rangeEl> => {
-    let live: RigCharacter | null = null;
-    const r = rangeEl(label, min, max, step, fmt, (v) => { const c = store.character; if (!c) return; live = f(c, v); store.preview(live); });
-    r.el.addEventListener('change', () => { if (live && store.character === live) store.commit(live, undo); live = null; });
-    return r;
+    let live: RigCharacter | null = null; let from: RigCharacter | null = null; let shown = NaN; let last = NaN;
+    const r = rangeEl(label, min, max, step, fmt, (v) => { const c = store.character; if (!c) return; if (!live) from = c; last = v; live = f(c, v); store.preview(live); });
+    r.el.addEventListener('change', () => {
+      const l = live; live = null;
+      if (!l || store.character !== l) return;
+      if (from && Math.abs(last - shown) < step / 2) store.commit(from, undo); else store.commit(l, undo); // 元の値へ戻したら、何も無かったことにする
+    });
+    return { el: r.el, set(v) { if (!live) shown = v; r.set(v); } };
   };
   const slot = (patch: Parameters<typeof setSlotDeform>[2]) => (c: RigCharacter): RigCharacter => (store.view.selectedSlot ? setSlotDeform(c, store.view.selectedSlot, patch) : c);
 

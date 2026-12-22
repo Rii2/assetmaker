@@ -34,7 +34,7 @@ export class ChainSim {
   readonly n: number;
   /** 今の角度（列 × 節・前の節に対する曲がり・度）。 */
   readonly angles: Float32Array;
-  private readonly spec: SoftSpec;
+  private spec: SoftSpec;
   private readonly nodes: readonly (readonly Vec2[])[];
   private readonly unit: number;
   private readonly col: Column[];
@@ -47,17 +47,25 @@ export class ChainSim {
     this.spec = spec; this.nodes = nodes; this.unit = unit;
     this.cols = nodes.length; const n = nodes[0].length - 1; this.n = n;
     this.angles = new Float32Array(this.cols * n);
-    this.col = nodes.map((R, q) => {
-      // 列ごとに速さを少しずつ変える（同じ動きにそろって板のように見えるのを避ける）
-      const w = 2 * Math.PI * spec.hz * (this.cols > 1 ? 1 + 0.1 * Math.sin(q * 2.4 + 0.7) : 1);
+    this.col = nodes.map((R) => {
       const dx: number[] = []; const dy: number[] = []; let length = 0;
       for (let i = 0; i < n; i++) {
         const x = R[i + 1].x - R[i].x; const y = R[i + 1].y - R[i].y; const l = Math.hypot(x, y);
         dx.push(l > 1e-6 ? x / l : 0); dy.push(l > 1e-6 ? y / l : 1); length += l;
       }
+      return { dx, dy, length: Math.max(1, length), k: 0, c: 0, w2: 0, psi: new Float64Array(n), vel: new Float64Array(n), x: 0, y: 0, vx: 0, vy: 0 };
+    });
+    this.tune(spec);
+  }
+
+  /** ばねの決まりを替える（今の形と速さは残す）。 */
+  tune(spec: SoftSpec): void {
+    this.spec = spec;
+    this.col.forEach((s, q) => {
+      // 列ごとに速さを少しずつ変える（同じ動きにそろって板のように見えるのを避ける）
+      const w = 2 * Math.PI * spec.hz * (this.cols > 1 ? 1 + 0.1 * Math.sin(q * 2.4 + 0.7) : 1);
       // 片側を留めた鎖の一番ゆっくりした揺れが hz になる、節どうしのばね
-      const k = (w / (2 * Math.sin(Math.PI / (2 * (2 * n + 1))))) ** 2;
-      return { dx, dy, length: Math.max(1, length), k, c: 2 * spec.zeta * w, w2: w * w, psi: new Float64Array(n), vel: new Float64Array(n), x: 0, y: 0, vx: 0, vy: 0 };
+      s.k = (w / (2 * Math.sin(Math.PI / (2 * (2 * this.n + 1))))) ** 2; s.c = 2 * spec.zeta * w; s.w2 = w * w;
     });
   }
 
@@ -84,6 +92,8 @@ export class ChainSim {
       const cut = 1 / (1 + (Math.hypot(ex, ey) + Math.abs(spinPull) * reach) / (SOFT_LIMIT * unit));
       ex *= cut; ey *= cut;
       const turnPull = -spinPull * cut;
+      // かたい鎖では、刻みに合わせて減りを抑える（抑えないと計算が跳ねる）
+      const inner = s.k * Math.min(INNER, Math.max(0, 1.6 - 2 * s.k * h * h) / (4 * s.k * h));
       for (let i = 0; i < n; i++) {
         // 今の節の向き（画面）
         const cp = Math.cos(psi[i]); const sp = Math.sin(psi[i]);
@@ -94,7 +104,7 @@ export class ChainSim {
         const pull = (-dy * (ex + w) + dx * ey) / (0.7 * reach) + s.w2 * spec.gravity * (dx - s.dx[i]) + turnPull;
         const up = i > 0 ? psi[i - 1] : 0; const vup = i > 0 ? vel[i - 1] : 0;
         const dn = i < n - 1 ? psi[i + 1] - psi[i] : 0; const vdn = i < n - 1 ? vel[i + 1] - vel[i] : 0;
-        const acc = s.k * (up - psi[i] + dn) + s.k * INNER * (vup - vel[i] + vdn) + pull;
+        const acc = s.k * (up - psi[i] + dn) + inner * (vup - vel[i] + vdn) + pull;
         acc0[i] = acc;
       }
       for (let i = 0; i < n; i++) {

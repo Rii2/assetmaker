@@ -1,7 +1,7 @@
 // ③ の「なめらかな変形」の、DOM を使わない部分（Node で試験できる）。
 import { slotDef, slotLabel } from './family.ts';
 import { slotRig } from './deform/items.ts';
-import { ampOf, autoMode, deformOn, followSlot, modeOf, softSpec } from './deform/plan.ts';
+import { ampOf, deformOn, followSlot, modeOf, softSpec } from './deform/plan.ts';
 import type { DeformMode, RigCharacter, RigTemplate, SlotDeform } from './types.ts';
 
 export const DEFORM_HELP = 'ひじ・ひざ・胴をしならせ、髪や服・しっぽ・耳を揺らします。画像と動画の書き出しにも同じ動きで入ります。PSD など部品のままの書き出しでは、硬いパーツのままです';
@@ -39,7 +39,7 @@ export function deformRow(c: RigCharacter, t: RigTemplate, slotId: string | null
   let note = '';
   if (lead) note = `「${slotLabel(t, lead)}」と一緒に揺れます`;
   else if (!works) note = mode === 'bend' ? '曲がる関節が無いので、硬いまま動きます' : '絵が小さいので、硬いまま動きます';
-  else if (own.mode === undefined) note = `自動では「${MODE_TEXT[autoMode(def)]}」です`;
+  else if (own.mode === undefined) note = `自動では「${MODE_TEXT[mode]}」です`;
   return {
     slotId, choice: own.mode ?? 'auto', mode,
     knobs: lead || !works || mode === 'rigid' ? 'none' : mode,

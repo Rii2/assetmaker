@@ -111,7 +111,9 @@ function signature(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachmen
     const a = shown(c, s.id);
     if (a && (s.group === 'arm' || s.group === 'leg' || s.group === 'body' || s.bone === def.bone || (swayTop(s.bone) && swayTop(s.bone) === swayTop(def.bone)) || s.id === 'head')) ids.push(s.id, uid(a.image), a.x, a.y, c.slots[s.id].active < 0 ? 0 : 1);
   }
-  return JSON.stringify([def.id, def.bone, att.x, att.y, c.joints, t.id, c.deform?.slots, ids]);
+  // 手直しは、この形に効く物だけを見る（揺れの大きさ・かたさを変えても作り直さない）
+  const d = c.deform?.slots ?? {}; const lead = followSlot(c, def)?.id ?? def.id;
+  return JSON.stringify([def.id, def.bone, att.x, att.y, c.joints, t.id, modeOf(c, def), Object.entries(d).map(([k, v]) => (v.mode ? k + v.mode : '')), d[def.id]?.width, d[lead]?.pin, ids]);
 }
 
 const charCache = new WeakMap<RigCharacter, { t: RigTemplate; map: Map<string, SlotRig | null> }>();
@@ -140,6 +142,12 @@ function chainAsRigid(rig: Extract<SlotRig, { kind: 'soft' }>, angles: Float32Ar
   for (let k = 0; k < cols; k++) for (let j = 0; j < n; j++) sum += angles[k * n + j] * (1 - j / n);
   const J = joints[0];
   return mul(root, mul(translate(J.x, J.y), mul(rotate(sum / cols), translate(-J.x, -J.y))));
+}
+
+/** 点の位置は、使うときに計算する。書き出しは全コマの solve を持ち続けるので、点は要らなくなったら手放せるようにする。 */
+function lazyMesh(grid: RestMesh, make: () => Float32Array): NonNullable<DrawItem['mesh']> {
+  let ref: WeakRef<Float32Array> | null = null;
+  return { grid, get xy(): Float32Array { const hit = ref?.deref(); if (hit) return hit; const v = make(); ref = new WeakRef(v); return v; } };
 }
 
 /**
@@ -172,12 +180,12 @@ export function deformItems(c: RigCharacter, t: RigTemplate, pose: FramePose, lo
       if (motions.every(isStill)) continue;
       const root = bones[rig.plan.root];
       if (!root) continue;
-      it.mesh = { grid: rig.mesh, xy: bendLimb(rig.mesh.rest, rig.weights, motions, root) };
+      it.mesh = lazyMesh(rig.mesh, () => bendLimb(rig.mesh.rest, rig.weights, motions, root));
     } else {
       const angles = chainAngles(c, t, rig, pose.soft?.[rig.source], locals);
       const root = bones[rig.bone];
       if (!root || !angles || angles.every((v) => Math.abs(v) < 1e-6)) continue;
-      it.mesh = { grid: rig.mesh, xy: bendChain(rig.mesh.rest, rig.weights, rig.col, rig.geom.cols, angles, root) };
+      it.mesh = lazyMesh(rig.mesh, () => bendChain(rig.mesh.rest, rig.weights, rig.col, rig.geom.cols, angles, root));
       it.m = chainAsRigid(rig, angles, root);
     }
   }

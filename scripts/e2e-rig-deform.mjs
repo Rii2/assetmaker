@@ -262,14 +262,15 @@ async function main() {
 const PAGE = `(async () => {
   const d = window.__am.rig.debug; const s = d.store; const W = d.stage.canvas; const zoomOf = () => W.dataset.xf.split(',').map(Number);
   s.setView({ animId: 'run', playing: false, bg: 'green', selectedSlot: null, showBones: false });
-  const job = { kind: 'frames', animIds: ['run'], skinIds: [], fps: 12, scale: 1, padding: 0, background: null, flipX: false, auto: s.view.auto, sheetLayout: 'per-anim', maxSheet: 4096 };
-  const files = (await d.request({ type: 'export', job, character: s.character, template: s.template, animations: d.animations() }).promise).files.filter((f) => /\\.png$/.test(f.name)).sort((a, b) => (a.name < b.name ? -1 : 1));
+  const job = { kind: 'apng', animIds: ['run'], skinIds: [], fps: 12, scale: 1, padding: 0, background: null, flipX: false, auto: s.view.auto, sheetLayout: 'per-anim', maxSheet: 4096 };
+  const files = (await d.request({ type: 'export', job, character: s.character, template: s.template, animations: d.animations() }).promise).files;
   const bg = (p, i) => p[i + 3] < 8 || (Math.abs(p[i] - 0) < 4 && Math.abs(p[i + 1] - 177) < 4 && Math.abs(p[i + 2] - 64) < 4);
   const box = (p, w, h, empty) => { let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!empty(p, (y * w + x) * 4)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return [x0, y0, x1, y1]; };
   const grab = (i) => { const t0 = performance.now(); d.stage.renderAt(i / 12); const ms = performance.now() - t0; return { px: W.getContext('2d').getImageData(0, 0, W.width, W.height).data, ms }; };
   const [zoom, ox, oy] = zoomOf(); const dpr = window.devicePixelRatio;
   const k = zoom * dpr;
-  const bmps = await Promise.all(files.map((f) => createImageBitmap(new Blob([f.data], { type: 'image/png' }))));
+  const dec = new ImageDecoder({ data: files[0].data, type: 'image/png' }); await dec.tracks.ready; const N = dec.tracks.selectedTrack.frameCount; const bmps = [];
+  for (let i = 0; i < N; i++) { const { image } = await dec.decode({ frameIndex: i }); const o = new OffscreenCanvas(image.displayWidth, image.displayHeight); o.getContext('2d').drawImage(image, 0, 0); image.close(); bmps.push(o); }
   let off = null;
   const diff = (stage, bmp) => {
     const c = new OffscreenCanvas(W.width, W.height); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high';
@@ -292,7 +293,7 @@ const PAGE = `(async () => {
     return m / Math.max(1, n);
   };
   const same = [], ms = []; let last = null;
-  for (const i of [0, 1, 3, 4]) { const g = grab(i % files.length); same.push(diff(g.px, bmps[i % files.length])); ms.push(g.ms); last = g.px; }
+  for (const i of [0, 1, 3, 4]) { const g = grab(i % N); same.push(diff(g.px, bmps[i % N])); ms.push(g.ms); last = g.px; }
   const other = diff(last, bmps[1]);
   return { same, other, ms: ms.reduce((a, b) => a + b, 0) / ms.length, deform: s.character.deform.enabled };
 })()`;

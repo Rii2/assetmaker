@@ -1,5 +1,5 @@
 // ステージの描画（Canvas 2D）。DOM の入力は触らない。仕様は p9-ui-spec.md §2.1・§2.3。
-import { drawMeshItems } from './deform/gl-draw.ts';
+import { drawMeshItems, releaseMeshTextures } from './deform/gl-draw.ts';
 import type { DrawItem } from './types.ts';
 import { applyMat, mul } from './math.ts';
 import { boneDef, labelFor } from './family.ts';
@@ -38,7 +38,7 @@ export class BitmapCache {
   }
 
   get size(): number { return this.map.size; }
-  clear(): void { for (const e of this.map.values()) e.bmp.close(); this.map.clear(); }
+  clear(): void { for (const e of this.map.values()) e.bmp.close(); this.map.clear(); releaseMeshTextures(); }
 }
 
 let checkerCache: { dpr: number; pattern: CanvasPattern } | null = null;
@@ -161,10 +161,10 @@ function drawSolved(a: PaintArgs, solved: SolvedPose, alphaMul: number): void {
  */
 export function drawItems(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, items: readonly DrawItem[], v: Mat, cache: BitmapCache,
   opt: { alpha?: number; smooth?: boolean } = {}): void {
-  // なめらかな変形の網があるコマは、全部まとめて網の描画へ（奥と手前の順を守る）
-  if (items.some((it) => it.mesh)) { drawMeshItems(ctx, items, v, { alpha: opt.alpha ?? 1, smooth: opt.smooth ?? true }); return; }
   ctx.imageSmoothingEnabled = opt.smooth ?? true;
   ctx.imageSmoothingQuality = 'high';
+  // なめらかな変形の網があるコマは、全部まとめて網の描画へ（奥と手前の順を守る）
+  if (items.some((it) => it.mesh)) { drawMeshItems(ctx, items, v, { alpha: opt.alpha ?? 1, smooth: opt.smooth ?? true }); return; }
   for (const it of items) {
     const bmp = cache.get(it.attachment);
     if (!bmp) continue;

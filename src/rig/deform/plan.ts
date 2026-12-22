@@ -55,6 +55,15 @@ export function setSlotDeform(c: RigCharacter, slotId: string, patch: { [K in ke
   return { ...c, deform: { ...cur, slots } };
 }
 
+/** スロットの手直しを、別のスロットへ移す（to = null は消す）。パーツを移した・消したとき。 */
+export function moveSlotDeform(c: RigCharacter, from: string, to: string | null): RigCharacter {
+  const d = c.deform;
+  if (!d || (!d.slots[from] && !(to && d.slots[to]))) return c;
+  const { [from]: v, ...rest } = d.slots; const slots: Record<string, SlotDeform> = rest;
+  if (to) { if (v) slots[to] = v; else delete slots[to]; }
+  return { ...c, deform: { ...d, slots } };
+}
+
 // ---- 自動の決め方 ------------------------------------------------------------------------------
 
 /** 揺れの決まり: 形（節・列・根もとの固定・横のずれ方・細い物か・向き）と、ばね。 */
@@ -84,12 +93,16 @@ function specKey(def: SlotDef): string {
 /** 自動のときの曲げ方。 */
 export function autoMode(def: SlotDef): DeformMode {
   if (boneDef(def.bone)?.sway || specKey(def) === 'ear') return 'soft';
-  if (def.custom ? def.bone === 'head' : def.group === 'head' && def.id !== 'head') return 'rigid';
+  if (def.custom ? def.bone === 'head' || /^(hand|foot)[LR]$/.test(def.bone) : def.group === 'head' && def.id !== 'head') return 'rigid';
   if (!def.custom && def.group === 'other' && def.id !== 'bodyAcc') return 'rigid'; // 持ち物・頭の飾り
   return 'bend';
 }
-export function modeOf(c: Pick<RigCharacter, 'deform'>, def: SlotDef): DeformMode {
-  return c.deform?.slots[def.id]?.mode ?? autoMode(def);
+export function modeOf(c: RigCharacter, def: SlotDef): DeformMode {
+  const own = c.deform?.slots[def.id]?.mode;
+  if (own) return own;
+  // 揺れる骨の飾りや先のパーツは、根もとの絵が揺れないなら一緒に硬いまま（別々に揺れて離れない）
+  const lead = leadSlot(c, def);
+  return lead && modeOf(c, lead) !== 'soft' ? 'rigid' : autoMode(def);
 }
 
 /** 揺れの決まり（手直しを掛けた物）。att = 出している絵。 */
@@ -100,7 +113,7 @@ export function softSpec(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Att
   if (def.bone === 'hairBack') {
     // 頭に重なる所は動かさない: あごの高さまでの 7 割
     const root = c.joints.hairBack ?? t.joints.hairBack; const chin = c.joints.head ?? t.joints.head;
-    const len = att.y + att.image.height - root.y;
+    const len = root && chin ? att.y + att.image.height - root.y : 0;
     if (len > 1) pin = Math.min(0.7, Math.max(0.12, (0.7 * (chin.y - root.y)) / len));
   }
   const stiff = d?.stiff ?? 1;
@@ -145,8 +158,14 @@ export function swayTop(bone: string): string | null {
  * 同じ揺れる骨に付く飾り（リボンなど）と、しっぽの先のように揺れる骨の先に付くパーツが、根もとの絵の鎖に付いて行く。
  */
 export function followSlot(c: RigCharacter, def: SlotDef): SlotDef | null {
+  if (c.deform?.slots[def.id]?.mode) return null;
+  const lead = leadSlot(c, def);
+  return lead && modeOf(c, lead) === 'soft' ? lead : null;
+}
+/** 同じ揺れる骨のつながりの、根もとの絵のスロット（出している物）。自分が根もと・無ければ null。 */
+export function leadSlot(c: RigCharacter, def: SlotDef): SlotDef | null {
   const top = swayTop(def.bone);
-  if (!top || c.deform?.slots[def.id]?.mode || (!def.custom && top === def.bone)) return null;
+  if (!top || (!def.custom && top === def.bone)) return null;
   const main = allSlots(c).find((s) => !s.custom && s.bone === top);
-  return main && (c.slots[main.id]?.variants.length ?? 0) > 0 && c.slots[main.id].active >= 0 && modeOf(c, main) === 'soft' ? main : null;
+  return main && (c.slots[main.id]?.variants.length ?? 0) > 0 && c.slots[main.id].active >= 0 ? main : null;
 }

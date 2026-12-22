@@ -12,14 +12,14 @@ export function rasterMesh(it: DrawItem, o: MeshTarget): void {
   const { acc, W, H, region, sx, sy, flip } = o;
   const { image, x: ax, y: ay } = it.attachment;
   const iw = image.width; const ih = image.height; const data = image.data;
-  const { rest, tris } = mesh.grid;
+  const { rest, tris } = mesh.grid; const xy = mesh.xy;
   const nv = rest.length / 2;
   // 出力の座標へ
   const px = new Float64Array(nv); const py = new Float64Array(nv);
   let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
   for (let i = 0; i < nv; i++) {
-    let x = (mesh.xy[i * 2] - region.x) * sx;
-    const y = (mesh.xy[i * 2 + 1] - region.y) * sy;
+    let x = (xy[i * 2] - region.x) * sx;
+    const y = (xy[i * 2 + 1] - region.y) * sy;
     if (flip) x = W - x;
     px[i] = x; py[i] = y;
     if (x < minX) minX = x;

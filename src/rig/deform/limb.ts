@@ -92,7 +92,7 @@ export function limbPlan(c: RigCharacter, t: RigTemplate, def: SlotDef, slots: r
     const nj = nid ? jointAt(c, t, nid) : null;
     const d1 = unit(j.x - pj.x, j.y - pj.y);
     const d2 = nj ? unit(nj.x - j.x, nj.y - j.y) : d1;
-    if (!d1) continue;
+    if (!d1) { if (id === own.id) return null; continue; } // 親と同じ所にある関節では曲げられない → 自分の骨で硬いまま
     const e = unit(d1.x + (d2 ?? d1).x, d1.y + (d2 ?? d1).y) ?? d1;
     const lp = Math.hypot(j.x - pj.x, j.y - pj.y);
     const ln = nj ? Math.hypot(nj.x - j.x, nj.y - j.y) : lp;

@@ -8,10 +8,10 @@ import { applyMat, normDeg } from '../math.ts';
 import { applyGround, solveBones } from '../skeleton.ts';
 import { REST_BONE } from '../types.ts';
 import type { AutoState } from '../auto.ts';
-import type { AutoMotion, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotDef } from '../types.ts';
+import type { AutoMotion, BoneDef, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotDef } from '../types.ts';
 import { slotGeom } from './items.ts';
 import { ChainSim, closeLoop, simulateChain } from './physics.ts';
-import { ampOf, followSlot, modeOf, swayTop } from './plan.ts';
+import { ampOf, followSlot, leadSlot, modeOf, swayTop } from './plan.ts';
 import type { SoftSpec } from './plan.ts';
 
 const STEP = 1 / 120;
@@ -41,14 +41,21 @@ function softJobs(c: RigCharacter, t: RigTemplate): { jobs: Job[]; bones: Set<st
     const { geom, spec } = slotGeom(c, t, def, ct.variants[ct.active]);
     if (!geom) continue;
     jobs.push({ def, geom, spec });
-    if (!def.custom && boneDef(def.bone)?.sway) tops.add(def.bone);
+    if (boneDef(def.bone)?.sway && !leadSlot(c, def)) tops.add(def.bone);
   }
   return { jobs, bones: new Set(boneOrder().filter((b) => tops.has(b.id) || tops.has(swayTop(b.id) ?? '')).map((b) => b.id)) };
 }
 /** 揺れの角度に、自動の動きの強さとスロットの強さを掛け、上限へなめらかに寄せる。 */
 function limited(v: number, sway: number, amp: number, max: number): number {
-  const k = sway * amp; const lim = max * Math.max(1, k);
+  const k = sway * amp; const lim = max * Math.min(2.2, Math.max(1, k));
   return lim * Math.tanh((v * k) / lim);
+}
+
+/** 直前に求めた根もとの動き。揺れ方のつまみを動かしている間は、体の動きを計算し直さない。 */
+let rootCache: { ids: readonly unknown[]; key: string; mats: Record<string, Mat[]> } | null = null;
+function rootMats(ids: readonly unknown[], key: string, make: () => Record<string, Mat[]>): Record<string, Mat[]> {
+  if (!rootCache || rootCache.key !== key || rootCache.ids.some((x, i) => x !== ids[i])) rootCache = { ids, key, mats: make() };
+  return rootCache.mats;
 }
 
 const REST: Pick<RigAnimation, 'version' | 'family' | 'views' | 'tracks' | 'builtin'> = { version: 1, family: 'humanoid', views: ['front', 'side'], tracks: [], builtin: false };
@@ -95,7 +102,13 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
     count = Math.max(1, Math.round(duration / STEP));
     h = duration / count;
     const N = loop ? count : count + 1;
-    const need = new Set<string>([...jobs.map((j) => j.def.bone), ...swayBones.map((b) => b.parent!)]);
+    const need = [...new Set<string>([...jobs.map((j) => j.def.bone), ...swayBones.map((b) => b.parent!)])];
+    const mats = rootMats([c.joints, c.slots, t, a], JSON.stringify([m, c.poseMatch, need, duration, count, opt?.seed ?? 1]), () => computeMats(need, N));
+    simulate(jobs, swayBones, mats);
+  };
+
+  /** 揺れ物の付く骨の行列を、格子の時刻ぶん求める。 */
+  const computeMats = (need: readonly string[], N: number): Record<string, Mat[]> => {
     const mats: Record<string, Mat[]> = {};
     for (const b of need) mats[b] = [];
     // 接地（倒れるなど）で体が上下する分も、根もとの動きに入れる
@@ -115,6 +128,10 @@ export function createTimeline(c: RigCharacter, t: RigTemplate, a: RigAnimation 
       const dy = dyAt ? dyAt(time) : 0;
       for (const b of need) { const x = all[b]; mats[b].push(dy ? [x[0], x[1], x[2], x[3], x[4], x[5] + dy] : x); }
     }
+    return mats;
+  };
+
+  const simulate = (jobs: readonly Job[], swayBones: readonly BoneDef[], mats: Record<string, Mat[]>): void => {
     const unit = unitOf(c.joints);
     for (const j of jobs) {
       const data = simulateChain(j.spec, j.geom.nodes, mats[j.def.bone], { h, unit, loop, settle: SETTLE, wind: c.deform?.wind ?? 0 });
@@ -196,7 +213,7 @@ export function stagePose(c: RigCharacter, t: RigTemplate, a: RigAnimation | nul
 
 // ---- 1 コマずつ進める（stepAuto）----------------------------------------------------------------
 
-interface LiveChain { sim: ChainSim; nodes: unknown; m0: Mat | null; m1: Mat | null }
+interface LiveChain { sim: ChainSim; nodes: unknown; hz: number; m0: Mat | null; m1: Mat | null }
 export interface SoftLive { time: number; chains: Record<string, LiveChain> }
 
 /**
@@ -211,7 +228,8 @@ export function stepSoft(s: AutoState, c: RigCharacter, t: RigTemplate, out: Fra
   for (const j of jobs) {
     const id = j.def.id;
     let e = live.chains[id];
-    if (!e || e.nodes !== j.geom.nodes) { e = { sim: new ChainSim(j.spec, j.geom.nodes, unit), nodes: j.geom.nodes, m0: null, m1: null }; live.chains[id] = e; }
+    if (!e || e.nodes !== j.geom.nodes) { e = { sim: new ChainSim(j.spec, j.geom.nodes, unit), nodes: j.geom.nodes, hz: j.spec.hz, m0: null, m1: null }; live.chains[id] = e; }
+    if (e.hz !== j.spec.hz) { e.sim.tune(j.spec); e.hz = j.spec.hz; } // かたさを変えたとき
     const m2 = mats[j.def.bone]; const m1 = e.m1 ?? m2; const m0 = e.m0 ?? m1;
     for (let q = 1; q <= n; q++) {
       const u = q / n; const u2 = u * u; const u3 = u2 * u;

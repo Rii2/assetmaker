@@ -52,7 +52,7 @@ function maskOf(a: Attachment): Mask {
 /** 根もとからの道のり（升の単位でなく画素）。たどれない所は NaN。 */
 function geodesic(m: Mask, root: Vec2): Float32Array {
   const { w, h, on, d } = m;
-  const dist = new Float32Array(w * h).fill(Infinity);
+  const dist = new Float64Array(w * h).fill(Infinity); // Float32 だと丸めで同じ点を何度も入れ直し、終わらなくなる
   const px = (k: number): number => m.x + ((k % w) + 0.5) * d;
   const py = (k: number): number => m.y + (Math.floor(k / w) + 0.5) * d;
   let best = Infinity;
@@ -102,8 +102,9 @@ function geodesic(m: Mask, root: Vec2): Float32Array {
       if (nv < dist[q] - 1e-6) { dist[q] = nv; push(q, nv); }
     }
   }
-  for (let k = 0; k < dist.length; k++) if (!Number.isFinite(dist[k])) dist[k] = NaN;
-  return dist;
+  const out = Float32Array.from(dist);
+  for (let k = 0; k < out.length; k++) if (!Number.isFinite(out[k])) out[k] = NaN;
+  return out;
 }
 
 /** 印のある所だけでならす（升の 8 近傍の平均を times 回）。 */
