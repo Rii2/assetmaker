@@ -1,6 +1,8 @@
 // Run with: node --experimental-strip-types --no-warnings tests/line-fill.test.ts
 // 線画の自動下塗りの計算の試験（契約 docs/assetmaker/flat-contract.md）。PSD は line-fill-psd.test.ts。
 import type { RGBAImage } from '../src/core/types.ts';
+import { extractLineArt } from '../src/cutout/lineart.ts';
+import { LINEART_DEFAULT } from '../src/cutout/types.ts';
 import { readLines } from '../src/flat/line.ts';
 import { autoColor, carry, fill, fillNew, firstPlan, fromHex, recolor, rename, rows, toHex } from '../src/flat/model.ts';
 import { segment } from '../src/flat/segment.ts';
@@ -81,6 +83,13 @@ const open = (gap: number): Paper => new Paper(400, 300).line([[250, 150 - gap /
   const beta = new Paper(400, 300).box(60, 50, 340, 250, 2); for (let y = 100; y < 200; y++) for (let x = 100; x < 200; x++) beta.img.data.set([0, 0, 0, 255], (y * 400 + x) * 4); check('黒ベタのある線画は、線画のまま', readLines(beta.img).kind === 'white');
   const pic = new Paper(400, 300); for (let y = 50; y < 250; y++) for (let x = 60; x < 340; x++) pic.img.data.set(x < 200 ? [210, 90, 70, 255] : [80, 130, 200, 255], (y * 400 + x) * 4); pic.box(60, 50, 340, 250, 2).line([[200, 50], [200, 250]], 2); const ps = readLines(pic.img); const pg = segment(ps, FLAT_DEFAULT);
   check('色の付いた絵は、線だけを取り出して分ける', ps.kind === 'picture' && at(pg, 120, 150) !== at(pg, 280, 150) && at(pg, 120, 150) !== at(pg, 5, 5) && ps.line.data[(150 * 400 + 120) * 4 + 3] === 0, `${ps.kind}・面 ${pg.regions.length}`);
+}
+// ---- 切り抜きの「線画を取り出す」から来た線画 ----------------------------------------------------
+{
+  // 縮小や JPEG を通った黒い線（0 のまわりに 1〜18 のむら）。まっ黒な所が混ざっていても、線が抜け落ちない
+  const p = new Paper(600, 400).box(60, 60, 540, 340, 2.5).line([[300, 60], [300, 340]], 2.5); for (let i = 0; i < p.img.data.length; i += 4) if (p.img.data[i] === 0 && (i / 4) % 600 > 200) for (let k = 0; k < 3; k++) p.img.data[i + k] = (i * 31) % 19;
+  const e = extractLineArt(p.img, LINEART_DEFAULT); let kept = 0; let all = 0; for (let i = 0; i < p.img.data.length; i += 4) if (p.img.data[i] < 20) { all++; if (e.image.data[i + 3] > 128) kept++; }
+  const s = segment(readLines(e.image), FLAT_DEFAULT); check('取り出した線画に抜けが無く、同じ面に分かれる', kept > all * 0.99 && s.regions.length === 3, `${kept} / ${all}・面 ${s.regions.length}`);
 }
 // ---- 区切る ------------------------------------------------------------------------------------
 {

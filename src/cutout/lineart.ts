@@ -27,7 +27,10 @@ function lightness(img: RGBAImage): Float32Array {
   return L;
 }
 
-/** 'auto' の暗さ: 暗い側から数えて不透明な画素の 0.5% に届く所の L + 0.06（上限 0.35）。 */
+/**
+ * 'auto' の暗さ: 暗い側から数えて不透明な画素の 0.5% に届く所の L + 0.06（0.2〜0.35）。
+ * 下限が要るのは、黒い線でも縮小や JPEG で画素が 1〜20 ほど明るくなるため（L は暗い所で急に上がり、4/255 でもう 0.1）。無いと、黒い線画の線が抜け落ちる。
+ */
 function autoLightness(L: Float32Array, d: Uint8ClampedArray): number {
   const BINS = 1024;
   const hist = new Float64Array(BINS);
@@ -41,7 +44,7 @@ function autoLightness(L: Float32Array, d: Uint8ClampedArray): number {
   const need = opaque * 0.005;
   let acc = 0, darkest = 1;
   for (let b = 0; b < BINS; b++) { acc += hist[b]; if (acc >= need) { darkest = (b + 0.5) / BINS; break; } }
-  return Math.min(0.35, darkest + 0.06);
+  return Math.min(0.35, Math.max(0.2, darkest + 0.06));
 }
 
 /**

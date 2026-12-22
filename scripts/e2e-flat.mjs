@@ -195,6 +195,8 @@ async function drag(pts, extra = {}) {
 }
 /** 画面に出ている絵の色（絵の画素の場所で）。 */
 const color = (x, y) => ev(`(async () => { await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.querySelector('.fl-canvas'); const [z, a, b] = c.dataset.view.split(' ').map(Number); const k = c.width / c.clientWidth; return [...c.getContext('2d').getImageData(Math.round((a + ${x} * z) * k), Math.round((b + ${y} * z) * k), 1, 1).data].slice(0, 3); })()`);
+/** 塗っていない所（薄い市松）。 */
+const bare = (c) => Math.min(...c) >= 230 && Math.max(...c) - Math.min(...c) <= 8;
 const near = (c, w, t = 3) => c.every((v, i) => Math.abs(v - w[i]) <= t);
 const same = async (a, b) => near(await color(...a), await color(...b));
 const setColor = (hex) => ev(`(() => { const i = document.querySelector('${D} .fl-color'); i.value = '${hex}'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
@@ -212,7 +214,7 @@ async function run() {
     await click('#btn-hero-flat'); await pick(FOX); await ready();
     await sleep(300); await shot('1-open');
     const n = (await list()).length; check('面の数は 20〜60', n >= 20 && n <= 60, String(n));
-    check('背景は塗らない・頭と背景は別', near(await color(30, 30), [255, 255, 255], 22) && !(await same(FUR, OUT)));
+    check('背景は塗らない・頭と背景は別', bare(await color(30, 30)) && !(await same(FUR, OUT)));
     check('頭・顔・えりまき・上着の左右は別の色', !(await same(FUR, FACE)) && !(await same(FACE, SCARF)) && !(await same(SCARF, COAT_L)) && !(await same(COAT_L, COAT_R)));
   });
 
@@ -227,18 +229,18 @@ async function run() {
     await press('y', 'KeyY', 89, { ctrl: true }); await sleep(150); check('やり直し', near(await color(...EAR_R), [232, 137, 58]));
     await inDialog('選ぶ'); await tap(...COAT_L); await setColor('#2f4a7a'); await setName('上着'); await inDialog('塗る'); await drag([[600, 1180], [860, 1180]]);
     check('なぞって塗る・1 回で戻せる', near(await color(...COAT_R), [47, 74, 122])); await press('z', 'KeyZ', 90, { ctrl: true }); await sleep(150); check('なぞった分が 1 回で戻る', !near(await color(...COAT_R), [47, 74, 122])); await press('y', 'KeyY', 89, { ctrl: true }); await sleep(150);
-    await inDialog('塗らない'); await tap(...SCARF); check('塗らない', near(await color(...SCARF), [245, 246, 248], 12), String(await color(...SCARF))); await press('z', 'KeyZ', 90, { ctrl: true }); await sleep(150);
+    await inDialog('塗らない'); await tap(...SCARF); check('塗らない', bare(await color(...SCARF)), String(await color(...SCARF))); await press('z', 'KeyZ', 90, { ctrl: true }); await sleep(150);
     await inDialog('選ぶ'); await tap(...SCARF); await setColor('#c8323c'); await tap(...FACE); await setColor('#fff3e0');
     await shot('2-colors');
   });
 
   await step('3', '大きく開いた所は「区切る」で分ける・決めた色は残る・分け方のつまみ', async () => {
-    check('しっぽは背景とつながっている（開いた所が大きい）', near(await color(...TAIL), [250, 250, 250], 12), String(await color(...TAIL)));
+    check('しっぽは背景とつながっている（開いた所が大きい）', bare(await color(...TAIL)), String(await color(...TAIL)));
     await inDialog('区切る'); await drag([[1088, 1330], [1064, 1354]]); await sleep(200); await ready(); await drag([[968, 1426], [950, 1398]]); await sleep(200); await ready();
     await shot('3-fence');
     await inDialog('選ぶ');
-    if (near(await color(...TAIL), [250, 250, 250], 12)) { await inDialog('新しい色'); await tap(...TAIL); }
-    check('区切ると、しっぽだけに色が付く', !near(await color(...TAIL), [250, 250, 250], 12) && near(await color(...OUT), [250, 250, 250], 12), String(await color(...TAIL)));
+    if (bare(await color(...TAIL))) { await inDialog('新しい色'); await tap(...TAIL); }
+    check('区切ると、しっぽだけに色が付く', !bare(await color(...TAIL)) && bare(await color(...OUT)), String(await color(...TAIL)));
     check('決めた色は残る', near(await color(...FUR), [232, 137, 58]) && near(await color(...COAT_R), [47, 74, 122]));
     await inDialog('選ぶ'); await tap(...FUR); await inDialog('塗る'); await tap(...TAIL); await sleep(100);
     const before = (await list()).length; await setRange('すき間', 0); await sleep(600); await ready(); const less = (await list()).length;
