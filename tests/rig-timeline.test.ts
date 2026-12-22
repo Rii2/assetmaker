@@ -10,7 +10,7 @@ import {
   placePop, rovingIndex, rulerKeyTarget, snapNear, stepKeyTime, timeToX, totalHeight, xToTime,
 } from '../src/rig/timeline-model.ts';
 import { labelFor } from '../src/rig/family.ts';
-import { REST_BONE } from '../src/rig/types.ts';
+import { FACE_CONTROLS, REST_BONE } from '../src/rig/types.ts';
 import type { FramePose, RigAnimation } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -77,8 +77,8 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   check('深さ: 全部 0・区分 1・骨 2', rows2[0].depth === 0 && rows2[1].depth === 1 && rows2[iBody + 1].depth === 2);
   const rc = buildRows({ view: 'front', openAll: true, openGroups: new Set(['armL']), compact: true, boneName: bn });
   check('狭い幅（compact）は全部の 1 行だけ・開けない', rc.length === 1 && !rc[0].expandable && !rc[0].expanded);
-  // 骨の網羅
-  const ids = boneOrder().map((b) => b.id);
+  // 骨と、顔の操作つまみの網羅
+  const ids = [...boneOrder(), ...FACE_CONTROLS].map((b) => b.id);
   check('7 区分の骨は重ならず、全部の骨が入る', ALL_BONES.length === ids.length && new Set(ALL_BONES).size === ids.length && ids.every((i) => ALL_BONES.includes(i)), `${ALL_BONES.length}/${ids.length}`);
   check('区分は 7', GROUPS.length === 7 && groupLabel('front', 'armR') === '右腕' && groupLabel('side', 'legR') === '手前の脚');
   check('全部の行の骨は全部', rows0[0].bones === ALL_BONES);
