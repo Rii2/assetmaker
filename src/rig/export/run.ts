@@ -75,13 +75,14 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
   };
 }
 
+/** スキンごとの基の名前。大文字小文字だけ違う名前も重なり（Windows で展開すると上書きになる）として _2・_3… を付ける。 */
 function baseNames(c: RigCharacter, skins: (string | null)[]): string[] {
   const used = new Set<string>();
   return skins.map((s) => {
     const b = safe(c.name) + (s === null ? '' : '_' + safe(s));
     let n = b, i = 2;
-    while (used.has(n)) n = `${b}_${i++}`;
-    used.add(n);
+    while (used.has(n.toLowerCase())) n = `${b}_${i++}`;
+    used.add(n.toLowerCase());
     return n;
   });
 }
@@ -98,7 +99,20 @@ function groupStems(groups: readonly { label: string }[], bases: readonly string
   });
 }
 
-const godotSheetName = (base: string, k: number): string => (k === 0 ? `${base}.png` : `${base}_${k + 1}.png`);
+/**
+ * Godot のシートの名前を配る。1 枚目は <基>.png・2 枚目からは <基>_2.png…。ほかのスキンの基（「赤」と「赤_2」など）や配った名前とは重ねない。
+ * 見積もりと書き出しで同じ名前になるよう、どちらもスキンの順・シートの順に 1 回ずつ呼ぶ。
+ */
+function godotSheetNamer(bases: readonly string[]): (base: string, k: number) => string {
+  const used = new Set<string>(bases.map((b) => b.toLowerCase()));
+  return (base, k) => {
+    if (k === 0) return `${base}.png`;
+    let i = k + 1;
+    while (used.has(`${base}_${i}`.toLowerCase())) i++;
+    used.add(`${base}_${i}`.toLowerCase());
+    return `${base}_${i}.png`;
+  };
+}
 
 function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasure {
   const bases = baseNames(c, p.skins);
@@ -122,13 +136,15 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
   } else if (job.kind === 'godot') {
     // スキンごとに、全アニメーションのコマを順にシートへ（1 枚に入らなければ複数枚）+ .tres + .tscn
     const cap = sheetCapacity(p.cellW, p.cellH, job.maxSheet);
+    const sheetName = godotSheetNamer(bases);
     p.skins.forEach((_, si) => {
       const total = p.groups.slice(si * per, (si + 1) * per).reduce((n, g) => n + g.solved.length, 0);
       if (cap < 1) { tooBig = true; sheets.push({ name: `${bases[si]}.png`, w: p.cellW, h: p.cellH }); return; }
       for (let k = 0, left = total; left > 0; k++) {
         const n = Math.min(cap, left); left -= n;
         const l = layoutSheet(n, p.cellW, p.cellH, job.maxSheet);
-        if (!l) { tooBig = true; sheets.push({ name: godotSheetName(bases[si], k), w: p.cellW * n, h: p.cellH }); } else sheets.push({ name: godotSheetName(bases[si], k), w: l.w, h: l.h });
+        const name = sheetName(bases[si], k);
+        if (!l) { tooBig = true; sheets.push({ name, w: p.cellW * n, h: p.cellH }); } else sheets.push({ name, w: l.w, h: l.h });
       }
     });
     files = sheets.length + p.skins.length * 2;
@@ -186,6 +202,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
   const bases = baseNames(c, p.skins);
   const per = p.groups.length / p.skins.length;
   const stems = groupStems(p.groups, bases, per);
+  const sheetName = godotSheetNamer(bases);
   const fps = job.fps;
   const delayMs = 1000 / fps;
   for (let si = 0; si < p.skins.length; si++) {
@@ -237,7 +254,7 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
           const ox = (i % l.cols) * cellW, oy = Math.floor(i / l.cols) * cellH;
           for (let y = 0; y < cellH; y++) sheet.data.set(cell.data.subarray(y * cellW * 4, (y + 1) * cellW * 4), ((oy + y) * l.w + ox) * 4);
         }
-        const nm = godotSheetName(base, k);
+        const nm = sheetName(base, k);
         files.push({ name: nm, data: await png.encode(sheet) });
         sheetNames.push(nm); cols.push(l.cols);
         at += n;

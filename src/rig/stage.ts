@@ -17,11 +17,11 @@ import { solve } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import type { StudioMarks } from './stage-draw.ts';
 import {
-  accumulateRotation, advanceClock, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
+  accumulateRotation, advanceClock, canReusePose, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
   limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotStep, keyFlushesRot, sliderKeyTime, snapStudioTime, stepBone, studioBoneOrder, studioKeyTarget, timeText,
   toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
-import type { Clock, LimitHit, ViewXform } from './stage-model.ts';
+import type { Clock, LastPose, LimitHit, ViewXform } from './stage-model.ts';
 import type { RigStage, RigStageDeps } from './ui-types.ts';
 import type { FramePose, RigAnimation, RigCharacter, RigStageBg, SolvedPose, Vec2 } from './types.ts';
 
@@ -169,7 +169,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const cache = new BitmapCache();
   let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone, studio: false };
   /** 直前に dt > 0 で進めた姿勢（止めている間の描き直しで揺れを戻さない）。 */
-  let lastPose: { pose: FramePose | null; t: number; animId: string | null } | null = null;
+  let lastPose: LastPose | null = null;
 
   const anims = (): RigAnimation[] => deps.animations();
   /** スタジオで再生中なら止める（止めると時刻は格子に吸着する）。 */
@@ -242,7 +242,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     studioPose = null;
     onionSolved = [];
     if (frozen()) pose = null;
-    else if (dt <= 0 && lastPose && lastPose.t === clock.t && lastPose.animId === v.animId) pose = lastPose.pose;
+    else if (canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
     else {
       const anim = curAnim();
       if (!anim && autoOff()) pose = null;
@@ -250,7 +250,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         const base = anim ? sampleAnimation(anim, clock.t) : EMPTY_POSE;
         pose = stepAuto(auto, c, t, base, dt, v.auto);
       }
-      lastPose = { pose, t: clock.t, animId: v.animId };
+      lastPose = { pose, t: clock.t, animId: v.animId, anim };
     }
     solved = solve(c, t, pose);
   }
@@ -573,8 +573,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (cur && cur !== base) store.commit(cur, '関節を動かす');
   }
 
-  /** どこかを押した時（document の capture）: 溜めた矢印の回転を先に 1 手にする。 */
-  const onDocPointerDown = (): void => { flushRot(); };
+  /** どこかを押した時（document の capture）: 溜めた矢印の 1 手（スタジオの回転・② の関節）を先に積む。 */
+  const onDocPointerDown = (): void => { flushNudge(); };
   document.addEventListener('pointerdown', onDocPointerDown, true);
   document.addEventListener('input', onDocPointerDown, true);
   document.addEventListener('change', onDocPointerDown, true);
@@ -1059,7 +1059,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
           }
         }
         solved = solve(c, tpl, pose);
-        lastPose = { pose, t: clock.t, animId: store.view.animId };
+        lastPose = { pose, t: clock.t, animId: store.view.animId, anim: a };
       } else solved = null;
       poseDirty = false;
       syncUi();
@@ -1078,7 +1078,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
-    flushPending(): void { flushRot(); },
+    flushPending(): void { flushNudge(); },
     dispose(): void {
       if (disposed) return;
       flushNudge();
