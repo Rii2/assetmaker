@@ -292,6 +292,8 @@ const PAGE = `(async () => {
     }
     return m / Math.max(1, n);
   };
+  // 外接から出した位置は 1 画素ずれることがある（縁の薄い画素の数え方が違う）。最初のコマでいちばん合う位置に決め、あとは動かさない
+  { const g = grab(0); diff(g.px, bmps[0]); const base = off; let best = [9, base]; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) { off = [base[0] + x, base[1] + y]; const v = diff(g.px, bmps[0]); if (v < best[0]) best = [v, off]; } off = best[1]; }
   const same = [], ms = []; let last = null;
   for (const i of [0, 1, 3, 4]) { const g = grab(i % N); same.push(diff(g.px, bmps[i % N])); ms.push(g.ms); last = g.px; }
   const other = diff(last, bmps[1]);
