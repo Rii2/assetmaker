@@ -113,7 +113,7 @@ export function openReliefEditor(o: ReliefEditorInput): void {
     if (!map && made?.key !== key) made = { key, n: quick ? imageNormal(smallImage(s.image), r) : imageNormal(s.image, r, HEIGHT_MAX_SIDE) };
     return [{ image: s.image, normal: map ?? made!.n, x: 0, y: 0, m: [1, 0, 0, 1, 0, 0], alpha: 1 }];
   }
-  const light = (): FrameLighting => ({ ambient: mode === 'plain' ? [1, 1, 1] : [0.42, 0.42, 0.48], look: 'soft', gloss: 0.12, lights: mode === 'plain' ? [] : [{ kind: 'point', x: (lamp.x * size.w) / size.h, y: lamp.y, depth: behind ? 0.22 : -0.28, radius: 1.6 * Math.max(1, size.w / size.h), r: 1.05, g: 1, b: 0.92, dx: 0, dy: 0, cosOut: 0, cosIn: 1 }] });
+  const light = (): FrameLighting => ({ ambient: mode === 'plain' ? [1, 1, 1] : [0.4, 0.4, 0.46], look: 'soft', gloss: 0.12, lights: mode === 'plain' ? [] : [{ kind: 'point', x: (lamp.x * size.w) / size.h, y: lamp.y, depth: behind ? 0.22 : -0.28, radius: 1.6 * Math.max(1, size.w / size.h), r: 0.82, g: 0.78, b: 0.72, dx: 0, dy: 0, cosOut: 0, cosIn: 1 }] });
   function draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, k: number): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     drawLit(ctx, pieces(), [k, 0, 0, k, 0, 0], { light: light(), space: { ox: 0, oy: 0, kx: 1 / (k * size.h), ky: 1 / (k * size.h) }, depth: 0 });

@@ -45,12 +45,16 @@ export const K = {
   power: 36,
   /** 1 を越えた明るさを、ほかの色へ逃がす割合（強い光は白へ寄る）。 */
   spill: 0.4,
+  /** 遠くの後ろの光が、背景の板に当たる割合。 */
+  farBack: 0.25,
 } as const;
 /** 光が、この物よりどれだけ手前か（枠の高さ）。0 の近くは near まで離す。 */
 export function lightZ(l: FrameLight, depth: number, backdrop: boolean): number {
   const z = (l.kind === 'sun' ? 0 : depth) - l.depth; const s = z >= 0 ? 1 : -1; const v = Math.max(K.near, Math.abs(z));
   return backdrop ? v : s * v;
 }
+/** 遠くの後ろの光（月・夕日）は、背景の板をあまり照らさない（空が昼のように明るくならない）。 */
+export const lightGain = (l: FrameLight, backdrop: boolean): number => (backdrop && l.kind === 'sun' && l.depth > 0 ? K.farBack : 1);
 const step01 = (a: number, b: number, v: number): number => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** 乗算済みの色 c（r, g, b, a）に光を当てる。(sx, sy) = 画面での傾き・(px, py) = 光の座標。結果は out に書く。 */
@@ -61,7 +65,7 @@ export function shadePixel(c: readonly number[], sx: number, sy: number, px: num
   const { light } = o; const back = o.backdrop === true; const toon = light.look === 'toon' && !back;
   let mr = light.ambient[0]; let mg = light.ambient[1]; let mb = light.ambient[2]; let ar = 0; let ag = 0; let ab = 0;
   for (const l of light.lights) {
-    const z = lightZ(l, o.depth, back); let lx: number; let ly: number; let att = 1;
+    const z = lightZ(l, o.depth, back); let lx: number; let ly: number; let att = lightGain(l, back);
     if (l.kind === 'sun') { lx = l.dx; ly = l.dy; } else {
       lx = l.x - px; ly = l.y - py;
       const d2 = lx * lx + ly * ly; const q = 1 - d2 / (l.radius * l.radius);
