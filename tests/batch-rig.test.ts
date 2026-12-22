@@ -86,7 +86,9 @@ const amA = await packCharacter({ ...buildMannequin(front), name: 'あかり' },
 const amB = await packCharacter({ ...buildMannequin(side), name: 'ゆい' }, side, png, []);
 const item = (id: string, path: string, data: Uint8Array): BatchItem => ({ id, name: path.split('/').pop()!, path, bytes: data.length, read: async () => data.slice() });
 const A = item('c1', 'chars/akari.amchar', amA), B = item('c2', 'chars/yui.v2.amchar', amB), X = item('c3', 'broken.amchar', new Uint8Array([1, 2, 3]));
-const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BATCH_DEFAULT, kinds: ['web', 'parts'], motions: ['待機', '歩き', '手を振る'], scale: 0.25, fps: 8, ...p });
+/** どの向きにも無い動きの名前（プリセットが増えても、試験が変わらないように）。 */
+const NOWHERE = 'どこにも無い動き';
+const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BATCH_DEFAULT, kinds: ['web', 'parts'], motions: ['待機', '歩き', '手を振る', NOWHERE], scale: 0.25, fps: 8, ...p });
 
 // ---- 1. 計画と設定 ------------------------------------------------------------------------------
 {
@@ -96,9 +98,9 @@ const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BAT
   const add = addCharacters([A], [{ path: 'chars/akari.amchar', name: 'akari.amchar', bytes: amA.length, read: A.read }, { path: 'x.png', name: 'x.png', bytes: 1, read: A.read }, { path: 'p.PSD', name: 'p.PSD', bytes: 2, read: A.read }], () => 'n');
   check('一覧: 同じ物とほかの形式は足さない', add.added === 1 && add.duplicate === 1 && add.unsupported === 1 && add.items.length === 2);
   check('設定: 壊れた記録でも既定・知らない値は落とす', eq(parseRigSettings('{', BUILTIN_TEMPLATES), { ...RIG_BATCH_DEFAULT }) && eq(parseRigSettings('{"kinds":["parts","zzz"],"scale":9,"motions":["歩き","?"],"skins":"current"}', BUILTIN_TEMPLATES), { ...RIG_BATCH_DEFAULT, kinds: ['parts'], motions: ['歩き'], skins: 'current' }));
-  check('設定: 保存して読み直しても同じ', eq(parseRigSettings(JSON.stringify(S()), BUILTIN_TEMPLATES), S()));
-  const m = pickMotions(S(), { view: 'side' }, side, [own]);
-  check('動き: 向きが違っても同じ名前・無い名前は知らせる・違う向きの自分の動きは入れない', eq(m.anims.map((a) => a.id), ['side-idle', 'side-walk']) && eq(m.missing, ['手を振る']));
+  check('設定: 保存して読み直しても同じ', eq(parseRigSettings(JSON.stringify(S()), BUILTIN_TEMPLATES), S({ motions: ['待機', '歩き', '手を振る'] })));
+  const m = pickMotions(S({ motions: ['待機', '歩き', NOWHERE] }), { view: 'side' }, side, [own]);
+  check('動き: 向きが違っても同じ名前・無い名前は知らせる・違う向きの自分の動きは入れない', eq(m.anims.map((a) => a.id), ['side-idle', 'side-walk']) && eq(m.missing, [NOWHERE]));
   check('動き: 全部 = その向きの全部 + 自分の動き', pickMotions(S({ motions: null }), { view: 'front' }, front, [own]).anims.length === PRESET_ANIMATIONS.filter((a) => a.views.includes('front')).length + 1 && MOTION_NAMES.length === new Set(MOTION_NAMES).size);
   const c = { skins: [{ id: 's1' }, { id: 's2' }] } as never;
   check('依頼: ゲーム向けは allVariants・シートはスキンを全部・今の見た目だけなら空', unitJob(S(), 'web', c, []).allVariants === true && eq(unitJob(S(), 'sheet', c, []).skinIds, ['s1', 's2']) && eq(unitJob(S({ skins: 'current' }), 'sheet', c, []).skinIds, []) && unitJob(S({ skins: 'current' }), 'web', c, []).allVariants === false);
@@ -127,7 +129,7 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
   check('実行: キャラクター／種類のフォルダに、印は最後の 1 つ', files.includes('chars/akari/web/あかり.amrig.json') && files.includes('chars/akari/web/demo.html') && files.includes(`chars/yui_v2/parts/${MARK_NAME}`) && !files.some((f) => f.startsWith('broken')), `${files.length} ファイル`);
   const doc = JSON.parse(new TextDecoder().decode(root.dirs.get('chars')!.dirs.get('akari')!.dirs.get('web')!.files.get('あかり.amrig.json')!)) as { motions: { name: string }[]; pages: { image: string }[]; skins: unknown[] };
   check('実行: 選んだ動き + 自分の動き・絵の名前は隣のファイル', eq(doc.motions.map((m) => m.name), ['待機', '歩き', '手を振る', 'はい']) && doc.pages.every((p) => files.includes(`chars/akari/web/${p.image}`)) && doc.skins.length === 2);
-  check('実行: 向きに無い動きは一言で知らせる', /「手を振る」は、この向きには無い/.test(r.states.get('c2/web')!.message) && logs.some((l) => l.level === 'warn'));
+  check('実行: 向きに無い動きは一言で知らせる', /「どこにも無い動き」は、この向きには無い/.test(r.states.get('c2/web')!.message) && logs.some((l) => l.level === 'warn'));
   const csv = new TextDecoder('utf-8', { ignoreBOM: true }).decode(summaryCsv(r.units, r.states));
   check('まとめ: BOM・見出し・1 件 1 行', csv.startsWith('\ufeffキャラクター,') && csv.trim().split('\r\n').length === 7 && /broken\.amchar,Web ゲーム,失敗,.*開けませんでした/.test(csv));
 

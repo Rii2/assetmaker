@@ -540,10 +540,12 @@ class RigCharacter {
     });
     return list.sort((a, b) => a.z - b.z || a.i - b.i);
   }
-  /** 見えている絵の一番低い点。 */
-  _lowest(items) {
+  /** 見えている絵の一番低い点。part = 'body'・'head'（四足で、体と首から先を分けて測る）・省略 = 全部。 */
+  _lowest(items, part) {
+    const g = this.asset.doc.ground || {}, skip = g.skip || [], head = (g.lift && g.lift.slots) || [];
     let low = -Infinity;
     for (const it of items) {
+      if (skip.includes(it.slot) || (part && head.includes(it.slot) !== (part === 'head'))) continue;
       const h = it.image.hull, m = it.matrix;
       if (h) for (let k = 0; k < h.length; k += 2) low = Math.max(low, m[1] * h[k] + m[3] * h[k + 1] + m[5]);
     }
@@ -555,14 +557,29 @@ class RigCharacter {
     let items = this._items(pose, mats);
     if (pose.ground > 0) {
       // 接地: 一番低い点を、基準の姿勢の足の裏の高さにそろえる
-      const I = [1, 0, 0, 1, 0, 0], rest = {};
-      for (const b of this.asset.bones) rest[b.id] = I;
-      const dy = (this._lowest(this._items(emptyPose(), rest)) - this._lowest(items)) * pose.ground;
+      const I = [1, 0, 0, 1, 0, 0], still = {};
+      for (const b of this.asset.bones) still[b.id] = I;
+      const at = this._items(emptyPose(), still), lift = (this.asset.doc.ground || {}).lift;
+      const part = lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
+      const rest = this._lowest(at, part), amount = pose.ground;
+      const dy = (rest - this._lowest(items, part)) * amount;
       if (isFinite(dy) && dy !== 0) {
         const root = this.asset.bones[0].id, p = pose.bones[root] || REST;
         pose = { bones: Object.assign({}, pose.bones, { [root]: Object.assign({}, p, { ty: p.ty + dy / this.asset.doc.unit }) }), slots: pose.slots, ground: 0 };
         mats = this._solve(pose);
         items = this._items(pose, mats);
+      }
+      if (part && isFinite(rest) && amount >= 1 && this._lowest(items, 'head') > rest + 0.5) {
+        // 四足: 頭が地面より下へ出る分だけ、首を起こす（編集画面の applyGround と同じ探し方）
+        const base = pose, p = base.bones[lift.bone] || REST;
+        const raise = (a) => {
+          pose = { bones: Object.assign({}, base.bones, { [lift.bone]: Object.assign({}, p, { rot: p.rot - a }) }), slots: base.slots, ground: 0 };
+          mats = this._solve(pose);
+          items = this._items(pose, mats);
+        };
+        let lo = 0, hi = lift.max;
+        for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; raise(m); if (this._lowest(items, 'head') > rest + 0.5) lo = m; else hi = m; }
+        raise(hi);
       }
     }
     this._mats = mats;

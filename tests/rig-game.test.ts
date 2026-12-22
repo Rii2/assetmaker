@@ -76,7 +76,10 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
         const dt = steps[i % steps.length];
         time += dt;
         hero.update(dt);
-        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, time), dt, JOB.auto));
+        // 時刻の進み方は別に確かめて、姿勢は同じ時刻で比べる（切り替えのキーの真上では、足し算の端数で 1 コマ分かれる）
+        const lap = a.loop ? Math.abs(hero.time() - (time % a.duration)) : Math.abs(hero.time() - Math.min(time, a.duration));
+        if (Math.min(lap, Math.abs(lap - a.duration)) > 1e-6) worst = Infinity;
+        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, hero.time()), dt, JOB.auto));
         const g = gap(hero.items(), s);
         cases++;
         if (g > worst) { worst = g; worstAt = `${t.id}/${a.id} ${time.toFixed(3)} 秒`; }

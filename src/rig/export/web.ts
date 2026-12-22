@@ -205,6 +205,14 @@ export function buildWebDoc(o: {
     // 四足の呼吸: 前脚は胸の伸び縮みを打ち消す（auto.ts）
     for (const id of ['armUpperL', 'armUpperR']) if (used.has(id)) brace[id] = rnd((joint(id).y - joint('chest').y) / unitOf(c.joints), 6);
   }
+  // 接地の測り方（skeleton.ts の applyGround と同じ）。しっぽを数えないのは、しっぽの骨が 3 つに分かれた版から・頭を分けるのは四足だけ
+  const ground: NonNullable<RigDoc['ground']> = {};
+  if (order.some((b) => b.id === 'tailMid')) ground.skip = ['tail', 'tailMid', 'tailTip'].filter((id) => slotIds.has(id));
+  if ((t.family as string) === 'quadruped') {
+    const neck = new Set(['neck']);
+    for (const b of order) if (b.parent && neck.has(b.parent)) neck.add(b.id);
+    ground.lift = { bone: 'neck', slots: slots.filter((x) => neck.has(x.def.bone)).map((x) => x.def.id), max: 90 };
+  }
   return {
     format: WEB_FORMAT,
     version: WEB_VERSION,
@@ -220,6 +228,7 @@ export function buildWebDoc(o: {
     slots: slots.map((x) => ({ id: x.def.id, name: x.label, bone: x.def.bone, z: x.z, images: x.images.map((v) => v.id), use: x.use })),
     images,
     skins: look.skins,
+    ...(grounded && Object.keys(ground).length ? { ground } : {}),
     motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, slotIds)),
     auto: {
       ...job.auto,
