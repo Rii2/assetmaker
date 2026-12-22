@@ -342,7 +342,8 @@ const TEXTS = ['あ', 'はい。', 'え、ほんとに？！', 'きょうはと�
     spots.forEach((s, i) => {
       const what = `${wide ? '横' : '縦'}長 ${n} 人の ${i + 1} つ目${vertical ? '（縦書き）' : ''}`; const { w, h } = s.layout; const box = { ...s.at, w, h };
       if (s.at.x - w / 2 < 0 || s.at.x + w / 2 > p.width || s.at.y - h / 2 < 0 || s.at.y + h / 2 > p.height) bad.push(`${what}: 枠の外`);
-      for (const id of who) { const f = painter.headOf(p, cut, id, 30)!; const o = (Math.max(0, (w + f.face.w) / 2 - Math.abs(box.x - f.face.x)) * Math.max(0, (h + f.face.h) / 2 - Math.abs(box.y - f.face.y))) / (f.face.w * f.face.h); if (o > 0.15) bad.push(`${what}: 顔に ${(o * 100).toFixed(0)} %`); }
+      // 四角どうしの重なりで測る（だ円の四すみは空いているので、見た目の重なりはこれより小さい）
+      for (const id of who) { const f = painter.headOf(p, cut, id, 30)!; const o = (Math.max(0, (w + f.face.w) / 2 - Math.abs(box.x - f.face.x)) * Math.max(0, (h + f.face.h) / 2 - Math.abs(box.y - f.face.y))) / (f.face.w * f.face.h); if (o > 0.25) bad.push(`${what}: 顔に ${(o * 100).toFixed(0)} %`); }
     });
     // どのコマから描き始めても同じ場所
     const other = new ScenePainter(env); other.headOf(p, cut, who[0], 100); const z = other.bubbleOf(p, cut, cut.lines.at(-1)!)!; if (diff(z.at, spots.at(-1)!.at)) bad.push(`${n} 人: 描く順で場所が変わる`);

@@ -73,7 +73,7 @@ export function autoSpot(W: number, H: number, l: Pick<BubbleLayout, 'w' | 'h'>,
   for (let j = 0; j <= NY; j++) for (let i = 0; i <= NX; i++) {
     const at = { x: x0 + ((x1 - x0) * i) / NX, y: y0 + ((y1 - y0) * j) / NY }; const me = { ...at, w: l.w * 0.94, h: l.h * 0.94 };
     let c = 0;
-    for (const f of faces) c += (80 * overlap(me, f)) / Math.max(1, Math.min(f.w * f.h, me.w * me.h));
+    for (const f of faces) c += (200 * overlap(me, f)) / Math.max(1, Math.min(f.w * f.h, me.w * me.h));
     for (const o of taken) { const v = overlap({ ...at, w: l.w * 1.04, h: l.h * 1.04 }, o); if (v > 0) c += 200 + (200 * v) / Math.max(1, o.w * o.h); }
     if (who) {
       // 顔の端から吹き出しの端までのすき間
