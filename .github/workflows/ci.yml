@@ -99,12 +99,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # 文字の幅と折り返しを見る検査があるので、日本語の Windows と同じ字体を入れる。
-      - name: 日本語の字体を入れる
-        shell: powershell
-        run: |
-          Add-WindowsCapability -Online -Name 'Language.Fonts.Jpan~~~und-JPAN~0.0.1.0'
-          Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match 'yugoth|meiryo|msgothic|segoeui' | ForEach-Object Name
       - uses: actions/download-artifact@v4
         with:
           name: dist
