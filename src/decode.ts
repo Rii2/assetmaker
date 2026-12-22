@@ -32,7 +32,7 @@ function isSvg(file: File, head: Uint8Array): boolean {
   return text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'));
 }
 
-async function decodeSvg(file: File): Promise<Decoded> {
+async function decodeSvg(file: Blob): Promise<Decoded> {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
@@ -100,7 +100,16 @@ async function decodeWithMagick(bytes: Uint8Array, fileName: string): Promise<De
 
 export async function decodeFile(file: File, onStatus: (msg: string) => void): Promise<Decoded> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (isSvg(file, bytes)) return decodeSvg(file);
+  const unreadable = (cause: unknown) => new Error(`Could not read “${file.name}”. The format isn't supported or the file is damaged.`, { cause });
+  if (isSvg(file, bytes)) {
+    try {
+      // .svgz は gzip。<img> は blob の中の gzip を開かないので、先に展開する。
+      const gz = bytes[0] === 0x1f && bytes[1] === 0x8b;
+      return await decodeSvg(gz ? new Blob([await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()], { type: 'image/svg+xml' }) : file);
+    } catch (e) {
+      throw unreadable(e); // ブラウザの英語の例外をそのまま見せない
+    }
+  }
   try {
     return await decodeNative(file);
   } catch {
@@ -108,7 +117,7 @@ export async function decodeFile(file: File, onStatus: (msg: string) => void): P
     try {
       return await decodeWithMagick(bytes, file.name);
     } catch (e) {
-      throw new Error(`Could not read “${file.name}”. The format isn't supported or the file is damaged.`, { cause: e });
+      throw unreadable(e);
     }
   }
 }

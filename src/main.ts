@@ -13,7 +13,8 @@ import { colorFingerprint, colorOptsOf, currentColors, normalizeColorSettings, r
 import { createPaletteLibrary } from './color/library.ts';
 import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
-import { createRestoreUI } from './restore/restore-ui.ts';
+import { createRestoreUI, restoreLabel } from './restore/restore-ui.ts';
+import { restoreRows } from './restore/panel-state.ts';
 import type { RestoreResult } from './restore/types.ts';
 import type { CompareView, StageApi, StageResult } from './shell/stage.ts';
 import type { CurrentSettings } from './batch/types.ts';
@@ -144,7 +145,7 @@ let preCutout: { image: RGBAImage; url: string } | null = null;
 /** 適用中の切り抜きの結果（無ければ null）。 */
 let appliedCutout: StageResult | null = null;
 /** 復元パネルが出している「復元後」のプレビュー。URL の持ち主は restore-ui（main は revoke しない）。 */
-let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null = null;
+let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string; result: RestoreResult } | null = null;
 /** 復元・切り抜き・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
 let pendingRun = false;
 /** ワークスペースごとの比較の表示（showCompare。URL の持ち主は main）。owner を見ている間だけ出る。 */
@@ -173,6 +174,7 @@ const pal = createPaletteUI({
   onEdits: (trace) => { if (trace) run(false, 150); },
   refresh: () => { if (result) { present(result.vector, result.working); renderStats(); updateLabels(); } },
   historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig', // 08 パーツ・09 一括・10 アニメは自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
+  canStep: () => !layers.busy,
 });
 // PSD のレイヤー欄。開いた PSD は doc worker が持ち、操作のたびに合成画像を返す（layers-ui.ts）。
 const layers = createLayersUI({
@@ -515,7 +517,7 @@ async function optReadyForExport(): Promise<boolean> {
   const t0 = Date.now();
   while (Date.now() - t0 < 30_000) {
     if (!optSettings.on || !result || result.vector.shapes.length === 0) return true;
-    if (activeOpt()) return true;
+    if (!debounce && !vecBusy && activeOpt()) return true; // 再ベクター化が控えている間の最適化後は、前の設定の物
     if (optError) return false;
     if (!optPending && busyJob === 0) scheduleOpt(0); // 誰も計算していなければ始める
     await new Promise((r) => setTimeout(r, 40));
@@ -920,8 +922,10 @@ $('toast').addEventListener('pointerleave', () => { if (!$('toast').hidden && !$
 $('toast').addEventListener('focusout', () => { if (!$('toast').hidden) armToast(Math.min(toastMs, 2500)); });
 
 /** 下の帯の「ベクター化」の札（中央の #progress とは別に出す）。 */
-const vecJob = (ratio?: number) => shell.setJob('vector', { text: 'ベクター化', ratio });
-const endVecJob = () => shell.setJob('vector', null);
+let vecBusy = false; // ベクター化の最中（AI 拡大の間も含む。busyJob は worker に渡してから立つ）
+let vecFailed = false; // 直前のベクター化が失敗した（result は前の設定・前の絵の物）
+const vecJob = (ratio?: number) => { vecBusy = true; shell.setJob('vector', { text: 'ベクター化', ratio }); };
+const endVecJob = () => { vecBusy = false; shell.setJob('vector', null); };
 
 function showProgress(text: string, fraction: number) {
   progressEl.hidden = false;
@@ -1179,30 +1183,40 @@ async function isPsdFile(file: File): Promise<boolean> {
   }
 }
 
-/** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。 */
-async function loadPsd(file: File): Promise<boolean> {
+/** 読み込みの番号。遅い読み込み（HEIC・大きな PSD）が、後から選ばれた画像を上書きしないように、最後の 1 つだけを採る。 */
+const loadSeq = createSeq();
+
+/** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。live = まだ最後に選ばれたファイルか。 */
+async function loadPsd(file: File, live: () => boolean): Promise<boolean> {
   try {
     const bytes = await file.arrayBuffer();
-    const composite = await layers.open(bytes, file.name || 'image.psd');
+    const composite = await layers.open(bytes, file.name || 'image.psd', live);
     const blob = await encodePng(composite);
+    if (!live()) return true;
     setSource({ image: composite, name: file.name || 'image.psd', url: URL.createObjectURL(blob), via: 'PSD' }, true);
     return true;
   } catch (e) {
+    if (!live()) return true;
     toast(`PSD をレイヤー付きで開けませんでした（${e instanceof Error ? e.message : e}）。通常の画像として読み込みます。`, 'error', 6000);
     return false;
   }
 }
 
 async function loadFile(file: File) {
+  const my = loadSeq.next();
+  const live = () => loadSeq.isCurrent(my);
   if (source) showProgress('画像を読み込み中…', 0.05);
   else setHeroLoading('画像を読み込み中…');
   try {
-    if (await isPsdFile(file)) {
+    const psd = await isPsdFile(file);
+    if (!live()) return;
+    if (psd) {
       if (source) showProgress('PSD を読み込み中…', 0.05); else setHeroLoading('PSD を読み込み中…');
-      if (await loadPsd(file)) return;
+      if (await loadPsd(file, live)) return;
     }
-    const decoded = await decodeFile(file, (msg) => (source ? showProgress(statusJa(msg), 0.05) : setHeroLoading(statusJa(msg))));
+    const decoded = await decodeFile(file, (msg) => { if (live()) { if (source) showProgress(statusJa(msg), 0.05); else setHeroLoading(statusJa(msg)); } });
     const blob = await encodePng(decoded.image);
+    if (!live()) return;
     setSource({
       image: decoded.image,
       name: file.name || 'pasted-image.png',
@@ -1211,10 +1225,11 @@ async function loadFile(file: File) {
       originalSize: decoded.originalSize,
     });
   } catch (e) {
+    if (!live()) return;
     hideProgress();
     toast(e instanceof Error ? errorJa(e.message) : 'このファイルを読み込めませんでした。', 'error', 6000);
   } finally {
-    setHeroLoading(null);
+    if (live()) setHeroLoading(null);
   }
 }
 
@@ -1415,9 +1430,7 @@ function originalDetail(): string {
   if (source.originalSize) parts.push(`元 ${source.originalSize.width}×${source.originalSize.height}${NBSP}から縮小`);
   return parts.join(' · ');
 }
-function restoreDetail(): string {
-  const r = appliedResult;
-  if (!r || !pristine) return ''; // まだ適用していない結果の設定は main には見えない
+function restoreDetail(r: RestoreResult): string {
   const p = r.params;
   const parts = [RESTORE_MODE_JA[p.mode] ?? '', `${p.scale}×`];
   if (p.mode !== 'pixel') parts.push(`強さ${NBSP}${Math.round(r.finish.strength * 100)}%`);
@@ -1486,13 +1499,13 @@ function renderHistory() {
     if (pristine) void restoreUI.setApplied(false);
     else if (appliedCutout) void applyCutout(null);
   }, () => encodePng(o.image));
-  if (restorePreview) {
-    const rp = restorePreview;
-    const applied = appliedResult;
-    row(rp.label, `${rp.width}×${rp.height}`, restoreDetail(), !!pristine && !appliedCutout, () => {
-      if (appliedCutout) void applyCutout(null).then(() => { if (!pristine) void restoreUI.setApplied(true); });
+  const inUse = pristine ? appliedResult : null;
+  for (const { result: r, applied } of restoreRows(inUse, restorePreview?.result ?? null)) {
+    row(restoreLabel(r.params), `${r.image.width}×${r.image.height}`, applied ? restoreDetail(r) : inUse ? '未適用' : '', applied && !appliedCutout, () => {
+      if (applied) { if (appliedCutout) void applyCutout(null); return; }
+      if (appliedCutout) void applyCutout(null).then(() => { void restoreUI.setApplied(true); });
       else void restoreUI.setApplied(true);
-    }, async () => (applied && pristine ? encodePng(applied.image) : (await fetch(rp.url)).blob()));
+    }, () => encodePng(r.image));
   }
   if (appliedCutout) {
     const img = source.image;
@@ -1529,8 +1542,11 @@ $('dropzone').addEventListener('keydown', (e) => {
 $('btn-hero-batch').addEventListener('click', (e) => { e.stopPropagation(); shell.set('batch'); });
 $('btn-sample').addEventListener('click', async (e) => {
   e.stopPropagation();
+  const my = loadSeq.next();
   const img = makeSample();
   const blob = await encodePng(img);
+  if (!loadSeq.isCurrent(my)) return;
+  setHeroLoading(null); // 先に始めた読み込みの表示が残っていれば消す
   setSource({ image: img, name: 'sample.png', url: URL.createObjectURL(blob), via: 'PNG' });
 });
 
@@ -1586,11 +1602,12 @@ function deferRun(): boolean {
 
 function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
+  debounce = 0;
   if (!source) return;
   if (deferRun()) { pendingRun = true; return; } // 復元・切り抜き・レイヤーを見ている間は走らせない（出たときに走る）
   checkPaletteFingerprint();
   if (immediate) void process();
-  else debounce = window.setTimeout(() => void process(), delay);
+  else debounce = window.setTimeout(() => { debounce = 0; void process(); }, delay);
 }
 
 function aiUpscaled(src: Source, f: 2 | 4, onProgress: (p: number) => void): Promise<RGBAImage> {
@@ -1609,6 +1626,7 @@ async function process() {
   pendingRun = false;
   const src = source;
   const id = ++jobCounter;
+  vecFailed = false;
   vecJob();
   const opts = { ...settings.opts };
   // A previous job still running is outdated: restart the worker instead of waiting.
@@ -1669,6 +1687,7 @@ async function process() {
       showResult(m.vector, { data: new Uint8ClampedArray(m.working.data), width: m.working.width, height: m.working.height }, sentEdits);
     } else if (m.type === 'error') {
       busyJob = 0;
+      vecFailed = true;
       endVecJob();
       hideProgress();
       toast(`ベクター化に失敗しました: ${m.message}`, 'error', 6000);
@@ -1676,6 +1695,7 @@ async function process() {
   };
   wk.onerror = (e) => {
     busyJob = 0;
+    vecFailed = true;
     endVecJob();
     hideProgress();
     toast(`ベクター化に失敗しました: ${e.message || 'ワーカーのエラー'}`, 'error', 6000);
@@ -1822,14 +1842,32 @@ function save(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/**
+ * 書き出し・コピーの前に呼ぶ。保留・予約・計算中のベクター化が終わるまで待つ（待たないと、今の設定・今の絵ではない前の結果が保存される）。
+ * 何も控えていなければすぐ返る。戻り: true = 書き出してよい（失敗・時間切れなら前の結果であることを知らせる）・false = 待つ間に別の画像になった。
+ */
+async function vectorReadyForExport(): Promise<boolean> {
+  const src = source;
+  if (debounce) run(true);
+  if (pendingRun) shell.set('export'); // レイヤーなどを見ている間は保留になっている。書き出しへ移ると走る
+  const t0 = Date.now();
+  while ((debounce || vecBusy) && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 40));
+  if (source !== src || !result) return false;
+  if (vecFailed || vecBusy) toast('今の設定でベクター化できていないため、前の結果を書き出します', 'error', 6000);
+  return true;
+}
+
+let exporting = false; // 待っている間にもう一度押しても 2 つ保存しない
 async function download() {
   if (!result && pendingRun && source && !psdBusy) { shell.set('export'); return; } // 保留中のベクター化は書き出しワークスペースで走る
-  if (!result || !source || psdBusy) return;
+  if (!result || !source || psdBusy || exporting) return;
   const f = settings.format;
   const base = `${source.name.replace(/\.[^.]+$/, '') || 'image'}-vector`;
   const btn = $<HTMLButtonElement>('btn-download');
   btn.disabled = true;
+  exporting = true;
   try {
+    if (f !== 'psd' && !(await vectorReadyForExport())) return; // PSD は今の設定で計算し直すので待たない
     if (optSettings.on && f !== 'psd' && f !== 'upscaled' && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4] 最適化後ができてから書き出す
     if (!result) return;
     const ex = exportTarget(); // [P4] ON なら最適化後。OFF は今までと同じ
@@ -1850,6 +1888,7 @@ async function download() {
   } catch (e) {
     toast(`書き出しに失敗しました: ${e instanceof Error ? e.message : e}`, 'error');
   } finally {
+    exporting = false;
     btn.disabled = !result;
   }
 }
@@ -1858,6 +1897,7 @@ $('btn-download').addEventListener('click', () => void download());
 $('btn-copy').addEventListener('click', async () => {
   if (!result) return;
   try {
+    if (!(await vectorReadyForExport())) return;
     if (optSettings.on && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4]
     await navigator.clipboard.writeText(exportTarget().svg);
     toast('SVG コードをクリップボードにコピーしました');
