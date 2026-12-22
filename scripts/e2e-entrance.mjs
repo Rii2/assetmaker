@@ -304,7 +304,7 @@ async function run() {
     await open({}); await clean();
     await gotoWs('rig'); await group('polish');
     check('絵が無いまま「整える」を押すと、画面はそのまま', (await wsNow()) === 'rig');
-    await pick(BEAR); check('絵を選ぶと、押した組の画面で始まる', (await wsNow()) === 'color', await wsNow());
+    await pick(BEAR); check('絵を選ぶと、押した組の画面で始まる', (await wsNow()) === 'restore', await wsNow());
   });
 
   await step('6', 'PSD: 「キャラを動かす」はそのままアニメへ・「ただ絵を開く」はレイヤーへ', async () => {

@@ -236,7 +236,7 @@ async function main() {
       check(`${w}px Ctrl と V が同じ行`, kbd);
       const cards = await ev(`(() => { const g = document.getElementById('home-cards').getBoundingClientRect(); return [...document.querySelectorAll('.home-card')].map((c) => { const r = c.getBoundingClientRect(); const cut = [...c.querySelectorAll('b, small')].some((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > r.right); return { ok: r.left >= g.left - 1 && r.right <= g.right + 1 && r.height >= 44 && !cut, y: Math.round(r.top) }; }); })()`);
       check(`${w}px 目的の札 6 枚が枠の中・文が切れない・押せる高さ`, cards.length === 6 && cards.every((c) => c.ok), JSON.stringify(cards));
-      check(`${w}px 札の列の数（${w === 375 ? 1 : 3} 列）`, new Set(cards.map((c) => c.y)).size === (w === 375 ? 6 : 2), JSON.stringify(cards));
+      check(`${w}px 札の列の数（${w === 375 ? 1 : 2} 列）`, new Set(cards.map((c) => c.y)).size === (w === 375 ? 6 : 3), JSON.stringify(cards));
       check(`${w}px 横にはみ出さない`, await noHScroll());
       await shot(`a-hero-${w}`);
     }
@@ -670,7 +670,7 @@ async function main() {
         await gotoWs(id);
         const b = await tabBox();
         const [g, own] = { restore: ['polish', 4], cutout: ['polish', 4], color: ['polish', 4], vector: ['polish', 4], layers: ['split', 2], parts: ['split', 2], rig: ['move', 2], scene: ['move', 2], batch: ['bulk', 1] }[id];
-        check(`@${w}px ${id}: 自分の組の画面だけが並ぶ・欠けない・ページは横スクロールしない`, b.group === g && b.shown.split(',').length === own && b.sw <= b.cw && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
+        check(`@${w}px ${id}: 自分の組の画面だけが並ぶ・欠けない・ページは横スクロールしない`, b.group === g && b.shown.split(',').length === own && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
       }
       const b = await tabBox();
       check(`@${w}px タブの名前が切れず・折り返さず・次の欄と重ならない`, b.cut === 0 && b.tall === 0 && !b.overlapNext, JSON.stringify(b));

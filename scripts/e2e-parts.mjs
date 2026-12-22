@@ -409,18 +409,18 @@ async function main() {
     let r = await rows();
     check('札で足す: 「髪」が 1 つ・選ばれている・割合は —', r.length === 1 && r[0].name === '髪' && r[0].sel && r[0].share === '—', JSON.stringify(r));
     check('同じ種類の空のパーツがあれば足さずに選ぶ', (await (async () => { await chipByName('髪'); await sleep(300); return (await rows()).length; })()) === 1);
-    await clickImg(470, 300); // クマの体のあたり
+    await clickImg(404, 488); // クマの鼻先の、色が平らな所（画面の大きさで拡大率が変わっても、同じ色に当たる）
     await waitShare((s) => s !== '—', 8000, '色の面で入る');
     r = await rows();
     const a1 = pct(r[0].share);
     check('色の面: クリックで割合が増える', a1 > 0, r[0].share);
     check('1 件でタブに ●', (await ev(`document.querySelector('#tab-parts .ws-dot')?.hidden === false || /●/.test(document.getElementById('tab-parts').textContent)`)));
-    await clickImg(450, 650);
+    await clickImg(680, 620);
     await sleep(800); await waitBusyEnd();
     const a2 = pct((await rows())[0].share);
     check('もう 1 か所足すと同じか増える', a2 >= a1, `${a1} → ${a2}`);
     await click(`${P} [data-seg="op"] [data-v="subtract"]`);
-    await clickImg(450, 650);
+    await clickImg(680, 620);
     await sleep(800); await waitBusyEnd();
     const a3 = pct((await rows())[0].share);
     check('引く: 割合が減る', a3 < a2, `${a2} → ${a3}`);

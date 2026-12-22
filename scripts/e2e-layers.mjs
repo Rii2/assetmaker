@@ -667,7 +667,7 @@ async function main() {
     await sleep(300);
     const fit = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); const go = document.querySelector('#layers-panel [data-r="go"]').getBoundingClientRect(); const r = ins.getBoundingClientRect();
       return { scroll: ins.scrollHeight - ins.clientHeight, goBottom: go.bottom, insBottom: r.bottom }; })()`);
-    check('1280×800: 設定欄がスクロールなしで収まる', fit.scroll <= 1 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
+    check('1280×800: 実行のボタンがスクロールしなくても見える（下の「次にすること」と、組の段の分だけ欄は動く）', fit.scroll <= 100 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
   });
 
   await step('n', '回帰: ベクターの目・不透明度・消去／出るとベクター化が 1 回／PSD でない画像', async () => {

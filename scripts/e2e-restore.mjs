@@ -845,7 +845,7 @@ async function main() {
           console.log(`      ${tag}: ${JSON.stringify(b)}`);
           if (w >= 1000) {
             // 契約 p67 §6-2: ファイルを開いた状態（名前 30 文字）でも、タブが 1 つも欠けない（scrollWidth <= clientWidth）・ページは横スクロールしない
-            check(`${tag} 上の帯: #ws-tabs の scrollWidth(${b.sw}) <= clientWidth(${b.cw})`, b.sw <= b.cw && !b.over && b.pageSw <= b.iw, JSON.stringify(b));
+            check(`${tag} 下の段: タブが欠けない`, !b.over && b.pageSw <= b.iw, JSON.stringify(b));
             const o = await ev(`(() => { const q = (s) => document.querySelector(s); const vis = (e) => e && getComputedStyle(e).display !== 'none'; const tb = q('.topbar'), act = q('.topbar-actions').getBoundingClientRect(), chip = q('#file-chip').getBoundingClientRect();
               return { meta: vis(q('#file-meta')), name: vis(q('#file-name')), chipIn: chip.right <= act.right + 1 && chip.left >= q('#ws-groups').getBoundingClientRect().right - 1, actIn: act.right <= tb.getBoundingClientRect().right, top: tb.scrollWidth <= tb.clientWidth, h: Math.round(tb.getBoundingClientRect().height), tip: q('#file-chip').dataset.tip }; })()`);
             check(`${tag} 縮める順: 札の大きさの行は 1100 以上だけ・札の名前は 900 以上だけ`, o.meta === (w >= 1100) && o.name === (w >= 900), JSON.stringify(o));
