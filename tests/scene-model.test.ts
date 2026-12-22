@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-model.test.ts
 // 11 動画の土台の試験: 時刻（timeline）・カメラと置き場所（view）・編集（edit）・字幕の折り返し（text）・履歴（store）。
 import { applyMat, invert } from '../src/rig/math.ts';
-import type { FramePose, RigAnimation } from '../src/rig/types.ts';
+import type { RigAnimation } from '../src/rig/types.ts';
 import * as E from '../src/scene/edit.ts';
 import { castMotions, motionPose } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
