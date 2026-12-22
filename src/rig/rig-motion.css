@@ -119,7 +119,7 @@
 /* 意味でまとめた 3・2・2（ゲーム用／動画・共有用／保存用）。6 等分の格子に、1 段目は 2 つ分・2〜3 段目は 3 つ分ずつ置く */
 .re-kinds { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .re-kinds button { grid-column: span 3; }
-.re-kinds button:nth-child(-n+3) { grid-column: span 2; }
+.re-kinds button:nth-child(-n+6) { grid-column: span 2; }
 .re-kinds button { height: 56px; padding: 6px 4px; align-items: center; text-align: center; justify-content: center; }
 .re-kinds .rs-mode-name { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .re-desc { margin: -6px 0 0; font-size: 12px; line-height: 18px; color: var(--muted); }

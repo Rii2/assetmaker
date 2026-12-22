@@ -1,6 +1,6 @@
 // Web ゲーム用の書き出し（*.amrig.json + ページの PNG + 再生プログラム + 試すページ）。形式は docs/assetmaker/game-contract.md。
 // 動きはコマに焼かず、骨のキーのまま渡す（容量が小さい・なめらか・動きを混ぜられる・髪や服はゲームの中で揺れる）。
-import { boneOrder, unitOf } from '../family.ts';
+import { boneOrder, slotLabel, slotsBackToFront, slotZ, unitOf } from '../family.ts';
 import { angleOf, normDeg } from '../math.ts';
 import { applySkin } from '../character.ts';
 import { bakeFrames } from '../auto.ts';
@@ -9,7 +9,7 @@ import { opaqueHull, solve, solveBones } from '../skeleton.ts';
 import { sampleAnimation } from '../anim.ts';
 import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, Vec2 } from '../types.ts';
 import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigKey } from '../web/amrig-player.js';
-import { EDGE, tagOf } from './look.ts';
+import { EDGE, tagOf, wearLook } from './look.ts';
 import type { Atlas, Look } from './look.ts';
 import { motionLabels } from './names.ts';
 
@@ -19,7 +19,7 @@ export const WEB_VERSION = 1;
 const rnd = (v: number, d = 4): number => { const k = 10 ** d; const r = Math.round(v * k) / k; return r === 0 ? 0 : r; };
 
 /** 基準の姿勢の寄せ（poseMatch）を、骨ごとの「いつも足す角度」にする。skeleton.ts の alignAngles と同じ値を、解いた行列から読む。 */
-function restRotation(c: RigCharacter, t: RigTemplate): Record<string, number> {
+export function restRotation(c: RigCharacter, t: RigTemplate): Record<string, number> {
   const mats = solveBones(c, t, { bones: {}, slots: {} });
   const out: Record<string, number> = {};
   const deg = (id: string): number => angleOf({ x: 0, y: 0 }, { x: mats[id][0], y: mats[id][1] });
@@ -69,16 +69,21 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
     if (ys.length === 0) continue;
     const low = Math.max(...ys), range = low - Math.min(...ys);
     if (range < u * 0.06) continue;
-    const near = low - range * 0.12;
-    // 1 周の頭から始めて、離れていた足が地面の高さへ戻った時刻
-    const up = (i: number): boolean => ys[i] < near;
-    for (let i = 1; i <= n; i++) if (!up(i) && up(i - 1)) down.push(i);
-    if (a.loop && !up(0) && up(n)) down.push(0);
+    // 「はっきり上がった」（範囲の 4 割）足が、「地面の高さ」（1 割）へ戻った時刻。間の小さな揺れは数えない
+    const lifted = low - range * 0.4, near = low - range * 0.1;
+    // 繰り返す動きは、前の周の終わりの状態から始める
+    let up = a.loop && ys.some((y) => y < lifted) ? (() => { for (let i = n; i >= 0; i--) { if (ys[i] >= near) return false; if (ys[i] < lifted) return true; } return false; })() : false;
+    const hits = new Set<number>();
+    for (let i = a.loop ? 0 : 1; i <= n; i++) {
+      if (ys[i] < lifted) up = true;
+      else if (up && ys[i] >= near) { up = false; hits.add(a.loop && i === n ? 0 : i); }
+    }
+    down.push(...hits);
   }
   down.sort((x, y) => x - y);
   if (!a.ground) for (let k = 0; k < down.length; k++) {
     const both = k + 1 < down.length && down[k + 1] - down[k] <= 2;
-    out.push({ t: time(down[k] === n && a.loop ? 0 : down[k]), name: both ? 'land' : 'step' });
+    out.push({ t: time(down[k]), name: both ? 'land' : 'step' });
     if (both) k++;
   }
   if (/attack/i.test(a.id)) {
@@ -139,7 +144,7 @@ function thinHull(h: readonly (readonly [number, number])[]): (readonly [number,
 // ---- 全体 ------------------------------------------------------------------------------------
 
 /** 選んだ動きとスキンの全部で、絵が届く範囲（足もとが 0,0）。 */
-function reach(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], look: Look, origin: Vec2): Rect {
+export function reach(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], look: Look, origin: Vec2): Rect {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const add = (b: Rect | null): void => { if (b) { x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); } };
   const views = [c, ...look.skins.map((s) => applySkin(c, s.id))];
@@ -155,7 +160,8 @@ function reach(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readon
 export function buildWebDoc(o: {
   job: RigExportJob; character: RigCharacter; template: RigTemplate; anims: readonly RigAnimation[]; look: Look; atlas: Atlas; pageNames: readonly string[];
 }): RigDoc {
-  const { job, character: c, template: t, anims, look, atlas } = o;
+  const { job, template: t, anims, look, atlas } = o;
+  const c = wearLook(o.character, look);
   const s = atlas.scale;
   const joint = (id: string): Vec2 => c.joints[id] ?? t.joints[id] ?? { x: 0, y: 0 };
   const rot = restRotation(c, t);
@@ -167,7 +173,10 @@ export function buildWebDoc(o: {
   const used = new Set<string>();
   const use = (id: string): void => { for (let b = order.find((x) => x.id === id); b && !used.has(b.id); b = order.find((x) => x.id === b!.parent)) used.add(b.id); };
   use('root'); use('chest');
-  for (const x of look.slots) use(x.def.bone);
+  // 絵の無いスロットも名前と位置だけは入れる（ゲームの中であとから武器や帽子を持たせられる。player の addImage）
+  const inLook = new Map(look.slots.map((x) => [x.def.id, x]));
+  const slots = slotsBackToFront(c, t).map((def) => inLook.get(def.id) ?? { def, label: slotLabel(t, def), z: slotZ(c, t, def.id), images: [], use: null });
+  for (const x of slots) use(x.def.bone);
   for (const id of ENDS) use(id); // 手足の先は、絵が無くても効果を出す目印に使える
   const bones = order.filter((b) => used.has(b.id)).map((b): RigDocBone => {
     const j = joint(b.id);
@@ -189,7 +198,7 @@ export function buildWebDoc(o: {
   }
 
   const labels = motionLabels(anims);
-  const slotIds = new Set(look.slots.map((x) => x.def.id));
+  const slotIds = new Set(slots.map((x) => x.def.id));
   const brace: Record<string, number> = {};
   if ((t.family as string) === 'quadruped') {
     // 四足の呼吸: 前脚は胸の伸び縮みを打ち消す（auto.ts）
@@ -207,13 +216,13 @@ export function buildWebDoc(o: {
     bounds: reach(job, c, t, anims, look, origin),
     pages: atlas.layout.pages.map((p, i) => ({ image: o.pageNames[i], w: p.w, h: p.h })),
     bones,
-    slots: look.slots.map((x) => ({ id: x.def.id, name: x.label, bone: x.def.bone, z: x.z, images: x.images.map((v) => v.id), use: x.use })),
+    slots: slots.map((x) => ({ id: x.def.id, name: x.label, bone: x.def.bone, z: x.z, images: x.images.map((v) => v.id), use: x.use })),
     images,
     skins: look.skins,
     motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, slotIds)),
     auto: {
       ...job.auto,
-      eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => slotIds.has(e.slot)),
+      eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => inLook.has(e.slot)),
       ...(Object.keys(brace).length ? { brace } : {}),
     },
   };

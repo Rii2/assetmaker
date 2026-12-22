@@ -17,6 +17,8 @@ import { splitLimbs } from './split.ts';
 import { measureExport, runExport } from './export/run.ts';
 import type { ExportEngine } from './export/run.ts';
 import type { VideoFactory } from './export/video.ts';
+import { isGameKind, measureGame, runGame } from './export/game.ts';
+import type { GameFiles } from './export/game.ts';
 import { RIG_FPS_CHOICES, RigError } from './types.ts';
 import type {
   PngCodec, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigReply, RigRequest, RigSource,
@@ -31,6 +33,8 @@ export interface RigHandlerDeps {
   now?(): number;
   /** 動画（mp4・webm）の作り手。無ければ動画は unsupported。 */
   video?: VideoFactory;
+  /** ゲーム向けの書き出しに添える再生プログラム。無ければ web・dragonbones・parts は unsupported。 */
+  gameFiles?: GameFiles;
 }
 
 export interface RigHandler {
@@ -67,7 +71,7 @@ export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly 
   };
   const animIds = uniq(job.animIds, (id) => anims.some((a) => a.id === id));
   const skinIds = uniq(job.skinIds, (id) => c.skins.some((s) => s.id === id));
-  if (RUN_KINDS.includes(job.kind) && animIds.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
+  if ((RUN_KINDS.includes(job.kind) || isGameKind(job.kind)) && animIds.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
   const bg = job.background;
   const background: [number, number, number] | null = Array.isArray(bg) && bg.length === 3 && bg.every((v) => typeof v === 'number' && Number.isFinite(v))
     ? [Math.round(num(bg[0], 0, 255, 0)), Math.round(num(bg[1], 0, 255, 0)), Math.round(num(bg[2], 0, 255, 0))] : null;
@@ -81,6 +85,7 @@ export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly 
     flipX: job.flipX === true,
     sheetLayout: job.sheetLayout === 'all-in-one' ? 'all-in-one' : 'per-anim',
     frameNames: job.frameNames === 'toonz' ? 'toonz' : 'plain',
+    allVariants: job.allVariants === true,
     auto: { breath: num(a.breath, 0, 2, 1), blink: num(a.blink, 0, 2, 1), sway: num(a.sway, 0, 2, 1) },
   };
 }
@@ -110,9 +115,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
     const { character: c, template: t } = req;
     const base = safe(c.name);
-    if (RUN_KINDS.includes(job.kind)) {
-      const files = await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote });
-      return files.length >= 2 ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
+    const game = isGameKind(job.kind);
+    if (game || RUN_KINDS.includes(job.kind)) {
+      if (game && !deps.gameFiles) throw new RigError('unsupported', 'この環境ではゲーム向けに書き出せません');
+      const files = game ? await runGame(job, c, t, req.animations, deps.png, deps.gameFiles!, { onProgress: progress, signal: sig })
+        : await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote });
+      return files.length >= 2 && !req.loose ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
     if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped) }];
@@ -204,6 +212,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       case 'measure': {
         let measure: RigExportMeasure;
         if (RUN_KINDS.includes(req.job.kind)) measure = measureExport(sanitizeJob(req.job, req.character, req.animations), req.character, req.template, req.animations, ENGINE);
+        else if (isGameKind(req.job.kind)) measure = measureGame(sanitizeJob(req.job, req.character, req.animations), req.character, req.template, req.animations);
         else measure = { frames: 0, cellW: 0, cellH: 0, sheets: [], files: 1, tooBig: false };
         guard();
         return send({ id, type: 'measure', measure });

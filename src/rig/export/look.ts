@@ -143,3 +143,14 @@ export function uniqueName(used: Set<string>, name: string): string {
   used.add(n.toLowerCase());
   return n;
 }
+
+/** look の「最初に出す絵」を着せたキャラクター。 */
+export function wearLook(c: RigCharacter, look: Look): RigCharacter {
+  let slots = c.slots;
+  for (const x of look.slots) {
+    const cur = c.slots[x.def.id];
+    const active = x.use === null ? -1 : cur.variants.findIndex((v) => v.id === x.use);
+    if (active !== cur.active) slots = { ...slots, [x.def.id]: { variants: cur.variants, active } };
+  }
+  return slots === c.slots ? c : { ...c, slots };
+}

@@ -7,6 +7,9 @@ export const KIND_META: readonly { kind: UiKind; name: string; desc: string; sta
   { kind: 'sheet', name: 'スプライトシート', desc: 'PNG とコマの位置の JSON。ゲーム用', status: 'スプライトシート' },
   { kind: 'godot', name: 'Godot', desc: 'Godot 4 の SpriteFrames と場面。そのまま開ける', status: 'Godot' },
   { kind: 'frames', name: '連番 PNG', desc: '1 コマ 1 枚の PNG（ZIP）。動画用', status: '連番 PNG' },
+  { kind: 'web', name: 'Web ゲーム', desc: '骨のまま動く形式と再生プログラム。demo.html ですぐ試せる', status: 'Web ゲーム' },
+  { kind: 'dragonbones', name: 'DragonBones', desc: 'DragonBones 5.5 の骨・スキン・動き。対応するエンジンで読める', status: 'DragonBones' },
+  { kind: 'parts', name: 'パーツ別シート', desc: '髪・服ごとのシート。ゲームの中で重ねて着せ替える', status: 'パーツ別シート' },
   { kind: 'gif', name: 'GIF', desc: '256 色・確認や SNS 用', status: 'GIF' },
   { kind: 'apng', name: 'APNG', desc: 'フルカラーで透明も使える', status: 'APNG' },
   { kind: 'mp4', name: 'MP4', desc: '動画（H.264）。透明は背景色で塗る', status: 'MP4' },
@@ -14,9 +17,13 @@ export const KIND_META: readonly { kind: UiKind; name: string; desc: string; sta
   { kind: 'package', name: 'キャラクター', desc: '絵・関節・スキンをまとめて保存。続きから開ける', status: 'キャラクター' },
   { kind: 'psd', name: 'PSD', desc: '素体の名前のレイヤーで書き出す', status: 'PSD' },
 ];
-/** 種類の札の段ごとの数（意味でまとめる: ゲーム用 3・共有用 2・動画 2・保存用 2）。KIND_META の並びの先頭から数える。 */
-export const KIND_ROWS: readonly number[] = [3, 2, 2, 2];
-export const usesAnims = (k: UiKind): boolean => k === 'sheet' || k === 'godot' || k === 'frames' || k === 'gif' || k === 'apng' || k === 'mp4' || k === 'webm';
+/** 種類の札の段ごとの数（意味でまとめる: ゲーム用 3 + 3・共有用 2・動画 2・保存用 2）。KIND_META の並びの先頭から数える。 */
+export const KIND_ROWS: readonly number[] = [3, 3, 2, 2, 2];
+/** ゲームの中で動かす・着せ替える種類（コマに焼かないか、パーツごとに分ける）。 */
+export const isGameUi = (k: UiKind): boolean => k === 'web' || k === 'dragonbones' || k === 'parts';
+/** コマ数・余白・背景・左右反転が効く種類か。web と dragonbones は骨のまま・parts は背景と反転が無い。 */
+export const usesFps = (k: UiKind): boolean => usesAnims(k) && k !== 'web' && k !== 'dragonbones';
+export const usesAnims = (k: UiKind): boolean => isGameUi(k) || k === 'sheet' || k === 'godot' || k === 'frames' || k === 'gif' || k === 'apng' || k === 'mp4' || k === 'webm';
 export const kindMeta = (k: UiKind) => KIND_META.find((m) => m.kind === k) ?? KIND_META[0];
 
 export const SCALE_CHOICES: readonly number[] = [0.25, 0.5, 1, 2];
@@ -41,10 +48,12 @@ export interface ExportUi {
   sheetLayout: 'per-anim' | 'all-in-one';
   /** 連番の名前の型（OpenToonz・Tahoma2D 向けは 名前.0001.png）。 */
   frameNames: 'plain' | 'toonz';
+  /** ゲーム向け: 全部の替えの絵とスキンを入れる。 */
+  allVariants: boolean;
 }
 export const EXPORT_UI_DEFAULT: Readonly<ExportUi> = {
   kind: 'sheet', animIds: [], animTouched: false, skinMode: 'current', skinPick: [], fps: RIG_EXPORT_DEFAULT.fps, scale: 1,
-  padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim', frameNames: 'plain',
+  padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim', frameNames: 'plain', allVariants: true,
 };
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -67,8 +76,11 @@ export function syncAnimIds(ids: readonly string[], anims: readonly Pick<RigAnim
 /** 画面の状態 → worker へ渡す RigExportJob。 */
 export function buildJob(ui: ExportUi, skinIds: readonly string[], viewAuto: AutoMotion, anims: readonly Pick<RigAnimation, 'id'>[]): RigExportJob {
   const anim = usesAnims(ui.kind);
+  const game = isGameUi(ui.kind);
+  const all = game && ui.allVariants;
   let skins: string[] = [];
-  if (anim && ui.skinMode === 'all') skins = [...skinIds];
+  if (all) skins = []; // 全部入れるので、選ばない
+  else if (anim && ui.skinMode === 'all') skins = [...skinIds];
   else if (anim && ui.skinMode === 'pick') { const set = new Set(ui.skinPick); skins = skinIds.filter((id) => set.has(id)); }
   return {
     kind: ui.kind,
@@ -77,11 +89,12 @@ export function buildJob(ui: ExportUi, skinIds: readonly string[], viewAuto: Aut
     fps: ui.fps,
     scale: ui.scale,
     padding: ui.padding,
-    background: ui.bgMode === 'color' ? hexToRgb(ui.bgColor) : null,
-    flipX: ui.flipX,
+    background: !game && ui.bgMode === 'color' ? hexToRgb(ui.bgColor) : null,
+    flipX: !game && ui.flipX,
     auto: ui.autoOn ? { ...viewAuto } : { breath: 0, blink: 0, sway: 0 },
     sheetLayout: ui.sheetLayout,
     frameNames: ui.kind === 'frames' ? ui.frameNames : 'plain',
+    ...(game ? { allVariants: all } : {}),
     maxSheet: RIG_EXPORT_DEFAULT.maxSheet,
   };
 }
@@ -90,7 +103,8 @@ export const nf = (n: number): string => Math.round(n).toLocaleString('en-US');
 
 /** 見積もりの 1 行を意味の切れ目ごとに分けた物（折り返しは切れ目だけ）。 */
 export function measureChunks(m: RigExportMeasure): string[] {
-  const out = [`${nf(m.frames)} コマ`, `1 コマ ${nf(m.cellW)} × ${nf(m.cellH)} px`];
+  // 骨のまま渡す種類（web・dragonbones）は、コマの大きさが無い
+  const out = m.cellW > 0 ? [`${nf(m.frames)} コマ`, `1 コマ ${nf(m.cellW)} × ${nf(m.cellH)} px`] : [];
   if (m.sheets.length === 1) out.push(`シート ${nf(m.sheets[0].w)} × ${nf(m.sheets[0].h)} px`);
   else if (m.sheets.length > 1) {
     const w = Math.max(...m.sheets.map((s) => s.w));
@@ -107,7 +121,7 @@ export const TOO_BIG_TEXT = '大きすぎます。大きさかコマ数を下げ
 export function exportReason(ui: ExportUi, job: RigExportJob, skinCount: number, m: RigExportMeasure | null): string | null {
   if (usesAnims(ui.kind)) {
     if (job.animIds.length === 0) return 'アニメーションを 1 つ選びます';
-    if (skinCount > 0 && ui.skinMode === 'pick' && job.skinIds.length === 0) return 'スキンを 1 つ選びます';
+    if (skinCount > 0 && ui.skinMode === 'pick' && !job.allVariants && job.skinIds.length === 0) return 'スキンを 1 つ選びます';
     if (m?.tooBig) return TOO_BIG_TEXT;
   }
   return null;
