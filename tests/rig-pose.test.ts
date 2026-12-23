@@ -1,5 +1,5 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-pose.test.ts
-// ポーズ操作のエンジン（limits.ts・pose-edit.ts）の試験。3 素体 × poseMatch 0／0.5／1 × 基準の姿勢とプリセットの途中のコマ。
+// ポーズ操作のエンジン（limits.ts・pose-edit.ts）の試験。組み込みの素体ぜんぶ × poseMatch 0／0.5／1 × 基準の姿勢とプリセットの途中のコマ。
 import { angleOf, applyMat, normDeg } from '../src/rig/math.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
@@ -37,12 +37,38 @@ const SAMPLES: Record<string, [string, number][]> = {
 };
 const MATCHES = [0, 0.5, 1];
 
+/** 素体の人形。絵を描くのに時間がかかるので、素体ごとに 1 回だけ作って使い回す（エンジンが見るのは関節と寄せだけ・書き換えない事は最後に見る）。 */
+const PUPPETS = new Map(BUILTIN_TEMPLATES.map((t) => [t.id, buildMannequin(t, { variants: false })] as const));
+const puppet = (t: RigTemplate, poseMatch = 0): RigCharacter => ({ ...PUPPETS.get(t.id)!, poseMatch });
+const puppetJoints = () => JSON.stringify([...PUPPETS.values()].map((m) => m.joints));
+const jointsAtStart = puppetJoints();
+
+/** 腕・脚の曲がり（度。+ = 画面で時計回り。上の骨をまっすぐ伸ばした向き → 下の骨の向き）。 */
+const bendOf = (J: Readonly<Record<string, Vec2>>, tip: string): number => { const [up, lo] = CHAIN[tip]; return normDeg(angleOf(J[lo], J[tip]) - angleOf(J[up], J[lo])); };
+/**
+ * 曲がりの側 s（+1・-1）のまま、可動域の中で、先を g へいちばん近づけた時の外れ（px）。エンジンを使わない別の計算（寄せ 0・基準の姿勢の親）:
+ * 下の骨の rot を 0.02 度ずつ振り、そのたびに、いちばん良い上の骨の rot（g の向き − 先の向き）を可動域で切って、残りの外れを余弦定理で出す。
+ */
+function missOnSide(c: RigCharacter, t: RigTemplate, tip: string, g: Vec2, s: number): number {
+  const [up, lo] = CHAIN[tip]; const J = c.joints; const lim = limitsFor(t); const rad = Math.PI / 180;
+  const L1 = dist(J[up], J[lo]); const L2 = dist(J[lo], J[tip]); const d = dist(J[up], g);
+  const need = angleOf(J[up], g) - angleOf(J[up], J[lo]); const b0 = bendOf(J, tip);
+  let best = Infinity;
+  for (let rot = lim[lo][0]; rot <= lim[lo][1]; rot += 0.02) {
+    const b = normDeg(b0 + rot); if (Math.sign(b) !== s) continue;
+    const x = L1 + L2 * Math.cos(b * rad); const y = L2 * Math.sin(b * rad); // 上の骨を x 軸に置いた時の先
+    const want = need - Math.atan2(y, x) / rad;
+    const short = Math.min(180, ...[-720, -360, 0, 360, 720].map((k) => Math.abs(want + k - Math.min(lim[up][1], Math.max(lim[up][0], want + k))))); // 上の骨が端で足りない角度
+    best = Math.min(best, Math.sqrt(Math.max(0, x * x + y * y + d * d - 2 * Math.hypot(x, y) * d * Math.cos(short * rad))));
+  }
+  return best;
+}
+
 interface Scene { name: string; t: RigTemplate; c: RigCharacter; pose: FramePose; match: number }
 const scenes: Scene[] = [];
 for (const t of BUILTIN_TEMPLATES) {
-  const m = buildMannequin(t);
   for (const match of MATCHES) {
-    const c: RigCharacter = { ...m, poseMatch: match };
+    const c = puppet(t, match);
     scenes.push({ name: `${t.id}/match${match}/rest`, t, c, pose: { bones: {}, slots: {} }, match });
     for (const [id, time] of SAMPLES[t.family === 'quadruped' ? 'quadruped' : t.view]) scenes.push({ name: `${t.id}/match${match}/${id}@${time}`, t, c, pose: sampleAnimation(anim(id), time), match });
   }
@@ -229,13 +255,41 @@ function allFinitePose(p: FramePose): boolean {
       if (r < lim[lo][0] - 1e-6 || r > lim[lo][1] + 1e-6) bad.push(`${s.name}.${tip} rot ${r}`);
     }
   }
-  check('IK: 縮める → 可動域の中の曲がりで先が届く（素体 3 × 寄せ 3）', bad.length === 0, bad.slice(0, 5).join(' | '));
+  check('IK: 縮める → 可動域の中の曲がりで先が届く（全部の素体 × 寄せ 3）', bad.length === 0, bad.slice(0, 5).join(' | '));
   // 横向き: すねは正（後ろへ）・前腕は負（前へ）へ曲がる
   const ss = scenes.find((x) => x.name === 'side-standard/match1/rest')!;
   const w = jointWorld(ss.c, ss.t, ss.pose, 1);
   const shrink = (tip: string): FramePose => dragJoint(ss.c, ss.t, ss.pose, tip, { x: w[CHAIN[tip][0]].x + (w[tip].x - w[CHAIN[tip][0]].x) * 0.85, y: w[CHAIN[tip][0]].y + (w[tip].y - w[CHAIN[tip][0]].y) * 0.85 }, optOf(ss.t, { match: 1 }));
   const o1 = shrink('footR'); const o2 = shrink('handR');
   check('横向き: ひざを曲げるとすねの rot ≥ -5・前腕の rot ≤ 5 の側へ', bp(o1, 'legLowerR').rot > 5 && bp(o2, 'armLowerR').rot < -5, `${bp(o1, 'legLowerR').rot.toFixed(1)} / ${bp(o2, 'armLowerR').rot.toFixed(1)}`);
+}
+
+// ---- 寄せ（絵の関節が素体とずれたキャラクター）----
+// 人形は関節が素体と同じなので、寄せの角度がいつも 0 になり、上の試験では寄せを見ていない。関節をずらしたキャラクターで引いて、先が目標へ届く事を見る
+// （逆算の中の位置の計算 evaluateLine が、描く時の計算 solveBones と食い違うと、ここが落ちる）
+{
+  const bad: string[] = []; let n = 0; let worst = 0; let turned = 0;
+  for (const t of BUILTIN_TEMPLATES) for (const match of [0.5, 1]) {
+    const m = puppet(t, match);
+    const c: RigCharacter = { ...m, joints: Object.fromEntries(Object.entries(m.joints).map(([id, p], i) => [id, { x: p.x + ((i * 37) % 23) - 11, y: p.y + ((i * 53) % 19) - 9 }])) };
+    const o = match === 1 ? noLimit() : noLimit({ match }); // 寄せの強さを渡さない時は、キャラクターの値（c.poseMatch）を使う
+    const [id, time] = SAMPLES[t.family === 'quadruped' ? 'quadruped' : t.view][0];
+    if (dist(jointWorld(c, t, { bones: {}, slots: {} }, match).handL, c.joints.handL) > 1) turned++;
+    for (const pose of [{ bones: {}, slots: {} } as FramePose, sampleAnimation(anim(id), time)]) {
+      const w = jointWorld(c, t, pose, match);
+      for (const tip of TIPS) {
+        const [up, lo] = CHAIN[tip]; const L1 = dist(w[up], w[lo]); const L2 = dist(w[lo], w[tip]); const r = Math.abs(L1 - L2) + 0.6 * (L1 + L2 - Math.abs(L1 - L2));
+        for (const ang of [20, 110, 200, 290]) {
+          const g = { x: w[up].x + r * Math.cos((ang * Math.PI) / 180), y: w[up].y + r * Math.sin((ang * Math.PI) / 180) };
+          const e = dist(jointWorld(c, t, dragJoint(c, t, pose, tip, g, o), match)[tip], g); n++; worst = Math.max(worst, e);
+          if (!(e <= 0.5)) bad.push(`${t.id}/match${match}.${tip}@${ang}: ${e.toFixed(2)}px`);
+        }
+      }
+      const feet = jointWorld(c, t, dragJoint(c, t, pose, 'hip', { x: w.hip.x + 3, y: w.hip.y + 6 }, { ...o, pins: ['footL', 'footR'] }), match);
+      for (const f of ['footL', 'footR']) { const e = dist(feet[f], w[f]); n++; if (!(e <= 0.5)) bad.push(`${t.id}/match${match} ピン ${f}: ${e.toFixed(2)}px`); }
+    }
+  }
+  check(`寄せ: 関節が素体とずれたキャラクターでも、引いた手・足は目標へ、ピンの足は元の位置へ 0.5px 以内（${n} 回・最悪 ${worst.toFixed(4)}px）`, turned === 2 * BUILTIN_TEMPLATES.length && bad.length === 0, bad.slice(0, 4).join(' | '));
 }
 
 // ---- ひざ（fk-parent）----
@@ -423,7 +477,7 @@ function allFinitePose(p: FramePose): boolean {
   check('NaN・Infinity が出ない（target が関節と同じ点・足もと・NaN・∞）', nan.length === 0, nan.slice(0, 4).join(' | '));
   // 長さ 0 の骨（上腕と前腕の関節が同じ点）
   const t = BUILTIN_TEMPLATES[0];
-  const m = buildMannequin(t);
+  const m = puppet(t);
   const c0: RigCharacter = { ...m, poseMatch: 1, joints: { ...m.joints, armLowerL: m.joints.armUpperL, legLowerR: m.joints.legUpperR, handR: m.joints.armLowerR } };
   const zero: string[] = [];
   const pose = sampleAnimation(anim('walk'), 0.3);
@@ -490,8 +544,8 @@ function allFinitePose(p: FramePose): boolean {
 {
   const tF = BUILTIN_TEMPLATES.find((x) => x.id === 'front-standard')!;
   const tS = BUILTIN_TEMPLATES.find((x) => x.view === 'side')!;
-  const cF = { ...buildMannequin(tF), poseMatch: 0 };
-  const cS = { ...buildMannequin(tS), poseMatch: 0 };
+  const cF = puppet(tF);
+  const cS = puppet(tS);
   const limF = limitsFor(tF), limS = limitsFor(tS);
   const swing = (c: RigCharacter, t: RigTemplate, lim: JointLimits, upper: string, lower: string, start: number, want: number): number => {
     const p0: FramePose = { bones: { [upper]: { ...REST_BONE, rot: start } }, slots: {} };
@@ -544,7 +598,7 @@ function allFinitePose(p: FramePose): boolean {
 // ---- opt.prev（連続したドラッグの途中で反対の端へ飛ばない）----
 {
   const sweepOne = (t: RigTemplate, dir: 1 | -1, usePrev: boolean): { rots: number[]; hit: number; lim: readonly [number, number] } => {
-    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const c = puppet(t);
     const lim = limitsFor(t).armUpperL;
     const start = dir === 1 ? lim[1] - 70 : lim[0] + 70;
     const p0: FramePose = { bones: { armUpperL: { ...REST_BONE, rot: start } }, slots: {} };
@@ -570,26 +624,37 @@ function allFinitePose(p: FramePose): boolean {
       check(`prev: ${t.id} 上腕を${dir > 0 ? '+' : '-'}方向へ 150 度まで 10 度ずつ引く → 端に当たった後は端のまま・反対へ飛ばない`, stays && inside, rots.map((x) => x.toFixed(0)).join(','));
     }
   }
-  // IK: 手首を大きく円を描くように引いても、ひじの曲がる向きが入れ替わらない
+  // IK: 手首を大きく円を描くように引く。今の側（ひじの曲がる向き）のままで届く間は、側が入れ替わらない。
+  // 前は「1 周で符号の変化 0 回」だけを見ていたが、0 回になるのは、片方の側がこの円では初めから使えない素体だけ（前からの 10 種。狭い側に要る前腕の rot が可動域の上限を超える）。
+  // 斜めの SD は 0 回にならないのが正しい: 腕の基準の曲がりが +3.8 度なので、どちらの側（前腕の rot で -96 度と +88 度）も可動域に入る。上腕が端に着いて今の側では
+  // 届かなくなると、もう一方の側へ替わって届き続ける（130 度では、今の側のままだと 1.05px 外れる。210〜255 度はどちらの側でも届かず、260 度で戻る時は 62px 外れる）。
+  // 外れの小さい解を先に取るのは約束（pose-types.ts の prev の説明）どおりなので、「まだ届くのに替わった」を missOnSide で分けて、全部の素体で 0 回を見る。
+  // 前からの 10 種は、入れ替わりそのものが 0 回のまま固定する。
   for (const t of BUILTIN_TEMPLATES) {
-    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const c = puppet(t);
     const lim = limitsFor(t);
     const p0: FramePose = { bones: {}, slots: {} };
     const J = jointWorld(c, t, p0, 0);
     const A = J.armUpperL, Cc = J.handL;
     const R = dist(A, Cc) * 0.7, a0 = Math.atan2(Cc.y - A.y, Cc.x - A.x);
     let prev: FramePose | undefined;
-    const signs: number[] = [];
-    let flips = 0;
+    let side = 0;
+    const needless: string[] = []; const forced: string[] = [];
     for (let d = 5; d <= 360; d += 5) {
       const a = a0 + (d * Math.PI) / 180;
-      const out = dragJoint(c, t, p0, 'handL', { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R }, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
+      const g = { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R };
+      const out = dragJoint(c, t, p0, 'handL', g, { limits: lim, pins: [], match: 0, ...(prev ? { prev } : {}) });
       const r = bp(out, 'armLowerL').rot;
-      const miss = dist(jointWorld(c, t, out, 0).handL, { x: A.x + Math.cos(a) * R, y: A.y + Math.sin(a) * R });
-      if (miss < 0.5 && Math.abs(r) > 1) { const sg = Math.sign(r); if (signs.length && signs[signs.length - 1] !== sg) flips++; signs.push(sg); }
+      if (dist(jointWorld(c, t, out, 0).handL, g) < 0.5 && Math.abs(r) > 1) {
+        if (side && side !== Math.sign(r)) { const was = missOnSide(c, t, 'handL', g, side); (was <= 0.5 ? needless : forced).push(`${d} 度: 前の側のままだと ${was.toFixed(2)}px 外れる`); }
+        side = Math.sign(r);
+      }
       prev = out;
     }
-    check(`prev: ${t.id} 手首を 1 周引いても、届く間はひじの曲がる向きが入れ替わらない（符号の変化 ${flips} 回）`, flips === 0, String(flips));
+    const flips = needless.length + forced.length;
+    check(`prev: ${t.id} 手首を 1 周引いても、今の側でまだ届く間は、ひじの曲がる向きが入れ替わらない（まだ届くのに ${needless.length} 回）`, needless.length === 0, needless.join(' | '));
+    if (t.id === 'quarter-sd') check('prev: quarter-sd 手首の 1 周で替わるのは、今の側では届かなくなった 2 回だけ', needless.length === 0 && forced.length === 2, forced.join(' | '));
+    else check(`prev: ${t.id} 手首を 1 周引いても、届く間はひじの曲がる向きが入れ替わらない（符号の変化 ${flips} 回）`, flips === 0, String(flips));
   }
 }
 
@@ -612,7 +677,7 @@ function allFinitePose(p: FramePose): boolean {
   // prev: 短い方に回って先に当たる端
   const run = (view: 'front' | 'side', grab: string, parent: string, path: number[]): number[] => {
     const t = tOf(view);
-    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const c = puppet(t);
     const lim = limitsFor(t);
     const p0: FramePose = { bones: { [parent]: { ...REST_BONE, rot: 0 } }, slots: {} };
     const J = jointWorld(c, t, p0, 0);
@@ -634,7 +699,7 @@ function allFinitePose(p: FramePose): boolean {
   // IK: 端で止まって大きく外れる解が、少しだけ外れる解に勝たない（1 度ごとの形の変化が 30 度以内）
   let worst = 0, worstWhy = '';
   for (const t of BUILTIN_TEMPLATES) {
-    const c = { ...buildMannequin(t), poseMatch: 0 };
+    const c = puppet(t);
     const lim = limitsFor(t);
     for (const tip of ['handL', 'handR', 'footL', 'footR']) {
       const lower = tip.replace(/^hand/, 'armLower').replace(/^foot/, 'legLower'), upper = tip.replace(/^hand/, 'armUpper').replace(/^foot/, 'legUpper');
@@ -661,7 +726,7 @@ function allFinitePose(p: FramePose): boolean {
   }
   {
     // レビューの再現: side の手首 L を届く長さ 0.6 の円で − 方向へ 1 度ずつ、198〜210 度（形が数度だけ跳んでいた）
-    const t = tOf('side'), c = { ...buildMannequin(t), poseMatch: 0 }, lim = limitsFor(t);
+    const t = tOf('side'), c = puppet(t), lim = limitsFor(t);
     const p0: FramePose = { bones: {}, slots: {} };
     const J = jointWorld(c, t, p0, 0);
     const A = J.armUpperL, B = J.armLowerL, C = J.handL;
@@ -678,13 +743,12 @@ function allFinitePose(p: FramePose): boolean {
     }
     check('IK: side の手首 L を 0.6 の円で − 方向へ 190〜210 度、1 度ごとの上腕の変化が小さい（形が数度だけ跳ばない）', wd <= 3, `${wd} ${seq.slice(0, 5).join(',')}`);
   }
-  check('IK: 円（0.6・0.7）を 1 度ずつ引いても、1 度ごとの上腕・前腕の rot の変化が 30 度以内（3 素体・手足 4 本・両向き）', worst <= 30, `${worst.toFixed(1)} ${worstWhy}`);
+  check('IK: 円（0.6・0.7）を 1 度ずつ引いても、1 度ごとの上腕・前腕の rot の変化が 30 度以内（全部の素体・手足 4 本・両向き）', worst <= 30, `${worst.toFixed(1)} ${worstWhy}`);
 }
 function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
 
 // ---- ほぼ真っすぐな腕・脚は、自然な側（可動域の広い側）へ曲がり始める（1 回目の引きは opt.prev が無い）----
 {
-  const bendOf = (J: Record<string, Vec2>, tip: string): number => { const [up, lo] = CHAIN[tip]; return normDeg(angleOf(J[lo], J[tip]) - angleOf(J[up], J[lo])); };
   /** 可動域の広い側（+1 = 画面で時計回りに曲がる側）。 */
   const wideSide = (t: RigTemplate, tip: string): number => { const [lo, hi] = limitsFor(t)[CHAIN[tip][1]]; return Math.sign(hi + lo); };
   /** 基準の曲がりが b 度になるように、先の関節だけを動かしたキャラクター（絵の腕がほぼ真っすぐな時の、描き方のばらつき）。 */
@@ -703,8 +767,7 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
     return fits(normDeg(angleOf(J[up], g) - s * alpha - angleOf(J[up], J[lo])), lim[up]) && fits(s * beta - bendOf(J, tip), lim[lo]);
   };
   const rest: FramePose = { bones: {}, slots: {} };
-  const puppets = new Map(BUILTIN_TEMPLATES.map((t) => [t.id, { ...buildMannequin(t, { variants: false }), poseMatch: 0 } as RigCharacter]));
-  const still = (t: RigTemplate): RigCharacter => puppets.get(t.id)!;
+  const still = (t: RigTemplate): RigCharacter => puppet(t);
   const tally = { first: 0, wrong: [] as string[], needless: [] as string[], small: [] as string[], forced: 0, laps: 0 };
   /** 肩を中心に、手首までの長さの frac 倍の円で 1 周引く。 */
   const lap = (t: RigTemplate, c: RigCharacter, tip: string, frac: number, dir: 1 | -1, step: number, tag: string): void => {
@@ -716,7 +779,7 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
       const w = jointWorld(c, t, out, 0); const s = dist(w[tip], g) < 0.5 ? Math.sign(bendOf(w, tip)) : 0;
       const where = `${t.id} ${tip} ${tag} 円${frac} ${dir > 0 ? '+' : '-'}${d}度`;
       if (!prev && canReach(c, t, tip, g, 1) && canReach(c, t, tip, g, -1)) { tally.first++; if (s !== wideSide(t, tip)) tally.wrong.push(where); }
-      if (s && last && s !== last) { if (canReach(c, t, tip, g, last)) tally.needless.push(where); else tally.forced++; if (frac === 0.6) tally.small.push(where); }
+      if (s && last && s !== last) { if (missOnSide(c, t, tip, g, last) <= 0.5) tally.needless.push(where); else tally.forced++; if (frac === 0.6) tally.small.push(where); }
       if (s) last = s;
       prev = out;
     }
@@ -763,6 +826,46 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   }
   check('曲がり始め: 腰をゆっくり下げても、ピンの足のひざは広い側へ曲がったまま（全部の素体）', knee.length === 0, knee.slice(0, 4).join(' | '));
 
+  // 手を届かない所まで引いて伸び切ると、どちらへ曲がっていたかが直前の形に残らない。そこから戻しても、引き始めと同じ側へ曲がる
+  // （前は、戻す時に手がどちら回りに動いたかで決まり、反対へ曲がる事があった）。引き始めがほぼ真っすぐなら広い側・曲がっていればその側・可動域が無ければ今の側
+  const back: string[] = []; let returns = 0;
+  for (const t of BUILTIN_TEMPLATES) for (const tip of TIPS) {
+    const c = still(t); const [up, lo] = CHAIN[tip]; const A = c.joints[up]; const L = dist(A, c.joints[lo]) + dist(c.joints[lo], c.joints[tip]);
+    const range = limitsFor(t)[lo]; const wide = wideSide(t, tip);
+    const at = (r: number, deg: number): Vec2 => ({ x: A.x + Math.cos((deg * Math.PI) / 180) * r * L, y: A.y + Math.sin((deg * Math.PI) / 180) * r * L });
+    for (const b of [0, 40 * wide, -40 * wide]) {
+      const rot = b ? b - bendOf(c.joints, tip) : 0; if (rot < range[0] || rot > range[1]) continue;
+      const p0: FramePose = { bones: { [lo]: { ...REST_BONE, rot } }, slots: {} }; const b0 = bendOf(jointWorld(c, t, p0, 0), tip);
+      for (const free of [false, true]) for (let deg = 0; deg < 360; deg += 60) for (const by of [-8, 8]) {
+        const home = at(0.9, deg + by); if (!free && (!canReach(c, t, tip, home, 1) || !canReach(c, t, tip, home, -1))) continue;
+        const opt = free ? noLimit({ match: 0 }) : optOf(t, { match: 0 }); let prev = dragJoint(c, t, p0, tip, at(1.2, deg), opt);
+        for (let i = 0; i < 2; i++) prev = dragJoint(c, t, p0, tip, at(1.2, deg), { ...opt, prev });
+        if (Math.abs(bendOf(jointWorld(c, t, prev, 0), tip)) > 0.9) continue; // 上か下の骨が端で、伸び切れない向き
+        const w = jointWorld(c, t, dragJoint(c, t, p0, tip, home, { ...opt, prev }), 0); returns++;
+        if (dist(w[tip], home) > 0.5 || Math.sign(bendOf(w, tip)) !== (!free && Math.abs(b0) < 10 ? wide : Math.sign(b0))) back.push(`${t.id} ${tip} 引き始め ${b0.toFixed(0)}度 向き${deg}${by > 0 ? '+' : ''}${by}度${free ? ' 可動域なし' : ''} → ${bendOf(w, tip).toFixed(1)}`);
+      }
+    }
+  }
+  check(`曲がり始め: 届かない所まで引いて伸び切ってから戻しても、引き始めと同じ側へ曲がる（手足 4 本・${returns} 回）`, returns > 1000 && back.length === 0, back.slice(0, 4).join(' | '));
+  const stand: string[] = [];
+  for (const t of BUILTIN_TEMPLATES) {
+    const c = still(t); const J = c.joints; const L = dist(J.legUpperL, J.footL);
+    for (const dx of [-0.05, 0.05]) {
+      let prev: FramePose | undefined;
+      const hipTo = (x: number, y: number): Record<string, Vec2> => { prev = dragJoint(c, t, rest, 'hip', { x: J.hip.x + x * L, y: J.hip.y + y * L }, optOf(t, { pins: ['footL', 'footR'], match: 0, ...(prev ? { prev } : {}) })); return jointWorld(c, t, prev, 0); };
+      const up = [-0.06, -0.12, -0.2, -0.2, -0.2].map((y) => hipTo(0, y))[4];
+      const down = Array.from({ length: 80 }, (_, i) => hipTo((dx * (i + 1)) / 80, -0.041 + (0.1 * (i + 1)) / 80)); // 少しずつ横へ寄りながら下げる
+      for (const f of ['footL', 'footR']) {
+        const b0 = bendOf(J, f); const [lo, hi] = limitsFor(t)[CHAIN[f][1]]; const want = Math.abs(b0) < 10 ? wideSide(t, f) : Math.sign(b0);
+        if (-b0 >= lo && -b0 <= hi && Math.abs(bendOf(up, f)) > 1) stand.push(`${t.id} ${f} 伸び切らない ${bendOf(up, f).toFixed(1)}`); // 真っすぐが可動域に入らない脚（横向きの獣人）は、伸び切らないのが正しい
+        const i = down.findIndex((w) => Math.abs(bendOf(w, f)) > 1 && Math.sign(bendOf(w, f)) !== want);
+        if (i >= 0) stand.push(`${t.id} ${f} 横 ${dx} ${i + 1} 回目 ${bendOf(down[i], f).toFixed(1)}`);
+        if (Math.abs(bendOf(down[79], f)) < 20) stand.push(`${t.id} ${f} 横 ${dx} 終わりの曲がり ${bendOf(down[79], f).toFixed(1)}`);
+      }
+    }
+  }
+  check('曲がり始め: 腰を持ち上げて脚が伸び切ってから下げる間、ピンの足のひざは引き始めと同じ側へ曲がる（全部の素体・左右へ寄りながら 80 段）', stand.length === 0, stand.slice(0, 4).join(' | '));
+
   // 触っていない足のひざは、胸を引いただけでは反対側へ跳ばない（狭い側へ少し曲がっていても、そのまま。引く量は、狭い側の可動域で足が届く 0.5px）
   const hop: string[] = [];
   for (const t of BUILTIN_TEMPLATES) for (const f of ['footL', 'footR']) for (const dx of [-0.5, 0.5]) {
@@ -776,11 +879,11 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   const low = jointWorld(still(sd), sd, dragJoint(still(sd), sd, punch, 'hip', { x: hipAt.x, y: hipAt.y + 1.2 }, { limits: widenLimits(limitsFor(sd), punch), pins: ['footL', 'footR'], match: 0 }), 0);
   check('曲がり始め: 広い側の解が少し外れる姿勢でも、広い側を先に選ぶ（斜めの SD・パンチの奥の脚）', bendOf(low, 'footR') > 10, bendOf(low, 'footR').toFixed(1));
 
-  // 決まりが効かない時: 可動域が無い・左右がほぼ同じ広さ・prev がある → 今（prev）の曲がりの側のまま
+  // 決まりが効かない時: 可動域が無い・左右がほぼ同じ広さ・曲がった prev がある → 今（prev）の曲がりの側のまま
   const J = still(sd).joints; const pull = { x: J.handL.x + 4, y: J.handL.y - 12 };
   const sideWith = (o: Partial<PoseEditOptions>): number => Math.sign(bendOf(jointWorld(still(sd), sd, dragJoint(still(sd), sd, rest, 'handL', pull, optOf(sd, { match: 0, ...o })), 0), 'handL'));
   const lim = limitsFor(sd); const prevOut: FramePose = { bones: { armUpperL: { ...REST_BONE, rot: -14 }, armLowerL: { ...REST_BONE, rot: 45 } }, slots: {} };
-  check('曲がり始め: 可動域が無い・左右の差が 10 度まで・prev がある時は、今（prev）の側のまま', bendOf(J, 'handL') > 0 && sideWith({}) === -1
+  check('曲がり始め: 可動域が無い・左右の差が 10 度まで・曲がった prev がある時は、今（prev）の側のまま', bendOf(J, 'handL') > 0 && sideWith({}) === -1
     && sideWith({ limits: null }) === 1 && sideWith({ limits: { ...lim, armLowerL: [-100, 90] } }) === 1 && sideWith({ limits: { ...lim, armLowerL: [-101, 90] } }) === -1 && sideWith({ prev: prevOut }) === 1);
 
   // 曲がりが 10 度以上ある姿勢からの引きは、この決まりを入れる前のコードの結果と同じ（値は前のコードで取った物。狭い側へ 10 度を少し超えた姿勢も、その側のまま）
@@ -825,6 +928,7 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   check(`曲がり始め: 曲がりが 10 度以上ある姿勢からの引きは、前と同じ値（${FIXED.length} 通り・ピン 2 通り）`, off.length === 0, off.slice(0, 4).join(' | '));
 }
 
+check('使い回した人形の関節を、エンジンが書き換えていない', puppetJoints() === jointsAtStart);
 void applyMat;
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
 if (failures) process.exit(1);
