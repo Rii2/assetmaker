@@ -52,3 +52,18 @@ def test_voice_bad_params_and_far_url(tmp_path):
     with make_client(tmp_path, eng, url="http://192.168.1.5:10101") as c:
         r = c.post("/api/voice", json={"text": "あ", "speaker": 1}, headers=ORIGIN)
         assert r.status_code == 503 and eng.calls == []
+
+
+def test_voice_returns_phones_and_reading(tmp_path):
+    eng = FakeEngine()
+    with make_client(tmp_path, eng) as c:
+        body = c.post("/api/voice", json={"text": "こんにちは", "speaker": 1}, headers=ORIGIN).json()
+        assert body["timed"] is True and body["phones"][0]["p"] == "pau" and "mouth" in body and "wav" in body
+        eng.calls.clear()
+        r = c.post("/api/voice/reading", json={"text": "こんにちは"}, headers=ORIGIN)
+        assert r.status_code == 200 and r.json()["timed"] is False and r.json()["phones"][0] == {"p": "k", "t": 0.0, "d": 0.0}
+        assert not any("/synthesis" in u for _, u, _ in eng.calls)
+        r = c.post("/api/voice/reading", json={"text": ""}, headers=ORIGIN)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_params"
+        r = c.post("/api/voice/reading", content=b"x" * 9000, headers=ORIGIN)
+        assert r.status_code == 413
