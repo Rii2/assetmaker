@@ -2,6 +2,7 @@
 //   始める前に、何が要るか・何を止めるかを見せる → 進み具合と中止 → 結果と、止めた物が戻ったかを見せる。
 //   閉じても仕事は続く（ボタンに進み具合が出て、もう一度押すと開く）。
 import { AiJobError } from '../ai/job-client.ts';
+import { askAi } from '../restore/client.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
@@ -144,6 +145,7 @@ export function createAutosplitDialog(host: AutosplitHost): AutosplitDialog {
     const my = ++checkSeq;
     view = { k: 'check' };
     render();
+    askAi(); // この画面を開くのは AI の要る操作
     const health = await autosplitHealth(host.baseUrl());
     const plan = health.reason === 'unreachable' || health.reason === 'old_server' ? null : await gpuPlan(host.baseUrl());
     if (my !== checkSeq || running || disposed) return;

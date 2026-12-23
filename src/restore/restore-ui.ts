@@ -3,7 +3,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
 import { makeHelp } from '../help.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
-import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
+import { AiError, askAi, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
 import { actionView, finishChanged, pickWhileDown, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
 import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
@@ -549,7 +549,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       d.querySelector('dt')!.textContent = rows[i][0];
       d.querySelector('dd')!.textContent = rows[i][1];
     });
-    p.querySelector('button')!.addEventListener('click', () => void checkHealth(true).then(openPop));
+    p.querySelector('button')!.addEventListener('click', () => { askAi(); void checkHealth(true).then(openPop); });
     document.body.append(p);
     const r = chip.getBoundingClientRect();
     p.style.left = `${Math.max(8, Math.min(window.innerWidth - 268, r.right - 260))}px`;
@@ -562,6 +562,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   const onChip = () => {
     if (pop) { closePop(); return; }
     openPop();
+    askAi();
     void checkHealth(true).then(() => { if (pop && !disposed) openPop(); });
   };
   host.statusChip?.addEventListener('click', onChip);
@@ -850,7 +851,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     switch (b.dataset.act) {
       case 'go': if (running) abort(); else void run(); break;
       case 'cugan': { const alt = cuganCpuParams(hl, params); if (alt && !running) void run(alt); break; }
-      case 'reconnect': void checkHealth(true); break;
+      case 'reconnect': askAi(); void checkHealth(true); break;
       case 'use': doApply(); break;
       case 'revert': doRevert(); break;
       case 'save': save(); break;

@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 /** この部品が作る（作ってきた）名前だけを古い残りとみなす。ほかの物には触らない。 */
 export const PREFIXES = ['e2e-edge-', 'e2e-view-edge-', 'shot-edge-'];
 const OURS = new RegExp(`^(${PREFIXES.join('|')})[A-Za-z0-9]{6}$`);
-const DAY = 24 * 60 * 60 * 1000;
+const STALE_MS = 3 * 24 * 60 * 60 * 1000;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const open = new Map(); // dir → ブラウザの子プロセス（まだ消していない物）
 let swept = false;
@@ -26,7 +26,7 @@ export function sizeOf(path) {
 }
 const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
 
-/** 決めた前置きの名前で 1 日より古いフォルダを消す（走っている試験は 15 分で切れるので当たらない）。 */
+/** 決めた前置きの名前で 3 日より古いフォルダを消す（走っている試験は 15 分で切れるので当たらない）。 */
 export function sweepStale(root = tmpdir(), now = Date.now(), log = console.log) {
   let removed = 0, bytes = 0;
   const left = [];
@@ -35,13 +35,13 @@ export function sweepStale(root = tmpdir(), now = Date.now(), log = console.log)
     const dir = join(root, name);
     let s;
     try { s = lstatSync(dir); } catch { continue; }
-    if (!s.isDirectory() || now - s.mtimeMs < DAY) continue;
+    if (!s.isDirectory() || now - s.mtimeMs < STALE_MS) continue;
     const size = sizeOf(dir);
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }); } catch { /* 下で数える */ }
     if (existsSync(dir)) left.push(name);
     else { removed++; bytes += size; }
   }
-  if (removed) log(`[後片付け] 1 日より古い試験の残りを ${removed} 個消しました（${mb(bytes)}）`);
+  if (removed) log(`[後片付け] 3 日より古い試験の残りを ${removed} 個消しました（${mb(bytes)}）`);
   if (left.length) log(`[後片付け] 消せない古い残りが ${left.length} 個あります: ${left.slice(0, 5).join(', ')}`);
   return { removed, bytes, left };
 }

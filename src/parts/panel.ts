@@ -6,7 +6,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { createBrush } from '../cutout/brush.ts';
 import { makeHelp } from '../help.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
-import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
+import { aiAllowed, aiBaseUrl, askAi, health as fetchHealth } from '../restore/client.ts';
 import type { RigSource, RigSourceLayer } from '../rig/types.ts';
 import { attachFor } from '../see-through/names.ts';
 import type { StageApi } from '../shell/stage.ts';
@@ -432,7 +432,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     el.modes.querySelectorAll<HTMLButtonElement>('button[data-tool]').forEach((b) => {
       const k = b.dataset.tool as PartTool;
       b.setAttribute('aria-checked', String(k === t));
-      const lock = PART_TOOL_META[k].needsAi === true && ai !== 'ok';
+      const lock = PART_TOOL_META[k].needsAi === true && ai !== 'ok' && aiAllowed(); // まだ見に行っていなければ押せる
       b.disabled = lock;
       if (lock) b.dataset.tip = aiTip(ai) ?? ''; else b.dataset.tip = PART_TOOL_META[k].tip;
     });
@@ -1430,6 +1430,11 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     }
     const tool = t.closest<HTMLButtonElement>('button[data-tool]');
     if (tool && !tool.disabled) {
+      if (PART_TOOL_META[tool.dataset.tool as PartTool].needsAi && !aiAllowed()) { // 公開ページで初めて押した時に見に行く
+        askAi();
+        void refreshHealth().then(() => { renderTools(); if (!tool.disabled) tool.click(); });
+        return;
+      }
       S.tool = tool.dataset.tool as PartTool;
       persist();
       dropCandidate();

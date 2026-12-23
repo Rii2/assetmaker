@@ -9,6 +9,13 @@ export function isLocalAiUrl(v: string): boolean {
   return /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/*$/.test(v);
 }
 
+// 公開ページ（手元以外で開いた時）は、開いただけでは利用者の PC を見に行かない。AI の要る操作を押してから。
+export const isLocalPage = (host: string | undefined = globalThis.location?.hostname): boolean =>
+  host === undefined || host === 'localhost' || host === '127.0.0.1';
+let asked = false;
+export const aiAllowed = (): boolean => asked || isLocalPage();
+export const askAi = (): void => { asked = true; };
+
 export function aiBaseUrl(): string {
   try {
     const v = globalThis.localStorage?.getItem('assetmaker.aiUrl');
@@ -168,6 +175,7 @@ const MAX_RETRY = 2;
 /** 1.5 秒で切る。つながらなければ AiError('unreachable')。 */
 export async function health(opts: ClientOptions = {}): Promise<AiHealth> {
   const base = opts.baseUrl ?? aiBaseUrl();
+  if (!aiAllowed()) throw new AiError('unreachable', 'AI サーバに接続できません');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), HEALTH_TIMEOUT_MS);
   const onAbort = () => ctl.abort();

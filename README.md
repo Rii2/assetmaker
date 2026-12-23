@@ -72,7 +72,7 @@ On Windows, `npm run dev` starts the server for you. Elsewhere, run `uv run pyth
 ## Privacy
 
 - In the browser, your images are processed on your device. The app has no analytics and no upload endpoint.
-- The app looks for the AI server at `http://127.0.0.1:5181`. Your browser may ask for permission to access your local network. You can refuse it; the in-browser tools still work.
+- When you run the app on your own computer, it looks for the AI server at `http://127.0.0.1:5181`. On the public page it does not look until you press something that needs AI (or the AI status chip at the bottom); your browser may then ask for permission to access your local network. You can refuse it; the in-browser tools still work.
 - With the AI server running, images go to it (and, for features that use them, to ComfyUI or a voice engine) on the same computer. Model files are downloaded only when you run a setup step or press install. Custom ComfyUI workflows do whatever their nodes do.
 - With the Claude Code tools, an image is sent to Claude when the `view_image` tool is used, or when Claude Code opens the file itself. The other tools return text such as file names, sizes and check results.
 - Drafts and settings are stored in your browser's storage.

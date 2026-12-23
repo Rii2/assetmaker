@@ -3,7 +3,7 @@ import { DEFAULT_OPTIONS } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
 import { toSVG } from '../export/vector.ts';
 import { makeHelp } from '../help.ts';
-import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
+import { aiAllowed, aiBaseUrl, askAi, health as fetchHealth } from '../restore/client.ts';
 import type { CompareView, StageResult } from '../shell/stage.ts';
 import type { JobMessage, VectorizeJob } from '../worker.ts';
 import type { Viewer } from '../viewer.ts';
@@ -640,7 +640,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     for (const b of el.methods.querySelectorAll<HTMLButtonElement>('button[data-m]')) {
       const m = b.dataset.m as CutoutMethod;
       b.setAttribute('aria-checked', String(m === method));
-      const block = CUTOUT_METHOD_META[m].needsAi === true && !aiOk;
+      const block = CUTOUT_METHOD_META[m].needsAi === true && !aiOk && aiAllowed(); // まだ見に行っていなければ押せる
       b.disabled = block;
       if (block) b.dataset.tip = NEED_SERVER; else delete b.dataset.tip;
     }
@@ -648,7 +648,7 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     const aiBtn = ctRoot.querySelector<HTMLButtonElement>('[data-act="ai-run"]')!;
     aiBtn.textContent = aiBusy ? '中止' : aiMask ? '切り抜き直す' : '切り抜く';
     aiBtn.className = `btn ${aiBusy ? 'btn-secondary' : 'btn-secondary'} btn-block`;
-    aiBtn.disabled = !aiBusy && !aiOk;
+    aiBtn.disabled = !aiBusy && !aiOk && aiAllowed();
     el.aiDown.hidden = !(aiDown && method === 'ai');
     // 範囲・つながった所
     setRange('b-tol', S.border.tolerance, String(S.border.tolerance));
@@ -796,7 +796,10 @@ export function createCutoutPanel(host: CutoutHost): CutoutPanel {
     syncTool();
   }
   function setMethod(m: CutoutMethod): void {
-    if (CUTOUT_METHOD_META[m].needsAi && !aiOk) return;
+    if (CUTOUT_METHOD_META[m].needsAi && !aiOk) {
+      if (!aiAllowed()) { askAi(); void checkHealth().then(() => { render(); setMethod(m); }); }
+      return;
+    }
     S.method = m;
     persist();
     if (resolveMethod()) onMethodChanged();
