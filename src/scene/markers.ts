@@ -65,6 +65,7 @@ export function setBeatHere(p: SceneProject, t: number): SceneProject {
 /** 間 step 秒で並ぶ時刻のうち、from〜to（両端を含む）。足していかないので、長い作品でもずれない。 */
 function series(offset: number, step: number, from: number, to: number): number[] {
   const out: number[] = []; const end = Math.min(to, SCENE_MAX_SECONDS) + 1e-9;
+  if (!(step > 0)) return out; // 速さや拍子が 0 以下の拍（cleanBeat を通していない物）では、終わらなくなる
   for (let n = Math.max(0, Math.ceil((from - offset) / step - 1e-9)); offset + n * step <= end; n++) out.push(offset + n * step);
   return out;
 }

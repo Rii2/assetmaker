@@ -234,8 +234,9 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
   const music = byStart(some(d.music, SCENE_MAX_CLIPS, clip));
   const markers = some(d.markers, SCENE_MAX_MARKERS, (o): Marker | null => { const id = typeof o.t === 'number' ? own(o.id) : null; return id ? { id, t: num(o.t, 0, SCENE_MAX_SECONDS, 0), name: str(o.name) || '目印' } : null; }).sort((a, b) => a.t - b.t);
   const beat = cleanBeat(d.beat); const lips = cleanLips(d.lips);
-  // 次の id は、読んだどの id の番号よりも大きくする
-  const maxId = Math.max(0, ...[...ids].map((x) => Number(/\d+$/.exec(x)?.[0] ?? 0)));
+  // 次の id は、読んだどの id の番号よりも大きくする（段と動きの多い作品では十万を超えるので、引数に並べない）
+  let maxId = 0;
+  for (const x of ids) maxId = Math.max(maxId, Number(/\d+$/.exec(x)?.[0] ?? 0));
   const project: SceneProject = {
     version: 1, name: str(d.name).trim() || '動画', width: evenIn(d.width, 1080), height: evenIn(d.height, 1920), fps: cleanFps(num(d.fps, 1, 60, 30)), cast, images, sounds, cuts, music,
     ducking: num(d.ducking, 0, 1, 0.6), ending: { kind: oneOf(en.kind, ['none', 'black', 'white'] as const, 'none'), duration: num(en.duration, 0.1, 10, 1) },

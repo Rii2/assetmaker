@@ -25,7 +25,7 @@ import {
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
 import { safeName } from '../rig/export/names.ts';
-import { createMedia, mediaKind } from './media.ts';
+import { createMedia, mediaKind, takeOrder } from './media.ts';
 import type { Pcm } from './mix.ts';
 import { createPlayer } from './player.ts';
 import { addMannequin, sampleProject } from './sample.ts';
@@ -312,7 +312,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       if (await okToReplace()) await openBytes(new Uint8Array(await scene.f.arrayBuffer()), true);
       return;
     }
-    const ok = kinds.filter((x) => x.k !== null);
+    const ok = takeOrder(kinds.filter((x) => x.k !== null));
     if (ok.length < kinds.length) host.toast('絵（PNG・JPEG・WebP）・音・.amchar・.ammotion・.amscene を入れられます', 'error');
     if (!ok.length) return;
     const cutId = store.view.cutId; const failed: string[] = [];

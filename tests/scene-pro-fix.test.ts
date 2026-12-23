@@ -5,7 +5,7 @@ import { RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { RigAnimation, RigCharacter, RigFamily, RigView } from '../src/rig/types.ts';
 import * as M from '../src/scene/cast-motion.ts';
 import * as E from '../src/scene/edit.ts';
-import { mediaKind } from '../src/scene/media.ts';
+import { mediaKind, takeOrder } from '../src/scene/media.ts';
 import { PoseTrack, castMotions } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
 import type { Pick as Picked } from '../src/scene/store.ts';
@@ -66,6 +66,10 @@ const calm = { breath: 0, blink: 0, sway: 0 };
     [{ kind: 'item', id: img.id }, null], [{ kind: 'key', who: null, t: 0 }, null], [{ kind: 'line', id: 'l1' }, null], [{ kind: 'none' }, null], [{ kind: 'item', id: 'n999' }, null],
   ];
   check('.ammotion: 選んでいるキャラ = 置いた人・その動き・キー・表情・衣装（絵やセリフを選んでいる時は、選んでいない扱い）', picks.every(([k, want]) => M.pickedCast(img.p, c2, k) === want) && M.pickedCast(img.p, p.cuts[0].id, { kind: 'item', id: a }) === null, picks.filter(([k, want]) => M.pickedCast(img.p, c2, k) !== want).map(([k]) => k.kind).join());
+  // まだ誰もいない作品に、キャラと動きを一緒に落とす（渡される順は、フォルダの並びしだい）
+  const bundle = ['走る.ammotion', 'ハル.amchar', '背景.png', '投げる.ammotion', '声.wav'].map((name) => ({ name, k: mediaKind({ name, type: '' }) })); const order = takeOrder(bundle); let q = E.newProject(); let who: string | null = null; const fails: string[] = [];
+  for (const x of order) { if (x.k === 'amchar') { const r = must(addMannequin(q, 'ハル')); q = r.p; who = r.id; } else if (x.k === 'ammotion') { const r = M.addCastMotion(q, mine(x.name.slice(0, -9), 'front'), who); q = r.p; if (!r.castId) fails.push(r.why); } }
+  check('.ammotion: キャラと一緒に入れた時は、動きを最後に足す（ほかは渡された順のまま・渡した並びは書き換えない）', order.map((x) => x.name).join() === 'ハル.amchar,背景.png,声.wav,走る.ammotion,投げる.ammotion' && bundle[0].name === '走る.ammotion' && have(q) === '走る+投げる' && !fails.length, `${have(q)} ${fails.join()}`);
   check('ほかのファイルの見分けは、今までどおり', mediaKind({ name: 'a.amscene', type: '' }) === 'amscene' && mediaKind({ name: 'a.amchar', type: '' }) === 'amchar' && mediaKind({ name: 'a.png', type: '' }) === 'image' && mediaKind({ name: 'a.wav', type: '' }) === 'sound' && mediaKind({ name: 'a.json', type: 'application/json' }) === null && mediaKind({ name: 'ammotion', type: '' }) === null);
 }
 
@@ -79,6 +83,9 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('入れ替え: 作品は replaceCast と同じ', JSON.stringify(r.p?.cuts) === JSON.stringify(E.replaceCast(p, id, next).cuts));
   const same = E.replaceCastReport?.(p, id, { ...p.cast[0] }); const gone = E.replaceCastReport?.(p, 'm999', next);
   check('入れ替え: 無くなった動きが無ければ空・居ない出演者なら作品もそのまま', same?.lost.length === 0 && gone?.lost.length === 0 && gone?.p === p);
+  // 向きの違うキャラへ: アキの動きは 待機 → 手を振る → 待機。「待機」は入れ替えた先の「待機」になるだけなので、無くなった動きに数えない
+  const side = addMannequin(S, 'ヨコ', 'side').p.cast.at(-1)!; const turned = E.replaceCastReport(S, S.cast[0].id, side); const name = (q: SceneProject): string => (q.cuts[1].items[0] as ActorItem).motions.map((m) => castMotions(q.cast[0]).find((x) => x.id === m.motionId)?.name ?? '？').join();
+  check('入れ替え: 向きの違うキャラでも、「待機」は無くなった動きに入れない', name(S) === '待機,手を振る,待機' && name(turned.p) === '待機,待機,待機' && turned.lost.join() === '手を振る', `無くなった動き ${turned.lost.join()}`);
 }
 
 // ---- 5. 同じキャラのセリフが重なったら、後から始まった方の口 ----

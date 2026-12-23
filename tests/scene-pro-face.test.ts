@@ -1,5 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-pro-face.test.ts
 // 11 動画の表情の段・衣装の切り替え・口の形（docs/assetmaker/pro-contract.md §7.2・§7.3）の試験: なじみ・重なり・口の強さの順・衣装ごとの色の写し・分割のつなぎ目・描き直しを省く比べ方。
+import { DEFORM_DEFAULT } from '../src/rig/deform/plan.ts';
 import { FACE_KEYS, FACE_REST, browRise, withFace } from '../src/rig/face/params.ts';
 import type { FaceState } from '../src/rig/face/params.ts';
 import { headShape } from '../src/rig/face/warp.ts';
@@ -9,7 +10,7 @@ import { makeColorSkins } from '../src/rig/recolor.ts';
 import type { Attachment, FramePose, RigAnimation, RigCharacter, SwapKey } from '../src/rig/types.ts';
 import * as E from '../src/scene/edit.ts';
 import * as F from '../src/scene/faces.ts';
-import { PoseTrack, blendPose } from '../src/scene/pose-track.ts';
+import { PoseTrack, blendPose, castMotions } from '../src/scene/pose-track.ts';
 import type { TrackInput } from '../src/scene/pose-track.ts';
 import { sampleProject } from '../src/scene/sample.ts';
 import { SCENE_MAX_FACES, SCENE_MAX_SKIN_KEYS } from '../src/scene/types.ts';
@@ -140,6 +141,8 @@ const withMotion = (p: SceneProject, a: Partial<RigAnimation>): SceneProject => 
   const talk = say(p, 0.5, 4, [{ t: 0, tag: 'open' }, { t: 1, tag: 'open', shape: 'e' }, { t: 1.5, tag: 'open', shape: 'a', level: 0.2 }, { t: 2, tag: 'closed' }, { t: 3, tag: 'open', shape: 'e' }]); const got = shown(talk, 'mouth', [0.7, 1.2, 1.7, 2.2, 2.7, 3.2, 3.7]);
   check('衣装: 口の印・形は、その時の衣装の色の写しを選ぶ', got === '開き,開き 緑,え 緑,あ（小） 緑,閉じ 緑,閉じ,え', got);
   const winked = F.addFace(p, c2, haru, 1.5, { mouth: 'お', fade: 0 }).p; check('衣装: 段の口の絵も、その衣装の写し', shown(winked, 'mouth', [2, 4]) === 'お 緑,お', shown(winked, 'mouth', [2, 4]));
+  const only = { ...winked, cast: winked.cast.map((m, i) => (i === 1 ? { ...m, character: { ...m.character, slots: { ...m.character.slots, mouth: { ...m.character.slots.mouth, variants: m.character.slots.mouth.variants.filter((v) => v.name !== 'お') } } } } : m)) };
+  check('衣装: 元の口の絵を消して、着ている色の写しだけが残っている時も、段の口が出る（着ていない間は、今の口のまま）', shown(only, 'mouth', [2, 4]) === 'お 緑,基本', shown(only, 'mouth', [2, 4]));
   // まばたき: 閉じた目の絵も、着ている衣装の写し
   const blink = new PoseTrack(inputOf(E.setItem(p, c2, haru, { auto: { ...calm, blink: 1 } }))); const eyes = new Set<string>();
   for (let f = 0; f < 180; f++) eyes.add(`${f >= 30 && f < 90 ? '緑' : '元'}:${blink.solve(f).items.find((i) => i.slot === 'eyeL')!.attachment.name}`);
@@ -149,6 +152,21 @@ const withMotion = (p: SceneProject, a: Partial<RigAnimation>): SceneProject => 
   check('衣装: characterAt は、同じ衣装なら同じキャラの物（作り直さない）', t.characterAt(30) === t.characterAt(80) && t.characterAt(0) === t.character && t.characterAt(30) !== t.character && t.characterAt(100) === t.characterAt(5));
   const it = { skinId: 'x', skinKeys: [{ t: 1, skinId: 'a' }, { t: 2, skinId: null }] as SkinKey[] };
   check('衣装: 最初のキーより前は初めの見た目', [0, 0.999, 1, 1.5, 2, 9].map((x) => F.skinAtTime(it, x) ?? '-').join() === 'x,x,a,a,-,-' && F.skinAtTime({ skinId: null }, 3) === null);
+}
+{
+  // なめらかな変形のキャラ（絵を取り込んだキャラは、初めからこれ）: 髪も体も、全部の絵に色の写しを作る。色違いの写しは形が同じなので、替えても揺れは続く
+  const c0: RigCharacter = { ...S.cast[1].character, deform: { ...DEFORM_DEFAULT, enabled: true } }; const count = new Map<string, number>();
+  for (const s of Object.values(c0.slots)) for (const v of s.variants) for (let i = 0; i < v.image.data.length; i += 4) if (v.image.data[i + 3] > 200) { const k = [...v.image.data.slice(i, i + 3)].join(); count.set(k, (count.get(k) ?? 0) + 1); }
+  const sources = [...count].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k]) => k.split(',').map(Number) as [number, number, number]);
+  const made = makeColorSkins(c0, [{ name: '緑', sources, targets: sources.map(([r, g, b]) => [Math.round(r / 3), Math.min(255, 90 + (g >> 1)), Math.round(b / 3)] as [number, number, number]) }]); const green = made.character.skins.at(-1)!.id;
+  const p0 = E.setItem({ ...base, cast: base.cast.map((m, i) => (i === 1 ? { ...m, character: made.character } : m)) }, c2, haru, { auto: { breath: 1, blink: 0, sway: 1 } });
+  const still = E.putMotion(p0, c2, haru, 0, castMotions(p0.cast[1]).find((m) => m.name === '走り')!.id).p; const p = F.setSkinKey(still, c2, haru, 3, green);
+  const plain = new PoseTrack(inputOf(still)); const t = new PoseTrack(inputOf(p)); let worst = 0; const hair = Object.keys(t.pose(90).soft ?? {}).filter((k) => k.startsWith('hair'));
+  for (let f = 80; f < 175; f++) { const a = plain.pose(f).soft!; const b = t.pose(f).soft!; for (const k of hair) a[k].forEach((v, i) => { worst = Math.max(worst, Math.abs(v - b[k][i])); }); }
+  const drawn = (f: number): string => t.solve(f).items.find((i) => i.slot === 'hairBack')!.attachment.name;
+  check('衣装: 色違いに替えた時、なめらかな髪の揺れはそのまま続く（替えない時とぴったり同じ）', hair.length >= 4 && worst === 0 && drawn(89) !== drawn(90) && drawn(90).endsWith('緑'), `${hair.join()}・いちばん大きい差 ${worst.toFixed(2)} 度`);
+  const q = inputOf(F.setSkinKey(p, c2, haru, 5, null)); const flat = (x: PoseTrack): string => JSON.stringify(Array.from({ length: 180 }, (_, f) => Object.entries(x.pose(f).soft ?? {}).map(([k, v]) => [k, ...v]))); const next = new PoseTrack(q, t); const kept = (next as unknown as { poses: unknown[] }).poses.length;
+  check('衣装: 緑を着ている所の控えから続けても、揺れは初めから計算した物と同じ', kept > 90 && flat(next) === flat(new PoseTrack(q)), `残せたコマ ${kept}`);
 }
 
 // ---- 6. 編集 ----
@@ -204,6 +222,16 @@ const withMotion = (p: SceneProject, a: Partial<RigAnimation>): SceneProject => 
   }
   check(`分割: でたらめな ${cuts} 通りで、前も後ろも、分ける前と同じ顔（コマごと）`, worst < 2e-3, `いちばん大きい差 ${worst.toExponential(1)} ${worst < 2e-3 ? '' : where}`);
   check('分割: 口の絵と衣装も、分ける前と同じ', bad === 0, `違うコマ ${bad}`);
+  // 乱数 22 万通りで 3 つだけ見つかった 1 コマの違い: 口の絵が消える時刻がコマの時刻のすぐそば・なじませが 1 万分の 1 秒より短い段（始まりちょうどで分ける・離れた所で分ける）。[コマ数, 分けるコマ, 段（始まりのコマ・長さ・なじませ・口）]
+  const edges: [number, number, [number, number | null, number, string | null][]][] = [
+    [24, 46, [[46, 33 / 24, 0.16668584290891886, 'あ']]], [12, 63, [[45, 19 / 12, 1.0299403119832278, 'あ'], [63, null, 0.00008121728897094726, null]]], [30, 39, [[37, null, 1.9, 'い'], [55, 0.8, 1.6, 'あ'], [118, null, 0.000010080356150865554, '笑い']]],
+  ];
+  const slips = edges.flatMap(([n, at, list]) => {
+    let p = E.setProject(base, { fps: n }); for (const [k, duration, fade, mouth] of list) p = F.addFace(p, c2, haru, k / n, { duration, fade, mouth, face: { lidL: 0.7, browL: -0.6 } }).p;
+    const two = must(E.splitCut(p, c2, at / n)); const w = sample(p, c2, haru, 6 * n).slice(at);
+    return sample(two.p, two.id, E.cutOf(two.p, two.id)!.items[1].id, 6 * n - at).flatMap((x, i) => (x.mouth === w[i].mouth && x.v.every((y, j) => Math.abs(y - w[i].v[j]) < 1e-5) ? [] : [`fps ${n} の ${i} コマ目 ${w[i].mouth}→${x.mouth}`]));
+  });
+  check('分割: 口の絵が替わる 1 コマも、ごく短いなじませも、分ける前と同じ', slips.length === 0, slips.join(' ／ '));
   let q = F.addFace(base, c2, haru, 1, { duration: 3 }).p; q = F.addFace(q, c2, haru, 5, {}).p; const r = must(E.splitCut(q, c2, 2)); const f = inputOf(r.p).item.faces!; const g = inputOf(r.p, r.id, E.cutOf(r.p, r.id)!.items[1].id).item.faces!;
   check('分割: またがる段は両側に残る（後ろは負の始まり・長さはそのまま）・id は重ならない', f[0].start === 1 && f[0].duration === 3 && near(g[0].start, -1) && g[0].duration === 3 && g.length === 2 && near(g[1].start, 3) && !g.some((x) => f.some((y) => y.id === x.id)), JSON.stringify(g.map((x) => [x.start, x.duration])));
   const over = F.addFace(r.p, r.id, E.cutOf(r.p, r.id)!.items[1].id, 0, { name: '新しい顔' });

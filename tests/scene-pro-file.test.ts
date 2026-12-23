@@ -9,7 +9,7 @@ import * as K from '../src/scene/markers.ts';
 import { packScene, unpackScene } from '../src/scene/package.ts';
 import { PoseTrack } from '../src/scene/pose-track.ts';
 import { sampleProject } from '../src/scene/sample.ts';
-import { CUT_MAX, SCENE_MAX_FACES, SCENE_MAX_MARKERS, SCENE_MAX_MOUTH, SCENE_MAX_SECONDS, SCENE_MAX_SKIN_KEYS, SCENE_NAME_MAX } from '../src/scene/types.ts';
+import { CUT_MAX, SCENE_MAX_CUTS, SCENE_MAX_FACES, SCENE_MAX_ITEMS, SCENE_MAX_MARKERS, SCENE_MAX_MOUTH, SCENE_MAX_SECONDS, SCENE_MAX_SKIN_KEYS, SCENE_NAME_MAX } from '../src/scene/types.ts';
 import type { ActorItem, Cut, MouthKey, SceneProject } from '../src/scene/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 import { zipStore } from '../src/util/zip.ts';
@@ -84,6 +84,8 @@ const idTrouble = (p: SceneProject): string => { const ids = idsOf(p); return ne
   check('分割: 衣装の途中で分けると、後ろの側はその衣装から始まる', actor(g, 1).skinId === skins[1] && JSON.stringify(actor(g, 1).skinKeys) === '[{"t":2,"skinId":null}]' && actor(E.cutOf(e.p, c2)!, 1).skinId === null);
   const twice = must(E.splitCut(e.p, e.id, 2.5)); const back = await reopen(twice.p);
   check('分割した物の保存: 負の始まりも残る・もう一度分けても id が重ならない', JSON.stringify(back.cuts.map((c) => c.items.map((i) => (i as ActorItem).faces))) === JSON.stringify(twice.p.cuts.map((c) => c.items.map((i) => (i as ActorItem).faces))) && idTrouble(twice.p) === '' && idTrouble(back) === '' && twice.p.cuts.some((c) => c.items.some((i) => (i as ActorItem).faces?.some((q) => q.start < 0))));
+  const long = must(E.splitCut(F.addFace(FULL, c2, haru, 0, { duration: SCENE_MAX_SECONDS, fade: 2 }).p, c2, 1)); const rest = (p: SceneProject): string => JSON.stringify(actor(E.cutOf(p, long.id)!, 1).faces);
+  check('分割: いちばん長い段を、出てくる途中で分けても、長さは上限の中（開き直しても同じ）', rest(await reopen(long.p)) === rest(long.p) && actor(E.cutOf(long.p, long.id)!, 1).faces![0].duration === SCENE_MAX_SECONDS, rest(long.p).slice(0, 160));
   const line = cut.lines[0].id; const motion = actor(cut, 1).motions[0].id; const stale = must(E.addSound(FULL, { name: '古い声', mime: 'audio/wav', bytes: new Uint8Array(4), duration: 1, voice: { text: 'あ', speaker: 1, speed: 1 } })).p;
   // 新しい項目に関わらない編集: どれをしても、カットと全体の新しい項目がそのまま
   const edits: [string, SceneProject][] = [
@@ -95,7 +97,10 @@ const idTrouble = (p: SceneProject): string => { const ids = idsOf(p); return ne
   const wrong = edits.filter(([, p]) => p === FULL || looks(E.cutOf(p, c2)!) !== looks(cut) || whole(p) !== whole(FULL)).map(([n, p]) => (p === FULL ? `${n}（何も変わっていない）` : n));
   check(`ほかの編集 ${edits.length} 通りで、新しい項目が変わらない`, wrong.length === 0 && E.dropUnusedVoices(stale).sounds.length === FULL.sounds.length, wrong.join());
   const moved = E.moveLineToCut(FULL, c2, line, c3, 0.5); const l = E.cutOf(moved, c3)!.lines.find((q) => q.id === line)!; check('セリフを別のカットへ移しても、口の形と「手で直した」が付いて行く', l.mouth === cut.lines[0].mouth && l.mouthByHand === true);
-  const bare = { ...FULL.cast[1].character, skins: FULL.cast[1].character.skins.filter((k) => k.id !== skins[1]) }; const r = E.replaceCast(FULL, FULL.cast[1].id, { character: bare, template: FULL.cast[1].template });
+  // カットの中の時刻が同じまま移す（頭から頭へ引くと、吸着で必ずこうなる）。前は列の最後に付いたままで、開き直すと並びが替わり、収録の声の番号も別のセリフに付いた
+  const third = must(E.addLine(must(E.addLine(FULL, c3, 1, { text: 'まんなか' })).p, c3, 1.5, { text: 'おわり' })).p; const same = E.moveLineToCut(E.setLine(third, c2, line, { start: 0 }), c2, line, c3, 0); const order = (p: SceneProject): string => E.cutOf(p, c3)!.lines.map((q) => `${q.id}@${q.start}`).join();
+  check('セリフを別のカットの同じ時刻へ移しても、時刻の順に並ぶ・開き直しても同じ並び', E.cutOf(same, c3)!.lines[0].id === line && E.cutOf(same, c3)!.lines.every((q, i, a) => i === 0 || a[i - 1].start <= q.start) && order(await reopen(same)) === order(same), order(same));
+  const bare ={ ...FULL.cast[1].character, skins: FULL.cast[1].character.skins.filter((k) => k.id !== skins[1]) }; const r = E.replaceCast(FULL, FULL.cast[1].id, { character: bare, template: FULL.cast[1].template });
   check('入れ替え: 無くなった衣装への切り替えは「今の見た目」に・表情の段はそのまま', JSON.stringify(actor(r.cuts[1], 1).skinKeys) === '[{"t":2,"skinId":null},{"t":5,"skinId":null}]' && actor(r.cuts[1], 1).faces === actor(cut, 1).faces);
 }
 
@@ -116,6 +121,10 @@ const idTrouble = (p: SceneProject): string => { const ids = idsOf(p); return ne
   check('読む: 無い衣装は「今の見た目」・目印は作品のいちばん長い時刻まで', sk.every((k) => k.skinId === null || k.skinId === skins[1]) && many.markers!.every((m) => m.t === SCENE_MAX_SECONDS && short(m.name)));
   check('読む: 口の形は印と合う時だけ・開き具合は 0〜1・拍と口の作り方も範囲の中', mo.every((k) => (k.tag === 'open' ? k.shape === 'a' && k.level === 1 : k.shape === undefined && k.level === undefined)) && JSON.stringify(many.beat) === '{"bpm":300,"offset":0,"beats":16}' && JSON.stringify(many.lips) === '{"fps":60,"hold":1,"lead":3,"lips":true,"shapes":true}', JSON.stringify([many.beat, many.lips]));
   check('読む: 次の id は、読んだどの id よりも大きい', idTrouble(many) === '' && many.nextId >= 5200, String(many.nextId));
+
+  // 数の上限の中でも、id は十万を超える（前は、次の id を数える所で落ちて、保存した作品が開けなかった）
+  const lots = await open((d) => { let n = 1000; const id = (c: string): string => `${c}${n++}`; const c = d.cuts[1]; d.cuts = Array.from({ length: SCENE_MAX_CUTS }, () => ({ ...c, id: id('c'), duration: 3, lines: [], items: Array.from({ length: SCENE_MAX_ITEMS }, () => ({ ...c.items[1], id: id('n'), motions: [], faces: Array.from({ length: 50 }, () => ({ id: id('x') })) })) })); }).catch((e: unknown) => e as Error);
+  check('読む: 段のとても多い作品も開ける・次の id も正しい', !(lots instanceof Error) && lots.cuts.length === SCENE_MAX_CUTS && idsOf(lots).length > 240000 && idTrouble(lots) === '', lots instanceof Error ? `${lots.name}: ${lots.message}` : `id ${idsOf(lots).length} 個`);
 
   // どの項目に何が入っていても、落ちずに開けて、姿勢まで計算できる
   const junk: unknown[] = [

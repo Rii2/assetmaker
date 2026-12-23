@@ -19,6 +19,8 @@ export function mediaKind(f: { name: string; type: string }): 'image' | 'sound' 
   if (/^(audio\/|video\/webm$)/.test(f.type) || /\.(wav|mp3|m4a|aac|ogg|opus|flac|webm)$/i.test(f.name)) return 'sound';
   return null;
 }
+/** 一緒に入れたファイルを扱う順: 動き（.ammotion）は、同じ束のキャラ（.amchar）に足せるように最後。ほかは渡された順のまま。 */
+export const takeOrder = <T extends { k: ReturnType<typeof mediaKind> }>(files: readonly T[]): T[] => [...files].sort((a, b) => Number(a.k === 'ammotion') - Number(b.k === 'ammotion'));
 const mimeOf = (f: File, dflt: string): string => {
   if (f.type) return f.type;
   const e = /\.([^.]+)$/.exec(f.name)?.[1].toLowerCase() ?? '';
