@@ -160,13 +160,19 @@ export function flatValue(keys: readonly Key[], from: number, to: number): numbe
   return v;
 }
 
-/** 時刻 → 値（キーの多い列を何度も読む時用。読み方は sampleKeys のまま）。 */
+/** 時刻 → 値（キーの多い列を何度も読む時用。読み方は sampleKeys のまま）。前に読んだ区間を覚えておくので、時刻の順に読むと速い。 */
 export function lineOf(keys: readonly Key[]): (t: number) => number {
   if (keys.length < 3) return (t) => sampleKeys(keys, t);
+  const last = keys.length - 2;
+  let at = 0, pair: readonly Key[] = [keys[0], keys[1]];
   return (t) => {
-    let lo = 0, hi = keys.length - 1;
-    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (keys[m].t <= t) lo = m; else hi = m; }
-    return sampleKeys([keys[lo], keys[hi]], t);
+    if (at < last && keys[at + 1].t <= t && (at + 1 === last || keys[at + 2].t > t)) { at++; pair = [keys[at], keys[at + 1]]; }
+    else if (keys[at].t > t || (at < last && keys[at + 1].t <= t)) {
+      let lo = 0, hi = keys.length - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (keys[m].t <= t) lo = m; else hi = m; }
+      at = lo; pair = [keys[lo], keys[hi]];
+    }
+    return sampleKeys(pair, t);
   };
 }
 /** 値が跳ぶ時刻（step の次のキー）のうち、from より後・to まで。 */

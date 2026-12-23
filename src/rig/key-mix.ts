@@ -23,9 +23,8 @@ function sampleTimes(b: readonly Key[], o: readonly Key[], from: number, to: num
   for (let i = 1; i < steps; i++) all.push(from + ((to - from) * i) / steps);
   for (const k of b) if (k.t > from && k.t < to) all.push(k.t);
   for (const k of o) if (k.t > from && k.t < to) all.push(k.t);
-  all.sort((x, y) => x - y);
   const out = [from];
-  for (const t of all) if (t > out[out.length - 1] + 2 * EPS_T && t < to - 2 * EPS_T) out.push(t);
+  for (const t of Float64Array.from(all).sort()) if (t > out[out.length - 1] + 2 * EPS_T && t < to - 2 * EPS_T) out.push(t);
   out.push(to);
   return out;
 }
@@ -35,7 +34,8 @@ interface Sample { t: number; v: number }
 function samplesOf(times: readonly number[], at: (t: number) => number, tol: number): Sample[] {
   const out: Sample[] = [];
   // 真ん中だけを見ると、S の字に曲がる所（真ん中がちょうど直線の上に来る）を見落とす
-  const bent = (a: Sample, b: Sample): boolean => [0.3, 0.7].some((u) => Math.abs(at(a.t + (b.t - a.t) * u) - (a.v + (b.v - a.v) * u)) > tol);
+  const off = (a: Sample, b: Sample, u: number): boolean => Math.abs(at(a.t + (b.t - a.t) * u) - (a.v + (b.v - a.v) * u)) > tol;
+  const bent = (a: Sample, b: Sample): boolean => off(a, b, 0.3) || off(a, b, 0.7);
   const fill = (a: Sample, b: Sample, depth: number): void => {
     if (depth === 0 || b.t - a.t <= JUMP || !bent(a, b)) return;
     const t = (a.t + b.t) / 2, m = { t, v: at(t) };
@@ -58,11 +58,12 @@ function samplesOf(times: readonly number[], at: (t: number) => number, tol: num
 function thin(samples: readonly Sample[], at: (t: number) => number, tol: number): Key[] {
   for (let list = samples, round = 0; ; round++) {
     const keys = reduceKeys(list, tol, { curve: round < 3 }), more: Sample[] = [];
-    for (let i = 1, j = 0; i < list.length && round < 3; i++) {
+    let j = 0, pair = keys.slice(0, 2);
+    const off = (a: Sample, b: Sample, u: number): boolean => Math.abs(sampleKeys(pair, a.t + (b.t - a.t) * u) - (a.v + (b.v - a.v) * u)) > 1.5 * tol;
+    for (let i = 1; i < list.length && round < 3; i++) {
       const a = list[i - 1], b = list[i];
-      while (j < keys.length - 2 && keys[j + 1].t <= a.t) j++;
-      if (!keys[j].curve || b.t - a.t < JUMP) continue;
-      if (![0.3, 0.7].some((u) => Math.abs(sampleKeys([keys[j], keys[j + 1]], a.t + (b.t - a.t) * u) - (a.v + (b.v - a.v) * u)) > 1.5 * tol)) continue;
+      while (j < keys.length - 2 && keys[j + 1].t <= a.t) pair = keys.slice(++j, j + 2);
+      if (!keys[j].curve || b.t - a.t < JUMP || !(off(a, b, 0.3) || off(a, b, 0.7))) continue;
       const t = (a.t + b.t) / 2;
       more.push({ t, v: at(t) });
     }
