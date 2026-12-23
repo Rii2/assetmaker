@@ -1,0 +1,322 @@
+// Run with: node --experimental-strip-types --no-warnings tests/rig-export-edge.test.ts
+// 書き出しの境目（pro-contract.md §9 の見直しで見つけた物）: まぶたで閉じる動きと名指し・名前の読みの語・写しだけが残った目のまばたき・
+// 色違いを着たままの書き出し・動きの終わりちょうどの合図のコマ・パーツ別の選ぶ絵の一覧・自分で足したパーツの行（@名前）。
+import { RigAsset } from '../src/rig/web/amrig-player.js';
+import type { RigDoc } from '../src/rig/web/amrig-player.js';
+import { mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
+import { collectLook, planAtlas } from '../src/rig/export/look.ts';
+import { buildWebDoc, webJson } from '../src/rig/export/web.ts';
+import { frameEvents } from '../src/rig/export/events.ts';
+import { drawPartSheet, planParts } from '../src/rig/export/partsheet.ts';
+import { runGame } from '../src/rig/export/game.ts';
+import { measureExport, runExport } from '../src/rig/export/run.ts';
+import type { ExportEngine } from '../src/rig/export/run.ts';
+import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
+import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
+import { frameCount, frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
+import { solve } from '../src/rig/skeleton.ts';
+import { rigidFace, rigidFaceMotion } from '../src/rig/face/warp.ts';
+import { addCustomSlot, addVariant, applySkin, removeAttachment, setActive } from '../src/rig/character.ts';
+import { characterPalette, hueRecipes, makeColorSkins } from '../src/rig/recolor.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { RIG_EXPORT_DEFAULT, RIG_FPS_CHOICES, VARIANT_TAG_WORDS } from '../src/rig/types.ts';
+import type { Attachment, PngCodec, RigAnimation, RigCharacter, RigExportJob, Skin, SlotWant, SwapKey } from '../src/rig/types.ts';
+import type { RGBAImage } from '../src/core/types.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = ''): void {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+const solid = (w: number, h: number, c: number): RGBAImage => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < data.length; i += 4) data.set([c, 90, 200 - (c % 200), 255], i); return { data, width: w, height: h }; };
+const front = BUILTIN_TEMPLATES.find((t) => t.id === 'front-sd')!;
+const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id: 'user-1', name: '動き', family: 'humanoid', views: ['front'], duration: 2, loop: false, tracks: [], builtin: false, ...over });
+const docOf = (c: RigCharacter, anims: RigAnimation[], over: Partial<RigExportJob> = {}): RigDoc => {
+  const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'web', ...over };
+  const look = collectLook(c, front, job, anims), atlas = planAtlas(look, 1, 4096);
+  return JSON.parse(webJson(buildWebDoc({ job, character: c, template: front, anims, look, atlas, pageNames: atlas.layout.pages.map((_, i) => `p${i}.png`) }))) as RigDoc;
+};
+const add = (c: RigCharacter, slot: string, names: string[]): RigCharacter => {
+  const at = c.slots[slot]!.variants[0];
+  return names.reduce((q, name, i) => addVariant(q, slot, name, solid(10 + i * 2, 6 + i, 30 + i * 9), at.x + i, at.y), c);
+};
+/** 左右の目に「笑い目」「ウィンク」、口に 6 形の絵を足す（目には、もともと「閉じ目」がある）。 */
+const cast = (): RigCharacter => {
+  let c = buildMannequin(front);
+  for (const s of ['eyeL', 'eyeR']) c = add(c, s, ['笑い目', 'ウィンク']);
+  c = add(c, 'mouth', ['あ', 'い', 'う（小）', 'え', 'お', 'ん']);
+  for (const s of ['eyeL', 'eyeR', 'mouth']) c = setActive(c, s, 0);
+  return c;
+};
+/** 色違いのスキンを 1 つ作って着る。 */
+const dyed = (c: RigCharacter): { c: RigCharacter; skin: Skin } => {
+  const pal = characterPalette(c, 6);
+  const r = makeColorSkins(c, hueRecipes(pal.map((p) => p.rgb), pal.map(() => true), 1, '赤')).character;
+  const skin = r.skins[r.skins.length - 1];
+  return { c: applySkin(r, skin.id), skin };
+};
+const still = { breath: 0, blink: 0, sway: 0 };
+const nameIn = (items: readonly { slot: string }[], slot: string): string | null => {
+  const it = items.find((x) => x.slot === slot) as { attachment?: { name: string }; image?: { name: string } } | undefined;
+  return it ? (it.attachment ?? it.image)!.name : null;
+};
+
+// ---- 1. まぶたで閉じる動き: 名指し・元のキーの時刻を落とさない ----------------------------------
+{
+  const c = cast();
+  const lids = (['lidL', 'lidR'] as const).map((bone) => ({ bone, prop: 'ty' as const, keys: [{ t: 0, v: 0 }, { t: 0.4, v: 1 }, { t: 1.2, v: 1 }, { t: 1.6, v: 0 }, { t: 2, v: 0 }] }));
+  const eyeL: SwapKey[] = [{ t: 0.1, tag: null, pick: '笑い目' }, { t: 0.7, tag: null }, { t: 1.42, tag: null, pick: 'ウィンク' }, { t: 1.45, tag: 'open' }, { t: 1.7, tag: null, pick: null }, { t: 1.9, tag: null }];
+  const eyeR: SwapKey[] = [{ t: 0.3, tag: null, pick: '無い名前' }, { t: 0.8, tag: 'open' }, { t: 1, tag: null, pick: '閉じ目' }, { t: 1.5, tag: null }];
+  for (const loop of [false, true]) {
+    const a = motion({ loop, tracks: lids, slotTracks: [{ slot: 'eyeL', tags: eyeL }, { slot: 'eyeR', tags: eyeR }] });
+    const flat = rigidFaceMotion(c, front, a);
+    check(`まぶた（${loop ? '繰り返し' : '1 回'}）: 骨のキーに直した動きは正しい`, validateAnimation(flat).length === 0, validateAnimation(flat).join(' / '));
+    const row = flat.slotTracks!.find((s) => s.slot === 'eyeL')!.tags!;
+    check(`まぶた（${loop ? '繰り返し' : '1 回'}）: 名指しのキーが、名前も時刻もそのまま残る`, eyeL.filter((g) => g.pick !== undefined).every((g) => row.some((k) => k.t === g.t && k.pick === g.pick)), JSON.stringify(row));
+    check(`まぶた（${loop ? '繰り返し' : '1 回'}）: 名指しの効いている間は「閉じ」の印を付けず、名指しが終わったら閉じ目になる`, row.every((k) => k.tag !== 'closed' || k.pick === undefined) && row.some((k) => k.tag === 'closed' && Math.abs(k.t - 0.7) < 1e-9));
+    const doc = docOf(c, [a]);
+    const hero = new RigAsset(doc).create({ auto: still });
+    // まぶたの閉じ始め・終わりは 1/15 秒の格子に丸まるので、格子の時刻と、元のキーの時刻で比べる
+    const times = [...Array.from({ length: 30 }, (_, i) => i / 15), ...eyeL.map((g) => g.t), ...eyeR.map((g) => g.t)];
+    let wrong = '', worst = 0;
+    for (const t of times) {
+      hero.seek(t); hero.update(0);
+      const pose = sampleAnimation(a, t), want = solve(c, front, pose).items, got = hero.items();
+      for (const s of ['eyeL', 'eyeR']) if (nameIn(want, s) !== nameIn(got, s)) wrong ||= `${t} ${s} 本体 ${nameIn(want, s)} / player ${nameIn(got, s)}`;
+      // 目のつぶれ具合: 閉じた絵を出している間は つぶさない・それ以外は、まぶたの分だけつぶす（本体は網で、同じ条件で動かす）
+      for (const s of ['eyeL', 'eyeR'] as const) {
+        const it = got.find((x) => x.slot === s); if (!it) continue;
+        const lid = pose.bones[s === 'eyeL' ? 'lidL' : 'lidR'].ty, sy = Math.hypot(it.matrix[2], it.matrix[3]);
+        if (Number.isInteger(Math.round(t * 15 * 1e6) / 1e6)) worst = Math.max(worst, Math.abs(sy - (variantTag(it.image.name) === 'closed' ? 1 : 1 - 0.88 * lid)));
+      }
+    }
+    check(`まぶた（${loop ? '繰り返し' : '1 回'}）: Web の目の絵が編集画面と同じ`, !wrong, wrong || `${times.length} 時刻`);
+    check(`まぶた（${loop ? '繰り返し' : '1 回'}）: 名指しの絵もまぶたの分だけつぶれ、閉じた絵はつぶれない`, worst < 1e-3, worst.toFixed(4));
+  }
+  // 印だけの動きは、前と同じ形（1/15 秒の格子・t と tag だけ）
+  const plain = rigidFaceMotion(c, front, motion({ tracks: lids, slotTracks: [{ slot: 'eyeL', tags: [{ t: 1.42, tag: 'open' }] }] })).slotTracks!.find((s) => s.slot === 'eyeL')!.tags!;
+  check('まぶた: 印だけの動きは、前と同じ {t, tag} の列', plain.every((k) => Object.keys(k).join() === 't,tag' && Number.isInteger(Math.round(k.t * 15 * 1e6) / 1e6)) && plain.some((k) => k.tag === 'closed') && plain.some((k) => k.tag === 'open'), JSON.stringify(plain));
+  // コマごとに直す形式（DragonBones）
+  const pose = { bones: { lidL: { rot: 0, tx: 0, ty: 1, sx: 1, sy: 1 } }, slots: { eyeL: { tag: null, pick: '笑い目' } } };
+  const r = rigidFace(c, front, pose);
+  check('rigidFace: 名指しの効いている目は、印を付けずにまぶたの分だけつぶす', r.slots.eyeL.tag === null && r.slots.eyeL.pick === '笑い目' && Math.abs(r.bones.eyeL.sy - 0.12) < 1e-9 && rigidFace(c, front, { ...pose, slots: { eyeL: { tag: null, pick: '閉じ目' } } }).bones.eyeL.sy === 1 && rigidFace(c, front, { ...pose, slots: { eyeL: { pick: '無い名前' } } }).slots.eyeL.tag === 'closed', JSON.stringify(r.slots.eyeL));
+}
+
+// ---- 2. 名前の読みの語: player = 正本（types.ts の VARIANT_TAG_WORDS）-----------------------------
+{
+  // 元の絵が無く、色の写しだけが 2 枚当たる時は、名前の読みで選ぶ（ここだけ player が自分で名前を読む）
+  const words = [...VARIANT_TAG_WORDS.closed, ...VARIANT_TAG_WORDS.open, '閉眼', '半目', 'い', 'ん', 'mouth', 'n', 'small', '笑い目', 'Blink', 'ｂｌｉｎｋ', 'closed eye'];
+  const tails = ['（左の目のほう） 赤', '（小） 赤', '（開き） 赤', '（閉じ） 赤', '（とじ目のほう） 赤', ' 赤', '（い） 赤い'];
+  let cases = 0, wrong = '';
+  for (const slot of ['eyeL', 'mouth']) for (const w of words) for (const p of tails) for (const q of tails) {
+    if (p === q) continue;
+    const list: Attachment[] = ['基本 赤', `${w}${p}`, `${w}${q}`].map((name, i) => ({ id: `v${i}`, name, image: solid(1, 1, 0), x: 0, y: 0 }));
+    const skins: Skin[] = [{ id: 's', name: 's', pick: { [slot]: 'v0' }, alts: { [slot]: ['v1', 'v2'] } }];
+    const doc = {
+      format: 'assetmaker-rig', version: 1, unit: 1, origin: { x: 0, y: 0 }, pages: [], motions: [], auto: {}, skins, bones: [{ id: 'root', name: 'r', parent: null, x: 0, y: 0 }],
+      slots: [{ id: slot, name: slot, bone: 'root', z: 0, images: ['v0', 'v1', 'v2'], use: 'v0' }],
+      images: list.map((v) => { const m = mouthName(v.name); return { id: v.id, name: v.name, tag: variantTag(v.name), ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}), page: 0, src: [0, 0, 1, 1], at: [0, 0, 1, 1] }; }),
+    } as unknown as RigDoc;
+    const asset = new RigAsset(doc);
+    const hero = asset.create({ play: null }) as unknown as { _imageOf(s: unknown, w: SlotWant): { id: string } | null };
+    const content = { variants: list, active: 0 };
+    const a = pickAttachment(slot, content, { pick: w }, wornAlts(skins, slot, content)), b = hero._imageOf(asset.slots[0], { pick: w });
+    cases++;
+    if (a?.id !== b?.id) wrong ||= `${slot} 名指し「${w}」 [${list.map((v) => v.name).join(' | ')}] → 本体 ${a?.name} / player ${asset.image(b?.id ?? '')?.name}`;
+  }
+  check('player の名前の読みは、正本の語と同じ', !wrong && cases > 1000, wrong || `${cases} 通り`);
+}
+
+// ---- 3. 色違いを着た目: 元の絵を消して、写しだけが残っていても、名指しの間は自動でつぶさない -----------------
+{
+  // 閉じた絵の無い目は、まばたきで目の骨を縦につぶす。名指しが効いている間は止める（auto.ts の pickHolds）。その「効いている」は、着ている色の写しも見て決める
+  let c = buildMannequin(front);
+  for (const s of ['eyeL', 'eyeR']) c = setActive(add({ ...c, slots: { ...c.slots, [s]: { variants: [c.slots[s]!.variants[0]], active: 0 } } }, s, ['見開き']), s, 0);
+  const d = dyed(c);
+  c = d.c;
+  for (const s of ['eyeL', 'eyeR']) c = removeAttachment(c, c.slots[s]!.variants.find((v) => v.name === '見開き')!.id);
+  const auto = { breath: 0, blink: 1, sway: 0 };
+  const held = motion({ loop: true, slotTracks: ['eyeL', 'eyeR'].map((slot) => ({ slot, tags: [{ t: 0, tag: null, pick: '見開き' }] })) });
+  for (const [label, over] of [['スキンを選ぶ', { skinIds: [d.skin.id] }], ['着たまま（スキンを選ばない）', {}], ['全部の絵', { allVariants: true }]] as [string, Partial<RigExportJob>][]) {
+    const run = (a: RigAnimation): { wrong: string; least: number; name: string | null } => {
+      const doc = docOf(c, [a], over);
+      const hero = new RigAsset(doc).create({ auto }), st = createAuto(1);
+      if (over.allVariants) hero.setSkin(d.skin.id);
+      let wrong = '', least = 1;
+      for (let i = 0; i < 400; i++) {
+        hero.update(0.033);
+        const want = solve(c, front, stepAuto(st, c, front, sampleAnimation(a, hero.time()), 0.033, auto)).items, got = hero.items();
+        for (const s of ['eyeL', 'eyeR']) {
+          const p = want.find((x) => x.slot === s), q = got.find((x) => x.slot === s);
+          if (p?.attachment.name !== q?.image.name || !p || !q || p.m.some((v, k) => Math.abs(v - q.matrix[k]) > 1e-2)) wrong ||= `${i} コマ目 ${s} 本体 ${p?.attachment.name} ${p?.m[3].toFixed(3)} / player ${q?.image.name} ${q?.matrix[3].toFixed(3)}`;
+          if (q) least = Math.min(least, Math.hypot(q.matrix[2], q.matrix[3]));
+        }
+      }
+      return { wrong, least, name: nameIn(hero.items(), 'eyeL') };
+    };
+    // 名指しが無い時のまばたきは、本体は網（まぶた）・player は目の骨の伸び縮みで描くので、行列は比べず、つぶれる事だけを見る
+    const on = run(held), off = run(motion({ loop: true }));
+    check(`写しだけが残った目（${label}）: 名指しの間はつぶさない（名指しが無ければ、まばたきする）`, !on.wrong && /^見開き.* 赤/.test(on.name ?? '') && on.least > 0.99 && off.least < 0.5, on.wrong || `${on.name}・一番つぶれた時 名指し ${on.least.toFixed(2)} / 無し ${off.least.toFixed(2)}`);
+  }
+}
+
+// ---- 4. 色違いを着たまま、スキンを選ばずに書き出す: 名指しと口の形も、着ている色の絵になる ---------------------
+{
+  const { c, skin } = dyed(cast());
+  const a = motion({
+    loop: true, slotTracks: [
+      { slot: 'mouth', tags: [{ t: 0, tag: 'closed', shape: 'n' }, { t: 0.2, tag: 'open', shape: 'a' }, { t: 0.4, tag: 'open', shape: 'i' }, { t: 0.6, tag: null, pick: 'お' }, { t: 0.8, tag: 'open', shape: 'u', level: 0.3 }, { t: 1, tag: null }, { t: 1.2, tag: 'open' }] },
+      { slot: 'eyeL', tags: [{ t: 0.3, tag: null, pick: '笑い目' }, { t: 1.1, tag: null }, { t: 1.4, tag: 'closed' }] },
+    ],
+  });
+  const bare = docOf(c, [a]);
+  check('着たまま: 選んでいないスキンは一覧に出さない', bare.skins.length === 0);
+  for (const [label, doc] of [['スキンを選ばない', bare], ['スキンを選ぶ', docOf(c, [a], { skinIds: [skin.id] })], ['この色を含まないスキンを選ぶ', docOf(c, [a], { skinIds: [c.skins[0].id] })]] as [string, RigDoc][]) {
+    const w = label.startsWith('この色') ? applySkin(c, c.skins[0].id) : c;
+    const hero = new RigAsset(doc).create({ auto: still });
+    let wrong = '', copies = 0;
+    for (let i = 0; i < 40; i++) {
+      const t = i * 0.05; hero.seek(t); hero.update(0);
+      const want = solve(w, front, sampleAnimation(a, t)).items;
+      for (const s of ['mouth', 'eyeL']) if (nameIn(want, s) !== nameIn(hero.items(), s)) wrong ||= `${t.toFixed(2)} ${s} 本体 ${nameIn(want, s)} / player ${nameIn(hero.items(), s)}`;
+      if (/ 赤/.test(nameIn(want, 'mouth') ?? '')) copies++; // 目の「笑い目」は写しを作らない絵（recolor.ts の pickedArts）なので、口だけで数える
+    }
+    check(`着たまま（${label}）: どの時刻も編集画面と同じ絵`, !wrong && copies === (w === c ? 40 : 0), wrong || `口が色の写し ${copies} / 40`);
+  }
+  // 新しい指し方を使わない動きの中身は、前と同じ（足した項目が無い）
+  const old = docOf(c, [motion({ loop: true, slotTracks: [{ slot: 'eyeL', tags: [{ t: 0.3, tag: 'closed' }] }] })]);
+  check('着たまま: 印だけの動きには、写しの一覧を足さない', old.slots.every((s) => !('alts' in s)) && bare.slots.filter((s) => 'alts' in s).map((s) => s.id).sort().join() === 'eyeL,mouth', bare.slots.filter((s) => 'alts' in s).map((s) => s.id).join());
+}
+
+// ---- 4b. 口の形の印（shape・half）は、要る書き出しにだけ付く（新しい指し方の無いデータは、書き出しのバイトが前と同じ。契約書 §0）------
+{
+  const mouthOf = (names: string[]): RigCharacter => { const c = buildMannequin(front); return setActive(add({ ...c, slots: { ...c.slots, mouth: { variants: [c.slots.mouth!.variants[0]], active: 0 } } }, 'mouth', names), 'mouth', 0); };
+  const flap = motion({ loop: true, duration: 1, slotTracks: [{ slot: 'mouth', tags: [{ t: 0, tag: 'closed' }, { t: 0.3, tag: 'open' }, { t: 0.6, tag: null }] }] });
+  const got = ([[['あ', '閉じ'], false], [['あ'], false], [['開き', '閉じ', 'い', 'お'], false], [['い', '閉じ'], true], [['あ', 'ん'], true], [['笑顔'], false]] as [string[], boolean][]).map(([names, need]) => {
+    const c = mouthOf(names), doc = docOf(c, [flap]), hero = new RigAsset(doc).create({ auto: still });
+    let wrong = '';
+    for (const t of [0.1, 0.4, 0.7]) { hero.seek(t); hero.update(0); const w = nameIn(solve(c, front, sampleAnimation(flap, t)).items, 'mouth'), g = nameIn(hero.items(), 'mouth'); if (w !== g) wrong ||= `[${names}] ${t} 本体 ${w} / player ${g}`; }
+    return wrong || (doc.images.some((x) => 'shape' in x || 'half' in x) !== need ? `[${names}] の印が${need ? '無い' : '余分'}` : '');
+  });
+  check('web: 開き・閉じの印だけで決まる口には、形の印を付けない（母音の絵が代わりに出る口には付ける）・どちらも編集画面と同じ絵', got.every((x) => !x), got.filter(Boolean).join(' / ') || `${got.length} 組`);
+}
+
+// ---- 5. 合図のコマ番号: いちばん近い時刻のコマ（終わりちょうどは、最後のコマ）-------------------------------
+{
+  const c = buildMannequin(front);
+  let cases = 0, ends = 0, wrong = '';
+  for (const loop of [false, true]) for (const fps of RIG_FPS_CHOICES) for (let d = 5; d <= 230; d += 7) {
+    const a = motion({ loop, duration: d / 100 });
+    const n = frameCount(a, fps);
+    const marks = [0, 0.031, a.duration * 0.37, a.duration * 0.5, a.duration - 0.004, a.duration].filter((t) => t >= 0 && t <= a.duration);
+    for (const t of marks) {
+      const [e] = frameEvents(c, front, { ...a, events: [{ t, name: 'x' }] }, n, fps);
+      const far = (i: number): number => Math.abs(frameTime(a, fps, i) - e.t);
+      let best = 0; for (let i = 1; i < n; i++) if (far(i) < far(best)) best = i;
+      cases++;
+      if (far(e.frame) > far(best) + 1e-6) wrong ||= `${loop ? '繰り返し' : '1 回'} 長さ ${a.duration}・${fps} コマ/秒・${n} コマ・合図 ${e.t} → ${e.frame}（近いのは ${best}）`;
+      if (t === a.duration) { ends++; if (e.frame !== n - 1) wrong ||= `終わりの合図が最後のコマでない: 長さ ${a.duration}・${fps} コマ/秒 → ${e.frame} / ${n - 1}`; }
+    }
+  }
+  check('合図のコマ番号は、いちばん近い時刻のコマ・終わりちょうどは最後のコマ', !wrong && ends > 300, wrong || `${cases} 件（終わりちょうど ${ends}）`);
+}
+
+// ---- 6. パーツ別: 動きの中で勝手に替わる絵は、選ぶ絵の一覧に並べない ----------------------------------------
+{
+  let c = cast();
+  const extra = addCustomSlot(c, '涙', 'head');
+  c = addVariant(extra.character, extra.slotId, '小さい', solid(4, 6, 140), 60, 60);
+  c = setActive(addVariant(c, extra.slotId, '大きい', solid(6, 10, 160), 60, 60), extra.slotId, 0);
+  const talk = motion({
+    duration: 1, loop: true, slotTracks: [
+      { slot: 'mouth', tags: [{ t: 0, tag: 'closed', shape: 'n' }, { t: 0.2, tag: 'open', shape: 'a' }, { t: 0.4, tag: 'open', shape: 'i' }, { t: 0.6, tag: 'open', shape: 'u' }] },
+      { slot: 'eyeL', tags: [{ t: 0.3, tag: null, pick: '笑い目' }] }, { slot: '@涙', tags: [{ t: 0.5, tag: null, pick: '大きい' }] },
+    ],
+  });
+  const plan = (who: RigCharacter, anims: RigAnimation[], over: Partial<RigExportJob> = {}) => {
+    const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'parts', fps: 10, scale: 0.25, auto: still, ...over };
+    const p = planParts({ job, character: who, template: front, anims, look: collectLook(who, front, job, anims), dir: 'x' });
+    return { p, names: (id: string): string => p.doc.slots.find((s) => s.id === id)!.variants.map((v) => v.name).join() };
+  };
+  const now = plan(c, [talk]);
+  check('パーツ別: 今の見た目だけなら、形や名前で出る絵を並べない', now.names('mouth') === '基本' && now.names('eyeL') === '基本' && now.names(extra.slotId) === '小さい', `${now.names('mouth')} / ${now.names('eyeL')} / ${now.names(extra.slotId)}`);
+  const mouth = now.p.sheets.find((s) => now.p.doc.slots[s.slot].id === 'mouth')!;
+  check('パーツ別: 並べなくても、コマの中では形の絵に替わる', mouth.items.map((x) => x?.attachment.name).join() === 'ん,ん,あ,あ,い,い,う（小）,う（小）,う（小）,う（小）', mouth.items.map((x) => x?.attachment.name).join());
+  const all = plan(c, [talk], { allVariants: true });
+  check('パーツ別: 全部の絵を入れる時は、これまでどおり並べる', all.names('mouth') === '基本,い,う（小）,え,お,ん' && all.names('eyeL') === '基本,笑い目,ウィンク', `${all.names('mouth')} / ${all.names('eyeL')}`);
+  // 新しい指し方を使わない動き: 「閉じ」の絵が無く「ん」がある口（閉じの印で「ん」が出る）でも、前と同じ一覧
+  let vowel = buildMannequin(front);
+  vowel = { ...vowel, slots: { ...vowel.slots, mouth: { variants: [vowel.slots.mouth!.variants[0]], active: 0 } } };
+  vowel = setActive(add(vowel, 'mouth', ['い', 'ん']), 'mouth', 0);
+  check('パーツ別: 母音の絵だけの口も、印だけの動きなら前と同じ一覧', plan(vowel, [motion({ slotTracks: [{ slot: 'mouth', tags: [{ t: 0.5, tag: 'open' }, { t: 1, tag: 'closed' }] }] })]).names('mouth') === '基本', plan(vowel, [motion({})]).names('mouth'));
+  // スキンを選んだ時: どれかのスキンの「今の絵」は並べる
+  const worn = plan(c, [talk], { skinIds: c.skins.map((s) => s.id) });
+  check('パーツ別: スキンの絵は並べる', worn.names('hairFront') === '基本,ショート' && worn.p.doc.skins.length === 2 && worn.p.doc.skins[1].pick.hairFront === 1, worn.names('hairFront'));
+}
+
+// ---- 7. 自分で足したパーツの行（「@名前」）は、どの種類の書き出しでも効く ------------------------------------
+{
+  // 体から離れた所に、色の決まった四角を置く。前半は「小さい」（青）・後半は名指しで「大きい」（赤）・最後は出さない
+  const block = (rgb: [number, number, number]): RGBAImage => { const data = new Uint8ClampedArray(40 * 40 * 4); for (let i = 0; i < data.length; i += 4) data.set([...rgb, 255], i); return { data, width: 40, height: 40 }; };
+  let c = buildMannequin(front);
+  const extra = addCustomSlot(c, '旗', 'root');
+  c = addVariant(addVariant(extra.character, extra.slotId, '小さい', block([0, 0, 255]), 4, 4), extra.slotId, '大きい', block([255, 0, 0]), 4, 4);
+  c = setActive(c, extra.slotId, 0);
+  const a = motion({ id: 'user-flag', name: '旗', duration: 0.92, slotTracks: [{ slot: '@旗', tags: [{ t: 0.4, tag: null, pick: '大きい' }, { t: 0.8, tag: null, pick: null }] }], events: [{ t: 0.92, name: 'end' }] });
+  const raw: PngCodec = { // 画素をそのまま入れる偽の PNG
+    encode: async (i) => { const o = new Uint8Array(8 + i.data.length), v = new DataView(o.buffer); v.setUint32(0, i.width); v.setUint32(4, i.height); o.set(i.data, 8); return o; },
+    decode: async (b) => { const v = new DataView(b.buffer, b.byteOffset); return { width: v.getUint32(0), height: v.getUint32(4), data: new Uint8ClampedArray(b.slice(8)) }; },
+  };
+  const engine: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };
+  const base: RigExportJob = { ...RIG_EXPORT_DEFAULT, animIds: [a.id], fps: 10, scale: 0.5, auto: still };
+  const want = '青青青青赤赤赤赤無無無'; // 11 コマ（0〜0.9 秒と、最後の 0.92 秒）
+  /** x, y, w, h の中にある、旗の色。 */
+  const flag = (i: RGBAImage, x = 0, y = 0, w = i.width, h = i.height): string => {
+    let red = 0, blue = 0;
+    for (let v = y; v < y + h; v++) for (let u = x; u < x + w; u++) { const k = (v * i.width + u) * 4, d = i.data; if (d[k + 3] < 250) continue; if (d[k] > 250 && d[k + 1] < 5 && d[k + 2] < 5) red++; else if (d[k] < 5 && d[k + 1] < 5 && d[k + 2] > 250) blue++; }
+    return red > 200 && blue === 0 ? '赤' : blue > 200 && red === 0 ? '青' : red + blue === 0 ? '無' : '混';
+  };
+  const text = (b: Uint8Array): string => new TextDecoder().decode(b);
+  const got: Record<string, string> = {};
+  const m = measureExport(base, c, front, [a], engine);
+  for (const kind of ['sheet', 'godot'] as const) {
+    const files = await runExport({ ...base, kind }, c, front, [a], engine, raw);
+    const img = await raw.decode(files.find((f) => f.name.endsWith('.png'))!.data), cols = Math.floor(img.width / m.cellW);
+    got[kind] = Array.from({ length: m.frames }, (_, i) => flag(img, (i % cols) * m.cellW, Math.floor(i / cols) * m.cellH, m.cellW, m.cellH)).join('');
+    const mark = kind === 'sheet' ? JSON.parse(text(files.find((f) => f.name.endsWith('.json'))!.data)).meta.events[0].frame : +/"frame": (\d+)/.exec(text(files.find((f) => f.name.endsWith('.tscn'))!.data))![1];
+    check(`合図（${kind}）: 動きの終わりちょうどの合図は、最後のコマに付く`, mark === m.frames - 1, `${mark} / ${m.frames} コマ`);
+  }
+  {
+    const files = await runExport({ ...base, kind: 'sheet', trim: true }, c, front, [a], engine, raw);
+    const img = await raw.decode(files.find((f) => f.name.endsWith('.png'))!.data);
+    const { frames } = JSON.parse(text(files.find((f) => f.name.endsWith('.json'))!.data)) as { frames: { frame: { x: number; y: number; w: number; h: number } }[] };
+    got['詰めたシート'] = frames.map(({ frame: f }) => flag(img, f.x, f.y, f.w, f.h)).join('');
+    check('詰めたシート: 同じ絵のコマは同じ場所（3 種類の絵 = 3 か所）', new Set(frames.map((f) => `${f.frame.x},${f.frame.y}`)).size === 3);
+  }
+  got['連番'] = (await Promise.all((await runExport({ ...base, kind: 'frames' }, c, front, [a], engine, raw)).map(async (f) => flag(await raw.decode(f.data))))).join('');
+  {
+    const doc = docOf(c, [a]), hero = new RigAsset(doc).create({ auto: still });
+    got['Web'] = Array.from({ length: 11 }, (_, i) => { hero.seek(i / 10); hero.update(0); return ({ 小さい: '青', 大きい: '赤' } as Record<string, string>)[nameIn(hero.items(), extra.slotId) ?? ''] ?? '無'; }).join('');
+  }
+  {
+    const job: RigExportJob = { ...base, kind: 'parts' };
+    const p = planParts({ job, character: c, template: front, anims: [a], look: collectLook(c, front, job, [a]), dir: 'x' });
+    const sh = p.sheets.find((x) => p.doc.slots[x.slot].id === extra.slotId)!, img = await drawPartSheet(p, sh, async () => {});
+    got['パーツ別'] = sh.items.map((_, i) => flag(img, (i % sh.cols) * sh.w, Math.floor(i / sh.cols) * sh.h, sh.w, sh.h)).join('');
+  }
+  {
+    const files = await runGame({ ...base, kind: 'dragonbones' }, c, front, [a], raw, { player: '', partsPlayer: '', demo: '' });
+    const arm = JSON.parse(text(files.find((f) => f.name.endsWith('_ske.json'))!.data)).armature[0] as { skin: { slot: { name: string; display: ({ name: string } | null)[] }[] }[]; animation: { slot: { name: string; displayFrame: { duration: number; value: number }[] }[] }[] };
+    const show = arm.skin[0].slot.find((x) => x.name === extra.slotId)!.display.map((d) => (d ? (/小さい/.test(d.name) ? '青' : '赤') : '無'));
+    // 30 コマ／秒の番号の列 → 0.1 秒ごとの色
+    const at: number[] = arm.animation[0].slot.find((x) => x.name === extra.slotId)!.displayFrame.flatMap((k) => Array<number>(Math.max(1, k.duration)).fill(k.value));
+    got['DragonBones'] = Array.from({ length: 11 }, (_, i) => { const v = at[Math.min(at.length - 1, i * 3)]; return v < 0 ? '無' : show[v]; }).join('');
+  }
+  const wrong = Object.entries(got).filter(([, v]) => v !== want);
+  check('自分で足したパーツの行は、シート・Godot・詰めたシート・連番・Web・パーツ別・DragonBones の全部で、同じコマに出る', wrong.length === 0 && Object.keys(got).length === 7, wrong.length ? wrong.map(([k, v]) => `${k} ${v}`).join(' / ') : `${want} × ${Object.keys(got).length} 種類`);
+}
+
+console.log(`\n${passes} passed, ${failures} failed`);
+if (failures) process.exit(1);

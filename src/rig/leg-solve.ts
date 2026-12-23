@@ -73,7 +73,7 @@ function leastIn(f: (x: number) => number, lo: number, hi: number): number {
 
 /**
  * 姿勢 view の脚 leg を、goal に合わせる 3 本の角度。倍率・ずらしが入っていても、届く所ならぴったり合う。
- * 届かない時は、いちばん近い長さ（伸び切る所・曲げ切る所）で目標の方を向く。可動域（view の角度まで広げた物）の外へは曲げない。
+ * 届かない時は、いちばん近い長さ（伸び切る所・曲げ切る所）で目標の方を向く。可動域（view の角度まで広げた物）の外へは曲げず、上の骨が端に当たる時は、その角度でいちばん近づく所まで。
  */
 export function solveLeg(c: RigCharacter, t: RigTemplate, view: FramePose, leg: Leg, goal: LegGoal, limits: JointLimits): Rots {
   const [upper, lower, tip] = leg, lim = widenLimits(limits, view), at = solveBones(c, t, view);
@@ -101,14 +101,27 @@ export function solveLeg(c: RigCharacter, t: RigTemplate, view: FramePose, leg: 
     prev = g;
   }
   if (Number.isNaN(b)) b = leastIn(gap, x(Math.max(0, least - 1)), x(Math.min(n, least + 1)));
-  const got = reach(b), swing = len(got) > 1e-9 && far > 1e-9 ? normDeg(angleOf(ZERO, want) - angleOf(ZERO, got)) : 0;
   const [amin, amax] = lim[upper] ?? [-Infinity, Infinity];
-  let pose = withRots(view, leg, [Math.min(amax, Math.max(amin, a0 + swing)), b, c0]);
-  // 先の骨の向き（縦横で違う倍率が掛かっていると、骨の角度の差と画面の角度の差が違うので、何回か詰める）
-  for (let i = 0; i < 5; i++) {
+  /** 下の骨の角度が b の時に、先を目標へ向ける上の骨の角度（可動域の中）と、残る外れ。 */
+  const aim = (y: number): { a: number; off: number } => {
+    const got = reach(y), a = Math.min(amax, Math.max(amin, a0 + (len(got) > 1e-9 && far > 1e-9 ? normDeg(angleOf(ZERO, want) - angleOf(ZERO, got)) : 0)));
+    const r = ((a - a0) * Math.PI) / 180, co = Math.cos(r), si = Math.sin(r);
+    return { a, off: Math.hypot(got.x * co - got.y * si - want.x, got.x * si + got.y * co - want.y) };
+  };
+  if (aim(b).off > Math.abs(gap(b)) + 0.01) {
+    // 上の骨が端に当たって、目標の方を向き切れない。長さだけを合わせると大きく外れるので、外れそのものがいちばん小さい所を探す
+    const off = (y: number): number => aim(y).off;
+    let at0 = 0;
+    for (let i = 1; i <= n; i++) if (off(x(i)) < off(x(at0))) at0 = i;
+    b = leastIn(off, x(Math.max(0, at0 - 1)), x(Math.min(n, at0 + 1)));
+  }
+  let pose = withRots(view, leg, [aim(b).a, b, c0]);
+  // 先の骨の向き（縦横で違う倍率が掛かっていると、骨の角度の差と画面の角度の差が違うので、合うか、可動域の端で進まなくなるまで詰める）
+  for (let i = 0, last = Infinity; i < 24; i++) {
     const off = normDeg(goal.turn - placeOf(c, t, pose, tip).turn);
-    if (Math.abs(off) < 1e-3) break;
+    if (Math.abs(off) < 1e-3 || Math.abs(off) > last - 1e-6) break;
     pose = rotateBone(pose, tip, off, lim);
+    last = Math.abs(off);
   }
   return rotsOf(pose, leg);
 }

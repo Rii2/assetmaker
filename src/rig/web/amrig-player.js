@@ -74,7 +74,7 @@ function bezierEase(c, u) {
 
 // ---- 絵の選び方（family.ts の pickAttachment と同じ決まり。tests/rig-export-pro.test.ts が総当たりで確かめる）----
 const OPEN_WORDS = ['開き', '開け', 'あ', 'open'];
-const CLOSED_WORDS = ['閉じ', 'とじ', '閉眼', 'closed', 'close'];
+const CLOSED_WORDS = ['閉じ', 'とじ', 'closed', 'close', 'blink'];
 const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン' };
 const HALF_WORDS = ['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid'];
 const NEAR_SHAPES = { a: ['a', 'o', 'e'], i: ['i', 'e', 'a'], u: ['u', 'o', 'a'], e: ['e', 'a', 'i'], o: ['o', 'u', 'a'], n: ['n'] };
@@ -401,7 +401,9 @@ class RigCharacter {
   seek(time, layer) {
     const l = this._layers[layer || 0];
     if (!l || !isFinite(time)) return;
-    l.time = l.loop ? ((time % l.motion.duration) + l.motion.duration) % l.motion.duration : Math.min(Math.max(time, 0), l.motion.duration);
+    const dur = l.motion.duration, r = time % dur;
+    // 正の時刻に長さを足して引くと端数が落ちて、キーの時刻をわずかに下回る。負のときだけ足す（anim.ts の sampleAnimation と同じ）
+    l.time = l.loop ? (r < 0 ? (r + dur) % dur : r) : Math.min(Math.max(time, 0), dur);
     l.done = !l.loop && l.time >= l.motion.duration;
     l.started = true;
     this._dirty = true;
@@ -572,7 +574,7 @@ class RigCharacter {
         const sd = this.asset._slot.get(e.slot);
         // 名前で絵を選んでいる目（「笑い目」など）は、絵もまぶたも自動では閉じない（auto.ts の pickHolds）
         const w = slots[e.slot];
-        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick)))) continue;
+        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick, this._owned(e.slot))))) continue;
         if (sd && sd.images.some((id) => this.asset.image(id).tag === 'closed')) {
           const cur = slots[e.slot];
           if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
@@ -628,17 +630,26 @@ class RigCharacter {
     }
     return out;
   }
+  /**
+   * 色違いのスキンを着ている時の、その色の写しの id（絵を選ぶ時に先に見る。family.ts の wornAlts と同じ）。
+   * 着ているスキンが書き出しに入っていない時は、最初の絵のままの間だけ、スロットの alts を使う。
+   */
+  _owned(slotId) {
+    const id = this._look[slotId];
+    if (id === null || id === undefined) return undefined;
+    for (const s of this.asset.skins) {
+      const alts = s.alts && s.alts[slotId];
+      if (alts && alts.length && s.pick[slotId] === id) return alts;
+    }
+    const sd = this.asset._slot.get(slotId);
+    return sd && sd.alts && sd.use === id ? sd.alts : undefined;
+  }
   /** スロットに今出す絵。want（姿勢の tag・shape・level・pick）があれば、それに合う絵を選ぶ（pickImage）。 */
   _imageOf(slot, want) {
     const id = this._look[slot.id];
     if (id === null || id === undefined) return null;
     if (!want || (!want.tag && !want.shape && want.pick === undefined)) return this.asset.image(id);
-    // 色違いのスキンを着ている時は、その写しを先に選ぶ（family.ts の wornAlts）
-    let owned;
-    if (want.tag || want.shape || want.pick) for (const s of this.asset.skins) {
-      const alts = s.alts && s.alts[slot.id];
-      if (alts && alts.length && s.pick[slot.id] === id) { owned = alts; break; }
-    }
+    const owned = want.tag || want.shape || want.pick ? this._owned(slot.id) : undefined;
     return pickImage(slot.id, slot.images.map((k) => this.asset.image(k)), this.asset.image(id), want, owned);
   }
   _items(pose, mats) {

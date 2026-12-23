@@ -87,20 +87,20 @@ export function addCast(p: SceneProject, m: { name?: string; character: RigChara
 }
 /** 出演者の中身を入れ替える（カットの置き場所・動きはそのまま。無くなった動きは待機に・無いスキンは今の見た目に）。 */
 export const replaceCast = (p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): SceneProject => replaceCastReport(p, id, m).p;
-/** 入れ替えて、使っていたのに無くなった（待機に替えた）動きの名前も返す（使っている順・同じ名前は 1 回）。 */
+/** 入れ替えて、使っていたのに無くなった（待機に替えた）動きの名前も返す（使っている順・同じ名前は 1 回）。向きの違うキャラの「待機」になっただけの待機は入れない。 */
 export function replaceCastReport(p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): { p: SceneProject; lost: string[] } {
   const old = p.cast.find((c) => c.id === id);
   if (!old) return { p, lost: [] };
   const next: CastMember = { ...old, character: m.character, template: m.template, motions: m.motions ?? [] };
   const have = new Set(castMotions(next).map((a) => a.id)); const had = castMotions(old); const lost = new Set<string>();
-  const idle = idleOf(next);
+  const idle = idleOf(next); const wasIdle = idleOf(old);
   const gone = (c: MotionClip): boolean => !!c.motionId && !have.has(c.motionId);
   const worn = (s: string | null): string | null => (s && next.character.skins.some((k) => k.id === s) ? s : null);
   const fix = (it: SceneItem): SceneItem => {
     if (it.kind !== 'actor' || it.castId !== id) return it;
     const skinId = worn(it.skinId);
     const motions = it.motions.some(gone) ? it.motions.map((c) => (gone(c) ? { ...c, motionId: idle } : c)) : it.motions;
-    for (const c of it.motions) { const a = gone(c) && had.find((x) => x.id === c.motionId); if (a) lost.add(a.name); }
+    for (const c of it.motions) { const a = gone(c) && c.motionId !== wasIdle && had.find((x) => x.id === c.motionId); if (a) lost.add(a.name); }
     const skinKeys = it.skinKeys?.some((k) => worn(k.skinId) !== k.skinId) ? it.skinKeys.map((k) => ({ ...k, skinId: worn(k.skinId) })) : it.skinKeys;
     return skinId === it.skinId && motions === it.motions && skinKeys === it.skinKeys ? it : { ...it, skinId, motions, ...(skinKeys ? { skinKeys } : {}) };
   };
@@ -684,5 +684,6 @@ export function moveLineToCut(p: SceneProject, from: string, id: string, to: str
   const who = a.items.find((i) => i.id === l.actorId);
   const same = who?.kind === 'actor' ? b.items.find((i) => i.kind === 'actor' && i.castId === who.castId) : undefined;
   const q = editCut(removeLine(p, from, id), to, (c) => ({ ...c, lines: [...c.lines, { ...l, actorId: same?.id ?? null }] }));
-  return setLine(q, to, id, { start });
+  // カットの中の時刻が前と同じだと、setLine は何もしないので、時刻の順はここでそろえる（収録の声は、並びの順に割り当てる）
+  return editCut(setLine(q, to, id, { start }), to, (c) => ({ ...c, lines: [...c.lines].sort((m, n) => m.start - n.start) }));
 }

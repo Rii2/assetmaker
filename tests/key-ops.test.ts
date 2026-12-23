@@ -144,7 +144,7 @@ const keysOf = (...l: [number, number][]): Key[] => l.map(([t, v]) => ({ t, v })
   check('setAlpha: 長さに打っても両端がそろう', text(setAlpha(al, 'mouth', 1, 0.5).slotTracks![0].alpha) === '0:0.5,0.5:0.25,1:0.5');
   check('setAlpha: 同じ値なら同じ動きのまま', setAlpha(al, 'mouth', 0.5, 0.25) === al);
   const z = setZ(setZ(one(false), 'handR', 0.5, 999), 'handR', 0, -999);
-  check(`setZ: -${Z_LIMIT}〜${Z_LIMIT} に収める・同じ値なら同じ動きのまま`, z.slotTracks![0].z!.map((x) => `${x.t}:${x.z}`).join() === '0:-200,0.5:200' && setZ(z, 'handR', 0, -200) === z);
+  check(`setZ: -${Z_LIMIT}〜${Z_LIMIT} に収める・同じ値なら同じ動きのまま`, z.slotTracks![0].z!.map((x) => `${x.t}:${x.z}`).join() === `0:${-Z_LIMIT},0.5:${Z_LIMIT}` && setZ(z, 'handR', 0, -Z_LIMIT) === z && Z_LIMIT >= 400 /* 組み込みの動きが 400 まで使う */);
 
   const s = setSwap(setSwap(one(true), 'mouth', 0.25, { shape: 'a' }), 'mouth', 0.75, { shape: 'n' });
   check('swapAt: 効いているキー（まだ無ければ null・繰り返す動きは輪の中の時刻）', swapAt(s, 'mouth', 0.1) === null && swapAt(s, 'mouth', 0.25)?.shape === 'a' && swapAt(s, 'mouth', 0.7)?.shape === 'a' && swapAt(s, 'mouth', 0.99)?.shape === 'n' && swapAt(s, 'mouth', 1.3)?.shape === 'a' && swapAt(s, 'mouth', 1) === null && swapAt(s, 'eyeL', 0.5) === null);

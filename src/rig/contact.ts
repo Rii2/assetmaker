@@ -105,8 +105,10 @@ const soleOf = (c: RigCharacter, t: RigTemplate, pose: FramePose | null, leg: Le
 /** 使える間だけを、始まりの順に（重なりは後の方を縮める・使えない数は落とす）。 */
 function cleanRanges(a: RigAnimation, foot: Foot, ranges: readonly ContactRange[]): { from: number; to: number }[] {
   const d = a.duration, out: { from: number; to: number }[] = [];
+  // もう 0〜長さの中にある時刻は、計算を通さない（端数が付くと、隣り合う間の境目の時刻がずれる）
+  const turned = (x: number): number => (x >= 0 && x < d ? x : ((x % d) + d) % d);
   const list = ranges.filter((r) => r.foot === foot && Number.isFinite(r.from) && Number.isFinite(r.to)).map((r) => {
-    const from = a.loop ? ((r.from % d) + d) % d : Math.max(0, r.from);
+    const from = a.loop ? turned(r.from) : Math.max(0, r.from);
     return { from, to: a.loop ? from + Math.min(d, r.to - r.from) : Math.min(d, r.to) };
   }).sort((x, y) => x.from - y.from);
   for (const r of list) {
@@ -168,8 +170,9 @@ export function pinContacts(c: RigCharacter, t: RigTemplate, a: RigAnimation, ra
 function pinOf({ c, t, a, seen, ground }: Ctx, leg: Leg, r: { from: number; to: number }): Pin {
   const times = evenly(r.from, r.to).flatMap((x, i, l) => (i ? [(l[i - 1] + x) / 2, x] : [x])), [first, ...rest] = times.map((x) => placeOf(c, t, seen(x), leg[2]));
   const sway = Math.max(...rest.map((q) => Math.abs(normDeg(q.turn - first.turn)))), slip = Math.max(...rest.map((q) => dist(q.p, first.p)));
-  // 地面に付く足か（間のどこかで、足の裏が地面の高さにある）。奥の足のように、いつも地面より上にある足は、足の関節を止める
-  const low = ground === null ? null : Math.max(...times.map((x) => soleOf(c, t, seen(x), leg) ?? -Infinity)), sole = low !== null && low >= ground! - 0.1 ? low : null;
+  // 地面に付く足か（間のどこかで足の裏が地面の高さにあり、始めにもその近くにある）。奥の足のようにいつも地面より上にある足と、宙から始まる間（手で選んだ時）は、足の関節を止める
+  const low = ground === null ? null : Math.max(...times.map((x) => soleOf(c, t, seen(x), leg) ?? -Infinity)), start = soleOf(c, t, seen(r.from), leg) ?? -Infinity;
+  const sole = low !== null && low >= ground! - 0.1 && start >= ground! - STILL * unitOf(c.joints) ? low : null;
   // 接地をそろえる動きで足の向きが変わると、足の裏の高さが変わって体ごと上下する。だから、止める間は向きもいつも止める
   return { ...r, p: first.p, sole, turn: a.ground === 'lock' || sway <= FLAT ? first.turn : null, side: bendSide(limitsFor(t), leg, bendOf(c, t, seen(r.from), leg)), still: slip <= RESTING };
 }

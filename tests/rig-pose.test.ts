@@ -490,6 +490,14 @@ function allFinitePose(p: FramePose): boolean {
     }
   }
   check('NaN・Infinity が出ない（長さ 0 の骨）', zero.length === 0, zero.join(','));
+  // 直前の結果（prev）の rot が壊れていても、引きは止まらない（可動域が無い時は、直前の rot に近い表し方へ直すので、NaN が移ると全部の解が使えなくなる）
+  const stuck: string[] = [];
+  for (const tip of TIPS) for (const v of [NaN, Infinity]) for (const limits of [null, limitsFor(t)]) {
+    const [up, lo] = CHAIN[tip]; const w = jointWorld(m, t, null, 0); const g = { x: w[up].x + (w[tip].x - w[up].x) * 0.8, y: w[up].y + (w[tip].y - w[up].y) * 0.8 };
+    const out = dragJoint({ ...m, poseMatch: 0 }, t, { bones: {}, slots: {} }, tip, g, { limits, pins: [], match: 0, prev: { bones: { [up]: { ...REST_BONE, rot: v }, [lo]: { ...REST_BONE, rot: v } }, slots: {} } });
+    if (!allFinitePose(out) || dist(jointWorld({ ...m, poseMatch: 0 }, t, out, 0)[tip], g) > 0.5) stuck.push(`${tip} ${v} ${limits ? '可動域あり' : '可動域なし'}`);
+  }
+  check('直前の結果の rot が NaN・Infinity でも、手足は目標へ届く（可動域あり・なし）', stuck.length === 0, stuck.join(' | '));
 }
 
 // ---- rotateBone・clampPose・mirrorPose・changedBones ----
@@ -874,10 +882,59 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
     if (Math.abs(b) > 0.5 && Math.sign(b) === wideSide(t, f)) hop.push(`${t.id} ${f} ${b.toFixed(1)}`);
   }
   check('曲がり始め: 胸を引いただけでは、ピンの足のひざは反対側へ跳ばない（全部の素体）', hop.length === 0, hop.slice(0, 4).join(' | '));
+  // 胸・首を引いていって、ピンの手足が引き始めより深く曲がる時は、自然な側へ移る。前は、狭い側へわずかに曲がった手足がそのまま逆へ反っていき（斜めの SD のひざ 16 度・ひじ 94 度、斜めのひじ 63 度）、
+  // 可動域の端でいっぺんに跳んだ（37 度・190 度）。足のピンは初めから付いているので、斜めの SD は胸を引くだけで起きていた
+  const arch: string[] = [];
+  for (const t of BUILTIN_TEMPLATES) for (const [grab, axis] of [['chest', 'hip'], ['neck', 'chest']] as const) for (const dir of [1, -1]) {
+    const c = still(t); const J = c.joints; const pins = TIPS.filter((f) => grab === 'chest' || f.startsWith('hand')); const r = dist(J[axis], J[grab]);
+    const last = Object.fromEntries(pins.map((f) => [f, bendOf(J, f)])); const turns = Object.fromEntries(pins.map((f) => [f, 0])); let prev: FramePose | undefined;
+    for (let d = 2; d <= 30; d += 2) {
+      const a = ((angleOf(J[axis], J[grab]) + dir * d) * Math.PI) / 180;
+      prev = dragJoint(c, t, rest, grab, { x: J[axis].x + Math.cos(a) * r, y: J[axis].y + Math.sin(a) * r }, optOf(t, { pins, match: 0, ...(prev ? { prev } : {}) }));
+      const w = jointWorld(c, t, prev, 0);
+      for (const f of pins) {
+        const b = bendOf(w, f); const b0 = bendOf(J, f); const where = `${t.id} ${grab} ${dir * d}度 ${f} ${last[f].toFixed(1)} → ${b.toFixed(1)}`;
+        if (Math.sign(b) !== wideSide(t, f) && Math.abs(b) > (Math.sign(b0) === wideSide(t, f) ? 1 : Math.abs(b0) + 5)) arch.push(`${where} 逆へ反る`);
+        if (Math.abs(b) >= 1 && Math.sign(b) !== Math.sign(last[f]) && ++turns[f] > 1) arch.push(`${where} 行き来する`);
+        last[f] = b;
+      }
+    }
+  }
+  check('曲がり始め: 胸・首を引いていくと、ピンの手足は自然な側へ曲がる（逆へ反っていかない・側が替わるのは 1 回まで。全部の素体・両向き）', arch.length === 0, arch.slice(0, 4).join(' | '));
   // 上の骨が可動域の端で、広い側の解だけが少し外れて深く曲がる姿勢（パンチの奥の脚）。外れが 0.5px までなら広い側のまま
   const punch = sampleAnimation(anim('punch'), anim('punch').duration * 0.4); const hipAt = jointWorld(still(sd), sd, punch, 0).hip;
   const low = jointWorld(still(sd), sd, dragJoint(still(sd), sd, punch, 'hip', { x: hipAt.x, y: hipAt.y + 1.2 }, { limits: widenLimits(limitsFor(sd), punch), pins: ['footL', 'footR'], match: 0 }), 0);
   check('曲がり始め: 広い側の解が少し外れる姿勢でも、広い側を先に選ぶ（斜めの SD・パンチの奥の脚）', bendOf(low, 'footR') > 10, bendOf(low, 'footR').toFixed(1));
+
+  // 1 回の動きが大きい引き（速いドラッグ）。曲がりの残った直前（prev）から、向きも遠さも変わる所へ 1 回で引いても、今の側で届く間は、その側のまま。
+  // 前は rot の近さだけで選んでいたので、浅い曲がりから引くと反対側の解の方が近くなって入れ替わった（この引き方で、可動域ありが 1,312 回中 140 回・可動域なしが 880 回中 378 回）。
+  // 巻いた後 = 可動域なしで、上の骨を 1 周・下の骨を逆へ 2 周回した続き。形も、rot の表し方も、直前の続きになる
+  const FAST = { あり: { limits: true, wound: 0, turns: [-75, -45, -15, 15, 45, 75], fars: [0.6, 0.85] }, なし: { limits: false, wound: 0, turns: [-60, -20, 20, 60], fars: [0.7] }, 'なし・巻いた後': { limits: false, wound: 360, turns: [-60, -20, 20, 60], fars: [0.7] } };
+  for (const [tag, o] of Object.entries(FAST)) {
+    const flip: string[] = []; let pulls = 0;
+    for (const t of BUILTIN_TEMPLATES) for (const tip of TIPS) for (const held of [-20, -6, -2, 2, 6, 20]) {
+      const c = still(t); const J = c.joints; const [up, lo] = CHAIN[tip]; const L = dist(J[up], J[lo]) + dist(J[lo], J[tip]); const [low, high] = limitsFor(t)[lo];
+      const bent = held - bendOf(J, tip); if (bent < low || bent > high) continue;
+      const prev: FramePose = { bones: { [up]: { ...REST_BONE, rot: o.wound }, [lo]: { ...REST_BONE, rot: bent - 2 * o.wound } }, slots: {} };
+      const a0 = angleOf(J[up], jointWorld(c, t, prev, 0)[tip]);
+      for (const turn of o.turns) for (const far of o.fars) {
+        const a = ((a0 + turn) * Math.PI) / 180; const g = { x: J[up].x + Math.cos(a) * far * L, y: J[up].y + Math.sin(a) * far * L };
+        if (o.limits && !canReach(c, t, tip, g, Math.sign(held))) continue;
+        const out = dragJoint(c, t, rest, tip, g, { ...(o.limits ? optOf(t) : noLimit()), match: 0, prev }); const w = jointWorld(c, t, out, 0); pulls++;
+        const jump = Math.max(Math.abs(bp(out, up).rot - o.wound), Math.abs(bp(out, lo).rot - bent + 2 * o.wound));
+        if (dist(w[tip], g) > 0.5 || Math.sign(bendOf(w, tip)) !== Math.sign(held) || jump > 180) flip.push(`${t.id} ${tip} ${held}度から${turn}度回す → ${bendOf(w, tip).toFixed(1)}（rot の動き ${jump.toFixed(0)}）`);
+      }
+    }
+    check(`速く引く（可動域${tag}）: 曲がりの残った所から 1 回で大きく引いても、今の側で届く間は入れ替わらない（手足 4 本・${pulls} 回・入れ替わり ${flip.length} 回）`, pulls > 800 && flip.length === 0, flip.slice(0, 4).join(' | '));
+  }
+  // 可動域が無ければ、深く曲げた手を肩の向こうへ引くと、折りたたんだ所（180 度）を越えて続く。これは入れ替わりではない（曲がりの符号だけを見て今の側に留めると、上の骨が大きく回って跳ぶ）
+  const through: string[] = [];
+  for (const t of BUILTIN_TEMPLATES) for (const tip of TIPS) for (const s of [1, -1]) {
+    const c = still(t); const [up, lo] = CHAIN[tip]; const at = (bend: number): FramePose => ({ bones: { [lo]: { ...REST_BONE, rot: s * bend - bendOf(c.joints, tip) } }, slots: {} });
+    const out = dragJoint(c, t, rest, tip, jointWorld(c, t, at(200), 0)[tip], noLimit({ match: 0, prev: at(160) }));
+    if (Math.abs(bp(out, up).rot) > 0.1 || Math.abs(bp(out, lo).rot - bp(at(200), lo).rot) > 0.1) through.push(`${t.id} ${tip} 上 ${bp(out, up).rot.toFixed(1)} 下 ${bp(out, lo).rot.toFixed(1)}`);
+  }
+  check('速く引く（可動域なし）: 深く曲げた手足を付け根の向こうへ引くと、折りたたんだ所を越えて続き、上の骨は跳ばない（全部の素体・手足 4 本・両側）', through.length === 0, through.slice(0, 4).join(' | '));
 
   // 決まりが効かない時: 可動域が無い・左右がほぼ同じ広さ・曲がった prev がある → 今（prev）の曲がりの側のまま
   const J = still(sd).joints; const pull = { x: J.handL.x + 4, y: J.handL.y - 12 };
