@@ -113,6 +113,8 @@ const natural = (t: number): LiveParams => P({
   const rows = dolls.flatMap((d) => [0.05, 0.3, 2].flatMap((size) => [false, true].map((mouth) => { const a = record(act(d, 20, shake(size, mouth), 7)).finish(to(d)); return { id: d.t.id, size, mouth, keys: a ? keysOf(a) : 0, bones: new Set(a?.tracks.map((x) => x.bone)).size, ok: !!a && validateAnimation(a).length === 0 }; })));
   check('録り: 20 秒ずっと震えていても、録れて、キーは 600 個以下（11 の素体 × 3 つの大きさ × 口を閉じたまま・動かす）', rows.length === 66 && rows.every((x) => x.keys <= 600 && x.bones >= 3 && x.ok), JSON.stringify(rows.filter((x) => x.keys > 600 || x.bones < 3 || !x.ok)));
   console.log(`      20 秒の震えのキー: 最大 ${Math.max(...rows.map((x) => x.keys))}・骨は少なくて ${Math.min(...rows.map((x) => x.bones))} 本`);
+  const fine = ['front-standard', 'beast-front'].flatMap((id) => [12, 60].map((fps) => { const d = doll(id); const a = record(act(d, 20, shake(1, true), 7), 1, fps).finish(to(d)); return a ? keysOf(a) : Infinity; }));
+  check('録り: 細かさ（fps）が 12・60 でも、20 秒の震えは 600 個以下', fine.every((n) => n <= 600), fine.join(' '));
   const real = record(act(HUMAN, 20, natural)).finish(to(HUMAN))!; let miss = 0; const shots = act(HUMAN, 20, natural);
   for (let k = 0; k <= 480; k++) miss = Math.max(miss, Math.abs(at(sampleAnimation(real, k / 24), 'faceTurn', 'tx') - truth(shots, k / 24, 'faceTurn', 'tx')));
   check('録り: 20 秒の自然な演技も 600 個以下で、顔の向きのずれは 0.06 以内', keysOf(real) <= 600 && miss < 0.06, `${keysOf(real)} 個・ずれ ${miss.toFixed(3)}`);
@@ -127,6 +129,8 @@ const natural = (t: number): LiveParams => P({
     return { id, lost: names(short).filter((n) => !names(a).includes(n)), worst, which, keys: keysOf(a), ok: validateAnimation(a).length === 0 };
   });
   check('録り: 20 秒の元気な演技でも、短く録った時に動く骨は 1 つも消えず、ずれは許す差の 6 倍まで（かしげなら 2 度）', brisk.every((x) => !x.lost.length && x.worst <= 6 + 1e-9 && x.ok), JSON.stringify(brisk));
+  const rough = record(act(HUMAN, 20, (t) => { const p = lively(t); return { ...p, gazeX: p.gazeX + jitter(0.3), gazeY: p.gazeY + jitter(0.3) }; })).finish(to(HUMAN))!; const eye = rough.tracks.filter((x) => x.bone === 'gaze').map((x) => x.keys.length);
+  check('録り: 元気な演技に、読みの荒い（毎コマ震える）視線が混ざっても、視線を平らにはしない', eye.length === 2 && eye.every((n) => n >= 10), eye.join(' '));
   console.log(`      元気な演技 20 秒のキー: ${brisk.map((x) => `${x.id} ${x.keys}（ずれ ${x.worst.toFixed(1)} 倍）`).join('・')}`);
 
   const crowd = dolls.map((d) => { const a = record(act(d, 6, shake(0.1, true), 3)).finish(to(d))!; const m = marks(a); return { id: d.t.id, most: Math.max(...m.map((k) => m.filter((x) => x.t >= k.t && x.t < k.t + 1 - 1e-6).length)), ok: validateAnimation(a).length === 0, end: m[m.length - 1].tag }; });
