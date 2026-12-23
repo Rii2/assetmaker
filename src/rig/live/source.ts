@@ -22,7 +22,7 @@ export type MouthFrom = 'mic' | 'manual' | 'camera';
 export interface LiveRig extends RigLiveSource {
   /** 1 コマ進めて、今の姿勢を返す（null は返さない）。録りも、この時に 1 コマ入る。 */
   pose(dt: number): FramePose;
-  /** カメラの顔。null = 顔が写っていない。at = 撮った時刻（秒）。 */
+  /** カメラの顔。null = 顔が写っていない。at = 撮った時刻（秒）。見失いは、届いた時刻から数える（読むのが遅い PC で、顔が在るのに「見えない」とちらつかないように）。 */
   setFace(p: LiveParams | null, at: number): void;
   /** マイクの口。null = マイクを使っていない。声が無い間は { shape: 'n', level: 0 } を渡し続ける。 */
   setMouth(m: LiveMouth | null): void;
@@ -61,7 +61,7 @@ export function createLiveSource(d: { character(): RigCharacter; template(): Rig
   }
 
   return {
-    setFace(p, at) { tracker.push(p, Math.min(at, now())); }, // 先の時刻は今とみなす
+    setFace(p) { tracker.push(p, now()); },
     setMouth(m) { mic = m ? { shape: m.shape, level: m.level } : null; micAt = now(); },
     setManual(p) { hand = p; },
     pose(dt): FramePose {

@@ -17,7 +17,14 @@ import type { RecordOptions } from './types.ts';
 /** 間引きの許す差（thin 1 の時）: 角度（度）・顔のつまみ・位置（体の大きさの比）・倍率。 */
 const TOL_ROT = 0.35; const TOL_KNOB = 0.02; const TOL_MOVE = 0.0015; const TOL_SCALE = 0.02;
 /** 1 本の動きのキーの数の上限（thin 1 以上。口も込み）。超える時は、収まるまで許す差を 1.25 倍ずつ広げる。口のキーが多くても、骨の分は KEYS_BONES 残す。 */
-const KEYS = 600; const KEYS_BONES = 400;
+const KEYS = 600; const KEYS_BONES = 100;
+/**
+ * 広げるのは LOOSE 倍まで（もっと広げると、うなずきや首振りが丸ごと消える。上限を超えても、演技の方を残す）。
+ * 震えている列（もとの許す差で 1 秒に SHAKE 個を超えるキーが要る = およそ 4 Hz より速い）だけは、上限に収まるまで広げる。
+ */
+const LOOSE = 6; const SHAKE = 12;
+/** コマがこれより長く来なければ、穴とみなす（秒。タブを隠した間など）。 */
+const HOLE = 0.25;
 /** 口の印の上限（どの 1 秒にも）と、口を保つコマ数の上限（cleanMouthOptions の範囲）。 */
 const MOUTH_PER_SECOND = 10; const HOLD_MAX = 6;
 
@@ -55,18 +62,21 @@ export function createRecorder(o: RecordOptions): Recorder {
 
   /** 列を、格子の時刻の値へ（間は直線）。角度は、近い回り方で続けてから結ぶ（-180〜180 をまたいでも回り込まない）。 */
   function onGrid(line: Line, grid: readonly number[]): number[] {
-    const v = [...line.v]; const q = gridOf(line);
+    const v = [...line.v]; const q = gridOf(line); const lid = line.bone === 'lidL' || line.bone === 'lidR';
     if (line.prop === 'rot') { v[0] = normDeg(v[0]); for (let i = 1; i < v.length; i++) v[i] = v[i - 1] + normDeg(v[i] - v[i - 1]); }
     let i = 0;
     const out = grid.map((t) => {
       while (i < times.length - 2 && times[i + 1] <= t) i++;
       const u = clamp((t - times[i]) / (times[i + 1] - times[i]), 0, 1);
+      if (lid && u > 0 && u < 1 && times[i + 1] - times[i] > HOLE) return Math.min(v[i], v[i + 1]); // まばたきの途中の穴で、半目のまま止まらない
       return v[i] + (v[i + 1] - v[i]) * u;
     });
     // 1 コマより短いまばたきも、いちばん近い格子に残す
-    if (line.bone === 'lidL' || line.bone === 'lidR') v.forEach((x, k) => { if (x >= LID_SHUT) { const at = Math.min(grid.length - 1, Math.round(times[k] * fps)); if (x > out[at]) out[at] = x; } });
+    if (lid) v.forEach((x, k) => { if (x >= LID_SHUT) { const at = Math.min(grid.length - 1, Math.round(times[k] * fps)); if (x > out[at]) out[at] = x; } });
     return out.map((x) => Math.round(x * q) / q);
   }
+
+  const say = (t: number, shape: MouthPiece['shape'], level: number): void => { const b = mouth[mouth.length - 1]; if (!b || b.shape !== shape || b.level !== level) mouth.push({ t, shape, level }); };
 
   return {
     push(t, pose) {
@@ -84,10 +94,10 @@ export function createRecorder(o: RecordOptions): Recorder {
           line.v[n] = !Number.isFinite(x) ? line.v[n - 1] ?? REST_BONE[prop] : prop === 'sx' || prop === 'sy' ? Math.max(0.01, x) : x;
         }
       }
+      if (n && at - last() > HOLE) say(last() + KEY_SNAP, 'n', 0); // 穴の間は、口を開けたままにしない
       times.push(at);
       for (const line of lines.values()) if (line.v.length <= n) line.v[n] = REST_BONE[line.prop]; // 姿勢に入っていない骨は基準のまま
-      const m = pose.slots[MOUTH_SLOT]; const shape = m?.shape ?? 'n'; const level = shape === 'n' ? 0 : m?.level ?? 1; const before = mouth[mouth.length - 1];
-      if (!before || before.shape !== shape || before.level !== level) mouth.push({ t: at, shape, level });
+      const m = pose.slots[MOUTH_SLOT]; const shape = m?.shape ?? 'n'; say(at, shape, shape === 'n' ? 0 : m?.level ?? 1);
     },
     get seconds() { return last(); },
     finish(to) {
@@ -97,26 +107,28 @@ export function createRecorder(o: RecordOptions): Recorder {
       for (let k = 0; k / fps < duration - 1e-6; k++) grid.push(k / fps);
       grid.push(duration);
 
-      const moving = [...lines.values()].map((line) => ({ line, v: onGrid(line, grid), rest: REST_BONE[line.prop], tol: tolOf(line) * thin - 0.5 / gridOf(line) }));
-      let slotTracks: SlotTrack[] = []; let talk: BoneTrack[] = [];
-      if (mouth.some((m) => m.shape !== 'n')) {
-        const said = lipSyncMotion(to.view, { name, duration, mouth: mouthKeys(mouth, duration, to.mouth), family: to.family, character: to.character });
+      let slotTracks: SlotTrack[] = []; let talk: BoneTrack[] = []; let byMouth = new Set<string>();
+      const marks = mouth.some((m) => m.shape !== 'n') ? mouthKeys(mouth, duration, to.mouth) : [];
+      if (marks.some((m) => m.tag === 'open')) {
+        const said = lipSyncMotion(to.view, { name, duration, mouth: marks, family: to.family, character: to.character });
         slotTracks = said.slotTracks ?? []; talk = said.tracks.filter((x) => lines.has(`${x.bone}.${x.prop}`)); // 下あごの無いキャラクターには、下あごのキーを入れない
-      }
-      const byMouth = new Set(talk.map((x) => x.bone));
+        byMouth = new Set(talk.map((x) => x.bone));
+      } else if (marks.length) byMouth = new Set(['jaw', MOUTH_SLOT]); // 一瞬だけ開いて、間引きで消えた口。下あごと口の骨にも残さない
       const fixed = slotTracks.reduce((s, x) => s + (x.tags?.length ?? 0), 0) + talk.reduce((s, x) => s + x.keys.length, 0);
 
-      const reduce = (loose: number): BoneTrack[] => moving.flatMap(({ line, v, rest, tol }): BoneTrack[] => {
-        const give = Math.max(0, tol * loose);
-        if (byMouth.has(line.bone) || v.every((x) => Math.abs(x - rest) <= give)) return []; // 動かなかった骨は入れない
-        const still = v.every((x) => x === v[0]);
-        const keys: Key[] = thin === 0 && !still ? grid.map((t, i) => ({ t, v: v[i], ease: 'linear' })) : reduceKeys(grid.map((t, i) => ({ t, v: v[i] })), give, { curve: true });
-        return [{ bone: line.bone, prop: line.prop, keys }];
-      });
+      const moving = [...lines.values()].map((line) => ({ line, v: onGrid(line, grid), tol: tolOf(line) * thin - 0.5 / gridOf(line) }))
+        .filter(({ line, v, tol }) => !byMouth.has(line.bone) && v.some((x) => Math.abs(x - REST_BONE[line.prop]) > Math.max(0, tol))); // 動かなかった骨は入れない
+      const reduce = ({ v, tol }: (typeof moving)[number], loose: number): Key[] => (thin === 0 && v.some((x) => x !== v[0])
+        ? grid.map((t, i) => ({ t, v: v[i], ease: 'linear' })) : reduceKeys(grid.map((t, i) => ({ t, v: v[i] })), Math.max(0, tol * loose), { curve: true }));
+      let keys = moving.map((m) => reduce(m, 1));
       const most = thin > 0 ? Math.max(KEYS_BONES, KEYS / Math.min(1, thin) - fixed) : Infinity;
-      let tracks = reduce(1);
-      for (let loose = 1.25; loose < 1e3 && tracks.reduce((s, x) => s + x.keys.length, 0) > most; loose *= 1.25) tracks = reduce(loose);
-      tracks.push(...talk);
+      const shaky = keys.map((k) => k.length > Math.min(SHAKE, fps / 2) * duration);
+      for (let loose = 1.25; loose < 1e3 && keys.reduce((s, k) => s + k.length, 0) > most; loose *= 1.25) {
+        const wide = keys.map((k, i) => loose <= LOOSE || (shaky[i] && k.length > most / keys.length)); // 震えの列も、1 本の分け前まで減れば、そこで止める
+        if (!wide.includes(true)) break;
+        keys = keys.map((k, i) => (wide[i] ? reduce(moving[i], loose) : k));
+      }
+      const tracks: BoneTrack[] = [...moving.map(({ line }, i) => ({ bone: line.bone, prop: line.prop, keys: keys[i] })), ...talk];
       if (!tracks.length && !slotTracks.length) return null;
       return { ...newMotion(to.view, { name, duration, loop: false, family: to.family }), tracks, ...(slotTracks.length ? { slotTracks } : {}) };
     },
