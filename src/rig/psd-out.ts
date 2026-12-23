@@ -1,9 +1,11 @@
 // キャラクターを、スロットごとのグループ付き PSD にする（契約 §3）。DOM なし・Node と worker で動く。
 // 上 = 手前。グループ名 = slotLabel、中 = バリエーション（active 以外は非表示。variants[0] が一番上）。
 import { initializeCanvas, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
+import { resize } from '../core/resample.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { drawSlots, slotLabel, slotsBackToFront } from './family.ts';
-import type { RigCharacter, RigTemplate } from './types.ts';
+import { guideImage } from './mannequin.ts';
+import type { Attachment, RigCharacter, RigTemplate } from './types.ts';
 
 // ag-psd は canvas を使う。Node・worker には無いので imageData だけで足りるようにする（src/parts/export.ts と同じ）。
 initializeCanvas(
@@ -21,11 +23,15 @@ function layerOf(name: string, img: RGBAImage, x: number, y: number, hidden: boo
 /** 出している絵を奥 → 手前に重ねる（PSD のサムネイル用）。 */
 function composite(c: RigCharacter, t: RigTemplate): Uint8ClampedArray {
   const W = c.width, H = c.height;
-  const acc = new Float32Array(W * H * 4);
-  for (const def of slotsBackToFront(c, t)) {
+  const px = new Uint8ClampedArray(W * H * 4);
+  const shown = slotsBackToFront(c, t).flatMap((def): Attachment[] => {
     const content = c.slots[def.id];
     const a = content && content.active >= 0 ? content.variants[content.active] : undefined;
-    if (!a) continue;
+    return a ? [a] : [];
+  });
+  if (shown.length === 0) return px; // 空の素体。下の控えは 1 画素に 16 バイト使うので、要らない時は作らない
+  const acc = new Float32Array(W * H * 4);
+  for (const a of shown) {
     const { width: w, height: h, data } = a.image;
     const x0 = Math.round(a.x), y0 = Math.round(a.y);
     for (let y = Math.max(0, -y0); y < h && y0 + y < H; y++) {
@@ -41,7 +47,6 @@ function composite(c: RigCharacter, t: RigTemplate): Uint8ClampedArray {
       }
     }
   }
-  const px = new Uint8ClampedArray(W * H * 4);
   for (let i = 0; i < px.length; i++) px[i] = i % 4 === 3 ? acc[i] * 255 : acc[i];
   return px;
 }
@@ -81,4 +86,16 @@ export function buildRigPsd(c: RigCharacter, t: RigTemplate, opt?: { guide?: RGB
     children,
   };
   return writePsdUint8Array(psd, { noBackground: true });
+}
+
+/**
+ * 空の素体の PSD（この上に描いてもらう下敷き）。side = キャンバスの長辺（省略 = c の大きさのまま）。
+ * ガイドの人形も同じ倍率にする。縦横の比は素体と同じなので、描いた PSD を取り込むと、関節は素体どおりの所に来る。
+ */
+export function buildTemplatePsd(c: RigCharacter, t: RigTemplate, side?: number): Uint8Array {
+  const guide = guideImage(t);
+  if (side === undefined) return buildRigPsd(c, t, { guide, empty: true });
+  const k = side / Math.max(t.width, t.height);
+  const width = Math.max(1, Math.round(t.width * k)), height = Math.max(1, Math.round(t.height * k));
+  return buildRigPsd({ ...c, width, height, slots: {}, loose: [] }, t, { guide: resize(guide, width, height), empty: true });
 }
