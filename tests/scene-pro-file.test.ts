@@ -13,6 +13,7 @@ import { CUT_MAX, SCENE_MAX_FACES, SCENE_MAX_MARKERS, SCENE_MAX_MOUTH, SCENE_MAX
 import type { ActorItem, Cut, MouthKey, SceneProject } from '../src/scene/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 import { zipStore } from '../src/util/zip.ts';
+import { oldMouths } from './scene-old-mouth.ts';
 
 let passes = 0;
 let failures = 0;
@@ -68,7 +69,7 @@ const idTrouble = (p: SceneProject): string => { const ids = idsOf(p); return ne
   check('往復: 値も同じ', canon(x) === canon(y));
   const twice = await packScene(back, png); const again = await packScene(await reopen(back), png);
   check('往復: 開いて保存し直しても、同じバイト', twice.length === again.length && twice.every((b, i) => b === again[i]), `${twice.length} バイト`);
-  const plain = await reopen(S); check('往復: 新しい項目の無い作品には、開いても項目が増えない', !/"(faces|skinKeys|markers|beat|lips|mouthByHand|shape|level)"/.test(JSON.stringify([plain.cuts, Object.keys(plain)])));
+  const plain = await reopen(oldMouths(S)); check('往復: 新しい項目の無い作品には、開いても項目が増えない', !/"(faces|skinKeys|markers|beat|lips|mouthByHand|shape|level)"/.test(JSON.stringify([plain.cuts, Object.keys(plain)])));
   // 書き出しの係（別の糸）へは構造化した写しで渡る
   check('別の糸へ渡す写しでも落ちない', lost(x, structuredClone(x)).length === 0 && JSON.stringify(structuredClone(x)) === JSON.stringify(x));
 }

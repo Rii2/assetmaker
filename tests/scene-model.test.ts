@@ -503,11 +503,14 @@ const TAIL_NG = new Set('「『（(【');
   for (const t of texts) for (const d of [0.2, 0.5, 1, 3.3, 20]) {
     const k = guessMouth(t, d);
     if (k[0]?.t !== 0 || k.some((x, i) => x.t < 0 || x.t >= d || (i > 0 && x.t <= k[i - 1].t))) ok = false;
-    if (k.some((x, i) => i > 0 && x.tag === k[i - 1].tag)) alt = false;
+    // 形が付いたので、あ → い のように開いたまま口が変わる。同じ口（印・形・開き具合）が 2 つ続く無駄が無い事を見る
+    if (k.some((x, i) => i > 0 && x.tag === k[i - 1].tag && x.shape === k[i - 1].shape && x.level === k[i - 1].level)) alt = false;
+    if (k.some((x) => (x.shape === 'n') !== (x.tag === 'closed'))) alt = false;
     if (d >= 0.5 && k.at(-1)!.tag !== 'closed') closed = false;
   }
   check('口の動き: 時刻は 0〜長さの中で増えていく', ok);
-  check('口の動き: 開く・閉じるが交互', alt);
+  check('口の動き: 同じ口が続かない・閉じた印だけが n', alt);
+  check('口の動き: かなは読めるとおりの母音・句読点で閉じる', guessMouth('あい、う。', 2).map((x) => x.shape).join('') === 'ainun', guessMouth('あい、う。', 2).map((x) => x.shape).join(''));
   check('口の動き: 最後は閉じる', closed);
   check('口の動き: 文字の無い文・記号だけの文では開かない', guessMouth('', 2).length === 1 && guessMouth('！？…', 2).length === 1);
   check('読む長さ: 1〜20 秒・長い文ほど長い', readSeconds('') === 1 && readSeconds('あ'.repeat(999)) === 20 && readSeconds('こんにちは') < readSeconds('こんにちは、今日はいい天気ですね。'));
