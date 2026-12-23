@@ -7,7 +7,8 @@ import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
 import { renameRefs } from '../src/rig/rename-refs.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import type { RigAnimation, RigCharacter, RigStoreEvent, SlotTrack, SwapKey } from '../src/rig/types.ts';
+import type { RigAnimation, RigCharacter, RigStoreEvent, RigView, SlotTrack, SwapKey } from '../src/rig/types.ts';
+import { ownMotionsFor } from '../src/rig/ui-motion-model.ts';
 
 let passes = 0;
 let failures = 0;
@@ -53,6 +54,15 @@ const two = add(emptyCharacter(T, 'b', 100, 100), 'eyeL', '基本', '笑', '笑'
 const one = motion('b', [{ slot: 'eyeL', tags: [key(0, '笑')] }]);
 check('同じ名前が 2 枚: 後の方の名前が変わっても直さない', renameRefs(two, renameVariant(two, 'eyeL', vid(two, 'eyeL', 2), '泣'), [one]).length === 0);
 check('同じ名前が 2 枚: 先に当たる方の名前が変われば直す', picks(renameRefs(two, renameVariant(two, 'eyeL', vid(two, 'eyeL', 1), '泣'), [one])[0]) === '["泣"]');
+// 新しい名前と同じ名前の絵が先に在ると、名前ではその絵を指せない（替えると先の絵に変わり、名前を戻しても戻らない）
+const wink = motion('w', [{ slot: 'eyeL', tags: [key(0, 'Wink')] }]);
+const clash = renameVariant(base, 'eyeL', vid(base, 'eyeL', 2), '笑い目');
+const w1 = renameRefs(base, clash, [wink]);
+check('新しい名前の絵が先に在る: 替えない（別の絵を指させない）', w1.length === 0, picks(w1[0]));
+const unclash = renameVariant(clash, 'eyeL', vid(base, 'eyeL', 2), 'Wink');
+const w2 = renameRefs(clash, unclash, [w1[0] ?? wink])[0] ?? w1[0] ?? wink;
+check('新しい名前の絵が先に在る: 名前を戻せば、また同じ絵に当たる', shown(unclash, 'eyeL', w2.slotTracks![0].tags![0]) === vid(base, 'eyeL', 2));
+check('新しい名前の絵が後に在る: 名前で指せるので直す', picks(renameRefs(base, renameVariant(base, 'eyeL', vid(base, 'eyeL', 1), 'Wink'), [motion('l', [{ slot: 'eyeL', tags: [key(0, '笑い目')] }])])[0]) === '["Wink"]');
 
 // ---- 合わない動き ----
 const others = [
@@ -63,6 +73,16 @@ const others = [
 ];
 check('向き・骨格の型が合わない動き・組み込みの動き・絵の行の無い動きは返さない', renameRefs(base, r1, others).length === 0);
 check('合う動きだけを返す', renameRefs(base, r1, [...others, walk]).map((m) => m.id).join() === walk.id);
+/** 素体 t のキャラクターで「笑い目」の名前を変えた時に、list の中で直る動きの id。 */
+const fixedOn = (t: typeof T, list: readonly RigAnimation[]): string => {
+  const c = add(emptyCharacter(t, 'v', 100, 100), 'eyeL', '基本', '笑い目');
+  return renameRefs(c, renameVariant(c, 'eyeL', vid(c, 'eyeL', 1), 'にっこり'), list).map((m) => m.id).join();
+};
+check('斜めのキャラクター: 正面で作った動きも使えるので直す（横向きの物は使えない）', fixedOn(BUILTIN_TEMPLATES.find((t) => t.view === 'quarter')!, [walk, others[0]]) === walk.id);
+const VIEWS: RigView[][] = [['front'], ['side'], ['quarter'], ['front', 'side'], ['front', 'quarter'], ['side', 'quarter'], ['front', 'side', 'quarter']];
+const made = (['humanoid', 'quadruped'] as const).flatMap((family) => VIEWS.map((views) => motion(`${family}-${views.join('-')}`, walk.slotTracks!, { family, views })));
+const apart = BUILTIN_TEMPLATES.filter((t) => fixedOn(t, made) !== ownMotionsFor(made, t.view, t.family).map((m) => m.id).join());
+check('どの素体でも、画面の「自分の動き」に出る物を全部直し、出ない物は直さない', BUILTIN_TEMPLATES.length >= 11 && apart.length === 0, apart.map((t) => t.id).join());
 
 // ---- 自分で足したパーツ ----
 const p1 = addCustomSlot(base, '羽', 'chest');
@@ -76,6 +96,8 @@ const only = renameVariant(pair, p1.slotId, vid(pair, p1.slotId, 1), '大きい�
 check('同じ名前のパーツが 2 つ: 片方だけ変えた時は、行を共用するので直さない', renameRefs(pair, only, [flap]).length === 0);
 const both = renameVariant(only, p2.slotId, vid(pair, p2.slotId, 0), '大きい羽');
 check('同じ名前のパーツが 2 つ: 両方を同じ名前にすれば直す', picks(renameRefs(pair, both, [flap])[0]) === '["大きい羽"]');
+const half = add(p2.character, p2.slotId, '閉じた羽');
+check('同じ名前のパーツが 2 つ: 指した絵が片方にだけ在る時も直す', picks(renameRefs(half, renameVariant(half, p1.slotId, vid(half, p1.slotId, 1), '大きい羽'), [flap])[0]) === '["大きい羽"]');
 
 // ---- 乱数 300 通り ----
 let seed = 12345;
@@ -107,11 +129,12 @@ for (let n = 0; n < 300; n++) {
     const fold = (s: string): string => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
     const held = typeof k.pick === 'string' && vs.some((v) => fold(v.name) === fold(k.pick as string));
     const hitTarget = held && was === target.id;
-    if (k2.pick !== (hitTarget && renamed !== target.name ? renamed : k.pick)) bad.push(`${n}.${i}: pick ${k.pick} → ${k2.pick}（${target.name} → ${renamed}）`);
+    const list = after.slots[slot].variants;
+    const taken = list.findIndex((v) => v.name === renamed) < list.findIndex((v) => v.id === target.id); // 新しい名前の絵が先に在る（名前では指せないので、替えない）
+    if (k2.pick !== (hitTarget && renamed !== target.name && !taken ? renamed : k.pick)) bad.push(`${n}.${i}: pick ${k.pick} → ${k2.pick}（${target.name} → ${renamed}）`);
     if (was === now) return;
     // 名前では指し切れない 2 通りだけは、絵が変わってよい（報告する限り）
-    const list = after.slots[slot].variants;
-    if (hitTarget && list.findIndex((v) => v.name === renamed) < list.findIndex((v) => v.id === target.id)) unreachable++;
+    if (hitTarget && taken) unreachable++;
     else if (held && !hitTarget && fold(renamed) === fold(k.pick as string)) stolen++;
     else if (!held && typeof k.pick === 'string' && fold(renamed) === fold(k.pick)) stolen++; // 無かった名前が、名前を変えた絵に当たり始めた
     else bad.push(`${n}.${i}: 絵が変わった ${k.pick} → ${k2.pick}（${target.name} → ${renamed}）`);
