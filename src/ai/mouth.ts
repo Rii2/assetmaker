@@ -118,6 +118,7 @@ async function make(v: MouthInput, o: MouthHow, work: MouthSession): Promise<Mou
  * 作り終えた所で手放して受け取る（中止した口を返さない）。
  */
 export async function mouthForVoice(v: MouthInput, o: MouthHow): Promise<MouthMade> {
+  await tick(); // 今の場所で作る声が続く時（まとめて付ける）も、1 本ごとに手放して、画面を止めたままにしない
   o.signal?.throwIfAborted();
   const work = runner.open(v.pcm, v.rate, o.signal);
   try {
