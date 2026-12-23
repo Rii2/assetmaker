@@ -1,5 +1,6 @@
 // Claude から使う口（tools/mcp）: 本物のサーバを別のプロセスで動かし、標準入出力で頼む。docs/assetmaker/mcp-contract.md。
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,7 +17,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter } from '../src/rig/package.ts';
 import { browserPng } from '../src/rig/png-browser.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { throughCanvas } from '../tools/mcp/codec.ts';
+import { canvasTone, throughCanvas } from '../tools/mcp/codec.ts';
 
 let failed = 0; let passed = 0;
 const ok = (name: string, cond: boolean, info: unknown = ''): void => { if (cond) passed++; else failed++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : `  — ${typeof info === 'string' ? info : JSON.stringify(info)}`}`); };
@@ -77,6 +78,10 @@ try {
   for (const p of ['..', '../そと', outside, join(root, '..', 'そと', '秘密.png'), join(outside, '秘密.png')]) { const r = await c.tool('look_folder', { folder: p }); ok(`外は見られない: ${p.replace(top, '')}`, r.bad && r.text.includes('フォルダの外'), r.text); }
   if (linked) { const r = await c.tool('view_image', { path: 'リンク/秘密.png' }); ok('リンクで外へ出る物も断る', r.bad && r.text.includes('フォルダの外'), r.text); ok('一覧はリンクの先を見ない', !(await c.tool('look_folder', {})).text.includes('秘密')); }
   const w0 = await c.tool('cut_out', { input: '絵', method: 'border', out: '../そと/x' }); ok('外へは書かない', w0.bad && w0.text.includes('フォルダの外') && !existsSync(join(outside, 'x')), w0.text);
+
+  // ---- 色の丸め（Edge で 65,536 通り全部を書き出した表の sha256） ----
+  const tones = new Uint8Array(65536); for (let a = 0; a < 256; a++) for (let v = 0; v < 256; v++) tones[a * 256 + v] = canvasTone(v, a);
+  ok('canvas の丸めが Edge と同じ', createHash('sha256').update(tones).digest('hex') === '5805d98ecffab5131be54d19085a2ac8d0010ac65c6b484729fe2763308b889e');
 
   // ---- 切り抜き ----
   const before = readFileSync(join(root, '絵', 'a_001.png')); const cut = await c.tool('cut_out', { input: '絵', method: 'border' }); const out = join(root, '絵', 'アセメ書き出し');
