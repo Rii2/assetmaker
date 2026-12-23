@@ -21,8 +21,8 @@ const TIE = 1e-9;
 /** 段 1 つの出方。rise 秒でいっぱいになり、end まで続く（fall 秒で消えていく）。 */
 interface Span { readonly c: FaceClip; readonly face: Readonly<FaceState>; readonly start: number; readonly rise: number; readonly end: number; readonly fall: number }
 const compiled = new WeakMap<readonly FaceClip[], readonly Span[]>();
-/** 出入りになじませる秒。短い段では、長さの半分まで。 */
-const fadeOf = (c: FaceClip): number => Math.max(0, c.duration === null ? c.fade : Math.min(c.fade, c.duration / 2));
+/** 出入りになじませる秒。短い段では、長さの半分まで。EPS より短い物は、なじませない（同じ時刻とみなす幅の中で終わるので、カットを分けた所で前の段が先に消える）。 */
+const fadeOf = (c: FaceClip): number => { const f = c.duration === null ? c.fade : Math.min(c.fade, c.duration / 2); return f < EPS ? 0 : f; };
 /**
  * 後ろの段が前の段の終わりに重なる・触れている時は、前の段は消えていかず、後ろの段がいっぱいになった所で終わる（間に素の顔が挟まらない）。
  * 後ろの段が前の段より先に終わる時は、前の段はそのまま（後ろの段が消えると、また見える）。
@@ -194,7 +194,7 @@ export const removeSkinKey = (p: SceneProject, cutId: string, itemId: string, t:
 // ---- カットを分ける ---------------------------------------------------------------------------
 
 /** 分けた所ちょうどで始まる段は、ごくわずかに前から続いている事にする（頭から始まる段は、なじませずに出すため）。 */
-const JOINT = 1e-6;
+const JOINT = 1e-8;
 /** at で分けた後ろの側の段。またがる段は負の時刻から続け、入りの途中・終わりの途中でも同じ顔から始まる。 */
 function carryFaces(faces: readonly FaceClip[], at: number): FaceClip[] {
   const out: FaceClip[] = [];
@@ -204,7 +204,7 @@ function carryFaces(faces: readonly FaceClip[], at: number): FaceClip[] {
     if (s.end <= at + EPS) continue;
     const gone = at - c.start; const fade = fadeOf(c);
     // なじませずに出ていた段を、なじみ終わる前に分けた: もういっぱいに出ている所から続ける
-    if (s.rise < fade && gone < fade) out.push({ ...c, start: -fade, fade, ...(c.duration === null ? {} : { duration: c.duration - gone + fade }) });
+    if (s.rise < fade && gone < fade) out.push({ ...c, start: -fade, fade, ...(c.duration === null ? {} : { duration: Math.min(SCENE_MAX_SECONDS, c.duration - gone + fade) }) });
     else out.push({ ...c, start: Math.min(-JOINT, c.start - at) });
   }
   return out;
