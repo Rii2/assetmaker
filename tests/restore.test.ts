@@ -9,6 +9,7 @@ import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '..
 import { finish } from '../src/restore/blend.ts';
 import { aiBaseUrl, AiError, health, isLocalAiUrl, restore, type ServerParams } from '../src/restore/client.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode, isGpuShortfall } from '../src/ai/gpu-guard.ts';
+import type { RestoreParams } from '../src/restore/types.ts';
 import { actionView, finishChanged, pickWhileDown, restoreRows, scaleLimitProblem } from '../src/restore/panel-state.ts';
 import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
