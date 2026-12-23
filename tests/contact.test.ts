@@ -143,6 +143,11 @@ function onlyLegs(was: RigAnimation, now: RigAnimation, ranges: readonly Contact
     check(`pinContacts: 間が 2 つ（${name}）でも、どちらの間も足が止まる`, valid(x) && m.every((w) => w.side <= 0.75 && w.up <= 0.75), `${m.map((w) => Math.max(w.side, w.up).toFixed(2)).join('・')} ${problems(x)}`);
   }
 
+  // 間の終わりと次の始まりが 1.4e-6 秒だけ離れていて、そのすき間に脚の元のキーがある（手で選んだ間や、丸めた時刻）。そこを切り出す所で落ちていた
+  const thin = motion(true, 1, [...slide.tracks, { bone: 'legUpperL', prop: 'rot', keys: keysOf([0, 0], [0.5, 2], [1, 0]) }]), pair: ContactRange[] = [{ foot: 'footL', from: 0.1, to: 0.5 - 7e-7 }, { foot: 'footL', from: 0.5 + 7e-7, to: 0.8 }];
+  const joined = pinContacts(b.c, b.t, thin, pair), both2 = pair.map((w) => slipOf(b, thin, joined, { ...w, to: w.to - 0.002 }));
+  check('pinContacts: 間どうしが 1e-6 秒ほどしか離れていなくても、落ちない・足が止まる', valid(joined) && both2.every((w) => w.side <= 0.75 && w.up <= 0.75), `${both2.map((w) => Math.max(w.side, w.up).toFixed(2)).join('・')} ${problems(joined)}`);
+
   // 届かない時
   const rise = motion(false, 1, [{ bone: 'root', prop: 'ty', keys: keysOf([0, 0], [1, -0.2]) }, { bone: 'root', prop: 'tx', keys: keysOf([0, 0], [1, 0.1]) }]), all: ContactRange = { foot: 'footL', from: 0, to: 1 };
   const up = pinContacts(b.c, b.t, rise, [all]), end = screen(b, up)(1), start = joints(b, screen(b, up)(0), ['footL'])[0], leg = legOf('footL'), [U, K, F] = joints(b, end, leg);

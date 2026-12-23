@@ -1,7 +1,7 @@
 // キーのコピーと貼り付け。契約は docs/assetmaker/pro-contract.md §3・型は pose-types.ts の KeyClip。DOM を触らない・引数を書き換えない。
 import { boneDef, isSlotKey } from './family.ts';
 import { EVENT_MAX } from './event-keys.ts';
-import { closeRows, closeSeam, EPS_T, hitsOf, indexAt, isEnd, isSmooth, isStart, mergeEvents, mergeKeys, openRows, refOf, rowId, tidyEvents, tidyTime, writeAt } from './key-rows.ts';
+import { closeRows, closeSeam, EPS_T, hitsOf, indexAt, isEnd, isSmooth, isStart, mergeEvents, mergeKeys, openRows, refOf, rowId, tidyEvents, tidyTime, writeSeam } from './key-rows.ts';
 import type { EventKey, RowAt, Timed, ZKey } from './key-rows.ts';
 import { flipKeys, mirrorBone, mirrorSlot, viewOf } from './motion-turn.ts';
 import { MOTION_MAX_KEYS, snapMotionTime } from './motion-edit.ts';
@@ -93,7 +93,7 @@ export function pasteClip(a: RigAnimation, clip: KeyClip, at: number, o: { mirro
     if (a.loop && (first.t === 0 || last.t === dur)) {
       // 継ぎ目に貼った: 両端を同じ値に（頭に貼った物が勝つ）
       if (first.t === 0 && last.t === dur && Math.abs(first.v - last.v) > 1e-6) { dropped++; own = own.slice(0, -1); }
-      next = writeAt(host, next, 0, first.t === 0 ? first.v : last.v);
+      next = writeSeam(host, next, first.t === 0 ? first.v : last.v);
     } else next = closeSeam(host, next, ((old[0] ?? first) as Key).v);
     rows.set(id, { at: row, keys: next });
     for (const k of own) refs.push(refOf(row, k, next));
