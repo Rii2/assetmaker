@@ -39,8 +39,11 @@ function memory(initial: unknown[] = [], broken = false): GuideBackend & { map: 
     remove: broken ? fail : async (id) => { map.delete(id); },
   };
 }
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 書き込みの順番待ちが終わるまで。 */
-const settled = () => new Promise((r) => setTimeout(r, 10));
+const settled = () => wait(10);
+/** 書いたばかりの物を、もう一度書き終えるまで（同じ音を続けて書く時は、300 ms の間をあける）。 */
+const rewritten = () => wait(600);
 
 // ---- 音の往復 ----
 {
@@ -74,6 +77,9 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   s.set('a', guide(10, {}, 3));
   s.set('b', guide(0));
   check('set もすぐに上限を掛ける（音の無い物は持たない）', s.get('a')?.pcm.channels.length === 2 && s.get('b') === null);
+  const pcm = s.get('a')!.pcm;
+  s.set('a', { ...s.get('a')!, offset: 1, volume: 0.5 });
+  check('ずれと音量だけを変えても pcm は同じ物（波形の作り置きをそのまま使える）', s.get('a')!.pcm === pcm && s.get('a')!.offset === 1);
 }
 
 // ---- 置き場の動き ----
@@ -111,17 +117,30 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   const s = createGuideStore({ backend: slow });
   await s.ready;
   s.set('a', guide(10));
-  await new Promise((r) => setTimeout(r, 5)); // 1 回目を書いている途中
+  await wait(5); // 1 回目を書いている途中
   for (let i = 1; i <= 60; i++) s.set('a', { ...s.get('a')!, offset: i / 10 });
   s.set('b', guide(3));
-  await new Promise((r) => setTimeout(r, 200));
+  await rewritten();
   check('書いている間に何度入れても、次に書くのは最後の 1 回だけ', puts === 3 && back.map.get('a')?.offset === 6 && back.map.get('b')?.channels[0].length === 3, `書いた回数 ${puts}（a の 1 回目・a の最後・b）`);
   s.set('a', null);
   s.set('a', guide(4));
   s.set('b', guide(5));
   s.set('b', null);
-  await new Promise((r) => setTimeout(r, 200));
+  await rewritten();
   check('消してすぐ入れる・入れてすぐ消す: 最後の状態が残る', back.map.get('a')?.channels[0].length === 4 && !back.map.has('b') && s.get('a')?.pcm.length === 4 && s.get('b') === null);
+
+  // 書くのが速い置き場でも、引いている間に毎回は書かない（20 秒の音を 2 秒引くと、毎回書けば 250 MB になる）
+  puts = 0;
+  const quick: GuideBackend = { ...back, put: async (g) => { puts++; await back.put(g); } };
+  const d = createGuideStore({ backend: quick });
+  await d.ready;
+  d.set('drag', guide(10));
+  const t0 = performance.now();
+  let n = 0;
+  while (performance.now() - t0 < 700) { d.set('drag', { ...d.get('drag')!, offset: ++n / 100 }); await wait(8); }
+  const during = puts;
+  await rewritten();
+  check('引いている間は間をあけて書く・終わったら最後の値を書く', n >= 10 && during >= 2 && during <= 4 && puts <= during + 1 && Math.abs(back.map.get('drag')!.offset - n / 100) < 1e-9, `set ${n} 回・引いている間に書いた回数 ${during}・全部で ${puts}`);
 }
 
 // ---- exists ----
@@ -143,6 +162,28 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   await free.ready;
   await settled();
   check('hold が外れたら捨てる', free.get('gone') === null && !held.map.has('gone') && held.map.has('keep'));
+  const unsure = memory([packGuide('keep', guide(5), 1), packGuide('gone', guide(5), 2)]);
+  const u = createGuideStore({ backend: unsure, exists: (id) => id === 'keep', hold: Promise.reject(new Error('調べられない')) });
+  await u.ready;
+  await settled();
+  check('hold を調べられない時は捨てない・音は読める', u.get('keep') !== null && u.get('gone') !== null && unsure.map.size === 2);
+}
+
+// ---- 読み込んだ音は、使う時に戻す ----
+{
+  const s = createGuideStore({ backend: memory([packGuide('a', guide(100, { text: '文' }, 2), 1)]) });
+  await s.ready;
+  const Real = globalThis.Float32Array;
+  let made = 0;
+  globalThis.Float32Array = class extends Real { constructor(n: number) { super(n); made++; } } as unknown as Float32ArrayConstructor;
+  const g = s.get('a');
+  const before = made;
+  const first = g?.pcm;
+  const after = made;
+  const again = s.get('a')?.pcm;
+  globalThis.Float32Array = Real;
+  check('有る無し・名前・ずれを見るだけでは、音を Float32 に戻さない', g !== null && g.name === '声' && g.text === '文' && before === 0 && after === 2, `見るだけ ${before} 本・使った時 ${after} 本`);
+  check('戻すのは 1 回だけ', again === first && first?.length === 100 && made === 2);
 }
 
 // ---- 40 本 ----
@@ -181,6 +222,39 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   broken.set('a', guide(7));
   await settled();
   check('置き場が壊れている・一杯でも画面では使える', broken.get('a')?.pcm.length === 7);
+
+  // 保存できなかった知らせ（続けて失敗しても 1 回・保存できたら、また知らせる）
+  const inner = memory();
+  let full = true;
+  let told = 0;
+  const f = createGuideStore({ backend: { ...inner, put: (g) => (full ? Promise.reject(new Error('quota')) : inner.put(g)) }, onFail: () => { told++; } });
+  await f.ready;
+  f.set('a', guide(7)); f.set('b', guide(7));
+  await settled();
+  const once = told;
+  full = false;
+  f.set('c', guide(7));
+  await settled();
+  full = true;
+  f.set('d', guide(7));
+  await settled();
+  check('保存できなかったら知らせる（続けては 1 回だけ・保存できた後の失敗はまた 1 回）', once === 1 && told === 2 && inner.map.size === 1 && f.get('a') !== null, `${once}・${told}`);
+  let lost = 0;
+  const no = createGuideStore({ backend: null, onFail: () => { lost++; } });
+  await no.ready;
+  no.set('a', null);
+  await settled();
+  const quiet = lost;
+  no.set('a', guide(7));
+  await settled();
+  check('置き場が無い時も知らせる（消しただけでは知らせない）', quiet === 0 && lost === 1);
+
+  // 返事の来ない置き場（読み込みがいつまでも終わらない）
+  const never = new Promise<never>(() => {});
+  const stuck = createGuideStore({ backend: { all: () => never, put: () => never, remove: () => never } });
+  stuck.set('a', guide(7));
+  stuck.copy('a', 'b');
+  check('置き場の返事が無くても、入れた音・写した音はすぐ使える', stuck.get('a')?.pcm.length === 7 && stuck.get('b')?.pcm.length === 7);
   const none = createGuideStore();
   await none.ready;
   none.set('a', guide(7));
@@ -309,6 +383,11 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   store.setView({ range: [100000, 100010] });
   check('外の範囲は置けない', store.view.range === null);
   store.setView({ range: [0, 5] });
+  views = 0;
+  store.setView({ range: [0, 5] });
+  const quiet = views;
+  store.setView({ range: [0, 6] });
+  check('再生範囲: 中身が同じなら知らせない・違えば 1 回知らせる', quiet === 0 && views === 1);
   store.load(E.newProject({ fps: 24 }));
   check('作品を開き直すと範囲は消える', store.view.range === null);
 
@@ -336,6 +415,18 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   d.commit(short, 'カットを短くする');
   d.undo();
   check('短くして決めたら範囲は捨てる（元に戻しても戻らない）', d.view.range === null);
+
+  // 範囲の途中で全体が終わる: 終わりを全体の終わりに詰める
+  const shortEnd = short.cuts.reduce((a, c) => a + c.duration, 0) * 24;
+  d.setView({ range: [shortEnd - 4, shortEnd + 8] });
+  d.preview(short);
+  const cut = JSON.stringify(d.view.range);
+  d.cancelPreview();
+  check('引いている途中は、範囲の終わりを全体の終わりまで詰める・取り消すと元の範囲', cut === JSON.stringify([shortEnd - 4, shortEnd]) && JSON.stringify(d.view.range) === JSON.stringify([shortEnd - 4, shortEnd + 8]), cut);
+  d.commit(short, 'カットを短くする');
+  check('短くして決めたら、範囲の終わりも詰める', JSON.stringify(d.view.range) === JSON.stringify([shortEnd - 4, shortEnd]));
+  d.setView({ range: [0, 1e6] });
+  check('全体より長い範囲は、全体の終わりまで', JSON.stringify(d.view.range) === JSON.stringify([0, shortEnd]));
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

@@ -1,6 +1,7 @@
 // スプライトシート: 並べ方・貼り付け・JSON。
 import type { RGBAImage } from '../../core/types.ts';
 import type { Vec2 } from '../types.ts';
+import type { TrimFrame } from './trim.ts';
 
 /** 正方形に近い並び。枠（maxSide）に入らなければ null。 */
 export function layoutSheet(count: number, cellW: number, cellH: number, maxSide: number): { cols: number; rows: number; w: number; h: number } | null {
@@ -36,6 +37,10 @@ export interface SheetTag { name: string; from: number; to: number; loop: boolea
 export function sheetJson(o: {
   image: string; w: number; h: number; cellW: number; cellH: number; cols: number; count: number; fps: number;
   tags: SheetTag[]; names: string[]; origin: Vec2; character: string; skin: string | null; scale: number;
+  /** 詰めたシート: コマごとのシートの中の場所と、切る前のコマの中の場所。省略 = マス目のまま。 */
+  trimmed?: readonly TrimFrame[];
+  /** 合図（あるときだけ meta.events に入れる）。frame は anim（frameTags の名前）の中の番号。 */
+  events?: readonly { anim: string; t: number; frame: number; name: string }[];
 }): string {
   // 1 コマの時間（ミリ秒・整数）。丸めた誤差を次のコマへ送る（アニメーションごとに 0 から数える）
   const local = new Array<number>(o.count);
@@ -44,12 +49,13 @@ export function sheetJson(o: {
   const per = 1000 / o.fps;
   const frames = [];
   for (let i = 0; i < o.count; i++) {
+    const cut = o.trimmed?.[i];
     frames.push({
       filename: o.names[i] ?? String(i),
-      frame: { x: (i % o.cols) * o.cellW, y: Math.floor(i / o.cols) * o.cellH, w: o.cellW, h: o.cellH },
+      frame: cut ? { ...cut.frame } : { x: (i % o.cols) * o.cellW, y: Math.floor(i / o.cols) * o.cellH, w: o.cellW, h: o.cellH },
       rotated: false,
-      trimmed: false,
-      spriteSourceSize: { x: 0, y: 0, w: o.cellW, h: o.cellH },
+      trimmed: !!cut,
+      spriteSourceSize: cut ? { ...cut.source } : { x: 0, y: 0, w: o.cellW, h: o.cellH },
       sourceSize: { w: o.cellW, h: o.cellH },
       duration: Math.floor((local[i] + 1) * per + 1e-9) - Math.floor(local[i] * per + 1e-9),
     });
@@ -65,6 +71,7 @@ export function sheetJson(o: {
       size: { w: o.w, h: o.h },
       scale: '1',
       frameTags: o.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: 'forward' })),
+      ...(o.events?.length ? { events: o.events } : {}),
       assetmaker: { fps: o.fps, cell: { w: o.cellW, h: o.cellH }, origin: { x: o.origin.x, y: o.origin.y }, loops, character: o.character, skin: o.skin, scale: o.scale },
     },
   }, null, 2);

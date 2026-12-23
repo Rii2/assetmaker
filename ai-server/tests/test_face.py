@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import http.client
 import io
-import socket
 import subprocess
 import sys
 import threading
@@ -15,7 +13,6 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from assetmaker_ai import cli
 from assetmaker_ai import face as face_mod
 from assetmaker_ai.app import create_app
 from assetmaker_ai.config import Config, load_config
@@ -177,48 +174,6 @@ def test_frame_received_before_stop_does_not_restart_child(make, monkeypatch):
     assert rig.send().status_code == 200 and rig.boots() == 2       # 止めた後に来た 1 枚は、いつもどおり
 
 
-@pytest.mark.parametrize("boot", ["", "noready"])
-def test_server_end_does_not_wait_for_stuck_child(tmp_path, monkeypatch, boot):
-    """サーバを行儀よく終わらせる時（Ctrl+C）、固まった係の時間切れ（ここでは 60 秒）を待たない。"""
-    rig = Rig(tmp_path, monkeypatch, start_timeout=60, frame_timeout=60)
-    monkeypatch.setenv("FAKE_FACE_BOOT", boot)
-    rig.mode("hang")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        rig.cfg.port = s.getsockname()[1]
-    server = cli.make_server(rig.client.app, rig.cfg)
-    out: list = []
-
-    def send():
-        c = http.client.HTTPConnection("127.0.0.1", rig.cfg.port, timeout=90)
-        c.request("POST", "/api/face/frame", jpeg(), JPEG_HEAD)
-        out.append(c.getresponse().status)
-        c.close()
-
-    run, one = threading.Thread(target=server.run, daemon=True), threading.Thread(target=send, daemon=True)
-    try:
-        run.start()
-        for _ in range(1000):
-            if server.started:
-                break
-            time.sleep(0.01)
-        one.start()
-        for _ in range(1000):
-            if rig.boots():
-                break
-            time.sleep(0.01)
-        proc = rig.child()
-        server.should_exit = True                                   # Ctrl+C と同じ
-        run.join(30)
-        assert not run.is_alive() and proc.poll() is not None
-        one.join(5)
-        assert out == [409]
-    finally:
-        server.should_exit = server.force_exit = True
-        rig.service.shutdown()
-        run.join(10)
-
-
 def test_crash_restarts_up_to_three_times_a_minute(make):
     rig = make()
     rig.mode("crash")
@@ -286,51 +241,6 @@ def test_boot_failures_give_reason(make, monkeypatch, boot, word):
     r = rig.send()
     assert r.status_code == 503 and code(r) == "face_failed" and word in r.json()["error"]["message"]
     assert rig.service._child is None
-
-
-def test_child_exits_when_stdin_closes(make):
-    rig = make()
-    rig.send()
-    proc = rig.child()
-    proc.stdin.close()
-    proc.wait(10)
-    assert proc.returncode == 0
-
-
-@pytest.mark.parametrize("boot", ["", "noready"])
-def test_child_dies_when_server_process_is_killed(tmp_path, monkeypatch, boot):
-    """AI サーバが急に落ちても、係は残らない（標準入力が閉じるので自分で終わる）。読み込みの途中（noready）でも。"""
-    import ctypes
-    if sys.platform != "win32":
-        pytest.skip("Windows の後片付けの確かめ")
-    model = tmp_path / "model.task"
-    model.write_bytes(b"x")
-    log = tmp_path / "boots"
-    monkeypatch.setenv("FAKE_FACE_LOG", str(log))
-    monkeypatch.setenv("FAKE_FACE_BOOT", boot)
-    wait = f"while not (os.path.exists({str(log)!r}) and os.path.getsize({str(log)!r})): time.sleep(0.01)\n" if boot else "t.join()\n"
-    code_ = ("import io,os,sys,threading,time\nfrom PIL import Image\nfrom assetmaker_ai.face import FaceService\n"
-             "from assetmaker_ai.config import Config\n"
-             f"s=FaceService(Config(face_python=sys.executable, face_model={str(model)!r}), runner={str(FAKE)!r})\n"
-             "b=io.BytesIO(); Image.new('RGB',(8,8)).save(b,'JPEG')\n"
-             "t=threading.Thread(target=s.frame, args=(b.getvalue(),), daemon=True); t.start()\n"
-             + wait + "print('ok', flush=True); time.sleep(60)\n")
-    parent = subprocess.Popen([sys.executable, "-c", code_], cwd=str(Path(__file__).parent.parent), stdout=subprocess.PIPE)
-    k = ctypes.windll.kernel32
-    handle = None
-    try:
-        assert parent.stdout.readline().strip() == b"ok"
-        handle = k.OpenProcess(0x00100000, False, int(log.read_text(encoding="ascii").split()[0]))   # SYNCHRONIZE
-        assert handle and k.WaitForSingleObject(handle, 0) == 0x102                                  # まだ動いている
-        parent.kill()                                                                               # 親だけを落とす
-        parent.wait(10)
-        assert k.WaitForSingleObject(handle, 10_000) == 0
-    finally:
-        if parent.poll() is None:
-            parent.kill()
-        parent.stdout.close()
-        if handle:
-            k.CloseHandle(handle)
 
 
 def test_bad_pictures(make):

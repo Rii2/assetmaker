@@ -3,15 +3,18 @@
 import { PRESET_ANIMATIONS } from '../rig/presets/index.ts';
 import { isGameUi, kindMeta, usesFps } from '../rig/ui-export-model.ts';
 import type { UiKind } from '../rig/ui-export-model.ts';
-import { RIG_EXPORT_DEFAULT } from '../rig/types.ts';
+import { RIG_EXPORT_DEFAULT, RIG_FPS_CHOICES } from '../rig/types.ts';
+import { motionFits } from '../rig/family.ts';
 import type { BuildOptions, RigAnimation, RigCharacter, RigExportJob, RigTemplate } from '../rig/types.ts';
 import { cleanPath, formatBytes, formatDuration, uniquePath } from './files.ts';
 import type { PickedFile } from './ui-model.ts';
 import type { BatchItem } from './types.ts';
 
 /** 書き出しの中身が変わる直しをしたら上げる（前の回の済みの印を使わず、書き出し直す）。 */
-export const RIG_BATCH_VERSION = 1;
+export const RIG_BATCH_VERSION = 2;
 const BUILD_DEFAULT: Readonly<BuildOptions> = { splitLimbs: true, fillHidden: false, joints: 'auto' };
+/** 一括は 1 体ずつ見ないので、名前の無いレイヤーは形と場所から当て、重なりの順は見た目が変わらない方にする（pro-contract.md §9）。画面の設定より勝つ。 */
+export const batchBuild = (build: BuildOptions): BuildOptions => ({ ...build, guess: true, order: 'auto' });
 export const RIG_BATCH_MAX = 200;
 /** 選べる種類（動画と連番は 1 体ずつ見ながら作る物なので入れない）。 */
 export const RIG_BATCH_KINDS: readonly UiKind[] = ['web', 'dragonbones', 'parts', 'sheet', 'godot', 'gif', 'package'];
@@ -36,7 +39,7 @@ export interface RigBatchSettings {
   build: BuildOptions;
 }
 export const RIG_BATCH_DEFAULT: Readonly<RigBatchSettings> = {
-  kinds: ['web'], motions: null, ownMotions: true, skins: 'all', scale: 1, fps: RIG_EXPORT_DEFAULT.fps, auto: true, templateId: 'front-sd', build: { ...BUILD_DEFAULT },
+  kinds: ['web'], motions: null, ownMotions: true, skins: 'all', scale: 1, fps: RIG_EXPORT_DEFAULT.fps, auto: true, templateId: 'front-sd', build: batchBuild(BUILD_DEFAULT),
 };
 export const RIG_BATCH_PREFS_KEY = 'assetmaker.batch.rig';
 
@@ -56,7 +59,7 @@ export function parseRigSettings(raw: string | null, templates: readonly Pick<Ri
     ownMotions: typeof o.ownMotions === 'boolean' ? o.ownMotions : d.ownMotions,
     skins: o.skins === 'current' ? 'current' : 'all',
     scale: [0.25, 0.5, 1, 2].includes(o.scale as number) ? (o.scale as number) : d.scale,
-    fps: [8, 12, 15, 24, 30].includes(o.fps as number) ? (o.fps as number) : d.fps,
+    fps: RIG_FPS_CHOICES.includes(o.fps as number) ? (o.fps as number) : d.fps,
     auto: typeof o.auto === 'boolean' ? o.auto : d.auto,
     templateId: templates.some((t) => t.id === o.templateId) ? (o.templateId as string) : d.templateId,
     build: { ...d.build },
@@ -145,7 +148,7 @@ export function unitSettings(s: RigBatchSettings, kind: UiKind, psd: boolean): s
 
 /** そのキャラクターに入れる動きと、選んだのに使えない名前。 */
 export function pickMotions(s: RigBatchSettings, c: Pick<RigCharacter, 'view'>, t: Pick<RigTemplate, 'family'>, own: readonly RigAnimation[], presets: readonly RigAnimation[] = PRESET_ANIMATIONS): { anims: RigAnimation[]; missing: string[] } {
-  const ok = (a: RigAnimation): boolean => a.family === t.family && a.views.includes(c.view);
+  const ok = (a: RigAnimation): boolean => motionFits(a, c.view, t.family);
   const list = presets.filter((a) => ok(a) && (s.motions === null || s.motions.includes(a.name)));
   const have = new Set(list.map((a) => a.name));
   const ids = new Set(list.map((a) => a.id));

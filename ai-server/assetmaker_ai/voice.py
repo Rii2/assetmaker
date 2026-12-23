@@ -245,6 +245,18 @@ def phones(query: dict, timed: bool) -> list[dict]:
     return out
 
 
+def fit_phones(ps: list[dict], seconds: float) -> list[dict]:
+    """時刻つきの音素を、声の本当の長さに同じ比で合わせる（口の印と同じ扱い）。
+
+    1 コマまでのずれは丸めの内なので触らない。比が 0.5〜2 の外は、この声の並びではないと見て触らない。
+    """
+    end = ps[-1]["t"] + ps[-1]["d"] if ps else 0.0
+    if end <= 0 or abs(seconds - end) <= 1 / ENGINE_FRAME_RATE or not 0.5 < seconds / end < 2.0:
+        return ps
+    k = seconds / end
+    return [{"p": x["p"], "t": x["t"] * k, "d": x["d"] * k} for x in ps]
+
+
 def parse_reading_params(raw: bytes) -> dict:
     try:
         p = json.loads(raw or b"{}")
@@ -396,6 +408,6 @@ def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
         "duration": round(dur, 4),
         "mouth": [t for t in mouth_tags(segs, scale) if t["t"] <= dur],
         "wav": base64.b64encode(wav).decode("ascii"),
-        "phones": phones(query, True),
+        "phones": fit_phones(phones(query, True), dur),
         "timed": True,
     }

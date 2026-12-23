@@ -46,6 +46,109 @@ function normDeg(d) {
   return r;
 }
 
+// ---- 自由な曲線（curve.ts の bezierEase と同じ。片方を直したら、もう片方も直す）----
+function bezierEase(c, u) {
+  if (!(u > 0)) return 0;
+  if (u >= 1) return 1;
+  const cx = 3 * c[0], bx = 3 * (c[2] - c[0]) - cx, ax = 1 - cx - bx;
+  const cy = 3 * c[1], by = 3 * (c[3] - c[1]) - cy, ay = 1 - cy - by;
+  let s = u, ok = false;
+  for (let i = 0; i < 8; i++) {
+    const e = ((ax * s + bx) * s + cx) * s - u;
+    if (Math.abs(e) < 1e-12) { ok = true; break; }
+    const d = (3 * ax * s + 2 * bx) * s + cx;
+    if (Math.abs(d) < 1e-6) break;
+    s -= e / d;
+  }
+  if (!ok || !(s >= 0 && s <= 1)) {
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 60; i++) {
+      s = (lo + hi) / 2;
+      const e = ((ax * s + bx) * s + cx) * s - u;
+      if (Math.abs(e) < 1e-12) break;
+      if (e < 0) lo = s; else hi = s;
+    }
+  }
+  return ((ay * s + by) * s + cy) * s;
+}
+
+// ---- 絵の選び方（family.ts の pickAttachment と同じ決まり。tests/rig-export-pro.test.ts が総当たりで確かめる）----
+const OPEN_WORDS = ['開き', '開け', 'あ', 'open'];
+const CLOSED_WORDS = ['閉じ', 'とじ', '閉眼', 'closed', 'close'];
+const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン' };
+const HALF_WORDS = ['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid'];
+const NEAR_SHAPES = { a: ['a', 'o', 'e'], i: ['i', 'e', 'a'], u: ['u', 'o', 'a'], e: ['e', 'a', 'i'], o: ['o', 'u', 'a'], n: ['n'] };
+const OPEN_SHAPES = ['a', 'o', 'e', 'i', 'u'];
+const fold = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+/** 名前の読み { tag, shape, half }（名指しの名前の絵が無い時に、写しを選ぶのに使う）。 */
+function readName(name) {
+  const n = fold(name);
+  const hit = (words) => !!n && words.some((w) => (fold(w).length === 1 ? n === fold(w) : n.includes(fold(w))));
+  const tag = hit(CLOSED_WORDS) ? 'closed' : hit(OPEN_WORDS) ? 'open' : null;
+  const words = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/)
+    .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
+  let shape = null;
+  if (tag === 'closed') shape = 'n';
+  else for (const k in SHAPE_WORDS) if (words.length && SHAPE_WORDS[k].split(' ').includes(words[0])) shape = k;
+  return { tag, shape, half: words.some((w) => HALF_WORDS.includes(w)) };
+}
+/** 印・形・半分の読みが全部合う最初の絵（null の項目は見ない）。合う物の中に owned の絵があれば、それを先に。 */
+function seek(list, tag, shape, half, owned) {
+  let first = null;
+  for (const v of list) {
+    if (tag !== null && v.tag !== tag) continue;
+    if (shape !== null && v.shape !== shape) continue;
+    if (half !== null && !!v.half !== half) continue;
+    if (!owned || !owned.length || owned.includes(v.id)) return v;
+    first = first || v;
+  }
+  return first;
+}
+function seekShape(list, shapes, small, owned) {
+  for (const s of shapes) { const hit = seek(list, null, s, small, owned) || seek(list, null, s, !small, owned); if (hit) return hit; }
+  return null;
+}
+function seekName(list, pick, owned) {
+  let base = list.find((v) => v.name === pick) || null;
+  if (!base) { const f = fold(pick); if (f) base = list.find((v) => fold(v.name) === f) || null; }
+  if (!owned || !owned.length) return base;
+  const name = base ? base.name : pick;
+  const m = base ? { tag: base.tag, shape: base.shape || null, half: !!base.half } : readName(pick);
+  let mine = null, least = Infinity;
+  for (const v of list) {
+    if (!owned.includes(v.id) || !v.name.startsWith(name)) continue;
+    const next = v.name[name.length];
+    if (next !== undefined && next !== ' ' && next !== '（') continue;
+    const far = v.name.length + (v.tag === m.tag && (v.shape || null) === m.shape && !!v.half === m.half ? 0 : 1000);
+    if (far < least) { least = far; mine = v; }
+  }
+  return mine || base;
+}
+/** list = そのスロットの絵・cur = 今の絵・want = 姿勢の { tag, shape, level, pick }。決まる順: pick → shape（口だけ）→ tag → 今の絵。 */
+function pickImage(slotId, list, cur, want, owned) {
+  if (!cur) return null;
+  if (!want) return cur;
+  if (want.pick === null) return null;
+  let hit = want.pick ? seekName(list, want.pick, owned) : null;
+  if (hit) return hit;
+  const small = want.level !== undefined && want.level < 0.5;
+  const near = slotId === 'mouth' && want.shape ? NEAR_SHAPES[want.shape] : undefined;
+  if (near) {
+    hit = seekShape(list, near, small, owned);
+    if (!hit && want.shape !== 'n') {
+      const half = small || want.shape === 'i' || want.shape === 'u';
+      hit = seek(list, 'open', null, half, owned) || seek(list, 'open', null, !half, owned);
+    }
+    if (hit) return hit;
+  }
+  if (want.tag) {
+    hit = seek(list, want.tag, null, null, owned);
+    if (!hit && slotId === 'mouth') hit = seekShape(list, want.tag === 'closed' ? NEAR_SHAPES.n : OPEN_SHAPES, small, owned);
+    if (hit) return hit;
+  }
+  return cur;
+}
+
 // ---- キーの読み取り ----
 function easeU(u, e) {
   if (e === 'linear') return u;
@@ -53,7 +156,7 @@ function easeU(u, e) {
   if (e === 'out') return 1 - (1 - u) * (1 - u);
   return u * u * (3 - 2 * u);
 }
-/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut）。 */
+/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut・配列 = 自由な曲線）。 */
 function sampleKeys(keys, time) {
   const n = keys.length;
   if (time <= keys[0][0]) return keys[0][1];
@@ -64,6 +167,7 @@ function sampleKeys(keys, time) {
   const span = b[0] - a[0];
   if (!(span > 0)) return b[1];
   if (a[2] === 'step') return a[1];
+  if (Array.isArray(a[2])) return a[1] + (b[1] - a[1]) * bezierEase(a[2], (time - a[0]) / span);
   return a[1] + (b[1] - a[1]) * easeU((time - a[0]) / span, a[2]);
 }
 /** 補間しない列（[[時刻, 値], …]）で、その時刻に効いている値。まだなら undefined。 */
@@ -86,7 +190,16 @@ function samplePose(motion, time) {
     const s = {};
     if (ms[id].alpha) s.alpha = Math.min(1, Math.max(0, sampleKeys(ms[id].alpha, time)));
     if (ms[id].z) { const z = sampleStep(ms[id].z, time); if (z !== undefined) s.z = z; }
-    if (ms[id].tag) { const g = sampleStep(ms[id].tag, time); if (g !== undefined) s.tag = g; }
+    if (ms[id].tag) {
+      let g;
+      for (const k of ms[id].tag) { if (k[0] > time) break; g = k; }
+      if (g) {
+        s.tag = g[1];
+        if (g[2] != null) s.shape = g[2];
+        if (g[3] != null) s.level = g[3];
+        if (g[4] !== undefined) s.pick = g[4] === false ? null : g[4];
+      }
+    }
     slots[id] = s;
   }
   return { bones, slots, ground: motion.ground ? 1 : 0 };
@@ -112,6 +225,7 @@ function blendPose(a, b, w, only) {
     const o = {};
     const main = late ? q : p; // 補間できない物（印・重なり順）は、半分を超えた所で替わる
     if (main.tag !== undefined) o.tag = main.tag;
+    for (const k of ['shape', 'level', 'pick']) if (main[k] !== undefined) o[k] = main[k];
     if (main.z !== undefined) o.z = main.z;
     if (p.alpha !== undefined || q.alpha !== undefined) {
       const pa = p.alpha === undefined ? 1 : p.alpha, qa = q.alpha === undefined ? 1 : q.alpha;
@@ -456,6 +570,9 @@ class RigCharacter {
       const amt = this._blink();
       if (amt > 0) for (const e of def.eyes || []) {
         const sd = this.asset._slot.get(e.slot);
+        // 名前で絵を選んでいる目（「笑い目」など）は、絵もまぶたも自動では閉じない（auto.ts の pickHolds）
+        const w = slots[e.slot];
+        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick)))) continue;
         if (sd && sd.images.some((id) => this.asset.image(id).tag === 'closed')) {
           const cur = slots[e.slot];
           if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
@@ -511,23 +628,18 @@ class RigCharacter {
     }
     return out;
   }
-  /** スロットに今出す絵。tag（閉じ・開き）があれば、その印の絵を先に選ぶ。 */
-  _imageOf(slot, tag) {
+  /** スロットに今出す絵。want（姿勢の tag・shape・level・pick）があれば、それに合う絵を選ぶ（pickImage）。 */
+  _imageOf(slot, want) {
     const id = this._look[slot.id];
     if (id === null || id === undefined) return null;
-    if (tag) {
-      const hits = slot.images.filter((k) => this.asset.image(k).tag === tag);
-      if (hits.length) {
-        for (const s of this.asset.skins) {
-          const alts = s.alts && s.alts[slot.id];
-          if (!alts || !alts.length || s.pick[slot.id] !== id) continue;
-          const mine = hits.find((k) => alts.includes(k));
-          return this.asset.image(mine || hits[0]);
-        }
-        return this.asset.image(hits[0]);
-      }
+    if (!want || (!want.tag && !want.shape && want.pick === undefined)) return this.asset.image(id);
+    // 色違いのスキンを着ている時は、その写しを先に選ぶ（family.ts の wornAlts）
+    let owned;
+    if (want.tag || want.shape || want.pick) for (const s of this.asset.skins) {
+      const alts = s.alts && s.alts[slot.id];
+      if (alts && alts.length && s.pick[slot.id] === id) { owned = alts; break; }
     }
-    return this.asset.image(id);
+    return pickImage(slot.id, slot.images.map((k) => this.asset.image(k)), this.asset.image(id), want, owned);
   }
   _items(pose, mats) {
     const list = [];
@@ -535,7 +647,7 @@ class RigCharacter {
       const sp = pose.slots[s.id];
       const alpha = sp && sp.alpha !== undefined ? sp.alpha : 1;
       if (alpha <= 0) return;
-      const image = this._imageOf(s, sp ? sp.tag : null);
+      const image = this._imageOf(s, sp);
       if (image) list.push({ slot: s.id, image, matrix: mats[s.bone], alpha: Math.min(1, alpha), z: s.z + ((sp && sp.z) || 0), i });
     });
     return list.sort((a, b) => a.z - b.z || a.i - b.i);

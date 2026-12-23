@@ -5,12 +5,14 @@ import '../rig/rig.css';
 import '../rig/rig-setup.css';
 import '../rig/rig-motion.css';
 import './scene.css';
+import { AMMOTION_MAX_BYTES, motionFromJson } from '../rig/motion-edit.ts';
 import { unpackCharacter } from '../rig/package.ts';
 import { browserPng } from '../rig/png-browser.ts';
 import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
+import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
 import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
@@ -18,7 +20,7 @@ import { isFull } from '../project/drafts.ts';
 import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
 import {
-  addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCast, setCut, splitCut,
+  addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
 } from './edit.ts';
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
@@ -233,7 +235,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     load(r, saved);
     return true;
   }
-  async function openPicker(): Promise<void> { const [f] = await pickFiles('.amscene', false); if (f) await addFiles([f]); }
+  async function openPicker(): Promise<void> { const [f] = await pickFiles('.amscene,.ammotion', false); if (f) await addFiles([f]); }
   async function saveProject(): Promise<void> {
     const p = store.project;
     const r = await run<Uint8Array>(5, '保存しています', async (progress, signal) => pack(p, signal, (d, t) => progress(t ? d / t : undefined)));
@@ -311,7 +313,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       return;
     }
     const ok = kinds.filter((x) => x.k !== null);
-    if (ok.length < kinds.length) host.toast('絵（PNG・JPEG・WebP）・音・.amchar・.amscene を入れられます', 'error');
+    if (ok.length < kinds.length) host.toast('絵（PNG・JPEG・WebP）・音・.amchar・.ammotion・.amscene を入れられます', 'error');
     if (!ok.length) return;
     const cutId = store.view.cutId; const failed: string[] = [];
     await run<void>(store.view.step, '読み込んでいます', async (progress, signal) => {
@@ -337,6 +339,10 @@ export function createScenePanel(host: SceneHost): ScenePanel {
             const c = how.slot === 'bgm' ? addClip(r.p, null, r.id, 0) : how.slot === 'se' || how.slot === 'place' ? addClip(r.p, cutId, r.id, now().t) : null;
             store.commit(c?.p ?? r.p, '音を足す');
             if (c?.id) store.setView({ pick: how.slot === 'bgm' ? { kind: 'music', id: c.id } : { kind: 'sound', id: c.id }, step: 4 });
+          } else if (k === 'ammotion') {
+            const a = motionFromJson(f.size > AMMOTION_MAX_BYTES ? '' : await f.text(), f.size);
+            await settled();
+            takeMotion(a);
           } else {
             const u = await unpackCharacter(new Uint8Array(await f.arrayBuffer()), browserPng);
             if (!u.template) { failed.push(f.name); continue; }
@@ -359,15 +365,35 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     store.commit(a.p, 'キャラを足す');
     if (a.id) store.setView({ pick: { kind: 'item', id: a.id } });
   }
+  /** 自分の動きを、選んでいるキャラ（居なければ、使える最初のキャラ）に足す。足せない時は、その訳の SceneError。 */
+  function takeMotion(a: RigAnimation): void {
+    const chosen = pickedCast(store.project, store.view.cutId, store.view.pick); const r = addCastMotion(store.project, a, chosen);
+    if (!r.castId) throw new SceneError('unsupported', r.why);
+    const who = r.p.cast.find((c) => c.id === r.castId)!.name;
+    if (r.p === store.project) { host.toast(`「${a.name}」は、もう「${who}」の動きに入っています`); return; }
+    store.commit(r.p, '動きを足す');
+    // 足した動きの並ぶ所を開く（選んでいなくても、今のカットにいるキャラなら選んでおく）
+    const it = chosen ? undefined : now().cut.items.find((i) => i.kind === 'actor' && i.castId === r.castId);
+    if (chosen || it) store.setView({ ...(it ? { pick: { kind: 'item', id: it.id } } : {}), step: 3 });
+    host.toast(`「${a.name}」を「${who}」に足しました。「キャラと絵」の「動き」から選べます`);
+  }
   /** アニメのキャラを、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。 */
   function takeFromRig(): void {
     const r = rigOrToast();
     if (!r) return;
     const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
     if (!old) { putCast(r); return; }
-    if (old.character === r.character) return;
-    store.commit(replaceCast(store.project, old.id, r), 'キャラを入れ替える');
-    host.toast(`動画の「${old.name}」を、今の姿に入れ替えました`);
+    swapCast(old.id, r);
+  }
+  /** 出演者を、アニメの今の姿に入れ替える。使っていた動きが無くなっていたら、その名前を言う。 */
+  function swapCast(id: string, r: RigSnapshot): void {
+    const old = store.project.cast.find((c) => c.id === id);
+    if (!old) return;
+    if (sameCast(old, r)) { host.toast(`動画の「${old.name}」は、もうアニメの今の姿です。変わっていません`); return; }
+    const x = replaceCastReport(store.project, id, r); const n = x.lost.length;
+    store.commit(x.p, 'キャラを入れ替える');
+    if (n) host.toast(`動画の「${old.name}」を、今の姿に入れ替えました。無くなった動き（${x.lost.slice(0, 3).join('・')}${n > 3 ? ` ほか ${n - 3} つ` : ''}）の所は「待機」にしました`, 'info', 7000);
+    else host.toast(`動画の「${old.name}」を、今の姿に入れ替えました`);
   }
   function rigOrToast(): RigSnapshot | null {
     const r = host.getRigCharacter();
@@ -489,7 +515,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     get busy() { return busyStep !== null; },
     addFiles,
     addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
-    replaceWithRig: (id) => { const r = rigOrToast(); if (r) store.commit(replaceCast(store.project, id, r), 'キャラを入れ替える'); },
+    replaceWithRig: (id) => { const r = rigOrToast(); if (r) swapCast(id, r); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
     settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, editMouth: (id) => timeline.focusLine(id), saveProject,
   };

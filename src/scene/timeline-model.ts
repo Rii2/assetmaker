@@ -1,6 +1,7 @@
 // タイムラインの計算（DOM なし）。時刻は全体の秒。
 import { effectInfo } from './effects.ts';
 import { isLight, lightKindName } from './lights.ts';
+import { snapMarks } from './markers.ts';
 import { castMotions } from './pose-track.ts';
 import { layoutOf } from './timeline.ts';
 import type { SceneLayout } from './timeline.ts';
@@ -26,7 +27,8 @@ export interface TlBlock {
   dim?: boolean;
 }
 export interface TlKey { cutId: string; who: string | null; t: number; at: number; step: boolean }
-export interface TlRow { kind: RowKind; index: number; label: string; itemId?: string; blocks: TlBlock[]; keys: TlKey[] }
+/** marks = 行の物ではない、吸い付く時刻（目印と拍）。カットの行だけが、在る時だけ持つ。 */
+export interface TlRow { kind: RowKind; index: number; label: string; itemId?: string; blocks: TlBlock[]; keys: TlKey[]; marks?: number[] }
 
 const motionNames = new WeakMap<CastMember, Map<string, string>>();
 export function motionName(m: CastMember | undefined, id: string | null): string {
@@ -98,6 +100,8 @@ export function buildRows(p: SceneProject, cutId: string, layout: SceneLayout = 
     const len = x.duration ?? (x.loop ? layout.seconds - x.start : Math.max(0.05, (snd?.duration ?? 0) - x.offset));
     music.blocks.push({ key: x.id, kind: 'music', cutId: null, id: x.id, start: x.start, end: Math.min(layout.seconds, x.start + len), label: snd?.name ?? 'BGM', resize: true, move: true, soundId: x.soundId });
   }
+  const marks = snapMarks(p, layout.seconds);
+  if (marks.length) cuts.marks = marks;
   return [cuts, cam, ...lights, ...effects, ...items, lines, sounds, music];
 }
 
@@ -112,12 +116,13 @@ export const clampZoom = (z: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM
 /** 全体が幅に収まる拡大率。 */
 export const fitZoom = (width: number, seconds: number): number => clampZoom((Math.max(50, width) - 24) / Math.max(0.5, seconds));
 
-/** 引いたときに吸い付く時刻（カットの境目・再生位置・ほかの物の端）。except は自分・own は自分の今の時刻（そこへ戻ってしまわないように外す）。 */
+/** 引いたときに吸い付く時刻（カットの境目・再生位置・ほかの物の端・目印と拍）。except は自分・own は自分の今の時刻（そこへ戻ってしまわないように外す）。 */
 export function snapTargets(rows: readonly TlRow[], playhead: number, except: string, own?: number): number[] {
   const out = new Set<number>([0, playhead]);
   for (const r of rows) {
     for (const b of r.blocks) if (b.key !== except && b.kind !== 'item' && b.kind !== 'light') { out.add(b.start); out.add(b.end); }
     for (const k of r.keys) out.add(k.at);
+    for (const t of r.marks ?? []) out.add(t);
   }
   return [...out].filter((x) => own === undefined || Math.abs(x - own) > 1e-4).sort((a, b) => a - b);
 }
