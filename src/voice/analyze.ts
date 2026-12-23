@@ -17,11 +17,16 @@ export const isToned = (tone: number): boolean => tone > 0.45;
  *   間の無い録音（いちばん静かな所も声）… そのまま 1/4。
  *   雑音の多い録音 … 雑音より上に少し余裕を取り、そこより大きい所で声帯の震えが聞こえる時だけ（雑音だけの録音を、声とみなさない）。
  * hums(k) = 枠 k で声帯が震えているか。0.5 秒より長いのに大きさがまったく揺れない音（笛・うなり）は、震えていても声ではない。
+ * 最大は 99% の点（カチッという音に引きずられない）。長い録音で声が 1% より短いと、そこに声が出てこないので、いちばん大きい 0.08 秒の所で測り直す（声帯の震えが聞こえる時だけ）。
  * noise = 見本に入っている、静かな時の大きさ。較正した時と録音の時で部屋や機械が違うことがあるので、床はいつも録音から決め、noise は 1/4 までの下限にだけ使う。
  */
 export function gateOf(rms: ArrayLike<number>, noise: number, hums: (k: number) => boolean): Gate {
-  const peak = quantile(rms, 0.99); const low = quantile(rms, 0.1);
-  if (!(peak >= SILENT) || (rms.length > 50 && low > peak * 0.97)) return { on: Infinity, off: Infinity };
+  let peak = quantile(rms, 0.99); const low = quantile(rms, 0.1);
+  if (!(peak >= SILENT) || (rms.length > 50 && low > peak * 0.97)) {
+    const rare = rms.length > 800 ? quantile(rms, 1 - 8 / rms.length) : 0; const line = Math.max(low * 3, rare * 0.25);
+    if (!(rare >= SILENT && tonedShare(rms, (x) => x > line, hums) > 0.5)) return { on: Infinity, off: Infinity };
+    peak = rare;
+  }
   let on = Math.max(low * 3, peak * 0.08); const cap = peak * 0.25;
   if (on > cap) {
     const full = tonedShare(rms, (x) => x <= low * 1.2, hums) > 0.5; const line = full ? cap : Math.max(cap, low * 1.9);
