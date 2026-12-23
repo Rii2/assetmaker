@@ -107,9 +107,14 @@ export function sliceKeys(keys: readonly Key[], from: number, to: number): Key[]
     out.push(...cut.slice(0, -1));
     if (b.t > to + EPS_T) out.push(cut[cut.length - 1]);
   }
-  // 終わりのキー: ちょうどの所に元のキーがあればそれ・最後のキーより後ろなら、そのままの値
+  // 終わりのキー: ちょうどの所に元のキーがあればそれ・最後のキーより後ろなら、そのままの値。
+  // 探し方は、上の輪の止まり方（to - EPS_T 以上）と同じにする。差の大きさで比べると、ちょうど 1e-6 秒離れたキーが丸めで外れて、見つからない
   if (last.t < to - EPS_T) out.push(last, { t: to, v: last.v });
-  else if (out[out.length - 1].t < to - EPS_T) { const k = keys.find((x) => Math.abs(x.t - to) <= EPS_T)!; out.push(k.t === to ? k : { ...k, t: to }); }
+  else if (out.length < 2 || out[out.length - 1].t < to - EPS_T) {
+    const k = keys.find((x) => x.t >= to - EPS_T)!;
+    if (!out.length) out.push({ t: from, v: k.v, ease: 'linear' }); // 幅が 2e-6 秒より狭く、両端のそばに同じ元のキーがある
+    out.push(k.t === to ? k : { ...k, t: to });
+  }
   return out;
 }
 

@@ -122,6 +122,18 @@ const names = (l: readonly SavedPose[]): string => l.map((p) => p.name).join();
   check('触ると投げる置き場でも落ちない（足せない事は null で分かる）', s.list().length === 0 && s.add(entry('一')) === null && s.list().length === 0);
   const alone = createPoseStore(), had = alone.add(entry('一'));
   check('localStorage の無い所では、開いている間だけ覚える', typeof localStorage === 'undefined' && had !== null && names(alone.list()) === '一' && createPoseStore().list().length === 0);
+
+  // 本物のブラウザは、保存を禁じた設定だと、localStorage という名前に触っただけで投げる（中の関数を呼ぶ前）。引数を渡さない使い方が、画面と同じ通り道
+  let touched = 0, real = true;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { touched++; throw new Error('SecurityError'); } });
+  try { const t = createPoseStore(); real = t.add(entry('二')) !== null && names(t.list()) === '二'; } catch { real = false; }
+  // 使える設定なら、引数を渡さなくても、決めた名前（POSES_KEY）でブラウザへ残り、次に開いた時に読める
+  const b = box();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: b });
+  createPoseStore().add(entry('三'));
+  const again = names(createPoseStore().list()), kept = [...b.map.keys()].join();
+  delete (globalThis as { localStorage?: unknown }).localStorage;
+  check('引数なし（ブラウザの localStorage）: 触っただけで投げる設定でも落ちない・使える設定なら assetmaker.rig.poses に残る', real && touched > 0 && again === '三' && kept === 'assetmaker.rig.poses' && typeof localStorage === 'undefined', `${touched} 回触った・${again}・${kept}`);
 }
 
 // ---- 動きの 1 コマを覚えて、別の動きへ当てる（画面での使い方）----
