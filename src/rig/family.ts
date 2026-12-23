@@ -301,10 +301,13 @@ export function pickAttachment(slotId: string, content: SlotContent | undefined,
   }
   return list[content.active] ?? null;
 }
-/** 名指し（pick）が効いているか: null（何も出さない）か、その名前の絵がある。無い名前は効かない（印や今の絵へ落ちる）。 */
-export function pickHolds(content: SlotContent | undefined, want: SlotWant | null | undefined): boolean {
+/**
+ * 名指し（pick）が効いているか: null（何も出さない）か、その名前の絵がある。無い名前は効かない（印や今の絵へ落ちる）。
+ * owned（wornAlts）は pickAttachment と同じ物を渡す（元の絵を消して、着ている色の写しだけが残っていても効いている）。
+ */
+export function pickHolds(content: SlotContent | undefined, want: SlotWant | null | undefined, owned?: readonly string[]): boolean {
   if (!want || want.pick === undefined) return false;
-  return want.pick === null || (want.pick !== '' && !!content && seekName(content.variants, want.pick) !== null);
+  return want.pick === null || (want.pick !== '' && !!content && seekName(content.variants, want.pick, owned) !== null);
 }
 
 /** 腰 → 首の長さ（1 未満は 1）。 */
