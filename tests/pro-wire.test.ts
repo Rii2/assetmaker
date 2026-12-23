@@ -77,6 +77,9 @@ const rewritten = () => wait(600);
   s.set('a', guide(10, {}, 3));
   s.set('b', guide(0));
   check('set もすぐに上限を掛ける（音の無い物は持たない）', s.get('a')?.pcm.channels.length === 2 && s.get('b') === null);
+  const pcm = s.get('a')!.pcm;
+  s.set('a', { ...s.get('a')!, offset: 1, volume: 0.5 });
+  check('ずれと音量だけを変えても pcm は同じ物（波形の作り置きをそのまま使える）', s.get('a')!.pcm === pcm && s.get('a')!.offset === 1);
 }
 
 // ---- 置き場の動き ----

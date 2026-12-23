@@ -255,7 +255,8 @@ async function main() {
 
   await step('F', '保存できない時', async () => {
     // 上限は、まだ 1 回も書いていない置き場で試す（ブラウザは空きの見積もりを 30 秒ほど使い回すので、書いた後に上限を変えても効かない）
-    const other = new URL(opt.url.replace('127.0.0.1', 'localhost'));
+    const other = new URL(opt.url);
+    other.hostname = other.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
     const f = await openPage();
     await f.send('Storage.overrideQuotaForOrigin', { origin: other.origin, quotaSize: 1000 });
     await f.go(other.href);
