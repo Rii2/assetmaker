@@ -17,6 +17,7 @@ import { itemsBounds, renderFrame } from './raster.ts';
 import { solve } from './skeleton.ts';
 import { limitSource } from './source.ts';
 import { splitLimbs } from './split.ts';
+import { pickTemplate } from './suggest.ts';
 import { measureExport, runExport } from './export/run.ts';
 import type { ExportEngine } from './export/run.ts';
 import type { VideoFactory } from './export/video.ts';
@@ -183,6 +184,16 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         const src = limitSource(req.source);
         if (!src.layers.some((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName))) throw new RigError('empty', '取り込める絵のレイヤーがありません（空の素体のままかもしれません）');
         await tick(); guard();
+        if (req.pick) {
+          // 絵に合う素体を選んでから組む（pro-contract.md §6.9）。素体を 1 つ比べるたびに手放して、中止を見る
+          const p = await pickTemplate(src, req.template, req.pick, req.options, async (done, total) => { progress(done, total + 1, '合う素体を探しています'); await tick(); guard(); });
+          deps.post({ id, type: 'progress', done: p.ranks.length, total: p.ranks.length + 1, label: 'パーツを組んでいます' }); // 組む間の文が「探しています」のまま残らないように、間引かずに出す
+          await tick(); guard();
+          const made = buildCharacter(src, p.template, req.options);
+          guard();
+          progress(2, 2, '完了');
+          return send({ id, type: 'character', character: made.character, notes: [...p.notes, ...made.notes], ranks: p.ranks });
+        }
         const r = buildCharacter(src, req.template, req.options);
         guard();
         progress(2, 2, '完了');
