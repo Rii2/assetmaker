@@ -302,6 +302,23 @@ def test_phones_with_lengths_are_frame_aligned():
     assert [round(p["t"] * rate, 6) for p in ps] == [sum(frames[:i]) for i in range(len(frames))]
 
 
+def test_phones_follow_the_real_length():
+    """声の長さが計算と違う時は、口の印と同じように音素の時刻も伸び縮みする（音とずれない）。"""
+    base = voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine())["phones"]
+    end = base[-1]["t"] + base[-1]["d"]
+    for seconds in (1.62, 0.8):
+        r = voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(wav_seconds=seconds))
+        ps, k = r["phones"], seconds / end
+        assert r["timed"] is True and [p["p"] for p in ps] == [p["p"] for p in base]
+        assert ps[-1]["t"] + ps[-1]["d"] == pytest.approx(r["duration"], abs=1e-4)
+        for p, q in zip(ps, base):
+            assert p["t"] == pytest.approx(q["t"] * k, abs=1e-4) and p["d"] == pytest.approx(q["d"] * k, abs=1e-4)
+    # 長さがまるで違う（この声の並びではない）時は触らない → 画面側は時刻を使わず、並びだけを使う
+    far = voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, FakeEngine(wav_seconds=5.0))
+    assert far["phones"] == base
+    assert voice.fit_phones([], 1.0) == [] and voice.fit_phones([{"p": "a", "t": 0.0, "d": 0.0}], 1.0)[0]["d"] == 0.0
+
+
 def test_phones_divide_by_speed():
     ps = voice.phones(dict(QUERY, speedScale=2.0, pauseLength=0.5), True)
     assert ps[0] == {"p": "pau", "t": 0.0, "d": round(0.05 * 93.75) / 93.75}
