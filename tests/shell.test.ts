@@ -132,6 +132,7 @@ check('次にすること: 色・ベクター・動画・一括・書き出し�
 check('次にすること: 「ほかの行き先」に同じ行き先を並べない・文言がある', (['restore', 'cutout', 'parts', 'layers', 'rig'] as const).every((id) => { const p = nextPlan(id, all)!; const ids = [p.main, ...p.others]; return new Set(ids).size === ids.length && ids.every((x) => NEXT_LABEL[x]) && p.done !== ''; }));
 check('次にすること: アニメからは、顔と表情へも進める', nextPlan('rig', all)?.others.join() === 'face,batch,export');
 check('次にすること: 線画を取り出したときは「線画ができました」', nextPlan('cutout', { ...all, cutout: 'line' })?.done === '線画ができました');
+check('次にすること: 線画 → 下塗りする', nextPlan('cutout', { ...all, cutout: 'line' })?.main === 'flat');
 check('履歴の行: 2 行目（h-detail）と「PNG で保存」（h-save）', mainSrc.includes("'h-detail'") && mainSrc.includes("'icon-btn h-save'") && mainSrc.includes('この段を PNG で保存'));
 check('isHelpKey: key ? か、code Slash + Shift（key が / のとき）で true・Shift 無しの / は false',
   isHelpKey({ key: '?' }) && isHelpKey({ key: '/', code: 'Slash', shiftKey: true }) && !isHelpKey({ key: '/', code: 'Slash', shiftKey: false }) && !isHelpKey({ key: 'a', code: 'KeyA', shiftKey: true }));

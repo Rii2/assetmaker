@@ -191,7 +191,7 @@ async function run() {
     check('見出しは「何をしますか？」・開いた直後はいつもここ', (await text('#hero-title')) === '何をしますか？' && (await wsNow()) === 'import');
     await waitFor(`!document.getElementById('home-split').hidden`, 10000, '準備の知らせ');
     check('See-through が入っていないことが、札の下で分かる', /自動パーツ分けは、一度だけ準備が要ります/.test(await text('#home-split')), await text('#home-split'));
-    check('照明・ノーマルマップ・作品を開く入口がある', (await ev(`[...document.querySelectorAll('.home-links button')].map((b) => b.textContent).join()`)) === '保存した作品を開く,立体感とノーマルマップを作る,動画に光を当てる,サンプルで試す');
+    check('下塗り・照明・ノーマルマップ・作品を開く入口がある', (await ev(`[...document.querySelectorAll('.home-links button')].map((b) => b.textContent).join()`)) === '保存した作品を開く,線画に下塗りする,立体感とノーマルマップを作る,動画に光を当てる,サンプルで試す');
     for (const [w, h, dark] of [[1440, 900, false], [1000, 800, true], [760, 900, false], [375, 812, false], [375, 812, true]]) {
       await setSize(w, h, dark); await sleep(300);
       const o = await over('#hero'); check(`${w}px${dark ? ' ダーク' : ''}: はみ出し・切れなし`, o.length === 0, o.join(' / '));
