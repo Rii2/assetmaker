@@ -4,7 +4,7 @@ import { encodePng } from '../decode.ts';
 import { makeHelp } from '../help.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
 import { AiError, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
-import { actionView, finishChanged, scaleLimitProblem } from './panel-state.ts';
+import { actionView, finishChanged, pickWhileDown, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
 import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
 import {
@@ -212,7 +212,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   let hl: AiHealth | null = null; // 最後に取れた health（null = 未接続）
   let healthChecked = false;
   let gpuFailed = false; // 直前の実行が GPU の使用中・空き不足で失敗した（Real-ESRGAN）
-  let forcedBrowser = false; // サーバが落ちたので実行先を「ブラウザ内」に寄せた
+  let wanted: RestoreParams | null = null; // サーバが落ちて実行先を「ブラウザ内」に寄せている間だけ、利用者が選んだ設定を持つ（戻ったら返す）
   let active = false;
   let disposed = false;
   let serial = 0; // 実行・元画像の世代。これ以外の返信は捨てる
@@ -323,11 +323,11 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   /** 設定を今の条件（health・画像の大きさ）に合わせて直す。 */
   function normalize(): void {
     if (healthChecked && !hl && isAiMode() && params.device !== 'browser') {
+      wanted ??= { ...params }; // 寄せると倍率・ノイズ除去・モデルも変わる（下）ので、丸ごと控える。確認が一瞬失敗しただけでも通る道
       params.device = 'browser';
-      forcedBrowser = true;
-    } else if (hl && forcedBrowser) {
-      params.device = 'auto';
-      forcedBrowser = false;
+    } else if (hl && wanted) {
+      params = wanted;
+      wanted = null;
     }
     if (isAiMode() && !deviceAllowed(params.device)) params.device = deviceAllowed('auto') ? 'auto' : 'browser';
     if (scaleProblem(params.scale) !== null) {
@@ -827,14 +827,15 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
     if (params.mode === 'illustration') params.denoise = 'conservative';
     else if (params.mode !== 'pixel') params.denoise = 'none';
     if (params.mode === 'pixel' && !PIXEL_SCALES.includes(params.scale)) params.scale = 4;
+    if (wanted) wanted = pickWhileDown(wanted, params, 'mode');
     render();
   }));
-  el.scale.addEventListener('click', onSeg(scaleBtns, 'scale', (v) => { params.scale = Number(v); render(); }));
-  el.denoise.addEventListener('click', onSeg(denoiseBtns, 'denoise', (v) => { params.denoise = v as Denoise; render(); }));
+  el.scale.addEventListener('click', onSeg(scaleBtns, 'scale', (v) => { params.scale = Number(v); if (wanted) wanted = pickWhileDown(wanted, params, 'scale'); render(); }));
+  el.denoise.addEventListener('click', onSeg(denoiseBtns, 'denoise', (v) => { params.denoise = v as Denoise; if (wanted) wanted = pickWhileDown(wanted, params, 'denoise'); render(); }));
   el.device.addEventListener('click', onSeg(deviceBtns, 'device', (v) => {
     params.device = v as Device;
     gpuFailed = false;
-    forcedBrowser = false;
+    wanted = null; // 自分で選んだので、戻っても変えない
     if (params.device === 'browser' && params.mode === 'illustration' && !usesLocalDenoise()) params.denoise = 'none';
     render();
   }));
@@ -880,7 +881,7 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
       const finishWas = { ...fin };
       params = { ...v.params };
       Object.assign(fin, v.finish);
-      forcedBrowser = false;
+      wanted = null;
       render();
       if (finishChanged(finishWas, fin)) scheduleFinish();
       return true;
