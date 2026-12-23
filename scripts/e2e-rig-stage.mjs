@@ -5,13 +5,14 @@
 // 手順: a 空のとき・サンプル・絵が出る・ドロップ / b 再生（時刻・停止・Space・renderAt が同じ画素） / c ② 骨と関節（ドラッグ・Ctrl+Z・Shift・矢印・外へ出さない・スロット選び）
 //       d 拡大と移動（ホイール・ダブルクリック・10% 800%・にじませない・Space+ドラッグ・中ボタン） / e 下の帯と下地 / f 10 を離れると rAF が止まる / g 5 つの幅 × ライト／ダーク
 // URL には ?e2e=1 を自動で足す（window.__am.rig.debug を使う）。AI サーバには繋がない。
-import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { LANDING, navTo } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -39,17 +40,15 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
 let failed = 0;
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 let id = 0;
 const pending = new Map();

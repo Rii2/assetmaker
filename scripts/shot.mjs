@@ -6,11 +6,11 @@
 //
 // --eval / --wait / --file / --out は書いた順に実行する（何個でも）。--out は、その時点の画面を PNG で保存する。
 // --eval の戻り値は標準出力に出す。コンソールのエラー・例外は "[console.error]" で出し、最後に件数を出す。
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 
@@ -52,7 +52,7 @@ const freePort = () =>
 
 // ---- Edge を起こす ---------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'shot-edge-'));
+const { dir: profile, env: browserEnv } = createProfile('shot-edge-');
 const edge = spawn(
   EDGE,
   [
@@ -66,16 +66,14 @@ const edge = spawn(
     `--window-size=${size[0]},${size[1]}`,
     'about:blank',
   ],
-  { stdio: 'ignore', windowsHide: true },
+  { stdio: 'ignore', windowsHide: true, env: browserEnv },
 );
 let errors = 0;
 let ws = null;
 
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 
 try {
