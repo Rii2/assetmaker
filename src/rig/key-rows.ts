@@ -112,39 +112,45 @@ export function openRows(a: RigAnimation): Rows {
   return rows;
 }
 
-const sameList = <T>(a: readonly T[], b: readonly T[] | undefined): boolean => !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+const sameList = <T>(a: readonly T[], b: readonly T[] | undefined): boolean => !!b && (a === b || (a.length === b.length && a.every((x, i) => x === b[i])));
 
-/** 行 → 動き。空の行は落とす（合図だけは、空でも「合図は無い」と決めた印として残す）。何も変わっていなければ a をそのまま返す。 */
+/** 行 → 動き。空の行は落とす（合図だけは、空でも「合図は無い」と決めた印として残す）。変わっていない行は元の物のまま・何も変わっていなければ a をそのまま返す。 */
 export function closeRows(a: RigAnimation, rows: Rows, duration: number = a.duration): RigAnimation {
-  const oldTracks = new Map<string, BoneTrack>(a.tracks.map((tr) => [`${tr.bone}|${tr.prop}`, tr]));
-  const oldSlots = new Map((a.slotTracks ?? []).map((st) => [st.slot, st] as const));
-  const tracks: BoneTrack[] = [];
+  // 開いた時と中身が同じなら、元の列を残す（同じスロットの行が 2 本ある動き・合図が時刻の順でない動きは、開くと別の列になる）
+  const was = openRows(a);
+  const kept = (pick: (at: RowAt) => boolean): boolean => {
+    const now = [...rows].filter(([, r]) => pick(r.at) && r.keys.length > 0);
+    return now.length === [...was.values()].filter((r) => pick(r.at) && r.keys.length > 0).length && now.every(([id, r]) => sameList(r.keys, was.get(id)?.keys));
+  };
+  const sameTracks = kept((at) => at.kind === 'bone'), sameSlots = kept((at) => at.kind !== 'bone' && at.kind !== 'event');
+  const now = rows.get('!')?.keys as EventKey[] | undefined, events = now && !sameList(now, was.get('!')?.keys) ? now : a.events;
+  if (sameTracks && sameSlots && events === a.events && duration === a.duration) return a;
+  const out: RigAnimation = { ...a, duration, tracks: sameTracks ? a.tracks : boneTracks(a, rows) };
+  if (!sameSlots) { const slots = slotRows(a, rows); if (slots.length) out.slotTracks = slots; else delete out.slotTracks; }
+  if (events) out.events = events;
+  return out;
+}
+function boneTracks(a: RigAnimation, rows: Rows): BoneTrack[] {
+  const old = new Map<string, BoneTrack>(a.tracks.map((tr) => [`${tr.bone}|${tr.prop}`, tr])), out: BoneTrack[] = [];
+  for (const [id, { at, keys }] of rows) if (at.kind === 'bone' && keys.length) {
+    const tr = old.get(id);
+    out.push(tr && tr.keys === keys ? tr : { bone: at.bone, prop: at.prop, keys: keys as Key[] });
+  }
+  return out;
+}
+function slotRows(a: RigAnimation, rows: Rows): SlotTrack[] {
+  const old = new Map((a.slotTracks ?? []).map((st) => [st.slot, st] as const));
   const parts = new Map<string, { swap?: SwapKey[]; alpha?: Key[]; z?: ZKey[] }>();
-  let events = a.events;
-  for (const { at, keys } of rows.values()) {
-    if (at.kind === 'event') { events = keys as EventKey[]; continue; }
-    if (!keys.length) continue;
-    if (at.kind === 'bone') {
-      const old = oldTracks.get(rowId(at));
-      tracks.push(old && old.keys === keys ? old : { bone: at.bone, prop: at.prop, keys: keys as Key[] });
-      continue;
-    }
+  for (const { at, keys } of rows.values()) if (at.kind !== 'bone' && at.kind !== 'event' && keys.length) {
     const p = parts.get(at.slot) ?? {};
     parts.set(at.slot, at.kind === 'swap' ? { ...p, swap: keys as SwapKey[] } : at.kind === 'alpha' ? { ...p, alpha: keys as Key[] } : { ...p, z: keys as ZKey[] });
   }
-  const slots = [...parts].map(([slot, p]): SlotTrack => {
-    const old = oldSlots.get(slot);
-    const have = (x: readonly unknown[] | undefined): readonly unknown[] | undefined => (x && x.length ? x : undefined);
-    if (old && have(old.tags) === p.swap && have(old.alpha) === p.alpha && have(old.z) === p.z) return old;
+  const have = (x: readonly unknown[] | undefined): readonly unknown[] | undefined => (x && x.length ? x : undefined);
+  return [...parts].map(([slot, p]): SlotTrack => {
+    const st = old.get(slot);
+    if (st && have(st.tags) === p.swap && have(st.alpha) === p.alpha && have(st.z) === p.z) return st;
     return { slot, ...(p.alpha ? { alpha: p.alpha } : {}), ...(p.swap ? { tags: p.swap } : {}), ...(p.z ? { z: p.z } : {}) };
   });
-  const sameTracks = sameList(tracks, a.tracks);
-  const sameSlots = slots.length ? sameList(slots, a.slotTracks) : !a.slotTracks;
-  if (sameTracks && sameSlots && events === a.events && duration === a.duration) return a;
-  const out: RigAnimation = { ...a, duration, tracks: sameTracks ? a.tracks : tracks };
-  if (!sameSlots) { if (slots.length) out.slotTracks = slots; else delete out.slotTracks; }
-  if (events) out.events = events;
-  return out;
 }
 
 // ---- 透明度の行を、骨の行と同じ決まりで扱う --------------------------------------------------------

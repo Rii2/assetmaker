@@ -1,5 +1,6 @@
 // 補間する 2 つの列（同じ骨の同じ項目・同じスロットの透明度）を混ぜる。compose.ts の計算の部分。DOM を触らない・引数を書き換えない。
 // 片方が動かない間は、もう片方のキーをそのまま写す（値だけ直す）。両方が動く間だけ標本にして、reduceKeys で間引く。
+import { sampleKeys } from './anim.ts';
 import { EPS_T, shiftKeys } from './key-rows.ts';
 import { flatValue, JUMP, joinKeys, jumpsOf, lineOf, sliceKeys } from './key-split.ts';
 import { reduceKeys } from './key-reduce.ts';
@@ -50,6 +51,26 @@ function samplesOf(times: readonly number[], at: (t: number) => number, tol: num
   return out;
 }
 
+/**
+ * 標本 → キー。間引いた曲線は、標本の所でだけ許しを守る（1〜2 コマで急に変わる所では、標本と標本の間でふくらむ）。
+ * 隣り合う標本を結んだ直線から許しの 1.5 倍より離れる所には標本を足してやり直し、3 回やってもだめなら直線でつなぐ。
+ */
+function thin(samples: readonly Sample[], at: (t: number) => number, tol: number): Key[] {
+  for (let list = samples, round = 0; ; round++) {
+    const keys = reduceKeys(list, tol, { curve: round < 3 }), more: Sample[] = [];
+    for (let i = 1, j = 0; i < list.length && round < 3; i++) {
+      const a = list[i - 1], b = list[i];
+      while (j < keys.length - 2 && keys[j + 1].t <= a.t) j++;
+      if (!keys[j].curve || b.t - a.t < JUMP) continue;
+      if (![0.3, 0.7].some((u) => Math.abs(sampleKeys([keys[j], keys[j + 1]], a.t + (b.t - a.t) * u) - (a.v + (b.v - a.v) * u)) > 1.5 * tol)) continue;
+      const t = (a.t + b.t) / 2;
+      more.push({ t, v: at(t) });
+    }
+    if (!more.length) return keys;
+    list = [...list, ...more].sort((x, y) => x.t - y.t);
+  }
+}
+
 /** p〜q を標本にして焼く。値が跳ぶ所（step）では切り分けて、跳びを跳びのまま残す。 */
 function bake(m: Blend, b: readonly Key[], o: readonly Key[], p: number, q: number, weight: (t: number) => number, steps: number): Key[] {
   const rb = lineOf(b), ro = lineOf(o), at = (t: number): number => m.fix(mixed(m, rb(t), ro(t), weight(t)));
@@ -60,7 +81,7 @@ function bake(m: Blend, b: readonly Key[], o: readonly Key[], p: number, q: numb
     const to = cut ?? q;
     if (to - from <= 2 * EPS_T) continue;
     const last = cut === null ? q : cut - Math.min(JUMP, (cut - from) / 2);
-    const keys = reduceKeys(samplesOf(sampleTimes(b, o, from, last, steps), at, m.tol / 2), m.tol, { curve: true });
+    const keys = thin(samplesOf(sampleTimes(b, o, from, last, steps), at, m.tol / 2), at, m.tol);
     if (keys.length === 1) keys.push({ t: last, v: keys[0].v });
     if (cut !== null) { const { t, v } = keys[keys.length - 1]; keys[keys.length - 1] = { t, v, ease: 'step' }; }
     out.push(...keys);
