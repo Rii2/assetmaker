@@ -46,11 +46,11 @@
 export interface StoredGuide { id: string; name: string; rate: 48000; channels: Int16Array[]; offset: number; volume: number; text?: string; at: number }
 export interface GuideBackend { all(): Promise<StoredGuide[]>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
 export const GUIDE_MAX = 40; export const GUIDE_MAX_SECONDS = 60;
-export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
+export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean; current?(): string | null }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
 export function packGuide(id: string, g: RigGuide, at: number): StoredGuide; export function unpackGuide(v: unknown): { id: string; guide: RigGuide; at: number } | null; // 壊れた物は null
 ```
 - `set` はすぐ画面に効き（同期）、保存は後から。保存に失敗しても画面では使え続ける。
-- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、いちばん古い物から捨てる。
+- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、最後に触ったのがいちばん古い物から捨てる（`current()` が返す、今開いている動きの音は捨てない）。
 - 2 本の声（ステレオ）まで。60 秒で切る。`offset` は -60〜20・`volume` は 0〜1 に収める。
 
 ### 1.3 `src/rig/voice-prefs.ts`・`src/rig/ui-mouth-options.ts`

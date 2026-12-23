@@ -15,6 +15,7 @@ import { motionFits } from './family.ts';
 import { browserPng } from './png-browser.ts';
 import { createRequester } from './requester.ts';
 import { createRigStage } from './stage.ts';
+import { mountGraph } from './ui-graph.ts';
 import { mountTimeline } from './ui-timeline.ts';
 import { mountSetup } from './ui-setup.ts';
 import { mountBones } from './ui-bones.ts';
@@ -761,7 +762,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   sync();
 
   const debug: RigDebug | null = new URLSearchParams(location.search).get('e2e') === '1'
-    ? Object.assign({ store, stage, animations, request, actions, png }, { guide, keys })
+    ? Object.assign({ store, stage, animations, request, actions, png }, { guide, keys, mountGraph })
     : null;
 
   return {

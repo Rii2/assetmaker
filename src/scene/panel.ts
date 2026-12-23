@@ -491,7 +491,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
     replaceWithRig: (id) => { const r = rigOrToast(); if (r) store.commit(replaceCast(store.project, id, r), 'キャラを入れ替える'); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
-    settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, saveProject,
+    settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, editMouth: (id) => timeline.focusLine(id), saveProject,
   };
   const sections: Record<Step, Section> = {
     1: mountAssets(secs[1].root, ctx), 2: mountCut(secs[2].root, ctx), 3: mountItem(secs[3].root, ctx), 4: mountAudio(secs[4].root, ctx), 5: mountExport(secs[5].root, ctx), 6: mountLight(secs[6].root, ctx),

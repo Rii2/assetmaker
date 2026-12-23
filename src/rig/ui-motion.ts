@@ -13,6 +13,8 @@ import { mountDeform } from './ui-deform.ts';
 import { mountFace } from './face/ui-face.ts';
 import { mountVariantAi } from './face/ui-variant.ts';
 import { mountRecolor } from './ui-recolor.ts';
+import { mountInspector } from './ui-inspector.ts';
+import { mountLive } from './ui-live.ts';
 import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
@@ -207,10 +209,12 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
 
   const newBtn = h('button', 'btn btn-secondary btn-sm', '新しい動き…');
   newBtn.type = 'button';
+  const actBtn = h('button', 'btn btn-secondary btn-sm', '演じて作る…');
+  actBtn.type = 'button';
   const loadBtn = h('button', 'btn btn-secondary btn-sm', '動きを読み込む…');
   loadBtn.type = 'button';
   const ownBtns = h('div', 'rm-bar rm-own-btns');
-  ownBtns.append(newBtn, loadBtn);
+  ownBtns.append(newBtn, actBtn, loadBtn);
 
   // 新しい動きの入力の組
   const newForm = h('div', 'rm-newform');
@@ -548,13 +552,18 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   varField.append(varHead.head, varList);
   const psdRow = h('div', 'rm-psd');
   psdRow.append(psdBtn, help(PSD_HELP, 'バリエーションを足す'));
-  body.append(motionHead.el, ownField, face.el, variantAi.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
-  wrap.append(empty, body);
+  // 演じる欄（開いている間は、ほかの欄を畳む）と、選んだ骨とキーの数値の欄。出し入れは、それぞれの中でする
+  const live = mountLive(ctx);
+  const inspector = mountInspector(ctx);
+  actBtn.addEventListener('click', () => live.open());
+  const offLive = live.onToggle(() => { body.hidden = !store.character || live.opened; });
+  body.append(inspector.el, motionHead.el, ownField, face.el, variantAi.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
+  wrap.append(empty, live.el, body);
 
   const animName = (): string | null => findAnim(store.view.animId)?.name ?? null;
   const renderAll = (what: 'character' | 'view' | 'template' | 'motions' | 'init'): void => {
     const c = store.character;
-    body.hidden = !c;
+    body.hidden = !c || live.opened;
     empty.hidden = !!c;
     if (!c) { ctx.setStatus(''); return; }
     if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); voice.render(); }
@@ -588,6 +597,9 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       deform.dispose();
       recolor.dispose();
       voice.dispose();
+      offLive();
+      live.dispose();
+      inspector.dispose();
       root.replaceChildren();
     },
   };
