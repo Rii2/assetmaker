@@ -105,7 +105,7 @@ const QUARTER_STANDARD: RigTemplate = {
   z: QUARTER_Z,
 };
 
-/** 人・斜め・SD・約 2.3 頭身（640×648）。関節は、実際に描かれた SD の絵（右を向いた斜め）から取った物。 */
+/** 人・斜め・SD・約 2.6 頭身（640×648）。関節は、実際に描かれた SD の絵（右を向いた斜め）から取った物。 */
 const QUARTER_SD: RigTemplate = {
   version: 1, id: 'quarter-sd', name: '斜めの SD', family: 'humanoid', view: 'quarter', width: 640, height: 648, builtin: true,
   joints: joints({
