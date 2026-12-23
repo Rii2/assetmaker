@@ -50,6 +50,10 @@ const synth = (extra: object) => synthVoice({ text: 'こんにちは', speaker: 
   check('読み: 読めない返事', (await failOf(readText('a', { baseUrl: BASE, fetch: n.f }))).code === 'failed');
   const off = fake({ error: { code: 'engine_missing', message: '起動していません' } }, 503);
   check('読み: エンジンが無ければ voice_unavailable', (await failOf(readText('a', { baseUrl: BASE, fetch: off.f }))).code === 'voice_unavailable');
+  const ac = new AbortController();
+  ac.abort();
+  const c = fake({ phones: [{ p: 'a' }] });
+  check('読み: 先に中止してあれば送らない', (await failOf(readText('a', { baseUrl: BASE, fetch: c.f, signal: ac.signal }))).code === 'cancelled' && c.calls.length === 0);
   const d = fake({ phones: [] });
   await readText('a', { fetch: d.f });
   check('読み: 接続先を省くと既定の AI サーバ', d.calls[0].url === 'http://127.0.0.1:5181/api/voice/reading');

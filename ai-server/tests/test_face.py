@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import io
+import socket
 import subprocess
 import sys
 import threading
@@ -13,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from assetmaker_ai import cli
 from assetmaker_ai import face as face_mod
 from assetmaker_ai.app import create_app
 from assetmaker_ai.config import Config, load_config
@@ -130,6 +133,92 @@ def test_busy_and_stop_while_reading(make):
     assert not rig.service._fails                             # 止めた物は落ちた数に入れない
 
 
+def test_busy_and_stop_while_booting(make, monkeypatch):
+    rig = make()
+    monkeypatch.setenv("FAKE_FACE_BOOT", "noready")
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(rig.send()))
+    t.start()
+    for _ in range(1000):
+        if rig.boots():
+            break
+        time.sleep(0.01)
+    proc = rig.child()
+    assert code(rig.send()) == "face_busy" and rig.boots() == 1     # 起動の途中に来ても、2 つ目は起こさない
+    assert rig.client.post("/api/face/stop", headers=ORIGIN).json() == {"stopped": True}
+    t.join(15)
+    assert out[0].status_code == 409 and code(out[0]) == "face_stopped"
+    assert proc.poll() is not None and not rig.service._fails
+    monkeypatch.setenv("FAKE_FACE_BOOT", "")
+    assert rig.send().status_code == 200
+
+
+def test_frame_received_before_stop_does_not_restart_child(make, monkeypatch):
+    """止める前に届いていた 1 枚（絵の検査の途中）が、止めた後から係を起こし直さない。"""
+    rig = make()
+    rig.send()
+    seen, go, check = threading.Event(), threading.Event(), face_mod.check_jpeg
+
+    def slow(data):
+        seen.set()
+        go.wait(10)
+        check(data)
+
+    monkeypatch.setattr(face_mod, "check_jpeg", slow)
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(rig.send()))
+    t.start()
+    assert seen.wait(10)
+    assert rig.client.post("/api/face/stop", headers=ORIGIN).json() == {"stopped": True}
+    go.set()
+    t.join(15)
+    assert out[0].status_code == 409 and code(out[0]) == "face_stopped"
+    assert rig.boots() == 1 and rig.service._child is None
+    assert rig.send().status_code == 200 and rig.boots() == 2       # 止めた後に来た 1 枚は、いつもどおり
+
+
+@pytest.mark.parametrize("boot", ["", "noready"])
+def test_server_end_does_not_wait_for_stuck_child(tmp_path, monkeypatch, boot):
+    """サーバを行儀よく終わらせる時（Ctrl+C）、固まった係の時間切れ（ここでは 60 秒）を待たない。"""
+    rig = Rig(tmp_path, monkeypatch, start_timeout=60, frame_timeout=60)
+    monkeypatch.setenv("FAKE_FACE_BOOT", boot)
+    rig.mode("hang")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        rig.cfg.port = s.getsockname()[1]
+    server = cli.make_server(rig.client.app, rig.cfg)
+    out: list = []
+
+    def send():
+        c = http.client.HTTPConnection("127.0.0.1", rig.cfg.port, timeout=90)
+        c.request("POST", "/api/face/frame", jpeg(), JPEG_HEAD)
+        out.append(c.getresponse().status)
+        c.close()
+
+    run, one = threading.Thread(target=server.run, daemon=True), threading.Thread(target=send, daemon=True)
+    try:
+        run.start()
+        for _ in range(1000):
+            if server.started:
+                break
+            time.sleep(0.01)
+        one.start()
+        for _ in range(1000):
+            if rig.boots():
+                break
+            time.sleep(0.01)
+        proc = rig.child()
+        server.should_exit = True                                   # Ctrl+C と同じ
+        run.join(30)
+        assert not run.is_alive() and proc.poll() is not None
+        one.join(5)
+        assert out == [409]
+    finally:
+        server.should_exit = server.force_exit = True
+        rig.service.shutdown()
+        run.join(10)
+
+
 def test_crash_restarts_up_to_three_times_a_minute(make):
     rig = make()
     rig.mode("crash")
@@ -160,7 +249,7 @@ def test_timeout_and_broken_reply_and_child_error(make):
     proc = rig.child()
     rig.mode("hang")
     assert code(rig.send()) == "face_failed"
-    assert proc.poll() is not None
+    assert proc.poll() is not None and "秒待っても返事がありません" in rig.service._last_error
     rig.mode("garbage")
     assert code(rig.send()) == "face_failed"
     rig.mode("error")
@@ -168,6 +257,16 @@ def test_timeout_and_broken_reply_and_child_error(make):
     assert code(r) == "face_failed" and "RuntimeError" in r.json()["error"]["message"]
     rig.mode("ok")
     assert rig.send().status_code == 200                      # 読めなかっただけなら子はそのまま
+
+
+@pytest.mark.parametrize("mode", ["huge", "empty"])
+def test_broken_replies_are_failures_not_500(make, mode):
+    rig = make()
+    rig.mode(mode)
+    r = rig.send()
+    assert r.status_code == 503 and code(r) == "face_failed" and rig.service._child is None
+    rig.mode("ok")
+    assert rig.send().status_code == 200
 
 
 def test_idle_child_exits_and_is_restarted_without_counting(make):
@@ -180,7 +279,7 @@ def test_idle_child_exits_and_is_restarted_without_counting(make):
     assert rig.send().status_code == 200 and rig.boots() == 2 and not rig.service._fails
 
 
-@pytest.mark.parametrize("boot,word", [("loadfail", "mediapipe"), ("noready", "起動できません")])
+@pytest.mark.parametrize("boot,word", [("loadfail", "mediapipe"), ("noready", "1 秒待っても準備ができません")])
 def test_boot_failures_give_reason(make, monkeypatch, boot, word):
     rig = make(start_timeout=1.0)
     monkeypatch.setenv("FAKE_FACE_BOOT", boot)
@@ -198,8 +297,9 @@ def test_child_exits_when_stdin_closes(make):
     assert proc.returncode == 0
 
 
-def test_child_dies_when_server_process_is_killed(tmp_path, monkeypatch):
-    """AI サーバが急に落ちても、係は残らない（標準入力が閉じるので自分で終わる）。"""
+@pytest.mark.parametrize("boot", ["", "noready"])
+def test_child_dies_when_server_process_is_killed(tmp_path, monkeypatch, boot):
+    """AI サーバが急に落ちても、係は残らない（標準入力が閉じるので自分で終わる）。読み込みの途中（noready）でも。"""
     import ctypes
     if sys.platform != "win32":
         pytest.skip("Windows の後片付けの確かめ")
@@ -207,10 +307,14 @@ def test_child_dies_when_server_process_is_killed(tmp_path, monkeypatch):
     model.write_bytes(b"x")
     log = tmp_path / "boots"
     monkeypatch.setenv("FAKE_FACE_LOG", str(log))
-    code_ = ("import io,sys,time\nfrom PIL import Image\nfrom assetmaker_ai.face import FaceService\n"
+    monkeypatch.setenv("FAKE_FACE_BOOT", boot)
+    wait = f"while not (os.path.exists({str(log)!r}) and os.path.getsize({str(log)!r})): time.sleep(0.01)\n" if boot else "t.join()\n"
+    code_ = ("import io,os,sys,threading,time\nfrom PIL import Image\nfrom assetmaker_ai.face import FaceService\n"
              "from assetmaker_ai.config import Config\n"
              f"s=FaceService(Config(face_python=sys.executable, face_model={str(model)!r}), runner={str(FAKE)!r})\n"
-             "b=io.BytesIO(); Image.new('RGB',(8,8)).save(b,'JPEG'); s.frame(b.getvalue()); print('ok', flush=True); time.sleep(60)\n")
+             "b=io.BytesIO(); Image.new('RGB',(8,8)).save(b,'JPEG')\n"
+             "t=threading.Thread(target=s.frame, args=(b.getvalue(),), daemon=True); t.start()\n"
+             + wait + "print('ok', flush=True); time.sleep(60)\n")
     parent = subprocess.Popen([sys.executable, "-c", code_], cwd=str(Path(__file__).parent.parent), stdout=subprocess.PIPE)
     k = ctypes.windll.kernel32
     handle = None

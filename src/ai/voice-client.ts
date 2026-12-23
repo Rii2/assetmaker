@@ -28,6 +28,7 @@ function base(o: VoiceOptions): string {
 }
 
 async function call(url: string, init: RequestInit, o: VoiceOptions): Promise<unknown> {
+  if (o.signal?.aborted) throw new VoiceError('cancelled', '中止しました');
   const f = o.fetch ?? fetch;
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();

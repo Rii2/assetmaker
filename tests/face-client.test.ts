@@ -28,6 +28,7 @@ const PIC = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' 
   const r = await l.send(PIC);
   check('1 枚: JPEG をそのまま POST する', calls[0].url === `${BASE}/api/face/frame` && calls[0].init?.method === 'POST' && calls[0].init?.body === PIC
     && (calls[0].init?.headers as Record<string, string>)['Content-Type'] === 'image/jpeg');
+  check('1 枚: 転送（307 など）には従わない（絵を別の所へ送り直さない）', calls[0].init?.redirect === 'error');
   check('1 枚: FaceRaw にする', r !== 'busy' && r !== null && r.shapes.jawOpen === 0.5 && r.matrix.length === 16 && r.box[3] === 0.5);
   const none = link(() => json({ face: null, ms: 3 }));
   check('顔なしは null', (await none.link.send(PIC)) === null);
@@ -47,6 +48,13 @@ const PIC = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' 
   const m = await failOf(link(() => json({})).link.send(PIC));
   const h = await failOf(link(() => new Response('<html>')).link.send(PIC));
   check('読めない返事は failed', e.code === 'failed' && m.code === 'failed' && h.code === 'failed', `${e.code} ${m.code} ${h.code}`);
+  const odd: [number, string][] = [[500, 'Internal Server Error'], [503, '{"error":"x"}'], [503, '{"error":{"code":5,"message":{}}}'], [503, '3'],
+    [429, '{"error":{"code":"queue_full"}}'], [200, ''], [200, '5'], [200, 'null'], [200, '{"face":false}'], [200, '{"face":{"shapes":{"a":1e999},"matrix":[],"box":[]}}']];
+  const got: unknown[] = [];
+  for (const [status, body] of odd) { const x = await failOf(link(() => new Response(body, { status })).link.send(PIC)); got.push(x instanceof FaceError ? x.code : x); }
+  check('壊れた失敗の返事でも FaceError（failed）', got.every((c) => c === 'failed'), got.join());
+  const cut = () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"face":')); c.error(new Error('cut')); } }));
+  check('返事の途中で切れたら ai_offline', (await failOf(link(cut).link.send(PIC))).code === 'ai_offline');
 }
 {
   const cases: [Response, string][] = [

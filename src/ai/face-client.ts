@@ -70,7 +70,7 @@ export function createFaceLink(o: FaceLinkOptions = {}): FaceLink {
     let res: Response;
     let text: string;
     try {
-      res = await f(`${base}${path}`, { ...init, signal: ctl.signal });
+      res = await f(`${base}${path}`, { ...init, redirect: 'error', signal: ctl.signal });      // 転送（307 など）に従うと、絵を別の所へ送り直してしまう
       text = await res.text();
     } catch {
       if (signal?.aborted) throw new FaceError('cancelled', '中止しました');

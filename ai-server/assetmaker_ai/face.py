@@ -90,7 +90,10 @@ def child_env(base: dict | None = None) -> dict:
 
 
 def _finite(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:                    # 桁の多すぎる整数
+        return False
 
 
 def clean_face(v) -> dict | None:
@@ -118,6 +121,7 @@ class _Child:
         self.proc = subprocess.Popen(cmd, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
         self.stopped = False                 # こちらから止めた（落ちた数に入れない）
+        self.late = False                    # 時間切れで止めた（終了コードは止めた印なので、理由にしない）
         self.counted = False
         self.lines: queue.Queue = queue.Queue()
         self.tail: deque[str] = deque(maxlen=20)
@@ -142,9 +146,13 @@ class _Child:
         except (OSError, ValueError):
             pass
 
+    def _expire(self) -> None:
+        self.late = True
+        kill_tree(self.proc)
+
     def exchange(self, payload: bytes | None, timeout: float) -> dict:
         """payload を送って（None なら送らない）返事の 1 行を読む。時間切れなら子を止める。"""
-        timer = threading.Timer(timeout, kill_tree, [self.proc])     # 送る所で詰まっても抜けられるように
+        timer = threading.Timer(timeout, self._expire)               # 送る所で詰まっても抜けられるように
         timer.daemon = True
         timer.start()
         try:
@@ -196,6 +204,7 @@ class FaceService:
         self._fails: deque[float] = deque()
         self._last_error = ""
         self._closed = False
+        self.stops = 0                           # 止めた回数（止める前に受けた 1 枚が、後から係を起こし直さないように見比べる）
 
     # ---- 様子 ------------------------------------------------------------------------------
     def _blocked(self) -> str:
@@ -230,7 +239,7 @@ class FaceService:
         return child.close()
 
     # ---- 1 枚 ------------------------------------------------------------------------------
-    def _ensure(self) -> _Child:
+    def _ensure(self, stops: int) -> _Child:
         with self._mu:
             old = self._child
         if old is not None:
@@ -240,7 +249,7 @@ class FaceService:
             if code != 0:
                 self._count(old, f"終了コード {code}")
         with self._mu:
-            if self._closed:
+            if self._closed or self.stops != stops:
                 raise stopped_error()
             blocked = self._blocked()
             if blocked:
@@ -259,14 +268,15 @@ class FaceService:
         code = self._drop(child)
         if child.stopped:
             raise stopped_error()
-        why = str(ready.get("error") or "") or (child.tail[-1] if child.tail else "")
-        why = why[:300] or (f"終了コード {code}" if code is not None else f"{self.start_timeout:.0f} 秒待っても準備ができません")
+        why = "" if child.late else str(ready.get("error") or "") or (child.tail[-1] if child.tail else "")
+        why = why[:300] or (f"{self.start_timeout:.0f} 秒待っても準備ができません" if child.late else f"終了コード {code}")
         self._count(child, why)
         print(f"顔を読む係を起動できません: {why}", file=sys.stderr, flush=True)
         raise failed(f"顔を読む係を起動できません。MediaPipe の入った Python とモデルを確かめてください（{why}）")
 
-    def frame(self, data: bytes) -> dict:
-        """JPEG 1 枚 → {face: FaceRaw | None, ms}。"""
+    def frame(self, data: bytes, stops: int | None = None) -> dict:
+        """JPEG 1 枚 → {face: FaceRaw | None, ms}。stops = 受け取った時の self.stops（省けば今）。"""
+        stops = self.stops if stops is None else stops
         ok, reason = face_config(self.cfg)
         if not ok:
             raise ApiError(503, "face_unavailable", reason)
@@ -275,20 +285,20 @@ class FaceService:
             raise ApiError(429, "face_busy", "前の 1 枚を読んでいる途中です")
         try:
             for attempt in (0, 1):
-                child = self._ensure()
+                child = self._ensure(stops)
                 t0 = time.perf_counter()
                 try:
                     reply = child.exchange(data, self.frame_timeout)
                     if "error" not in reply:
-                        face = clean_face(reply.get("face"))
-                except (_Dead, ValueError):
+                        face = clean_face(reply["face"])
+                except (_Dead, ValueError, KeyError):
                     code = self._drop(child)
                     if child.stopped:
                         raise stopped_error() from None
                     if code == 0 and attempt == 0:      # 使っていないので終わる所へ送ってしまった: 起こして送り直す
                         continue
                     why = child.tail[-1] if child.tail else f"終了コード {code}"
-                    self._count(child, why)
+                    self._count(child, f"{self.frame_timeout:.0f} 秒待っても返事がありません" if child.late else why)
                     raise failed("顔を読む係が止まりました。次の 1 枚で起こし直します") from None
                 if "error" in reply:
                     raise failed(f"顔を読めませんでした（{str(reply['error'])[:80]}）")
@@ -301,6 +311,7 @@ class FaceService:
     def stop(self) -> bool:
         """子を止める（読んでいる途中でも）。動いていた子を止めたら True。"""
         with self._mu:
+            self.stops += 1
             child, self._child = self._child, None
             if child is None:
                 return False
@@ -325,6 +336,7 @@ def add_routes(app: FastAPI, service: FaceService) -> None:
 
     @app.post("/api/face/frame")
     async def face_frame(request: Request):
+        stops = service.stops
         if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "image/jpeg":
             raise bad_image("本体は image/jpeg で送ってください")
         if int(request.headers.get("content-length") or 0) > MAX_JPEG_BYTES:
@@ -332,7 +344,7 @@ def add_routes(app: FastAPI, service: FaceService) -> None:
         data = await request.body()
         if len(data) > MAX_JPEG_BYTES:
             raise too_large(f"絵が大きすぎます（上限 {MAX_JPEG_BYTES // (1024 * 1024)}MB）")
-        return await run_in_threadpool(service.frame, data)
+        return await run_in_threadpool(service.frame, data, stops)
 
     @app.post("/api/face/stop")
     def face_stop():

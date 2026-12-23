@@ -25,6 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+from http.client import HTTPException
 from typing import Callable
 
 from .config import Config
@@ -99,6 +100,8 @@ def _call(cfg: Config, http: Http, method: str, path: str, query: dict | None = 
         if is_timeout(e):
             raise ApiError(504, "timeout", "声のエンジンから応答がありません（時間切れ）。モデルの読み込み中かもしれません。少し待ってからもう一度") from e
         raise engine_missing(f"声のエンジン（AivisSpeech か VOICEVOX）が起動していません（{_base(cfg)}）") from e
+    except HTTPException as e:             # 返事の途中で切れた・HTTP の形でない（OSError ではない）
+        raise ApiError(502, "engine_failed", "声のエンジンの返事が途中で切れたか、壊れています。もう一度試してください") from e
     if status == 422:
         raise bad_params("声のエンジンがこの話者か文を受け付けませんでした")
     if status != 200:
@@ -110,14 +113,14 @@ def list_speakers(cfg: Config, http: Http | None = None) -> list[dict]:
     raw = _call(cfg, http or _default_http, "GET", "/speakers")
     try:
         data = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise ApiError(502, "engine_failed", "声のエンジンの話者一覧が読めません") from e
     out: list[dict] = []
     for sp in data if isinstance(data, list) else []:
         if not isinstance(sp, dict):
             continue
-        styles = []
-        for st in sp.get("styles") or []:
+        styles, given = [], sp.get("styles")
+        for st in given if isinstance(given, list) else []:
             if isinstance(st, dict) and isinstance(st.get("id"), int) and not isinstance(st.get("id"), bool):
                 # 歌うだけの型（type: sing 等）は話せないので外す
                 if st.get("type", "talk") not in ("talk", None):
@@ -136,6 +139,8 @@ def parse_voice_params(raw: bytes) -> dict:
     if not isinstance(p, dict) or set(p) - {"text", "speaker", "speed"}:
         raise bad_params("項目が正しくありません（text・speaker・speed）")
     text = p.get("text")
+    if isinstance(text, str):
+        text = text.encode("utf-8", "ignore").decode("utf-8")       # 字数の上限で半分に切れた絵文字はエンジンへ送れない
     if not isinstance(text, str) or not text.strip():
         raise bad_params("セリフを入れてください")
     text = " ".join(text.split())
@@ -257,7 +262,9 @@ def _audio_query(cfg: Config, http: Http, text: str, speaker: int) -> dict:
     raw = _call(cfg, http, "POST", "/audio_query", {"text": text, "speaker": speaker})
     try:
         query = json.loads(raw)
-    except ValueError as e:
+        if isinstance(query, dict):
+            segments(query)              # 一度たどって、並びと長さが読める形か確かめる（壊れた返事を 500 にしない）
+    except (ValueError, TypeError, OverflowError, RecursionError) as e:
         raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません") from e
     if not isinstance(query, dict):
         raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません")
