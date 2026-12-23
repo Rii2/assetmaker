@@ -25,9 +25,10 @@ export function fixImage(src: RGBAImage, r: DeliveryRule): RGBAImage {
   /** 中身だけ（余白の決まりがあるとき）。 */
   const body = g && wantsMargin ? crop(im, g.left, g.top, im.width - g.left - g.right, im.height - g.top - g.bottom) : null;
   const place = (part: RGBAImage, W: number, H: number, x: number, y: number): RGBAImage => crop(part, -Math.round(x), -Math.round(y), W, H);
-  const marginBad = (W: number, H: number): boolean => {
-    if (!g) return false; const m = marginPx(r, W, H); const v = [g.left, g.right, g.top, g.bottom];
-    return (m.min !== null && Math.min(...v) < m.min) || (m.max !== null && Math.min(...v) > m.max) || (r.margin.center && Math.abs(g.left - g.right) > Math.max(2, W * 0.02));
+  /** 絵ごと k 倍して W×H の真ん中に置いたときに、余白が決まりから外れるか。 */
+  const marginBad = (W: number, H: number, k = 1): boolean => {
+    if (!g) return false; const m = marginPx(r, W, H); const dx = (W - im.width * k) / 2; const dy = (H - im.height * k) / 2; const v = [g.left * k + dx, g.right * k + dx, g.top * k + dy, g.bottom * k + dy];
+    return (m.min !== null && Math.min(...v) < m.min) || (m.max !== null && Math.min(...v) > m.max) || (r.margin.center && Math.abs(v[0] - v[1]) > Math.max(2, W * 0.02));
   };
   /** 中身を W×H の枠の、余白を除いた所に収めて置く。上下の寄りは、元の絵の割合を保つ。 */
   const fit = (part: RGBAImage, W: number, H: number): RGBAImage => {
@@ -37,9 +38,11 @@ export function fixImage(src: RGBAImage, r: DeliveryRule): RGBAImage {
     return place(b, W, H, (W - b.width) / 2, Math.min(H - pad - b.height, Math.max(pad, (H - b.height) * v)));
   };
   if (s.mode === 'exact') {
+    const k = Math.min(s.w / im.width, s.h / im.height, GROW_MAX);
     if (im.width !== s.w || im.height !== s.h || marginBad(s.w, s.h)) {
-      if (body) im = fit(body, s.w, s.h);
-      else { const b = scaled(im, Math.min(s.w / im.width, s.h / im.height, GROW_MAX)); im = place(b, s.w, s.h, (s.w - b.width) / 2, (s.h - b.height) / 2); }
+      // 絵ごと縮めるだけで余白も合うなら、置き直さない（元の収まりを変えない）
+      if (body && marginBad(s.w, s.h, k)) im = fit(body, s.w, s.h);
+      else { const b = scaled(im, k); im = place(b, s.w, s.h, (s.w - b.width) / 2, (s.h - b.height) / 2); }
     }
   } else {
     if (body && marginBad(im.width, im.height)) {
