@@ -149,7 +149,7 @@ export const BUILTIN_PROFILES: readonly VowelProfile[];
 // src/rig/slot-keys.ts — 絵の差し替え・透明度・描く順
 export function setSwap(a: RigAnimation, slot: string, t: number, want: SlotWant): RigAnimation;   // 同じ時刻なら上書き。直前と同じ中身のキーは作らない
 export function setAlpha(a: RigAnimation, slot: string, t: number, v: number): RigAnimation;        // 繰り返す動きは、最初と最後の値をそろえる
-export function setZ(a: RigAnimation, slot: string, t: number, z: number): RigAnimation;            // -200〜200
+export function setZ(a: RigAnimation, slot: string, t: number, z: number): RigAnimation;            // -400〜400（組み込みの動きが 400 まで使う）
 export function swapAt(a: RigAnimation, slot: string, t: number): SwapKey | null;
 export function swapLabel(k: SlotWant): string;                                                    // 「閉じ」「あ」「い（小）」「笑い目」「出さない」「そのまま」
 // src/rig/event-keys.ts — 合図
