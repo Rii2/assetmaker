@@ -1,5 +1,6 @@
 // 声と文から口を作る入口（docs/assetmaker/pro-ui-spec.md §1.4）。10 アニメも 11 動画も、必ずここを通る。
 // 計算は src/voice/ の物を使い、ここは「どの道で作るか」を決めるだけ。DOM を使わない・自分では外へ送らない（読みは呼ぶ側の read に聞く）。
+// 重い計算は mouth-runner.ts を通す（長い声は働き手で。画面を止めない）。
 //
 // 道は上から順に試す:
 //   1. 時刻つきの音素 … 声の長さと合っていれば、そのまま当てる（phones）
@@ -7,8 +8,11 @@
 //   3. 文 → read で読みにして、2 と同じ（reading）
 //   4. 声の音だけ（sound）
 // 2 と 3 は、音の数が声と合わなければ次の道へ落ちる。
-import { BUILTIN_PROFILES, cleanMouthOptions, mouthFromPhones, mouthFromReading, mouthFromVoice, speechSpans, thinMouth } from '../voice/index.ts';
+import { BUILTIN_PROFILES, cleanMouthOptions, mouthFromPhones, thinMouth } from '../voice/index.ts';
 import type { MouthKey, MouthOptions, Phone, Reading, VowelProfile } from '../voice/types.ts';
+import { createMouthRunner, type MouthSession } from './mouth-runner.ts';
+
+const runner = createMouthRunner();
 
 export interface MouthInput {
   pcm: Float32Array;
@@ -46,8 +50,8 @@ const speaks = (reading: Reading): boolean => reading.some((p) => p !== 'pau');
 
 /** 声の在る所の長さの合計（voiced）と、話し始めから話し終わりまで（talk）。秒。録音の前後の静けさは、どちらにも入らない。 */
 interface Heard { voiced: number; talk: number }
-function hear(pcm: Float32Array, rate: number): Heard {
-  const spans = speechSpans(pcm, rate, { gap: 0.02, pad: 0 });
+async function hear(work: MouthSession): Promise<Heard> {
+  const spans = await work.run({ op: 'spans', o: { gap: 0.02, pad: 0 } });
   return { voiced: spans.reduce((s, x) => s + (x.to - x.from), 0), talk: spans.length ? spans[spans.length - 1].to - spans[0].from : 0 };
 }
 
@@ -89,11 +93,11 @@ async function ask(read: NonNullable<MouthHow['read']>, text: string, signal: Ab
 /** 知らせ（中止）を受け取れるように手放す（src/scene/export/run.ts の tick と同じ。setTimeout は隠れたタブで長く待たされるので使わない）。 */
 const tick = (): Promise<void> => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 
-async function make(v: MouthInput, o: MouthHow): Promise<MouthMade> {
+async function make(v: MouthInput, o: MouthHow, work: MouthSession): Promise<MouthMade> {
   const { pcm, rate } = v;
   const options = cleanMouthOptions(o.options);
   const duration = rate > 0 && Number.isFinite(rate) ? pcm.length / rate : 0;
-  const heard = hear(pcm, rate);
+  const heard = await hear(work);
   if (!(heard.voiced > 0)) return { mouth: thinMouth([], duration, options), how: 'sound' };
   const profiles = o.profile ? [o.profile, ...BUILTIN_PROFILES] : undefined;
 
@@ -103,19 +107,25 @@ async function make(v: MouthInput, o: MouthHow): Promise<MouthMade> {
   if (!fits(reading, heard, MOST_IN_PHONES)) {
     const text = v.text?.trim();
     reading = text && o.read ? await ask(o.read.bind(o), text, o.signal) : [];
-    if (!fits(reading, heard, MOST_IN_TEXT)) return { mouth: mouthFromVoice(pcm, rate, options, profiles), how: 'sound' };
+    if (!fits(reading, heard, MOST_IN_TEXT)) return { mouth: await work.run({ op: 'voice', options, profiles }), how: 'sound' };
   }
-  return { mouth: mouthFromReading(reading, pcm, rate, options, profiles), how: 'reading' };
+  return { mouth: await work.run({ op: 'reading', reading, options, profiles }), how: 'reading' };
 }
 
 /**
  * 声（と、分かれば音素や文）から口の印を作る。声が聞こえなければ、閉じの印 1 つ。中止（signal）の時だけ投げる。
- * 計算の間（60 秒の声で 1〜2 秒）は中止の知らせが届かないので、作り終えた所で手放して受け取る（中止した口を返さない）。
+ * 長い声の計算は働き手でするので、中止はすぐに返る。今の場所で計算した時（短い声・Worker が使えない）は、計算の間は知らせが届かないので、
+ * 作り終えた所で手放して受け取る（中止した口を返さない）。
  */
 export async function mouthForVoice(v: MouthInput, o: MouthHow): Promise<MouthMade> {
   o.signal?.throwIfAborted();
-  const made = await make(v, o);
-  // 2 回: 1 回だけでは、計算の間に届いていた知らせより、こちらの番が先に来ることがある
-  if (o.signal) { await tick(); await tick(); o.signal.throwIfAborted(); }
-  return made;
+  const work = runner.open(v.pcm, v.rate, o.signal);
+  try {
+    const made = await make(v, o, work);
+    // 2 回: 1 回だけでは、計算の間に届いていた知らせより、こちらの番が先に来ることがある
+    if (o.signal) { await tick(); await tick(); o.signal.throwIfAborted(); }
+    return made;
+  } finally {
+    work.close();
+  }
 }
