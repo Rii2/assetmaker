@@ -195,12 +195,18 @@ export function eventIndex(list: readonly EventKey[], ref: { readonly name: stri
 /** 行の中の、ref の指すキーの番号。無ければ -1。 */
 export const findKey = (row: Row, ref: AnyRef): number => (ref.kind === 'event' ? eventIndex(row.keys as readonly EventKey[], ref) : indexAt(row.keys, ref.t));
 
+/** 2 つの場所が同じ行か（rowId を作って比べるのと同じ。字を組み立てない分だけ速い）。 */
+const sameRow = (x: RowAt, y: RowAt): boolean => (x.kind === 'bone' ? y.kind === 'bone' && x.bone === y.bone && x.prop === y.prop : x.kind === y.kind && (x.kind === 'event' || x.slot === (y as { slot: string }).slot));
+
 export interface Hit { readonly id: string; readonly row: Row; readonly i: number }
-/** refs のうち、本当にあるキー（入力の順）。 */
+/** refs のうち、本当にあるキー（入力の順）。選びはたいてい行ごとに並んでいるので、行が変わった時だけ引き直す（引いている間、毎コマ呼ばれる）。 */
 export function hitsOf(rows: Rows, refs: readonly AnyRef[]): Hit[] {
   const out: Hit[] = [];
+  let last: AnyRef | null = null, id = '', row: Row | undefined;
   for (const r of refs) {
-    const id = rowId(r), row = rows.get(id), i = row ? findKey(row, r) : -1;
+    if (!last || !sameRow(last, r)) { id = rowId(r); row = rows.get(id); }
+    last = r;
+    const i = row ? findKey(row, r) : -1;
     if (row && i >= 0) out.push({ id, row, i });
   }
   return out;
