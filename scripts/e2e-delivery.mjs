@@ -238,7 +238,7 @@ async function main() {
   });
 
   await step('2b', '最初の画面の「納品前に絵を検品する」から開ける', async () => {
-    await gotoWs('import'); await click('#btn-hero-check'); await waitFor(`!document.querySelector('${DV}').closest('.bt-spane').hidden && document.getElementById('app').dataset.ws === 'batch'`, 5000, '検品の画面');
+    await gotoWs('import'); await shot('2b-home'); await click('#btn-hero-check'); await waitFor(`!document.querySelector('${DV}').closest('.bt-spane').hidden && document.getElementById('app').dataset.ws === 'batch'`, 5000, '検品の画面');
     check('検品の画面が出る', (await count('#batch-panel .bt-mode [data-bv="delivery"][aria-checked="true"]')) === 1);
   });
 
