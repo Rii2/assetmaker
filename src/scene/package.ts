@@ -9,12 +9,15 @@ import { EFFECTS, effectInfo } from './effects.ts';
 import { cleanRelief } from '../light/types.ts';
 import { LIGHT_KINDS, LIGHTING_DEFAULT, limLight, limLightKey } from './lights.ts';
 import { BG_DEFAULT, CAMERA_DEFAULT, SUBTITLE_DEFAULT, clamp, cleanText, dropUnusedVoices } from './edit.ts';
+import { FACE_FADE, FACE_FADE_MAX, cleanFace } from './faces.ts';
+import { cleanBeat } from './markers.ts';
+import { cleanLips, cleanMouth } from './mouth.ts';
 import { cleanFps } from './timeline.ts';
 import {
-  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LIGHTS, SCENE_MAX_LINES,
-  SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX, SceneError, TRANSITIONS,
+  CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_FACES, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LIGHTS, SCENE_MAX_LINES,
+  SCENE_MAX_MARKERS, SCENE_MAX_SECONDS, SCENE_MAX_SKIN_KEYS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX, SceneError, TRANSITIONS,
 } from './types.ts';
-import type { Background, Bubble, CameraKey, CastMember, Cut, Ease, Effect, ImageAsset, LightKey, Lighting, Line, MotionClip, PlaceKey, Relief, SceneItem, SceneLight, SceneProject, Shake, SoundAsset, SoundClip } from './types.ts';
+import type { Background, Bubble, CameraKey, CastMember, Cut, Ease, Effect, FaceClip, ImageAsset, LightKey, Lighting, Line, Marker, MotionClip, PlaceKey, Relief, SceneItem, SceneLight, SceneProject, Shake, SkinKey, SoundAsset, SoundClip } from './types.ts';
 
 const bad = (m: string): SceneError => new SceneError('bad_file', m);
 const enc = new TextEncoder();
@@ -173,9 +176,21 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       // 知らない動きの id もそのまま持つ（描くときは基準の姿勢）
       return mid ? { id: mid, motionId: typeof x.motionId === 'string' ? x.motionId.slice(0, 80) : null, start: num(x.start, -SCENE_MAX_SECONDS, CUT_MAX, 0), speed: num(x.speed, 0.1, 5, 1), blend: num(x.blend, 0, 2, 0.2) } : null;
     }));
+    const skin = (v: unknown): string | null => (m.character.skins.some((s) => s.id === v) ? (v as string) : null);
+    const faces = byStart(some(o.faces, SCENE_MAX_FACES, (x): FaceClip | null => {
+      const fid = own(x.id);
+      return fid ? cleanFace({
+        id: fid, name: str(x.name), start: num(x.start, -SCENE_MAX_SECONDS, CUT_MAX, 0), duration: typeof x.duration === 'number' ? num(x.duration, 1 / 60, SCENE_MAX_SECONDS, 1) : null,
+        face: x.face as FaceClip['face'], mouth: str(x.mouth), fade: num(x.fade, 0, FACE_FADE_MAX, FACE_FADE),
+      }) : null;
+    }));
+    // 入っていない衣装への切り替えは「今の見た目」に
+    const dressed = some(o.skinKeys, SCENE_MAX_SKIN_KEYS, (x) => (typeof x.t === 'number' ? x : null));
+    const skinKey = (x: Obj): SkinKey => ({ t: num(x.t, 0, CUT_MAX, 0), skinId: skin(x.skinId) });
     return {
-      kind: 'actor', ...base, castId: m.id, skinId: m.character.skins.some((s) => s.id === o.skinId) ? (o.skinId as string) : null, motions, shadow: num(o.shadow, 0, 1, 0),
+      kind: 'actor', ...base, castId: m.id, skinId: skin(o.skinId), motions, shadow: num(o.shadow, 0, 1, 0),
       auto: { breath: num(a.breath, 0, 2, AUTO_DEFAULT.breath), blink: num(a.blink, 0, 2, AUTO_DEFAULT.blink), sway: num(a.sway, 0, 2, AUTO_DEFAULT.sway) },
+      ...(faces.length ? { faces } : {}), ...(dressed.length ? { skinKeys: keysOf(dressed, skinKey, skinKey({})) } : {}),
     };
   };
   let seconds = 0;
@@ -200,11 +215,9 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       const lid = own(o.id);
       if (!lid) return null;
       const dur = num(o.duration, 1 / 60, CUT_MAX, 1);
-      const mouth = arr(o.mouth, 4000).filter(isObj).filter((k) => typeof k.t === 'number' && Number.isFinite(k.t) && (k.tag === 'open' || k.tag === 'closed'))
-        .map((k) => ({ t: num(k.t, 0, CUT_MAX, 0), tag: k.tag as 'open' | 'closed' })).sort((x, y) => x.t - y.t);
       return {
         id: lid, text: str(o.text, SCENE_TEXT_MAX), actorId: items.some((x) => x.id === o.actorId && x.kind === 'actor') ? (o.actorId as string) : null, speaker: str(o.speaker), start: num(o.start, 0, CUT_MAX, 0), duration: dur,
-        soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth, subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'), ...bubble(o.bubble),
+        soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth: cleanMouth(o.mouth, CUT_MAX), subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'), ...bubble(o.bubble), ...(o.mouthByHand === true ? { mouthByHand: true } : {}),
       };
     }));
     cuts.push({
@@ -219,6 +232,8 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
   const sb = isObj(d.subtitle) ? d.subtitle : {};
   const en = isObj(d.ending) ? d.ending : {};
   const music = byStart(some(d.music, SCENE_MAX_CLIPS, clip));
+  const markers = some(d.markers, SCENE_MAX_MARKERS, (o): Marker | null => { const id = typeof o.t === 'number' ? own(o.id) : null; return id ? { id, t: num(o.t, 0, SCENE_MAX_SECONDS, 0), name: str(o.name) || '目印' } : null; }).sort((a, b) => a.t - b.t);
+  const beat = cleanBeat(d.beat); const lips = cleanLips(d.lips);
   // 次の id は、読んだどの id の番号よりも大きくする
   const maxId = Math.max(0, ...[...ids].map((x) => Number(/\d+$/.exec(x)?.[0] ?? 0)));
   const project: SceneProject = {
@@ -228,6 +243,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       look: oneOf(sb.look, ['outline', 'box', 'plain'] as const, SUBTITLE_DEFAULT.look), font: oneOf(sb.font, ['gothic', 'maru', 'mincho'] as const, SUBTITLE_DEFAULT.font), size: num(sb.size, 0.02, 0.15, SUBTITLE_DEFAULT.size),
       color: color(sb.color, SUBTITLE_DEFAULT.color), edge: color(sb.edge, SUBTITLE_DEFAULT.edge), showSpeaker: bool(sb.showSpeaker, false), typing: bool(sb.typing, false),
     },
+    ...(markers.length ? { markers } : {}), ...(beat ? { beat } : {}), ...(lips ? { lips } : {}),
     nextId: Math.max(Math.floor(num(d.nextId, 1, 1e12, 1)), maxId + 1),
   };
   onProgress?.(castRaw.length, castRaw.length);

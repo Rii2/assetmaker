@@ -1,22 +1,27 @@
 // カットの中のキャラ 1 体の姿勢を、コマの番号から決める（同じ引数なら必ず同じ = プレビューと書き出しが一致する）。
 // 揺れ（髪・しっぽ）は前のコマに依るので、頭から順に計算して覚える。骨の計算は rig の solve・stepAuto をそのまま使う。
+// 口の決まり: セリフの口（形と開き具合）→ 表情の段の口の絵 → 動きの口。衣装は、そのコマで着ている物で解く。
 import { sampleAnimation } from '../rig/anim.ts';
 import { createAuto, stepAuto } from '../rig/auto.ts';
 import type { AutoState } from '../rig/auto.ts';
 import { applySkin } from '../rig/character.ts';
-import { lipSyncMotion, mouthReadiness } from '../rig/lipsync.ts';
+import { browRise } from '../rig/face/params.ts';
+import { headShape } from '../rig/face/warp.ts';
+import { motionFits, pickHolds } from '../rig/family.ts';
+import { MOUTH_SLOT, lipSyncMotion, mouthReadiness, mouthStretch } from '../rig/lipsync.ts';
 import { animationsFor } from '../rig/presets/index.ts';
 import { solve } from '../rig/skeleton.ts';
 import { REST_BONE } from '../rig/types.ts';
 import type { BonePose, FramePose, RigAnimation, RigCharacter, RigView, SlotPose, SolvedPose } from '../rig/types.ts';
+import { faceAtTime, facesSameUntil, poseWithFace, skinAtTime, skinsSameUntil } from './faces.ts';
 import type { ActorItem, CastMember, Line, MotionClip } from './types.ts';
 
-/** その出演者が使える動き（プリセット + 取り込んだ自分の動き）。 */
+/** その出演者が使える動き（プリセット + 取り込んだ自分の動き。斜めのキャラは、正面で作った自分の動きも使える）。 */
 export function castMotions(m: Pick<CastMember, 'character' | 'motions'>): RigAnimation[] {
   const v = m.character.view; const fam = m.character.family;
   // 2 つ目の引数（骨格の型）は、型が増えた後の animationsFor のため。無い版では無視される
   const presets = (animationsFor as (view: RigView, family?: string) => RigAnimation[])(v, fam);
-  return [...presets, ...m.motions.filter((a) => a.views.includes(v) && a.family === fam)];
+  return [...presets, ...m.motions.filter((a) => motionFits(a, v, fam))];
 }
 
 const skinned = new WeakMap<RigCharacter, Map<string, RigCharacter>>();
@@ -32,7 +37,7 @@ export function skinnedCharacter(c: RigCharacter, skinId: string | null): RigCha
 const lerp = (a: number, b: number, w: number): number => a + (b - a) * w;
 const smooth = (u: number): number => u * u * (3 - 2 * u);
 
-/** a → b を w（0〜1）で混ぜる。印と描く順は半分を境に切り替える。 */
+/** a → b を w（0〜1）で混ぜる。出す絵の指し方（印・形・開き具合・名前）と描く順は、半分を境に切り替える。 */
 export function blendPose(a: FramePose, b: FramePose, w: number): FramePose {
   if (w <= 0) return a;
   if (w >= 1) return b;
@@ -49,6 +54,9 @@ export function blendPose(a: FramePose, b: FramePose, w: number): FramePose {
     const al = lerp(x?.alpha ?? 1, y?.alpha ?? 1, w);
     if (al !== 1) s.alpha = al;
     if (near?.tag !== undefined) s.tag = near.tag;
+    if (near?.shape !== undefined) s.shape = near.shape;
+    if (near?.level !== undefined) s.level = near.level;
+    if (near?.pick !== undefined) s.pick = near.pick;
     if (near?.z !== undefined) s.z = near.z;
     slots[id] = s;
   }
@@ -110,7 +118,17 @@ function cloneAuto(s: AutoState): AutoState {
 
 const PRE_ROLL = 1; // 揺れが落ち着くまでの助走（秒）
 
+/** 口の動き 1 つ（セリフの区切りごと）。from = セリフの始まり（重なった時は、後から始まった方の口にする）。 */
+interface LipPart { start: number; end: number; from: number; anim: RigAnimation }
+/** セリフが口を動かす間の、動きの口（形・開き具合・名前はセリフの指し方に譲る。どれも無ければ同じ物）。 */
+function yielded(s: SlotPose | undefined): SlotPose | undefined {
+  if (!s || (s.shape === undefined && s.level === undefined && s.pick === undefined)) return s;
+  const { shape: _s, level: _l, pick: _p, ...rest } = s;
+  return rest;
+}
+
 export class PoseTrack {
+  /** 初めの見た目のキャラ。コマごとの衣装は characterAt（骨と大きさは、どの衣装でも同じ）。 */
   readonly character: RigCharacter;
   private readonly inp: TrackInput;
   private readonly auto: AutoState;
@@ -120,7 +138,7 @@ export class PoseTrack {
   /** 口に「開き」の絵が無いとき、口の骨を伸ばして話しているように見せる。 */
   private readonly stretchMouth: boolean;
   /** セリフ → 口の動き（10 アニメの口パクと同じ物。口のバリエーションや下あごの動かし方は lipsync.ts が決める）。 */
-  private readonly lips: readonly { start: number; end: number; anim: RigAnimation }[];
+  private readonly lips: readonly LipPart[];
   /** 途中の状態の控え（2 秒ごと）。後ろだけ直したときに、そこから計算し直す。 */
   private marks: { frame: number; auto: AutoState }[] = [];
   private solvedAt = -1;
@@ -134,15 +152,15 @@ export class PoseTrack {
     const list = castMotions(inp.member);
     this.find = (id) => list.find((a) => a.id === id) ?? null;
     this.stretchMouth = mouthReadiness(this.character) === 'no-open';
-    const lips: { start: number; end: number; anim: RigAnimation }[] = [];
+    const lips: LipPart[] = [];
     for (const l of inp.lines) {
       if (!l.mouth.length) continue;
       // 口パクの動きは 20 秒までなので、長いセリフ（録音・歌）は区切って並べる
       for (let a = 0; a < l.duration - 1e-6; a += LIP_PART) {
         const b = Math.min(l.duration, a + LIP_PART);
         const before = l.mouth.filter((k) => k.t <= a + 1e-9).at(-1);
-        const mouth = [...(before ? [{ t: 0, tag: before.tag }] : []), ...l.mouth.filter((k) => k.t > a + 1e-9 && k.t < b).map((k) => ({ t: k.t - a, tag: k.tag }))];
-        lips.push({ start: l.start + a, end: l.start + b, anim: lipSyncMotion(this.character.view, { name: 'セリフ', duration: b - a, mouth, id: `line-${l.id}-${a}`, family: this.character.family } as Parameters<typeof lipSyncMotion>[1]) });
+        const mouth = [...(before ? [{ ...before, t: 0 }] : []), ...l.mouth.filter((k) => k.t > a + 1e-9 && k.t < b).map((k) => ({ ...k, t: k.t - a }))];
+        lips.push({ start: l.start + a, end: l.start + b, from: l.start, anim: lipSyncMotion(this.character.view, { name: 'セリフ', duration: b - a, mouth, id: `line-${l.id}-${a}`, family: this.character.family } as Parameters<typeof lipSyncMotion>[1]) });
       }
     }
     this.lips = lips;
@@ -162,15 +180,15 @@ export class PoseTrack {
   /** 同じ結果になる入力か（なれば作り直さない）。 */
   matches(o: TrackInput): boolean {
     const a = this.inp;
-    return a.member === o.member && a.fps === o.fps && a.item.id === o.item.id && a.item.motions === o.item.motions && a.item.auto === o.item.auto && a.item.skinId === o.item.skinId
+    return a.member === o.member && a.fps === o.fps && a.item.id === o.item.id && a.item.motions === o.item.motions && a.item.auto === o.item.auto && a.item.skinId === o.item.skinId && a.item.faces === o.item.faces && a.item.skinKeys === o.item.skinKeys
       && a.lines.length === o.lines.length && a.lines.every((l, i) => l === o.lines[i] || (l.start === o.lines[i].start && l.duration === o.lines[i].duration && l.mouth === o.lines[i].mouth));
   }
 
   /** o と同じ姿勢になる時刻（秒・これより前は同じ）。 */
   private sameUntil(o: TrackInput): number {
     const a = this.inp;
-    if (a.member !== o.member || a.fps !== o.fps || a.item.id !== o.item.id || a.item.auto !== o.item.auto || a.item.skinId !== o.item.skinId) return 0;
-    let t = Infinity;
+    if (a.member !== o.member || a.fps !== o.fps || a.item.id !== o.item.id || a.item.auto !== o.item.auto) return 0;
+    let t = Math.min(facesSameUntil(a.item.faces, o.item.faces), skinsSameUntil(a.item, o.item));
     const x = a.item.motions; const y = o.item.motions;
     for (let i = 0; i < Math.max(x.length, y.length); i++) {
       const m = x[i]; const n = y[i];
@@ -178,28 +196,53 @@ export class PoseTrack {
       t = Math.min(t, m?.start ?? Infinity, n?.start ?? Infinity);
       break;
     }
-    const key = (l: Line): string => `${l.start}|${l.duration}`;
-    for (const [p, q] of [[a.lines, o.lines], [o.lines, a.lines]] as const) for (const l of p) if (!q.some((z) => z.mouth === l.mouth && key(z) === key(l))) t = Math.min(t, l.start);
+    // 並びの順も見る（同じ時刻に始まるセリフは、後ろの物の口になる）
+    for (let i = 0; i < Math.max(a.lines.length, o.lines.length); i++) {
+      const m = a.lines[i]; const n = o.lines[i];
+      if (!m || !n || m.mouth !== n.mouth || m.start !== n.start || m.duration !== n.duration) t = Math.min(t, m?.start ?? Infinity, n?.start ?? Infinity);
+    }
     return t;
   }
 
-  private base(t: number): FramePose {
-    const p = motionPose(this.inp.item.motions, t, this.find);
-    const l = this.lips.find((x) => t >= x.start - 1e-9 && t < x.end - 1e-9);
-    if (!l) return p;
+  /** 時刻 t に着ている衣装のキャラ（頭より前の助走は、頭と同じ）。 */
+  private wearing(t: number): RigCharacter {
+    return this.inp.item.skinKeys ? skinnedCharacter(this.inp.member.character, skinAtTime(this.inp.item, Math.max(0, t))) : this.character;
+  }
+  /** そのコマのキャラ（衣装の切り替えを当てた物）。 */
+  characterAt(frame: number): RigCharacter { return this.wearing(Math.max(0, Math.floor(frame)) / this.inp.fps); }
+
+  /** 時刻 t に効いているセリフの口。重なっていれば、後から始まったセリフ（同じ時刻なら後ろの物）。 */
+  private lipAt(t: number): LipPart | null {
+    let hit: LipPart | null = null;
+    for (const x of this.lips) if (t >= x.start - 1e-9 && t < x.end - 1e-9 && (!hit || x.from >= hit.from)) hit = x;
+    return hit;
+  }
+
+  private base(t: number, c: RigCharacter): FramePose {
+    let p = motionPose(this.inp.item.motions, t, this.find);
+    const f = faceAtTime(this.inp.item.faces, Math.max(0, t));
+    if (f) p = poseWithFace(p, f.face, browRise(c, headShape(c, this.inp.member.template).ry));
+    const l = this.lipAt(t);
+    if (!l) {
+      // 段の口の絵。その名前の絵が無いキャラ（名前を変えた・入れ替えた）なら、動きの口のまま
+      const named = f?.mouth && pickHolds(c.slots[MOUTH_SLOT], { pick: f.mouth }) ? { pick: f.mouth } : null;
+      return named ? { ...p, slots: { ...p.slots, [MOUTH_SLOT]: { ...p.slots[MOUTH_SLOT], ...named } } } : p;
+    }
     const lip = sampleAnimation(l.anim, t - l.start);
     const bones = { ...p.bones, ...lip.bones };
-    if (this.stretchMouth && Object.values(lip.slots).some((x) => x.tag === 'open')) {
-      const m = bones.mouth ?? REST_BONE;
-      bones.mouth = { ...m, sy: m.sy * 1.7, sx: m.sx * 0.92 };
+    const open = this.stretchMouth ? Object.values(lip.slots).find((x) => x.tag === 'open') : undefined;
+    if (open) {
+      const m = bones.mouth ?? REST_BONE; const k = mouthStretch(open.shape, open.level ?? 1);
+      bones.mouth = { ...m, sy: m.sy * k.sy, sx: m.sx * k.sx };
     }
     const slots = { ...p.slots };
-    for (const [id, x] of Object.entries(lip.slots)) slots[id] = { ...slots[id], ...x };
+    for (const [id, x] of Object.entries(lip.slots)) slots[id] = { ...yielded(slots[id]), ...x };
     return { ...p, bones, slots };
   }
 
   private step(t: number, dt: number): FramePose {
-    return stepAuto(this.auto, this.character, this.inp.member.template, this.base(t), dt, this.inp.item.auto);
+    const c = this.wearing(t);
+    return stepAuto(this.auto, c, this.inp.member.template, this.base(t, c), dt, this.inp.item.auto);
   }
 
   pose(frame: number): FramePose {
@@ -225,7 +268,7 @@ export class PoseTrack {
   solve(frame: number): SolvedPose {
     const f = Math.max(0, Math.floor(frame));
     if (this.solved && this.solvedAt === f) return this.solved;
-    this.solved = solve(this.character, this.inp.member.template, this.pose(f));
+    this.solved = solve(this.characterAt(f), this.inp.member.template, this.pose(f));
     this.solvedAt = f;
     return this.solved;
   }
