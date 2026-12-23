@@ -5,6 +5,7 @@ import { encodePng } from '../decode.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { createBrush } from '../cutout/brush.ts';
 import { makeHelp } from '../help.ts';
+import { noteAi, toolName } from '../delivery/ai-log.ts';
 import { aiBaseUrl, health as fetchHealth } from '../restore/client.ts';
 import type { RigSource, RigSourceLayer } from '../rig/types.ts';
 import { attachFor } from '../see-through/names.ts';
@@ -1032,6 +1033,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
     try {
       const id = await ensureTarget();
       await run({ type: 'select-mask', partId: id, mask: { data: mask.slice().buffer as ArrayBuffer, width, height }, op: 'add' });
+      noteAi({ step: 'パーツの範囲選び', tool: toolName('sam2.1'), model: '', scope: 'image' });
     } catch (e) { fail(e); }
   }
 
@@ -1095,7 +1097,7 @@ export function createPartsPanel(host: PartsHost): PartsPanel {
         if (masks) {
           // ここからは AI ではなくパーツ分けの側。失敗は AI のせいにしない
           const rep = await track(call({ type: 'candidates', masks }, undefined, masks.map((m) => m.data)));
-          if (rep.type === 'state') applyState(rep);
+          if (rep.type === 'state') { applyState(rep); noteAi({ step: 'パーツの範囲選び', tool: toolName('sam2.1'), model: '', scope: 'image' }); }
           return;
         }
       }

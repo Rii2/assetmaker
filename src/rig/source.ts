@@ -2,6 +2,7 @@
 // 契約: docs/assetmaker/p9-contract.md §3。
 import { initializeCanvas, readPsd, type Layer } from 'ag-psd';
 import type { RGBAImage } from '../core/types.ts';
+import { colorViewOf } from '../delivery/doc-color.ts';
 import { RIG_MAX_SIDE, RigError } from './types.ts';
 import { cropOversize, scaleLayerImage, trimImage } from './layer-image.ts';
 import type { RigSource, RigSourceLayer } from './types.ts';
@@ -57,6 +58,8 @@ export function sourceFromPsd(bytes: Uint8Array, name: string): RigSourceX {
   tally(psd.children);
   if (count > PSD_MAX_LAYERS) throw new RigError('too_large', `レイヤーが多すぎます（${count} 枚・上限 ${PSD_MAX_LAYERS} 枚）`);
   if (declared > PSD_MAX_PIXELS) throw new RigError('too_large', 'レイヤーの画素の合計が大きすぎます（上限 4 億画素）');
+  // PSD の色の設定が sRGB でなければ、骨に付ける絵は sRGB に直す（書き出す PNG・動画は sRGB なので）
+  const color = colorViewOf(psd);
   const layers: RigSourceLayer[] = [];
   let skipped = 0;
   let nonNormal = 0;
@@ -69,7 +72,7 @@ export function sourceFromPsd(bytes: Uint8Array, name: string): RigSourceX {
       if (Array.isArray(l.children)) { walk(l.children, [...path, l.name ?? ''], hidden, op); continue; }
       const id = l.imageData;
       if (l.adjustment || !id || !(id.width > 0) || !(id.height > 0)) { skipped++; continue; }
-      const t = trimImage(asRGBA(id), l.left ?? 0, l.top ?? 0);
+      const t = trimImage(color.show(asRGBA(id)), l.left ?? 0, l.top ?? 0);
       if (!t) { skipped++; continue; }
       let image = t.image;
       if (op < 1) {

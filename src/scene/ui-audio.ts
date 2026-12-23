@@ -1,6 +1,7 @@
 // ④ セリフと音: セリフ（声・口パク・字幕）・効果音・BGM・字幕の見た目。
 import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voice-client.ts';
 import type { VoiceSpeaker } from '../ai/voice-client.ts';
+import { noteAi } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { MOUTH_READINESS_TEXT, mouthReadiness } from '../rig/lipsync.ts';
 import { addClip, addLine, nextLineTime, removeClip, removeLine, setCastVoice, setClip, setLine, setLineVoice, setProject, cutOf, setCutDuration } from './edit.ts';
@@ -84,6 +85,8 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
         n = grow(n, x.cutId, x.id);
         store.commit(n, '声を作る', todo.length > 1 ? `job-voices-${job}` : undefined);
         done++;
+        const who = speakers.find((s) => s.styles.some((t) => t.id === v.speaker));
+        noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: who ? `${who.name}（${who.styles.find((t) => t.id === v.speaker)!.name}）` : '', scope: 'scene' });
       }
       await ctx.media.ensure(p());
     });

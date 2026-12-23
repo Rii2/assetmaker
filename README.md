@@ -18,6 +18,10 @@ Upscale and convert any raster image into a clean vector — entirely in the bro
 - **Keyboard shortcuts:** `Ctrl+O` open, `Ctrl+S` save the project, `Ctrl+E` export, `1`–`4` view modes, `0` fit, `+`/`−` zoom, paste an image with `Ctrl+V`.
 - Heavy work runs in a Web Worker; ImageMagick (~15 MB) and TensorFlow (~1 MB) load only when needed.
 
+## Use from Claude Code
+
+`tools/mcp/` is a small local MCP server: ask Claude Code to cut out, reduce, vectorise, export or check a folder of images, with the same maths as the batch screen. Setup (Japanese): [tools/mcp/README.md](tools/mcp/README.md).
+
 ## Develop
 
 ```bash

@@ -166,6 +166,7 @@
               <button type="button" class="hero-link" id="btn-hero-scene-light">動画に光を当てる</button>
               <button type="button" class="hero-link" id="btn-sample">サンプルで試す</button>
             </div>
+            <button type="button" class="hero-link" id="btn-hero-check">納品前に絵を検品する</button>
           </section>
           <p class="home-private"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield" /></svg><span>画像は外に送りません。AI もこの PC で動きます。</span></p>
           <div class="dz-loading" id="dz-loading" hidden><span class="spinner" aria-hidden="true"></span><span id="dz-loading-text">画像を読み込み中…</span></div>
@@ -421,6 +422,10 @@
                   <option value="8">8×</option>
                 </select>
               </div>
+              <div class="export-row" id="dl-dpi-row" hidden>
+                <label class="label" for="dl-dpi">解像度（dpi）</label>
+                <select id="dl-dpi"><option value="">元の絵と同じ</option><option value="72">72</option><option value="144">144</option><option value="300">300</option><option value="350">350</option><option value="600">600</option></select>
+              </div>
               <p class="hint" id="dl-hint"></p>
               <div class="export-actions">
                 <button class="btn btn-primary btn-block" id="btn-download" disabled>
@@ -434,6 +439,7 @@
               <button class="btn btn-secondary btn-block" id="btn-normal" disabled data-tip="絵に光を当てて確かめながら、ノーマルマップを作ります">立体感とノーマルマップ…</button>
               <button class="btn btn-secondary btn-block" id="btn-flat" disabled data-tip="線画を面ごとに塗り分けて、線と色を分けた PSD にします">線画の下塗り…</button>
             </div>
+            <button class="btn btn-ghost btn-block" id="btn-ai-note" type="button" data-tip="この作品で使った AI を並べ、納品先へ渡す 1 枚にします">AI を使った記録…</button>
 
           </section>
 

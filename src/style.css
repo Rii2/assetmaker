@@ -367,6 +367,7 @@ kbd {
 .hint-line { margin: 0; color: var(--muted); font-size: 13px; }
 .home-note { margin: 0; color: var(--text-2); font-size: 13px; }
 .home-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.home-links + .hero-link { margin-top: 8px; }
 .home-private { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--muted); }
 .home-private svg { width: 16px; height: 16px; }
 /* いま開いている物 */

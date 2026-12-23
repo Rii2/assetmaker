@@ -71,6 +71,8 @@
 .ly-chain { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-2); }
 .ly-chain-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ly-chain .btn { flex: none; height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.ly-color { margin: 8px 0 0; padding: 8px 10px; font-size: 12px; line-height: 1.5; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.ly-color[hidden] { display: none; }
 .ly-warn { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.4; }
 .ly-warn[hidden] { display: none; }
 .ly-warn ul { margin: 2px 0 0; padding-left: 16px; }

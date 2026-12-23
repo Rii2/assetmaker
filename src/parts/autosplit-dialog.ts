@@ -2,6 +2,7 @@
 //   始める前に、何が要るか・何を止めるかを見せる → 進み具合と中止 → 結果と、止めた物が戻ったかを見せる。
 //   閉じても仕事は続く（ボタンに進み具合が出て、もう一度押すと開く）。
 import { AiJobError } from '../ai/job-client.ts';
+import { noteAi, toolName } from '../delivery/ai-log.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
 import {
@@ -202,6 +203,7 @@ export function createAutosplitDialog(host: AutosplitHost): AutosplitDialog {
       view = r
         ? { k: 'done', msg: r.note.split('。')[0] || `${r.count} 個のパーツに分けました`, notes: r.note.split('。').slice(1).filter(Boolean), applied: true }
         : { k: 'done', msg: '分けている間に絵が変わったので、パーツには入れませんでした。結果は PSD で保存できます', notes: [], applied: false };
+      if (r) noteAi({ step: 'パーツ分けと、隠れた所の描き足し', tool: toolName('see-through'), model: '', scope: 'image' });
       if (!dlg.open) host.toast(r ? view.msg : '分け終わりましたが、絵が変わったので入れていません。「AI で全部分ける」から PSD を保存できます', r ? 'info' : 'error', 8000);
     } catch (e) {
       const stopped = e instanceof AiJobError && e.code === 'cancelled';
