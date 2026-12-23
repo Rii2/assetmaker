@@ -103,6 +103,27 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   check('開き直すと読める', again.get('b')?.pcm.length === 100 && again.get('z')?.pcm.length === 1);
 }
 
+// ---- 同じ動きへ続けて入れる（ずらす・音量を引く間は、毎コマ set が来る）----
+{
+  const back = memory();
+  let puts = 0;
+  const slow: GuideBackend = { ...back, put: async (g) => { puts++; await new Promise((r) => setTimeout(r, 20)); await back.put(g); } };
+  const s = createGuideStore({ backend: slow });
+  await s.ready;
+  s.set('a', guide(10));
+  await new Promise((r) => setTimeout(r, 5)); // 1 回目を書いている途中
+  for (let i = 1; i <= 60; i++) s.set('a', { ...s.get('a')!, offset: i / 10 });
+  s.set('b', guide(3));
+  await new Promise((r) => setTimeout(r, 200));
+  check('書いている間に何度入れても、次に書くのは最後の 1 回だけ', puts === 3 && back.map.get('a')?.offset === 6 && back.map.get('b')?.channels[0].length === 3, `書いた回数 ${puts}（a の 1 回目・a の最後・b）`);
+  s.set('a', null);
+  s.set('a', guide(4));
+  s.set('b', guide(5));
+  s.set('b', null);
+  await new Promise((r) => setTimeout(r, 200));
+  check('消してすぐ入れる・入れてすぐ消す: 最後の状態が残る', back.map.get('a')?.channels[0].length === 4 && !back.map.has('b') && s.get('a')?.pcm.length === 4 && s.get('b') === null);
+}
+
 // ---- exists ----
 {
   const back = memory([packGuide('keep', guide(5), 1), packGuide('gone', guide(5), 2), { id: 'broken', at: 3 }]);
@@ -111,6 +132,17 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   await settled();
   check('読み込みの時、もう無い動きの音を捨てる', s.get('keep') !== null && s.get('gone') === null && !back.map.has('gone'));
   check('読めない記録は使わない（消さない）', s.get('broken') === null && back.map.has('broken'));
+
+  // 前回の控えが残っている: 続きを開くと、一覧に無い動きが同じ id で戻る
+  const held = memory([packGuide('keep', guide(5), 1), packGuide('gone', guide(5), 2)]);
+  const h = createGuideStore({ backend: held, exists: (id) => id === 'keep', hold: Promise.resolve(true) });
+  await h.ready;
+  await settled();
+  check('hold の間は、もう無い動きの音も捨てない', h.get('gone')?.pcm.length === 5 && held.map.has('gone'));
+  const free = createGuideStore({ backend: held, exists: (id) => id === 'keep', hold: Promise.resolve(false) });
+  await free.ready;
+  await settled();
+  check('hold が外れたら捨てる', free.get('gone') === null && !held.map.has('gone') && held.map.has('keep'));
 }
 
 // ---- 40 本 ----
@@ -123,6 +155,14 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   s.set('new', guide(2));
   await settled();
   check('足して超えたら、次に古い物を捨てる', back.map.size === GUIDE_MAX && s.get('new') !== null && s.get('m4') === null && s.get('m0') !== null);
+
+  // 消した動きの音は、元に戻せるように残してある。40 本を超えたら、今ある動きの音より先に捨てる
+  const alive = new Set(Array.from({ length: GUIDE_MAX }, (_, i) => `m${i}`));
+  const t = createGuideStore({ backend: null, exists: (id) => alive.has(id) });
+  for (const id of alive) t.set(id, guide(2));
+  alive.delete('m9');
+  t.set('later', guide(2)); // 動きの一覧に入るより先に、音を入れた
+  check('40 本を超えたら、消した動きの音から捨てる（今ある動きと、今入れた物は残す）', t.get('m9') === null && t.get('later') !== null && [...alive].every((id) => t.get(id) !== null));
 }
 
 // ---- 読み込みの途中・置き場が壊れている ----
@@ -271,6 +311,31 @@ const settled = () => new Promise((r) => setTimeout(r, 10));
   store.setView({ range: [0, 5] });
   store.load(E.newProject({ fps: 24 }));
   check('作品を開き直すと範囲は消える', store.view.range === null);
+
+  // 引いている途中（preview）だけ、範囲の頭が全体の外へ出る
+  const two = must(E.addCut(E.newProject({ fps: 24 }), null)).p;
+  const short: SceneProject = { ...two, cuts: two.cuts.map((c, i) => (i === 1 ? { ...c, duration: c.duration / 2 } : c)) };
+  const end = two.cuts.reduce((a, c) => a + c.duration, 0) * 24;
+  const range = [end - 10, end - 2] as const;
+  const d = createSceneStore(two);
+  const same = (): boolean => JSON.stringify(d.view.range) === JSON.stringify(range);
+  d.setView({ range });
+  d.preview(short);
+  const hidden = d.view.range === null;
+  d.preview(two);
+  check('引いている途中に範囲の頭が外へ出たら null・引き戻すと元の範囲', hidden && same());
+  d.preview(short);
+  d.cancelPreview();
+  check('引くのを取り消しても元の範囲', same());
+  d.preview(short);
+  d.setView({ range: null });
+  d.cancelPreview();
+  check('外へ出ている間に範囲を消したら、戻らない', d.view.range === null);
+  d.setView({ range });
+  d.preview(short);
+  d.commit(short, 'カットを短くする');
+  d.undo();
+  check('短くして決めたら範囲は捨てる（元に戻しても戻らない）', d.view.range === null);
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

@@ -641,7 +641,15 @@ export function createRigPanel(host: RigHost): RigPanel {
   };
 
   // ---- 動きに敷く音・選んでいるキー ----
-  const guide = createGuideStore({ exists: (id) => store.motions.some((m) => m.id === id), current: () => store.view.animId });
+  // 開いた時に、もう無い動きの音は捨てる。ただし次の 2 つは捨てない:
+  // 読み込みを待つ間に消した動き（元に戻せるように）・前回の控えが残っている時（動きの一覧を保存できていなくても、続きを開くと同じ動きが戻る）
+  let born: ReadonlySet<string> | null = new Set(store.motions.map((m) => m.id));
+  const guide = createGuideStore({
+    exists: (id) => (born?.has(id) ?? false) || store.motions.some((m) => m.id === id),
+    hold: autosaver.init().then(() => autosaver.drafts.length > 0, () => true),
+    current: () => store.view.animId,
+  });
+  void guide.ready.then(() => { born = null; });
   const keys = createKeySelection();
   // キーは今の動きの物。動きを替えた・スタジオを出た時は空にする（段より先に見る）
   let keysAt = { animId: store.view.animId, studio: store.view.studio };

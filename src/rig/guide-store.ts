@@ -104,6 +104,8 @@ export function createGuideStore(o: {
   backend?: GuideBackend | null;
   /** 読み込みの時に、もう無い動きの音を捨てる。 */
   exists?(motionId: string): boolean;
+  /** true になる約束を渡すと、その読み込みでは捨てない（前回の控えの続きを開くと、一覧に無い動きが同じ id で戻るため）。 */
+  hold?: Promise<boolean>;
   /** 今開いている動き（上限を超えても、この音は捨てない）。 */
   current?(): string | null;
 } = {}): RigGuideStore & { readonly ready: Promise<void>; dispose(): void } {
@@ -118,21 +120,33 @@ export function createGuideStore(o: {
   const emit = (id: string): void => { for (const cb of [...subs]) cb(id); };
   /** 同じ ms に続けて触っても、順が分かるようにする。 */
   const stamp = (): number => { lastAt = Math.max(Date.now(), lastAt + 1); return lastAt; };
-  /** 書き込みは頼んだ順に 1 つずつ。失敗しても画面の中の物はそのまま。 */
+  /**
+   * 書き込みは頼んだ順に 1 つずつ。同じ id は、順番を待つ間は 1 回だけ並べて、順番が来た時の中身を書く
+   * （ずらす・音量を引く間は毎コマ set が来る。全部書くと長い音では何秒も遅れて、閉じた時に最後の値が残らない）。
+   * 失敗しても画面の中の物はそのまま。
+   */
   let queue: Promise<void> = Promise.resolve();
-  const save = (f: (b: GuideBackend) => Promise<void>): void => {
-    if (!backend) return;
-    queue = queue.then(() => f(backend)).catch(() => {});
+  const waiting = new Set<string>();
+  const save = (id: string): void => {
+    if (!backend || waiting.has(id)) return;
+    waiting.add(id);
+    queue = queue.then(() => {
+      waiting.delete(id);
+      const e = items.get(id);
+      if (!e) return backend.remove(id);
+      return e.guide ? backend.put(packGuide(id, e.guide, e.at)) : undefined;
+    }).catch(() => {});
   };
 
-  /** 40 本を超えたら、最後に触ったのが古い物から捨てる。 */
-  function trim(): void {
+  /** 40 本を超えたら捨てる。もう無い動きの音（元に戻せるように残していた物）から先に、次に、最後に触ったのが古い物から。今入れた物（now）と開いている動きの物は残す。 */
+  function trim(now?: string): void {
     if (items.size <= GUIDE_MAX) return;
-    const keep = o.current?.() ?? null;
-    const old = [...items].filter(([id]) => id !== keep).sort((a, b) => a[1].at - b[1].at).slice(0, items.size - GUIDE_MAX);
-    for (const [id] of old) {
+    const keep = [now, o.current?.()];
+    const old = [...items].filter(([id]) => !keep.includes(id)).map(([id, e]) => ({ id, at: e.at, alive: o.exists?.(id) ?? true }))
+      .sort((a, b) => Number(a.alive) - Number(b.alive) || a.at - b.at).slice(0, items.size - GUIDE_MAX);
+    for (const { id } of old) {
       items.delete(id);
-      save((b) => b.remove(id));
+      save(id);
       emit(id);
     }
   }
@@ -140,11 +154,12 @@ export function createGuideStore(o: {
   async function load(): Promise<void> {
     if (!backend) return;
     const all = await backend.all();
+    const hold = await (o.hold ?? false);
     const added: string[] = [];
     for (const v of all) {
       const r = readRecord(v);
       if (!r || touched.has(r.id)) continue; // 読めない記録は、使わないだけで消さない
-      if (o.exists && !o.exists(r.id)) { save((b) => b.remove(r.id)); continue; }
+      if (!hold && o.exists && !o.exists(r.id)) { save(r.id); continue; }
       items.set(r.id, { at: r.at, guide: null, record: r });
       lastAt = Math.max(lastAt, r.at);
       added.push(r.id);
@@ -165,14 +180,13 @@ export function createGuideStore(o: {
     const g = guide ? cleanGuide(guide) : null;
     if (!g) {
       const had = items.delete(id);
-      save((b) => b.remove(id));
+      save(id);
       if (had) emit(id);
       return;
     }
-    const at = stamp();
-    items.set(id, { at, guide: g, record: null });
-    save((b) => b.put(packGuide(id, g, at)));
-    trim();
+    items.set(id, { at: stamp(), guide: g, record: null });
+    save(id);
+    trim(id);
     emit(id);
   }
 
