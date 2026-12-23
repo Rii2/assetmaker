@@ -2117,8 +2117,8 @@ function updateExportUi() {
 }
 
 /** 保存。PNG には sRGB の印と解像度を付ける（delivery-contract.md §1）。 */
-function save(blob: Blob, filename: string) { void taggedBlob(blob).then((b) => download(b, filename)); }
-function download(blob: Blob, filename: string) {
+function save(blob: Blob, filename: string) { void taggedBlob(blob).then((b) => saveAs(b, filename)); }
+function saveAs(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
