@@ -8,6 +8,8 @@
 import type { PaletteEdits, RGB, RGBAImage } from '../core/types.ts';
 import { PART_KIND_META, PARTS_MAX, PARTS_MAX_PIXELS } from '../parts/types.ts';
 import type { Part, PartKind, PartLayer, PartsState } from '../parts/types.ts';
+import { noteEmpty, noteFrom } from '../delivery/ai-log.ts';
+import type { AiNote } from '../delivery/ai-log.ts';
 import type { RestoreResult } from '../restore/types.ts';
 import type { PngCodec } from '../rig/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
@@ -53,6 +55,8 @@ export interface Work {
   settings: WorkSettings;
   rig: Uint8Array | null;
   scene: Uint8Array | null;
+  /** AI を使った工程の記録（delivery-contract.md §6）。無ければ、何も使っていない。 */
+  ai?: AiNote;
 }
 export const EMPTY_WORK: Work = { name: '', screen: 'import', source: null, restore: null, cutout: null, parts: null, activePart: null, settings: {}, rig: null, scene: null };
 
@@ -95,6 +99,7 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
     ...(w.cutout ? { cutout: { label: w.cutout.label, ...(w.cutout.detail ? { detail: w.cutout.detail } : {}) } } : {}),
     ...(w.parts ? { parts: { width: w.parts.width, height: w.parts.height, nextId: w.parts.nextId, active: w.activePart, list: w.parts.parts.map(({ mask: m, layer: l, ...p }) => ({ ...p, box: [m.x, m.y, m.width, m.height], ...(l ? { layer: [l.x, l.y] } : {}) })) } } : {}),
     settings: w.settings,
+    ...(w.ai && !noteEmpty(w.ai) ? { ai: w.ai } : {}),
   };
   if (files.reduce((n, f) => n + f.data.length, 0) > WORK_MAX - 16 * 1024 * 1024 || files.some((f) => f.data.length > ENTRY_MAX)) {
     throw new WorkError('too_large', '作品が大きすぎて 1 つにまとめられません（1.8 GB まで）。アニメと動画は、それぞれの画面で保存してください');
@@ -238,6 +243,7 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
   const work: Work = {
     name: str(raw.name, NAME_MAX).trim(), screen: str(raw.screen, 12) || 'import', source, restore, cutout, parts, activePart, settings,
     rig: files.get('rig/character.amchar') ?? null, scene: files.get('scene/scene.amscene') ?? null,
+    ...(isObj(raw.ai) ? { ai: noteFrom(raw.ai) } : {}),
   };
   if (!work.source && !work.rig && !work.scene) throw bad(notes.length ? '作品ファイルの中身が壊れています' : '作品ファイルの中が空です');
   return { work, notes };

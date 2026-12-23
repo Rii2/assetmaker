@@ -3,6 +3,7 @@ import { aiFactorFor, aiUpscale } from './ai-upscale.ts';
 import { autoUpscale } from './core/pipeline.ts';
 import { DEFAULT_OPTIONS, type PaletteEdits, type RGBAImage, type VectorImage, type VectorizeOptions } from './core/types.ts';
 import { decodeFile, encodePng } from './decode.ts';
+import { BROWSER, dropImageUses, HERE, noteAi, onNote, savedNote, setLiveUses, setNote, EMPTY_NOTE, toolName } from './delivery/ai-log.ts';
 import { dpiChoice, dpiOfFile, parseDpiChoice, setDpiChoice, setSourceDpi, sourceDpi, taggedBlob } from './delivery/out-dpi.ts';
 import { bindHelp } from './help.ts';
 import { rasterSize, toRaster } from './export/raster.ts';
@@ -682,6 +683,7 @@ $('btn-reset').addEventListener('click', () => {
 // ==== [P5] 切り抜き ====
 // （T5-UI: #cutout-panel に src/cutout/panel.ts を入れる。結果は showCompare('cutout', …)・applyCutout へ）
 import { createCutoutPanel } from './cutout/panel.ts';
+import { CUTOUT_METHOD_META } from './cutout/types.ts';
 const cutoutPanel = createCutoutPanel({
   root: $('cutout-panel'),
   viewer,
@@ -876,6 +878,7 @@ function syncBatch(): void {
       hasImage: () => source !== null,
       openImage: openAsWorkingImage,
       openPsd: openPsdInLayers,
+      openAiNote,
     });
     batchPanel.setActive(shell.current === 'batch');
     void batchPanel.addCharacters(charsForBatch.splice(0));
@@ -952,7 +955,7 @@ async function workPsd(): Promise<Uint8Array> {
 }
 /** 01〜08 の今の中身（パーツと PSD のほか）。待たずに 1 度に写す。 */
 function workSnapshot(): Work {
-  if (!source) return { ...EMPTY_WORK, screen: shell.current };
+  if (!source) return { ...EMPTY_WORK, screen: shell.current, ai: savedNote() };
   const c = normalizeColorSettings(settings.opts, settings.paletteName);
   const cs = cutoutPanel.settings();
   const colors = pal.edits();
@@ -962,6 +965,7 @@ function workSnapshot(): Work {
     source: { name: source.name, via: source.via, ...(source.dpi ? { dpi: source.dpi } : {}), ...(source.originalSize ? { originalSize: source.originalSize } : {}), ...(layers.active ? {} : { image: originalBase().image }) },
     restore: pristine ? appliedResult : null,
     cutout: appliedCutout ? { ...appliedCutout } : null,
+    ai: savedNote(),
     settings: {
       restore: restoreUI.settings(), cutout: cutoutPresetOf({ ...cs.settings, method: cs.method }), vector: vectorCapture(),
       ...(c.fixedPalette ? { palette: { colors: c.fixedPalette.map((x) => ({ ...x })), ...(c.paletteName ? { name: c.paletteName } : {}) } } : {}),
@@ -997,6 +1001,7 @@ function closeSource(): void {
   if (source) URL.revokeObjectURL(source.url);
   source = null;
   workPsdFile = null;
+  dropImageUses();
   sourceSerial++;
   aiCache.clear();
   pal.reset();
@@ -1013,7 +1018,7 @@ function closeSource(): void {
 async function applyWork(w: Work): Promise<string[]> {
   const lost: string[] = [];
   const s = w.source;
-  if (!s) { if (source) closeSource(); return lost; }
+  if (!s) { if (source) closeSource(); setNote(w.ai ?? EMPTY_NOTE); return lost; }
   loadSeq.next(); // 読んでいる途中のファイルがあれば、捨てる
   if (s.psd) {
     const file = new Blob([s.psd as BlobPart]);
@@ -1041,6 +1046,7 @@ async function applyWork(w: Work): Promise<string[]> {
     if (!p || !(await p.loadState(w.parts, w.activePart))) lost.push('パーツを戻せませんでした');
   }
   if (w.settings.colors) pal.restore(w.settings.colors);
+  setNote(w.ai ?? EMPTY_NOTE);
   return lost;
 }
 /** 絵の小さい写し（札用）。大きい絵は画素を飛ばして写してから縮める。 */
@@ -1084,6 +1090,19 @@ const workSession = createSession({
   rows: $('hero-drafts'),
 });
 const session: Pick<Session, 'touch'> = { touch() { workSerial++; workSession.touch(); } };
+// AI を使った記録（申告用の 1 枚）。復元と切り抜きは、今その結果を使っている間だけ入る
+setLiveUses(() => {
+  const i = pristine ? appliedResult?.info : null; const at = '';
+  return [
+    ...(i && i.device !== 'none' ? [{ step: '復元（拡大・くっきり）', tool: toolName(i.engine), model: i.engine === 'browser' ? '' : i.model, where: i.device === 'browser' ? BROWSER : HERE, scope: 'image' as const, at, count: 1, on: true }] : []),
+    ...(appliedCutout?.detail === CUTOUT_METHOD_META.ai.title ? [{ step: '背景を消す', tool: toolName('isnet-anime'), model: '', where: HERE, scope: 'image' as const, at, count: 1, on: true }] : []),
+  ];
+});
+onNote(() => session.touch());
+$('btn-ai-note').addEventListener('click', () => openAiNote());
+function openAiNote(): void {
+  void import('./delivery/ai-dialog.ts').then((m) => m.openAiDialog({ work: source?.name.replace(/\.[^.]+$/, '') ?? '', save: (b, n) => save(b, n), toast: (t, k, ms) => toast(t, k, ms) }), () => toast('画面を読み込めませんでした', 'error'));
+}
 $('btn-work-save').addEventListener('click', () => void workSession.save());
 $('btn-hero-work').addEventListener('click', () => openWorkPicker());
 const workInput = $<HTMLInputElement>('work-input');
@@ -1522,6 +1541,7 @@ function setSource(s: Source, fromPsd = false, to?: WorkspaceId) {
   if (source) URL.revokeObjectURL(source.url);
   source = s;
   setSourceDpi(s.dpi);
+  dropImageUses();
   sourceSerial++;
   aiCache.clear();
   const hadEdits = pal.reset();
@@ -1922,6 +1942,7 @@ async function process() {
         const up = await aiUpscaled(src, f, (p) => { if (id === jobCounter) { showProgress(`AI 拡大中 ${f}×…`, p * 0.5); vecJob(p * 0.5); } });
         if (id !== jobCounter || src !== source) { if (id === jobCounter) endVecJob(); return; }
         input = up;
+        noteAi({ step: 'ベクター化の前の拡大', tool: toolName('browser'), model: '', where: BROWSER, scope: 'image', once: true });
       } catch (e) {
         console.error(e);
         if (id !== jobCounter) return;

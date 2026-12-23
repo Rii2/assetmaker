@@ -6,6 +6,7 @@ import { FACE_WORKFLOW, faceAiStatus } from '../../ai/comfy-client.ts';
 import type { FaceAiStatus } from '../../ai/comfy-client.ts';
 import type { RGBAImage } from '../../core/types.ts';
 import { canvasCodec } from '../../layers/ai.ts';
+import { noteAi, toolName } from '../../delivery/ai-log.ts';
 import { aiBaseUrl } from '../../restore/client.ts';
 import { setActive } from '../character.ts';
 import { renderFrame } from '../raster.ts';
@@ -85,6 +86,8 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
   const msg = h('p', 'ra-note rv-msg'); msg.setAttribute('role', 'status');
   const say = (t: string): void => { msg.textContent = t; msg.hidden = !t; };
 
+  /** できた差分を作ったモデル（申告の記録に書く）。 */
+  let madeWith = '';
   const result = h('div', 'rv-result');
   const before = h('canvas'); const after = h('canvas');
   before.setAttribute('role', 'img'); before.setAttribute('aria-label', '今の顔');
@@ -99,6 +102,7 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
     if (!c || !made || busy) return;
     const k = made.plan.kind; const next = addParts(c, made.plan, made.parts);
     if (next === c) { ctx.toast('バリエーションの数がいっぱいで入りません。使っていない物を消してください', 'error'); return; }
+    noteAi({ step: `目と口の差分（${k.label}）`, tool: toolName('comfyui'), model: madeWith, scope: 'rig' });
     made = null;
     store.commit(next, `${k.label}を足す`);
     say(`「${k.variant}」を足しました。${k.id === 'eyesClosed' ? 'まばたきと、まぶたを閉じた時に使います' : k.id === 'mouthOpen' || k.id === 'mouthClosed' ? '口パクが使います' : '下の「バリエーション」で選ぶと出ます'}`);
@@ -228,7 +232,7 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
       if (plan !== p) { say('作っている間に絵が変わったので、もう一度作ってください'); return; }
       if (parts.length < p.old.length) say(parts.length ? '片方の目しか描かれませんでした。「別の案を作る」を試してください' : '');
       if (!parts.length) { say('塗った所に何も描かれませんでした。強さを上げるか、もう一度作ってください'); return; }
-      made = { parts, plan: p };
+      made = { parts, plan: p }; madeWith = own ?? model.value;
       showResult();
     } catch (e) {
       if (!alive) return;

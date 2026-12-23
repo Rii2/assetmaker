@@ -3,6 +3,7 @@
 // 声（WAV）は別に保存できる。動画にはまだ音を入れない（書き出しの音はこれから）。
 import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voice-client.ts';
 import type { VoiceResult, VoiceSpeaker } from '../ai/voice-client.ts';
+import { noteAi } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { lipSyncMotion, lipSyncName, MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from './lipsync.ts';
 import type { RigFamily, RigView } from './types.ts';
@@ -156,6 +157,7 @@ export function mountVoice(ctx: RigSectionCtx, currentView: () => RigView, curre
       try { globalThis.localStorage?.setItem(LAST_STYLE_KEY, String(speaker)); } catch { /* 使えない環境 */ }
       const m = lipSyncMotion(currentView(), { family: currentFamily(), name: lipSyncName(text), duration: r.duration, mouth: r.mouth });
       if (!store.addMotion(m, 'セリフの口パク')) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
+      noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: voiceSel.selectedOptions[0]?.textContent ?? '', scope: 'rig' });
       store.setView({ animId: m.id, studio: true });
       showResult(r, text);
       ctx.toast(`「${m.name}」を作りました（${r.duration.toFixed(1)} 秒）`);
