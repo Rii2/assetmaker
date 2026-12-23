@@ -1,5 +1,6 @@
 // 「目と口の差分を AI で作る」の画面の、文と判断（DOM なし）。docs/assetmaker/face-contract.md §9。
 import type { FaceAiStatus } from '../../ai/comfy-client.ts';
+import { aiDownText } from '../../restore/client.ts';
 
 export const VARIANT_HELP = 'ComfyUI（この PC で動く、絵の AI）が、塗った所だけを描き直します。できた絵は「閉じ」「開き」などのバリエーションになり、まばたきや口パクがそのまま使います。塗った所の外は 1 画素も変わりません';
 export const COMFY_DOWNLOAD = 'https://comfy.org/download';
@@ -9,7 +10,7 @@ export interface Guide { title: string; steps: readonly string[]; link: boolean;
 export function guideOf(s: FaceAiStatus): Guide | null {
   switch (s.state) {
     case 'ready': return null;
-    case 'no_server': return { title: 'AI サーバにつながりません', steps: ['ai-server を起こす（ほかの AI の機能と同じ物です）', '「もう一度調べる」を押す'], link: false };
+    case 'no_server': return { title: 'AI サーバにつながりません', steps: [aiDownText('ai-server を起こす（ほかの AI の機能と同じ物です）'), '「もう一度調べる」を押す'], link: false };
     case 'old_server': return { title: 'AI サーバが古いので、まだ使えません', steps: ['ai-server を止めて、この版で起こし直す', '「もう一度調べる」を押す'], link: false };
     case 'bad_url': return { title: 'ComfyUI の場所の設定が使えません', steps: ['AI サーバの設定の comfy_url を、この PC の中の場所（http://127.0.0.1:番号）にする', '「もう一度調べる」を押す'], link: false };
     case 'no_model': return { title: 'ComfyUI は動いていますが、絵のモデルがありません', steps: ['アニメ調の絵のモデル（.safetensors）を 1 つ用意する', 'ComfyUI の models の中の checkpoints フォルダに入れる', 'ComfyUI を開き直して、「もう一度調べる」を押す'], link: false, note: 'モデルごとに使える条件が違います。仕事の絵に使うときは、商用で使えるかを、配布元で確かめてください' };

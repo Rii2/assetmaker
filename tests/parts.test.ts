@@ -1053,7 +1053,7 @@ const LM = lineMask(img);
 
 // ================================================================== 実物の絵（PNG にして目で見る）
 {
-  const BEAR = 'C:/Users/kuuso/AppData/Local/Temp/claude/s/225734760665/scratchpad/p678/fx/bear.png';
+  const BEAR = `${process.env.TEMP ?? ''}/claude/s/225734760665/scratchpad/p678/fx/bear.png`;
   const LEA = 'D:/AI/outputs/oracle/matte/20260823-114104-TMA-004-Lea.png';
   const fixDir = fileURLToPath(new URL('./fixtures/restore/', import.meta.url));
   const targets: { name: string; path: string; clicks: [string, number, number][] }[] = [];

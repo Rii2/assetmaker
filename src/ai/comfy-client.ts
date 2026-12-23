@@ -1,6 +1,6 @@
 // ComfyUI への橋渡しの一覧を AI サーバから読む（契約 docs/assetmaker/more-contract.md §4）。流すのは job-client の runAiJob('/api/comfy/run')。
 // 接続先は 127.0.0.1 / localhost の http だけ受け付ける。DOM を使わない。
-import { isLocalAiUrl } from '../restore/client.ts';
+import { aiDownText, askAi, isLocalAiUrl } from '../restore/client.ts';
 
 export type ComfyInput = 'image' | 'image2' | 'prompt' | 'negative' | 'seed' | 'checkpoint' | 'denoise';
 /** mask = 2 枚目は「塗り直す所」の印（中割りには使わない）。 */
@@ -20,7 +20,8 @@ export async function listComfyWorkflows(o: { baseUrl: string; fetch?: typeof fe
     if (!res.ok) return none(`AI サーバが ${res.status} を返しました`);
     body = await res.json();
   } catch {
-    return none('AI サーバに接続できません（ai-server を起こしてください）');
+    askAi();
+    return none(aiDownText('AI サーバに接続できません（ai-server を起こしてください）'));
   }
   const b = body as { available?: unknown; reason?: unknown; workflows?: unknown };
   const workflows = workflowsFrom(b.workflows);

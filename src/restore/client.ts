@@ -1,3 +1,4 @@
+import { hideAiNote, showAiNote } from '../ai-note.ts';
 import type { Denoise, Device, RestoreMode } from './types.ts';
 
 // AI サーバ（契約 §4）の呼び出し。DOM を使わない（Node の fetch でも動く）。
@@ -14,7 +15,9 @@ export const isLocalPage = (host: string | undefined = globalThis.location?.host
   host === undefined || host === 'localhost' || host === '127.0.0.1';
 let asked = false;
 export const aiAllowed = (): boolean => asked || isLocalPage();
-export const askAi = (): void => { asked = true; };
+export const askAi = (): void => { asked = true; if (!isLocalPage()) showAiNote(); };
+/** 届かない時の案内。公開ページでは「起こして」と言っても直らないので、差し替える。 */
+export const aiDownText = (local: string): string => (isLocalPage() ? local : 'AI の機能は、手元で動かすと使えます');
 
 export function aiBaseUrl(): string {
   try {
@@ -192,6 +195,7 @@ export async function health(opts: ClientOptions = {}): Promise<AiHealth> {
     if (!res.ok) throw errorFrom(res.status, body);
     const h = body as AiHealth | null;
     if (!h || h.ok !== true || h.name !== 'assetmaker-ai') throw new AiError('bad_server', 'AI サーバではありません');
+    hideAiNote();
     return h;
   } finally {
     clearTimeout(timer);

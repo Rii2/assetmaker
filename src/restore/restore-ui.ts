@@ -3,7 +3,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
 import { makeHelp } from '../help.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode } from '../ai/gpu-guard.ts';
-import { AiError, askAi, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
+import { AiError, aiDownText, askAi, isLocalPage, health as fetchHealth, restore as callRestore, type AiHealth, type JobStatus, type ServerParams } from './client.ts';
 import { actionView, finishChanged, pickWhileDown, scaleLimitProblem } from './panel-state.ts';
 import './restore.css';
 import type { RawImage, WorkerReply, WorkerRequest } from './restore-worker.ts';
@@ -72,7 +72,7 @@ const PREFILTER: Partial<Record<Denoise, number>> = { denoise1: 18, denoise2: 24
 const HEALTH_INTERVAL_MS = 10_000;
 const FINISH_DEBOUNCE_MS = 60;
 const DETAILS_KEY = 'assetmaker.restore.details';
-const SERVER_TIP = 'ai-server で uv sync を実行してから、アセットメーカーを起動し直してください';
+const SERVER_TIP_LOCAL = 'ai-server で uv sync を実行してから、アセットメーカーを起動し直してください';
 const FIDELITY_TIP = '復元後を元の大きさに縮めて、元画像と比べています';
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 
@@ -184,7 +184,12 @@ export function createRestoreUI(host: RestoreHost): RestoreUI {
   </div>`;
 
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => root.querySelector<T>(`[data-r="${k}"]`)!;
-  $('help-server').replaceWith(makeHelp(SERVER_TIP, 'AI サーバの説明', 'rs-help-server'));
+  if (!isLocalPage()) { // 枠が狭いので、意味の切れ目で折る
+    const t = root.querySelector<HTMLElement>('.rs-server-text')!;
+    t.style.whiteSpace = 'normal';
+    t.innerHTML = ['AI の機能は、', '手元で動かすと', '使えます'].map((w) => `<span style="display:inline-block">${w}</span>`).join('');
+  }
+  $('help-server').replaceWith(makeHelp(aiDownText(SERVER_TIP_LOCAL), 'AI サーバの説明', 'rs-help-server'));
   $('help-fid').replaceWith(makeHelp(FIDELITY_TIP, '忠実度の説明', 'rs-help-fid'));
   const el = {
     empty: $('empty'), body: $('body'), server: $('server'), modes: $('modes'), size: $('size'), scale: $('scale'),

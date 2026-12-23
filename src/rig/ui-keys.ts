@@ -5,7 +5,7 @@ import { isPairWorkflow, listComfyWorkflows } from '../ai/comfy-client.ts';
 import type { ComfyWorkflow } from '../ai/comfy-client.ts';
 import { canvasCodec } from '../layers/ai.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
-import { aiBaseUrl } from '../restore/client.ts';
+import { aiBaseUrl, askAi } from '../restore/client.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { webCodecsVideo } from './export/video.ts';
 import { mimeOf } from './ui-export-model.ts';
@@ -240,6 +240,7 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
     if (b === 0) { frames = keys.slice(); play(); paint(); say(`${frames.length} コマ（中割りなし）`); return; }
     const base = aiBaseUrl();
     busy = true; paint();      // await の前に立てる（状態を調べている間の二重押しで 2 本走らせない・キーを選び直させない）
+    askAi(); // 押して始めた操作。公開ページでは案内が出る
     const st = await featureStatus(base, 'interpolate'); // 投げない（届かない時も available: false）
     if (!st.available) say(featureReasonText('interpolate', st.reason));
     if (!st.available || !alive) { busy = false; if (alive) paint(); return; }
