@@ -8,6 +8,8 @@ import type { PickedFile } from '../../src/batch/ui-model.ts';
 export class FolderError extends Error {}
 export const OUT_NAME = 'アセメ書き出し';
 const inside = (root: string, p: string): boolean => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+/** Windows では「絵.png:名前」と書くと、前からあるファイルに中身を足せてしまう。「:」の入った名前は使わせない（始めの「C:」は別）。 */
+export const hasStream = (p: string, windows = process.platform === 'win32'): boolean => windows && p.replace(/^(\\\\\?\\)?[A-Za-z]:/, '').includes(':');
 const domErr = (name: string, message: string): Error => Object.assign(new Error(message), { name });
 
 export interface Folders {
@@ -31,6 +33,7 @@ export function createFolders(given: readonly string[]): Folders {
   const where = (): string => roots.join('、');
   async function place(path: string): Promise<string> {
     if (typeof path !== 'string' || path.trim() === '' || path.includes('\0')) throw new FolderError('場所を書いてください');
+    if (hasStream(path)) throw new FolderError(`使えない名前です: ${path}`);
     const want = isAbsolute(path) ? resolve(path) : resolve(roots[0], path);
     let at = want; const rest: string[] = [];
     for (;;) {
@@ -68,7 +71,7 @@ export function createFolders(given: readonly string[]): Folders {
     return { files, more };
   }
   function handle(dir: string): DirHandleLike {
-    const child = (name: string): string => { if (!name || name === '.' || name === '..' || /[\\/]/.test(name)) throw new FolderError(`使えない名前です: ${name}`); return join(dir, name); };
+    const child = (name: string): string => { if (!name || name === '.' || name === '..' || /[\\/]/.test(name) || hasStream(`x${name}`)) throw new FolderError(`使えない名前です: ${name}`); return join(dir, name); };
     return {
       name: basename(dir),
       async getDirectoryHandle(name, o) {

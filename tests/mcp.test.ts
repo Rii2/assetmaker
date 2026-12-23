@@ -17,6 +17,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter } from '../src/rig/package.ts';
 import { browserPng } from '../src/rig/png-browser.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { hasStream } from '../tools/mcp/folders.ts';
 import { canvasTone, throughCanvas, writePng } from '../tools/mcp/codec.ts';
 
 let failed = 0; let passed = 0;
@@ -82,6 +83,8 @@ try {
   // ---- 色の丸め（Edge で 65,536 通り全部を書き出した表の sha256） ----
   const tones = new Uint8Array(65536); for (let a = 0; a < 256; a++) for (let v = 0; v < 256; v++) tones[a * 256 + v] = canvasTone(v, a);
   ok('canvas の丸めが Edge と同じ', createHash('sha256').update(tones).digest('hex') === '5805d98ecffab5131be54d19085a2ac8d0010ac65c6b484729fe2763308b889e');
+
+  ok('Windows の「絵.png:名前」は断る', hasStream('絵/a.png:x.json', true) && hasStream('C:\\絵\\a.png:x', true) && hasStream('xC:b', true) && !hasStream('C:\\絵\\a.png', true) && !hasStream('\\\\?\\C:\\絵', true) && !hasStream('絵:1.png', false));
 
   // ---- 切り抜き ----
   const before = readFileSync(join(root, '絵', 'a_001.png')); const cut = await c.tool('cut_out', { input: '絵', method: 'border' }); const out = join(root, '絵', 'アセメ書き出し');
