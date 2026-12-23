@@ -108,15 +108,25 @@ function seekShape(list, shapes, small, owned) {
   for (const s of shapes) { const hit = seek(list, null, s, small, owned) || seek(list, null, s, !small, owned); if (hit) return hit; }
   return null;
 }
-function seekName(list, pick, owned) {
+/** スキンの pick の絵が、色違いを作った時の写しか（family.ts の dyedBy と同じ。id は足した順の番号）。 */
+function dyedBy(s, slotId) {
+  const slots = Object.keys(s.pick), at = slots.findIndex((k) => s.alts[k] && s.alts[k].length);
+  const born = (k) => parseInt(String(s.pick[k]).slice(1), 10);
+  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - slots.indexOf(slotId));
+}
+/** 着ている色の写し v は、名前が name の絵（base。無ければ null）を塗った物か（family.ts の copyOf と同じ）。 */
+const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
+const copyOf = (v, name, tag, base) => v.name.startsWith(name) && COPY_TAIL.test(v.name.slice(name.length)) && v.tag === tag && (!base || v.at.every((n, i) => n === base.at[i]));
+/** now = 今の絵。色違いを着ている時（owned がある時）は、写しなら同じに数える。 */
+function seekName(list, pick, owned, now) {
   let base = list.find((v) => v.name === pick) || null;
   if (!base) { const f = fold(pick); if (f) base = list.find((v) => fold(v.name) === f) || null; }
-  if (!owned || !owned.length) return base;
+  if (!owned) return base;
   const name = base ? base.name : pick;
   const m = base ? { tag: base.tag, shape: base.shape || null, half: !!base.half } : readName(pick);
   let mine = null, least = Infinity;
   for (const v of list) {
-    if (!owned.includes(v.id) || !v.name.startsWith(name)) continue;
+    if (!(owned.includes(v.id) || (v === now && copyOf(v, name, m.tag, base))) || !v.name.startsWith(name)) continue;
     const next = v.name[name.length];
     if (next !== undefined && next !== ' ' && next !== '（') continue;
     const far = v.name.length + (v.tag === m.tag && (v.shape || null) === m.shape && !!v.half === m.half ? 0 : 1000);
@@ -129,7 +139,7 @@ function pickImage(slotId, list, cur, want, owned) {
   if (!cur) return null;
   if (!want) return cur;
   if (want.pick === null) return null;
-  let hit = want.pick ? seekName(list, want.pick, owned) : null;
+  let hit = want.pick ? seekName(list, want.pick, owned, cur) : null;
   if (hit) return hit;
   const small = want.level !== undefined && want.level < 0.5;
   const near = slotId === 'mouth' && want.shape ? NEAR_SHAPES[want.shape] : undefined;
@@ -156,8 +166,10 @@ function easeU(u, e) {
   if (e === 'out') return 1 - (1 - u) * (1 - u);
   return u * u * (3 - 2 * u);
 }
-/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut・配列 = 自由な曲線）。 */
-function sampleKeys(keys, time) {
+/** 倍率（sx・sy）を、曲線の行き過ぎで下げてよい所（anim.ts の SCALE_LOW と同じ）。0 を越えて負になると、その間だけ絵が裏返る。 */
+const SCALE_LOW = 0.01;
+/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut・配列 = 自由な曲線）。low は anim.ts の sampleKeys と同じ。 */
+function sampleKeys(keys, time, low = -Infinity) {
   const n = keys.length;
   if (time <= keys[0][0]) return keys[0][1];
   if (time >= keys[n - 1][0]) return keys[n - 1][1];
@@ -167,7 +179,10 @@ function sampleKeys(keys, time) {
   const span = b[0] - a[0];
   if (!(span > 0)) return b[1];
   if (a[2] === 'step') return a[1];
-  if (Array.isArray(a[2])) return a[1] + (b[1] - a[1]) * bezierEase(a[2], (time - a[0]) / span);
+  if (Array.isArray(a[2])) {
+    const v = a[1] + (b[1] - a[1]) * bezierEase(a[2], (time - a[0]) / span);
+    return v < low && a[1] > 0 && b[1] > 0 ? Math.max(v, Math.min(low, a[1], b[1])) : v;
+  }
   return a[1] + (b[1] - a[1]) * easeU((time - a[0]) / span, a[2]);
 }
 /** 補間しない列（[[時刻, 値], …]）で、その時刻に効いている値。まだなら undefined。 */
@@ -183,7 +198,7 @@ function samplePose(motion, time) {
   const mb = motion.bones || {}, ms = motion.slots || {};
   for (const id in mb) {
     const p = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-    for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time);
+    for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time, prop === 'sx' || prop === 'sy' ? SCALE_LOW : undefined);
     bones[id] = p;
   }
   for (const id in ms) {
@@ -574,7 +589,7 @@ class RigCharacter {
         const sd = this.asset._slot.get(e.slot);
         // 名前で絵を選んでいる目（「笑い目」など）は、絵もまぶたも自動では閉じない（auto.ts の pickHolds）
         const w = slots[e.slot];
-        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick, this._owned(e.slot))))) continue;
+        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick, this._owned(e.slot), this.asset.image(this._look[e.slot]))))) continue;
         if (sd && sd.images.some((id) => this.asset.image(id).tag === 'closed')) {
           const cur = slots[e.slot];
           if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
@@ -633,16 +648,20 @@ class RigCharacter {
   /**
    * 色違いのスキンを着ている時の、その色の写しの id（絵を選ぶ時に先に見る。family.ts の wornAlts と同じ）。
    * 着ているスキンが書き出しに入っていない時は、最初の絵のままの間だけ、スロットの alts を使う。
+   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧。
    */
   _owned(slotId) {
     const id = this._look[slotId];
     if (id === null || id === undefined) return undefined;
+    let worn;
     for (const s of this.asset.skins) {
-      const alts = s.alts && s.alts[slotId];
-      if (alts && alts.length && s.pick[slotId] === id) return alts;
+      if (!s.alts || s.pick[slotId] !== id) continue;
+      const alts = s.alts[slotId];
+      if (alts && alts.length) return alts;
+      if (dyedBy(s, slotId)) worn = [];
     }
     const sd = this.asset._slot.get(slotId);
-    return sd && sd.alts && sd.use === id ? sd.alts : undefined;
+    return sd && sd.alts && sd.use === id ? sd.alts : worn;
   }
   /** スロットに今出す絵。want（姿勢の tag・shape・level・pick）があれば、それに合う絵を選ぶ（pickImage）。 */
   _imageOf(slot, want) {

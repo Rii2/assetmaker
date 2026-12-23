@@ -190,6 +190,26 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
   check('着たまま: 印だけの動きには、写しの一覧を足さない', old.slots.every((s) => !('alts' in s)) && bare.slots.filter((s) => 'alts' in s).map((s) => s.id).sort().join() === 'eyeL,mouth', bare.slots.filter((s) => 'alts' in s).map((s) => s.id).join());
 }
 
+// ---- 4a. 色違いを着て「基本」を名指し: スキンの今の絵（Skin.alts には無い）も、着ている色のまま。印の絵の無い髪や体も -------------
+{
+  const { c, skin } = dyed(cast());
+  const slots = ['eyeL', 'mouth', 'hairFront', 'body'];
+  const a = motion({ loop: true, slotTracks: [...slots.map((slot) => ({ slot, tags: [{ t: 0.5, tag: null, pick: '基本' }, { t: 1.5, tag: null }] })), { slot: 'eyeR', tags: [{ t: 0.5, tag: null, pick: '笑い目' }] }] });
+  check('名指しの基本: スキンの一覧（alts）に髪と体は無い・今の絵は一覧に入れない', slots.filter((s) => skin.alts?.[s]).join() === 'eyeL,mouth' && slots.every((s) => !skin.alts?.[s]?.includes(skin.pick[s]!)));
+  for (const [label, over, wear] of [['スキンを選ぶ', { skinIds: [skin.id] }, true], ['全部のスキンを選ぶ', { skinIds: c.skins.map((s) => s.id) }, true], ['着たまま（スキンを選ばない）', {}, true], ['全部の絵', { allVariants: true }, true], ['全部の絵・元のスキン', { allVariants: true }, false]] as [string, Partial<RigExportJob>, boolean][]) {
+    const w = wear ? c : applySkin(c, c.skins[0].id), doc = docOf(c, [a], over);
+    const hero = new RigAsset(doc).create({ auto: still, ...(doc.skins.length ? { skin: wear ? skin.id : c.skins[0].id } : {}) });
+    let wrong = '', copies = 0;
+    for (let i = 0; i < 40; i++) {
+      hero.seek(i * 0.05); hero.update(0);
+      const want = solve(w, front, sampleAnimation(a, i * 0.05)).items;
+      for (const s of slots) { if (nameIn(want, s) !== nameIn(hero.items(), s)) wrong ||= `${i} ${s} 本体 ${nameIn(want, s)} / player ${nameIn(hero.items(), s)}`; if (/^基本 赤/.test(nameIn(want, s) ?? '')) copies++; }
+      if (i >= 10 && nameIn(want, 'eyeR') !== '笑い目') wrong ||= `写しを作っていない絵: ${nameIn(want, 'eyeR')}`;
+    }
+    check(`名指しの基本（${label}）: どの時刻も${wear ? '着ている色' : '元の色'}・player も同じ`, !wrong && copies === (wear ? 160 : 0), wrong || `色の写し ${copies} / 160`);
+  }
+}
+
 // ---- 4b. 口の形の印（shape・half）は、要る書き出しにだけ付く（新しい指し方の無いデータは、書き出しのバイトが前と同じ。契約書 §0）------
 {
   const mouthOf = (names: string[]): RigCharacter => { const c = buildMannequin(front); return setActive(add({ ...c, slots: { ...c.slots, mouth: { variants: [c.slots.mouth!.variants[0]], active: 0 } } }, 'mouth', names), 'mouth', 0); };
