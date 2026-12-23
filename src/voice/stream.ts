@@ -1,6 +1,6 @@
 // マイクの音 → 今の口（実時間。docs/assetmaker/pro-contract.md §2.1 の createVowelStream）。
 // 10 ms ごとに、直近 64 ms の音を見る。見本は直近 2 秒の声で選び直す。大きさの基準（雑音の床と声の上）は、鳴っている音から追いかける。
-import { SILENT, noiseOf, sounding } from './analyze.ts';
+import { SILENT, isToned, noiseOf, sounding } from './analyze.ts';
 import { HOP, RATE, WINDOW, analyseAt, createFrames, createResampler, createTreble, decibel, isRate, rmsOf, solid, type Resampler } from './dsp.ts';
 import { BUILTIN_PROFILES, VOWELS, fitVoice, nearest, type Fit } from './profile.ts';
 import type { VowelFrame, VowelProfile, VowelStream } from './types.ts';
@@ -57,7 +57,7 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     const k = count % KEEP; const before = now.shape; gate(k);
     clear[k] = 0; let above = -100;
     if (on) {
-      analyseAt(sound, 0, ring, k); clear[k] = ring.tone[k] > 0.45 ? 1 : 0;
+      analyseAt(sound, 0, ring, k); clear[k] = isToned(ring.tone[k]) ? 1 : 0;
       if (count - fitted >= AGAIN) { const use: number[] = []; clear.forEach((v, i) => { if (v) use.push(i); }); if (use.length >= ENOUGH) { fit = fitVoice(ring, use, profiles); fitted = count; } }
       const heard = sounding(ring, k); const last = VOWELS.indexOf(before as 'a');
       if (heard || last >= 0) {

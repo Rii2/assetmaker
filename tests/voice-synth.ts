@@ -33,6 +33,7 @@ function soundOf(p: string, who: Speaker, next: readonly number[]): Sound {
 export interface Said { pcm: Float32Array; rate: number; phones: Phone[]; duration: number }
 /**
  * 音素と長さの並びを、その人の声で鳴らす。drift = 山の位置の個人差（0.05 なら ±5%）・lead = 頭と終わりの静けさ（秒）。
+ * rate は 11〜48 kHz で使う（それより低いと 4 つ目の山が端で折れ、高いと上の山が積み重なって、別の音になる）。
  * どの山も、となりの音へ 30 ms ほどかけて動く（切り貼りの音にしない）。
  */
 export function say(list: readonly (readonly [string, number])[], who: Speaker, o: { rate?: number; seed?: number; drift?: number; lead?: number; gain?: number; noise?: number } = {}): Said {

@@ -29,7 +29,7 @@ const REST = 1.2; // 間と ま・ば・ぱ行の重み（ほかの口は 1）
 const FADE = 0.6; // 形が同じで開き具合だけ違う時に、差 1 あたり引く分
 const TURN = 0.1; // 形を変える手間（コマ）。ほとんど差が無い切り替えをしない
 const STIR = 0.15; // 形はそのままで、開き具合だけ変える手間
-const LIPS = 2; // ま・ば・ぱ行で閉じ始めるほうび
+const LIPS = 2; // ま・ば・ぱ行で閉じ始めるほうび（最短のコマ 1 つあたり。長く閉じる設定でも、となりの口に負けない）
 const EVEN = 1e-3; // 同点の時の決め手（長い方のとなりへ吸わせる）
 
 interface Piece { from: number; to: number; state: number; close?: 'lips' | 'rest' }
@@ -83,16 +83,23 @@ function scoreFrame(k: number, cursor: number, pieces: readonly Piece[], states:
   return first;
 }
 
-/** ま・ば・ぱ行の閉じを j コマ目から始めた時の、当たり具合（0〜1）。いちばん重なる所（同じなら早い方）で 1、離れるほど小さい（1 つの音で 2 回閉じない）。 */
+/**
+ * ま・ば・ぱ行の閉じを j コマ目から始めた時の、当たり具合（0〜1）。いちばん重なる所（同じなら早い方）で 1、離れるほど小さい（1 つの音で 2 回閉じない）。
+ * 「んま」「、ま」のように閉じが続く所は、ひと続きの閉じとして数える（途中で開き直したり、「ま」まで待って閉じたりしない）。
+ */
 function lipStarts(pieces: readonly Piece[], count: number, short: number): Float64Array {
   const gain = new Float64Array(count + 1);
-  for (const p of pieces) {
-    if (p.close !== 'lips') continue;
-    const over = (j: number): number => Math.max(0, Math.min(j + short, p.to) - Math.max(j, p.from));
-    const low = Math.max(0, Math.floor(p.from) - short + 1); const high = Math.min(count - short, Math.ceil(p.to) - 1);
+  for (let i = 0; i < pieces.length; i++) {
+    if (pieces[i].state !== 0) continue;
+    const { from } = pieces[i]; let to = -Infinity; // 続いている閉じの始まりと、その中の最後の ま・ば・ぱ行の終わり
+    for (; i < pieces.length && pieces[i].state === 0; i++) if (pieces[i].close === 'lips') to = pieces[i].to;
+    if (!(to > from)) continue;
+    const over = (j: number): number => Math.max(0, Math.min(j + short, to) - Math.max(j, from));
+    const low = Math.max(0, Math.floor(from) - short + 1); const high = Math.min(count - short, Math.ceil(to) - 1);
     let best = 0; let at = low;
     for (let j = low; j <= high; j++) if (over(j) > best + 1e-9) { best = over(j); at = j; }
     if (best > 0) for (let j = low; j <= high; j++) gain[j] = Math.max(gain[j], (over(j) / best) ** 2 * 0.5 ** Math.abs(j - at));
+    if (best > 0 && at > low && at - from >= 0.5) gain[at - 1] = 1; // 1 つ前のコマも半分から後ろが閉じなら、そこから閉じてもよい
   }
   return gain;
 }
@@ -141,7 +148,7 @@ function choose(pieces: readonly Piece[], states: readonly State[], count: numbe
       const total = sums[a + s] + g;
       if (j >= 0 && (s < S || lips[j] > 0)) {
         const c = (j % span) * (S + 1);
-        const fresh = enter[c + s] + total - sums[c + s] + (s === S ? LIPS * lips[j] : 0);
+        const fresh = enter[c + s] + total - sums[c + s] + (s === S ? LIPS * short * lips[j] : 0);
         if (fresh > v) { v = fresh; began[flags + s] = 1; }
       }
       next[s] = v; sums[b + s] = total;

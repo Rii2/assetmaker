@@ -1,6 +1,6 @@
 // 自分の声の見本を作る（較正）と、保存してあった見本を読む（docs/assetmaker/pro-contract.md §2.1 の makeProfile・profileFromUnknown）。
-import { clearFrames, gateOf, voicedAt } from './analyze.ts';
-import { COEFS, STEP, analyse, loudness, quantile, resample } from './dsp.ts';
+import { clearFrames, listen } from './analyze.ts';
+import { COEFS, STEP, loudness, quantile } from './dsp.ts';
 import { BUILTIN_PROFILES, SPREAD, VOWELS } from './profile.ts';
 import type { ProfileTakes, VowelProfile } from './types.ts';
 
@@ -10,8 +10,8 @@ const APART = 1.1; // 母音どうしが、これより近ければ聞き分け�
 
 /** 1 つの母音の声 → c1〜c12 の真ん中の値と、揺れ。声が足りなければ null。 */
 function measure(take: Float32Array, rate: number): { mean: number[]; sway: number[] } | null {
-  const f = analyse(resample(take, rate)); const voiced = voicedAt(f.rms, gateOf(f.rms));
-  const all = clearFrames(f, voiced); const cut = Math.floor(all.length * 0.12); const use = all.slice(cut, all.length - cut); // 出だしと終わりの揺れを除く
+  const heard = listen(take, rate); if (!heard) return null;
+  const { f } = heard; const all = clearFrames(f, heard.voiced); const cut = Math.floor(all.length * 0.12); const use = all.slice(cut, all.length - cut); // 出だしと終わりの揺れを除く
   if (all.length * STEP < NEED) return null;
   const mean: number[] = []; const sway: number[] = [];
   for (let i = 0; i < COEFS; i++) {

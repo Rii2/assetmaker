@@ -9,16 +9,28 @@ export const SILENT = 0.003;
 /** 声の有無の境目（RMS）。on を超えたら声・off を下回ったら終わり。 */
 export interface Gate { readonly on: number; readonly off: number }
 
+/** 声帯がはっきり震えている音か（Frames.tone の値で決める）。 */
+export const isToned = (tone: number): boolean => tone > 0.45;
+
 /**
  * 雑音の床（下から 10% の大きさ・見本に静かな時の大きさがあればそれ）の 3 倍と、最大の 8% の、大きい方。
- * 全部が声の録音では「下から 10%」も声なので、最大の 1/4 を上限にする（全部を無音にしない）。
+ * 間の無い録音では「下から 10%」も声なので、最大の 1/4 を上限にする（全部を無音にしない）。ただし、声帯の震えが聞こえる時だけ
+ * （雑音やうなりだけの録音を、声とみなさない）。hums(k) = 枠 k で声帯が震えているか。0.5 秒より長いのに大きさがまったく揺れない音（笛・うなり）も、声ではない。
  */
-export function gateOf(rms: ArrayLike<number>, noise = 0): Gate {
-  const peak = quantile(rms, 0.99);
-  if (!(peak >= SILENT)) return { on: Infinity, off: Infinity };
-  const floor = noise > 0 ? noise : quantile(rms, 0.1);
-  const on = Math.max(SILENT, Math.min(Math.max(floor * 3, peak * 0.08), peak * (noise > 0 ? 0.5 : 0.25)));
+export function gateOf(rms: ArrayLike<number>, noise: number, hums: (k: number) => boolean): Gate {
+  const peak = quantile(rms, 0.99); const low = quantile(rms, 0.1);
+  if (!(peak >= SILENT) || (rms.length > 50 && low > peak * 0.97)) return { on: Infinity, off: Infinity };
+  const bar = Math.max((noise > 0 ? noise : low) * 3, peak * 0.08); const cap = peak * (noise > 0 ? 0.5 : 0.25);
+  const on = Math.max(Math.min(SILENT, peak * 0.1), bar > cap && isSpoken(rms, cap, hums) ? cap : bar); // 小さく録れた声の、弱い母音まで消さない
   return { on, off: on * 0.7 };
+}
+/** 大きい所（cap より上）を 40 か所まで調べて、3 割で声帯の震えが聞こえるか。声は 6 割から上、雑音は 2 割まで。 */
+function isSpoken(rms: ArrayLike<number>, cap: number, hums: (k: number) => boolean): boolean {
+  const loud: number[] = [];
+  for (let k = 0; k < rms.length; k++) if (rms[k] > cap) loud.push(k);
+  const step = Math.max(1, loud.length / 40); let n = 0; let yes = 0;
+  for (let i = 0; i < loud.length; i += step) { n++; if (hums(loud[Math.floor(i)])) yes++; }
+  return yes > n * 0.3;
 }
 /** 枠ごとの声の有無（1 = 声）。 */
 export function voicedAt(rms: ArrayLike<number>, gate: Gate): Uint8Array {
@@ -42,7 +54,7 @@ export const sounding = (f: Frames, k: number): boolean => f.low[k] > 0.4 || f.t
 /** 見本を声に寄せる時に使う枠（声帯がしっかり震えている所）。 */
 export function clearFrames(f: Frames, voiced: ArrayLike<number>): number[] {
   const out: number[] = [];
-  for (let k = 0; k < f.n; k++) if (voiced[k] && f.tone[k] > 0.45) out.push(k);
+  for (let k = 0; k < f.n; k++) if (voiced[k] && isToned(f.tone[k])) out.push(k);
   return out;
 }
 /** 見本に入っている「静かな時の大きさ」（いちばん小さい物。無ければ 0）。 */
@@ -50,6 +62,15 @@ export const noiseOf = (profiles: readonly VowelProfile[] | undefined): number =
   const v = (profiles ?? []).map((p) => p.noise).filter((x) => x > 0);
   return v.length ? Math.min(...v) : 0;
 };
+
+/** 聞き取りの下ごしらえが済んだ声。x = 16 kHz の音・voiced = 枠ごとの声の有無。 */
+export interface Heard { readonly x: Float32Array; readonly f: Frames; readonly voiced: Uint8Array }
+/** 声を枠の列にして、声のある所を決める。声が聞こえない録音（無音・雑音だけ・使えない速さ）なら null。 */
+export function listen(pcm: Float32Array, rate: number, profiles?: readonly VowelProfile[]): Heard | null {
+  const x = resample(pcm, rate); const f = analyse(x);
+  const voiced = voicedAt(f.rms, gateOf(f.rms, noiseOf(profiles), (k) => isToned(f.tone[k])));
+  return voiced.includes(1) ? { x, f, voiced } : null;
+}
 
 /** 枠ごとの母音（a i u e o の番号・声が無い所は −1）。息の音は次の母音の形で待つ。直近 5 枠の多数決で、1 枠だけの間違いを消す。 */
 export function vowelsAt(f: Frames, voiced: ArrayLike<number>, fit: Fit): Int8Array {
@@ -90,8 +111,9 @@ export function muffledAt(x: Float32Array, f: Frames, voiced: ArrayLike<number>)
 
 /** 台本の無い声 → 元の口の列（間引く前）。lips = こもった所で口を閉じる。 */
 export function voicePieces(pcm: Float32Array, rate: number, lips = true, profiles?: readonly VowelProfile[]): MouthPiece[] {
-  const x = resample(pcm, rate); const f = analyse(x); const voiced = voicedAt(f.rms, gateOf(f.rms, noiseOf(profiles)));
-  if (!voiced.includes(1)) return [];
+  const heard = listen(pcm, rate, profiles);
+  if (!heard) return [];
+  const { x, f, voiced } = heard;
   const vowels = vowelsAt(f, voiced, fitVoice(f, clearFrames(f, voiced), profiles ?? [])); const scale = scaleOf(f.rms, voiced);
   const muffled = lips ? muffledAt(x, f, voiced) : new Uint8Array(f.n); const out: MouthPiece[] = [];
   for (let k = 0; k < f.n; k++) {

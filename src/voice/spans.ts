@@ -1,6 +1,6 @@
 // しゃべっている所（docs/assetmaker/pro-contract.md §2.1 の speechSpans）。長い録音を、間で切ってセリフに分ける時に使う。
-import { gateOf, voicedAt } from './analyze.ts';
-import { isRate, loudness, solid } from './dsp.ts';
+import { gateOf, isToned, voicedAt } from './analyze.ts';
+import { isRate, loudness, solid, toneAt } from './dsp.ts';
 import type { SpeechSpan } from './types.ts';
 
 const TICK = 0.04; // これより短い音（カチッという雑音など）は、声に数えない（秒）
@@ -13,7 +13,7 @@ const pick = (v: number | undefined, low: number, high: number, or: number): num
 export function speechSpans(pcm: Float32Array, rate: number, o: { gap?: number; pad?: number; most?: number } = {}): SpeechSpan[] {
   if (!isRate(rate) || !pcm.length) return [];
   const gap = pick(o.gap, 0.02, 60, 0.35); const pad = pick(o.pad, 0, 5, 0.08); const most = Math.floor(pick(o.most, 1, 100000, 100000));
-  const end = pcm.length / rate; const rms = loudness(solid(pcm), rate); const on = voicedAt(rms, gateOf(rms));
+  const end = pcm.length / rate; const x = solid(pcm); const rms = loudness(x, rate); const on = voicedAt(rms, gateOf(rms, 0, (k) => isToned(toneAt(x, rate, k))));
   let list: SpeechSpan[] = [];
   for (let k = 0; k < on.length; k++) {
     if (!on[k]) continue;

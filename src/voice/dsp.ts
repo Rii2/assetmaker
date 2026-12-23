@@ -275,6 +275,13 @@ export function analyse(x: Float32Array): Frames {
   return f;
 }
 
+/** 音（どの速さでもよい）の k 番目の枠（k × 10 ms の所）の、声帯の震えのそろい方。少しの枠だけ聞きたい時に、全部を調べずに済ませる。 */
+export function toneAt(pcm: Float32Array, rate: number, k: number): number {
+  const mid = Math.round((k * rate) / 100); const wide = Math.ceil(rate * 0.036); const from = Math.max(0, mid - wide); const one = createFrames(1);
+  analyseAt(resample(pcm.subarray(from, mid + wide), rate), Math.round(((mid - from) * RATE) / rate) - WINDOW / 2, one, 0);
+  return one.tone[0];
+}
+
 /** x[a, b) の大きさ（RMS）。中の平均を引く（直流とゆっくりした揺れを数えない）。 */
 export function rmsOf(x: Float32Array, a: number, b: number): number {
   let s = 0; let q = 0;
