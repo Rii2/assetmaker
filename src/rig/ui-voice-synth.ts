@@ -26,9 +26,9 @@ export function voiceErrorText(e: unknown): string {
 /** changed = 押せる・押せないや、エンジンの有無が変わった知らせ。 */
 export function mountVoiceSynth(changed: () => void): SynthSource {
   const el = h('div', 'rm-voice-src');
-  const voiceSel = h('select', 'ra-input rm-voice-style');
+  const voiceSel = h('select', 'rm-voice-style');
   voiceSel.setAttribute('aria-label', '声');
-  const speedSel = h('select', 'ra-input rm-voice-speed');
+  const speedSel = h('select', 'rm-voice-speed');
   speedSel.setAttribute('aria-label', '話す速さ');
   for (const [v, label] of SPEEDS) { const o = h('option', undefined, label); o.value = String(v); speedSel.append(o); }
   speedSel.value = '1';

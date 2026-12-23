@@ -18,6 +18,7 @@ import { mountMouthOptions } from './ui-mouth-options.ts';
 import { composeName } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
+import { aimSwitches } from './ui-switch.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
 import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
@@ -86,7 +87,8 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   let way: VoiceWay = 'synth';
   let aim: VoiceAim = 'new';
   let built = false;
-  let busy = false;
+  /** 作っている間の文（作っていなければ空）。段の下の進みの帯はこの欄から遠いので、ボタンの下にも出す。 */
+  let busy = '';
   let alive = true;
   let abort: AbortController | null = null;
 
@@ -112,6 +114,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
 
   // ---- 共通の物 ----
   const mouthOpts = mountMouthOptions(readMouthOptions, (o) => { saveMouthOptions(o); paint(); });
+  aimSwitches(mouthOpts.el);
   const aimSeg = segEl('行き先', VOICE_AIMS.map((a) => ({ ...a })), (v) => { aim = v as VoiceAim; paint(); });
   const aimNote = h('p', 'rm-note');
   const gapNote = h('p', 'rm-note rm-voice-warn');
@@ -151,15 +154,16 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     aimSeg.set(aim);
     say(aimNote, cur ? aimText(cur, way !== 'text' && !!guide?.get(cur.id)) : '');
     say(gapNote, mouthGapText(store.character, readMouthOptions().shapes));
-    make.disabled = busy || no !== null;
-    say(why, busy ? '' : no ?? '');
+    make.disabled = !!busy || no !== null;
+    say(why, busy ? `${busy}…` : no ?? '');
+    close.textContent = busy ? '中止' : '閉じる';
     result.hidden = !last;
     if (!last) return;
     say(how, last.how);
     audio.hidden = saveWav.hidden = inVideo.hidden = !last.take.pcm;
     const gone = !store.settled.motions.some((m) => m.id === last?.id);
     const stop = gone ? '作った動きが、もうありません' : sig() === last.sig ? '「口の動かし方」を変えると押せます' : null;
-    remake.disabled = busy || stop !== null;
+    remake.disabled = !!busy || stop !== null;
     if (stop) remake.dataset.tip = stop; else delete remake.dataset.tip;
   }
 
@@ -212,7 +216,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   async function work(text: string, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (busy) return;
     const ac = abort = new AbortController();
-    busy = true;
+    busy = text;
     ctx.showError(null);
     ctx.setBusy({ text, cancel: () => ac.abort() });
     paint();
@@ -220,7 +224,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       if (!ac.signal.aborted) ctx.toast(voiceErrorText(e), 'error');
     } finally {
       ctx.setBusy(null);
-      busy = false;
+      busy = '';
       if (alive) paint();
     }
   }
@@ -249,7 +253,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   function rebuild(): void {
     const l = last;
     if (!l) return;
-    void work('口を作っています…', async (signal) => {
+    void work('口を作っています', async (signal) => {
       await painted();
       signal.throwIfAborted();
       const made = sig();
@@ -281,7 +285,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     box.scrollIntoView({ block: 'nearest' });
   }
   openBtn.addEventListener('click', () => setOpen(box.hidden));
-  close.addEventListener('click', () => { setOpen(false); openBtn.focus(); });
+  close.addEventListener('click', () => { if (busy) { abort?.abort(); return; } setOpen(false); openBtn.focus(); });
   textIn.addEventListener('input', () => { sources[way].typed(textIn.value.trim()); paint(); });
   textIn.addEventListener('keydown', (e) => e.stopPropagation()); // ③ の近道キーに取られない
   make.addEventListener('click', build);

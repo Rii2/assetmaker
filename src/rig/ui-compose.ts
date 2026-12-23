@@ -43,8 +43,8 @@ export function mountCompose(ctx: RigSectionCtx): ComposePanel {
     r.append(l, body);
     return r;
   };
-  const overSel = h('select', 'ra-input');
-  const maskSel = h('select', 'ra-input');
+  const overSel = h('select');
+  const maskSel = h('select');
   for (const m of COMPOSE_MASKS) { const o = h('option', undefined, m.name); o.value = m.id; maskSel.append(o); }
   const modeSeg = segEl('やり方', [{ v: 'replace', t: '置き換える' }, { v: 'add', t: '足す' }], (v) => { opts.mode = v === 'add' ? 'add' : 'replace'; modeSeg.set(opts.mode); later(); });
   const knobs = h('div', 'rm-form-knobs');

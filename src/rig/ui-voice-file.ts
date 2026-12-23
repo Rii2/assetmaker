@@ -65,7 +65,7 @@ export function mountVoiceFile(ctx: RigSectionCtx, zone: HTMLElement, changed: (
   paint();
 
   return {
-    el, busyText: '口を作っています…',
+    el, busyText: '口を作っています',
     placeholder: () => (useful() ? '任意。文があると、口の形が正確になります' : '任意。入れた文は、動きの名前になります'),
     shown() { /* 用意は要らない */ },
     typed() { /* 文の長さで変わる物は無い */ },

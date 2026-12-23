@@ -17,7 +17,7 @@ export function mountVoiceText(): VoiceSource {
   el.append(len.el, auto);
   paint();
   return {
-    el, busyText: '口を作っています…',
+    el, busyText: '口を作っています',
     placeholder: () => 'セリフ（200 文字まで）',
     shown() { /* 用意は要らない */ },
     typed(text) { last = text; paint(); },

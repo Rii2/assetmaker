@@ -73,17 +73,19 @@ export function maskFor(over: RigAnimation): ComposeMask {
 /** 重ねる動きの速さを変えてよい割合（自然対数。0.15 = およそ 15%）と、1 秒長くするごとの重み（周が合う長さのうち、なるべく短い物を選ぶ）。 */
 const STRETCH_MAX = 0.15;
 const PER_SECOND = 0.03;
+/** total 秒の中に、1 周 q 秒の動きを何回入れると、速さの変わり方が一番小さいか。off = 変わり方（自然対数の大きさ）。 */
+function timesIn(total: number, q: number): { m: number; off: number } {
+  const off = (m: number): number => Math.abs(Math.log(total / (m * q)));
+  const lo = Math.max(1, Math.floor(total / q + 1e-9));
+  return off(lo) <= off(lo + 1) ? { m: lo, off: off(lo) } : { m: lo + 1, off: off(lo + 1) };
+}
 /** 元の動き 1 周 p 秒を何周並べると、重ねる動き 1 周 q 秒が、ほとんど速さを変えずに整数回で収まるか。無ければ null。 */
 function lapsFor(p: number, q: number): number | null {
   let best: number | null = null, least = Infinity;
   for (let n = 1; n * p <= MOTION_MAX_SECONDS + 1e-6; n++) {
-    const total = n * p;
-    for (const m of [Math.floor(total / q), Math.ceil(total / q)]) {
-      if (m < 1) continue;
-      const off = Math.abs(Math.log(total / (m * q)));
-      const cost = off + PER_SECOND * (n - 1) * p;
-      if (off <= STRETCH_MAX && cost < least - 1e-9) { least = cost; best = n; }
-    }
+    const { off } = timesIn(n * p, q);
+    const cost = off + PER_SECOND * (n - 1) * p;
+    if (off <= STRETCH_MAX && cost < least - 1e-9) { least = cost; best = n; }
   }
   return best;
 }
@@ -101,9 +103,8 @@ export function fitCompose(base: RigAnimation, over: RigAnimation, o: Pick<Compo
   const long = laps > 1 ? extendMotion(base, (laps - 0.5) * p) : base; // 切り上げで laps 周になる（上限に当たれば、入る周まで）
   const got = Math.max(1, Math.round(long.duration / p));
   if (!whole) return { base: long, over, laps: got };
-  const m = Math.max(1, Math.round(long.duration / q)), len = long.duration / m;
-  const fits = Math.abs(Math.log(len / q)) <= STRETCH_MAX && Math.abs(len - q) > 1e-6;
-  return { base: long, over: fits ? setDuration(over, len, 'scale') : over, laps: got };
+  const { m, off } = timesIn(long.duration, q), len = long.duration / m;
+  return { base: long, over: off <= STRETCH_MAX && Math.abs(len - q) > 1e-6 ? setDuration(over, len, 'scale') : over, laps: got };
 }
 /** 並べて長くした時の 1 行。 */
 export const lapsText = (name: string, laps: number, duration: number): string => `「${name}」を ${laps} 周ぶん並べて、${seconds(duration)} 秒の動きになります`;

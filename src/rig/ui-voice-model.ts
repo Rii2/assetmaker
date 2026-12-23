@@ -4,6 +4,7 @@ import type { Pcm } from '../scene/mix.ts';
 import { composeMotion, extendMotion } from './compose.ts';
 import { mouthName, pickAttachment } from './family.ts';
 import { MOUTH_READINESS_TEXT, MOUTH_SLOT, mouthReadiness, mouthShapes } from './lipsync.ts';
+import { setDuration } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import { MOUTH_SHAPES } from './types.ts';
 import type { MouthShape, RigAnimation, RigCharacter } from './types.ts';
@@ -43,9 +44,14 @@ export function cutPcm(p: Pcm, max: number): Pcm {
 
 // ---- 今の動きに口を付ける ----------------------------------------------------------------------
 
-/** 動きの口と下あごだけを、口パクの動き lip の物に替える。声より短い動きは、先に声の長さ以上に伸ばす（繰り返す動きは周を並べる・1 回きりは終わりの姿勢のまま）。 */
+/**
+ * 動きの口と下あごだけを、口パクの動き lip の物に替える。声より短い動きは、先に声の長さ以上に伸ばす（繰り返す動きは周を並べる・1 回きりは終わりの姿勢のまま）。
+ * 声の後は、口を閉じたままにする（前のセリフの口や、今の見た目の口が、終わりだけ覗かない）。
+ */
 export function putMouth(base: RigAnimation, lip: RigAnimation): RigAnimation {
-  return composeMotion(extendMotion(base, lip.duration), lip, { mask: 'mouth', mode: 'replace', start: 0, amount: 1, fade: 0, repeat: false });
+  const long = extendMotion(base, lip.duration);
+  const whole = long.duration > lip.duration ? setDuration(lip, long.duration, 'trim') : lip;
+  return composeMotion(long, whole, { mask: 'mouth', mode: 'replace', start: 0, amount: 1, fade: 0, repeat: false });
 }
 
 // ---- 足りない口の絵 ------------------------------------------------------------------------------
