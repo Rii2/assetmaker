@@ -75,6 +75,18 @@ def _take_pipes() -> tuple[int, int]:
     return inp, out
 
 
+def no_crash_report() -> None:
+    """このプロセスがネイティブの中で落ちた時に、Windows のエラー報告を動かさない（係と、絵を渡す AI サーバの両方で呼ぶ）。
+
+    報告には記憶の写し（読みかけの絵を含みうる）が付き、CrashDumps に残ったり、Microsoft へ送られたりするため。
+    落ちたらその場で終わるので、親も待たされない。
+    """
+    if sys.platform == "win32":
+        import msvcrt
+        flags = msvcrt.SEM_FAILCRITICALERRORS | msvcrt.SEM_NOGPFAULTERRORBOX
+        msvcrt.SetErrorMode(msvcrt.SetErrorMode(flags) | flags)         # 前の印は残す
+
+
 def _send(fd: int, obj: dict) -> None:
     data = (json.dumps(obj, allow_nan=False) + "\n").encode("ascii")
     while data:
@@ -83,6 +95,7 @@ def _send(fd: int, obj: dict) -> None:
 
 def run(load, idle: float = IDLE_SECONDS) -> None:
     """load() は「JPEG → 返事の dict」を返す関数。返らない（終わる時はプロセスごと終わる）。"""
+    no_crash_report()
     inp, out = _take_pipes()
     q: queue.Queue = queue.Queue(maxsize=1)
     threading.Thread(target=_pump, args=(inp, q), daemon=True).start()     # load の前から: 読み込みの途中で親が居なくなっても残らない

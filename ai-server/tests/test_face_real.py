@@ -10,6 +10,7 @@ from PIL import Image
 
 from assetmaker_ai.config import load_config
 from assetmaker_ai.face import FaceService, face_config
+from test_winjob import emptied, inside
 
 pytestmark = pytest.mark.real
 
@@ -36,5 +37,7 @@ def test_real_face():
         r = s.frame(as_jpeg(im))
         assert r["face"] and len(r["face"]["shapes"]) == 52 and len(r["face"]["matrix"]) == 16
         assert s.frame(as_jpeg(Image.new("RGB", (480, 360))))["face"] is None
+        job = s._child.job
+        assert inside(job) >= 1 and s.stop() and emptied(job)         # MediaPipe の入った実体も残らない
     finally:
         s.stop()

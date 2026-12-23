@@ -298,6 +298,29 @@ export function replaceArt(c: RigCharacter, t: RigTemplate, given: RigSource): {
 
 **触るファイル**: `src/rig/source.ts`・`assign.ts`・`handler.ts`・`psd-out.ts`・`layer-image.ts`・新しいファイル（`psd-read`・`slot-names`・`pair-split`・`guess`・`replace-art`）・必要なら `src/export/psd-composite.ts`（計算を export するだけ）。試験 `tests/psd-import.test.ts`・既存の `rig-io` への追記。
 
+### 6.9 合う素体を選ぶ（SUGGEST・PSD の後）
+ねらい: **最初の画面から PSD を開くだけで、その絵に合う素体（斜めの SD など）で骨が入る**。素体は取り込んだ後では替えられないので、組み立てる前に決める。
+```ts
+// types.ts（主が足す）
+export interface TemplateRank { id: string; score: number }                  // 0〜1。高いほど合う
+export interface TemplatePick { templates: RigTemplate[]; mode: 'auto' | 'hint' }
+//   auto = 今の素体（req.template）よりはっきり合う物があれば、それで組み立てる。hint = 組み立ては req.template のまま、点だけ返す
+RigRequest 'build' に  pick?: TemplatePick                                    // 省略 = 今までどおり
+RigReply 'character' に  ranks?: TemplateRank[]                               // pick を渡した時だけ。点の高い順。選んだ素体は character.templateId で分かる
+// 新 src/rig/suggest.ts
+export function rankTemplates(source: RigSource, templates: readonly RigTemplate[], o: BuildOptions): TemplateRank[];
+export function chooseTemplate(ranks: readonly TemplateRank[], currentId: string): string;   // currentId のままか、替える先
+```
+- **比べ方**: 絵を長辺 512 くらいに縮めた写しを 1 度だけ作り、素体ごとに小さいまま組み立てて（名前と `guess`）、スロットごとに「絵の形」と「素体の人形の形」（`fitGlobal` と同じ写し方）の重なり ÷ 合わせた広さを出す。頭・胴・腰・手足 12・目・口の平均（広さでは重み付けしない。髪・服・飾り・自分のパーツは数えない）。読めたスロットの割合も点に入れる（1 つしか当たらない素体が高い点にならない）。
+- 向き（正面・斜め・横）と頭身が分かれるように、左右の手足の位置の差・目の位置・頭と体の高さの比が点に効くことを試験で確かめる。効かない時は、その 3 つを別の点として足してよい。
+- **四足**の素体は、前足・後足・しっぽ・マズルのような四足だけの名前が 2 つ以上ある時だけ比べる相手に入れる。反対に、四足の名前が 2 つ以上あって人の腕の名前が無い時は、人型を外す。自分で読み込んだ素体（組み込みでない物）も、ふつうに比べる。
+- `chooseTemplate`: いちばん高い点が 0.3 未満、または今の素体との差が 0.05 未満なら、今のまま（迷う時は勝手に替えない）。同じ点なら並びの早い方。
+- 選んだ時の `notes`（先頭）: 「素体は、絵の形から「斜めの SD」にしました」。
+- 速さ: 33 枚 × 4,988 × 5,044 の PSD（中身だけ持った後）で、11 種ぜんぶ比べて 1.5 秒以内。
+- 試験 `tests/pro-suggest.test.ts`: 組み込みの素体 11 種それぞれの人形を、大きさ・位置・線の太さを変えて PSD の元（`RigSource`）にし、名前つき／名前なしの両方で、その素体が 1 位になる（名前なしの四足は除く）。髪と服の大きな塊を足しても替わらない。空・1 枚だけ・全部非表示・名前だけ合って形がまるで違う絵で落ちない。`pick` を渡さない `build` の返事は、今とバイトまで同じ。
+
+**触るファイル**: 新 `src/rig/suggest.ts`・`tests/pro-suggest.test.ts`・`src/rig/handler.ts`（`build` の所だけ）。
+
 ## 7. 11 動画（SCENE）
 
 ### 7.1 直す不具合

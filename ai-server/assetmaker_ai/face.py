@@ -3,7 +3,8 @@
 - この AI サーバには何も足さない。設定 face_python（MediaPipe の入った python.exe）と face_model（.task）が要る。
 - 子は最初の 1 枚で起こし、しばらく使わなければ自分で終わる。落ちたら次の 1 枚で起こし直す（1 分に 3 回まで）。
 - 同時に読むのは 1 枚だけ。処理中に来た物は 429 face_busy（待たせない）。
-- 絵は保存しない・ログにも出さない（メモリの中で子へ渡すだけ）。
+- 絵は保存しない・ログにも出さない（メモリの中で子へ渡すだけ。落ちた時の記憶の写しも作らせない）。
+- 子は Windows のジョブに入れる（winjob.py）。止める時は待たず、AI サーバが急に落ちても、子が固まっていても残らない。
 """
 
 from __future__ import annotations
@@ -26,8 +27,10 @@ from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
 from .config import Config
-from .engines import CREATE_NO_WINDOW, kill_tree
+from .engines import CREATE_NO_WINDOW
 from .errors import ApiError, too_large
+from .face_runner import no_crash_report
+from .winjob import KillJob
 
 RUNNER = Path(__file__).with_name("face_runner.py")
 MAX_JPEG_BYTES = 2 * 1024 * 1024
@@ -118,8 +121,11 @@ class _Dead(Exception):
 
 class _Child:
     def __init__(self, cmd: list[str]):
+        self.job = KillJob()                 # 先に作っておく（起こしてから入れるまでを短くする）
         self.proc = subprocess.Popen(cmd, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+        if not self.job.add(self.proc) and sys.platform == "win32" and self.proc.poll() is None:
+            print("顔を読む係をジョブに入れられません（止める時は起動役だけを止めます）", file=sys.stderr, flush=True)
         self.stopped = False                 # こちらから止めた（落ちた数に入れない）
         self.late = False                    # 時間切れで止めた（終了コードは止めた印なので、理由にしない）
         self.counted = False
@@ -146,9 +152,17 @@ class _Child:
         except (OSError, ValueError):
             pass
 
+    def kill(self) -> None:
+        """起動役も実体もすぐ止める（待たない）。何度呼んでもよい。"""
+        self.job.kill()
+        try:
+            self.proc.kill()                 # ジョブに入れられなかった時
+        except OSError:
+            pass
+
     def _expire(self) -> None:
         self.late = True
-        kill_tree(self.proc)
+        self.kill()
 
     def exchange(self, payload: bytes | None, timeout: float) -> dict:
         """payload を送って（None なら送らない）返事の 1 行を読む。時間切れなら子を止める。"""
@@ -178,19 +192,24 @@ class _Child:
             code = self.proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
             code = None
-            kill_tree(self.proc)
+            self.kill()
             try:
-                self.proc.wait(timeout=10)
+                self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        for t in self.threads:
+        self._shut(self.proc.stdin)          # 実体だけが残っていても、これで終わる
+        for t, f in zip(self.threads, (self.proc.stdout, self.proc.stderr)):
             t.join(timeout=3)
-        for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-            try:
-                f.close()
-            except (OSError, ValueError):
-                pass
+            if not t.is_alive():             # 読み待ちのパイプを閉じようとすると、読み終わるまで返らない
+                self._shut(f)
         return code
+
+    @staticmethod
+    def _shut(f) -> None:
+        try:
+            f.close()
+        except (OSError, ValueError):
+            pass
 
 
 class FaceService:
@@ -280,6 +299,7 @@ class FaceService:
         ok, reason = face_config(self.cfg)
         if not ok:
             raise ApiError(503, "face_unavailable", reason)
+        no_crash_report()                        # このサーバも、絵を開いて子へ渡す間は中身を持つ
         check_jpeg(data)
         if not self._busy.acquire(blocking=False):
             raise ApiError(429, "face_busy", "前の 1 枚を読んでいる途中です")
@@ -317,7 +337,7 @@ class FaceService:
                 return False
             running = child.proc.poll() is None
             child.stopped = True
-        kill_tree(child.proc)
+        child.kill()
         child.close()
         return running
 

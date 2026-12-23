@@ -26,7 +26,7 @@
 | 3 | LIVE-UI | §5 | `src/rig/ui-live.ts`・新 `ui-live-*.ts`・`rig-live.css` |
 | 3 | MOTION | §6・§7・§8 | `src/rig/ui-motion.ts`・`ui-motion-model.ts`・`ui-voice.ts`・`ui-compose.ts`・`ui-export.ts`・`ui-export-model.ts`・`rig-motion.css`・新 `ui-own-list.ts` ほか |
 | 3 | INTAKE | §9 | `src/rig/ui-setup.ts`・`ui-setup-model.ts`・`ui-bones.ts`・`ui-bones-model.ts`・`panel-model.ts`・`panel.ts`・`rig-setup.css` |
-| 3 | SCENE-TL | §10 | `src/scene/ui-timeline.ts`・`timeline-model.ts`・`ui-stage.ts`・`player.ts`・`panel.ts`・`scene.css`・新 `ui-tl-*.ts` |
+| 3 | SCENE-TL | §10 | `src/scene/ui-timeline.ts`・`timeline-model.ts`・`ui-stage.ts`・`player.ts`・`panel.ts`・`scene.css`・`ui-form.ts`（`pickedItem` だけ）・新 `ui-tl-*.ts` |
 | 3 | SCENE-ED | §11 | `src/scene/ui-audio.ts`・`ui-item.ts`・`ui-assets.ts`・`lips.ts`・`text.ts`・新 `ui-voices.ts`・`ui-faces.ts`・`scene-voices.css` |
 
 型のファイル（`types.ts`・`ui-types.ts`・`pose-types.ts`・`live/types.ts`・`voice/types.ts`・`scene/types.ts`）は、誰も触らない。足りなければ報告。
@@ -351,6 +351,12 @@ canvas の `dataset`: `live`（'1'/'0'）・`finish`・`trail`（点の数）・
 ## 9. ① 素体と ② パーツ（INTAKE・第 3 波）
 
 - **取り込みの設定**（畳んだ中）に足す: 「名前の無いレイヤーを、形から当てる」（`guess`・初めは入）・「重なりの順」札 3 つ〔自動（初め）・素体の順・PSD のまま〕（`order`）。`cleanPrefs`・`PREFS_DEFAULT` に足し、古い記録（項目が無い）は初めの値。
+- **素体の自動えらび**（契約 §6.9。計算は `suggest.ts` に在る）: ① の札の並びの上に、2 つ札〔絵に合わせて選ぶ（初め）・自分で選ぶ〕（設定 `autoTemplate`・覚える）。
+  - 「絵に合わせて選ぶ」の間も札は押せる（押すと「自分で選ぶ」に替わる）。キャラが居ない間、選ばれている札の下に小さく「絵を開くと、合う素体に替わります」。
+  - PSD・08 から来た時は `build` に `pick`（`mode` = 絵に合わせて選ぶ なら `auto`・自分で選ぶ なら `hint`）を渡す。`templates` は組み込み＋自分で読み込んだ物。`.amchar`・空の素体・サンプルでは渡さない。
+  - `auto` で替わった時は、取り込みの知らせの先頭に「素体は、絵の形から「斜めの SD」にしました」と、その右に「ほかの素体で取り込み直す…」。`hint` で、今の素体より 0.05 以上高い物がある時は「「斜めの SD」の方が合いそうです」と同じボタン。
+  - 「ほかの素体で取り込み直す…」: 小さな窓に、点の高い順に 3 つ（名前・人形の小さな絵・「いちばん合う」の印）と「ほかの素体」（畳んだ中に残り全部）。選ぶと、**同じ元から組み立て直す**（1 手。元に戻せる）。もう手で直した所がある時（履歴が取り込みの後に進んでいる時）は「直した所は消えます」と確かめる。元は、開いたファイル（または 08 の元）を、そのキャラが開いている間だけ覚えておく（PSD は読み直す。画素を持ち続けない）。元が無い時（`.amchar` を開いた・控えから戻した）は、ボタンを出さない。
+  - ② の「閉じるまで素体は替えられません」の文に、「取り込み直す」への道を 1 行足す。
 - **取り込みの知らせ**: 今の 1 行（`notesLine`）を、2 件までは 1 行ずつ、3 件からは「取り込みの記録（5 件）」の `details` に。高さ 160 で、その場スクロール。直前の取り込みの物だけ。
 - **素体の PSD を書き出す**: 大きさ〔素体のまま・2,048・4,096〕（`psdSide`・初めは 2,048）。
 - 素体を選ぶ札: 組み込みが 11 になった並び。絵（人形）が小さくても区別が付くよう、名前を必ず出す。
@@ -359,7 +365,7 @@ canvas の `dataset`: `live`（'1'/'0'）・`finish`・`trail`（点の数）・
 - ② のパーツの `…`: 「左右に分ける」（`split-pair`。左右の対が無いスロット・片方しか無い絵では押せない。理由を `title`）。
 - ② の「どこにも入らなかった絵」: 今の一覧のまま。`guess` で骨に付けた自分のパーツは、名前の後ろに小さく「（形から）」。
 - 大きい PSD（4,096 を超える）を開いている間の進みは、枚数で出す（「絵を読んでいます 12 / 33」）。
-- 試験: `rig-panel`・`rig-setup` の今の試験に足す。通し `scripts/e2e-pro-intake.mjs`: 名前の無い PSD（契約 §6.8 と同じ作りの物を、通しの中で `ag-psd` で書く。**利用者の絵は使わない**）を `quarter-sd` で開く → 手足 12 と口 6 形 → まばたき → 絵だけ差し替える（関節が同じ）→ 元に戻す → 左右に分ける → 大きい素体の PSD を書き出して、その大きさで読み直せる／3 択の窓／5 幅 × 明暗。今の `rig`・`rig-parts`・`entrance`・`handoff` の通しが全部通る。
+- 試験: `rig-panel`・`rig-setup` の今の試験に足す。通し `scripts/e2e-pro-intake.mjs`: **最初の画面の「キャラを動かす」から、素体を選ばずに** 斜めの SD の PSD を開く → 素体が「斜めの SD」になる → ほかの素体で取り込み直す → 元に戻す／名前の無い PSD（契約 §6.8 と同じ作りの物を、通しの中で `ag-psd` で書く。**利用者の絵は使わない**）を `quarter-sd` で開く → 手足 12 と口 6 形 → まばたき → 絵だけ差し替える（関節が同じ）→ 元に戻す → 左右に分ける → 大きい素体の PSD を書き出して、その大きさで読み直せる／3 択の窓／5 幅 × 明暗。今の `rig`・`rig-parts`・`entrance`・`handoff` の通しが全部通る。
 
 ---
 

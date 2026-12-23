@@ -66,6 +66,8 @@ const shownIn = (s: SolvedPose, slot: string): string | null => s.items.find((i)
     ['半開き', null, true], ['半分', null, true], ['小', null, true], ['開き（小）', null, true], ['開き 半分', null, true],
     ['基本', null, false], ['開き', null, false], ['open', null, false], ['笑顔', null, false], ['にっこり', null, false], ['口', null, false], ['mouth', null, false], ['', null, false], ['  ', null, false], ['（）', null, false],
     ['あい', null, false], ['あー', null, false], ['いー', null, false], ['もの', null, false], ['小さい', null, false], ['中央', null, false], ['基本 あ', null, false], ['緑 い', null, false], ['small talk', null, true], ['ink', null, false],
+    // 頭の字や中の字が形の語と同じだけの名前（語がまるごと同じ時だけ読む）
+    ['あご', null, false], ['いか口', null, false], ['mouth_open', null, false], ['口（笑い）', null, false], ['Oh!', null, false], ['a 2', 'a', false],
   ];
   const bad = table.filter(([name, shape, half]) => { const m = mouthName(name); return m.shape !== shape || m.half !== half; });
   check(`mouthName: 名前 ${table.length} 通りの形と「半分」`, bad.length === 0, bad.map(([n]) => `「${n}」→ ${JSON.stringify(mouthName(n))}`).join(' '));
@@ -188,6 +190,13 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     tryOne(list, q % 3 === 0 ? undefined : list.map((_, i) => `v${i}`).filter(() => rnd(3) === 0));
   }
   check(`pickAttachment: 契約の決まりを書き下した物と同じ（${n} 通り）`, wrong.length === 0, wrong.slice(0, 3).join(' / '));
+  // 名指しが効いているか（まばたきを止める印）は、出る絵と同じ決まり: 効いていれば、今の絵を替えても出る絵は同じ・効いていなければ今の絵が出る
+  let held = 0; let m = 0; const off: string[] = [];
+  for (const list of lists(names, 3)) if (list.length > 1) for (const owned of [undefined, ['v0'], ['v1', 'v2']]) for (const pick of ['あ', '笑い', '開き', '無い名前', '']) {
+    const c = content(list.join('|')); const on = pickHolds(c, { pick }, owned); m++; if (on) held++;
+    if (on !== (pickAttachment('mouth', c, { pick }, owned) === pickAttachment('mouth', { ...c, active: 1 }, { pick }, owned))) off.push(`${list.join('|')} ${pick} ${owned?.join() ?? ''}`);
+  }
+  check(`pickHolds: 出る絵と同じ決まり（${m} 通り・うち効いている物 ${held}）`, off.length === 0 && held > 0 && held < m, off.slice(0, 3).join(' / '));
 }
 {
   const FIVE = '基本|閉じ|あ|い|う|え|お';
@@ -258,6 +267,11 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   const noShut = withArts({ eyeL: '基本|笑い目', eyeR: '基本|笑い目' });
   const lids = blinkAt(noShut, { eyeL: { pick: '笑い目' } });
   check('まばたき: 閉じ目の絵が無い時も、名指しの目のまぶたは下りない', lids.bones.lidL === undefined && Math.abs((lids.bones.lidR?.ty ?? 0) - 1) < 1e-9, JSON.stringify(lids.bones));
+  // 元の絵を消して、着ている色違いのスキンの写しだけが残った目（名指しでは、その写しが出る）
+  const rest = withArts({ eyeL: '基本 緑|笑い目 緑', eyeR: '基本' }); const [base, copy] = rest.slots.eyeL.variants;
+  const worn: RigCharacter = { ...rest, skins: [{ id: 's1', name: '緑', pick: { eyeL: base.id }, alts: { eyeL: [copy.id] } }] };
+  const kept = blinkAt(worn, { eyeL: { tag: null, pick: '笑い目' } });
+  check('まばたき: 色違いの写しだけが残った目も、名指しが効いている間はまぶたが下りない', shownIn(solve(worn, T, kept), 'eyeL') === '笑い目 緑' && kept.bones.lidL === undefined && Math.abs((kept.bones.lidR?.ty ?? 0) - 1) < 1e-9, JSON.stringify(kept.bones));
   const smile: RigAnimation = { ...newMotion('front', { name: '笑う', duration: 6, loop: true }), slotTracks: [{ slot: 'eyeL', tags: [{ t: 0, tag: null, pick: '笑い目' }] }] };
   const eyes = bakeFrames(c, T, smile, 12, { breath: 1, blink: 1, sway: 1 }).map((p) => solve(c, T, p)).map((s) => [shownIn(s, 'eyeL'), shownIn(s, 'eyeR')]);
   check('まばたき: 書き出しのコマでも同じ（左は笑い目のまま・右はまばたきする）', eyes.every(([l]) => l === '笑い目') && eyes.some(([, r]) => r === '閉じ目') && eyes.some(([, r]) => r === '基本'), String(eyes.length));
@@ -306,6 +320,14 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   check('口パク（形あり）: 開きや母音の絵が在る・下あごが在る・キャラクターが無い時は、口の骨は伸ばさない', bones(oneArt) === 'jaw.ty,mouth.sx,mouth.sy' && bones(withArts({ mouth: '基本|開き' })) === 'jaw.ty' && bones(withArts({ mouth: '基本|い' })) === 'jaw.ty' && bones(withArts({ mouth: '基本', jaw: '基本' })) === 'jaw.ty' && bones(null) === 'jaw.ty' && bones(undefined) === 'jaw.ty');
   const talk = withArts({ mouth: '基本|閉じ|あ|い|う' });
   check('口パク（形あり）: 動き → 絵', [0.1, 0.3, 0.5, 0.8, 1].map((t) => shownIn(solve(talk, T, sampleAnimation(m, t)), 'mouth')).join() === '閉じ,あ,い,う,閉じ');
+  // 組み込みの素体の人形（口は「基本」と「開き」）でも、足した母音の絵が、書き出しのコマで替わる
+  const shown = (c: RigCharacter, t: typeof T): string => bakeFrames(c, t, lipSyncMotion(t.view, { name: 'x', duration: 1, mouth: keys, family: t.family, character: c }), 10, { breath: 1, blink: 1, sway: 1 }).map((p) => shownIn(solve(c, t, p), 'mouth')).join();
+  const odd = BUILTIN_TEMPLATES.filter((t) => {
+    const c = buildMannequin(t); const lip = c.slots.mouth.variants[0];
+    const five = ['口_あ', '口_い', '口_う'].reduce((x, n) => addVariant(x, 'mouth', n, lip.image, lip.x, lip.y), c);
+    return shown(five, t) !== '基本,基本,口_あ,口_あ,口_い,口_い,口_い,口_う,口_う,口_う,基本' || shown(c, t) !== '基本,基本,開き,開き,開き,開き,開き,開き,開き,開き,基本';
+  });
+  check(`口パク（形あり）: 組み込みの素体 ${BUILTIN_TEMPLATES.length} 体の人形で、口の絵が替わる`, odd.length === 0, odd.map((t) => `${t.name}: ${shown(buildMannequin(t), t)}`).join(' / '));
 }
 
 // ---- 色違いのスキン: 口の形の絵も写す ----

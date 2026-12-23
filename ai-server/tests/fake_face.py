@@ -1,10 +1,12 @@
 """偽の顔を読む係。本物の face_runner のやりとりを使い、読む所だけを台本に差し替える。
 
 `fake_face.py <モデルのファイル> [使わない時に終わるまでの秒数]`。動きは FAKE_FACE_MODE_FILE の中の語で 1 枚ごとに決める:
-ok（既定）/ noface / slow / crash / hang / garbage / huge / empty / error / print。起動の時は FAKE_FACE_BOOT（loadfail / noready）。
+ok（既定）/ noface / slow / crash / hang / freeze / garbage / huge / empty / error / errmode / print。
+起動の時は FAKE_FACE_BOOT（loadfail / noready / freeze）。
 起こすたびに FAKE_FACE_LOG へ 1 行（自分の番号）書く。
 """
 
+import ctypes
 import os
 import sys
 import time
@@ -24,6 +26,14 @@ def mode() -> str:
         return "ok"
 
 
+def freeze() -> None:
+    """GIL を握ったまま固まる。ネイティブの中で止まった時と同じで、標準入力を見張るスレッドも動けない。"""
+    if sys.platform == "win32":
+        ctypes.PyDLL("kernel32").Sleep(60_000)
+    else:
+        ctypes.PyDLL(None).sleep(60)
+
+
 def load():
     log = os.environ.get("FAKE_FACE_LOG")
     if log:
@@ -34,6 +44,8 @@ def load():
         raise ImportError("No module named 'mediapipe'")
     if boot == "noready":
         time.sleep(60)
+    if boot == "freeze":
+        freeze()
 
     def analyze(jpeg: bytes) -> dict:
         m = mode()
@@ -41,8 +53,12 @@ def load():
             os._exit(3)
         if m in ("slow", "hang"):
             time.sleep(1.5 if m == "slow" else 60)
+        if m == "freeze":
+            freeze()
         if m == "error":
             raise RuntimeError("boom")
+        if m == "errmode":
+            return {"error": f"errmode={ctypes.windll.kernel32.GetErrorMode()}"}
         if m == "garbage":
             return {"face": {"shapes": "x", "matrix": [1], "box": []}}
         if m == "huge":                                  # 桁の多すぎる整数（float にできない）

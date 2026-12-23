@@ -1,11 +1,11 @@
 // ゲーム向けの書き出し（web・dragonbones・parts）で共通の下ごしらえ: どの絵とスキンを入れるか・縮めた絵・詰めたページ。
 import type { RGBAImage } from '../../core/types.ts';
-import { activeAttachment, slotLabel, slotsBackToFront, slotZ, variantTag, wornAlts } from '../family.ts';
+import { pickAttachment, slotKey, slotLabel, slotsBackToFront, slotZ, variantTag, wornAlts } from '../family.ts';
 import { applySkin } from '../character.ts';
 import { IDENTITY } from '../math.ts';
 import { renderFrame } from '../raster.ts';
 import { RigError } from '../types.ts';
-import type { Attachment, RigCharacter, RigExportJob, RigTemplate, SlotDef, VariantTag } from '../types.ts';
+import type { Attachment, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotDef, SlotWant, SwapKey, VariantTag } from '../types.ts';
 import { packAtlas } from './atlas.ts';
 import type { AtlasLayout } from './atlas.ts';
 
@@ -23,13 +23,26 @@ export interface LookSlot {
 export interface LookSkin { id: string; name: string; pick: Record<string, string | null>; alts?: Record<string, string[]> }
 export interface Look { slots: LookSlot[]; skins: LookSkin[] }
 
-/** その見た目で出る絵の id（今の絵と、閉じ・開きの印で差し替わる絵）。 */
-function visible(c: RigCharacter, slot: string): string[] {
+/** 動きの中の、そのスロットの差し替えのキー（姿勢と同じく、id の行が先・無ければ「@ 名前」の行。family.ts の slotPoseOf）。 */
+export function swapKeys(a: RigAnimation, def: SlotDef): SwapKey[] {
+  const rows = a.slotTracks ?? [];
+  const mine = rows.some((s) => s.slot === def.id) ? def.id : slotKey(def);
+  return rows.flatMap((s) => (s.slot === mine ? s.tags ?? [] : []));
+}
+
+/** 指し方に合う絵を、画面（skeleton.ts の solve）と同じ決まりで 1 枚選ぶ。 */
+export function shownFor(c: RigCharacter, slot: string, want: SlotWant | null): Attachment | null {
   const content = c.slots[slot];
-  if (!content) return [];
+  const named = !!want && !!(want.tag || want.shape || want.pick);
+  return pickAttachment(slot, content, want, named ? wornAlts(c.skins, slot, content) : undefined);
+}
+
+/** その見た目で出る絵の id（今の絵・閉じ・開きと、動きが指す絵）。 */
+function visible(c: RigCharacter, slot: string, wants: readonly SlotWant[]): string[] {
+  if (!c.slots[slot]) return [];
   const out: string[] = [];
-  for (const tag of [null, ...TAGS]) {
-    const a = activeAttachment(content, tag, tag ? wornAlts(c.skins, slot, content) : undefined);
+  for (const want of [null, ...TAGS.map((tag): SlotWant => ({ tag })), ...wants]) {
+    const a = shownFor(c, slot, want);
     if (a && !out.includes(a.id)) out.push(a.id);
   }
   return out;
@@ -39,17 +52,23 @@ function visible(c: RigCharacter, slot: string): string[] {
  * 入れる絵とスキンを決める。
  * allVariants = 全部のバリエーションと全部のスキン（ゲームの中で着せ替える）。
  * そうでなければ、選んだスキン（skinIds）で出る絵。スキンも無ければ今の見た目だけ。
+ * anims = 書き出す動き（口の形・名前で指す絵も入れる）。
  */
-export function collectLook(c: RigCharacter, t: RigTemplate, job: Pick<RigExportJob, 'skinIds' | 'allVariants'>): Look {
+export function collectLook(c: RigCharacter, t: RigTemplate, job: Pick<RigExportJob, 'skinIds' | 'allVariants'>, anims: readonly RigAnimation[] = []): Look {
   const all = job.allVariants === true;
   const chosen = all ? [...c.skins] : c.skins.filter((s) => job.skinIds.includes(s.id));
   // スキンを選んだときは、1 つ目のスキンを着た姿から始める
   const base = !all && chosen.length > 0 ? applySkin(c, chosen[0].id) : c;
   const keep = new Map<string, Set<string>>();
   const looks = all ? [] : chosen.length > 0 ? chosen.map((s) => applySkin(c, s.id)) : [c];
+  const defs = new Map(slotsBackToFront(c, t).map((d) => [d.id, d]));
+  const wants = new Map<string, SwapKey[]>();
   for (const look of looks) for (const id of Object.keys(look.slots)) {
     const set = keep.get(id) ?? new Set<string>();
-    for (const v of visible(look, id)) set.add(v);
+    const def = defs.get(id);
+    let w = wants.get(id);
+    if (!w) wants.set(id, (w = def ? anims.flatMap((a) => swapKeys(a, def)) : []));
+    for (const v of visible(look, id, w)) set.add(v);
     keep.set(id, set);
   }
   const slots: LookSlot[] = [];

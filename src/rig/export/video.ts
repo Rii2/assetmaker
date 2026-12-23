@@ -3,7 +3,8 @@
 // - コマは 1 枚ずつ add する（全部を持ち続けない）。大きさは偶数にそろえる（右と下に 1 画素を足す）。
 // - MP4 は透明が使えないので、背景色の上に重ねる。WebM は透明を頼まれたら alpha: 'keep' を試し、使えなければ背景色に重ねて notes で知らせる。
 import type { RGBAImage } from '../../core/types.ts';
-import { muxMp4, type VideoChunk } from './mp4.ts';
+import { muxMp4, type Mp4Audio, type VideoChunk } from './mp4.ts';
+import { openAudio } from './audio.ts';
 import { muxWebm, type WebmChunk } from './webm.ts';
 
 export type VideoFormat = 'mp4' | 'webm';
@@ -16,6 +17,8 @@ export interface VideoOptions {
   alpha: boolean;
   /** 透明を使わないときの地の色。 */
   background: [number, number, number];
+  /** 入れる音（48 kHz・左右・動画と同じ長さ）。省略 = 音なし。 */
+  audio?: { l: Float32Array; r: Float32Array };
 }
 export interface VideoSink {
   add(img: RGBAImage): Promise<void>;
@@ -80,6 +83,25 @@ export async function chooseVideo(o: Pick<VideoOptions, 'format' | 'fps' | 'alph
   return null;
 }
 
+const NO_SOUND = 'このブラウザは音を入れられないので、音なしで作りました';
+
+/** 音を 1 本ぶん符号化する。入れられない・失敗した時は null（notes に書いて、音なしで作る）。 */
+async function encodeSound(format: VideoFormat, sound: { l: Float32Array; r: Float32Array }, notes: string[]): Promise<Mp4Audio | null> {
+  let part: Awaited<ReturnType<typeof openAudio>> = null;
+  try {
+    part = await openAudio(format, notes, NO_SOUND);
+    if (!part) return null;
+    const step = 4800; // 0.1 秒ずつ渡す
+    for (let at = 0; at < sound.l.length; at += step) await part.feed(new Float32Array(sound.l.subarray(at, at + step)), new Float32Array(sound.r.subarray(at, at + step)));
+    return await part.done();
+  } catch (e) {
+    notes.push(`音を入れられなかったので、音なしで作りました（${e instanceof Error ? e.message : String(e)}）`);
+    return null;
+  } finally {
+    part?.close();
+  }
+}
+
 /** WebCodecs の版。使えない環境（古いブラウザ・Node）では Error。 */
 export const webCodecsVideo: VideoFactory = async (o) => {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') throw new Error('このブラウザは動画を作れません（WebCodecs がありません）');
@@ -88,6 +110,8 @@ export const webCodecsVideo: VideoFactory = async (o) => {
   if (!chosen) throw new Error(`このブラウザでは ${o.format.toUpperCase()} を作れません（${w}×${h}）`);
   const notes: string[] = [];
   if (o.format === 'webm' && o.alpha && !chosen.alpha) notes.push('このブラウザは透明な WebM を作れないので、背景を塗りました');
+  // 音は先に符号化してしまう（失敗に早く気づける）
+  const audio = o.audio ? await encodeSound(o.format, o.audio, notes) : null;
   const chunks: (VideoChunk & { alpha?: Uint8Array })[] = [];
   let avcC: Uint8Array | null = null;
   let failure: Error | null = null;
@@ -129,10 +153,11 @@ export const webCodecsVideo: VideoFactory = async (o) => {
       enc.close();
       if (o.format === 'mp4') {
         if (!avcC) throw new Error('H.264 の設定（avcC）を受け取れませんでした');
-        return { data: muxMp4({ width: w, height: h, fps: o.fps, avcC, chunks }), notes };
+        return { data: muxMp4({ width: w, height: h, fps: o.fps, avcC, chunks, audio }), notes };
       }
       const webmChunks: WebmChunk[] = chunks;
-      return { data: muxWebm({ width: w, height: h, fps: o.fps, codec: chosen.webmId!, alpha: chosen.alpha, chunks: webmChunks }), notes };
+      const wa = audio && audio.codec === 'opus' ? { ...audio, codec: 'opus' as const } : null;
+      return { data: muxWebm({ width: w, height: h, fps: o.fps, codec: chosen.webmId!, alpha: chosen.alpha, chunks: webmChunks, audio: wa }), notes };
     },
     close() { if (enc.state !== 'closed') enc.close(); },
   };

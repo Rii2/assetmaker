@@ -438,7 +438,8 @@ const C = mkChar();
   const big3 = job({ scale: 2, padding: 1900, kind: 'frames', animIds: ['walk', 'jump'], fps: 60 });
   const m3 = measureExport(big3, C, TEMPLATE, ANIMS, eng);
   check('tooBig: コマの合計が 6 億画素を超える', m3.cellW <= 4096 && m3.cellH <= 4096 && m3.frames * m3.cellW * m3.cellH > 6e8 && m3.tooBig, `${m3.cellW}×${m3.cellH}×${m3.frames}`);
-  const gifJob = job({ scale: 2, padding: 900, kind: 'gif', animIds: ['walk'], fps: 60 });
+  // GIF は 1/100 秒きざみなので 60 を頼むと 50 コマで作る（pro-contract.md §9）。歩きが 30 → 25 コマになるので、余白を 900 → 1000 にして 1 億画素を超えさせる
+  const gifJob = job({ scale: 2, padding: 1000, kind: 'gif', animIds: ['walk'], fps: 60 });
   const m4 = measureExport(gifJob, C, TEMPLATE, ANIMS, eng), m5 = measureExport({ ...gifJob, kind: 'apng' }, C, TEMPLATE, ANIMS, eng);
   check('tooBig: GIF は 1 つの動きが 1 億画素まで（APNG は 1 コマずつなので通る）', m4.tooBig && !m5.tooBig, `${m4.cellW}×${m4.cellH}×${m4.frames}`);
   const human = BUILTIN_TEMPLATES.find((t) => t.id === 'front-sd')!;
