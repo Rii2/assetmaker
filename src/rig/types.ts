@@ -599,7 +599,7 @@ export interface RigStore {
   importMotions(list: readonly RigAnimation[], label: string): number;
   /**
    * いくつかの自分の動きを、合わせて 1 手で置き換える（無い id と、変わっていない物は飛ばす）。変えた数を返す（0 なら積まない）。
-   * 絵やパーツの名前を変えた後に、その名前を指す動きをまとめて直す時に使う（rename-refs.ts）。
+   * 絵の名前を変えた後に、その名前を指す動きをまとめて直す時に使う（rename-refs.ts）。
    */
   commitMotions(next: readonly RigAnimation[], label: string): number;
   undo(): void;
