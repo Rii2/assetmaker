@@ -18,6 +18,7 @@ from typing import Callable
 
 from .config import Config
 from .errors import bad_params, engine_missing
+from .winjob import KillJob
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -186,11 +187,17 @@ def build_command(cfg: Config, plan: EnginePlan, src: Path, dst: Path, device: s
     return [*cfg.launch_prefix, exe, *args]
 
 
-def kill_tree(proc: subprocess.Popen) -> None:
-    """子プロセスを木ごと止める（Windows は taskkill /T /F）。"""
-    if proc.poll() is not None:
+def kill_tree(proc: subprocess.Popen, box: KillJob | None = None) -> None:
+    """子プロセスを木ごと止める。
+
+    box = proc を入れてある箱。一度に止まり、待たない（起動役が先に終わっていても、残った孫まで止まる）。
+    入れられなかった時（None）は、Windows は taskkill /T /F。
+    """
+    if box is not None:
+        box.kill()
+    elif proc.poll() is not None:
         return
-    if sys.platform == "win32":
+    elif sys.platform == "win32":
         try:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW, timeout=10)
@@ -223,11 +230,13 @@ class RunResult:
 
 def run_process(cmd: list[str], cwd: str | None, timeout: float, on_progress: Callable[[float], None],
                 cancel: threading.Event) -> RunResult:
+    job = KillJob()                      # 先に作っておく（起こしてから入れるまでを短くする）
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
     except OSError as e:
         raise engine_missing(f"エンジンを起動できません: {e.strerror or e}") from e
+    box = job if job.add(proc) else None
     tail = bytearray()
 
     def pump() -> None:
@@ -258,12 +267,12 @@ def run_process(cmd: list[str], cwd: str | None, timeout: float, on_progress: Ca
             elif time.monotonic() > deadline:
                 timed_out = True
             if canceled or timed_out:
-                kill_tree(proc)
+                kill_tree(proc, box)
                 proc.wait(timeout=10)
                 break
     finally:
         if proc.poll() is None:
-            kill_tree(proc)
+            kill_tree(proc, box)
         t.join(timeout=2)
         if proc.stderr:
             proc.stderr.close()

@@ -1,10 +1,19 @@
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from assetmaker_ai import engines
+from assetmaker_ai import engines, winjob
 from assetmaker_ai.errors import ApiError
 from conftest import make_cfg
+from test_winjob import windows
 
 
 @pytest.fixture
@@ -89,3 +98,80 @@ def test_parse_progress():
     assert engines.parse_progress(b"12.50%\n") == 0.125
     assert engines.parse_progress(b"1.00%\r\n55.00%\n") == 0.55
     assert engines.parse_progress(b"[0 NVIDIA] queueC=2") is None
+
+
+# ---- 止める時は、子も孫も残さない ----
+
+SLEEPER = "import os, sys, time; open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid())); os.replace(sys.argv[1] + '.tmp', sys.argv[1]); time.sleep(60)"
+PARENT = ("import os, subprocess, sys, time\n"
+          f"SLEEPER = {SLEEPER!r}\n"
+          "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+          "subprocess.Popen([sys.executable, '-c', SLEEPER, sys.argv[2]], stdin=subprocess.DEVNULL, "
+          "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+          "time.sleep(60)\n")
+
+
+def tree_command(tmp_path: Path) -> tuple[list[str], list[Path]]:
+    """孫を起こして眠る偽のエンジン。子と孫は、自分の番号（実体の PID）をファイルへ書く。"""
+    files = [tmp_path / "child.pid", tmp_path / "grandchild.pid"]
+    return [sys.executable, "-c", PARENT, *map(str, files)], files
+
+
+@contextlib.contextmanager
+def stopping(monkeypatch, module, files: list[Path], how: str, boxed: bool):
+    """子と孫が出そろってから、中止（how = cancel）か時間切れ（timeout）にする。終わったら両方とも居ないこと。
+
+    boxed なら taskkill は使わない（混んだ PC では返らない物として、呼ばれたら返らなかった事にする）。
+    boxed でなければ箱に入れられない事にして、前の道（taskkill）で止まることを見る。
+    """
+    real_run, killed, cancel, done, pids = subprocess.run, [], threading.Event(), threading.Event(), []
+
+    def run(cmd, *a, **k):
+        if cmd[0] != "taskkill":
+            return real_run(cmd, *a, **k)
+        killed.append(cmd)
+        if boxed:
+            raise subprocess.TimeoutExpired(cmd, 10)
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if not boxed:
+        monkeypatch.setattr(winjob.KillJob, "add", lambda self, proc: False)
+    real = time.monotonic
+    ready = lambda: all(f.exists() and f.read_text() for f in files)
+    if how == "timeout":           # 出そろったら、時計だけを先へ進める（起こすのに掛かる時間に左右されない）
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: real() + (10**6 if ready() else 0)))
+
+    def watch() -> None:
+        while not done.is_set() and not ready():
+            time.sleep(0.01)
+        if how == "cancel":
+            cancel.set()
+
+    w = threading.Thread(target=watch, daemon=True)
+    w.start()
+    try:
+        yield cancel
+        pids = [int(f.read_text()) for f in files]
+        end = real() + 10
+        while any(map(engines.pid_alive, pids)) and real() < end:
+            time.sleep(0.01)
+        assert not [p for p in pids if engines.pid_alive(p)], "子か孫が残っています"
+        assert bool(killed) != boxed, killed
+    finally:
+        done.set()
+        w.join(5)
+        for f in files:            # 直っていない時に、この試験が起こした物を残さない
+            if f.exists() and f.read_text() and engines.pid_alive(int(f.read_text())):
+                os.kill(int(f.read_text()), signal.SIGTERM)
+
+
+@windows
+@pytest.mark.parametrize("how", ["cancel", "timeout"])
+@pytest.mark.parametrize("boxed", [True, False], ids=["box", "taskkill"])
+def test_stop_takes_the_whole_tree(tmp_path, monkeypatch, how, boxed):
+    cmd, files = tree_command(tmp_path)
+    with stopping(monkeypatch, engines, files, how, boxed) as cancel:
+        res = engines.run_process(cmd, None, 600, lambda _p: None, cancel)
+    assert (res.canceled, res.timed_out) == (how == "cancel", how == "timeout")
+    assert res.returncode == 1 and res.stderr_tail == ""
