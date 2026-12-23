@@ -13,8 +13,8 @@ export function templateOf(c: Pick<RigCharacter, 'templateId' | 'view' | 'family
   return own ?? list.find((t) => t.id === c.templateId) ?? list.find((t) => t.view === c.view && t.family === c.family) ?? list.find((t) => t.view === c.view) ?? list[0];
 }
 
-export function createRigPort(): RigPort & { dispose(): void } {
-  const r = createRequester();
+export function createRigPort(makeWorker?: () => Worker): RigPort & { dispose(): void } {
+  const r = createRequester(makeWorker);
   async function ask<T extends RigReply['type']>(req: RigRequestBody, signal: AbortSignal, context: ErrorContext, onProgress?: RigProgressFn): Promise<Extract<RigReply, { type: T }>> {
     if (signal.aborted) throw new BatchError('cancelled', '中止しました');
     const call: RigCall<Extract<RigReply, { type: T }>> = r.request<T>(req, onProgress);

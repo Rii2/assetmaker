@@ -1,6 +1,7 @@
 import type { RGBAImage } from '../core/types.ts';
 import { makeHelp } from '../help.ts';
 import { DocError, type LayersUI, type SelectionInfo } from '../layers-ui.ts';
+import { noteAi, toolName } from '../delivery/ai-log.ts';
 import { health as fetchHealth } from '../restore/client.ts';
 import { LAYER_GPU_SHORTFALL } from '../ai/gpu-guard.ts';
 import './layers.css';
@@ -522,6 +523,10 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       const skipped = r.results.filter((e) => e.status === 'skipped').length;
       const failed = r.results.filter((e) => e.status === 'failed').length;
       const none = done.length === 0;
+      if (!none && isAi()) {
+        const o = operation; const engine = o.id === 'remove-bg' ? 'isnet-anime' : o.id === 'ai-clean' && o.params.mode === 'illustration' ? 'realcugan' : 'realesrgan';
+        noteAi({ step: `レイヤーの加工（${label}）`, tool: toolName(engine), model: '', scope: 'image' });
+      }
       const fidOk = done.filter((e) => e.report && e.report.verdict === 'ok').length;
       const fidWarn = done.filter((e) => e.report && e.report.verdict === 'warn').length;
       result = {

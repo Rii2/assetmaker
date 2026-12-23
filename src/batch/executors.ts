@@ -14,7 +14,7 @@ import { MAX_INPUT_PX } from '../restore/types.ts';
 import type { Denoise } from '../restore/types.ts';
 import { BatchError } from './types.ts';
 import type { CutoutStep, LineArtStep, OptimizeStep, ReduceStep, RestoreStep, StepContext, StepExecutors, VectorizeStep } from './types.ts';
-import type { BatchWorkerReply, BatchWorkerRequest, RawImage } from './batch-worker.ts';
+import type { BatchWorkerReply, BatchWorkerRequest, RawImage } from './worker-ops.ts';
 
 /** 送る前のノイズ軽減（restore-ui.ts の PREFILTER と同じ値）。 */
 const PREFILTER: Partial<Record<Denoise, number>> = { denoise1: 18, denoise2: 24, denoise3: 34 };
@@ -33,7 +33,9 @@ export class WorkerHost {
   private seq = 0;
   private readonly pending = new Map<number, Pending>();
 
-  constructor(private readonly make: () => Worker) {}
+  private readonly make: () => Worker;
+
+  constructor(make: () => Worker) { this.make = make; } // 引数に private を書く形は、Node がそのまま読めない（tools/mcp）
 
   private kill(err: Error): void {
     if (this.wk) {

@@ -22,6 +22,8 @@ No server, no account.
 - **Make a short video** with characters, lines and camera cuts, exported as MP4.
 - **Relight** a picture and create a normal map.
 - **Batch process** many images.
+- **Check files before delivery:** compare them with your own rules (size, format, transparency, names, resolution), see what fails and why, and save fixed copies. Originals are not changed.
+- **Keep a record of AI use:** the steps that used AI inside the app are remembered and can be saved as a one-page statement.
 
 ## What needs the local AI server
 
@@ -30,8 +32,9 @@ These run on your own computer through a small Python server in [`ai-server/`](a
 - Higher-quality restoration and upscaling (Real-CUGAN, Real-ESRGAN)
 - AI background removal (ISNet, anime)
 - Click-to-select parts (SAM 2.1)
+- Splitting a whole drawing into layered parts in one step (See-through, needs a GPU)
 
-The server also has features that need a GPU or extra software, such as automatic layer splitting (See-through), inpainting, in-between frames, voice lines and ComfyUI workflows. See [`ai-server/README.md`](ai-server/README.md).
+The server also has features that need a GPU or extra software, such as inpainting, in-between frames, voice lines and ComfyUI workflows. See [`ai-server/README.md`](ai-server/README.md).
 
 Engines and model files are **not included**. The default paths in `ai-server/config.default.toml` point at the author's machine, so put your own in `ai-server/config.local.toml`.
 
@@ -62,11 +65,16 @@ npm run dev
 
 On Windows, `npm run dev` starts the server for you. Elsewhere, run `uv run python -m assetmaker_ai serve` inside `ai-server/` in a second terminal.
 
+## Use from Claude Code
+
+[`tools/mcp/`](tools/mcp/README.md) (Japanese docs) is a small local MCP server: ask Claude Code to cut out, restore, reduce colors, vectorize, export or check a folder of images, with the same calculations as the batch screen. It reads and writes only inside folders you choose. It needs Node.js 22.6 or newer; the AI steps also need the AI server.
+
 ## Privacy
 
 - In the browser, your images are processed on your device. The app has no analytics and no upload endpoint.
 - The app looks for the AI server at `http://127.0.0.1:5181`. Your browser may ask for permission to access your local network. You can refuse it; the in-browser tools still work.
 - With the AI server running, images go to it (and, for features that use them, to ComfyUI or a voice engine) on the same computer. Model files are downloaded only when you run a setup step or press install. Custom ComfyUI workflows do whatever their nodes do.
+- With the Claude Code tools, an image is sent to Claude when the `view_image` tool is used, or when Claude Code opens the file itself. The other tools return text such as file names, sizes and check results.
 - Drafts and settings are stored in your browser's storage.
 - The hosted page is served by GitHub Pages, which receives ordinary page requests.
 

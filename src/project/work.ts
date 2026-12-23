@@ -8,6 +8,8 @@
 import type { PaletteEdits, RGB, RGBAImage } from '../core/types.ts';
 import { PART_KIND_META, PARTS_MAX, PARTS_MAX_PIXELS } from '../parts/types.ts';
 import type { Part, PartKind, PartLayer, PartsState } from '../parts/types.ts';
+import { noteEmpty, noteFrom } from '../delivery/ai-log.ts';
+import type { AiNote } from '../delivery/ai-log.ts';
 import type { RestoreResult } from '../restore/types.ts';
 import type { PngCodec } from '../rig/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
@@ -24,6 +26,8 @@ export interface WorkSource {
   /** 形式の札（'PNG'・'PSD' など）。 */
   via: string;
   originalSize?: { width: number; height: number };
+  /** 開いたファイルに書いてあった解像度。 */
+  dpi?: number | null;
   /** どちらか 1 つ。 */
   image?: RGBAImage;
   psd?: Uint8Array;
@@ -51,6 +55,8 @@ export interface Work {
   settings: WorkSettings;
   rig: Uint8Array | null;
   scene: Uint8Array | null;
+  /** AI を使った工程の記録（delivery-contract.md §6）。無ければ、何も使っていない。 */
+  ai?: AiNote;
 }
 export const EMPTY_WORK: Work = { name: '', screen: 'import', source: null, restore: null, cutout: null, parts: null, activePart: null, settings: {}, rig: null, scene: null };
 
@@ -88,11 +94,12 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
   if (w.scene) files.push({ name: 'scene/scene.amscene', data: w.scene });
   const doc = {
     format: 'amproj', version: 1, name: w.name, screen: w.screen,
-    ...(s ? { source: { name: s.name, via: s.via, kind: s.psd ? 'psd' : 'image', ...(s.originalSize ? { originalSize: s.originalSize } : {}) } } : {}),
+    ...(s ? { source: { name: s.name, via: s.via, kind: s.psd ? 'psd' : 'image', ...(s.originalSize ? { originalSize: s.originalSize } : {}), ...(s.dpi ? { dpi: s.dpi } : {}) } } : {}),
     ...(w.restore ? { restore: { params: w.restore.params, finish: w.restore.finish, report: w.restore.report, info: w.restore.info } } : {}),
     ...(w.cutout ? { cutout: { label: w.cutout.label, ...(w.cutout.detail ? { detail: w.cutout.detail } : {}) } } : {}),
     ...(w.parts ? { parts: { width: w.parts.width, height: w.parts.height, nextId: w.parts.nextId, active: w.activePart, list: w.parts.parts.map(({ mask: m, layer: l, ...p }) => ({ ...p, box: [m.x, m.y, m.width, m.height], ...(l ? { layer: [l.x, l.y] } : {}) })) } } : {}),
     settings: w.settings,
+    ...(w.ai && !noteEmpty(w.ai) ? { ai: w.ai } : {}),
   };
   if (files.reduce((n, f) => n + f.data.length, 0) > WORK_MAX - 16 * 1024 * 1024 || files.some((f) => f.data.length > ENTRY_MAX)) {
     throw new WorkError('too_large', '作品が大きすぎて 1 つにまとめられません（1.8 GB まで）。アニメと動画は、それぞれの画面で保存してください');
@@ -165,7 +172,8 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
   if (isObj(raw.source)) {
     const s = raw.source; const name = str(s.name, 200) || '画像';
     const size = isObj(s.originalSize) ? { width: num(s.originalSize.width, 1, 1e6, 1), height: num(s.originalSize.height, 1, 1e6, 1) } : undefined;
-    const base = { name, via: str(s.via, 12) || 'PNG', ...(size ? { originalSize: size } : {}) };
+    const dpi = num(s.dpi, 1, 30000, 0);
+    const base = { name, via: str(s.via, 12) || 'PNG', ...(size ? { originalSize: size } : {}), ...(dpi ? { dpi } : {}) };
     if (s.kind === 'psd') { const psd = files.get('source/image.psd'); if (psd) source = { ...base, psd }; }
     else { const image = await picture('source/image.png'); if (image) source = { ...base, image }; }
     if (!source) notes.push('元の絵を読めませんでした');
@@ -235,6 +243,7 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
   const work: Work = {
     name: str(raw.name, NAME_MAX).trim(), screen: str(raw.screen, 12) || 'import', source, restore, cutout, parts, activePart, settings,
     rig: files.get('rig/character.amchar') ?? null, scene: files.get('scene/scene.amscene') ?? null,
+    ...(isObj(raw.ai) ? { ai: noteFrom(raw.ai) } : {}),
   };
   if (!work.source && !work.rig && !work.scene) throw bad(notes.length ? '作品ファイルの中身が壊れています' : '作品ファイルの中が空です');
   return { work, notes };

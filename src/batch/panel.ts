@@ -41,6 +41,8 @@ export interface BatchHost {
   /** 結果を開く。PNG = 作業画像（01 で開いたのと同じ）・PSD = 06 レイヤー。開けなかったら Error。 */
   openImage(bytes: Uint8Array, name: string): Promise<void>;
   openPsd(bytes: Uint8Array, name: string): Promise<void>;
+  /** 「AI を使った記録」の窓を出す（納品の検品から）。 */
+  openAiNote?(): void;
   /** 走り終わった（中止・失敗も）。 */
   onIdle?(): void;
 }

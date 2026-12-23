@@ -209,10 +209,12 @@ export function createLayersUI(host: LayersHost): LayersUI {
   root.innerHTML = `
     <div class="ly-head"><h3>レイヤー</h3><span class="ly-count"></span><span class="ly-help"></span></div>
     <div class="ly-list" role="tree" aria-label="レイヤー一覧" aria-multiselectable="true" tabindex="0"></div>
+    <p class="ly-color" hidden></p>
     <div class="ly-warn" hidden></div>`;
   const listEl = root.querySelector<HTMLElement>('.ly-list')!;
   const countEl = root.querySelector<HTMLElement>('.ly-count')!;
   const warnEl = root.querySelector<HTMLElement>('.ly-warn')!;
+  const colorEl = root.querySelector<HTMLElement>('.ly-color')!;
   root.querySelector('.ly-help')!.replaceWith(makeHelp(HELP_TEXT, 'レイヤー一覧の説明', 'ly-help-pop'));
 
   // ---- worker ---------------------------------------------------------------------------------
@@ -725,7 +727,7 @@ export function createLayersUI(host: LayersHost): LayersUI {
     async open(bytes, fileName, wanted) {
       const next = makeRpc();
       try {
-        const r = await next.start<{ width: number; height: number; layers: LayerInfo[]; composite: Composite; warnings: string[] }>(
+        const r = await next.start<{ width: number; height: number; layers: LayerInfo[]; composite: Composite; warnings: string[]; color?: { note: string | null } }>(
           { type: 'open', bytes },
           [bytes],
         ).promise;
@@ -748,6 +750,8 @@ export function createLayersUI(host: LayersHost): LayersUI {
         canvas = { width: r.width || r.composite.width, height: r.height || r.composite.height };
         build(r.layers);
         renderWarnings(r.warnings);
+        colorEl.textContent = r.color?.note ?? '';
+        colorEl.hidden = !r.color?.note;
         root.hidden = false;
         emit('open');
         return { data: r.composite.data, width: r.composite.width, height: r.composite.height };

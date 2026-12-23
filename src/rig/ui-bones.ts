@@ -6,6 +6,7 @@ import { boneDef, boneLabel, boneOrder } from './family.ts';
 import { templateFromCharacter } from './package.ts';
 import { aiFillCharacter } from './ai-fill.ts';
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
+import { noteAi, toolName } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { createModelsDialog, type ModelsDialog } from '../parts/models-dialog.ts';
 import type { RGBAImage } from '../core/types.ts';
@@ -156,11 +157,13 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
       planCall = ctx.request<'fill-plan'>({ type: 'fill-plan', character: c, template: store.template });
       const plan = await planCall.promise;
       if (plan.items.length === 0) { msg = '埋める所がありませんでした'; return; }
+      let usedModel = '';
       const call = async (image: Uint8Array, mask: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> => {
         const form = new FormData();
         form.append('image', new Blob([image as BlobPart], { type: 'image/png' }), 'image.png');
         form.append('mask', new Blob([mask as BlobPart], { type: 'image/png' }), 'mask.png');
         const r = await runAiJob('/api/inpaint', form, { baseUrl: base, signal });
+        if (typeof r.info.model === 'string') usedModel = r.info.model;
         return new Uint8Array(await r.blob.arrayBuffer());
       };
       const r = await aiFillCharacter(plan.character, plan.items, ctx.png, call, {
@@ -170,6 +173,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
       if (ctl.signal.aborted) { ctx.toast('中止しました'); return; }
       if (store.character !== c) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
       store.commit(r.character, 'AI で描き足す');
+      if (r.painted > 0) noteAi({ step: '隠れた所の描き足し', tool: toolName('lama'), model: usedModel, scope: 'rig' });
       msg = r.painted > 0 ? `${r.painted} 枚を AI で描き足しました` : '描き足せる所がありませんでした';
     } catch (err) {
       if (err instanceof AiJobError) {

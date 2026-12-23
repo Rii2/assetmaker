@@ -7,7 +7,7 @@ interface Pending { resolve(r: RigReply): void; reject(e: unknown): void; onProg
 const CANCEL_GRACE_MS = 5000;
 
 /** worker は最初の依頼で作る。落ちたら待っている物を全部 internal で reject して、次の依頼で作り直す。 */
-export function createRequester(): { request: RigRequestFn; dispose(): void } {
+export function createRequester(make: () => Worker = () => new Worker(new URL('./rig-worker.ts', import.meta.url), { type: 'module' })): { request: RigRequestFn; dispose(): void } {
   let worker: Worker | null = null;
   let seq = 0;
   const pending = new Map<number, Pending>();
@@ -24,7 +24,7 @@ export function createRequester(): { request: RigRequestFn; dispose(): void } {
   };
   const ensure = (): Worker => {
     if (worker) return worker;
-    const w = new Worker(new URL('./rig-worker.ts', import.meta.url), { type: 'module' });
+    const w = make();
     w.addEventListener('message', (ev: MessageEvent<RigReply>) => {
       const m = ev.data;
       const p = pending.get(m.id);

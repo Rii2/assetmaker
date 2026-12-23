@@ -1,4 +1,4 @@
-import { MAX_SIDE_PX, fitsLimit } from './types.ts';
+import { MAX_SIDE_PX, fitsLimit, type RestoreParams } from './types.ts';
 
 // 復元パネルの「どのボタンを出すか」「どの倍率を選べるか」を決める純粋な関数（DOM なし・Node で試験できる）。
 
@@ -90,4 +90,13 @@ export function restoreRows<T>(applied: T | null, preview: T | null): { result: 
   if (applied) rows.push({ result: applied, applied: true });
   if (preview && preview !== applied) rows.push({ result: preview, applied: false });
   return rows;
+}
+
+/**
+ * AI サーバが落ちて「ブラウザ内」に寄せている間に、利用者が 1 か所を選び直した。戻ったときに返す設定（wanted）へ、その選んだ所だけを写す。
+ * 寄せたせいで変わった所（実行先・選べない倍率・「控えめ」→「なし」）は写さない。モードを替えたら、ノイズ除去とモデルはそのモードの既定（now の値）。
+ */
+export function pickWhileDown(wanted: RestoreParams, now: RestoreParams, key: 'mode' | 'scale' | 'denoise'): RestoreParams {
+  if (key === 'mode') return { ...now, device: wanted.device, scale: now.mode === 'pixel' ? now.scale : wanted.scale };
+  return { ...wanted, [key]: now[key] };
 }

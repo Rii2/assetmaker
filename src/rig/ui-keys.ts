@@ -4,6 +4,7 @@ import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/jo
 import { isPairWorkflow, listComfyWorkflows } from '../ai/comfy-client.ts';
 import type { ComfyWorkflow } from '../ai/comfy-client.ts';
 import { canvasCodec } from '../layers/ai.ts';
+import { noteAi, toolName } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { webCodecsVideo } from './export/video.ts';
@@ -215,6 +216,7 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
       const all = joinSegments(keys, segs, wf.includesEnds);
       if (all.length > MAX_OUT) throw new Error(`できたコマが ${MAX_OUT} 枚を超えました（${all.length} 枚）`);
       frames = all;
+      noteAi({ step: '中割り', tool: toolName('comfyui'), model: wf.name, scope: 'rig' });
       play();
       const sz = frames[0].width !== keys[0].width || frames[0].height !== keys[0].height ? `（大きさは ComfyUI の出力の ${frames[0].width}×${frames[0].height} px）` : '';
       say(`${frames.length} コマできました${sz}`);
@@ -259,6 +261,7 @@ export function mountKeys(ctx: RigSectionCtx): KeysPanel {
       if (!(n > 0 && w > 0 && h > 0 && cols > 0)) throw new Error('中割りの結果の情報が読めません');
       const sheet = await canvasCodec.decode(r.blob);   // 大きい格子でも読める（ブラウザの画像の読み込み）
       frames = splitGrid(sheet, n, w, h, cols);
+      noteAi({ step: '中割り', tool: toolName('rife'), model: typeof r.info.model === 'string' ? r.info.model : '', scope: 'rig' });
       play();
       say(`${frames.length} コマできました${r.info.device === 'cpu' ? '（GPU が空いていなかったので CPU で作りました）' : ''}`);
     } catch (e) {
