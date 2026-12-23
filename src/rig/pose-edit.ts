@@ -186,21 +186,48 @@ function refine(ctx: Ctx, start: FramePose, chain: readonly string[], tip: strin
 
 interface Cand { pose: FramePose; valid: boolean; dRot: number; err: number }
 
-function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePose {
+/** 曲がりがこの角度（度）より小さい腕・脚は「ほぼ真っすぐ」と見る。 */
+const NEAR_STRAIGHT = 10;
+/** 可動域の両側の広さの差がこの角度（度）までなら、どちらへ曲がるのが自然かを決めない。 */
+const EVEN_LIMITS = 10;
+
+/** 上の骨をまっすぐ伸ばした向き → 下の骨の向き（度・時計回りが +）。rot と同じ「上の骨の局所の座標」で測る。 */
+function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): number {
+  const A = J[upper]; const B = J[lower];
+  return localDelta(D, upper, B, { x: 2 * B.x - A.x, y: 2 * B.y - A.y }, J[tip]);
+}
+
+/**
+ * prev が無い引きで、先に選ぶ曲がりの側（+1・-1。0 = 決めない＝今の rot に近い方）。ほぼ真っすぐな腕・脚が今どちらへわずかに曲がっているかは、
+ * 絵の描き方で決まるだけなので当てにせず（従うと不自然な側へ曲がり始め、引いている途中で反対の曲がりへ入れ替わる）、
+ * 可動域の広い側＝ひじ・ひざの自然な側を先に選ぶ。
+ */
+function easySide(ctx: Ctx, now: Solved, upper: string, lower: string, tip: string): number {
+  const l = ctx.limits?.[lower];
+  const lean = l ? Math.abs(l[1]) - Math.abs(l[0]) : 0;
+  if (ctx.prev || Math.abs(lean) <= EVEN_LIMITS) return 0;
+  return Math.abs(bendOf(now, upper, lower, tip)) < NEAR_STRAIGHT ? Math.sign(lean) : 0;
+}
+
+/** easy = ほぼ真っすぐなら自然な側へ曲げ始める（easySide）。false は、いつも今の側に近い方。 */
+function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = true): FramePose {
   const lower = parentOf(tip);
   const upper = lower ? parentOf(lower) : null;
   if (!lower || !upper) return pose;
   const chain = [lower, upper];
-  const { D, J } = evaluate(ctx, pose);
+  const now = evaluate(ctx, pose);
+  const { D, J } = now;
   const A = J[upper]; const B = J[lower]; const C = J[tip];
   const L1 = dist(A, B); const L2 = dist(B, C);
-  const curL = boneOf(pose, lower).rot;
+  const cur = boneOf(pose, lower).rot;
+  const side = easy ? easySide(ctx, now, upper, lower, tip) : 0;
   const cands: Cand[] = [];
   const finish = (p: FramePose, inRange: boolean): void => {
-    const e = dist(evaluate(ctx, p).J[tip], target);
+    const s = evaluate(ctx, p);
+    const wrongSide = bendOf(s, upper, lower, tip) * side < -0.01; // 伸び切った解（曲がり 0）は、どちらの側でもない
     cands.push({ pose: p, valid: inRange, dRot: ctx.prev
       ? Math.abs(boneOf(p, lower).rot - boneOf(ctx.prev, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(ctx.prev, upper).rot)
-      : Math.abs(boneOf(p, lower).rot - curL), err: e });
+      : Math.abs(boneOf(p, lower).rot - cur) + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
   };
   if (L1 > 1e-6 && L2 > 1e-6) {
     const vx = target.x - A.x; const vy = target.y - A.y;
@@ -233,7 +260,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2): FramePos
     finish(refine(ctx, p, chain, tip, target), true);
   }
   // 先の外れ（err）が一番小さい解（端で止まって大きく外れる解より、少し外れる解）。差が 0.5px 以内なら、可動域に入る曲がりが先・
-  // 両方入れば今（prev があれば prev）の rot に近い方・どちらも入らなければ err の小さい方。
+  // 両方入れば今（prev があれば prev）の rot に近い方（prev が無くてほぼ真っすぐなら easySide の側）・どちらも入らなければ err の小さい方。
   cands.sort((a, b) => {
     if (Math.abs(a.err - b.err) > 0.5) return a.err - b.err;
     if (a.valid !== b.valid) return a.valid ? -1 : 1;
@@ -258,8 +285,11 @@ function holdOrientation(ctx: Ctx, pose: FramePose, tip: string, axis0: Vec2): F
   return p;
 }
 
-/** ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。 */
-function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>, origD: Record<string, Mat>): FramePose {
+/**
+ * ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。
+ * easy = 体ごと動かした時（腰を下げる = ひざを曲げる）。胸や頭を引いただけの時は false で、触っていないひざが反対側へ跳ばないようにする。
+ */
+function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>, origD: Record<string, Mat>, easy: boolean): FramePose {
   let p = pose;
   for (const pin of opt.pins) {
     if (grabKind(pin) !== 'ik') continue;
@@ -269,7 +299,7 @@ function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: rea
     const tgt = opt.pinTargets?.[pin] ?? orig[pin];
     if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
     if (dist(evaluate(ctx, p).J[pin], tgt) < 1e-4) continue;
-    p = holdOrientation(ctx, solveIK(ctx, p, pin, tgt), pin, worldAxis(origD, pin));
+    p = holdOrientation(ctx, solveIK(ctx, p, pin, tgt, easy), pin, worldAxis(origD, pin));
   }
   return p;
 }
@@ -294,13 +324,13 @@ export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
     if (!parent) return pose;
     const { D, J } = evaluate(ctx, pose);
     out = turn(ctx, pose, parent, localDelta(D, parentOf(parent), J[parent], J[bone], target));
-    out = applyPins(ctx, out, opt, [bone, parent], orig, ev0.D);
+    out = applyPins(ctx, out, opt, [bone, parent], orig, ev0.D, false);
   } else {
     const u = unitOf(c.joints);
     const cur = orig[bone];
     const root = boneOf(pose, 'root');
     out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / u, ty: root.ty + (target.y - cur.y) / u });
-    out = applyPins(ctx, out, opt, [bone], orig, ev0.D);
+    out = applyPins(ctx, out, opt, [bone], orig, ev0.D, true);
   }
   return allFinite(out) ? out : pose;
 };

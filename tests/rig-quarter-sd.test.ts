@@ -72,6 +72,16 @@ const ANIMS = animationsFor(T.view, T.family);
     if (eye.image.data[(y * eye.image.width + x) * 4 + 3] > 200 && hair.image.data[(hy * hair.image.width + hx) * 4 + 3] > 200) over++;
   }
   check('奥の横髪が奥の目にかぶらない', over === 0, `${over} 画素`);
+  // 奥の眉は、基準の姿勢では前髪に隠れる（前髪の右の端の外に、短い太い線が残らない）。前髪が短い絵で見えた時に、切れ端に見えない長さはある
+  const brow = M.slots.browR.variants[0]; const bangs = M.slots.hairFront.variants[0]; let bare = 0;
+  for (let y = 0; y < brow.image.height; y++) for (let x = 0; x < brow.image.width; x++) {
+    if (brow.image.data[(y * brow.image.width + x) * 4 + 3] < 128) continue;
+    const hx = brow.x + x - bangs.x; const hy = brow.y + y - bangs.y;
+    if (hx < 0 || hy < 0 || hx >= bangs.image.width || hy >= bangs.image.height || bangs.image.data[(hy * bangs.image.width + hx) * 4 + 3] <= 200) bare++;
+  }
+  check('奥の眉が前髪の外へはみ出さない', bare === 0, `${bare} 画素`);
+  const short = brow.image.width / M.slots.browL.variants[0].image.width;
+  check('奥の眉は手前の眉より短い（6〜9 割の長さ）', short > 0.6 && short < 0.9, short.toFixed(2));
   const g = guideImage(T);
   check('下敷きはキャンバスの大きさ', g.width === 640 && g.height === 648);
 }
