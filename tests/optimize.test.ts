@@ -126,7 +126,7 @@ function handmade(): VectorImage {
 
 // 実物（vectorize の結果）の書き出しも、変更前の実装の出力と同じ（upscale 1・colors 24 の設定）
 // EPS・PDF の値は 2026-12-22 に取り直した（色を 2 桁 → 4 桁で書くようにしたため。色の行のほかは 1 文字も変わっていないことを確かめてある）
-// 2026-12-23 の取り込みで、PC の減色の直し（unmix・a346c45）の出力に対して EPS・PDF を取り直した（a346c45 の 2 桁の出力と比べ、違うのは色の行だけ）
+// 2026-12-23 の取り込みで、PC の減色の直し（unmix・a346c45）の出力に対して EPS・PDF を取り直した（EPS は a346c45 の 2 桁の出力と行ごとに比べ、違うのは色の行だけ。PDF は中身が圧縮されているので、行ごとの比べはしていない）
 const REAL_HASH: Record<string, { svg: string; svgG: string; eps: string; dxf: string; pdf: string }> = {
   'full-w-cugan2.png stacked': { svg: '09487b023906e8e0ada229d071bad162ae5929287000d3b13cf8267c521cb95c', svgG: 'cf1889bd98ff7f9e154bcf0d353a9d2850027ace94855183e6230b00b6b71f45', eps: 'eab1416358c8738d1e08f18b5f5082748443aedb23a1fe4a1c3fa675f89b6601', dxf: 'd04a6115013cf705b8d2d8d9e4a60944df39b213b8e82cad02eff60c05d2b3ef', pdf: '4677460e72a7172c2fde0fb62fa01f28f67b8aca7618951688225920f123b0a9' },
   'full-w-cugan2.png cutouts': { svg: '7bdab7844cfd2043f9c7b9724e45284925d2be6231c884505da75ed5cab2a39c', svgG: 'a2c881e936325854c486aaa5c899e1951065befa5cb2df0ebc3532c04d6f2dff', eps: '3fa1eec0463885c4fd64bcb1c942ec2d177ba0bd29d7b1be5ecd50e721b430da', dxf: 'ebf36d75785894bac36afb21cb4fa046114a61bf7184dee0d8c347749a35ec23', pdf: '3e9b384e777e9f23f8c4b4bf71cf4eb77bf77a662c2961398e7f0c3e5893b899' },

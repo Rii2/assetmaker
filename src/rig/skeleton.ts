@@ -5,10 +5,10 @@ import { meshBounds } from './deform/mesh.ts';
 import { faceItems } from './face/warp.ts';
 import { faceAt, LID_SHUT } from './face/params.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
-import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
+import { pickAttachment, wornAlts, boneDir, boneOrder, slotDef, slotPoseOf, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
 import type { RGBAImage } from '../core/types.ts';
-import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
+import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SlotWant, SolvedPose, Vec2 } from './types.ts';
 
 /** 骨ごとの寄せの角度。δ_b = テンプレートの向き − キャラクターの向き（aim の無い骨は親の δ を継ぐ）。 */
 function alignAngles(c: RigCharacter, t: RigTemplate, match: number): Record<string, number> {
@@ -66,26 +66,32 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
   return bones;
 }
 
+const SHUT: SlotWant = { tag: 'closed' };
+
 export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): SolvedPose {
   const bones = solveBones(c, t, pose, opt);
   const items: DrawItem[] = [];
   const face = pose ? faceAt(c, pose) : null;
+  let lift: Map<string, number> | null = null; // 描く順の足し分（スロット → z。在るコマだけ）
   for (const def of slotsBackToFront(c, t)) {
     const content = c.slots[def.id];
     if (!content) continue;
-    const sp = pose?.slots[def.id];
+    const sp = slotPoseOf(pose, def);
     const alpha = sp?.alpha ?? 1;
     if (alpha <= 0) continue;
-    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す
-    const tag = sp?.tag ?? (face && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT)) ? 'closed' : null);
-    const att = activeAttachment(content, tag, tag ? wornAlts(c.skins, def.id, content) : undefined);
+    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す（印や、名前で選んだ絵が先）
+    const shut = !!face && !sp?.tag && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT));
+    const want = !shut ? sp : sp ? { ...sp, ...SHUT } : SHUT;
+    const att = pickAttachment(def.id, content, want, want && (want.tag || want.shape || want.pick) ? wornAlts(c.skins, def.id, content) : undefined);
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
+    if (sp?.z) (lift ??= new Map()).set(def.id, sp.z);
   }
   // 動きの中の描く順の切り替え（z の足し分があるコマだけ・安定な並べ直しを 1 回）
-  if (pose && items.some((it) => pose.slots[it.slot]?.z)) {
-    const key = (it: DrawItem): number => slotZ(c, t, it.slot) + (pose.slots[it.slot]?.z ?? 0);
+  if (lift) {
+    const up = lift;
+    const key = (it: DrawItem): number => slotZ(c, t, it.slot) + (up.get(it.slot) ?? 0);
     const idx = new Map(items.map((it, i) => [it, i] as const));
     items.sort((a, b) => key(a) - key(b) || idx.get(a)! - idx.get(b)!);
   }

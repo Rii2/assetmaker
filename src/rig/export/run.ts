@@ -2,7 +2,7 @@
 import type { RGBAImage } from '../../core/types.ts';
 import { RigError } from '../types.ts';
 import type {
-  AutoMotion, DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure,
+  AutoMotion, DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigExportSound,
   RigTemplate, SolvedPose,
 } from '../types.ts';
 import { assembleApng } from './apng.ts';
@@ -173,7 +173,7 @@ function padCell(img: RGBAImage, pad: number, fill: [number, number, number] | n
 }
 
 export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], e: ExportEngine, png: PngCodec,
-  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; video?: VideoFactory; onNote?(text: string): void }): Promise<RigExportFile[]> {
+  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; video?: VideoFactory; onNote?(text: string): void; /** 動画に入れる音（pro-contract.md §9）。 */ sounds?: readonly RigExportSound[] }): Promise<RigExportFile[]> {
   const signal = hooks?.signal;
   if (signal?.aborted) throw cancelled();
   const p = plan(job, c, t, anims, e, signal);

@@ -185,7 +185,7 @@ try {
 
   await step_('a', '① の部品（札・設定・ボタン・素体のロック）', async () => {
     const nCards = await ev(`${DBG}.store.templates.filter((t) => t.builtin).length`);
-    check('① の札 = 組み込みの素体の数・見出しは 人・獣人・四足', nCards >= 10 && (await count(`${S1} .ra-cards button`)) === nCards && (await ev(`[...document.querySelectorAll('${S1} .ra-card-h')].map((e) => e.textContent).join()`)) === '人,獣人,四足', String(nCards));
+    check('① の札 = 組み込みの素体の数・見出しは 人・獣人・四足', nCards >= 11 && (await count(`${S1} .ra-cards button`)) === nCards && (await ev(`[...document.querySelectorAll('${S1} .ra-card-h')].map((e) => e.textContent).join()`)) === '人,獣人,四足', String(nCards));
     const names = await ev(`[...document.querySelectorAll('${S1} .ra-card-name')].map((e) => e.textContent)`);
     const tn = await ev(`${DBG}.store.templates.filter((t) => t.builtin).map((t) => t.name)`);
     check('札の名前は template.name', names.join('|') === tn.join('|'), names.join('|'));

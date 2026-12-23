@@ -105,6 +105,22 @@ const QUARTER_STANDARD: RigTemplate = {
   z: QUARTER_Z,
 };
 
+/** 人・斜め・SD・約 2.6 頭身（640×648）。関節は、実際に描かれた SD の絵（右を向いた斜め）から取った物。 */
+const QUARTER_SD: RigTemplate = {
+  version: 1, id: 'quarter-sd', name: '斜めの SD', family: 'humanoid', view: 'quarter', width: 640, height: 648, builtin: true,
+  joints: joints({
+    root: [321, 623], hip: [336, 445], chest: [338, 391], neck: [339, 339], head: [336, 319],
+    eyeL: [317, 248], eyeR: [398, 248], browL: [318, 220], browR: [404, 225], mouth: [356, 297],
+    hairBack: [326, 192], hairSideL: [278, 194], hairSideR: [429, 212], hairFront: [352, 144],
+    armUpperL: [296, 353], armLowerL: [277, 407], handL: [259, 449],
+    armUpperR: [362, 356], armLowerR: [382, 410], handR: [399, 451],
+    legUpperL: [309, 461], legLowerL: [298, 518], footL: [287, 590],
+    legUpperR: [363, 452], legLowerR: [355, 506], footR: [352, 580],
+    skirt: [336, 449], tail: [318, 457], cape: [334, 346],
+  }),
+  z: QUARTER_Z,
+};
+
 // ---- 獣人（人型の骨のまま。耳は頭の上・しっぽは 3 節）------------------------------------------------
 
 /** 獣人・正面・約 5 頭身（600×900）。しっぽは、斜め・横向きと同じく画面の左へ出る（しっぽの動きを共有するため）。 */
@@ -221,7 +237,7 @@ const QUAD_SD: RigTemplate = {
 
 /** 組み込みの素体。最初の 3 つは前からの並びのまま（既定は先頭）。 */
 export const BUILTIN_TEMPLATES: readonly RigTemplate[] = [
-  FRONT_STANDARD, FRONT_SD, SIDE_STANDARD, QUARTER_STANDARD,
+  FRONT_STANDARD, FRONT_SD, SIDE_STANDARD, QUARTER_STANDARD, QUARTER_SD,
   BEAST_FRONT, BEAST_SD, BEAST_QUARTER, BEAST_SIDE,
   QUAD_STANDARD, QUAD_SD,
 ];

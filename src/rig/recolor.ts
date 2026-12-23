@@ -6,9 +6,9 @@
 import { oklabToRgb, rgbToOklab } from '../core/color.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { addSkin, addVariant, cleanName, setActive } from './character.ts';
-import { activeAttachment, variantTag, wornAlts } from './family.ts';
-import { RIG_MAX_SKINS, RIG_MAX_VARIANTS } from './types.ts';
-import type { RigCharacter, VariantTag } from './types.ts';
+import { activeAttachment, mouthName, pickAttachment, variantTag, wornAlts } from './family.ts';
+import { MOUTH_SHAPES, RIG_MAX_SKINS, RIG_MAX_VARIANTS } from './types.ts';
+import type { Attachment, RigCharacter, SlotContent, VariantTag } from './types.ts';
 
 export type RGB = [number, number, number];
 export interface PaletteColor { rgb: RGB; share: number }
@@ -171,20 +171,34 @@ export interface ColorSkinResult { character: RigCharacter; skins: number; varia
 /**
  * 写しの名前。元と同じ動きの印（閉じ・開き・なし）になる物を選ぶ
  * （「あ」は名前全体が「あ」の時だけ開きなので、「あ 緑」にすると印が消える。色の名前に「閉じ」などが入る時も同じ）。
+ * mouth = 口の絵。口の形（あ・い・う・え・お・ん）と「半分」の読みも、元と同じになる物を選ぶ（色の名前が「小」や「a」でも形が変わらない）。
  */
-export function copyName(name: string, color: string): string {
+export function copyName(name: string, color: string, mouth = false): string {
   const tag = variantTag(name);
   const mark = tag === 'open' ? '（開き）' : tag === 'closed' ? '（閉じ）' : '';
   const list = [`${name} ${color}`, `${name}${mark} ${color}`, `${name}${mark} 色違い`];
-  return list.find((n) => variantTag(cleanName(n)) === tag) ?? name;
+  const same = (n: string): boolean => variantTag(n) === tag && (!mouth || (mouthName(n).shape === mouthName(name).shape && mouthName(n).half === mouthName(name).half));
+  return list.find((n) => same(cleanName(n))) ?? name;
 }
 
 const TAGS: readonly VariantTag[] = ['closed', 'open'];
+const MOUTH = 'mouth';
+/** 動きが印や口の形で選ぶ絵か（口の外は印だけ）。 */
+const isPicked = (slotId: string, v: Attachment): boolean => variantTag(v.name) !== null || (slotId === MOUTH && mouthName(v.name).shape !== null);
+/** 印（閉じ・開き）と、口のスロットなら口の形（開き具合が大・小）ごとに、今の見た目で出る絵。同じ絵は 1 回だけ・今出している絵は入れない。 */
+function pickedArts(slotId: string, content: SlotContent, worn: readonly string[] | undefined): Attachment[] {
+  const out: Attachment[] = [];
+  const now = content.variants[content.active];
+  const add = (v: Attachment | null): void => { if (v && v !== now && !out.includes(v)) out.push(v); };
+  for (const tag of TAGS) { const v = activeAttachment(content, tag, worn); if (v && variantTag(v.name) === tag) add(v); }
+  if (slotId === MOUTH) for (const shape of MOUTH_SHAPES) for (const level of [1, 0]) add(pickAttachment(slotId, content, { shape, level }, worn));
+  return out;
+}
 
 /**
  * recipes ごとに、出している絵を塗り替えたバリエーションを足し、それを選んだスキンを足す。元の見た目（active）は戻す。
- * そのスロットの動きの印（閉じ・開き。口パク・まばたき）を持つバリエーションも、同じ色で写しを作ってスキンに持たせる（Skin.alts）。
- * 写すのは、印ごとに**今の見た目で出る 1 枚**だけ（色違いのスキンを着ていれば、そのスキンの写し）。着ている間は、印で選ぶときもこの写しが出る。
+ * そのスロットの動きの印（閉じ・開き。口パク・まばたき）や口の形（あ・い・う・え・お）で選ばれるバリエーションも、同じ色で写しを作ってスキンに持たせる（Skin.alts）。
+ * 写すのは、印・形ごとに**今の見た目で出る 1 枚**だけ（色違いのスキンを着ていれば、そのスキンの写し）。着ている間は、印で選ぶときもこの写しが出る。
  * 出している絵に変える色が無くても、印の絵にあれば（開いた目には肌色が無い・閉じた目には有る など）両方を写す。
  * 塗り替えても変わらないスロットは、スキンでも今の絵のまま。写しを含めて上限（RIG_MAX_VARIANTS）に収まらないスロットは変えない（notes に出す）。
  */
@@ -205,26 +219,25 @@ export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[],
       const att = content.variants[active];
       if (!att) continue;
       const { image, changed } = recolorImage(att.image, r, tol);
-      const worn = wornAlts(cur.skins, slotId, { variants: content.variants, active });
+      const shown: SlotContent = { variants: content.variants, active };
+      const worn = wornAlts(cur.skins, slotId, shown);
       const tagged: { name: string; image: RGBAImage; x: number; y: number }[] = [];
       const kept: string[] = []; // 着ているスキンの写しで、この色では変わらない物（そのまま使う）
-      for (const tag of TAGS) {
-        const v = activeAttachment({ variants: content.variants, active }, tag, worn);
-        if (!v || v.id === att.id || variantTag(v.name) !== tag) continue;
+      for (const v of pickedArts(slotId, shown, worn)) {
         const t = recolorImage(v.image, r, tol);
         if (t.changed > 0) tagged.push({ name: v.name, image: t.image, x: v.x, y: v.y });
         else if (worn?.includes(v.id)) kept.push(v.id);
       }
       if (changed === 0 && tagged.length === 0) continue;
       if (content.variants.length + 1 + tagged.length > RIG_MAX_VARIANTS) { full.add(slotId); continue; }
-      let next = addVariant(cur, slotId, copyName(att.name, r.name), image, att.x, att.y);
+      let next = addVariant(cur, slotId, copyName(att.name, r.name, slotId === MOUTH), image, att.x, att.y);
       if (next === cur) continue;
       const mine: string[] = [...kept];
       const baseId = next.slots[slotId].variants[next.slots[slotId].variants.length - 1].id;
-      if (variantTag(att.name) !== null) mine.push(baseId);
+      if (isPicked(slotId, att)) mine.push(baseId);
       variants++;
       for (const t of tagged) {
-        const n2 = addVariant(next, slotId, copyName(t.name, r.name), t.image, t.x, t.y);
+        const n2 = addVariant(next, slotId, copyName(t.name, r.name, slotId === MOUTH), t.image, t.x, t.y);
         if (n2 === next) break;
         next = n2;
         const vs = next.slots[slotId].variants;

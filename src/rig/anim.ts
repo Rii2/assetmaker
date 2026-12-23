@@ -1,7 +1,8 @@
-// アニメーションの読み取り。キーの間は ease（既定 inOut）。
-import { boneDef } from './family.ts';
-import { REST_BONE, HUMANOID_SLOTS, RIG_FAMILIES } from './types.ts';
-import type { BonePose, BoneProp, Ease, FramePose, Key, RigAnimation, SlotPose, VariantTag } from './types.ts';
+// アニメーションの読み取り。キーの間は curve（自由な曲線）、無ければ ease（既定 inOut）。
+import { bezierEase, CURVE_Y_MAX, CURVE_Y_MIN } from './curve.ts';
+import { boneDef, isSlotKey } from './family.ts';
+import { MOUTH_SHAPES, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX } from './types.ts';
+import type { BonePose, BoneProp, Ease, EaseCurve, FramePose, Key, RigAnimation, SlotPose, SwapKey } from './types.ts';
 
 const PROPS: readonly BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
 const EASES: readonly Ease[] = ['linear', 'in', 'out', 'inOut', 'step'];
@@ -29,9 +30,18 @@ export function sampleKeys(keys: readonly Key[], time: number): number {
   const b = keys[i + 1];
   const span = b.t - a.t;
   if (!(span > 0)) return b.v;
+  if (a.curve) return a.v + (b.v - a.v) * bezierEase(a.curve, (time - a.t) / span);
   const e = a.ease ?? 'inOut';
   if (e === 'step') return a.v;
   return a.v + (b.v - a.v) * easeU((time - a.t) / span, e);
+}
+
+/** 差し替えのキーの指し方（印・形・開き具合・名前）を写す。前に入っていた物は、キーに無い項目も残さない。 */
+function putWant(sp: SlotPose, g: SwapKey): void {
+  sp.tag = g.tag;
+  if (g.shape !== undefined) sp.shape = g.shape; else if (sp.shape !== undefined) delete sp.shape;
+  if (g.level !== undefined) sp.level = g.level; else if (sp.level !== undefined) delete sp.level;
+  if (g.pick !== undefined) sp.pick = g.pick; else if (sp.pick !== undefined) delete sp.pick;
 }
 
 /** loop は duration で折り返す・loop でなければ端で止める。 */
@@ -62,9 +72,9 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
       if (cur) sp.z = cur.z;
     }
     if (st.tags && st.tags.length) {
-      let cur: { t: number; tag: VariantTag | null } | null = null;
+      let cur: SwapKey | null = null;
       for (const g of st.tags) if (g.t <= time && (!cur || g.t >= cur.t)) cur = g;
-      if (cur) sp.tag = cur.tag;
+      if (cur) putWant(sp, cur);
     }
   }
   const pose: FramePose = { bones, slots };
@@ -89,6 +99,12 @@ export function frameTime(a: RigAnimation, fps: number, i: number): number {
   return i >= n - 1 ? Math.max(0, a.duration) : i / fps;
 }
 
+/** 曲線の問題（無ければ null）。 */
+function curveProblem(c: EaseCurve): string | null {
+  if (!Array.isArray(c) || c.length !== 4 || !c.every((x) => Number.isFinite(x))) return '曲線が 4 つの数ではありません';
+  return [c[0], c[2]].every((x) => x >= 0 && x <= 1) && [c[1], c[3]].every((y) => y >= CURVE_Y_MIN && y <= CURVE_Y_MAX) ? null : `曲線 ${c.join(', ')} が範囲外です`;
+}
+
 function checkKeys(label: string, keys: readonly Key[], duration: number, loop: boolean, out: string[], range?: [number, number]): void {
   if (!keys.length) { out.push(`${label}: キーがありません`); return; }
   let prev = -Infinity;
@@ -97,6 +113,8 @@ function checkKeys(label: string, keys: readonly Key[], duration: number, loop: 
     if (k.t < 0 || k.t > duration + 1e-9) out.push(`${label}: 時刻 ${k.t} が長さの外です`);
     if (k.t <= prev) out.push(`${label}: 時刻が昇順ではありません（${k.t}）`);
     if (k.ease !== undefined && !EASES.includes(k.ease)) out.push(`${label}: 知らない ease「${k.ease}」`);
+    const bent = k.curve !== undefined ? curveProblem(k.curve) : null;
+    if (bent) out.push(`${label}: ${bent}`);
     if (range && (k.v < range[0] || k.v > range[1])) out.push(`${label}: 値 ${k.v} が範囲外です`);
     prev = k.t;
   }
@@ -125,7 +143,7 @@ export function validateAnimation(a: RigAnimation): string[] {
   }
   for (const st of a.slotTracks ?? []) {
     const label = `slot ${st.slot}`;
-    if (!HUMANOID_SLOTS.some((s) => s.id === st.slot)) { out.push(`${label}: スロットがありません`); continue; }
+    if (!isSlotKey(st.slot)) { out.push(`${label}: スロットがありません`); continue; }
     if (st.alpha) checkKeys(`${label}.alpha`, st.alpha, dur, a.loop, out, [0, 1]);
     let prevZ = -Infinity;
     for (const g of st.z ?? []) {
@@ -137,7 +155,15 @@ export function validateAnimation(a: RigAnimation): string[] {
     for (const g of st.tags ?? []) {
       if (!Number.isFinite(g.t) || g.t < 0 || g.t > dur + 1e-9) out.push(`${label}.tags: 時刻 ${g.t} が長さの外です`);
       if (g.tag !== null && !TAGS.includes(g.tag)) out.push(`${label}.tags: 知らない印「${String(g.tag)}」`);
+      if (g.shape !== undefined && !MOUTH_SHAPES.includes(g.shape)) out.push(`${label}.tags: 知らない口の形「${String(g.shape)}」`);
+      else if (g.shape !== undefined && st.slot !== 'mouth') out.push(`${label}.tags: 口の形は「口」だけで使えます`);
+      if (g.level !== undefined && !(Number.isFinite(g.level) && g.level >= 0 && g.level <= 1)) out.push(`${label}.tags: 開き具合 ${g.level} が範囲外です`);
+      if (g.pick !== undefined && g.pick !== null && !(typeof g.pick === 'string' && g.pick !== '' && g.pick.length <= RIG_NAME_MAX)) out.push(`${label}.tags: 絵の名前が ${RIG_NAME_MAX} 字までの文字ではありません`);
     }
+  }
+  for (const e of a.events ?? []) {
+    if (!Number.isFinite(e.t) || e.t < 0 || e.t > dur + 1e-9) out.push(`events: 時刻 ${e.t} が長さの外です`);
+    if (typeof e.name !== 'string' || !e.name.trim()) out.push('events: 名前が空です');
   }
   return out;
 }

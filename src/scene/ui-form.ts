@@ -42,6 +42,8 @@ export interface SceneCtx {
   editRelief(kind: 'cast' | 'image', id: string): void;
   export(job: SceneExportJob): Promise<void>;
   audition(soundId: string): void;
+  /** 下の時間の帯で、そのセリフの口の行を開いて見せる。 */
+  editMouth(lineId: string): void;
   saveProject(): Promise<void>;
 }
 /** 足した物の置き方: 今のカットの背景・置く（絵は画面に・音は効果音に）・効果音・BGM。 */

@@ -39,6 +39,10 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `POST /api/interpolate` | 手描きのコマの中割り（rife-ncnn-vulkan）。multipart: `frames` を 2〜24 個（同じ大きさ）と `params` = `{"between": 1..7, "device": "auto"}` → 202 job。結果は全部のコマを格子に並べた RGBA の PNG。`X-Assetmaker-Info` = `{frames, w, h, cols, alpha, device, ms, model}`。実行ファイルが無ければ 503 `engine_missing`。置き方は top3-contract.md §3.2 |
 | `GET /api/voice/speakers` | セリフの声の話者一覧。この PC で動いている VOICEVOX 互換エンジン（AivisSpeech Engine / VOICEVOX）の `/speakers` を中継（歌うだけの型は外す）→ `{"speakers": [{name, styles: [{id, name}]}]}`。エンジンが起きていなければ 503 `engine_missing` |
 | `POST /api/voice` | セリフ → 声と口パクの時刻。JSON `{"text": 1〜200 文字, "speaker": 型の id, "speed": 0.5〜2.0}` → すぐ `{"duration", "mouth": [{t, tag: "open"\|"closed"}], "wav": base64}`（ジョブにしない）。20 秒を超える声は 400。つなぐ先は `voice_url` のループバックだけ。more-contract.md §3 |
+| `POST /api/voice/reading` | 読み（音素の並び）だけ。JSON `{"text": 1〜200 文字, "speaker"?: 型の id}`（省くと先頭の話者）→ `{"phones": [{p, t: 0, d: 0}], "timed": false}`。声は作らず、エンジンの `/audio_query` だけを呼ぶ。`/api/voice` の返事にも `phones` と `timed` が付く（長さを返すエンジン = VOICEVOX は時刻つき・AivisSpeech は並びだけ） |
+| `GET /api/face/status` | 顔を読めるか → `{available, running, reason}`。下の「顔を読む」 |
+| `POST /api/face/frame` | 本体 = JPEG（`Content-Type: image/jpeg`・2MB・長辺 1,280 画素まで）→ `{face: {shapes, matrix, box} \| null, ms}`。処理中は 429 `face_busy` |
+| `POST /api/face/stop` | 顔を読む係を止める → `{stopped}` |
 | `GET /api/comfy/workflows` | `comfy-workflows/` に置いた ComfyUI のワークフロー（API 形式）の一覧 → `{"available", "reason", "workflows": [{id, name, note, inputs, includes_ends}]}`。絵を入れない物は出さない |
 | `POST /api/comfy/run` | 置いたワークフローを利用者の ComfyUI に流す。multipart: `image`（と `image2`）・`params` = `{"workflow": id, "prompt", "negative", "seed"}` → 202 job。結果は出てきた絵を全部格子に並べた RGBA の PNG（`X-Assetmaker-Info` = `{frames, w, h, cols, workflow, resized}`）。GPU の空きは見ない（ComfyUI が自分で持つ）。more-contract.md §4 |
 | `POST /api/autosplit` | 1 枚の絵の自動パーツ分け（See-through・GPU）。multipart: `image` と `params` = `{"resolution": 768\|1024\|1280, "steps": 8..50, "free_gpu": true}` → 202 job。結果はレイヤー分けの PSD（`?part=depth` で奥行きの PSD）。GPU の空きが足りなければ、その間だけ Ollama と AivisSpeech のモデルを GPU から下ろし、終わったら戻す。入れ方は下の「1 枚の絵の自動パーツ分け」。docs/assetmaker/autosplit-contract.md §6・§7 |
@@ -88,6 +92,24 @@ powershell -ExecutionPolicy Bypass -File ai-server\tools\setup-see-through.ps1
 
 専用の Python とモデルを `D:\AI\tools\see-through`・`D:\AI\models\see-through` に入れる（`-Dir`・`-Models` で変えられる。変えたら `config.local.toml` の `seethrough_dir`・`seethrough_models` も合わせる）。
 設定: `autosplit_timeout`（秒・この仕事だけ）/ `autosplit_need_mb`（要る空き）/ `autosplit_free_gpu`（false なら Ollama などに触らない）/ `ollama_url`。
+
+## 顔を読む（`/api/face/*`）
+
+カメラの 1 コマから、顔の向きと 52 の表情を返す（MediaPipe の FaceLandmarker・CPU）。契約は `docs/assetmaker/pro-contract.md` §2.2。
+
+**映像は PC の外へ出ない・保存しない。** 受け取った JPEG はメモリの中で子プロセスへ渡して読むだけで、ファイルにもログにも残さない。接続は 127.0.0.1 の中だけ（Host と Origin の検査の内側）。
+
+MediaPipe はこのサーバの Python には入れず、入っている別の Python を子プロセスで使う。`config.local.toml`（または環境変数 `ASSETMAKER_AI_FACE_PYTHON`・`ASSETMAKER_AI_FACE_MODEL`）に書く。モデルもライブラリも取りに行かない。
+
+```
+face_python = 'D:\...\.venv\Scripts\python.exe'      # mediapipe と pillow の入った Python
+face_model = 'D:\...\face_landmarker_v2_with_blendshapes.task'
+```
+
+- 係は最初の 1 枚で起こす（20 秒まで待つ）。60 秒使わなければ自分で終わる。AI サーバが終わったら（急に落ちても）一緒に終わる。
+- 同時に読むのは 1 枚。落ちたら次の 1 枚で起こし直す（1 分に 3 回まで。超えたら理由を返し、1 分ほどで戻る）。
+- エラーの code: `bad_image`（400）・`too_large`（413）・`face_busy`（429）・`face_unavailable`（503・設定が無い）・`face_failed`（503・係が止まった）・`face_stopped`（409・読んでいる途中で止めた）。
+- 本物の係の確かめ: `uv run pytest -q -m real tests/test_face_real.py`。
 
 ## GPU の決まり（`device: auto`）
 
