@@ -4,6 +4,8 @@
   子が固まっていて「標準入力が閉じたら自分で終わる」が働かない時も残らない。
 - kill() は 1 回の呼び出しで全部を止め、待たない（taskkill は、混んだ PC では 10 秒以上返らないことがある）。
 - venv の python.exe は起動役で、実体は別のプロセス。どちらも箱に入る。
+- 動き出した物を後から入れると、その前に起こした子は箱の外に残る（忙しいサーバでは、入れるまでに 10 ミリ秒ほど空く）。
+  CREATE_SUSPENDED で止めたまま起こし、箱に入れてから resume で動かす。
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import sys
 
 KILL_ON_JOB_CLOSE = 0x2000
 EXTENDED_LIMIT_INFORMATION = 9
+CREATE_SUSPENDED = 0x4 if sys.platform == "win32" else 0
 
 
 class _Limits(ctypes.Structure):
@@ -58,3 +61,9 @@ class KillJob:
     def kill(self) -> None:
         if self._handle is not None:
             self._k.TerminateJobObject(self._handle, 1)
+
+
+def resume(proc: subprocess.Popen) -> None:
+    """CREATE_SUSPENDED で起こした物を動かす。動かせなければ止める（止まったまま残さない）。"""
+    if sys.platform == "win32" and ctypes.WinDLL("ntdll").NtResumeProcess(ctypes.c_void_p(int(proc._handle))):
+        proc.kill()
