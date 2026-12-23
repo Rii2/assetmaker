@@ -1245,6 +1245,48 @@ async function main() {
       const nat = await ev(`({ o: document.getElementById('img-orig').naturalWidth, v: document.getElementById('img-vec').naturalWidth })`);
       check('ドット絵は AI なしで動く', nat.v === nat.o * 4, JSON.stringify(nat));
     });
+    await step('x', 'AI サーバの確認が一瞬失敗して戻る: 選んでいた設定に戻る（偽の health）', async () => {
+      await open({ 'assetmaker.ws': 'restore' });
+      await setFile('#file-input', opt.image);
+      await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 20000, '画像の読み込み');
+      await ev(`(() => {
+        const lv = ['conservative', 'none', 'denoise3'];
+        const ill = { available: true, engine: 'realcugan', model: 'x', scales: [2, 3, 4], denoise: { 2: ['conservative', 'none', 'denoise1', 'denoise2', 'denoise3'], 3: lv, 4: lv }, devices: ['auto', 'gpu', 'cpu'], models: [], native_scale: { 2: 2, 3: 3, 4: 4 } };
+        const es = { ...ill, engine: 'realesrgan', denoise: { 2: ['none'], 3: ['none'], 4: ['none'] }, devices: ['auto', 'gpu'], native_scale: { 2: 4, 3: 4, 4: 4 } };
+        const h = { ok: true, name: 'assetmaker-ai', version: '0', api: 1, engines: { realcugan: { available: true, cpu: true, gpu: true, reason: null } }, modes: { illustration: ill, anime: es, general: es },
+          gpu: { present: true, name: 'fake', total_mb: 12000, free_mb: 9000, lane: { reachable: true, busy: false, holder: null } }, limits: { max_input_px: 16e6, max_output_px: 36e6, max_upload_mb: 64, max_engine_px: 64e6 }, queue: { running: 0, queued: 0 } };
+        window.__up = true;
+        const f = window.fetch;
+        window.fetch = (u, o) => String(u?.url ?? u).endsWith('/api/health') ? (window.__up ? Promise.resolve(new Response(JSON.stringify(h), { headers: { 'content-type': 'application/json' } })) : Promise.reject(new TypeError('Failed to fetch'))) : f(u, o);
+        return true;
+      })()`);
+      const recheck = async (up) => {
+        await ev(`window.__up = ${up}; true`);
+        await click('#ai-status'); // 状態の札を開くと確かめ直す
+        await waitFor(`${up ? '!' : ''}/未接続/.test(document.getElementById('ai-status').textContent)`, 15000, up ? '接続' : '未接続');
+        await click('#ai-status');
+        await sleep(150);
+      };
+      const now = () => ev(`(() => { const on = (r, k) => document.querySelector('[data-r="' + r + '"] button[aria-checked="true"]')?.dataset[k] ?? null; return [on('scale', 'scale'), on('denoise', 'denoise'), on('device', 'device')].join(); })()`);
+      await recheck(true);
+      await click('[data-mode="illustration"]');
+      await click('[data-scale="3"]');
+      await click('[data-device="gpu"]');
+      const before = await now();
+      await recheck(false);
+      const down = await now();
+      check('切れている間は「ブラウザ内」', before === '3,conservative,gpu' && down === '2,none,browser', `${before} → ${down}`);
+      await recheck(true);
+      check('戻ると、倍率・ノイズ除去・実行先が元どおり', (await now()) === before, await now());
+      await recheck(false);
+      await click('[data-denoise="denoise3"]');
+      await recheck(true);
+      check('切れている間に選び直した所は残る', (await now()) === '3,denoise3,gpu', await now());
+      await recheck(false);
+      await click('[data-device="browser"]');
+      await recheck(true);
+      check('自分で「ブラウザ内」を選んだら、戻っても変えない', (await now()).endsWith(',browser'), await now());
+    });
   }
 
   console.log('\n==== 結果 ====');

@@ -9,7 +9,8 @@ import { applyAlpha, bleed, extractAlpha, hasTransparency, scaleAlpha } from '..
 import { finish } from '../src/restore/blend.ts';
 import { aiBaseUrl, AiError, health, isLocalAiUrl, restore, type ServerParams } from '../src/restore/client.ts';
 import { CUGAN_BUTTON, GPU_SHORTFALL_REASON, cuganCpuParams, cuganCpuProblem, gpuShortfallBeforeRun, isGpuOnlyMode, isGpuShortfall } from '../src/ai/gpu-guard.ts';
-import { actionView, finishChanged, restoreRows, scaleLimitProblem } from '../src/restore/panel-state.ts';
+import type { RestoreParams } from '../src/restore/types.ts';
+import { actionView, finishChanged, pickWhileDown, restoreRows, scaleLimitProblem } from '../src/restore/panel-state.ts';
 import { boxDownscale, checkFidelity, computeMetrics, FIDELITY_LIMITS } from '../src/restore/fidelity.ts';
 import { pixelUpscale } from '../src/restore/pixelart.ts';
 import { assertWithinLimit, attachAi, finalize, prepare, RestoreSession, SizeLimitError } from '../src/restore/process.ts';
@@ -582,6 +583,15 @@ await withFakeServer(async (base, st) => {
 
   const A = { n: 'A' }, B = { n: 'B' };
   const rowsOf = (x: object | null, y: object | null) => restoreRows(x, y).map((r) => `${(r.result as { n: string }).n}${r.applied ? '*' : ''}`).join(',');
+  // サーバが一瞬落ちて「ブラウザ内」に寄せている間に選び直した所だけが、戻ったときの設定に入る
+  const want: RestoreParams = { mode: 'illustration', scale: 3, denoise: 'conservative', device: 'gpu', model: 'm' };
+  const fell: RestoreParams = { ...want, scale: 2, denoise: 'none', device: 'browser', model: null };
+  const same = (x: object, y: object) => JSON.stringify(x) === JSON.stringify(y);
+  check('panel: 寄せている間に倍率・ノイズ除去を選ぶと、そこだけ写る（実行先とほかは元のまま）',
+    same(pickWhileDown(want, { ...fell, scale: 4 }, 'scale'), { ...want, scale: 4 }) && same(pickWhileDown(want, { ...fell, denoise: 'denoise3' }, 'denoise'), { ...want, denoise: 'denoise3' }));
+  check('panel: 寄せている間にモードを替えると、ノイズ除去とモデルは新しいモードの既定・実行先と倍率は元のまま',
+    same(pickWhileDown(want, { ...fell, mode: 'anime' }, 'mode'), { mode: 'anime', scale: 3, denoise: 'none', device: 'gpu', model: null })
+    && pickWhileDown(want, { ...fell, mode: 'pixel', scale: 4 }, 'mode').scale === 4);
   check('履歴: 適用中の結果と出ている結果が別なら 2 行（混ぜない）・同じなら 1 行', rowsOf(A, B) === 'A*,B' && rowsOf(A, A) === 'A*' && rowsOf(null, B) === 'B' && rowsOf(A, null) === 'A*' && rowsOf(null, null) === '');
 
   // 2480×3508（A4 300dpi）: Real-ESRGAN は中で 4 倍にするので上限を超えるが、Real-CUGAN の 2 倍は通る。ボタンの可否は Real-CUGAN の側で見る
