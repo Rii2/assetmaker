@@ -17,7 +17,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter } from '../src/rig/package.ts';
 import { browserPng } from '../src/rig/png-browser.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { canvasTone, throughCanvas } from '../tools/mcp/codec.ts';
+import { canvasTone, throughCanvas, writePng } from '../tools/mcp/codec.ts';
 
 let failed = 0; let passed = 0;
 const ok = (name: string, cond: boolean, info: unknown = ''): void => { if (cond) passed++; else failed++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : `  — ${typeof info === 'string' ? info : JSON.stringify(info)}`}`); };
@@ -129,6 +129,24 @@ try {
   await c2.ask('initialize', { protocolVersion: '2025-11-25' }); c2.raw(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'cut_out', arguments: { input: ['絵/a_001.png'], out: '中止' } } })}\n`); await new Promise((r) => setTimeout(r, 1500));
   c2.tell('notifications/cancelled', { requestId: 7 }); const after = await c2.tool('look_folder', { folder: '絵' }); ok('中止すると、返事をせずに次の頼みへ進む', !after.bad && !c2.got.some((m) => m.id === 7));
   c2.child.stdin!.end(); ok('入力が閉じたら終わる', (await c2.closed) === 0); hang.closeAllConnections(); hang.close();
+
+  // ---- AI サーバ（代わりの物）を通す ----
+  const jobs = new Map<string, Uint8Array>(); const hits: string[] = [];
+  const mask = await writePng({ width: 120, height: 120, data: new Uint8ClampedArray(120 * 120 * 4).map((_, i) => (i % 4 === 3 ? 255 : Math.floor(i / 4) % 120 < 60 ? 255 : 0)) }); const twice = await writePng(pic(240, 240, 40));
+  const fake = createServer((q, r) => { void (async () => {
+    const path = new URL(q.url!, 'http://x').pathname; hits.push(`${q.method} ${path}`); for await (const _ of q) { /* 読み捨て */ }
+    const json = (v: unknown): void => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(v)); };
+    if (path === '/api/health') return json({ ok: true, name: 'assetmaker-ai' });
+    if (q.method === 'POST') { const id = `j${jobs.size + 1}`; jobs.set(id, path === '/api/matte' ? mask : twice); return json({ job_id: id }); }
+    const id = path.split('/')[3]; if (path.endsWith('/result')) { r.setHeader('content-type', 'image/png'); r.end(jobs.get(id)); return; }
+    json({ id, state: 'done', progress: 1 });
+  })(); });
+  await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r)); const c3 = start(['--folder', root, '--ai', `http://127.0.0.1:${(fake.address() as AddressInfo).port}`]); await c3.ask('initialize', { protocolVersion: '2025-11-25' });
+  const a1 = await c3.tool('cut_out', { input: ['絵/a_001.png'], out: 'AI切り抜き' }); const am = a1.bad ? null : await read(join(root, 'AI切り抜き', 'a_001.png'));
+  ok('AI の切り抜き: 返ってきたマスクで抜く', !!am && am.data[(60 * 120 + 40) * 4 + 3] === 255 && am.data[(60 * 120 + 80) * 4 + 3] === 0, a1.text);
+  const a2 = await c3.tool('restore', { input: ['絵/a_001.png'], out: 'AI復元' }); ok('AI の復元: 返ってきた絵を保存する', !a2.bad && (await read(join(root, 'AI復元', 'a_001.png'))).width === 240, a2.text);
+  ok('AI へ送るのは、切り抜きと復元の口だけ', hits.filter((x) => x.startsWith('POST')).join() === 'POST /api/matte,POST /api/restore', hits);
+  c3.child.stdin!.end(); await c3.closed; fake.closeAllConnections(); fake.close();
 
   ok('標準エラーに失敗の跡が無い', !/Error:|at .*\.ts:/.test(c.err()), c.err().slice(0, 600));
 } catch (e) { ok('最後まで進む', false, e instanceof Error ? e.stack ?? e.message : String(e)); }
