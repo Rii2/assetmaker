@@ -29,7 +29,7 @@ export interface RigDocImage {
   hull?: number[];
 }
 export interface RigDocBone { id: string; name: string; parent: string | null; x: number; y: number; /** 動いている間いつも足す角度。 */ rot?: number; sway?: { k: number; c: number; inertia: number; max: number } }
-export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null }
+export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null; /** use が、入れていない色違いスキンの写しの時の、同じ色の写しの id（形や名前で絵を指す動きのあるスロットにだけ付く）。 */ alts?: string[] }
 export interface RigDocSkin { id: string; name: string; pick: Record<string, string | null>; alts?: Record<string, string[]> }
 export interface RigDocMotion {
   id: string;
