@@ -42,7 +42,7 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     // 床は「直近 2 秒でいちばん静かな所」へ上がる。長く伸ばした声を雑音と間違えないように、声帯がはっきり震えている間は上げない
     else if (!(on && ring.tone[(k + KEEP - 1) % KEEP] > 0.6)) floor = Math.max(floor, floor + (ring.rms.reduce((a, b) => Math.min(a, b)) - floor) * 0.02);
     peak = Math.max(LOUD, size, peak * 0.9993);
-    const bar = Math.max(SILENT, 3 * Math.max(floor, noiseOf(profiles)), 0.08 * peak);
+    const bar = Math.max(SILENT, 3 * floor, Math.min(3 * noiseOf(profiles), 0.25 * peak), 0.08 * peak); // 見本の静けさは下限にだけ使う（analyze.ts の gateOf と同じ）
     on = count >= 3 && size > (on ? bar * 0.7 : bar);
     if (!on) { recent.fill(-1); now = { shape: 'n', level: 0 }; return; }
     const top = Math.log10(peak) - 0.1; const low = Math.min(Math.log10(bar * 0.8), top - 0.5);

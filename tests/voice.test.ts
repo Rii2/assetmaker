@@ -2,7 +2,7 @@
 // 声の分析（docs/assetmaker/pro-contract.md §2.1）の試験: 標準の見本の正解率・声の有無・開き具合・台本の無い声の口・しゃべっている所・速さ・音の下ごしらえ。
 // 声は tests/voice-synth.ts が計算で作る（男・女・高い声）。本物の声での数字は、ここでは見ない（録音は repo に入れない）。
 import { BUILTIN_PROFILES, mouthFromVoice, profileFromUnknown, speechSpans, toMono } from '../src/voice/index.ts';
-import { RATE, createResampler, resample, rmsOf } from '../src/voice/dsp.ts';
+import { RATE, createResampler, decibel, loudness, resample, rmsOf } from '../src/voice/dsp.ts';
 import type { MouthKey, MouthOptions } from '../src/voice/types.ts';
 import { SPEAKERS, V5, rng, say } from './voice-synth.ts';
 
@@ -76,8 +76,12 @@ const hum = (parts: readonly number[], size: number): Float32Array => { const y 
   const soft = say(list, SPEAKERS[1], { gain: 0.02, noise: 0.0002 }); const loud = say(list, SPEAKERS[1], { gain: 0.95, noise: 0.0002 });
   const strip = (k: readonly MouthKey[]): string => shapes(k).replace(/[^a-z]/g, '');
   check('小さい声（最大 0.02）でも、大きい声と同じ口になる', strip(mouthFromVoice(soft.pcm, soft.rate)) === strip(mouthFromVoice(loud.pcm, loud.rate)) && shapes(mouthFromVoice(soft.pcm, soft.rate)).length > 4, shapes(mouthFromVoice(soft.pcm, soft.rate)));
-  const mixed = say([['a', 0.3], ['pau', 0.5], ['i', 0.3], ['pau', 0.5], ['o', 0.3]], SPEAKERS[0], { rate: HZ, gain: 0.3, noise: 0.02 }); const k = mouthFromVoice(mixed.pcm, HZ);
+  const words = [['a', 0.3], ['pau', 0.5], ['i', 0.3], ['pau', 0.5], ['o', 0.3]] as const; const k = mouthFromVoice(say(words, SPEAKERS[0], { rate: HZ, noise: 0.02 }).pcm, HZ);
   check('雑音の中の声: 間では閉じて、声の所だけ開く', shapes(k) === 'naninon', shapes(k));
+  // 間の雑音が声の 1/6〜1/3 もある録音（差 16〜11 dB）。床の 3 倍では声まで消え、最大の 1/4 まで下げただけでは、間でも口が動き続ける
+  const wrong: string[] = [];
+  for (const who of SPEAKERS) for (const size of [0.2, 0.3]) { const y = say(words, who, { rate: HZ, noise: size }); const q = mouthFromVoice(y.pcm, HZ); if (q.length !== 7 || y.phones.some((p) => (at(q, p.t + p.d / 2).tag === 'closed') !== (p.p === 'pau')) || speechSpans(y.pcm, HZ, { pad: 0 }).length !== 3) wrong.push(`${who.name} ${size}: ${shapes(q)}`); }
+  check('雑音の大きい録音（声との差 16〜11 dB）でも、間では閉じて、言葉ごとに開く（3 人 × 2 段）', !wrong.length, wrong.join(' ／ '));
 }
 {
   // 同じ「あ」を、大きい・小さい・大きい の順に言う
@@ -113,6 +117,9 @@ const hum = (parts: readonly number[], size: number): Float32Array => { const y 
   check('数の上限 1 なら、全部で 1 つ', near(speechSpans(y.pcm, HZ, { most: 1, pad: 0 }), [[a.t, till(o)]]));
   const tick = new Float32Array(3 * HZ); for (let k = 0; k < 200; k++) tick[HZ + k] = 0.5 * Math.sin(k / 3); const v = say([['a', 0.4]], SPEAKERS[1], { rate: HZ, lead: 0 }).pcm; tick.set(v, 2 * HZ);
   const only = speechSpans(tick, HZ, { pad: 0 }); check('カチッという短い雑音は、しゃべっている所に数えない', only.length === 1 && Math.abs(only[0].from - 2) < 0.03, text(only));
+  // 「さ」の息は 8 kHz より上が強いので、そこまで入れて聞かないと、始まりが 0.13 秒遅れる
+  const hiss = SPEAKERS.map((who) => { const s = say([['s', 0.14], ['o', 0.3]], who, { rate: HZ, lead: 0.4 }); return speechSpans(s.pcm, HZ, { pad: 0 })[0].from - s.phones[0].t; });
+  check('さ行で始まる声の、頭の息を切り落とさない', hiss.every((d) => Math.abs(d) <= 0.04), hiss.map((d) => `${(d * 1000).toFixed(0)} ms`).join('・'));
   check('空・使えない速さ・おかしな設定でも落ちない', !speechSpans(new Float32Array(0), HZ).length && !speechSpans(v, 0).length && !speechSpans(v, NaN).length && speechSpans(y.pcm, HZ, { gap: NaN, pad: -1, most: NaN }).length === 4);
 }
 
@@ -145,6 +152,9 @@ const hum = (parts: readonly number[], size: number): Float32Array => { const y 
   const pass = [44100, 48000, 96000, 8000].flatMap((rate) => [200, 1000, 3000].map((hz) => gain(hz, rate))); const stop = [44100, 48000, 96000].flatMap((rate) => [9000, 12000, 15000, 20000].map((hz) => gain(hz, rate)));
   check('16 kHz への変換: 声の所（3 kHz まで）は変えない', pass.every((d) => Math.abs(d) < 0.1), `ずれ ${Math.max(...pass.map(Math.abs)).toFixed(3)} dB`);
   check('16 kHz への変換: 8 kHz より上は落とす（折り返して声に混ざらない）', stop.every((d) => d < -45), `いちばん残る所 ${Math.max(...stop).toFixed(1)} dB`);
+  // 録音の速さのまま測ると、雑音は 48 kHz で 5 dB・96 kHz で 8 dB 大きく出て、しゃべっている所や、見本の「静かな時の大きさ」がずれる
+  const gaps = [22050, 44100, 48000, 96000].map((rate) => { const r = rng(6); const y = Float32Array.from({ length: rate }, () => (r() * 2 - 1) * 0.1); const a = loudness(y, rate); const b = loudness(resample(y, rate)); let d = 0; for (let k = 5; k < 95; k++) d += (decibel(a[k]) - decibel(b[k])) / 90; return d; });
+  check('大きさは、どの速さの録音でも 8 kHz までの音で測る（16 kHz にした時との差 0.5 dB 以内）', gaps.every((d) => Math.abs(d) < 0.5), gaps.map((d) => d.toFixed(2)).join('・'));
   const x = noise(0.3, 0.2); const whole = resample(x, HZ); const r = createResampler(HZ); const parts: number[] = []; const cut = rng(8);
   for (let i = 0; i < x.length;) { const n = 1 + Math.floor(cut() * 700); parts.push(...r.push(x.subarray(i, i + n))); i += n; } parts.push(...r.end());
   check('16 kHz への変換: 少しずつ渡しても、まとめて渡した時と同じ', parts.length === whole.length && parts.every((v, i) => Math.abs(v - whole[i]) < 1e-6) && Math.abs(whole.length - (x.length * RATE) / HZ) <= 1, `${whole.length} サンプル`);

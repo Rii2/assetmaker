@@ -13,24 +13,30 @@ export interface Gate { readonly on: number; readonly off: number }
 export const isToned = (tone: number): boolean => tone > 0.45;
 
 /**
- * 雑音の床（下から 10% の大きさ・見本に静かな時の大きさがあればそれ）の 3 倍と、最大の 8% の、大きい方。
- * 間の無い録音では「下から 10%」も声なので、最大の 1/4 を上限にする（全部を無音にしない）。ただし、声帯の震えが聞こえる時だけ
- * （雑音やうなりだけの録音を、声とみなさない）。hums(k) = 枠 k で声帯が震えているか。0.5 秒より長いのに大きさがまったく揺れない音（笛・うなり）も、声ではない。
+ * 雑音の床（下から 10% の大きさ）の 3 倍と、最大の 8% の、大きい方。床が高くてそれでは声まで消える時は、最大の 1/4 まで下げる:
+ *   間の無い録音（いちばん静かな所も声）… そのまま 1/4。
+ *   雑音の多い録音 … 雑音より上に少し余裕を取り、そこより大きい所で声帯の震えが聞こえる時だけ（雑音だけの録音を、声とみなさない）。
+ * hums(k) = 枠 k で声帯が震えているか。0.5 秒より長いのに大きさがまったく揺れない音（笛・うなり）は、震えていても声ではない。
+ * noise = 見本に入っている、静かな時の大きさ。較正した時と録音の時で部屋や機械が違うことがあるので、床はいつも録音から決め、noise は 1/4 までの下限にだけ使う。
  */
 export function gateOf(rms: ArrayLike<number>, noise: number, hums: (k: number) => boolean): Gate {
   const peak = quantile(rms, 0.99); const low = quantile(rms, 0.1);
   if (!(peak >= SILENT) || (rms.length > 50 && low > peak * 0.97)) return { on: Infinity, off: Infinity };
-  const bar = Math.max((noise > 0 ? noise : low) * 3, peak * 0.08); const cap = peak * (noise > 0 ? 0.5 : 0.25);
-  const on = Math.max(Math.min(SILENT, peak * 0.1), bar > cap && isSpoken(rms, cap, hums) ? cap : bar); // 小さく録れた声の、弱い母音まで消さない
+  let on = Math.max(low * 3, peak * 0.08); const cap = peak * 0.25;
+  if (on > cap) {
+    const full = tonedShare(rms, (x) => x <= low * 1.2, hums) > 0.5; const line = full ? cap : Math.max(cap, low * 1.9);
+    if (full || tonedShare(rms, (x) => x > line, hums) > 0.3) on = line; // 声なら 6 割から上・雑音なら 2 割まで
+  }
+  on = Math.max(on, Math.min(noise * 3, cap), Math.min(SILENT, peak * 0.1)); // 小さく録れた声の、弱い母音まで消さない
   return { on, off: on * 0.7 };
 }
-/** 大きい所（cap より上）を 40 か所まで調べて、3 割で声帯の震えが聞こえるか。声は 6 割から上、雑音は 2 割まで。 */
-function isSpoken(rms: ArrayLike<number>, cap: number, hums: (k: number) => boolean): boolean {
-  const loud: number[] = [];
-  for (let k = 0; k < rms.length; k++) if (rms[k] > cap) loud.push(k);
-  const step = Math.max(1, loud.length / 40); let n = 0; let yes = 0;
-  for (let i = 0; i < loud.length; i += step) { n++; if (hums(loud[Math.floor(i)])) yes++; }
-  return yes > n * 0.3;
+/** keep に合う大きさの枠を 40 か所まで調べて、声帯の震えが聞こえる割合。 */
+function tonedShare(rms: ArrayLike<number>, keep: (x: number) => boolean, hums: (k: number) => boolean): number {
+  const list: number[] = [];
+  for (let k = 0; k < rms.length; k++) if (keep(rms[k])) list.push(k);
+  const step = Math.max(1, list.length / 40); let n = 0; let yes = 0;
+  for (let i = 0; i < list.length; i += step) { n++; if (hums(list[Math.floor(i)])) yes++; }
+  return n ? yes / n : 0;
 }
 /** 枠ごとの声の有無（1 = 声）。 */
 export function voicedAt(rms: ArrayLike<number>, gate: Gate): Uint8Array {

@@ -88,8 +88,10 @@ function takesOf(who: Speaker, o: { drift?: number; seed?: number; seconds?: num
 }
 const made = (v: VowelProfile | string): VowelProfile => { if (typeof v === 'string') throw new Error(v); return v; };
 {
+  // 静かな時の大きさは、声の側と同じ「8 kHz まで」で数える。48 kHz の白い雑音 0.001 のうち、入るのは 1/3（0.001 × √(8/24)）
+  const still = 0.001 * Math.sqrt(8000 / (HZ / 2));
   const takes = takesOf(SPEAKERS[1]); const before = takes.a.slice(); const p = makeProfile(takes, HZ, '  わたしの声\n '); const ok = typeof p !== 'string';
-  check('伸ばした声 5 つと静かな所 → 自分の声の見本', ok && p.version === 1 && !p.builtin && p.name === 'わたしの声' && p.mean.length === 5 && p.mean.every((m) => m.length === 12 && m.every(Number.isFinite)) && p.spread.length === 12 && p.spread.every((s) => s > 0) && Math.abs(p.noise - 0.001) < 0.0003, ok ? `静かな時の大きさ ${p.noise}` : String(p));
+  check('伸ばした声 5 つと静かな所 → 自分の声の見本', ok && p.version === 1 && !p.builtin && p.name === 'わたしの声' && p.mean.length === 5 && p.mean.every((m) => m.length === 12 && m.every(Number.isFinite)) && p.spread.length === 12 && p.spread.every((s) => s > 0) && Math.abs(p.noise - still) < still * 0.15, ok ? `静かな時の大きさ ${p.noise}` : String(p));
   check('渡した声を書き換えない', takes.a.every((v, i) => v === before[i]));
   check('作った見本は、保存した物を読む検査をそのまま通る', same(profileFromUnknown(JSON.parse(JSON.stringify(p))), p));
   const names = ['', '   ', 'あ'.repeat(60), 'a\u0000b'].map((n) => made(makeProfile(takes, HZ, n)).name); check('名前: 空なら「自分の声」・40 字まで・制御の字は落とす', same(names, ['自分の声', '自分の声', 'あ'.repeat(40), 'ab']), names.map((n) => n.length).join(' '));
@@ -113,6 +115,16 @@ const made = (v: VowelProfile | string): VowelProfile => { if (typeof v === 'str
   check('自分の見本を、マイクの聞き取りにも使える', score(y, s) >= 0.9); s.setProfiles(null); s.reset(); check('見本を外せば、標準に戻る', score(y, s) >= 0.9); s.setProfiles([own]); s.reset(); check('後から見本を渡せる・空の並びは標準とみなす', score(y, s) >= 0.9 && (s.setProfiles([]), s.reset(), score(y, s) >= 0.9));
   const list = [['k', 0.06], ['a', 0.15], ['m', 0.07], ['i', 0.15], ['o', 0.15]] as const; const t = say(list, who, { rate: HZ, seed: 4, drift: 0.05 }); const got = alignReading(list.map((x) => x[0]), t.pcm, HZ, [own, ...BUILTIN_PROFILES]);
   check('自分の見本を、読みの割り当てにも使える', got.every((p, i) => Math.abs(p.t - t.phones[i].t) < 0.04), got.map((p, i) => `${p.p}${((p.t - t.phones[i].t) * 1000).toFixed(0)}`).join(' '));
+}
+{
+  // 較正した時と話す時で、まわりの静けさが違う（うるさい所で較正した・後から換気扇をつけた）。床は今の音から決めるので、見本の静けさに引きずられない
+  const own = made(makeProfile(takesOf(SPEAKERS[1]), HZ, 'x')); const bad: string[] = [];
+  for (const still of [0, 0.0002, 0.005, 0.02]) for (const air of [0.0004, 0.06, 0.12]) {
+    const y = say([['a', 0.3], ['pau', 0.5], ['i', 0.3], ['pau', 0.5], ['o', 0.3]], SPEAKERS[1], { rate: HZ, seed: 4, noise: air, lead: 0.4 }); const profiles = [{ ...own, noise: still }, ...BUILTIN_PROFILES];
+    const keys = mouthFromVoice(y.pcm, HZ, { fps: 60, hold: 1, lead: 0 }, profiles); const h = listen(y.pcm, HZ, 128, createVowelStream({ profiles }));
+    for (const p of y.phones) { const t = p.t + p.d / 2; const want = p.p === 'pau' ? 'n' : p.p; const got = [[...keys].reverse().find((k) => k.t <= t)?.shape, at(h, t + LAG).shape]; if (got.some((x) => x !== want)) bad.push(`見本 ${still}・まわり ${air}・${want}: ${got.join('/')}`); }
+  }
+  check('見本を録った時と、まわりの静けさが違っても、間で閉じて母音で開く（録音とマイク・12 通り）', !bad.length, bad.join(' ／ '));
 }
 {
   const takes = takesOf(SPEAKERS[1]); const why = (o: Partial<Record<keyof ProfileTakes, unknown>>, rate = HZ): string => { const p = makeProfile({ ...takes, ...o } as ProfileTakes, rate, 'x'); return typeof p === 'string' ? p : '（作れてしまった）'; };
