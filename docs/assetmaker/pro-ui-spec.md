@@ -26,7 +26,7 @@
 | 3 | LIVE-UI | §5 | `src/rig/ui-live.ts`・新 `ui-live-*.ts`・`rig-live.css` |
 | 3 | MOTION | §6・§7・§8 | `src/rig/ui-motion.ts`・`ui-motion-model.ts`・`ui-voice.ts`・`ui-compose.ts`・`ui-export.ts`・`ui-export-model.ts`・`rig-motion.css`・新 `ui-own-list.ts` ほか |
 | 3 | INTAKE | §9 | `src/rig/ui-setup.ts`・`ui-setup-model.ts`・`ui-bones.ts`・`ui-bones-model.ts`・`panel-model.ts`・`panel.ts`・`rig-setup.css` |
-| 3 | SCENE-TL | §10 | `src/scene/ui-timeline.ts`・`timeline-model.ts`・`ui-stage.ts`・`player.ts`・`panel.ts`・`scene.css`・新 `ui-tl-*.ts` |
+| 3 | SCENE-TL | §10 | `src/scene/ui-timeline.ts`・`timeline-model.ts`・`ui-stage.ts`・`player.ts`・`panel.ts`・`scene.css`・`ui-form.ts`（`pickedItem` だけ）・新 `ui-tl-*.ts` |
 | 3 | SCENE-ED | §11 | `src/scene/ui-audio.ts`・`ui-item.ts`・`ui-assets.ts`・`lips.ts`・`text.ts`・新 `ui-voices.ts`・`ui-faces.ts`・`scene-voices.css` |
 
 型のファイル（`types.ts`・`ui-types.ts`・`pose-types.ts`・`live/types.ts`・`voice/types.ts`・`scene/types.ts`）は、誰も触らない。足りなければ報告。
