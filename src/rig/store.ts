@@ -365,6 +365,25 @@ export function createRigStore(opt: {
       pushEntry(stack[at].c, base.map((x, k) => (k === i ? next : x)), label);
       emitMotions();
     },
+    commitMotions(next, label) {
+      const base = stack[at].motions;
+      const byId = new Map(next.map((m) => [m.id, m]));
+      let n = 0;
+      const list = base.map((x) => {
+        const m = byId.get(x.id);
+        if (!m || sameJson(m, x)) return x;
+        n++;
+        return m;
+      });
+      if (n === 0) {
+        // 何も変わらない時は積まず、preview を解くだけ（commitMotion と同じ）
+        if (motions !== base) { motions = base; emit('motions'); }
+        return 0;
+      }
+      pushEntry(stack[at].c, list, label);
+      emitMotions();
+      return n;
+    },
     previewMotion(next) {
       if (!motions.some((x) => x.id === next.id)) return;
       motions = motions.map((x) => (x.id === next.id ? next : x));
