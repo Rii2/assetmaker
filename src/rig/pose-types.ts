@@ -6,7 +6,7 @@
  * どれも DOM を触らない・引数を書き換えない（新しい物を返す）・Node で試験できる。
  * 座標と角度は types.ts と同じ（画素・y は下向き・正の回転は画面で時計回り）。
  */
-import type { BoneProp, Ease, FramePose, Key, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, SwapKey, Vec2 } from './types.ts';
+import type { BoneProp, Ease, EaseCurve, FramePose, Key, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, SwapKey, Vec2 } from './types.ts';
 
 // ---- 可動域（limits.ts）-------------------------------------------------------------------
 
@@ -111,8 +111,8 @@ export type CloseLoopFn = (anim: RigAnimation) => RigAnimation;
 export type DeleteKeysFn = (anim: RigAnimation, keys: readonly KeyRef[]) => RigAnimation;
 /** キーを dt 秒ずらす（吸着・0〜長さに収める・行き先の同じ時刻のキーは動かした方が勝つ）。loop の 0 と長さのキーは動かさない。 */
 export type MoveKeysFn = (anim: RigAnimation, keys: readonly KeyRef[], dt: number) => RigAnimation;
-/** キーの ease を変える。 */
-export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease) => RigAnimation;
+/** キーの ease を変える。curve = 曲線（付ける時は ease に nearEase(curve) を渡す）。渡さなければ、付いていた曲線を消す。 */
+export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease, curve?: EaseCurve | null) => RigAnimation;
 /** キーのある時刻（昇順・同じ時刻は 1 つ）。bones を渡せばその骨だけ。 */
 export type KeyTimesFn = (anim: RigAnimation, bones?: readonly string[]) => number[];
 /** 空の自分の動き（id = 'user-' + 乱数 8 桁の 16 進・views = [view]・family は o.family（省略 = humanoid）・tracks 空・builtin false）。duration は範囲に収める。 */
