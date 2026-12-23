@@ -254,6 +254,14 @@ def test_stop_takes_the_whole_tree(tmp_path, monkeypatch, how, boxed):
     assert res.returncode == 1 and res.tail == ""
 
 
+@windows
+def test_grandchild_of_an_ended_engine(tmp_path, monkeypatch):
+    cmd, files = tree_command(tmp_path, stay=0)
+    with stopping(monkeypatch, split_mod, files, "end", True) as cancel:
+        res = split_mod.run_split(cmd, str(tmp_path), dict(os.environ), 8, 600, lambda _v, _t: None, cancel)
+    assert (res.returncode, res.canceled, res.timed_out) == (0, False, False)
+
+
 def test_timeout_is_only_for_this_job(make, monkeypatch):
     a = busy_apps()
     r = make(a, autosplit_timeout=1.5, job_timeout=0.01)

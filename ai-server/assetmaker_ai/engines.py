@@ -18,7 +18,7 @@ from typing import Callable
 
 from .config import Config
 from .errors import bad_params, engine_missing
-from .winjob import KillJob
+from .winjob import CREATE_SUSPENDED, KillJob, resume
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -230,13 +230,14 @@ class RunResult:
 
 def run_process(cmd: list[str], cwd: str | None, timeout: float, on_progress: Callable[[float], None],
                 cancel: threading.Event) -> RunResult:
-    job = KillJob()                      # 先に作っておく（起こしてから入れるまでを短くする）
+    job = KillJob()                      # 先に作っておく（止めたまま起こし、箱に入れてから動かす）
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+                                stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED)
     except OSError as e:
         raise engine_missing(f"エンジンを起動できません: {e.strerror or e}") from e
     box = job if job.add(proc) else None
+    resume(proc)
     tail = bytearray()
 
     def pump() -> None:
@@ -271,8 +272,7 @@ def run_process(cmd: list[str], cwd: str | None, timeout: float, on_progress: Ca
                 proc.wait(timeout=10)
                 break
     finally:
-        if proc.poll() is None:
-            kill_tree(proc, box)
+        kill_tree(proc, box)             # 子が先に終わっていても、残った孫を止める（孫がパイプを握っていると、下の close が返らない）
         t.join(timeout=2)
         if proc.stderr:
             proc.stderr.close()

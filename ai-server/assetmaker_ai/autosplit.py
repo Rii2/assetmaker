@@ -22,7 +22,7 @@ from typing import Callable
 from .config import Config
 from .engines import CREATE_NO_WINDOW, kill_tree
 from .errors import ApiError, bad_params, engine_missing
-from .winjob import KillJob
+from .winjob import CREATE_SUSPENDED, KillJob, resume
 
 ENGINE = "see-through"
 RESOLUTIONS = (768, 1024, 1280)
@@ -173,13 +173,14 @@ def run_split(cmd: list[str], cwd: str, env: dict, steps: int, timeout: float, o
 
     子は箱（winjob.py）にも入れる。サーバが急に落ちると、合図を待たずに OS が止める。
     """
-    job = KillJob()                      # 先に作っておく（起こしてから入れるまでを短くする）
+    job = KillJob()                      # 先に作っておく（止めたまま起こし、箱に入れてから動かす）
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                creationflags=CREATE_NO_WINDOW)
+                                creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED)
     except OSError as e:
         raise engine_missing(f"See-through を起動できません: {e.strerror or e}") from e
     box = job if job.add(proc) else None
+    resume(proc)
     tail: deque[str] = deque(maxlen=40)
     prog = Progress(steps)
 
@@ -215,8 +216,7 @@ def run_split(cmd: list[str], cwd: str, env: dict, steps: int, timeout: float, o
                 kill_tree(proc, box)
                 proc.wait(timeout=15)
     finally:
-        if proc.poll() is None:
-            kill_tree(proc, box)
+        kill_tree(proc, box)             # 子が先に終わっていても、残った孫を止める（孫がパイプを握っていると、下の close が返らない）
         if t.ident is not None:
             t.join(timeout=3)
         for f in (proc.stdin, proc.stdout):
