@@ -1,4 +1,5 @@
 import { initializeCanvas, readPsd, writePsdUint8Array, type Layer, type Psd } from 'ag-psd';
+import { view8 } from '../delivery/doc-color.ts';
 import { rgbToOklab } from '../core/color.ts';
 import { resize } from '../core/resample.ts';
 import { DEFAULT_OPTIONS, type RGBAImage, type VectorImage, type VectorizeOptions, type VectorShape } from '../core/types.ts';
@@ -217,7 +218,7 @@ const asRGBA = (p: { data: ArrayLike<number>; width: number; height: number }): 
 export function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdAiOptions): Promise<UpscalePsdAiResult>;
 export function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdOptions): Promise<UpscalePsdResult>;
 export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdOptions & { ai?: UpscaleAi }): Promise<UpscalePsdAiResult> {
-  const src = readPsd(bytes, { useImageData: true, skipThumbnail: true });
+  const src = view8(readPsd(bytes, { useImageData: true, skipThumbnail: true }));
   const s = rasterSize({ width: src.width, height: src.height } as VectorImage, o.scale).scale;
   const W = Math.max(1, Math.round(src.width * s));
   const H = Math.max(1, Math.round(src.height * s));
@@ -333,6 +334,9 @@ export async function upscalePsd(bytes: Uint8Array | ArrayBuffer, o: UpscalePsdO
     composite = { data: new Uint8ClampedArray(W * H * 4), width: W, height: H };
     warnings.push('合成画像が無かったため空の合成画像を書きました');
   }
-  const psd: Psd = { width: W, height: H, imageData: composite, children };
+  // 色の設定と解像度は元の PSD のまま（画素の数もその設定のまま拡大している）
+  const { iccProfile, iccUntaggedProfile, resolutionInfo } = src.imageResources ?? {};
+  const keep = { ...(iccProfile ? { iccProfile } : {}), ...(iccUntaggedProfile !== undefined ? { iccUntaggedProfile } : {}), ...(resolutionInfo ? { resolutionInfo } : {}) };
+  const psd: Psd = { width: W, height: H, imageData: composite, children, ...(Object.keys(keep).length ? { imageResources: keep } : {}) };
   return { bytes: writePsdUint8Array(psd, { noBackground: true }), report, warnings, scale: s };
 }

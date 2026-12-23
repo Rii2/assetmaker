@@ -24,6 +24,8 @@ export interface WorkSource {
   /** 形式の札（'PNG'・'PSD' など）。 */
   via: string;
   originalSize?: { width: number; height: number };
+  /** 開いたファイルに書いてあった解像度。 */
+  dpi?: number | null;
   /** どちらか 1 つ。 */
   image?: RGBAImage;
   psd?: Uint8Array;
@@ -88,7 +90,7 @@ export async function packWork(w: Work, png: PngCodec, zlib: Zlib, onProgress?: 
   if (w.scene) files.push({ name: 'scene/scene.amscene', data: w.scene });
   const doc = {
     format: 'amproj', version: 1, name: w.name, screen: w.screen,
-    ...(s ? { source: { name: s.name, via: s.via, kind: s.psd ? 'psd' : 'image', ...(s.originalSize ? { originalSize: s.originalSize } : {}) } } : {}),
+    ...(s ? { source: { name: s.name, via: s.via, kind: s.psd ? 'psd' : 'image', ...(s.originalSize ? { originalSize: s.originalSize } : {}), ...(s.dpi ? { dpi: s.dpi } : {}) } } : {}),
     ...(w.restore ? { restore: { params: w.restore.params, finish: w.restore.finish, report: w.restore.report, info: w.restore.info } } : {}),
     ...(w.cutout ? { cutout: { label: w.cutout.label, ...(w.cutout.detail ? { detail: w.cutout.detail } : {}) } } : {}),
     ...(w.parts ? { parts: { width: w.parts.width, height: w.parts.height, nextId: w.parts.nextId, active: w.activePart, list: w.parts.parts.map(({ mask: m, layer: l, ...p }) => ({ ...p, box: [m.x, m.y, m.width, m.height], ...(l ? { layer: [l.x, l.y] } : {}) })) } } : {}),
@@ -165,7 +167,8 @@ export async function unpackWork(bytes: Uint8Array, png: PngCodec, zlib: Zlib, o
   if (isObj(raw.source)) {
     const s = raw.source; const name = str(s.name, 200) || '画像';
     const size = isObj(s.originalSize) ? { width: num(s.originalSize.width, 1, 1e6, 1), height: num(s.originalSize.height, 1, 1e6, 1) } : undefined;
-    const base = { name, via: str(s.via, 12) || 'PNG', ...(size ? { originalSize: size } : {}) };
+    const dpi = num(s.dpi, 1, 30000, 0);
+    const base = { name, via: str(s.via, 12) || 'PNG', ...(size ? { originalSize: size } : {}), ...(dpi ? { dpi } : {}) };
     if (s.kind === 'psd') { const psd = files.get('source/image.psd'); if (psd) source = { ...base, psd }; }
     else { const image = await picture('source/image.png'); if (image) source = { ...base, image }; }
     if (!source) notes.push('元の絵を読めませんでした');

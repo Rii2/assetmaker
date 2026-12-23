@@ -12,6 +12,7 @@ import { renderCanvas, type Renderer } from './export/render.ts';
 import { baseState, compositePsd, isGroup, layerKey, listLayers, withFlatLayer, type CompositeImage, type LayerEntry, type LayerState, type PixelOverride } from './export/psd-composite.ts';
 import { createMatteFn } from './cutout/client.ts';
 import type { MatteFn } from './cutout/types.ts';
+import { colorViewOf, view8 } from './delivery/doc-color.ts';
 import { canvasCodec, createAiFn, enlargeWithAi } from './layers/ai.ts';
 import { runOp as defaultRunOp } from './layers/ops.ts';
 import { buildLayersSvg, type SvgNode } from './layers/svg.ts';
@@ -202,7 +203,12 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const encodePng = deps.encodePng ?? defaultEncodePng;
   const maxStaged = deps.maxStagedBytes ?? MAX_STAGED_BYTES;
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const psd = withFlatLayer(readPsd(u8, { useImageData: true, skipThumbnail: true }));
+  // source = ファイルのまま（保存に使う）。psd = 合成と加工に使う 8bit の同じ並び。色の数はどちらも PSD の設定のまま（delivery-contract.md §1）
+  const source = withFlatLayer(readPsd(u8, { useImageData: true, skipThumbnail: true }));
+  const psd = view8(source);
+  const color = colorViewOf(source);
+  /** 画面に出す物は、必ずここを通して sRGB に直す。 */
+  const shown = <T extends { data: ArrayLike<number>; width: number; height: number } | null>(p: T): T => (p ? color.show(p) : p);
   const entries = listLayers(psd);
   const byKey = new Map<LayerKey, LayerEntry>(entries.map((e) => [e.key, e]));
   const kinds = new Map<LayerKey, LayerKind>(entries.map((e) => [e.key, kindOf(e.layer)]));
@@ -231,7 +237,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
     const rev = ++revSeq;
     let m = revs.get(key);
     if (!m) revs.set(key, (m = new Map()));
-    m.set(rev, { px, chain, thumb: makeThumb(px), bytes: px.data.length });
+    m.set(rev, { px, chain, thumb: shown(makeThumb(px)), bytes: px.data.length });
     return rev;
   };
 
@@ -263,13 +269,16 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
     if (replace) m.set(replace.key, replace.px);
     return m;
   };
-  const composite = (replace?: { key: LayerKey; px: LayerPixels }) => compositePsd(psd, new Map<LayerKey, Partial<LayerState>>(cur), pixelOverrides(replace));
+  const composite = (replace?: { key: LayerKey; px: LayerPixels }) => {
+    const c = compositePsd(psd, new Map<LayerKey, Partial<LayerState>>(cur), pixelOverrides(replace));
+    return { ...c, image: shown(c.image) };
+  };
 
   /** そのレイヤーだけを（非表示・不透明度・描画モード・クリッピングを外して）キャンバスに置いた画像。 */
   const soloImage = (key: LayerKey, px: LayerPixels): RGBAImage => {
     const l = byKey.get(key)!.layer;
     const one: Layer = { name: cur.get(key)!.name, imageData: { data: px.data as Uint8ClampedArray, width: px.width, height: px.height }, left: px.left, top: px.top, mask: l.mask };
-    return compositePsd({ width: psd.width, height: psd.height, children: [one] }).image;
+    return shown(compositePsd({ width: psd.width, height: psd.height, children: [one] }).image);
   };
 
   const statesList = (): StateEntry[] => entries.map((e) => ({ key: e.key, ...cur.get(e.key)! }));
@@ -278,7 +287,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const updateOf = (key: LayerKey): LayerUpdate => {
     const rev = cur.get(key)!.rev;
     const px = pixelsOf(key, rev);
-    const thumb = rev === 0 ? makeThumb(px) : revOf(key, rev)?.thumb ?? null;
+    const thumb = rev === 0 ? shown(makeThumb(px)) : revOf(key, rev)?.thumb ?? null;
     return {
       key,
       rev,
@@ -305,8 +314,9 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
 
   /** 保存用の木（今の状態を書き込んだ新しい PSD）。 */
   const buildOut = (): Psd => {
-    const out = applyStates(psd, cur, pixelsOf);
-    out.imageData = compositePsd(out).image;
+    const out = applyStates(source, cur, pixelsOf);
+    // 見本の絵（統合した画素）も、PSD の設定のままの数で書く
+    out.imageData = compositePsd(source === psd ? out : view8(out)).image;
     return out;
   };
 
@@ -327,8 +337,12 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
   const runOne = async (key: LayerKey, srcRev: number, op: LayerOp, ctx: ReturnType<typeof opContext>): Promise<OpOutput> => {
     const opJson = JSON.stringify(op);
     if (lastPreview && lastPreview.key === key && lastPreview.srcRev === srcRev && lastPreview.opJson === opJson) return lastPreview.out;
+    // 加工は sRGB で掛け、結果は PSD の設定の数に戻して持つ
     const src = pixelsOf(key, srcRev)!;
-    return runOp(op, src, ctx);
+    const srgb = shown(src);
+    const out = await runOp(op, srgb, ctx);
+    const px = color.keep({ data: out.image.data, width: out.image.width, height: out.image.height, left: out.left, top: out.top }, srgb, src);
+    return { ...out, image: { data: px.data, width: px.width, height: px.height } };
   };
 
   return {
@@ -350,7 +364,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
           hidden: s.hidden,
           opacity: s.opacity,
           blendMode: l.blendMode ?? null,
-          thumb: group ? null : makeThumb(id ?? null),
+          thumb: group ? null : shown(makeThumb(id ?? null)),
           kind,
           hasPixels: hasPx,
           width: sized ? id!.width : 0,
@@ -362,7 +376,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
           flat: hasPx ? flatOf(id!) : false,
         };
       });
-      return { width: psd.width, height: psd.height, layers, states: statesList(), composite: c.image, warnings: c.warnings };
+      return { width: psd.width, height: psd.height, layers, states: statesList(), composite: c.image, warnings: c.warnings, color: color.info };
     },
 
     set(changes) {
@@ -567,7 +581,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
           });
         };
         const img = compositePsd({ ...psd, children: declip(psd.children, []) }, ov, pixelOverrides()).image;
-        return { bytes: await encodePng(img), mime: 'image/png', ext: 'png' };
+        return { bytes: await encodePng(shown(img)), mime: 'image/png', ext: 'png' };
       }
 
       const build = async (children: Layer[] | undefined, prefix: number[]): Promise<SvgNode[]> => {
@@ -591,7 +605,7 @@ export function createDocument(bytes: ArrayBuffer | Uint8Array, deps: DocumentDe
             if (!px) node.note = KIND_REASON[kinds.get(key)!];
             else {
               try {
-                node.shapes = vectorize(px, px.width, px.height, LAYER_VECTORIZE_OPTIONS).vector.shapes;
+                node.shapes = vectorize(shown(px), px.width, px.height, LAYER_VECTORIZE_OPTIONS).vector.shapes;
               } catch (err) {
                 node.note = `ベクター化に失敗しました: ${err instanceof Error ? err.message : err}`;
               }

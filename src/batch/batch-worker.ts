@@ -11,6 +11,7 @@ import { compositePsd, withFlatLayer } from '../export/psd-composite.ts';
 import { buildLayeredPsd, DEFAULT_LINE_ART, psdVectorizeOptions } from '../export/psd.ts';
 import { renderCanvas } from '../export/render.ts';
 import { decodeFile, encodePng } from '../decode.ts';
+import { tagPng } from '../delivery/file-info.ts';
 import { reduceImage } from '../color/reduce.ts';
 import { readImageSize } from '../color/ui-model.ts';
 import type { ReduceOptions } from '../color/types.ts';
@@ -223,7 +224,7 @@ async function handle(m: BatchWorkerRequest, reply: (r: BatchWorkerReply, transf
     }
     case 'encode-png': {
       const blob = await pngBlob(wrap(m.image));
-      const buf = await blob.arrayBuffer();
+      const buf = tagPng(new Uint8Array(await blob.arrayBuffer()), null).slice().buffer; // sRGB の印
       done(buf, [buf]);
       return;
     }

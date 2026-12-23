@@ -1,6 +1,7 @@
 // Phase 2（PSD のレイヤー別加工）の契約。docs/assetmaker/p2-contract.md と対。
 // このファイルは主（設計）の持ち物。担当は書き換えず、足りない物は報告する。
 // DOM なし・Node（--experimental-strip-types）でも読める形に保つ（enum・実行時 import を足さない）。
+import type { DocColor } from '../delivery/doc-color.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { Denoise, FidelityReport } from '../restore/types.ts';
 
@@ -213,6 +214,8 @@ export interface LayerUpdate {
 export interface OpenResult {
   width: number;
   height: number;
+  /** PSD の色の設定と細かさ（画面に 1 行で出す）。 */
+  color?: DocColor;
   layers: LayerInfo[];
   states: StateEntry[];
   composite: RGBAImage;
