@@ -1,6 +1,6 @@
 // 自動の動き: 呼吸・まばたき・揺れ。乱数は種から作る自前の物（Math.random は使わない）。
 import { applyMat, normDeg } from './math.ts';
-import { boneDef, boneOrder, variantTag } from './family.ts';
+import { boneDef, boneOrder, pickHolds, variantTag } from './family.ts';
 import { frameCount, frameTime, sampleAnimation } from './anim.ts';
 import { applyGround, solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
@@ -138,6 +138,8 @@ export function breathAndBlink(s: AutoState, c: RigCharacter, t: RigTemplate, ou
     const amt = blinkAmount(s);
     if (amt > 0) {
       for (const e of EYES) {
+        // 名前で絵を選んでいる目（「笑い目」など）は、絵もまぶたも自動では閉じない
+        if (pickHolds(c.slots[e.slot], out.slots[e.slot])) continue;
         const sp = out.slots[e.slot] ?? (out.slots[e.slot] = {});
         if (hasClosed(c, e.slot)) {
           if (amt >= 0.5 && (sp.tag === undefined || sp.tag === null)) sp.tag = 'closed';
