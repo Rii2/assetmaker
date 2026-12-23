@@ -17,7 +17,7 @@ import type { RigStop } from './rig-runner.ts';
 import { createUnitFolder, createUnitZip } from './rig-sink.ts';
 import type { UnitSink } from './rig-sink.ts';
 import {
-  addCharacters, addedText, kindName, MOTION_NAMES, parseRigSettings, planUnits, RIG_BATCH_KINDS, RIG_BATCH_MAX, RIG_BATCH_PREFS_KEY, RIG_UNIT_TITLE, rigDisabledReason, rigSummaryText, summarizeUnits, summaryCsv, unitSettings, waitingUnit,
+  addCharacters, addedText, batchBuild, kindName, MOTION_NAMES, parseRigSettings, planUnits, RIG_BATCH_KINDS, RIG_BATCH_MAX, RIG_BATCH_PREFS_KEY, RIG_UNIT_TITLE, rigDisabledReason, rigSummaryText, summarizeUnits, summaryCsv, unitSettings, waitingUnit,
 } from './rig-model.ts';
 import type { RigBatchSettings, RigUnit, RigUnitState } from './rig-model.ts';
 import type { BatchItem, LogLine } from './types.ts';
@@ -74,7 +74,7 @@ export function createRigBatchPanel(host: RigBatchHost): RigBatchPanel {
 
   const toast = (m: string, kind: 'info' | 'error' = 'info', ms?: number): void => host.toast(nb(m), kind, ms);
   /** PSD の取り込みの設定は 10 の ① と同じ物を使う。その時の値を設定に写す（途中で 10 を触っても混ざらない・済みの印にも入る）。 */
-  const withBuild = (): RigBatchSettings => ({ ...settings, build: psdOptions(readPrefs(localStorage)) });
+  const withBuild = (): RigBatchSettings => ({ ...settings, build: batchBuild(psdOptions(readPrefs(localStorage))) });
   const sent = new Map<string, string>(); // 一覧の id → 10 の印
   const sigOf = (s: RigBatchSettings = withBuild()): string => s.kinds.map((k) => unitSettings(s, k, true)).join('\n') + dest + (folder?.name ?? '');
 

@@ -2,11 +2,11 @@
 // 自動の動き（呼吸・まばたき・揺れ）と接地は相手の形式に無いので、30 コマ／秒で焼いてから、直線でつないで変わらないキーを間引く。
 import { applySkin } from '../character.ts';
 import { rigidFace } from '../face/warp.ts';
-import { activeAttachment, boneOrder, unitOf, wornAlts } from '../family.ts';
+import { boneOrder, slotPoseOf, unitOf } from '../family.ts';
 import { bakeFrames } from '../auto.ts';
 import { REST_BONE } from '../types.ts';
-import type { Attachment, BonePose, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Vec2 } from '../types.ts';
-import { EDGE, TAGS, uniqueName, wearLook } from './look.ts';
+import type { Attachment, BonePose, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotWant, Vec2 } from '../types.ts';
+import { EDGE, shownFor, TAGS, uniqueName, wearLook } from './look.ts';
 import type { Atlas, Look, LookSlot } from './look.ts';
 import { motionLabels, safeName } from './names.ts';
 import { motionEvents, reach, restRotation } from './web.ts';
@@ -54,7 +54,12 @@ function steps<T>(values: readonly T[], same: (a: T, b: T) => boolean): { at: nu
   return out;
 }
 
-export interface DragonBonesOut { ske: string; tex: string[] }
+/** extras = 口の形・名前で選ぶ絵の番号を足した（README に書く）。 */
+export interface DragonBonesOut { ske: string; tex: string[]; extras: boolean }
+
+/** コマの指し方を、番号を決める鍵にする（開き具合は「半開きを先にするか」だけが効く）。 */
+const wantKey = (w: SlotWant | undefined): string =>
+  JSON.stringify([w?.tag ?? null, w?.shape ?? null, w?.level !== undefined && w.level < 0.5 ? 1 : 0, w?.pick === undefined ? 0 : [w.pick]]);
 
 export function buildDragonBones(o: {
   job: RigExportJob; character: RigCharacter; template: RigTemplate; anims: readonly RigAnimation[]; look: Look; atlas: Atlas; pageNames: readonly string[]; name: string;
@@ -78,12 +83,40 @@ export function buildDragonBones(o: {
     const j = joint(x.def.bone), e = atlas.entries[atlas.of.get(v.id)!];
     return { type: 'image', name: texName.get(v.id), transform: { x: rnd(v.x - EDGE / s + e.w / s / 2 - j.x), y: rnd(v.y - EDGE / s + e.h / s / 2 - j.y) } };
   };
-  /** 番号の決まり: 0 = 今の絵・1 = 閉じ・2 = 開き・3〜 = 全部のバリエーション（順のまま）。どのスキンでも同じ番号が同じ意味になる。 */
+  // ---- コマの姿勢（絵の番号を決めるのにも使うので、先に焼く）----
+  const baked = anims.map((a) => {
+    const poses = bakeFrames(c, t, a, DB_FPS, job.auto).map((p) => rigidFace(c, t, p)); // 顔の動きは、骨のずれと伸び縮みに直して渡す
+    if (a.loop) poses.push(poses[0]);
+    return poses;
+  });
+
+  // ---- 絵の番号 ----
+  // 口の形・名前で指すコマは、今の絵・閉じ・開きのどれとも違う絵になる時だけ、3〜の後ろに番号を足す（どのスキンでも同じ番号が同じ指し方）
+  const wornLooks = [c, ...look.skins.map((k) => applySkin(c, k.id))];
+  const extraOf = new Map<string, SlotWant[]>();
+  const indexOf = new Map<string, Map<string, number>>();
+  for (const x of look.slots) {
+    const seen = new Map<string, SlotWant>();
+    for (const poses of baked) for (const p of poses) { const sp = slotPoseOf(p, x.def); seen.set(wantKey(sp), { tag: sp?.tag, shape: sp?.shape, level: sp?.level, pick: sp?.pick }); }
+    const fixed = 3 + (job.allVariants && x.images.length > 1 ? x.images.length : 0);
+    const extra: SlotWant[] = [];
+    const index = new Map<string, number>();
+    for (const [key, want] of seen) {
+      const base = want.tag ? TAGS.indexOf(want.tag) + 1 : 0;
+      const pairs = wornLooks.map((w) => [shownFor(w, x.def.id, want), shownFor(w, x.def.id, base ? { tag: want.tag } : null)] as const);
+      if (pairs.every(([a, b]) => a?.id === b?.id)) index.set(key, base);
+      else if (pairs.every(([a]) => !a)) index.set(key, -1);
+      else index.set(key, fixed + extra.push(want) - 1);
+    }
+    extraOf.set(x.def.id, extra);
+    indexOf.set(x.def.id, index);
+  }
+
+  /** 番号の決まり: 0 = 今の絵・1 = 閉じ・2 = 開き・3〜 = 全部のバリエーション（順のまま）・その後ろ = 口の形や名前で指す絵。 */
   const displays = (look1: RigCharacter, x: LookSlot): (Record<string, unknown> | null)[] => {
-    const content = look1.slots[x.def.id];
-    const alts = wornAlts(look1.skins, x.def.id, content);
-    const list = [display(x, activeAttachment(content)), ...TAGS.map((tag) => display(x, activeAttachment(content, tag, alts)))];
-    return job.allVariants && x.images.length > 1 ? [...list, ...x.images.map((v) => display(x, v))] : list;
+    const list = [display(x, shownFor(look1, x.def.id, null)), ...TAGS.map((tag) => display(x, shownFor(look1, x.def.id, { tag })))];
+    const all = job.allVariants && x.images.length > 1 ? x.images.map((v) => display(x, v)) : [];
+    return [...list, ...all, ...extraOf.get(x.def.id)!.map((want) => display(x, shownFor(look1, x.def.id, want)))];
   };
 
   const skins = [
@@ -99,9 +132,8 @@ export function buildDragonBones(o: {
   // ---- 動き ----
   const labels = motionLabels(anims);
   const bones = boneOrder();
-  const animation = anims.map((a) => {
-    const poses = bakeFrames(c, t, a, DB_FPS, job.auto).map((p) => rigidFace(c, t, p)); // 顔の動きは、骨のずれと伸び縮みに直して渡す
-    if (a.loop) poses.push(poses[0]);
+  const animation = anims.map((a, ai) => {
+    const poses = baked[ai];
     const last = poses.length - 1;
     const bone: Record<string, unknown>[] = [];
     for (const b of bones) {
@@ -113,14 +145,14 @@ export function buildDragonBones(o: {
     }
     const slot: Record<string, unknown>[] = [];
     for (const x of look.slots) {
-      const tag = steps(poses.map((p) => { const g = p.slots[x.def.id]?.tag; return g ? TAGS.indexOf(g) + 1 : 0; }), (p, q) => p === q);
-      const alpha = track(poses.map((p) => [(p.slots[x.def.id]?.alpha ?? 1) * 100]), [100], 0.5, Infinity, ([v]) => ({ value: { aM: Math.round(v) } }));
+      const tag = steps(poses.map((p) => indexOf.get(x.def.id)!.get(wantKey(slotPoseOf(p, x.def)))!), (p, q) => p === q);
+      const alpha = track(poses.map((p) => [(slotPoseOf(p, x.def)?.alpha ?? 1) * 100]), [100], 0.5, Infinity, ([v]) => ({ value: { aM: Math.round(v) } }));
       const swap = tag.length > 1 || tag[0].value !== 0;
       if (swap || alpha) slot.push({ name: x.def.id, ...(swap ? { displayFrame: tag.map((g) => ({ duration: g.duration, value: g.value })) } : {}), ...(alpha ? { colorFrame: alpha } : {}) });
     }
     // 重なり順: 並びが変わるコマだけ。値は [元の番号, ずれ, …]（番号の小さい順）
     const orders = steps(poses.map((p) => {
-      const idx = look.slots.map((x, i) => ({ i, z: x.z + (p.slots[x.def.id]?.z ?? 0) })).sort((q, w) => q.z - w.z || q.i - w.i);
+      const idx = look.slots.map((x, i) => ({ i, z: x.z + (slotPoseOf(p, x.def)?.z ?? 0) })).sort((q, w) => q.z - w.z || q.i - w.i);
       const pairs: number[] = [];
       const pos = new Map(idx.map((e, k) => [e.i, k]));
       for (let i = 0; i < look.slots.length; i++) if (pos.get(i) !== i) pairs.push(i, pos.get(i)! - i);
@@ -168,5 +200,5 @@ export function buildDragonBones(o: {
     }
     return JSON.stringify({ name: o.name, imagePath: o.pageNames[page], width: p.w, height: p.h, ...(s !== 1 ? { scale: s } : {}), SubTexture: sub });
   });
-  return { ske: JSON.stringify(ske), tex };
+  return { ske: JSON.stringify(ske), tex, extras: [...extraOf.values()].some((v) => v.length > 0) };
 }

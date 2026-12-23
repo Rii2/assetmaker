@@ -3,6 +3,7 @@
 // どのスロットも「同じ姿勢」から描く（体の動き・揺れ・接地は最初の見た目で 1 回だけ計算する）ので、重ねてもずれない。
 import type { RGBAImage } from '../../core/types.ts';
 import { setActive } from '../character.ts';
+import { slotPoseOf } from '../family.ts';
 import { bakeFrames } from '../auto.ts';
 import { itemsBounds, renderFrame } from '../raster.ts';
 import { solve } from '../skeleton.ts';
@@ -93,10 +94,10 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   if (slots.length === 0 || poses.length === 0) throw new RigError('empty', '描く物がありません');
 
   const at = new Map(slots.map((x, i) => [x.id, i]));
-  const zs = slots.map((x) => look.slots.find((q) => q.def.id === x.id)!.z);
+  const drawn = slots.map((x) => look.slots.find((q) => q.def.id === x.id)!);
   const order: PartsDoc['order'] = [];
   poses.forEach((p, f) => {
-    const idx = slots.map((x, i) => ({ i, z: zs[i] + (p.slots[x.id]?.z ?? 0) })).sort((a, b) => a.z - b.z || a.i - b.i).map((e) => e.i);
+    const idx = drawn.map((x, i) => ({ i, z: x.z + (slotPoseOf(p, x.def)?.z ?? 0) })).sort((a, b) => a.z - b.z || a.i - b.i).map((e) => e.i);
     if (idx.every((v, i) => v === i)) return;
     const last = order[order.length - 1];
     if (last && last.to === f - 1 && last.slots.every((v, i) => v === idx[i])) last.to = f;

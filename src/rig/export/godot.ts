@@ -55,10 +55,14 @@ export function godotTres(o: GodotTresOpt): string {
 }
 
 /** AnimatedSprite2D 1 つの場面。足もと（原点）がノードの原点に来るよう offset を決める（centered = true）。 */
-export function godotTscn(o: { name: string; tres: string; first: string; cellW: number; cellH: number; origin: { x: number; y: number } }): string {
+export function godotTscn(o: { name: string; tres: string; first: string; cellW: number; cellH: number; origin: { x: number; y: number };
+  /** 合図（動きの名前 → その動きの中のコマの番号と名前）。あるときだけ metadata/events に入れる。 */
+  events?: readonly { anim: string; events: readonly { frame: number; name: string }[] }[];
+}): string {
   const ox = o.cellW / 2 - o.origin.x;
   const oy = o.cellH / 2 - o.origin.y;
   const n = (v: number): string => String(Number(v.toFixed(4)));
+  const marks = (o.events ?? []).filter((a) => a.events.length).map((a) => `"${gdq(a.anim)}": [${a.events.map((e) => `{"frame": ${e.frame}, "name": "${gdq(e.name)}"}`).join(', ')}]`);
   return [
     '[gd_scene load_steps=2 format=3]', '',
     `[ext_resource type="SpriteFrames" path="${gdq(o.tres)}" id="1_frames"]`, '',
@@ -67,6 +71,7 @@ export function godotTscn(o: { name: string; tres: string; first: string; cellW:
     `animation = &"${gdq(o.first)}"`,
     `autoplay = "${gdq(o.first)}"`,
     'centered = true',
-    `offset = Vector2(${n(ox)}, ${n(oy)})`, '',
+    `offset = Vector2(${n(ox)}, ${n(oy)})`,
+    ...(marks.length ? [`metadata/events = {${marks.join(', ')}}`] : []), '',
   ].join('\n');
 }

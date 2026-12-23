@@ -1,14 +1,24 @@
 // amrig-player.js の型（形式の正本は docs/assetmaker/game-contract.md）。
 
-/** [時刻（秒）, 値, 次のキーまでの変わり方（省略 = inOut）]。 */
-export type RigKey = [number, number] | [number, number, 'linear' | 'in' | 'out' | 'inOut' | 'step'];
+/** [時刻（秒）, 値, 次のキーまでの変わり方（省略 = inOut）]。配列なら自由な曲線 [x1, y1, x2, y2]（CSS の cubic-bezier と同じ）。 */
+export type RigKey = [number, number] | [number, number, 'linear' | 'in' | 'out' | 'inOut' | 'step' | [number, number, number, number]];
 export type RigTag = 'closed' | 'open';
+export type RigShape = 'a' | 'i' | 'u' | 'e' | 'o' | 'n';
+/**
+ * 絵の差し替えのキー [時刻, 印, 口の形, 開き具合, 名前]（後ろの省略できる物は省く。形・開き具合の null = 決めない）。
+ * 名前: 文字列 = その名前の絵・false = 何も出さない・無し = 決めない。
+ */
+export type RigTagKey = [number, RigTag | null] | [number, RigTag | null, RigShape | null] | [number, RigTag | null, RigShape | null, number | null]
+  | [number, RigTag | null, RigShape | null, number | null, string | false];
 export type RigMat = [number, number, number, number, number, number];
 
 export interface RigDocImage {
   id: string;
   name: string;
   tag: RigTag | null;
+  /** 名前から読んだ口の形と、半分だけ開いた絵の印（要る書き出しにだけ付く）。 */
+  shape?: RigShape;
+  half?: boolean;
   /** pages の番号。 */
   page: number;
   /** ページの中の [x, y, w, h]（画素）。 */
@@ -28,7 +38,7 @@ export interface RigDocMotion {
   loop: boolean;
   ground?: boolean;
   bones: Record<string, Partial<Record<'rot' | 'tx' | 'ty' | 'sx' | 'sy', RigKey[]>>>;
-  slots?: Record<string, { alpha?: RigKey[]; tag?: [number, RigTag | null][]; z?: [number, number][] }>;
+  slots?: Record<string, { alpha?: RigKey[]; tag?: RigTagKey[]; z?: [number, number][] }>;
   events?: { t: number; name: string }[];
 }
 export interface RigDoc {
