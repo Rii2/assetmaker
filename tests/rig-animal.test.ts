@@ -43,7 +43,7 @@ const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.h
 
 // ---- 素体 ----
 {
-  check('素体は 10 種・id が重ならない', BUILTIN_TEMPLATES.length === 10 && new Set(BUILTIN_TEMPLATES.map((t) => t.id)).size === 10);
+  check('素体は 11 種・id が重ならない', BUILTIN_TEMPLATES.length === 11 && new Set(BUILTIN_TEMPLATES.map((t) => t.id)).size === 11);
   check('素体: 全部の骨の関節を持ち、キャンバスの中にある', BUILTIN_TEMPLATES.every((t) => HUMANOID_BONES.every((b) => { const j = t.joints[b.id]; return !!j && j.x >= 0 && j.x <= t.width && j.y >= 0 && j.y <= t.height; })));
   check('素体: 四足と獣人は isAnimal・人は違う', BUILTIN_TEMPLATES.every((t) => isAnimal(t) === /^(beast|quad-)/.test(t.id)));
   const bad: string[] = [];
