@@ -12,7 +12,7 @@ import { buildMannequin, guideImage } from '../src/rig/mannequin.ts';
 import { applyMat } from '../src/rig/math.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
-import { lowestPoint, solve } from '../src/rig/skeleton.ts';
+import { applyGround, lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { AUTO_DEFAULT, HUMANOID_BONES } from '../src/rig/types.ts';
@@ -150,18 +150,23 @@ const ANIMS = animationsFor(T.view, T.family);
   check('11 の見本の素体: 正面・斜め・横向きは前と同じ', pick('front') === 'front-standard' && pick('quarter') === 'quarter-standard' && pick('side') === 'side-standard');
 }
 
-// ---- 確認用の絵（代表の時刻）----
+// ---- 確認用の絵（代表の時刻。接地する動きは、画面・書き出しと同じく接地を通してから描く。通さないと「倒れる」の頭が地面の下に描かれる）----
 {
-  const cells: RGBAImage[] = [];
+  const BG = [236, 238, 242] as [number, number, number];
+  const cells: RGBAImage[] = []; const cut: string[] = [];
   for (const [id, k] of [['rest', 0], ['idle', 0.5], ['quarter-walk', 0.25], ['quarter-walk', 0.75], ['quarter-run', 0.1], ['quarter-run', 0.6], ['attack', 0.3], ['attack', 0.55], ['jump', 0.2], ['jump', 0.5], ['wave', 0.3], ['down', 0.95]] as const) {
     const a = ANIMS.find((x) => x.id === id);
-    const items = solve(M, T, a ? sampleAnimation(a, a.duration * k) : null).items;
-    cells.push(renderFrame(items, { x: -40, y: -60, w: T.width + 80, h: T.height + 80 }, { background: [236, 238, 242] }));
+    const p = a ? sampleAnimation(a, a.duration * k) : null;
+    const im = renderFrame(solve(M, T, p?.ground ? applyGround(M, T, p) : p).items, { x: -40, y: -60, w: T.width + 80, h: T.height + 80 }, { background: BG });
+    const { width: w, height: h, data: d } = im;
+    for (let i = 0; i < w * h; i++) if ((i < w || i >= w * (h - 1) || i % w === 0 || i % w === w - 1) && BG.some((v, j) => d[i * 4 + j] !== v)) { cut.push(`${id} ${k}`); break; }
+    cells.push(im);
   }
   const cw = cells[0].width; const ch = cells[0].height; const cols = 4; const rows = Math.ceil(cells.length / cols);
   const data = new Uint8ClampedArray(cw * cols * ch * rows * 4).fill(255);
   cells.forEach((im, i) => { for (let y = 0; y < ch; y++) data.set(im.data.subarray(y * cw * 4, (y + 1) * cw * 4), ((Math.floor(i / cols) * ch + y) * cw * cols + (i % cols) * cw) * 4); });
   await sharp(Buffer.from(data.buffer), { raw: { width: cw * cols, height: ch * rows, channels: 4 } }).png().toFile(`${OUT}/motions.png`);
+  check(`確認用の絵 ${cells.length} コマ: 体が絵の端で切れていない`, cut.length === 0, cut.join(', '));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
