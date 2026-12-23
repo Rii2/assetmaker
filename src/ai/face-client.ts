@@ -103,10 +103,10 @@ export function createFaceLink(o: FaceLinkOptions = {}): FaceLink {
       if (!face) throw new FaceError('failed', UNREADABLE);
       return face;
     },
-    /** AI サーバに届かない時は何もしない（係は AI サーバと一緒に終わっている）。 */
+    /** AI サーバに届かない時と、顔の口の無い古いサーバの時は、何もしない（止める係が居ない）。 */
     async stop(): Promise<void> {
       try { await call('/api/face/stop', { method: 'POST' }); } catch (e) {
-        if (!(e instanceof FaceError && e.code === 'ai_offline')) throw e;
+        if (!(e instanceof FaceError && (e.code === 'ai_offline' || e.code === 'unavailable'))) throw e;
       }
     },
   };

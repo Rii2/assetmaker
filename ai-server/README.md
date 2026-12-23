@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File ai-server\tools\setup-see-through.ps1
 
 カメラの 1 コマから、顔の向きと 52 の表情を返す（MediaPipe の FaceLandmarker・CPU）。契約は `docs/assetmaker/pro-contract.md` §2.2。
 
-**映像は PC の外へ出ない・保存しない。** 受け取った JPEG はメモリの中で子プロセスへ渡して読むだけで、ファイルにもログにも残さない。接続は 127.0.0.1 の中だけ（Host と Origin の検査の内側）。
+**映像は PC の外へ出ない・保存しない。** 受け取った JPEG はメモリの中で子プロセスへ渡して読むだけで、ファイルにもログにも残さない。係や AI サーバがネイティブで落ちた時も、Windows のエラー報告に記憶の写しを作らせない（顔を読み始めた時から）。接続は 127.0.0.1 の中だけ（Host と Origin の検査の内側）。
 
 MediaPipe はこのサーバの Python には入れず、入っている別の Python を子プロセスで使う。`config.local.toml`（または環境変数 `ASSETMAKER_AI_FACE_PYTHON`・`ASSETMAKER_AI_FACE_MODEL`）に書く。モデルもライブラリも取りに行かない。
 
@@ -106,7 +106,8 @@ face_python = 'D:\...\.venv\Scripts\python.exe'      # mediapipe と pillow の�
 face_model = 'D:\...\face_landmarker_v2_with_blendshapes.task'
 ```
 
-- 係は最初の 1 枚で起こす（20 秒まで待つ）。60 秒使わなければ自分で終わる。AI サーバが終わったら（急に落ちても）一緒に終わる。
+- 係は最初の 1 枚で起こす（20 秒まで待つ）。60 秒使わなければ自分で終わる。AI サーバが終わったら一緒に終わる（Windows のジョブに入れてあるので、サーバが急に落ちても、係が固まっていても残らない）。
+- 1 枚は 10 秒まで待つ。返事が無ければ、その場で係を止めて `face_failed` を返し、次の 1 枚で起こし直す。
 - 同時に読むのは 1 枚。落ちたら次の 1 枚で起こし直す（1 分に 3 回まで。超えたら理由を返し、1 分ほどで戻る）。
 - エラーの code: `bad_image`（400）・`too_large`（413）・`face_busy`（429）・`face_unavailable`（503・設定が無い）・`face_failed`（503・係が止まった）・`face_stopped`（409・読んでいる途中で止めた）。
 - 本物の係の確かめ: `uv run pytest -q -m real tests/test_face_real.py`。
