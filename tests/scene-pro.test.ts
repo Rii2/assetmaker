@@ -1,6 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-pro.test.ts
 // 11 動画の強化（docs/assetmaker/pro-contract.md §7）の試験 1: 新しい項目（表情の段・衣装の切り替え・口の形・目印・拍）の無い作品が、今までと同じ事。
 // 目印（sha256 の頭 12 字）は、変える前のコード（abe2f46）で取った値。素体の人形・組み込みの動き・サンプルの作品・描き方をわざと変えた時は、FAIL の行の後ろに出る新しい値へ書き換える。
+// 声の無いセリフの口は、形が付く前の作り方（scene-old-mouth.ts）で入れる: 今の guessMouth は形（新しい項目）を付けるため。目印の値は変えていない。
 // ほかの試験: scene-pro-fix（直した不具合・動きの受け取り）・scene-pro-face（表情の段・衣装・口の形）・scene-pro-file（保存と、項目の漏れ）・scene-pro-bulk（目印・拍・収録の声）。
 import { createHash } from 'node:crypto';
 import { buildMannequin } from '../src/rig/mannequin.ts';
@@ -16,6 +17,7 @@ import type { TrackInput } from '../src/scene/pose-track.ts';
 import { sampleProject } from '../src/scene/sample.ts';
 import { buildRows, snapTargets } from '../src/scene/timeline-model.ts';
 import type { ActorItem, MouthKey, SceneProject } from '../src/scene/types.ts';
+import { oldMouths } from './scene-old-mouth.ts';
 
 let passes = 0;
 let failures = 0;
@@ -68,7 +70,7 @@ const poses = (p: SceneProject, cut: number, every = 4): string => near(p.cuts[c
 }));
 
 // ---- 作品 ----
-const S = sampleProject();
+const S = oldMouths(sampleProject());
 const [, c2, c3] = S.cuts.map((c) => c.id);
 const withArt = (p: SceneProject, i: number, f: (c: RigCharacter) => RigCharacter): SceneProject => ({ ...p, cast: p.cast.map((m, k) => (k === i ? { ...m, character: f(m.character) } : m)) });
 /** ハルの口: 「閉じ」「開き」の 2 枚。 */
@@ -88,7 +90,7 @@ const crowd = (['side-standard', 'quarter-standard', 'beast-front', 'quad-standa
   p = E.setItem(p, 'c1', a.id, { skinId: m.p.cast[0].character.skins[1]?.id ?? null });
   p = E.putMotion(p, 'c1', a.id, 0.6, list[1].id).p; const r = E.putMotion(p, 'c1', a.id, 1.5, list[list.length >> 1].id); p = E.setMotion(r.p, 'c1', a.id, r.id!, { speed: 1.7, blend: 0.5 });
   const x = must(E.addLine(p, 'c1', 0.3, { text: 'こんにちは。', actorId: a.id })); p = must(E.addLine(x.p, 'c1', 2, { text: 'さあ、行こう！', actorId: a.id })).p;
-  return [id, p];
+  return [id, oldMouths(p)];
 });
 /** 絵・音・声・揺れ・効果・キー・自分の動き・分けたカットまで、ひととおり入れた作品（新しい項目は無い）。 */
 const FULL = ((): SceneProject => {
@@ -135,7 +137,7 @@ same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}
 
 // ---- 編集の結果 ----
 {
-  const cuts = (p: SceneProject): unknown => [p.cuts, p.music, p.nextId];
+  const cuts = (p: SceneProject): unknown => [oldMouths(p).cuts, p.music, p.nextId];
   const d = must(E.duplicateCut(FULL, c2)); const x = must(E.splitCut(FULL, c2, 1.75)); const y = must(E.splitCut(d.p, d.id, 0.65)); const l = FULL.cuts[1].lines[0].id;
   same('同じ: 複製・分割（id の振り方も）', raw([cuts(d.p), cuts(x.p), cuts(y.p)]), 'b0e9f0ead322');
   const voice = { mime: 'audio/wav', bytes: new Uint8Array(4), duration: 1.4, mouth: [{ t: 0, tag: 'closed' as const }, { t: 0.3, tag: 'open' as const }, { t: 1, tag: 'closed' as const }] };
