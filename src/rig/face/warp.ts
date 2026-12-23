@@ -1,7 +1,7 @@
 // 顔の動きを描く物（DrawItem）へ掛ける。ステージも書き出しも skeleton.ts の solve からここを通るので、同じ絵になる。
 // 顔の向きは、頭のパーツ全部を 1 つのなだらかなふくらみに乗せて回し、平らに戻す（Anime2.5DRig〔MIT〕の deformer.js の考え方。
 // 顔の部品がばらばらに滑らない）。DOM も時刻も持たない。契約は docs/assetmaker/face-contract.md。
-import { allSlots, boneOrder, slotDef, unitOf, variantTag } from '../family.ts';
+import { allSlots, boneOrder, pickAttachment, pickHolds, slotDef, unitOf, variantTag, wornAlts } from '../family.ts';
 import { opaqueBox } from './box.ts';
 import { eyeShape, eyeWarp } from './eye.ts';
 import { BROW_RISE, BROW_TILT, LID_SHUT, faceAt, isRestFace } from './params.ts';
@@ -11,7 +11,7 @@ import { FACE_CONTROLS, REST_BONE } from '../types.ts';
 import { applyMat, invert, mul, rotate, translate } from '../math.ts';
 import { buildMesh, cellFor } from '../deform/mesh.ts';
 import type { RGBAImage } from '../../core/types.ts';
-import type { Attachment, BoneTrack, DrawItem, FramePose, Key, Mat, Rect, RestMesh, RigAnimation, RigCharacter, RigTemplate, SlotDef, SlotTrack, Vec2, VariantTag } from '../types.ts';
+import type { Attachment, BoneTrack, DrawItem, FramePose, Key, Mat, Rect, RestMesh, RigAnimation, RigCharacter, RigTemplate, SlotDef, SlotTrack, SwapKey, Vec2, VariantTag } from '../types.ts';
 
 /** 向き 1 のときの角度（ラジアン）と、頭ごとずれる量（頭の幅・高さの半分の比）。 */
 const YAW = 0.36; const PITCH = 0.3; const SLIDE_X = 0.05; const SLIDE_Y = 0.03;
@@ -200,9 +200,12 @@ export function rigidFace(c: RigCharacter, t: RigTemplate, pose: FramePose): Fra
       const lid = id === 'eyeL' ? f.lidL : f.lidR; const a = shown(c, id);
       const w = a ? a.image.width : 0;
       b.tx += (f.gazeX * w * 0.05) / u; b.ty += (f.gazeY * w * 0.04) / u;
-      const shut = lid >= LID_SHUT && c.slots[id]?.variants.some((v) => variantTag(v.name) === 'closed');
+      // 名前で選んだ絵（「笑い目」など）が出ている間は、まぶたで絵を替えない（skeleton.ts の solve と同じ）。その絵が「閉じ」でなければ、まぶたの分だけつぶす（faceItems と同じ）
+      const content = c.slots[id]; const owned = wornAlts(c.skins, id, content);
+      const named = pickHolds(content, tags[id], owned) ? pickAttachment(id, content, tags[id], owned) : undefined;
+      const shut = named === undefined && lid >= LID_SHUT && content?.variants.some((v) => variantTag(v.name) === 'closed');
       if (shut && !tags[id]?.tag) tags[id] = { ...tags[id], tag: 'closed' };
-      if (tags[id]?.tag !== 'closed') b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
+      if (named ? variantTag(named.name) !== 'closed' : tags[id]?.tag !== 'closed') b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
     }
     if (id === 'browL' || id === 'browR') {
       b.ty -= ((id === 'browL' ? f.browL : f.browR) * BROW_RISE * g.ry) / u;
@@ -231,13 +234,22 @@ export function rigidFaceMotion(c: RigCharacter, t: RigTemplate, a: RigAnimation
     const keys = rows.map((r): Key => ({ t: r.at, v: Math.round((r.pose.bones[bone]?.[prop] ?? rest) * 1e5) / 1e5, ease: 'linear' }));
     if (keys.some((k) => Math.abs(k.v - rest) > 1e-5)) tracks.push({ bone, prop, keys });
   }
-  // まぶたで閉じた目は、閉じた絵の印にする
+  // まぶたで閉じた目は、閉じた絵の印にする。ほかの指し方（名前・開き具合）は、元のまま写す
   const slotTracks: SlotTrack[] = [...(a.slotTracks ?? [])];
   for (const slot of ['eyeL', 'eyeR']) {
     const plain = sampleTags(a, slot);
-    if (!rows.some((r) => r.pose.slots[slot]?.tag === 'closed' && plain(r.at) !== 'closed')) continue;
-    const tags: { t: number; tag: VariantTag | null }[] = [];
-    for (const r of rows) { const tag = r.pose.slots[slot]?.tag ?? null; if (!tags.length || tags[tags.length - 1].tag !== tag) tags.push({ t: r.at, tag }); }
+    // 印だけでないキーがある行は、元のキーの時刻でも読む（1/15 秒の格子だけだと、名指しの切り替わりが遅れ、短い物は落ちる）
+    const own = (a.slotTracks ?? []).flatMap((s) => (s.slot === slot ? s.tags ?? [] : []));
+    const more = own.some((g) => g.pick !== undefined || g.shape !== undefined || g.level !== undefined)
+      ? own.filter((g) => (!a.loop || g.t < a.duration) && !rows.some((r) => r.at === g.t)).map((g) => ({ at: g.t, pose: rigidFace(c, t, sampleAnimation(a, g.t)) })) : [];
+    const list = more.length ? [...rows, ...more].sort((x, y) => x.at - y.at) : rows;
+    if (!list.some((r) => r.pose.slots[slot]?.tag === 'closed' && plain(r.at) !== 'closed')) continue;
+    const tags: SwapKey[] = [];
+    for (const r of list) {
+      const { tag = null, shape, level, pick } = r.pose.slots[slot] ?? {}; const last = tags[tags.length - 1];
+      if (last && last.tag === tag && last.shape === shape && last.level === level && last.pick === pick) continue;
+      tags.push({ t: r.at, tag, ...(shape !== undefined ? { shape } : {}), ...(level !== undefined ? { level } : {}), ...(pick !== undefined ? { pick } : {}) });
+    }
     const i = slotTracks.findIndex((s) => s.slot === slot);
     if (i >= 0) slotTracks[i] = { ...slotTracks[i], tags }; else slotTracks.push({ slot, tags });
   }

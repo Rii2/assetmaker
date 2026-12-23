@@ -1,6 +1,6 @@
 // Web ゲーム用の書き出し（*.amrig.json + ページの PNG + 再生プログラム + 試すページ）。形式は docs/assetmaker/game-contract.md。
 // 動きはコマに焼かず、骨のキーのまま渡す（容量が小さい・なめらか・動きを混ぜられる・髪や服はゲームの中で揺れる）。
-import { boneOrder, mouthName, slotKey, slotLabel, slotsBackToFront, slotZ, unitOf } from '../family.ts';
+import { boneOrder, mouthName, slotKey, slotLabel, slotsBackToFront, slotZ, unitOf, wornAlts } from '../family.ts';
 import { angleOf, normDeg } from '../math.ts';
 import { applySkin } from '../character.ts';
 import { bakeFrames } from '../auto.ts';
@@ -8,10 +8,10 @@ import { itemsBounds } from '../raster.ts';
 import { opaqueHull, solve, solveBones } from '../skeleton.ts';
 import { sampleAnimation } from '../anim.ts';
 import { rigidFaceMotion } from '../face/warp.ts';
-import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, SwapKey, Vec2 } from '../types.ts';
-import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigKey, RigTagKey } from '../web/amrig-player.js';
-import { EDGE, tagOf, wearLook } from './look.ts';
-import type { Atlas, Look } from './look.ts';
+import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, SwapKey, VariantTag, Vec2 } from '../types.ts';
+import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigDocSlot, RigKey, RigTagKey } from '../web/amrig-player.js';
+import { EDGE, swapKeys, tagOf, TAGS, wearLook } from './look.ts';
+import type { Atlas, Look, LookSlot } from './look.ts';
 import { motionLabels } from './names.ts';
 
 export const WEB_FORMAT = 'assetmaker-rig';
@@ -199,13 +199,25 @@ export function buildWebDoc(o: {
   });
 
   // 口の形の印（shape・half）は、要る書き出しにだけ付ける（要らない時は、前と同じ中身）:
-  // 動きが形か名前で絵を指す・または、口に「閉じ」以外の形の読める絵がある（開き・閉じの代わりに、母音の絵を選ぶ）
-  const shapes = anims.some((a) => a.slotTracks?.some((s) => s.tags?.some((g) => g.shape !== undefined || g.pick !== undefined)))
-    || look.slots.some((x) => x.def.id === 'mouth' && x.images.some((v) => { const n = mouthName(v.name).shape; return n !== null && !(n === 'n' && tagOf(v) === 'closed'); }));
+  // 動きが形か名前で絵を指す・または、口に「開き」か「閉じ」の印の絵が無くて、母音の絵が代わりに出る（family.ts の pickAttachment）
+  const mouth = look.slots.find((x) => x.def.id === 'mouth')?.images ?? [];
+  const lends = (tag: VariantTag): boolean => !mouth.some((v) => tagOf(v) === tag)
+    && mouth.some((v) => { const n = mouthName(v.name).shape; return n !== null && (n === 'n') === (tag === 'closed'); });
+  const shapes = anims.some((a) => a.slotTracks?.some((s) => s.tags?.some((g) => g.shape !== undefined || g.pick !== undefined))) || TAGS.some(lends);
   const marks = (name: string): Pick<RigDocImage, 'shape' | 'half'> => {
     if (!shapes) return {};
     const m = mouthName(name);
     return { ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}) };
+  };
+
+  // 色違いを着たまま、そのスキンを入れずに書き出す時: 形や名前で絵を指す動きがあるスロットにだけ、着ている色の写しを添える
+  // （写しの名前には色が付くので、添えないと player が名指しの絵を見つけられない）
+  const altsOf = (x: LookSlot): Pick<RigDocSlot, 'alts'> => {
+    const id = x.def.id;
+    if (x.use === null || look.skins.some((k) => k.pick[id] === x.use && k.alts?.[id]?.length)) return {};
+    if (!anims.some((a) => swapKeys(a, x.def).some((g) => g.shape !== undefined || g.pick !== undefined))) return {};
+    const alts = wornAlts(c.skins, id, c.slots[id])?.filter((k) => x.images.some((v) => v.id === k)) ?? [];
+    return alts.length ? { alts } : {};
   };
 
   const images: RigDocImage[] = [];
@@ -251,7 +263,7 @@ export function buildWebDoc(o: {
     bounds: reach(job, c, t, anims, look, origin),
     pages: atlas.layout.pages.map((p, i) => ({ image: o.pageNames[i], w: p.w, h: p.h })),
     bones,
-    slots: slots.map((x) => ({ id: x.def.id, name: x.label, bone: x.def.bone, z: x.z, images: x.images.map((v) => v.id), use: x.use })),
+    slots: slots.map((x) => ({ id: x.def.id, name: x.label, bone: x.def.bone, z: x.z, images: x.images.map((v) => v.id), use: x.use, ...altsOf(x) })),
     images,
     skins: look.skins,
     ...(grounded && Object.keys(ground).length ? { ground } : {}),
