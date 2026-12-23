@@ -1,14 +1,15 @@
 // 自分の動きのキー編集（純粋な関数）。型と意味の正本は pose-types.ts。DOM を触らない・引数を書き換えない。
 // どの操作の結果も validateAnimation が空になるように作る（loop の両端は同じ値・時刻は昇順・長さの中）。
 import { sampleKeys, validateAnimation } from './anim.ts';
-import { boneDef, isFaceControl } from './family.ts';
+import { cleanCurve, sameCurve } from './curve.ts';
+import { boneDef, isFaceControl, isSlotKey } from './family.ts';
 import { AMMOTION_FORMAT, KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
-  SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
+  SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError } from './types.ts';
-import type { BoneProp, BoneTrack, Ease, FramePose, Key, RigAnimation, RigFamily, RigView, SlotTrack, VariantTag } from './types.ts';
+import { MOUTH_SHAPES, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError } from './types.ts';
+import type { BoneProp, BoneTrack, Ease, EaseCurve, FramePose, Key, MouthShape, RigAnimation, RigFamily, RigView, SlotTrack, SwapKey, VariantTag } from './types.ts';
 
 const EPS = 1e-6;
 const SNAP_N = Math.round(1 / KEY_SNAP);
@@ -71,14 +72,13 @@ export const snapMotionTime: SnapMotionTimeFn = (anim, t) => {
 const isStart = (t: number): boolean => Math.abs(t) <= EPS;
 const isEnd = (t: number, dur: number): boolean => Math.abs(t - dur) <= EPS;
 
-/** 時刻 t のキーを書く（同じ時刻は値だけ上書き・新しいキーの ease は直前のキーの物）。 */
+/** 時刻 t のキーを書く（同じ時刻は値だけ上書き・新しいキーの ease と curve は直前のキーの物）。 */
 function upsert(keys: readonly Key[], t: number, v: number): Key[] {
   const i = keys.findIndex((k) => Math.abs(k.t - t) <= EPS);
   if (i >= 0) return keys.map((k, j) => (j === i ? { ...k, t, v } : { ...k }));
-  let prevT = -Infinity;
-  let prevEase: Ease | undefined;
-  for (const k of keys) if (k.t < t && k.t > prevT) { prevT = k.t; prevEase = k.ease; }
-  const nk: Key = prevEase !== undefined ? { t, v, ease: prevEase } : { t, v };
+  let prev: Key | null = null;
+  for (const k of keys) if (k.t < t && (!prev || k.t > prev.t)) prev = k;
+  const nk: Key = { t, v, ...(prev?.ease !== undefined ? { ease: prev.ease } : {}), ...(prev?.curve ? { curve: prev.curve } : {}) };
   return [...keys.map((k) => ({ ...k })), nk].sort((a, b) => a.t - b.t);
 }
 
@@ -261,17 +261,24 @@ export const moveKeys: MoveKeysFn = (anim, keys, dt0) => {
   return changed ? { ...anim, tracks } : anim; // 何も動かなければ元のまま（空の 1 手を積まない）
 };
 
-export const setEase: SetEaseFn = (anim, keys, ease) => {
+/**
+ * キーの変わり方を変える。curve を渡せば自由な曲線（ease には、曲線を知らない古い読み手のための近い変わり方 = curve.ts の nearEase を渡す）・
+ * 渡さなければ、付いていた曲線を消してただの ease に戻す。何も変わらなければ同じ物を返す。
+ */
+export function setEase(anim: RigAnimation, keys: readonly Ref[], ease: Ease, curve?: EaseCurve | null): RigAnimation {
   const by = refsOf(keys);
+  const bent = curve ? cleanCurve(curve) : null;
+  const same = (k: Key): boolean => (k.ease ?? 'inOut') === ease && sameCurve(k.curve, bent);
+  const put = (k: Key): Key => { const { curve: _old, ...rest } = k; return bent ? { ...rest, ease, curve: bent } : { ...rest, ease }; };
   let changed = false;
   const tracks = anim.tracks.map((tr) => {
     const ts = by.get(trackKey(tr.bone, tr.prop));
-    if (!ts || !tr.keys.some((k) => hits(ts, k.t) && (k.ease ?? 'inOut') !== ease)) return tr;
+    if (!ts || !tr.keys.some((k) => hits(ts, k.t) && !same(k))) return tr;
     changed = true;
-    return { ...tr, keys: tr.keys.map((k) => (hits(ts, k.t) ? { ...k, ease } : k)) };
+    return { ...tr, keys: tr.keys.map((k) => (hits(ts, k.t) ? put(k) : k)) };
   });
   return changed ? { ...anim, tracks } : anim;
-};
+}
 
 export const keyTimes: KeyTimesFn = (anim, bones) => {
   const only = bones ? new Set(bones) : null;
@@ -311,12 +318,15 @@ export const duplicateMotion: DuplicateMotionFn = (src, o) => {
   return copy;
 };
 
-/** keys の d より後ろを消して、端（d）に今の値のキーを打つ。loop は最初のキーと同じ値で閉じる。 */
-function trimKeys(keys: readonly Key[], d: number, loop: boolean): Key[] {
+/** keys の d より後ろを消して、端（d）に今の値のキーを打つ（曲線の行き過ぎで使えない値になる所は fix で直す）。loop は最初のキーと同じ値で閉じる。 */
+function trimKeys(keys: readonly Key[], d: number, loop: boolean, fix: (v: number) => number = (v) => v): Key[] {
   const kept = keys.filter((k) => k.t <= d + EPS).map((k) => ({ ...k, t: Math.min(k.t, d) }));
   if (kept.length === keys.length) return kept;
-  return upsert(kept, d, loop ? keys[0].v : sampleKeys(keys, d));
+  return upsert(kept, d, fix(loop ? keys[0].v : sampleKeys(keys, d)));
 }
+/** 倍率は 0 より大きく・透明度は 0〜1。 */
+const fixScale = (v: number): number => (v > 0 ? v : 0.01);
+const fixAlpha = (v: number): number => clamp(v, 0, 1);
 
 export const setDuration: SetDurationFn = (anim, duration, mode) => {
   const d = clampDuration(duration);
@@ -325,6 +335,7 @@ export const setDuration: SetDurationFn = (anim, duration, mode) => {
   if (!(old > 0) || Math.abs(d - old) <= EPS) { out.duration = d; return out; }
   if (mode === 'scale') {
     const r = d / old;
+    if (anim.events) out.events = anim.events.map((e) => ({ ...e, t: Math.min(d, e.t * r) }));
     const sk = (keys: readonly Key[]): Key[] => keys.map((k) => ({ ...k, t: Math.min(d, k.t * r) }));
     out.tracks = anim.tracks.map((tr) => ({ ...tr, keys: sk(tr.keys) }));
     if (anim.slotTracks) {
@@ -338,11 +349,12 @@ export const setDuration: SetDurationFn = (anim, duration, mode) => {
     return out;
   }
   if (d >= old) return out;
-  out.tracks = anim.tracks.map((tr) => ({ ...tr, keys: trimKeys(tr.keys, d, anim.loop) })).filter((tr) => tr.keys.length > 0);
+  if (anim.events) out.events = anim.events.filter((e) => e.t <= d + EPS).map((e) => ({ ...e, t: Math.min(d, e.t) }));
+  out.tracks = anim.tracks.map((tr) => ({ ...tr, keys: trimKeys(tr.keys, d, anim.loop, tr.prop === 'sx' || tr.prop === 'sy' ? fixScale : undefined) })).filter((tr) => tr.keys.length > 0);
   if (anim.slotTracks) {
     out.slotTracks = anim.slotTracks.map((st): SlotTrack => ({
       slot: st.slot,
-      ...(st.alpha ? { alpha: trimKeys(st.alpha, d, anim.loop) } : {}),
+      ...(st.alpha ? { alpha: trimKeys(st.alpha, d, anim.loop, fixAlpha) } : {}),
       ...(st.tags ? { tags: st.tags.filter((g) => g.t <= d + EPS).map((g) => ({ ...g, t: Math.min(d, g.t) })) } : {}),
       ...(st.z ? { z: st.z.filter((g) => g.t <= d + EPS).map((g) => ({ ...g, t: Math.min(d, g.t) })) } : {}),
     }));
@@ -368,9 +380,11 @@ function cleanKeys(raw: unknown, dur: number, what: string, o: { positive?: bool
     if (!isObj(k) || !isNum(k.t) || !isNum(k.v)) continue;
     if (k.t < -EPS || k.t > dur + 1e-9) continue;
     if (o.positive && !(k.v > 0)) continue;
-    const v = o.range ? clamp(k.v, o.range[0], o.range[1]) : k.v;
-    const t = clamp(k.t, 0, dur);
-    list.push(typeof k.ease === 'string' && (EASES as readonly string[]).includes(k.ease) ? { t, v, ease: k.ease as Ease } : { t, v });
+    const key: Key = { t: clamp(k.t, 0, dur), v: o.range ? clamp(k.v, o.range[0], o.range[1]) : k.v };
+    if (typeof k.ease === 'string' && (EASES as readonly string[]).includes(k.ease)) key.ease = k.ease as Ease;
+    const curve = cleanCurve(k.curve);
+    if (curve) key.curve = curve;
+    list.push(key);
   }
   list.sort((a, b) => a.t - b.t);
   const out: Key[] = [];
@@ -380,23 +394,35 @@ function cleanKeys(raw: unknown, dur: number, what: string, o: { positive?: bool
   return out;
 }
 
+/** 差し替えのキーの指し方を正す。印が読めない物は、口の形か絵の名前があれば「印なし」で残し、どれも無ければ null（そのキーは落とす）。 */
+function cleanWant(g: Obj, slot: string): Omit<SwapKey, 't'> | null {
+  const known = g.tag === null || g.tag === 'closed' || g.tag === 'open';
+  const shape = slot === 'mouth' && (MOUTH_SHAPES as readonly unknown[]).includes(g.shape) ? g.shape as MouthShape : undefined;
+  const pick = g.pick === null || (typeof g.pick === 'string' && g.pick !== '' && g.pick.length <= RIG_NAME_MAX) ? g.pick : undefined;
+  if (!known && shape === undefined && pick === undefined) return null;
+  return {
+    tag: known ? g.tag as VariantTag | null : null, ...(shape !== undefined ? { shape } : {}),
+    ...(isNum(g.level) ? { level: clamp(g.level, 0, 1) } : {}), ...(pick !== undefined ? { pick } : {}),
+  };
+}
+
 function cleanSlotTracks(raw: unknown, dur: number): SlotTrack[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw bad('slotTracks が配列ではありません');
   if (raw.length > MAX_SLOT_TRACKS) throw bad('slotTracks が多すぎます');
   const out: SlotTrack[] = [];
   for (const s of raw) {
-    if (!isObj(s) || typeof s.slot !== 'string' || !HUMANOID_SLOTS.some((x) => x.id === s.slot)) continue;
+    if (!isObj(s) || typeof s.slot !== 'string' || !isSlotKey(s.slot)) continue;
     const st: SlotTrack = { slot: s.slot };
     const alpha = cleanKeys(s.alpha, dur, `slot ${s.slot}.alpha`, { range: [0, 1] });
     if (alpha.length) st.alpha = alpha;
     if (Array.isArray(s.tags)) {
       if (s.tags.length > MOTION_MAX_KEYS) throw bad(`slot ${s.slot}.tags が多すぎます`);
-      const tags: { t: number; tag: VariantTag | null }[] = [];
+      const tags: SwapKey[] = [];
       for (const g of s.tags) {
         if (!isObj(g) || !isNum(g.t) || g.t < -EPS || g.t > dur + 1e-9) continue;
-        if (g.tag !== null && g.tag !== 'closed' && g.tag !== 'open') continue;
-        tags.push({ t: clamp(g.t, 0, dur), tag: g.tag });
+        const want = cleanWant(g, s.slot);
+        if (want) tags.push({ t: clamp(g.t, 0, dur), ...want });
       }
       tags.sort((a, b) => a.t - b.t);
       if (tags.length) st.tags = tags;
@@ -481,7 +507,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     // 合図（ゲーム向けの書き出しに付く印）。読めない物だけ落とす
     const events = a.events.filter((e): e is { t: number; name: string } => isObj(e) && isNum(e.t) && e.t >= 0 && e.t <= duration && typeof e.name === 'string' && e.name.trim() !== '')
       .slice(0, 200).map((e) => ({ t: e.t, name: cutName(e.name, '') })).sort((x, y) => x.t - y.t);
-    if (events.length) out.events = events;
+    if (events.length || !a.events.length) out.events = events; // 空の列は「合図は無い」と決めた印なので、空のまま残す
   }
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
   // 継ぎ目の開いた loop は閉じてから検査する（断らない）

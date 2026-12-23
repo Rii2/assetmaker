@@ -774,7 +774,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     importFromParts: () => actions.importFromParts(),
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
-    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => m.views.includes(store.character!.view)) } : null),
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)) } : null),
     resume,
     openFace() {
       if (!store.character) return false;

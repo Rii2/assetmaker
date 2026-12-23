@@ -50,6 +50,11 @@ function withoutId(a: RigAnimation): unknown {
   return { ...rest, builtin: false };
 }
 
+/** 再生範囲が同じか（中身で比べる）。 */
+function sameRange(a: RigViewState['range'], b: RigViewState['range']): boolean {
+  return a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
+}
+
 function sameAuto(a: AutoMotion, b: AutoMotion): boolean {
   return a.breath === b.breath && a.blink === b.blink && a.sway === b.sway;
 }
@@ -299,6 +304,7 @@ export function createRigStore(opt: {
           next.auto = a; changed = true; persisted = true;
           continue;
         }
+        if (k === 'range' && sameRange(v as RigViewState['range'], view.range)) continue;
         let val: unknown = v;
         if (k === 'speed') { const s = num01(v, 0.25, 2); if (s === null) continue; val = s; }
         if (val === view[k]) continue;
@@ -307,6 +313,8 @@ export function createRigStore(opt: {
         if (k === 'speed' || k === 'bg' || k === 'showBones' || k === 'limitsOn' || k === 'onion') persisted = true;
       }
       if (!changed) return;
+      // 再生範囲はその動きの物。動きを替えたら全部に戻す（同じ patch で範囲も渡された時は、それを使う）
+      if (next.animId !== view.animId && patch.range === undefined) next.range = null;
       view = next;
       if (persisted) persistView();
       emit('view');
