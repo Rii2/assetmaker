@@ -78,6 +78,7 @@ export async function openCamera(o: {
     while (!stopped) {
       const at = env.now();
       if (at < next) { await clock.wait((next - at) * 1000); continue; }
+      if (shown.paused) void shown.play().catch(() => { /* 止めた直後 */ }); // 映像の枠を画面から外すと、ブラウザが一時停止して、顔が固まる
       const now = pictureNow();
       if (now === picture && at - sent < SAME) { await clock.wait(5); continue; }
       picture = now;

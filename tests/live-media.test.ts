@@ -167,8 +167,8 @@ interface CamOptions { fps?: number; size?: [number, number]; cost?: number; rea
 async function camBed(o: CamOptions = {}) {
   const m = fakeMedia(o); const clock = new Clock(); const drawn: Drawn[] = []; const sent: number[] = []; const faces: { raw: FaceRaw | null; at: number }[] = []; const errors: string[] = []; const jpegs: string[] = []; let now = 0; let most = 0; let aborted = 0; const [vw, vh] = o.size ?? [640, 480];
   // 本物のカメラと同じで、currentTime は絵が替わらなくても進み続け、届いた絵の数だけが絵といっしょに増える（Edge で確かめた。fps 0 = どちらも分からないブラウザ）
-  const picture = (): number => Math.floor(clock.now * (o.fps ?? 60) + 1e-6);
-  const video = { videoWidth: vw, videoHeight: vh, played: 0, muted: false, playsInline: false, srcObject: null as unknown, get readyState() { return o.ready?.(clock.now) ?? true ? 4 : 0; }, get currentTime() { return o.fps === 0 ? 1 : clock.now; }, getVideoPlaybackQuality: () => ({ totalVideoFrames: picture() }), async play() { this.played++; } };
+  let held = 0; const picture = (): number => (video.paused ? held : Math.floor(clock.now * (o.fps ?? 60) + 1e-6)); // 一時停止の間は、絵が替わらない
+  const video = { videoWidth: vw, videoHeight: vh, played: 0, muted: false, playsInline: false, srcObject: null as unknown, get readyState() { return o.ready?.(clock.now) ?? true ? 4 : 0; }, get currentTime() { return o.fps === 0 ? 1 : clock.now; }, getVideoPlaybackQuality: () => ({ totalVideoFrames: picture() }), paused: false, pause() { held = picture(); this.paused = true; }, async play() { this.played++; this.paused = false; } };
   const canvas = { width: 300, height: 150, getContext: () => ({ drawImage: (_v: unknown, _x: number, _y: number, w: number, h: number) => { drawn.push({ at: clock.now, t: picture(), w, h }); } }), toDataURL: (type: string, q: number) => { jpegs.push(`${type} ${q}`); return `data:${type};base64,${btoa('jpeg')}`; } };
   const link: FaceLink = { status: async () => ({ available: true, running: true, reason: '' }), stop: async () => { /* 持ち主が呼ぶ */ }, async send(jpeg, signal) {
     sent.push(clock.now); most = Math.max(most, ++now); const n = sent.length; if (jpeg.type !== 'image/jpeg' || jpeg.size !== 4) throw new Error('絵がおかしい');
@@ -200,6 +200,8 @@ const densest = (t: readonly number[]): number => Math.max(0, ...t.map((a) => t.
   check('カメラ: 読むのが遅い PC でも、送るのは 1 枚ずつ（止めた時の送りかけは中止）', slow.most === 1 && near(slow.sent.length, 30, 2) && slow.aborted === 1, `${slow.most} ${slow.sent.length} ${slow.aborted}`);
   const dim = await camBed({ fps: 15, answer: () => face() }); await dim.clock.run(3); dim.cam.stop();
   check('カメラ: 同じ絵は送り直さない（1 秒に 15 枚しか写さないカメラ）', new Set(dim.drawn.map((d) => d.t)).size === dim.drawn.length && near(dim.sent.length, 45, 2), `${dim.sent.length}`);
+  const off = await camBed({ answer: () => face() }); await off.clock.run(1); off.video.pause(); await off.clock.run(0.2); const from = off.drawn.length; await off.clock.run(1); off.cam.stop(); const after = off.drawn.slice(from);
+  check('カメラ: 映像の枠が画面から外れて、ブラウザが一時停止しても、また流して読み続ける', off.video.played === 2 && after.length > 25 && new Set(after.map((d) => d.t)).size === after.length, `${off.video.played} 回・${after.length} 枚・違う絵 ${new Set(after.map((d) => d.t)).size}`);
   const still = await camBed({ fps: 0, answer: () => face() }); await still.clock.run(3); still.cam.stop(); check('カメラ: 絵の時刻が分からないブラウザでも、1 秒に 9 枚くらいは送る', still.sent.length >= 24 && still.sent.length <= 32, `${still.sent.length}`);
 }
 {
