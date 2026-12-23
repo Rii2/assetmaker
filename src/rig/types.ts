@@ -320,6 +320,30 @@ export const VARIANT_TAG_WORDS: Record<VariantTag, readonly string[]> = {
   open: ['開き', '開け', 'あ', 'open'],
 };
 
+// ---- 口の形と、絵の選び方（docs/assetmaker/pro-contract.md §1）--------------------------------
+
+/** 口の形。a・i・u・e・o = 母音、n = 閉じた口（ん・ま行・間）。 */
+export type MouthShape = 'a' | 'i' | 'u' | 'e' | 'o' | 'n';
+export const MOUTH_SHAPES: readonly MouthShape[] = ['a', 'i', 'u', 'e', 'o', 'n'];
+
+/**
+ * スロットに「どの絵を出すか」の指し方。決まる順: pick（名前）→ shape（口の形）→ tag（印）→ 今の絵。
+ * 上の物で絵が見つからなければ下へ落ちる（pick が null の時だけは「何も出さない」で決まり）。選ぶのは family.ts の pickAttachment（画面・書き出し・ゲーム用の player で同じ決まり）。
+ */
+export interface SlotWant {
+  tag?: VariantTag | null;
+  /** 口の形（口のスロットだけで効く）。 */
+  shape?: MouthShape;
+  /** 口の開き具合（0〜1・省略 = 1）。0.5 未満は「半開き」「小」の絵があれば、それを先に出す。 */
+  level?: number;
+  /** バリエーションの名前。null = 何も出さない。 */
+  pick?: string | null;
+}
+/** 絵の差し替えのキー（補間しない・次のキーまで続く）。 */
+export interface SwapKey extends SlotWant { t: number; tag: VariantTag | null }
+/** 声に合わせた口の並び（セリフの頭からの秒）。shape・level が無い物は、前からの「開き・閉じ」だけの口パク。shape === 'n' ⇔ tag === 'closed'。 */
+export interface MouthKey { t: number; tag: 'open' | 'closed'; shape?: MouthShape; level?: number }
+
 // ---- 取り込みの元（08 のパーツ・レイヤー分けの PSD に共通の形）-------------------------------
 
 export interface RigSourceLayer {
@@ -348,6 +372,8 @@ export interface RigSource {
   skipped: number;
   /** レイヤーの重なりの順を、素体の既定より優先する（1 枚の絵を分けた物。重ね戻すと元の絵になる）。隠れた所も描いてあるので「埋める」も掛けない。 */
   keepOrder?: boolean;
+  /** 読むときに分かった事（「絵が大きいので 4096 に縮めました」「マスクを 3 枚に反映しました」など）。buildCharacter の notes の頭に付く。 */
+  notes?: string[];
 }
 
 export interface BuildOptions {
@@ -361,19 +387,32 @@ export interface BuildOptions {
    * auto = キャンバスの縦横比がテンプレートと 1% 以内で同じなら template、違えば fit。
    */
   joints: 'auto' | 'template' | 'fit';
+  /**
+   * 名前に意味の無いレイヤー（「レイヤー 12」「選択部分から」「挿入されたイメージ」など）を、素体の形と場所から当てる
+   * （省略 = しない。取り込みの画面と 09 一括は true を渡す）。意味のある名前で読めない物は、今までどおり未割り当てに残す。
+   * 当てた物は notes に出す。pro-contract.md §6。
+   */
+  guess?: boolean;
+  /** 重なりの順。template = 素体の既定（省略時）・psd = 描いた順のまま・auto = 素体の順だと見た目が PSD と変わる時だけ、描いた順にする。 */
+  order?: 'template' | 'psd' | 'auto';
 }
 
 // ---- アニメーション ---------------------------------------------------------------------------
 
 export type Ease = 'linear' | 'in' | 'out' | 'inOut' | 'step';
-/** t = 秒・v = 値・ease = 次のキーまでの変わり方（既定 inOut）。 */
-export interface Key { t: number; v: number; ease?: Ease }
+/** 自由な補間（3 次ベジェ・CSS の cubic-bezier と同じ [x1, y1, x2, y2]）。x は 0〜1・y は -1〜2（行き過ぎ・ためが作れる）。 */
+export type EaseCurve = readonly [number, number, number, number];
+/** t = 秒・v = 値・ease = 次のキーまでの変わり方（既定 inOut）・curve = あれば ease の代わりに使う（curve を知らない古い読み手は ease で読む）。 */
+export interface Key { t: number; v: number; ease?: Ease; curve?: EaseCurve }
 /** rot = 度（基準の姿勢から）・tx / ty = 体の大きさ（腰 → 首の長さ）の比・sx / sy = 倍率（基準 1）。 */
 export type BoneProp = 'rot' | 'tx' | 'ty' | 'sx' | 'sy';
 export interface BoneTrack { bone: string; prop: BoneProp; keys: Key[] }
-/** alpha = 0〜1・tag = その時刻から出すバリエーションの印（無ければ今のまま）。 */
-/** z = 描く順の切り替え（足し分。補間しない・前のキーの値が次のキーまで続く）。 */
-export interface SlotTrack { slot: string; alpha?: Key[]; tags?: { t: number; tag: VariantTag | null }[]; z?: { t: number; z: number }[] }
+/**
+ * スロットのトラック。alpha = 透明度（0〜1・補間する）・tags = その時刻から出す絵（SwapKey・印のほかに口の形と名前でも選べる）・
+ * z = 描く順の切り替え（足し分。補間しない・前のキーの値が次のキーまで続く）。
+ * slot = 組み込みのスロットの id。自分で足したパーツは `@` ＋ そのパーツの名前（family.ts の slotKey。名前が同じパーツを持つキャラにだけ効く）。
+ */
+export interface SlotTrack { slot: string; alpha?: Key[]; tags?: SwapKey[]; z?: { t: number; z: number }[] }
 
 /** 画面での分け方（中身には効かない）。 */
 export type MotionGroup = 'basic' | 'act' | 'emotion' | 'face' | 'battle' | 'animal';
@@ -404,8 +443,8 @@ export interface RigAnimation {
 
 export interface BonePose { rot: number; tx: number; ty: number; sx: number; sy: number }
 export const REST_BONE: Readonly<BonePose> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-/** z = そのコマでのスロットの z の足し分（キャラクターの z 〔上書き込み〕に足して並べ直す）。 */
-export interface SlotPose { alpha?: number; tag?: VariantTag | null; z?: number }
+/** z = そのコマでのスロットの z の足し分（キャラクターの z 〔上書き込み〕に足して並べ直す）。tag・shape・level・pick = 出す絵（SlotWant）。 */
+export interface SlotPose extends SlotWant { alpha?: number; z?: number }
 /** 1 コマの姿勢。無い骨は基準のまま。 */
 export interface FramePose { bones: Record<string, BonePose>; slots: Record<string, SlotPose>; /** アニメーションの ground: 'lock' が写る。stepAuto が最後に接地をそろえる。 */ ground?: boolean; /** 揺れの鎖の角度（度・スロット → 列 × 節を 1 本に並べた物）。deform のあるキャラクターだけ。 */ soft?: Record<string, Float32Array> }
 
@@ -439,7 +478,7 @@ export interface SolvedPose {
 // ---- 書き出し --------------------------------------------------------------------------------
 
 export type RigExportKind = 'sheet' | 'frames' | 'gif' | 'apng' | 'mp4' | 'webm' | 'godot' | 'web' | 'dragonbones' | 'parts' | 'package' | 'psd' | 'template-psd';
-export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30];
+export const RIG_FPS_CHOICES: readonly number[] = [8, 12, 15, 24, 30, 60];
 export interface RigExportJob {
   kind: RigExportKind;
   /** sheet・frames・gif・apng で書き出すアニメーション。 */
@@ -463,7 +502,13 @@ export interface RigExportJob {
   frameNames?: 'plain' | 'toonz';
   /** web・dragonbones・parts: 全部のバリエーションとスキンを入れる（ゲームの中で着せ替える）。省略 = skinIds で選んだ見た目だけ。 */
   allVariants?: boolean;
+  /** sheet: コマの周りの透明な所を切り詰めて並べる（JSON に元の大きさと、切った位置が入る）。省略 = マス目のまま。 */
+  trim?: boolean;
+  /** template-psd: 書き出すキャンバスの長辺（画素・512〜RIG_MAX_SIDE）。省略 = 素体の大きさのまま。 */
+  psdSide?: number;
 }
+/** 動画（mp4・webm）に入れる音。48 kHz・1〜2 本。offset = 動きの頭から音の頭までの秒（負 = 音の途中から）。 */
+export interface RigExportSound { animId: string; channels: Float32Array[]; offset: number; volume: number }
 export const RIG_EXPORT_DEFAULT: Readonly<RigExportJob> = {
   kind: 'sheet', animIds: [], skinIds: [], fps: 12, scale: 1, padding: 2, background: null, flipX: false,
   auto: AUTO_DEFAULT, sheetLayout: 'per-anim', maxSheet: 4096,
@@ -498,10 +543,14 @@ export interface RigViewState {
   limitsOn: boolean;
   /** 前後のキーの姿勢を薄く重ねる。覚える。 */
   onion: boolean;
+  /** スタジオの再生範囲（秒・[始め, 終わり]）。null = 全部。動きを替えたら null に戻す。 */
+  range: readonly [number, number] | null;
+  /** スタジオでも、接地・自動の動き・なめらかな変形を掛けた「仕上がり」で見る（true の間は関節をつかめない）。 */
+  finish: boolean;
 }
 export const RIG_VIEW_DEFAULT: Readonly<RigViewState> = {
   step: 1, animId: null, playing: true, speed: 1, auto: AUTO_DEFAULT, showBones: false, selectedSlot: null, selectedBone: null, bg: 'checker',
-  studio: false, pins: ['footL', 'footR'], limitsOn: true, onion: false,
+  studio: false, pins: ['footL', 'footR'], limitsOn: true, onion: false, range: null, finish: false,
 };
 /** 自分の動きの上限（store.motions）。 */
 export const RIG_MAX_MOTIONS = 200;
@@ -562,6 +611,10 @@ export type RigRequest =
   | { id: number; type: 'psd'; bytes: Uint8Array; name: string }
   | { id: number; type: 'build'; source: RigSource; template: RigTemplate; options: BuildOptions }
   | { id: number; type: 'add-variants'; character: RigCharacter; template: RigTemplate; source: RigSource; label: string }
+  /** 描き直した PSD で、名前の合う絵だけを入れ替える（関節・スキン・動きの設定は残す。pro-contract.md §6）。返事は character。 */
+  | { id: number; type: 'replace-art'; character: RigCharacter; template: RigTemplate; source: RigSource }
+  /** 左右 1 組で描いた 1 枚（両目・両まゆなど）を、左と右のスロットに分ける。返事は character。 */
+  | { id: number; type: 'split-pair'; character: RigCharacter; template: RigTemplate; slotId: string }
   | { id: number; type: 'fit'; character: RigCharacter; template: RigTemplate }
   | { id: number; type: 'split'; character: RigCharacter; template: RigTemplate }
   | { id: number; type: 'fill'; character: RigCharacter; template: RigTemplate }
@@ -573,7 +626,7 @@ export type RigRequest =
   | { id: number; type: 'recolor'; character: RigCharacter; recipes: ColorRecipe[] }
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   /** loose = ファイルが 2 つ以上でも ZIP にまとめず、そのまま返す（09 一括が自分で保存先へ書く）。 */
-  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean }
+  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean; sounds?: RigExportSound[] }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
   /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
   | { id: number; type: 'decode-png'; bytes: Uint8Array }

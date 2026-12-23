@@ -3,11 +3,11 @@
 import { variantTag } from './family.ts';
 import { newMotion } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
-import type { BoneTrack, Key, RigAnimation, RigCharacter, RigFamily, RigView, VariantTag } from './types.ts';
+import type { BoneTrack, Key, MouthKey, RigAnimation, RigCharacter, RigFamily, RigView, VariantTag } from './types.ts';
 
 export const MOUTH_SLOT = 'mouth';
 
-export interface MouthKey { t: number; tag: 'open' | 'closed' }
+export type { MouthKey } from './types.ts';
 
 /** 口のスロットの準備: ok = 開きと閉じの両方がある。 */
 export type MouthReadiness = 'ok' | 'no-mouth' | 'no-open' | 'no-closed';

@@ -1089,6 +1089,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
+    // 演じる（docs/assetmaker/pro-contract.md §4）。口だけ先に用意した。中身は第 2 波で入れる
+    setLive(): void { /* 第 2 波 */ },
+    mirrorTo(): () => void { return () => undefined; },
     flushPending(): void { flushNudge(); },
     dispose(): void {
       if (disposed) return;

@@ -8,7 +8,8 @@
  * 画面どうしは store を通して話す（互いの関数を呼ばない）。キャラクターの出し入れは枠（PANEL）が持ち、段とステージは ctx／actions を呼ぶだけ。
  */
 import type { RGBAImage } from '../core/types.ts';
-import type { BuildOptions, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
+import type { Pcm } from '../scene/mix.ts';
+import type { BuildOptions, FramePose, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** worker への依頼（id は枠が振る。cancel は RigCall.cancel から）。 */
@@ -51,6 +52,37 @@ export interface RigActions {
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
 }
 
+// ---- 動きに敷く音（ガイド）と、演じる（docs/assetmaker/pro-contract.md §4・§5）-------------------
+
+/** 動きに敷く音。波形をタイムラインに出し、再生のときに一緒に鳴らし、MP4・WebM の書き出しに入れられる。 */
+export interface RigGuide {
+  readonly name: string;
+  /** 48 kHz（src/scene/types.ts の AUDIO_RATE）。 */
+  readonly pcm: Pcm;
+  /** 動きの頭から、音の頭までの秒（負 = 音の途中から始まる）。 */
+  readonly offset: number;
+  /** 0〜1。 */
+  readonly volume: number;
+  /** セリフの文（あれば、口パクの作り直しに使う）。 */
+  readonly text?: string;
+}
+/** 自分の動きの id ごとに音を 1 本まで持つ。ブラウザ（IndexedDB）に覚える。.ammotion・.amchar には入らない（音は別に WAV で保存する）。 */
+export interface RigGuideStore {
+  get(motionId: string): RigGuide | null;
+  set(motionId: string, guide: RigGuide | null): void;
+  /** 動きを複製した時に、音も写す。 */
+  copy(fromId: string, toId: string): void;
+  subscribe(cb: (motionId: string) => void): () => void;
+}
+
+/** 実時間の姿勢の出どころ（演じる）。ステージが毎コマ聞く。 */
+export interface RigLiveSource {
+  /** このコマの姿勢（動きのキーと同じ意味）。null = 基準の姿勢。 */
+  pose(dt: number): FramePose | null;
+  /** 自動のまばたきを掛けるか（目を追っている間は false）。 */
+  blink(): boolean;
+}
+
 /** 段（① 素体・② パーツと骨・③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。animations() は自分の動きも含む（スタジオ以降）。 */
 export interface RigSectionCtx extends RigActions {
   /** その段の中身を入れる要素（見出しと開け閉めは枠が持つ）。 */
@@ -77,6 +109,12 @@ export interface RigSectionCtx extends RigActions {
   /** ステージの今の時刻（秒）と、その知らせ（スタジオで今の時刻にキーを打つ欄が使う）。ステージができる前は 0。 */
   time?(): number;
   onTime?(cb: (t: number) => void): () => void;
+  /** 動きに敷く音。 */
+  guide?: RigGuideStore;
+  /** 演じる: ステージに実時間の姿勢をつなぐ・外す（ステージができる前に呼んでも、できた時につながる）。 */
+  setLive?(source: RigLiveSource | null): void;
+  /** 今のステージの絵の写し先（配信用の窓が使う）。毎コマ、同じ姿勢を canvas いっぱいに描く。戻り値で外す。 */
+  mirrorTo?(canvas: HTMLCanvasElement, bg: string | null): () => void;
 }
 export interface RigSection { dispose(): void }
 /** 段の入口の形。ui-setup.ts = mountSetup／ui-bones.ts = mountBones／ui-motion.ts = mountMotion／ui-export.ts = mountExport。 */
@@ -105,6 +143,10 @@ export interface RigStage {
   onTime(cb: (t: number) => void): () => void;
   /** タイムラインを入れる要素（ステージの中・再生の帯のすぐ上）。スタジオ（view.studio）の間だけ見せる（hidden の切り替えはステージ）。 */
   readonly timelineHost: HTMLElement;
+  /** 演じる: ある間は、毎コマ source.pose(dt) に自動の動き（息・揺れ。まばたきは source.blink() の時だけ）を掛けて描く。スタジオと再生より先。null で元に戻る。 */
+  setLive(source: RigLiveSource | null): void;
+  /** 今描いている姿勢を、別の canvas にも毎コマ描く（bg = null は透明）。戻り値で外す。 */
+  mirrorTo(canvas: HTMLCanvasElement, bg: string | null): () => void;
   dispose(): void;
 }
 /** stage.ts の入口の形（createRigStage）。 */
@@ -119,6 +161,8 @@ export interface RigTimelineDeps {
   animations(): RigAnimation[];
   actions: RigActions;
   save(blob: Blob, filename: string): void;
+  /** 動きに敷く音（波形の行と、音のずらし）。 */
+  guide?: RigGuideStore;
 }
 export interface RigTimeline { dispose(): void }
 /** ui-timeline.ts の入口の形（mountTimeline）。 */
