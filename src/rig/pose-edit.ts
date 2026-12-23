@@ -158,7 +158,7 @@ const LINES: Readonly<Record<string, readonly BoneDef[]>> = Object.fromEntries([
 
 /**
  * evaluate の、tip（手・足）とその先祖だけの版。逆算は 1 回の引きで何百回もここを呼ぶので、関わらない骨（髪・反対の手足など）は解かない。
- * 式も計算の順も solveBones と同じにして、値を 1 ビットも変えない（ずれると、手先が目標から外れて tests/rig-pose.test.ts の「届く所へ引く」が落ちる）。
+ * 式も計算の順も solveBones と同じにして、値を 1 ビットも変えない（ずれると、手先が目標から外れて tests/rig-pose.test.ts の「届く所へ引く」と「寄せ」が落ちる）。
  */
 function evaluateLine(ctx: Ctx, pose: FramePose, tip: string): Solved {
   const W: Record<string, Mat> = {}; const D: Record<string, Mat> = {}; const J: Record<string, Vec2> = {};
@@ -220,6 +220,8 @@ interface Cand { pose: FramePose; valid: boolean; dRot: number; err: number }
 const NEAR_STRAIGHT = 10;
 /** 可動域の両側の広さの差がこの角度（度）までなら、どちらへ曲がるのが自然かを決めない。 */
 const EVEN_LIMITS = 10;
+/** 直前の形の曲がりがこの角度（度）より小さければ「伸び切った」と見る（手を届かない所まで引いた形。どちらへ曲がっていたかは残っていない）。 */
+const STRETCHED = 1;
 
 /** 上の骨をまっすぐ伸ばした向き → 下の骨の向き（度・時計回りが +）。rot と同じ「上の骨の局所の座標」で測る。 */
 function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): number {
@@ -228,14 +230,14 @@ function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): nu
 }
 
 /**
- * prev が無い引きで、先に選ぶ曲がりの側（+1・-1。0 = 決めない＝今の rot に近い方）。ほぼ真っすぐな腕・脚が今どちらへわずかに曲がっているかは、
+ * 引き始めに、先に選ぶ曲がりの側（+1・-1。0 = 決めない＝今の rot に近い方）。ほぼ真っすぐな腕・脚が今どちらへわずかに曲がっているかは、
  * 絵の描き方で決まるだけなので当てにせず（従うと不自然な側へ曲がり始め、引いている途中で反対の曲がりへ入れ替わる）、
  * 可動域の広い側＝ひじ・ひざの自然な側を先に選ぶ。
  */
 function easySide(ctx: Ctx, now: Solved, upper: string, lower: string, tip: string): number {
   const l = ctx.limits?.[lower];
   const lean = l ? Math.abs(l[1]) - Math.abs(l[0]) : 0;
-  if (ctx.prev || Math.abs(lean) <= EVEN_LIMITS) return 0;
+  if (Math.abs(lean) <= EVEN_LIMITS) return 0;
   return Math.abs(bendOf(now, upper, lower, tip)) < NEAR_STRAIGHT ? Math.sign(lean) : 0;
 }
 
@@ -250,14 +252,18 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   const A = J[upper]; const B = J[lower]; const C = J[tip];
   const L1 = dist(A, B); const L2 = dist(B, C);
   const cur = boneOf(pose, lower).rot;
-  const side = easy ? easySide(ctx, now, upper, lower, tip) : 0;
+  /** 直前の結果から続けた形。 */
+  const cont = ctx.prev ? withBone(withBone(pose, upper, { rot: boneOf(ctx.prev, upper).rot }), lower, { rot: boneOf(ctx.prev, lower).rot }) : null;
+  const stretched = !!cont && Math.abs(bendOf(evaluateLine(ctx, cont, tip), upper, lower, tip)) < STRETCHED;
+  let side = easy && (!cont || stretched) ? easySide(ctx, now, upper, lower, tip) : 0;
+  // 手を届かない所まで引いて伸び切ると、どちらへ曲がっていたかが prev に残らない。そこから戻す時は、引き始めと同じ側（掴んだ時の姿勢の側）へ曲げる
+  if (stretched) side ||= Math.sign(bendOf(now, upper, lower, tip));
   const cands: Cand[] = [];
   const finish = (p: FramePose, inRange: boolean): void => {
     const s = evaluateLine(ctx, p, tip);
-    const wrongSide = bendOf(s, upper, lower, tip) * side < -0.01; // 伸び切った解（曲がり 0）は、どちらの側でもない
-    cands.push({ pose: p, valid: inRange, dRot: ctx.prev
-      ? Math.abs(boneOf(p, lower).rot - boneOf(ctx.prev, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(ctx.prev, upper).rot)
-      : Math.abs(boneOf(p, lower).rot - cur) + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
+    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01); // 伸び切った解（曲がり 0）は、どちらの側でもない
+    const far = cont ? Math.abs(boneOf(p, lower).rot - boneOf(cont, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(cont, upper).rot) : Math.abs(boneOf(p, lower).rot - cur);
+    cands.push({ pose: p, valid: inRange, dRot: far + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
   };
   if (L1 > 1e-6 && L2 > 1e-6) {
     const vx = target.x - A.x; const vy = target.y - A.y;
@@ -283,14 +289,10 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   } else {
     finish(refine(ctx, pose, chain, tip, target), true);
   }
-  if (ctx.prev) {
-    // 直前の結果から続けた解（CCD）。届かない向きで 2 つの曲がりが両方外れる時も、続いた形に留まる
-    let p = withBone(pose, upper, { rot: boneOf(ctx.prev, upper).rot });
-    p = withBone(p, lower, { rot: boneOf(ctx.prev, lower).rot });
-    finish(refine(ctx, p, chain, tip, target), true);
-  }
+  // 直前の結果から続けた解（CCD）。届かない向きで 2 つの曲がりが両方外れる時も、続いた形に留まる
+  if (cont) finish(refine(ctx, cont, chain, tip, target), true);
   // 先の外れ（err）が一番小さい解（端で止まって大きく外れる解より、少し外れる解）。差が 0.5px 以内なら、可動域に入る曲がりが先・
-  // 両方入れば今（prev があれば prev）の rot に近い方（prev が無くてほぼ真っすぐなら easySide の側）・どちらも入らなければ err の小さい方。
+  // 両方入れば今（prev があれば prev）の rot に近い方（引き始めと、伸び切った後は、side と反対へ曲がる物を後回し）・どちらも入らなければ err の小さい方。
   cands.sort((a, b) => {
     if (Math.abs(a.err - b.err) > 0.5) return a.err - b.err;
     if (a.valid !== b.valid) return a.valid ? -1 : 1;
