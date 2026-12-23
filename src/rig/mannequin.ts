@@ -208,7 +208,11 @@ function hairSide(lr: 'L' | 'R'): SlotBuilder {
   return (g) => {
     const s = lr === 'L' ? -1 : 1;
     if (g.side) return [capsule(g.hx - g.rx * 0.35, g.cyH - g.ry * 0.25, g.hx - g.rx * 0.4, g.cyH + g.ry * 0.45, g.rx * 0.17, g.rx * 0.12, HAIR, HAIR_LINE)];
-    return [capsule(g.hx + s * g.rx * 0.98, g.cyH - g.ry * 0.2, g.hx + s * g.rx * 0.95, g.cyH + g.ry * 0.78, g.rx * 0.16, g.rx * 0.1, HAIR, HAIR_LINE)];
+    // 斜めの SD は顔の部品が右へ寄るので、奥（右）の横髪を頭の外へ逃がして細くする（目にかぶせない）
+    if (g.quarter && g.chibi && lr === 'R') {
+      return [capsule(g.hx + g.rx * 1.1, g.cyH - g.ry * 0.2, g.hx + g.rx * 1.06, g.cyH + g.ry * 0.78, g.rx * 0.11, g.rx * 0.07, HAIR, HAIR_LINE)];
+    }
+    return [capsule(g.hx + s * g.rx * 0.98,g.cyH - g.ry * 0.2, g.hx + s * g.rx * 0.95, g.cyH + g.ry * 0.78, g.rx * 0.16, g.rx * 0.1, HAIR, HAIR_LINE)];
   };
 }
 
