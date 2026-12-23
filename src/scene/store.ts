@@ -38,7 +38,7 @@ export interface SceneView {
   autoKey: boolean;
   /** 右の欄で開いている段。 */
   step: 1 | 2 | 3 | 4 | 5 | 6;
-  /** 再生範囲（全体のコマ）。null = 全部。覚えない。 */
+  /** 再生範囲（全体のコマ・[始め, 終わり)）。null = 全部。覚えない。全体が短くなったら、はみ出した終わりは詰める（始めも外なら null）。 */
   range: readonly [number, number] | null;
 }
 export type SceneEvent = 'project' | 'view' | 'load';
@@ -79,6 +79,13 @@ function parentPick(c: Cut, pick: Pick): Pick {
 }
 const MERGE_MS = 1200;
 
+/** 全体の長さに収めた再生範囲。始めが外なら無し。 */
+function fitRange(r: SceneView['range'], frames: number): SceneView['range'] {
+  if (!r || r[0] >= frames) return null;
+  return r[1] > frames ? [r[0], frames] : r;
+}
+const sameRange = (a: SceneView['range'], b: SceneView['range']): boolean => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
+
 export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; now?: () => number } = {}): SceneStore {
   const maxSteps = o.maxSteps ?? 100;
   const now = o.now ?? (() => Date.now());
@@ -89,8 +96,14 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
   let mergeKey: string | null = null;
   let mergeAt = 0;
   let view: SceneView = { frame: 0, playing: false, cutId: initial.cuts[0].id, pick: { kind: 'none' }, autoKey: false, step: 1, range: null };
-  /** 頼まれた再生範囲。引いている途中に頭が全体の外へ出ても、引き戻す・取り消すと戻るように、決まるまで覚えておく。 */
+  /** 頼まれた再生範囲。引いている途中に範囲が全体の外へ出ても、引き戻す・取り消すと戻るように、決まるまで覚えておく。 */
   let asked: SceneView['range'] = null;
+  /** 今の長さに収めた再生範囲（中身が同じなら、今の配列のまま）。 */
+  const rangeIn = (frames: number): SceneView['range'] => {
+    const r = fitRange(asked, frames);
+    if (!live) asked = r;
+    return sameRange(r, view.range) ? view.range : r;
+  };
   const subs = new Set<(w: SceneEvent) => void>();
   const emit = (w: SceneEvent): void => { for (const cb of [...subs]) cb(w); };
   const cur = (): SceneProject => live ?? stack[at].p;
@@ -127,8 +140,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
       }
     })();
     if (!ok) pick = parentPick(c, pick);
-    const range = asked && asked[0] >= l.frames ? null : asked;
-    if (!live) asked = range;
+    const range = rangeIn(l.frames);
     const s = spanOfCut(l, cutId)!;
     if (cutId === view.cutId) frame = s.start + Math.min(s.frames - 1, local);
     if (cutId === view.cutId && pick === view.pick && frame === view.frame && range === view.range) return false;
@@ -197,7 +209,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         const s = l.spans.reduce((a, x) => (x.start <= f ? x : a), l.spans[0]);
         if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music' && view.pick.kind !== 'marker') next.pick = { kind: 'none' }; }
       }
-      if (patch.range !== undefined) asked = patch.range;
+      if (patch.range !== undefined) { asked = patch.range; next.range = rangeIn(l.frames); }
       if ((Object.keys(next) as (keyof SceneView)[]).every((k) => next[k] === before[k])) return;
       view = next; mark(); settle(); emit('view');
     },
