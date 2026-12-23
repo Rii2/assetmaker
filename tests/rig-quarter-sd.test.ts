@@ -8,6 +8,7 @@ import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { bakeFrames } from '../src/rig/auto.ts';
 import { templateOf } from '../src/batch/rig-port.ts';
 import { slotZ } from '../src/rig/family.ts';
+import { DEFAULT_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
 import { buildMannequin, guideImage } from '../src/rig/mannequin.ts';
 import { applyMat } from '../src/rig/math.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
@@ -113,7 +114,7 @@ const ANIMS = animationsFor(T.view, T.family);
   const JOINTS = ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'handL', 'handR', 'footL', 'footR'];
   const unit = Math.hypot(T.joints.neck.x - T.joints.hip.x, T.joints.neck.y - T.joints.hip.y);
   const rest = lowestPoint(solve(M, T, null).items.filter((it) => !it.slot.startsWith('tail')))!;
-  const bad: Record<string, string[]> = { valid: [], nan: [], empty: [], far: [], gap: [], lock: [], sink: [] };
+  const bad: Record<string, string[]> = { valid: [], nan: [], limit: [], empty: [], far: [], gap: [], lock: [], sink: [] };
   let frames = 0;
   for (const a of ANIMS) {
     if (validateAnimation(a).length) bad.valid.push(a.id);
@@ -121,6 +122,8 @@ const ANIMS = animationsFor(T.view, T.family);
       frames++;
       const tag = `${a.id}#${i}`;
       if (!Object.values(f.bones).every((b) => [b.rot, b.tx, b.ty, b.sx, b.sy].every(Number.isFinite))) bad.nan.push(tag);
+      const lim = widenLimits(limitsFor(T), f); // スタジオで引く時と同じく、今の姿勢まで広げた可動域
+      for (const [b, v] of Object.entries(f.bones)) if (lim[b] && (v.rot < lim[b][0] - 1e-9 || v.rot > lim[b][1] + 1e-9)) bad.limit.push(`${tag} ${b} ${v.rot.toFixed(1)}`);
       const sol = solve(M, T, f);
       const box = itemsBounds(sol.items);
       if (!box || box.w <= 0) { bad.empty.push(tag); return; }
@@ -136,7 +139,8 @@ const ANIMS = animationsFor(T.view, T.family);
     });
   }
   check('正面の動きは歩き・走りを除いて全部使える・歩きと走りは斜め用', animationsFor('front', 'humanoid').filter((a) => !ANIMS.includes(a)).map((a) => a.id).join() === 'walk,run' && ['quarter-walk', 'quarter-run'].every((id) => ANIMS.some((a) => a.id === id)));
-  const names: Record<string, string> = { valid: 'validateAnimation が空', nan: '値が有限', empty: 'どのコマも空でない', far: 'キャンバスから大きくはみ出さない', gap: 'ひじ・ひざ・手首・足首が離れない', lock: '接地の動き: 一番低い点が基準 ±2px', sink: '地面へ 8% より沈まない' };
+  check('可動域は quarter-standard と同じ（斜めの既定）', limitsFor(T) === DEFAULT_LIMITS.quarter && limitsFor(byId('quarter-standard')) === limitsFor(T));
+  const names: Record<string, string> = { valid: 'validateAnimation が空', nan: '値が有限', limit: '可動域（今の姿勢まで広げた物）の中', empty: 'どのコマも空でない', far: 'キャンバスから大きくはみ出さない', gap: 'ひじ・ひざ・手首・足首が離れない', lock: '接地の動き: 一番低い点が基準 ±2px', sink: '地面へ 8% より沈まない' };
   for (const [k, n] of Object.entries(names)) check(`組み込み ${ANIMS.length} 種・${frames} コマ: ${n}`, bad[k].length === 0, bad[k].slice(0, 5).join(' | '));
 }
 

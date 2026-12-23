@@ -40,6 +40,9 @@ export const jointWorld: JointWorldFn = (c, t, pose, match) => {
 
 // ---- 可動域・基本の操作 -----------------------------------------------------------------------
 
+/** rot を、ref から ±180 度以内の表し方（±360）に直す。 */
+function nearRot(rot: number, ref: number): number { const k = Math.round((rot - ref) / 360); return Number.isFinite(k) ? rot - 360 * k : rot; }
+
 /**
  * cur に delta を足した rot。足す角度は delta・delta±360（±720 まで）のうち、結果が可動域に入る物で |delta| が一番小さい物。
  * どれも入らなければ、可動域に一番近い物を選んでから止める（inRange = false）。可動域が無ければそのまま足す。
@@ -63,9 +66,7 @@ function addRot(limits: JointLimits | null, bone: string, cur: number, delta: nu
   if (!inside && prevRot !== undefined && Number.isFinite(prevRot)) {
     // 動かせない範囲を指した: 指した角度を prev の rot から ±180 以内の表し方に直してから可動域で切る
     // （prev から短い方に回って先に当たる端で止まる。反対の端へ飛ばない）
-    const want = cur + delta;
-    const x = want - 360 * Math.round((want - prevRot) / 360);
-    return { rot: Math.min(hi, Math.max(lo, x)), inRange: false };
+    return { rot: Math.min(hi, Math.max(lo, nearRot(cur + delta, prevRot))), inRange: false };
   }
   return { rot: Math.min(hi, Math.max(lo, best)), inRange: inside };
 }
@@ -222,6 +223,8 @@ const NEAR_STRAIGHT = 10;
 const EVEN_LIMITS = 10;
 /** 直前の形の曲がりがこの角度（度）より小さければ「伸び切った」と見る（手を届かない所まで引いた形。どちらへ曲がっていたかは残っていない）。 */
 const STRETCHED = 1;
+/** 胸・首を引いた時、触っていない（ピンの）ひざ・ひじを今の側のまま曲げておくのは、引き始めの曲がり + この角度（度）まで。 */
+const KEEP_BEND = 4;
 
 /** 上の骨をまっすぐ伸ばした向き → 下の骨の向き（度・時計回りが +）。rot と同じ「上の骨の局所の座標」で測る。 */
 function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): number {
@@ -241,7 +244,7 @@ function easySide(ctx: Ctx, now: Solved, upper: string, lower: string, tip: stri
   return Math.abs(bendOf(now, upper, lower, tip)) < NEAR_STRAIGHT ? Math.sign(lean) : 0;
 }
 
-/** easy = ほぼ真っすぐなら自然な側へ曲げ始める（easySide）。false は、いつも今の側に近い方。 */
+/** easy = ほぼ真っすぐなら自然な側へ曲げ始める（easySide）。false は、今の側のまま曲げ始めて、引き始めより深く曲げる時（KEEP_BEND）と伸び切った後に、自然な側へ移す。 */
 function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = true): FramePose {
   const lower = parentOf(tip);
   const upper = lower ? parentOf(lower) : null;
@@ -254,15 +257,23 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   const cur = boneOf(pose, lower).rot;
   /** 直前の結果から続けた形。 */
   const cont = ctx.prev ? withBone(withBone(pose, upper, { rot: boneOf(ctx.prev, upper).rot }), lower, { rot: boneOf(ctx.prev, lower).rot }) : null;
-  const stretched = !!cont && Math.abs(bendOf(evaluateLine(ctx, cont, tip), upper, lower, tip)) < STRETCHED;
-  let side = easy && (!cont || stretched) ? easySide(ctx, now, upper, lower, tip) : 0;
+  const held = cont ? bendOf(evaluateLine(ctx, cont, tip), upper, lower, tip) : 0;
+  const stretched = !!cont && Math.abs(held) < STRETCHED;
+  let side = (easy && !cont) || stretched ? easySide(ctx, now, upper, lower, tip) : 0;
   // 手を届かない所まで引いて伸び切ると、どちらへ曲がっていたかが prev に残らない。そこから戻す時は、引き始めと同じ側（掴んだ時の姿勢の側）へ曲げる
   if (stretched) side ||= Math.sign(bendOf(now, upper, lower, tip));
+  // 曲がりが残っている間は、その側のまま。rot の近さだけで選ぶと、浅い曲がりから速く引いた時（1 回の動きが大きい時）に、反対側の解の方が近くなって入れ替わる
+  else if (cont) side = Math.sign(held);
   const cands: Cand[] = [];
-  const finish = (p: FramePose, inRange: boolean): void => {
+  const finish = (solved: FramePose, inRange: boolean): void => {
+    let p = solved;
+    // 可動域が無い骨は何周でも回るので、同じ形の解を続きとして比べられるように、直前の rot に近い表し方へ直す
+    if (cont) for (const b of chain) if (!ctx.limits?.[b]) p = withBone(p, b, { rot: nearRot(boneOf(p, b).rot, boneOf(cont, b).rot) });
     const s = evaluateLine(ctx, p, tip);
-    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01); // 伸び切った解（曲がり 0）は、どちらの側でもない
-    const far = cont ? Math.abs(boneOf(p, lower).rot - boneOf(cont, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(cont, upper).rot) : Math.abs(boneOf(p, lower).rot - cur);
+    const turned = cont ? boneOf(p, lower).rot - boneOf(cont, lower).rot : 0;
+    // 伸び切った解（曲がり 0）は、どちらの側でもない。曲げを深める向きに回って、折りたたんだ所（180 度）を越えた解も、入れ替わりではない（可動域が無い時に、手が肩を通り抜ける動き）
+    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01) && turned * side <= 0;
+    const far = cont ? Math.abs(turned) + Math.abs(boneOf(p, upper).rot - boneOf(cont, upper).rot) : Math.abs(boneOf(p, lower).rot - cur);
     cands.push({ pose: p, valid: inRange, dRot: far + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
   };
   if (L1 > 1e-6 && L2 > 1e-6) {
@@ -274,6 +285,9 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
       if (cd > 1e-9) { ux = (C.x - A.x) / cd; uy = (C.y - A.y) / cd; }
     }
     const d = Math.min(L1 + L2, Math.max(Math.abs(L1 - L2), dT));
+    const need = Math.acos(Math.min(1, Math.max(-1, (d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2)))) / RAD; // target に届く曲がり（度）
+    // 今の側のまま深く曲げていくと、逆へ反って、可動域の端でいっぺんに跳ぶ（斜めの SD の胸を引くと、ひざが逆へ 16 度反ってから 37 度跳んだ）
+    if (!easy && need > Math.abs(bendOf(now, upper, lower, tip)) + KEEP_BEND) side = easySide(ctx, now, upper, lower, tip) || side;
     const cosA = Math.min(1, Math.max(-1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * Math.max(d, 1e-9))));
     const alpha = Math.acos(cosA);
     const reach = { x: A.x + ux * d, y: A.y + uy * d };
@@ -292,7 +306,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   // 直前の結果から続けた解（CCD）。届かない向きで 2 つの曲がりが両方外れる時も、続いた形に留まる
   if (cont) finish(refine(ctx, cont, chain, tip, target), true);
   // 先の外れ（err）が一番小さい解（端で止まって大きく外れる解より、少し外れる解）。差が 0.5px 以内なら、可動域に入る曲がりが先・
-  // 両方入れば今（prev があれば prev）の rot に近い方（引き始めと、伸び切った後は、side と反対へ曲がる物を後回し）・どちらも入らなければ err の小さい方。
+  // 両方入れば今（prev があれば prev）の rot に近い方（side と反対へ曲がる物は後回し）・どちらも入らなければ err の小さい方。
   cands.sort((a, b) => {
     if (Math.abs(a.err - b.err) > 0.5) return a.err - b.err;
     if (a.valid !== b.valid) return a.valid ? -1 : 1;
@@ -319,7 +333,7 @@ function holdOrientation(ctx: Ctx, pose: FramePose, tip: string, axis0: Vec2): F
 
 /**
  * ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。
- * easy = 体ごと動かした時（腰を下げる = ひざを曲げる）。胸や頭を引いただけの時は false で、触っていないひざが反対側へ跳ばないようにする。
+ * easy = 体ごと動かした時（腰を下げる = ひざを曲げる）。胸や頭を引いた時は false で、少し引いただけでは、触っていないひざが反対側へ跳ばないようにする。
  */
 function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>, origD: Record<string, Mat>, easy: boolean): FramePose {
   let p = pose;
