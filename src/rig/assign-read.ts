@@ -37,6 +37,8 @@ export interface ReadOptions {
   split?: number;
   /** 名前に意味の無い絵を、形と場所から当てる。 */
   guess: boolean;
+  /** false = 素体の人形とは比べない（名前に意味の無い絵は loose に残す。絵の差し替えは、今のキャラクターの絵と比べるため）。 */
+  shapes?: boolean;
 }
 export interface ReadResult {
   placed: Map<string, Unit[]>;
@@ -142,19 +144,20 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
   };
   const unitOf = (h: Hit, label: string, p: Placed): Unit => ({ key: h.slot!, label, layers: [p], box: boxOf(p.layer), first: p.index, ambig: h.ambig, soft: h.soft, arm: h.arm, folded: h.folded });
 
-  // いま入っているグループの組。グループから出たら閉じる（中に別のスロットの絵がはさまっても、1 つの組のまま）
+  // いま入っているグループの組。グループから出たら閉じる（中に別のスロットの絵がはさまっても、1 つの組のまま）。
+  // 形から当てない時は、読み飛ばす絵や別のグループがはさまった所でも閉じる（今までと同じ結果にする）
   const open = new Map<string, Unit | OwnPart>();
   source.layers.forEach((layer, index) => {
     const here = layer.path.map((s) => s + '\u0000').join('');
     for (const k of [...open.keys()]) if (!here.startsWith(k)) open.delete(k);
-    if (isIgnoredLayer(layer)) { out.ignored++; return; }
-    // いちばん内側の読めるグループ。左右が決まっていなければ、外側のグループの側を使う
+    if (isIgnoredLayer(layer)) { out.ignored++; if (!o.guess) open.clear(); return; }
+    // いちばん内側の読めるグループ。左右が決まっていなければ、（形から当てる時は）外側のグループの側を使う
     let g: Hit | null = null, depth = 0;
     for (let d = layer.path.length - 1; d >= 0; d--) {
       const h = read(layer.path[d], layer);
       if (!h) continue;
       if (!g) { g = h; depth = d + 1; } else g = withSide(g, sideOf(h.slot));
-      if (!g.slot?.endsWith('?')) break;
+      if (!o.guess || !g.slot?.endsWith('?')) break;
     }
     const mine = read(layer.name, layer);
     const p: Placed = { index, layer, variant: mine?.variant ?? null };
@@ -172,6 +175,7 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     }
     if (g) {
       const gkey = layer.path.slice(0, depth).map((s) => s + '\u0000').join('');
+      if (!o.guess) for (const k of [...open.keys()]) if (k !== gkey) open.delete(k);
       const q: Placed = { index, layer, variant: layer.name.trim() || null, sub: layer.path.slice(depth), part: eye !== null, word: mine?.to };
       const cur = open.get(gkey);
       if (cur) { cur.layers.push(q); if ('box' in cur) cur.box = unionBox(cur.box, boxOf(layer)); return; }
@@ -376,7 +380,7 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
 
 /** 小物の付く骨は名前で決まる（ベルト → 腰）。手足・髪・しっぽのグループの中の小物は、そのグループの骨（右手の中の剣 → 右手）。 */
 const FOLLOW = /^(arm|hand|leg|foot|hair|tail|animalEar)/;
-const boneGroup = (bone: string): SlotGroup => (/^(arm|hand)/.test(bone) ? 'arm' : /^(leg|foot)/.test(bone) ? 'leg' : bone === 'head' ? 'head' : 'other');
+export const boneGroup = (bone: string): SlotGroup => (/^(arm|hand)/.test(bone) ? 'arm' : /^(leg|foot)/.test(bone) ? 'leg' : bone === 'head' ? 'head' : 'other');
 
 /** 取り込んだレイヤーを読み分ける。source は書き換えない。 */
 export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): ReadResult {
@@ -414,7 +418,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     if (skin && fullness(skin.layer) >= 0.45) { placed.delete('face'); placed.set('head', face!); }
 
     const canvas: Rect = { x: 0, y: 0, w: source.width, h: source.height };
-    const nameless = new Map(c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
+    const nameless = new Map(o.shapes === false ? [] : c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
     const known = new Map([...placed].flatMap(([slot, list]): [string, RigSourceLayer][] => { const p = list.flatMap((u) => u.layers).find(shown); return p ? [[slot, p.layer]] : []; }));
     const box = boundsOf([...[...known].filter(([slot]) => !/^(item|cape|tail)/.test(slot)).map(([, l]) => l), ...[...nameless.values()].map((p) => p.layer)]);
     const hits = box && nameless.size > 0 ? guessSlots(source.layers, t, new Set([...placed.keys(), ...o.occupied]), box, known).filter((h) => nameless.has(h.index)) : [];

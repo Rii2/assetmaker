@@ -147,6 +147,9 @@ export function slotKind(slot: string): string {
 export function softName(name: string): SoftName | null { return SOFT.get(readHead(name, 'front').rest) ?? null; }
 /** 腕ぜんたいを指す名前（「腕」「arm」）か。同じ側に「肩」があれば、前腕と読む。 */
 export function isWholeArmName(name: string): boolean { return ['腕', 'arm'].includes(readHead(name, 'front').rest); }
+const LIMB: ReadonlySet<string> = new Set([...AMBIG, '腕', 'arm', '肩', 'shoulder', '脚', 'leg', '前脚', '前あし', 'frontleg', 'foreleg', '後ろ脚', '後脚', '後ろあし', 'hindleg', 'backleg', 'rearleg']);
+/** 描き分け方しだいで、付け根とも先とも全体とも読める手足の名前（「腕」「脚」「肩」「手」「足」）か。 */
+export function isLimbName(name: string): boolean { return LIMB.has(readHead(name, 'front').rest); }
 
 // ---- 名前の芯（後ろの番号・コピーを外す）----------------------------------------------------------
 

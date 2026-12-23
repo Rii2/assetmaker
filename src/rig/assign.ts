@@ -45,7 +45,7 @@ export function blendNote(source: RigSource): string[] {
 }
 
 /** 自分のパーツの中身: 見えている絵を重ねた「基本」と、消してある替え絵。 */
-export function ownVariants(w: OwnPart, size: RigSource): Placed[] {
+export function ownVariants(w: Pick<OwnPart, 'layers'>, size: RigSource): Placed[] {
   const base = { ...fuse(w.layers, '基本', size), variant: '基本' };
   return w.layers.some((p) => !p.layer.hidden) ? [base, ...w.layers.filter((p) => p.layer.hidden)] : [base];
 }
@@ -125,6 +125,29 @@ export function seatOwn(c: RigCharacter, t: RigTemplate, orderOf: ReadonlyMap<st
 function orderDiffers(c: RigCharacter, t: RigTemplate, orderOf: ReadonlyMap<string, number>): boolean {
   const list = [...orderOf].filter(([id]) => (c.slots[id]?.active ?? -1) >= 0).map(([id, order]) => ({ order, z: slotZ(c, t, id), a: faceOf(c, id)! }));
   return list.some((p) => list.some((q) => p.order < q.order && p.z < q.z && overlapPixels(p.a, q.a, OVERLAP) >= OVERLAP));
+}
+
+// ---- 首の無い絵 -----------------------------------------------------------------------------------
+
+/**
+ * 関節を絵に合わせる間だけ使う、仮の首（あご → 体の上の端）。首が描かれていなくて、頭と体の間が空いている絵に足す。
+ * これが無いと、横に長い頭（SD）では、頭の関節が頭の左右の端へ行き、首・胸・髪も連れて動く。
+ */
+function withNeck(c: RigCharacter): RigCharacter {
+  const head = faceOf(c, 'head'), body = faceOf(c, 'body');
+  if (!head || !body || c.slots.neck || c.family === 'quadruped' || overlapPixels(head, body, 1) > 0) return c;
+  const solid = (a: Attachment, x: number, y: number): boolean => x >= a.x && x < a.x + a.image.width && a.image.data[((y - a.y) * a.image.width + x - a.x) * 4 + 3] >= 128;
+  // 肩（体の上から 15%）の真ん中の列を、上下にたどる
+  let sum = 0, n = 0;
+  for (let y = 0; y < Math.max(1, body.image.height * 0.15); y++) for (let x = 0; x < body.image.width; x++) if (solid(body, body.x + x, body.y + y)) { sum += body.x + x; n++; }
+  const x = Math.round(Math.min(head.x + head.image.width * 0.8, Math.max(head.x + head.image.width * 0.2, n > 0 ? sum / n : body.x + body.image.width / 2)));
+  let chin = head.y + head.image.height - 1, top = body.y;
+  while (chin >= head.y && !solid(head, x, chin)) chin--;
+  while (top < body.y + body.image.height && !solid(body, x, top)) top++;
+  if (chin < head.y || top >= body.y + body.image.height || top <= chin) return c;
+  const width = Math.max(3, Math.round(head.image.width * 0.06)), over = Math.max(2, Math.round(head.image.height * 0.02)), height = top - chin + over * 2;
+  const image = { data: new Uint8ClampedArray(width * height * 4).fill(255), width, height };
+  return { ...c, slots: { ...c.slots, neck: { variants: [{ id: 'neck', name: '仮の首', image, x: x - (width >> 1), y: chin - over }], active: 0 } } };
 }
 
 // ---- buildCharacter ---------------------------------------------------------------------------
@@ -227,7 +250,7 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   const outside = new Set([...ownLayers, ...(guess ? r.loose : []), ...tails].flatMap((p) => (p.from ?? [p.index]).map((i) => source.layers[i])));
   const bounds = boundsOf(active.filter((l) => !outside.has(l))) ?? boundsOf(active);
   /** 自分のパーツを外して、関節を絵に合わせる。 */
-  const fit = (g: RigCharacter): Record<string, Vec2> => fitJoints({ ...g, customSlots: g.customSlots.filter((s) => !own.has(s.id)) }, t);
+  const fit = (g: RigCharacter): Record<string, Vec2> => { const art = { ...g, customSlots: g.customSlots.filter((s) => !own.has(s.id)) }; return fitJoints(guess ? withNeck(art) : art, t); };
   const global = useFit && bounds ? fitGlobal(t, bounds) : null;
   if (global) c = { ...c, joints: fit({ ...c, joints: global }) };
   let cuts = 0;
