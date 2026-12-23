@@ -42,6 +42,8 @@ class Config:
     rife_models: str = ""               # rife-v4.6 などのモデルのフォルダの親
     rife_model: str = "rife-v4.6"       # 使うモデルのフォルダ名（時刻 -s を使えるのは v4 系だけ）
     voice_url: str = "http://127.0.0.1:10101"   # 声のエンジン（AivisSpeech 10101 / VOICEVOX 50021）。ループバックだけ
+    face_python: str = ""               # 顔を読む別の Python（MediaPipe の入った python.exe）。空なら顔は読めない
+    face_model: str = ""                # face_landmarker の .task の場所（取りに行かない）
     comfy_url: str = "http://127.0.0.1:8188"    # ComfyUI（ToonCrafter などを GPU で動かす所）。ループバックだけ
     comfy_workflows: str = ""           # ComfyUI に流してよいワークフローの置き場。空なら ai-server/comfy-workflows
     seethrough_dir: str = ""            # 1 枚絵の自動パーツ分け（See-through）の置き場。tools/setup-see-through.ps1 が入れる

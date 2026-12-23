@@ -289,3 +289,64 @@ def test_synthesis_waits_longer(monkeypatch):
     for path in ("speakers", "synthesis?speaker=1"):
         assert voice._default_http("GET", f"http://127.0.0.1:1/{path}", None, {})[0] == 422
     assert seen == {"speakers": voice.TIMEOUT, "synthesis": voice.SYNTH_TIMEOUT}
+
+
+def test_phones_with_lengths_are_frame_aligned():
+    r = voice.synthesize(cfg(), {"text": "こんにちは", "speaker": 1, "speed": 1.0}, FakeEngine())
+    assert r["timed"] is True
+    ps = r["phones"]
+    assert [p["p"] for p in ps] == ["pau", "k", "o", "N", "pau", "n", "i", "ch", "I", "w", "a", "pau"]
+    rate = 93.75
+    frames = [round(s * rate) for s in (0.1, 0.05, 0.10, 0.08, 0.2, 0.04, 0.12, 0.06, 0.05, 0.03, 0.15, 0.1)]
+    assert [round(p["d"] * rate, 6) for p in ps] == frames
+    assert [round(p["t"] * rate, 6) for p in ps] == [sum(frames[:i]) for i in range(len(frames))]
+
+
+def test_phones_divide_by_speed():
+    ps = voice.phones(dict(QUERY, speedScale=2.0, pauseLength=0.5), True)
+    assert ps[0] == {"p": "pau", "t": 0.0, "d": round(0.05 * 93.75) / 93.75}
+    assert ps[4]["p"] == "pau" and ps[4]["d"] == round(0.25 * 93.75) / 93.75
+
+
+def test_phones_without_lengths_are_untimed():
+    wav = tone_wav([(0.2, 0.0), (0.5, 0.6), (0.3, 0.0)])
+    eng = FakeEngine(query=ZERO_QUERY, wav_seconds=1.0)
+    eng2 = lambda m, u, b, h: (200, wav) if "/synthesis?" in u else eng(m, u, b, h)   # noqa: E731
+    r = voice.synthesize(cfg(), {"text": "こん", "speaker": 1, "speed": 1.0}, eng2)
+    assert r["timed"] is False and r["phones"] == [{"p": p, "t": 0.0, "d": 0.0} for p in ("k", "o", "N")]
+
+
+def test_phones_drop_unknown_names():
+    q = {"accent_phrases": [{"moras": [{"consonant": "<b>", "consonant_length": 0.1, "vowel": "zz", "vowel_length": 0.1},
+                                       {"consonant": None, "vowel": "cl", "vowel_length": 0.1}], "pause_mora": None}, 5]}
+    assert [p["p"] for p in voice.phones(q, True)] == ["cl"]
+
+
+def test_reading_only_calls_audio_query():
+    eng = FakeEngine()
+    r = voice.read_reading(cfg(), {"text": "こんにちは", "speaker": 7}, eng)
+    assert r["timed"] is False and all(p["t"] == 0 and p["d"] == 0 for p in r["phones"])
+    assert [p["p"] for p in r["phones"]] == ["k", "o", "N", "pau", "n", "i", "ch", "I", "w", "a"]
+    assert len(eng.calls) == 1 and "/audio_query?" in eng.calls[0][1] and "speaker=7" in eng.calls[0][1]
+
+
+def test_reading_without_speaker_uses_first():
+    eng = FakeEngine()
+    voice.read_reading(cfg(), {"text": "a", "speaker": None}, eng)
+    assert [u.split("?")[0].rsplit("/", 1)[1] for _, u, _ in eng.calls] == ["speakers", "audio_query"]
+    assert "speaker=888753760" in eng.calls[1][1]
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"[]", b'{"text":""}', b'{"text":"a","speaker":-1}', b'{"text":"a","speaker":true}', b'{"text":"a","speed":1}',
+    ('{"text":"' + "a" * 201 + '"}').encode(),
+])
+def test_reading_params_rejected(body):
+    with pytest.raises(ApiError) as e:
+        voice.parse_reading_params(body)
+    assert e.value.code == "bad_params"
+
+
+def test_reading_params_ok():
+    assert voice.parse_reading_params('{"text":" あ  い "}'.encode()) == {"text": "あ い", "speaker": None}
+    assert voice.parse_reading_params(b'{"text":"a","speaker":0}') == {"text": "a", "speaker": 0}

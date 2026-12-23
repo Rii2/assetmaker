@@ -1,0 +1,279 @@
+"""顔を読む口（face.py・face_runner.py）。子は偽の係（fake_face.py）を、この試験の Python で起こす。"""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from assetmaker_ai import face as face_mod
+from assetmaker_ai.app import create_app
+from assetmaker_ai.config import Config, load_config
+from assetmaker_ai.gpu import GpuProbe
+
+FAKE = Path(__file__).parent / "fake_face.py"
+ORIGIN = {"Origin": "http://127.0.0.1:5180"}
+JPEG_HEAD = {**ORIGIN, "Content-Type": "image/jpeg"}
+
+
+def jpeg(w=64, h=48, fmt="JPEG") -> bytes:
+    b = io.BytesIO()
+    Image.new("RGB", (w, h), (200, 150, 120)).save(b, format=fmt)
+    return b.getvalue()
+
+
+class Rig:
+    def __init__(self, tmp_path: Path, monkeypatch, **kw):
+        self.mode_file = tmp_path / "mode"
+        self.log = tmp_path / "boots"
+        model = tmp_path / "model.task"
+        model.write_bytes(b"x")
+        monkeypatch.setenv("FAKE_FACE_MODE_FILE", str(self.mode_file))
+        monkeypatch.setenv("FAKE_FACE_LOG", str(self.log))
+        monkeypatch.delenv("FAKE_FACE_BOOT", raising=False)
+        self.cfg = Config(work_dir=str(tmp_path / "jobs"), models_dir=str(tmp_path / "models"), oracle_check=False,
+                          face_python=sys.executable, face_model=str(model))
+        probe = GpuProbe(self.cfg, smi=lambda: {"present": False, "name": None, "total_mb": 0, "free_mb": 0},
+                         lane=lambda: {"reachable": False, "busy": False, "holder": None})
+        self.now = 0.0
+        self.service = face_mod.FaceService(self.cfg, runner=FAKE, clock=lambda: self.now, **kw)
+        self.client = TestClient(create_app(self.cfg, probe, face_service=self.service), base_url="http://127.0.0.1:5181")
+
+    def mode(self, m: str):
+        self.mode_file.write_text(m, encoding="ascii")
+
+    def boots(self) -> int:
+        return len(self.log.read_text(encoding="ascii").split()) if self.log.exists() else 0
+
+    def send(self, data=None, headers=None):
+        return self.client.post("/api/face/frame", content=data if data is not None else jpeg(), headers=headers or JPEG_HEAD)
+
+    def child(self) -> subprocess.Popen:
+        return self.service._child.proc
+
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
+    made: list[Rig] = []
+
+    def f(**kw) -> Rig:
+        r = Rig(tmp_path, monkeypatch, **kw)
+        r.client.__enter__()
+        made.append(r)
+        return r
+
+    yield f
+    for r in made:
+        r.client.__exit__(None, None, None)
+        assert r.service._child is None
+
+
+def code(r) -> str:
+    return r.json()["error"]["code"]
+
+
+def test_start_on_first_frame_and_reuse(make):
+    rig = make()
+    assert rig.client.get("/api/face/status", headers=ORIGIN).json() == {"available": True, "running": False, "reason": ""}
+    assert rig.boots() == 0                                   # 状態を聞いただけでは起こさない
+    r = rig.send()
+    assert r.status_code == 200, r.text
+    assert r.json()["face"]["shapes"]["jawOpen"] == 0.5 and len(r.json()["face"]["matrix"]) == 16
+    assert len(r.json()["face"]["box"]) == 4 and r.json()["ms"] >= 0
+    rig.mode("noface")
+    assert rig.send().json()["face"] is None
+    assert rig.boots() == 1
+    assert rig.client.get("/api/face/status", headers=ORIGIN).json()["running"] is True
+
+
+def test_stdout_noise_does_not_break_replies(make):
+    rig = make()
+    rig.mode("print")
+    for _ in range(2):
+        assert rig.send().json()["face"]["shapes"]["jawOpen"] == 0.5
+
+
+def test_stop(make):
+    rig = make()
+    assert rig.client.post("/api/face/stop", headers=ORIGIN).json() == {"stopped": False}
+    rig.send()
+    proc = rig.child()
+    assert rig.client.post("/api/face/stop", headers=ORIGIN).json() == {"stopped": True}
+    assert proc.poll() is not None
+    assert rig.client.get("/api/face/status", headers=ORIGIN).json()["running"] is False
+    assert rig.send().status_code == 200 and rig.boots() == 2
+
+
+def test_busy_and_stop_while_reading(make):
+    rig = make()
+    rig.send()
+    rig.mode("hang")
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(rig.send()))
+    t.start()
+    for _ in range(200):
+        if rig.service._busy.locked():
+            break
+        time.sleep(0.01)
+    r = rig.send()
+    assert r.status_code == 429 and code(r) == "face_busy"
+    assert rig.client.post("/api/face/stop", headers=ORIGIN).json() == {"stopped": True}
+    t.join(10)
+    assert out and out[0].status_code == 409 and code(out[0]) == "face_stopped"
+    assert not rig.service._fails                             # 止めた物は落ちた数に入れない
+
+
+def test_crash_restarts_up_to_three_times_a_minute(make):
+    rig = make()
+    rig.mode("crash")
+    for _ in range(4):                                        # 最初の 1 回 + 起こし直し 3 回
+        r = rig.send()
+        assert r.status_code == 503 and code(r) == "face_failed" and "起こし直します" in r.json()["error"]["message"]
+    assert rig.boots() == 4
+    r = rig.send()
+    assert r.status_code == 503 and "何度も" in r.json()["error"]["message"] and rig.boots() == 4
+    s = rig.client.get("/api/face/status", headers=ORIGIN).json()
+    assert s["available"] is False and "何度も" in s["reason"]
+    rig.now = 61.0
+    rig.mode("ok")
+    assert rig.send().status_code == 200 and rig.boots() == 5
+
+
+def test_crash_then_next_frame_recovers(make):
+    rig = make()
+    rig.mode("crash")
+    assert rig.send().status_code == 503
+    rig.mode("ok")
+    assert rig.send().status_code == 200
+
+
+def test_timeout_and_broken_reply_and_child_error(make):
+    rig = make(frame_timeout=0.5)
+    rig.send()
+    proc = rig.child()
+    rig.mode("hang")
+    assert code(rig.send()) == "face_failed"
+    assert proc.poll() is not None
+    rig.mode("garbage")
+    assert code(rig.send()) == "face_failed"
+    rig.mode("error")
+    r = rig.send()
+    assert code(r) == "face_failed" and "RuntimeError" in r.json()["error"]["message"]
+    rig.mode("ok")
+    assert rig.send().status_code == 200                      # 読めなかっただけなら子はそのまま
+
+
+def test_idle_child_exits_and_is_restarted_without_counting(make):
+    rig = make(idle=0.3)
+    rig.send()
+    proc = rig.child()
+    proc.wait(10)
+    assert proc.returncode == 0
+    assert rig.client.get("/api/face/status", headers=ORIGIN).json()["running"] is False
+    assert rig.send().status_code == 200 and rig.boots() == 2 and not rig.service._fails
+
+
+@pytest.mark.parametrize("boot,word", [("loadfail", "mediapipe"), ("noready", "起動できません")])
+def test_boot_failures_give_reason(make, monkeypatch, boot, word):
+    rig = make(start_timeout=1.0)
+    monkeypatch.setenv("FAKE_FACE_BOOT", boot)
+    r = rig.send()
+    assert r.status_code == 503 and code(r) == "face_failed" and word in r.json()["error"]["message"]
+    assert rig.service._child is None
+
+
+def test_child_exits_when_stdin_closes(make):
+    rig = make()
+    rig.send()
+    proc = rig.child()
+    proc.stdin.close()
+    proc.wait(10)
+    assert proc.returncode == 0
+
+
+def test_child_dies_when_server_process_is_killed(tmp_path, monkeypatch):
+    """AI サーバが急に落ちても、係は残らない（標準入力が閉じるので自分で終わる）。"""
+    import ctypes
+    if sys.platform != "win32":
+        pytest.skip("Windows の後片付けの確かめ")
+    model = tmp_path / "model.task"
+    model.write_bytes(b"x")
+    log = tmp_path / "boots"
+    monkeypatch.setenv("FAKE_FACE_LOG", str(log))
+    code_ = ("import io,sys,time\nfrom PIL import Image\nfrom assetmaker_ai.face import FaceService\n"
+             "from assetmaker_ai.config import Config\n"
+             f"s=FaceService(Config(face_python=sys.executable, face_model={str(model)!r}), runner={str(FAKE)!r})\n"
+             "b=io.BytesIO(); Image.new('RGB',(8,8)).save(b,'JPEG'); s.frame(b.getvalue()); print('ok', flush=True); time.sleep(60)\n")
+    parent = subprocess.Popen([sys.executable, "-c", code_], cwd=str(Path(__file__).parent.parent), stdout=subprocess.PIPE)
+    k = ctypes.windll.kernel32
+    handle = None
+    try:
+        assert parent.stdout.readline().strip() == b"ok"
+        handle = k.OpenProcess(0x00100000, False, int(log.read_text(encoding="ascii").split()[0]))   # SYNCHRONIZE
+        assert handle and k.WaitForSingleObject(handle, 0) == 0x102                                  # まだ動いている
+        parent.kill()                                                                               # 親だけを落とす
+        parent.wait(10)
+        assert k.WaitForSingleObject(handle, 10_000) == 0
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        parent.stdout.close()
+        if handle:
+            k.CloseHandle(handle)
+
+
+def test_bad_pictures(make):
+    rig = make()
+    png = jpeg(fmt="PNG")
+    for data, headers in ((png, JPEG_HEAD), (b"not a picture", JPEG_HEAD), (jpeg()[:200], JPEG_HEAD),
+                          (jpeg(1281, 10), JPEG_HEAD), (jpeg(10, 1281), JPEG_HEAD), (b"", JPEG_HEAD),
+                          (jpeg(), {**ORIGIN, "Content-Type": "image/png"}), (jpeg(), ORIGIN)):
+        r = rig.send(data, headers)
+        assert r.status_code == 400 and code(r) == "bad_image", (len(data), r.text)
+    assert rig.boots() == 0
+    assert rig.send(jpeg(1280, 720)).status_code == 200
+
+
+def test_guards_apply_to_new_routes(make):
+    rig = make()
+    big = b"\xff\xd8\xff" + b"0" * (2 * 1024 * 1024)
+    r = rig.send(big)
+    assert r.status_code == 413 and code(r) == "too_large"
+    for path in ("/api/face/frame", "/api/face/stop", "/api/voice/reading"):
+        r = rig.client.post(path, content=jpeg(), headers={"Origin": "http://evil.example", "Content-Type": "image/jpeg"})
+        assert r.status_code == 403 and code(r) == "forbidden_origin", path
+        r = rig.client.post(path, content=jpeg(), headers={**JPEG_HEAD, "Host": "evil.example:5181"})
+        assert r.status_code == 403, path
+        r = rig.client.post(path, content=iter([jpeg()]), headers=JPEG_HEAD)      # 長さの分からない本体
+        assert r.status_code == 411, path
+    assert rig.client.get("/api/face/status", headers={"Origin": "http://evil.example"}).status_code == 403
+    assert rig.boots() == 0
+    r = rig.client.options("/api/face/frame", headers={**ORIGIN, "Access-Control-Request-Headers": "content-type"})
+    assert r.status_code == 204 and r.headers["access-control-allow-origin"] == ORIGIN["Origin"]
+
+
+def test_unavailable_reasons(tmp_path):
+    f = tmp_path / "there"
+    f.write_bytes(b"x")
+    cases = [({}, "face_python"), ({"face_python": str(tmp_path / "no.exe")}, "ありません"),
+             ({"face_python": str(f)}, "face_model"), ({"face_python": str(f), "face_model": str(tmp_path / "no.task")}, "ありません")]
+    for kw, word in cases:
+        s = face_mod.FaceService(Config(**kw))
+        st = s.status()
+        assert st["available"] is False and word in st["reason"], (kw, st)
+        with pytest.raises(face_mod.ApiError) as e:
+            s.frame(jpeg())
+        assert e.value.status == 503 and e.value.code == "face_unavailable"
+
+
+def test_config_keys_from_env(tmp_path):
+    c = load_config(tmp_path, {"ASSETMAKER_AI_FACE_PYTHON": "py.exe", "ASSETMAKER_AI_FACE_MODEL": "m.task"})
+    assert c.face_python == "py.exe" and c.face_model == "m.task"
+    assert Config().face_python == "" and Config().face_model == ""
