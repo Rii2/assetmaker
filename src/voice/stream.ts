@@ -1,6 +1,6 @@
 // マイクの音 → 今の口（実時間。docs/assetmaker/pro-contract.md §2.1 の createVowelStream）。
 // 10 ms ごとに、直近 64 ms の音を見る。見本は直近 2 秒の声で選び直す。大きさの基準（雑音の床と声の上）は、鳴っている音から追いかける。
-import { SILENT, noiseOf, sounding } from './analyze.ts';
+import { SILENT, isToned, noiseOf, sounding } from './analyze.ts';
 import { HOP, RATE, WINDOW, analyseAt, createFrames, createResampler, createTreble, decibel, isRate, rmsOf, solid, type Resampler } from './dsp.ts';
 import { BUILTIN_PROFILES, VOWELS, fitVoice, nearest, type Fit } from './profile.ts';
 import type { VowelFrame, VowelProfile, VowelStream } from './types.ts';
@@ -42,7 +42,7 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     // 床は「直近 2 秒でいちばん静かな所」へ上がる。長く伸ばした声を雑音と間違えないように、声帯がはっきり震えている間は上げない
     else if (!(on && ring.tone[(k + KEEP - 1) % KEEP] > 0.6)) floor = Math.max(floor, floor + (ring.rms.reduce((a, b) => Math.min(a, b)) - floor) * 0.02);
     peak = Math.max(LOUD, size, peak * 0.9993);
-    const bar = Math.max(SILENT, 3 * Math.max(floor, noiseOf(profiles)), 0.08 * peak);
+    const bar = Math.max(SILENT, 3 * floor, Math.min(3 * noiseOf(profiles), 0.25 * peak), 0.08 * peak); // 見本の静けさは下限にだけ使う（analyze.ts の gateOf と同じ）
     on = count >= 3 && size > (on ? bar * 0.7 : bar);
     if (!on) { recent.fill(-1); now = { shape: 'n', level: 0 }; return; }
     const top = Math.log10(peak) - 0.1; const low = Math.min(Math.log10(bar * 0.8), top - 0.5);
@@ -57,7 +57,7 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     const k = count % KEEP; const before = now.shape; gate(k);
     clear[k] = 0; let above = -100;
     if (on) {
-      analyseAt(sound, 0, ring, k); clear[k] = ring.tone[k] > 0.45 ? 1 : 0;
+      analyseAt(sound, 0, ring, k); clear[k] = isToned(ring.tone[k]) ? 1 : 0;
       if (count - fitted >= AGAIN) { const use: number[] = []; clear.forEach((v, i) => { if (v) use.push(i); }); if (use.length >= ENOUGH) { fit = fitVoice(ring, use, profiles); fitted = count; } }
       const heard = sounding(ring, k); const last = VOWELS.indexOf(before as 'a');
       if (heard || last >= 0) {

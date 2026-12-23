@@ -8,9 +8,8 @@
  *   声の無いセリフ ─ mouthFromText ─┘
  *   マイク ─ createVowelStream（今の口を聞く。録った後の間引きは thinMouth）
  */
-import { alignReading } from './align.ts';
-import { gateOf, noiseOf, openness, scaleOf, voicedAt } from './analyze.ts';
-import { isRate, loudness, solid } from './dsp.ts';
+import { alignHeard, secondsOf } from './align.ts';
+import { listen, openness, scaleOf } from './analyze.ts';
 import { mouthPieces } from './mouth.ts';
 import { cleanMouthOptions, thinMouth } from './thin.ts';
 import type { MouthKey, MouthOptions, Phone, Reading, VowelProfile } from './types.ts';
@@ -33,13 +32,12 @@ export type * from './types.ts';
  * 声が聞こえない音なら、口は閉じたまま。
  */
 export function mouthFromReading(reading: Reading, pcm: Float32Array, rate: number, o?: Partial<MouthOptions>, profiles?: readonly VowelProfile[]): MouthKey[] {
-  const q = cleanMouthOptions(o); const duration = rate > 0 && Number.isFinite(rate) ? pcm.length / rate : 0;
-  const rms = isRate(rate) ? loudness(solid(pcm), rate) : new Float32Array(0); const voiced = voicedAt(rms, gateOf(rms, noiseOf(profiles)));
-  if (!voiced.includes(1)) return thinMouth([], duration, q);
-  const scale = scaleOf(rms, voiced);
+  const q = cleanMouthOptions(o); const duration = secondsOf(pcm, rate); const heard = listen(pcm, rate, profiles);
+  if (!heard) return thinMouth([], duration, q);
+  const { rms } = heard.f; const scale = scaleOf(rms, heard.voiced);
   const open = (x: Phone): number => {
     let top = 0; for (let k = Math.round(x.t * 100); k <= Math.round((x.t + x.d) * 100) && k < rms.length; k++) top = Math.max(top, rms[k]);
     return 0.6 + 0.4 * openness(top, scale);
   };
-  return thinMouth(mouthPieces(alignReading(reading, pcm, rate, profiles), q, open), duration, q);
+  return thinMouth(mouthPieces(alignHeard(reading, heard, duration, profiles), q, open), duration, q);
 }

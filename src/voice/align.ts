@@ -2,8 +2,8 @@
 //
 // 音の仲間（母音 5 つ・鼻の音・息の音・止めの音…）ごとに「この枠がその音らしくない度合い」を出し、長さの癖と合わせて、
 // 全体の合計がいちばん小さくなる切れ目を 1 回で選ぶ（動的計画法・刻み 10 ms）。当てた結果で見本をその声に寄せ直して、3 回くり返す。
-import { SILENT, clearFrames, gateOf, noiseOf, voicedAt } from './analyze.ts';
-import { COEFS, STEP, analyse, cepstrum, quantile, resample, smear, type Frames } from './dsp.ts';
+import { clearFrames, listen, type Heard } from './analyze.ts';
+import { COEFS, STEP, cepstrum, quantile, smear, type Frames } from './dsp.ts';
 import { fitVoice, isVowel, tractSpectrum, VOWELS } from './profile.ts';
 import type { Phone, Reading, VowelProfile } from './types.ts';
 
@@ -34,6 +34,7 @@ const MANNER: readonly (readonly number[])[] = [
 const HUM_SOUND = ((): Float64Array => { const c = new Float64Array(COEFS); cepstrum(smear(tractSpectrum([270, 1100, 2300, 3300], { gap: 1000, tilt: 1.7, wide: 3 }), 300), c); return c; })();
 
 const PASSES = 3; const SHARP = 0.35; const LONG = 1.2; const BRIEF = 2; const TURN = 0.6; const GAP = 5;
+const STRETCH = 15; // 子音の上限（枠 = 150 ms）。ゆっくりした声でも、ここまでしか延ばさない（ん・っ は別）
 const TIMBRE = [3, 2.2, 1.8, 1.5, 1.5, 1.5, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2]; // 音色の広がり（標準の見本の時）
 const sq = (x: number): number => x * x;
 
@@ -126,7 +127,7 @@ function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tig
       }
     } else {
       const vowel = s.kind < HUM; const mean = s.usual * (vowel ? rate : soft); const weight = vowel ? LONG : BRIEF;
-      const least = Math.max(1, Math.round(s.least * tight)); const most = Math.max(least, Math.ceil(s.most * (vowel ? rate : tight < 1 ? 1 : soft)));
+      const least = Math.max(1, Math.round(s.least * tight)); const most = Math.max(least, vowel ? Math.ceil(s.most * rate) : Math.min(Math.max(STRETCH, s.most), Math.ceil(s.most * (tight < 1 ? 1 : soft))));
       const far = vowel ? most * 5 : most; const span = new Float64Array(far + 1); // 長さの癖。とても長く伸ばした母音も、粗い刻みで受ける
       for (let d = least; d <= far; d++) span[d] = weight * sq(Math.log(d / mean)) * (d > mean ? 1.5 : 1);
       for (let a = low; a <= high; a++) head[a] = prev[a] - cost[a];
@@ -191,11 +192,17 @@ function spreadOut(slots: readonly Slot[], from: number, to: number): Phone[] {
 
 /** 読み（音素の並び）を声に当てる。返る数と順は読みと同じ。間の空いた所は、前の音素の終わりと次の始まりの間のすき間で分かる。 */
 export function alignReading(reading: Reading, pcm: Float32Array, rate: number, profiles?: readonly VowelProfile[]): Phone[] {
-  const slots = slotsOf(reading.filter((p) => typeof p === 'string' && p !== '')); const duration = rate > 0 && Number.isFinite(rate) ? pcm.length / rate : 0;
+  return alignHeard(reading, listen(pcm, rate, profiles), secondsOf(pcm, rate), profiles);
+}
+/** 声の長さ（秒）。速さが使えない値なら 0。 */
+export const secondsOf = (pcm: Float32Array, rate: number): number => (rate > 0 && Number.isFinite(rate) ? pcm.length / rate : 0);
+
+/** 下ごしらえの済んだ声に当てる。heard が null（声が聞こえない）なら、長さの割合で並べるだけ。 */
+export function alignHeard(reading: Reading, heard: Heard | null, duration: number, profiles?: readonly VowelProfile[]): Phone[] {
+  const slots = slotsOf(reading.filter((p) => typeof p === 'string' && p !== ''));
   if (!slots.length || !(duration > 0)) return [];
-  const f = analyse(resample(pcm, rate)); const voiced = voicedAt(f.rms, gateOf(f.rms, noiseOf(profiles)));
-  const first = voiced.indexOf(1); const last = voiced.lastIndexOf(1);
-  if (first < 0 || quantile(f.rms, 0.99) < SILENT) return spreadOut(slots, 0, duration);
+  if (!heard) return spreadOut(slots, 0, duration);
+  const { f, voiced } = heard; const first = voiced.indexOf(1); const last = voiced.lastIndexOf(1);
   const fit = fitVoice(f, clearFrames(f, voiced), profiles ?? []); const spread = TIMBRE.map((s) => (fit.profile.builtin ? s : s * 0.8));
   const v = describe(f, spread); const timbre = new Float64Array((HUM + 1) * COEFS); timbre.set(fit.mean);
   for (let i = 0; i < COEFS; i++) { let shift = 0; for (let j = 0; j < 5; j++) shift += (fit.mean[j * COEFS + i] - fit.profile.mean[j][i]) / 5; timbre[HUM * COEFS + i] = HUM_SOUND[i] + shift; }

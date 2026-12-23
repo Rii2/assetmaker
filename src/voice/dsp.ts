@@ -275,32 +275,52 @@ export function analyse(x: Float32Array): Frames {
   return f;
 }
 
+/** 音（どの速さでもよい）の k 番目の枠（k × 10 ms の所）の、声帯の震えのそろい方。少しの枠だけ聞きたい時に、全部を調べずに済ませる。 */
+export function toneAt(pcm: Float32Array, rate: number, k: number): number {
+  const mid = Math.round((k * rate) / 100); const wide = Math.ceil(rate * 0.036); const from = Math.max(0, mid - wide); const one = createFrames(1);
+  analyseAt(resample(pcm.subarray(from, mid + wide), rate), Math.round(((mid - from) * RATE) / rate) - WINDOW / 2, one, 0);
+  return one.tone[0];
+}
+
 /** x[a, b) の大きさ（RMS）。中の平均を引く（直流とゆっくりした揺れを数えない）。 */
 export function rmsOf(x: Float32Array, a: number, b: number): number {
   let s = 0; let q = 0;
   for (let i = a; i < b; i++) { s += x[i]; q += x[i] * x[i]; }
   return b > a ? Math.sqrt(Math.max(0, q / (b - a) - (s / (b - a)) ** 2)) : 0;
 }
-/** 10 ms ごとの大きさ。窓は 25 ms。 */
-export function loudness(x: Float32Array, rate = RATE): Float32Array {
-  const hop = rate / 100; const w = Math.round(rate / 80); const out = new Float32Array(x.length ? Math.floor(x.length / hop) + 1 : 0);
+/** 10 ms ごとの大きさ。窓は 25 ms。どの速さの録音でも、聞き取りに使う 8 kHz までの音で測る（その上の雑音を数えない）。wide = 上の端まで全部で測る。 */
+export function loudness(pcm: Float32Array, rate = RATE, wide = false): Float32Array {
+  const n = Math.max(1, Math.floor(rate / RATE)); const x = rate > RATE ? thinned(pcm, n, wide ? null : createFilter(1, 7800, rate)) : pcm;
+  const hop = rate / n / 100; const w = Math.round(rate / n / 80); const out = new Float32Array(pcm.length ? Math.floor((pcm.length * 100) / rate) + 1 : 0);
   for (let k = 0; k < out.length; k++) { const mid = Math.round(k * hop); out[k] = rmsOf(x, Math.max(0, mid - w), Math.min(x.length, mid + w)); }
   return out;
 }
+/** pass を通して、n 個に 1 個だけ残した音。折り返しは残るが、大きさは変わらない（大きさを測る時だけに使う）。16 kHz への変換よりずっと速い。 */
+function thinned(pcm: Float32Array, n: number, pass: ((x: Float32Array) => Float32Array) | null): Float32Array {
+  const out = new Float32Array(Math.ceil(pcm.length / n)); const block = n * 8192;
+  for (let i = 0; i < pcm.length; i += block) { const x = pcm.subarray(i, i + block); const y = pass ? pass(x) : x; for (let k = 0; k < y.length; k += n) out[(i + k) / n] = y[k]; }
+  return out;
+}
 
-/** 高い所（2.2 kHz より上）だけを通す。続けて渡せば、つながった音として扱う。 */
-export function createTreble(): (x: Float32Array) => Float32Array {
-  const w = (2 * Math.PI * 2200) / RATE; const c = Math.cos(w);
-  const stages = [0.541, 1.307].map((q) => { const a = Math.sin(w) / (2 * q); return { gain: (1 + c) / 2 / (1 + a), p: (-2 * c) / (1 + a), q: (1 - a) / (1 + a), x1: 0, x2: 0, y1: 0, y2: 0 }; });
+/** hz より低い所（side = 1）か高い所（side = -1）だけを通す。続けて渡せば、つながった音として扱う。 */
+function createFilter(side: 1 | -1, hz: number, rate: number): (x: Float32Array) => Float32Array {
+  const w = (2 * Math.PI * hz) / rate; const c = Math.cos(w); const twice = 2 * side;
+  const stages = [0.541, 1.307].map((q) => { const a = Math.sin(w) / (2 * q); return { gain: (1 - side * c) / 2 / (1 + a), p: (-2 * c) / (1 + a), q: (1 - a) / (1 + a), x1: 0, x2: 0, y1: 0, y2: 0 }; });
   return (x) => {
-    const out = Float32Array.from(x);
-    for (const s of stages) for (let i = 0; i < out.length; i++) {
-      const v = out[i]; const y = s.gain * (v - 2 * s.x1 + s.x2) - s.p * s.y1 - s.q * s.y2;
-      s.x2 = s.x1; s.x1 = v; s.y2 = s.y1; s.y1 = Math.abs(y) < 1e-20 ? 0 : y; out[i] = y;
+    const out = x.slice();
+    for (const s of stages) {
+      const { gain, p, q } = s; let { x1, x2, y1, y2 } = s;
+      for (let i = 0; i < out.length; i++) {
+        const v = out[i]; const y = gain * (v + twice * x1 + x2) - p * y1 - q * y2;
+        x2 = x1; x1 = v; y2 = y1; y1 = Math.abs(y) < 1e-20 ? 0 : y; out[i] = y;
+      }
+      s.x1 = x1; s.x2 = x2; s.y1 = y1; s.y2 = y2;
     }
     return out;
   };
 }
+/** 高い所（2.2 kHz より上）だけを通す（16 kHz の音）。 */
+export const createTreble = (): ((x: Float32Array) => Float32Array) => createFilter(-1, 2200, RATE);
 /** 大きさ（RMS）→ dB。 */
 export const decibel = (rms: number): number => 20 * Math.log10(rms + 1e-5);
 
