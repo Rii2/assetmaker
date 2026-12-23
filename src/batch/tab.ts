@@ -9,6 +9,8 @@ const MODES: readonly BatchMode[] = ['image', 'character', 'delivery'];
 export interface BatchTab extends BatchPanel {
   /** 「キャラクター」へ切り替えて足す（10 の「09 一括へ送る」から）。 */
   addCharacters(list: readonly SentCharacter[]): Promise<void>;
+  /** 「納品の検品」へ切り替える（最初の画面から）。 */
+  openDelivery(): Promise<void>;
 }
 
 export function createBatchTab(host: BatchHost): BatchTab {
@@ -75,6 +77,7 @@ export function createBatchTab(host: BatchHost): BatchTab {
     setActive(on) { active = on; show(); },
     isRunning: () => runningIn() !== null,
     exportNow: () => (mode === 'character' ? (chars?.exportNow() ?? false) : mode === 'delivery' ? (check?.exportNow() ?? false) : image.exportNow()),
+    async openDelivery() { await setMode('delivery'); },
     async addCharacters(list) {
       if (list.length === 0) return;
       waiting.push(...list);

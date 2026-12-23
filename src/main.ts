@@ -862,6 +862,9 @@ let batchPanel: BatchTab | null = null;
 /** 10 から送られて、09 の画面を待っているキャラクター。 */
 const charsForBatch: SentCharacter[] = [];
 let batchLoading = false;
+/** 最初の画面の「納品前に絵を検品する」から来て、画面の読み込みを待っている。 */
+let checkWanted = false;
+$('btn-hero-check').addEventListener('click', () => { if (batchPanel) void batchPanel.openDelivery(); else checkWanted = true; shell.set('batch'); });
 function syncBatch(): void {
   const on = shell.current === 'batch';
   if (batchPanel) { batchPanel.setActive(on); return; }
@@ -882,6 +885,7 @@ function syncBatch(): void {
     });
     batchPanel.setActive(shell.current === 'batch');
     void batchPanel.addCharacters(charsForBatch.splice(0));
+    if (checkWanted) { checkWanted = false; void batchPanel.openDelivery(); }
   }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
 }
 shell.onChange(() => syncBatch());

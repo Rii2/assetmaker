@@ -237,6 +237,11 @@ async function main() {
     check('名前を付けられる', (await text('.dv-side [data-dvs="pick"]')) === 'CNP の納品');
   });
 
+  await step('2b', '最初の画面の「納品前に絵を検品する」から開ける', async () => {
+    await gotoWs('import'); await click('#btn-hero-check'); await waitFor(`!document.querySelector('${DV}').closest('.bt-spane').hidden && document.getElementById('app').dataset.ws === 'batch'`, 5000, '検品の画面');
+    check('検品の画面が出る', (await count('#batch-panel .bt-mode [data-bv="delivery"][aria-checked="true"]')) === 1);
+  });
+
   await step('3', '合わない絵だけが、理由つきで並ぶ', async () => {
     await setFile(`${DV} [data-dv="in-files"]`, F.ok1, F.ok2, F.big, F.off, F.bg, F.small, F.jpg, F.broken);
     await idle(); await sleep(200);
