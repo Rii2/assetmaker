@@ -105,5 +105,15 @@ const ids = (f: Facts, r: DeliveryRule): FindingId[] => judge(f, r).filter((x) =
   check('表: 引用と、式に化けない書き方', csv.startsWith('\ufeff') && csv.includes('"\'=x,""y"".png",直す,PNG,20,20'), csv.split('\r\n')[1]);
 }
 
+{ // 置き直しは、絵の大きさを変えない・番号の桁違いは、抜けに数えない
+  const r: DeliveryRule = { ...newRule('c', 'c'), size: { mode: 'exact', w: 100, h: 100 }, margin: { unit: 'px', min: 5, max: null, center: true }, pattern: 'a_{番号:3}' };
+  const off = pic(100, 100, 10, 20, 40, 40); const f = judge(facts(off, 'a_001.png'), r).find((x) => x.id === 'center');
+  check('左右の寄りだけなら、自動で直せる', f?.auto === true, JSON.stringify(f));
+  const p = pixelFacts(fixImage(off, r)); check('寄りの直しは、中身の大きさを変えない', p.margins?.left === 30 && p.margins.right === 30 && p.margins.top + p.margins.bottom === 60, JSON.stringify(p.margins));
+  const half = pixelFacts(fixImage(pic(200, 200, 60, 60, 80, 80), r)); check('絵ごと縮めて余白も合うなら、収まりを変えない', half.margins?.left === 30 && half.margins.top === 30, JSON.stringify(half.margins));
+  const far = judge(facts(pic(100, 100, 45, 45, 10, 10), 'a_001.png'), { ...r, margin: { ...r.margin, max: 10 } }).find((x) => x.id === 'margin'); check('中身を大きく伸ばす直しは、自動ではしない', far?.auto === false, JSON.stringify(far));
+  check('桁違いの名前も、番号は数える', judgeList(['a_001.png', 'a_2.png', 'a_003.png', 'a_005.png'], r).gaps === '番号が抜けています: 4', String(judgeList(['a_001.png', 'a_2.png', 'a_003.png', 'a_005.png'], r).gaps));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures) process.exit(1);

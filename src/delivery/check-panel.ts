@@ -107,7 +107,7 @@ export function createCheckPanel(host: Host): BatchPanel {
       <div data-dvs="form">
         <section class="bt-sec" aria-label="納品の決まり"><div class="bt-sec-title">納品の決まり</div>
           <div class="dv-line"><select class="rb-select" data-dvs="pick" aria-label="使う決まり"></select><button type="button" class="btn btn-secondary btn-sm" data-dva="r-del">消す</button></div>
-          <div class="dv-line"><input type="text" class="is-wide" data-dvs="name" maxlength="36" aria-label="決まりの名前" /></div>
+          <div class="dv-line"><label class="dv-named">名前 <input type="text" data-dvs="name" maxlength="36" /></label></div>
           <div class="dv-line"><button type="button" class="btn btn-ghost btn-sm" data-dva="r-sample">見本の絵から作る…</button><button type="button" class="btn btn-ghost btn-sm" data-dva="r-new">新しく作る</button><button type="button" class="btn btn-ghost btn-sm" data-dva="r-copy">写しを作る</button><button type="button" class="btn btn-ghost btn-sm" data-dva="r-save">ファイルに書き出す</button><button type="button" class="btn btn-ghost btn-sm" data-dva="r-load">読み込む…</button></div>
         </section>
         <section class="bt-sec" aria-label="形式"><div class="bt-sec-title" data-dvs="t-format">形式</div><div class="rb-chips" data-dvs="formats" role="group" aria-label="受け取ってもらえる形式"></div></section>

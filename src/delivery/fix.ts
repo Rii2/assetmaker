@@ -33,7 +33,7 @@ export function fixImage(src: RGBAImage, r: DeliveryRule): RGBAImage {
   /** 中身を W×H の枠の、余白を除いた所に収めて置く。上下の寄りは、元の絵の割合を保つ。 */
   const fit = (part: RGBAImage, W: number, H: number): RGBAImage => {
     const m = marginPx(r, W, H); const pad = m.min ?? (m.max !== null ? Math.min(m.max, Math.min(g!.left, g!.right, g!.top, g!.bottom)) : 0);
-    const k = Math.min((W - pad * 2) / part.width, (H - pad * 2) / part.height, GROW_MAX); const b = scaled(part, k);
+    const k = Math.min((W - pad * 2) / part.width, (H - pad * 2) / part.height, m.max !== null && Math.min(g!.left, g!.right, g!.top, g!.bottom) > m.max ? GROW_MAX : Math.min(W / im.width, H / im.height, GROW_MAX)); const b = scaled(part, k);
     const v = g!.top + g!.bottom > 0 ? g!.top / (g!.top + g!.bottom) : 0.5;
     return place(b, W, H, (W - b.width) / 2, Math.min(H - pad - b.height, Math.max(pad, (H - b.height) * v)));
   };

@@ -244,12 +244,12 @@ async function main() {
     check('合格の 2 枚は並べない', r.length === 6 && !by['chara_001.png'] && !by['chara_002.png'], r.map((x) => x.name).join(','));
     check('見出しの数', (await verdict()) === '直す 6 枚・合格 2 枚', await verdict());
     check('大きさ', by['chara_003.png'].finds.join() === 'size', JSON.stringify(by['chara_003.png']));
-    check('寄りとはぐれた点', by['chara_005.png'].finds.includes('center') && by['chara_005.png'].finds.includes('specks'), JSON.stringify(by['chara_005.png']));
+    check('寄りとはぐれた点', by['chara_005.png'].finds.includes('center') && by['chara_005.png'].finds.includes('specks') && /真ん中に置き直します/.test(by['chara_005.png'].text), JSON.stringify(by['chara_005.png']));
     check('背景が透けていない', by['chara_006.png'].finds.includes('alpha') && /切り抜き/.test(by['chara_006.png'].text), JSON.stringify(by['chara_006.png']));
     check('小さい絵は「復元」へ・名前の桁', by['chara_7.png'].finds.includes('size') && /復元/.test(by['chara_7.png'].text) && /chara_007/.test(by['chara_7.png'].text), JSON.stringify(by['chara_7.png']));
     check('形式', by['chara_008.jpg'].finds.includes('format'), JSON.stringify(by['chara_008.jpg']));
     check('壊れたファイル', by['chara_009.png'].finds.join() === 'read', JSON.stringify(by['chara_009.png']));
-    check('番号の抜け（004）', /4/.test(await text(`${DV} [data-dv="gap"]`)), await text(`${DV} [data-dv="gap"]`));
+    check('番号の抜けは 004 だけ（桁違いの 7 は、ある物とする）', /: 4$/.test(await text(`${DV} [data-dv="gap"]`)), await text(`${DV} [data-dv="gap"]`));
     check('見出しの絵が出る', (await count(`${DV} img.dv-thumb`)) >= 5);
     await shot('3-list');
     await click(`${DV} [data-dv="all"] input`); await sleep(100); check('合格した絵も見せられる', (await rows()).length === 8); await click(`${DV} [data-dv="all"] input`);

@@ -24,13 +24,12 @@ export function marginPx(r: DeliveryRule, w: number, h: number): { min: number |
   const k = r.margin.unit === '%' ? Math.min(w, h) / 100 : 1;
   return { min: r.margin.min === null ? null : Math.round(r.margin.min * k), max: r.margin.max === null ? null : Math.round(r.margin.max * k) };
 }
-/** 中身を、決まりの大きさと余白に収めるときの倍率。 */
-export function fitScale(f: Facts, r: DeliveryRule): number | null {
-  const p = f.pix; if (!p || r.size.mode !== 'exact') return null;
-  const { w, h } = r.size; const m = marginPx(r, w, h);
-  const pad = m.min ?? m.max;
-  if (p.margins && pad !== null) return Math.min((w - pad * 2) / (p.width - p.margins.left - p.margins.right), (h - pad * 2) / (p.height - p.margins.top - p.margins.bottom));
-  return Math.min(w / p.width, h / p.height);
+/** 絵ごと、決まりの大きさに収めるときの倍率。 */
+export const wholeScale = (f: Facts, r: DeliveryRule): number => (f.pix && r.size.mode === 'exact' ? Math.min(r.size.w / f.pix.width, r.size.h / f.pix.height) : 1);
+/** 余白が広すぎる絵の中身を、最大の余白まで大きくするときの倍率。枠の大きさが自由なら、枠を切るだけなので 1。 */
+function bodyScale(f: Facts, r: DeliveryRule, max: number): number {
+  const p = f.pix; if (!p?.margins || r.size.mode !== 'exact') return 1;
+  return Math.min((r.size.w - max * 2) / (p.width - p.margins.left - p.margins.right), (r.size.h - max * 2) / (p.height - p.margins.top - p.margins.bottom));
 }
 /** これより大きく伸ばす直しは、絵がぼやけるので自動ではしない。 */
 export const GROW_MAX = 1.05;
@@ -48,7 +47,7 @@ export function judge(f: Facts, r: DeliveryRule): Finding[] {
   const { w, h, mode } = r.size; const W = i.width; const H = i.height; const at = `${W}×${H}`;
   let sizeBad = false;
   if (mode === 'exact' && (W !== w || H !== h)) {
-    sizeBad = true; const k = fitScale(f, r); const grow = k !== null && k > GROW_MAX;
+    sizeBad = true; const k = wholeScale(f, r); const grow = k > GROW_MAX;
     ng('size', `${at} です（決まりは ${w}×${h}）`, !canFix ? '描いたソフトで大きさを直してください' : grow ? `${k.toFixed(1)} 倍に伸ばすことになり、ぼやけます。「復元」で大きくしてから入れ直してください` : '縦横の比を保って収め、足りない所を余白にします', canFix && !grow);
   } else if (mode === 'max' && (W > w || H > h)) { sizeBad = true; ng('size', `${at} です（決まりは ${w}×${h} まで）`, canFix ? '縦横の比を保って縮めます' : '描いたソフトで縮めてください', canFix); }
   else if (mode === 'min' && (W < w || H < h)) { sizeBad = true; ng('size', `${at} です（決まりは ${w}×${h} 以上）`, '「復元」で大きくしてから入れ直してください'); }
@@ -58,14 +57,14 @@ export function judge(f: Facts, r: DeliveryRule): Finding[] {
   if (p && (m.min !== null || m.max !== null || r.margin.center)) {
     if (!p.margins) { if (p.by !== null) ng('margin', '何も描かれていません', '絵が入っているか確かめてください'); else ng('margin', '余白を測れません（背景が 1 色ではなく、透けてもいません）', '背景を消してから入れ直してください'); } else {
       const g = p.margins; const side: [string, number][] = [['左', g.left], ['右', g.right], ['上', g.top], ['下', g.bottom]]; const small = side.filter(([, v]) => m.min !== null && v < m.min);
-      const k = fitScale(f, r); const grow = k !== null && k > GROW_MAX; const fixIt = canFix && !grow && p.by === 'alpha';
+      const fixIt = canFix && wholeScale(f, r) <= GROW_MAX && p.by === 'alpha';
       if (small.length) ng('margin', `余白が足りません: ${small.map(([n, v]) => `${n} ${v}px`).join('・')}（決まりは ${m.min}px 以上）${small.some(([, v]) => v === 0) ? '。端で切れているかもしれません' : ''}`, small.some(([, v]) => v === 0) ? '端で切れていないか、元の絵を確かめてください' : fixIt ? '中身を真ん中に置き直します' : '描いたソフトで余白を広げてください', fixIt && !small.some(([, v]) => v === 0));
       const least = Math.min(...side.map(([, v]) => v));
-      if (m.max !== null && least > m.max) ng('margin', `余白が広すぎます: いちばん狭い所で ${least}px（決まりは ${m.max}px まで）`, fixIt ? '中身を大きく置き直します' : '絵を大きく描くか、余白を切ってください', fixIt);
+      if (m.max !== null && least > m.max) ng('margin', `余白が広すぎます: いちばん狭い所で ${least}px（決まりは ${m.max}px まで）`, fixIt && bodyScale(f, r, m.max) <= GROW_MAX ? '余白を切って置き直します' : '絵を大きく描くか、余白を切ってください', fixIt && bodyScale(f, r, m.max) <= GROW_MAX);
       if (r.margin.center && Math.abs(g.left - g.right) > Math.max(2, W * 0.02)) ng('center', `左右の真ん中にありません（左 ${g.left}px・右 ${g.right}px）`, fixIt ? '真ん中に置き直します' : '描いたソフトで真ん中に寄せてください', fixIt);
     }
   }
-  if (p && r.alpha === 'need' && p.clear < 0.001) ng('alpha', '背景が透けていません', '「切り抜き」で背景を消してから入れ直してください');
+  if (p && r.alpha === 'need' && p.clear < 0.001) ng('alpha', '背景が透けていません', '背景を消してから、入れ直してください（「切り抜き」でできます）');
   if (p && r.alpha === 'none' && p.clear > 0) ng('alpha', '透けている所があります', canFix ? '白い背景を敷きます' : '背景を塗ってください', canFix);
   if (p && r.specks && p.specks.count > 0) ng('specks', `離れた所に小さな点が ${p.specks.count} 個あります（最初は左から ${p.specks.x}・上から ${p.specks.y}）`, canFix ? '点を消します' : '点を消してください', canFix);
 
@@ -102,7 +101,7 @@ export function judgeList(names: readonly string[], r: DeliveryRule): { dup: Map
   for (const n of names) {
     const file = n.replace(/^.*[\\/]/, '').toLowerCase(); const was = seen.get(file);
     if (was !== undefined) dup.set(n, was); else seen.set(file, n);
-    if (r.pattern) { const m = matchName(baseName(n), r.pattern); if (m.ok && m.number !== null) { const s = nums.get(m.key) ?? new Set(); s.add(m.number); nums.set(m.key, s); } }
+    if (r.pattern) { const b = baseName(n); const m = matchName(suggestName(b, r.pattern, r.asciiName) ?? b, r.pattern); if (m.ok && m.number !== null) { const s = nums.get(m.key) ?? new Set(); s.add(m.number); nums.set(m.key, s); } }
   }
   const lost: string[] = [];
   for (const s of nums.values()) { const a = [...s].sort((x, y) => x - y); if (a.length < 3) continue; for (let i = 1; i < a.length && lost.length < 30; i++) for (let k = a[i - 1] + 1; k < a[i] && lost.length < 30; k++) lost.push(String(k)); }
