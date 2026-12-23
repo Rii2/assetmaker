@@ -128,7 +128,8 @@ function b64ToBytes(s: string): Uint8Array<ArrayBuffer> {
 export async function synthVoice(p: { text: string; speaker: number; speed: number }, o: VoiceOptions): Promise<VoiceResult> {
   const text = p.text.trim();
   if (!text) throw new VoiceError('bad_input', 'セリフを入れてください');
-  if (text.length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
+  // サーバと同じく文字の数で見る（絵文字や「𠮷」も 1 文字）
+  if ([...text].length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
   const [lo, hi] = VOICE_SPEED_RANGE;
   const speed = Math.min(hi, Math.max(lo, p.speed));
   const body = await call(`${base(o)}/api/voice`, {

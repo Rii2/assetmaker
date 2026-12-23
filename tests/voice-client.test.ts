@@ -115,6 +115,14 @@ const a = (n: number) => 'あ'.repeat(n);
   const g = (async () => { sent++; ac.abort(); return json({ phones: [{ p: 'a' }] }); }) as typeof fetch;
   check('読み: 塊の間の中止', (await failOf(readText(a(400), { baseUrl: BASE, fetch: g, signal: ac.signal }))).code === 'cancelled' && sent === 1);
 }
+{
+  const s = fake({ duration: 1, mouth: [], wav });
+  const say = (text: string) => synthVoice({ text, speaker: 1, speed: 1 }, { baseUrl: BASE, fetch: s.f });
+  const r = await say(`${a(194)}${'😀'.repeat(6)}`).catch(() => null);
+  check('声: 絵文字の入った 200 文字は送る（文字の数で数える）', r?.duration === 1 && s.calls.length === 1);
+  check('声: 201 文字は送らない', (await failOf(say(a(201)))).code === 'bad_input'
+    && (await failOf(say('😀'.repeat(201)))).code === 'bad_input' && s.calls.length === 1);
+}
 
 console.log(`\n${passes} PASS / ${failures} FAIL`);
 if (failures) process.exit(1);
