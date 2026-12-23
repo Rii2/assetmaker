@@ -1,6 +1,6 @@
 // Web ゲーム用の書き出し（*.amrig.json + ページの PNG + 再生プログラム + 試すページ）。形式は docs/assetmaker/game-contract.md。
 // 動きはコマに焼かず、骨のキーのまま渡す（容量が小さい・なめらか・動きを混ぜられる・髪や服はゲームの中で揺れる）。
-import { boneOrder, slotLabel, slotsBackToFront, slotZ, unitOf } from '../family.ts';
+import { boneOrder, mouthName, slotKey, slotLabel, slotsBackToFront, slotZ, unitOf } from '../family.ts';
 import { angleOf, normDeg } from '../math.ts';
 import { applySkin } from '../character.ts';
 import { bakeFrames } from '../auto.ts';
@@ -8,8 +8,8 @@ import { itemsBounds } from '../raster.ts';
 import { opaqueHull, solve, solveBones } from '../skeleton.ts';
 import { sampleAnimation } from '../anim.ts';
 import { rigidFaceMotion } from '../face/warp.ts';
-import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, Vec2 } from '../types.ts';
-import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigKey } from '../web/amrig-player.js';
+import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, SwapKey, Vec2 } from '../types.ts';
+import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigKey, RigTagKey } from '../web/amrig-player.js';
 import { EDGE, tagOf, wearLook } from './look.ts';
 import type { Atlas, Look } from './look.ts';
 import { motionLabels } from './names.ts';
@@ -30,7 +30,15 @@ export function restRotation(c: RigCharacter, t: RigTemplate): Record<string, nu
 
 const REST: Record<string, number> = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
 function keysOf(keys: readonly Key[]): RigKey[] {
-  return keys.map((k): RigKey => (k.ease && k.ease !== 'inOut' ? [rnd(k.t, 5), rnd(k.v, 5), k.ease] : [rnd(k.t, 5), rnd(k.v, 5)]));
+  return keys.map((k): RigKey => (k.curve ? [rnd(k.t, 5), rnd(k.v, 5), [...k.curve] as [number, number, number, number]]
+    : k.ease && k.ease !== 'inOut' ? [rnd(k.t, 5), rnd(k.v, 5), k.ease] : [rnd(k.t, 5), rnd(k.v, 5)]));
+}
+/** 差し替えのキー → [t, tag, shape, level, pick]。後ろの省略できる物は省く（pick の false = 何も出さない・無し = 決めない）。 */
+export function tagKeyOf(g: SwapKey): RigTagKey {
+  const out: unknown[] = [rnd(g.t, 5), g.tag, g.shape ?? null, g.level === undefined ? null : rnd(g.level, 3)];
+  if (g.pick !== undefined) out.push(g.pick === null ? false : g.pick);
+  else while (out.length > 2 && out[out.length - 1] === null) out.pop();
+  return out as RigTagKey;
 }
 /** ずっと同じ値のトラックは 1 つのキーに・ずっと基準のままなら落とす（null）。 */
 function slim(keys: RigKey[], base: number): RigKey[] | null {
@@ -88,7 +96,7 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
     out.push({ t: time(down[k]), name: both ? 'land' : 'step' });
     if (both) k++;
   }
-  if (/attack/i.test(a.id)) {
+  if (/attack/i.test(a.id) || /attack/i.test(a.baseId ?? '')) { // 複製して作った攻撃（id は別）も、当たりを持つ
     let best = 0, at = 0;
     for (const id of ENDS) for (let i = 1; i < pos[id].length; i++) {
       const d = Math.hypot(pos[id][i].x - pos[id][i - 1].x, pos[id][i].y - pos[id][i - 1].y);
@@ -99,7 +107,7 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
   return out.sort((x, y) => x.t - y.t);
 }
 
-function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, id: string, boneIds: ReadonlySet<string>, slotIds: ReadonlySet<string>): RigDocMotion {
+function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, id: string, boneIds: ReadonlySet<string>, targets: ReadonlyMap<string, readonly string[]>): RigDocMotion {
   const bones: RigDocMotion['bones'] = {};
   for (const tr of a.tracks) {
     if (!boneIds.has(tr.bone)) continue;
@@ -107,14 +115,17 @@ function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, id: string,
     if (keys) (bones[tr.bone] ??= {})[tr.prop] = keys;
   }
   const slots: NonNullable<RigDocMotion['slots']> = {};
+  const own = new Set((a.slotTracks ?? []).map((s) => s.slot));
   for (const s of a.slotTracks ?? []) {
-    if (!slotIds.has(s.slot)) continue;
+    // 「@ 名前」の行は、その名前のパーツのスロットへ直して渡す（id の行があるスロットには入れない）
+    const to = (targets.get(s.slot) ?? []).filter((k) => k === s.slot || !own.has(k));
+    if (to.length === 0) continue;
     const o: NonNullable<RigDocMotion['slots']>[string] = {};
     const alpha = s.alpha?.length ? slim(keysOf(s.alpha), 1) : null;
     if (alpha) o.alpha = alpha;
-    if (s.tags?.length) o.tag = [...s.tags].sort((x, y) => x.t - y.t).map((g) => [rnd(g.t, 5), g.tag]);
+    if (s.tags?.length) o.tag = [...s.tags].sort((x, y) => x.t - y.t).map(tagKeyOf);
     if (s.z?.length) o.z = [...s.z].sort((x, y) => x.t - y.t).map((g) => [rnd(g.t, 5), g.z]);
-    if (Object.keys(o).length) slots[s.slot] = o;
+    if (Object.keys(o).length) for (const k of to) slots[k] = o;
   }
   const events = motionEvents(c, t, a);
   return {
@@ -187,13 +198,23 @@ export function buildWebDoc(o: {
     return { id: b.id, name: b.name, parent: b.parent, x: rnd(j.x, 3), y: rnd(j.y, 3), ...(r !== 0 ? { rot: r } : {}), ...(b.sway ? { sway: { ...b.sway } } : {}) };
   });
 
+  // 口の形の印（shape・half）は、要る書き出しにだけ付ける（要らない時は、前と同じ中身）:
+  // 動きが形か名前で絵を指す・または、口に「閉じ」以外の形の読める絵がある（開き・閉じの代わりに、母音の絵を選ぶ）
+  const shapes = anims.some((a) => a.slotTracks?.some((s) => s.tags?.some((g) => g.shape !== undefined || g.pick !== undefined)))
+    || look.slots.some((x) => x.def.id === 'mouth' && x.images.some((v) => { const n = mouthName(v.name).shape; return n !== null && !(n === 'n' && tagOf(v) === 'closed'); }));
+  const marks = (name: string): Pick<RigDocImage, 'shape' | 'half'> => {
+    if (!shapes) return {};
+    const m = mouthName(name);
+    return { ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}) };
+  };
+
   const images: RigDocImage[] = [];
   const hullOf = (v: Attachment): number[] => thinHull(opaqueHull(v.image)).flatMap(([x, y]) => [rnd(v.x + x, 2), rnd(v.y + y, 2)]);
   for (const slot of look.slots) for (const v of slot.images) {
     const k = atlas.of.get(v.id)!;
     const e = atlas.entries[k], p = atlas.layout.places[k];
     images.push({
-      id: v.id, name: v.name, tag: tagOf(v), page: p.page,
+      id: v.id, name: v.name, tag: tagOf(v), ...marks(v.name), page: p.page,
       src: [p.x, p.y, e.w, e.h],
       at: [rnd(v.x - EDGE / s, 3), rnd(v.y - EDGE / s, 3), rnd(e.w / s, 3), rnd(e.h / s, 3)],
       ...(grounded ? { hull: hullOf(v) } : {}),
@@ -202,6 +223,9 @@ export function buildWebDoc(o: {
 
   const labels = motionLabels(anims);
   const slotIds = new Set(slots.map((x) => x.def.id));
+  /** 絵の行の名前（SlotTrack.slot） → 効くスロットの id。 */
+  const targets = new Map<string, string[]>();
+  for (const x of slots) for (const key of new Set([x.def.id, slotKey(x.def)])) targets.set(key, [...(targets.get(key) ?? []), x.def.id]);
   const brace: Record<string, number> = {};
   if ((t.family as string) === 'quadruped') {
     // 四足の呼吸: 前脚は胸の伸び縮みを打ち消す（auto.ts）
@@ -231,7 +255,7 @@ export function buildWebDoc(o: {
     images,
     skins: look.skins,
     ...(grounded && Object.keys(ground).length ? { ground } : {}),
-    motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, slotIds)),
+    motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, targets)),
     auto: {
       ...job.auto,
       eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => used.has(e.bone)),
