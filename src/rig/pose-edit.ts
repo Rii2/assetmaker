@@ -4,14 +4,15 @@
 // 回す計算: 骨 b の rot を δ 足すと、b の子の関節は「b の関節」を中心に、親の世界の線形部分 Lp を通した回転 Lp·R(δ)·Lp⁻¹ で動く。
 // Lp が等方でない（親に sx ≠ sy がある）と世界の角度の差 ≠ δ になるので、角度は必ず「親の局所の座標」（Lp⁻¹ で戻した座標）で測る。
 // IK = 余弦定理の解析解（2 つの曲がり）→ CCD（先 → 付け根の順に、局所の座標で先を target へ向ける）で 0.02px まで詰める。
-import { applyMat, dist, invert, normDeg } from './math.ts';
+import { applyMat, dist, invert, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { boneDef, boneOrder, unitOf } from './family.ts';
-import { solveBones } from './skeleton.ts';
+import { localMotions, solveBones } from './skeleton.ts';
 import { FACE_CONTROLS, HUMANOID_BONES, REST_BONE } from './types.ts';
 import type {
   ChangedBonesFn, ClampPoseFn, DragJointFn, GrabKind, GrabKindFn, JointLimits, JointWorldFn, MirrorPoseFn, PoseEditOptions, RotateBoneFn,
 } from './pose-types.ts';
-import type { BonePose, FramePose, Mat, RigCharacter, RigTemplate, Vec2 } from './types.ts';
+import type { LocalMotion } from './skeleton.ts';
+import type { BoneDef, BonePose, FramePose, Mat, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 const RAD = Math.PI / 180;
 
@@ -135,7 +136,8 @@ export const changedBones: ChangedBonesFn = (a, b) => {
 
 // ---- ドラッグ ---------------------------------------------------------------------------------
 
-interface Ctx { c: RigCharacter; t: RigTemplate; match: number | undefined; limits: JointLimits | null; prev?: FramePose }
+/** still = 何も動かしていない時の、骨ごとの動き（rot = 寄せの角度だけ）・u = 腰 → 首の長さ。引いている間は変わらないので、1 回だけ求める。 */
+interface Ctx { c: RigCharacter; t: RigTemplate; match: number | undefined; limits: JointLimits | null; prev?: FramePose; still: Record<string, LocalMotion>; u: number }
 const prevRotOf = (ctx: Ctx, bone: string): number | undefined => (ctx.prev ? boneOf(ctx.prev, bone).rot : undefined);
 interface Solved { D: Record<string, Mat>; J: Record<string, Vec2> }
 
@@ -143,6 +145,34 @@ function evaluate(ctx: Ctx, pose: FramePose): Solved {
   const D = solveBones(ctx.c, ctx.t, pose, ctx.match === undefined ? undefined : { match: ctx.match });
   const J: Record<string, Vec2> = {};
   for (const b of boneOrder()) J[b.id] = applyMat(D[b.id], restJoint(ctx.c, ctx.t, b.id));
+  return { D, J };
+}
+
+/** 足もとから tip までの骨（親が先）。 */
+function lineTo(tip: string): readonly BoneDef[] {
+  const out: BoneDef[] = [];
+  for (let b = boneDef(tip); b; b = b.parent ? boneDef(b.parent) : null) out.unshift(b);
+  return out;
+}
+const LINES: Readonly<Record<string, readonly BoneDef[]>> = Object.fromEntries(['handL', 'handR', 'footL', 'footR'].map((tip) => [tip, lineTo(tip)]));
+
+/**
+ * evaluate の、tip（手・足）とその先祖だけの版。逆算は 1 回の引きで何百回もここを呼ぶので、関わらない骨（髪・反対の手足など）は解かない。
+ * 式も計算の順も solveBones と同じにして、値を 1 ビットも変えない（ずれると、手先が目標から外れて tests/rig-pose.test.ts の「届く所へ引く」が落ちる）。
+ */
+function evaluateLine(ctx: Ctx, pose: FramePose, tip: string): Solved {
+  const W: Record<string, Mat> = {}; const D: Record<string, Mat> = {}; const J: Record<string, Vec2> = {};
+  for (const b of LINES[tip]) {
+    const j = restJoint(ctx.c, ctx.t, b.id);
+    const pj = b.parent ? restJoint(ctx.c, ctx.t, b.parent) : null;
+    const p = pose.bones[b.id];
+    const local = pj ? translate(j.x - pj.x, j.y - pj.y) : translate(j.x, j.y);
+    let w = mul(local, mul(translate((p?.tx ?? 0) * ctx.u, (p?.ty ?? 0) * ctx.u), mul(rotate((p?.rot ?? 0) + ctx.still[b.id].rot), scale(p?.sx ?? 1, p?.sy ?? 1))));
+    if (b.parent) w = mul(W[b.parent], w);
+    W[b.id] = w;
+    D[b.id] = mul(w, translate(-j.x, -j.y));
+    J[b.id] = applyMat(D[b.id], j);
+  }
   return { D, J };
 }
 
@@ -171,7 +201,7 @@ function refine(ctx: Ctx, start: FramePose, chain: readonly string[], tip: strin
   for (let it = 0; it < 80; it++) {
     let moved = 0;
     for (const bone of chain) {
-      const { D, J } = evaluate(ctx, pose);
+      const { D, J } = evaluateLine(ctx, pose, tip);
       if (dist(J[tip], target) < 0.01) return pose;
       const d = localDelta(D, parentOf(bone), J[bone], J[tip], target);
       if (Math.abs(d) < 1e-10) continue;
@@ -215,7 +245,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   const upper = lower ? parentOf(lower) : null;
   if (!lower || !upper) return pose;
   const chain = [lower, upper];
-  const now = evaluate(ctx, pose);
+  const now = evaluateLine(ctx, pose, tip);
   const { D, J } = now;
   const A = J[upper]; const B = J[lower]; const C = J[tip];
   const L1 = dist(A, B); const L2 = dist(B, C);
@@ -223,7 +253,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   const side = easy ? easySide(ctx, now, upper, lower, tip) : 0;
   const cands: Cand[] = [];
   const finish = (p: FramePose, inRange: boolean): void => {
-    const s = evaluate(ctx, p);
+    const s = evaluateLine(ctx, p, tip);
     const wrongSide = bendOf(s, upper, lower, tip) * side < -0.01; // 伸び切った解（曲がり 0）は、どちらの側でもない
     cands.push({ pose: p, valid: inRange, dRot: ctx.prev
       ? Math.abs(boneOf(p, lower).rot - boneOf(ctx.prev, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(ctx.prev, upper).rot)
@@ -245,7 +275,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
       const ca = Math.cos(s * alpha); const sa = Math.sin(s * alpha);
       const Bs = { x: A.x + (ux * ca - uy * sa) * L1, y: A.y + (ux * sa + uy * ca) * L1 };
       let p = turn(ctx, pose, upper, localDelta(D, parentOf(upper), A, B, Bs));
-      const s2 = evaluate(ctx, p);
+      const s2 = evaluateLine(ctx, p, tip);
       const next = addRot(ctx.limits, lower, boneOf(p, lower).rot, localDelta(s2.D, upper, s2.J[lower], s2.J[tip], reach), prevRotOf(ctx, lower));
       p = withBone(p, lower, { rot: next.rot });
       finish(refine(ctx, p, chain, tip, target), next.inRange);
@@ -277,7 +307,7 @@ function worldAxis(D: Record<string, Mat>, tip: string): Vec2 { return { x: D[ti
 function holdOrientation(ctx: Ctx, pose: FramePose, tip: string, axis0: Vec2): FramePose {
   let p = pose;
   for (let i = 0; i < 4; i++) {
-    const { D } = evaluate(ctx, p);
+    const { D } = evaluateLine(ctx, p, tip);
     const d = localDelta(D, parentOf(tip), { x: 0, y: 0 }, worldAxis(D, tip), axis0);
     if (Math.abs(d) < 1e-9) break;
     p = turn(ctx, p, tip, d);
@@ -298,7 +328,7 @@ function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: rea
     if (touched.some((b) => chain.includes(b))) continue;
     const tgt = opt.pinTargets?.[pin] ?? orig[pin];
     if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
-    if (dist(evaluate(ctx, p).J[pin], tgt) < 1e-4) continue;
+    if (dist(evaluateLine(ctx, p, pin).J[pin], tgt) < 1e-4) continue;
     p = holdOrientation(ctx, solveIK(ctx, p, pin, tgt, easy), pin, worldAxis(origD, pin));
   }
   return p;
@@ -311,8 +341,11 @@ function allFinite(pose: FramePose): boolean {
 export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
   const kind = grabKind(bone);
   if (kind === 'none' || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return pose;
-  const ctx: Ctx = { c, t, match: opt.match, limits: opt.limits, ...(opt.prev ? { prev: opt.prev } : {}) };
-  const ev0 = evaluate(ctx, pose);
+  const ctx: Ctx = {
+    c, t, match: opt.match, limits: opt.limits, ...(opt.prev ? { prev: opt.prev } : {}),
+    still: localMotions(c, t, { bones: {}, slots: {} }, opt.match === undefined ? undefined : { match: opt.match }), u: unitOf(c.joints),
+  };
+  const ev0 = kind === 'ik' ? evaluateLine(ctx, pose, bone) : evaluate(ctx, pose);
   const orig = ev0.J;
   let out = pose;
   if (kind === 'ik') {
@@ -322,14 +355,13 @@ export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
   } else if (kind === 'fk-parent') {
     const parent = parentOf(bone);
     if (!parent) return pose;
-    const { D, J } = evaluate(ctx, pose);
+    const { D, J } = ev0;
     out = turn(ctx, pose, parent, localDelta(D, parentOf(parent), J[parent], J[bone], target));
     out = applyPins(ctx, out, opt, [bone, parent], orig, ev0.D, false);
   } else {
-    const u = unitOf(c.joints);
     const cur = orig[bone];
     const root = boneOf(pose, 'root');
-    out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / u, ty: root.ty + (target.y - cur.y) / u });
+    out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / ctx.u, ty: root.ty + (target.y - cur.y) / ctx.u });
     out = applyPins(ctx, out, opt, [bone], orig, ev0.D, true);
   }
   return allFinite(out) ? out : pose;
