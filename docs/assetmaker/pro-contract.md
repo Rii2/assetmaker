@@ -107,19 +107,20 @@ export function cleanMouthOptions(v: unknown): MouthOptions;
 export const BUILTIN_PROFILES: readonly VowelProfile[];
 ```
 
-- **分析**: 16 kHz・モノラルに直す（折り返しの雑音を防ぐ）→ プリエンファシス 0.97 → 窓 1024・刻み 160（実時間は 256 まで）→ ハミング窓 → FFT → メル 30 本 → 対数 → DCT → c1〜c12。
+- **分析**: 16 kHz・モノラルに直す（折り返しの雑音を防ぐ）→ プリエンファシス 0.97 → 窓 1024・刻み 160（実時間は 256 まで）→ ハミング窓 → FFT → ならす（`smear`。高い声の倍音の山で母音を間違えないため）→ メル 30 本 → 対数 → DCT → c1〜c12。
 - **標準の見本**: 日本語の長い母音の F1・F2 の公表値（男 a 656/1345・i 305/2101・u 350/1653・e 447/1871・o 422/1102、女 a 763/1568・i 329/2472・u 388/1817・e 472/2232・o 458/1187）と、よくある F3・F4・帯域から、声道のスペクトルの山を計算で作り、同じ MFCC にかけて平均にする。男・女・高い声（女の値を約 1.15 倍）の 3 本。距離はばらつきで割った 2 乗和。3 本のうち、その声の全体に合う 1 本を選んでから判定する（実時間は直近 2 秒で選び直す）。
-- **声の有無**: 雑音の床（下から 10% の大きさ）の 3 倍と、最大の 8% の大きい方を超えたら声。戻りは 0.7 倍（行ったり来たりしない）。
+- **声の有無**: 雑音の床（下から 10% の大きさ）の 3 倍と、最大（99% の点で代用）の 8% の大きい方を超えたら声。ただし、しきいは最大の 1/4 を超えない。戻りは 0.7 倍（行ったり来たりしない）。見本の `noise` は、しきいの下限にだけ使う。長い録音（8 秒より長い）で声が全体の 1% より短い時は、いちばん大きい所に声帯の震えが聞こえれば、そこから測り直す。マイクでは、直近 1 秒の大きさが 3% も揺れない音（うなり・笛）は声としない。
 - **開き具合** `level`: `log10(RMS)` の、その声の下と上（10%・95% の点）を 0〜1 に。母音の形は、直近 5 枠の多数決。
-- **読みの割り当て** `alignReading`: 母音・ん・っ・間・子音の並びを左から右へ動的計画法で当てる（刻み 10 ms・母音の最短 40 ms・子音 20〜150 ms・`pau` は声の無い所だけ・頭と終わりの無音は自由）。局所の費用 = 見本との距離＋声の有無。当てた結果の時刻は必ず昇順で、全体が声の長さに収まる。
+- **読みの割り当て** `alignReading`: 母音・ん・っ・間・子音の並びを左から右へ動的計画法で当てる（刻み 10 ms・母音の最短 40 ms・子音 20〜150 ms・`pau` は声の無い所だけ・頭と終わりの無音は自由・ん と っ は 250／350 ms × ゆっくり度まで長くてよい）。読みに書いていない間は、母音・ん・っ の後ろにだけ置く（子音とその母音の間には入れない）。局所の費用 = 見本との距離＋声の有無。当てた結果の時刻は必ず昇順で、全体が声の長さに収まる。
 - **口の決まり** `mouthFromPhones`:
-  - 母音はその形。同じ母音が続く時（ああ・長音）は、2 つ目を `level 0.6` にして動きを残す。無声の母音（大文字）は `level 0.35`。
-  - `m`・`b`・`p`（`my`・`by`・`py` も）は `n`（`o.lips` が false なら飛ばす）。`w`・`f` は `u` の小さい口（`level 0.35`）。ほかの子音は口を閉じず、次の母音の形を `level 0.45` で先に作る。
+  - 母音はその形。同じ母音が続く時（ああ・長音）は、1 つおきに `level 0.6` にして動きを残す。無声の母音（大文字）は `level 0.35`。`mouthFromReading` では、その母音の実際の大きさで `level` を 0.6〜1 に。
+  - `m`・`b`・`p`（`my`・`by`・`py` も）は `n`（`o.lips` が false なら飛ばす）。`w`・`f`（`v`・`kw`・`gw`・`fy` も）は `u` の小さい口（`level 0.35`）。ほかの子音は口を閉じず、次の母音の形を `level 0.45` で先に作る（`0.75 × hold ÷ fps` 秒より短い子音は、次の母音の `level` のまま始める）。
   - `N` = `n`（前後が母音で 60 ms より短ければ飛ばす）。`cl`（っ）は直前の形を `level 0.3` に。`pau` は `n`。
-- **間引き** `thinMouth`（全部の入口がここを通る）: `o.fps` のコマの頭へそろえる（同じコマに複数あれば長い物が勝つ。`n` は `m/b/p` と間の物を優先）→ 1 つの口は最短 `o.hold` コマ（足りない物は、前後の長い方へ吸わせる。`m/b/p` は `max(1, hold − 1)` コマを守る）→ `o.lead` コマ早める（0 より前へは出さない）→ 頭は必ず `t: 0`・終わりは必ず閉じる → `level` は 0.05 刻み → 同じ物が続けば 1 つに。`o.shapes === false` なら `shape`・`level` を付けず、開きと閉じだけ。
+  - 台本の無い声（`mouthFromVoice`）でも、`o.lips` なら、こもった音（ま・ば・ぱ行）で閉じる。`level` の下限は 0.15。
+- **間引き** `thinMouth`（全部の入口がここを通る）: `o.fps` のコマの頭へそろえる（同じコマに複数あれば長い物が勝つ。`n` は `m/b/p` と間の物を優先）→ 1 つの口は最短 `o.hold` コマ（足りない物は、前後の長い方へ吸わせる。`m/b/p` は `max(1, hold − 1)` コマを守る）→ `o.lead` コマ早める（0 より前へは出さない）→ 頭は必ず `t: 0`・終わりは必ず閉じる → `level` は 0.05 刻み → 同じ物が続けば 1 つに。`o.shapes === false` なら `shape`・`level` を付けず、開きと閉じだけ（`level` 0.5 未満は閉じ・母音の変わり目で小さく閉じる）。どの口を残すかは、順番の処理でなく動的計画法で決める（端から順に吸わせると、後ろほどずれるため）。
 - 印は必ず `shape === 'n' ⇔ tag === 'closed'`。1 本の上限は 4,000 個。
 - `mouthFromText`: かなは読めるとおりの母音（拗音・促音・長音・「は／へ」はそのまま字の母音）。漢字・英数字は、字の番号から決まる 1〜2 個の母音（同じ文なら必ず同じ）。句読点で閉じる。今の `guessMouth` と同じ長さの割り振り。
-- `speechSpans`: `gap`（既定 0.35 秒）より長い静けさで切り、前後に `pad`（既定 0.08 秒）を足す。
+- `speechSpans`: `gap`（既定 0.35 秒）より長い静けさで切り、前後に `pad`（既定 0.08 秒）を足す。`most` は区間の数の上限。
 - **試験**: 音源フィルターで作った母音（男・女・高い声 × 5 母音）で、標準の見本が 90% 以上。5 母音の並びを当てた境目の誤差の中央値が 30 ms 以下。`thinMouth` の決まりを全部。乱数の列 1,000 本で「昇順・最短のコマ・終わりは閉じ」が崩れない。60 秒の声の `mouthFromVoice` が 3 秒以内。
 
 **触るファイル**: `src/voice/*`（`types.ts` 以外）。試験 `tests/voice.test.ts`（大きければ `tests/voice-*.test.ts`）。
@@ -213,7 +214,7 @@ export function manualParams(s: { x: number; y: number; blink: boolean; mouth: M
 // source.ts — 全部をまとめて RigLiveSource にする
 export function createLiveSource(d: { character(): RigCharacter; template(): RigTemplate; options(): LiveOptions; now?(): number }): LiveRig;
 export interface LiveRig extends RigLiveSource {
-  setFace(p: LiveParams | null, at: number): void; setMouth(m: LiveMouth | null): void; setManual(p: LiveParams | null): void;   // 口は マイク → 手 → カメラ の順に強い
+  setFace(p: LiveParams | null, at: number): void; /* 見失いは、写した時刻 at でなく届いた時刻で数える（遅い PC で「見えない」に落ちないため） */ setMouth(m: LiveMouth | null): void; setManual(p: LiveParams | null): void;   // 口は マイク → 手 → カメラ の順に強い
   startRecord(o: RecordOptions): void; stopRecord(): RigAnimation | null; readonly recording: boolean; readonly seconds: number;
 }
 // mic.ts・camera.ts — ブラウザだけの薄い所（getUserMedia・AudioContext・canvas → JPEG）。計算は持たない
@@ -227,11 +228,11 @@ export function readVideoFaces(file: Blob, link: FaceLink, o: { fps: number; onP
 - 効き: 向き = 較正からの差 ÷（yaw 28 度・pitch 20 度）を -1〜1 に。`roll` はそのまま度（±25 まで）。視線は `eyeLook*` の差。まぶたは `eyeBlink*` を、較正の値〜0.75 で 0〜1 に伸ばす（0.85 以上で 1・いったん閉じたら 0.75 を下回るまで開かない）。見開きは `eyeWide*`。まゆは `browInnerUp`・`browOuterUp*`・`browDown*`、傾きは `browDown` − `browInnerUp`。
 - 口（カメラ）: `jawOpen` と口の開きで `level`。すぼめ（`mouthPucker`・`mouthFunnel`）が強ければ、開きが小さい時 u・大きい時 o。横へ引く（`mouthStretch*`・`mouthSmile*`）が強ければ、開きが小さい時 i・大きい時 e。ほかは a。`level < 0.12` は n。
 - `livePose`: `withFace` で顔を入れ、`head.rot = roll`・`neck.rot` と `chest.rot` に少し分け（0.3・0.12）、`turnX/Y` を `head.tx/ty` にも少し（体の大きさの 1.2%）、`shiftX/Y` は `chest.tx/ty`。口は `slots.mouth = {tag, shape, level}`。切った所（`parts`）は 0。`gain` を掛けた後で上限に収める。
-- **録り**: `push` は自動の動き（息・揺れ）を掛ける前の姿勢を受ける。`finish` は `RecordOptions.fps` の格子にそろえ、骨ごとに `reduceKeys(…, {curve: true})`（許す差 = 角度 0.35 度・つまみ 0.02・位置 0.0015 × `thin`）、口は `thinMouth`。動かなかった骨は入れない。長さは `KEY_SNAP` に切り上げ・0.25〜20 秒。20 秒で録りを止める（`seconds` で分かる）。
+- **録り**: `push` は自動の動き（息・揺れ）を掛ける前の姿勢を受ける。`finish` は `RecordOptions.fps` の格子にそろえ、骨ごとに `reduceKeys(…, {curve: true})`（許す差 = 角度 0.35 度・つまみ 0.02・位置 0.0015 × `thin`）、口は `thinMouth`。動かなかった骨は入れない。コマが 0.25 秒より長く来なければ「穴」とみなし、その間は口を閉じ、まぶたは両端の開いている方にする（首や体は直線でつなぐ）。長さは `KEY_SNAP` に切り上げ・0.25〜20 秒。20 秒で録りを止める（`seconds` で分かる）。
 - 録った物を今の動きへ重ねるのは、`composeMotion`（§3）の役目。ここではしない。`RigLiveSource.over` は画面が決める（`createLiveSource` は付けない）。
 - **音と動きの頭をそろえる**: `startRecord` は、その時からの秒で `push` を受ける。マイクの音は `MicLive.startRecord` を同じ瞬間に呼んで録る（画面の仕事）。
-- **ブラウザの所**: 映像は 480×360 くらいに縮めて JPEG 0.8。`send` が `'busy'` なら、その 1 枚は捨てる。1 秒に 30 枚まで。止めたら `MediaStreamTrack.stop()` と `AudioContext.close()` を必ず呼ぶ（赤い印が消える）。許しが出ない・機械が無い時は、次に何をすればよいかの文。`readVideoFaces` は、コマの頭へ送って 1 枚ずつ読む（`'busy'` は待って出し直す）。
-- **試験**: `faceToLive` の符号を鏡あり／なしで。較正の後、同じ顔を渡すと全部ほぼ 0。まぶたの行ったり来たりが無い。見失いの時刻。録り → `sampleAnimation` で読み直した差が許す差以内・20 秒の震える列でもキー 600 個以下。`livePose` が `validateAnimation` に通る動きになる。
+- **ブラウザの所**: 映像は 480×360 くらいに縮めて JPEG 0.8。`send` が `'busy'` なら、その 1 枚は捨てる。絵が替わっていなければ送らない（`getVideoPlaybackQuality().totalVideoFrames` で見る）。1 秒に 30 枚まで。止めたら `MediaStreamTrack.stop()` と `AudioContext.close()` を必ず呼ぶ（赤い印が消える）。許しが出ない・機械が無い時は、次に何をすればよいかの文。`readVideoFaces` は、コマの頭へ送って 1 枚ずつ読む（`'busy'` は待って出し直す）。
+- **試験**: `faceToLive` の符号を鏡あり／なしで。較正の後、同じ顔を渡すと全部ほぼ 0。まぶたの行ったり来たりが無い。見失いの時刻。録り → `sampleAnimation` で読み直した差が許す差以内・20 秒の震える列（1 秒 12 個を超えるキーが要る = およそ 4 Hz より速い）は、口込みで 600 個以下。元気な演技（1〜3 Hz）は、数より動きを残す方を取る（許す差を広げるのは 6 倍まで。1,000〜1,700 個になる事がある）。`livePose` が `validateAnimation` に通る動きになる。
 
 **触るファイル**: `src/rig/live/*`（`types.ts` 以外）。試験 `tests/live.test.ts`。
 
