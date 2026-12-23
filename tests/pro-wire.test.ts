@@ -1,0 +1,277 @@
+// Run with: node --experimental-strip-types --no-warnings tests/pro-wire.test.ts
+// プロ向けの強化の配線（docs/assetmaker/pro-ui-spec.md §1）: 音の置き場・キーの選び・口の設定・動画の選び。
+// mouthForVoice（§1.4）の試験は、src/voice の後で src/ai/mouth.ts を作る担当が足す。
+import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
+import type { GuideBackend, StoredGuide } from '../src/rig/guide-store.ts';
+import { anyRefId, createKeySelection } from '../src/rig/key-selection.ts';
+import { onVoiceProfile, readMouthOptions, readVoiceProfile, saveMouthOptions, saveVoiceProfile } from '../src/rig/voice-prefs.ts';
+import type { AnyRef } from '../src/rig/pose-types.ts';
+import type { RigGuide } from '../src/rig/ui-types.ts';
+import { MOUTH_OPTIONS } from '../src/voice/types.ts';
+import type { VowelProfile } from '../src/voice/types.ts';
+import * as E from '../src/scene/edit.ts';
+import { addMannequin } from '../src/scene/sample.ts';
+import { createSceneStore } from '../src/scene/store.ts';
+import type { Pick } from '../src/scene/store.ts';
+import type { ActorItem, Cut, SceneProject } from '../src/scene/types.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = ''): void {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+
+const RATE = 48000;
+const guide = (samples: number, o: Partial<RigGuide> = {}, channels = 1): RigGuide => ({
+  name: '声',
+  pcm: { channels: Array.from({ length: channels }, (_, c) => Float32Array.from({ length: samples }, (_, i) => Math.sin(i * 0.37 + c))), length: samples },
+  offset: 0, volume: 1, ...o,
+});
+/** IndexedDB の代わり。broken = どれも失敗する（壊れている・一杯）。 */
+function memory(initial: unknown[] = [], broken = false): GuideBackend & { map: Map<string, StoredGuide> } {
+  const map = new Map<string, StoredGuide>((initial as StoredGuide[]).map((g) => [g.id, g]));
+  const fail = () => Promise.reject(new Error('quota'));
+  return {
+    map,
+    all: broken ? fail : async () => [...map.values()].map((g) => structuredClone(g)),
+    put: broken ? fail : async (g) => { map.set(g.id, structuredClone(g)); },
+    remove: broken ? fail : async (id) => { map.delete(id); },
+  };
+}
+/** 書き込みの順番待ちが終わるまで。 */
+const settled = () => new Promise((r) => setTimeout(r, 10));
+
+// ---- 音の往復 ----
+{
+  const g = guide(4000, { offset: -1.5, volume: 0.6, text: 'こんにちは' }, 2);
+  g.pcm.channels[0][0] = 1; g.pcm.channels[0][1] = -1; g.pcm.channels[0][2] = 0;
+  const packed = packGuide('m1', g, 5);
+  const back = unpackGuide(structuredClone(packed));
+  let worst = 0;
+  back?.guide.pcm.channels.forEach((c, k) => c.forEach((v, i) => { worst = Math.max(worst, Math.abs(v - g.pcm.channels[k][i])); }));
+  check('音は Int16 で持ち、Float32 に戻す', packed.channels[0] instanceof Int16Array && back?.guide.pcm.channels[0] instanceof Float32Array);
+  check('往復の丸めの差は 1/32768 以下', worst <= 1 / 32768, worst.toExponential(2));
+  check('往復で id・名前・時刻・ずれ・音量・文・長さ・本数が残る', back?.id === 'm1' && back.at === 5 && back.guide.name === '声' && back.guide.offset === -1.5 && back.guide.volume === 0.6 && back.guide.text === 'こんにちは' && back.guide.pcm.length === 4000 && back.guide.pcm.channels.length === 2);
+}
+
+// ---- 壊れた記録 ----
+{
+  const ok = packGuide('x', guide(10), 1);
+  const bad: unknown[] = [null, 1, 'a', {}, { ...ok, id: '' }, { ...ok, id: 3 }, { ...ok, name: undefined }, { ...ok, rate: 44100 }, { ...ok, channels: [] }, { ...ok, channels: [[1, 2]] },
+    { ...ok, channels: [new Int16Array(3), new Int16Array(4)] }, { ...ok, channels: [new Int16Array(3), new Int16Array(3), new Int16Array(3)] }, { ...ok, channels: [new Int16Array(0)] },
+    { ...ok, offset: NaN }, { ...ok, volume: '1' }, { ...ok, at: undefined }];
+  const wrong = bad.map((v, i) => (unpackGuide(v) === null ? -1 : i)).filter((i) => i >= 0);
+  check('壊れた記録は null', wrong.length === 0, wrong.join());
+}
+
+// ---- 上限（1 本の中身）----
+{
+  const long = packGuide('a', guide((GUIDE_MAX_SECONDS + 1) * RATE, { offset: -100, volume: 3 }, 3), 1);
+  check('2 本まで・60 秒で切る', long.channels.length === 2 && long.channels[0].length === GUIDE_MAX_SECONDS * RATE);
+  check('offset は -60〜20・volume は 0〜1', long.offset === -60 && long.volume === 1 && packGuide('a', guide(1, { offset: 50, volume: -1 }), 1).offset === 20 && packGuide('a', guide(1, { volume: -1 }), 1).volume === 0);
+  const s = createGuideStore({ backend: null });
+  s.set('a', guide(10, {}, 3));
+  s.set('b', guide(0));
+  check('set もすぐに上限を掛ける（音の無い物は持たない）', s.get('a')?.pcm.channels.length === 2 && s.get('b') === null);
+}
+
+// ---- 置き場の動き ----
+{
+  const back = memory();
+  const s = createGuideStore({ backend: back });
+  await s.ready;
+  const seen: string[] = [];
+  const off = s.subscribe((id) => seen.push(id));
+  s.set('a', guide(100));
+  check('set はすぐ画面に効く（同期）・知らせる', s.get('a')?.pcm.length === 100 && seen.join() === 'a');
+  s.copy('a', 'b');
+  s.copy('nothing', 'c');
+  check('copy で音が写る（無い物からは何もしない）', s.get('b')?.pcm.length === 100 && s.get('c') === null && seen.join() === 'a,b');
+  await settled();
+  check('保存は後から', [...back.map.keys()].join() === 'a,b');
+  s.set('a', null);
+  await settled();
+  check('set(null) で消える', s.get('a') === null && [...back.map.keys()].join() === 'b' && seen.join() === 'a,b,a');
+  off();
+  s.set('z', guide(1));
+  check('外した聞き手には知らせない', seen.length === 3);
+
+  await settled();
+  const again = createGuideStore({ backend: back });
+  await again.ready;
+  check('開き直すと読める', again.get('b')?.pcm.length === 100 && again.get('z')?.pcm.length === 1);
+}
+
+// ---- exists ----
+{
+  const back = memory([packGuide('keep', guide(5), 1), packGuide('gone', guide(5), 2), { id: 'broken', at: 3 }]);
+  const s = createGuideStore({ backend: back, exists: (id) => id !== 'gone' });
+  await s.ready;
+  await settled();
+  check('読み込みの時、もう無い動きの音を捨てる', s.get('keep') !== null && s.get('gone') === null && !back.map.has('gone'));
+  check('読めない記録は使わない（消さない）', s.get('broken') === null && back.map.has('broken'));
+}
+
+// ---- 40 本 ----
+{
+  const back = memory(Array.from({ length: GUIDE_MAX + 3 }, (_, i) => packGuide(`m${i}`, guide(2), 1000 + i)));
+  const s = createGuideStore({ backend: back, current: () => 'm0' });
+  await s.ready;
+  await settled();
+  check('読み込みで 40 本を超えたら古い順に捨てる（開いている動きは残す）', back.map.size === GUIDE_MAX && s.get('m0') !== null && s.get('m1') === null && s.get('m3') === null && s.get('m4') !== null);
+  s.set('new', guide(2));
+  await settled();
+  check('足して超えたら、次に古い物を捨てる', back.map.size === GUIDE_MAX && s.get('new') !== null && s.get('m4') === null && s.get('m0') !== null);
+}
+
+// ---- 読み込みの途中・置き場が壊れている ----
+{
+  const back = memory([packGuide('a', guide(5), 1), packGuide('b', guide(5), 2)]);
+  const s = createGuideStore({ backend: back });
+  s.set('a', guide(9));
+  s.set('b', null);
+  s.copy('a', 'c');
+  await s.ready;
+  await settled();
+  check('読み込みの前に触った物は、古い保存で上書きしない', s.get('a')?.pcm.length === 9 && s.get('b') === null && s.get('c')?.pcm.length === 9);
+
+  const broken = createGuideStore({ backend: memory([], true) });
+  await broken.ready;
+  broken.set('a', guide(7));
+  await settled();
+  check('置き場が壊れている・一杯でも画面では使える', broken.get('a')?.pcm.length === 7);
+  const none = createGuideStore();
+  await none.ready;
+  none.set('a', guide(7));
+  check('IndexedDB が無い環境でも使える', typeof indexedDB === 'undefined' && none.get('a')?.pcm.length === 7);
+}
+
+// ---- 選んでいるキー ----
+{
+  const bone: AnyRef = { kind: 'bone', bone: 'armL', prop: 'rot', t: 0.5 };
+  const swap: AnyRef = { kind: 'swap', slot: 'mouth', t: 1 / 3 };
+  const ev: AnyRef = { kind: 'event', name: 'a|b%c', t: 2, n: 1 };
+  check('anyRefId の形（契約 §3）', anyRefId(bone) === 'armL|rot|0.500000' && anyRefId(swap) === '@mouth|swap|0.333333' && anyRefId(ev) === '!a%7Cb%25c|2.000000|1', [bone, swap, ev].map(anyRefId).join(' '));
+  const k = createKeySelection();
+  let n = 0;
+  const off = k.subscribe(() => n++);
+  k.set([]);
+  check('空のまま空にしても知らせない', n === 0);
+  const src: AnyRef[] = [bone, swap];
+  k.set(src);
+  k.set([{ ...bone }, { ...swap }]);
+  check('中身が同じなら知らせない', n === 1);
+  k.set([swap, bone]);
+  check('並びが違えば知らせる', n === 2);
+  check('refs は毎回新しい配列・ids は毎回新しい Set', k.refs !== k.refs && k.ids !== k.ids && k.ids.has('@mouth|swap|0.333333'));
+  src.push(ev);
+  (k.refs as AnyRef[]).push(ev);
+  (k.ids as Set<string>).clear();
+  check('返した物や渡した配列を変えても中は変わらない', k.refs.length === 2 && k.ids.size === 2);
+  off();
+  k.set([]);
+  check('外した聞き手には知らせない・空にできる', n === 2 && k.refs.length === 0);
+}
+
+// ---- 口の設定と声の見本 ----
+{
+  const data = new Map<string, string>();
+  let full = false;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, v: string) => { if (full) throw new Error('quota'); data.set(key, v); },
+      removeItem: (key: string) => { data.delete(key); },
+    },
+  });
+  check('口の設定の既定', JSON.stringify(readMouthOptions()) === JSON.stringify(MOUTH_OPTIONS));
+  const o = { fps: 12, hold: 3, lead: 0, lips: false, shapes: false };
+  saveMouthOptions(o);
+  check('口の設定の往復', JSON.stringify(readMouthOptions()) === JSON.stringify(o) && data.has('assetmaker.rig.mouthOptions'));
+  data.set('assetmaker.rig.mouthOptions', '{"fps":999,"hold":"x","lead":-2,"lips":1}');
+  check('壊れた設定は範囲と既定に直す', JSON.stringify(readMouthOptions()) === JSON.stringify({ fps: 60, hold: MOUTH_OPTIONS.hold, lead: 0, lips: true, shapes: true }));
+  data.set('assetmaker.rig.mouthOptions', '{');
+  check('読めない設定は既定', JSON.stringify(readMouthOptions()) === JSON.stringify(MOUTH_OPTIONS));
+
+  const profile: VowelProfile = { version: 1, name: '自分', builtin: false, mean: Array.from({ length: 5 }, (_, i) => Array.from({ length: 12 }, (_, j) => i + j / 10)), spread: Array(12).fill(1), noise: 0.01 };
+  let n = 0;
+  const off = onVoiceProfile(() => n++);
+  check('見本が無ければ null', readVoiceProfile() === null);
+  saveVoiceProfile(profile);
+  check('声の見本の往復と知らせ', JSON.stringify(readVoiceProfile()) === JSON.stringify(profile) && n === 1 && data.has('assetmaker.voice.profile'));
+  data.set('assetmaker.voice.profile', JSON.stringify({ ...profile, mean: [[1]] }));
+  check('形の違う見本は null', readVoiceProfile() === null);
+  full = true;
+  saveVoiceProfile(profile);
+  saveMouthOptions(o);
+  check('書けなくても、この画面の間は効く', readVoiceProfile()?.name === '自分' && readMouthOptions().fps === 12);
+  full = false;
+  saveVoiceProfile(null);
+  check('null で消す', readVoiceProfile() === null && !data.has('assetmaker.voice.profile') && n === 3);
+  off();
+  saveVoiceProfile(null);
+  check('外した聞き手には知らせない', n === 3);
+}
+
+// ---- 動画の選び（src/scene/store.ts）----
+{
+  const must = (r: E.Added): { p: SceneProject; id: string } => { if (r.id === null) throw new Error('足せませんでした'); return { p: r.p, id: r.id }; };
+  let p = E.newProject({ fps: 24 });
+  const cast = must(addMannequin(p));
+  const cutId = cast.p.cuts[0].id;
+  const actor = must(E.addActor(cast.p, cutId, cast.id));
+  const line = must(E.addLine(actor.p, cutId, 0, { text: 'あ', actorId: actor.id }));
+  const patchCut = (q: SceneProject, f: (c: Cut) => Cut): SceneProject => ({ ...q, cuts: q.cuts.map((c) => (c.id === cutId ? f(c) : c)) });
+  const patchActor = (q: SceneProject, patch: Partial<ActorItem>): SceneProject => patchCut(q, (c) => ({ ...c, items: c.items.map((i) => (i.id === actor.id ? { ...i, ...patch } as ActorItem : i)) }));
+  p = patchActor(line.p, { faces: [{ id: 'f1', name: '笑顔', start: 0, duration: null, face: {}, fade: 0 }], skinKeys: [{ t: 1, skinId: null }] });
+  p = patchCut(p, (c) => ({ ...c, lines: c.lines.map((l) => ({ ...l, mouth: [{ t: 0, tag: 'open' as const }, { t: 0.2, tag: 'closed' as const }] })) }));
+  p = { ...p, markers: [{ id: 'mk1', t: 1, name: '' }] };
+
+  const store = createSceneStore(p);
+  check('再生範囲の既定は null', store.view.range === null);
+  const picks: [string, Pick, (q: SceneProject) => SceneProject, Pick][] = [
+    ['face', { kind: 'face', itemId: actor.id, id: 'f1' }, (q) => patchActor(q, { faces: [] }), { kind: 'item', id: actor.id }],
+    ['skin', { kind: 'skin', itemId: actor.id, t: 1 }, (q) => patchActor(q, { skinKeys: [] }), { kind: 'item', id: actor.id }],
+    ['mouth', { kind: 'mouth', lineId: line.id, i: 1 }, (q) => patchCut(q, (c) => ({ ...c, lines: c.lines.map((l) => ({ ...l, mouth: l.mouth.slice(0, 1) })) })), { kind: 'line', id: line.id }],
+    ['marker', { kind: 'marker', id: 'mk1' }, (q) => ({ ...q, markers: [] }), { kind: 'none' }],
+  ];
+  for (const [name, pick, remove, after] of picks) {
+    store.setView({ pick });
+    const kept = JSON.stringify(store.view.pick) === JSON.stringify(pick);
+    store.commit(remove(store.project), '消す');
+    const got = JSON.stringify(store.view.pick);
+    check(`選び ${name}: 在る物は選べる・消えたら持ち主か無し`, kept && got === JSON.stringify(after), got);
+    store.undo();
+  }
+  store.setView({ pick: { kind: 'mouth', lineId: line.id, i: 2 } });
+  check('無い番号の口は選ばない', store.view.pick.kind === 'line');
+  store.setView({ pick: { kind: 'face', itemId: 'nobody', id: 'f1' } });
+  check('持ち主も無ければ何も選ばない', store.view.pick.kind === 'none');
+
+  // 目印は全体の物なので、別のカットへ移っても選んだまま
+  store.commit(must(E.addCut(store.project, null)).p, 'カットを足す');
+  const total = store.project.cuts.reduce((a, c) => a + c.duration, 0) * 24;
+  store.setView({ cutId, frame: 0 });
+  store.setView({ pick: { kind: 'marker', id: 'mk1' } });
+  store.setView({ frame: total - 1 });
+  check('目印の選びはカットをまたいでも残る', store.view.cutId !== cutId && store.view.pick.kind === 'marker');
+
+  store.setView({ range: [10, 20] });
+  check('再生範囲を置ける', JSON.stringify(store.view.range) === '[10,20]');
+  const last = Math.floor(total) - 5;
+  store.setView({ range: [last, last + 3] });
+  let views = 0;
+  store.subscribe((w) => { if (w === 'view') views++; });
+  store.commit({ ...store.project, cuts: store.project.cuts.slice(0, 1) }, 'カットを消す');
+  check('範囲の頭が全体の外になったら null（知らせる）', store.view.range === null && views > 0);
+  store.setView({ range: [100000, 100010] });
+  check('外の範囲は置けない', store.view.range === null);
+  store.setView({ range: [0, 5] });
+  store.load(E.newProject({ fps: 24 }));
+  check('作品を開き直すと範囲は消える', store.view.range === null);
+}
+
+console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
+if (failures) process.exit(1);

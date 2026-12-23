@@ -20,6 +20,8 @@ import { mountSetup } from './ui-setup.ts';
 import { mountBones } from './ui-bones.ts';
 import { mountMotion } from './ui-motion.ts';
 import { mountExport } from './ui-export.ts';
+import { createGuideStore } from './guide-store.ts';
+import { createKeySelection } from './key-selection.ts';
 import {
   CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, TO_LAYERS_MESSAGE, UNSUPPORTED_FILE_TEXT, addPngVariant, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind, fitToCanvas, menuDisabled,
   historyKey, idleIdFor, psdOptions, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
@@ -35,7 +37,7 @@ import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
 import type { WorkPart } from '../project/part.ts';
 import type { RigSettled } from './types.ts';
-import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount } from './ui-types.ts';
+import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
 
 export type { DistributiveOmit } from './ui-types.ts';
 
@@ -637,11 +639,25 @@ export function createRigPanel(host: RigHost): RigPanel {
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* 保存できなくても動く */ }
   };
 
+  // ---- 動きに敷く音・選んでいるキー ----
+  const guide = createGuideStore({ exists: (id) => store.motions.some((m) => m.id === id), current: () => store.view.animId });
+  const keys = createKeySelection();
+  // キーは今の動きの物。動きを替えた・スタジオを出た時は空にする（段より先に見る）
+  let keysAt = { animId: store.view.animId, studio: store.view.studio };
+  store.subscribe(() => {
+    const { animId, studio } = store.view;
+    const drop = animId !== keysAt.animId || (keysAt.studio && !studio);
+    keysAt = { animId, studio };
+    if (drop) keys.set([]);
+  });
+
   // ---- 段 ----
   const mounts: Record<Step, RigSectionMount> = { 1: mountSetup, 2: mountBones, 3: mountMotion, 4: mountExport };
   const sections: RigSection[] = [];
-  // 段はステージより先にできるので、時刻は後からつなぐ
+  // 段はステージより先にできるので、時刻・演じる元は後からつなぐ
   let stageTime = (): number => 0;
+  let staged: RigStage | null = null;
+  let liveSource: RigLiveSource | null = null;
   const timeSubs = new Set<(t: number) => void>();
   for (const n of STEPS) {
     const ctx: RigSectionCtx = {
@@ -661,15 +677,22 @@ export function createRigPanel(host: RigHost): RigPanel {
       lastNotes: () => [...notes],
       time: () => stageTime(),
       onTime: (cb) => { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
+      seek: (t) => staged?.seek(t),
+      guide,
+      keys,
+      setLive: (source) => { liveSource = source; staged?.setLive(source); },
+      mirrorTo: (canvas, bg) => staged?.mirrorTo(canvas, bg) ?? (() => {}),
     };
     sections.push(mounts[n](ctx));
   }
 
   // ---- ステージ ----
-  const stage = createRigStage({ root: host.stage, store, animations, actions });
+  const stage = createRigStage({ root: host.stage, store, animations, actions, guide });
   stageTime = () => stage.time();
+  staged = stage;
+  if (liveSource) stage.setLive(liveSource);
   stage.onTime((t) => { for (const cb of timeSubs) cb(t); });
-  const timeline = mountTimeline({ root: stage.timelineHost, store, stage, animations, actions, save: (blob, name) => host.save(blob, name) });
+  const timeline = mountTimeline({ root: stage.timelineHost, store, stage, animations, actions, save: (blob, name) => host.save(blob, name), guide, keys });
 
   // スタジオの間だけ、自分の動き（animId）が要る。③ を離れたとき・動きが消えたとき（元に戻す・消す）は終わる。
   const leaveStudioIfLost = (): void => {
@@ -738,7 +761,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   sync();
 
   const debug: RigDebug | null = new URLSearchParams(location.search).get('e2e') === '1'
-    ? { store, stage, animations, request, actions, png }
+    ? Object.assign({ store, stage, animations, request, actions, png }, { guide, keys })
     : null;
 
   return {
@@ -767,7 +790,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     moving: () => store.character !== null && store.view.step >= 3 && !store.view.studio, // ポーズを付けている間は、絵を広く見せる
     look,
     work,
-    dispose() { timeline.dispose(); autosaver.dispose(); },
+    dispose() { timeline.dispose(); autosaver.dispose(); guide.dispose(); },
     debug,
   };
 }
