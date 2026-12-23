@@ -5,10 +5,10 @@
 // 3. makeColorSkins: スロットごとに今出している絵を塗り替えてバリエーションとして足し、それを選んだスキンを作る。元の見た目は変えない。
 import { oklabToRgb, rgbToOklab } from '../core/color.ts';
 import type { RGBAImage } from '../core/types.ts';
-import { addSkin, addVariant, setActive } from './character.ts';
-import { variantTag } from './family.ts';
+import { addSkin, addVariant, cleanName, setActive } from './character.ts';
+import { activeAttachment, variantTag, wornAlts } from './family.ts';
 import { RIG_MAX_SKINS, RIG_MAX_VARIANTS } from './types.ts';
-import type { RigCharacter } from './types.ts';
+import type { RigCharacter, VariantTag } from './types.ts';
 
 export type RGB = [number, number, number];
 export interface PaletteColor { rgb: RGB; share: number }
@@ -169,9 +169,23 @@ export function hueRecipes(sources: RGB[], pick: readonly boolean[], count: numb
 export interface ColorSkinResult { character: RigCharacter; skins: number; variants: number; notes: string[] }
 
 /**
+ * 写しの名前。元と同じ動きの印（閉じ・開き・なし）になる物を選ぶ
+ * （「あ」は名前全体が「あ」の時だけ開きなので、「あ 緑」にすると印が消える。色の名前に「閉じ」などが入る時も同じ）。
+ */
+export function copyName(name: string, color: string): string {
+  const tag = variantTag(name);
+  const mark = tag === 'open' ? '（開き）' : tag === 'closed' ? '（閉じ）' : '';
+  const list = [`${name} ${color}`, `${name}${mark} ${color}`, `${name}${mark} 色違い`];
+  return list.find((n) => variantTag(cleanName(n)) === tag) ?? name;
+}
+
+const TAGS: readonly VariantTag[] = ['closed', 'open'];
+
+/**
  * recipes ごとに、出している絵を塗り替えたバリエーションを足し、それを選んだスキンを足す。元の見た目（active）は戻す。
  * そのスロットの動きの印（閉じ・開き。口パク・まばたき）を持つバリエーションも、同じ色で写しを作ってスキンに持たせる（Skin.alts）。
- * 着ている間は、印で選ぶときもこの写しが出る。
+ * 写すのは、印ごとに**今の見た目で出る 1 枚**だけ（色違いのスキンを着ていれば、そのスキンの写し）。着ている間は、印で選ぶときもこの写しが出る。
+ * 出している絵に変える色が無くても、印の絵にあれば（開いた目には肌色が無い・閉じた目には有る など）両方を写す。
  * 塗り替えても変わらないスロットは、スキンでも今の絵のまま。写しを含めて上限（RIG_MAX_VARIANTS）に収まらないスロットは変えない（notes に出す）。
  */
 export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[], tol = RECOLOR_TOL): ColorSkinResult {
@@ -191,23 +205,26 @@ export function makeColorSkins(c: RigCharacter, recipes: readonly ColorRecipe[],
       const att = content.variants[active];
       if (!att) continue;
       const { image, changed } = recolorImage(att.image, r, tol);
-      if (changed === 0) continue;
-      // 印を持つ（閉じ・開き）ほかのバリエーションも同じ色で写す（変わらない物は元のままで同じ見た目なので写さない）
+      const worn = wornAlts(cur.skins, slotId, { variants: content.variants, active });
       const tagged: { name: string; image: RGBAImage; x: number; y: number }[] = [];
-      for (const v of content.variants) {
-        if (v.id === att.id || variantTag(v.name) === null) continue;
+      const kept: string[] = []; // 着ているスキンの写しで、この色では変わらない物（そのまま使う）
+      for (const tag of TAGS) {
+        const v = activeAttachment({ variants: content.variants, active }, tag, worn);
+        if (!v || v.id === att.id || variantTag(v.name) !== tag) continue;
         const t = recolorImage(v.image, r, tol);
         if (t.changed > 0) tagged.push({ name: v.name, image: t.image, x: v.x, y: v.y });
+        else if (worn?.includes(v.id)) kept.push(v.id);
       }
+      if (changed === 0 && tagged.length === 0) continue;
       if (content.variants.length + 1 + tagged.length > RIG_MAX_VARIANTS) { full.add(slotId); continue; }
-      let next = addVariant(cur, slotId, `${att.name} ${r.name}`, image, att.x, att.y);
+      let next = addVariant(cur, slotId, copyName(att.name, r.name), image, att.x, att.y);
       if (next === cur) continue;
-      const mine: string[] = [];
+      const mine: string[] = [...kept];
       const baseId = next.slots[slotId].variants[next.slots[slotId].variants.length - 1].id;
       if (variantTag(att.name) !== null) mine.push(baseId);
       variants++;
       for (const t of tagged) {
-        const n2 = addVariant(next, slotId, `${t.name} ${r.name}`, t.image, t.x, t.y);
+        const n2 = addVariant(next, slotId, copyName(t.name, r.name), t.image, t.x, t.y);
         if (n2 === next) break;
         next = n2;
         const vs = next.slots[slotId].variants;

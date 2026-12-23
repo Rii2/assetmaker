@@ -4,15 +4,12 @@
 /* ---- 折り返しの塊（この中では折らない。切れ目は塊と塊の間だけ） ---- */
 .nw { white-space: nowrap; }
 
-/* ---- 最初の画面: 一括への入口 ---- */
+/* ---- 最初の画面: 小さい入口 ---- */
 .hero-link {
-  display: inline-block; margin: 10px auto 0; padding: 4px 8px; border: 0; border-radius: var(--radius-sm);
-  background: none; color: var(--muted); font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer;
-  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; text-align: center;
-  transition: color .12s, text-decoration-color .12s;
+  padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-2);
+  font-size: 13px; line-height: 1.4; text-align: left; transition: border-color .12s, color .12s;
 }
-.hero-link:hover { color: var(--accent-text); text-decoration-color: currentColor; }
-.hero-link:focus-visible { outline: none; box-shadow: var(--ring); color: var(--accent-text); }
+.hero-link:hover { border-color: var(--accent); color: var(--accent-text); }
 
 /* ---- 履歴: 2 行目（何をしたか）と「この段を PNG で保存」 ---- */
 .history li.h-row { position: relative; }

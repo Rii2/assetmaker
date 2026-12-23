@@ -14,7 +14,7 @@ import { buildMannequin } from '../src/rig/mannequin.ts';
 import { decodePng, encodePng, browserPng, streamDeflate, streamInflate, unfilter } from '../src/rig/png-browser.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
+import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS, REST_BONE, RIG_EXPORT_DEFAULT, RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigStoreEvent, RigTemplate } from '../src/rig/types.ts';
 import { unzip } from '../src/util/unzip.ts';
 
@@ -500,7 +500,7 @@ console.log('--- メモリ: 長辺 4096・パーツ 40 枚・書き出し 3 回 
   const W = 4096, H = 2560;
   const T = { ...T0, width: W, height: H, joints: Object.fromEntries(Object.entries(T0.joints).map(([k, v]) => [k, { x: (v.x / T0.width) * W, y: (v.y / T0.height) * H }])) } as RigTemplate;
   let big = emptyCharacter(T, '大', W, H);
-  const slotIds: string[] = HUMANOID_SLOTS.map((s) => s.id);
+  const slotIds: string[] = HUMANOID_SLOTS.filter((s) => !ANIMAL_SLOT_IDS.has(s.id)).map((s) => s.id);
   for (let k = 0; k < 4; k++) { const r = addCustomSlot(big, `自由${k}`, 'head'); big = r.character; slotIds.push(r.slotId); }
   let n = 0;
   for (const sid of slotIds) {
@@ -821,6 +821,36 @@ console.log('--- handler: 包みで入らなかった動きの notes ---');
   check('package: 小さい動きは入る', got.length === 1 && got[0].id === small.id);
   const ok = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [small] }));
   check('package: 入りきる時は notes が無い', ok.reply.type === 'files' && ok.reply.notes === undefined);
+}
+
+console.log('--- handler: resize（開いている画像をキャンバスに合わせる）---');
+{
+  const { call } = setup();
+  const src: RGBAImage = { width: 40, height: 60, data: new Uint8ClampedArray(40 * 60 * 4) };
+  for (let y = 0; y < 30; y++) for (let x = 0; x < 20; x++) src.data.set([200, 10, 20, 255], (y * 40 + x) * 4); // 左上の 1/4 だけ
+  const r = await call((id) => ({ id, type: 'resize', image: src, width: 20, height: 30 }));
+  const img = r.reply.type === 'image' ? r.reply.image : null;
+  const at = (x: number, y: number) => (img ? [...img.data.subarray((y * 20 + x) * 4, (y * 20 + x) * 4 + 4)] : []);
+  check('resize: 頼んだ大きさ・絵の位置が割合どおり', !!img && img.width === 20 && img.height === 30 && at(3, 3).join() === '200,10,20,255' && at(15, 25)[3] === 0, `${img?.width}×${img?.height} ${at(3, 3)} ${at(15, 25)}`);
+  check('resize: 元の絵は空にならない（写しを返す）', src.data.length === 40 * 60 * 4 && !!img && img.data !== src.data);
+}
+
+console.log('--- handler: 返事の buffer を渡した後も、次の依頼に答えられる ---');
+{
+  // worker の postMessage と同じに、transfer の buffer を本当に渡す（渡した側は空になる）
+  const got: RigReply[] = [];
+  const h = createRigHandler({ png: sharpPng, post: (r, tr) => { got.push(structuredClone(r, { transfer: (tr ?? []) as ArrayBuffer[] })); } });
+  const bar = (y0: number, y1: number): RGBAImage => { const d = new Uint8ClampedArray(20 * (y1 - y0) * 4).fill(255); return { data: d, width: 20, height: y1 - y0 }; };
+  const j = T0.joints, x = Math.round(j.armUpperL.x) - 10, y0 = Math.round(j.armUpperL.y);
+  // 替え絵の片方は、ひじより上だけ（半袖）。ひじから下は絵が無い
+  const mk = (): RigCharacter => {
+    let c = emptyCharacter({ ...T0, joints: { ...j, armLowerL: { x: j.armUpperL.x, y: y0 + 60 }, handL: { x: j.armUpperL.x, y: y0 + 120 } } }, '袖', T0.width, T0.height);
+    c = addVariant(c, 'armUpperL', '長袖', bar(0, 120), x, y0);
+    return addVariant(c, 'armUpperL', '半袖', bar(0, 20), x, y0);
+  };
+  for (let id = 1; id <= 2; id++) await h.handle({ id, type: 'split', character: mk(), template: T0 });
+  const fin = got.filter((r) => r.type !== 'progress');
+  check('split: 半分が空のバリエーションがあっても、2 回続けて返る', fin.length === 2 && fin.every((r) => r.type === 'character' && r.character.slots.armLowerL?.variants[1].image.data.length === 4), fin.map((r) => (r.type === 'error' ? `${r.code} ${r.message}` : r.type)).join(' / '));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

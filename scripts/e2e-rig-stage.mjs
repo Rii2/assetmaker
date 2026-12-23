@@ -11,6 +11,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -67,12 +68,14 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
@@ -90,7 +93,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -124,7 +127,7 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -434,6 +437,26 @@ async function main() {
     await drag(q3.x, q3.y, q3.x + 30, q3.y);
     await sleep(100);
     check('② 以外では骨を出していても関節はドラッグできない', Math.abs((await joint('armLowerL')).x - e3.x) < 1e-6);
+    // ② の矢印で溜めた 1 手の後、すぐ「元に戻す」: 矢印の分だけ戻り、やり直せる（前の手まで戻らない）
+    await setView({ step: 2, selectedBone: 'handL', selectedSlot: null });
+    await sleep(100);
+    // 前の手（これまで戻ってはいけない）。履歴が空だと「元に戻す」は押せない
+    await ev(`(() => { const s = ${D}.store, c = s.character, j = c.joints.armLowerL; s.commit({ ...c, joints: { ...c.joints, armLowerL: { x: j.x + 12, y: j.y } } }, '前の手'); return true; })()`);
+    const canUndo0 = await ev(`!document.querySelector('.rig-undo').disabled`);
+    await ev(`${CV}.focus(); true`);
+    const jn0 = await joint('handL');
+    const je0 = await joint('armLowerL');
+    for (let i = 0; i < 3; i++) await keyTap('ArrowRight', 'ArrowRight', 39);
+    const jn1 = await joint('handL');
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(100);
+    const jn2 = await joint('handL');
+    const je2 = await joint('armLowerL');
+    check('② 矢印の直後の「元に戻す」: 矢印の分だけ戻る', jn1.x > jn0.x && jn2.x === jn0.x && je0.x > e3.x + 6 && je2.x === je0.x && je2.y === je0.y, JSON.stringify({ jn0, jn1, jn2, je0, je2, canUndo0 }));
+    await ev(`document.querySelector('.rig-redo').click(); true`);
+    await sleep(100);
+    check('② 「やり直す」で矢印の分が戻る', (await joint('handL')).x === jn1.x);
+    for (let i = 0; i < 2; i++) { await ev(`document.querySelector('.rig-undo').click(); true`); await sleep(100); }
     await setView({ showBones: false, step: 1, animId: 'idle', auto: AUTO1 });
   });
 
@@ -723,11 +746,12 @@ async function main() {
     check('既定のピンは両足（footL・footR）', (await data('pins')) === 'footL,footR');
     const jh0 = await J();
     const hip = await clientOf('hip');
-    await drag(hip.x, hip.y, hip.x, hip.y + 40);
+    const dHip = Math.min(40, 60 * z); // 足が届く分だけ（画面が低いと、同じ px でも大きく動く）
+    await drag(hip.x, hip.y, hip.x, hip.y + dHip);
     await sleep(250);
     const jh1 = await J();
     const mh = await getM();
-    check('腰を 40 px 下げる: 腰が下がる', Math.abs(jh1.hip[1] - jh0.hip[1] - 40 / z) < 2 && Math.abs(jh1.hip[0] - jh0.hip[0]) < 2, JSON.stringify({ a: jh0.hip, b: jh1.hip }));
+    check('腰を下げる: 引いた分だけ腰が下がる', Math.abs(jh1.hip[1] - jh0.hip[1] - dHip / z) < 2 && Math.abs(jh1.hip[0] - jh0.hip[0]) < 2, JSON.stringify({ a: jh0.hip, b: jh1.hip }));
     check('腰を下げる: 両足の関節がほぼ元の位置（2 px 以内）', dist(jh1.footL, jh0.footL) < 2 && dist(jh1.footR, jh0.footR) < 2, JSON.stringify({ l: dist(jh1.footL, jh0.footL), r: dist(jh1.footR, jh0.footR) }));
     check('腰を下げる: root のキー（tx・ty）ができる', keysOf(mh, 'root', 'tx').length >= 1 && keysOf(mh, 'root', 'ty').length >= 1 && keysOf(mh, 'root', 'ty')[0].t === 0);
 
@@ -1082,6 +1106,22 @@ async function main() {
     await ev(`document.querySelector('.rig-undo').click(); true`);
     await sleep(150);
     check('（後始末）A を元へ戻す', JSON.stringify(await getMot(MA)) === m0);
+
+    // ---- 2c'. スタジオを出た後（止まったまま）の元に戻す・やり直すで、絵も変わる ----
+    await ev(`${D}.stage.seek(0.5); ${CV}.focus(); true`);
+    for (let i = 0; i < 3; i++) await keyTap('ArrowRight', 'ArrowRight', 39, 8); // Shift で 5 度ずつ
+    await sleep(800);
+    await setView({ studio: false, playing: false });
+    await ev(`${D}.stage.seek(0.5); true`);
+    await sleep(200);
+    const pic = () => ev(`${CV}.toDataURL()`);
+    const pic1 = await pic();
+    await ev(`document.querySelector('.rig-undo').click(); true`);
+    await sleep(200);
+    const pic2 = await pic();
+    check('スタジオを出た後の「元に戻す」で、止まっている絵も戻る', JSON.stringify(await getMot(MA)) === m0 && pic1 !== pic2);
+    await setView({ studio: true });
+    await sleep(200);
 
     // ---- 2d. Esc で保留を取り消す ----
     await ev(`${D}.stage.seek(0.5); ${CV}.focus(); true`);

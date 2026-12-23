@@ -17,9 +17,11 @@ from . import API_VERSION, __version__, engines
 from .config import Config, ensure_loopback, load_config
 from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_found, too_large
 from .gpu import GpuProbe
+from .gpu_yield import APP_LABEL, GpuApps
+from . import autosplit as split_mod
 from . import interpolate as interp_mod
 from .inpaint import InpaintRunner, inpaint_health
-from .jobs import (COMFY_PLAN, INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, JobManager,
+from .jobs import (COMFY_PLAN, INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, SPLIT_PLAN, JobManager,
                    open_input, open_matte_input)
 from .matte import MATTE_MODELS, MatteRunner, matte_health, matte_status
 from .models import ModelStore
@@ -60,6 +62,7 @@ def build_health(cfg: Config, probe: GpuProbe, manager: JobManager, store: Model
         "inpaint": inpaint_health(cfg, store or manager.store),
         "interpolate": interp_mod.rife_health(cfg),
         "comfy": comfy_mod.comfy_health(cfg),
+        "autosplit": split_mod.autosplit_health(cfg),
     }
 
 
@@ -167,11 +170,12 @@ def parse_interp_params(raw: str) -> dict:
 def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
                model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None,
-               voice_http: voice_mod.Http | None = None, comfy_client: comfy_mod.ComfyClient | None = None) -> FastAPI:
+               voice_http: voice_mod.Http | None = None, comfy_client: comfy_mod.ComfyClient | None = None,
+               gpu_apps: GpuApps | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
-    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner, comfy_client)
+    manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner, comfy_client, gpu_apps)
     segment = manager.segment
     store = manager.store
 
@@ -360,6 +364,28 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                              (w, h), extra=extra)
         return {"job_id": job.id, "state": job.state}
 
+    # ---- 1 枚の絵の自動パーツ分け（契約 autosplit-contract.md §6）--------------------------------
+    @app.post("/api/autosplit", status_code=202)
+    def autosplit(image: UploadFile = File(...), params: str = Form("{}")):
+        # 結果 = レイヤー分けの PSD（?part=depth で、同じ並びの奥行きの PSD）。GPU だけ・復元と同じ列
+        p = split_mod.parse_params(params)
+        ok, reason = split_mod.autosplit_status(cfg)
+        if not ok:
+            raise engine_missing(reason or "自動のパーツ分けは使えません")
+        img = open_matte_input(cfg, read_upload(image)).convert("RGBA")
+        job = manager.submit(SPLIT_PLAN, "gpu", 0, None, p, img.size, extra={"autosplit-input": img})
+        return {"job_id": job.id, "state": job.state}
+
+    @app.get("/api/autosplit/gpu")
+    def autosplit_gpu():
+        # 始める前に「何を下ろすことになるか」を見せる・終わった後に「元に戻ったか」を見せる（読むだけ）
+        s = probe.smi()
+        apps = manager.gpu_yield.apps.loaded() if cfg.autosplit_free_gpu else []
+        return {"present": bool(s.get("present")), "free_mb": int(s.get("free_mb") or 0), "need_mb": cfg.autosplit_need_mb,
+                "free_gpu": cfg.autosplit_free_gpu, "oracle_busy": bool(probe.lane().get("busy")),
+                "loaded": [{"app": APP_LABEL[i["app"]], "name": i["name"], "mb": i["mb"]} for i in apps],
+                "yield": manager.gpu_yield.status()}
+
     # ---- セリフの声と口パク（契約 more-contract.md §3）。利用者の PC の VOICEVOX 互換エンジンへ中継するだけ ----
     @app.get("/api/voice/speakers")
     def voice_speakers():
@@ -379,6 +405,11 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
     def comfy_workflows():
         ok, reason = comfy_mod.comfy_url_status(cfg)
         return {"available": ok, "reason": reason, "workflows": comfy_mod.list_workflows(cfg) if ok else []}
+
+    @app.get("/api/comfy/face")
+    def comfy_face():
+        # 目と口の差分（face-contract.md §9）: ComfyUI が動いているか・使えるモデル
+        return comfy_mod.face_status(cfg, manager.comfy)
 
     @app.post("/api/comfy/run", status_code=202)
     def comfy_run(image: UploadFile = File(...), image2: UploadFile | None = File(None), params: str = Form("{}")):
@@ -401,8 +432,14 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
         return manager.get(job_id).to_json()
 
     @app.get("/api/jobs/{job_id}/result")
-    def job_result(job_id: str):
+    def job_result(job_id: str, part: str = ""):
         job = manager.get(job_id)
+        if job.state == "done" and job.files is not None:              # 画像でない結果（自動パーツ分けの PSD）
+            f = job.files.get(part or next(iter(job.files)))
+            if f is None or not f.is_file():
+                raise not_found("その結果はありません")
+            return FileResponse(f, media_type="image/vnd.adobe.photoshop",
+                                headers={"Cache-Control": "no-store", "X-Assetmaker-Info": json.dumps(job.info or {})})
         if job.state != "done" or (job.result_json is None and not job.result_path.is_file()):
             return err(ApiError(409, "not_ready", "まだ結果がありません"))
         headers = {"Cache-Control": "no-store"}

@@ -13,8 +13,9 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeCanvas, readPsd } from 'ag-psd';
+import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
 import sharp from 'sharp';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const mkImage = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
@@ -65,12 +66,24 @@ const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
 
 // ---- 偽の AI サーバ -------------------------------------------------------------------------
-const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, scores: null, predicts: [] };
+const mock = { seg: 'ok', installed: true, install: 'ok', installBusy: false, down: false, session: 0, calls: [], jobs: new Map(), holdCancelled: false, imgW: 900, imgH: 900, installCalls: 0, choices: 3, scores: null, predicts: [],
+  split: { have: false, hold: false, fail: null, phase: 'idle', n: 0, posts: 0 } };
+// ---- 「AI で全部分ける」の偽物: 本家と同じ、正方形のキャンバス・種類の名前のレイヤー
+function splitPsd() {
+  const L = (name, x, y, w, h, c) => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < w * h; i++) data.set([...c, 255], i * 4); return { name, left: x, top: y, imageData: { data, width: w, height: h } }; };
+  return Buffer.from(writePsdUint8Array({ width: 1280, height: 1280, children: [L('back hair', 400, 200, 480, 500, [90, 60, 40]), L('topwear', 420, 700, 440, 400, [60, 90, 160]), L('face', 440, 300, 400, 400, [240, 210, 180]),
+    { name: 'handwear', left: 300, top: 720, imageData: (() => { const w = 680, h = 260, data = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < 100 || x >= w - 100) data.set([60, 90, 160, 255], (y * w + x) * 4); return { data, width: w, height: h }; })() },
+    { name: 'eyewhite', left: 520, top: 440, imageData: (() => { const w = 240, h = 40, data = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < 60 || x >= w - 60) data.set([255, 255, 255, 255], (y * w + x) * 4); return { data, width: w, height: h }; })() },
+    L('front hair', 420, 200, 440, 160, [100, 70, 50])] }, { noBackground: true }));
+}
+const GPU_ITEMS = (state) => [{ app: 'Ollama', name: 'gemma3:12b', mb: 7600, state }, { app: 'AivisSpeech', name: '声', mb: null, state }];
+const splitGpu = () => ({ phase: mock.split.phase, before_mb: 3100, after_mb: mock.split.phase === 'freeing' ? null : 10400, items: mock.split.phase === 'idle' ? [] : GPU_ITEMS({ paused: 'paused', restoring: 'restoring', restored: 'restored' }[mock.split.phase] ?? 'stopping') });
 const CORS = [['Access-Control-Allow-Origin', '*'], ['Access-Control-Allow-Headers', '*'], ['Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS'], ['Access-Control-Expose-Headers', 'X-Assetmaker-Info']].map(([name, value]) => ({ name, value }));
 function health() {
   const seg = mock.seg === 'ok' ? { available: true, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: null } : { available: false, engine: 'sam2.1', device: 'cpu', model: 'sam2.1-hiera-small', reason: 'model_missing' };
   return { ok: true, name: 'assetmaker-ai', version: 'mock', api: 1, engines: {}, modes: {}, gpu: { present: false, name: null, total_mb: 0, free_mb: 0, lane: { reachable: false, busy: false, holder: null } },
-    limits: { max_input_px: 100000000, max_output_px: 100000000, max_upload_mb: 100 }, queue: { running: 0, queued: 0 }, segment: seg };
+    limits: { max_input_px: 100000000, max_output_px: 100000000, max_upload_mb: 100 }, queue: { running: 0, queued: 0 }, segment: seg,
+    autosplit: mock.split.have ? { available: true, reason: null, need_mb: 9000, timeout: 3600 } : { available: false, reason: 'See-through が入っていません。ai-server/tools/setup-see-through.ps1 で入れてください', need_mb: 9000, timeout: 3600 } };
 }
 const modelsBody = () => ({ models: [
   { id: 'sam2.1-hiera-small', title: 'SAM 2.1 Small', purpose: 'segment', license: 'Apache-2.0', source: 'huggingface.co', bytes: 184115050, installed: mock.installed, active: true, files: [{ name: 'vision_encoder.onnx', bytes: 184115050, present: mock.installed }] },
@@ -129,6 +142,17 @@ async function fetchPaused(p) {
     if ((mm = /^\/api\/jobs\/([^/]+)$/.exec(path))) {
       const jid = mm[1];
       if (m === 'DELETE') { const j = mock.jobs.get(jid); if (j) j.cancelled = true; return void (await fulfill(p, 200, { ok: true })); }
+      if (jid.startsWith('5911')) {
+        const j = mock.jobs.get(jid) ?? { n: 0, cancelled: false };
+        await sleep(150);
+        j.n++;
+        if (j.cancelled) return void (await fulfill(p, 200, jobBody(jid, { state: 'canceled' })));
+        if (mock.split.fail) return void (await fulfill(p, 200, jobBody(jid, { state: 'error', error: mock.split.fail })));
+        mock.split.phase = 'paused';
+        if (mock.split.hold || j.n < 4) return void (await fulfill(p, 200, jobBody(jid, { state: 'running', stage: 'processing', progress: 0.2 + j.n * 0.01, text: `体を分けています ${j.n}/30`, gpu: splitGpu() })));
+        mock.split.phase = 'restoring';
+        return void (await fulfill(p, 200, jobBody(jid, { state: 'done' })));
+      }
       if (jid === 'inst') {
         const j = mock.jobs.get('inst') ?? { n: 0, cancelled: false };
         await sleep(200);
@@ -144,6 +168,7 @@ async function fetchPaused(p) {
     }
     if ((mm = /^\/api\/jobs\/([^/]+)\/result$/.exec(path))) {
       const jid = mm[1];
+      if (jid.startsWith('5911')) return void (await fulfill(p, 200, splitPsd(), 'image/vnd.adobe.photoshop', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ ms: 9, parts: ['layers', 'depth'] }) }]));
       if (jid.startsWith('sess')) return void (await fulfill(p, 200, { session: 's' + jid, width: mock.imgW, height: mock.imgH, engine: 'sam2.1', device: 'cpu', ms: 5 }));
       if (jid.startsWith('auto')) return void (await fulfill(p, 200, await labelsPng(mock.imgW, mock.imgH), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ count: 3, ms: 9 }) }]));
       return void (await fulfill(p, 200, {}));
@@ -167,6 +192,15 @@ async function fetchPaused(p) {
       const scores = mock.scores ?? (req.box ? RAW_SCORES.box : RAW_SCORES.point);
       return void (await fulfill(p, 200, await ellipsePng(mock.imgW, mock.imgH, req.points ?? [], req.box, n === 1 ? 1 : SCALES[orig]), 'image/png', [{ name: 'X-Assetmaker-Info', value: JSON.stringify({ engine: 'sam2.1', device: 'cpu', ms: 100, score: scores[orig], choices: n, choice: pick }) }]));
     }
+    if (path === '/api/autosplit/gpu') {
+      if (mock.split.phase === 'restoring' && ++mock.split.n > 2) mock.split.phase = 'restored';
+      return void (await fulfill(p, 200, { present: true, free_mb: 3100, need_mb: 9000, free_gpu: true, oracle_busy: false, loaded: GPU_ITEMS('x').map(({ app, name, mb }) => ({ app, name, mb })), yield: splitGpu() }));
+    }
+    if (path === '/api/autosplit' && m === 'POST') {
+      const jid = `5911${String(++mock.split.posts).padStart(28, '0')}`;
+      mock.jobs.set(jid, { n: 0, cancelled: false });
+      return void (await fulfill(p, 202, { job_id: jid }));
+    }
     if (path === '/api/segment/auto' && m === 'POST') return void (await fulfill(p, 202, { job_id: `auto${++mock.session}` }));
     await fulfill(p, 404, { error: { code: 'not_found', message: 'mock: ' + path } });
   } catch { try { await send('Fetch.continueRequest', { requestId: p.requestId }); } catch { /* ignore */ } }
@@ -187,11 +221,12 @@ async function connect() {
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     else if (m.method === 'Page.javascriptDialogOpening') void send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); // beforeunload（パーツがあるとき）
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   if (opt.mock) await send('Fetch.enable', { patterns: [{ urlPattern: `${FAKE}/*` }] });
   const ai = opt.mock ? FAKE : opt.aiUrl || (opt.aiOff ? 'http://127.0.0.1:5198' : '');
@@ -214,7 +249,7 @@ async function open(initLs = {}) {
   await Promise.race([l, sleep(20000)]);
   // about:blank の load が遅れて届くと、まだ空白のページの localStorage を触って SecurityError になる。目的のページに着くまで待つ
   await waitFor(`location.href.startsWith(${JSON.stringify(new URL(opt.url).origin)}) && document.readyState === 'complete'`, 20000, '目的のページ');
-  await ev(`localStorage.clear(); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); ${opt.mock || opt.aiUrl || opt.aiOff ? `localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.mock ? FAKE : opt.aiUrl || 'http://127.0.0.1:5198')});` : ''} ${Object.entries(initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -263,7 +298,7 @@ async function setFile(sel, path) {
   await send('DOM.setFileInputFiles', { nodeId: q.nodeId, files: [path] });
 }
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 const P = '#parts-panel';
 const rows = () => ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => ({ id: r.dataset.id, name: r.querySelector('.pt-name, .pt-rename')?.textContent || r.querySelector('.pt-rename')?.value, share: r.querySelector('.pt-share').textContent, sel: r.getAttribute('aria-selected') === 'true', vis: r.querySelector('[data-a=eye]').getAttribute('aria-pressed') === 'true' }))`);
 const pct = (s) => (s === '—' ? 0 : s === '<1%' ? 0.5 : parseInt(s, 10));
@@ -359,7 +394,7 @@ async function main() {
     check('選び方の札が 4 つ（AI・色の面・ブラシ・囲む）', (await ev(`[...document.querySelectorAll('${P} [data-tool] .rs-mode-name')].map((b) => b.textContent).join()`)) === 'AI,色の面,ブラシ,囲む');
     check('既定の選び方: AI が使えれば AI・使えなければ色の面', (await toolOn()) === (ai ? 'ai' : 'region'), await toolOn());
     check('AI の札: ' + (ai ? '選べる' : '選べず理由が出る'), ai ? !(await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) : (await ev(`document.querySelector('${P} [data-tool="ai"]').disabled`)) && /AI/.test(await ev(`document.querySelector('${P} [data-tool="ai"]').dataset.tip`)));
-    check('「10 アニメで動かす」がある（副のボタン・data-tip「パーツに骨を入れて動かします」）・0 件は選べない', await ev(`(() => { const b = document.querySelector('${P} [data-act="to-rig"]'); return !!b && b.disabled && b.textContent === '10 アニメで動かす' && b.dataset.tip === 'パーツに骨を入れて動かします' && b.classList.contains('btn-secondary'); })()`));
+    check('0 件の間は「次にすること」が出ない', await ev(`document.getElementById('next').hidden`));
     check('書き出す・レイヤーは選べない（0 件）', (await ev(`document.querySelector('${P} [data-act="export"]').disabled && document.querySelector('${P} [data-act="to-layers"]').disabled`)));
     check('元に戻す・やり直すは選べない', await ev(`document.querySelector('${P} [data-act="undo"]').disabled && document.querySelector('${P} [data-act="redo"]').disabled`));
     await shot('a1-empty-light');
@@ -374,18 +409,18 @@ async function main() {
     let r = await rows();
     check('札で足す: 「髪」が 1 つ・選ばれている・割合は —', r.length === 1 && r[0].name === '髪' && r[0].sel && r[0].share === '—', JSON.stringify(r));
     check('同じ種類の空のパーツがあれば足さずに選ぶ', (await (async () => { await chipByName('髪'); await sleep(300); return (await rows()).length; })()) === 1);
-    await clickImg(470, 300); // クマの体のあたり
+    await clickImg(404, 488); // クマの鼻先の、色が平らな所（画面の大きさで拡大率が変わっても、同じ色に当たる）
     await waitShare((s) => s !== '—', 8000, '色の面で入る');
     r = await rows();
     const a1 = pct(r[0].share);
     check('色の面: クリックで割合が増える', a1 > 0, r[0].share);
     check('1 件でタブに ●', (await ev(`document.querySelector('#tab-parts .ws-dot')?.hidden === false || /●/.test(document.getElementById('tab-parts').textContent)`)));
-    await clickImg(450, 650);
+    await clickImg(680, 620);
     await sleep(800); await waitBusyEnd();
     const a2 = pct((await rows())[0].share);
     check('もう 1 か所足すと同じか増える', a2 >= a1, `${a1} → ${a2}`);
     await click(`${P} [data-seg="op"] [data-v="subtract"]`);
-    await clickImg(450, 650);
+    await clickImg(680, 620);
     await sleep(800); await waitBusyEnd();
     const a3 = pct((await rows())[0].share);
     check('引く: 割合が減る', a3 < a2, `${a2} → ${a3}`);
@@ -673,6 +708,69 @@ async function main() {
       check('パーツの履歴（undo）は動かない', (await ev(`window.__posts.filter((t) => t === 'undo').length`)) === u0);
     });
 
+    await step('v', '「AI で全部分ける」: 入っていない・止める物を先に見せる・中止・閉じて待つ・結果・元に戻す', async () => {
+      const D = '#parts-autosplit-dialog', B = `${P} [data-act="autosplit"]`;
+      const has = (r) => `!!document.querySelector('${D} [data-r="${r}"]')`;
+      const text = () => ev(`document.querySelector('${D}').innerText`);
+      const openDlg = () => click(B);
+      Object.assign(mock.split, { have: false, hold: false, fail: null, phase: 'idle', n: 0 });
+      await startFresh();
+      await openDlg();
+      await waitFor(`/setup-see-through/.test(document.querySelector('${D}').innerText)`, 8000, '入れ方');
+      check('入っていないときは、入れ方を出し、分けるボタンは無い', !(await ev(has('go'))));
+      await shot('v1-missing');
+      mock.split.have = true;
+      await click(`${D} [data-r="again"]`);
+      await waitFor(has('go'), 8000, '始める前');
+      const ready = await text();
+      check('始める前に、止める物と「元に戻します」を見せる', /Ollama/.test(ready) && /gemma3:12b/.test(ready) && /AivisSpeech/.test(ready) && /元に戻します/.test(ready) && /3\.1GB/.test(ready), ready.replace(/\s+/g, ' ').slice(0, 200));
+      check('背景つきの絵なら、先に切り抜くよう勧める', /先に背景を消す/.test(ready));
+      check('横にはみ出さない', await ev(`(() => { const b = document.querySelector('${D} .dialog-body'); return b.scrollWidth <= b.clientWidth; })()`));
+      await shot('v2-ready');
+      // 中止
+      mock.split.hold = true;
+      await click(`${D} [data-r="go"]`);
+      await waitFor(`/体を分けています/.test(document.querySelector('${D}').innerText)`, 8000, '進み具合');
+      const run = await text();
+      check('進み具合と、止めている物・空きの前後が出る', /3\.1GB → 10\.4GB/.test(run) && /止めました/.test(run), run.replace(/\s+/g, ' ').slice(0, 200));
+      await shot('v3-running');
+      await click(`${D} [data-r="stop"]`);
+      await waitFor(`/中止しました/.test(document.querySelector('${D}').innerText)`, 8000, '中止');
+      check('中止はサーバへ届き、パーツは増えない', mock.calls.some((c) => /^DELETE \/api\/jobs\/5911/.test(c)) && (await rows()).length === 0);
+      // 閉じて待つ → 結果
+      Object.assign(mock.split, { hold: false, phase: 'idle', n: 0 });
+      await click(`${D} [data-r="again"]`);
+      await waitFor(has('go'), 8000, '始める前 2');
+      await click(`${D} [data-r="go"]`);
+      await waitFor(`document.querySelector('${D} .pt-m-bar') !== null`, 8000, '進み具合 2');
+      await click(`${D} [data-r="close"]`);
+      check('閉じている間は、ボタンに進み具合が出る', /分けています/.test(await ev(`document.querySelector('${B}').textContent`)));
+      await waitFor(`document.querySelectorAll('${P} .pt-row').length > 3`, 30000, '分け終わり');
+      const names = (await rows()).map((x) => x.name);
+      check('名前の付いたパーツになる', ['前髪', '後ろ髪', '顔', '胴体', '腕（左）', '腕（右）', '目（左）', '目（右）'].every((n) => names.includes(n)), names.join('・'));
+      check('ボタンの文が戻る', (await ev(`document.querySelector('${B}').textContent`)) === 'AI で全部分ける');
+      await waitFor(`[...document.querySelectorAll('body *')].some((e) => e.children.length === 0 && /止めていた AI を元に戻しました/.test(e.textContent))`, 15000, '戻した知らせ');
+      check('止めた物が戻ったら知らせる', true);
+      await sleep(400);
+      await shot('v4-done');
+      await openDlg();
+      await waitFor(has('save'), 8000, '前の結果');
+      await click(`${D} [data-r="save"]`);
+      const f = await waitDownload(/-layers\.psd$/);
+      check('レイヤー分けの PSD を保存できる', readPsd(readFileSync(f), { useImageData: true, skipThumbnail: true, skipCompositeImageData: true }).children.length === 6);
+      await click(`${D} [data-r="close"]`);
+      await click(`${P} [data-act="undo"]`); await sleep(500);
+      check('1 回の「元に戻す」で、分ける前に戻る', (await rows()).length === 0);
+      await click(`${P} [data-act="redo"]`); await sleep(500);
+      // 失敗の理由
+      mock.split.fail = { code: 'gpu_busy', message: 'GPU の空きが足りないので始めませんでした（空き 3.1GB・必要 9.0GB）' };
+      await openDlg(); await waitFor(has('go'), 8000, '始める前 3'); await click(`${D} [data-r="go"]`);
+      await waitFor(`/始めませんでした/.test(document.querySelector('${D}').innerText)`, 8000, '失敗の理由');
+      check('失敗しても、今のパーツは残る', (await rows()).length === names.length);
+      await shot('v5-failed');
+      await click(`${D} [data-r="close"]`);
+      Object.assign(mock.split, { have: false, fail: null, phase: 'idle' });
+    });
     await step('t', '狭く／広く: 同じ点で候補の番号を替える・端で押せない・[ ]・点を足すと戻る・1 つだけなら出ない', async () => {
       mock.seg = 'ok'; mock.down = false; mock.choices = 3; mock.predicts = [];
       mock.scores = [0.77, 0.89, 0.7];                      // まず 3 候補とも使える絵（自信が全部 0.25 以上）で番号の送り方を見る
@@ -901,12 +999,12 @@ async function main() {
     check('レイヤー数 = パーツ 2 + 元の絵 1', n === 3, String(n));
   });
 
-  await step('u', '10 アニメで動かす: getRigSource（切り方・順・hidden）・押すと 10 へ移る・0 件では押せない', async () => {
+  await step('u', 'アニメで動かす: getRigSource（切り方・順・hidden）・押すと 10 へ移る・0 件では押せない', async () => {
     await startFresh();
     await tool('region');
     await chipByName('頭'); await sleep(200); await clickImg(450, 450); await waitShare((s) => s !== '—');
     await chipByName('目'); await sleep(200); await tool('lasso'); await dragImg([[300, 300], [400, 300], [400, 380], [300, 380], [300, 305]]); await waitShare((s) => s !== '—');
-    check('パーツがあると「10 アニメで動かす」が押せる', await ev(`!document.querySelector('${P} [data-act="to-rig"]').disabled`));
+    check('パーツがあると「アニメで動かす」が押せる', await ev(`(() => { const n = document.getElementById('next'); return !n.hidden && n.querySelector('[data-next="main"]').textContent === 'アニメで動かす'; })()`));
     const rs = await ev(`(async () => { const r = await window.__am.parts.getRigSource(); if (!r) return null; return { name: r.name, w: r.width, h: r.height, scale: r.scale, skipped: r.skipped, layers: r.layers.map((l) => { let a = 0; for (let i = 3; i < l.image.data.length; i += 4) if (l.image.data[i] > 0) a++; return { name: l.name, kind: l.kind, hidden: l.hidden, x: l.x, y: l.y, w: l.image.width, h: l.image.height, path: l.path.length, area: a, dataOk: l.image.data.length === l.image.width * l.image.height * 4 }; }) }; })()`);
     check('getRigSource: 名前 = 作業画像の拡張子なし・大きさ 900×900・scale 1・skipped 0', !!rs && rs.name === 'bear' && rs.w === 900 && rs.h === 900 && rs.scale === 1 && rs.skipped === 0, JSON.stringify(rs && { n: rs.name, w: rs.w, h: rs.h, s: rs.scale, k: rs.skipped }));
     check('getRigSource: 2 パーツ・上（手前）から順（目 → 頭）・種類・hidden false・画像の大きさが data と合う', !!rs && rs.layers.length === 2 && rs.layers[0].kind === 'eye' && rs.layers[1].kind === 'head' && rs.layers.every((l) => l.hidden === false && l.dataOk && l.w > 0 && l.h > 0 && l.path === 0), JSON.stringify(rs?.layers));
@@ -920,14 +1018,14 @@ async function main() {
     console.log(`      非表示にしたあとの hidden: ${hid.join(' ')}`);
     check('非表示にしても 2 パーツのまま返る（選んでいた目に hidden: true・頭は false）', hid.length === 2 && hid[0].endsWith(':true') && hid[1].endsWith(':false'), hid.join());
     // 押すと 10 へ移る
-    await click(`${P} [data-act="to-rig"]`);
+    await click('#next [data-next="main"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 アニメへ');
     await waitFor(`window.__am.rig !== null`, 8000, '10 の読み込み');
-    check('「10 アニメで動かす」を押すと 10 へ移り、10 の画面が読み込まれる', (await ev(`document.getElementById('ws-title').textContent`)) === 'アニメ' && (await ev(`!document.getElementById('rig-stage').hidden`)));
+    check('「アニメで動かす」を押すと 10 へ移り、10 の画面が読み込まれる', (await ev(`document.getElementById('ws-title').textContent`)) === 'アニメ' && (await ev(`!document.getElementById('rig-stage').hidden`)));
     check('10 から戻っても 08 のパーツは残る', await (async () => { await gotoWs('parts'); await sleep(300); return (await ev(`document.querySelectorAll('${P} .pt-row').length`)) === 2; })());
     // 0 件では押せない・getRigSource は null
     await startFresh();
-    check('0 件: 押せない・getRigSource は null', (await ev(`document.querySelector('${P} [data-act="to-rig"]').disabled`)) && (await ev(`(async () => (await window.__am.parts.getRigSource()) === null)()`)));
+    check('0 件: 押せない・getRigSource は null', (await ev(`document.getElementById('next').hidden`)) && (await ev(`(async () => (await window.__am.parts.getRigSource()) === null)()`)));
   });
 
   await step('l', '絵が変わったとき・ワークスペースの出入り', async () => {

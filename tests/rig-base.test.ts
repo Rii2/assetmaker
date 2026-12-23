@@ -51,7 +51,7 @@ const nearM = (a: Mat, b: Mat, e = 1e-9) => a.every((v, i) => near(v, b[i], e));
 // ---- 骨 ----
 {
   const order = boneOrder();
-  check('boneOrder: 29 本・親が先', order.length === 29 && order.every((b, i) => b.parent === null || order.findIndex((x) => x.id === b.parent) < i));
+  check('boneOrder: 34 本・親が先', order.length === 34 && order.every((b, i) => b.parent === null || order.findIndex((x) => x.id === b.parent) < i));
   check('boneOrder: root が先頭', order[0].id === 'root');
   check('boneDef', boneDef('chest')?.parent === 'hip' && boneDef('nope') === null);
   check('childrenOf(head) に目・眉・口・前髪', (() => { const k = childrenOf('head'); return ['eyeL', 'eyeR', 'browL', 'browR', 'mouth', 'hairBack', 'hairFront'].every((i) => k.includes(i)); })());

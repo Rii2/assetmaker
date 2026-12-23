@@ -1,6 +1,7 @@
 // ステージ（中央）の純粋な部分。DOM を触らない（Node で試験する）。仕様は p9-ui-spec.md §2。
 import { boneDef } from './family.ts';
 import { applyMat, invert, normDeg } from './math.ts';
+import { meshBounds, meshRestPoint } from './deform/mesh.ts';
 import { grabKind } from './pose-edit.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import type { JointLimits, SnapMotionTimeFn } from './pose-types.ts';
@@ -74,6 +75,13 @@ export function clampToCanvas(p: Vec2, w: number, h: number): Vec2 {
 
 export interface Clock { t: number; /** 終わって止まっている残り（秒）。0 = 動いている。 */ hold: number }
 
+/** 最後に作った姿勢と、その元（時刻・動きの id・動きの中身）。 */
+export interface LastPose { pose: FramePose | null; t: number; animId: string | null; anim: RigAnimation | null }
+/** 止まっている間、同じ姿勢を使い回せるか。動きの中身が変わった（元に戻す・やり直す）ときは、時刻と id が同じでも作り直す。 */
+export function canReusePose(last: LastPose | null, dt: number, t: number, animId: string | null, anim: RigAnimation | null): last is LastPose {
+  return dt <= 0 && last !== null && last.t === t && last.animId === animId && last.anim === anim;
+}
+
 /**
  * 時刻を dt 秒（速さを掛けた後）進める。
  * dur <= 0（動きなし）= 経つだけ・繰り返す = duration で折り返す・繰り返さない = 終わりで HOLD_SECONDS 止まって 0 から。
@@ -138,8 +146,8 @@ export function hitJoint(positions: Readonly<Record<string, Vec2>>, ids: Iterabl
 /** 絵の点 w（絵の座標）が item の絵の α > SLOT_HIT_ALPHA の画素に当たるか。 */
 export function itemHitsPoint(item: DrawItem, w: Vec2): boolean {
   const a = item.attachment;
-  const inv = invert(item.m as Mat);
-  const p = applyMat(inv, w);
+  const p = item.mesh ? meshRestPoint(item.mesh, w.x, w.y) : applyMat(invert(item.m as Mat), w);
+  if (!p) return false;
   const x = Math.floor(p.x - a.x);
   const y = Math.floor(p.y - a.y);
   const { width, height, data } = a.image;
@@ -156,6 +164,8 @@ export function hitSlot(items: readonly DrawItem[], w: Vec2): string | null {
 /** 動かした後の絵の外接（四隅を動かして囲む。整数に広げない）。 */
 export function itemBox(item: DrawItem): Rect {
   const a = item.attachment;
+  const mb = item.mesh ? meshBounds(item.mesh) : null;
+  if (mb) return { x: mb[0], y: mb[1], w: mb[2] - mb[0], h: mb[3] - mb[1] };
   const w = a.image.width;
   const h = a.image.height;
   const pts = [applyMat(item.m as Mat, { x: a.x, y: a.y }), applyMat(item.m as Mat, { x: a.x + w, y: a.y }),

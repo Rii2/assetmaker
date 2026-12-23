@@ -5,14 +5,15 @@ import { readPsd } from 'ag-psd';
 import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
 import {
-  addCustomSlot, addSkin, addVariant, applySkin, assignLoose, characterBytes, contentBounds, emptyCharacter, moveVariant,
+  addCustomSlot, addSkin, addVariant, applySkin, assignLoose, characterBytes, contentBounds, emptyCharacter, moveSlot, moveVariant,
   removeAttachment, removeCustomSlot, removeSkin, renameCharacter, renameSkin, renameVariant, setActive, setJoint, setJoints,
   setPoseMatch, shiftZ, unassign, updateSkin,
 } from '../src/rig/character.ts';
-import { slotsBackToFront } from '../src/rig/family.ts';
-import { packCharacter, parseTemplate, serializeTemplate, templateFromCharacter, unpackCharacter } from '../src/rig/package.ts';
+import { drawSlots, slotsBackToFront } from '../src/rig/family.ts';
+import { MAX_LOOSE, packCharacter, parseTemplate, serializeTemplate, templateFromCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { HUMANOID_BONES, HUMANOID_SLOTS, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
 import type { Attachment, PngCodec, RigCharacter, RigStoreEvent, RigTemplate, Vec2 } from '../src/rig/types.ts';
 import { UnzipLimitError, unzip } from '../src/util/unzip.ts';
@@ -462,7 +463,7 @@ function richChar(): RigCharacter {
   for (const [nm, w] of [['0', 0], ['小数', 100.5], ['巨大', 100000], ['負', -5]] as const) {
     check(`敵対的: width ${nm} → bad_file`, await mut((d) => { d.width = w; }) === 'bad_file' && await mut((d) => { d.height = w; }) === 'bad_file');
   }
-  check('敵対的: 絵の位置がキャンバスの 2 倍より外 → bad_file', await mut((d) => { d.slots.head.variants[0].x = 1e6; }) === 'bad_file' && await mut((d) => { d.slots.head.variants[0].y = -1e6; }) === 'bad_file');
+  check('敵対的: 絵の位置がキャンバスから大きく外れている（±50 万画素を超える）→ bad_file', await mut((d) => { d.slots.head.variants[0].x = 1e6; }) === 'bad_file' && await mut((d) => { d.slots.head.variants[0].y = -1e6; }) === 'bad_file');
   check('敵対的: 位置が NaN 相当・文字 → bad_file', await mut((d) => { d.slots.head.variants[0].x = null; }) === 'bad_file');
   check('敵対的: NaN の関節（JSON の null）→ bad_file・巨大な関節はキャンバスに収める', await mut((d) => { d.joints.hip.y = null; }) === 'bad_file' && (await ok((d) => { d.joints.hip.y = 1e12; d.joints.hip.x = -5; })).character.joints.hip.y === H);
   check('敵対的: 数でない z・poseMatch → bad_file、巨大な poseMatch は丸める', await mut((d) => { d.z = { body: 'x' }; }) === 'bad_file' && await mut((d) => { d.poseMatch = null; }) === 'bad_file' && (await ok((d) => { d.poseMatch = 99; })).character.poseMatch === 1);
@@ -611,9 +612,9 @@ function richChar(): RigCharacter {
     const e3 = await rejects(unpackCharacter(junk3, png));
     check('包み: 項目が多すぎる → too_large', e3 instanceof RigError && e3.code === 'too_large');
     const refBig = JSON.parse(new TextDecoder().decode(fl[0].data));
-    refBig.loose = Array.from({ length: 257 }, (_, i) => ({ id: 'q' + i, name: 'q', file: 'parts/a1.png', x: 0, y: 0 }));
+    refBig.loose = Array.from({ length: MAX_LOOSE + 1 }, (_, i) => ({ id: 'q' + i, name: 'q', file: 'parts/a1.png', x: 0, y: 0 }));
     const e4 = await rejects(unpackCharacter(zipStore([{ name: 'character.json', data: enc.encode(JSON.stringify(refBig)) }, ...fl.slice(1)]), png));
-    check('包み: 未割り当てが 257 枚 → bad_file', e4 instanceof RigError && e4.code === 'bad_file');
+    check('包み: 未割り当てが上限を超える → bad_file', e4 instanceof RigError && e4.code === 'bad_file');
   }
   check('unzip: 空の ZIP は []', (await unzip(zipStore([]))).length === 0);
 }
@@ -646,17 +647,53 @@ function richChar(): RigCharacter {
   const withGuide = readBack(buildRigPsd(C0, T, { guide: img(W, H, [0, 0, 255, 255]) }));
   const gl = withGuide.children![0];
   check('PSD: guide は一番下・「ガイド」・不透明度 40%', gl.name === 'ガイド' && Math.abs((gl.opacity ?? 1) - 0.4) < 0.01 && withGuide.children!.length === one.children!.length + 1, `${gl.name} ${gl.opacity}`);
+  const NDRAW = drawSlots(T).length;
   const emptyPsd = readBack(buildRigPsd(C0, T, { empty: true, guide: img(W, H, [0, 0, 255, 255]) }));
   const eg = emptyPsd.children!.filter((x) => x.name !== 'ガイド');
-  check('PSD: empty は全スロットのグループに空の「基本」を入れる（絵は入れない）', eg.length === NSLOTS && eg.every((x) => x.children!.length === 1 && x.children![0].name === '基本' && !x.children![0].imageData) && emptyPsd.children![0].name === 'ガイド', String(eg.length));
+  check('PSD: empty はその体つきで描く全スロットのグループに空の「基本」を入れる（絵は入れない）', eg.length === NDRAW && eg.every((x) => x.children!.length === 1 && x.children![0].name === '基本' && !x.children![0].imageData) && emptyPsd.children![0].name === 'ガイド', String(eg.length));
   const emptyCustom = readBack(buildRigPsd(richChar(), T, { empty: true }));
-  check('PSD: empty に自由なパーツも入る', emptyCustom.children!.some((x) => x.name === '剣') && emptyCustom.children!.length === NSLOTS + 1, emptyCustom.children!.length + ' ' + NSLOTS);
+  check('PSD: empty に自由なパーツも入る', emptyCustom.children!.some((x) => x.name === '剣') && emptyCustom.children!.length === NDRAW + 1, emptyCustom.children!.length + ' ' + NDRAW);
   const noPic = readBack(buildRigPsd(emptyCharacter(T, 'x', W, H), T));
   check('PSD: 絵が 1 枚も無くても書ける', (noPic.children ?? []).every((x) => !x.children) && noPic.width === W);
   const comp = psd.imageData!;
   const px = (x: number, y: number) => Array.from(comp.data.slice((y * comp.width + x) * 4, (y * comp.width + x) * 4 + 4));
   check('PSD: 合成画像は出している絵を重ねた物（頭が赤・胴が緑・外は透明）', px(15, 15).join() === '255,0,0,255' && px(30, 80).join() === '0,255,0,255' && px(190, 290)[3] === 0, `${px(15, 15)} ${px(30, 80)} ${px(190, 290)}`);
   check('PSD: 引数は不変', snap(C0) === frozen);
+}
+
+// ---- スロットごと移す（② の「別のスロットへ…」）----
+{
+  let c = emptyCharacter(T, '移す', W, H);
+  for (const n of ['基本', '怒り', '笑顔']) c = addVariant(c, 'mouth', n, img(4, 4, [1, 2, 3, 255]), 5, 5);
+  c = addSkin(setActive(c, 'mouth', 1), '怒り');
+  c = addSkin(setActive(c, 'mouth', -1), 'なし');
+  c = setActive(c, 'mouth', 2);
+  c = { ...c, skins: c.skins.map((s, i) => (i === 0 ? { ...s, alts: { mouth: ['a3'] } } : s)) };
+  const m = moveSlot(c, 'mouth', 'face');
+  check('moveSlot: 空のスロットへは、出している絵のまま移る', !('mouth' in m.slots) && m.slots.face.active === 2 && m.slots.face.variants.map((v) => v.name).join() === '基本,怒り,笑顔');
+  check('moveSlot: スキンの選び（null も）と色の写しも移る', applySkin(m, m.skins[0].id).slots.face.active === 1 && applySkin(m, m.skins[1].id).slots.face.active === -1 && m.skins[0].alts?.face?.join() === 'a3' && !('mouth' in m.skins[0].pick));
+  const hid = moveSlot(setActive(c, 'mouth', -1), 'mouth', 'face');
+  check('moveSlot: 出していないスロットは、移しても出さないまま', hid.slots.face.active === -1);
+  const on = moveSlot(addVariant(c, 'face', '元', img(4, 4, [9, 9, 9, 255]), 0, 0), 'mouth', 'face');
+  check('moveSlot: 絵のあるスロットへは後ろに足し、移し先の出している絵を保つ', on.slots.face.active === 0 && on.slots.face.variants.map((v) => v.name).join() === '元,基本,怒り,笑顔' && !('mouth' in on.slots));
+  let full = c;
+  for (let i = 0; i < RIG_MAX_VARIANTS - 2; i++) full = addVariant(full, 'face', `f${i}`, img(2, 2, [0, 0, 0, 255]), 0, 0);
+  check('moveSlot: 全部入らなければ何もしない（途中まで移さない）', moveSlot(full, 'mouth', 'face') === full && moveSlot(c, 'mouth', 'mouth') === c && moveSlot(c, 'mouth', 'nazo') === c);
+}
+
+// ---- 横向きの素体から作った自分の素体 ----
+{
+  const side = BUILTIN_TEMPLATES.find((t) => t.view === 'side')!;
+  const c = emptyCharacter(side, '横', side.width, side.height);
+  const order = (t: RigTemplate) => slotsBackToFront(emptyCharacter(t, 'x', 10, 10), t).map((s) => s.id).join();
+  const mine = templateFromCharacter(c, '私の横', { ...side, limits: { head: [-5, 5] } });
+  check('templateFromCharacter: 素体の重なり（奥の腕・手前の脚）・名前・可動域を引き継ぐ', order(mine) === order(side) && JSON.stringify(mine.slotNames) === JSON.stringify(side.slotNames) && mine.limits?.head[1] === 5);
+  check('templateFromCharacter: キャラクターで替えた重なりが勝つ', templateFromCharacter({ ...c, z: { armUpperL: 999 } }, 'x', side).z?.armUpperL === 999);
+  check('templateFromCharacter: 向きの違う素体は使わない', templateFromCharacter(c, 'x', BUILTIN_TEMPLATES[0]).id === templateFromCharacter(c, 'x').id);
+  check('素体の JSON: 可動域（limits）が往復で残る', JSON.stringify(parseTemplate(serializeTemplate(mine)).limits) === '{"head":[-5,5]}');
+  let bad = '';
+  try { parseTemplate(serializeTemplate({ ...mine, limits: { head: [5, -5] } })); } catch (e) { bad = e instanceof RigError ? e.code : 'other'; }
+  check('素体の JSON: 上下が逆の可動域は bad_file', bad === 'bad_file');
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

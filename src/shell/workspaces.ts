@@ -2,11 +2,12 @@
 // 既存の要素（id）は動かさず、置き場所の切替と見た目だけを受け持つ（契約 5.1 / 5.3）。
 
 import './shell.css';
+import { WS_GROUPS, groupOf, readLastTabs, type GroupId } from './groups.ts';
 import { createShortcuts } from './shortcuts.ts';
 import { fitStatusbar } from './statusbar-fit.ts';
 import { fitFloats } from './float-fit.ts';
 
-export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch' | 'rig';
+export type WorkspaceId = 'import' | 'restore' | 'cutout' | 'vector' | 'color' | 'layers' | 'export' | 'parts' | 'batch' | 'rig' | 'scene';
 
 export interface Shell {
   readonly current: WorkspaceId;
@@ -18,14 +19,18 @@ export interface Shell {
   setFile(f: { name: string; meta: string; url: string } | null): void;
   /** 下の帯の「いま動いている仕事」。null で消す。ratio（0〜1）があれば「復元 42%」のように百分率を添える。 */
   setJob(ws: WorkspaceId, job: { text: string; ratio?: number } | null): void;
+  /** 右上の「書き出し」を押したとき（今の画面の物を出す。中身は main.ts）。 */
+  onExport(cb: () => void): void;
+  /** 絵を開いていないときに、絵の要る画面を選んだ（絵を選ぶ窓を出して、選んだ後にその画面で始める）。 */
+  onNeedImage(cb: (id: WorkspaceId) => void): void;
 }
 
-export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
-const NAMES: Record<WorkspaceId, string> = { import: '読み込み', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括', rig: 'アニメ' };
+export const WORKSPACE_IDS: readonly WorkspaceId[] = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig', 'scene'];
+const NAMES: Record<WorkspaceId, string> = { import: '最初の画面', restore: '復元', cutout: '切り抜き', vector: 'ベクター', color: '色', layers: 'レイヤー', export: '書き出し', parts: 'パーツ', batch: '一括', rig: 'アニメ', scene: '動画' };
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
-const K_WS = 'assetmaker.ws';
+const K_GROUPS = 'assetmaker.groups';
 const K_SECTIONS = 'assetmaker.sections';
 const K_LEFT = 'assetmaker.left';
 
@@ -53,59 +58,64 @@ export function createShell(): Shell {
   const app = $('app');
   const tablist = $('ws-tabs');
   const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"][data-ws]')];
+  const groupBtns = [...$('ws-groups').querySelectorAll<HTMLButtonElement>('[data-group]')];
   const title = $('ws-title');
   const exportGo = $<HTMLButtonElement>('btn-export-go');
   const batchStage = $('batch-stage');
   const rigStage = $('rig-stage');
+  const sceneStage = $('scene-stage');
   const leftpane = $('leftpane');
   const rail = $('rail');
   const railBtns = [...rail.querySelectorAll<HTMLButtonElement>('[data-lp]')];
   const layersRoot = $('layers');
 
   // ---- ワークスペース --------------------------------------------------------------------
-  let stored: unknown = null;
-  try { stored = localStorage.getItem(K_WS); } catch { /* ignore */ }
-  // 空のとき保存値が batch でも、再読み込み後は今までどおり import から始める
-  let current: WorkspaceId = isWs(stored) && !((stored === 'batch' || stored === 'rig') && app.dataset.state === 'empty') ? stored : 'import';
+  // 開いた直後は、いつも最初の画面（何をするかを選ぶ）
+  let current: WorkspaceId = 'import';
   const listeners = new Set<(id: WorkspaceId, prev: WorkspaceId) => void>();
+  let exportCb: () => void = () => {};
+  let needImageCb: (id: WorkspaceId) => void = () => {};
   const isEmpty = () => app.dataset.state === 'empty';
   /** 画像を開いていなくても使える画面。 */
-  const standalone = (id: WorkspaceId) => id === 'import' || id === 'batch' || id === 'rig';
-  const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id)!;
+  const standalone = (id: WorkspaceId) => id === 'import' || id === 'batch' || id === 'rig' || id === 'scene';
+  const tabOf = (id: WorkspaceId) => tabs.find((t) => t.dataset.ws === id);
 
-  /** タブの列が幅に収まらないか（収まらないときだけ、その場で横スクロールにする）。 */
-  const tabsOverflow = () => { const last = tabs[tabs.length - 1]; return last.offsetLeft + last.offsetWidth > tablist.clientWidth + 1; };
-  /** 選んだタブが見える位置に来るようにする（タブの列の中だけ動かす。ページは動かさない）。 */
-  function keepVisible(t: HTMLElement) {
-    const over = tabsOverflow();
-    tablist.classList.toggle('scrolls', over);
-    if (!over) return;
-    const pad = 8;
-    if (t.offsetLeft - pad < tablist.scrollLeft) tablist.scrollLeft = Math.max(0, t.offsetLeft - pad);
-    else if (t.offsetLeft + t.offsetWidth + pad > tablist.scrollLeft + tablist.clientWidth) tablist.scrollLeft = t.offsetLeft + t.offsetWidth + pad - tablist.clientWidth;
-  }
+  // 組（上の段）
+  const lastTabs = readLastTabs(readJson<unknown>(K_GROUPS, {}));
+  /** 今見せている組。書き出し（どの組でもない）の間は、その前の組のまま。 */
+  let group: GroupId = 'polish';
 
   function render() {
-    const empty = isEmpty();
-    // 画像が無くても使えるのは 01 読み込み・09 一括・10 アニメだけ（別の仕事の画面）
-    const shown: WorkspaceId = empty && !standalone(current) ? 'import' : current;
+    // 画像が無くても使えるのは、最初の画面・一括・アニメ・動画だけ（別の仕事の画面）
+    const shown: WorkspaceId = isEmpty() && !standalone(current) ? 'import' : current;
     app.dataset.ws = shown;
+    document.documentElement.dataset.home = shown === 'import' ? '1' : '0';
     title.textContent = NAMES[shown];
+    const g = groupOf(shown);
+    if (g) { group = g; if (lastTabs[g] !== shown) { lastTabs[g] = shown; writeJson(K_GROUPS, lastTabs); } }
+    for (const b of groupBtns) {
+      const on = b.dataset.group === group;
+      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    }
+    const inGroup = WS_GROUPS.find((x) => x.id === group)!.tabs;
+    let focusable = false;
     for (const t of tabs) {
       const id = t.dataset.ws as WorkspaceId;
       const on = id === shown;
-      const disabled = empty && !standalone(id);
+      t.hidden = !inGroup.includes(id);
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
-      if (on) keepVisible(t);
-      if (disabled) t.setAttribute('aria-disabled', 'true');
-      else t.removeAttribute('aria-disabled');
+      focusable ||= on;
     }
-    exportGo.hidden = empty;
-    // 09 一括は、中央をビューアの代わりに #batch-stage へ差し替える（ほかへ戻ればビューアは元の拡大率・位置のまま）
+    if (!focusable) tabOf(inGroup[0])!.tabIndex = 0; // 書き出しを見ている間も、Tab キーで下の段へ入れる
+    exportGo.hidden = shown === 'import';
+    if (shown === 'export') exportGo.setAttribute('aria-current', 'page'); else exportGo.removeAttribute('aria-current');
+    syncGroupDots();
+    // 一括は、中央をビューアの代わりに #batch-stage へ差し替える（ほかへ戻ればビューアは元の拡大率・位置のまま）
     batchStage.hidden = shown !== 'batch';
-    // 10 アニメも同じ
+    // アニメ・動画も同じ
     rigStage.hidden = shown !== 'rig';
+    sceneStage.hidden = shown !== 'scene';
   }
 
   function set(id: WorkspaceId) {
@@ -114,39 +124,47 @@ export function createShell(): Shell {
     if (id === current) { render(); return; }
     const prev = current;
     current = id;
-    try { localStorage.setItem(K_WS, id); } catch { /* ignore */ }
     render();
     for (const cb of [...listeners]) cb(id, prev);
   }
+  /** 利用者が画面を選んだ（タブ・組・Alt+数字）。絵が要るのに無ければ、絵を選んでもらう。 */
+  function choose(id: WorkspaceId) {
+    if (isEmpty() && !standalone(id)) needImageCb(id); else set(id);
+  }
 
-  for (const t of tabs) t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') set(t.dataset.ws as WorkspaceId); });
+  for (const t of tabs) t.addEventListener('click', () => choose(t.dataset.ws as WorkspaceId));
+  for (const b of groupBtns) b.addEventListener('click', () => { const g = b.dataset.group as GroupId; if (g !== groupOf(current)) choose(lastTabs[g]); });
   tablist.addEventListener('keydown', (e) => {
-    const enabled = tabs.filter((t) => t.getAttribute('aria-disabled') !== 'true');
-    const at = enabled.indexOf(document.activeElement as HTMLButtonElement);
+    const row = tabs.filter((t) => !t.hidden);
+    const at = row.indexOf(document.activeElement as HTMLButtonElement);
     if (at < 0) return;
     let next = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (at + 1) % enabled.length;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (at - 1 + enabled.length) % enabled.length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (at + 1) % row.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (at - 1 + row.length) % row.length;
     else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = enabled.length - 1;
+    else if (e.key === 'End') next = row.length - 1;
     if (next < 0) return;
     e.preventDefault();
-    enabled[next].focus();
-    set(enabled[next].dataset.ws as WorkspaceId);
+    row[next].focus();
+    choose(row[next].dataset.ws as WorkspaceId);
   });
-  exportGo.addEventListener('click', () => set('export'));
+  exportGo.addEventListener('click', () => exportCb());
+  // 左上の印は最初の画面へ戻る（別のタブで開く押し方は、そのまま）
+  const goHome = (e: MouseEvent) => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); set('import'); };
+  document.querySelector<HTMLAnchorElement>('.topbar .brand')!.addEventListener('click', goHome);
+  $('file-chip').addEventListener('click', goHome);
 
-  // Alt+1〜9・Alt+0
+  // Alt+1〜9・Alt+0・Alt+-
   window.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const m = /^Digit([0-9])$/.exec(e.code);
-    if (!m || document.querySelector('dialog[open]')) return;
+    if ((!m && e.code !== 'Minus') || document.querySelector('dialog[open]')) return;
     e.preventDefault();
-    set(WORKSPACE_IDS[(Number(m[1]) + 9) % 10]); // Alt+1〜9 = 01〜09・Alt+0 = 10
+    if (!m) { choose('scene'); return; } // Alt+- = 11
+    choose(WORKSPACE_IDS[(Number(m[1]) + 9) % 10]); // Alt+1〜9 = 01〜09・Alt+0 = 10
   });
 
   new MutationObserver(render).observe(app, { attributes: true, attributeFilter: ['data-state'] });
-  new ResizeObserver(() => keepVisible(tabOf(isEmpty() && !standalone(current) ? 'import' : current))).observe(tablist);
 
   // ---- 左の帯と左欄 -----------------------------------------------------------------------
   const savedLeft = readJson<{ open?: boolean; sec?: string }>(K_LEFT, {});
@@ -224,33 +242,38 @@ export function createShell(): Shell {
   const fcImg = fcRow.querySelector<HTMLImageElement>('img')!;
   const fcName = fcRow.querySelector<HTMLElement>('.fc-name')!;
   const fcMeta = fcRow.querySelector<HTMLElement>('.fc-meta')!;
-  const info = (k: string) => document.querySelector<HTMLElement>(`[data-info="${k}"]`)!;
 
   function setFile(f: { name: string; meta: string; url: string } | null) {
     fcRow.hidden = f === null;
     if (!f) {
       fcImg.removeAttribute('src');
       fcName.textContent = fcMeta.textContent = '';
-      for (const k of ['name', 'format', 'size']) info(k).textContent = '—';
       return;
     }
     fcImg.src = f.url;
     fcName.textContent = f.name;
     fcName.title = f.name;
     fcMeta.textContent = f.meta;
-    const [format, size] = f.meta.split(' · ');
-    info('name').textContent = f.name;
-    info('name').title = f.name;
-    info('format').textContent = format || '—';
-    info('size').textContent = size || '—';
   }
 
   // ---- バッジ -----------------------------------------------------------------------------
   function setBadge(id: WorkspaceId, text: string | null) {
-    const dot = tabOf(id).querySelector<HTMLElement>('.ws-dot')!;
+    const dot = tabOf(id)?.querySelector<HTMLElement>('.ws-dot');
+    if (!dot) return;
     dot.hidden = text === null;
     if (text === null) { dot.removeAttribute('aria-label'); dot.removeAttribute('role'); }
     else { dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', text); dot.title = text; }
+    syncGroupDots();
+  }
+  /** 見せていない組の中に印の付いた画面があれば、組の名前にも印を付ける。 */
+  function syncGroupDots() {
+    for (const b of groupBtns) {
+      const g = WS_GROUPS.find((x) => x.id === b.dataset.group)!;
+      const marked = g.tabs.filter((id) => !tabOf(id)!.querySelector<HTMLElement>('.ws-dot')!.hidden).map((id) => NAMES[id]);
+      const dot = b.querySelector<HTMLElement>('.ws-dot')!;
+      dot.hidden = g.id === group || marked.length === 0;
+      dot.title = dot.hidden ? '' : `${marked.join('・')}に中身があります`;
+    }
   }
 
   // ---- 仕事の札（下の帯） -----------------------------------------------------------------
@@ -325,5 +348,7 @@ export function createShell(): Shell {
     setBadge,
     setFile,
     setJob,
+    onExport(cb) { exportCb = cb; },
+    onNeedImage(cb) { needImageCb = cb; },
   };
 }

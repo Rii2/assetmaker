@@ -1,10 +1,10 @@
 // ③ 動きと着せ替えの純粋な部分（DOM・CSS を読まない。Node で試験する）。
-import { slotLabel, slotsBackToFront } from './family.ts';
+import { motionFits, slotLabel, slotsBackToFront } from './family.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import { AMMOTION_MAX_BYTES } from './motion-edit.ts';
-import { RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
+import { MOTION_GROUP_TITLE, RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
 import { REST_BONE } from './types.ts';
-import type { AutoMotion, RigAnimation, FramePose, RigCharacter, RigTemplate, RigView, Skin } from './types.ts';
+import type { AutoMotion, MotionGroup, RigAnimation, FramePose, RigCharacter, RigFamily, RigTemplate, RigView, Skin } from './types.ts';
 
 export const AUTO_ROWS: readonly { key: keyof AutoMotion; label: string }[] = [
   { key: 'breath', label: '呼吸' },
@@ -44,6 +44,9 @@ export function variantRows(c: RigCharacter, t: RigTemplate): VariantRow[] {
   rows.sort((a, b) => b.count - a.count || a.i - b.i);
   return rows.map(({ i: _i, ...r }) => r);
 }
+
+/** 「開いている画像を足す」が選べない理由（選べるなら null）。 */
+export const openImageReason = (open: boolean): string | null => (open ? null : '画像を開くと使えます');
 
 export function totalVariants(c: RigCharacter): number {
   let n = 0;
@@ -86,18 +89,26 @@ export function isSameLook(c: RigCharacter, skin: Skin): boolean {
   return skinIsCurrent(c, skin) && Object.entries(c.slots).every(([k, v]) => v.variants.length === 0 || k in skin.pick);
 }
 
+export interface PresetGroup { id: MotionGroup; title: string; items: RigAnimation[] }
+/** プリセットを分け方ごとにまとめる（並びは MOTION_GROUP_TITLE の順・中は元の並び。空の分け方は出さない）。 */
+export function presetGroups(anims: readonly RigAnimation[]): PresetGroup[] {
+  return (Object.keys(MOTION_GROUP_TITLE) as MotionGroup[])
+    .map((id) => ({ id, title: MOTION_GROUP_TITLE[id], items: anims.filter((a) => (a.group ?? 'basic') === id) }))
+    .filter((g) => g.items.length > 0);
+}
+
 // ---- 自分の動き（スタジオ）----------------------------------------------------------------------
 
 /** その向きで使える自分の動き（builtin でない物・store.motions の並びのまま）。 */
-export function ownMotionsFor(motions: readonly RigAnimation[], view: RigView): RigAnimation[] {
-  return motions.filter((m) => !m.builtin && m.views.includes(view));
+export function ownMotionsFor(motions: readonly RigAnimation[], view: RigView, family: RigFamily = 'humanoid'): RigAnimation[] {
+  return motions.filter((m) => !m.builtin && motionFits(m, view, family));
 }
 /**
  * 自分の動きの一覧の「見た目に効く物」の目印（id・名前・並び・数・向き）。中のキーが変わっただけでは変わらない。
  * ③ は、'motions' の事件でこの目印が変わった時だけ一覧を作り直す（開いている `…` のメニューを、関節を引くたびに閉じない）。
  */
-export function ownListSig(motions: readonly RigAnimation[], view: RigView): string {
-  return `${view}|${ownMotionsFor(motions, view).map((m) => `${m.id}\u0001${m.name}`).join('\u0002')}`;
+export function ownListSig(motions: readonly RigAnimation[], view: RigView, family: RigFamily = 'humanoid'): string {
+  return `${family}|${view}|${ownMotionsFor(motions, view, family).map((m) => `${m.id}\u0001${m.name}`).join('\u0002')}`;
 }
 /** 一覧を作り直すか。前の目印が無い（初回）か、目印が変わった時だけ。 */
 export const shouldRebuildOwn = (prev: string | null, next: string): boolean => prev === null || prev !== next;

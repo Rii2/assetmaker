@@ -9,7 +9,7 @@ import { usedBones } from '../src/rig/family.ts';
 import {
   advanceClock, stepBone, clampToCanvas, clampZoom, fitView, fitZoom, hitJoint, hitSlot, HOLD_SECONDS, infoText, itemBox, nudgeDelta, partCount,
   smoothAt, timeText, toScreen, toWorld, wheelFactor, zoomAt, zoomBy, zoomPercent, ZOOM_MAX, ZOOM_MIN,
-  accumulateRotation, createPrevTracker, keyFlushesRot, sliderKeyTime, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
+  accumulateRotation, canReusePose, createPrevTracker, keyFlushesRot, sliderKeyTime, handlePoint, HANDLE_LEN, snapStudioTime, studioKeyTarget, isRotatable, limitHits, onionTimes, PINNABLE, rotationDelta, rotStep, snapTime, studioBoneOrder, togglePin,
 } from '../src/rig/stage-model.ts';
 import { limitsFor } from '../src/rig/limits.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
@@ -379,6 +379,19 @@ for (const t of BUILTIN_TEMPLATES) {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/rig/stage.ts', import.meta.url), 'utf8');
   check('スタジオで再生を止める文「ポーズを付けている間は止まります」は無い・フレームは studio でも時刻を進める', !src.includes('ポーズを付けている間は止まります') && /if \(c && !frozen\(\) && v\.playing && !isScrubbing\(\)\)/.test(src));
+}
+
+// ---- 止まっている間の姿勢の使い回し・溜めた矢印の 1 手 ----
+{
+  const mkA = (): RigAnimation => ({ version: 1, id: 'user-1', name: 'x', family: 'humanoid', views: ['front'], duration: 1, loop: false, builtin: false, tracks: [] });
+  const a1 = mkA(), a2 = mkA();
+  const last = { pose: null, t: 0.5, animId: 'user-1', anim: a1 };
+  check('canReusePose: 同じ時刻・同じ動きなら使い回す', canReusePose(last, 0, 0.5, 'user-1', a1));
+  check('canReusePose: 元に戻すで動きの中身が変わったら作り直す（id と時刻は同じ）', !canReusePose(last, 0, 0.5, 'user-1', a2));
+  check('canReusePose: 進んだ・時刻や動きが違う・まだ無い', !canReusePose(last, 0.01, 0.5, 'user-1', a1) && !canReusePose(last, 0, 0.6, 'user-1', a1) && !canReusePose(last, 0, 0.5, 'b', a1) && !canReusePose(null, 0, 0, null, null));
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/rig/stage.ts', import.meta.url), 'utf8');
+  check('元に戻すボタンの前に、② の矢印で溜めた関節の 1 手も積む（flushNudge）', /flushPending\(\): void \{ flushNudge\(\); \}/.test(src) && /onDocPointerDown = \(\): void => \{ flushNudge\(\); \}/.test(src));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

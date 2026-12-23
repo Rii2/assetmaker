@@ -44,6 +44,14 @@ class Config:
     voice_url: str = "http://127.0.0.1:10101"   # 声のエンジン（AivisSpeech 10101 / VOICEVOX 50021）。ループバックだけ
     comfy_url: str = "http://127.0.0.1:8188"    # ComfyUI（ToonCrafter などを GPU で動かす所）。ループバックだけ
     comfy_workflows: str = ""           # ComfyUI に流してよいワークフローの置き場。空なら ai-server/comfy-workflows
+    seethrough_dir: str = ""            # 1 枚絵の自動パーツ分け（See-through）の置き場。tools/setup-see-through.ps1 が入れる
+    seethrough_python: str = ""         # See-through 用の Python。空なら <seethrough_dir>/.venv の物
+    seethrough_models: str = ""         # See-through のモデルの置き場（HF_HOME の形）
+    autosplit_timeout: float = 3600.0   # 自動パーツ分けだけの上限（秒）。ほかの仕事は job_timeout のまま
+    autosplit_need_mb: int = 9000       # これより GPU の空きが少なければ始めない
+    autosplit_free_gpu: bool = True     # 空きが足りないとき、分ける間だけ Ollama と AivisSpeech のモデルを GPU から下ろす
+    autosplit_guard: bool = True        # AI サーバが急に落ちても元に戻す見張りを付ける（試験では切る）
+    ollama_url: str = "http://127.0.0.1:11434"
     gpu_id: int = 0
     nvidia_smi: str = "nvidia-smi"
     oracle_url: str = "http://127.0.0.1:8789"
@@ -71,7 +79,8 @@ class Config:
 
     @property
     def work_path(self) -> Path:
-        return Path(self.work_dir) if self.work_dir else ROOT / ".run" / "jobs"
+        # エンジンは自分のフォルダを cwd にして動くので、必ず絶対パスにする（相対なら ai-server から）
+        return ROOT / self.work_dir if self.work_dir else ROOT / ".run" / "jobs"
 
 
 def _coerce(name: str, current, raw):
@@ -97,8 +106,7 @@ def load_config(root: Path | None = None, env: dict | None = None) -> Config:
     for fname in ("config.default.toml", "config.local.toml"):
         p = root / fname
         if p.is_file():
-            with p.open("rb") as f:
-                data = tomllib.load(f)
+            data = tomllib.loads(p.read_text(encoding="utf-8-sig"))     # PowerShell 5 や古いメモ帳は BOM を付ける
             for k, v in data.items():
                 if k in known:
                     setattr(cfg, k, _coerce(k, getattr(cfg, k), v))

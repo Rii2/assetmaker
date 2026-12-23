@@ -1,5 +1,6 @@
 // キャラクターの編集（契約 §3）。どれも引数を書き換えず、新しい RigCharacter を返す。
 // 変わらない画像・スロットは同じ物を共有する。上限を超える操作・無い id は何もせず同じ物を返す。
+import { moveSlotDeform } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { boneDef, allSlots, childrenOf, slotDef, slotsBackToFront } from './family.ts';
 import {
@@ -13,7 +14,7 @@ import type {
 
 /** 制御文字を落とし、前後の空白を落として RIG_NAME_MAX 字まで。 */
 export function cleanName(s: string): string {
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).trim();
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, RIG_NAME_MAX).replace(/[\ud800-\udbff]$/, '').trim(); // 絵文字の途中で切らない
 }
 
 function finite(n: number): boolean { return typeof n === 'number' && Number.isFinite(n); }
@@ -163,6 +164,26 @@ export function moveVariant(c: RigCharacter, fromSlot: string, attachmentId: str
   };
 }
 
+/**
+ * スロットの絵を全部、別のスロットへ移す。空のスロットへなら、出している絵（出さない = -1 も）とスキンの選びも一緒に移る。
+ * 絵のあるスロットへなら、後ろのバリエーションとして足し、移し先の出している絵を保つ（moveVariant と同じ）。全部入らなければ何もしない。
+ */
+export function moveSlot(c: RigCharacter, fromSlot: string, toSlot: string): RigCharacter {
+  const from = c.slots[fromSlot];
+  if (fromSlot === toSlot || !from || !slotDef(c, toSlot)) return c;
+  const to = c.slots[toSlot];
+  if ((to?.variants.length ?? 0) + from.variants.length > RIG_MAX_VARIANTS) return c;
+  if (hasPicture(to)) return from.variants.reduce((x, v) => moveVariant(x, fromSlot, v.id, toSlot), c);
+  const slots: Record<string, SlotContent> = { ...c.slots };
+  delete slots[fromSlot];
+  slots[toSlot] = from;
+  const rekey = <V>(r: Readonly<Record<string, V>>): Record<string, V> => {
+    const { [fromSlot]: v, ...rest } = r;
+    return Object.hasOwn(r, fromSlot) ? { ...rest, [toSlot]: v } : rest;
+  };
+  return moveSlotDeform({ ...c, slots, skins: c.skins.map((s) => ({ ...s, pick: rekey(s.pick), ...(s.alts ? { alts: rekey(s.alts) } : {}) })) }, fromSlot, toSlot);
+}
+
 /** スロットからも未割り当てからも消す。スキンの pick がその絵を指していたら、その項目も消す。 */
 export function removeAttachment(c: RigCharacter, attachmentId: string): RigCharacter {
   let found = false;
@@ -293,7 +314,7 @@ export function removeCustomSlot(c: RigCharacter, slotId: string): RigCharacter 
   const z: Record<string, number> = { ...c.z };
   delete z[slotId];
   return {
-    ...c,
+    ...moveSlotDeform(c, slotId, null),
     customSlots: c.customSlots.filter((s) => s.id !== slotId),
     slots,
     z,

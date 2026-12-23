@@ -8,7 +8,7 @@ import { fieldEl, h, rangeEl, segEl, switchEl } from './ui-motion-dom.ts';
 import { ownMotionSig } from './ui-motion-model.ts';
 import {
   buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, jobSig, KIND_META, kindMeta, measureChunks, mimeOf, SCALE_CHOICES, scaleText, savedText, syncAnimIds,
-  TOO_BIG_TEXT, usesAnims,
+  TOO_BIG_TEXT, isGameUi, usesAnims, usesFps,
 } from './ui-export-model.ts';
 import type { ExportUi, SkinMode, UiKind } from './ui-export-model.ts';
 import type { RigReply } from './types.ts';
@@ -61,6 +61,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   animAll.addEventListener('click', () => { ui.animTouched = true; ui.animIds = ctx.animations().map((a) => a.id); changed(); });
   animNow.addEventListener('click', () => { ui.animTouched = false; ui.animIds = defaultAnimIds(store.view.animId, ctx.animations()); changed(); });
   const animField = fieldEl('アニメーション', animList);
+  const allSw = switchEl('替えの絵を全部入れる', (on) => { ui.allVariants = on; changed(); }, 'ゲームの中で着せ替えられるように、全部のバリエーションとスキンを入れます。切ると、下で選んだ見た目だけを入れます');
   const animBtns = h('span', 're-head-btns');
   animBtns.append(animAll, animNow);
   animField.head.append(animBtns);
@@ -102,7 +103,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
 
   const measureLine = h('p', 're-measure');
   measureLine.setAttribute('aria-live', 'polite');
-  animBody.append(animField.el, skinField.el, fpsField.el, scaleField.el, details, measureLine);
+  animBody.append(animField.el, allSw.el, skinField.el, fpsField.el, scaleField.el, details, measureLine);
 
   // ---- 3. 下端 ----
   const dock = h('div', 'rs-dock re-dock');
@@ -138,7 +139,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     }
     // スキン
     const skins = c?.skins ?? [];
-    skinField.el.hidden = skins.length === 0;
+    skinField.el.hidden = skins.length === 0 || (isGameUi(ui.kind) && ui.allVariants);
     const ssig = skins.map((s) => `${s.id}:${s.name}`).join('|');
     if (skinList.dataset.sig !== ssig) {
       skinList.dataset.sig = ssig;
@@ -182,7 +183,14 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     for (const b of kinds.querySelectorAll<HTMLButtonElement>('button')) b.setAttribute('aria-checked', String(b.dataset.kind === ui.kind));
     desc.textContent = kindMeta(ui.kind).desc;
     animBody.hidden = !anim;
+    const game = isGameUi(ui.kind), fps = usesFps(ui.kind);
     layoutField.el.hidden = ui.kind !== 'sheet';
+    allSw.el.hidden = !game;
+    allSw.set(ui.allVariants);
+    fpsField.el.hidden = !fps;
+    padRange.el.hidden = !fps;
+    bgField.el.hidden = game;
+    flipSw.el.hidden = game;
     namesField.el.hidden = ui.kind !== 'frames';
     skinSeg.set(ui.skinMode);
     fpsSeg.set(String(ui.fps));
@@ -265,7 +273,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
       if (files.length) ctx.toast(savedText(files[0].name));
       for (const n of notes ?? []) ctx.toast(n, 'error'); // 入らなかった動きの数など（注意の色）
     } catch (e) {
-      ctx.showError(e);
+      ctx.showError(e, 'export');
     } finally {
       running = false;
       ctx.setBusy(null);

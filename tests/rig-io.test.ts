@@ -10,7 +10,9 @@ import { addVariants, buildCharacter, isIgnoredName, matchSlotName, normalizeNam
 import { fitGlobal, fitJoints, templateBox } from '../src/rig/fit.ts';
 import { slotsBackToFront } from '../src/rig/family.ts';
 import { fillHidden } from '../src/rig/fill.ts';
-import { limitSource, sourceFromPsd } from '../src/rig/source.ts';
+import { asRGBA, cropOversize, limitSource, sourceFromPsd } from '../src/rig/source.ts';
+import { addSkin, addVariant, applySkin, emptyCharacter, setActive } from '../src/rig/character.ts';
+import { browserPng } from '../src/rig/png-browser.ts';
 import { splitLimbs } from '../src/rig/split.ts';
 import { HUMANOID_BONES, RIG_MAX_SIDE, RIG_MAX_VARIANTS, RigError } from '../src/rig/types.ts';
 import type { Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, Vec2 } from '../src/rig/types.ts';
@@ -442,7 +444,7 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   await writePng('build-fit.png', (() => {
     const img = compose(fit, T);
     const J = trueJoints(T, 2, 0, 0);
-    for (const b of HUMANOID_BONES) { dot(img, J[b.id], [0, 160, 0], 5); dot(img, fit.joints[b.id], [230, 0, 0], 3); }
+    for (const b of HUMANOID_BONES) { if (J[b.id]) dot(img, J[b.id], [0, 160, 0], 5); dot(img, fit.joints[b.id], [230, 0, 0], 3); }
     return img;
   })());
 }
@@ -517,7 +519,7 @@ function canvasShape(w: number, h: number, f: (x: number, y: number) => number[]
   check('fitJoints: 重ならなければ長い軸の端（親の絵に近い方）', fs.armLowerL.y < lw.y + lw.image.height * 0.5 && fs.armLowerL.y >= lw.y, `${fs.armLowerL.y.toFixed(1)} in ${lw.y}..${lw.y + lw.image.height}`);
   await writePng('fit-joints.png', (() => {
     const img = compose(c0, T);
-    for (const b of HUMANOID_BONES) { dot(img, g[b.id], [0, 0, 255], 3); dot(img, J[b.id], [0, 170, 0], 6); dot(img, fj[b.id], [230, 0, 0], 3); }
+    for (const b of HUMANOID_BONES) { dot(img, g[b.id], [0, 0, 255], 3); if (J[b.id]) dot(img, J[b.id], [0, 170, 0], 6); dot(img, fj[b.id], [230, 0, 0], 3); }
     return img;
   })());
 }
@@ -1047,6 +1049,83 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   const tooBigText = (() => { try { motionFromJson(am + ' '.repeat(AMMOTION_MAX_BYTES)); return 'ok'; } catch (e) { return e instanceof RigError ? e.code : 'other'; } })();
   const notJsonAm = (() => { try { motionFromJson('{{'); return 'ok'; } catch (e) { return e instanceof RigError ? e.code : 'other'; } })();
   check('.ammotion: 1MB を超えたら bad_file（文字列でもバイト数の指定でも）・JSON でなくても bad_file', tooBig === 'bad_file' && tooBigText === 'bad_file' && notJsonAm === 'bad_file', `${tooBig} ${tooBigText} ${notJsonAm}`);
+}
+
+// ---- 取り込めた物は、保存して必ず開き直せる（保存だけできて開けない包みを作らない）----
+{
+  const px = (w: number, h: number): RGBAImage => { const d = new Uint8ClampedArray(w * h * 4); d.fill(255); return { data: d, width: w, height: h }; };
+  const src = (width: number, height: number, layers: { name: string; image: RGBAImage; x: number; y: number }[]): RigSource => ({
+    name: '往復', width, height, scale: 1, skipped: 0, layers: layers.map((l) => ({ ...l, path: [], hidden: false })),
+  });
+  const reopen = async (s: RigSource): Promise<{ made: RigCharacter; back: RigCharacter | string }> => {
+    const made = buildCharacter(limitSource(s), T, OPT).character;
+    try { return { made, back: (await unpackCharacter(await packCharacter(made, T, browserPng), browserPng)).character }; } catch (e) { return { made, back: String(e) }; }
+  };
+  const many = await reopen(src(200, 300, Array.from({ length: 300 }, (_, i) => ({ name: `レイヤー ${i}`, image: px(2, 2), x: 1, y: 1 }))));
+  check('往復: 未割り当てが 300 枚でも開き直せる', typeof many.back !== 'string' && many.back.loose.length === 300, String(typeof many.back === 'string' ? many.back : ''));
+  const parked = await reopen(src(200, 300, [{ name: '頭', image: px(20, 20), x: 90, y: 10 }, { name: '予備の絵', image: px(5, 5), x: -1500, y: 4000 }]));
+  check('往復: キャンバスの外へ遠く置いたレイヤーがあっても開き直せる・位置も同じ', typeof parked.back !== 'string' && parked.back.loose[0].x === -1500 && parked.back.loose[0].y === 4000, String(typeof parked.back === 'string' ? parked.back : ''));
+  const wide = src(3000, 100, [{ name: '背景', image: px(9000, 10), x: -2500, y: 40 }, { name: '頭', image: px(20, 20), x: 90, y: 10 }]);
+  const w = await reopen(wide);
+  const bg = w.made.loose[0];
+  check('往復: キャンバスより大きすぎるレイヤーは長辺 4096 に切り、開き直せる', typeof w.back !== 'string' && bg.image.width === RIG_MAX_SIDE, String(typeof w.back === 'string' ? w.back : bg.image.width));
+  check('往復: 切ってもキャンバスに見える所は全部残る', bg.x <= 0 && bg.x + bg.image.width >= 3000 && bg.y === 40 && bg.image.height === 10, `${bg.x}..${bg.x + bg.image.width}`);
+  const edge = cropOversize(px(5000, 4), 2900, 0, 3000, 100)!;
+  check('cropOversize: 端だけがキャンバスに掛かる絵は、掛かる側の端から残す', edge.x === 2900 && edge.image.width === RIG_MAX_SIDE);
+  const same = cropOversize(wide.layers[1].image, 90, 10, 3000, 100)!;
+  check('cropOversize: 収まる絵は同じ物を返す', same.image === wide.layers[1].image && same.x === 90);
+  // 小さいキャンバスの PSD をバリエーションに足すと、拡大で 4096 を超えることがある
+  const host = buildCharacter(src(4000, 4000, [{ name: '頭', image: px(20, 20), x: 90, y: 10 }]), T, OPT).character;
+  const av = addVariants(host, T, src(1000, 1000, [{ name: '頭', image: px(1500, 4), x: -200, y: 10 }]), '大');
+  check('add-variants: 拡大して 4096 を超えた絵も切る', av.added === 1 && av.character.slots.head.variants[1].image.width === RIG_MAX_SIDE);
+}
+
+// ---- ひじ・ひざで分けた後の着替え ----
+{
+  const j = T.joints, top = Math.round(Math.min(j.armUpperL.y, j.handL.y)) - 10;
+  const left = Math.round(Math.min(j.armUpperL.x, j.handL.x)) - 10;
+  const big = (v: number): RGBAImage => {
+    const w = Math.abs(Math.round(j.handL.x - j.armUpperL.x)) + 40, h = Math.round(Math.abs(j.handL.y - j.armUpperL.y)) + 20;
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < d.length; i += 4) d.set([v, 0, 0, 255], i);
+    return { data: d, width: w, height: h };
+  };
+  let c = emptyCharacter(T, '着替え', T.width, T.height);
+  c = addSkin(addVariant(c, 'armUpperL', '赤', big(200), left, top), '赤い服');
+  c = addSkin(setActive(addVariant(c, 'armUpperL', '青', big(20), left, top), 'armUpperL', 1), '青い服');
+  c = addSkin(setActive(c, 'armUpperL', -1), '腕なし');
+  c = setActive(c, 'armUpperL', 0);
+  const s = splitLimbs(c, T);
+  const idx = (k: number): string => { const w = applySkin(s.character, s.character.skins[k].id); return `${w.slots.armUpperL.active}/${w.slots.armLowerL.active}`; };
+  check('splitLimbs: 分けた後にスキンを着ると、上も下も同じ絵に替わる', s.count === 1 && idx(0) === '0/0' && idx(1) === '1/1' && idx(2) === '-1/-1', [0, 1, 2].map(idx).join(' '));
+  check('splitLimbs: 元のスキンは書き換えない', c.skins.every((k) => !('armLowerL' in k.pick)));
+}
+
+// ---- 16bit・32bit の PSD ----
+{
+  const a16 = asRGBA({ data: Uint16Array.from([0, 32896, 65535, 65535]), width: 1, height: 1 });
+  const a32 = asRGBA({ data: Float32Array.from([0, 0.5, 1, 1]), width: 1, height: 1 });
+  check('asRGBA: 16bit は 257 で・32bit は 255 倍で 8bit にする（255 で頭打ちにしない）', [...a16.data].join() === '0,128,255,255' && [...a32.data].join() === '0,128,255,255', `${[...a16.data]} / ${[...a32.data]}`);
+  // ag-psd は 16bit を書けないので、1 レイヤー（2×2・無圧縮）の PSD を手で組む
+  const b: number[] = [];
+  const u16 = (v: number): void => { b.push((v >> 8) & 255, v & 255); };
+  const u32 = (v: number): void => { b.push((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255); };
+  const s = (t: string): void => { for (const ch of t) b.push(ch.charCodeAt(0)); };
+  s('8BPS'); u16(1); for (let i = 0; i < 6; i++) b.push(0);
+  u16(3); u32(2); u32(2); u16(16); u16(3); // 3ch・2×2・16bit・RGB
+  u32(0); u32(0);
+  const record = 16 + 2 + 4 * 6 + 12 + 4 + 16, info = 2 + record + 4 * (2 + 8);
+  u32(4 + info + 4); u32(info); u16(1);
+  u32(0); u32(0); u32(2); u32(2); u16(4);
+  for (const ch of [0, 1, 2, 0xffff]) { u16(ch); u32(2 + 8); }
+  s('8BIMnorm'); b.push(255, 0, 0, 0);
+  u32(16); u32(0); u32(0); b.push(4); s('head'); b.push(0, 0, 0);
+  for (const v of [0x8000, 0x1000, 0xffff, 0xffff]) { u16(0); for (let i = 0; i < 4; i++) u16(v); }
+  u32(0);
+  u16(0); for (let i = 0; i < 12; i++) u16(0x8000);
+  let got = '';
+  try { const r = sourceFromPsd(Uint8Array.from(b), '16'); got = `${r.layers[0]?.name}:${[...(r.layers[0]?.image.data.slice(0, 4) ?? [])].join()}`; } catch (e) { got = String(e); }
+  check('16bit の PSD: 色が 8bit に正しく直る', got === 'head:128,16,255,255' || got === 'head:127,16,255,255', got);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

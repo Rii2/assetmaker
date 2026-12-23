@@ -17,6 +17,24 @@
 .pt-hbtns .icon-btn { width: 30px; height: 30px; }
 .pt-hbtns .icon-btn:disabled { opacity: .4; cursor: not-allowed; background: transparent; color: var(--text-2); }
 
+/* AI で全部分ける */
+.pt-auto .btn { width: 100%; }
+.pt-auto + .pt-kinds { margin-top: -4px; }
+.pt-as-text { margin: 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
+.pt-as-text + .pt-as-text, .pt-as-box { margin-top: 10px; }
+.pt-as-text.is-warn { color: var(--warn); }
+.pt-as-box { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.pt-as-box p { margin: 0; font-size: 12px; line-height: 18px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.pt-as-box p b { color: var(--text); font-weight: 600; }
+.pt-as-box ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.pt-as-box li { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 20px; color: var(--text-2); }
+.pt-as-box li span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-as-box li span:last-child { flex: none; color: var(--muted); }
+.pt-as-field { margin-top: 14px; }
+.pt-as-field .label { margin-bottom: 6px; }
+.pt-as-prog { margin-top: 12px; }
+.pt-as-save { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
 /* 名前の札 */
 .pt-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
 .pt-kind {

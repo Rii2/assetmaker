@@ -4,7 +4,7 @@
 //
 // 手順: 1 画像なしで Alt+0（空の案内・②〜④ が選べない）／ 2 「サンプルで試す」を素体 3 種で（絵・左上の文・タブの印）／
 //       c 枠: 名前・元に戻す・やり直す・… のメニュー・確かめ・段の開け閉め・進みの帯と中止／ d 取り込みの失敗・PNG を足す／
-//       8 08 のパーツから（色の面でパーツを 3 つ → 「10 アニメで動かす」）／ 9 保存（.amchar）→ 閉じる → 開く／
+//       8 分けたパーツから（色の面でパーツを 3 つ → 「アニメで動かす」）／ 9 保存（.amchar）→ 閉じる → 開く／
 //       11 5 つの幅 × ライト・ダーク／ 12 コンソールのエラー 0（最後に必ず）
 // --stub-stage = ステージが仮の間、絵・左上の文・空の案内の検査を飛ばす（SKIP と出す）。--stub-worker = worker が仮の間、worker が要る検査を飛ばす。
 // --mock-ai は受け付けるだけ（この通しは AI サーバに繋がない。08 のパーツは色の面で作る）。
@@ -15,6 +15,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -76,10 +77,11 @@ async function connect() {
     if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（画像を開いたまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(DEAD_AI)}); } catch {}` });
   // ダウンロード（a.click）を拾う・worker への依頼を記録する・window.__hold の間は 'psd' の依頼を worker へ渡さない（進みの帯と中止を見るため）
@@ -98,7 +100,7 @@ async function open(initLs = {}) {
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
   await waitFor(`location.href.startsWith(${JSON.stringify(new URL(opt.url).origin)}) && document.readyState === 'complete'`, 20000, '目的のページ');
-  await ev(`localStorage.clear(); ${Object.entries({ 'assetmaker.aiUrl': DEAD_AI, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); ${Object.entries({ 'assetmaker.aiUrl': DEAD_AI, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -126,7 +128,7 @@ async function setFile(sel, path) {
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
 async function key(k, code, vk, { ctrl = false, shift = false } = {}) {
   const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
@@ -211,7 +213,7 @@ async function main() {
     check('タブの印は出ていない', await ev(`document.querySelector('#tab-rig .ws-dot').hidden`));
     check('isBusy() は false', (await ev(`window.__am.rig.isBusy()`)) === false);
     await click('.rig-more');
-    check('… を押すとメニュー: 保存・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on 閉じる:off');
+    check('… を押すとメニュー: 保存・レイヤーで開く・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 一括へ送る:off 閉じる:off');
     await pressEsc();
     await sleep(150);
     check('Esc でメニューが閉じる', await ev(`document.querySelector('.rig-menu').hidden`));
@@ -331,7 +333,7 @@ async function main() {
     // メニュー: 閉じる
     await click('.rig-name'); await send('Input.insertText', { text: 'さよなら' }); await pressEnter(); await sleep(150);
     await click('.rig-more');
-    check('… のメニュー: キャラクターが居れば 3 つとも選べる', (await ev(`[...document.querySelectorAll('.rig-menu button')].every((b) => !b.disabled)`)));
+    check('… のメニュー: キャラクターが居れば全部選べる', (await ev(`[...document.querySelectorAll('.rig-menu button')].every((b) => !b.disabled)`)));
     await click('.rig-mi:last-child');
     await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 3000, '閉じる確かめ');
     check('「閉じる」: 編集していれば「今のキャラクターを閉じますか。保存していない変更は消えます」', (await text('dialog.rig-confirm p')) === '今のキャラクターを閉じますか。保存していない変更は消えます');
@@ -393,6 +395,12 @@ async function main() {
     check('1 手として積まれる（「絵を足す」）', (await ev(`${D}.store.undoLabel`)) === '絵を足す');
     await ev(`${D}.store.undo(); true`);
     check('元に戻すと元の数・元の選び', (await chr(`c.slots[${JSON.stringify(slot)}].variants.length`)) === before.n && (await chr(`c.slots[${JSON.stringify(slot)}].active`)) === before.act);
+    // 続けて 2 枚落とす: 1 枚目を読んでいる間の 2 枚目が、1 枚目を消さない
+    await ev(`Promise.all([1, 2].map((i) => ${D}.actions.addImageVariant(${JSON.stringify(slot)}, new File([window.__f], '続けて' + i + '.png')))).then(() => true)`);
+    await sleep(300);
+    const two = await chr(`c.slots[${JSON.stringify(slot)}].variants.map((v) => v.name)`);
+    check('PNG を続けて 2 枚足すと、両方残る', two.length === before.n + 2 && two.includes('続けて1') && two.includes('続けて2'), JSON.stringify(two));
+    await ev(`${D}.store.undo(); ${D}.store.undo(); true`);
     await mkPng(before.w, before.h, [[100, 120, 20, 16]], 'same.png');
     await ev(`${D}.actions.addImageVariant(${JSON.stringify(slot)}, window.__f).then(() => true)`);
     await sleep(300);
@@ -424,13 +432,13 @@ async function main() {
   });
 
   // ---- 8 ----
-  await step('8', '08 のパーツから「10 アニメで動かす」→ キャラクターができる', async () => {
+  await step('8', '分けたパーツから「アニメで動かす」→ キャラクターができる', async () => {
     await open({});
     await altKey('Digit0');
     await waitFor(`!!window.__am.rig`, 10000, '10 の読み込み');
     await ev(`${D}.actions.importFromParts().then(() => true)`);
-    check('08 にパーツが無いとき: toast「08 にパーツがありません」・キャラクターは入らない', /08 にパーツがありません/.test(await toastText()) && !(await chr('1')));
-    await click('#tab-import');
+    check('08 にパーツが無いとき: toast「「パーツ」で分けた物がありません」・キャラクターは入らない', /「パーツ」で分けた物がありません/.test(await toastText()) && !(await chr('1')));
+    await gotoWs('import');
     await setFile('#file-input', opt.bear);
     await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '読み込み');
     await sleep(400);
@@ -466,7 +474,7 @@ async function main() {
     const rowInfo = await ev(`[...document.querySelectorAll('${P} .pt-row')].map((r) => (r.querySelector('.pt-name')?.textContent ?? '?') + ' ' + r.querySelector('.pt-share').textContent).join(' / ')`);
     check('08 にパーツが 3 つ（頭・目・口）', nRows === 3, rowInfo);
     await ev(`window.__posted.length = 0; true`);
-    await click(`${P} [data-act="to-rig"]`);
+    await click('#next [data-next="main"]');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, '10 へ移る');
     await waitFor(`!!${D}.store.character`, 30000, 'キャラクターができる').catch(() => {});
     const built = await posted('build');

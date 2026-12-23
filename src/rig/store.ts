@@ -1,7 +1,8 @@
 // 画面の状態の置き場（契約 §3）。DOM を触らない。Node で試験できる。
 // 履歴は commit で積む（既定 50 手・画像の合計 256 MB。古い方から捨てる）。preview は積まない。
 import { motionFromUnknown, newMotionId } from './motion-edit.ts';
-import { templateFromUnknown } from './package.ts';
+import { isAnimal } from './family.ts';
+import { hasAnimalParts, templateFromUnknown } from './package.ts';
 import { AUTO_DEFAULT, RIG_MAX_MOTIONS, RIG_VIEW_DEFAULT } from './types.ts';
 import type {
   AutoMotion, RigAnimation, RigCharacter, RigStageBg, RigStore, RigStoreEvent, RigTemplate, RigViewState,
@@ -153,7 +154,10 @@ export function createRigStore(opt: {
     if (c) {
       const own = list.find((t) => t.id === c.templateId);
       if (own) return own;
-      const sameView = list.find((t) => t.builtin && t.view === c.view) ?? list.find((t) => t.view === c.view);
+      // 素体が消されていたら、骨格の型と向きの同じ物で代わりをする（四足が人の素体になると立ち上がってしまう）。獣人は獣人を先に
+      const animal = hasAnimalParts(c);
+      const same = list.filter((t) => t.view === c.view && t.family === c.family).sort((a, b) => Number(b.builtin) - Number(a.builtin));
+      const sameView = same.find((t) => isAnimal(t) === (animal || c.family === 'quadruped')) ?? same[0] ?? list.find((t) => t.view === c.view);
       if (sameView) return sameView;
     }
     return list.find((t) => t.id === chosenId) ?? list[0];
@@ -222,6 +226,8 @@ export function createRigStore(opt: {
 
   const store: RigStore = {
     get character() { return current(); },
+    get settled() { return stack[at]; },
+    get previewing() { return live !== undefined || motions !== stack[at].motions; },
     get template() { return resolveTemplate(); },
     get view() { return view; },
     get templates() { return all(); },

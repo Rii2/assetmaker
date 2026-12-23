@@ -28,6 +28,14 @@ rife_model = "rife-v4.6"
 comfy_url = "http://127.0.0.1:8188"   # ComfyUI（ToonCrafter・ControlNet などはこちらで動かす）
 # comfy_workflows = ""              # 流してよいワークフローの置き場（空 = ai-server/comfy-workflows）
 voice_url = "http://127.0.0.1:10101"   # セリフの声（AivisSpeech Engine。VOICEVOX なら http://127.0.0.1:50021）
+# 1 枚の絵の自動パーツ分け（See-through・GPU）。tools/setup-see-through.ps1 で入れる（docs/assetmaker/autosplit-contract.md §6・§7）
+seethrough_dir = 'D:\AI\tools\see-through'
+seethrough_python = ""        # 空 = 上のフォルダの .venv
+seethrough_models = "D:/AI/models/see-through"
+autosplit_timeout = 3600      # 秒。この仕事だけの上限（ほかは job_timeout）
+autosplit_need_mb = 9000      # GPU の空きがこれより少なければ始めない
+autosplit_free_gpu = true     # 空きが足りないとき、分ける間だけ Ollama と声の AI のモデルを GPU から下ろし、終わったら戻す
+ollama_url = "http://127.0.0.1:11434"
 gpu_id = 0                    # RTX 4070。2 は Microsoft Basic Render Driver なので使わない
 
 # GPU の共有（Oracle の見張りは読むだけ: GET /api/gpu）
@@ -46,5 +54,5 @@ job_timeout = 600             # 秒
 result_ttl = 600              # 秒
 result_keep = 8               # 残す結果の数
 
-# 一時ファイル（空なら ai-server/.run/jobs）
+# 一時ファイル（空なら ai-server/.run/jobs。相対なら ai-server から）
 work_dir = ""

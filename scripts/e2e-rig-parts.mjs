@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -64,12 +65,14 @@ async function connect() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ダウンロード（a.click）とファイル選び（input.click）を横取りする。
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__dl = null; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return oc.call(this); };
@@ -86,7 +89,7 @@ async function open() {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); 0`);
   await reload();
 }
 async function reload() {
@@ -111,7 +114,7 @@ async function waitFor(expr, ms = 20000, what = expr) {
 const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('要素が無い: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function shot(name) {
   const r = await send('Page.captureScreenshot', { format: 'png' });
   const p = join(opt.out, `${name}.png`);
@@ -181,11 +184,12 @@ try {
   await openRig();
 
   await step_('a', '① の部品（札・設定・ボタン・素体のロック）', async () => {
-    check('① の札が 3 つ', (await count(`${S1} .ra-cards button`)) === 3);
+    const nCards = await ev(`${DBG}.store.templates.filter((t) => t.builtin).length`);
+    check('① の札 = 組み込みの素体の数・見出しは 人・獣人・四足', nCards >= 10 && (await count(`${S1} .ra-cards button`)) === nCards && (await ev(`[...document.querySelectorAll('${S1} .ra-card-h')].map((e) => e.textContent).join()`)) === '人,獣人,四足', String(nCards));
     const names = await ev(`[...document.querySelectorAll('${S1} .ra-card-name')].map((e) => e.textContent)`);
     const tn = await ev(`${DBG}.store.templates.filter((t) => t.builtin).map((t) => t.name)`);
     check('札の名前は template.name', names.join('|') === tn.join('|'), names.join('|'));
-    await waitFor(`document.querySelectorAll('${S1} .ra-card-slot img').length === 3`, 15000, '札の人形の絵');
+    await waitFor(`document.querySelectorAll('${S1} .ra-card-slot img').length === ${nCards}`, 15000, '札の人形の絵');
     const r0 = await rect(`${S1} .ra-cards button`);
     const im = await rect(`${S1} .ra-card-slot img`);
     check('札の高さ 76・人形の高さ 44', Math.abs(r0.h - 76) < 1 && Math.abs(im.h - 44) < 1.5, `${r0.h} ${im.h}`);
@@ -198,10 +202,10 @@ try {
     await click(`${S1} .ra-cards button[data-t="front-standard"]`);
     check('見出しの右 = 素体の名前', (await text(`${S1} .rig-sec-status`)) === tn[0]);
     const labels = await ev(`[...document.querySelectorAll('${S1} .ra-imports .btn')].map((b) => b.textContent.trim())`);
-    check('絵を入れるボタン 4 つ', labels.join('|') === 'PSD を開く…|08 のパーツから|サンプルで試す|保存した物を開く…', labels.join('|'));
+    check('絵を入れるボタン 4 つ', labels.join('|') === 'PSD を開く…|分けたパーツから|サンプルで試す|保存した物を開く…', labels.join('|'));
     const hs = await ev(`[...document.querySelectorAll('${S1} .ra-imports .btn')].map((b) => Math.round(b.getBoundingClientRect().height))`);
     check('ボタンの高さ 36', hs.every((h) => h === 36), hs.join());
-    check('08 にパーツが無ければ「08 のパーツから」は選べない', await ev(`document.querySelector('${S1} [data-a="parts"]').disabled === true && !!document.querySelector('${S1} [data-a="parts"]').dataset.tip`));
+    check('08 にパーツが無ければ「分けたパーツから」は選べない', await ev(`document.querySelector('${S1} [data-a="parts"]').disabled === true && !!document.querySelector('${S1} [data-a="parts"]').dataset.tip`));
     check('設定は既定で閉じている', !(await ev(`document.querySelector('${S1} .ra-details').open`)));
     await ev(`document.querySelector('${S1} .ra-details').open = true; true`);
     await click(`${S1} input[data-p="splitLimbs"]`);

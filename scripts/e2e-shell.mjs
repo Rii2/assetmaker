@@ -12,6 +12,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -68,12 +69,14 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
@@ -91,7 +94,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -125,7 +128,7 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -208,9 +211,7 @@ function brokenOnlyAtChunks(lines, chunks) {
   }
   return k === cs.length ? { ok: true, why: '' } : { ok: false, why: `塊が足りない（${k}/${cs.length}）` };
 }
-const LEAD = ['復元・', '切り抜き・', 'ベクター化・', 'パーツ分け・', 'PSD のレイヤー分けまで。', '処理はすべてこの PC の中で', '行います。'];
-const HINT = ['ファイルはどこにでもドロップできます ·', '貼り付けは Ctrl V'];
-const HBATCH = ['たくさんの画像を', 'まとめて処理する'];
+const HINT = ['ファイルはどこにでも落とせます。', '貼り付けは Ctrl V'];
 const pngSize = (buf) => ({ w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) });
 
 async function main() {
@@ -222,38 +223,30 @@ async function main() {
   const JOBLOG = `window.__jobLog = []; new MutationObserver(() => { const j = document.getElementById('jobs'); if (j && !j.hidden && j.textContent.trim()) { const t = [...j.children].map((c) => c.dataset.ws + ':' + c.textContent.replace(/\\u00a0/g, ' ')).join(' | '); const l = window.__jobLog; if (l[l.length - 1] !== t) l.push(t); } }).observe(document.getElementById('jobs'), { childList: true, subtree: true, characterData: true, attributes: true }); true`;
 
   // ---- a: 最初の画面 ----
-  await step('a', '最初の画面: 文言・一括への入口・折り返し（1440・1000・375）', async () => {
+  await step('a', '最初の画面: 目的の札・折り返し・一括への入口（1440・1000・375）', async () => {
     await open({});
     await ev(`window.__am ? 1 : 0`);
     for (const w of [1440, 1000, 375]) {
       await setSize(w, 900);
       await sleep(300);
-      const lead = await linesOf('.lead');
-      const lb = brokenOnlyAtChunks(lead, LEAD);
-      check(`${w}px リード文は「・」と文の切れ目だけで折れる（${lead.length} 行）`, lb.ok, `${lb.why} ${JSON.stringify(lead)}`);
-      check(`${w}px 「PSD のレイヤー分けまで。」は 1 かたまり`, lead.some((l) => l.includes('PSD のレイヤー分けまで。')), JSON.stringify(lead));
       const hint = await linesOf('.hint-line');
       const hb = brokenOnlyAtChunks(hint, HINT);
-      check(`${w}px 「貼り付けは Ctrl V」は 1 かたまり・落ちるなら「·」の後ろ（${hint.length} 行）`, hb.ok, `${hb.why} ${JSON.stringify(hint)}`);
+      check(`${w}px 「貼り付けは Ctrl V」は 1 かたまり・落ちるなら「。」の後ろ（${hint.length} 行）`, hb.ok, `${hb.why} ${JSON.stringify(hint)}`);
       const kbd = await ev(`(() => { const k = [...document.querySelectorAll('.hint-line kbd')].map((e) => e.getBoundingClientRect().top); return k.length === 2 && Math.abs(k[0] - k[1]) < 3; })()`);
       check(`${w}px Ctrl と V が同じ行`, kbd);
-      const hl = await linesOf('#btn-hero-batch');
-      const bb = brokenOnlyAtChunks(hl, HBATCH);
-      check(`${w}px 一括への入口は 1 行か意味の切れ目で折れる（${hl.length} 行）`, bb.ok, `${bb.why} ${JSON.stringify(hl)}`);
-      if (w === 375) check('375px 入口は 1 行に収まる', hl.length === 1, JSON.stringify(hl));
+      const cards = await ev(`(() => { const g = document.getElementById('home-cards').getBoundingClientRect(); return [...document.querySelectorAll('.home-card')].map((c) => { const r = c.getBoundingClientRect(); const cut = [...c.querySelectorAll('b, small')].some((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > r.right); return { ok: r.left >= g.left - 1 && r.right <= g.right + 1 && r.height >= 44 && !cut, y: Math.round(r.top) }; }); })()`);
+      check(`${w}px 目的の札 6 枚が枠の中・文が切れない・押せる高さ`, cards.length === 6 && cards.every((c) => c.ok), JSON.stringify(cards));
+      check(`${w}px 札の列の数（${w === 375 ? 1 : 2} 列）`, new Set(cards.map((c) => c.y)).size === (w === 375 ? 6 : 3), JSON.stringify(cards));
       check(`${w}px 横にはみ出さない`, await noHScroll());
-      const clip = await ev(`(() => { const b = document.getElementById('btn-hero-batch').getBoundingClientRect(), d = document.getElementById('dropzone').getBoundingClientRect(); return b.left >= d.left && b.right <= d.right + 0.5 && b.bottom <= d.bottom + 0.5; })()`);
-      check(`${w}px 入口のボタンが枠の中`, clip);
       await shot(`a-hero-${w}`);
     }
     await setSize(1440, 900);
-    check('リード文の全文', (await text('.lead')) === '復元・切り抜き・ベクター化・パーツ分け・PSD のレイヤー分けまで。処理はすべてこの PC の中で行います。', await text('.lead'));
-    check('「高画質化」は無い', !(await text('#hero')).includes('高画質化'));
-    check('特長は 3 つのまま', (await count('.features li')) === 3);
-    check('hint-line の文言', (await text('.hint-line')) === 'ファイルはどこにでもドロップできます · 貼り付けは Ctrl V', await text('.hint-line'));
+    check('札の文言', (await ev(`[...document.querySelectorAll('.home-card b')].map((b) => b.textContent).join()`)) === '絵をきれいにする,背景を消す,キャラを動かす,動画を作る,まとめて処理する,ただ絵を開く');
+    check('外に送らないことの一文がある・組とタブと書き出しは出ない', (await text('#hero')).includes('画像は外に送りません') && await ev(`[...document.querySelectorAll('#ws-groups, #subbar, #btn-export-go')].every((e) => e.getClientRects().length === 0)`));
+    check('hint-line の文言', (await text('.hint-line')) === 'ファイルはどこにでも落とせます。貼り付けは Ctrl V', await text('.hint-line'));
     await click('#btn-hero-batch');
     await waitFor(`document.getElementById('app').dataset.ws === 'batch'`, 5000, '一括へ');
-    check('入口を押すと 09 一括が開く（画像なし）', (await ev(`document.getElementById('app').dataset.state`)) === 'empty' && (await ev(`!document.getElementById('batch-stage').hidden`)));
+    check('「まとめて処理する」を押すと一括が開く（画像なし）', (await ev(`document.getElementById('app').dataset.state`)) === 'empty' && (await ev(`!document.getElementById('batch-stage').hidden`)));
   });
 
   // ---- b: 履歴の 2 行目と PNG 保存 ----
@@ -459,7 +452,7 @@ async function main() {
     await pressQuestion();
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '? で開く');
     check('? で開く', true);
-    check('7 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ');
+    check('8 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,動画');
     const rows = await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`);
     check('行がある（表と同じ数）', rows >= 40, String(rows));
     check('「5 ＝ 並べる」と「P ＝ 画素表示」が載っている', await ev(`(() => { const r = [...document.querySelectorAll('#shortcuts-dialog .sc-row')]; return r.some((x) => x.querySelector('kbd').textContent === '5' && /並べる/.test(x.textContent)) && r.some((x) => x.querySelector('kbd').textContent === 'P' && /画素表示/.test(x.textContent)); })()`));
@@ -579,7 +572,7 @@ async function main() {
     await setSize(1440, 900);
   });
 
-  await step('g', 'ダイアログ・吹き出しと ? / Ctrl+S: 一覧を開いている間は書き出さない・吹き出しは先に閉じて Esc 1 回・focus は開いたボタンへ', async () => {
+  await step('g', 'ダイアログ・吹き出しと ? / Ctrl+S・Ctrl+E: 一覧を開いている間は保存も書き出しもしない・吹き出しは先に閉じて Esc 1 回・focus は開いたボタンへ', async () => {
     await open({});
     await click('#btn-sample');
     await waitFor(loaded, 20000, 'サンプル');
@@ -590,9 +583,10 @@ async function main() {
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '一覧');
     const defaultPrevented = await ev(`(() => { const e = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }); document.getElementById('shortcuts-dialog').dispatchEvent(e); return e.defaultPrevented; })()`);
     await pressKey('s', 'KeyS', 83, { ctrl: true });
+    await pressKey('e', 'KeyE', 69, { ctrl: true });
     await pressKey('o', 'KeyO', 79, { ctrl: true });
     await sleep(1500);
-    check('一覧を開いたまま Ctrl+S・Ctrl+O: 書き出しは走らず（ダウンロード記録なし）、ブラウザの既定も止める', (await ev(`window.__dl`)) === null && defaultPrevented);
+    check('一覧を開いたまま Ctrl+S・Ctrl+E・Ctrl+O: 保存も書き出しも走らず（ダウンロード記録なし）、ブラウザの既定も止める', (await ev(`window.__dl`)) === null && defaultPrevented);
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
     // ⓘ の吹き出しを開いたまま ?
@@ -618,18 +612,29 @@ async function main() {
     check('もう 1 回 Esc を押しても何も起きない（一覧は開いたまま残らない）', !(await ev(`document.getElementById('shortcuts-dialog').open`)));
   });
 
+  await step('i', '遅い読み込みの途中で別の画像を開く: 後から選んだ画像が残る', async () => {
+    await open({});
+    for (const [n, c] of [['slow', '#cc3344'], ['quick', '#3344cc']]) await sharp({ create: { width: 64, height: 48, channels: 3, background: c } }).png().toFile(join(FIX, `${n}.png`));
+    // slow.png だけ中身の読み取りを 3 秒遅らせる（HEIC や大きな PSD の代わり）
+    await ev(`(() => { const ab = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = async function () { if (this.name === 'slow.png') await new Promise((r) => setTimeout(r, 3000)); return ab.call(this); }; return true; })()`);
+    await setFile('#file-input', join(FIX, 'slow.png'));
+    await sleep(300);
+    await setFile('#file-input', join(FIX, 'quick.png'));
+    await waitFor(loaded, 20000, '後の画像');
+    await sleep(4500);
+    check('遅れて終わった前の画像に入れ替わらない', (await text('.file-name')) === 'quick.png', await text('.file-name'));
+  });
+
   // ---- h: 10 アニメの枠（契約 p9 §5.1） ----
   await step('h', '10 アニメの枠: タブ 10 個・Alt+0・幅 1440/1280/1145/1000 で欠けない・375 で横スクロールしない・中央の差し替えと拡大率・画像なしで開く', async () => {
-    const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig'];
+    const WS10 = ['import', 'restore', 'cutout', 'vector', 'color', 'layers', 'export', 'parts', 'batch', 'rig', 'scene'];
     const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
     const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
     await open({});
     // 画像なし
-    const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-num').textContent + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
-    check('タブが 10 個・10 番目は rig（番号 10・名前「アニメ」）', tabs.split(' ').length === 10 && tabs.endsWith('rig:10:アニメ'), tabs);
-    check('10 番目のタブの data-tip は「アニメ (Alt+0)」・区切りは 07 と 08 の間の 1 つだけ', (await ev(`document.getElementById('tab-rig').dataset.tip`)) === 'アニメ (Alt+0)' && (await count('#ws-tabs .ws-sep')) === 1);
-    const dis = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + (t.getAttribute('aria-disabled') === 'true' ? 'off' : 'on')).join(' ')`);
-    check('空の状態: 選べるのは 01 読み込み・09 一括・10 アニメだけ', dis === 'import:on restore:off cutout:off vector:off color:off layers:off export:off parts:off batch:on rig:on', dis);
+    const tabs = await ev(`[...document.querySelectorAll('#ws-tabs [role=tab]')].map((t) => t.dataset.ws + ':' + t.querySelector('.ws-name').textContent).join(' ')`);
+    check('タブが 9 個・番号なし・組の並び', tabs === 'restore:復元 cutout:切り抜き color:色 vector:ベクター layers:レイヤー parts:パーツ rig:アニメ scene:動画 batch:一括', tabs);
+    check('アニメのタブの data-tip は「アニメ (Alt+0)」', (await ev(`document.getElementById('tab-rig').dataset.tip`)) === 'アニメ (Alt+0)');
     await altKey('Digit0');
     await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, '空で Alt+0');
     await waitFor(`!!window.__am.rig`, 8000, '10 の読み込み');
@@ -641,9 +646,8 @@ async function main() {
     // 10 を見ている間はベクター化を走らせない（画像なしで入っても何も走らない）・ドロップは 01 の絵として開かれない（10 の中の画面が受ける）
     const dropRig = await ev(`(async () => { const st = document.getElementById('rig-stage'); const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([1, 2, 3])], 'dropped-in-rig.png', { type: 'image/png' })); st.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 400)); return { state: document.getElementById('app').dataset.state, toast: document.getElementById('toast')?.textContent ?? '' }; })()`);
     check('#rig-stage の上へのドロップは既存の処理が横取りしない（絵は開かれない）', dropRig.state === 'empty' && !/dropped-in-rig/.test(dropRig.toast), JSON.stringify(dropRig));
-    await click('#tab-import');
-    await waitFor(`document.getElementById('app').dataset.ws === 'import'`, 5000, '01 へ戻る');
-    check('10 から 01 読み込みへ戻ると導入画面に戻る・rig-stage は隠れる', await ev(`getComputedStyle(document.getElementById('hero')).display !== 'none' && document.getElementById('rig-stage').hidden`));
+    await gotoWs('import');
+    check('左上の印で最初の画面に戻る・rig-stage は隠れる', await ev(`getComputedStyle(document.getElementById('hero')).display !== 'none' && document.getElementById('rig-stage').hidden`));
     // 画像あり（名前 30 文字）
     const longName = 'x'.repeat(26) + '.png';
     await sharp({ create: { width: 640, height: 640, channels: 3, background: { r: 90, g: 140, b: 200 } } }).png().toFile(join(FIX, longName));
@@ -657,46 +661,43 @@ async function main() {
     }
     check('Alt+1〜9・Alt+0 で 10 個のワークスペースへ順に移れる（Alt+0 = アニメ）', (await wsNow()) === 'rig');
     // 4 つの幅でタブが欠けない（実測の数を出す）
-    const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect(); const next = document.querySelector('.topbar-actions').getBoundingClientRect(); const bs = [...tl.querySelectorAll('button')]; const last = bs[bs.length - 1];
-      return { sw: tl.scrollWidth, cw: tl.clientWidth, over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null, pageSw: document.documentElement.scrollWidth, iw: innerWidth, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top, cut: bs.map((b) => b.querySelector('.ws-name')).filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: bs.filter((b) => b.getBoundingClientRect().height > 40).length, num: getComputedStyle(document.querySelector('.ws-num')).display !== 'none', pad: parseFloat(getComputedStyle(bs[0]).paddingLeft) }; })()`);
+    const tabBox = () => ev(`(() => { const tl = document.getElementById('ws-tabs'); const r = tl.getBoundingClientRect(); const sel = tl.querySelector('[aria-selected="true"]')?.getBoundingClientRect(); const next = document.querySelector('.topbar-actions').getBoundingClientRect(); const bs = [...tl.querySelectorAll('button:not([hidden])')]; const last = bs[bs.length - 1];
+      return { sw: tl.scrollWidth, cw: tl.clientWidth, over: last.offsetLeft + last.offsetWidth > tl.clientWidth + 1, scrolls: tl.classList.contains('scrolls'), selIn: sel ? sel.left >= r.left - 1 && sel.right <= r.right + 1 : null, pageSw: document.documentElement.scrollWidth, iw: innerWidth, overlapNext: next.left < r.right - 1 && next.top < r.bottom && next.bottom > r.top, cut: bs.map((b) => b.querySelector('.ws-name')).filter((n) => n.scrollWidth > n.clientWidth + 1).length, tall: bs.filter((b) => b.getBoundingClientRect().height > 40).length, shown: bs.map((b) => b.dataset.ws).join(), group: document.querySelector('#ws-groups [aria-current]')?.dataset.group, pad: parseFloat(getComputedStyle(bs[0]).paddingLeft) }; })()`);
     for (const w of [1440, 1280, 1145, 1000]) {
       await setSize(w, 800);
       await sleep(500);
-      for (const id of WS10) {
+      for (const id of WS10.filter((x) => x !== 'import' && x !== 'export')) {
         await gotoWs(id);
         const b = await tabBox();
-        if (id === 'rig' || id === 'import') {
-          check(`@${w}px ${id}: #ws-tabs の scrollWidth(${b.sw}) <= clientWidth(${b.cw})・選んだタブが見える・ページは横スクロールしない`, b.sw <= b.cw && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
-        } else {
-          check(`@${w}px ${id}: タブが欠けない`, b.sw <= b.cw && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
-        }
+        const [g, own] = { restore: ['polish', 4], cutout: ['polish', 4], color: ['polish', 4], vector: ['polish', 4], layers: ['split', 2], parts: ['split', 2], rig: ['move', 2], scene: ['move', 2], batch: ['bulk', 1] }[id];
+        check(`@${w}px ${id}: 自分の組の画面だけが並ぶ・欠けない・ページは横スクロールしない`, b.group === g && b.shown.split(',').length === own && !b.over && b.selIn === true && b.pageSw <= b.iw, JSON.stringify(b));
       }
       const b = await tabBox();
       check(`@${w}px タブの名前が切れず・折り返さず・次の欄と重ならない`, b.cut === 0 && b.tall === 0 && !b.overlapNext, JSON.stringify(b));
       // タブの列は縮まない（flex: none）ので scrollWidth = clientWidth になる。本当に収まっているかは、帯（.topbar）が溢れず・札が帯の中・帯が 1 行（高さ 48px）で見る
-      const o = await ev(`(() => { const q = (s) => document.querySelector(s); const vis = (e) => e && getComputedStyle(e).display !== 'none'; const tb = q('.topbar'), act = q('.topbar-actions').getBoundingClientRect(), chip = q('#file-chip').getBoundingClientRect(), tl = q('#ws-tabs').getBoundingClientRect();
+      const o = await ev(`(() => { const q = (s) => document.querySelector(s); const vis = (e) => e && getComputedStyle(e).display !== 'none'; const tb = q('.topbar'), act = q('.topbar-actions').getBoundingClientRect(), chip = q('#file-chip').getBoundingClientRect(), tl = q('#ws-groups').getBoundingClientRect();
         return { tbSw: tb.scrollWidth, tbCw: tb.clientWidth, h: Math.round(tb.getBoundingClientRect().height), chipIn: chip.right <= act.right + 1 && chip.left >= tl.right - 1, actIn: act.right <= tb.getBoundingClientRect().right + 1, meta: vis(q('#file-meta')), name: vis(q('#file-name')), chipW: Math.round(chip.width), tabsR: Math.round(tl.right), actL: Math.round(act.left) }; })()`);
-      check(`@${w}px 上の帯: .topbar の scrollWidth(${o.tbSw}) <= clientWidth(${o.tbCw})・札は帯の中でタブの右・帯は 1 行（高さ 48px）`, o.tbSw <= o.tbCw && o.chipIn && o.actIn && o.h === 48, JSON.stringify(o));
-      console.log(`      @${w}px: scrollWidth=${b.sw} clientWidth=${b.cw} 番号=${b.num ? '出' : '隠'} 余白=${b.pad}px 札の大きさの行=${o.meta ? '出' : '隠'} 札の名前=${o.name ? '出' : '隠'} 札の幅=${o.chipW}px`);
+      check(`@${w}px 上の帯: .topbar の scrollWidth(${o.tbSw}) <= clientWidth(${o.tbCw})・札は帯の中で組の右・帯は 1 行（高さ 48px）`, o.tbSw <= o.tbCw && o.chipIn && o.actIn && o.h === 48, JSON.stringify(o));
+      console.log(`      @${w}px: scrollWidth=${b.sw} clientWidth=${b.cw} 余白=${b.pad}px 札の大きさの行=${o.meta ? '出' : '隠'} 札の名前=${o.name ? '出' : '隠'} 札の幅=${o.chipW}px`);
       await shot(`h-tabs-${w}`);
     }
-    // しきい値の境目（1439/1440・1279/1280・1100/1099・960・900・860・761）でも帯が溢れない・重ならない（タブは 10 個・ファイルは名前 30 文字を開いたまま）
+    // しきい値の境目（1439/1440・1279/1280・1100/1099・960・900・860・761）でも帯が溢れない・重ならない（タブは 11 個・ファイルは名前 30 文字を開いたまま）
     {
       const edge = [];
       await gotoWs('vector');
       for (const w of [1441, 1439, 1281, 1279, 1146, 1101, 1099, 961, 959, 901, 899, 861, 859, 800, 770, 762, 761]) {
         await setSize(w, 800);
         await sleep(350);
-        const q = await ev(`(() => { const tb = document.querySelector('.topbar'), tl = document.getElementById('ws-tabs'), act = document.querySelector('.topbar-actions').getBoundingClientRect(), bs = [...tl.querySelectorAll('button')], last = bs[bs.length - 1]; const chip = document.getElementById('file-chip'); const cr = chip.getBoundingClientRect(); return { fit: tb.scrollWidth <= tb.clientWidth && document.documentElement.scrollWidth <= innerWidth, tabsOk: last.offsetLeft + last.offsetWidth <= tl.clientWidth + 1, noOverlap: act.left >= tl.getBoundingClientRect().right - 1, chipIn: getComputedStyle(chip).display === 'none' || (cr.right <= act.right + 1 && cr.left >= tl.getBoundingClientRect().right - 1), h: Math.round(tb.getBoundingClientRect().height) }; })()`);
+        const q = await ev(`(() => { const tb = document.querySelector('.topbar'), tl = document.getElementById('ws-groups'), act = document.querySelector('.topbar-actions').getBoundingClientRect(), bs = [...tl.querySelectorAll('button')], last = bs[bs.length - 1]; const chip = document.getElementById('file-chip'); const cr = chip.getBoundingClientRect(); return { fit: tb.scrollWidth <= tb.clientWidth && document.documentElement.scrollWidth <= innerWidth, tabsOk: last.offsetLeft + last.offsetWidth <= tl.clientWidth + 1, noOverlap: act.left >= tl.getBoundingClientRect().right - 1, chipIn: getComputedStyle(chip).display === 'none' || (cr.right <= act.right + 1 && cr.left >= tl.getBoundingClientRect().right - 1), h: Math.round(tb.getBoundingClientRect().height) }; })()`);
         if (!(q.fit && q.tabsOk && q.noOverlap && q.chipIn && q.h === 48)) edge.push(`${w}: ${JSON.stringify(q)}`);
       }
-      check('しきい値の境目 17 幅（1441〜761px）で、帯が溢れず・タブが欠けず・札と重ならず・1 行（48px）', edge.length === 0, edge.join(' / '));
+      check('しきい値の境目 17 幅（1441〜761px）で、帯が溢れず・組が欠けず・札と重ならず・1 行（48px）', edge.length === 0, edge.join(' / '));
     }
     // 375 / 760: ページは横スクロールしない・タブの列だけ横スクロール・選んだタブが見える
     for (const w of [760, 375]) {
       await setSize(w, 800);
       await sleep(500);
-      for (const id of ['rig', 'batch', 'import']) {
+      for (const id of ['rig', 'batch', 'cutout']) {
         await gotoWs(id);
         const b = await tabBox();
         check(`@${w}px ${id}: ページは横スクロールしない・選んだタブが見える位置`, b.pageSw <= b.iw && b.selIn === true, JSON.stringify(b));

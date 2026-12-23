@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -66,12 +67,14 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
@@ -89,7 +92,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -123,7 +126,7 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -167,6 +170,7 @@ const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keyd
 async function intoRig() {
   await altKey('Digit0');
   await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 8000, 'Alt+0');
+  await waitFor(`!!window.__am?.rig?.debug`, 10000, '10 の読み込み'); // 画面が替わった後も、10 の部品はまだ読んでいる途中のことがある
   await sleep(300);
 }
 const view = () => rigX(`JSON.parse(JSON.stringify(d.store.view))`);
@@ -631,6 +635,32 @@ async function main() {
     await sleep(200);
     const keysAfter = keyTimesOf(await mot());
     check('取り消されたドラッグは離しても 1 手を積まない', JSON.stringify(keysAfter) === JSON.stringify(keysBefore) && (await rigX(`d.store.undoLabel`)) !== 'キーを動かす', JSON.stringify({ keysBefore, keysAfter, l: await rigX(`d.store.undoLabel`) }));
+  });
+
+  await step('L', 'ドラッグ中の Esc・2 本目の指', async () => {
+    const before = JSON.stringify(await mot());
+    const label0 = await rigX(`d.store.undoLabel`);
+    let ks = await keyBtns('all');
+    let k = ks[1];
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y);
+    for (let i = 1; i <= 4; i++) await mouse('mouseMoved', k.x - i * 15, k.y);
+    await press('Escape', 'Escape', 27);
+    await mouse('mouseReleased', k.x - 60, k.y);
+    await sleep(150);
+    check('ドラッグ中の Esc: 動かさずにやめる・1 手を積まない', JSON.stringify(await mot()) === before && (await rigX(`d.store.undoLabel`)) === label0);
+    ks = await keyBtns('all');
+    k = ks[1];
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y);
+    for (let i = 1; i <= 4; i++) await mouse('mouseMoved', k.x - i * 15, k.y);
+    const ghost0 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
+    await ev(`(() => { for (const type of ['pointermove', 'pointerup']) window.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: 5, clientY: 5, bubbles: true })); return true; })()`);
+    const ghost1 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
+    check('引いている間の 2 本目の指は無視（印は動かない・離しても確定しない）', ghost0 !== '' && ghost1 === ghost0 && JSON.stringify(await mot()) === before, JSON.stringify({ ghost0, ghost1 }));
+    await mouse('mouseReleased', k.x - 60, k.y);
+    await sleep(150);
+    check('最初の指を離すと 1 手', JSON.stringify(await mot()) !== before && (await rigX(`d.store.undoLabel`)) === 'キーを動かす');
   });
 
   await step('J', 'コンソールのエラー 0', async () => {

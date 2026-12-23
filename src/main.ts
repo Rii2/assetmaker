@@ -13,11 +13,15 @@ import { colorFingerprint, colorOptsOf, currentColors, normalizeColorSettings, r
 import { createPaletteLibrary } from './color/library.ts';
 import { health as aiHealth } from './restore/client.ts';
 import { createPaletteUI } from './palette-ui.ts';
-import { createRestoreUI } from './restore/restore-ui.ts';
+import { createRestoreUI, restoreLabel } from './restore/restore-ui.ts';
+import { restoreRows } from './restore/panel-state.ts';
 import type { RestoreResult } from './restore/types.ts';
 import type { CompareView, StageApi, StageResult } from './shell/stage.ts';
 import type { CurrentSettings } from './batch/types.ts';
 import { lineOptionsFor } from './cutout/state.ts';
+import { projectClient } from './project/client.ts';
+import { createSession, type Session } from './project/session.ts';
+import { EMPTY_WORK, type Work } from './project/work.ts';
 import { createSettingsLibrary } from './presets/library.ts';
 import {
   PRESET_KEYS, cutoutPresetOf, sanitizeCutoutPreset, sanitizeRestorePreset, sanitizeVectorPreset, summarizeCutout, summarizeRestore, summarizeVector,
@@ -26,6 +30,10 @@ import {
 import { createPresetUI } from './presets/ui.ts';
 import { createSvgRunner } from './shell/svg-runner.ts';
 import { createShell, type WorkspaceId } from './shell/workspaces.ts';
+import { dropText } from './shell/groups.ts';
+import { createHome, type HomeItem } from './shell/home.ts';
+import { NEXT_LABEL, nextPlan, type NextId } from './shell/next-plan.ts';
+import { createNextBar, type NextAction } from './shell/next-step.ts';
 import { makeSample } from './sample.ts';
 import { Viewer, bindCursorInfo, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
@@ -144,7 +152,7 @@ let preCutout: { image: RGBAImage; url: string } | null = null;
 /** 適用中の切り抜きの結果（無ければ null）。 */
 let appliedCutout: StageResult | null = null;
 /** 復元パネルが出している「復元後」のプレビュー。URL の持ち主は restore-ui（main は revoke しない）。 */
-let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string } | null = null;
+let restorePreview: { url: string; width: number; height: number; scale: number; heatmapUrl: string | null; label: string; result: RestoreResult } | null = null;
 /** 復元・切り抜き・レイヤーのワークスペースにいる間は run() を保留する。ほかへ移ったときに走らせる。 */
 let pendingRun = false;
 /** ワークスペースごとの比較の表示（showCompare。URL の持ち主は main）。owner を見ている間だけ出る。 */
@@ -170,9 +178,10 @@ const pal = createPaletteUI({
   root: $('pal'),
   viewer,
   toast: (m) => toast(m),
-  onEdits: (trace) => { if (trace) run(false, 150); },
+  onEdits: (trace) => { if (trace) run(false, 150); session.touch(); },
   refresh: () => { if (result) { present(result.vector, result.working); renderStats(); updateLabels(); } },
-  historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig', // 08 パーツ・09 一括・10 アニメは自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
+  historyKeys: () => shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig' && shell.current !== 'scene', // 08 パーツ・09 一括・10 アニメは自分の履歴を持つ（色の編集・レイヤーの履歴は動かさない）
+  canStep: () => !layers.busy,
 });
 // PSD のレイヤー欄。開いた PSD は doc worker が持ち、操作のたびに合成画像を返す（layers-ui.ts）。
 const layers = createLayersUI({
@@ -191,6 +200,7 @@ const layersPanel = createLayersPanel({
   upscaleBtn: $('btn-psd-upscale'),
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
+  sendToRig: (file) => sendPsdToRig(file),
   showPreview: (p) => void showLayerPreview(p),
   undo: () => pal.undo(),
   setJob: (j) => shell.setJob('layers', j),
@@ -200,6 +210,7 @@ layers.subscribe(() => {
   shell.setBadge('layers', n > 0 ? `加工済み ${n} 枚` : null);
   if (shell.current === 'layers') renderStats();
 });
+layers.subscribe((ev) => { if (ev === 'open') psdRev = 0; else if (ev === 'state') { psdRev++; session.touch(); } }); // [P12] 作品
 /** 量子化の結果（基準パレット）を決める入力: 入力画像・方式・色数・拡大・ノイズ軽減。変わったら色の編集は合わなくなる。 */
 let sourceSerial = 0;
 const paletteFingerprint = () => {
@@ -217,6 +228,11 @@ let vectorApplying = false;
 const vectorApplyNotes: string[] = [];
 let psdBusy = false;
 
+// [P13] 入口（後ろの区画）の入れ物。復元パネルは作った時から呼ぶので、先に置く。
+let nextQueued = false;
+/** 復元を当てている最中（終わってから次の画面へ移る）。 */
+let restoreApplying: Promise<void> = Promise.resolve();
+
 // 復元パネル（src/restore）。元画像は pristine ?? source。適用・取り消しは applyRestore が受ける。
 const restoreUI = createRestoreUI({
   root: $('restore-panel'),
@@ -227,7 +243,7 @@ const restoreUI = createRestoreUI({
     renderHistory();
     if (shell.current === 'restore') { syncViewer(true); renderStats(); }
   },
-  apply: (r) => void applyRestore(r),
+  apply: (r) => { restoreApplying = applyRestore(r); },
   progress: (text, f) => {
     restoreBusy = text !== null;
     shell.setJob('restore', text === null ? null : { text: '復元', ratio: f });
@@ -235,12 +251,13 @@ const restoreUI = createRestoreUI({
   },
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
+  changed: () => syncNext(),
 });
 shell.onChange((id, prev) => {
   restoreUI.setActive(id === 'restore');
   layersPanel.setActive(id === 'layers');
   if (id === 'restore' || prev === 'restore' || id === 'layers' || prev === 'layers' || id === 'cutout' || prev === 'cutout' || id === 'parts' || prev === 'parts') { syncViewer(true); renderStats(); }
-  else if (id === 'batch' || prev === 'batch' || id === 'rig' || prev === 'rig') renderStats();
+  else if (id === 'batch' || prev === 'batch' || id === 'rig' || prev === 'rig' || id === 'scene' || prev === 'scene') renderStats();
   if (id === 'layers' && layers.active) {
     // PSD があれば左欄の「レイヤー」を開く（閉じていたら）。
     const rail = document.querySelector<HTMLButtonElement>('#rail [data-lp="layers"]');
@@ -345,6 +362,7 @@ const workingListeners = new Set<() => void>();
 /** 作業画像（source.image）が変わった。token を進めて、onWorkingImageChange の受け手へ知らせる。 */
 function workingChanged(): void {
   workingToken++;
+  session.touch(); // [P12] 復元・切り抜き・レイヤー・別の画像
   for (const cb of [...workingListeners]) {
     try { cb(); } catch (e) { console.error(e); }
   }
@@ -377,6 +395,14 @@ async function openPsdInLayers(bytes: Uint8Array, name: string): Promise<void> {
   await loadFile(file);
   if (!layers.active || source?.name !== file.name) throw new Error('PSD をレイヤーとして開けませんでした');
   shell.set('layers');
+}
+/** 画像を作業画像として開き、ベクターへ移る（一括の結果から）。開けなかったら Error。 */
+async function openAsWorkingImage(bytes: Uint8Array, name: string): Promise<void> {
+  const file = new File([bytes as BlobPart], name || 'image.png', { type: 'image/png' });
+  const before = source;
+  await loadFile(file);
+  if (source === before || source?.name !== file.name) throw new Error('画像を開けませんでした');
+  shell.set('vector');
 }
 /** 一括の「今の設定から作る」用。各画面の今の設定の写し（applied = その画面の結果を作業画像に使っているか）。 */
 function getCurrentSettings(): CurrentSettings {
@@ -515,7 +541,7 @@ async function optReadyForExport(): Promise<boolean> {
   const t0 = Date.now();
   while (Date.now() - t0 < 30_000) {
     if (!optSettings.on || !result || result.vector.shapes.length === 0) return true;
-    if (activeOpt()) return true;
+    if (!debounce && !vecBusy && activeOpt()) return true; // 再ベクター化が控えている間の最適化後は、前の設定の物
     if (optError) return false;
     if (!optPending && busyJob === 0) scheduleOpt(0); // 誰も計算していなければ始める
     await new Promise((r) => setTimeout(r, 40));
@@ -628,7 +654,7 @@ const vectorTag = (): string => (optSettings.on && result?.opt && result.opt.sig
 function applyVectorView() {
   if (!result) return;
   const ws = shell.current;
-  if (ws === 'restore' || ws === 'layers' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig') return;
+  if (ws === 'restore' || ws === 'layers' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || ws === 'scene') return;
   const u = shownUrls();
   viewer.setVector(u[0], u[1]);
   $('tag-right').textContent = vectorTag();
@@ -664,6 +690,7 @@ const cutoutPanel = createCutoutPanel({
   toast: (m, kind, ms) => toast(m, kind, ms),
   save: (blob, name) => save(blob, name),
   setJob: (j) => shell.setJob('cutout', j),
+  changed: () => syncNext(),
 });
 shell.onChange((id) => cutoutPanel.setActive(id === 'cutout'));
 cutoutPanel.setActive(shell.current === 'cutout');
@@ -785,17 +812,17 @@ shell.onChange(() => presetUI.sync());
 // #parts-panel に src/parts/panel.ts を入れる。入力は stageApi.getWorkingImage()・重ね絵は stageApi.setOverlay('parts', …)。
 // ワークスペースを離れたら道具（setTool）と重ね絵を外し、戻ったら出し直す（panel.setActive）。
 // 08 を初めて開いたときに読み込む（動的 import。区画の外の import を増やさない）。読み込み中は shell の「画像を開くと使えます」の欄のまま。
-let partsPanel: Awaited<ReturnType<typeof import('./parts/panel.ts').createPartsPanel>> | null = null;
-let partsLoading = false;
+type PartsPanel = ReturnType<typeof import('./parts/panel.ts').createPartsPanel>;
+let partsPanel: PartsPanel | null = null;
+let partsLoading: Promise<PartsPanel | null> | null = null;
 let sendToRig: () => void = () => {}; // [P9] 後ろの区画で入れる（08 の「10 アニメで動かす」）
-function loadParts(): void {
-  if (partsPanel || partsLoading) return;
-  partsLoading = true;
+function loadParts(): Promise<PartsPanel | null> {
+  if (partsLoading) return partsLoading;
   const note = document.createElement('p');
   note.className = 'pt-loading';
   note.textContent = '読み込み中…';
   $('parts-panel').append(note);
-  import('./parts/panel.ts').then((m) => {
+  partsLoading = import('./parts/panel.ts').then((m) => {
     note.remove();
     partsPanel = m.createPartsPanel({
       root: $('parts-panel'),
@@ -806,42 +833,59 @@ function loadParts(): void {
       toast: (m2, kind, ms) => toast(m2, kind, ms),
       save: (blob, name) => save(blob, name),
       sendToRig: () => sendToRig(),
+      toCutout: () => shell.set('cutout'),
+      changed: () => { session.touch(); syncNext(); },
     });
     if (shell.current === 'parts') partsPanel.setActive(true); // 読み込み中に別へ移っていたら有効にしない
-  }).catch((e) => { note.textContent = '読み込めませんでした。ページを開き直してください'; partsLoading = false; console.error(e); });
+    return partsPanel;
+  }).catch((e) => { note.textContent = '読み込めませんでした。ページを開き直してください'; partsLoading = null; console.error(e); return null; });
+  return partsLoading;
 }
 shell.onChange((id) => {
-  if (id === 'parts') { if (partsPanel) partsPanel.setActive(true); else loadParts(); }
+  if (id === 'parts') { if (partsPanel) partsPanel.setActive(true); else void loadParts(); }
   else partsPanel?.setActive(false); // 離れるときは同期（遅れて走ると 03 の道具を外す）
 });
-if (shell.current === 'parts') loadParts();
+if (shell.current === 'parts') void loadParts();
 // ==== [P6] パーツ ここまで ====
 
 // ==== [P7] 一括 ====
 // （T7-UI: #batch-panel と #batch-stage に src/batch/panel.ts を入れる。bind は stageApi.getCurrentSettings()・vectorizeToSvg は使わない専用 worker）
 // 画面の JS は、09 を初めて開いたときに読む（最初の画面を重くしない）。読み込みが終わる前に別の画面へ移っていたら、有効にしない。
-import type { BatchPanel } from './batch/panel.ts';
-let batchPanel: BatchPanel | null = null;
+import type { BatchTab } from './batch/tab.ts';
+import type { SentCharacter } from './batch/rig-panel.ts';
+let batchPanel: BatchTab | null = null;
+/** 10 から送られて、09 の画面を待っているキャラクター。 */
+const charsForBatch: SentCharacter[] = [];
 let batchLoading = false;
 function syncBatch(): void {
   const on = shell.current === 'batch';
   if (batchPanel) { batchPanel.setActive(on); return; }
   if (!on || batchLoading) return;
   batchLoading = true;
-  import('./batch/panel.ts').then((m) => {
-    batchPanel = m.createBatchPanel({
+  import('./batch/tab.ts').then((m) => {
+    batchPanel = m.createBatchTab({
       root: $('batch-panel'),
       stage: $('batch-stage'),
       shell,
       getCurrentSettings: () => stageApi.getCurrentSettings(),
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
+      hasImage: () => source !== null,
+      openImage: openAsWorkingImage,
+      openPsd: openPsdInLayers,
     });
     batchPanel.setActive(shell.current === 'batch');
+    void batchPanel.addCharacters(charsForBatch.splice(0));
   }, () => { batchLoading = false; toast('一括の画面を読み込めませんでした', 'error'); });
 }
 shell.onChange(() => syncBatch());
 syncBatch();
+/** 10 の「09 一括へ送る」。 */
+function sendCharacterToBatch(file: File, from: string): void {
+  charsForBatch.push({ file, from });
+  shell.set('batch');
+  if (batchPanel) void batchPanel.addCharacters(charsForBatch.splice(0));
+}
 // ==== [P7] 一括 ここまで ====
 
 // ==== [P9] アニメ ====
@@ -859,6 +903,9 @@ function loadRig(): Promise<RigPanel | null> {
       shell,
       hasParts: () => partsPanel?.hasParts() ?? false,
       getPartsSource: async () => (partsPanel ? partsPanel.getRigSource() : null),
+      stageApi,
+      sendToBatch: sendCharacterToBatch,
+      changed: () => syncNext(),
       toast: (msg, kind, ms) => toast(msg, kind, ms),
       save: (blob, name) => save(blob, name),
     });
@@ -879,7 +926,226 @@ sendToRig = () => {
   shell.set('rig');
   void loadRig().then((p) => { if (p && shell.current === 'rig') return p.importFromParts(); });
 };
+/** 06 の「動きへ送る」: 10 へ移り、その PSD を 10 で開いたのと同じに取り込む。 */
+function sendPsdToRig(file: File): void {
+  shell.set('rig');
+  void loadRig().then((p) => { if (p && shell.current === 'rig') return p.openFile(file); });
+}
 // ==== [P9] アニメ ここまで ====
+
+// ==== [P12] 作品 ====
+// 作品ファイル（.amproj）と、01〜08 の作りかけの控え。段取りは src/project/session.ts。ここは 01〜08 の中身の出し入れだけ。
+/** 開いた PSD の元のファイル（レイヤーを直していなければ、これをそのまま入れる）。 */
+let workPsdFile: Blob | null = null;
+/** レイヤーを直した回数（開くたびに 0）と、その時点の PSD。 */
+let psdRev = 0;
+let psdBytes: { rev: number; file: Blob | null; bytes: Uint8Array } | null = null;
+async function workPsd(): Promise<Uint8Array> {
+  if (!psdBytes || psdBytes.rev !== psdRev || psdBytes.file !== workPsdFile) {
+    const at = { rev: psdRev, file: workPsdFile };
+    psdBytes = { ...at, bytes: new Uint8Array(psdRev === 0 && workPsdFile ? await workPsdFile.arrayBuffer() : await layers.psdBytes()) };
+  }
+  return psdBytes.bytes;
+}
+/** 01〜08 の今の中身（パーツと PSD のほか）。待たずに 1 度に写す。 */
+function workSnapshot(): Work {
+  if (!source) return { ...EMPTY_WORK, screen: shell.current };
+  const c = normalizeColorSettings(settings.opts, settings.paletteName);
+  const cs = cutoutPanel.settings();
+  const colors = pal.edits();
+  return {
+    ...EMPTY_WORK,
+    screen: shell.current,
+    source: { name: source.name, via: source.via, ...(source.originalSize ? { originalSize: source.originalSize } : {}), ...(layers.active ? {} : { image: originalBase().image }) },
+    restore: pristine ? appliedResult : null,
+    cutout: appliedCutout ? { ...appliedCutout } : null,
+    settings: {
+      restore: restoreUI.settings(), cutout: cutoutPresetOf({ ...cs.settings, method: cs.method }), vector: vectorCapture(),
+      ...(c.fixedPalette ? { palette: { colors: c.fixedPalette.map((x) => ({ ...x })), ...(c.paletteName ? { name: c.paletteName } : {}) } } : {}),
+      ...(colors ? { colors } : {}),
+    },
+  };
+}
+async function captureWork(): Promise<Work | null> {
+  for (let i = 0; i < 4; i++) {
+    const at = workSerial;
+    const w = workSnapshot();
+    const psd = w.source && layers.active ? await workPsd() : null;
+    const parts = w.source ? await partsPanel?.saveState() : null;
+    if (at !== workSerial) continue; // 待つ間に変わった
+    return { ...w, source: w.source && psd ? { ...w.source, psd } : w.source, parts: parts?.state ?? null, activePart: parts?.activeId ?? null };
+  }
+  return null;
+}
+/** 画像を閉じて、最初の状態に戻す。 */
+function closeSource(): void {
+  loadSeq.next();
+  layers.close();
+  dropCutout();
+  dropRestore();
+  jobCounter++;
+  clearTimeout(debounce);
+  debounce = 0;
+  pendingRun = false;
+  if (busyJob && worker) { worker.terminate(); worker = null; busyJob = 0; }
+  endVecJob();
+  hideProgress();
+  for (const id of [...compares.keys()]) void showCompare(id, null);
+  if (source) URL.revokeObjectURL(source.url);
+  source = null;
+  workPsdFile = null;
+  sourceSerial++;
+  aiCache.clear();
+  pal.reset();
+  clearResult();
+  viewer.clearOverlays();
+  app.dataset.state = 'empty';
+  $('file-chip').hidden = true;
+  shell.setFile(null);
+  restoreUI.originalChanged();
+  renderHistory();
+  renderStats();
+  workingChanged();
+}
+async function applyWork(w: Work): Promise<string[]> {
+  const lost: string[] = [];
+  const s = w.source;
+  if (!s) { if (source) closeSource(); return lost; }
+  loadSeq.next(); // 読んでいる途中のファイルがあれば、捨てる
+  if (s.psd) {
+    const file = new Blob([s.psd as BlobPart]);
+    const image = await layers.open(s.psd.slice().buffer as ArrayBuffer, s.name);
+    setSource({ image, name: s.name, via: s.via, url: URL.createObjectURL(await encodePng(image)), ...(s.originalSize ? { originalSize: s.originalSize } : {}) }, true);
+    workPsdFile = file;
+  } else {
+    setSource({ image: s.image!, name: s.name, via: s.via, url: URL.createObjectURL(await encodePng(s.image!)), ...(s.originalSize ? { originalSize: s.originalSize } : {}) });
+  }
+  const vector = sanitizeVectorPreset(w.settings.vector);
+  if (vector) {
+    delete vector.palette; // 色は下で直に当てる（保存したパレットが、この PC に無くてもよい）
+    vectorApply(vector);
+    const p = w.settings.palette;
+    if (p) { writeColorSettings(settings, normalizeColorSettings({ ...settings.opts, fixedPalette: p.colors }, p.name)); syncControls(); saveSettings(); }
+  }
+  const restore = sanitizeRestorePreset(w.settings.restore);
+  if (restore) restoreUI.apply(restore);
+  const cutout = sanitizeCutoutPreset(w.settings.cutout);
+  if (cutout) cutoutPanel.apply(cutout);
+  if (w.restore) { await restoreUI.adopt(w.restore); await applyRestore(w.restore); }
+  if (w.cutout) await applyCutout({ ...w.cutout });
+  if (w.parts) {
+    const p = await loadParts();
+    if (!p || !(await p.loadState(w.parts, w.activePart))) lost.push('パーツを戻せませんでした');
+  }
+  if (w.settings.colors) pal.restore(w.settings.colors);
+  return lost;
+}
+/** 絵の小さい写し（札用）。大きい絵は画素を飛ばして写してから縮める。 */
+function smallPicture(img: RGBAImage, px = 112): string {
+  const step = Math.max(1, Math.floor(Math.max(img.width, img.height) / (px * 4)));
+  const w = Math.max(1, Math.floor(img.width / step)), hgt = Math.max(1, Math.floor(img.height / step));
+  const from = new Uint32Array(img.data.buffer, img.data.byteOffset, img.width * img.height);
+  const mid = document.createElement('canvas'); mid.width = w; mid.height = hgt;
+  const data = new ImageData(w, hgt); const to = new Uint32Array(data.data.buffer);
+  for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) to[y * w + x] = from[y * step * img.width + x * step];
+  mid.getContext('2d')!.putImageData(data, 0, 0);
+  const k = Math.min(1, px / Math.max(w, hgt));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(hgt * k));
+  const g = c.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(mid, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+/** 今の絵が、どこまで進んだか（札の文）。 */
+const workStage = (w: Pick<Work, 'parts' | 'cutout' | 'restore'>): string =>
+  (w.parts ? 'パーツ分けまで' : w.cutout ? `${w.cutout.label === '線画' ? '線画' : '切り抜き'}まで` : w.restore ? '復元まで' : layers.active ? 'レイヤーの途中' : '絵を開いた所');
+function workLook(w: Work): { stage: string; thumb?: string } {
+  return { stage: workStage(w), ...(source ? { thumb: smallPicture(source.image) } : {}) };
+}
+/** 中身が変わるたびに進む（控えを写している間に変わったかを見る）。 */
+let workSerial = 0;
+const workSession = createSession({
+  shell,
+  client: projectClient(),
+  toast: (m, kind, ms) => toast(m, kind, ms),
+  save: (blob, name) => save(blob, name),
+  capture: captureWork,
+  worth: () => source !== null && (pristine !== null || preCutout !== null || (partsPanel?.hasParts() ?? false) || (layers.active && psdRev > 0) || pal.hasEdits()),
+  name: () => source?.name.replace(/\.[^.]+$/, '') ?? '',
+  busy: () => layers.busy || psdBusy,
+  apply: applyWork,
+  loaded: () => { if (pendingRun && !deferRun()) { pendingRun = false; run(true); } }, // 保留していたベクター化を、見ている画面に合わせて走らせる
+  rig: () => rigPanel,
+  loadRig,
+  scene: () => scenePanel,
+  loadScene,
+  look: workLook,
+  rows: $('hero-drafts'),
+});
+const session: Pick<Session, 'touch'> = { touch() { workSerial++; workSession.touch(); } };
+$('btn-work-save').addEventListener('click', () => void workSession.save());
+$('btn-hero-work').addEventListener('click', () => openWorkPicker());
+const workInput = $<HTMLInputElement>('work-input');
+const openWorkPicker = () => workInput.click();
+workInput.addEventListener('change', () => {
+  const f = workInput.files?.[0];
+  workInput.value = '';
+  if (f) void workSession.openFile(f);
+});
+const isWorkFile = (f: File) => /\.amproj$/i.test(f.name);
+shell.onChange((id) => { if (id === 'import') workSession.refresh(); });
+// 作品ファイルは、どの画面に落としても作品として開く（10・11・09 の受け口より先に見る）
+window.addEventListener('drop', (e) => {
+  const f = [...(e.dataTransfer?.files ?? [])].find(isWorkFile);
+  if (!f) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  dragDepth = 0;
+  overlay.classList.remove('show');
+  document.querySelectorAll('.se-over').forEach((x) => x.classList.remove('se-over'));
+  void workSession.openFile(f);
+}, true);
+// ==== [P12] 作品 ここまで ====
+
+// ==== [P11] 動画 ====
+// #scene-panel と #scene-stage に src/scene/panel.ts を入れる。11 を初めて開いたときに読む。
+import type { ScenePanel } from './scene/panel.ts';
+let scenePanel: ScenePanel | null = null;
+let sceneLoading: Promise<ScenePanel | null> | null = null;
+function loadScene(): Promise<ScenePanel | null> {
+  if (sceneLoading) return sceneLoading;
+  sceneLoading = import('./scene/panel.ts').then((m) => {
+    scenePanel = m.createScenePanel({
+      root: $('scene-panel'),
+      stage: $('scene-stage'),
+      shell,
+      getRigCharacter: () => rigPanel?.getCurrent() ?? null,
+      toast: (msg, kind, ms) => toast(msg, kind, ms),
+      save: (blob, name) => save(blob, name),
+    });
+    scenePanel.setActive(shell.current === 'scene');
+    return scenePanel;
+  }, () => { sceneLoading = null; toast('動画の画面を読み込めませんでした', 'error'); return null; });
+  return sceneLoading;
+}
+function syncScene(): void {
+  const on = shell.current === 'scene';
+  if (scenePanel) scenePanel.setActive(on); else if (on) void loadScene();
+}
+shell.onChange(() => syncScene());
+syncScene();
+// ==== [P11] 動画 ここまで ====
+
+// ==== [P12] 立体感とノーマルマップ ====
+// 07 書き出しのボタン。今の絵（復元・切り抜きの後）を src/light/editor.ts の窓で開く。
+const normalBtn = $<HTMLButtonElement>('btn-normal');
+const syncNormal = (): void => { normalBtn.disabled = getWorkingImage() === null; };
+normalBtn.addEventListener('click', () => openRelief());
+function openRelief(): void {
+  const w = getWorkingImage();
+  if (!w) return;
+  void Promise.all([import('./light/editor.ts'), import('./light/types.ts')]).then(([m, t]) => m.openReliefEditor({ name: w.name.replace(/\.[^.]+$/, ''), subject: { kind: 'image', image: w.image }, relief: t.RELIEF_DEFAULT, toast: (msg, kind, ms) => toast(msg, kind, ms), save: (blob, name) => save(blob, name) }), () => toast('立体感の画面を読み込めませんでした', 'error'));
+}
+shell.onChange(syncNormal); onWorkingImageChange(syncNormal); syncNormal();
+// ==== [P12] 立体感とノーマルマップ ここまで ====
 
 let toastTimer = 0;
 let toastMs = 3200;
@@ -920,8 +1186,10 @@ $('toast').addEventListener('pointerleave', () => { if (!$('toast').hidden && !$
 $('toast').addEventListener('focusout', () => { if (!$('toast').hidden) armToast(Math.min(toastMs, 2500)); });
 
 /** 下の帯の「ベクター化」の札（中央の #progress とは別に出す）。 */
-const vecJob = (ratio?: number) => shell.setJob('vector', { text: 'ベクター化', ratio });
-const endVecJob = () => shell.setJob('vector', null);
+let vecBusy = false; // ベクター化の最中（AI 拡大の間も含む。busyJob は worker に渡してから立つ）
+let vecFailed = false; // 直前のベクター化が失敗した（result は前の設定・前の絵の物）
+const vecJob = (ratio?: number) => { vecBusy = true; shell.setJob('vector', { text: 'ベクター化', ratio }); };
+const endVecJob = () => { vecBusy = false; shell.setJob('vector', null); };
 
 function showProgress(text: string, fraction: number) {
   progressEl.hidden = false;
@@ -1164,6 +1432,9 @@ $('zoom-label').addEventListener('click', () => viewer.setZoom(1));
 // =============================================================================================
 // Loading images
 
+/** 開いた後にすること。to = 見せる画面・rig = キャラを動かす（PSD はそのままアニメへ）・then = 開いた後に呼ぶ。 */
+interface Opening { to?: WorkspaceId; rig?: boolean; then?(): void }
+
 function setHeroLoading(text: string | null) {
   $('dz-loading').hidden = text === null;
   if (text) $('dz-loading-text').textContent = text;
@@ -1179,46 +1450,65 @@ async function isPsdFile(file: File): Promise<boolean> {
   }
 }
 
-/** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。 */
-async function loadPsd(file: File): Promise<boolean> {
+/** 読み込みの番号。遅い読み込み（HEIC・大きな PSD）が、後から選ばれた画像を上書きしないように、最後の 1 つだけを採る。 */
+const loadSeq = createSeq();
+
+/** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。live = まだ最後に選ばれたファイルか。 */
+async function loadPsd(file: File, live: () => boolean, how: Opening = {}): Promise<boolean> {
   try {
     const bytes = await file.arrayBuffer();
-    const composite = await layers.open(bytes, file.name || 'image.psd');
+    const keep = new Blob([bytes]); // [P12] 作品に入れる元の PSD（ディスクの元ファイルが後で変わってもよいように写す）
+    const composite = await layers.open(bytes, file.name || 'image.psd', live);
     const blob = await encodePng(composite);
-    setSource({ image: composite, name: file.name || 'image.psd', url: URL.createObjectURL(blob), via: 'PSD' }, true);
+    if (!live()) return true;
+    setSource({ image: composite, name: file.name || 'image.psd', url: URL.createObjectURL(blob), via: 'PSD' }, true, how.to ?? (shell.current === 'import' ? 'layers' : undefined));
+    workPsdFile = keep;
     return true;
   } catch (e) {
+    if (!live()) return true;
     toast(`PSD をレイヤー付きで開けませんでした（${e instanceof Error ? e.message : e}）。通常の画像として読み込みます。`, 'error', 6000);
     return false;
   }
 }
 
-async function loadFile(file: File) {
-  if (source) showProgress('画像を読み込み中…', 0.05);
-  else setHeroLoading('画像を読み込み中…');
+async function loadFile(file: File, how: Opening = {}) {
+  if (isWorkFile(file)) { await workSession.openFile(file); return; } // [P12] 作品
+  if (/\.amchar$/i.test(file.name)) { openInRig(file); return; }
+  const my = loadSeq.next();
+  const live = () => loadSeq.isCurrent(my);
+  const tell = (text: string) => { if (source && shell.current !== 'import') showProgress(text, 0.05); else setHeroLoading(text); };
+  tell('画像を読み込み中…');
   try {
-    if (await isPsdFile(file)) {
-      if (source) showProgress('PSD を読み込み中…', 0.05); else setHeroLoading('PSD を読み込み中…');
-      if (await loadPsd(file)) return;
+    const psd = await isPsdFile(file);
+    if (!live()) return;
+    if (psd && how.rig) { openInRig(file); return; } // レイヤーのまま、アニメがパーツとして取り込む
+    if (psd) {
+      tell('PSD を読み込み中…');
+      if (await loadPsd(file, live, how)) { if (live()) how.then?.(); return; }
     }
-    const decoded = await decodeFile(file, (msg) => (source ? showProgress(statusJa(msg), 0.05) : setHeroLoading(statusJa(msg))));
+    const decoded = await decodeFile(file, (msg) => { if (live()) tell(statusJa(msg)); });
     const blob = await encodePng(decoded.image);
+    if (!live()) return;
     setSource({
       image: decoded.image,
       name: file.name || 'pasted-image.png',
       url: URL.createObjectURL(blob),
       via: decoded.via === 'imagemagick' ? (/\.([a-z0-9]+)$/i.exec(file.name)?.[1] ?? 'file').toUpperCase() : (file.type.split('/')[1] || 'image').toUpperCase().replace('SVG+XML', 'SVG').replace('JPEG', 'JPG'),
       originalSize: decoded.originalSize,
-    });
+    }, false, how.to);
+    if (how.rig) splitParts();
+    how.then?.();
   } catch (e) {
+    if (!live()) return;
     hideProgress();
     toast(e instanceof Error ? errorJa(e.message) : 'このファイルを読み込めませんでした。', 'error', 6000);
   } finally {
-    setHeroLoading(null);
+    if (live()) setHeroLoading(null);
   }
 }
 
-function setSource(s: Source, fromPsd = false) {
+function setSource(s: Source, fromPsd = false, to?: WorkspaceId) {
+  workSession.leave(); // [P12] 今の絵の控えは「前回の続き」に残す
   if (!fromPsd) layers.close(); // PSD 以外を開いたら doc worker を終了してレイヤー欄を消す
   optView = 'after'; vecopt.resetView(); // [P4] 別の画像では「最適化後」に戻す
   dropCutout(); // 切り抜きの適用は復元より先に外す（source が直前の画像へ戻る）
@@ -1231,20 +1521,20 @@ function setSource(s: Source, fromPsd = false) {
   if (hadEdits) toast('画像が変わったので色の編集を取り消しました');
   clearResult();
   app.dataset.state = 'loaded';
-  $('btn-new').hidden = false;
   $('file-chip').hidden = false;
   $('file-name').textContent = s.name;
   $('file-chip').removeAttribute('title');
   $('file-chip').dataset.tip = s.name; // 帯が狭いとき名前は省略される。全部は吹き出しで読める
   $('file-meta').textContent = `${s.via} · ${s.image.width}×${s.image.height}`;
   shell.setFile({ name: s.name, meta: $('file-meta').textContent!, url: s.url });
-  if (shell.current === 'import') shell.set('vector');
+  // 何をするかを決めて開いたら、その画面から。決めずに開いたら復元から（何も自動では始めない）
+  if (to) shell.set(to); else if (shell.current === 'import' && !workSession.loading) shell.set('restore');
   restoreUI.originalChanged();
   viewer.clearOverlays(); // 別の画像: 古い重ね絵は外す（受け手は onWorkingImageChange で出し直す）
   syncViewer(false);
   renderHistory();
   renderStats();
-  if (s.originalSize) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
+  if (s.originalSize && !workSession.loading) toast(`大きな画像のため ${s.originalSize.width}×${s.originalSize.height} から ${s.image.width}×${s.image.height} に縮小しました。`, 'info', 5000);
   workingChanged();
   run(true);
 }
@@ -1415,9 +1705,7 @@ function originalDetail(): string {
   if (source.originalSize) parts.push(`元 ${source.originalSize.width}×${source.originalSize.height}${NBSP}から縮小`);
   return parts.join(' · ');
 }
-function restoreDetail(): string {
-  const r = appliedResult;
-  if (!r || !pristine) return ''; // まだ適用していない結果の設定は main には見えない
+function restoreDetail(r: RestoreResult): string {
   const p = r.params;
   const parts = [RESTORE_MODE_JA[p.mode] ?? '', `${p.scale}×`];
   if (p.mode !== 'pixel') parts.push(`強さ${NBSP}${Math.round(r.finish.strength * 100)}%`);
@@ -1486,13 +1774,13 @@ function renderHistory() {
     if (pristine) void restoreUI.setApplied(false);
     else if (appliedCutout) void applyCutout(null);
   }, () => encodePng(o.image));
-  if (restorePreview) {
-    const rp = restorePreview;
-    const applied = appliedResult;
-    row(rp.label, `${rp.width}×${rp.height}`, restoreDetail(), !!pristine && !appliedCutout, () => {
-      if (appliedCutout) void applyCutout(null).then(() => { if (!pristine) void restoreUI.setApplied(true); });
+  const inUse = pristine ? appliedResult : null;
+  for (const { result: r, applied } of restoreRows(inUse, restorePreview?.result ?? null)) {
+    row(restoreLabel(r.params), `${r.image.width}×${r.image.height}`, applied ? restoreDetail(r) : inUse ? '未適用' : '', applied && !appliedCutout, () => {
+      if (applied) { if (appliedCutout) void applyCutout(null); return; }
+      if (appliedCutout) void applyCutout(null).then(() => { void restoreUI.setApplied(true); });
       else void restoreUI.setApplied(true);
-    }, async () => (applied && pristine ? encodePng(applied.image) : (await fetch(rp.url)).blob()));
+    }, () => encodePng(r.image));
   }
   if (appliedCutout) {
     const img = source.image;
@@ -1510,27 +1798,26 @@ function clearResult() {
   if (result) for (const u of result.urls) URL.revokeObjectURL(u);
   result = null;
   syncVecopt();
-  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout' && shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
+  if (shell.current !== 'restore' && shell.current !== 'layers' && shell.current !== 'cutout' && shell.current !== 'parts' && shell.current !== 'batch' && shell.current !== 'rig' && shell.current !== 'scene') viewer.clearVector(); // 復元ワークスペースでは「復元後」を出しているので触らない（出るときに syncViewer が直す）
   updateLabels();
 }
 
-const openPicker = () => fileInput.click();
+/** 次に選ばれたファイルを、どう開くか。選ばずに閉じたら忘れる。 */
+let opening: Opening = {};
+const openPicker = (how: Opening = {}) => { opening = how; fileInput.click(); };
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files?.[0];
-  if (f) loadFile(f);
+  const f = fileInput.files?.[0]; const how = opening;
+  opening = {};
+  if (f) void loadFile(f, how);
   fileInput.value = '';
 });
-$('btn-upload').addEventListener('click', (e) => { e.stopPropagation(); openPicker(); });
-$('btn-new').addEventListener('click', openPicker);
-$('dropzone').addEventListener('click', (e) => { if (!(e.target as HTMLElement).closest('button')) openPicker(); });
-$('dropzone').addEventListener('keydown', (e) => {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openPicker(); }
-});
-$('btn-hero-batch').addEventListener('click', (e) => { e.stopPropagation(); shell.set('batch'); });
-$('btn-sample').addEventListener('click', async (e) => {
-  e.stopPropagation();
+fileInput.addEventListener('cancel', () => { opening = {}; });
+$('btn-sample').addEventListener('click', async () => {
+  const my = loadSeq.next();
   const img = makeSample();
   const blob = await encodePng(img);
+  if (!loadSeq.isCurrent(my)) return;
+  setHeroLoading(null); // 先に始めた読み込みの表示が残っていれば消す
   setSource({ image: img, name: 'sample.png', url: URL.createObjectURL(blob), via: 'PNG' });
 });
 
@@ -1539,8 +1826,8 @@ const overlay = $('drop-overlay');
 let dragDepth = 0;
 const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
 const inBatch = () => shell.current === 'batch'; // 画像が無くても同じ（一覧が自分で受ける）
-const inRigArea = (e: Event) => e.target instanceof Element && e.target.closest('#rig-stage, #rig-panel') !== null; // 10 アニメの画面の上へのドロップは、その画面が受ける
-window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch() && !inRigArea(e)) { dragDepth++; overlay.classList.add('show'); } });
+const inRigArea = (e: Event) => e.target instanceof Element && e.target.closest('#rig-stage, #rig-panel, #scene-stage, #scene-panel') !== null; // 10 アニメ・11 動画の画面の上へのドロップは、その画面が受ける
+window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch() && !inRigArea(e)) { dragDepth++; $('drop-text').textContent = dropText(shell.current, source !== null); overlay.classList.add('show'); } });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.classList.remove('show'); } });
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', (e) => {
@@ -1555,7 +1842,7 @@ window.addEventListener('drop', (e) => {
 
 // Paste from clipboard.
 window.addEventListener('paste', (e) => {
-  if (inBatch()) return;
+  if (inBatch() || shell.current === 'scene') return; // 11 動画は自分で受ける
   const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file');
   const f = item?.getAsFile();
   if (f) { e.preventDefault(); loadFile(f); }
@@ -1580,17 +1867,19 @@ function getWorker(): Worker {
  * （palette-ui の履歴は結果が出るまで積めず、Ctrl+Z でレイヤーの加工が戻せなくなるため）。
  */
 function deferRun(): boolean {
+  if (workSession.loading) return true; // [P12] 作品を読み込んでいる間は、終わってから 1 回だけ
   const ws = shell.current;
-  return ws === 'restore' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || (ws === 'layers' && result !== null);
+  return ws === 'import' || ws === 'restore' || ws === 'cutout' || ws === 'parts' || ws === 'batch' || ws === 'rig' || ws === 'scene' || (ws === 'layers' && result !== null);
 }
 
 function run(immediate = false, delay = 280) {
   clearTimeout(debounce);
+  debounce = 0;
   if (!source) return;
   if (deferRun()) { pendingRun = true; return; } // 復元・切り抜き・レイヤーを見ている間は走らせない（出たときに走る）
   checkPaletteFingerprint();
   if (immediate) void process();
-  else debounce = window.setTimeout(() => void process(), delay);
+  else debounce = window.setTimeout(() => { debounce = 0; void process(); }, delay);
 }
 
 function aiUpscaled(src: Source, f: 2 | 4, onProgress: (p: number) => void): Promise<RGBAImage> {
@@ -1609,6 +1898,7 @@ async function process() {
   pendingRun = false;
   const src = source;
   const id = ++jobCounter;
+  vecFailed = false;
   vecJob();
   const opts = { ...settings.opts };
   // A previous job still running is outdated: restart the worker instead of waiting.
@@ -1669,6 +1959,7 @@ async function process() {
       showResult(m.vector, { data: new Uint8ClampedArray(m.working.data), width: m.working.width, height: m.working.height }, sentEdits);
     } else if (m.type === 'error') {
       busyJob = 0;
+      vecFailed = true;
       endVecJob();
       hideProgress();
       toast(`ベクター化に失敗しました: ${m.message}`, 'error', 6000);
@@ -1676,6 +1967,7 @@ async function process() {
   };
   wk.onerror = (e) => {
     busyJob = 0;
+    vecFailed = true;
     endVecJob();
     hideProgress();
     toast(`ベクター化に失敗しました: ${e.message || 'ワーカーのエラー'}`, 'error', 6000);
@@ -1724,7 +2016,7 @@ function renderStats() {
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
   }
-  if (shell.current === 'parts' || shell.current === 'batch' || shell.current === 'rig') {
+  if (shell.current === 'parts' || shell.current === 'batch' || shell.current === 'rig' || shell.current === 'scene') {
     parts.push(`<span>作業画像 <b>${s.width}×${s.height}</b></span>`);
     el.innerHTML = parts.join('<span class="sep" aria-hidden="true"></span>');
     return;
@@ -1822,14 +2114,32 @@ function save(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/**
+ * 書き出し・コピーの前に呼ぶ。保留・予約・計算中のベクター化が終わるまで待つ（待たないと、今の設定・今の絵ではない前の結果が保存される）。
+ * 何も控えていなければすぐ返る。戻り: true = 書き出してよい（失敗・時間切れなら前の結果であることを知らせる）・false = 待つ間に別の画像になった。
+ */
+async function vectorReadyForExport(): Promise<boolean> {
+  const src = source;
+  if (debounce) run(true);
+  if (pendingRun) shell.set('export'); // レイヤーなどを見ている間は保留になっている。書き出しへ移ると走る
+  const t0 = Date.now();
+  while ((debounce || vecBusy) && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 40));
+  if (source !== src || !result) return false;
+  if (vecFailed || vecBusy) toast('今の設定でベクター化できていないため、前の結果を書き出します', 'error', 6000);
+  return true;
+}
+
+let exporting = false; // 待っている間にもう一度押しても 2 つ保存しない
 async function download() {
   if (!result && pendingRun && source && !psdBusy) { shell.set('export'); return; } // 保留中のベクター化は書き出しワークスペースで走る
-  if (!result || !source || psdBusy) return;
+  if (!result || !source || psdBusy || exporting) return;
   const f = settings.format;
   const base = `${source.name.replace(/\.[^.]+$/, '') || 'image'}-vector`;
   const btn = $<HTMLButtonElement>('btn-download');
   btn.disabled = true;
+  exporting = true;
   try {
+    if (f !== 'psd' && !(await vectorReadyForExport())) return; // PSD は今の設定で計算し直すので待たない
     if (optSettings.on && f !== 'psd' && f !== 'upscaled' && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4] 最適化後ができてから書き出す
     if (!result) return;
     const ex = exportTarget(); // [P4] ON なら最適化後。OFF は今までと同じ
@@ -1850,6 +2160,7 @@ async function download() {
   } catch (e) {
     toast(`書き出しに失敗しました: ${e instanceof Error ? e.message : e}`, 'error');
   } finally {
+    exporting = false;
     btn.disabled = !result;
   }
 }
@@ -1858,6 +2169,7 @@ $('btn-download').addEventListener('click', () => void download());
 $('btn-copy').addEventListener('click', async () => {
   if (!result) return;
   try {
+    if (!(await vectorReadyForExport())) return;
     if (optSettings.on && !(await optReadyForExport())) toast('最適化できなかったので、そのまま書き出しました', 'error', 5000); // [P4]
     await navigator.clipboard.writeText(exportTarget().svg);
     toast('SVG コードをクリップボードにコピーしました');
@@ -2127,6 +2439,8 @@ psdDialog.addEventListener('close', () => {
 // =============================================================================================
 // Keyboard shortcuts
 
+/** 10 アニメ・11 動画（表示部の代わりに自分の画面を出している）。 */
+const otherStage = () => $('app').dataset.ws === 'rig' || $('app').dataset.ws === 'scene';
 window.addEventListener('keydown', (e) => {
   if (psdDialog.open) return;
   const t = e.target as HTMLElement;
@@ -2134,16 +2448,21 @@ window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && (e.key.toLowerCase() === 'o' || e.key.toLowerCase() === 's')) {
     e.preventDefault(); // ブラウザの既定（保存・開くダイアログ）は常に止める
-    if (document.querySelector('dialog[open]')) return; // ダイアログ（ショートカットの一覧・PSD など）が開いている間は書き出しも開くも走らせない
-    if (e.key.toLowerCase() === 'o') openPicker(); else void download();
+    if (e.repeat || document.querySelector('dialog[open]') || otherStage()) return; // 10 アニメ・11 動画は自分で受ける（.amchar・.amscene の保存・開く）。ダイアログ（ショートカットの一覧・PSD など）が開いている間は保存も開くも走らせない
+    if (e.key.toLowerCase() === 'o') openPicker(); else void workSession.save();
+    return;
+  }
+  if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { // 書き出し（右上のボタンと同じ。色・ベクターでは、書き出しの設定のまますぐ保存する）
+    e.preventDefault();
+    if (!e.repeat && !document.querySelector('dialog[open]')) exportHere(true);
     return;
   }
   if (typing || mod || e.altKey || !source || document.querySelector('dialog[open]')) return; // 入力中・dialog が開いている間は 1 文字のキーを効かせない
-  if (($('app').dataset.ws === 'batch' || $('app').dataset.ws === 'rig') && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
+  if (($('app').dataset.ws === 'batch' || otherStage()) && /^[0-5+=\-_pP]$/.test(e.key)) return; // 一括は画面が別（表示部は隠れている）。見えていない表示部のモード・拡大率を動かさない
   const modes: ViewMode[] = ['compare', 'original', 'vector', 'outlines', 'side']; // キー 1〜4 と 5（並べる）
   if ((shell.current === 'layers' || shell.current === 'cutout' || shell.current === 'parts') && e.key >= '1' && e.key <= '5' && (!compares.has(shell.current) || e.key === '4')) return; // 比較の確認中だけ切り替える
   if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
-    if ($('app').dataset.ws === 'batch' || $('app').dataset.ws === 'rig') return; // 一括・アニメは画面が別（表示部は隠れている）
+    if ($('app').dataset.ws === 'batch' || otherStage()) return; // 一括・アニメは画面が別（表示部は隠れている）
     $('pixel-mode').click();
   } else if (e.key >= '1' && e.key <= '5') {
     const m = modes[Number(e.key) - 1];
@@ -2156,6 +2475,133 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
+// ==== [P13] 入口 ====
+// 最初の画面（目的の札・いま開いている物）・画面の下の「次にすること」・右上の「書き出し」。
+// 札と帯の見た目は src/shell/home.ts と next-step.ts、何を出すかは next-plan.ts。ここは押した後の動き。
+
+/** 復元・切り抜きの結果を出したまま次へ進むときは、その結果を使う。 */
+async function useShownResult(): Promise<void> {
+  if (shell.current === 'restore' && restoreUI.ready()) { restoreUI.setApplied(true); await restoreApplying; }
+  if (shell.current === 'cutout' && cutoutPanel.ready()) await cutoutPanel.use();
+}
+/** .amchar・PSD をアニメで開く。 */
+function openInRig(file: File): void { setHeroLoading(null); hideProgress(); sendPsdToRig(file); }
+/** 今の絵のキャラを動かす。レイヤーか、分けたパーツがあればアニメへ。無ければパーツ分けから。 */
+function moveCharacter(): void {
+  if (layers.active) void layersPanel.sendToRig();
+  else if (partsPanel?.hasParts()) sendToRig();
+  else splitParts();
+}
+/** パーツ分けへ。まだ 1 つも無ければ、自動で分ける窓を開く（始めるのは押してから。AI が無ければ、入れ方と自分で分ける道を出す）。 */
+function splitParts(): void {
+  shell.set('parts');
+  void loadParts().then((p) => { if (p && shell.current === 'parts') return p.openAutosplit(true); });
+}
+
+const nextBar = createNextBar($('next'));
+const NEXT_RUN: Record<NextId, () => void> = {
+  cutout: () => shell.set('cutout'),
+  color: () => shell.set('color'),
+  vector: () => shell.set('vector'),
+  relief: () => openRelief(),
+  parts: () => splitParts(),
+  layers: () => partsPanel?.openLayers(),
+  rig: () => moveCharacter(),
+  face: () => { rigPanel?.openFace(); },
+  scene: () => { shell.set('scene'); void loadScene().then((p) => { if (shell.current === 'scene') p?.takeFromRig(); }); },
+  batch: () => void rigPanel?.sendToBatch(),
+  export: () => exportHere(),
+};
+const nextAction = (id: NextId): NextAction => ({ label: NEXT_LABEL[id], run: () => { void useShownResult().then(() => NEXT_RUN[id]()); } });
+/** 「次にすること」を出し直す（続けて何度呼ばれても 1 回）。 */
+function syncNext(): void {
+  if (nextQueued) return;
+  nextQueued = true;
+  queueMicrotask(() => {
+    nextQueued = false;
+    const p = nextPlan(shell.current, {
+      restore: restoreUI.ready(), cutout: cutoutPanel.ready(), parts: partsPanel?.hasParts() ?? false, psd: layers.active, character: rigPanel?.moving() ?? false,
+    });
+    nextBar.show(p && { done: p.done, main: nextAction(p.main), others: p.others.map(nextAction) });
+  });
+}
+shell.onChange(syncNext);
+layers.subscribe(syncNext);
+onWorkingImageChange(syncNext);
+
+/** 右上の「書き出し」: 今の画面の物を出す。quick = Ctrl+E（色・ベクターでは、設定の画面を挟まずに保存する）。 */
+function exportHere(quick = false): void {
+  const more = { label: 'ほかの形式で…', run: () => { void useShownResult().then(() => shell.set('export')); } };
+  switch (shell.current) {
+    case 'restore': case 'cutout':
+      if (shell.current === 'restore' ? restoreUI.saveNow() : cutoutPanel.savePng()) toast('PNG を保存しました', 'info', 6000, more);
+      else if (quick) shell.set('export');
+      else toast(shell.current === 'restore' ? 'まだ復元していません' : 'まだ切り抜いていません', 'info', 6000, { label: '今の絵を書き出す', run: () => shell.set('export') });
+      return;
+    case 'color': case 'vector': if (quick) void download(); else shell.set('export'); return;
+    case 'export': void download(); return;
+    case 'layers': if (layers.active) void layersPanel.savePsd(); else shell.set('export'); return;
+    case 'parts': if (partsPanel?.hasParts()) partsPanel.openExport(); else toast('まだパーツがありません', 'info', 6000, { label: '今の絵を書き出す', run: () => shell.set('export') }); return;
+    case 'rig': if (!rigPanel?.openExport()) toast('書き出すキャラクターがいません'); return;
+    case 'scene': scenePanel?.openExport(); return;
+    case 'batch': if (!batchPanel?.exportNow()) toast('結果がまだありません。「実行」すると、ここから ZIP で保存できます'); return;
+    default: return;
+  }
+}
+shell.onExport(() => exportHere());
+shell.onNeedImage((id) => openPicker({ to: id }));
+
+/** 絵の作業で、最後に見ていた画面（最初の画面から「戻る」先）。 */
+let lastImageWs: WorkspaceId = 'restore';
+shell.onChange((id) => { if (id !== 'import' && id !== 'rig' && id !== 'scene' && id !== 'batch') lastImageWs = id; });
+const home = createHome({
+  onGoal(goal) {
+    if (goal === 'scene' || goal === 'batch') { shell.set(goal); return; }
+    if (goal === 'open') { openPicker(); return; }
+    if (goal === 'rig') { if (source) moveCharacter(); else openPicker({ to: 'parts', rig: true }); return; }
+    if (source) shell.set(goal); else openPicker({ to: goal });
+  },
+});
+$('btn-hero-light').addEventListener('click', () => {
+  if (source) openRelief(); else openPicker({ to: 'restore', then: () => openRelief() });
+});
+$('btn-hero-scene-light').addEventListener('click', () => {
+  shell.set('scene');
+  void loadScene().then((p) => p?.openLight());
+});
+async function showHome(): Promise<void> {
+  const items: HomeItem[] = [];
+  if (source) {
+    items.push({
+      name: source.name, meta: `開いている絵・${workStage({ parts: partsPanel?.hasParts() ? ({} as Work['parts']) : null, cutout: appliedCutout, restore: pristine ? appliedResult : null })}`,
+      thumb: smallPicture(source.image), open: () => shell.set(lastImageWs),
+    });
+  }
+  const c = rigPanel?.getCurrent();
+  if (c) { const look = await rigPanel!.look().catch(() => ({}) as { stage?: string; thumb?: string }); items.push({ name: c.character.name, meta: `アニメ・${look.stage ?? '途中'}`, thumb: look.thumb, open: () => shell.set('rig') }); }
+  const s = scenePanel?.current();
+  if (s) items.push({ name: s.name, meta: '動画', thumb: s.thumb, open: () => shell.set('scene') });
+  if (shell.current === 'import') home.show(items, source !== null);
+}
+shell.onChange((id) => { if (id === 'import') void showHome(); });
+onWorkingImageChange(() => { if (shell.current === 'import') void showHome(); });
+// 「キャラを動かす」の自動のパーツ分けが使えないときは、札の下に理由と入れ方への入口を出す
+let splitAsked = 0;
+async function syncSplitNote(): Promise<void> {
+  const my = ++splitAsked;
+  const [{ autosplitHealth }, { aiBaseUrl }] = await Promise.all([import('./see-through/client.ts'), import('./restore/client.ts')]);
+  const h = await autosplitHealth(aiBaseUrl());
+  if (my !== splitAsked) return;
+  $('home-split').hidden = h.available;
+  $('home-split-text').textContent = h.reason === 'unreachable' || h.reason === 'old_server'
+    ? '「キャラを動かす」の自動パーツ分けは、AI サーバが動いていると使えます。'
+    : '「キャラを動かす」の自動パーツ分けは、一度だけ準備が要ります。';
+}
+$('btn-split-setup').addEventListener('click', () => { void loadParts().then((p) => p?.openAutosplit()); });
+shell.onChange((id) => { if (id === 'import') void syncSplitNote(); });
+void syncSplitNote();
+// ==== [P13] 入口 ここまで ====
+
 // =============================================================================================
 
 setRadio('theme', savedTheme);
@@ -2165,5 +2611,5 @@ viewer.clickEnabled = shell.current !== 'restore' && shell.current !== 'cutout';
 
 // 通しの試験用（URL に ?e2e=1 が付いているときだけ。付いていなければ何も出さない）。切り抜きの段・比較・道具の口を試験から動かす。
 if (new URLSearchParams(location.search).get('e2e') === '1') {
-  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell, toast, get rig() { return rigPanel; }, get parts() { return partsPanel; } };
+  (window as unknown as { __am: unknown }).__am = { applyCutout, showCompare, getStageInput, viewer, stageApi, shell, toast, work: workSession, client: projectClient(), get rig() { return rigPanel; }, get scene() { return scenePanel; }, get parts() { return partsPanel; } };
 }

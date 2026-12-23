@@ -1,6 +1,6 @@
 // アニメーションの読み取り。キーの間は ease（既定 inOut）。
 import { boneDef } from './family.ts';
-import { REST_BONE, HUMANOID_SLOTS } from './types.ts';
+import { REST_BONE, HUMANOID_SLOTS, RIG_FAMILIES } from './types.ts';
 import type { BonePose, BoneProp, Ease, FramePose, Key, RigAnimation, SlotPose, VariantTag } from './types.ts';
 
 const PROPS: readonly BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
@@ -39,7 +39,11 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
   const d = a.duration > 0 ? a.duration : 0;
   let time = Number.isFinite(t) ? t : 0;
   if (d > 0) {
-    if (a.loop) time = ((time % d) + d) % d;
+    if (a.loop) {
+      // 正の時刻に d を足して引くと端数が落ちて、キーの時刻をわずかに下回る（step・タグ・描く順が 1 コマ遅れる）。負のときだけ足す
+      time %= d;
+      if (time < 0) time = (time + d) % d;
+    }
     else time = Math.min(Math.max(time, 0), d);
   } else time = 0;
   const bones: Record<string, BonePose> = {};
@@ -104,7 +108,7 @@ export function validateAnimation(a: RigAnimation): string[] {
   const out: string[] = [];
   if (!a.id) out.push('id が空です');
   if (!a.name) out.push('名前が空です');
-  if (a.family !== 'humanoid') out.push(`知らない骨格「${String(a.family)}」`);
+  if (!RIG_FAMILIES.includes(a.family)) out.push(`知らない骨格「${String(a.family)}」`);
   if (!a.views || !a.views.length) out.push('使える向きがありません');
   if (!(Number.isFinite(a.duration) && a.duration > 0)) out.push('長さが 0 以下です');
   if (a.ground !== undefined && a.ground !== 'lock') out.push(`知らない ground「${String(a.ground)}」`);

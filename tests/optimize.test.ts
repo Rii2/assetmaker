@@ -111,10 +111,10 @@ function handmade(): VectorImage {
   const want = {
     svg0: '71216829751a8171868aaed5750066333839975826d19225840489e668617886',
     svg1: '7fb6e8392570b6ea4369c269c0003175344b1dfffe95a4265d419ede885c7e25',
-    eps0: 'c004d84294d6caa2935be7c6f0b31e4e860de591f1bb3a670fbdedd630e22faf',
-    eps1: 'a96d1749d5b2a252f43e2ad59a27f89b652f8934bd1af6a0bc37faf5b2739e1a',
-    pdf0: '93a5ee510c9f37b663e5cfe357acb4ec5434d0a07431cb7871365959969fca12',
-    pdf1: '70486cd8ba627e74b10e476f54b44390d75e4471bd8f82773530ac27c1360fa1',
+    eps0: '8b781c5e748e6d62b5aad410ad4c055455d022fe3f63f80f13535c7d4da59504',
+    eps1: '10636f6bb1b315fb35308443cb13c7a18eeed162cc89decedff230ac14d9b064',
+    pdf0: '4abc2d42bd9fe352b23f150474cbeec2da67d8617947ad2bb25d9cd5eeb3c2db',
+    pdf1: '4bebc2b261320a167521487734852bf4d83f0fedf3730199acc931815e71a21a',
     dxf: '69c2e4b9773936f984b3b160e93e24df06c60bdb26672006df24071c581ebf4e',
     outline: 'fb484573604edd55e417b4b8081813f0570098374903d267c0af9bebc1b5cda9',
   };
@@ -125,11 +125,13 @@ function handmade(): VectorImage {
 }
 
 // 実物（vectorize の結果）の書き出しも、変更前の実装の出力と同じ（upscale 1・colors 24 の設定）
+// EPS・PDF の値は 2026-12-22 に取り直した（色を 2 桁 → 4 桁で書くようにしたため。色の行のほかは 1 文字も変わっていないことを確かめてある）
+// 2026-12-23 の取り込みで、PC の減色の直し（unmix・a346c45）の出力に対して EPS・PDF を取り直した（a346c45 の 2 桁の出力と比べ、違うのは色の行だけ）
 const REAL_HASH: Record<string, { svg: string; svgG: string; eps: string; dxf: string; pdf: string }> = {
-  'full-w-cugan2.png stacked': { svg: '09487b023906e8e0ada229d071bad162ae5929287000d3b13cf8267c521cb95c', svgG: 'cf1889bd98ff7f9e154bcf0d353a9d2850027ace94855183e6230b00b6b71f45', eps: '9de13b5cc4bbb6ac89869802edf2e8ace860a492fb3875eebf06a4da9c8966f7', dxf: 'd04a6115013cf705b8d2d8d9e4a60944df39b213b8e82cad02eff60c05d2b3ef', pdf: '874357433d22a041000de83ae830de2eba46bfa30fc473be148b132433a20238' },
-  'full-w-cugan2.png cutouts': { svg: '7bdab7844cfd2043f9c7b9724e45284925d2be6231c884505da75ed5cab2a39c', svgG: 'a2c881e936325854c486aaa5c899e1951065befa5cb2df0ebc3532c04d6f2dff', eps: '3957547c9d1149dd13a7aaddf29add11f58eb13a8a148325ee707a2e9989e2ce', dxf: 'ebf36d75785894bac36afb21cb4fa046114a61bf7184dee0d8c347749a35ec23', pdf: 'bbee89dfa42e8bdc037d74e67faa0e16ba7339764b0e4d8b346845712ba6b0f1' },
-  'esrgan-anime-4x.png stacked': { svg: '8073792eb5d3f1437d7759c5a6e075f2008bb848840d3d10f6287b35bc177c65', svgG: '4d37ebe36a21f4aed4e470848596de88b8047cb48abc92ffe92e51ea4deb1651', eps: '9acdad9bdf43207a57022831419ffa1afb8e7ce9629521106ccef61f91a01f7f', dxf: '1b33d7ecb327ac226a7b68fcbc0afdd335d069e0aef10042585557cc3527f2cf', pdf: '56b2c50df5ba44a08b5dd60050e63af8751212259da2166491f4c6849501b103' },
-  'esrgan-anime-4x.png cutouts': { svg: '24dc65072359472df614e1f04e8298a8a10808dee57e10644803eb9d1b3b653b', svgG: '841ffd7b325edd4a9d1e39d331016361453d74f5a4cb68c4385863f8282c9d2b', eps: 'e0be10ede2d8e23b27702a115588ee9cbf60c4c8ab5ddef242ea624af4a7124b', dxf: '30000789c7e86bf48da76a3a2e0091a181af97c2119e630776776830880b0c61', pdf: '55bf13cb615f7a711ee664ad2d9b5ad9405b2d191f58ab141c4d79814d690f48' },
+  'full-w-cugan2.png stacked': { svg: '09487b023906e8e0ada229d071bad162ae5929287000d3b13cf8267c521cb95c', svgG: 'cf1889bd98ff7f9e154bcf0d353a9d2850027ace94855183e6230b00b6b71f45', eps: 'eab1416358c8738d1e08f18b5f5082748443aedb23a1fe4a1c3fa675f89b6601', dxf: 'd04a6115013cf705b8d2d8d9e4a60944df39b213b8e82cad02eff60c05d2b3ef', pdf: '4677460e72a7172c2fde0fb62fa01f28f67b8aca7618951688225920f123b0a9' },
+  'full-w-cugan2.png cutouts': { svg: '7bdab7844cfd2043f9c7b9724e45284925d2be6231c884505da75ed5cab2a39c', svgG: 'a2c881e936325854c486aaa5c899e1951065befa5cb2df0ebc3532c04d6f2dff', eps: '3fa1eec0463885c4fd64bcb1c942ec2d177ba0bd29d7b1be5ecd50e721b430da', dxf: 'ebf36d75785894bac36afb21cb4fa046114a61bf7184dee0d8c347749a35ec23', pdf: '3e9b384e777e9f23f8c4b4bf71cf4eb77bf77a662c2961398e7f0c3e5893b899' },
+  'esrgan-anime-4x.png stacked': { svg: '8073792eb5d3f1437d7759c5a6e075f2008bb848840d3d10f6287b35bc177c65', svgG: '4d37ebe36a21f4aed4e470848596de88b8047cb48abc92ffe92e51ea4deb1651', eps: 'bb27aadaa43c02c7a47a68dcbed5e9d08a8b4bf35677295d0e7829c3351e4ea8', dxf: '1b33d7ecb327ac226a7b68fcbc0afdd335d069e0aef10042585557cc3527f2cf', pdf: '0fe5cb1ceae1d3fa159b12191e67fb800d146c2f30a331acef8ee1c06b4dcf65' },
+  'esrgan-anime-4x.png cutouts': { svg: '24dc65072359472df614e1f04e8298a8a10808dee57e10644803eb9d1b3b653b', svgG: '841ffd7b325edd4a9d1e39d331016361453d74f5a4cb68c4385863f8282c9d2b', eps: 'e53e91ef00ce46d66cff38b94e88d82091df8d93416e41ce5d069311d9a973c8', dxf: '30000789c7e86bf48da76a3a2e0091a181af97c2119e630776776830880b0c61', pdf: 'e162454c0722dc3437c918d65745fe8bbd3566933342fb268a07c196991d4d7f' },
 };
 async function loadPngEarly(name: string): Promise<RGBAImage> {
   const { data, info } = await sharp(new URL('./fixtures/restore/' + name, import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });

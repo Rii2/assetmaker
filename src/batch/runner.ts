@@ -34,6 +34,16 @@ function summarize(states: readonly ItemState[], ms: number): BatchSummary {
   return s;
 }
 
+/** which で走らせる行か。 */
+export const shouldRun = (which: NonNullable<RunOptions['which']>, s: Pick<ItemState, 'status'> | undefined): boolean => {
+  const st = s?.status ?? 'waiting';
+  return which === 'all' || (which === 'failed' ? st === 'failed' || st === 'cancelled' : st === 'waiting');
+};
+
+/** やり直す行の、前の回に書けた出力を忘れる（手順を変えた後。引き継ぐと 1 枚の中で設定が混ざる）。ほかの行はそのまま。 */
+export const forgetOutputs = (states: readonly ItemState[], which: NonNullable<RunOptions['which']>): ItemState[] =>
+  states.map((s) => (s.outputs.length && shouldRun(which, s) ? { ...s, outputs: [] } : s));
+
 const waitingState = (id: string): ItemState => ({ id, status: 'waiting', step: null, message: '', outputs: [], ms: 0 });
 
 export async function runBatch(
@@ -56,9 +66,8 @@ export async function runBatch(
   for (const s of o.previous ?? []) prev.set(s.id, s);
   const states: ItemState[] = items.map((it) => prev.get(it.id) ?? waitingState(it.id));
   const which = o.which ?? 'all';
-  const shouldRun = (s: ItemState): boolean => which === 'all' || (which === 'failed' ? s.status === 'failed' || s.status === 'cancelled' : s.status === 'waiting');
   const todo: number[] = [];
-  items.forEach((_, i) => { if (which === 'all' ? true : shouldRun(states[i])) todo.push(i); });
+  items.forEach((_, i) => { if (shouldRun(which, states[i])) todo.push(i); });
   if (which === 'all') for (const i of todo) states[i] = waitingState(items[i].id);
 
   const rasterSteps = w.steps.filter((s) => s.enabled && RASTER.has(s.kind));

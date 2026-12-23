@@ -1,16 +1,18 @@
 // .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
 // 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
+import { deformFromUnknown } from './deform/plan.ts';
+import { faceFromUnknown } from './face/params.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { cleanName } from './character.ts';
-import { allSlots, boneOrder } from './family.ts';
+import { allSlots, boneOrder, completeJoints } from './family.ts';
 import { motionFromUnknown } from './motion-edit.ts';
 import {
-  RIG_MAX_MOTIONS, RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError, SLOT_GROUP_TITLE,
+  RIG_MAX_MOTIONS, RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError, SLOT_GROUP_TITLE,
 } from './types.ts';
 import type {
-  Attachment, PngCodec, RigAnimation, RigCharacter, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
+  Attachment, PngCodec, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
 } from './types.ts';
 
 const bad = (msg: string): RigError => new RigError('bad_file', msg);
@@ -46,8 +48,12 @@ function vec(v: unknown, what: string): Vec2 {
   return { x: num(o.x, `${what}.x`), y: num(o.y, `${what}.y`) };
 }
 function view(v: unknown, what: string): RigView {
-  if (v !== 'front' && v !== 'side') throw bad(`${what} が front / side ではありません`);
-  return v;
+  if (!(RIG_VIEWS as readonly unknown[]).includes(v)) throw bad(`${what} が ${RIG_VIEWS.join(' / ')} ではありません`);
+  return v as RigView;
+}
+function family(v: unknown, what: string): RigFamily {
+  if (!(RIG_FAMILIES as readonly unknown[]).includes(v)) throw bad(`${what} が ${RIG_FAMILIES.join(' / ')} ではありません`);
+  return v as RigFamily;
 }
 function version(o: Obj, what: string): void {
   if (!isNum(o.version)) throw bad(`${what} の version がありません`);
@@ -73,24 +79,39 @@ function strRecord(v: unknown, what: string): Record<string, string> | undefined
   return out;
 }
 
+/** 可動域: 骨 → [下限, 上限]（度）。 */
+function limitRecord(v: unknown, what: string): Record<string, readonly [number, number]> {
+  const out: Record<string, readonly [number, number]> = {};
+  for (const [k, r] of Object.entries(obj(v, what))) {
+    if (k === '__proto__') continue;
+    const a = arr(r, `${what}.${k}`);
+    const lo = num(a[0], `${what}.${k}[0]`), hi = num(a[1], `${what}.${k}[1]`);
+    if (a.length !== 2 || lo > hi) throw bad(`${what}.${k} が [下限, 上限] ではありません`);
+    out[k] = [lo, hi];
+  }
+  return out;
+}
+
 // ---- テンプレート --------------------------------------------------------------------------
 
 /** 形を確かめて RigTemplate にする（足りなければ RigError('bad_file')・知らない版は 'unsupported'）。 */
 export function templateFromUnknown(v: unknown): RigTemplate {
   const o = obj(v, 'テンプレート');
   version(o, 'テンプレート');
-  if (o.family !== 'humanoid') throw bad('テンプレートの family が humanoid ではありません');
+  const fam = family(o.family, 'テンプレートの family');
   const width = num(o.width, 'テンプレートの width');
   const height = num(o.height, 'テンプレートの height');
   if (width <= 0 || height <= 0) throw bad('テンプレートの大きさが 0 以下です');
-  const joints = vecRecord(o.joints, 'テンプレートの joints');
+  // 後から足した骨（耳・下あご・しっぽの中と先）の無い、前の版の物も開く
+  const joints = completeJoints(vecRecord(o.joints, 'テンプレートの joints'));
   for (const b of boneOrder()) if (!joints[b.id]) throw bad(`テンプレートに関節 ${b.id} がありません`);
   const t: RigTemplate = {
     version: 1,
     id: str(o.id, 'テンプレートの id'),
     name: str(o.name, 'テンプレートの name'),
-    family: 'humanoid',
+    family: fam,
     view: view(o.view, 'テンプレートの view'),
+    ...(o.anatomy === 'animal' ? { anatomy: 'animal' as const } : {}),
     width, height, joints,
     builtin: o.builtin === true,
   };
@@ -98,6 +119,7 @@ export function templateFromUnknown(v: unknown): RigTemplate {
   if (o.z !== undefined) t.z = numRecord(o.z, 'テンプレートの z');
   const names = strRecord(o.slotNames, 'テンプレートの slotNames');
   if (names) t.slotNames = names;
+  if (o.limits !== undefined) t.limits = limitRecord(o.limits, 'テンプレートの limits');
   return t;
 }
 
@@ -117,8 +139,18 @@ function fnv(s: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** キャラクターの関節・重なり・大きさから素体テンプレートを作る。id は名前と中身から決まる（同じ物は同じ id）。 */
-export function templateFromCharacter(c: RigCharacter, name: string): RigTemplate {
+/** 獣人か: マズルの絵がある、または動物の耳があって人の耳が無い（人の耳もある獣耳のキャラクターは人のまま）。 */
+export function hasAnimalParts(c: RigCharacter): boolean {
+  const has = (s: string): boolean => (c.slots[s]?.variants.length ?? 0) > 0;
+  return has('muzzle') || ((has('animalEarL') || has('animalEarR')) && !has('earL') && !has('earR'));
+}
+
+/**
+ * キャラクターの関節・重なり・大きさから素体テンプレートを作る。id は名前と中身から決まる（同じ物は同じ id）。
+ * base = 今使っている素体。重なり（横向きの奥の腕・手前の脚など）・スロットの名前・可動域は素体が持つので引き継ぐ（キャラクターの z が勝つ）。
+ */
+export function templateFromCharacter(c: RigCharacter, name: string, base?: RigTemplate): RigTemplate {
+  const from = base && base.view === c.view && base.family === c.family ? base : undefined;
   const nm = String(name ?? '').trim().slice(0, RIG_NAME_MAX).trim() || 'マイ素体';
   const joints: Record<string, Vec2> = {};
   for (const b of boneOrder()) {
@@ -131,13 +163,18 @@ export function templateFromCharacter(c: RigCharacter, name: string): RigTemplat
     name: nm,
     family: c.family,
     view: c.view,
+    ...(c.family === 'humanoid' && (from ? from.anatomy === 'animal' : hasAnimalParts(c)) ? { anatomy: 'animal' as const } : {}),
     width: c.width,
     height: c.height,
     joints,
     builtin: false,
   };
-  if (Object.keys(c.z).length) t.z = { ...c.z };
-  t.id = `user-${fnv(JSON.stringify([nm, c.view, c.width, c.height, joints, t.z ?? null]))}`;
+  const z = { ...from?.z, ...c.z };
+  if (Object.keys(z).length) t.z = z;
+  if (from?.slotNames) t.slotNames = { ...from.slotNames };
+  if (from?.limits) t.limits = { ...from.limits };
+  const extra = [t.slotNames, t.limits].filter(Boolean); // 無い時は前と同じ id になるように足さない
+  t.id = `user-${fnv(JSON.stringify([nm, c.view, c.width, c.height, joints, t.z ?? null, ...extra]))}`;
   return t;
 }
 
@@ -192,6 +229,8 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     format: 'amchar', version: 1, name: c.name, family: c.family, templateId: c.templateId, view: c.view,
     width: c.width, height: c.height, joints: c.joints, slots, customSlots: c.customSlots, z: c.z,
     skins: c.skins, loose, poseMatch: c.poseMatch, nextId: c.nextId,
+    ...(c.deform ? { deform: c.deform } : {}),
+    ...(c.face ? { face: c.face } : {}),
   };
   const fit = fitMotionsJson(motions);
   if (fit.dropped > 0) onDropped?.(fit.dropped);
@@ -203,7 +242,13 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
   ]);
 }
 
-const MAX_LOOSE = 256;
+/**
+ * 未割り当ての枚数の上限。取り込みは 2,000 レイヤーまで（source.ts の PSD_MAX_LAYERS）受けるので、それより小さくしない
+ * （小さいと、保存できたのに二度と開けない包みになる）。項目数は unzip の 4,096 でも止まる。
+ */
+export const MAX_LOOSE = 4000;
+/** 位置（px）の上限。PSD はキャンバスの外に置いたレイヤーも持てる（座標は 30 万 px まで）ので、大きさの比では断らない。 */
+const MAX_POS = 500_000;
 const clampZ = (n: number): number => Math.min(1e6, Math.max(-1e6, n));
 
 /** PNG の先頭 24 バイトの幅・高さ（PNG でなければ null）。復号の前に大きさを見る。 */
@@ -244,7 +289,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   const width = int(doc.width, 'width');
   const height = int(doc.height, 'height');
   if (width < 1 || height < 1 || width > RIG_MAX_SIDE || height > RIG_MAX_SIDE) throw bad('キャンバスの大きさが範囲外です');
-  if (doc.family !== 'humanoid') throw bad('family が humanoid ではありません');
+  const fam = family(doc.family, 'family');
   if (Array.isArray(doc.loose) && doc.loose.length > MAX_LOOSE) throw bad('未割り当てが多すぎます');
 
   const needed = new Set<string>();
@@ -280,7 +325,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     if (m) maxNum = Math.max(maxNum, Number(m[1]));
     const x = num(o.x, `${what}.x`);
     const y = num(o.y, `${what}.y`);
-    if (Math.abs(x) > width * 2 || Math.abs(y) > height * 2) throw bad(`${what} の位置がキャンバスから大きく外れています`);
+    if (Math.abs(x) > MAX_POS || Math.abs(y) > MAX_POS) throw bad(`${what} の位置がキャンバスから大きく外れています`);
     const name = cleanName(str(o.name, `${what}.name`));
     return { id, name: name || '基本', image: await load(o.file, what), x, y };
   };
@@ -316,7 +361,7 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   const looseRaw = arr(doc.loose ?? [], 'loose');
   for (let i = 0; i < looseRaw.length; i++) loose.push(await att(looseRaw[i], `loose[${i}]`));
 
-  const jointsRaw = vecRecord(doc.joints, 'joints');
+  const jointsRaw = completeJoints(vecRecord(doc.joints, 'joints'));
   const joints: Record<string, Vec2> = {};
   for (const b of boneOrder()) {
     const p = jointsRaw[b.id];
@@ -353,10 +398,14 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
   });
 
   const nextId = Math.max(int(doc.nextId, 'nextId'), maxNum + 1, 1);
+  // なめらかな変形（無い・知らない版 = 硬いパーツのまま。p11-contract.md §1）
+  const deform = deformFromUnknown(doc.deform, known);
+  // いつもの顔（無い = 描いたまま。face-contract.md §1）
+  const face = faceFromUnknown(doc.face);
   const character: RigCharacter = {
     version: 1,
     name: cleanName(str(doc.name, 'name')) || 'キャラクター',
-    family: 'humanoid',
+    family: fam,
     templateId: str(doc.templateId, 'templateId'),
     view: view(doc.view, 'view'),
     width, height, joints, slots, customSlots,
@@ -364,6 +413,8 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
     skins, loose,
     poseMatch: Math.min(1, Math.max(0, num(doc.poseMatch, 'poseMatch'))),
     nextId,
+    ...(deform ? { deform } : {}),
+    ...(face ? { face } : {}),
   };
 
   let template: RigTemplate | null = null;

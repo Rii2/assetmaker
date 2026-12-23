@@ -14,6 +14,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { LANDING } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -68,12 +69,14 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ダウンロード（a.click）を拾う。ファイル選び（input[type=file].click）に window.__nextFile を渡す。
@@ -91,7 +94,7 @@ async function open() {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -255,8 +258,11 @@ async function pullHand(S, deg, frac) {
   const tgt = [sh[0] + sgn * r * Math.sin(a), sh[1] + r * Math.cos(a)];
   const p0 = await clientOf(j0, 'hand' + S);
   const p1 = await toClient(tgt[0], tgt[1]);
+  const hit = await ev(`(() => { const e = document.elementFromPoint(${p0.x}, ${p0.y}); return e ? e.tagName + '.' + e.className : null; })()`);
+  const j00 = await J();
   await drag(p0.x, p0.y, p1.x, p1.y);
   const j1 = await J();
+  if (dist(j1['hand' + S], tgt) > 1) console.log(`      [引けていない] 押した所の要素 ${hit}・押す直前の手 ${j00['hand' + S]}（読んだ時 ${hd}）・${JSON.stringify(await view())}・関節の札 ${await ev(`${CV}.dataset.xf`)}`);
   return { j0, j1, tgt, L1, L2, sgn };
 }
 const midWord = (sel) => ev(`(() => { const out = []; const seg = new Intl.Segmenter('ja', { granularity: 'word' }); for (const el of document.querySelectorAll(${JSON.stringify(sel)})) { if (!el.getClientRects().length) continue; const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) { for (const w of seg.segment(n.data)) { if (!w.isWordLike) continue; const r = document.createRange(); const tops = new Set(); for (let i = w.index; i < w.index + w.segment.length; i++) { r.setStart(n, i); r.setEnd(n, i + 1); const rr = r.getClientRects()[0]; if (rr) tops.add(Math.round(rr.top / 3)); } if (tops.size > 1) out.push(w.segment); } } } return out; })()`);
@@ -398,7 +404,7 @@ async function bodyRun(tpl, S, hipDy, tag) {
   }, 0) * (180 / Math.PI);
   const pins = await ev(`${CV}.dataset.pins ?? ''`);
   const hc = await clientOf(jh0, 'hip');
-  await drag(hc.x, hc.y, hc.x, hc.y + hipDy);
+  await drag(hc.x, hc.y, hc.x, hc.y + Math.min(hipDy, 60 * (await xfNow()).zoom)); // 足が届く分だけ（画面が低いと、同じ px でも大きく動く）
   const jh1 = await J();
   const mh = await getM();
   const dFoot = Math.max(dist(jh1.footL, jh0.footL), dist(jh1.footR, jh0.footR));

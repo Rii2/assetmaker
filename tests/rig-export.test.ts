@@ -435,9 +435,16 @@ const C = mkChar();
   const big2 = job({ scale: 2, padding: 2100, kind: 'gif' });
   const m2 = measureExport(big2, C, TEMPLATE, ANIMS, eng);
   check('tooBig: 1 コマが 4096 を超える', m2.tooBig && m2.cellW > 4096 && isErr(await rejects(() => runExport(big2, C, TEMPLATE, ANIMS, eng, png)), 'too_large'));
-  const big3 = job({ scale: 2, padding: 1900, kind: 'frames', animIds: ['walk', 'jump'] });
+  const big3 = job({ scale: 2, padding: 1900, kind: 'frames', animIds: ['walk', 'jump'], fps: 60 });
   const m3 = measureExport(big3, C, TEMPLATE, ANIMS, eng);
-  check('tooBig: コマの合計が 1 億画素を超える', m3.cellW <= 4096 && m3.cellH <= 4096 && m3.frames * m3.cellW * m3.cellH > 1e8 && m3.tooBig, `${m3.cellW}×${m3.cellH}×${m3.frames}`);
+  check('tooBig: コマの合計が 6 億画素を超える', m3.cellW <= 4096 && m3.cellH <= 4096 && m3.frames * m3.cellW * m3.cellH > 6e8 && m3.tooBig, `${m3.cellW}×${m3.cellH}×${m3.frames}`);
+  const gifJob = job({ scale: 2, padding: 900, kind: 'gif', animIds: ['walk'], fps: 60 });
+  const m4 = measureExport(gifJob, C, TEMPLATE, ANIMS, eng), m5 = measureExport({ ...gifJob, kind: 'apng' }, C, TEMPLATE, ANIMS, eng);
+  check('tooBig: GIF は 1 つの動きが 1 億画素まで（APNG は 1 コマずつなので通る）', m4.tooBig && !m5.tooBig, `${m4.cellW}×${m4.cellH}×${m4.frames}`);
+  const human = BUILTIN_TEMPLATES.find((t) => t.id === 'front-sd')!;
+  const every = animationsFor('front', 'humanoid').map((a) => a.id);
+  const mAll = measureExport(job({ kind: 'sheet', scale: 0.5, animIds: every, fps: 12 }), buildMannequin(human), human, animationsFor('front', 'humanoid'), { bake: bakeFrames, solve: realSolve, itemsBounds: realBounds, render: realRender, applySkin: (c) => c });
+  check('組み込みの動きを全部選んでも、50% なら書き出せる', !mAll.tooBig && every.length > 20, `${every.length} 種・${mAll.cellW}×${mAll.cellH}×${mAll.frames}`);
   check('tooBig でない普通の見積もり', !measureExport(job({}), C, TEMPLATE, ANIMS, eng).tooBig);
 
   for (const kind of ['package', 'psd', 'template-psd'] as const) {
@@ -624,6 +631,32 @@ const C = mkChar();
       check('sheet: JSON が指す画像の名前は書き出した PNG の名前と同じ', imgs.length === pngs.length && imgs.every((i) => pngs.includes(i)), `${imgs.join()} / ${pngs.join()}`);
       check('sheet: 見積もりの名前も同じ', measureExport(jb, ch, TEMPLATE, anims3, eng3).sheets.map((x) => x.name).join() === pngs.join());
     }
+  }
+}
+
+// ---- スキンの名前が「x」と「x_2」・大文字小文字だけ違うとき（Godot の 2 枚目のシート・Windows での展開）----
+{
+  const dec4 = new TextDecoder();
+  const eng4: ExportEngine = { ...fakeEngine(), applySkin: (c) => c };
+  const withSkins = (...names: string[]): RigCharacter => ({ ...C, skins: names.map((name, i) => ({ id: `k${i}`, name, pick: {} })) });
+  const lower = (l: readonly string[]) => new Set(l.map((n) => n.toLowerCase())).size === l.length;
+  for (const names of [['x', 'x_2'], ['x', 'x'], ['X', 'x_2', 'x_3']]) {
+    const ch = withSkins(...names);
+    const ids = names.map((_, i) => `k${i}`);
+    const base = job({ kind: 'godot', animIds: ['walk', 'jump'], skinIds: ids });
+    const one = measureExport(base, ch, TEMPLATE, ANIMS, eng4);
+    const jb = { ...base, maxSheet: Math.max(one.cellW, one.cellH) * 2 }; // 1 枚に 4 コマまで → 1 スキンが 2 枚以上
+    const fs4 = await runExport(jb, ch, TEMPLATE, ANIMS, eng4, png);
+    const all = fs4.map((f) => f.name);
+    const pngs = all.filter((n) => n.endsWith('.png'));
+    const refs = fs4.filter((f) => f.name.endsWith('.tres')).map((f) => [...dec4.decode(f.data).matchAll(/path="([^"]+)"/g)].map((m) => m[1].split('/').pop()!));
+    check(`godot: スキン ${names.join('・')}: 名前が重ならず・.tres は自分のシートだけを指す・見積もりと同じ`,
+      refs.length === names.length && refs.every((r) => r.length > 1 && r.every((n) => pngs.includes(n))) && refs.flat().length === pngs.length && new Set(refs.flat()).size === pngs.length
+      && lower(all) && measureExport(jb, ch, TEMPLATE, ANIMS, eng4).sheets.map((s) => s.name).join() === pngs.join(), all.join());
+  }
+  for (const [kind, layout] of [['frames', 'per-anim'], ['godot', 'per-anim'], ['sheet', 'all-in-one']] as const) {
+    const out = (await runExport(job({ kind, sheetLayout: layout, animIds: ['walk'], skinIds: ['k0', 'k1'] }), withSkins('Red', 'red'), TEMPLATE, ANIMS, eng4, png)).map((f) => f.name);
+    check(`${kind}: スキン Red と red は、大文字小文字を同じと見ても重ならない`, out.length > 0 && lower(out), out.slice(0, 4).join());
   }
 }
 

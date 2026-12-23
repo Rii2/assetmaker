@@ -6,6 +6,8 @@ import { createHistory, type PartsHistory } from './history.ts';
 import { clipMask, cropMask, isEmptyMask } from './mask.ts';
 import { renderOverlay } from './overlay.ts';
 import { autoCandidates, backgroundMask, dropBackgroundCandidates, floodSelect, lassoSelect, lineMask } from './select.ts';
+import { sourceFromPsd } from '../rig/source.ts';
+import { splitWithOriginal } from '../see-through/split.ts';
 import { addPart, applySelection, brushPart, createState, movePart, removePart, restMask, snapshot, subtractAbove, updatePart } from './state.ts';
 import {
   PARTS_MAX, PARTS_MAX_PIXELS, PartsError,
@@ -22,6 +24,12 @@ const NOT_OPEN = new PartsError('internal', '画像が開かれていません')
 
 const toBuffer = (u: Uint8Array): ArrayBuffer => (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer) as ArrayBuffer;
 
+/** 状態を変える頼みごと。1 つずつ順に流す（線のマスクを作る間に押した 2 回目のクリックを捨てないため）。open・cancel・絵の返事は待たせない。 */
+const SERIAL: ReadonlySet<PartsRequest['type']> = new Set<PartsRequest['type']>([
+  'add-part', 'remove-part', 'update-part', 'move-part', 'select-region', 'select-lasso', 'select-mask', 'brush', 'subtract-above', 'rest-to-part',
+  'auto', 'autosplit', 'candidates', 'undo', 'redo', 'clear', 'dump', 'load',
+]);
+
 export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsRequest, post: Post): Promise<void> } {
   let img: RGBAImage | null = null;
   let alpha = new Uint8Array(0);
@@ -32,6 +40,8 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
   let latestOverlay = -1;
   /** 走っている頼みごと（cancel の相手）。 */
   const running = new Map<number, AbortController>();
+  /** 走っている（待っている）SERIAL の最後の終わり。無ければ null。 */
+  let tail: Promise<void> | null = null;
   const tick = () => new Promise<void>((r) => setTimeout(r, 0));
   const cancelled = () => new PartsError('cancelled', '中止しました');
   /** 頼みごとを始めたときの履歴と状態。待ちのあとにこれと違えば、古い結果は入れない。 */
@@ -172,6 +182,24 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         addCandidates(id, post, cands.map((c) => c.mask), '候補');
         return;
       }
+      case 'autosplit': {
+        const { img: im, history: h0 } = need();
+        const b = begin();
+        post({ id, type: 'progress', done: 0, total: 1, label: 'パーツにしています' });
+        await tick();
+        if (signal.aborted) throw cancelled();
+        const r = splitWithOriginal(sourceFromPsd(new Uint8Array(req.psd), 'autosplit'), im, signal);
+        // 奥から足す（足した物が一番手前になる）。見えている所が無い物は入れない
+        const use = r.parts.map((p) => ({ p, mask: cropMask({ data: p.visible, width: p.image.width, height: p.image.height }) })).filter((e) => !isEmptyMask(e.mask));
+        if (use.length === 0) throw new PartsError('engine_failed', 'AI の結果からパーツを作れませんでした');
+        let s: PartsState = { ...createState(im.width, im.height), nextId: h0.state.nextId };
+        for (const { p, mask } of use.slice(0, PARTS_MAX).reverse()) {
+          s = addPart(s, { name: p.name, kind: p.kind, mask: { ...mask, x: mask.x + p.x, y: mask.y + p.y }, layer: { image: p.image, x: p.x, y: p.y, visible: p.visible } }).state;
+        }
+        await settle(b, signal);
+        commit(id, post, s, { activeId: s.parts[0].id, note: [`${s.parts.length} 個のパーツに分けました`, ...r.notes.slice(1)].join('。') });
+        return;
+      }
       case 'candidates': {
         const b = begin();
         const h = b.h;
@@ -202,6 +230,15 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         commit(id, post, createState(h.state.width, h.state.height));
         return;
       }
+      case 'dump': post({ id, type: 'dump', state: need().history.state }); return;
+      case 'load': {
+        const { history: h } = need();
+        const s = req.state;
+        if (s.width !== h.state.width || s.height !== h.state.height) throw new PartsError('internal', 'パーツの大きさが絵と合いません');
+        h.clear(s);
+        reply(id, post, { activeId: s.parts[0]?.id });
+        return;
+      }
       case 'overlay': {
         const { history: h } = need();
         latestOverlay = id;
@@ -217,7 +254,7 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
         const { img: im, history: h } = need();
         const idx = h.state.parts.findIndex((p) => p.id === req.partId);
         if (idx < 0) throw new PartsError('internal', 'パーツが見つかりません');
-        const exclude = req.exclusive ? h.state.parts.slice(0, idx).filter((p) => p.visible).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
+        const exclude = req.exclusive ? h.state.parts.slice(0, idx).filter((p) => p.visible || req.onlyVisible === false).map((p) => p.mask).filter((m) => !isEmptyMask(m)) : undefined;
         const r = cutPart(im, h.state.parts[idx], { trim: req.trim, exclude });
         post({ id, type: 'cut', image: { data: r.image.data.buffer as ArrayBuffer, width: r.image.width, height: r.image.height }, x: r.x, y: r.y }, [r.image.data.buffer as ArrayBuffer]);
         return;
@@ -244,12 +281,23 @@ export function createPartsHandler(deps: HandlerDeps): { handle(req: PartsReques
       if (req.type === 'cancel') { running.get(req.target)?.abort(); return; }
       const ac = new AbortController();
       running.set(req.id, ac);
+      let release = () => {};
+      let mine: Promise<void> | null = null;
+      const before = SERIAL.has(req.type) ? tail : null;
+      if (SERIAL.has(req.type)) tail = mine = new Promise<void>((r) => { release = r; });
       try {
+        if (before) {
+          const h = history;
+          await before;
+          if (ac.signal.aborted || history !== h) throw cancelled(); // 待つ間に中止・別の絵
+        }
         await run(req, post, ac.signal);
       } catch (e) {
         const err = e instanceof PartsError ? e : null;
         post({ id: req.id, type: 'error', code: err ? err.code : 'internal', message: e instanceof Error ? e.message : String(e) });
       } finally {
+        release();
+        if (tail === mine && mine) tail = null;
         if (running.get(req.id) === ac) running.delete(req.id);
       }
     },

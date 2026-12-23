@@ -1,10 +1,12 @@
-// 取り込みの元（RigSource）を作る: PSD を読む・大きすぎる絵を縮める。画像まわりの小さな道具も置く（assign・fit・split・fill が使う）。
+// 取り込みの元（RigSource）を作る: PSD を読む・大きすぎる絵を縮める。画像まわりの小さな道具は layer-image.ts。
 // 契約: docs/assetmaker/p9-contract.md §3。
 import { initializeCanvas, readPsd, type Layer } from 'ag-psd';
-import { resize } from '../core/resample.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { RIG_MAX_SIDE, RigError } from './types.ts';
-import type { Rect, RigSource, RigSourceLayer } from './types.ts';
+import { cropOversize, scaleLayerImage, trimImage } from './layer-image.ts';
+import type { RigSource, RigSourceLayer } from './types.ts';
+
+export { alphaBox, cropImage, cropOversize, scaleLayerImage, trimImage } from './layer-image.ts';
 
 // ag-psd は読むとき canvas の工場を呼ぶ。Node でも worker でも要らない（imageData だけ使う）ので、素のバッファを渡す。
 initializeCanvas(
@@ -12,62 +14,17 @@ initializeCanvas(
   (width, height) => ({ data: new Uint8ClampedArray(width * height * 4), width, height, colorSpace: 'srgb' }) as ImageData,
 );
 
-// ---- 画像の小さな道具 ------------------------------------------------------------------------
-
-/** α > 0 の画素の外接（画像の中の座標）。無ければ null。 */
-export function alphaBox(img: RGBAImage): Rect | null {
-  const { data, width: w, height: h } = img;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) {
-    const row = y * w * 4;
-    let first = -1, last = -1;
-    for (let x = 0; x < w; x++) if (data[row + x * 4 + 3] > 0) { first = x; break; }
-    if (first < 0) continue;
-    for (let x = w - 1; x >= first; x--) if (data[row + x * 4 + 3] > 0) { last = x; break; }
-    if (first < x0) x0 = first;
-    if (last > x1) x1 = last;
-    if (y < y0) y0 = y;
-    y1 = y;
-  }
-  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
-}
-
-/** 範囲 r（画像の中の座標）を切り出す。はみ出した所は透明。 */
-export function cropImage(img: RGBAImage, r: Rect): RGBAImage {
-  const out = new Uint8ClampedArray(r.w * r.h * 4);
-  const sx0 = Math.max(0, r.x), sx1 = Math.min(img.width, r.x + r.w);
-  for (let y = 0; y < r.h; y++) {
-    const sy = r.y + y;
-    if (sy < 0 || sy >= img.height || sx1 <= sx0) continue;
-    const from = (sy * img.width + sx0) * 4;
-    out.set(img.data.subarray(from, from + (sx1 - sx0) * 4), (y * r.w + (sx0 - r.x)) * 4);
-  }
-  return { data: out, width: r.w, height: r.h };
-}
-
-/** 透明な縁を切り詰める。全部透明なら null。位置（x, y）も直す。切り詰める所が無ければ同じ画像を返す。 */
-export function trimImage(img: RGBAImage, x: number, y: number): { image: RGBAImage; x: number; y: number } | null {
-  const b = alphaBox(img);
-  if (!b) return null;
-  if (b.x === 0 && b.y === 0 && b.w === img.width && b.h === img.height) return { image: img, x, y };
-  return { image: cropImage(img, b), x: x + b.x, y: y + b.y };
-}
-
-/** 倍率 f で拡大・縮小（位置も）。 */
-export function scaleLayerImage(img: RGBAImage, x: number, y: number, f: number): { image: RGBAImage; x: number; y: number } {
-  if (f === 1) return { image: img, x, y };
-  const w = Math.max(1, Math.round(img.width * f));
-  const h = Math.max(1, Math.round(img.height * f));
-  return { image: resize(img, w, h), x: Math.round(x * f), y: Math.round(y * f) };
-}
-
 // ---- PSD ----------------------------------------------------------------------------------------
 
-const asRGBA = (p: { data: ArrayLike<number>; width: number; height: number }): RGBAImage => ({
-  data: p.data instanceof Uint8ClampedArray ? p.data : new Uint8ClampedArray(p.data as ArrayLike<number>),
-  width: p.width,
-  height: p.height,
-});
+/** 8bit の RGBA にそろえる。16bit（Uint16Array・0〜65535）と 32bit（Float32Array・0〜1）の PSD は、そのまま写すと 255 で頭打ちになるので割り戻す。 */
+export function asRGBA(p: { data: ArrayLike<number>; width: number; height: number }): RGBAImage {
+  const { data: d, width, height } = p;
+  if (d instanceof Uint8ClampedArray) return { data: d, width, height };
+  const k = d instanceof Uint16Array ? 1 / 257 : d instanceof Float32Array ? 255 : 1;
+  const data = new Uint8ClampedArray(d.length);
+  for (let i = 0; i < d.length; i++) data[i] = d[i] * k;
+  return { data, width, height };
+}
 
 /**
  * PSD を読む。layers は上（手前）から順。グループは出さず、入っているグループの名前を path に持つ。
@@ -131,8 +88,20 @@ export function sourceFromPsd(bytes: Uint8Array, name: string): RigSourceX {
   return out;
 }
 
-/** 長辺が maxSide を超えたら縮める（位置も）。超えなければ同じ物を返す。 */
-export function limitSource(s: RigSource, maxSide: number = RIG_MAX_SIDE): RigSource {
+/** 長辺が maxSide を超えたら縮める（位置も）。キャンバスより大きすぎるレイヤーは cropOversize で切る。どちらも要らなければ同じ物を返す。 */
+export function limitSource(src: RigSource, maxSide: number = RIG_MAX_SIDE): RigSource {
+  const s = shrinkSource(src, maxSide);
+  if (!(maxSide >= 1) || !s.layers.some((l) => l.image.width > maxSide || l.image.height > maxSide)) return s;
+  const layers: RigSourceLayer[] = [];
+  let skipped = s.skipped;
+  for (const l of s.layers) {
+    const c = cropOversize(l.image, l.x, l.y, s.width, s.height, maxSide);
+    if (c) layers.push(c.image === l.image ? l : { ...l, ...c }); else skipped++;
+  }
+  return { ...s, layers, skipped };
+}
+
+function shrinkSource(s: RigSource, maxSide: number): RigSource {
   const side = Math.max(s.width, s.height);
   if (!(maxSide >= 1) || side <= maxSide) return s;
   const f = maxSide / side;

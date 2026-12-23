@@ -41,11 +41,13 @@ uv run python -m assetmaker_ai setup [--download]   # エンジンの有無。--
 | `POST /api/voice` | セリフ → 声と口パクの時刻。JSON `{"text": 1〜200 文字, "speaker": 型の id, "speed": 0.5〜2.0}` → すぐ `{"duration", "mouth": [{t, tag: "open"\|"closed"}], "wav": base64}`（ジョブにしない）。20 秒を超える声は 400。つなぐ先は `voice_url` のループバックだけ。more-contract.md §3 |
 | `GET /api/comfy/workflows` | `comfy-workflows/` に置いた ComfyUI のワークフロー（API 形式）の一覧 → `{"available", "reason", "workflows": [{id, name, note, inputs, includes_ends}]}`。絵を入れない物は出さない |
 | `POST /api/comfy/run` | 置いたワークフローを利用者の ComfyUI に流す。multipart: `image`（と `image2`）・`params` = `{"workflow": id, "prompt", "negative", "seed"}` → 202 job。結果は出てきた絵を全部格子に並べた RGBA の PNG（`X-Assetmaker-Info` = `{frames, w, h, cols, workflow, resized}`）。GPU の空きは見ない（ComfyUI が自分で持つ）。more-contract.md §4 |
+| `POST /api/autosplit` | 1 枚の絵の自動パーツ分け（See-through・GPU）。multipart: `image` と `params` = `{"resolution": 768\|1024\|1280, "steps": 8..50, "free_gpu": true}` → 202 job。結果はレイヤー分けの PSD（`?part=depth` で奥行きの PSD）。GPU の空きが足りなければ、その間だけ Ollama と AivisSpeech のモデルを GPU から下ろし、終わったら戻す。入れ方は下の「1 枚の絵の自動パーツ分け」。docs/assetmaker/autosplit-contract.md §6・§7 |
+| `GET /api/autosplit/gpu` | 今の GPU の空き・下ろすことになる物・下ろした物が戻ったか |
 | `GET /api/jobs/{id}?wait=秒` | 状態。変化があるまで最大 10 秒待つ |
 | `GET /api/jobs/{id}/result` | 結果の PNG（`segment/session`・`models/install` の job は JSON）。done のときだけ。他は 409 |
 | `DELETE /api/jobs/{id}` | 走っていれば子プロセスを木ごと止める。終わっていれば結果を捨てる |
 
-エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found` `model_missing`（503）`session_expired`（404）
+エラーは `{"error":{"code","message"}}`。code: `bad_params` `unsupported` `too_large` `engine_missing` `gpu_busy` `forbidden_origin` `queue_full` `not_found` `model_missing`（503）`session_expired`（404）`timeout`（504・声のエンジンの時間切れ）
 （ジョブの失敗は job の `error` に `engine_failed` / `timeout` / `internal`）。`Origin` が許可表に無ければ 403。`Host` はループバックのみ。`host`（bind 先）は 127.0.0.1 / ::1 / localhost 以外だと起動しない。`POST` は `Content-Length` 必須（無ければ 411 `bad_params`）。`params` は 4KB まで。
 
 ## AI の切り抜き（`/api/matte`）
@@ -75,6 +77,17 @@ SAM 2.1（既定 Hiera-Small）を onnxruntime の CPU（`CPUExecutionProvider` 
 - 試験は取得の関数と許すホストを差し替えて行い、本物の URL へは出ない（`tests/test_models.py`）。
 
 本物の重みでの確認（重みを入れた後）: `uv run pytest -q -m real tests/test_real_segment.py -s`（重みが無ければ skip）。モデルの比較は `docs/assetmaker/p6-models.md`。
+
+## 1 枚の絵の自動パーツ分け（`/api/autosplit`）
+
+See-through は大きい（合わせて 20GB ほど）ので、使う人が一度だけ自分で入れる。
+
+```
+powershell -ExecutionPolicy Bypass -File ai-server\tools\setup-see-through.ps1
+```
+
+専用の Python とモデルを `D:\AI\tools\see-through`・`D:\AI\models\see-through` に入れる（`-Dir`・`-Models` で変えられる。変えたら `config.local.toml` の `seethrough_dir`・`seethrough_models` も合わせる）。
+設定: `autosplit_timeout`（秒・この仕事だけ）/ `autosplit_need_mb`（要る空き）/ `autosplit_free_gpu`（false なら Ollama などに触らない）/ `ollama_url`。
 
 ## GPU の決まり（`device: auto`）
 

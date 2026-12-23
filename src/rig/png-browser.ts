@@ -81,6 +81,7 @@ const CHECKED = new Set(['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND']);
 /** 取り込みの上限（リグは長辺 4096）に余裕を持たせた、復号の上限。 */
 const MAX_SIDE = 8192;
 const MAX_PIXELS = 4096 * 4096;
+export interface PngLimit { side: number; pixels: number }
 const bad = (m: string) => new RigError('bad_file', m);
 
 /** フィルタを戻す（その場で）。bpp = 1 画素のバイト数（8bit 未満は 1）。 */
@@ -117,7 +118,7 @@ export function unfilter(raw: Uint8Array, rowBytes: number, rows: number, bpp: n
 }
 
 /** PNG を RGBA にする。8bit の RGBA／RGB／グレー／グレー+α／パレット（1・2・4・8bit）に対応。インターレースと 16bit は bad_file。 */
-export async function decodePng(bytes: Uint8Array, inflate: ByteTransform): Promise<RGBAImage> {
+export async function decodePng(bytes: Uint8Array, inflate: ByteTransform, limit: PngLimit = { side: MAX_SIDE, pixels: MAX_PIXELS }): Promise<RGBAImage> {
   if (bytes.length < 33 || SIG.some((v, i) => bytes[i] !== v)) throw bad('PNG ではありません');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let w = 0, h = 0, depth = 0, ctype = -1, interlace = 0;
@@ -133,7 +134,7 @@ export async function decodePng(bytes: Uint8Array, inflate: ByteTransform): Prom
     if (type === 'IHDR') {
       if (len < 13) throw bad('PNG のヘッダが壊れています');
       w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); depth = data[8]; ctype = data[9]; interlace = data[12];
-      if (Math.max(w, h) > MAX_SIDE || w * h > MAX_PIXELS) throw new RigError('too_large', `PNG が大きすぎます（${w}×${h}。長辺 ${MAX_SIDE}・${MAX_PIXELS} 画素まで）`);
+      if (Math.max(w, h) > limit.side || w * h > limit.pixels) throw new RigError('too_large', `PNG が大きすぎます（${w}×${h}。長辺 ${limit.side}・${limit.pixels} 画素まで）`);
     } else if (type === 'PLTE') plte = data;
     else if (type === 'tRNS') trns = data;
     else if (type === 'IDAT') idats.push(data);

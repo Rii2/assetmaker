@@ -1,7 +1,12 @@
 // 姿勢の計算。式は rig-design.md §2.1。
 //   W_b = W_親 · T(関節_b − 関節_親) · T(tx·u, ty·u) · R(rot + 寄せ) · S(sx, sy)　／　D_b = W_b · T(−関節_b)
+import { deformItems, deformOn } from './deform/items.ts';
+import { meshBounds } from './deform/mesh.ts';
+import { faceItems } from './face/warp.ts';
+import { faceAt, LID_SHUT } from './face/params.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
+import { REST_BONE } from './types.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
 
@@ -24,6 +29,20 @@ function jointOf(c: RigCharacter, t: RigTemplate, id: string): Vec2 {
   return c.joints[id] ?? t.joints[id] ?? { x: 0, y: 0 };
 }
 
+/** 骨ごとの、親に対する動き（寄せも入れた角度・移動は画素）。なめらかな変形が関節ごとに配る。 */
+export interface LocalMotion { rot: number; tx: number; ty: number; sx: number; sy: number }
+export function localMotions(c: RigCharacter, t: RigTemplate, pose: FramePose, opt?: { match?: number }): Record<string, LocalMotion> {
+  const match = Math.max(0, Math.min(1, opt?.match ?? c.poseMatch));
+  const align = match > 0 ? alignAngles(c, t, match) : null;
+  const u = unitOf(c.joints);
+  const out: Record<string, LocalMotion> = {};
+  for (const b of boneOrder()) {
+    const p = pose.bones[b.id];
+    out[b.id] = { rot: (p?.rot ?? 0) + (align?.[b.id] ?? 0), tx: (p?.tx ?? 0) * u, ty: (p?.ty ?? 0) * u, sx: p?.sx ?? 1, sy: p?.sy ?? 1 };
+  }
+  return out;
+}
+
 /** 骨ごとの描く行列 D だけを計算する（揺れの元の計算が使う）。pose = null は全部 IDENTITY。 */
 export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): Record<string, Mat> {
   const bones: Record<string, Mat> = {};
@@ -31,18 +50,11 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
     for (const b of boneOrder()) bones[b.id] = IDENTITY;
     return bones;
   }
-  const match = Math.max(0, Math.min(1, opt?.match ?? c.poseMatch));
-  const align = match > 0 ? alignAngles(c, t, match) : null;
-  const u = unitOf(c.joints);
+  const locals = localMotions(c, t, pose, opt);
   const world: Record<string, Mat> = {};
   for (const b of boneOrder()) {
     const j = jointOf(c, t, b.id);
-    const p = pose.bones[b.id];
-    const tx = (p?.tx ?? 0) * u;
-    const ty = (p?.ty ?? 0) * u;
-    const rot = (p?.rot ?? 0) + (align?.[b.id] ?? 0);
-    const sx = p?.sx ?? 1;
-    const sy = p?.sy ?? 1;
+    const { rot, tx, ty, sx, sy } = locals[b.id];
     const parentW = b.parent ? world[b.parent] : null;
     const pj = b.parent ? jointOf(c, t, b.parent) : null;
     const local = pj ? translate(j.x - pj.x, j.y - pj.y) : translate(j.x, j.y);
@@ -57,13 +69,16 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
 export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): SolvedPose {
   const bones = solveBones(c, t, pose, opt);
   const items: DrawItem[] = [];
+  const face = pose ? faceAt(c, pose) : null;
   for (const def of slotsBackToFront(c, t)) {
     const content = c.slots[def.id];
     if (!content) continue;
     const sp = pose?.slots[def.id];
     const alpha = sp?.alpha ?? 1;
     if (alpha <= 0) continue;
-    const att = activeAttachment(content, sp?.tag ?? null, sp?.tag ? wornAlts(c.skins, def.id, content) : undefined);
+    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す
+    const tag = sp?.tag ?? (face && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT)) ? 'closed' : null);
+    const att = activeAttachment(content, tag, tag ? wornAlts(c.skins, def.id, content) : undefined);
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
@@ -74,12 +89,21 @@ export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, o
     const idx = new Map(items.map((it, i) => [it, i] as const));
     items.sort((a, b) => key(a) - key(b) || idx.get(a)! - idx.get(b)!);
   }
+  // なめらかな変形（deform のあるキャラクターだけ。無ければ items はそのまま）
+  if (pose && deformOn(c)) deformItems(c, t, pose, localMotions(c, t, pose, opt), bones, items);
+  // 顔の向き・視線・まぶた・まゆ（描いたままの顔なら何もしない）
+  if (pose) faceItems(c, t, pose, bones, items);
   return { bones, items };
+}
+
+/** 何も動かしていない姿。いつもの顔だけは掛ける（無ければ描いたまま）。 */
+export function solveStill(c: RigCharacter, t: RigTemplate): SolvedPose {
+  return c.face ? solve(c, t, { bones: {}, slots: {} }, { match: 0 }) : solve(c, t, null);
 }
 
 /** 不透明な画素（α > 0）の凸包の頂点（画素の四隅・画像の左上が原点）。絵ごとに 1 回だけ求めて覚える。 */
 const hullCache = new WeakMap<RGBAImage, readonly (readonly [number, number])[]>();
-function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
+export function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
   const hit = hullCache.get(img);
   if (hit) return hit;
   const { width: w, height: h, data } = img;
@@ -107,6 +131,7 @@ function opaqueHull(img: RGBAImage): readonly (readonly [number, number])[] {
 export function lowestPoint(items: readonly DrawItem[]): number | null {
   let low = -Infinity;
   for (const it of items) {
+    if (it.mesh) { const b = meshBounds(it.mesh); if (b) low = Math.max(low, b[3]); continue; }
     const m = it.m;
     const ox = it.attachment.x; const oy = it.attachment.y;
     for (const p of opaqueHull(it.attachment.image)) low = Math.max(low, m[1] * (ox + p[0]) + m[3] * (oy + p[1]) + m[5]);
@@ -114,16 +139,42 @@ export function lowestPoint(items: readonly DrawItem[]): number | null {
   return Number.isFinite(low) ? low : null;
 }
 
+/** 接地の高さを測るときに数えない骨（そこに付いた自由なパーツも）。しっぽは体の下へ回っても体を持ち上げない。 */
+const NO_GROUND: ReadonlySet<string> = new Set(['tail', 'tailMid', 'tailTip']);
+/** 四足: 首から先（頭・耳・髪など）の骨か。頭は足ではないので、体の高さは頭を除いて決める。 */
+const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
+  for (let p: string | null = b.id; p; p = boneOrder().find((x) => x.id === p)?.parent ?? null) if (p === 'neck') return true;
+  return false;
+}).map((b) => b.id));
+
 /**
  * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
+ * 四足は頭を除いて測り、頭が地面より下へ出るとき（頭の大きい素体で、下を向く動き）はその分だけ首を起こす。
  * stepAuto が最後に 1 回だけ掛ける（ステージの再生も書き出しもここを通る）。pose を書き換えず新しい物を返す。
  */
 export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
-  const rest = lowestPoint(solve(c, t, null).items);
-  const now = lowestPoint(solve(c, t, pose).items);
+  const quad = c.family === 'quadruped';
+  const ofHead = (it: DrawItem): boolean => NECK_UP.has(slotDef(c, it.slot)?.bone ?? '');
+  const low = (p: FramePose | null, part: 'body' | 'head' | 'all'): number | null => lowestPoint(solve(c, t, p).items
+    .filter((it) => !NO_GROUND.has(slotDef(c, it.slot)?.bone ?? '') && (part === 'all' || ofHead(it) === (part === 'head'))));
+  const split = quad && low(null, 'body') !== null;
+  const rest = low(null, split ? 'body' : 'all');
+  const now = low(pose, split ? 'body' : 'all');
   if (rest === null || now === null) return pose;
   const dy = rest - now;
-  if (Math.abs(dy) < 1e-9) return pose;
-  const rb = pose.bones.root ?? { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-  return { ...pose, bones: { ...pose.bones, root: { ...rb, ty: rb.ty + dy / unitOf(c.joints) } } };
+  let out = pose;
+  if (Math.abs(dy) >= 1e-9) {
+    const rb = pose.bones.root ?? REST_BONE;
+    out = { ...pose, bones: { ...pose.bones, root: { ...rb, ty: rb.ty + dy / unitOf(c.joints) } } };
+  }
+  if (!split) return out;
+  // 首から先の絵だけを、起こす角度を変えながら測る（二分探索）。届かないほど大きい頭は、あきらめて一番起こした所にする
+  // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す
+  const floor = Math.max(rest, low(null, 'head') ?? -Infinity) + 0.5;
+  const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > floor;
+  if (!over(out)) return out;
+  const raised = (a: number): FramePose => { const nb = out.bones.neck ?? REST_BONE; return { ...out, bones: { ...out.bones, neck: { ...nb, rot: nb.rot - a } } }; };
+  let lo = 0; let hi = 90;
+  for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; if (over(raised(m))) lo = m; else hi = m; }
+  return raised(hi);
 }

@@ -6,7 +6,7 @@ import { RIG_EXPORT_DEFAULT } from './types.ts';
 import type { BuildOptions, RigTemplate } from './types.ts';
 import { CHEV, closeMenu, esc, helpSpan, mountHelps, moreButton, showMenu, thumbEl } from './ui-a-kit.ts';
 import {
-  LOCK_TEXT, builtinTemplates, cardName, notesLine, setupStatus, templateJsonName, templatePsdName, userTemplates,
+  LOCK_TEXT, builtinTemplates, cardName, notesLine, setupStatus, templateJsonName, templateKind, templatePsdName, userTemplates,
 } from './ui-setup-model.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { mountKeys } from './ui-keys.ts';
@@ -31,7 +31,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
     </div>
     <div class="ra-imports">
       <button type="button" class="btn btn-primary" data-a="psd" data-tip="レイヤーの名前でパーツを割り当てます">PSD を開く…</button>
-      <button type="button" class="btn btn-secondary" data-a="parts">08 のパーツから</button>
+      <button type="button" class="btn btn-secondary" data-a="parts">分けたパーツから</button>
       <button type="button" class="btn btn-secondary" data-a="sample">サンプルで試す</button>
       <button type="button" class="btn btn-secondary" data-a="amchar">保存した物を開く…</button>
     </div>
@@ -39,7 +39,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       <summary><span>取り込みの設定</span>${CHEV}</summary>
       <div class="ra-details-body">
         <label class="switch"><span class="switch-text"><span class="label-text">ひじ・ひざで分ける${helpSpan('腕や脚が 1 枚のとき、曲がるように 2 枚に分けます', 'ひじ・ひざで分ける')}</span></span><input type="checkbox" role="switch" data-p="splitLimbs" /><span class="track" aria-hidden="true"></span></label>
-        <label class="switch"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('08 のパーツは、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
+        <label class="switch"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('「パーツ」で分けた物は、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
         <div class="field ra-joints">
           <div class="label"><span class="label-text">関節${helpSpan('自動: 素体の PSD に描いた絵なら素体どおり、それ以外は絵の形から合わせます', '関節')}</span></div>
           <div class="seg" role="radiogroup" aria-label="関節の決め方">${JOINT_CHOICES.map((j) => `<button type="button" role="radio" data-j="${j.v}" aria-checked="false">${j.label}</button>`).join('')}</div>
@@ -89,7 +89,14 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
     if (key !== cardIds) {
       cardIds = key;
       cardsEl.replaceChildren();
+      let kind = '';
       for (const t of list) {
+        if (templateKind(t) !== kind) {
+          kind = templateKind(t);
+          const h = document.createElement('span');
+          h.className = 'ra-card-h'; h.textContent = kind;
+          cardsEl.append(h);
+        }
         const b = document.createElement('button');
         b.type = 'button'; b.setAttribute('role', 'radio'); b.dataset.t = t.id;
         b.innerHTML = `<span class="ra-card-slot"></span><span class="ra-card-name">${esc(cardName(t))}</span>`;
@@ -177,7 +184,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
   function refreshParts(): void {
     const has = ctx.hasParts();
     partsBtn.disabled = !has;
-    if (has) delete partsBtn.dataset.tip; else partsBtn.dataset.tip = '08 でパーツを分けると使えます';
+    if (has) delete partsBtn.dataset.tip; else partsBtn.dataset.tip = '「パーツ」で分けると使えます';
   }
 
   function update(): void {
@@ -209,7 +216,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       ctx.setBusy({ text: '素体の PSD を作っています', cancel: () => call.cancel() });
       const r = await call.promise;
       for (const f of r.files) ctx.save(new Blob([f.data as unknown as BlobPart], { type: 'image/vnd.adobe.photoshop' }), f.name || templatePsdName(t));
-    } catch (err) { ctx.showError(err); }
+    } catch (err) { ctx.showError(err, 'export'); }
     finally { ctx.setBusy(null); busy = false; if (alive) update(); }
   }
   async function loadTemplateFile(): Promise<void> {
@@ -222,7 +229,7 @@ export function mountSetup(ctx: RigSectionCtx): RigSection {
       if (!store.templates.some((x) => x.id === t.id)) { ctx.toast('この素体は足せません', 'error'); return; }
       if (!store.character) store.setTemplate(t.id);
       ctx.toast(`素体「${t.name}」を足しました`);
-    } catch (err) { ctx.showError(err); }
+    } catch (err) { ctx.showError(err, 'template'); }
   }
   el.addEventListener('click', (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>('button[data-a]');

@@ -2,7 +2,7 @@
 // KEYS: キー編集の純粋な関数（motion-edit.ts）とポーズ集（presets/poses.ts）の試験。
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import {
-  closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
+  applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
@@ -185,7 +185,7 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('壊れた入力: ちょうど上限のキー数は読める', (() => { const r = motionFromUnknown(mk2((a) => { a.duration = 20; a.tracks[0].keys = Array.from({ length: MOTION_MAX_KEYS }, (_, i) => ({ t: i / 100, v: i % 7 })); })); return r.tracks[0].keys.length === MOTION_MAX_KEYS; })());
   check('読み込み: loop なのに最初と最後が違う（継ぎ目が開いた）物は閉じて読む（断らない）', (() => { const r = motionFromUnknown(mk2((a) => { a.loop = true; a.tracks[0].keys = [{ t: 0, v: 0 }, { t: 1, v: 5 }]; })); return valid(r) && r.tracks[0].keys.at(-1)!.v === 0; })());
   check('壊れた入力: 型が違う入力はすべて bad_file', [null, 1, 'x', [], {}, { animation: 3 }, { format: 'other', animation: {} }, { format: 'assetmaker-motion', version: 2, animation: {} },
-    mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'quadruped'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
+    mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'dragon'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
   check('壊れた入力: 入力を書き換えない', (() => { const x = mk2((a) => { a.builtin = true; a.id = 'walk'; }); const before = JSON.stringify(x); motionFromUnknown(x); return JSON.stringify(x) === before; })());
   check('壊れた入力: __proto__ などの余計な項目は結果に入らない', (() => { const r = motionFromUnknown(JSON.parse('{"__proto__":{"x":1},"views":["front"],"duration":1,"tracks":[],"name":"a","extra":1}')) as unknown as Record<string, unknown>; return r.extra === undefined && ({} as Record<string, unknown>).x === undefined; })());
   check('slotTracks: 知らないスロット・範囲外の alpha は直す', (() => {
@@ -196,8 +196,8 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
 
 // ---- ポーズ集 ----
 {
-  check('ポーズ集: 6 つ・id が重ならない', POSE_LIBRARY.length === 6 && new Set(POSE_LIBRARY.map((p) => p.id)).size === 6);
-  check('ポーズ集: 名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
+  check('ポーズ集: id が重ならない・四足と斜めにもある', new Set(POSE_LIBRARY.map((p) => p.id)).size === POSE_LIBRARY.length && POSE_LIBRARY.some((p) => p.family === 'quadruped') && POSE_LIBRARY.some((p) => p.views.includes('quarter')));
+  check('ポーズ集: 最初の 6 つの名前は 立つ・構える・両手を上げる・指さす・考える・座る', POSE_LIBRARY.slice(0, 6).map((p) => p.name).join() === '立つ,構える,両手を上げる,指さす,考える,座る');
   check('ポーズ集: 立つは空の姿勢で front/side・座るは side・他は front', POSE_LIBRARY[0].views.join() === 'front,side' && Object.keys(POSE_LIBRARY[0].pose.bones).length === 0 && POSE_LIBRARY[5].views.join() === 'side' && POSE_LIBRARY.slice(1, 5).every((p) => p.views.join() === 'front'));
   let allOk = true, why = '';
   for (const p of POSE_LIBRARY) {
@@ -349,6 +349,42 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   const out = motionToJson(big);
   check('motionToJson: 字下げ付きが 1MB を超える時は字下げ無しで書き、読み直せる', pretty.length > 1024 * 1024 && out.length <= 1024 * 1024 && !out.includes('\n') && motionFromJson(out).tracks.length === big.tracks.length, `${pretty.length} -> ${out.length}`);
   check('motionToJson: 小さい物は今までどおり字下げ付き', motionToJson(m0).includes('\n  '));
+}
+
+// ---- まとめて端まで動かす・何も変わらない操作・ポーズ集 ----
+{
+  const f = (n: number) => n / 24;
+  const lp: RigAnimation = { ...newMotion('front', { name: 'x', duration: 1, loop: true }), tracks: [
+    { bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: f(2), v: 22 }, { t: f(3), v: 33 }, { t: f(12), v: 99 }, { t: f(21), v: 5 }, { t: f(22), v: 6 }, { t: 1, v: 0 }] },
+    { bone: 'neck', prop: 'rot', keys: [{ t: 0, v: 1 }, { t: f(4), v: 44 }, { t: 1, v: 1 }] }] };
+  const at = (a: RigAnimation, bone = 'head') => track(a, bone, 'rot')!.keys.map((k) => `${Math.round(k.t * 24)}:${k.v}`).join();
+  const ref = (n: number, bone = 'head') => ({ bone, prop: 'rot' as const, t: f(n) });
+  const left = moveKeys(lp, [ref(2), ref(3)], -f(2));
+  check('moveKeys: 繰り返しで並んだ 2 つを左端まで → 間隔のまま 1 と 2 コマ目で止まる（重なって消えない）', valid(left) && at(left) === '0:0,1:22,2:33,12:99,21:5,22:6,24:0', at(left));
+  const right = moveKeys(lp, [ref(21), ref(22)], 5);
+  check('moveKeys: 右端も同じ（22 と 23 コマ目）', valid(right) && at(right) === '0:0,2:22,3:33,12:99,22:5,23:6,24:0', at(right));
+  const two = moveKeys(lp, [ref(2), ref(4, 'neck')], -1);
+  check('moveKeys: 骨をまたいでも同じ量だけ動く', at(two) === '0:0,1:22,3:33,12:99,21:5,22:6,24:0' && at(two, 'neck') === '0:1,3:44,24:1', at(two) + ' / ' + at(two, 'neck'));
+  check('clampMoveDt: 画面の影と同じ量・端のキーだけなら 0', Math.abs(clampMoveDt(lp, [ref(2), ref(3)], -f(2)) + f(1)) < 1e-9 && clampMoveDt(lp, [ref(0), ref(24)], 0.25) === 0);
+  check('moveKeys・setEase: 何も変わらなければ同じ物を返す（空の 1 手を積まない）', moveKeys(lp, [ref(0)], 0.25) === lp && moveKeys(lp, [ref(2)], 0) === lp
+    && setEase(lp, [ref(2)], 'inOut') === lp && setEase(lp, [ref(2)], 'step') !== lp);
+  const stand = POSE_LIBRARY.find((p) => p.name === '立つ')!.pose;
+  const off: string[] = [];
+  for (const src of PRESET_ANIMATIONS) {
+    for (const r of [0, 0.35, 0.5, 0.8]) {
+      const d = duplicateMotion(src);
+      const t = snapMotionTime(d, r * d.duration);
+      const n = applyPoseAt(d, t, stand);
+      if (!n) continue;
+      if (!valid(n)) { off.push(src.id + ' 無効'); continue; }
+      const p = sampleAnimation(n, t);
+      for (const [b, v] of Object.entries(p.bones)) {
+        const w = { ...{ rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 }, ...stand.bones[b] };
+        if ((['rot', 'tx', 'ty', 'sx', 'sy'] as const).some((k) => Math.abs(v[k] - w[k]) > 1e-6)) off.push(`${src.id}@${r}:${b}`);
+      }
+    }
+  }
+  check('ポーズ集: 立つを当てると、しゃがみ・倒れる・ジャンプの沈み込みや大きさも残らない', off.length === 0, off.slice(0, 5).join());
 }
 
 // ---- 乱択の操作列（setKeysAt・deleteKeys・moveKeys・setEase・setDuration・closeLoop）----

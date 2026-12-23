@@ -1,13 +1,14 @@
 // ② パーツと骨（契約 p9 §6・仕様 p9-ui-spec.md §5）。未割り当ての入れ先・パーツの一覧・関節の数値・素体として保存。関節のドラッグはステージ側。
 import {
-  addCustomSlot, assignLoose, moveVariant, removeAttachment, setJoint, setPoseMatch, shiftZ, unassign,
+  addCustomSlot, assignLoose, moveSlot, removeAttachment, setJoint, setPoseMatch, shiftZ, unassign,
 } from './character.ts';
-import { boneDef, boneOrder, labelFor } from './family.ts';
+import { boneDef, boneLabel, boneOrder } from './family.ts';
 import { templateFromCharacter } from './package.ts';
 import { aiFillCharacter } from './ai-fill.ts';
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { createModelsDialog, type ModelsDialog } from '../parts/models-dialog.ts';
+import type { RGBAImage } from '../core/types.ts';
 import type { RigCharacter } from './types.ts';
 import { CHEV, I_X, closeMenu, esc, helpSpan, moreButton, mountHelps, showMenu, thumbEl } from './ui-a-kit.ts';
 import {
@@ -234,7 +235,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const f = document.createElement('div');
     f.className = 'ra-custom';
     f.innerHTML = `<input type="text" class="ra-input" maxlength="40" data-c="name" aria-label="自由なパーツの名前" value="${esc(customDraft.name)}" />
-      <select class="ra-sel ra-sel-bone" data-c="bone" aria-label="付ける骨">${boneOrder().map((b) => `<option value="${esc(b.id)}"${b.id === customDraft.bone ? ' selected' : ''}>${esc(labelFor(c.view, b.name))}</option>`).join('')}</select>
+      <select class="ra-sel ra-sel-bone" data-c="bone" aria-label="付ける骨">${boneOrder().map((b) => `<option value="${esc(b.id)}"${b.id === customDraft.bone ? ' selected' : ''}>${esc(boneLabel(c, b.id))}</option>`).join('')}</select>
       <button type="button" class="btn btn-secondary btn-sm" data-a="custom-add">足す</button>`;
     return f;
   }
@@ -282,13 +283,16 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
 
   // ---- パーツの一覧 ------------------------------------------------------------------------
   let partsSig = '';
+  let partsImgs: readonly RGBAImage[] = []; // 「隠れた所を埋める」は絵の id を変えずに中身を替えるので、画像そのものも見る
   function renderParts(c: RigCharacter, force = false): void {
     const rows = partRows(c, store.template);
     q('[data-r="parts-count"]').textContent = rows.length ? `${rows.length}` : '';
     const sel = store.view.selectedSlot;
     const sig = rows.map((r) => `${r.slotId}:${r.label}:${r.variants}:${r.attachment.id}`).join(',');
-    if (sig === partsSig && !force) { markSelected(sel, false); return; }
+    const imgs = rows.map((r) => r.attachment.image);
+    if (sig === partsSig && !force && imgs.length === partsImgs.length && imgs.every((im, i) => im === partsImgs[i])) { markSelected(sel, false); return; }
     partsSig = sig;
+    partsImgs = imgs;
     partsEl.replaceChildren();
     if (rows.length === 0) {
       const p = document.createElement('p');
@@ -341,7 +345,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const items = [
       { label: '手前へ', disabled: shiftZ(c, t, slotId, 'front') === c, run: () => commit(shiftZ(c, t, slotId, 'front'), '手前へ') },
       { label: '奥へ', disabled: shiftZ(c, t, slotId, 'back') === c, run: () => commit(shiftZ(c, t, slotId, 'back'), '奥へ') },
-      { label: '別のスロットへ…', run: () => openMoveMenu(slotId, ids, anchor) },
+      { label: '別のスロットへ…', run: () => openMoveMenu(slotId, anchor) },
       { label: '未割り当てへ戻す', run: () => commit(ids.reduce((x, id) => unassign(x, slotId, id), c), '未割り当てへ戻す') },
       { label: '消す', danger: true, run: () => {
         if (commit(ids.reduce((x, id) => removeAttachment(x, id), c), 'パーツを消す') && store.view.selectedSlot === slotId) store.setView({ selectedSlot: null });
@@ -349,7 +353,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     ];
     showMenu(anchor, items, `${label}のメニュー`);
   }
-  function openMoveMenu(from: string, ids: string[], anchor: HTMLElement): void {
+  function openMoveMenu(from: string, anchor: HTMLElement): void {
     const c = store.character;
     if (!c) return;
     const items: Parameters<typeof showMenu>[1] = [];
@@ -359,7 +363,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
         items.push({ label: `${GROUP_CHAR[g.group]}　${s.label}`, disabled: s.id === from, run: () => {
           const cur = store.character;
           if (!cur) return;
-          if (commit(ids.reduce((x, id) => moveVariant(x, from, id, s.id), cur), 'スロットを移す')) store.setView({ selectedSlot: s.id });
+          if (commit(moveSlot(cur, from, s.id), 'スロットを移す')) store.setView({ selectedSlot: s.id });
           else ctx.toast('そのスロットには移せません', 'error');
         } });
       }
@@ -397,7 +401,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     const p = b ? c.joints[b] : undefined;
     jointEl.hidden = !def || !p;
     if (!def || !p) return;
-    q('[data-r="jname"]').textContent = labelFor(c.view, def.name);
+    q('[data-r="jname"]').textContent = boneLabel(c, def.id);
     if (document.activeElement !== jx) jx.value = String(Math.round(p.x));
     if (document.activeElement !== jy) jy.value = String(Math.round(p.y));
     jx.max = String(c.width); jy.max = String(c.height); jx.min = '0'; jy.min = '0';
@@ -448,7 +452,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     if (t.closest('[data-a="save-t"]')) {
       const c = store.character;
       if (!c) return;
-      const tpl = templateFromCharacter(c, tnameEl.value || defaultTemplateName(c));
+      const tpl = templateFromCharacter(c, tnameEl.value || defaultTemplateName(c), store.template);
       store.addTemplate(tpl);
       savedEl.hidden = false;
     }

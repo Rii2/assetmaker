@@ -12,7 +12,7 @@ from conftest import png_bytes
 def test_health_shape(env):
     h = env.client.get("/api/health").json()
     assert h["ok"] and h["name"] == "assetmaker-ai" and h["api"] == 1 and h["version"] == "0.1.0"
-    assert set(h) == {"ok", "name", "version", "api", "engines", "modes", "gpu", "limits", "queue", "matte", "segment", "inpaint", "interpolate", "comfy"}
+    assert set(h) == {"ok", "name", "version", "api", "engines", "modes", "gpu", "limits", "queue", "matte", "segment", "inpaint", "interpolate", "comfy", "autosplit"}
     assert h["engines"]["realesrgan"] == {"available": True, "cpu": False, "gpu": True, "reason": None}
     assert h["modes"]["illustration"]["denoise"]["3"] == ["conservative", "none", "denoise3"]
     assert h["modes"]["anime"]["models"] == ["realesrgan-x4plus-anime", "realesr-animevideov3"]
@@ -510,3 +510,70 @@ def test_restore_16bit_gray_reaches_engine_like_8bit(env):
         assert env.wait_done(jid)["state"] == "done"
         outs.append(np.asarray(Image.open(io.BytesIO(env.client.get(f"/api/jobs/{jid}/result").content))))
     assert np.array_equal(outs[0], outs[1]) and outs[0].min() < 255      # 全面 255 に頭打ちされない
+
+
+# ---- 作業フォルダの片付け・ワーカーを落とさない ------------------------------------------
+def dead_pid() -> int:
+    import subprocess
+    import sys
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    return p.pid
+
+
+def test_sweep_only_dead_job_folders(tmp_path):
+    from assetmaker_ai.gpu import GpuProbe
+    from assetmaker_ai.jobs import JobManager
+    from conftest import make_cfg
+
+    cfg = make_cfg(tmp_path)
+    m = JobManager(cfg, GpuProbe(cfg, smi=lambda: {"present": False}, lane=lambda: {"reachable": False}))
+    stale = f"{dead_pid():08x}" + "0" * 24                                       # 落ちたサーバの取り残し
+    old = "ffffffff" + "0" * 24                                                  # 前の版の名前（先頭が PID ではない）
+    for name in (stale, old, "my-project/art"):
+        (cfg.work_path / name).mkdir(parents=True)
+    (cfg.work_path / "my-project" / "art" / "chara.psd").write_bytes(b"x")       # 利用者が work_dir に置いていた物
+    m.start()
+    try:
+        assert sorted(p.name for p in cfg.work_path.iterdir()) == ["my-project"]
+        assert (cfg.work_path / "my-project" / "art" / "chara.psd").is_file()
+    finally:
+        m.shutdown()
+
+
+def test_second_server_keeps_live_jobs(env, monkeypatch):
+    """同じ置き場で 2 つ目のサーバが起きて終わっても、1 つ目の結果と待ちの入力は残る。"""
+    from assetmaker_ai.jobs import JobManager
+
+    done = env.post().json()["job_id"]
+    assert env.wait_done(done)["state"] == "done"
+    monkeypatch.setenv("FAKE_MODE", "slow")
+    running = env.post().json()["job_id"]
+    for _ in range(100):
+        if len(env.calls()) >= 2:
+            break
+        time.sleep(0.1)
+    queued = env.post().json()["job_id"]
+    second = JobManager(env.cfg, env.probe)
+    second.start()
+    second.shutdown()
+    assert env.client.get(f"/api/jobs/{done}/result").status_code == 200
+    monkeypatch.setenv("FAKE_MODE", "ok")
+    env.client.delete(f"/api/jobs/{running}")
+    assert env.wait_done(queued)["state"] == "done"
+
+
+def test_worker_survives_locked_temp_file(env, monkeypatch):
+    """Windows で一時ファイルを誰かが掴んでいて消せなくても、次の job が動く。"""
+    from pathlib import Path
+    real, hits = Path.unlink, []
+
+    def unlink(self, missing_ok=False):
+        if self.name == "input.png" and not hits:
+            hits.append(self)
+            raise PermissionError(13, "使用中")
+        return real(self, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert env.wait_done(env.post().json()["job_id"])["state"] == "done"
+    j = env.wait_done(env.post().json()["job_id"])
+    assert hits and j["state"] == "done"

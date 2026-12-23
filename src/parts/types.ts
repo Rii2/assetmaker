@@ -41,6 +41,16 @@ export interface PartMask {
   data: Uint8Array;
 }
 
+/** AI の自動パーツ分けで作った絵（隠れていた所も描いてある）。マスクは「見えている所」。契約: docs/assetmaker/autosplit-contract.md §5。 */
+export interface PartLayer {
+  readonly image: RGBAImage;
+  /** 元の絵の中の左上。 */
+  readonly x: number;
+  readonly y: number;
+  /** 分けたときに見えていた割合（image と同じ大きさ・0..255）。今のマスクとの差が、あとから手で直した所。 */
+  readonly visible: Uint8Array;
+}
+
 /** 1 つのパーツ。書き換えない（変えるときは新しい物を作る。履歴が同じ PartMask を共有するため）。 */
 export interface Part {
   readonly id: string;
@@ -50,6 +60,8 @@ export interface Part {
   readonly color: string;
   readonly visible: boolean;
   readonly mask: PartMask;
+  /** あれば、隠れていた所の絵も持っている。 */
+  readonly layer?: PartLayer;
 }
 
 /** パーツの並び。先頭 = 一番手前。書き換えない。 */
@@ -74,6 +86,8 @@ export interface PartInfo {
   area: number;
   /** 被写体（アルファ > 0 の画素）に占める割合 0..1。 */
   share: number;
+  /** 隠れていた所の絵も持っている（AI で全部分けた物）。 */
+  full?: boolean;
 }
 
 // ---- 選び方 ------------------------------------------------------------------------------
@@ -226,13 +240,18 @@ export type PartsRequest =
   | { id: number; type: 'subtract-above'; partId: string }
   | { id: number; type: 'rest-to-part'; name: string }
   | { id: number; type: 'auto'; options: AutoOptions }
+  /** AI の自動パーツ分けの結果（See-through の PSD）で、パーツを全部置き換える。1 手で元に戻せる。 */
+  | { id: number; type: 'autosplit'; psd: ArrayBuffer }
   | { id: number; type: 'candidates'; masks: { x: number; y: number; width: number; height: number; data: ArrayBuffer }[] }
   | { id: number; type: 'undo' }
   | { id: number; type: 'redo' }
   | { id: number; type: 'overlay'; options: OverlayOptions; activeId: string | null }
-  | { id: number; type: 'cut'; partId: string; trim: boolean; exclusive: boolean }
+  | { id: number; type: 'cut'; partId: string; trim: boolean; exclusive: boolean; /** false = 非表示の手前も抜く（書き出しで「表示しているパーツだけ」を切ったときと合わせる）。既定 true。 */ onlyVisible?: boolean }
   | { id: number; type: 'export'; name: string; options: PartsExportOptions }
   | { id: number; type: 'clear' }
+  /** 作品ファイル・控え: 今の状態をマスクごと写して返す（dump）／開いている絵の上に状態を入れる（load。大きさが違えば error・履歴は空になる）。 */
+  | { id: number; type: 'dump' }
+  | { id: number; type: 'load'; state: PartsState }
   /** 走っている頼みごと（export・auto・select-region など時間のかかる物）を止める。target = 止めたい頼みごとの id。止まった頼みごとは error（code 'cancelled'）で返る。この頼みごと自身には返事を出さない。 */
   | { id: number; type: 'cancel'; target: number };
 
@@ -251,6 +270,7 @@ export type PartsReply =
   | { id: number; type: 'overlay'; image: { data: ArrayBuffer; width: number; height: number } | null }
   | { id: number; type: 'cut'; image: { data: ArrayBuffer; width: number; height: number }; x: number; y: number }
   | { id: number; type: 'progress'; done: number; total: number; label: string }
+  | { id: number; type: 'dump'; state: PartsState }
   /** SVG は入っていない（manifest の files.svg に名前だけ入る。呼ぶ側が cut → ベクター化して足す）。 */
   | { id: number; type: 'export'; files: { name: string; data: ArrayBuffer }[]; manifest: PartsManifest }
   | { id: number; type: 'error'; code: string; message: string };

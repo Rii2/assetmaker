@@ -122,7 +122,8 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   check('open: 描画モード・不透明度・非表示', by('影').blendMode === 'multiply' && Math.abs(by('半透明').opacity - 0.6) < 0.01 && by('隠し').hidden);
   // 画素の無いレイヤー・クリッピングを含んでも合成が通る
   // 光（黄・クリッピング）の土台は直下の 影（10..30）。塗りだけの所は赤・どれも無い所は白。
-  check('open: 合成（クリッピングは土台の上だけ）', near(px(o.composite, 15, 15), [255, 255, 0, 255]) && near(px(o.composite, 8, 8), [200, 40, 40, 255]) && near(px(o.composite, 36, 36), [255, 255, 255, 255]), [px(o.composite, 15, 15), px(o.composite, 8, 8)].join(' / '));
+  // 影は乗算・50% なので、上の光も一緒に乗算・50% で載る（Photoshop と同じ）: 赤 [200,40,40] × 黄 = [200,40,0] を半分
+  check('open: 合成（クリッピングは土台の上だけ）', near(px(o.composite, 15, 15), [200, 40, 20, 255]) && near(px(o.composite, 8, 8), [200, 40, 40, 255]) && near(px(o.composite, 36, 36), [255, 255, 255, 255]), [px(o.composite, 15, 15), px(o.composite, 8, 8)].join(' / '));
 }
 
 // ---- 2. process と rev ---------------------------------------------------------------------------
@@ -356,7 +357,7 @@ const newDoc = (extra: Partial<DocumentDeps> = {}) => createDocument(makePsd(), 
   check('export png: キャンバスの大きさ・keys だけ合成', png.mime === 'image/png' && dec.info.width === CW && dec.info.height === CW && near(px({ data: dec.data, width: CW }, 6, 6), [200, 40, 40, 255]) && px({ data: dec.data, width: CW }, 30, 30)[3] === 0 && px({ data: dec.data, width: CW }, 0, 0)[3] === 0);
   const pg = await d.export([key('キャラ')], 'png');
   const dg = await sharp(Buffer.from(pg.bytes)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  check('export png: グループは中身ごと', near(px({ data: dg.data, width: CW }, 15, 15), [255, 255, 0, 255]) && near(px({ data: dg.data, width: CW }, 8, 8), [200, 40, 40, 255]) && px({ data: dg.data, width: CW }, 35, 35)[3] === 0);
+  check('export png: グループは中身ごと', near(px({ data: dg.data, width: CW }, 15, 15), [200, 40, 20, 255]) && near(px({ data: dg.data, width: CW }, 8, 8), [200, 40, 40, 255]) && px({ data: dg.data, width: CW }, 35, 35)[3] === 0);
   // 加工後の画素が SVG / PNG に使われる
   await d.process({ keys: [key('塗り')], op: OP_INV });
   const inv = new TextDecoder().decode((await d.export([key('塗り')], 'svg')).bytes);
@@ -686,9 +687,9 @@ if (existsSync(PAINTED)) {
     const only = await png([k('光')]);
     check('export png: 土台を選ばない光は、クリッピングなしで出る', near(px(only, 15, 15), [255, 255, 0, 255]) && near(px(only, 2, 2), [255, 255, 0, 255]) && near(px(only, 28, 28), [255, 255, 0, 255]), [px(only, 2, 2), px(only, 15, 15)].join(' / '));
     const both = await png([k('光'), k('影')]);
-    check('export png: 土台も選べば土台の上だけ（今までどおり）', near(px(both, 15, 15), [255, 255, 0, 255]) && px(both, 2, 2)[3] === 0, [px(both, 2, 2), px(both, 15, 15)].join(' / '));
+    check('export png: 土台も選べば土台の上だけ（土台の 50% は光にも掛かる）', near(px(both, 15, 15), [255, 255, 0, 128]) && px(both, 2, 2)[3] === 0, [px(both, 2, 2), px(both, 15, 15)].join(' / '));
     const grp = await png([k('キャラ')]);
-    check('export png: グループごとなら今までどおり', near(px(grp, 15, 15), [255, 255, 0, 255]) && px(grp, 2, 2)[3] === 0 && near(px(grp, 8, 8), [200, 40, 40, 255]));
+    check('export png: グループごとなら画面と同じ', near(px(grp, 15, 15), [200, 40, 20, 255]) && px(grp, 2, 2)[3] === 0 && near(px(grp, 8, 8), [200, 40, 40, 255]));
     d.set([{ key: k('影'), deleted: true }]);
     const del = await png([k('光')]);
     check('export png: 消去した土台の上の層は今までどおり出ない', del.data.every((v, i) => i % 4 !== 3 || v === 0));

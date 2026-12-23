@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeCanvas, readPsd } from 'ag-psd';
+import { LANDING, navTo } from './nav.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // Node には canvas が無い。ag-psd は画素を ImageData で読むだけなので、中身の無い canvas を渡す（サムネイル・合成画像は読まない）。
@@ -86,14 +87,16 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Fetch.requestPaused') void fetchPaused(m.params);
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     else if (m.method === 'Network.requestWillBeSent' && m.params.request.method === 'POST' && /\/api\/restore/.test(m.params.request.url)) posts++;
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   // 新しい Worker の URL を数える（ベクター化が走ったかを見る）
   if (opt.aiUrl) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('assetmaker.aiUrl')) localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(opt.aiUrl)}); } catch {}` });
@@ -120,7 +123,7 @@ async function open(initLs = {}, query = e2eQuery) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: pageUrl(query) });
   await Promise.race([l, sleep(20000)]);
-  await ev(`localStorage.clear(); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); ${Object.entries(opt.aiUrl ? { 'assetmaker.aiUrl': opt.aiUrl, ...initLs } : initLs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -163,7 +166,7 @@ const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textCo
 const key = (code, alt = true) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: ${alt}, bubbles: true })); true`);
 const wsNow = () => ev(`document.getElementById('app').dataset.ws`);
 /** ワークスペースへ移る（番号に頼らず、タブの data-ws で選ぶ）。 */
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -664,7 +667,7 @@ async function main() {
     await sleep(300);
     const fit = await ev(`(() => { const ins = document.querySelector('.inspector-scroll'); const go = document.querySelector('#layers-panel [data-r="go"]').getBoundingClientRect(); const r = ins.getBoundingClientRect();
       return { scroll: ins.scrollHeight - ins.clientHeight, goBottom: go.bottom, insBottom: r.bottom }; })()`);
-    check('1280×800: 設定欄がスクロールなしで収まる', fit.scroll <= 1 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
+    check('1280×800: 実行のボタンがスクロールしなくても見える（下の「次にすること」と、組の段の分だけ欄は動く）', fit.scroll <= 100 && fit.goBottom <= fit.insBottom + 1, JSON.stringify(fit));
   });
 
   await step('n', '回帰: ベクターの目・不透明度・消去／出るとベクター化が 1 回／PSD でない画像', async () => {
@@ -703,6 +706,20 @@ async function main() {
     const hr = await hshift();
     check('復元ワークスペースの設定欄・左欄も横に溢れずずれていない', hr.length === 0, JSON.stringify(hr));
     await shot('n-restore-ws');
+  });
+
+  await step('v', '06 で目を切り替えてすぐ Ctrl+E: 切り替える前のベクターを書き出さない', async () => {
+    await openFile(opt.psd);
+    await captureDownloads();
+    const save = async () => { await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, modifiers: 2 }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, modifiers: 2 }); return downloaded(90000); };
+    const before = await save();
+    await toLayers();
+    await ev(`(() => { const r = [...document.querySelectorAll('.ly-row')].find((r) => r.querySelector('.ly-name').textContent === '背景'); r.querySelector('.ly-eye').click(); return true; })()`); // いちばん上の行は「空」で、絵が変わらない
+    await sleep(1500);
+    const right = await save();
+    await sleep(3000);
+    const after = await save();
+    check('保存した SVG は、目を切り替えた後の絵', /\.svg$/.test(before.name) && !right.buf.equals(before.buf) && right.buf.equals(after.buf), `${before.buf.length} → ${right.buf.length} / ${after.buf.length} バイト`);
   });
 
   await step('o', '開いてすぐレイヤーへ → ベクター化が終わっても比較にならない', async () => {

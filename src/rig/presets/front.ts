@@ -106,7 +106,7 @@ function jump(): RigAnimation {
     once('head', 'ty', d, [[0, 0], [0.14, 0.012], [0.3, -0.01], [0.76, 0.012], [1, 0]]),
     once('head', 'rot', d, [[0, 0], [0.32, -3], [0.76, 2], [1, 0]]),
   ];
-  return make('jump', 'ジャンプ', ['front'], d, false, tracks);
+  return make('jump', 'ジャンプ', ['front', 'quarter'], d, false, tracks);
 }
 
 // ---- 攻撃（画面右の腕で斜めに振り下ろす）-------------------------------------------------------
@@ -132,7 +132,7 @@ function attack(): RigAnimation {
     ...legsFollowHip([[0, 0], [0.4, 0.035], [0.62, 0.075, 'in'], [0.78, 0.04], [1, 0]], [[0, 0], [0.4, -0.015], [0.62, 0.035], [0.78, 0.02], [1, 0]],
       [[0, 0], [0.4, -2], [0.62, 4], [1, 0]], d),
   ];
-  return make('attack', '攻撃', ['front'], d, false, tracks);
+  return make('attack', '攻撃', ['front', 'quarter'], d, false, tracks);
 }
 
 /** 腰の ty・tx・rot と同じ点を渡して、両脚の付け根が足を地面に残す打ち消しを作る。 */
@@ -171,7 +171,7 @@ function hit(): RigAnimation {
     once('legUpperL', 'rot', d, [[0, 0], [0.18, -4, 'out'], [0.5, -3], [1, 0]]),
     once('legUpperR', 'rot', d, [[0, 0], [0.18, -4, 'out'], [0.5, -3], [1, 0]]),
   ];
-  return make('hit', '被ダメージ', ['front'], d, false, tracks,
+  return make('hit', '被ダメージ', ['front', 'quarter'], d, false, tracks,
     [tagSpan('eyeL', d, 'closed', 0.03, 0.8), tagSpan('eyeR', d, 'closed', 0.03, 0.8)]);
 }
 
@@ -197,8 +197,12 @@ function down(): RigAnimation {
     once('armUpperR', 'rot', d, [[0, 0], [0.22, -30, 'out'], [0.78, 4], [1, 4]], { hold: true }),
     once('armLowerL', 'rot', d, [[0, 0], [0.22, -10], [0.78, -6], [1, -6]], { hold: true }),
     once('armLowerR', 'rot', d, [[0, 0], [0.22, 10], [0.78, 6], [1, 6]], { hold: true }),
+    // しっぽは足の側へ寝かせ、耳は寝かせる（絵が無ければ何も起きない）
+    once('tail', 'rot', d, [[0, 0], [0.22, 20, 'out'], [0.78, -62, 'in'], [1, -66]], { hold: true }),
+    once('tailMid', 'rot', d, [[0, 0], [0.78, -8], [1, -14]], { hold: true }), once('tailTip', 'rot', d, [[0, 0], [0.78, -8], [1, -14]], { hold: true }),
+    once('earL', 'rot', d, [[0, 0], [0.22, -30, 'out'], [1, -20]], { hold: true }), once('earR', 'rot', d, [[0, 0], [0.22, 30, 'out'], [1, 20]], { hold: true }),
   ];
-  const a = make('down', '倒れる', ['front'], d, false, tracks,
+  const a = make('down', '倒れる', ['front', 'quarter'], d, false, tracks,
     [tagSpan('eyeL', d, 'closed', 0.2, null), tagSpan('eyeR', d, 'closed', 0.2, null)]);
   // 素体ごとに体の厚みが違うので、腰の沈みでなく接地（一番低い点を足の裏の高さに）で地面に付ける
   a.ground = 'lock';
@@ -228,7 +232,7 @@ function joy(): RigAnimation {
     loop('head', 'ty', d, (p) => 0.012 * c(p)),
     loop('head', 'rot', d, (p) => 4 * sin(TAU * p / 1)),
   ];
-  return make('joy', '喜ぶ', ['front'], d, true, tracks, [tagAlways('mouth', 'open')]);
+  return make('joy', '喜ぶ', ['front', 'quarter'], d, true, tracks, [tagAlways('mouth', 'open')]);
 }
 
 // ---- 手を振る（繰り返し・画面右の腕）---------------------------------------------------------
@@ -244,7 +248,7 @@ function wave(): RigAnimation {
     loop('armUpperL', 'rot', d, (p) => 3 + 0.6 * sin(TAU * p)),
     loop('hip', 'ty', d, (p) => 0.004 * (1 - cos(TAU * p * 3))),
   ];
-  return make('wave', '手を振る', ['front'], d, true, tracks);
+  return make('wave', '手を振る', ['front', 'quarter'], d, true, tracks);
 }
 
 // ---- うなずく ------------------------------------------------------------------------------
@@ -260,7 +264,7 @@ function nod(): RigAnimation {
     once('chest', 'rot', d, [[0, 0], [0.18, 1.2], [0.4, 0.2], [0.62, 1.2], [0.85, 0], [1, 0]]),
     once('neck', 'sy', d, [[0, 1], [0.18, 0.96, 'out'], [0.4, 0.995], [0.62, 0.96, 'out'], [0.85, 1], [1, 1]]),
   ];
-  return make('nod', 'うなずく', ['front'], d, false, tracks);
+  return make('nod', 'うなずく', ['front', 'quarter'], d, false, tracks);
 }
 
 export const FRONT_PRESETS: readonly RigAnimation[] = [walk, run, jump(), attack(), hit(), down(), joy(), wave(), nod()];

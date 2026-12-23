@@ -3,25 +3,27 @@
 // 自動の動きは auto.ts の stepAuto で 1 コマずつ進める（bakeFrames は使わない）。renderAt は時刻 0 から 1/60 秒刻みで同じ種から進め直す。
 // スタジオ（view.studio && step 3 && 今の動きが自分の動き）: 再生を止め、姿勢 = その動きの今の時刻そのまま（自動の動きと接地は掛けない）。
 // 関節を引く・回す取っ手・ピン・K でキー・可動域の弧・オニオンはここ（docs/assetmaker/studio-contract.md §3）。
+import { deformOn } from './deform/plan.ts';
+import { stagePose } from './deform/timeline.ts';
 import './rig-stage.css';
 import { sampleAnimation } from './anim.ts';
 import { createAuto, stepAuto } from './auto.ts';
 import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
-import { boneDef, boneOrder, childrenOf, labelFor, slotDef, usedBones } from './family.ts';
-import { limitsFor } from './limits.ts';
+import { boneDef, boneOrder, childrenOf, boneLabel, slotDef, usedBones } from './family.ts';
+import { limitsFor, widenLimits } from './limits.ts';
 import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
 import type { JointLimits } from './pose-types.ts';
-import { solve } from './skeleton.ts';
+import { solve, solveStill } from './skeleton.ts';
 import { BitmapCache, jointPositions, paint } from './stage-draw.ts';
 import type { StudioMarks } from './stage-draw.ts';
 import {
-  accumulateRotation, advanceClock, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
+  accumulateRotation, advanceClock, canReusePose, createPrevTracker, clampToCanvas, fitView, HANDLE_HIT_R, HOLD_SECONDS, hitJoint, handlePoint, hitSlot, infoText, isRotatable, itemBox,
   limitHits, nudgeDelta, NUDGE_COMMIT_MS, onionTimes, rotStep, keyFlushesRot, sliderKeyTime, snapStudioTime, stepBone, studioBoneOrder, studioKeyTarget, timeText,
   toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
-import type { Clock, LimitHit, ViewXform } from './stage-model.ts';
+import type { Clock, LastPose, LimitHit, ViewXform } from './stage-model.ts';
 import type { RigStage, RigStageDeps } from './ui-types.ts';
 import type { FramePose, RigAnimation, RigCharacter, RigStageBg, SolvedPose, Vec2 } from './types.ts';
 
@@ -169,7 +171,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const cache = new BitmapCache();
   let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone, studio: false };
   /** 直前に dt > 0 で進めた姿勢（止めている間の描き直しで揺れを戻さない）。 */
-  let lastPose: { pose: FramePose | null; t: number; animId: string | null } | null = null;
+  let lastPose: LastPose | null = null;
 
   const anims = (): RigAnimation[] => deps.animations();
   /** スタジオで再生中なら止める（止めると時刻は格子に吸着する）。 */
@@ -189,7 +191,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   /** スタジオ（ポーズ操作）か。 */
   const studioOn = (): boolean => !!store.character && store.view.studio && store.view.step === 3 && curMotion() !== null;
   const bonesShown = (): boolean => !!store.character && (frozen() || studioOn() || store.view.showBones);
-  const limitsNow = (): JointLimits | null => (store.view.limitsOn ? limitsFor(store.template) : null);
+  /** 引く前の姿勢 p0 が可動域の外なら、そこまで広げる（掴んだとたんに端へ飛ばないように）。 */
+  const limitsNow = (p0: FramePose): JointLimits | null => (store.view.limitsOn ? widenLimits(limitsFor(store.template), p0) : null);
   /** スタジオで掴める骨（絵のある骨のうち grabKind が none でない物）。 */
   const grabIds = (c: RigCharacter): string[] => [...usedBones(c)].filter((b) => grabKind(b) !== 'none');
   const autoOff = (): boolean => { const a = store.view.auto; return !(a.breath > 0 || a.blink > 0 || a.sway > 0); };
@@ -242,17 +245,18 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     studioPose = null;
     onionSolved = [];
     if (frozen()) pose = null;
-    else if (dt <= 0 && lastPose && lastPose.t === clock.t && lastPose.animId === v.animId) pose = lastPose.pose;
+    else if (!deformOn(c) && canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
     else {
       const anim = curAnim();
       if (!anim && autoOff()) pose = null;
+      else if (deformOn(c)) pose = stagePose(c, t, anim, v.auto, clock.t); // 書き出しと同じ計算
       else {
         const base = anim ? sampleAnimation(anim, clock.t) : EMPTY_POSE;
         pose = stepAuto(auto, c, t, base, dt, v.auto);
       }
-      lastPose = { pose, t: clock.t, animId: v.animId };
+      lastPose = { pose, t: clock.t, animId: v.animId, anim };
     }
-    solved = solve(c, t, pose);
+    solved = pose || frozen() ? solve(c, t, pose) : solveStill(c, t);
   }
 
   function doPaint(): void {
@@ -279,6 +283,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         selected: store.view.selectedBone,
         hover: hoverJoint,
         view: c.view,
+        family: c.family,
         rootY: (c.joints.root ?? store.template.joints.root)?.y ?? null,
       };
     }
@@ -534,7 +539,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const next = togglePin(store.view.pins, id);
     store.setView({ pins: next });
     const def = boneDef(id);
-    if (c && def) live.textContent = `${labelFor(c.view, def.name)}のピンを${next.includes(id) ? '付けました' : '外しました'}`;
+    if (c && def) live.textContent = `${boneLabel(c, id)}のピンを${next.includes(id) ? '付けました' : '外しました'}`;
   }
   canvas.addEventListener('dblclick', (e) => {
     e.preventDefault();
@@ -573,8 +578,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (cur && cur !== base) store.commit(cur, '関節を動かす');
   }
 
-  /** どこかを押した時（document の capture）: 溜めた矢印の回転を先に 1 手にする。 */
-  const onDocPointerDown = (): void => { flushRot(); };
+  /** どこかを押した時（document の capture）: 溜めた矢印の 1 手（スタジオの回転・② の関節）を先に積む。 */
+  const onDocPointerDown = (): void => { flushNudge(); };
   document.addEventListener('pointerdown', onDocPointerDown, true);
   document.addEventListener('input', onDocPointerDown, true);
   document.addEventListener('change', onDocPointerDown, true);
@@ -595,7 +600,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (m) {
         const t = clock.t;
         const p0 = sampleAnimation(m, t);
-        const limits = limitsNow();
+        const limits = limitsNow(p0);
         limitMarks = [];
         dragPrev.reset();
         const base = { a0: m, p0, t, sx: p.x, sy: p.y, moved: false, a1: m, limits };
@@ -748,7 +753,12 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     store.setView({ selectedSlot: slot, selectedBone: null });
   }
   canvas.addEventListener('pointerup', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, false); });
-  canvas.addEventListener('lostpointercapture', (e) => { if (drag && e.pointerId === dragPointer) endDrag(e, true); });
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (!drag || e.pointerId !== dragPointer) return;
+    // ボタンを押したまま、ブラウザの都合でつかみが外れることがある（Windows の Edge）。つかみ直して続ける。直せなければ取り消す
+    if (e.buttons !== 0) { try { canvas.setPointerCapture(e.pointerId); return; } catch { /* もう使えない */ } }
+    endDrag(e, true);
+  });
   canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId !== dragPointer) return; endDrag(e, true); });
   canvas.addEventListener('pointerleave', () => {
     if (hoverJoint && !drag) { hoverJoint = null; canvas.classList.remove('rg-over-joint'); drawDirty = true; kick(); }
@@ -846,7 +856,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!c || !m) return;
     if (!sel || !isRotatable(sel) || !usedBones(c).has(sel)) { live.textContent = '回せる骨を選んでください（[ と ]）'; return; }
     const p0 = sampleAnimation(m, clock.t);
-    const limits = limitsNow();
+    const limits = limitsNow(p0);
     const pose = rotateBone(p0, sel, deg, limits);
     limitMarks = limitHits(pose, limits, [sel]);
     drawDirty = true;
@@ -873,7 +883,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!cur) return;
     const a1 = setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]);
     const def = boneDef(sel);
-    const name = def ? labelFor(c.view, def.name) : sel;
+    const name = def ? boneLabel(c, sel) : sel;
     if (JSON.stringify(a1.tracks) === JSON.stringify(cur.tracks)) { live.textContent = `${name}のキーは ${clock.t.toFixed(2)} 秒にすでにあります`; return; }
     emitMotion(() => store.commitMotion(a1, 'キーを打つ'));
     live.textContent = `${name}のキーを ${clock.t.toFixed(2)} 秒に打ちました`;
@@ -954,7 +964,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (!id) return;
       store.setView({ selectedBone: id });
       const def = boneDef(id);
-      live.textContent = def ? `${labelFor(c.view, def.name)}を選びました` : '';
+      live.textContent = def ? `${boneLabel(c, id)}を選びました` : '';
       return;
     }
     if (studioOn()) {
@@ -1048,7 +1058,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       if (c) {
         const tpl = store.template;
         let pose: FramePose | null = null;
-        if (!frozen() && (a || !autoOff())) {
+        if (deformOn(c) && !frozen() && (a || !autoOff())) pose = stagePose(c, tpl, a, store.view.auto, clock.t);
+        else if (!frozen() && (a || !autoOff())) {
           const sample = (at: number): FramePose => (a ? sampleAnimation(a, at) : EMPTY_POSE);
           let cur = 0;
           pose = stepAuto(auto, c, tpl, sample(0), 0, store.view.auto);
@@ -1058,8 +1069,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
             pose = stepAuto(auto, c, tpl, sample(cur), step, store.view.auto);
           }
         }
-        solved = solve(c, tpl, pose);
-        lastPose = { pose, t: clock.t, animId: store.view.animId };
+        solved = pose || frozen() ? solve(c, tpl, pose) : solveStill(c, tpl);
+        lastPose = { pose, t: clock.t, animId: store.view.animId, anim: a };
       } else solved = null;
       poseDirty = false;
       syncUi();
@@ -1078,7 +1089,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
-    flushPending(): void { flushRot(); },
+    flushPending(): void { flushNudge(); },
     dispose(): void {
       if (disposed) return;
       flushNudge();

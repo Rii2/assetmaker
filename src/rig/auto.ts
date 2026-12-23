@@ -4,6 +4,9 @@ import { boneDef, boneOrder, variantTag } from './family.ts';
 import { frameCount, frameTime, sampleAnimation } from './anim.ts';
 import { applyGround, solveBones } from './skeleton.ts';
 import { unitOf } from './family.ts';
+import { deformOn } from './deform/plan.ts';
+import { bakeTimeline, stepSoft } from './deform/timeline.ts';
+import type { SoftLive } from './deform/timeline.ts';
 import { REST_BONE } from './types.ts';
 import type { AutoMotion, BonePose, FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, SlotPose } from './types.ts';
 
@@ -11,12 +14,11 @@ const BREATH_PERIOD = 3.2;
 const BREATH_AMP = 0.012;
 const BREATH_RISE = 0.004; // 胸が上へ動く量（unit の比）
 const BLINK_TIME = 0.2;
-const BLINK_MIN_SY = 0.1;
 const SIM_STEP = 1 / 120;
 /** 親の動きがばねへ伝わる強さ（度 / (unit/秒²)・度 / (度/秒²)）。 */
 const DRIVE_LIN = 120;
 const DRIVE_ANG = 1.0;
-const EYES: readonly { slot: string; bone: string }[] = [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }];
+const EYES: readonly { slot: string; lid: string }[] = [{ slot: 'eyeL', lid: 'lidL' }, { slot: 'eyeR', lid: 'lidR' }];
 
 /** 種から作る乱数（mulberry32）。 */
 function nextRand(s: { rng: number }): number {
@@ -48,6 +50,8 @@ export interface AutoState {
   /** period が無いときの次のまばたき。 */
   nextBlink: number;
   sway: Record<string, SwayState>;
+  /** なめらかな変形の揺れ（deform のあるキャラクターだけ）。 */
+  soft?: SoftLive;
 }
 
 export function createAuto(seed = 1): AutoState {
@@ -58,7 +62,7 @@ export function createAuto(seed = 1): AutoState {
 }
 
 /** 繰り返す長さを決める（まばたきをこの中に収める）。 */
-function setPeriod(s: AutoState, period: number): void {
+export function setPeriod(s: AutoState, period: number): void {
   s.period = period;
   s.blinks = [];
   let cur = 0.4 + nextRand(s) * 1.6;
@@ -84,7 +88,7 @@ function blinkAmount(s: AutoState): number {
   return 1 - Math.abs(2 * u - 1);
 }
 
-function clonePose(p: FramePose): FramePose {
+export function clonePose(p: FramePose): FramePose {
   const bones: Record<string, BonePose> = {};
   for (const [k, v] of Object.entries(p.bones)) bones[k] = { ...v };
   const slots: Record<string, SlotPose> = {};
@@ -100,13 +104,11 @@ function hasClosed(c: RigCharacter, slot: string): boolean {
   return !!content && content.variants.some((v) => variantTag(v.name) === 'closed');
 }
 
-function angleOfMat(m: Mat): number { return (Math.atan2(m[1], m[0]) * 180) / Math.PI; }
+export function angleOfMat(m: Mat): number { return (Math.atan2(m[1], m[0]) * 180) / Math.PI; }
 
-/** base に自動の動きを重ねた新しい姿勢（base は書き換えない）。dt 秒ぶん進める。 */
-export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: FramePose, dt: number, m: AutoMotion): FramePose {
-  const out = clonePose(base);
-  const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
-  s.time += step;
+/** 呼吸とまばたきを out に重ねる（out を書き換える）。時刻は s.time。 */
+export function breathAndBlink(s: AutoState, c: RigCharacter, t: RigTemplate, out: FramePose, m: AutoMotion): void {
+  void t;
   const T = s.period;
   const clock = T !== null ? s.time % T : s.time;
 
@@ -118,6 +120,17 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
     const chest = boneOf(out, 'chest');
     chest.sy *= 1 + BREATH_AMP * m.breath * ph;
     chest.ty -= BREATH_RISE * m.breath * ph;
+    // 四足: 前脚は胸の下で体を支えているので、胸の伸び縮みと上下を打ち消して足先を地面に残す
+    if (t.family === 'quadruped') {
+      const k = 1 + BREATH_AMP * m.breath * ph;
+      for (const b of ['armUpperL', 'armUpperR']) {
+        const arm = boneOf(out, b);
+        const jc = c.joints.chest; const ja = c.joints[b];
+        const dy = jc && ja ? (ja.y - jc.y) / unitOf(c.joints) : 0;
+        arm.sy /= k;
+        arm.ty += (BREATH_RISE * m.breath * ph - dy * (k - 1)) / k;
+      }
+    }
   }
 
   // まばたき
@@ -129,12 +142,21 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
         if (hasClosed(c, e.slot)) {
           if (amt >= 0.5 && (sp.tag === undefined || sp.tag === null)) sp.tag = 'closed';
         } else {
-          const eb = boneOf(out, e.bone);
-          eb.sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
+          // 閉じた目の絵が無ければ、まぶたを下ろす（目の絵をつぶさない。docs/assetmaker/face-contract.md）
+          const lid = boneOf(out, e.lid);
+          lid.ty += (1 - lid.ty) * Math.min(1, m.blink) * amt;
         }
       }
     }
   }
+}
+
+/** base に自動の動きを重ねた新しい姿勢（base は書き換えない）。dt 秒ぶん進める。 */
+export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: FramePose, dt: number, m: AutoMotion): FramePose {
+  const out = clonePose(base);
+  const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
+  s.time += step;
+  breathAndBlink(s, c, t, out, m);
 
   // 揺れ: 親の画面上の動きにばねで付いていく。1/120 秒刻み
   if (m.sway > 0 && step > 0) {
@@ -142,7 +164,9 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
     const h = step / n;
     const unit = unitOf(c.joints);
     const mats = solveBones(c, t, out);
+    const soft = deformOn(c) ? stepSoft(s, c, t, out, mats, step, n, m) : null;
     for (const b of boneOrder()) {
+      if (soft?.has(b.id)) continue;
       const def = boneDef(b.id);
       if (!def || !def.sway || !def.parent) continue;
       const sw = def.sway;
@@ -180,10 +204,12 @@ export function stepAuto(s: AutoState, c: RigCharacter, t: RigTemplate, base: Fr
  */
 export function bakeFrames(c: RigCharacter, t: RigTemplate, a: RigAnimation | null, fps: number, m: AutoMotion,
   opt?: { seed?: number; seconds?: number }): FramePose[] {
+  // なめらかな変形のあるキャラクターは、再生と同じ「時刻 → 姿勢」から取る（docs/assetmaker/p11-contract.md §5）
+  if (deformOn(c)) return bakeTimeline(c, t, a, fps, m, opt);
   const f = fps > 0 && Number.isFinite(fps) ? fps : 12;
   const seconds = opt?.seconds && opt.seconds > 0 ? opt.seconds : 2;
   // a = null は「基準の姿勢 + 自動の動き」を繰り返す物として扱う
-  const anim: RigAnimation = a ?? { version: 1, id: '', name: '', family: 'humanoid', views: ['front', 'side'], duration: seconds, loop: true, tracks: [], builtin: false };
+  const anim: RigAnimation = a ?? { version: 1, id: '', name: '', family: t.family, views: [t.view], duration: seconds, loop: true, tracks: [], builtin: false };
   const dur = anim.duration;
   const loop = anim.loop && dur > 0;
   const n = frameCount(anim, f);

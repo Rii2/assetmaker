@@ -1,14 +1,14 @@
 // 自分の動きのキー編集（純粋な関数）。型と意味の正本は pose-types.ts。DOM を触らない・引数を書き換えない。
 // どの操作の結果も validateAnimation が空になるように作る（loop の両端は同じ値・時刻は昇順・長さの中）。
 import { sampleKeys, validateAnimation } from './anim.ts';
-import { boneDef } from './family.ts';
+import { boneDef, isFaceControl } from './family.ts';
 import { AMMOTION_FORMAT, KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import type {
   DeleteKeysFn, DuplicateMotionFn, KeyTimesFn, MotionFromUnknownFn, MotionToJsonFn, MoveKeysFn, NewMotionFn, SetDurationFn,
   SetEaseFn, SetKeysAtFn, SnapMotionTimeFn, CloseLoopFn,
 } from './pose-types.ts';
-import { HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from './types.ts';
-import type { BoneProp, BoneTrack, Ease, Key, RigAnimation, RigView, SlotTrack, VariantTag } from './types.ts';
+import { HUMANOID_SLOTS, REST_BONE, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError } from './types.ts';
+import type { BoneProp, BoneTrack, Ease, FramePose, Key, RigAnimation, RigFamily, RigView, SlotTrack, VariantTag } from './types.ts';
 
 const EPS = 1e-6;
 const SNAP_N = Math.round(1 / KEY_SNAP);
@@ -146,7 +146,7 @@ export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones, opts) => {
     if (seen.has(bone) || !boneDef(bone)) continue;
     seen.add(bone);
     const bp = pose.bones[bone];
-    const props: BoneProp[] = bone === 'root' ? ['rot', 'tx', 'ty'] : ['rot'];
+    const props: BoneProp[] = bone === 'root' ? ['rot', 'tx', 'ty'] : isFaceControl(bone) ? [] : ['rot'];
     const diffOnly = new Set<BoneProp>();
     if (extra) for (const p of extra) if (PROPS.includes(p) && !props.includes(p)) { props.push(p); diffOnly.add(p); }
     for (const prop of props) {
@@ -163,6 +163,12 @@ export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones, opts) => {
   }
   return { ...anim, tracks };
 };
+
+/** ポーズ集の姿勢を時刻 time に当てる。姿勢に無い物は基準へ戻す（沈み込み hip.ty などの位置・大きさも）。打つ骨が無ければ null。 */
+export function applyPoseAt(anim: RigAnimation, time: number, pose: FramePose): RigAnimation | null {
+  const bones = [...new Set([...Object.keys(pose.bones), ...anim.tracks.map((x) => x.bone)])].filter((b) => boneDef(b) !== null);
+  return bones.length ? setKeysAt(anim, time, pose, bones, { props: PROPS }) : null;
+}
 
 interface Ref { bone: string; prop: BoneProp; t: number }
 function refsOf(refs: readonly Ref[]): Map<string, number[]> {
@@ -204,10 +210,30 @@ export const deleteKeys: DeleteKeysFn = (anim, keys) => {
   return { ...anim, tracks };
 };
 
-export const moveKeys: MoveKeysFn = (anim, keys, dt) => {
+/** 長さの手前の最後の格子。 */
+const lastGridOf = (dur: number): number => Math.max(KEY_SNAP, (Math.ceil(dur * SNAP_N - 1e-9) - 1) / SNAP_N);
+
+/**
+ * moveKeys で本当に動く量。繰り返す動きの 0 と長さのキーは動かないので数えず、残りのまとまりが 1/24 秒〜最後の格子に収まる所で止める
+ * （1 つずつ端で止めると、並んだキーが同じ時刻に重なって片方が消える）。動く物が無ければ 0。
+ */
+export function clampMoveDt(anim: RigAnimation, keys: readonly Ref[], dt: number): number {
+  if (!anim.loop || !Number.isFinite(dt)) return dt;
+  const by = refsOf(keys);
+  let lo = Infinity, hi = -Infinity;
+  for (const tr of anim.tracks) {
+    const ts = by.get(trackKey(tr.bone, tr.prop));
+    if (ts) for (const k of tr.keys) if (hits(ts, k.t) && !isStart(k.t) && !isEnd(k.t, anim.duration)) { lo = Math.min(lo, k.t); hi = Math.max(hi, k.t); }
+  }
+  if (lo > hi) return 0;
+  return Math.max(Math.min(0, KEY_SNAP - lo), Math.min(Math.max(0, lastGridOf(anim.duration) - hi), dt));
+}
+
+export const moveKeys: MoveKeysFn = (anim, keys, dt0) => {
   const by = refsOf(keys);
   const dur = anim.duration;
-  const lastGrid = Math.max(KEY_SNAP, (Math.ceil(dur * SNAP_N - 1e-9) - 1) / SNAP_N);
+  const lastGrid = lastGridOf(dur);
+  const dt = clampMoveDt(anim, keys, dt0);
   const dest = (t: number): number => {
     let n = snapMotionTime(anim, t + dt);
     if (anim.loop) {
@@ -217,12 +243,14 @@ export const moveKeys: MoveKeysFn = (anim, keys, dt) => {
     }
     return n;
   };
+  let changed = false;
   const tracks = anim.tracks.map((tr) => {
     const ts = by.get(trackKey(tr.bone, tr.prop));
     if (!ts || !Number.isFinite(dt)) return tr;
     const mover = (k: Key): boolean => hits(ts, k.t) && !(anim.loop && (isStart(k.t) || isEnd(k.t, dur)));
     const movers = tr.keys.filter(mover);
-    if (!movers.length) return tr;
+    if (movers.every((k) => dest(k.t) === k.t)) return tr;
+    changed = true;
     const moved = new Map<number, Key>();
     for (const k of movers) { const n = dest(k.t); moved.set(n, { ...k, t: n }); }
     const rest = tr.keys.filter((k) => !mover(k) && ![...moved.keys()].some((n) => Math.abs(n - k.t) <= EPS)).map((k) => ({ ...k }));
@@ -230,17 +258,19 @@ export const moveKeys: MoveKeysFn = (anim, keys, dt) => {
     if (anim.loop) out = closeKeysLoop(out, dur, tr.keys[0].v);
     return { ...tr, keys: out };
   });
-  return { ...anim, tracks };
+  return changed ? { ...anim, tracks } : anim; // 何も動かなければ元のまま（空の 1 手を積まない）
 };
 
 export const setEase: SetEaseFn = (anim, keys, ease) => {
   const by = refsOf(keys);
+  let changed = false;
   const tracks = anim.tracks.map((tr) => {
     const ts = by.get(trackKey(tr.bone, tr.prop));
-    if (!ts || !tr.keys.some((k) => hits(ts, k.t))) return tr;
+    if (!ts || !tr.keys.some((k) => hits(ts, k.t) && (k.ease ?? 'inOut') !== ease)) return tr;
+    changed = true;
     return { ...tr, keys: tr.keys.map((k) => (hits(ts, k.t) ? { ...k, ease } : k)) };
   });
-  return { ...anim, tracks };
+  return changed ? { ...anim, tracks } : anim;
 };
 
 export const keyTimes: KeyTimesFn = (anim, bones) => {
@@ -260,7 +290,7 @@ export const newMotion: NewMotionFn = (view: RigView, o) => ({
   version: 1,
   id: o.id ?? newMotionId(),
   name: cutName(String(o.name ?? ''), '新しい動き'),
-  family: 'humanoid',
+  family: o.family ?? 'humanoid',
   views: [view],
   duration: clampDuration(o.duration),
   loop: !!o.loop,
@@ -409,11 +439,11 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     a = v.animation;
   }
   if (a.version !== undefined && a.version !== 1) throw bad('知らない版の動きです');
-  if (a.family !== undefined && a.family !== 'humanoid') throw bad('family が humanoid ではありません');
+  if (a.family !== undefined && !(RIG_FAMILIES as readonly unknown[]).includes(a.family)) throw bad(`family が ${RIG_FAMILIES.join(' / ')} ではありません`);
   if (!isNum(a.duration)) throw bad('長さが数ではありません');
   const duration = clampDuration(a.duration);
   const views: RigView[] = [];
-  if (Array.isArray(a.views)) for (const x of a.views) if ((x === 'front' || x === 'side') && !views.includes(x)) views.push(x);
+  if (Array.isArray(a.views)) for (const x of a.views) if ((RIG_VIEWS as readonly unknown[]).includes(x) && !views.includes(x as RigView)) views.push(x as RigView);
   if (!views.length) throw bad('使える向きがありません');
   if (!Array.isArray(a.tracks)) throw bad('tracks が配列ではありません');
   if (a.tracks.length > MAX_TRACKS) throw bad('トラックが多すぎます');
@@ -437,7 +467,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     version: 1,
     id,
     name: cutName(typeof a.name === 'string' ? a.name : '', '自分の動き'),
-    family: 'humanoid',
+    family: (a.family as RigFamily | undefined) ?? 'humanoid',
     views,
     duration,
     loop,
@@ -447,6 +477,12 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   const slotTracks = cleanSlotTracks(a.slotTracks, duration);
   if (slotTracks.length) out.slotTracks = slotTracks;
   if (a.ground === 'lock') out.ground = 'lock';
+  if (Array.isArray(a.events)) {
+    // 合図（ゲーム向けの書き出しに付く印）。読めない物だけ落とす
+    const events = a.events.filter((e): e is { t: number; name: string } => isObj(e) && isNum(e.t) && e.t >= 0 && e.t <= duration && typeof e.name === 'string' && e.name.trim() !== '')
+      .slice(0, 200).map((e) => ({ t: e.t, name: cutName(e.name, '') })).sort((x, y) => x.t - y.t);
+    if (events.length) out.events = events;
+  }
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
   // 継ぎ目の開いた loop は閉じてから検査する（断らない）
   const closed = closeLoop(out);

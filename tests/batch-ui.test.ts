@@ -1,13 +1,14 @@
 // 09 一括の画面の、DOM に依らない部分と、フォルダへ書く保存先（偽のフォルダで）の試験。
-import { createFolderSink } from '../src/batch/fs.ts';
+import { COLLECT_MAX_FILES, createFolderSink, filesFromList } from '../src/batch/fs.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import {
-  addItems, addToastText, nb, defaultPrefs, deriveSummary, etaText, exampleOutName, finishedCount, finishToastText, listHeadText, parsePrefs, progressLine,
+  addItems, addToastText, nb, defaultPrefs, deriveSummary, etaText, exampleOutName, fileNameOf, finishedCount, finishToastText, hasUnsavedZip, listHeadText, OPEN_LABEL, openTargets, openTitle, parsePrefs, progressLine,
   rowView, runButtonText, runDisabledReason, sanitizeSuffixInput, serializePrefs, tabBadgeText, workflowSig, zipFileName,
 } from '../src/batch/ui-model.ts';
 import type { PickedFile } from '../src/batch/ui-model.ts';
 import { BatchError } from '../src/batch/types.ts';
 import type { ItemState } from '../src/batch/types.ts';
+import { shouldRun } from '../src/batch/runner.ts';
 import { cleanPath, outputPath } from '../src/batch/files.ts';
 import { needsAi, normalizeWorkflow, validateWorkflow, BUILTIN_WORKFLOWS } from '../src/batch/workflow.ts';
 
@@ -139,6 +140,7 @@ function fakeDir(name: string, o: { failWrite?: boolean } = {}): FakeDir {
       if (dirs.has(n)) throw new Mismatch(n);
       if (!files.has(n)) { if (!opts?.create) throw new NotFound(n); files.set(n, new Uint8Array(0)); }
       return {
+        async getFile() { const d = files.get(n)!; return { size: d.length, arrayBuffer: async () => d.slice().buffer as ArrayBuffer }; },
         async createWritable() {
           let buf: Uint8Array = new Uint8Array(0);
           return {
@@ -172,6 +174,65 @@ function fakeDir(name: string, o: { failWrite?: boolean } = {}): FakeDir {
   let code = '';
   try { await bad.write('z.png', new Uint8Array([1])); } catch (e) { code = e instanceof BatchError ? e.code : 'other'; }
   check('書けなければ write_failed', code === 'write_failed', code);
+
+  // 書けずに残った 0 バイトの名前は、やり直しで使う（「(2)」にしない）
+  const once = { failWrite: true };
+  const r3 = fakeDir('retry', once);
+  const s3 = createFolderSink(r3);
+  await s3.write('d/a.png', new Uint8Array([1])).catch(() => {});
+  const left = r3.dirs.get('d')!.files.get('a.png')?.length;
+  once.failWrite = false;
+  const again = await s3.write('d/a.png', new Uint8Array([5, 6]));
+  check('書けなかった名前にやり直しで書く・空のファイルを残さない', left === 0 && again === 'd/a.png' && r3.dirs.get('d')!.files.size === 1 && r3.dirs.get('d')!.files.get('a.png')!.length === 2 && s3.count === 1, `${again}`);
+  check('書けた後の同名は今までどおり別名', (await s3.write('d/a.png', new Uint8Array([7]))) === 'd/a (2).png');
+  once.failWrite = true;
+  await s3.write('b.png', new Uint8Array([1])).catch(() => {});
+  once.failWrite = false;
+  r3.files.set('b.png', new Uint8Array([9, 9, 9]));
+  check('その間にほかで中身が入った物は触らない', (await s3.write('b.png', new Uint8Array([1]))) === 'b (2).png' && r3.files.get('b.png')!.length === 3);
+}
+
+// ---- 結果を読み直して、ほかの画面で開く ----
+{
+  const root = fakeDir('out');
+  const sink = createFolderSink(root);
+  const p = await sink.write('set/a-out.png', new Uint8Array([1, 2, 3]));
+  const p2 = await sink.write('set/a-out.png', new Uint8Array([4]));
+  check('read: 書いた物を実際の path で読む（下のフォルダ・(2) も）', [...await sink.read!(p)].join() === '1,2,3' && [...await sink.read!(p2)].join() === '4' && p2 === 'set/a-out (2).png');
+  const why = async (path: string): Promise<string> => { try { await sink.read!(path); return ''; } catch (e) { return e instanceof BatchError ? `${e.code}:${e.message}` : String(e); } };
+  root.dirs.get('set')!.files.delete('a-out.png');
+  check('read: ファイルが消されていたら read_failed', (await why(p)).startsWith('read_failed:ファイルが見つかりません'), await why(p));
+  root.dirs.delete('set');
+  check('read: フォルダごと消されていても read_failed・作り直さない', (await why(p2)).startsWith('read_failed:ファイルが見つかりません') && !root.dirs.has('set'), await why(p2));
+
+  const out = (...paths: string[]) => paths.map((path) => ({ path, bytes: 1 }));
+  const t = (s: ItemState | undefined) => openTargets(s).map((x) => `${x.kind}:${x.path}`).join();
+  check('openTargets: 完了した行の PNG と PSD（SVG は無し）', t(st('done', { outputs: out('d/a.png', 'd/a.svg', 'd/a.PSD') })) === 'image:d/a.png,layers:d/a.PSD');
+  check('openTargets: 完了でない・出力なし・SVG だけは無し', ['failed', 'running', 'waiting', 'cancelled', 'skipped'].every((k) => t(st(k as ItemState['status'], { outputs: out('a.png') })) === '') && t(undefined) === '' && t(st('done')) === '' && t(st('done', { outputs: out('a.svg') })) === '');
+  check('openTargets: 同じ種類が 2 つなら後の物', t(st('done', { outputs: out('a.png', 'a (2).png') })) === 'image:a (2).png');
+  check('ボタンの文字・説明・開くファイルの名前', OPEN_LABEL.image === '開く' && OPEN_LABEL.layers === 'レイヤーで開く' && openTitle({ kind: 'layers', path: 'd/a.psd' }) === 'd/a.psd をレイヤーとして開く' && fileNameOf('d/e/a.png') === 'a.png' && fileNameOf('a.png') === 'a.png');
+}
+
+// ---- フォルダに画像以外がたくさんある・上限 ----
+{
+  const f = (name: string) => ({ name, size: 1 }) as unknown as File;
+  const many = [...Array.from({ length: COLLECT_MAX_FILES + 10 }, (_, i) => f(`${i}.clip`)), ...Array.from({ length: 10 }, (_, i) => f(`p${i}.png`))];
+  const got = filesFromList(many);
+  const r = addItems([], got, (() => { let n = 0; return () => `x${n++}`; })());
+  check('対応していない物が 5,000 を超えても、後ろの画像が入る', r.added.length === 10 && !got.truncated, `${r.added.length}`);
+  const over = filesFromList(Array.from({ length: COLLECT_MAX_FILES + 1 }, (_, i) => f(`${i}.png`)));
+  check('画像が上限を超えたら止めて印を付ける・ちょうどなら付けない', over.length === COLLECT_MAX_FILES && over.truncated === true && !filesFromList(Array.from({ length: COLLECT_MAX_FILES }, (_, i) => f(`${i}.png`))).truncated);
+  check('止めた時は知らせる', /途中まで/.test(addToastText({ unsupported: 0, duplicate: 0, over: 0, truncated: true }) ?? ''));
+}
+
+// ---- 保存していない ZIP・残り時間 ----
+{
+  check('hasUnsavedZip: ZIP に物があって未保存のときだけ', hasUnsavedZip({ sinkDest: 'zip', count: 1, saved: false }) && !hasUnsavedZip({ sinkDest: 'zip', count: 1, saved: true }) && !hasUnsavedZip({ sinkDest: 'zip', count: 0, saved: false }) && !hasUnsavedZip({ sinkDest: 'folder', count: 3, saved: false }));
+  const st = (status: string) => ({ status }) as ItemState;
+  const rows = [...Array.from({ length: 90 }, () => st('done')), st('failed'), ...Array.from({ length: 9 }, () => st('waiting'))];
+  const todo = rows.filter((s) => shouldRun('waiting', s)).length;
+  check('shouldRun: 続きは待ちだけ・やり直しは失敗と中止だけ', todo === 9 && rows.filter((s) => shouldRun('failed', s)).length === 1 && shouldRun('waiting', undefined) && shouldRun('all', rows[0]));
+  check('残り時間: この回の 1 枚目が終わるまで出さない・この回の分だけで数える', etaText(60_000, 0, todo) === '' && etaText(60_000, 1, todo) === '残り 約 8 分', etaText(60_000, 1, todo));
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');

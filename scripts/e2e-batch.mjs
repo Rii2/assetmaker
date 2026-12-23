@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { readPsd } from 'ag-psd';
+import { LANDING, navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -90,12 +91,14 @@ async function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; } // beforeunload（作りかけのまま移るとき）
     if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: opt.out }).catch(() => {});
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
   // ベクター化の依頼を数え、最後に渡した opts を残す。ダウンロード（a.click）を拾う。
@@ -113,7 +116,7 @@ async function open(initLs = {}, { keepLs = false } = {}) {
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
   await Promise.race([l, sleep(20000)]);
-  await ev(`${keepLs ? '' : 'localStorage.clear();'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
+  await ev(`${keepLs ? '' : 'localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n));'} ${Object.entries({ 'assetmaker.aiUrl': AI_URL, ...initLs }).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')} 0`);
   const l2 = once('Page.loadEventFired');
   await send('Page.reload');
   await Promise.race([l2, sleep(20000)]);
@@ -147,7 +150,7 @@ const click = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stri
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent?.replace(/\\u00a0/g, ' ') ?? null`);
 const exists = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-async function gotoWs(name) { await click(`#ws-tabs [role="tab"][data-ws="${name}"]`); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
+async function gotoWs(name) { await ev(navTo(name)); await waitFor(`document.getElementById('app').dataset.ws === '${name}'`, 5000, `ws=${name}`); await sleep(250); }
 async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
@@ -256,7 +259,8 @@ async function moreMenu(label) {
 }
 const presetName = () => text(`${P} [data-bts="preset-name"]`);
 const descLine = () => text(`${P} [data-bts="desc"]`);
-const runAndWait = async (ms = 120000) => { await click(`${P} [data-bta="go"]`); await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
+/** 押して終わりまで待つ。保存していない ZIP の結果があるときの確かめには「最初から処理する」で答える。 */
+const runAndWait = async (ms = 120000) => { await click(`${P} [data-bta="go"]`); if (await exists('dialog.bt-confirm[open]')) { await click('dialog.bt-confirm [data-v="yes"]'); await sleep(200); } await waitFor(finished, ms, '一括の終わり'); await sleep(200); };
 async function saveZipFiles() {
   await ev(`window.__dl = null; true`);
   await click(`${B} [data-bta="zip"]`);
@@ -714,6 +718,15 @@ async function main() {
     for (const kk of ALL_STEPS) await setStep(kk, false);
     await setOut(0, true);
     await runAndWait();
+    // 保存していない結果は、最初から処理・すべて外す・最後の 1 枚の × でも確かめてから捨てる
+    for (const [what, sel] of [['最初から処理', `${P} [data-bta="go"]`], ['すべて外す', `${B} [data-bta="clear"]`]]) {
+      await click(sel);
+      await waitFor(`!!document.querySelector('dialog.bt-confirm[open]')`, 3000, '確認');
+      const msg = await text('dialog.bt-confirm p');
+      await click('dialog.bt-confirm [data-v="no"]');
+      await sleep(300);
+      check(`保存していない ZIP があるとき「${what}」で確かめる・「やめる」なら結果が残る`, /まだ保存していない結果があります/.test(msg) && (await rowStatuses()).join() === 'done,done', msg);
+    }
     const destBtn = (v) => click(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="${v}"]`);
     if (await ev(`!document.querySelector('${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="folder"]').disabled`)) {
       await destBtn('folder');

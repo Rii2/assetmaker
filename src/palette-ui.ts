@@ -160,6 +160,8 @@ export interface PaletteHost {
   refresh(): void;
   /** 偽を返す間は Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z を受けない（08 パーツ・09 一括は自分の履歴を持つ）。省くと常に受ける。 */
   historyKeys?(): boolean;
+  /** 偽を返す間は戻す・やり直すを受けない（ボタンも。レイヤーの加工中に戻すと、worker の状態と履歴がずれる）。省くと常に受ける。 */
+  canStep?(): boolean;
 }
 
 export interface PaletteUI {
@@ -170,6 +172,8 @@ export interface PaletteUI {
   sync(fingerprint: string): boolean;
   /** 入力画像が替わった。全部捨てる。捨てた（編集が空でなかった）なら true。 */
   reset(): boolean;
+  /** 作品ファイル・控えから戻す編集。次の結果が出たときに、その色へ当てる（それまでは edits() がこれを返す）。 */
+  restore(edits: PaletteEdits): void;
   /** ベクター化の結果。sent はその依頼に載せた edits。 */
   setResult(vector: VectorImage, sent: PaletteEdits | undefined): void;
   /** 履歴に載せたい別の状態（PSD のレイヤー操作など）の出し入れ口。 */
@@ -245,6 +249,8 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   let base: BaseColor[] | null = null;
   let baseRaw = '';
   let E: PaletteEdits = emptyEdits();
+  /** restore で受け取って、まだ当てていない編集。 */
+  let waitingEdits: PaletteEdits | null = null;
   let model: Model = { groups: new Map(), order: [], topOf: new Map() };
   let hist: HistoryEntry[] = [{ palette: emptyEdits() }]; // ベクター化の結果（base）が無い間も、レイヤーの操作は積める・戻せる
   let hi = 0;
@@ -290,8 +296,12 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
     E = cloneEdits(entry.palette);
     changed(traceSig(E) !== before, false);
   }
-  const undo = () => goto(hi - 1);
-  const redo = () => goto(hi + 1);
+  const step = (d: 1 | -1) => {
+    if (host.canStep && !host.canStep()) { host.toast('レイヤーの加工が終わるまで戻せません'); return; }
+    goto(hi + d);
+  };
+  const undo = () => step(-1);
+  const redo = () => step(1);
 
   // ---- 編集 ---------------------------------------------------------------------------------
   /** E を更新した後の共通処理。 */
@@ -452,6 +462,12 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       selected.clear();
       baseRaw = raw;
       base = buildBase();
+      if (waitingEdits) {
+        E = remapEdits(waitingEdits, base.map((b) => rgbOf(b.key))).edits;
+        waitingEdits = null;
+        retrace = traceSig(E) !== traceSig(sentEdits);
+        resetHistory();
+      }
       if (hist.length <= 1 && !hist[0]?.extra) resetHistory(); // 先にレイヤーの操作が積まれていたら、その履歴を残す
     } else if (!samePalette(raw)) {
       // 同じ指紋のまま基準の色だけが少しずれた（PSD のレイヤー操作で合成画像が変わったとき）。
@@ -926,7 +942,7 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       if (isRedo) redo(); else undo();
       return;
     }
-    if (mod || e.altKey || !base) return;
+    if (mod || e.altKey || !base || (host.historyKeys && !host.historyKeys())) return; // 08〜11 では Delete も自分の画面の物
     if (t.closest('input, select, textarea, [contenteditable]')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) {
       e.preventDefault();
@@ -939,8 +955,8 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
   renderBar();
 
   return {
-    edits: () => (isEmpty(E) ? undefined : cloneEdits(E)),
-    hasEdits: () => !isEmpty(E),
+    edits: () => { const e = waitingEdits ?? E; return isEmpty(e) ? undefined : cloneEdits(e); }, // 作品から戻して、まだ結果が出ていない分も含める
+    hasEdits: () => !isEmpty(waitingEdits ?? E),
     sync(fp) {
       if (fingerprint === fp) return false;
       const had = !isEmpty(E);
@@ -949,11 +965,13 @@ export function createPaletteUI(host: PaletteHost): PaletteUI {
       return had;
     },
     reset() {
-      const had = !isEmpty(E);
+      const had = !isEmpty(waitingEdits ?? E);
       fingerprint = null;
+      waitingEdits = null;
       dropAll();
       return had;
     },
+    restore(edits) { waitingEdits = isEmpty(edits) ? null : cloneEdits(edits); },
     setResult,
     setExtraHandler(h) { extra = h; resetHistory(); },
     commit,
