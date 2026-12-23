@@ -92,6 +92,15 @@ function babble(seed: number, count: number, speed = 1): [string, number][] {
   }
   check('読みに書いていない長い間（0.5〜60 秒）をはさんでも、どの音も 45 ms 以内に当たる', !bad.length, bad.join('・')); check('その長い間は、口が閉じたまま', !loose.length, loose.join('・'));
 }
+{
+  // 歌や叫びの、とても長く伸ばした母音 1 つ。契約は母音の最短だけを決めている（上限は無い）ので、伸ばしている間は開いたまま・次の言葉の頭もずれない
+  const bad: string[] = [];
+  for (const d of [6, 12, 20]) for (const list of [[['k', 0.07], ['a', d]], [['k', 0.07], ['a', d], ['s', 0.09], ['a', 0.2]]] as [string, number][][]) {
+    const y = say(list, SPEAKERS[1], { noise: 0.0005 }); const got = alignReading(names(list), y.pcm, y.rate); const worst = Math.max(...got.map((p, i) => Math.abs(p.t - y.phones[i].t) * 1000));
+    const keys = mouthFromReading(names(list), y.pcm, y.rate); const v = y.phones[1]; if (worst > 45 || keys.some((k) => k.tag !== 'open' && k.t > v.t + 0.15 && k.t < v.t + v.d - 0.15)) bad.push(`${d} 秒・${list.length} 音 ${worst.toFixed(0)} ms`);
+  }
+  check('とても長く伸ばした母音（6〜20 秒）でも、途中で閉じない・次の音も 45 ms 以内', !bad.length, bad.join(' ／ '));
+}
 
 // ---- 声と合わない読み・壊れた物 ---------------------------------------------------------------------
 

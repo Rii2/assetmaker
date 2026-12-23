@@ -134,12 +134,17 @@ function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tig
       const vowel = s.kind < HUM; const mean = s.usual * (vowel ? rate : soft); const weight = vowel ? LONG : BRIEF;
       const least = Math.max(1, Math.round(s.least * tight)); const most = Math.max(least, vowel ? Math.ceil(s.most * rate) : Math.min(Math.max(STRETCH, s.most), Math.ceil(s.most * (tight < 1 ? 1 : soft))));
       const far = vowel ? most * 5 : most; const span = new Float64Array(far + 1); // 長さの癖。とても長く伸ばした母音も、粗い刻みで受ける
-      for (let d = least; d <= far; d++) span[d] = weight * sq(Math.log(d / mean)) * (d > mean ? 1.5 : 1);
+      const habit = (d: number): number => weight * sq(Math.log(d / mean)) * (d > mean ? 1.5 : 1); let next = low; let old = -1; // old = far より長い母音の、いちばん良い始まり
+      for (let d = least; d <= far; d++) span[d] = habit(d);
       for (let a = low; a <= high; a++) head[a] = prev[a] - cost[a];
       for (let e = Math.max(lo, low + least); e <= hi; e++) {
         let best = Infinity; let at = -1; const end = Math.min(most, e - low);
         for (let d = Math.max(least, e - high); d <= end; d++) { const c = head[e - d] + span[d]; if (c < best) { best = c; at = e - d; } }
         for (let d = most + 8; d <= far && e - d >= low; d += 8) if (e - d <= high) { const c = head[e - d] + span[d]; if (c < best) { best = c; at = e - d; } }
+        if (vowel) { // far より長い所（歌や叫び）は、癖がほとんど変わらないので、始まりを 1 つだけ覚えて比べる
+          for (; next < e - far && next <= high; next++) if (old < 0 || head[next] + habit(e - next) < head[old] + habit(e - old)) old = next;
+          if (old >= 0 && e - old <= LIMIT) { const c = head[old] + habit(e - old); if (c < best) { best = c; at = old; } }
+        }
         best += cost[e];
         if (s.mute) for (let d = Math.max(least, e - high); d <= 9 && e - d >= low; d++) { // 息だけの母音
           const a = e - d; const breath = Math.min(G[HISS][e] - G[HISS][a], G[HUSH][e] - G[HUSH][a], G[STOP][e] - G[STOP][a], G[BREATH][e] - G[BREATH][a]);
