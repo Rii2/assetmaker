@@ -71,3 +71,41 @@ export function say(list: readonly (readonly [string, number])[], who: Speaker, 
   for (let k = 0; k < n; k++) pcm[k] *= gain / top;
   return { pcm, rate, phones, duration };
 }
+
+// ---- 別の作り方の声 --------------------------------------------------------------------------------
+// 上の 3 人の山の位置は、標準の見本（src/voice/profile.ts）と同じ表から取っているので、それだけで測ると正解率が高く出る。こちらの 5 人は、
+// 山の表（口の動きの大きい話し方の値・母音ごとに別のずれ）も、声帯の音（ゆっくり開いて急に閉じる流れの微分・高さと強さのゆらぎ・息）も、共鳴の太さも別に決める。
+
+export interface Stranger { readonly name: string; readonly f0: number; readonly open: number; readonly dull: number; readonly breath: number; readonly top: readonly number[]; readonly vowels: Readonly<Record<string, readonly number[]>> }
+export const STRANGERS: readonly Stranger[] = [
+  { name: '男 A', f0: 125, open: 0.6, dull: 0, breath: 0.01, top: [3450, 4300], vowels: { a: [730, 1200, 2580], i: [285, 2260, 3010], u: [325, 1290, 2210], e: [480, 1900, 2520], o: [475, 850, 2480] } },
+  { name: '男 B（こもる）', f0: 98, open: 0.72, dull: 1, breath: 0.03, top: [3300, 4100], vowels: { a: [650, 1130, 2400], i: [300, 2080, 2700], u: [345, 1380, 2250], e: [455, 1780, 2420], o: [450, 880, 2350] } },
+  { name: '女 A', f0: 220, open: 0.65, dull: 0.3, breath: 0.02, top: [4100, 5000], vowels: { a: [900, 1450, 2900], i: [330, 2720, 3400], u: [385, 1500, 2750], e: [570, 2280, 3000], o: [540, 960, 2850] } },
+  { name: '女 B（息まじり）', f0: 255, open: 0.8, dull: 1, breath: 0.08, top: [4200, 5100], vowels: { a: [820, 1380, 2850], i: [345, 2600, 3300], u: [400, 1620, 2700], e: [540, 2200, 2950], o: [510, 1000, 2800] } },
+  { name: '子ども', f0: 310, open: 0.68, dull: 0.4, breath: 0.02, top: [4900, 6100], vowels: { a: [1020, 1650, 3350], i: [380, 3080, 3900], u: [430, 1700, 3150], e: [640, 2600, 3450], o: [600, 1120, 3250] } },
+];
+/** 母音（と間）の並びを、その人の声で鳴らす。air = まわりの白い雑音（声の大きさに対する割合。0.1 で差 20 dB）。 */
+export function speak(list: readonly (readonly [string, number])[], who: Stranger, o: { rate?: number; seed?: number; air?: number; gain?: number } = {}): Said {
+  const rate = o.rate ?? 24000; const r = rng(o.seed ?? 1); const lead = 0.2; const phones: Phone[] = []; let at = lead;
+  const own = Object.fromEntries(Object.entries(who.vowels).map(([v, f]) => [v, [...f, ...who.top].map((hz) => hz * (1 + (r() * 2 - 1) * 0.05))]));
+  for (const [p, d] of list) { phones.push({ p, t: at, d }); at += d; }
+  const duration = at + lead; const n = Math.round(duration * rate); const pcm = new Float32Array(n); const slow = (sec: number): number => 1 - Math.exp(-1 / (sec * rate));
+  const f = [...own[list.find(([p]) => own[p])?.[0] ?? 'a']]; const y1 = new Float64Array(5); const y2 = new Float64Array(5); const edge = 1 - Math.exp((-2 * Math.PI * (who.dull ? 3000 / (1 + 2 * who.dull) : 9000)) / rate);
+  let phase = 0; let period = rate / who.f0; let beat = 1; let loud = 0; let i = 0; let flow = 0; let source = 0;
+  for (let k = 0; k < n; k++) {
+    const t = k / rate; while (i < phones.length && t >= phones[i].t + phones[i].d) i++;
+    const want = i < phones.length && t >= phones[i].t ? own[phones[i].p] : undefined; loud += ((want ? 1 : 0) - loud) * slow(0.008);
+    if (want) for (let q = 0; q < 5; q++) f[q] += (want[q] - f[q]) * slow(0.018);
+    phase += 1 / period; if (phase >= 1) { phase -= 1; period = rate / (who.f0 * (1 + 0.12 * Math.sin(2 * Math.PI * 0.9 * t + 1) + (r() - 0.5) * 0.02)); beat = 1 + (r() - 0.5) * 0.12; }
+    const peak = who.open * 0.67; const g = phase < peak ? 0.5 * (1 - Math.cos((Math.PI * phase) / peak)) : phase < who.open ? Math.cos(((Math.PI / 2) * (phase - peak)) / (who.open - peak)) : 0;
+    source += ((g - flow) * beat * 25 - source) * edge; flow = g; let x = (source + (r() * 2 - 1) * who.breath * (0.3 + g)) * loud;
+    for (let q = 0; q < 5; q++) {
+      const hz = Math.min(f[q], rate * 0.46); const wide = 40 + 0.055 * hz + (q > 1 ? 40 : 0); const c = -Math.exp((-2 * Math.PI * wide) / rate); const b = 2 * Math.exp((-Math.PI * wide) / rate) * Math.cos((2 * Math.PI * hz) / rate);
+      const y = (1 - b - c) * x + b * y1[q] + c * y2[q]; y2[q] = y1[q]; y1[q] = y; x = y;
+    }
+    pcm[k] = x;
+  }
+  let top = 1e-9; let power = 0; for (const v of pcm) { top = Math.max(top, Math.abs(v)); power += v * v; }
+  const gain = (o.gain ?? 0.4) / top; const air = Math.sqrt((3 * power) / n) * (o.air ?? 0); for (let k = 0; k < n; k++) pcm[k] = (pcm[k] + (r() * 2 - 1) * air) * gain;
+  return { pcm, rate, phones, duration };
+}

@@ -71,8 +71,8 @@ export function createResampler(rate: number): Resampler {
     for (let k = 0; k < out; k++) {
       const pos = (next + k) * down; const phase = pos % up; const base = (pos - phase) / up;
       const h = taps[phase] ??= tapsOf(phase);
-      let s = 0;
-      for (let i = 0, at = base - reach + 1 - first; i < h.length; i++, at++) s += h[i] * joined[at];
+      let s = 0; // 係数の数は偶数（reach × 2）。2 つずつ足す方が、同じ答えで速い
+      for (let i = 0, at = base - reach + 1 - first; i < h.length; i += 2, at += 2) s = s + h[i] * joined[at] + h[i + 1] * joined[at + 1];
       y[k] = s;
     }
     next += out;
