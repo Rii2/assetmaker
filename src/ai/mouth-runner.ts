@@ -16,7 +16,7 @@ export interface MouthSession {
 }
 export interface MouthRunner { open(pcm: Float32Array, rate: number, signal?: AbortSignal): MouthSession }
 
-interface Voice { id: number; pcm: Float32Array; rate: number; local: boolean }
+interface Voice { id: number; pcm: Float32Array; rate: number; local: boolean; signal?: AbortSignal }
 interface Task { id: number; voice: Voice; job: MouthJob; done(result: unknown): void; fail(reason: unknown): void }
 
 export function createMouthRunner(o: { make?: () => Worker; idleMs?: number } = {}): MouthRunner {
@@ -73,6 +73,7 @@ export function createMouthRunner(o: { make?: () => Worker; idleMs?: number } = 
     if (current) return;
     const t = queue.shift();
     if (!t) { rest(); return; }
+    if (t.voice.signal?.aborted) { t.fail(t.voice.signal.reason); pump(); return; } // 一緒に中止された物のために、働き手を起こし直さない
     if (t.voice.local) { here(t); pump(); return; }
     current = t;
     clearTimeout(idle);
@@ -96,7 +97,7 @@ export function createMouthRunner(o: { make?: () => Worker; idleMs?: number } = 
       if (!(seconds >= REMOTE_SECONDS)) {
         return { run: async (job) => compute(job, pcm, rate), close: () => {} };
       }
-      const voice: Voice = { id: ++seq, pcm, rate, local: false };
+      const voice: Voice = { id: ++seq, pcm, rate, local: false, signal };
       let closed = false;
       open++;
       clearTimeout(idle);

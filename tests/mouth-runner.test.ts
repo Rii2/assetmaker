@@ -1,5 +1,5 @@
 // Run with: node --experimental-strip-types --no-warnings tests/mouth-runner.test.ts
-// 口の重い計算を働き手へ出す所 src/ai/mouth-runner.ts・mouth-worker.ts の試験: 同期と同じ結果・声は 1 回だけ送る・中止・休み・失敗の受け止め。
+// 口の重い計算を働き手へ出す所 src/ai/mouth-runner.ts・mouth-worker.ts の試験: 同期と同じ結果・声は 1 回だけ送る・中止・休み・失敗の受け止め・声が続く時。
 // Node には Worker が無いので、中身（serve）を本物と同じに動かす偽の働き手を使う（依頼も返事も structuredClone で渡し、後で届く）。
 import { mouthForVoice, type MouthInput } from '../src/ai/mouth.ts';
 import { createMouthRunner } from '../src/ai/mouth-runner.ts';
@@ -92,6 +92,9 @@ check('Worker が無い環境では、今の場所で作る', local.length === v
   check('2 秒より短い声は働き手へ出さない', short.duration < 2 && runs(made[0]).length === before);
   const together = await Promise.all(voices.map((v) => mouthForVoice({ pcm: v.pcm, rate: v.rate }, { options })));
   check('同時に頼んでも、結果が入れ替わらない', together.every((m, i) => same(m, local[i * 4 + 3])) && !same(together[0], together[1]));
+  const got: object[] = []; const on = serve((r) => got.push(r)); const { pcm, rate } = voices[0]; const job: MouthJob = { op: 'spans', o: { gap: 0.02, pad: 0 } };
+  on({ type: 'run', id: 1, voice: 9, pcm, rate, job }); on({ type: 'run', id: 2, voice: 9, rate, job }); on({ type: 'drop', voice: 9 }); on({ type: 'run', id: 3, voice: 9, rate, job });
+  check('働き手の中: 声は drop まで持ち、その後は持たない', got.map((r) => ('result' in r ? '作れた' : '声が無い')).join() === '作れた,作れた,声が無い');
 }
 
 // ---- 中止 ---------------------------------------------------------------------------------------
@@ -131,6 +134,24 @@ const outcome = (p: Promise<unknown>): Promise<unknown> => p.then((v) => ({ ok: 
   const after = outcome(s7.run(sound));
   s7.close();
   check('計算の合間の中止でも、働き手を終える', made[made.length - 1].dead && ((await after) as { ng: Error }).ng.name === 'AbortError');
+  const s10 = runner.open(b.pcm, b.rate); let making = true; const sixth = s10.run(sound).then(() => { making = false; });
+  const s11 = runner.open(a.pcm, a.rate, c3.signal); const refused = await outcome(s11.run(sound)) as { ng?: Error };
+  check('もう中止された印で頼んだ物は、作っている方を待たずに返る', refused.ng?.name === 'AbortError' && making);
+  await sixth; s10.close(); s11.close();
+
+  // 送り直さないと、今の場所で作る事になる（口は同じなので、見えない所で画面がまた止まる）
+  const c6 = new AbortController(); const s8 = runner.open(a.pcm, a.rate); await s8.run(spans);
+  const s9 = runner.open(b.pcm, b.rate, c6.signal); const fifth = outcome(s9.run(sound)); c6.abort(); await fifth; s9.close();
+  const again = await s8.run(sound); s8.close(); const last = made[made.length - 1];
+  check('中止で働き手が替わっても、開いたままの声は新しい働き手へ送り直して作る', same(again, wantA) && !last.dead && voicesSent(last) === 1);
+
+  // まとめて頼んだ物の中止: 残りも同じ印で中止されているので、次の 1 つのために働き手を起こし直さない
+  made.length = 0; const batch = createMouthRunner({ make: fake });
+  const c5 = new AbortController(); const many = Array.from({ length: 5 }, () => batch.open(a.pcm, a.rate, c5.signal));
+  const all = many.map((m) => outcome(m.run(sound)));
+  c5.abort();
+  const ends = await Promise.all(all) as { ng?: Error }[]; many.forEach((m) => m.close());
+  check('まとめて頼んだ物を一度に中止しても、働き手を起こし直さない', ends.every((r) => r.ng?.name === 'AbortError') && made.length === 1 && made[0].dead, `働き手 ${made.length} 人`);
 
   made.length = 0;
   const c4 = new AbortController();
@@ -175,6 +196,19 @@ for (const [name, how] of [['途中で落ちた', 'error'], ['返事を受け取
   const whole = await mouthForVoice({ pcm: a.pcm, rate: a.rate }, { options });
   check('入口から呼んでも、失敗は見えず同じ口', same(whole, local[3]));
   mode = 'ok';
+}
+
+// ---- 声が続く時（まとめて付ける）----------------------------------------------------------------
+{
+  /** 声を 8 本続けて作る間に、画面の側へ番が回った数（1 つの声の中では回らない）。 */
+  const turns = async (v: { pcm: Float32Array; rate: number }): Promise<number> => {
+    let n = 0; let on = true; const next = (): void => { if (on) { n++; setImmediate(next); } }; setImmediate(next);
+    for (let i = 0; i < 8; i++) await mouthForVoice({ pcm: v.pcm, rate: v.rate }, { options });
+    on = false; return n;
+  };
+  const short = await turns(say([['a', 0.3], ['i', 0.3]], SPEAKERS[0]));
+  mode = 'post-throws'; const alone = await turns(a); mode = 'ok';
+  check('今の場所で作る声が続いても、1 本ごとに画面へ番を渡す（signal が無くても）', short >= 7 && alone >= 7, `短い声 8 本で ${short} 回・働き手が使えない時の 8 本で ${alone} 回`);
 }
 
 console.log(`\n${passes} PASS / ${failures} FAIL`);
