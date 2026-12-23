@@ -7,6 +7,7 @@
  *       → LiveParams → livePose（FramePose）→ ステージ（setLive）と、録り（record）。
  * 映像と音は PC の外へ出さない・保存しない（録った音だけは、利用者が録った時に手元に残る）。
  */
+import type { VowelProfile } from '../../voice/types.ts';
 import type { MouthShape } from '../types.ts';
 
 /**
@@ -93,6 +94,30 @@ export interface FaceStatus {
   running: boolean;
   /** 使えない時の理由（画面にそのまま出す文）。 */
   reason: string;
+}
+/** 選べる機械（カメラ・マイク）。許しが出る前は、名前が空のことがある（その時は「カメラ 1」と出す）。 */
+export interface LiveDevice { readonly id: string; readonly name: string }
+/** 開いているカメラ（camera.ts の openCamera）。 */
+export interface CameraLive {
+  /** 自分の映像（小さな枠に出す。音は無い）。 */
+  readonly video: HTMLVideoElement;
+  readonly deviceId: string;
+  /** 直近 1 秒に読めた顔の枚数。 */
+  readonly rate: number;
+  stop(): void;
+}
+/** 開いているマイク（mic.ts の openMic）。 */
+export interface MicLive {
+  readonly deviceId: string;
+  readonly sampleRate: number;
+  /** 見本を替える（null = 標準）。 */
+  setProfiles(profiles: readonly VowelProfile[] | null): void;
+  /** これから seconds 秒の音を集めて返す（声の見本づくり）。 */
+  take(seconds: number, signal?: AbortSignal): Promise<Float32Array>;
+  /** 音も録る。stopRecord は 48 kHz・モノラル（録っていなければ null）。 */
+  startRecord(): void;
+  stopRecord(): Float32Array | null;
+  stop(): void;
 }
 export interface FaceLink {
   status(): Promise<FaceStatus>;

@@ -158,7 +158,7 @@ export function addEvent(a: RigAnimation, t: number, name: string, seed?: readon
 export type EventRef = Extract<AnyRef, { kind: 'event' }>;
 export function renameEvent(a: RigAnimation, ref: EventRef, name: string): RigAnimation; export function removeEvents(a: RigAnimation, refs: readonly EventRef[]): RigAnimation; export function cleanEventName(s: string): string;
 // src/rig/key-ops.ts — どのキーもまとめて
-export function refId(r: AnyRef): string; export function parseRef(id: string): AnyRef | null;
+export function refId(r: AnyRef): string; export function parseRef(id: string): AnyRef | null;   // 骨 = `骨|種類|時刻`・絵 = `@スロット|種類|時刻`・合図 = `!名前|時刻|番号`（時刻は小数 6 桁）。名前の中の `|` と `%` は %7C・%25 にする
 export function listRefs(a: RigAnimation): AnyRef[]; export function refExists(a: RigAnimation, r: AnyRef): boolean;
 export function moveRefs(a: RigAnimation, refs: readonly AnyRef[], dt: number): { anim: RigAnimation; refs: AnyRef[]; dt: number };
 export function scaleRefs(a: RigAnimation, refs: readonly AnyRef[], pivot: number, factor: number): { anim: RigAnimation; refs: AnyRef[] };
@@ -171,6 +171,7 @@ export function shiftMotion(a: RigAnimation, dt: number): RigAnimation;         
 // src/rig/compose.ts — 重ね合わせ
 export function maskBones(m: ComposeMask, f: RigFamily): ReadonlySet<string>; export function maskSlots(m: ComposeMask): ReadonlySet<string>;
 export function composeMotion(base: RigAnimation, over: RigAnimation, o?: Partial<ComposeOptions>): RigAnimation;
+export function extendMotion(a: RigAnimation, duration: number): RigAnimation;                    // 繰り返す動きを輪のまま並べて、duration 以上の長さにする（回数は切り上げ・20 秒まで）。1 回きりの動きは、終わりの姿勢のまま伸ばす。元の方が長ければ、そのまま返す
 // src/rig/contact.ts — 足の固定
 export function findContacts(c: RigCharacter, t: RigTemplate, a: RigAnimation): ContactRange[];
 export function pinContacts(c: RigCharacter, t: RigTemplate, a: RigAnimation, ranges: readonly ContactRange[]): RigAnimation;
@@ -184,6 +185,7 @@ export function createPoseStore(storage?: Pick<Storage, 'getItem' | 'setItem'>):
 - `mirrorMotion`: 角度の符号と L/R の決まりは `pose-edit.ts` の `mirrorPose` と同じ表を使う（写さず import する）。横向き（`side`）は L と R が奥と手前なので、入れ替えだけにして角度は変えない。口の形・印は変えない。
 - `composeMotion`: `replace` は、覆う骨とスロットを、区間 `[start, 終わり)` の間だけ `over` の物にする。前後 `fade` 秒は 2 つの間を混ぜる。`add` は角度と位置は足し算・倍率は掛け算。混ざる所だけを 1/24 秒で標本にし、`reduceKeys`（角度 0.25 度・位置 0.002・倍率 0.004）で間引く。混ざらない所のキーは、元のキーのまま（時刻だけずらす）。長さと繰り返しは `base` のまま。`amount` は混ぜる割合。`over` の `events` は区間の分を足す。
 - `findContacts`: 骨の先（足・四足は前足も）の位置が、動きの中で体の大きさの 3% より動かない間を返す。`pinContacts`: その間、先の位置を区間の始めの位置に、2 本の骨の逆算（`pose-edit.ts` の物を使う）で合わせて焼き込む。届かない時は伸び切る所まで。
+- `extendMotion`: 1 周ぶんのキー（骨・絵・透明度・描く順・合図）を、周の数だけ時刻をずらして並べる。つなぎ目の「終わりのキー」と「次の頭のキー」は 1 つにまとめ、どの時刻でも元の動きの同じ位相の姿勢と一致する。1 トラックの上限を超える時は、入る周の数まで。
 - **試験**: 組み込みの動き全部で、`mirrorMotion` 2 回・コピーして貼る・`shiftMotion` を行って戻す、が元と 24 時刻で一致。`composeMotion` は、覆わない骨が 1 つも変わらない・区間の外が同じ・`amount: 0` で同じ。`pinContacts` の足のずれが 0.75 画素以下。
 
 **触るファイル**: 上の新しいファイルだけ（既存は読むだけ。要る関数が export されていなければ報告）。試験 `tests/key-ops.test.ts`・`tests/compose.test.ts`・`tests/contact.test.ts`。
@@ -215,7 +217,8 @@ export interface LiveRig extends RigLiveSource {
   startRecord(o: RecordOptions): void; stopRecord(): RigAnimation | null; readonly recording: boolean; readonly seconds: number;
 }
 // mic.ts・camera.ts — ブラウザだけの薄い所（getUserMedia・AudioContext・canvas → JPEG）。計算は持たない
-export function openMic(o: { deviceId?: string; profiles?: readonly VowelProfile[]; onFrame(f: VowelFrame, loudness: number): void; record?: boolean }): Promise<MicLive>;
+export function openMic(o: { deviceId?: string; profiles?: readonly VowelProfile[] | null; onFrame(f: VowelFrame, loudness: number): void; onError(text: string): void }): Promise<MicLive>; // MicLive・CameraLive・LiveDevice の形は types.ts。音は 48 kHz で録る（録り始めは startRecord）
+export function listDevices(kind: 'camera' | 'mic'): Promise<LiveDevice[]>;
 export function openCamera(o: { deviceId?: string; link: FaceLink; onFace(raw: FaceRaw | null, at: number): void; onError(text: string): void }): Promise<CameraLive>;
 export function readVideoFaces(file: Blob, link: FaceLink, o: { fps: number; onProgress(p: number): void; signal: AbortSignal }): Promise<{ t: number; raw: FaceRaw | null }[]>;
 ```
@@ -225,7 +228,8 @@ export function readVideoFaces(file: Blob, link: FaceLink, o: { fps: number; onP
 - 口（カメラ）: `jawOpen` と口の開きで `level`。すぼめ（`mouthPucker`・`mouthFunnel`）が強ければ、開きが小さい時 u・大きい時 o。横へ引く（`mouthStretch*`・`mouthSmile*`）が強ければ、開きが小さい時 i・大きい時 e。ほかは a。`level < 0.12` は n。
 - `livePose`: `withFace` で顔を入れ、`head.rot = roll`・`neck.rot` と `chest.rot` に少し分け（0.3・0.12）、`turnX/Y` を `head.tx/ty` にも少し（体の大きさの 1.2%）、`shiftX/Y` は `chest.tx/ty`。口は `slots.mouth = {tag, shape, level}`。切った所（`parts`）は 0。`gain` を掛けた後で上限に収める。
 - **録り**: `push` は自動の動き（息・揺れ）を掛ける前の姿勢を受ける。`finish` は `RecordOptions.fps` の格子にそろえ、骨ごとに `reduceKeys(…, {curve: true})`（許す差 = 角度 0.35 度・つまみ 0.02・位置 0.0015 × `thin`）、口は `thinMouth`。動かなかった骨は入れない。長さは `KEY_SNAP` に切り上げ・0.25〜20 秒。20 秒で録りを止める（`seconds` で分かる）。
-- 録った物を今の動きへ重ねるのは、`composeMotion`（§3）の役目。ここではしない。
+- 録った物を今の動きへ重ねるのは、`composeMotion`（§3）の役目。ここではしない。`RigLiveSource.over` は画面が決める（`createLiveSource` は付けない）。
+- **音と動きの頭をそろえる**: `startRecord` は、その時からの秒で `push` を受ける。マイクの音は `MicLive.startRecord` を同じ瞬間に呼んで録る（画面の仕事）。
 - **ブラウザの所**: 映像は 480×360 くらいに縮めて JPEG 0.8。`send` が `'busy'` なら、その 1 枚は捨てる。1 秒に 30 枚まで。止めたら `MediaStreamTrack.stop()` と `AudioContext.close()` を必ず呼ぶ（赤い印が消える）。許しが出ない・機械が無い時は、次に何をすればよいかの文。`readVideoFaces` は、コマの頭へ送って 1 枚ずつ読む（`'busy'` は待って出し直す）。
 - **試験**: `faceToLive` の符号を鏡あり／なしで。較正の後、同じ顔を渡すと全部ほぼ 0。まぶたの行ったり来たりが無い。見失いの時刻。録り → `sampleAnimation` で読み直した差が許す差以内・20 秒の震える列でもキー 600 個以下。`livePose` が `validateAnimation` に通る動きになる。
 
@@ -233,7 +237,7 @@ export function readVideoFaces(file: Blob, link: FaceLink, o: { fps: number; onP
 
 ## 5. 画面（第 2 波）
 
-`pro-ui-spec.md` に別に書く。`RigStage.setLive`・`mirrorTo` は口だけ在る（中身は第 2 波）。
+`pro-ui-spec.md` に書いた。配線（WIRE・同 §1）とステージ（STAGE・同 §2）は第 2 波、残りは第 3 波。
 
 ## 6. PSD の取り込み（PSD）
 
@@ -374,7 +378,7 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line:
 - **09 一括** `src/batch/rig-model.ts`: `pickMotions` は `motionFits`。`RIG_BATCH_VERSION` を 1 つ上げる。取り込みの設定に `guess: true`・`order: 'auto'` を渡す。
 - **試験** `tests/rig-export-pro.test.ts`: player と本体の一致・見た目の漏れ（どの形のキーも絵が在る）・合図・音つき（偽の符号化器で、頭のずれと長さ）・詰めたシートを広げ直すと元のコマと同じ画素。
 
-**触るファイル**: `src/rig/export/*`・`src/rig/web/*`・`src/batch/*`・`src/scene/export/encode.ts`（移すだけ）・`src/rig/rig-worker.ts`（音を渡すだけ）。`handler.ts` は §6 の担当（`hooks.sounds` を渡す 1 行は向こうが入れる）。
+**触るファイル**: `src/rig/export/*`・`src/rig/web/*`・`src/batch/*`・`src/scene/export/encode.ts`（移すだけ）・`src/rig/rig-worker.ts`（音を渡すだけ）。`handler.ts` は §6 の担当（`hooks.sounds` を渡す 1 行は向こうが入れる）。`runExport` の受け口の `hooks.sounds?` は、もう `run.ts` に在る（使う中身を書くのがこの担当）。
 
 ## 10. 進め方
 
@@ -388,7 +392,10 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line:
 | 2 | EXPORT | §9 | BASE の後 |
 | 2 | KEYS | §3 | BASE の後 |
 | 2 | SCENE | §7 | BASE の後 |
-| 3 | LIVE | §4 | BASE と VOICE の後 |
+| 2 | STAGE | `pro-ui-spec.md` §2 | BASE の後 |
+| 2 | WIRE | `pro-ui-spec.md` §1 | BASE と VOICE の後 |
+| 2 | LIVE | §4 | BASE と VOICE の後 |
+| 3 | 画面 7 人 | `pro-ui-spec.md` §3〜§11 | 第 2 波が全部入った後 |
 
 - 作業フォルダは `D:\AI\worktrees\am-<担当>`・枝は `assetmaker/pro-<担当>`（元は `assetmaker/pro`）。前の担当の分は、主が `assetmaker/pro` に統合してから、次の作業フォルダを作る。
 - **2 人が同じファイルを触らない**。担当の外の不具合は、直さずに報告する。

@@ -547,10 +547,12 @@ export interface RigViewState {
   range: readonly [number, number] | null;
   /** スタジオでも、接地・自動の動き・なめらかな変形を掛けた「仕上がり」で見る（true の間は関節をつかめない）。 */
   finish: boolean;
+  /** スタジオで、選んだ骨の通り道（動きの初めから終わりまで）を線で出す。覚えない。 */
+  trail: boolean;
 }
 export const RIG_VIEW_DEFAULT: Readonly<RigViewState> = {
   step: 1, animId: null, playing: true, speed: 1, auto: AUTO_DEFAULT, showBones: false, selectedSlot: null, selectedBone: null, bg: 'checker',
-  studio: false, pins: ['footL', 'footR'], limitsOn: true, onion: false, range: null, finish: false,
+  studio: false, pins: ['footL', 'footR'], limitsOn: true, onion: false, range: null, finish: false, trail: false,
 };
 /** 自分の動きの上限（store.motions）。 */
 export const RIG_MAX_MOTIONS = 200;
