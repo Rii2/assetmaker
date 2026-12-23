@@ -47,8 +47,8 @@ const BROKEN = join(FIX, 'こわれた.wav');
 writeFileSync(BROKEN, 'これは音ではありません');
 const ENGINE_WAV = wavOf(say(VOWELS, SPEAKERS[0], { rate: 48000 }).pcm);
 
-/** on = 声のエンジンが在る。hits = 声の口（/api/voice…）へ来た物・all = 何でも。 */
-const engine = { on: true, hits: [], all: [] };
+/** on = 声のエンジンが在る。hits = 声の口（/api/voice…）へ来た物・all = 何でも・refused = わざと返した 503 の数（コンソールの誤りから引く）。 */
+const engine = { on: true, hits: [], all: [], refused: 0 };
 const fake = createHttp((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Private-Network': 'true' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
@@ -60,7 +60,7 @@ const fake = createHttp((req, res) => {
     if (path.startsWith('/api/voice')) engine.hits.push({ path, body: body ? JSON.parse(body) : null });
     const send = (code, j) => { res.writeHead(code, { 'Content-Type': 'application/json', ...cors }); res.end(JSON.stringify(j)); };
     if (!path.startsWith('/api/voice')) return send(200, path === '/api/health' ? { ok: true } : {});
-    if (!engine.on) return send(503, { error: { code: 'engine_missing', message: '声のエンジンが見つかりません' } });
+    if (!engine.on) { engine.refused++; return send(503, { error: { code: 'engine_missing', message: '声のエンジンが見つかりません' } }); }
     if (path === '/api/voice/speakers') return send(200, { speakers: [{ name: 'ためしの声', styles: [{ id: 7, name: 'ノーマル' }, { id: 8, name: 'うれしい' }] }, { name: 'もう一人', styles: [{ id: 21, name: 'ノーマル' }] }] });
     if (path === '/api/voice/reading') return send(200, { phones: VOWELS.map(([p]) => ({ p, t: 0, d: 0 })), timed: false });
     return send(200, { duration: spoken.duration, mouth: [{ t: 0.15, tag: 'open' }, { t: spoken.duration - 0.15, tag: 'closed' }], wav: ENGINE_WAV.toString('base64'), phones: spoken.phones, timed: true });
@@ -116,6 +116,7 @@ async function connect() {
     if (m.method === 'Network.requestWillBeSent') { const u = m.params.request.url; if (/^https?:/.test(u) && ![HOME, AI_URL].includes(new URL(u).origin)) outside.push(u); }
     else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
     else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+    else if (m.method === 'Log.entryAdded' && engine.refused > 0 && m.params.entry.url?.startsWith(AI_URL) && / 503 /.test(m.params.entry.text)) engine.refused--;
     else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
@@ -156,7 +157,9 @@ async function reload(clear) {
 }
 
 // ---- 検査の道具 -----------------------------------------------------------------------------
-async function shot(name) {
+/** sel = その物が見える所まで送ってから撮る。 */
+async function shot(name, sel) {
+  if (sel) { await ev(`document.querySelector(${J(sel)})?.scrollIntoView({ block: 'center' }); true`); await sleep(80); }
   const r = await send('Page.captureScreenshot', { format: 'png' });
   const p = join(opt.out, `${name}.png`);
   writeFileSync(p, Buffer.from(r.data, 'base64'));
@@ -331,13 +334,18 @@ const layout = (root) => ev(`(() => {
   const name = (e) => (e.getAttribute('aria-label') || e.textContent || e.className || e.tagName).replace(/\\s+/g, ' ').trim().slice(0, 24);
   /** その場でスクロールする箱から見えている分だけの四角。 */
   const seen = (e) => { let r = e.getBoundingClientRect(), b = { l: r.left, t: r.top, r: r.right, b: r.bottom }; for (let p = e.parentElement; p && p !== pane; p = p.parentElement) { const s = getComputedStyle(p); if (s.overflowY === 'visible' && s.overflowX === 'visible') continue; const q = p.getBoundingClientRect(); b = { l: Math.max(b.l, q.left), t: Math.max(b.t, q.top), r: Math.min(b.r, q.right), b: Math.min(b.b, q.bottom) }; } return b.r - b.l > 1 && b.b - b.t > 1 ? b : null; };
+  /** 押せる印（::before で広げた分も入れて、24×24 が自分に当たる）。 */
+  const wide = (e, cx, cy) => [[-11.5, -11.5], [11.5, -11.5], [-11.5, 11.5], [11.5, 11.5]].every(([x, y]) => { const t = document.elementFromPoint(cx + x, cy + y); return !!t && e.contains(t); });
+  /** 字そのものの幅が、入れ物からはみ出した分（吹き出しや、押せる所を広げた分は数えない）。 */
+  const spill = (e) => { const b = e.getBoundingClientRect(), g = document.createRange(); let n = 0; const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT, (t) => (t.data.trim() && !t.parentElement.closest('.help-pop') && t.parentElement.checkVisibility() ? 1 : 3)); while (w.nextNode()) { g.selectNodeContents(w.currentNode); for (const r of g.getClientRects()) n = Math.max(n, r.right - b.right, b.left - r.left); } return n; };
   const list = [...R.querySelectorAll('button, input, select, textarea, summary, audio, a[href]')].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => ({ e, r: seen(e) })).filter((x) => x.r);
   const out = [], cut = [], small = [], over = [];
   for (const { e, r } of list) if (r.l < P.left - 0.5 || r.r > right + 0.5) out.push(name(e) + ' ' + Math.round(r.r - right));
   for (const e of R.querySelectorAll('button, summary, p, label, .label-text, .rm-form-title, .rm-form-label, option:checked')) {
     if (!e.checkVisibility() || e.tagName === 'OPTION') continue;
     const s = getComputedStyle(e), clip = s.overflowX !== 'visible', soft = s.textOverflow === 'ellipsis' || e.querySelector('.rm-own-text, .rm-chip-text, .rm-thumb-name, .rm-vname');
-    if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && !soft) cut.push(name(e) + ' ' + e.scrollWidth + '>' + e.clientWidth + (clip ? '（切れ）' : ''));
+    const more = e.tagName === 'BUTTON' ? spill(e) : e.scrollWidth - e.clientWidth;
+    if (more > 1 && e.clientWidth > 0 && !soft) cut.push(name(e) + ' ' + Math.round(more) + 'px' + (clip ? '（切れ）' : ''));
     if (e.tagName === 'BUTTON' && !soft && e.closest('.rm-make, .rm-form, .rm-voice-box, .rm-preset-bar') && !e.querySelector('small') && e.getBoundingClientRect().height > 40) cut.push(name(e) + ' が 2 行');
   }
   for (const { e, r } of list) {
@@ -345,6 +353,7 @@ const layout = (root) => ev(`(() => {
     const w = r.r - r.l, h = r.b - r.t;
     if (w >= 23.5 && h >= 23.5) continue;
     const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2;
+    if (wide(e, cx, cy)) continue;
     const near = list.find((x) => x.e !== e && !x.e.contains(e) && !e.contains(x.e) && Math.max(x.r.l - cx, cx - x.r.r) < 12 && Math.max(x.r.t - cy, cy - x.r.b) < 12);
     if (near) small.push(name(e) + ' ' + Math.round(w) + '×' + Math.round(h) + ' ← ' + name(near.e));
   }
@@ -476,6 +485,30 @@ async function main() {
     check('段を移っても、元の並びへ戻る', J(await heads()) === J(ALL_HEADS));
   });
 
+  await step('2b', '演じる欄が開いている間も畳む・ほかの欄とは 1 度に 1 つ', async () => {
+    const act = async () => { await tap('.rm-make-grid .btn', '演じて作る…'); await waitFor(`!!document.querySelector('.lv-panel')`, 5000, '演じる欄'); await frames(); };
+    const acting = () => ev(`!!document.querySelector('.lv-panel')`);
+    await makeOwn('歩き', '歩き');
+    await openVoice('文字だけ');
+    const h = await history();
+    await act();
+    check('演じる欄は ③ の先頭・ほかは「ほかの設定」に畳む', J(await heads()) === J(['作る', '顔の動き', 'ほかの設定']) && !(await view()).studio && await ev(`document.querySelector('.lv-panel').getBoundingClientRect().bottom <= document.querySelector('.rm-make-field').getBoundingClientRect().top`), J(await heads()));
+    check('開いていた声の欄は閉じる', !(await exists('.rm-voice-box')));
+    await shot('2b-live');
+    await tap('.rm-others > summary');
+    await more('歩き', '別の動きを重ねる…');
+    check('中から「重ねる」を開くと、演じる欄は閉じ、重ねた結果が見える', !(await acting()) && (await exists('.rm-compose')) && J(await heads()) === J(ALL_HEADS) && (await view()).animId !== null);
+    await act();
+    check('演じる欄を開くと、見本は消えて積まれていない', !(await exists('.rm-compose')) && (await history()) === h);
+    await tap('.rm-voice-open');
+    check('声の欄を開くと、演じる欄は閉じて元の並びへ', !(await acting()) && (await exists('.rm-voice-box')) && J(await heads()) === J(ALL_HEADS));
+    await act();
+    await tap('.rm-make-grid .btn', '新しい動き…');
+    check('「新しい動き…」でも同じ', !(await acting()) && (await exists('.rm-newform:not(.rm-form)')) && J(await heads()) === J(ALL_HEADS));
+    await tap('.rm-newform:not(.rm-form) .btn', 'やめる');
+    check('ここまで 1 つも積まない', (await history()) === h);
+  });
+
   await step('3', '声のファイル → 口の形のある新しい動き（AI サーバには繋がない）', async () => {
     await openVoice('声のファイル');
     await aim('新しい動きにする');
@@ -584,7 +617,7 @@ async function main() {
     await ev(`${S}.setView({ step: 4 }); true`);
     for (const x of [id, quiet]) if (!(await ev(`document.querySelector('.re-list-anim input[data-id="${x}"]').checked`))) await tap(`.re-list-anim .re-check:has(input[data-id="${x}"])`);
     check('音の無い動きも選ぶと、どれに入るかを 1 行で言う', (await text('.re-sound')).includes('音のある動き（2 本のうち 1 本）だけに入ります'), await text('.re-sound'));
-    await shot('5-two');
+    await shot('5-two', '.re-sound');
     const both = await unzip(new Uint8Array((await exportNow()).buf));
     const kinds = both.filter((f) => f.name.endsWith('.mp4')).map((f) => `${f.name}:${tracksOf(Buffer.from(f.data)).map((t) => t.kind).join('+')}`);
     check('2 本の MP4 のうち、音のある方だけに音の道', kinds.length === 2 && kinds.filter((k) => k.includes('soun')).length === 1, kinds.join(' '));
@@ -781,6 +814,7 @@ async function main() {
     const id = await makeOwn('歩き', '歩き');
     await ev(`(() => { const s = ${S}, m = s.motions.find((x) => x.id === ${J(id)}); s.commitMotion({ ...m, events: [{ t: 0.1, name: '足音' }, { t: 0.4, name: '当たり' }, { t: 0.7, name: '足音' }] }, '用意'); return true; })()`);
     await openStep(4);
+    await tap('.re-head-btns button', '今の物だけ'); // 前の手順で選んだ動きは、もう無い
     await tap('.re-set .seg[aria-label="大きさ"] button', '25%');
     const said = {};
     for (const k of ['sheet', 'godot', 'web', 'dragonbones', 'gif', 'mp4']) { await pickKind(k); said[k] = await text('.re-events'); }
@@ -813,7 +847,7 @@ async function main() {
     check('JSON のとおりに戻すと、詰める前と 1 画素も違わない', diff === 0, `${diff} 画素`);
     await pickKind('gif');
     check('GIF で 60 を選ぶと「GIF は 50 コマで作ります」', (await text('.re-fps-note')) === 'GIF は 50 コマで作ります');
-    await shot('9-gif');
+    await shot('9-gif', '.re-fps-note');
     const gif = await exportNow();
     const meta = await sharp(gif.buf, { animated: true }).metadata();
     check('GIF は 50 コマ／秒（1 コマ 20 ミリ秒）で 45 コマ', meta.pages === 45 && meta.delay.every((d) => d === 20), `${meta.pages} ${meta.delay?.slice(0, 3)}`);
@@ -854,7 +888,7 @@ async function main() {
     engine.on = false;
     await openVoice('声を作る');
     await waitFor(`!!${pick('.rm-voice-retry')}`, 10000, '見つからない案内');
-    check('何が起きたか・次に何をするかを言う', /AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください/.test(await text('.rm-voice-why')) && (await disabled('.rm-voice-make')), await text('.rm-voice-why'));
+    check('何が起きたか・次に何をするかを言う', /AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください/.test(await text('.rm-voice-lost')) && (await disabled('.rm-voice-make')) && await ev(`(() => { const b = ${pick('.rm-voice-lost')}.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`), `${await text('.rm-voice-lost')} ／ ${await text('.rm-voice-why')}`);
     check('ほかの 2 つは使えると言う', (await text('.rm-voice-src')).includes('「声のファイル」と「文字だけ」は使えます'));
     await shot('10b-none');
     await tap('.rm-voice-box .seg button', '文字だけ');
@@ -885,6 +919,7 @@ async function main() {
     const rename = async (from, to) => { await tap(`.rm-thumb-more[aria-label="${from} の操作"]`); await tap('.ra-menu [role="menuitem"]', '名前を変える'); await waitFor(`document.activeElement?.getAttribute('aria-label') === 'バリエーションの名前'`, 3000, '名前の入力'); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: to }); await enter(); await frames(); };
     await rename('開き', 'おおきく');
     check('その場に 1 行「この名前を使っている動きが 1 本あります」と「動きも直す」', (await text('.rm-rename-note')) === 'この名前を使っている動きが 1 本あります動きも直す', await text('.rm-rename-note'));
+    check('その 1 行と「動きも直す」が、隠れずに見えている', await ev(`(() => { const b = document.querySelector('.rm-rename-note').getBoundingClientRect(), l = document.querySelector('.rm-vlist').getBoundingClientRect(); return b.height > 0 && b.top >= l.top - 1 && b.bottom <= l.bottom + 1; })()`));
     await shot('11-note');
     check('勝手には直さない', J((await mouthOf(id))[0].pick) === J('開き'));
     await tap('.rm-rename-note .btn', '動きも直す');
@@ -907,10 +942,11 @@ async function main() {
     check('1 つ戻ると札', await ev(`document.activeElement.textContent === '文字だけ'`), await ev(`document.activeElement.textContent`));
     await press(' ', 'Space', 32, { text: ' ' });
     await tabTo('.rm-voice-text');
+    await press('a', 'KeyA', 65, { ctrl: true }); // 前に入れた文が残っている
     await send('Input.insertText', { text: 'おはよう' });
     await tabTo('.rm-voice-make');
     await make('キーで作る', enter);
-    check('キーだけで作れる', (await motions()).length === 1 && (await motions())[0].name === 'セリフ: おはよう');
+    check('キーだけで作れる', (await motions()).length === 1 && (await motions())[0].name === 'セリフ: おはよう', J(await motions()));
     await ev(`${S}.setView({ studio: false }); true`);
     const h = await history();
     await tap('.rm-own-field > .label');
@@ -941,6 +977,10 @@ async function main() {
     const R3 = '.rig-sec[data-step="3"]', R4 = '.rig-sec[data-step="4"]';
     await makeOwn('歩き', '歩き');
     for (const f of ['auto', 'deform', 'var']) if (!(await folds())[f]) await tap(`.rm-fold[data-fold="${f}"] > summary`);
+    await ev(`document.head.insertAdjacentHTML('beforeend', '<style id="bad">.rm-make-grid .btn { width: 40px }</style>'); true`);
+    const narrow = await layout(R3);
+    await ev(`document.getElementById('bad').remove(); true`);
+    check('（見方の確かめ）ボタンを 40px に狭めると、切れた文を見つける', narrow.cut.length >= 4, narrow.cut.join(' / '));
     await look('素', R3, '.rm-make-grid');
     for (const f of ['auto', 'deform', 'var']) await tap(`.rm-fold[data-fold="${f}"] > summary`);
     await openVoice('声を作る');
@@ -973,10 +1013,11 @@ async function main() {
     await look('スタジオ', R3, '.rm-others > summary');
     await ev(`${S}.setView({ studio: false }); true`);
     await openStep(4);
+    await tap('.re-head-btns button', '今の物だけ');
     await pickKind('mp4');
     await look('書き出し-MP4', R4, '.re-sound');
     await pickKind('sheet');
-    await tap('.re-set .rm-details > summary');
+    if (!(await ev(`document.querySelector('.re-set .rm-details').open`))) await tap('.re-set .rm-details > summary');
     await look('書き出し-シート', R4, '.re-dbody');
   });
 

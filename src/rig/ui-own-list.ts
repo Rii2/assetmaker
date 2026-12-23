@@ -26,6 +26,8 @@ export interface OwnListDeps {
   /** 札の `…` のメニュー（③ で 1 つだけ開く）。 */
   openMore(anchor: HTMLElement, items: MenuItem[], label: string): void;
   closeMore(): void;
+  /** 見ながら決める欄（重ねる・ずらす）を開く前。 */
+  trying(): void;
 }
 export interface OwnList {
   readonly el: HTMLElement;
@@ -106,6 +108,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     store.setView({ animId: id, playing: true });
     ctx.toast(`「${m.name}」に音を敷きました`);
   };
+  const openCompose = (id: string): void => { d.trying(); shift.leave(); compose.open(id); };
   const acts: Record<OwnAct, (m: RigAnimation) => void> = {
     edit: (m) => store.setView({ animId: m.id, studio: true }),
     rename: (m) => { renaming = m.id; render(); },
@@ -117,9 +120,9 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
       store.setView({ animId: c.id, playing: true });
       ctx.toast(addedMotionText(c.name));
     },
-    compose: (m) => { shift.leave(); compose.open(m.id); },
+    compose: (m) => openCompose(m.id),
     pin,
-    shift: (m) => { compose.leave(); shift.open(m.id); },
+    shift: (m) => { d.trying(); compose.leave(); shift.open(m.id); },
     sound: (m) => { void laySound(m.id); },
     'sound-save': (m) => { const g = guide?.get(m.id); if (g) ctx.save(wavBlob(g.pcm), voiceFileName(g.text || g.name)); },
     'sound-off': async (m) => {
@@ -218,7 +221,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
   return {
     el, grid, render, mark,
     refresh() { if (shouldRebuildOwn(sig, listSig())) render(); else mark(); },
-    compose(id) { shift.leave(); compose.open(id); },
+    compose: openCompose,
     presetOf: (id) => compose.presetOf(id),
     leave() { compose.leave(); shift.leave(); },
     dispose() { offGuide?.(); compose.dispose(); shift.dispose(); },

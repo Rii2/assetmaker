@@ -69,6 +69,9 @@
 /* 吹き出しは折り返して、欄の端からはみ出さないようにする */
 .rm-form [data-tip]::after, .rm-voice-box [data-tip]::after, .rm-make-field .rm-own-btns [data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 200px; }
 .rm-form [data-tip]:hover::after, .rm-form [data-tip]:focus-visible::after, .rm-voice-box [data-tip]:hover::after, .rm-voice-box [data-tip]:focus-visible::after { transform: none; }
+.rm-voice-result .btn + .btn[data-tip]::after { left: auto; right: 0; }
+/* 見えていない吹き出しが欄の横幅を広げないよう、出す時だけ置く */
+:is(.rm-form, .rm-voice-box, .rm-make-field .rm-own-btns) [data-tip]:not(:hover):not(:focus-visible)::after { display: none; }
 
 /* 1e. 畳める欄（線は 1 本ずつ）と、スタジオ・演じる間の「ほかの設定」 */
 .rm-folds > .ra-details + .ra-details { border-top: 0; }

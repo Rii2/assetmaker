@@ -34,12 +34,16 @@ export function mountVoiceSynth(changed: () => void): SynthSource {
   speedSel.value = '1';
   const row = h('div', 'ra-saverow');
   row.append(voiceSel, speedSel);
+  /** 声を読めなかった訳と、次にする事（「作る」の下では遠いので、選ぶ欄のすぐ下に出す）。 */
+  const what = h('p', 'rm-note rm-voice-warn rm-voice-lost');
+  what.setAttribute('role', 'status');
+  what.hidden = true;
   const other = h('p', 'rm-note', '声のエンジンが無くても、「声のファイル」と「文字だけ」は使えます');
   other.hidden = true;
   const retry = h('button', 'btn btn-secondary btn-sm rm-voice-retry', '声をもう一度読む');
   retry.type = 'button';
   retry.hidden = true;
-  el.append(row, other, retry);
+  el.append(row, what, retry, other);
 
   let speakers: VoiceSpeaker[] = [];
   let state: 'unknown' | 'loading' | 'ready' | 'failed' = 'unknown';
@@ -49,7 +53,8 @@ export function mountVoiceSynth(changed: () => void): SynthSource {
 
   const paint = (): void => {
     voiceSel.disabled = state !== 'ready';
-    retry.hidden = other.hidden = state !== 'failed';
+    retry.hidden = other.hidden = what.hidden = state !== 'failed';
+    if (state === 'failed') what.textContent = problem;
     changed();
   };
   function fill(): void {
@@ -90,7 +95,7 @@ export function mountVoiceSynth(changed: () => void): SynthSource {
     placeholder: () => 'セリフ（200 文字まで・20 秒まで）',
     shown() { if (state === 'unknown' || state === 'failed') void load(); },
     typed() { /* 文の長さで変わる物は無い */ },
-    reason: (text) => (state === 'ready' ? (text ? null : 'セリフを入れると作れます') : state === 'failed' ? problem : '声のエンジンを探しています…'),
+    reason: (text) => (state === 'ready' ? (text ? null : 'セリフを入れると作れます') : state === 'failed' ? '声を選べるようになると作れます' : '声のエンジンを探しています…'),
     read: (text, signal) => readText(text, { baseUrl: aiBaseUrl(), signal }),
     async take(text, signal) {
       const speaker = Number(voiceSel.value);

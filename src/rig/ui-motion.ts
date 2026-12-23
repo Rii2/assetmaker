@@ -84,7 +84,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const presetList = (): RigAnimation[] => ctx.animations().filter((a) => a.builtin);
   const currentView = (): RigView => store.character?.view ?? store.template.view;
   const currentFamily = (): RigFamily => store.character?.family ?? store.template.family;
-  const own = mountOwnList(ctx, { view: currentView, family: currentFamily, openMore, closeMore: () => { if (openAnchor) closeMenu(); } });
+  const own = mountOwnList(ctx, { view: currentView, family: currentFamily, openMore, closeMore: () => { if (openAnchor) closeMenu(); }, trying: () => live.close() });
   /** いま選んでいる動き（プリセットか自分の動き）。プリセットに重ねている間は、そのプリセット。 */
   const findAnim = (id: string | null): RigAnimation | null => {
     const at = own.presetOf(id) ?? id;
@@ -150,7 +150,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     view: currentView, family: currentFamily,
     current() { const a = findAnim(store.view.animId); return a && !a.builtin ? store.settled.motions.find((m) => m.id === a.id) ?? null : a; },
     leave: () => own.leave(),
-    opened: () => closeForm(false),
+    opened: () => { closeForm(false); live.close(); },
   });
   const makeGrid = h('div', 'rm-make-grid');
   makeGrid.append(newBtn, actBtn, voice.openBtn, loadBtn);
@@ -184,6 +184,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   newForm.append(nameField.el, durField.el, loopSw.el, formNote, formBtns);
   const openForm = (): void => {
     voice.close();
+    live.close();
     nameIn.value = NEW_MOTION_DEFAULT.name;
     formSeconds = NEW_MOTION_DEFAULT.duration;
     durSeg.set(String(formSeconds));
@@ -503,7 +504,14 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const live = mountLive(ctx);
   const inspector = mountInspector(ctx);
   actBtn.setAttribute('aria-expanded', 'false');
-  actBtn.addEventListener('click', () => live.open());
+  // 演じる欄が開いている間、ステージは演じる方の姿になる。ほかの欄（新しい動き・声・重ねる・ずらす）とは、一度に 1 つだけ開く
+  actBtn.addEventListener('click', () => {
+    if (live.opened) { live.el.scrollIntoView({ block: 'start' }); return; }
+    own.leave();
+    voice.close();
+    closeForm(false);
+    live.open();
+  });
   body.append(inspector.el, makeField, motionHead.el, own.el, face.el, variantAi.el, folds, psdRow, psdNote);
   wrap.append(empty, live.el, body);
 

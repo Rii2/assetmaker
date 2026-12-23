@@ -50,6 +50,8 @@ export function mountRenameNote(ctx: RigSectionCtx): RenameNote {
       const after = store.character;
       pair = after && after !== before ? { before, after } : null;
       paint();
+      // 絵の一覧は、その場でスクロールする箱。下に隠れていたら見せる（呼ぶ側が描き直した後で）
+      requestAnimationFrame(() => { if (!el.hidden) el.scrollIntoView({ block: 'nearest' }); });
     },
     dispose: off,
   };
