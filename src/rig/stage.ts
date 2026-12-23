@@ -277,7 +277,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     while (cur < time - 1e-9) {
       const step = Math.min(PHYSICS_STEP, time - cur);
       cur += step;
-      pose = stepAuto(auto, c, store.template, sample(cur), step, v.auto);
+      const base = sample(cur);
+      if (cur < time - 1e-9) delete base.ground; // 接地は最後に全体へ掛けるだけで、揺れの続きには効かない。使わない途中のコマでは測らない（20 秒の動きで 1/3 の時間）
+      pose = stepAuto(auto, c, store.template, base, step, v.auto);
     }
     return pose;
   }
@@ -487,8 +489,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     labelWrap(range, stop || act ? lock : '時刻');
     labelWrap(speed, stop || act ? lock : '速さ');
     speed.value = String(v.speed);
-    sound?.show(v.animId);
-    if (sound) sound.button.disabled = act;
+    sound?.show(v.animId, act);
     timelineHost.hidden = !studio;
     const shown = stop || md === 'pose' || (v.showBones && md !== 'finish');
     bBones.setAttribute('aria-pressed', String(shown));

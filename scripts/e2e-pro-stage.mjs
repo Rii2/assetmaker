@@ -3,8 +3,8 @@
 //   node scripts/e2e-pro-stage.mjs --url http://127.0.0.1:5195/ --out-dir tests/out/e2e/pro-stage [--steps A,B]
 //
 // 手順: A 演じる（基準の姿勢の上） / B 演じる（今の動きの上） / C 写し先（同じ窓・別の窓・主の窓が止まった時） / D 仕上がり / E 再生範囲
-//       F 通り道 / G キー / H 音（音の時計・範囲・速さ・消音・目盛り） / I 5 つの幅 × ライト／ダーク / J コンソールのエラー
-// 音の所は window.__am.rig.debug.guide（動きに敷く音の置き場）が要る。環境変数 E2E_NO_GUIDE=1 の時だけ飛ばす（飛ばした事を出す）。
+//       F 通り道 / G キー / H 音（音の時計・範囲・速さ・引いている間・消音・目盛り） / I 5 つの幅 × ライト／ダーク / J コンソールのエラー
+// 音は window.__am.rig.debug.guide（動きに敷く音の置き場）から敷く。無ければ H と I が落ちる。
 // 音は --mute-audio で出さない（音の時計は、いつもどおり進む）。AI サーバには繋がない。
 // 絵の塗りは CPU に固定する（--disable-accelerated-2d-canvas）。GPU のままだと、画素を読む途中で塗り方が切り替わり、同じ絵でも数画素が 1 段だけ揺れるため、「画素が同じ」を見られない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -15,7 +15,6 @@ import { join } from 'node:path';
 import { LANDING } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const NO_GUIDE = process.env.E2E_NO_GUIDE === '1';
 const argv = process.argv.slice(2);
 const opt = { url: 'http://127.0.0.1:5199/', out: join(process.cwd(), 'tests', 'out', 'e2e', 'pro-stage'), steps: null };
 for (let i = 0; i < argv.length; i++) {
@@ -53,8 +52,9 @@ const pending = new Map();
 const waiters = [];
 const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(JSON.stringify({ id: n, method, params })); });
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
-/** 音の出口と、並べた音（始まる時計・音の中の位置・長さ・速さ・止めた時計）を控える。 */
-const SPY = `window.__ac = []; { const AC = window.AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); window.__ac.push(this); } }; }
+/** 音の出口（写した音の数・音量のつまみも）と、並べた音（始まる時計・音の中の位置・長さ・速さ・止めた時計）を控える。 */
+const SPY = `window.__ac = []; { const AC = window.AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); this.__copies = 0; this.__gains = []; window.__ac.push(this); }
+  createBuffer(...a) { this.__copies++; return super.createBuffer(...a); } createGain() { const g = super.createGain(); this.__gains.push(g); return g; } }; }
 window.__nodes = []; { const P = AudioBufferSourceNode.prototype, st = P.start, sp = P.stop;
   P.start = function (w = 0, o = 0, d) { this.__n = { w, o, d: d ?? this.buffer.duration - o, r: this.playbackRate.value, stop: null }; window.__nodes.push(this.__n); return st.apply(this, arguments); };
   P.stop = function (t) { if (this.__n) this.__n.stop = t ?? this.context.currentTime; return sp.apply(this, arguments); }; }`;
@@ -231,6 +231,8 @@ async function main() {
     check('毎コマ 1 回聞く・渡す秒の合計が実時間と同じ', calls.length >= 20 && calls.slice(1).every((d) => d > 0 && d < 0.2) && span > 0.4 && span < 0.75, `${calls.length} 回・合計 ${span.toFixed(3)} 秒`);
     const b = await band();
     check('基準の姿勢の上では、帯の再生・つまみ・速さは効かない（わけを出す）', !b.play && !b.range && !b.speed && b.tip === '演じている間は使えません', JSON.stringify(b));
+    const thin = await ev(`(() => { const x = document.querySelector('#rig-stage .rg-band button'); return [getComputedStyle(x).opacity, getComputedStyle(x.querySelector('svg')).opacity].join(); })()`);
+    check('使えないボタンは絵だけが薄い（わけの吹き出しが透けて、下の字と重ならない）', thin === '1,0.45', thin);
     await shot('A-live');
     await K.next(); await K.f(); await K.t();
     const v = await view();
@@ -557,10 +559,8 @@ async function main() {
     check('スタジオの外: 1 コマ送りは効く・F は何もしない', near(await time(), 13 / 24) && (await view()).finish === false, `${await time()}`);
   });
 
-  const hasGuide = await ev(`!!${D}.guide`);
-  if (!hasGuide && NO_GUIDE) console.log('[H] 音 — 飛ばしました（E2E_NO_GUIDE=1・音の置き場がまだ渡っていません）');
-  else await step('H', '音（音の時計に絵を合わせる）', async () => {
-    if (!check('音の置き場（__am.rig.debug.guide）がある', hasGuide)) return;
+  await step('H', '音（音の時計に絵を合わせる）', async () => {
+    if (!check('音の置き場（__am.rig.debug.guide）がある', await ev(`!!${D}.guide`))) return;
     const BTN = '#rig-stage .rg-soundbtn';
     const shown = () => ev(`(() => { const b = document.querySelector('${BTN}'); return !!b && b.getClientRects().length > 0; })()`);
     /** 1 秒の音（440 Hz）を敷く。offset = 動きの何秒目に音の頭を置くか。 */
@@ -597,6 +597,40 @@ async function main() {
     const l4 = await listen(2200, 0.25);
     const g4 = gap(l4, 1);
     check('ずらした短い音: 動きの 0.25〜0.75 秒だけ鳴る・鳴っていない間も時刻は進む', g4.max <= 1 / 24 && l4.some((x) => x.want === null && x.t < 0.2) && l4.some((x) => x.want === null && x.t > 0.8) && l4.filter((x) => x.want !== null).every((x) => x.t > 0.25 - 1 / 24 && x.t < 0.75 + 1 / 24), show(g4));
+
+    // 再生しながら引く（タイムラインの波形・大きさ・範囲の帯は、引いている間じゅう毎コマ変えてくる。置き場は、そのたびに音の入れ物を作り直す）
+    await song(1);
+    await sleep(300);
+    const heard = () => ev(`(() => { const ac = window.__ac.at(-1); return { copies: ac.__copies, gain: +ac.__gains[0].gain.value.toFixed(3), cut: window.__nodes.filter((n) => n.stop !== null).length }; })()`);
+    /** ms の間、毎コマ change（u = 0 → 1）を動かす。進んだ時刻 ÷ 実時間と、その前後の控え。 */
+    const pull = async (ms, change) => {
+      const a = await heard();
+      const p = await ev(`new Promise((res) => { const s = ${D}.store, g = ${D}.guide; const set = (o) => g.set('${ID}', { ...g.get('${ID}'), ...o }); const t0 = performance.now(); let was = ${D}.stage.time(), sum = 0; const f = () => { const u = Math.min(1, (performance.now() - t0) / ${ms}); const t = ${D}.stage.time(); sum += t < was - 1e-9 ? t - was + 1 : t - was; was = t; if (u >= 1) return res(sum / ((performance.now() - t0) / 1000)); ${change}; requestAnimationFrame(f); }; requestAnimationFrame(f); })`);
+      const b = await heard();
+      return { pace: +p.toFixed(3), copies: b.copies - a.copies, cut: b.cut - a.cut, gain: b.gain };
+    };
+    const flows = (r) => r.pace > 0.9 && r.pace < 1.1 && r.copies === 0;
+    const vol = await pull(800, 'set({ volume: 0.8 - 0.6 * u })');
+    check('再生しながら大きさを引いても、絵が止まらない・鳴らし直さない・大きさは変わる', flows(vol) && vol.cut === 0 && vol.gain < 0.3 && vol.gain >= 0.2, JSON.stringify(vol));
+    const slid = await pull(800, 'set({ offset: 0.3 * u })');
+    await ev(`${D}.guide.set('${ID}', { ...${D}.guide.get('${ID}'), offset: 0.3 }); true`);
+    await sleep(350);
+    const g5 = gap(await listen(1300, 0.3), 1);
+    check('再生しながら音をずらしても、絵が止まらない・手を止めると新しい位置で鳴る', flows(slid) && slid.cut === 0 && g5.max <= 1 / 24 && g5.n > 30 && g5.two === 0, `${JSON.stringify(slid)}・${show(g5)}`);
+    await song(1);
+    await setView({ range: [0, 0.98] });
+    await seek(0);
+    await setView({ playing: true });
+    await waitFor(`${CV}.dataset.audio === '1'`, 3000, '範囲を引く前に鳴る');
+    await sleep(150);
+    const span = await pull(600, 's.setView({ range: [0, 0.98 - 0.02 * u] })');
+    await setView({ range: [0, 0.5] });
+    await sleep(400);
+    const l6 = await listen(1300);
+    const g6 = gap(l6, 0.5);
+    check('再生しながら範囲を引いても、絵が止まらない・手を止めると新しい範囲を回る', flows(span) && g6.max <= 1 / 24 && g6.two === 0 && l6.every((x) => x.t < 0.5 + 1e-6), `${JSON.stringify(span)}・${show(g6)}`);
+    await setView({ range: null });
+
     await song(1);
     await sleep(200);
     await clickOn(BTN);
@@ -622,7 +656,8 @@ async function main() {
     check('1 回きりの動き: 終わりで少し止まり、頭からまた音と一緒に始まる', held > 15 && l5.some((x) => x.t < 0.4 && x.want !== null) && gap(l5.filter((x) => x.t < 1), 1).max <= 1 / 24, `止まったコマ ${held}`);
     await live(HEAD(20), 'motion');
     await sleep(200);
-    check('演じている間は鳴らさない', (await data('audio')) === '0');
+    const off = await ev(`(() => { const b = document.querySelector('${BTN}'); return { disabled: b.disabled, tip: b.dataset.tip }; })()`);
+    check('演じている間は鳴らさない・「音」のボタンは、わけを出して押せなくなる', (await data('audio')) === '0' && off.disabled && off.tip === '演じている間は鳴りません', JSON.stringify(off));
     await unlive();
     await waitFor(`${CV}.dataset.audio === '1'`, 3000, '外すとまた鳴る');
     const silent = () => ev(`window.__nodes.every((n) => n.stop !== null || n.w + n.d / n.r <= window.__ac.at(-1).currentTime + 0.01)`);
@@ -650,9 +685,8 @@ async function main() {
 
   await step('I', '5 つの幅 × ライト／ダーク', async () => {
     await setMotion({ loop: true, tracks: [track('armUpperL', 'rot', [[0, 0], [0.5, -80], [1, 0]])] });
-    // 帯に「音」がある時の幅も見る。音の置き場が無い時は、同じ形のボタンを置いて確かめる
-    if (hasGuide) await ev(`(() => { const n = 48000; ${D}.guide.set('${ID}', { name: '音', pcm: { channels: [new Float32Array(n)], length: n }, offset: 0, volume: 1 }); return true; })()`);
-    else await ev(`(() => { const b = document.querySelector('#rig-stage .rg-bonesbtn').cloneNode(true); b.className = 'rg-ibtn rg-soundbtn on'; b.dataset.tip = '音を鳴らす'; b.id = 'e2e-snd'; document.querySelector('#rig-stage .rg-band').insertBefore(b, document.querySelector('#rig-stage .rg-bonesbtn')); document.querySelector('#rig-stage .rg-band').classList.add('rg-has-sound'); return true; })()`);
+    // 帯に「音」がある時の幅で見る
+    await ev(`(() => { const n = 48000; ${D}.guide.set('${ID}', { name: '音', pcm: { channels: [new Float32Array(n)], length: n }, offset: 0, volume: 1 }); return true; })()`);
     const look = () => ev(`(() => {
       const q = (s) => document.querySelector('#rig-stage ' + s); const band = q('.rg-band'), b = band.getBoundingClientRect();
       const kids = [...band.children].filter((e) => getComputedStyle(e).display !== 'none'); const rs = kids.map((e) => e.getBoundingClientRect());
@@ -684,7 +718,7 @@ async function main() {
       const bad = [...a.bad, ...b.bad, ...c.bad];
       check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 帯（音あり）・札に、重なり・はみ出し・切れなし・札の字 4.5:1 以上`, bad.length === 0 && b.tag === '仕上がりの見た目' && c.tag === '演じています' && Math.min(b.con, c.con) >= 4.5, `帯 ${a.w}px [${a.kids}]・${b.con}・${c.con}${bad.length ? ' ' + bad.join(' / ') : ''}`);
     }
-    await ev(`document.getElementById('e2e-snd')?.remove(); document.querySelector('#rig-stage .rg-band').classList.toggle('rg-has-sound', ${hasGuide}); true`);
+    await ev(`${D}.guide.set('${ID}', null); true`);
     await setSize(1280, 800);
   });
 

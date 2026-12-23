@@ -84,8 +84,11 @@
 .rg-ibtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .rg-ibtn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .rg-ibtn:focus-visible, .rg-pct:focus-visible, .rg-fit:focus-visible, .rg-speed:focus-visible { outline: none; box-shadow: var(--ring); }
-.rg-ibtn:disabled, .rg-locked { opacity: .45; cursor: not-allowed; }
+.rg-locked { opacity: .45; cursor: not-allowed; }
 .rg-ibtn.on { background: var(--accent-soft); color: var(--accent-text); }
+/* 使えないボタンは、絵だけを薄くする（ボタンごと薄くすると、わけを出す吹き出しまで透けて、下のタイムラインの字と重なって読めない） */
+.rg-ibtn:disabled { opacity: 1; background: transparent; cursor: not-allowed; }
+.rg-ibtn:disabled svg { opacity: .45; }
 .rg-scrub { flex: 1 1 auto; min-width: 120px; margin: 0; accent-color: var(--accent); }
 .rg-time { flex: none; width: 96px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); text-align: right; white-space: nowrap; }
 .rg-speed {

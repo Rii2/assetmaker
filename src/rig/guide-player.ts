@@ -38,6 +38,10 @@ export function lapTime(laps: readonly Lap[], clock: number, rate: number): { la
   return { lap, t: Math.min(lap.to, lap.from + Math.max(0, clock - lap.at) * rate) };
 }
 
+/** 同じ音か。置き場（guide-store.ts）は大きさやずらしだけを変えた時も pcm の入れ物を作り直すので、入れ物ではなく中の波形で見る。 */
+export const samePcm = (a: RigGuide['pcm'], b: RigGuide['pcm']): boolean =>
+  a === b || (a.length === b.length && a.channels.length === b.channels.length && a.channels.every((c, i) => c === b.channels[i]));
+
 export interface GuidePlayer {
   /**
    * 動きの時刻 t から鳴らす（前に鳴らしていた物は止める）。loop があれば [from, to) を繰り返す（t が外なら from から）。鳴らせた時は true。
@@ -69,7 +73,7 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
   let broken = false;
   let askedAt = -Infinity;
   let muted = false;
-  /** 絵の変換は 1 回だけ（長い音を鳴らし直すたびに写さない）。 */
+  /** 音の変換は 1 回だけ（長い音を鳴らし直すたびに写さない）。 */
   let made: { pcm: RigGuide['pcm']; buffer: AudioBuffer } | null = null;
   const live = new Set<{ src: AudioBufferSourceNode; edge: GainNode }>();
   let song: { g: RigGuide; buffer: AudioBuffer; rate: number; loop: { from: number; to: number } | null } | null = null;
@@ -96,7 +100,7 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
     return ac.currentTime === stalledAt ? null : ac;
   }
   function bufferOf(c: AudioContext, pcm: RigGuide['pcm']): AudioBuffer | null {
-    if (made?.pcm === pcm) return made.buffer;
+    if (made && samePcm(made.pcm, pcm)) return made.buffer;
     if (!(pcm.length > 0) || pcm.channels.length === 0) return null;
     const buffer = c.createBuffer(pcm.channels.length, pcm.length, AUDIO_RATE);
     pcm.channels.forEach((ch, i) => buffer.copyToChannel(ch as Float32Array<ArrayBuffer>, i));

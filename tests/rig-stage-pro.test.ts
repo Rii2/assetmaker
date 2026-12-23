@@ -2,7 +2,9 @@
 // ステージの足した所（docs/assetmaker/pro-ui-spec.md §2）の、画面の無い部分: 状態の表・範囲の時計・演じる姿勢・通り道・音の時計・写し先の収め方。
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { createAuto, stepAuto } from '../src/rig/auto.ts';
-import { createGuidePlayer, lapSound, lapTime } from '../src/rig/guide-player.ts';
+import { setDeform } from '../src/rig/deform/plan.ts';
+import { createGuidePlayer, lapSound, lapTime, samePcm } from '../src/rig/guide-player.ts';
+import { createGuideStore } from '../src/rig/guide-store.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { jointWorld } from '../src/rig/pose-edit.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
@@ -33,6 +35,7 @@ const motion = (id: string, o: Partial<RigAnimation> = {}): RigAnimation => ({
 });
 const rotTrack = (b: string, keys: [number, number][]) => ({ bone: b, prop: 'rot' as const, keys: keys.map(([t, v]) => ({ t, v })) });
 const OFF: AutoMotion = { breath: 0, blink: 0, sway: 0 };
+const FULL: AutoMotion = { breath: 1, blink: 1, sway: 1 };
 
 // ---- 状態の表 ----
 {
@@ -159,6 +162,17 @@ const OFF: AutoMotion = { breath: 0, blink: 0, sway: 0 };
   check('演じる: まばたきは source.blink() が true の時だけ', lidMax(true) > 0.4 && lidMax(false) === 0);
   blinks = true;
 
+  // なめらかな変形のあるキャラクター（サンプルと同じ）。先の決まっていない動きなので、揺れは 1 コマずつ積む
+  const soft = setDeform(man, { enabled: true });
+  const w = createActing();
+  let k = 0; let top = 0; let broken = false;
+  w.connect({ pose() { k++; return { bones: { head: bone({ rot: Math.sin(k / 8) * 25 }) }, slots: {} }; }, blink: () => true }, { t: 0, auto: createAuto(1) });
+  for (let i = 0; i < 240; i++) {
+    const p2 = w.step(1 / 60, { ...step, c: soft, anim: null, auto: FULL });
+    for (const v of Object.values(p2.soft ?? {})) for (const x of v) { top = Math.max(top, Math.abs(x)); if (!Number.isFinite(x)) broken = true; }
+  }
+  check('演じる: なめらかな変形のあるキャラクターでも、頭を振ると髪などが揺れる', top > 2 && !broken, `最大 ${top.toFixed(1)} 度`);
+
   // 出どころが投げても止まらない
   const err = console.error; const said: unknown[] = []; console.error = (...x: unknown[]) => { said.push(x[0]); };
   const bad = createActing();
@@ -167,6 +181,20 @@ const OFF: AutoMotion = { breath: 0, blink: 0, sway: 0 };
   try { for (let i = 0; i < 5; i++) posed = bad.step(1 / 60, step); } catch { threw = true; }
   console.error = err;
   check('演じる: 出どころが投げても、そのコマは基準の姿勢で続く・知らせは 1 回だけ', !threw && posed !== null && said.length === 1, `${said.length}`);
+}
+
+// ---- 仕上がり・renderAt の「頭から進め直し」 ----
+{
+  // stage.ts の poseFromStart は、使わない途中のコマの接地を省く（20 秒の動きで 1/3 の時間）。接地が揺れの続きに効かない事が前提なので、ここで見張る
+  const legs = motion('g', { loop: true, ground: 'lock', tracks: [rotTrack('legUpperL', [[0, 0], [0.5, 50], [1, 0]]), rotTrack('legUpperR', [[0, 0], [0.5, -50], [1, 0]]), rotTrack('head', [[0, 0], [0.5, 30], [1, 0]])] });
+  const run = (skip: boolean): FramePose => {
+    const s = createAuto(1);
+    let p = stepAuto(s, man, tpl, sampleAnimation(legs, 0), 0, FULL);
+    for (let i = 1; i <= 80; i++) { const b = sampleAnimation(legs, i / 60); if (skip && i < 80) delete b.ground; p = stepAuto(s, man, tpl, b, 1 / 60, FULL); }
+    return p;
+  };
+  const all = run(false);
+  check('頭から進め直す時、途中の接地を省いても、最後の姿勢は同じ（接地は最後に 1 回掛ければよい）', same(run(true), all) && Math.abs(all.bones.root.ty) > 1e-3, `root.ty ${all.bones.root.ty.toFixed(4)}`);
 }
 
 // ---- 通り道 ----
@@ -223,9 +251,11 @@ function fakeAudio(o: { state?: string; latency?: number } = {}) {
   const started: Started[] = [];
   const log = { resumes: 0, copies: 0, closed: 0 };
   const param = (v: number) => ({ value: v, setValueAtTime() { /* 記録しない */ }, linearRampToValueAtTime() { /* 記録しない */ }, cancelScheduledValues() { /* 記録しない */ } });
+  /** 作られた順の音量のつまみ（初めの 1 つが、全体の大きさ）。 */
+  const gains: { value: number }[] = [];
   const ac = {
     state: o.state ?? 'running', currentTime: 100, outputLatency: o.latency ?? 0, baseLatency: 0, destination: {},
-    createGain: () => ({ gain: param(1), connect() { /* 偽 */ }, disconnect() { /* 偽 */ } }),
+    createGain: () => { const gain = param(1); gains.push(gain); return { gain, connect() { /* 偽 */ }, disconnect() { /* 偽 */ } }; },
     createBuffer: (n: number, length: number, sampleRate: number) => ({ numberOfChannels: n, length, sampleRate, copyToChannel() { log.copies++; } }),
     createBufferSource: () => {
       let rec: Started | null = null;
@@ -239,7 +269,7 @@ function fakeAudio(o: { state?: string; latency?: number } = {}) {
     resume() { log.resumes++; return Promise.resolve(); },
     close() { log.closed++; ac.state = 'closed'; return Promise.resolve(); },
   };
-  return { ac, started, log, make: () => ac as unknown as AudioContext };
+  return { ac, started, log, gains, make: () => ac as unknown as AudioContext };
 }
 /** 鳴る予定の区間（音の時計）。止めた物はそこまで。 */
 const spans = (list: Started[]): { a: number; b: number; s: Started }[] => list
@@ -401,7 +431,7 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
   const g = globalThis as unknown as Record<string, unknown>;
   const clicks: (() => void)[] = [];
   g.localStorage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); } };
-  g.document = { createElement: () => ({ hidden: false, attrs: {} as Record<string, string>, classList: { toggle() { /* 偽 */ } }, parentElement: null, setAttribute(k: string, v: string) { this.attrs[k] = v; }, addEventListener(_t: string, f: () => void) { clicks.push(f); } }) };
+  g.document = { createElement: () => ({ hidden: false, disabled: false, attrs: {} as Record<string, string>, classList: { toggle() { /* 偽 */ } }, parentElement: null, setAttribute(k: string, v: string) { this.attrs[k] = v; }, addEventListener(_t: string, f: () => void) { clicks.push(f); } }) };
   const log: string[] = [];
   let t = 0; let can = true;
   const player: GuidePlayer = {
@@ -413,12 +443,17 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
   const songs = new Map<string, RigGuide>([['m', guide(1)]]);
   const store: RigGuideStore = { get: (id) => songs.get(id) ?? null, set: (id, v) => { if (v) songs.set(id, v); else songs.delete(id); for (const s of subs) s(id); }, copy() { /* 使わない */ }, subscribe: (cb) => { subs.add(cb); return () => { subs.delete(cb); }; } };
   const changed: (string | null)[] = [];
-  const s = createStageSound(store, (id) => changed.push(id), player);
-  const btn = s.button as unknown as { hidden: boolean; attrs: Record<string, string> };
+  let wall = 0;
+  const s = createStageSound(store, (id) => changed.push(id), player, () => wall);
+  const btn = s.button as unknown as { hidden: boolean; disabled: boolean; attrs: Record<string, string> };
   s.show('none');
   const hid = btn.hidden;
   s.show('m');
   check('音のボタン: 音のある動きの時だけ見える・名前と入切が付く', hid && !btn.hidden && btn.attrs['aria-pressed'] === 'true' && !!btn.attrs['aria-label'] && !!btn.attrs['data-tip']);
+  s.show('m', true);
+  const locked = [btn.disabled, btn.attrs['data-tip'], btn.attrs['aria-pressed']];
+  s.show('m');
+  check('音のボタン: 演じている間は押せない・わけを出す・終わると元の文に戻る', same(locked, [true, '演じている間は鳴りません', 'true']) && !btn.disabled && btn.attrs['data-tip'] === '音を消す');
   const all = { from: 0, to: 1 };
   const t1 = s.follow('m', 0.2, 1, all);
   t = 0.25;
@@ -429,15 +464,33 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
   s.follow('m', 0.7, 1, all);
   check('音: 時刻を動かしたら、そこから鳴らし直す', log[log.length - 1] === 'start 0.7 x1 0-1');
   s.follow('m', 0.7, 2, all);
-  s.follow('m', 0.7, 2, { from: 0.5, to: 0.9 });
-  check('音: 速さ・範囲が変わったら鳴らし直す', same(log.slice(-2), ['start 0.7 x2 0-1', 'start 0.7 x2 0.5-0.9']));
-  store.set('m', { ...songs.get('m')!, volume: 0.5 });
-  const n = log.length;
-  s.follow('m', 0.7, 2, { from: 0.5, to: 0.9 });
+  check('音: 速さが変わったら、すぐ鳴らし直す', log[log.length - 1] === 'start 0.7 x2 0-1');
+  // 範囲と音のずらしは、引いている間は毎コマ変わる。変わるたびに鳴らし直していた時は、鳴り始め（0.03 秒先）を待ち続けて、引いている間じゅう音も絵も止まっていた。
+  // そこで「変わったらすぐ」を「引いている間は今のまま進め、手が 0.12 秒止まったら 1 回」に改めた（範囲の外へ出た時だけ、すぐ）
+  const half = { from: 0.5, to: 0.9 };
+  let n = log.length;
+  for (const to of [0.99, 0.95, 0.9]) { wall += 16; s.follow('m', 0.7, 2, { from: 0.5, to }); }
+  wall += 100;
+  s.follow('m', 0.7, 2, half);
+  const waited = log.length === n;
+  wall += 30;
+  s.follow('m', 0.7, 2, half);
+  s.follow('m', 0.7, 2, half);
+  check('音: 範囲を引いている間は鳴らしたまま・手が止まったら、新しい範囲で 1 回だけ鳴らし直す', waited && same(log.slice(n), ['start 0.7 x2 0.5-0.9']), log.slice(n).join(' / '));
+  n = log.length;
+  const again = songs.get('m')!;
+  store.set('m', { ...again, pcm: { ...again.pcm }, volume: 0.5 }); // 本物の置き場と同じに、pcm の入れ物を作り直す
+  s.follow('m', 0.7, 2, half);
   check('音: 大きさだけの変更では、鳴らしたまま変える・変更の知らせが来る', same(log.slice(n), ['vol 0.5']) && changed.includes('m'));
   store.set('m', { ...songs.get('m')!, offset: 0.1 });
-  s.follow('m', 0.7, 2, { from: 0.5, to: 0.9 });
-  check('音: 音のずらしが変わったら鳴らし直す', log[log.length - 1].startsWith('start 0.7'));
+  n = log.length;
+  s.follow('m', 0.7, 2, half);
+  wall += 130;
+  s.follow('m', 0.7, 2, half);
+  check('音: 音のずらしが変わったら、手が止まってから鳴らし直す', same(log.slice(n), ['start 0.7 x2 0.5-0.9']), log.slice(n).join(' / '));
+  n = log.length;
+  s.follow('m', 0.7, 2, { from: 0.1, to: 0.4 });
+  check('音: 今の所が新しい範囲の外なら、待たずに鳴らし直す', same(log.slice(n), ['start 0.7 x2 0.1-0.4']), log.slice(n).join(' / '));
   s.rest(); s.rest();
   check('音: 止めるのは 1 回だけ', log.filter((x) => x === 'stop').length === 1 && !s.playing);
   can = false;
@@ -449,12 +502,46 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
   check('音 scrub: 音のある動きだけ', log.filter((x) => x.startsWith('scrub')).length === 1);
   clicks[0]();
   check('音のボタン: 押すと消える・覚える・次に開いた時も消えたまま', player.muted && btn.attrs['aria-pressed'] === 'false' && s.follow('m', 0, 1, null) === null && (() => {
-    const again: GuidePlayer = { ...player, muted: false };
-    createStageSound(store, () => undefined, again);
-    return again.muted;
+    const next: GuidePlayer = { ...player, muted: false };
+    createStageSound(store, () => undefined, next);
+    return next.muted;
   })());
   s.dispose();
   check('音: 片付けると、知らせの受け取りも外れる', log[log.length - 1] === 'dispose' && subs.size === 1);
+
+  // 本物の置き場（set のたびに pcm の入れ物を作り直す）と本物の鳴らす側で、4 秒の輪を再生しながら 1 秒引いて、0.5 秒手を止める
+  {
+    memory.clear();
+    const pull = (patch: (u: number) => { offset?: number; volume?: number; to?: number }) => {
+      const f = fakeAudio();
+      const real = createGuideStore({ backend: null });
+      real.set('m', guide(2));
+      let w = 0; let to = 4; let at = 0;
+      const p = createStageSound(real, () => undefined, createGuidePlayer(f.make, () => w), () => w);
+      const frame = (): number => { f.ac.currentTime += 1 / 60; w += 1000 / 60; const was = at; at = p.follow('m', at, 1, { from: 0, to }) ?? NaN; return at - was; };
+      for (let i = 0; i < 30; i++) frame();
+      const n0 = f.started.length;
+      let went = 0; let slow = Infinity;
+      for (let i = 1; i <= 60; i++) {
+        const q = patch(i / 60);
+        if (q.to !== undefined) to = q.to; else real.set('m', { ...real.get('m')!, ...q });
+        const d = frame(); went += d; slow = Math.min(slow, d);
+      }
+      const during = f.started.length - n0;
+      for (let i = 0; i < 30; i++) frame();
+      const on = spans(f.started).filter((x) => f.ac.currentTime >= x.a && f.ac.currentTime < x.b);
+      return { went, slow, during, after: f.started.length - n0 - during, copies: f.log.copies, volume: f.gains[0].value, two: on.length > 1, heard: on.length ? on[0].s.skip + (f.ac.currentTime - on[0].a) + real.get('m')!.offset : NaN, at, end: on.length ? on[0].b + (at - f.ac.currentTime) : NaN };
+    };
+    const kept = (r: ReturnType<typeof pull>): boolean => near(r.went, 1, 1e-6) && r.slow > 0.016 && r.during === 0 && r.copies === 1;
+    const v = pull((u) => ({ volume: 1 - u / 2 }));
+    check('音: 再生しながら大きさを引いても、絵は止まらず・鳴らし直さず・音を写し直さない', kept(v) && v.after === 0 && v.volume === 0.5, JSON.stringify(v));
+    const o = pull((u) => ({ offset: u * 0.3 }));
+    check('音: 再生しながら音をずらしても、絵は止まらない・手を止めると新しい位置で鳴り直す', kept(o) && o.after === 1 && !o.two && near(o.heard, o.at, 1e-6), JSON.stringify(o));
+    const e = pull((u) => ({ to: 4 - u * 2 }));
+    check('音: 再生しながら範囲の終わりを引いても、絵は止まらない・手を止めると新しい終わりまで鳴る', kept(e) && e.after >= 1 && !e.two && near(e.heard, e.at, 1e-6) && near(e.end, 2, 1e-6), JSON.stringify(e));
+    const x = guide(1).pcm;
+    check('samePcm: 入れ物を作り直しても、中の波形が同じなら同じ音・波形・長さ・本数が違えば別の音', samePcm(x, { ...x, channels: [...x.channels] }) && !samePcm(x, guide(1).pcm) && !samePcm(x, { ...x, length: 10 }) && !samePcm(x, { ...x, channels: [x.channels[0], x.channels[0]] }));
+  }
   delete g.document; delete g.localStorage;
 }
 
