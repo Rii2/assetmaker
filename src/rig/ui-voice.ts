@@ -1,201 +1,309 @@
-// ③ 自分の動きの「セリフから口パクを作る」（docs/assetmaker/more-contract.md §3）。
-// セリフ → AI サーバ（この PC の AivisSpeech / VOICEVOX へ中継）→ 声と口の時刻 → 口のバリエーションを切り替える自分の動き。
-// 声（WAV）は別に保存できる。動画にはまだ音を入れない（書き出しの音はこれから）。
-import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voice-client.ts';
-import type { VoiceResult, VoiceSpeaker } from '../ai/voice-client.ts';
+// ③「作る」の「セリフから口パクを作る」（docs/assetmaker/pro-ui-spec.md §7）。入口は 3 つ（声を作る・声のファイル・文字だけ）。
+// どの入口も声と文を 1 組（VoiceTake）返すだけで、口を作って動きにするのはここ。「口を作り直す」も同じ道を通る。
+import { HOW_TEXT, mouthForVoice } from '../ai/mouth.ts';
+import { VOICE_TEXT_MAX } from '../ai/voice-client.ts';
 import { noteAi } from '../delivery/ai-log.ts';
-import { aiBaseUrl } from '../restore/client.ts';
-import { lipSyncMotion, lipSyncName, MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from './lipsync.ts';
-import type { RigFamily, RigView } from './types.ts';
+import type { Pcm } from '../scene/mix.ts';
+import { AUDIO_RATE } from '../scene/types.ts';
+import { mouthFromText, toMono } from '../voice/index.ts';
+import type { MouthKey, Phone } from '../voice/types.ts';
+import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
+import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
+import { MOTION_MAX_SECONDS } from './pose-types.ts';
+import type { RigAnimation, RigFamily, RigView } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
-import { h } from './ui-motion-dom.ts';
+import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
+import { mountMouthOptions } from './ui-mouth-options.ts';
+import { composeName } from './ui-own-model.ts';
+import { wavBlob } from './ui-sound-file.ts';
+import { createSoundUndo } from './ui-sound-undo.ts';
+import { mountVoiceFile } from './ui-voice-file.ts';
+import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS } from './ui-voice-model.ts';
+import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
+import { mountVoiceSynth, voiceErrorText } from './ui-voice-synth.ts';
+import { mountVoiceText } from './ui-voice-text.ts';
+import { onVoiceProfile, readMouthOptions, readVoiceProfile, saveMouthOptions } from './voice-prefs.ts';
 
-export interface VoicePanel { el: HTMLElement; render(): void; dispose(): void }
+const VOICE_HELP = '声に合わせて口を動かす動きを作ります。「声を作る」はこの PC の声のエンジン（AivisSpeech・VOICEVOX）にセリフを読ませます。「声のファイル」は録った声を使います。「文字だけ」は音を付けず、文の長さだけ口を動かします';
 
-const SPEEDS: readonly [number, string][] = [[0.8, 'ゆっくり'], [1.0, 'ふつう'], [1.2, '速め']];
-const LAST_STYLE_KEY = 'assetmaker.voiceStyle';
+/** 入口が用意した、声と文。 */
+export interface VoiceTake {
+  readonly text: string;
+  /** 動きと音の名前の元（文。無ければファイルの名前）。 */
+  readonly title: string;
+  readonly duration: number;
+  /** null = 音は無し（文字だけ）。 */
+  readonly pcm: Pcm | null;
+  /** 声のエンジンが返した WAV（あれば、保存する時にそのまま使う）。 */
+  readonly wav?: Blob;
+  readonly phones?: readonly Phone[];
+  readonly timed?: boolean;
+  /** 作った声の名前（AI の記録に残す）。 */
+  readonly made?: string;
+}
+/** 入口 1 つ分の欄。 */
+export interface VoiceSource {
+  readonly el: HTMLElement;
+  /** 作っている間の、進みの帯の文。 */
+  readonly busyText: string;
+  placeholder(): string;
+  /** 札が選ばれた。 */
+  shown(): void;
+  /** セリフの文が変わった。 */
+  typed(text: string): void;
+  /** まだ作れない理由。作れるなら null。 */
+  reason(text: string): string | null;
+  take(text: string, signal: AbortSignal): Promise<VoiceTake>;
+  dispose(): void;
+}
+export interface VoiceDeps {
+  view(): RigView;
+  family(): RigFamily;
+  /** 今選んでいる動き（積んである物。プリセットか自分の動き）。 */
+  current(): RigAnimation | null;
+  /** 見ている間だけの物（重ねる・ずらす）を片付ける。 */
+  leave(): void;
+  /** この欄が開いた（ほかの入力の組を閉じる）。 */
+  opened(): void;
+}
+export interface VoicePanel { readonly openBtn: HTMLButtonElement; readonly el: HTMLElement; close(): void; render(): void; dispose(): void }
 
-export function mountVoice(ctx: RigSectionCtx, currentView: () => RigView, currentFamily: () => RigFamily = () => 'humanoid'): VoicePanel {
-  const store = ctx.store;
-  const el = h('div', 'rm-voice');
-  const open = h('button', 'btn btn-secondary btn-sm rm-voice-open', '＋ セリフから口パクを作る…');
-  open.type = 'button';
-  open.setAttribute('aria-expanded', 'false');
+/** 画面を 1 度描かせる（口の計算は、終わるまで画面を止める）。隠れたタブでは描かないので、待ち切る。 */
+const painted = (): Promise<void> => new Promise((r) => { const t = setTimeout(r, 150); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); });
+
+export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
+  const { store, guide } = ctx;
+  const button = (cls: string, text: string): HTMLButtonElement => { const b = h('button', `btn ${cls} btn-sm`, text); b.type = 'button'; return b; };
+  const openBtn = button('btn-secondary', '＋ セリフから口パクを作る…');
+  openBtn.classList.add('rm-voice-open');
+  openBtn.setAttribute('aria-expanded', 'false');
   const box = h('div', 'rm-voice-box');
   box.hidden = true;
-  const note = h('p', 'rm-note');
-  const warn = h('p', 'rm-note rm-voice-warn');
-  warn.hidden = true;
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'セリフから口パクを作る');
+
+  let way: VoiceWay = 'synth';
+  let aim: VoiceAim = 'new';
+  let built = false;
+  let busy = false;
+  let alive = true;
+  let abort: AbortController | null = null;
+
+  // ---- 3 つの入口 ----
+  const changed = (): void => { if (built) paint(); };
+  const synth = mountVoiceSynth(changed);
+  const sources: Record<VoiceWay, VoiceSource> = { synth, file: mountVoiceFile(ctx, box, changed, () => synth.ready), text: mountVoiceText() };
+  const waySeg = segEl('声', VOICE_WAYS.map((w) => ({ ...w })), (v) => { setWay(v as VoiceWay); });
   const textIn = h('textarea', 'ra-input rm-voice-text');
   textIn.maxLength = VOICE_TEXT_MAX;
   textIn.rows = 2;
-  textIn.placeholder = 'セリフ（200 文字まで・20 秒まで）';
   textIn.setAttribute('aria-label', 'セリフ');
-  const voiceSel = h('select', 'ra-input rm-voice-style');
-  voiceSel.setAttribute('aria-label', '声');
-  const speedSel = h('select', 'ra-input rm-voice-speed');
-  speedSel.setAttribute('aria-label', '話す速さ');
-  for (const [v, label] of SPEEDS) { const o = h('option'); o.value = String(v); o.textContent = label; speedSel.append(o); }
-  speedSel.value = '1';
-  const make = h('button', 'btn btn-primary btn-sm', '声と口パクを作る');
-  make.type = 'button';
-  const retry = h('button', 'btn btn-ghost btn-sm', '声をもう一度読む');
-  retry.type = 'button';
-  retry.hidden = true;
-  const close = h('button', 'btn btn-ghost btn-sm', '閉じる');
-  close.type = 'button';
+  const slot = h('div', 'rm-voice-slot');
+  function setWay(next: VoiceWay): void {
+    way = next;
+    waySeg.set(way);
+    // 声のファイルは、先に音を選んでから文を足す
+    slot.replaceChildren(...(way === 'file' ? [sources[way].el, textIn] : [textIn, sources[way].el]));
+    sources[way].typed(textIn.value.trim());
+    sources[way].shown();
+    paint();
+  }
+
+  // ---- 共通の物 ----
+  const mouthOpts = mountMouthOptions(readMouthOptions, (o) => { saveMouthOptions(o); paint(); });
+  const aimSeg = segEl('行き先', VOICE_AIMS.map((a) => ({ ...a })), (v) => { aim = v as VoiceAim; paint(); });
+  const aimNote = h('p', 'rm-note');
+  const gapNote = h('p', 'rm-note rm-voice-warn');
+  const make = button('btn-primary', '作る');
+  make.classList.add('rm-voice-make');
+  const close = button('btn-ghost', '閉じる');
+  const why = h('p', 'rm-note rm-voice-why');
+  why.setAttribute('role', 'status');
+  const row = h('div', 'ra-saverow');
+  row.append(make, close);
+
+  // ---- 結果 ----
   const result = h('div', 'rm-voice-result');
-  result.hidden = true;
+  const how = h('p', 'rm-note rm-voice-how');
   const audio = h('audio', 'rm-voice-audio');
   audio.controls = true;
-  const saveWav = h('button', 'btn btn-secondary btn-sm', '声を WAV で保存');
-  saveWav.type = 'button';
-  const resultNote = h('p', 'rm-note', '動画（MP4・WebM）にはまだ音が入りません。WAV を別に保存して、編集ソフトで頭をそろえて重ねてください');
-  result.append(audio, saveWav, resultNote);
-  const row1 = h('div', 'ra-saverow');
-  row1.append(voiceSel, speedSel);
-  const row2 = h('div', 'ra-saverow');
-  row2.append(make, retry, close);
-  box.append(note, warn, textIn, row1, row2, result);
-  el.append(open, box);
-
-  let speakers: VoiceSpeaker[] = [];
-  let busy = false;
-  let alive = true;
-  let last: { result: VoiceResult; text: string } | null = null;
+  const saveWav = button('btn-secondary', '声を WAV で保存');
+  const remake = button('btn-secondary', '口を作り直す');
+  const inVideo = h('p', 'rm-note', SOUND_IN_VIDEO);
+  const resultRow = h('div', 'ra-saverow');
+  resultRow.append(saveWav, remake);
+  result.append(how, audio, resultRow, inVideo);
+  /** 直前に作った物。sig = 作った時の、口の動かし方。 */
+  let last: { take: VoiceTake; id: string; how: string; sig: string } | null = null;
   let audioUrl: string | null = null;
-  let abort: AbortController | null = null;
+  let profiles = 0;
+  const sig = (): string => JSON.stringify([readMouthOptions(), profiles]);
+  const sounds = createSoundUndo(store, guide);
 
+  const say = (el: HTMLElement, text: string): void => { if (el.textContent !== text) el.textContent = text; el.hidden = !text; };
   function paint(): void {
-    const c = store.character;
-    open.disabled = !c;
-    make.disabled = busy || !speakers.length || !textIn.value.trim();
-    voiceSel.disabled = busy || !speakers.length;
-    speedSel.disabled = busy;
-    retry.disabled = busy;
-    const ready = mouthReadiness(c);
-    warn.hidden = ready === 'ok';
-    if (ready !== 'ok') warn.textContent = MOUTH_READINESS_TEXT[ready];
+    openBtn.disabled = !store.character;
+    if (box.hidden) return;
+    const src = sources[way], cur = aim === 'current' ? d.current() : null;
+    const no = src.reason(textIn.value.trim()) ?? (aim === 'current' && !cur ? NO_AIM_TEXT : null);
+    textIn.placeholder = src.placeholder();
+    aimSeg.set(aim);
+    say(aimNote, cur ? aimText(cur, way !== 'text' && !!guide?.get(cur.id)) : '');
+    say(gapNote, mouthGapText(store.character, readMouthOptions().shapes));
+    make.disabled = busy || no !== null;
+    say(why, busy ? '' : no ?? '');
+    result.hidden = !last;
+    if (!last) return;
+    say(how, last.how);
+    audio.hidden = saveWav.hidden = inVideo.hidden = !last.take.pcm;
+    const gone = !store.settled.motions.some((m) => m.id === last?.id);
+    const stop = gone ? '作った動きが、もうありません' : sig() === last.sig ? '「口の動かし方」を変えると押せます' : null;
+    remake.disabled = busy || stop !== null;
+    if (stop) remake.dataset.tip = stop; else delete remake.dataset.tip;
   }
 
-  function fillSpeakers(): void {
-    voiceSel.replaceChildren();
-    let remembered: string | null = null;
-    try { remembered = globalThis.localStorage?.getItem(LAST_STYLE_KEY) ?? null; } catch { /* 使えない環境 */ }
-    for (const sp of speakers) {
-      const g = h('optgroup');
-      g.label = sp.name;
-      for (const st of sp.styles) {
-        const o = h('option');
-        o.value = String(st.id);
-        o.textContent = `${sp.name}（${st.name}）`;
-        g.append(o);
-      }
-      voiceSel.append(g);
-    }
-    if (remembered && [...voiceSel.options].some((o) => o.value === remembered)) voiceSel.value = remembered;
+  // ---- 作る ----
+  async function mouthOf(t: VoiceTake, signal: AbortSignal): Promise<{ mouth: MouthKey[]; how: string }> {
+    const options = readMouthOptions();
+    if (!t.pcm) return { mouth: mouthFromText(t.text, t.duration, options), how: TEXT_HOW };
+    const read = synth.ready ? (x: string) => synth.read(x, signal) : undefined; // 声のエンジンが無ければ、読みは聞かない
+    const r = await mouthForVoice({ pcm: toMono(t.pcm.channels), rate: AUDIO_RATE, text: t.text, phones: t.phones, timed: t.timed }, { options, profile: readVoiceProfile(), signal, read });
+    return { mouth: r.mouth, how: HOW_TEXT[r.how] };
   }
-
-  function errorText(e: unknown): string {
-    if (e instanceof VoiceError) {
-      if (e.code === 'voice_unavailable') return `${e.message}。AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください`;
-      return e.message;
-    }
-    return e instanceof Error ? e.message : String(e);
+  const lipOf = (t: VoiceTake, mouth: MouthKey[], family: RigFamily): RigAnimation =>
+    lipSyncMotion(d.view(), { family, name: lipSyncName(t.title), duration: t.duration, mouth, character: store.character });
+  /** 新しい動きとして足し、音を敷く。 */
+  function addNew(m: RigAnimation, label: string, t: VoiceTake): boolean {
+    if (!store.addMotion(m, label)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return false; }
+    if (t.pcm) guide?.set(m.id, soundOf(t, t.pcm));
+    return true;
   }
-
-  async function loadSpeakers(): Promise<void> {
-    busy = true; paint();
-    retry.hidden = true;
-    note.textContent = '声のエンジンを探しています…';
-    abort?.abort();
-    abort = new AbortController();
-    try {
-      speakers = await listSpeakers({ baseUrl: aiBaseUrl(), signal: abort.signal, timeoutMs: 15_000 });
-      if (!alive) return;
-      fillSpeakers();
-      note.textContent = speakers.length
-        ? 'セリフを読ませて、その長さの「自分の動き」を作ります。口のパーツの「開き」と「閉じ」を声に合わせて切り替えます'
-        : '声のエンジンに話者がいません';
-      retry.hidden = speakers.length > 0;
-    } catch (e) {
-      if (!alive || (e instanceof VoiceError && e.code === 'cancelled')) return;
-      speakers = [];
-      voiceSel.replaceChildren();
-      note.textContent = errorText(e);
-      retry.hidden = false;
-    } finally {
-      busy = false;
-      if (alive) paint();
-    }
-  }
-
-  function showResult(r: VoiceResult, text: string): void {
-    last = { result: r, text };
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    audioUrl = URL.createObjectURL(r.wav);
-    audio.src = audioUrl;
-    result.hidden = false;
-  }
-
-  async function build(): Promise<void> {
-    const c = store.character;
-    const text = textIn.value.trim();
-    const speaker = Number(voiceSel.value);
-    if (!c || busy || !text || !Number.isInteger(speaker)) return;
-    if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    busy = true; paint();
-    ctx.showError(null);
-    abort?.abort();
-    abort = new AbortController();
-    const ac = abort;
-    try {
-      ctx.setBusy({ text: '声を作っています', cancel: () => ac.abort() });
-      const r = await synthVoice({ text, speaker, speed: Number(speedSel.value) || 1 }, { baseUrl: aiBaseUrl(), signal: ac.signal });
-      if (!alive) return;
-      try { globalThis.localStorage?.setItem(LAST_STYLE_KEY, String(speaker)); } catch { /* 使えない環境 */ }
-      const m = lipSyncMotion(currentView(), { family: currentFamily(), name: lipSyncName(text), duration: r.duration, mouth: r.mouth });
-      if (!store.addMotion(m, 'セリフの口パク')) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-      noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: voiceSel.selectedOptions[0]?.textContent ?? '', scope: 'rig' });
+  const soundOf = (t: VoiceTake, pcm: Pcm) => ({ name: soundName(t.title), pcm, offset: 0, volume: 1, ...(t.text ? { text: t.text } : {}) });
+  /** 動きにして、その id を返す。だめなら null（知らせは済み）。 */
+  function put(t: VoiceTake, mouth: MouthKey[], cur: RigAnimation | null): string | null {
+    const sec = `（${Math.min(MOTION_MAX_SECONDS, t.duration).toFixed(1)} 秒）`;
+    if (!cur) {
+      const m = lipOf(t, mouth, d.family());
+      if (!addNew(m, 'セリフの口パク', t)) return null;
       store.setView({ animId: m.id, studio: true });
-      showResult(r, text);
-      ctx.toast(`「${m.name}」を作りました（${r.duration.toFixed(1)} 秒）`);
-    } catch (e) {
-      if (e instanceof VoiceError && e.code === 'cancelled') return;
-      ctx.toast(errorText(e), 'error');
-      if (e instanceof VoiceError && e.code === 'voice_unavailable') { note.textContent = errorText(e); retry.hidden = false; }
+      ctx.toast(`「${m.name}」を作りました${sec}`);
+      return m.id;
+    }
+    const lip = lipOf(t, mouth, cur.family);
+    if (cur.builtin) {
+      const m = putMouth(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), lip);
+      if (!addNew(m, '今の動きの口にする', t)) return null;
+      store.setView({ animId: m.id, playing: true });
+      ctx.toast(`「${m.name}」を作りました${sec}`);
+      return m.id;
+    }
+    const base = store.settled.motions.find((m) => m.id === cur.id);
+    if (!base) { ctx.toast('作っている間に動きが無くなったので、付けませんでした', 'error'); return null; }
+    const next = putMouth(base, lip);
+    store.commitMotion(next, '今の動きの口にする');
+    if (t.pcm) sounds.swap(base, next, soundOf(t, t.pcm));
+    store.setView({ animId: base.id, playing: true });
+    ctx.toast(`「${base.name}」に口を付けました${sec}`);
+    return base.id;
+  }
+
+  /** 進みの帯を出して 1 つの仕事をする。中止は黙って終わり、失敗は知らせる。 */
+  async function work(text: string, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    if (busy) return;
+    const ac = abort = new AbortController();
+    busy = true;
+    ctx.showError(null);
+    ctx.setBusy({ text, cancel: () => ac.abort() });
+    paint();
+    try { await run(ac.signal); } catch (e) {
+      if (!ac.signal.aborted) ctx.toast(voiceErrorText(e), 'error');
     } finally {
       ctx.setBusy(null);
       busy = false;
       if (alive) paint();
     }
   }
+  function build(): void {
+    const src = sources[way], text = textIn.value.trim(), cur = aim === 'current' ? d.current() : null;
+    if (!store.character || src.reason(text) !== null || (aim === 'current' && !cur)) return;
+    if ((!cur || cur.builtin) && !canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
+    void work(src.busyText, async (signal) => {
+      const take = await src.take(text, signal);
+      await painted();
+      signal.throwIfAborted();
+      const made = sig();
+      const r = await mouthOf(take, signal);
+      if (!alive || !store.character) return;
+      d.leave();
+      const id = put(take, r.mouth, cur);
+      if (take.made !== undefined) noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: take.made, scope: 'rig' });
+      if (!id) return;
+      last = { take, id, how: r.how, sig: made };
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      audioUrl = take.pcm ? URL.createObjectURL(take.wav ?? wavBlob(take.pcm)) : null;
+      if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
+      if (take.duration > MOTION_MAX_SECONDS) ctx.toast(`声が ${MOTION_MAX_SECONDS} 秒より長いので、動きは初めの ${MOTION_MAX_SECONDS} 秒です`);
+    });
+  }
+  function rebuild(): void {
+    const l = last;
+    if (!l) return;
+    void work('口を作っています…', async (signal) => {
+      await painted();
+      signal.throwIfAborted();
+      const made = sig();
+      const r = await mouthOf(l.take, signal);
+      if (!alive) return;
+      d.leave();
+      const base = store.settled.motions.find((m) => m.id === l.id);
+      if (!base) return;
+      store.commitMotion(putMouth(base, lipOf(l.take, r.mouth, base.family)), '口を作り直す');
+      store.setView({ animId: base.id });
+      last = { ...l, how: r.how, sig: made };
+      ctx.toast(`「${base.name}」の口を作り直しました`);
+    });
+  }
 
-  open.addEventListener('click', () => {
-    box.hidden = !box.hidden;
-    open.setAttribute('aria-expanded', String(!box.hidden));
-    if (!box.hidden) { if (!speakers.length) void loadSpeakers(); else paint(); textIn.focus(); }
-  });
-  close.addEventListener('click', () => { box.hidden = true; open.setAttribute('aria-expanded', 'false'); open.focus(); });
-  textIn.addEventListener('input', paint);
+  // ---- 開け閉め ----
+  function setOpen(on: boolean): void {
+    box.hidden = !on;
+    openBtn.setAttribute('aria-expanded', String(on));
+    if (!on) return;
+    d.opened();
+    if (!built) { // 開くまで、中身は置かない（使わない人の画面を重くしない）
+      built = true;
+      box.append(fieldEl('声', waySeg.el, VOICE_HELP).el, slot, gapNote, mouthOpts.el, fieldEl('行き先', aimSeg.el).el, aimNote, row, why, result);
+    }
+    mouthOpts.render(); // 11 動画で変えた分
+    setWay(way);
+    (way === 'file' ? box.querySelector<HTMLElement>('.rm-voice-pick') : textIn)?.focus({ preventScroll: true });
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  openBtn.addEventListener('click', () => setOpen(box.hidden));
+  close.addEventListener('click', () => { setOpen(false); openBtn.focus(); });
+  textIn.addEventListener('input', () => { sources[way].typed(textIn.value.trim()); paint(); });
   textIn.addEventListener('keydown', (e) => e.stopPropagation()); // ③ の近道キーに取られない
-  make.addEventListener('click', () => { void build(); });
-  retry.addEventListener('click', () => { void loadSpeakers(); });
-  saveWav.addEventListener('click', () => { if (last) ctx.save(last.result.wav, voiceFileName(last.text)); });
+  make.addEventListener('click', build);
+  remake.addEventListener('click', rebuild);
+  saveWav.addEventListener('click', () => { if (last?.take.pcm) ctx.save(last.take.wav ?? wavBlob(last.take.pcm), voiceFileName(last.take.title)); });
+  const offProfile = onVoiceProfile(() => { profiles++; changed(); });
   paint();
 
   return {
-    el,
+    openBtn, el: box,
+    close() { if (!box.hidden) setOpen(false); },
     render() {
-      if (!store.character) box.hidden = true;
+      if (!store.character && !box.hidden) setOpen(false);
       paint();
     },
     dispose() {
       alive = false;
       abort?.abort();
+      for (const s of Object.values(sources)) s.dispose();
+      sounds.dispose();
+      offProfile();
       if (audioUrl) URL.revokeObjectURL(audioUrl);
-      el.remove();
     },
   };
 }

@@ -3,23 +3,26 @@
 import './rig-motion.css';
 import './rig-setup.css';
 import { addSkin, applySkin, removeAttachment, removeSkin, renameSkin, renameVariant, setActive, updateSkin } from './character.ts';
-import { duplicateMotion, motionFromJson, motionToJson, newMotion, simplifyMotion } from './motion-edit.ts';
+import { duplicateMotion, motionFromJson, newMotion, simplifyMotion } from './motion-edit.ts';
 import { RIG_MAX_SKINS, RigError } from './types.ts';
 import type { AutoMotion, RigAnimation, RigCharacter, RigFamily, RigView } from './types.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, help, inlineInput, rangeEl, segEl, switchEl, thumbUrl } from './ui-motion-dom.ts';
-import { closeMenu, showMenu } from './ui-a-kit.ts';
+import { CHEV, closeMenu, showMenu } from './ui-a-kit.ts';
 import { mountDeform } from './ui-deform.ts';
 import { mountFace } from './face/ui-face.ts';
 import { mountVariantAi } from './face/ui-variant.ts';
+import { foldField } from './ui-fold.ts';
 import { mountRecolor } from './ui-recolor.ts';
 import { mountInspector } from './ui-inspector.ts';
 import { mountLive } from './ui-live.ts';
+import { mountOwnList } from './ui-own-list.ts';
+import { mountRenameNote } from './ui-rename-note.ts';
 import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
-  addedLine, addedMotionText, ammotionFileName, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, durationLabel,
-  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, presetGroups, shouldRebuildOwn,
+  addedLine, addedMotionText, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkNewMotion, durationLabel,
+  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, presetGroups,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 import { openImageReason } from './ui-motion-model.ts';
@@ -27,7 +30,7 @@ import { openImageReason } from './ui-motion-model.ts';
 const PSD_HELP = '同じ素体で描いた別の PSD から、同じ名前のパーツを替えの絵として足します。髪型だけ・表情だけの PSD でも使えます';
 
 /** 名前を変えている札（入力欄を出す）。 */
-interface Renaming { kind: 'skin' | 'var' | 'motion'; id: string; slot?: string }
+interface Renaming { kind: 'skin' | 'var'; id: string; slot?: string }
 /** 読み込む .ammotion の大きさの上限。 */
 
 export function mountMotion(ctx: RigSectionCtx): RigSection {
@@ -81,15 +84,22 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const presetList = (): RigAnimation[] => ctx.animations().filter((a) => a.builtin);
   const currentView = (): RigView => store.character?.view ?? store.template.view;
   const currentFamily = (): RigFamily => store.character?.family ?? store.template.family;
-  /** いま選んでいる動き（プリセットか自分の動き）。 */
+  const own = mountOwnList(ctx, { view: currentView, family: currentFamily, openMore, closeMore: () => { if (openAnchor) closeMenu(); } });
+  /** いま選んでいる動き（プリセットか自分の動き）。プリセットに重ねている間は、そのプリセット。 */
   const findAnim = (id: string | null): RigAnimation | null => {
-    if (!id) return null;
-    return ctx.animations().find((a) => a.id === id) ?? store.motions.find((m) => m.id === id) ?? null;
+    const at = own.presetOf(id) ?? id;
+    if (!at) return null;
+    return ctx.animations().find((a) => a.id === at) ?? store.motions.find((m) => m.id === at) ?? null;
   };
   const dupBtn = h('button', 'btn btn-secondary btn-sm rm-dup', 'この動きを複製して直す');
   dupBtn.type = 'button';
-  dupBtn.hidden = true;
+  const stackBtn = h('button', 'btn btn-secondary btn-sm rm-stack', '動きを重ねる…');
+  stackBtn.type = 'button';
+  stackBtn.addEventListener('click', () => { const sel = findAnim(store.view.animId); if (sel) own.compose(sel.id); });
+  const presetBar = h('div', 'rm-bar rm-preset-bar');
+  presetBar.append(dupBtn, stackBtn);
   dupBtn.addEventListener('click', () => {
+    own.leave();
     const sel = findAnim(store.view.animId);
     if (!sel || !canDuplicatePreset(sel)) return;
     if (!canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
@@ -100,7 +110,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const renderAnims = (): void => {
     const anims = presetList();
     const sig = anims.map((a) => a.id).join('|');
-    const cur = store.view.animId;
+    const sel = findAnim(store.view.animId), cur = sel?.id ?? null;
     if (sig !== animSig) {
       animSig = sig;
       // 数が多いので、分け方の見出しをはさむ（1 つの分け方しか無ければ見出しは出さない）
@@ -112,7 +122,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     for (const b of animsBox.querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-checked', String((b.dataset.anim || null) === cur));
     }
-    dupBtn.hidden = !canDuplicatePreset(findAnim(cur));
+    dupBtn.hidden = presetBar.hidden = !canDuplicatePreset(sel);
   };
   const animBtn = (id: string | null, name: string): HTMLButtonElement => {
     const b = h('button', undefined, name);
@@ -124,88 +134,11 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     return b;
   };
 
-  // ---- 1b. 自分の動き ----
-  const ownCount = h('span', 'rm-count rm-own-count');
-  const ownGrid = h('div', 'rm-own');
-  ownGrid.setAttribute('role', 'radiogroup');
-  ownGrid.setAttribute('aria-label', '自分の動き');
-  const ownEmpty = h('p', 'rm-note rm-own-empty', OWN_EMPTY_TEXT);
-  const ownBar = h('div', 'rm-bar rm-own-bar');
-  ownBar.hidden = true;
+  // ---- 1b. 作る ----
   const ownNote = h('p', 'rm-note rm-own-note');
   ownNote.setAttribute('role', 'status');
   ownNote.hidden = true;
   const say = (text: string): void => { ownNote.textContent = text; ownNote.hidden = !text; };
-  let ownSig: string | null = null;
-  const renderOwn = (): void => {
-    ownSig = ownListSig(store.motions, currentView(), currentFamily());
-    const list = ownMotionsFor(store.motions, currentView(), currentFamily());
-    ownCount.textContent = ownCountText(list.length);
-    if (openAnchor) closeMenu();
-    ownGrid.replaceChildren();
-    ownBar.replaceChildren();
-    ownBar.hidden = true;
-    ownEmpty.hidden = list.length > 0;
-    ownGrid.hidden = list.length === 0;
-    if (renaming?.kind === 'motion' && !list.some((m) => m.id === renaming?.id)) renaming = null;
-    const cur = store.view.animId;
-    for (const m of list) {
-      const card = h('div', 'rm-own-card');
-      const main = h('button', 'rm-own-main');
-      main.type = 'button';
-      main.title = m.name;
-      main.dataset.motion = m.id;
-      main.setAttribute('role', 'radio');
-      main.setAttribute('aria-checked', String(m.id === cur));
-      main.append(h('span', 'rm-own-text', m.name));
-      main.addEventListener('click', () => { store.setView({ animId: m.id, playing: true }); });
-      const more = h('button', 'rm-own-more', '…');
-      more.type = 'button';
-      more.setAttribute('aria-label', `${m.name} の操作`);
-      more.setAttribute('aria-haspopup', 'menu');
-      more.setAttribute('aria-expanded', 'false');
-      more.addEventListener('click', () => {
-        openMore(more, [
-          { label: '直す', run: () => { store.setView({ animId: m.id, studio: true }); } },
-          { label: '名前を変える', run: () => { renaming = { kind: 'motion', id: m.id }; renderOwn(); } },
-          { label: '複製', run: () => {
-            const src = store.motions.find((x) => x.id === m.id);
-            if (!src) return;
-            if (!canAddMotion(store.motions.length) || !store.addMotion(duplicateMotion(src), '動きを複製')) ctx.toast(MOTION_LIMIT_TEXT, 'error');
-          } },
-          { label: '書き出す', run: () => {
-            const src = store.motions.find((x) => x.id === m.id);
-            if (src) ctx.save(new Blob([motionToJson(src)], { type: 'application/json' }), ammotionFileName(src.name));
-          } },
-          { label: '消す', danger: true, run: () => { void removeOwn(m.id); } },
-        ], `${m.name} の操作`);
-      });
-      card.append(main, more);
-      ownGrid.append(card);
-    }
-    if (renaming?.kind === 'motion') {
-      const target = list.find((m) => m.id === renaming?.id);
-      if (target) {
-        ownBar.hidden = false;
-        ownBar.append(inlineInput(target.name, '動きの名前', (v) => {
-          renaming = null;
-          if (v !== null) {
-            const name = checkMotionName(v);
-            const cur2 = store.motions.find((x) => x.id === target.id);
-            if (!name) ctx.toast('名前を入れます', 'error');
-            else if (cur2 && name !== cur2.name) store.commitMotion({ ...cur2, name }, '名前を変える');
-          }
-          renderOwn();
-        }));
-      }
-    }
-  };
-  const removeOwn = async (id: string): Promise<void> => {
-    const m = store.motions.find((x) => x.id === id);
-    if (!m) return;
-    if (!(await ctx.confirm(`「${m.name}」を消します。元に戻すで戻せます`, '消す'))) return;
-    store.removeMotion(id, '動きを消す');
-  };
 
   const newBtn = h('button', 'btn btn-secondary btn-sm', '新しい動き…');
   newBtn.type = 'button';
@@ -213,8 +146,16 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   actBtn.type = 'button';
   const loadBtn = h('button', 'btn btn-secondary btn-sm', '動きを読み込む…');
   loadBtn.type = 'button';
-  const ownBtns = h('div', 'rm-bar rm-own-btns');
-  ownBtns.append(newBtn, actBtn, loadBtn);
+  const voice = mountVoice(ctx, {
+    view: currentView, family: currentFamily,
+    current() { const a = findAnim(store.view.animId); return a && !a.builtin ? store.settled.motions.find((m) => m.id === a.id) ?? null : a; },
+    leave: () => own.leave(),
+    opened: () => closeForm(false),
+  });
+  const makeGrid = h('div', 'rm-make-grid');
+  makeGrid.append(newBtn, actBtn, voice.openBtn, loadBtn);
+  const ownBtns = h('div', 'rm-make rm-own-btns');
+  ownBtns.append(makeGrid);
 
   // 新しい動きの入力の組
   const newForm = h('div', 'rm-newform');
@@ -242,6 +183,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const durField = fieldEl('長さ', durSeg.el);
   newForm.append(nameField.el, durField.el, loopSw.el, formNote, formBtns);
   const openForm = (): void => {
+    voice.close();
     nameIn.value = NEW_MOTION_DEFAULT.name;
     formSeconds = NEW_MOTION_DEFAULT.duration;
     durSeg.set(String(formSeconds));
@@ -391,6 +333,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   // ---- 4. バリエーション ----
   const varCount = h('span', 'rm-count');
   const varList = h('div', 'rm-vlist');
+  const renameNote = mountRenameNote(ctx);
   const renderVariants = (): void => {
     const c = store.character;
     if (!c) return;
@@ -408,7 +351,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       row.type = 'button';
       row.setAttribute('aria-expanded', String(isOpen));
       row.append(h('span', 'rm-vname', r.label), h('span', 'rm-vnum', String(r.count)), h('span', 'rm-vcur', r.activeName));
-      row.addEventListener('click', () => { openSlot = isOpen ? null : r.slotId; renaming = null; renderVariants(); });
+      row.addEventListener('click', () => { openSlot = isOpen ? null : r.slotId; renaming = null; renameNote.clear(); renderVariants(); });
       varList.append(row);
       if (isOpen) varList.append(variantPanel(c, r.slotId));
     }
@@ -451,7 +394,10 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     bar.hidden = true;
     if (renaming?.kind === 'var' && renaming.slot === slotId) {
       const v = content.variants.find((x) => x.id === renaming?.id);
-      if (v) fillRename(bar, v.name, 'バリエーションの名前', (n) => { const cur = store.character; if (cur) commit(renameVariant(cur, slotId, v.id, n), 'バリエーション名を変える'); }, () => renderVariants());
+      if (v) fillRename(bar, v.name, 'バリエーションの名前', (n) => {
+        const cur = store.character;
+        if (cur) { commit(renameVariant(cur, slotId, v.id, n), 'バリエーション名を変える'); renameNote.show(cur); }
+      }, () => renderVariants());
     }
     const add = h('button', 'btn btn-secondary btn-sm rm-add', '＋ 絵を足す');
     add.type = 'button';
@@ -468,7 +414,7 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
     syncOpenBtn();
     const adds = h('div', 'rm-adds');
     adds.append(add, open);
-    panel.append(bar, adds);
+    panel.append(bar, renameNote.el, adds);
     return panel;
   };
   /** 画像を開いた・閉じたで変わるのはこのボタンだけ（一覧は作り直さない。開いている `…` や入力中の名前を消さない）。 */
@@ -535,12 +481,10 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   const varHead = fieldEl('バリエーション', null, 'パーツごとの替えの絵です。行を押すと開きます');
   varHead.head.append(varCount);
   const motionHead = fieldEl('動き', animsBox);
-  motionHead.el.append(dupBtn);
-  const ownHead = fieldEl('自分の動き', null, '自分で作った動きです。スタジオで直せます。プリセットは複製して直します');
-  ownHead.head.append(ownCount);
-  const voice = mountVoice(ctx, currentView, currentFamily);
-  const ownField = h('div', 'field rm-own-field');
-  ownField.append(ownHead.head, ownGrid, ownEmpty, ownBtns, newForm, ownBar, ownNote, voice.el);
+  motionHead.el.append(presetBar);
+  const makeField = fieldEl('作る', ownBtns).el;
+  makeField.classList.add('rm-make-field');
+  makeField.append(newForm, voice.el, ownNote);
   const autoHead = fieldEl('自動の動き', autoBox, '呼吸・まばたき・髪や裾の揺れを、動きに重ねます');
   const face = mountFace(ctx);
   const variantAi = mountVariantAi(ctx);
@@ -552,26 +496,61 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
   varField.append(varHead.head, varList);
   const psdRow = h('div', 'rm-psd');
   psdRow.append(psdBtn, help(PSD_HELP, 'バリエーションを足す'));
-  // 演じる欄（開いている間は、ほかの欄を畳む）と、選んだ骨とキーの数値の欄。出し入れは、それぞれの中でする
+  // 畳める欄（開け閉めは覚える）
+  const folds = h('div', 'rm-folds');
+  folds.append(foldField('auto', autoHead.el), foldField('deform', deform.el), foldField('skin', skinField), foldField('var', varField));
+  // 演じる欄と、選んだ骨とキーの数値の欄。出し入れは、それぞれの中でする
   const live = mountLive(ctx);
   const inspector = mountInspector(ctx);
+  actBtn.setAttribute('aria-expanded', 'false');
   actBtn.addEventListener('click', () => live.open());
-  const offLive = live.onToggle(() => { body.hidden = !store.character || live.opened; });
-  body.append(inspector.el, motionHead.el, ownField, face.el, variantAi.el, autoHead.el, deform.el, skinField, varField, psdRow, psdNote);
+  body.append(inspector.el, makeField, motionHead.el, own.el, face.el, variantAi.el, folds, psdRow, psdNote);
   wrap.append(empty, live.el, body);
+
+  // スタジオの間と、演じる欄が開いている間は、「顔の動き」のほかを 1 つに畳む
+  const others = h('details', 'ra-details rm-others');
+  const othersHead = h('summary');
+  othersHead.append(h('span', undefined, 'ほかの設定'));
+  othersHead.insertAdjacentHTML('beforeend', CHEV);
+  const othersBody = h('div', 'rm-others-body');
+  others.append(othersHead, othersBody);
+  const above = [motionHead.el, own.el], below = [variantAi.el, folds, psdRow, psdNote];
+  /** その場でスクロールする一覧の位置（付け替えると頭へ戻るので、覚えて戻す）。 */
+  const tops = new Map<HTMLElement, number>([[animsBox, 0], [own.grid, 0], [varList, 0]]);
+  const keepTops = (): void => { for (const x of tops.keys()) if (x.clientHeight > 0) tops.set(x, x.scrollTop); };
+  const putTops = (): void => { for (const [x, top] of tops) if (x.clientHeight > 0) x.scrollTop = top; };
+  others.addEventListener('toggle', () => { if (others.open) putTops(); });
+  const fold = (): void => {
+    const on = store.view.studio || live.opened;
+    if (on === others.isConnected) return;
+    const at = document.activeElement;
+    const inside = at instanceof HTMLElement && [...above, ...below, others].some((x) => x.contains(at)) ? at : null;
+    const seen = !!inside?.matches(':focus-visible');
+    keepTops();
+    if (on) {
+      others.open = false;
+      othersBody.append(...above, ...below);
+      face.el.after(others);
+      if (seen) othersHead.focus({ preventScroll: true });
+    } else {
+      face.el.before(...above);
+      face.el.after(...below);
+      others.remove();
+      putTops();
+      if (seen && inside?.isConnected) { inside.focus({ preventScroll: true }); inside.scrollIntoView({ block: 'nearest' }); }
+    }
+  };
+  const offLive = live.onToggle((open) => { actBtn.setAttribute('aria-expanded', String(open)); fold(); });
 
   const animName = (): string | null => findAnim(store.view.animId)?.name ?? null;
   const renderAll = (what: 'character' | 'view' | 'template' | 'motions' | 'init'): void => {
     const c = store.character;
-    body.hidden = !c || live.opened;
+    body.hidden = !c;
     empty.hidden = !!c;
-    if (!c) { ctx.setStatus(''); return; }
-    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); voice.render(); }
-    if (what === 'motions' && !shouldRebuildOwn(ownSig, ownListSig(store.motions, currentView(), currentFamily()))) {
-      // 中のキーが変わっただけ: 一覧は作り直さない（開いている … のメニューを閉じない）
-      for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
-    } else if (what !== 'view') renderOwn();
-    else for (const b of ownGrid.querySelectorAll<HTMLButtonElement>('.rm-own-main')) b.setAttribute('aria-checked', String(b.dataset.motion === store.view.animId));
+    fold();
+    if (!c) { voice.render(); ctx.setStatus(''); return; }
+    if (what === 'character' || what === 'template' || what === 'init') { renderSkins(); renderVariants(); recolor.render(); own.render(); } else if (what === 'motions') own.refresh(); else own.mark();
+    voice.render();
     renderAnims();
     renderAuto();
     face.render();
@@ -596,7 +575,9 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       variantAi.dispose();
       deform.dispose();
       recolor.dispose();
+      renameNote.dispose();
       voice.dispose();
+      own.dispose();
       offLive();
       live.dispose();
       inspector.dispose();
