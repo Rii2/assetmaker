@@ -1,7 +1,7 @@
 """偽の顔を読む係。本物の face_runner のやりとりを使い、読む所だけを台本に差し替える。
 
 `fake_face.py <モデルのファイル> [使わない時に終わるまでの秒数]`。動きは FAKE_FACE_MODE_FILE の中の語で 1 枚ごとに決める:
-ok（既定）/ noface / slow / crash / hang / garbage / error / print。起動の時は FAKE_FACE_BOOT（loadfail / noready）。
+ok（既定）/ noface / slow / crash / hang / garbage / huge / empty / error / print。起動の時は FAKE_FACE_BOOT（loadfail / noready）。
 起こすたびに FAKE_FACE_LOG へ 1 行（自分の番号）書く。
 """
 
@@ -45,6 +45,10 @@ def load():
             raise RuntimeError("boom")
         if m == "garbage":
             return {"face": {"shapes": "x", "matrix": [1], "box": []}}
+        if m == "huge":                                  # 桁の多すぎる整数（float にできない）
+            return {"face": {**FACE["face"], "matrix": [10 ** 400] + [0] * 15}}
+        if m == "empty":
+            return {}
         if m == "print":
             print("stdout noise")
             os.write(1, b"fd1 noise\n")

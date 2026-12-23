@@ -84,13 +84,13 @@ def _send(fd: int, obj: dict) -> None:
 def run(load, idle: float = IDLE_SECONDS) -> None:
     """load() は「JPEG → 返事の dict」を返す関数。返らない（終わる時はプロセスごと終わる）。"""
     inp, out = _take_pipes()
+    q: queue.Queue = queue.Queue(maxsize=1)
+    threading.Thread(target=_pump, args=(inp, q), daemon=True).start()     # load の前から: 読み込みの途中で親が居なくなっても残らない
     try:
         analyze = load()
     except BaseException as e:          # 読み込みの失敗は、理由を返してから終わる
         _send(out, {"ready": False, "error": f"{type(e).__name__}: {e}"[:300]})
         os._exit(1)
-    q: queue.Queue = queue.Queue(maxsize=1)
-    threading.Thread(target=_pump, args=(inp, q), daemon=True).start()
     try:
         _send(out, {"ready": True})
         while True:

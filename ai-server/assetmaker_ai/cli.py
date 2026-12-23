@@ -40,9 +40,22 @@ def _watch_parent(pid: int, manager=None, *, poll: float = 2.0, alive=engines.pi
     return t
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
+def make_server(app, cfg: Config):
+    """uvicorn のサーバ。終わる時は、顔を読む係を先に止める: uvicorn は受けている口が返るまで待つので、
+    係が固まっていると、その時間切れ（最長 20 秒）まで終わらない。"""
+    import asyncio
+
     import uvicorn
 
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            await asyncio.to_thread(app.state.face.shutdown)
+            await super().shutdown(sockets)
+
+    return Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False))
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
     from .app import create_app
 
     cfg = load_config()
@@ -56,8 +69,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     app = create_app(cfg)
     if args.parent_pid:
         _watch_parent(args.parent_pid, app.state.manager)
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False)
-    return 0
+    server = make_server(app, cfg)
+    try:
+        server.run()
+    except KeyboardInterrupt:            # uvicorn.run と同じ（終わった後に Ctrl+C が投げ直される）
+        pass
+    return 0 if server.started else 3
 
 
 def health_json(cfg: Config) -> dict:

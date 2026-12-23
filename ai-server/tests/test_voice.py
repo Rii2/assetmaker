@@ -322,6 +322,73 @@ def test_phones_drop_unknown_names():
     assert [p["p"] for p in voice.phones(q, True)] == ["cl"]
 
 
+BIG = 10 ** 400                                      # float にできない長さ
+
+
+@pytest.mark.parametrize("query", [
+    {"accent_phrases": 5}, {"accent_phrases": True}, {"accent_phrases": [{"moras": 5}]},
+    {"accent_phrases": [{"moras": [mora("ア", None, 0.0, "a", BIG)], "pause_mora": None}]},
+    {"accent_phrases": [], "prePhonemeLength": BIG},
+    {"accent_phrases": [{"moras": [{"vowel": ["a"], "vowel_length": 0.1}], "pause_mora": None}]},
+    [], 5,
+])
+def test_broken_audio_query_is_engine_failed(query):
+    """エンジンの読みの並びや長さが壊れていても、500 にせず「声のエンジンの読みが読めません」と返す。"""
+    raw = json.dumps(query).encode()
+    eng = lambda m, u, b, h: (200, raw)                               # noqa: E731
+    for run in (lambda: voice.synthesize(cfg(), {"text": "a", "speaker": 1, "speed": 1.0}, eng),
+                lambda: voice.read_reading(cfg(), {"text": "a", "speaker": 1}, eng)):
+        with pytest.raises(ApiError) as e:
+            run()
+        assert (e.value.status, e.value.code) == (502, "engine_failed") and "読み" in e.value.message
+
+
+def test_deeply_nested_engine_reply_is_engine_failed():
+    deep = lambda m, u, b, h: (200, b"[" * 100_000)                   # noqa: E731
+    for run in (lambda: voice.list_speakers(cfg(), deep), lambda: voice.read_reading(cfg(), {"text": "a", "speaker": 1}, deep)):
+        with pytest.raises(ApiError) as e:
+            run()
+        assert (e.value.status, e.value.code) == (502, "engine_failed")
+
+
+def test_speakers_with_broken_styles_are_skipped():
+    raw = json.dumps([{"name": "壊れた", "styles": 5}, {"name": "普通", "styles": [{"name": "ノーマル", "id": 3}]}]).encode()
+    out = voice.list_speakers(cfg(), lambda m, u, b, h: (200, raw))
+    assert [st["id"] for sp in out for st in sp["styles"]] == [3]
+
+
+@pytest.mark.parametrize("reply", [
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{\"accent",   # 途中で切れた
+    b"hello\r\n\r\n",                                                        # HTTP でない
+])
+def test_cut_or_non_http_reply_is_engine_failed(reply):
+    """本物のソケットで: http.client.HTTPException（OSError ではない）も 502 にする。"""
+    import socket
+    import threading
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        def answer():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(reply)
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        with pytest.raises(ApiError) as e:
+            voice.read_reading(cfg(voice_url=f"http://127.0.0.1:{srv.getsockname()[1]}"), {"text": "a", "speaker": 1})
+        t.join(5)
+    assert (e.value.status, e.value.code) == (502, "engine_failed")
+
+
+def test_half_emoji_is_dropped_before_sending():
+    """画面の字数の上限で絵文字が半分に切れると、片方だけのサロゲートが届く。落としてから送る（全部がそれなら空）。"""
+    for parse in (voice.parse_voice_params, voice.parse_reading_params):
+        assert parse(b'{"text":"a\\ud83d","speaker":1}')["text"] == "a"
+        with pytest.raises(ApiError) as e:
+            parse(b'{"text":"\\ud83d","speaker":1}')
+        assert e.value.code == "bad_params"
+    assert voice.parse_reading_params('{"text":"\U0001F600","speaker":1}'.encode())["text"] == "\U0001F600"
+
+
 def test_reading_only_calls_audio_query():
     eng = FakeEngine()
     r = voice.read_reading(cfg(), {"text": "こんにちは", "speaker": 7}, eng)
