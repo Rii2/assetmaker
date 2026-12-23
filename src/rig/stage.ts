@@ -3,6 +3,8 @@
 // 自動の動きは auto.ts の stepAuto で 1 コマずつ進める（bakeFrames は使わない）。renderAt は時刻 0 から 1/60 秒刻みで同じ種から進め直す。
 // スタジオ（view.studio && step 3 && 今の動きが自分の動き）: 再生を止め、姿勢 = その動きの今の時刻そのまま（自動の動きと接地は掛けない）。
 // 関節を引く・回す取っ手・ピン・K でキー・可動域の弧・オニオンはここ（docs/assetmaker/studio-contract.md §3）。
+// 演じる・仕上がり・再生範囲・音・通り道・写し先（docs/assetmaker/pro-ui-spec.md §2）: 状態の表は stage-live.ts の先頭。
+// 「何を描くか」は computePose、「時刻を誰が進めるか」は advance だけが決める。計算と部品は stage-live・stage-sound・stage-trail・stage-mirror にある。
 import { deformOn } from './deform/plan.ts';
 import { stagePose } from './deform/timeline.ts';
 import './rig-stage.css';
@@ -24,7 +26,13 @@ import {
   toScreen, toWorld, togglePin, wheelFactor, zoomAt, zoomPercent, PINNABLE,
 } from './stage-model.ts';
 import type { Clock, LastPose, LimitHit, ViewXform } from './stage-model.ts';
-import type { RigStage, RigStageDeps } from './ui-types.ts';
+import { advanceInRange, boneKeyTimes, createActing, enterSpan, frameStepTime, rangeIn, stageMode } from './stage-live.ts';
+import type { Span, StageMode } from './stage-live.ts';
+import { createMirrors } from './stage-mirror.ts';
+import { createStageSound } from './stage-sound.ts';
+import { createTrail, hitTrail } from './stage-trail.ts';
+import type { TrailPoint } from './stage-trail.ts';
+import type { RigLiveSource, RigStage, RigStageDeps } from './ui-types.ts';
 import type { FramePose, RigAnimation, RigCharacter, RigStageBg, SolvedPose, Vec2 } from './types.ts';
 
 const BG_LIST: readonly { id: RigStageBg; name: string }[] = [
@@ -39,6 +47,10 @@ const SVG = {
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg>',
 };
 const PHYSICS_STEP = 1 / 60;
+/** 主の窓のコマがこれだけ来なければ、隠れて止まっているとみなす（ミリ秒）。 */
+const MAIN_STALL_MS = 100;
+/** どの窓のコマもこれだけ来なければ（秒）、その間は音も止まっていた物として、今の時刻から鳴らし直す。 */
+const SOUND_GAP = 0.5;
 const EMPTY_POSE: FramePose = { bones: {}, slots: {} };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
@@ -110,6 +122,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   bFit.textContent = '全体';
   zoomGroup.append(bMinus, bPct, bPlus, bFit);
   band.append(bPlay, range, timeEl, speed, bBones, sep, zoomGroup);
+  /** 動きに敷く音。枠から渡されていない時は作らない（音の無い、今までどおりの再生）。 */
+  const sound = deps.guide ? createStageSound(deps.guide, onSound) : null;
+  if (sound) band.insertBefore(sound.button, bBones);
 
   /** タイムラインの置き場（再生の帯のすぐ上）。スタジオの間だけ見せる。 */
   const timelineHost = el('div', 'rg-timeline-host');
@@ -169,9 +184,27 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const timeSubs = new Set<(t: number) => void>();
   let lastTap = 0;
   const cache = new BitmapCache();
-  let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone, studio: false };
+  let prev = { char: store.character, animId: store.view.animId, step: store.view.step, sel: store.view.selectedBone, studio: false, mode: 'play' as StageMode, auto: store.view.auto };
   /** 直前に dt > 0 で進めた姿勢（止めている間の描き直しで揺れを戻さない）。 */
   let lastPose: LastPose | null = null;
+  /** 演じる（つないでいる間だけの時計と自動の動き）。 */
+  const acting = createActing();
+  let actingOver = false;
+  /** 演じる姿勢の下に敷くために、ステージが自分で回し始めた動きの id（外した時に止め直す）。 */
+  let ranFor: string | null = null;
+  const trail = createTrail();
+  /** 今出している通り道の点（出していなければ空）。 */
+  let trailNow: readonly TrailPoint[] = [];
+  /** 主の窓のコマが最後に来た時刻（写し先の窓が、代わりに進めるかを決める）。 */
+  let mainAt = 0;
+  /** 指かマウスのボタンを押している間（目盛りを引いている間だけ、その 1 コマの音を鳴らす）。 */
+  let pointerHeld = false;
+  const mirrors = createMirrors({
+    picture: () => ({ solved, w: store.character?.width ?? 0, h: store.character?.height ?? 0 }),
+    cache,
+    drive,
+    running: () => active && !disposed,
+  });
 
   const anims = (): RigAnimation[] => deps.animations();
   /** スタジオで再生中なら止める（止めると時刻は格子に吸着する）。 */
@@ -187,10 +220,19 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const id = store.view.animId;
     return id ? curMotion() ?? anims().find((a) => a.id === id) ?? null : null;
   };
-  const frozen = (): boolean => store.view.step === 2;
-  /** スタジオ（ポーズ操作）か。 */
+  /** スタジオの間か（仕上がりの見た目・演じている間も含む）。 */
   const studioOn = (): boolean => !!store.character && store.view.studio && store.view.step === 3 && curMotion() !== null;
-  const bonesShown = (): boolean => !!store.character && (frozen() || studioOn() || store.view.showBones);
+  /** 今の状態（表は stage-live.ts の先頭）。 */
+  const mode = (): StageMode => stageMode({ live: acting.on, step: store.view.step, studio: studioOn(), finish: store.view.finish });
+  const frozen = (): boolean => mode() === 'frozen';
+  /** ポーズ操作（関節をつかむ・印を出す）ができるか。 */
+  const posing = (): boolean => mode() === 'pose';
+  /** 演じている姿勢の下に、今の動きを敷いているか。 */
+  const overMotion = (): boolean => acting.on && acting.over && curAnim() !== null;
+  const canPlay = (): boolean => !frozen() && (!acting.on || overMotion());
+  /** 見せている時刻（演じている間は、下に敷いた動きの時刻）。 */
+  const nowT = (): number => (overMotion() ? acting.time : clock.t);
+  const bonesShown = (): boolean => !!store.character && (frozen() || posing() || (store.view.showBones && mode() !== 'finish'));
   /** 引く前の姿勢 p0 が可動域の外なら、そこまで広げる（掴んだとたんに端へ飛ばないように）。 */
   const limitsNow = (p0: FramePose): JointLimits | null => (store.view.limitsOn ? widenLimits(limitsFor(store.template), p0) : null);
   /** スタジオで掴める骨（絵のある骨のうち grabKind が none でない物）。 */
@@ -222,13 +264,35 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     syncZoomText();
   }
 
+  /** 時刻 0 から同じ種で 1/60 秒刻みに進め直した、時刻 time の姿勢（何度呼んでも同じ）。null = 基準の姿勢。 */
+  function poseFromStart(c: RigCharacter, time: number): FramePose | null {
+    const v = store.view;
+    const a = frozen() ? null : curAnim();
+    auto = createAuto(1);
+    if (frozen() || (!a && autoOff())) return null;
+    if (deformOn(c)) return stagePose(c, store.template, a, v.auto, clock.t);
+    const sample = (at: number): FramePose => (a ? sampleAnimation(a, at) : EMPTY_POSE);
+    let cur = 0;
+    let pose = stepAuto(auto, c, store.template, sample(0), 0, v.auto);
+    while (cur < time - 1e-9) {
+      const step = Math.min(PHYSICS_STEP, time - cur);
+      cur += step;
+      const base = sample(cur);
+      if (cur < time - 1e-9) delete base.ground; // 接地は最後に全体へ掛けるだけで、揺れの続きには効かない。使わない途中のコマでは測らない（20 秒の動きで 1/3 の時間）
+      pose = stepAuto(auto, c, store.template, base, step, v.auto);
+    }
+    return pose;
+  }
+
+  /** 何を描くか（状態の表は stage-live.ts）。dt = このコマで進んだ秒（0 = 進んでいない）。 */
   function computePose(dt: number): void {
     const c = store.character;
+    trailNow = [];
     if (!c) { solved = null; return; }
     const t = store.template;
     const v = store.view;
     let pose: FramePose | null;
-    const motion = studioOn() ? curMotion() : null;
+    const motion = posing() ? curMotion() : null;
     if (motion) {
       // スタジオ: その動きの今の時刻そのまま（自動の動きと接地は掛けない）
       studioPose = sampleAnimation(motion, clock.t);
@@ -239,14 +303,24 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         const { prev: pv, next: nx } = onionTimes(keyTimes(motion), clock.t);
         for (const at of [pv, nx]) if (at !== null) onionSolved.push(solve(c, t, sampleAnimation(motion, at)));
       }
+      if (v.trail && v.selectedBone && usedBones(c).has(v.selectedBone)) trailNow = trail.get(c, t, motion, v.selectedBone);
       lastPose = null;
       return;
     }
     studioPose = null;
     onionSolved = [];
+    if (acting.on) {
+      // 演じる: 出どころの姿勢 ＋ 自動の動き。元の時刻・自動の動き・最後の姿勢には触らない（外したら、そのまま元の絵へ戻る）
+      solved = solve(c, t, acting.step(dt, { c, t, anim: curAnim(), auto: v.auto, playing: v.playing, speed: v.speed }));
+      return;
+    }
     if (frozen()) pose = null;
     else if (!deformOn(c) && canReusePose(lastPose, dt, clock.t, v.animId, curAnim())) pose = lastPose.pose;
-    else {
+    else if (mode() === 'finish' && (dt <= 0 || lastPose === null)) {
+      // 仕上がり: 止まっている時と、続きが無い時（入った時・範囲の頭へ戻った時）は、頭から進め直す（renderAt と同じ絵）
+      pose = poseFromStart(c, clock.t);
+      lastPose = { pose, t: clock.t, animId: v.animId, anim: curAnim() };
+    } else {
       const anim = curAnim();
       if (!anim && autoOff()) pose = null;
       else if (deformOn(c)) pose = stagePose(c, t, anim, v.auto, clock.t); // 書き出しと同じ計算
@@ -265,7 +339,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const cs = getComputedStyle(root);
     let bones: Parameters<typeof paint>[0]['bones'] = null;
     let studio: StudioMarks | null = null;
-    const st = studioOn();
+    const md = mode();
+    const st = md === 'pose';
     if (c && solved && bonesShown()) {
       const used = usedBones(c);
       let ids: ReadonlySet<string> = used;
@@ -289,13 +364,18 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     }
     let selectedBox: { x: number; y: number; w: number; h: number } | null = null;
     const sel = store.view.selectedSlot;
-    if (c && solved && sel && (store.view.step === 2 || store.view.step === 3)) {
+    if (c && solved && sel && (store.view.step === 2 || store.view.step === 3) && md !== 'live' && md !== 'finish') {
       const it = solved.items.find((i) => i.slot === sel);
       if (it) selectedBox = itemBox(it);
     }
     canvas.dataset.xf = [xf.zoom, xf.ox, xf.oy].map((n) => n.toFixed(4)).join(',');
     // 通しの試験の目印（スタジオの印を画素ではなく値で見る）
-    canvas.dataset.studio = st ? '1' : '0';
+    canvas.dataset.studio = studioOn() ? '1' : '0';
+    canvas.dataset.live = acting.on ? '1' : '0';
+    canvas.dataset.finish = md === 'finish' ? '1' : '0';
+    canvas.dataset.trail = String(trailNow.length);
+    canvas.dataset.audio = sound?.playing ? '1' : '0';
+    canvas.dataset.mirrors = String(mirrors.size);
     canvas.dataset.pins = st ? store.view.pins.join(',') : '';
     canvas.dataset.arcs = st ? limitMarks.map((m) => m.bone).join(',') : '';
     canvas.dataset.onion = String(st ? onionSolved.length : 0);
@@ -310,6 +390,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       bones, selectedBox,
       onion: st ? onionSolved : [],
       studio,
+      trail: trailNow.length ? { points: trailNow, now: studioJoints[store.view.selectedBone ?? ''] ?? null } : null,
     });
     drawDirty = false;
   }
@@ -360,19 +441,20 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   function syncTime(): void {
     const a = frozen() ? null : curAnim();
     const dur = a?.duration ?? 0;
-    const txt = timeText(clock.t, dur);
+    const t = nowT();
+    const txt = timeText(t, dur);
     if (timeEl.textContent !== txt) timeEl.textContent = txt;
     const max = dur > 0 ? String(dur) : '1';
     if (range.max !== max) range.max = max;
     const stepWant = studioOn() ? 'any' : '0.01'; // スタジオの吸着は snapMotionTime が持つ（格子の外のキーにも立てる）
     if (range.step !== stepWant) range.step = stepWant;
-    const val = String(dur > 0 ? Math.min(clock.t, dur) : 0);
+    const val = String(dur > 0 ? Math.min(t, dur) : 0);
     if (!isScrubbing() && range.value !== val) range.value = val;
-    const fill = `${dur > 0 ? Math.min(100, Math.max(0, (clock.t / dur) * 100)).toFixed(2) : '0'}%`;
+    const fill = `${dur > 0 ? Math.min(100, Math.max(0, (t / dur) * 100)).toFixed(2) : '0'}%`;
     if (range.style.getPropertyValue('--fill') !== fill) range.style.setProperty('--fill', fill);
-    if (clock.t !== lastEmit) {
-      lastEmit = clock.t;
-      for (const cb of [...timeSubs]) cb(clock.t);
+    if (t !== lastEmit) {
+      lastEmit = t;
+      for (const cb of [...timeSubs]) cb(t);
     }
   }
 
@@ -385,32 +467,38 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     bgs.hidden = !has;
     band.hidden = !has;
     wrap.classList.toggle('rg-has', has);
-    if (c) info.textContent = infoText(store.template, c);
+    const md = mode();
+    const tag = md === 'live' ? '演じています' : md === 'finish' ? '仕上がりの見た目' : null;
+    info.classList.toggle('rg-tag', tag !== null);
+    if (c) info.textContent = tag ?? infoText(store.template, c);
     for (const b of bgs.querySelectorAll<HTMLButtonElement>('.rg-bg')) b.setAttribute('aria-checked', String(b.dataset.bg === v.bg));
     const stop = frozen();
     const studio = studioOn();
-    bPlay.innerHTML = v.playing && !stop ? SVG.pause : SVG.play;
-    bPlay.setAttribute('aria-pressed', String(v.playing && !stop));
-    const lock = '骨を直している間は止まります';
+    const act = md === 'live';
+    const canRun = canPlay();
+    bPlay.innerHTML = v.playing && canRun ? SVG.pause : SVG.play;
+    bPlay.setAttribute('aria-pressed', String(v.playing && canRun));
+    const lock = act ? '演じている間は使えません' : '骨を直している間は止まります';
     for (const e of [bPlay, range, speed] as HTMLElement[]) {
-      const dis = stop;
+      const dis = e === bPlay ? !canRun : stop || act;
       (e as HTMLButtonElement).disabled = dis;
       e.classList.toggle('rg-locked', dis);
     }
     const labelWrap = (e: HTMLElement, tip: string): void => { e.setAttribute('data-tip', tip); };
-    labelWrap(bPlay, stop ? lock : '再生／停止（Space）');
-    labelWrap(range, stop ? lock : '時刻');
-    labelWrap(speed, stop ? lock : '速さ');
+    labelWrap(bPlay, canRun ? '再生／停止（Space）' : lock);
+    labelWrap(range, stop || act ? lock : '時刻');
+    labelWrap(speed, stop || act ? lock : '速さ');
     speed.value = String(v.speed);
+    sound?.show(v.animId, act);
     timelineHost.hidden = !studio;
-    const shown = v.showBones || stop || studio;
+    const shown = stop || md === 'pose' || (v.showBones && md !== 'finish');
     bBones.setAttribute('aria-pressed', String(shown));
     bBones.classList.toggle('on', shown);
     canvas.classList.toggle('rg-bones', bonesShown());
     // 段 ② とスタジオでは操作を受けるので application（① ③ ④ は img のまま）
-    const op = (stop || studio) && has;
+    const op = (stop || md === 'pose') && has;
     const wantRole = op ? 'application' : 'img';
-    const wantLabel = studio ? 'ポーズを付ける: 関節を引く・[ と ] で選ぶ・←→ で回す・P でピン・K でキー'
+    const wantLabel = md === 'pose' ? 'ポーズを付ける: 関節を引く・[ と ] で選ぶ・←→ で回す・P でピン・K でキー'
       : op ? '関節を選ぶ: [ と ]・動かす: 矢印（Shift で 10 px）' : 'キャラクターのプレビュー';
     if (canvas.getAttribute('role') !== wantRole) canvas.setAttribute('role', wantRole);
     if (canvas.getAttribute('aria-label') !== wantLabel) canvas.setAttribute('aria-label', wantLabel);
@@ -468,6 +556,11 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       }
     }
     prev.studio = stNow;
+    // 仕上がり: 入った時と、絵の元（動き・キャラクター・自動の動き）が変わった時は、頭から進め直す
+    const md = mode();
+    if (md === 'finish' && (prev.mode !== md || what !== 'view' || prev.auto !== v.auto)) lastPose = null;
+    prev.mode = md;
+    prev.auto = v.auto;
     poseDirty = true;
     drawDirty = true;
     if (pendingFit && cssW > 0) fit();
@@ -483,26 +576,87 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     canvas.dataset.raf = String(Number(canvas.dataset.raf) + 1);
   }
 
-  function frame(now: number): void {
-    rafId = 0;
-    if (!active || disposed) return;
-    const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
-    lastNow = now;
+  /** 再生の次の時刻。範囲（スタジオの間だけ）→ 動きの長さ の順に繰り返しを決め、音が鳴っていれば音の時計に、無ければ画面の時計に従う。 */
+  function nextClock(step: number, span: Span | null): Clock {
+    const a = curAnim();
+    const dur = a?.duration ?? 0;
+    const from = span ? enterSpan(clock, span) : clock;
+    if (a && sound && dur > 0 && from.hold <= 0) {
+      const loop = span ?? (a.loop ? { from: 0, to: dur } : null);
+      const heard = sound.follow(a.id, from.t, store.view.speed, loop);
+      if (heard !== null) {
+        if (loop || heard < dur) return { t: heard, hold: 0 };
+        sound.rest(); // 1 回きりの終わり: 音を切って、いつもの「少し止まって頭へ」に渡す
+        return { t: dur, hold: HOLD_SECONDS };
+      }
+    }
+    return span ? advanceInRange(clock, step, span) : advanceClock(clock, step, dur, a?.loop ?? true);
+  }
+
+  /**
+   * 時刻を 1 コマ進めて、姿勢を作る（描かない）。時刻を進めるのはここだけ。
+   * 主の窓のコマ（frame）と、主が隠れている間の写し先の窓のコマ（drive）の両方が通る。前の時刻 lastNow が 1 つなので、両方来ても 2 重に進まない。
+   */
+  function advance(now: number): void {
+    const real = Math.max(0, (now - lastNow) / 1000);
+    lastNow = Math.max(lastNow, now);
+    const dt = Math.min(0.1, real);
     const c = store.character;
     const v = store.view;
-    if (c && !frozen() && v.playing && !isScrubbing()) {
-      const anim = curAnim();
+    if (real > SOUND_GAP) sound?.rest();
+    if (acting.on) {
+      sound?.rest();
+      if (!(real > 0)) return;
+      computePose(Math.min(1, real)); // 実時間のまま渡す（録っている間に遅れたコマの分を、捨てない）
+      poseDirty = false;
+      drawDirty = true;
+      if (actingOver !== overMotion()) syncOver(); else syncTime();
+    } else if (c && !frozen() && v.playing && !isScrubbing()) {
       const step = dt * v.speed;
       const before = clock;
-      clock = advanceClock(clock, step, anim?.duration ?? 0, anim?.loop ?? true);
+      const span = studioOn() ? rangeIn(v.range, curAnim()?.duration ?? 0) : null;
+      clock = nextClock(step, span);
+      if (span && clock.t < before.t) lastPose = null; // 範囲の頭へ戻った: 仕上がりの揺れを、頭から進め直した形にする
       computePose(step);
       poseDirty = false;
       drawDirty = true;
       if (clock.t !== before.t) syncTime();
-    } else if (poseDirty) { computePose(0); poseDirty = false; }
+    } else {
+      if (sound?.playing) { sound.rest(); drawDirty = true; }
+      if (poseDirty) { computePose(0); poseDirty = false; }
+    }
+  }
+
+  function frame(now: number): void {
+    rafId = 0;
+    if (!active || disposed) return;
+    mainAt = performance.now();
+    advance(now);
     if (drawDirty) doPaint();
+    mirrors.paint();
     kick();
   }
+  /** 写し先の別の窓のコマ。主の窓のコマが止まっている（隠れた・最小化した）時だけ、代わりに 1 コマ進める。 */
+  function drive(): void {
+    const now = performance.now();
+    if (document.hidden || now - mainAt > MAIN_STALL_MS) advance(now);
+  }
+  /** 演じる姿勢の下に動きを敷いた・やめた時の後始末。敷く時は、止まっていた動きも回す（今の動きを再生しながら足すため）。 */
+  function syncOver(): void {
+    actingOver = overMotion();
+    if (actingOver && !store.view.playing) { ranFor = store.view.animId; store.setView({ playing: true }); }
+    syncUi();
+  }
+  /** 敷いた音が変わった・「音」を入切した（id = null）。 */
+  function onSound(id: string | null): void {
+    if (disposed || (id !== null && id !== store.view.animId)) return;
+    drawDirty = true;
+    syncUi();
+    kick();
+  }
+  /** 主の窓が隠れて、進める窓が無くなったら、音も止める（戻ったら今の時刻から鳴り直す）。 */
+  const onVisibility = (): void => { if (document.hidden && !mirrors.outside) { sound?.rest(); drawDirty = true; } };
+  document.addEventListener('visibilitychange', onVisibility);
 
   // ---- 座標 -----------------------------------------------------------------------------------
   function localPoint(e: { clientX: number; clientY: number }): Vec2 {
@@ -517,7 +671,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   function jointAt(sx: number, sy: number): string | null {
     const c = store.character;
     if (!c || !bonesShown()) return null;
-    return hitJoint(jointsNow(), studioOn() ? grabIds(c) : usedBones(c), xf, sx, sy);
+    return hitJoint(jointsNow(), posing() ? grabIds(c) : usedBones(c), xf, sx, sy);
   }
 
   // ---- 拡大・移動 -----------------------------------------------------------------------------
@@ -543,7 +697,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   }
   canvas.addEventListener('dblclick', (e) => {
     e.preventDefault();
-    if (studioOn()) {
+    if (posing()) {
       // スタジオ: 手先・足先の関節 = ピンの切り替え・ほかの関節 = 何もしない・空いた所 = 全体
       const p = localPoint(e);
       const id = jointAt(p.x, p.y);
@@ -594,7 +748,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const wantPan = e.button === 1 || (e.button === 0 && spaceHeld);
     if (e.button !== 0 && e.button !== 1) return;
     if (e.button === 1) e.preventDefault();
-    if (!wantPan && e.button === 0 && studioOn()) {
+    if (!wantPan && e.button === 0 && posing()) {
       stopStudioPlay();
       const m = curMotion();
       if (m) {
@@ -629,6 +783,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
           e.preventDefault();
           return;
         }
+        // 通り道の点: その時刻へ移る
+        const at = hitTrail(trailNow, xf, p.x, p.y, clock.t);
+        if (at) { stage.seek(at.t); e.preventDefault(); return; }
       }
     }
     if (!wantPan && e.button === 0 && frozen()) {
@@ -705,13 +862,28 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       return;
     }
     const h = jointAt(p.x, p.y);
+    canvas.classList.toggle('rg-over-joint', h ? frozen() || posing() : hitTrail(trailNow, xf, p.x, p.y, clock.t) !== null);
     if (h !== hoverJoint) {
       hoverJoint = h;
-      canvas.classList.toggle('rg-over-joint', !!h && (frozen() || studioOn()));
       drawDirty = true;
       kick();
     }
   });
+
+  /** 引いている最中の物を、積まずに元へ戻す（Esc・演じる姿勢をつないだ時）。 */
+  function cancelDrag(): void {
+    const d = drag;
+    if (!d) return;
+    drag = null;
+    dragPrev.reset();
+    limitMarks = [];
+    if (d.kind === 'spose' || d.kind === 'srot') emitMotion(() => store.previewMotion(d.a0));
+    else if (d.kind === 'joint' && d.moved) store.preview(d.base);
+    canvas.classList.remove('rg-panning');
+    try { canvas.releasePointerCapture(dragPointer); } catch { /* 持っていない */ }
+    drawDirty = true;
+    kick();
+  }
 
   function endDrag(e: PointerEvent, cancelled: boolean): void {
     const d = drag;
@@ -766,7 +938,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---- 帯 -------------------------------------------------------------------------------------
-  bPlay.addEventListener('click', () => { if (!frozen()) store.setView({ playing: !store.view.playing }); });
+  bPlay.addEventListener('click', () => { if (canPlay()) store.setView({ playing: !store.view.playing }); });
   bBones.addEventListener('click', () => store.setView({ showBones: !store.view.showBones }));
   speed.addEventListener('change', () => store.setView({ speed: Number(speed.value) }));
   range.addEventListener('pointerdown', () => { pointerScrub = true; });
@@ -775,8 +947,10 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   range.addEventListener('pointercancel', endScrub);
   range.addEventListener('blur', endScrub);
   window.addEventListener('pointerup', endScrub);
+  const onHold = (e: PointerEvent): void => { pointerHeld = e.type === 'pointerdown'; };
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.addEventListener(type, onHold, true);
   const onScrubInput = (): void => {
-    if (frozen()) return;
+    if (frozen() || acting.on) return;
     const a = curAnim();
     const dur = a?.duration ?? 0;
     if (!(dur > 0)) return;
@@ -784,6 +958,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     stopStudioPlay();
     const t = studioOn() ? snapNow(raw) : raw;
     if (studioOn()) limitMarks = [];
+    if (pointerScrub && t !== clock.t) sound?.scrub(store.view.animId, t);
     clock = { t, hold: 0 };
     scrubUntil = performance.now() + 300; // つまみを動かしている間と、離してから 0.3 秒は進めない
     poseDirty = true; drawDirty = true;
@@ -889,31 +1064,58 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     live.textContent = `${name}のキーを ${clock.t.toFixed(2)} 秒に打ちました`;
   }
 
+  /** 時刻のキー（, . < >）と、見た目の入切（F・T）。B と同じく、フォーカスがタイムラインや右の欄のボタンにあっても効く。取ったら true。 */
+  function onTimeKey(e: KeyboardEvent): boolean {
+    const t = e.target;
+    if (document.querySelector('dialog[open]') !== null || (t !== range && typing(t))) return false;
+    if (t instanceof Element && t.closest('.ra-menu, [role="menu"]')) return false;
+    const v = store.view;
+    const key = e.key.toLowerCase();
+    if (key === 'f' || key === 't') {
+      if (!studioOn() || acting.on || e.repeat) return false;
+      e.preventDefault();
+      if (drag) return true; // 引いている最中は切り替えない
+      if (key === 'f') {
+        store.setView({ finish: !v.finish });
+        live.textContent = store.view.finish ? '仕上がりの見た目にしました' : 'ポーズを付ける表示に戻しました';
+      } else {
+        store.setView({ trail: !v.trail });
+        live.textContent = !store.view.trail ? '通り道を消しました' : v.selectedBone ? '通り道を出しました' : '骨を選ぶと、通り道が出ます';
+      }
+      return true;
+    }
+    if (key !== ',' && key !== '.' && key !== '<' && key !== '>') return false;
+    const a = curAnim();
+    if (!store.character || !a || !(a.duration > 0) || frozen() || acting.on) return false;
+    e.preventDefault();
+    if (drag) return true;
+    const near = onionTimes(boneKeyTimes(a, v.selectedBone), clock.t);
+    const to = key === ',' ? frameStepTime(clock.t, -1, a.duration) : key === '.' ? frameStepTime(clock.t, 1, a.duration) : key === '<' ? near.prev : near.next;
+    if (to === null) { live.textContent = key === '<' ? 'これより前にキーはありません' : 'これより後ろにキーはありません'; return true; }
+    stage.seek(to);
+    sound?.scrub(v.animId, clock.t);
+    return true;
+  }
+
   function onKeyDown(e: KeyboardEvent): void {
     if (!active || disposed) return;
     // Ctrl+Z などは枠が受ける。その前に、溜めた矢印の動きを 1 手として積んでおく
     if (e.ctrlKey || e.metaKey) { flushNudge(); return; }
     {
-      const takes = studioOn() && !blocked(e) && studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
+      const takes = posing() && !blocked(e) && studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
       if (rotNudge && keyFlushesRot(e.key, takes)) flushRot();
     }
+    if (!e.altKey && onTimeKey(e)) return;
     if (e.altKey || blocked(e)) return;
     // スタジオのキー（←→・K・P・[ ]）は、body かステージの中だけ取る。タイムライン・メニュー・右の欄は取らない
-    const stKey = !studioOn() || studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
+    const stKey = !posing() || studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
     if (e.key === 'Escape') {
       // スタジオ: 引いている最中・回している最中の取り消し（取り消した時だけ、ほかの Esc の受け手へ渡さない）
       const d = drag;
       if (d && (d.kind === 'spose' || d.kind === 'srot')) {
-        drag = null;
-        dragPrev.reset();
-        limitMarks = [];
-        emitMotion(() => store.previewMotion(d.a0));
-        canvas.classList.remove('rg-panning');
-        try { canvas.releasePointerCapture(dragPointer); } catch { /* 持っていない */ }
-        drawDirty = true;
+        cancelDrag();
         e.preventDefault();
         e.stopPropagation();
-        kick();
         return;
       }
       if (rotNudge) {
@@ -941,7 +1143,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       store.setView({ showBones: !store.view.showBones });
       return;
     }
-    if (studioOn() && stKey && (e.key === 'p' || e.key === 'P') && !e.repeat) {
+    if (posing() && stKey && (e.key === 'p' || e.key === 'P') && !e.repeat) {
       e.preventDefault();
       stopStudioPlay();
       const id = store.view.selectedBone;
@@ -949,25 +1151,25 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       else live.textContent = 'ピンは手・足の関節に付けます。手か足を選んでください';
       return;
     }
-    if (studioOn() && stKey && (e.key === 'k' || e.key === 'K') && !e.repeat) {
+    if (posing() && stKey && (e.key === 'k' || e.key === 'K') && !e.repeat) {
       e.preventDefault();
       keyAtNow();
       return;
     }
     if ((e.key === '[' || e.key === ']') && !e.repeat) {
       const c = store.character;
-      if (!c || !(frozen() || studioOn()) || !stKey) return;
+      if (!c || !(frozen() || posing()) || !stKey) return;
       e.preventDefault();
       const used = usedBones(c);
       const all = boneOrder().map((b) => b.id);
-      const id = stepBone(studioOn() ? studioBoneOrder(all, used) : all.filter((b) => used.has(b)), store.view.selectedBone, e.key === ']' ? 1 : -1);
+      const id = stepBone(posing() ? studioBoneOrder(all, used) : all.filter((b) => used.has(b)), store.view.selectedBone, e.key === ']' ? 1 : -1);
       if (!id) return;
       store.setView({ selectedBone: id });
       const def = boneDef(id);
       live.textContent = def ? `${boneLabel(c, id)}を選びました` : '';
       return;
     }
-    if (studioOn()) {
+    if (posing()) {
       if (!stKey) return;
       const dr = rotStep(e.key, e.shiftKey);
       if (dr !== null) { e.preventDefault(); rotateSelected(dr); }
@@ -992,12 +1194,12 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!spaceHeld) return;
     spaceHeld = false;
     canvas.classList.remove('rg-space');
-    if (!active || disposed || spaceUsed || blocked(e) || !store.character || frozen()) return;
+    if (!active || disposed || spaceUsed || blocked(e) || !store.character || !canPlay()) return;
     store.setView({ playing: !store.view.playing });
   }
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('keyup', onKeyUp, true);
-  const onBlur = (): void => { spaceHeld = false; canvas.classList.remove('rg-space'); flushNudge(); };
+  const onBlur = (): void => { spaceHeld = false; pointerHeld = false; canvas.classList.remove('rg-space'); flushNudge(); };
   window.addEventListener('blur', onBlur);
 
   // ---- 大きさの追従 ---------------------------------------------------------------------------
@@ -1023,6 +1225,13 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (pendingFit && cssW > 0 && store.character) fit();
     doPaint();
   }
+  /** 演じている間に時刻を動かす: 下に敷いた動きの時刻だけを動かす（元の時刻には触らない）。絵は次のコマで出る。 */
+  function placeActing(time: number): void {
+    const dur = curAnim()?.duration ?? 0;
+    acting.seek(dur > 0 ? Math.min(time, dur) : time);
+    syncTime();
+    kick();
+  }
   const stage: RigStageWithFlush = {
     canvas,
     setActive(on: boolean): void {
@@ -1035,21 +1244,23 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         lastNow = performance.now();
         syncUi();
         kick();
+        mirrors.wake();
       } else {
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         flushNudge();
+        sound?.rest();
+        canvas.dataset.audio = '0';
         spaceHeld = false;
         canvas.classList.remove('rg-space');
       }
     },
     renderAt(t: number): void {
-      if (studioOn()) { stopStudioPlay(); placeStudio(t); return; }
+      if (!acting.on && studioOn()) { stopStudioPlay(); placeStudio(t); return; }
       const c = store.character;
       const time = Number.isFinite(t) && t > 0 ? t : 0;
       if (store.view.playing) store.setView({ playing: false });
+      if (acting.on) { placeActing(time); return; }
       // 時刻 0 から同じ種で 1/60 秒刻みに進め直す（何度呼んでも同じ画素）
-      auto = createAuto(1);
-      lastPose = null;
       const a = frozen() ? null : curAnim();
       const dur = a?.duration ?? 0;
       clock = a && dur > 0
@@ -1057,41 +1268,53 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         : { t: time, hold: 0 };
       if (c) {
         const tpl = store.template;
-        let pose: FramePose | null = null;
-        if (deformOn(c) && !frozen() && (a || !autoOff())) pose = stagePose(c, tpl, a, store.view.auto, clock.t);
-        else if (!frozen() && (a || !autoOff())) {
-          const sample = (at: number): FramePose => (a ? sampleAnimation(a, at) : EMPTY_POSE);
-          let cur = 0;
-          pose = stepAuto(auto, c, tpl, sample(0), 0, store.view.auto);
-          while (cur < time - 1e-9) {
-            const step = Math.min(PHYSICS_STEP, time - cur);
-            cur += step;
-            pose = stepAuto(auto, c, tpl, sample(cur), step, store.view.auto);
-          }
-        }
+        const pose = poseFromStart(c, time);
+        trailNow = [];
         solved = pose || frozen() ? solve(c, tpl, pose) : solveStill(c, tpl);
         lastPose = { pose, t: clock.t, animId: store.view.animId, anim: a };
-      } else solved = null;
+      } else { auto = createAuto(1); lastPose = null; solved = null; }
       poseDirty = false;
       syncUi();
       resizeCanvas();
       if (pendingFit && cssW > 0 && c) fit();
       doPaint();
     },
-    time: () => clock.t,
+    time: () => nowT(),
     // seek: 再生を止めて t（0〜長さ・スタジオでは 1/24 秒に吸着）へ動かして描く。onTime の皆へは syncTime が知らせる
     seek(t: number): void {
       const time = Number.isFinite(t) ? Math.max(0, t) : 0;
       if (store.view.playing) store.setView({ playing: false });
-      if (studioOn()) { placeStudio(time); return; }
+      if (acting.on) { placeActing(time); return; }
+      const was = clock.t;
       const dur = curAnim()?.duration ?? 0;
-      stage.renderAt(dur > 0 ? Math.min(time, dur) : time);
+      if (studioOn()) placeStudio(time); else stage.renderAt(dur > 0 ? Math.min(time, dur) : time);
+      if (pointerHeld && clock.t !== was) sound?.scrub(store.view.animId, clock.t); // 目盛りを引いている間
     },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
-    // 演じる（docs/assetmaker/pro-contract.md §4）。口だけ先に用意した。中身は第 2 波で入れる
-    setLive(): void { /* 第 2 波 */ },
-    mirrorTo(): () => void { return () => undefined; },
+    setLive(source: RigLiveSource | null): void {
+      if (disposed || (!source && !acting.on)) return;
+      if (!acting.on) { flushNudge(); cancelDrag(); } // 引いている途中・溜めた矢印を残したまま、つかめなくしない
+      acting.connect(source, { t: clock.t, auto });
+      hoverJoint = null;
+      canvas.classList.remove('rg-over-joint');
+      sound?.rest();
+      if (!source) {
+        // 自分で回し始めた動きだけ、止め直す（演じている間に別の動きへ替えていたら、そのまま）
+        const mine = ranFor !== null && ranFor === store.view.animId;
+        ranFor = null;
+        if (mine && store.view.playing) store.setView({ playing: false });
+      }
+      syncOver();
+      poseDirty = true; drawDirty = true;
+      kick();
+    },
+    mirrorTo(target: HTMLCanvasElement, bg: string | null): () => void {
+      const off = mirrors.add(target, bg);
+      drawDirty = true;
+      kick();
+      return () => { off(); drawDirty = true; kick(); };
+    },
     flushPending(): void { flushNudge(); },
     dispose(): void {
       if (disposed) return;
@@ -1100,8 +1323,12 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       disposed = true;
       active = false;
       if (rafId) cancelAnimationFrame(rafId);
+      mirrors.dispose();
+      sound?.dispose();
       unsub();
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.removeEventListener(type, onHold, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
