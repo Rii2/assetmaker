@@ -7,6 +7,8 @@
 - POST {voice_url}/audio_query?text=&speaker=     → 読みと長さ（moras の consonant_length・vowel_length）
 - POST {voice_url}/synthesis?speaker=  (JSON)     → WAV
 
+音素の並び（phones）も同じ audio_query から出す（pro-contract.md §2.2）。長さを返さないエンジンでは時刻は全部 0。
+
 口の開け閉めは audio_query の長さから出す: 母音（a i u e o）の間は open、子音・ん（N）・っ（cl）・
 無声の母音（大文字）・間（pause_mora）・前後の無音は closed。短すぎる閉じ・開きはならす。
 """
@@ -17,11 +19,13 @@ import array
 import base64
 import io
 import json
+import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+from http.client import HTTPException
 from typing import Callable
 
 from .config import Config
@@ -38,6 +42,10 @@ RMS_WINDOW = 1 / 60                # 音量の窓（秒）
 RMS_OPEN_RATIO = 0.08              # 開きの基準 = WAV の最大音量のこの割合（と、静かな所の 3 倍の大きい方）
 RMS_OPEN_CAP = 0.25
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+ENGINE_FRAME_RATE = 93.75          # VOICEVOX は音素の長さをこのコマ数にそろえて作る
+PHONE_MAX = 4000
+PHONE_VOWELS = frozenset(("a", "i", "u", "e", "o", "A", "I", "U", "E", "O", "N", "cl", "pau"))
+_CONSONANT = re.compile(r"[A-Za-z]{1,4}\Z")
 TIMEOUT = 30.0
 SYNTH_TIMEOUT = 55.0               # 声を作る所は長い（初回はモデルの読み込みも入る）。画面は 60 秒待つので、その前に理由を返す
 
@@ -92,6 +100,8 @@ def _call(cfg: Config, http: Http, method: str, path: str, query: dict | None = 
         if is_timeout(e):
             raise ApiError(504, "timeout", "声のエンジンから応答がありません（時間切れ）。モデルの読み込み中かもしれません。少し待ってからもう一度") from e
         raise engine_missing(f"声のエンジン（AivisSpeech か VOICEVOX）が起動していません（{_base(cfg)}）") from e
+    except HTTPException as e:             # 返事の途中で切れた・HTTP の形でない（OSError ではない）
+        raise ApiError(502, "engine_failed", "声のエンジンの返事が途中で切れたか、壊れています。もう一度試してください") from e
     if status == 422:
         raise bad_params("声のエンジンがこの話者か文を受け付けませんでした")
     if status != 200:
@@ -103,14 +113,14 @@ def list_speakers(cfg: Config, http: Http | None = None) -> list[dict]:
     raw = _call(cfg, http or _default_http, "GET", "/speakers")
     try:
         data = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise ApiError(502, "engine_failed", "声のエンジンの話者一覧が読めません") from e
     out: list[dict] = []
     for sp in data if isinstance(data, list) else []:
         if not isinstance(sp, dict):
             continue
-        styles = []
-        for st in sp.get("styles") or []:
+        styles, given = [], sp.get("styles")
+        for st in given if isinstance(given, list) else []:
             if isinstance(st, dict) and isinstance(st.get("id"), int) and not isinstance(st.get("id"), bool):
                 # 歌うだけの型（type: sing 等）は話せないので外す
                 if st.get("type", "talk") not in ("talk", None):
@@ -129,6 +139,8 @@ def parse_voice_params(raw: bytes) -> dict:
     if not isinstance(p, dict) or set(p) - {"text", "speaker", "speed"}:
         raise bad_params("項目が正しくありません（text・speaker・speed）")
     text = p.get("text")
+    if isinstance(text, str):
+        text = text.encode("utf-8", "ignore").decode("utf-8")       # 字数の上限で半分に切れた絵文字はエンジンへ送れない
     if not isinstance(text, str) or not text.strip():
         raise bad_params("セリフを入れてください")
     text = " ".join(text.split())
@@ -188,6 +200,87 @@ def mora_seconds(query: dict) -> float:
     segs = segments(query)
     total = segs[-1][1] if segs else 0.0
     return max(0.0, total - pre - post)
+
+
+def phones(query: dict, timed: bool) -> list[dict]:
+    """audio_query → 音素の並び [{p, t, d}]。timed でなければ t・d は 0（並びだけ）。
+
+    timed の時刻は、音素ごとに 秒 / speed をエンジンのコマ（93.75/秒）へ丸めて足し合わせる。前後の無音は 'pau'。
+    """
+    speed = _num(query.get("speedScale"), 1.0) or 1.0
+    pause_scale = _num(query.get("pauseLengthScale"), 1.0)
+    fixed = query.get("pauseLength")
+    fixed = float(fixed) if isinstance(fixed, (int, float)) and not isinstance(fixed, bool) and fixed >= 0 else None
+    out: list[dict] = []
+    frames = 0
+
+    def push(p: str, seconds: float) -> None:
+        nonlocal frames
+        if len(out) >= PHONE_MAX:
+            return
+        n = round(seconds / speed * ENGINE_FRAME_RATE) if timed else 0
+        out.append({"p": p, "t": frames / ENGINE_FRAME_RATE, "d": n / ENGINE_FRAME_RATE})
+        frames += n
+
+    def silence(seconds: float) -> None:
+        if timed and round(seconds / speed * ENGINE_FRAME_RATE) > 0:
+            push("pau", seconds)
+
+    silence(_num(query.get("prePhonemeLength")))
+    for ap in query.get("accent_phrases") or []:
+        if not isinstance(ap, dict):
+            continue
+        for m in ap.get("moras") or []:
+            if not isinstance(m, dict):
+                continue
+            c, v = m.get("consonant"), m.get("vowel")
+            if isinstance(c, str) and _CONSONANT.match(c):
+                push(c, _num(m.get("consonant_length")))
+            if isinstance(v, str) and v in PHONE_VOWELS:
+                push(v, _num(m.get("vowel_length")))
+        pm = ap.get("pause_mora")
+        if isinstance(pm, dict):
+            push("pau", fixed if fixed is not None else _num(pm.get("vowel_length")) * pause_scale)
+    silence(_num(query.get("postPhonemeLength")))
+    return out
+
+
+def parse_reading_params(raw: bytes) -> dict:
+    try:
+        p = json.loads(raw or b"{}")
+    except (ValueError, RecursionError) as e:
+        raise bad_params("本体が JSON ではありません") from e
+    if not isinstance(p, dict) or set(p) - {"text", "speaker"}:
+        raise bad_params("項目が正しくありません（text・speaker）")
+    speaker = p.get("speaker")
+    # 文と話者の検査は /api/voice と同じ（話者を省いた時は 0 を仮に入れて通し、後で先頭の話者にする）
+    checked = parse_voice_params(json.dumps({"text": p.get("text"), "speaker": 0 if speaker is None else speaker}).encode())
+    return {"text": checked["text"], "speaker": None if speaker is None else checked["speaker"]}
+
+
+def _audio_query(cfg: Config, http: Http, text: str, speaker: int) -> dict:
+    raw = _call(cfg, http, "POST", "/audio_query", {"text": text, "speaker": speaker})
+    try:
+        query = json.loads(raw)
+        if isinstance(query, dict):
+            segments(query)              # 一度たどって、並びと長さが読める形か確かめる（壊れた返事を 500 にしない）
+    except (ValueError, TypeError, OverflowError, RecursionError) as e:
+        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません") from e
+    if not isinstance(query, dict):
+        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません")
+    return query
+
+
+def read_reading(cfg: Config, params: dict, http: Http | None = None) -> dict:
+    """声は作らず、読み（音素の並び）だけ。"""
+    http = http or _default_http
+    speaker = params["speaker"]
+    if speaker is None:
+        speakers = list_speakers(cfg, http)
+        if not speakers:
+            raise ApiError(502, "engine_failed", "声のエンジンに話せる話者がありません。エンジンに声を入れてください")
+        speaker = speakers[0]["styles"][0]["id"]
+    return {"phones": phones(_audio_query(cfg, http, params["text"], speaker), False), "timed": False}
 
 
 def wav_segments(data: bytes) -> list[tuple[float, float, bool]]:
@@ -273,14 +366,7 @@ def wav_seconds(data: bytes) -> float:
 
 def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
     http = http or _default_http
-    q = {"text": params["text"], "speaker": params["speaker"]}
-    raw = _call(cfg, http, "POST", "/audio_query", q)
-    try:
-        query = json.loads(raw)
-    except ValueError as e:
-        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません") from e
-    if not isinstance(query, dict):
-        raise ApiError(502, "engine_failed", "声のエンジンの読みが読めません")
+    query = _audio_query(cfg, http, params["text"], params["speaker"])
     query["speedScale"] = params["speed"]
     segs = segments(query)
     est = segs[-1][1] if segs else 0.0
@@ -293,13 +379,16 @@ def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
         raise ApiError(502, "engine_failed", "声のエンジンの WAV が読めません")
     if dur > MAX_SECONDS + 0.05:
         raise bad_params(f"声が {MAX_SECONDS:.0f} 秒を超えます（{dur:.1f} 秒）。セリフを分けてください")
-    if mora_seconds(query) < MIN_MORA_SECONDS:
+    timed = mora_seconds(query) >= MIN_MORA_SECONDS
+    if not timed:
         # AivisSpeech などは長さを全部 0 で返す。声の長さが分からないので、合成した WAV の音量から口を出す
         wsegs = wav_segments(wav)
         return {
             "duration": round(dur, 4),
             "mouth": [t for t in mouth_tags(wsegs) if t["t"] <= dur],
             "wav": base64.b64encode(wav).decode("ascii"),
+            "phones": phones(query, False),
+            "timed": False,
         }
     # 計算の長さと WAV の長さのずれ（丸め・前後の無音の扱い）は全体を同じ比で伸び縮みさせて合わせる
     scale = dur / est if est > 0 and 0.5 < dur / est < 2.0 else 1.0
@@ -307,4 +396,6 @@ def synthesize(cfg: Config, params: dict, http: Http | None = None) -> dict:
         "duration": round(dur, 4),
         "mouth": [t for t in mouth_tags(segs, scale) if t["t"] <= dur],
         "wav": base64.b64encode(wav).decode("ascii"),
+        "phones": phones(query, True),
+        "timed": True,
     }

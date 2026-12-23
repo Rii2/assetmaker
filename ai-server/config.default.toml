@@ -28,6 +28,9 @@ rife_model = "rife-v4.6"
 comfy_url = "http://127.0.0.1:8188"   # ComfyUI（ToonCrafter・ControlNet などはこちらで動かす）
 # comfy_workflows = ""              # 流してよいワークフローの置き場（空 = ai-server/comfy-workflows）
 voice_url = "http://127.0.0.1:10101"   # セリフの声（AivisSpeech Engine。VOICEVOX なら http://127.0.0.1:50021）
+# 顔を読む（カメラで演じる）。MediaPipe の入った別の python.exe と face_landmarker の .task を config.local.toml に書く（取りに行かない）
+face_python = ""
+face_model = ""
 # 1 枚の絵の自動パーツ分け（See-through・GPU）。tools/setup-see-through.ps1 で入れる（docs/assetmaker/autosplit-contract.md §6・§7）
 seethrough_dir = 'D:\AI\tools\see-through'
 seethrough_python = ""        # 空 = 上のフォルダの .venv

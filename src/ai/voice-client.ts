@@ -1,7 +1,8 @@
 // セリフの声と口パクの時刻を AI サーバから受け取る（契約 docs/assetmaker/more-contract.md §3）。
 // AI サーバは利用者の PC の VOICEVOX 互換エンジン（AivisSpeech / VOICEVOX）へ中継するだけ。DOM を使わない（Node の fetch でも動く）。
 // 接続先は 127.0.0.1 / localhost の http だけ受け付ける。
-import { isLocalAiUrl } from '../restore/client.ts';
+import { aiBaseUrl, isLocalAiUrl } from '../restore/client.ts';
+import type { Phone, Reading } from '../voice/types.ts';
 
 export type VoiceErrorCode = 'cancelled' | 'ai_unavailable' | 'voice_unavailable' | 'bad_input' | 'failed';
 export class VoiceError extends Error {
@@ -12,12 +13,14 @@ export class VoiceError extends Error {
 export interface VoiceStyle { id: number; name: string }
 export interface VoiceSpeaker { name: string; styles: VoiceStyle[] }
 export interface MouthTag { t: number; tag: 'open' | 'closed' }
-export interface VoiceResult { duration: number; mouth: MouthTag[]; wav: Blob }
+/** phones = 音素の並び。timed = false は時刻が分からない（t・d は 0・並びだけ）。古い AI サーバは [] と false。 */
+export interface VoiceResult { duration: number; mouth: MouthTag[]; wav: Blob; phones: Phone[]; timed: boolean }
 
 export interface VoiceOptions { baseUrl: string; signal?: AbortSignal; fetch?: typeof fetch; timeoutMs?: number }
 
 export const VOICE_TEXT_MAX = 200;
 export const VOICE_SPEED_RANGE: readonly [number, number] = [0.5, 2.0];
+export const PHONE_MAX = 4000;
 
 function base(o: VoiceOptions): string {
   if (!isLocalAiUrl(o.baseUrl)) throw new VoiceError('ai_unavailable', 'AI サーバの接続先は自分の PC（127.0.0.1）だけです');
@@ -25,6 +28,7 @@ function base(o: VoiceOptions): string {
 }
 
 async function call(url: string, init: RequestInit, o: VoiceOptions): Promise<unknown> {
+  if (o.signal?.aborted) throw new VoiceError('cancelled', '中止しました');
   const f = o.fetch ?? fetch;
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
@@ -95,6 +99,22 @@ export function cleanMouth(raw: unknown, duration: number): MouthTag[] {
   return out;
 }
 
+/** 音素の並びを整える: 名前は英字 1〜4 文字だけ・時刻は 0 以上の有限な数。timed なら時刻順にして長さの中へ収め、違えば 0 にする。 */
+export function cleanPhones(raw: unknown, timed: boolean, duration = Infinity): Phone[] {
+  const out: Phone[] = [];
+  for (const g of Array.isArray(raw) ? raw : []) {
+    if (out.length >= PHONE_MAX) break;
+    const x = g as { p?: unknown; t?: unknown; d?: unknown } | null;
+    if (typeof x?.p !== 'string' || !/^[A-Za-z]{1,4}$/.test(x.p)) continue;
+    if (!timed) { out.push({ p: x.p, t: 0, d: 0 }); continue; }
+    if (typeof x.t !== 'number' || typeof x.d !== 'number' || !Number.isFinite(x.t) || !Number.isFinite(x.d) || x.t < 0 || x.d < 0) continue;
+    const t = Math.min(x.t, duration);
+    out.push({ p: x.p, t, d: Math.min(x.d, duration - t) });
+  }
+  if (timed) out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
 function b64ToBytes(s: string): Uint8Array<ArrayBuffer> {
   const bin = atob(s);
   const out = new Uint8Array(bin.length);
@@ -113,10 +133,29 @@ export async function synthVoice(p: { text: string; speaker: number; speed: numb
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, speaker: p.speaker, speed }),
-  }, o) as { duration?: unknown; mouth?: unknown; wav?: unknown };
+  }, o) as { duration?: unknown; mouth?: unknown; wav?: unknown; phones?: unknown; timed?: unknown };
   const duration = typeof body.duration === 'number' && Number.isFinite(body.duration) && body.duration > 0 ? body.duration : NaN;
   if (!Number.isFinite(duration) || typeof body.wav !== 'string') throw new VoiceError('failed', 'AI サーバの応答が読めません');
   let bytes: Uint8Array<ArrayBuffer>;
   try { bytes = b64ToBytes(body.wav); } catch { throw new VoiceError('failed', 'AI サーバの声が読めません'); }
-  return { duration, mouth: cleanMouth(body.mouth, duration), wav: new Blob([bytes], { type: 'audio/wav' }) };
+  const phones = cleanPhones(body.phones, body.timed === true, duration);
+  return {
+    duration, mouth: cleanMouth(body.mouth, duration), wav: new Blob([bytes], { type: 'audio/wav' }),
+    phones, timed: body.timed === true && phones.length > 0,
+  };
+}
+
+/** セリフ → 読み（音素の並び）。声は作らない。speaker を省くと、エンジンの先頭の話者の読み。 */
+export async function readText(text: string, o: Partial<VoiceOptions> & { speaker?: number } = {}): Promise<Reading> {
+  const line = text.trim();
+  if (!line) throw new VoiceError('bad_input', 'セリフを入れてください');
+  if (line.length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
+  const opts: VoiceOptions = { ...o, baseUrl: o.baseUrl ?? aiBaseUrl() };
+  const body = await call(`${base(opts)}/api/voice/reading`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(o.speaker === undefined ? { text: line } : { text: line, speaker: o.speaker }),
+  }, opts) as { phones?: unknown };
+  if (!Array.isArray(body.phones)) throw new VoiceError('failed', 'AI サーバの応答が読めません');
+  return cleanPhones(body.phones, false).map((x) => x.p);
 }

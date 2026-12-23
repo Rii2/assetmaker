@@ -17,7 +17,13 @@ export interface TimelineHost {
   /** カットの小さな絵（まだなら null。用意ができたら render が呼ばれる）。 */
   thumb(cutId: string, hgt: number): HTMLCanvasElement | null;
 }
-export interface SceneTimeline { readonly dragging: boolean; render(): void; renderHead(): void; zoomBy(k: number): void; fit(): void; cancel(): boolean; dispose(): void }
+export interface SceneTimeline {
+  readonly dragging: boolean;
+  render(): void; renderHead(): void; zoomBy(k: number): void; fit(): void; cancel(): boolean;
+  /** そのセリフの口の行を開いて、見える所まで送る（中身は口の行を作る担当が入れる）。 */
+  focusLine(lineId: string): void;
+  dispose(): void;
+}
 
 const LAB = 84;
 const EDGE = 7;
@@ -361,6 +367,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     zoomBy: (k) => zoomAt(k),
     fit() { zoom = 0; scroll.scrollLeft = 0; render(); },
     cancel() { if (!drag) return false; finish(false); return true; },
+    focusLine() {},
     dispose() { cancelAnimationFrame(raf); ro.disconnect(); },
   };
 }

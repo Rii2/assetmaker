@@ -19,6 +19,7 @@ from .errors import ApiError, bad_params, engine_missing, forbidden_origin, not_
 from .gpu import GpuProbe
 from .gpu_yield import APP_LABEL, GpuApps
 from . import autosplit as split_mod
+from . import face as face_mod
 from . import interpolate as interp_mod
 from .inpaint import InpaintRunner, inpaint_health
 from .jobs import (COMFY_PLAN, INPAINT_PLAN, INTERP_PLAN, MATTE_PLAN, SEGMENT_AUTO_PLAN, SEGMENT_SESSION_PLAN, SPLIT_PLAN, JobManager,
@@ -171,23 +172,25 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
                matte_runner: MatteRunner | None = None, segment_runner: SegmentRunner | None = None,
                model_store: ModelStore | None = None, inpaint_runner: InpaintRunner | None = None,
                voice_http: voice_mod.Http | None = None, comfy_client: comfy_mod.ComfyClient | None = None,
-               gpu_apps: GpuApps | None = None) -> FastAPI:
+               gpu_apps: GpuApps | None = None, face_service: face_mod.FaceService | None = None) -> FastAPI:
     cfg = cfg or load_config()
     ensure_loopback(cfg.host)
     probe = probe or GpuProbe(cfg)
     manager = JobManager(cfg, probe, matte_runner, segment_runner, model_store, inpaint_runner, comfy_client, gpu_apps)
     segment = manager.segment
     store = manager.store
+    face = face_service or face_mod.FaceService(cfg)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         manager.start()
         yield
+        face.shutdown()
         manager.shutdown()
 
     app = FastAPI(title="assetmaker-ai", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.cfg, app.state.probe, app.state.manager = cfg, probe, manager
+    app.state.cfg, app.state.probe, app.state.manager, app.state.face = cfg, probe, manager, face
 
     def err(e: ApiError) -> JSONResponse:
         return JSONResponse(e.body(), status_code=e.status)
@@ -399,6 +402,18 @@ def create_app(cfg: Config | None = None, probe: GpuProbe | None = None,
             raise too_large("セリフが長すぎます")
         p = voice_mod.parse_voice_params(raw)
         return await run_in_threadpool(voice_mod.synthesize, cfg, p, voice_http)
+
+    @app.post("/api/voice/reading")
+    async def voice_reading(request: Request):
+        # 本体 = JSON {text, speaker?}。声は作らず、読みの音素の並びだけを返す（時刻は分からないので 0）
+        raw = await request.body()
+        if len(raw) > 8192:
+            raise too_large("セリフが長すぎます")
+        p = voice_mod.parse_reading_params(raw)
+        return await run_in_threadpool(voice_mod.read_reading, cfg, p, voice_http)
+
+    # ---- 顔を読む（契約 pro-contract.md §2.2）。中身は face.py ----
+    face_mod.add_routes(app, face)
 
     # ---- ComfyUI への橋渡し（契約 more-contract.md §4）。置いたワークフローだけを利用者の ComfyUI に流す ----
     @app.get("/api/comfy/workflows")
