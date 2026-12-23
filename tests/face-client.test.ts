@@ -73,6 +73,9 @@ const PIC = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' 
   let quiet = true;
   try { await off.link.stop(); } catch { quiet = false; }
   check('止める: サーバに届かない時は何もしない', quiet);
+  try { await link(() => err(404, 'not_found')).link.stop(); } catch { quiet = false; }
+  check('止める: 顔の口の無い古いサーバでも何もしない（閉じる所で落ちない）', quiet);
+  check('止める: ほかの失敗は伝える', (await failOf(link(() => err(500, 'internal')).link.stop())).code === 'failed');
   const calls: string[] = [];
   const far = createFaceLink({ baseUrl: () => 'http://192.168.0.3:5181', fetch: (async (u: RequestInfo | URL) => { calls.push(String(u)); return json({}); }) as typeof fetch });
   check('自分の PC 以外にはつながない', (await failOf(far.send(PIC))).code === 'ai_offline' && calls.length === 0);
