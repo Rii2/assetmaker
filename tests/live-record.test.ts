@@ -109,12 +109,25 @@ const natural = (t: number): LiveParams => P({
 {
   const r = rng(9); const jitter = (k: number): number => (r() - 0.5) * k;
   const shake = (size: number, mouth: boolean) => (): LiveParams => P({ turnX: jitter(size), turnY: jitter(size), roll: 15 * jitter(size), gazeX: jitter(size), gazeY: jitter(size), lidL: jitter(size), lidR: jitter(size), browL: jitter(size), browR: jitter(size), browTilt: jitter(size), shiftX: jitter(size), shiftY: jitter(size), mouth: mouth ? { shape: (['a', 'i', 'u', 'e', 'o', 'n'] as const)[Math.floor(r() * 6)], level: r() } : LIVE_REST.mouth });
-  const rows = dolls.flatMap((d) => [0.05, 0.3, 2].map((size) => { const a = record(act(d, 20, shake(size, false), 7)).finish(to(d)); return { id: d.t.id, size, keys: a ? keysOf(a) : 0, ok: !a || validateAnimation(a).length === 0 }; }));
-  check('録り: 20 秒ずっと震えていても、キーは 600 個以下（11 の素体 × 3 つの大きさ）', rows.every((x) => x.keys <= 600 && x.ok), JSON.stringify(rows.filter((x) => x.keys > 600 || !x.ok)));
+  // 口が動くと、口の印と下あごのキーも数に入る。録れなかった（null）のは、通ったことにしない
+  const rows = dolls.flatMap((d) => [0.05, 0.3, 2].flatMap((size) => [false, true].map((mouth) => { const a = record(act(d, 20, shake(size, mouth), 7)).finish(to(d)); return { id: d.t.id, size, mouth, keys: a ? keysOf(a) : 0, bones: new Set(a?.tracks.map((x) => x.bone)).size, ok: !!a && validateAnimation(a).length === 0 }; })));
+  check('録り: 20 秒ずっと震えていても、録れて、キーは 600 個以下（11 の素体 × 3 つの大きさ × 口を閉じたまま・動かす）', rows.length === 66 && rows.every((x) => x.keys <= 600 && x.bones >= 3 && x.ok), JSON.stringify(rows.filter((x) => x.keys > 600 || x.bones < 3 || !x.ok)));
+  console.log(`      20 秒の震えのキー: 最大 ${Math.max(...rows.map((x) => x.keys))}・骨は少なくて ${Math.min(...rows.map((x) => x.bones))} 本`);
   const real = record(act(HUMAN, 20, natural)).finish(to(HUMAN))!; let miss = 0; const shots = act(HUMAN, 20, natural);
   for (let k = 0; k <= 480; k++) miss = Math.max(miss, Math.abs(at(sampleAnimation(real, k / 24), 'faceTurn', 'tx') - truth(shots, k / 24, 'faceTurn', 'tx')));
   check('録り: 20 秒の自然な演技も 600 個以下で、顔の向きのずれは 0.06 以内', keysOf(real) <= 600 && miss < 0.06, `${keysOf(real)} 個・ずれ ${miss.toFixed(3)}`);
   console.log(`      自然な演技 20 秒のキー: ${keysOf(real)}（口の印 ${marks(real).length}）・顔の向きのずれ ${miss.toFixed(3)}`);
+
+  // 元気な演技（1〜3 Hz のうなずき・首振り・まゆ）の 20 秒は、600 個には収まらない。数を合わせるために、動きの方を消さない
+  const lively = (t: number): LiveParams => P({ turnX: 0.6 * wave(t, 1.2, 0), turnY: 0.5 * wave(t, 2.8, 1), roll: 9 * wave(t, 2.4, 2), gazeX: 0.5 * wave(t, 1.5, 0.5), gazeY: 0.3 * wave(t, 1.1, 1.5), browL: 0.5 * wave(t, 2.2, 0), browR: 0.5 * wave(t, 2.2, 0.4), shiftX: 0.4 * wave(t, 1, 1), shiftY: 0.3 * wave(t, 2.8, 0), mouth: talk(t) });
+  const names = (a: RigAnimation): string[] => a.tracks.map((x) => `${x.bone}.${x.prop}`);
+  const brisk = ['front-standard', 'beast-front', 'quad-standard'].map((id) => {
+    const d = doll(id); const moves = act(d, 20, lively); const a = record(moves).finish(to(d))!; const short = record(act(d, 4, lively)).finish(to(d))!; let worst = 0; let which = '';
+    for (let k = 0; k <= 480; k++) { const p = sampleAnimation(a, k / 24); for (const { bone, prop } of a.tracks) { if (bone === 'jaw' || bone === 'mouth') continue; const x = Math.abs(at(p, bone, prop) - truth(moves, k / 24, bone, prop)) / tolOf(bone, prop); if (x > worst) { worst = x; which = `${bone}.${prop}`; } } }
+    return { id, lost: names(short).filter((n) => !names(a).includes(n)), worst, which, keys: keysOf(a), ok: validateAnimation(a).length === 0 };
+  });
+  check('録り: 20 秒の元気な演技でも、短く録った時に動く骨は 1 つも消えず、ずれは許す差の 6 倍まで（かしげなら 2 度）', brisk.every((x) => !x.lost.length && x.worst <= 6 + 1e-9 && x.ok), JSON.stringify(brisk));
+  console.log(`      元気な演技 20 秒のキー: ${brisk.map((x) => `${x.id} ${x.keys}（ずれ ${x.worst.toFixed(1)} 倍）`).join('・')}`);
 
   const crowd = dolls.map((d) => { const a = record(act(d, 6, shake(0.1, true), 3)).finish(to(d))!; const m = marks(a); return { id: d.t.id, most: Math.max(...m.map((k) => m.filter((x) => x.t >= k.t && x.t < k.t + 1 - 1e-6).length)), ok: validateAnimation(a).length === 0, end: m[m.length - 1].tag }; });
   check('口: 1 コマごとに変わる口でも、どの 1 秒にも 10 個以下・終わりは閉じる', crowd.every((x) => x.most <= 10 && x.ok && x.end === 'closed'), JSON.stringify(crowd));
@@ -154,7 +167,25 @@ const natural = (t: number): LiveParams => P({
   const flap = record(act({ ...HUMAN, c: one }, 2, says)).finish({ ...to(HUMAN), character: one })!; const loose = record(act({ ...HUMAN, c: one }, 2, says)).finish({ view: 'front', family: 'humanoid' })!;
   check('口: 口の絵が 1 枚なら、伸び縮みも印に合わせて入る（キャラクターを渡さなくても動く）', [flap, loose].every((x) => x.tracks.some((k) => k.bone === 'mouth' && k.prop === 'sy') && validateAnimation(x).length === 0), JSON.stringify([flap, loose].map((x) => x.tracks.map((k) => `${k.bone}.${k.prop}`))));
   const flat = record(act(HUMAN, 2, says)).finish({ ...to(HUMAN), mouth: { shapes: false } })!;
+  // 1 コマだけ開いた口（なめらかさ 0 の時に、マイクが物音を拾うと起きる）は、間引きで消える
+  const blip = (d: Doll, turn: number): RigAnimation | null => record(Array.from({ length: 121 }, (_, i): Shot => [i / 60, livePose(d.c, d.t, P({ turnX: turn * wave(i / 60, 1, 0), mouth: i === 60 ? { shape: 'a', level: 0.9 } : { shape: 'n', level: 0 } }), LIVE_OPTIONS, d.rise)])).finish(to(d)); const nod = blip(beast, 0.5)!;
+  check('口: 間引きで消えた口は、どこにも残らない（下あごだけが動く・閉じの印だけの動きになる、が無い）', blip(HUMAN, 0) === null && blip(beast, 0) === null && !nod.slotTracks && nod.tracks.length > 0 && nod.tracks.every((x) => x.bone !== 'jaw'), JSON.stringify([blip(HUMAN, 0), blip(beast, 0), nod.tracks.map((x) => x.bone)]));
   check('口: 設定（形を使わない）を渡せる', marks(flat).length >= 3 && marks(flat).every((m, i) => m.shape === undefined && m.tag === (i % 2 ? 'open' : 'closed')), JSON.stringify(marks(flat)));
+}
+
+// ---- コマの来なかった穴（タブを隠した間など）------------------------------------------------------------
+{
+  // 1 秒の所で途切れ、gap 秒の後に戻る。before・after = 途切れる前と後の、まぶたと口
+  const cut = (gap: number, before: Partial<LiveParams>, after: Partial<LiveParams>): RigAnimation => {
+    const pose = (o: Partial<LiveParams>, turnX: number): FramePose => livePose(HUMAN.c, HUMAN.t, P({ ...o, turnX }), LIVE_OPTIONS, HUMAN.rise);
+    return record([...Array.from({ length: 61 }, (_, i): Shot => [i / 60, pose(before, 0.5)]), ...Array.from({ length: 61 }, (_, i): Shot => [1 + gap + i / 60, pose(after, -0.5)])]).finish(to(HUMAN))!;
+  };
+  const says: LiveParams['mouth'] = { shape: 'a', level: 0.9 }; const inside = (from: number, until: number, of: (t: number) => number): number[] => { const v: number[] = []; for (let t = from; t <= until; t += 1 / 24) v.push(of(t)); return [Math.min(...v), Math.max(...v)]; };
+  const open = (a: RigAnimation) => (t: number): number => ([...marks(a)].reverse().find((m) => m.t <= t + 1e-6)?.tag === 'open' ? 1 : 0); const lid = (a: RigAnimation) => (t: number): number => at(sampleAnimation(a, t), 'lidL', 'ty');
+  const a = cut(5, { lidL: 0.9, lidR: 0.9, mouth: says }, { mouth: says }); const wink = cut(5, { lidL: 1 }, { lidL: 1 }); const brief = cut(0.2, { mouth: says }, { mouth: says });
+  const hush = inside(1.2, 5.8, open(a)); const wide = inside(1.2, 5.8, lid(a)); const kept = inside(0, 7, lid(wink));
+  check('録り: 5 秒の穴の間は、口を閉じ、半目で止まらない（戻れば、また開く）', hush[1] === 0 && open(a)(0.5) === 1 && open(a)(6.5) === 1 && wide[1] === 0 && a.duration === 7 && validateAnimation(a).length === 0, JSON.stringify([hush, wide, a.duration, marks(a)]));
+  check('録り: 穴の両側で閉じている目は、閉じたまま。0.2 秒の途切れでは、口を閉じない', kept[0] === 1 && marks(brief).filter((m) => m.tag === 'open').length === 1, JSON.stringify([kept, marks(brief)]));
 }
 
 // ---- 1 つにまとめる ------------------------------------------------------------------------------
@@ -172,6 +203,9 @@ function stage(d: Doll = HUMAN, start = 100): Stage {
   check('まとめ: まぶたを切ると、自動のまばたきに戻る', s.rig.blink()); s.o.v = { ...LIVE_OPTIONS };
   const keep = s.run(0.25); check('まとめ: 顔が 0.25 秒とぎれても、そのまま', near(keep.bones.faceTurn!.tx, 0.8, 0.02) && s.rig.seen);
   const lost = s.run(2, (t) => s.rig.setFace(null, t));
+  const slow = stage(); const face1 = P({ turnX: 0.8 }); let next = slow.clock(); let blind = 0; let low = 1; let n = 0; const seen: boolean[] = [];
+  slow.run(4, (t) => { if (t >= next) { next += 0.25; slow.rig.setFace(face1, t - 0.3); } if (n++ > 60) { if (!slow.rig.seen) blind++; low = Math.min(low, slow.rig.pose(0).bones.faceTurn!.tx); } }); seen.push(slow.rig.seen); slow.run(0.6); seen.push(slow.rig.seen);
+  check('まとめ: 読むのが遅い PC（1 秒に 4 枚・0.3 秒遅れて届く）でも、顔が在る間は「見えない」にならない。来なくなれば見失う', blind === 0 && low > 0.75 && seen.join() === 'true,false', `${blind} コマ・向きの最小 ${low.toFixed(2)}・${seen.join()}`);
   check('まとめ: 見失うと、正面へ戻り、自動のまばたきになる', near(lost.bones.faceTurn!.tx, 0, 0.01) && s.rig.blink() && !s.rig.seen && !lost.slots.mouth);
 }
 {
