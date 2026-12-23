@@ -22,9 +22,10 @@ function cleanGuide(g: RigGuide): RigGuide | null {
   const src = g.pcm.channels.slice(0, 2);
   const length = Math.min(MAX_SAMPLES, g.pcm.length, ...src.map((c) => c.length));
   if (src.length === 0 || !(length > 0)) return null;
-  // 切る時は写し（subarray だと長い元の音がまるごと残る）
-  const channels = src.map((c) => (c.length === length ? c : c.slice(0, length)));
-  return { name: g.name, pcm: { channels, length }, offset: within(g.offset, OFFSET_MIN, OFFSET_MAX, 0), volume: within(g.volume, 0, 1, 1), ...(g.text !== undefined ? { text: g.text } : {}) };
+  // 切らない時は同じ pcm のまま（pcm ごとに波形や再生の作り置きを持つ側が、ずらすたびに作り直さないで済む）。切る時は写し（subarray だと長い元の音がまるごと残る）
+  const whole = src.length === g.pcm.channels.length && g.pcm.length === length && src.every((c) => c.length === length);
+  const pcm = whole ? g.pcm : { channels: src.map((c) => (c.length === length ? c : c.slice(0, length))), length };
+  return { name: g.name, pcm, offset: within(g.offset, OFFSET_MIN, OFFSET_MAX, 0), volume: within(g.volume, 0, 1, 1), ...(g.text !== undefined ? { text: g.text } : {}) };
 }
 
 function toInt16(c: Float32Array, length: number): Int16Array {
