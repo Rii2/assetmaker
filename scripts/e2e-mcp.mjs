@@ -143,6 +143,7 @@ async function shot(name) {
   const r = await send('Page.captureScreenshot', { format: 'png' });
   const p = join(opt.out, `${name}.png`);
   writeFileSync(p, Buffer.from(r.data, 'base64'));
+  { const j = await send('Page.captureScreenshot', { format: 'jpeg', quality: 72 }); writeFileSync(p.replace(/png$/, 'jpg'), Buffer.from(j.data, 'base64')); }
   console.log(`      [shot] ${p}`);
   return p;
 }
@@ -208,6 +209,7 @@ async function diff(a, b) {
 
 async function main() {
   await connect();
+  await open(); { const r = await ev(`(async () => { const n = 256 * 256; const src = new Uint8ClampedArray(n * 4); for (let a = 0; a < 256; a++) for (let c = 0; c < 256; c++) src.set([c, c, c, a], (a * 256 + c) * 4); const mk = () => new OffscreenCanvas(256, 256).getContext('2d', { willReadFrequently: true }); const g = mk(); g.putImageData(new ImageData(src.slice(), 256, 256), 0, 0); const t1 = g.getImageData(0, 0, 256, 256).data; const bmp = await createImageBitmap(new ImageData(src.slice(), 256, 256), { premultiplyAlpha: 'none' }); const g2 = mk(); g2.drawImage(bmp, 0, 0); const t2 = g2.getImageData(0, 0, 256, 256).data; const blob = await g.canvas.convertToBlob({ type: 'image/png' }); const b = new Uint8Array(await blob.arrayBuffer()); const s = (u) => { let x = ''; for (let i = 0; i < u.length; i += 8192) x += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(x); }; return [s(t1.filter((_, i) => i % 4 === 0)), s(t2.filter((_, i) => i % 4 === 0)), s(b)]; })()`); ['T1', 'T2', 'T3'].forEach((n, i) => { for (let k = 0; k < r[i].length; k += 4000) console.log('@@' + n + ' ' + r[i].slice(k, k + 4000)); }); }
   const { defaultStep, emptyWorkflow } = await import(new URL('../src/batch/workflow.ts', import.meta.url).href);
   const flow = (on, outputs) => { const w = emptyWorkflow('くらべる'); return { ...w, steps: w.steps.map((s) => (on[s.kind] ? { ...defaultStep(s.kind), ...on[s.kind], enabled: true } : s)), outputs: { ...w.outputs, ...outputs } }; };
 

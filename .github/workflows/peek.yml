@@ -1,0 +1,19 @@
+name: peek
+on: { push: { branches: ['tmp/entrance-peek'] } }
+permissions: { contents: read }
+concurrency: { group: peek-entrance, cancel-in-progress: true }
+jobs:
+  peek:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run e2e -- mcp
+      - if: always()
+        shell: bash
+        run: for f in tests/out/e2e/mcp/*.jpg; do echo "@@PEEK $(basename $f)"; base64 -w 4000 "$f"; done; echo "@@END"
