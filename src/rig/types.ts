@@ -609,9 +609,15 @@ export interface RigStore {
 
 // ---- worker とのやりとり ----------------------------------------------------------------------
 
+/** 素体の合い具合（0〜1。高いほど、その絵に合う）。pro-contract.md §6.9。 */
+export interface TemplateRank { id: string; score: number }
+/** 絵に合う素体の選び方。auto = 今の素体よりはっきり合う物があれば、それで組み立てる。hint = 組み立ては今の素体のまま、点だけ返す。 */
+export interface TemplatePick { templates: RigTemplate[]; mode: 'auto' | 'hint' }
+
 export type RigRequest =
   | { id: number; type: 'psd'; bytes: Uint8Array; name: string }
-  | { id: number; type: 'build'; source: RigSource; template: RigTemplate; options: BuildOptions }
+  /** pick = 絵に合う素体を選ぶ（省略 = template のまま。pro-contract.md §6.9）。 */
+  | { id: number; type: 'build'; source: RigSource; template: RigTemplate; options: BuildOptions; pick?: TemplatePick }
   | { id: number; type: 'add-variants'; character: RigCharacter; template: RigTemplate; source: RigSource; label: string }
   /** 描き直した PSD で、名前の合う絵だけを入れ替える（関節・スキン・動きの設定は残す。pro-contract.md §6）。返事は character。 */
   | { id: number; type: 'replace-art'; character: RigCharacter; template: RigTemplate; source: RigSource }
@@ -639,7 +645,8 @@ export type RigRequest =
 export type RigReply =
   | { id: number; type: 'progress'; done: number; total: number; label: string }
   | { id: number; type: 'source'; source: RigSource }
-  | { id: number; type: 'character'; character: RigCharacter; notes: string[] }
+  /** ranks = 素体ごとの合い具合（build に pick を渡した時だけ・点の高い順）。選んだ素体は character.templateId。 */
+  | { id: number; type: 'character'; character: RigCharacter; notes: string[]; ranks?: TemplateRank[] }
   | { id: number; type: 'measure'; measure: RigExportMeasure }
   | { id: number; type: 'files'; files: RigExportFile[]; notes?: string[] }
   | { id: number; type: 'image'; image: RGBAImage }
