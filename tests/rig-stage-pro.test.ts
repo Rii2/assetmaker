@@ -10,11 +10,12 @@ import { jointWorld } from '../src/rig/pose-edit.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
 import { solveBones } from '../src/rig/skeleton.ts';
 import { advanceInRange, boneKeyTimes, createActing, enterSpan, frameStepTime, overlayPose, rangeIn, stageMode } from '../src/rig/stage-live.ts';
-import { mirrorFit } from '../src/rig/stage-mirror.ts';
+import { createMirrors, mirrorFit } from '../src/rig/stage-mirror.ts';
 import { createStageSound } from '../src/rig/stage-sound.ts';
 import { createTrail, hitTrail, trailOf, trailTimes } from '../src/rig/stage-trail.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import type { GuidePlayer } from '../src/rig/guide-player.ts';
+import type { MirrorHost } from '../src/rig/stage-mirror.ts';
 import type { Clock } from '../src/rig/stage-model.ts';
 import type { RigGuide, RigGuideStore, RigLiveSource } from '../src/rig/ui-types.ts';
 import type { AutoMotion, BonePose, FramePose, RigAnimation, SlotPose } from '../src/rig/types.ts';
@@ -219,6 +220,37 @@ const FULL: AutoMotion = { breath: 1, blink: 1, sway: 1 };
   check('通り道を押す: 一番近い点・離れていれば null', hitTrail(p, v, at(6).x + 1, at(6).y, 0)?.t === p[6].t && hitTrail(p, v, -500, -500, 0) === null);
   const pile = [0, 1, 2, 3, 4].map((i) => ({ t: i / 24, x: 5, y: 5, key: i === 0 || i === 3 }));
   check('通り道を押す: 重なった点は キー → 今に近い点・今の時刻の点は選ばない', hitTrail(pile, v, 20, 30, 0)?.t === 3 / 24 && hitTrail(pile, v, 20, 30, 3 / 24)?.t === 0 && hitTrail(pile.map((q) => ({ ...q, key: false })), v, 20, 30, 2 / 24)?.t !== 2 / 24);
+
+  // 通り道は、選んだ骨と先祖だけを解く（全部の骨を解くと、20 秒の動きで 1 コマを使い切る）。全部を解いた関節の位置（ステージが丸を描く所）と、1 ビットも違わない事を固定する
+  const move = (b: string, prop: 'rot' | 'tx' | 'ty' | 'sx' | 'sy', keys: [number, number][]) => ({ bone: b, prop, keys: keys.map(([t, v2]) => ({ t, v: v2 })) });
+  const odd: string[] = []; let points = 0;
+  for (const tp of BUILTIN_TEMPLATES) {
+    const base = buildMannequin(tp);
+    const ids = Object.keys(base.joints);
+    // 素体どおりの体つきだと寄せ（poseMatch）が効かないので、関節をずらす
+    const joints = Object.fromEntries(ids.map((k, i) => [k, { x: base.joints[k].x + ((i * 37) % 23) - 11, y: base.joints[k].y + ((i * 53) % 29) - 14 }]));
+    const all = motion('all', { family: tp.family, duration: 0.7, tracks: ids.flatMap((b, i) => [
+      move(b, 'rot', [[0, ((i * 31) % 40) - 20], [0.4, ((i * 17) % 60) - 30], [0.7, 5]]),
+      ...(i % 3 === 0 ? [move(b, 'tx', [[0.2, 0.01 * i], [0.6, -0.02 * i]]), move(b, 'ty', [[0, 0.03], [0.7, -0.05]])] : []),
+      ...(i % 4 === 0 ? [move(b, 'sx', [[0, 1], [0.5, 1.4]]), move(b, 'sy', [[0.1, 0.7], [0.7, 1.2]])] : []),
+    ]) });
+    for (const poseMatch of [0, 0.5, 1]) {
+      const c = { ...base, joints, poseMatch };
+      const full = new Map<number, ReturnType<typeof jointWorld>>();
+      for (const b of ids) for (const q of trailOf(c, tp, all, b)) {
+        if (!full.has(q.t)) full.set(q.t, jointWorld(c, tp, sampleAnimation(all, q.t), poseMatch));
+        const w = full.get(q.t)![b];
+        points++;
+        if (w.x !== q.x || w.y !== q.y) odd.push(`${tp.id}/${poseMatch}/${b}@${q.t}`);
+      }
+    }
+  }
+  check('通り道: 全部の素体・寄せ 0〜1・全部の骨で、全部の骨を解いた関節の位置と、値がそのまま同じ', odd.length === 0 && points > 10000, `${points} 点・違い ${odd.length} ${odd.slice(0, 3).join(' ')}`);
+  const reads: Record<string, number> = {};
+  const spied = (b: string) => ({ bone: b, prop: 'rot' as const, get keys() { reads[b] = (reads[b] ?? 0) + 1; return [{ t: 0, v: 0 }, { t: 1, v: 40 }]; } });
+  const cheap = trailOf(man, tpl, motion('s', { tracks: ['chest', 'armLowerL', 'handL', 'armLowerR', 'handR', 'legUpperL', 'footR', 'hairBack'].map(spied) }), 'handL');
+  check('通り道: 読むのは、選んだ骨と先祖のキーだけ（関わらない骨は 1 度も読まない）', cheap.length === 25 && ['chest', 'armLowerL', 'handL'].every((b) => reads[b] > 0) && ['armLowerR', 'handR', 'legUpperL', 'footR', 'hairBack'].every((b) => !reads[b]), JSON.stringify(reads));
+  check('通り道: 知らない骨・関節の無い骨では空（落ちない）', trailOf(man, tpl, a, 'nazo').length === 0 && trailOf({ ...man, joints: {} }, { ...tpl, joints: {} }, a, 'handL').length === 0);
 }
 
 // ---- 写し先の収め方 ----
@@ -230,6 +262,68 @@ const FULL: AutoMotion = { breath: 1, blink: 1, sway: 1 };
   });
   check('写し先: 縦横の比はそのまま・真ん中・余白 4%（どちらかの向きがちょうど 4%）', fits);
   check('写し先: 大きさ 0 でも数が壊れない', mirrorFit(0, 0, 10, 10).every(Number.isFinite) && mirrorFit(10, 10, 0, 0).every(Number.isFinite));
+}
+
+// ---- 写し先の窓（偽の窓）: 主の窓が隠れた時、ステージは outside を見て、進める窓が無くなったら音を止める ----
+{
+  const g = globalThis as unknown as Record<string, unknown>;
+  const makeWindow = () => {
+    const queue: (() => void)[] = [];
+    const win = Object.assign(new EventTarget(), { closed: false, devicePixelRatio: 1, requestAnimationFrame: (f: () => void) => queue.push(f), cancelAnimationFrame(n: number) { queue[n - 1] = () => undefined; } });
+    const doc = Object.assign(new EventTarget(), { hidden: false, defaultView: win });
+    const hide = (on: boolean): void => { doc.hidden = on; doc.dispatchEvent(new Event('visibilitychange')); };
+    /** この窓の 1 コマ（隠れた窓にはコマが来ない）。 */
+    const frame = (): number => { const l = queue.splice(0); for (const f of l) f(); return l.length; };
+    const canvas = (): HTMLCanvasElement => ({ clientWidth: 0, clientHeight: 0, width: 0, height: 0, ownerDocument: doc, getContext: () => ({}) }) as unknown as HTMLCanvasElement;
+    return { win, doc, hide, frame, canvas };
+  };
+  const main = makeWindow(); const other = makeWindow();
+  g.window = main.win;
+  let told = 0; let drove = 0; let run = true;
+  const host: MirrorHost = { picture: () => ({ solved: null, w: 1, h: 1 }), cache: null as unknown as MirrorHost['cache'], drive: () => { drove++; }, running: () => run, changed: () => { told++; } };
+  // ステージも、同じ知らせで主の窓を見張っている
+  main.doc.addEventListener('visibilitychange', host.changed);
+  const m = createMirrors(host);
+  const inner = m.add(main.canvas(), null);
+  check('写し先の窓: 同じ窓の写し先は、外の窓に数えない・自分ではコマを頼まない', m.size === 1 && !m.outside && main.frame() === 0);
+  inner();
+  told = 0;
+  main.hide(true);
+  check('写し先の窓: 同じ窓の写し先を外しても、ステージの「隠れた」の見張りは残る', told === 1 && m.size === 0, `${told} 回`);
+  const a = m.add(other.canvas(), null);
+  const b = m.add(other.canvas(), '#00b140');
+  check('写し先の窓: 別の窓が見えていれば outside・その窓のコマで進める', m.outside && other.frame() === 2 && drove === 2);
+  told = 0;
+  other.hide(true);
+  const dark = [m.outside, told];
+  other.hide(false);
+  check('写し先の窓: 別の窓が隠れたら outside ではない・隠れた時と戻った時に知らせる', same(dark, [false, 2]) && m.outside && told === 4, `${JSON.stringify(dark)} ${told}`);
+  told = 0;
+  a(); a();
+  const once = told;
+  other.hide(true); other.hide(false);
+  check('写し先の窓: 片方を外すと 1 回だけ知らせる・同じ窓のもう片方の見張りは残る', once === 1 && told === 3 && m.size === 1 && m.outside, `${once} → ${told}`);
+  told = 0;
+  other.win.closed = true;
+  const shut = m.outside;
+  other.win.dispatchEvent(new Event('pagehide'));
+  const gone = told;
+  other.hide(true); b();
+  drove = 0;
+  other.frame();
+  check('写し先の窓: 閉じたら outside ではない・自分で外れて知らせる・見張りもコマも残らない', !shut && gone === 1 && told === 1 && m.size === 0 && drove === 0 && other.frame() === 0, JSON.stringify({ shut, gone, told, drove }));
+  const back = makeWindow();
+  m.add(back.canvas(), null);
+  run = false; drove = 0;
+  back.frame();
+  const idle = [back.frame(), drove];
+  run = true; m.wake();
+  const awake = [back.frame(), drove];
+  check('写し先の窓: 10 を離れている間はコマを頼まない・戻ると続ける', same(idle, [0, 0]) && same(awake, [1, 1]), JSON.stringify([idle, awake]));
+  m.dispose();
+  back.frame();
+  check('写し先の窓: 片付けると何も残らない', m.size === 0 && !m.outside && back.frame() === 0 && drove === 1);
+  delete g.window;
 }
 
 // ---- 音の時計（計算） ----
@@ -249,7 +343,9 @@ const FULL: AutoMotion = { breath: 1, blink: 1, sway: 1 };
 interface Started { when: number; skip: number; dur: number; rate: number; stopAt: number | null }
 function fakeAudio(o: { state?: string; latency?: number } = {}) {
   const started: Started[] = [];
-  const log = { resumes: 0, copies: 0, closed: 0 };
+  const log = { resumes: 0, copies: 0, closed: 0, suspends: 0 };
+  /** 休ませた出口は、頼んでもすぐには起きない（本物は 0.1 秒ほど）。wakeUp を呼ぶと起きる。 */
+  let wakeUp = (): void => undefined;
   const param = (v: number) => ({ value: v, setValueAtTime() { /* 記録しない */ }, linearRampToValueAtTime() { /* 記録しない */ }, cancelScheduledValues() { /* 記録しない */ } });
   /** 作られた順の音量のつまみ（初めの 1 つが、全体の大きさ）。 */
   const gains: { value: number }[] = [];
@@ -266,10 +362,21 @@ function fakeAudio(o: { state?: string; latency?: number } = {}) {
       };
       return src;
     },
-    resume() { log.resumes++; return Promise.resolve(); },
+    resume() { log.resumes++; return log.suspends ? new Promise<void>((res) => { wakeUp = () => { ac.state = 'running'; res(); }; }) : Promise.resolve(); },
+    suspend() { log.suspends++; ac.state = 'suspended'; return Promise.resolve(); },
     close() { log.closed++; ac.state = 'closed'; return Promise.resolve(); },
   };
-  return { ac, started, log, gains, make: () => ac as unknown as AudioContext };
+  return { ac, started, log, gains, wakeUp: () => wakeUp(), make: () => ac as unknown as AudioContext };
+}
+/** 手で進めるタイマー。left = まだ残っている予約の数。 */
+function fakeTimer() {
+  const list: { f: () => void; at: number; done: boolean }[] = [];
+  let now = 0;
+  return {
+    later(f: () => void, ms: number) { const x = { f, at: now + ms, done: false }; list.push(x); return () => { x.done = true; }; },
+    go(ms: number) { now += ms; for (const x of [...list]) if (!x.done && x.at <= now) { x.done = true; x.f(); } },
+    get left() { return list.filter((x) => !x.done).length; },
+  };
 }
 /** 鳴る予定の区間（音の時計）。止めた物はそこまで。 */
 const spans = (list: Started[]): { a: number; b: number; s: Started }[] => list
@@ -423,6 +530,63 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
     p.dispose();
     check('音: 片付けると出口を閉じ、その後は鳴らない', f.log.closed === 1 && !p.start(g, 0, 1));
   }
+  {
+    // 出口の居眠り: 使っていない出口は、無音でも計算を使い続けるので、3 秒で休ませる
+    const f = fakeAudio(); const tm = fakeTimer(); let w = 0;
+    const p = createGuidePlayer(f.make, () => w, tm.later);
+    const g = guide(2);
+    const loop = { from: 0, to: 2 };
+    /** 音の時計と実時間を ms 進める（出口が動いている間だけ、音の時計も進む）。 */
+    const pass = (ms: number): number | null => { w += ms; if (f.ac.state === 'running') f.ac.currentTime += ms / 1000; tm.go(ms); return p.now(); };
+    p.start(g, 0, 1, loop);
+    for (let i = 0; i < 80; i++) pass(100);
+    check('音の出口: 鳴っている間は、何秒たっても休ませない', f.log.suspends === 0 && p.now() !== null);
+    p.stop();
+    pass(2900);
+    const early = f.log.suspends;
+    pass(200);
+    check('音の出口: 止めてから 3 秒で休ませる（それより前は起きたまま・予約も残らない）', early === 0 && f.log.suspends === 1 && f.ac.state === 'suspended' && tm.left === 0);
+    const n = f.started.length;
+    const ok = p.start(g, 0.5, 1, loop);
+    const held = [p.now(), pass(50), pass(50)];
+    check('音の出口: 休んでいても、鳴らすと true・起きるまでは頼んだ時刻のまま待つ（絵も待つ）', ok && f.log.resumes === 1 && same(held, [0.5, 0.5, 0.5]), JSON.stringify(held));
+    f.wakeUp(); await Promise.resolve();
+    const x0 = f.ac.currentTime;
+    pass(530);
+    check('音の出口: 起きたら、音の頭を飛ばさずに鳴り、時刻が付いてくる', f.started[n].when > x0 && f.started[n].skip === 0.5 && near(p.now()!, 0.5 + 0.53 - (f.started[n].when - x0), 1e-9), JSON.stringify({ first: f.started[n], now: p.now() }));
+    p.stop(); pass(3100);
+    p.start(g, 0, 1, loop); p.now();
+    pass(400);
+    const wait = p.now();
+    pass(200);
+    check('音の出口: 0.5 秒待っても起きなければ諦める（画面の時計で進める）・許しの聞き直しに戻る', wait === 0 && p.now() === null && !p.start(g, 0, 1, loop) && f.log.resumes === 3, `${wait} ${f.log.resumes} 回`);
+    f.wakeUp(); await Promise.resolve();
+    f.ac.currentTime += 0.01; // 起きた後で、時計が動いた
+    check('音の出口: 後から起きたら、また鳴る', p.start(g, 0.25, 1, loop) && p.now() === 0.25);
+    p.stop(); pass(3100);
+    const m0 = f.started.length; const x1 = f.ac.currentTime;
+    p.scrub(g, 1);
+    const bit = f.started.slice(m0);
+    f.wakeUp(); await Promise.resolve();
+    pass(2000); p.scrub(g, 1.1); pass(2000);
+    const still = f.ac.state;
+    pass(1100);
+    check('音の出口: 休んでいる時に目盛りを引いても、その 1 コマが鳴る・引き終わって 3 秒でまた休む', bit.length === 1 && bit[0].when === x1 && bit[0].skip === 1 && near(bit[0].dur, KEY_SNAP, 1e-9) && still === 'running' && f.ac.state === 'suspended', `${still} → ${f.ac.state}`);
+    p.start(g, 0, 1, loop); f.wakeUp(); await Promise.resolve(); p.stop();
+    const left = tm.left;
+    p.dispose();
+    check('音の出口: 片付けると、休ませる予約も残らない', left === 1 && tm.left === 0 && f.log.closed === 1);
+  }
+  {
+    // 音の機械が外れて時計が止まった出口（state は running のまま）
+    const f = fakeAudio(); const tm = fakeTimer(); let w = 0;
+    const p = createGuidePlayer(f.make, () => w, tm.later);
+    const g = guide(1);
+    p.start(g, 0, 1); p.now(); w += 600;
+    const lost = p.now();
+    tm.go(5000); w += 5000;
+    check('音の出口: 時計の止まった出口は休ませない（次に鳴らす時に、また 0.5 秒待たない）', lost === null && f.log.suspends === 0 && !p.start(g, 0, 1) && p.now() === null);
+  }
 }
 
 // ---- 動きの時刻と音をつなぐ所（帯のボタンは偽の要素で） ----
@@ -546,4 +710,4 @@ const guide = (seconds: number, offset = 0, volume = 1): RigGuide => { const n =
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
-if (failures) process.exit(1);
+process.exit(failures ? 1 : 0); // 出口を休ませる予約（3 秒）を待たない
