@@ -26,6 +26,8 @@ export interface MirrorHost {
   drive(): void;
   /** 動かしてよいか（10 を見ている間だけ）。 */
   running(): boolean;
+  /** 写し先を外した・その窓が閉じた・隠れた・戻った時（主の窓が隠れていたら、進める窓が無くなったかもしれない）。 */
+  changed(): void;
 }
 export interface StageMirrors {
   /** 写し先を足す。戻り値で外す（何度呼んでもよい）。 */
@@ -35,7 +37,7 @@ export interface StageMirrors {
   /** 止めていたのを動かす（10 に戻った時）。 */
   wake(): void;
   readonly size: number;
-  /** 別の窓の写し先があるか（主の窓が隠れても動き続けるか）。 */
+  /** 別の窓の写し先で、見えている物があるか（主の窓が隠れても動き続けるか。隠れた窓のコマは来ない）。 */
   readonly outside: boolean;
   dispose(): void;
 }
@@ -88,19 +90,25 @@ export function createMirrors(host: MirrorHost): StageMirrors {
   return {
     add(canvas, bg) {
       const ctx = canvas.getContext('2d');
-      const win = canvas.ownerDocument.defaultView;
+      const doc = canvas.ownerDocument;
+      const win = doc.defaultView;
       if (!ctx || !win) return () => undefined;
+      // 写し先ごとに別の関数にする: host.changed をそのまま渡すと、外す時に、同じ窓のほかの写し先や、ステージ自身の見張りまで外れる
+      const told = (): void => host.changed();
       const m: Mirror = {
         canvas, ctx, bg, win, raf: 0, last: undefined,
         off() {
           if (!all.delete(m)) return;
           win.removeEventListener('pagehide', m.off);
+          doc.removeEventListener('visibilitychange', told);
           if (m.raf && !win.closed) win.cancelAnimationFrame(m.raf);
           m.raf = 0;
+          host.changed();
         },
       };
       all.add(m);
       win.addEventListener('pagehide', m.off);
+      if (win !== window) doc.addEventListener('visibilitychange', told);
       draw(m);
       loop(m);
       return m.off;
@@ -113,7 +121,7 @@ export function createMirrors(host: MirrorHost): StageMirrors {
     },
     wake() { for (const m of all) loop(m); },
     get size() { return all.size; },
-    get outside() { for (const m of all) if (m.win !== window && !m.win.closed) return true; return false; },
+    get outside() { for (const m of all) if (m.win !== window && !m.win.closed && !m.canvas.ownerDocument.hidden) return true; return false; },
     dispose() { for (const m of [...all]) m.off(); },
   };
 }
