@@ -226,6 +226,8 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
     }
   }
   check('ポーズ集: どれも setKeysAt で新しい動きに打って validateAnimation が空（loop も）・値は有限で ±150° 以内', allOk, why);
+  const turned = POSE_LIBRARY.filter((p) => p.views.includes('front')).filter((p) => JSON.stringify(POSE_LIBRARY.find((q) => q.id === `${p.id}-quarter`)?.pose) !== JSON.stringify(p.pose)).map((p) => p.name);
+  check('ポーズ集: 斜めは正面と同じ姿勢（「両手を上げる」だけは、手が頭に隠れない斜めの形）', turned.join() === '両手を上げる', turned.join());
   check('ポーズ集: 左右の腕は符号が逆（構える・両手を上げる）', POSE_LIBRARY[1].pose.bones.armUpperL.rot === -POSE_LIBRARY[1].pose.bones.armUpperR.rot && POSE_LIBRARY[2].pose.bones.armUpperL.rot === -POSE_LIBRARY[2].pose.bones.armUpperR.rot);
 }
 

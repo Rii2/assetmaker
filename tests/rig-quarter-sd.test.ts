@@ -12,9 +12,12 @@ import { slotZ } from '../src/rig/family.ts';
 import { DEFAULT_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
 import { buildMannequin, guideImage } from '../src/rig/mannequin.ts';
 import { applyMat } from '../src/rig/math.ts';
+import { applyPoseAt, newMotion } from '../src/rig/motion-edit.ts';
 import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
+import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { applyGround, lowestPoint, solve } from '../src/rig/skeleton.ts';
+import { setZ } from '../src/rig/slot-keys.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { AUTO_DEFAULT, HUMANOID_BONES, HUMANOID_SLOTS } from '../src/rig/types.ts';
@@ -204,6 +207,18 @@ const ANIMS = animationsFor(T.view, T.family);
   const lim = limitsFor(T); const out: string[] = [];
   for (const id of SHOWN) for (const tr of get(id).tracks) if (tr.prop === 'rot' && lim[tr.bone]) for (const k of tr.keys) if (k.v < lim[tr.bone][0] || k.v > lim[tr.bone][1]) out.push(`${id} ${tr.bone} ${k.v}`);
   check('手を上げる 6 つ: 決めた角度が、広げる前の可動域の中', out.length === 0, out.join(' | '));
+  // ポーズ集の「両手を上げる」: 当てた時と同じく、骨のキーと描く順のキーを打った動きで見る
+  const posed = (id: string): RigAnimation => {
+    const { pose } = POSE_LIBRARY.find((p) => p.id === id)!; let a = applyPoseAt(newMotion('quarter', { name: '試し', duration: 1, loop: false }), 0, pose)!;
+    for (const [slot, s] of Object.entries(pose.slots)) if (s.z !== undefined) a = setZ(a, slot, 0, s.z);
+    return a;
+  };
+  const up = posed('pose-hands-up-quarter');
+  const ups = who.map(([name, c, t]) => ({ name, now: worst(c, t, up, 2), was: worst(c, t, posed('pose-hands-up'), 2).head }));
+  check('ポーズ集の「両手を上げる」: 斜めの 3 つの素体と PSD の並びで、手が頭と髪に隠れない・目と口に掛からない', ups.every((x) => x.now.head === 0 && x.now.face === 0), ups.map((x) => `${x.name} ${pc(x.now.head)}・${pc(x.now.face)}`).join(' | '));
+  check('正面の形のままなら、斜めの SD と PSD の並びで手が 6 割より多く隠れる', ups[0].was > 0.6 && ups[3].was > 0.6, ups.map((x) => `${x.name} ${pc(x.was)}`).join(' | '));
+  const wide = up.tracks.filter((tr) => tr.prop === 'rot' && lim[tr.bone] && tr.keys.some((k) => k.v < lim[tr.bone][0] || k.v > lim[tr.bone][1])).map((tr) => tr.bone);
+  check('ポーズ集の「両手を上げる」: 広げる前の可動域の中・動きとして正しい', wide.length === 0 && validateAnimation(up).length === 0, wide.join());
   // 攻撃: 当たりの合図は 1 回・正面と近い時刻。その瞬間から、振り下ろした手が何にも隠れない（正面の形は、胴の後ろへ入る）
   const at = get('attack'); const strike: string[] = [];
   for (const [name, c, t] of who) {
