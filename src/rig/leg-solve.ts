@@ -3,7 +3,7 @@
 // 足の固定は 0.75 画素に収める約束なので、「下の骨の角度 → 付け根から先までの長さ」の式（limbOf）を直接解く。脚に倍率（sy）の入った姿勢（組み込みの歩き・しゃがむ など 39 本）でも合う。
 // 引いて直す逆算（pose-edit.ts の dragJoint）も、縦横で違う倍率の入った腕・脚は、同じ式で解く。曲がる側の決まりと可動域は、pose-edit.ts と同じ。
 import { boneDef } from './family.ts';
-import { widenLimits } from './limits.ts';
+import { coverLimits } from './limits.ts';
 import { angleOf, applyMat, invert, normDeg } from './math.ts';
 import type { ContactRange, JointLimits } from './pose-types.ts';
 import { solveBones } from './skeleton.ts';
@@ -143,7 +143,7 @@ export function sameSlope(gap: (b: number) => number, a: number, b: number): boo
  * 届かない時は、いちばん近い長さ（伸び切る所・曲げ切る所）で目標の方を向く。可動域（view の角度まで広げた物）の外へは曲げず、上の骨が端に当たる時は、その角度でいちばん近づく所まで。
  */
 export function solveLeg(c: RigCharacter, t: RigTemplate, view: FramePose, leg: Leg, goal: LegGoal, limits: JointLimits): Rots {
-  const [upper, lower, tip] = leg, lim = widenLimits(limits, view);
+  const [upper, lower, tip] = leg, lim = coverLimits(limits, view);
   const [a0, b0, c0] = rotsOf(view, leg), limb = limbOf(c, t, solveBones(c, t, view), leg, b0, goal.p), { straight } = limb;
   // 使える角度: 曲げる側の、真っすぐから可動域の端まで
   const [min, max] = lim[lower] ?? [-Infinity, Infinity];

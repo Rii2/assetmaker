@@ -60,8 +60,8 @@ export const QUAD_LIMITS: JointLimits = QUAD;
 
 export const limitsFor: LimitsForFn = (t) => t.limits ?? (t.family === 'quadruped' ? QUAD : DEFAULT_LIMITS[t.view]);
 
-/** 可動域を、今の姿勢の角度が入るところまで広げる。可動域の外の姿勢（組み込みの大きい動きなど）を引いたときに、端へ飛ばないようにする。 */
-export function widenLimits(lim: JointLimits, pose: FramePose | null): JointLimits {
+/** 可動域を、今の姿勢の角度がちょうど入るところまで広げる。足の固定（leg-solve.ts の solveLeg）は、元の動きより深く逆へ曲げないように、これをそのまま使う。 */
+export function coverLimits(lim: JointLimits, pose: FramePose | null): JointLimits {
   if (!pose) return lim;
   let out: Record<string, readonly [number, number]> | null = null;
   for (const [b, [lo, hi]] of Object.entries(lim)) {
@@ -71,4 +71,31 @@ export function widenLimits(lim: JointLimits, pose: FramePose | null): JointLimi
     out[b] = [Math.min(lo, r), Math.max(hi, r)];
   }
   return out ?? lim;
+}
+
+/** 折れ替わらないように、端より先まで足す余裕（度）。元の絵で少し曲がっている分と倍率の分だけ、両側で同じ長さになる角度がずれるので、反対側とちょうど同じでは足りない。 */
+const BEND_ROOM = 15;
+
+/**
+ * 引いて直す・回すときの可動域。可動域の外の姿勢（組み込みの大きい動きなど）を引いたときに端へ飛ばないように、今の姿勢の角度が入るところまで広げる（外の角度が無ければ lim そのもの）。
+ * ひじ・ひざは、端が今の角度ちょうどだと、1 画素引いて少し深く曲げたいだけで端を越え、可動域に入る反対側の形へ折れ替わる。そうなる物だけ、今の側を先まで広げる:
+ * - ふだんと逆の側へ曲がったひざ（斜めの「しゃがみ」の手前の脚）: 反対側と同じ深さ＋余裕まで。太ももも、端に着くとそこで折れ替わるので、余裕の分だけ先まで
+ * - 折りたたみ切れるひじ（正面・斜めの「お手上げ」「手招き」「拍手」）: 折りたたみ切った所（180 度）＋余裕まで
+ */
+export function widenLimits(lim: JointLimits, pose: FramePose | null): JointLimits {
+  const near = coverLimits(lim, pose);
+  if (near === lim) return lim;
+  const out: Record<string, readonly [number, number]> = { ...near };
+  for (const b of ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR']) {
+    if (near[b] === lim[b]) continue;
+    const [lo, hi] = lim[b], [min, max] = near[b], under = min < lo;
+    const here = under ? -lo : hi, there = under ? hi : -lo; // 外へ出ている側と、反対側の深さ
+    const folds = Math.max(here, there) + BEND_ROOM >= 180;
+    if (here >= there && !folds) continue; // ふだん曲がる側へ深く出ているだけなら、反対側の形は可動域に無いので折れ替わらない（横向きのひじ・ひざ・けり）
+    const end = (folds ? 180 : there) + BEND_ROOM;
+    out[b] = under ? [Math.min(min, -end), max] : [min, Math.max(max, end)];
+    const up = b.replace('Lower', 'Upper'), u = near[up];
+    if (b.startsWith('leg') && u) out[up] = under ? [u[0], Math.max(u[1], lim[up][1] + BEND_ROOM)] : [Math.min(u[0], lim[up][0] - BEND_ROOM), u[1]];
+  }
+  return out;
 }

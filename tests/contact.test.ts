@@ -5,7 +5,7 @@ import { findContacts, pinContacts } from '../src/rig/contact.ts';
 import { slotDef, unitOf } from '../src/rig/family.ts';
 import { bendOf, legOf, placeOf, rotsOf, solveLeg, withRots } from '../src/rig/leg-solve.ts';
 import type { Rots } from '../src/rig/leg-solve.ts';
-import { limitsFor, widenLimits } from '../src/rig/limits.ts';
+import { coverLimits, limitsFor } from '../src/rig/limits.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { applyMat, dist, normDeg } from '../src/rig/math.ts';
 import { newMotion } from '../src/rig/motion-edit.ts';
@@ -98,7 +98,7 @@ function onlyLegs(was: RigAnimation, now: RigAnimation, ranges: readonly Contact
   const d = dice(61);
   let worst = 0, at = '', turn = 0, turnAt = '', side = 0, n = 0, squashed = 0;
   for (const b of bodies) for (const a of motionsOf(b)) for (const foot of b.t.family === 'quadruped' ? (['footL', 'handR'] as const) : (['footL', 'footR'] as const)) {
-    const pose = screen(b, a)(d() * a.duration), limits = limitsFor(b.t), wide = widenLimits(limits, pose), leg = legOf(foot), name = `${b.id} ${a.id} ${foot}`;
+    const pose = screen(b, a)(d() * a.duration), limits = limitsFor(b.t), wide = coverLimits(limits, pose), leg = legOf(foot), name = `${b.id} ${a.id} ${foot}`;
     const want = rotsOf(pose, leg).map((v, i) => { const l = wide[leg[i]]; return Math.min(l?.[1] ?? 180, Math.max(l?.[0] ?? -180, v + (d() * 2 - 1) * [15, 25, 10][i])); }) as unknown as Rots;
     const goal = placeOf(b.c, b.t, withRots(pose, leg, want), foot), bend = bendOf(b.c, b.t, withRots(pose, leg, want), leg), s = bend < 0 ? -1 : 1;
     const r = solveLeg(b.c, b.t, pose, leg, { ...goal, side: s, near: rotsOf(pose, leg)[1] }, limits), now = withRots(pose, leg, r), got = placeOf(b.c, b.t, now, foot);
