@@ -471,8 +471,11 @@ async function main() {
     await setMotion({ loop: true, tracks: [track('head', 'rot', [[0, 5], [0.5, 20], [1, 5]])] });
     await setView({ selectedBone: 'head' });
     await seek(0);
+    const loop0 = await motion();
     await clickOn(dot('rot'));
     check('繰り返す動きの頭のキーは、間のキーがある間は消えない・わけが出る', (await lit(dot('rot'))) && /つなぎ目/.test(await toast()), await toast());
+    await clickOn(dot('rot')); // 2 回目は、中身が何も変わらない
+    await undoesTo(loop0, 'つなぎ目の ◆ を続けて 2 回');
   });
 
   await step('D', 'つまみ', async () => {

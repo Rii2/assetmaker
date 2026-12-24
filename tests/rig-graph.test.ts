@@ -320,6 +320,8 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
   const d = make();
   d.g.commit('同じ', (x) => x);
   check('何も変わらない直しは積まない', d.past.length === 0 && d.s.motions[0] === first);
+  d.g.commit('同じ中身', (x) => structuredClone(x));
+  check('中身の同じ新しい物でも積まない', d.past.length === 0 && d.s.motions[0] === first);
   const e = make();
   e.s.view.studio = false;
   check('スタジオの外では何もしない', e.g.motion() === null && e.g.preview(put(9)) === null && e.g.commit('x', put(9)) === null && e.log.length === 0);
