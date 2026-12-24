@@ -44,7 +44,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -213,7 +213,7 @@ async function main() {
     check('タブの印は出ていない', await ev(`document.querySelector('#tab-rig .ws-dot').hidden`));
     check('isBusy() は false', (await ev(`window.__am.rig.isBusy()`)) === false);
     await click('.rig-more');
-    check('… を押すとメニュー: 保存・レイヤーで開く・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 一括へ送る:off 閉じる:off');
+    check('… を押すとメニュー: 保存・レイヤーで開く・絵だけ差し替える…・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 絵だけ差し替える…:off 一括へ送る:off 閉じる:off');
     await pressEsc();
     await sleep(150);
     check('Esc でメニューが閉じる', await ev(`document.querySelector('.rig-menu').hidden`));

@@ -10,7 +10,7 @@ import type { GraphPoint, ValueKind } from '../src/rig/graph-model.ts';
 import { deleteRefs, refExists, refId } from '../src/rig/key-ops.ts';
 import { newMotion, setEase } from '../src/rig/motion-edit.ts';
 import { motionGesture } from '../src/rig/motion-gesture.ts';
-import { setAlpha, setSwap } from '../src/rig/slot-keys.ts';
+import { setAlpha, setSwap, Z_LIMIT } from '../src/rig/slot-keys.ts';
 import type { AnyRef } from '../src/rig/pose-types.ts';
 import type { Attachment, BoneProp, Ease, EaseCurve, Key, RigAnimation, RigStore, SlotContent } from '../src/rig/types.ts';
 
@@ -49,7 +49,7 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
     }
   }
   check('入れた数（小数 2 桁まで）が、どの種類でもそのまま読み戻せる（7 種 × 4,000 個）', bad === '', bad);
-  check('範囲の外は端で止まる（幅は 1 % から・透明度は 0〜100 %）', near(innerOf('sx', -5), 0.01) && innerOf('alpha', 130) === 1 && innerOf('alpha', -3) === 0 && innerOf('z', 999) === 200);
+  check('範囲の外は端で止まる（幅は 1 % から・透明度は 0〜100 %）', near(innerOf('sx', -5), 0.01) && innerOf('alpha', 130) === 1 && innerOf('alpha', -3) === 0 && innerOf('z', 999) === Z_LIMIT && innerOf('z', -999) === -Z_LIMIT);
   check('出し方: 角度は小数 1 桁から・大きさは整数から', withUnit('rot', -32.5) === '-32.5°' && withUnit('rot', 0) === '0.0°' && withUnit('sx', 1) === '100%' && withUnit('tx', 0.125) === '12.5%' && fmtValue('rot', 12.345) === '12.35' && fmtValue('sy', 1.055) === '105.5');
   check('-0 と、2 桁で 0 になる負の数は「0」', fmtValue('rot', -0) === '0.0' && fmtValue('rot', -0.0004) === '0.0' && fmtNum(-0.001, 0, 2) === '0' && fmtNum(NaN, 1, 2) === '0.0');
   check('字の後ろの 0 を落とす', fmtNum(1.5, 0, 3) === '1.5' && fmtNum(2, 0, 3) === '2' && fmtNum(0.33, 2, 3) === '0.33' && fmtNum(0.333, 2, 3) === '0.333' && fmtNum(100, 0, 0) === '100');

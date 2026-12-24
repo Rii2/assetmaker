@@ -86,23 +86,33 @@ export function unpackGuide(v: unknown): { id: string; guide: RigGuide; at: numb
 const DB = 'assetmaker.rig.guide';
 const STORE = 'guide';
 
-/** IndexedDB の置き場（書き方は src/project/drafts.ts と同じ: 使うたびに開いて閉じる）。使えない環境では null。 */
+/**
+ * IndexedDB の置き場。使えない環境では null。開いた口は持ち続け、書く時は待たずに始めてすぐ確定する
+ * （書くたびに開くと、閉じる・読み直す途中では開き終わる前にページが終わり、最後の値が残らない）。
+ */
 function idbBackend(): GuideBackend | null {
   if (typeof indexedDB === 'undefined') return null;
+  let db: IDBDatabase | null = null;
   const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
     const r = indexedDB.open(DB, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore(STORE, { keyPath: 'id' }); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
+    r.onsuccess = () => {
+      const d = r.result;
+      if (db) { d.close(); res(db); return; } // 続けて開いた分は使わない
+      // 消される・作り直される時は手放す（次に使う時に開き直す）
+      d.onversionchange = () => { d.close(); if (db === d) db = null; };
+      d.onclose = () => { if (db === d) db = null; };
+      db = d;
+      res(d);
+    };
+    r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
   });
-  const tx = async <T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
-    const d = await open();
-    try {
-      return await new Promise<T>((res, rej) => {
-        const t = d.transaction(STORE, mode); const r = f(t.objectStore(STORE));
-        t.oncomplete = () => res(r.result); t.onerror = () => rej(t.error ?? r.error); t.onabort = () => rej(t.error ?? r.error ?? new Error('abort'));
-      });
-    } finally { d.close(); }
-  };
+  const run = <T>(d: IDBDatabase, mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => new Promise<T>((res, rej) => {
+    const t = d.transaction(STORE, mode); const r = f(t.objectStore(STORE));
+    t.oncomplete = () => res(r.result); t.onerror = () => rej(t.error ?? r.error); t.onabort = () => rej(t.error ?? r.error ?? new Error('abort'));
+    if (mode === 'readwrite') t.commit?.();
+  });
+  const tx = <T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => (db ? run(db, mode, f) : open().then((d) => run(d, mode, f)));
   return {
     all: () => tx<StoredGuide[]>('readonly', (s) => s.getAll() as IDBRequest<StoredGuide[]>),
     async put(g) { await tx('readwrite', (s) => s.put(g)); },
@@ -126,6 +136,30 @@ function sharedWithOthers(until: Promise<void>): Promise<boolean> {
   });
 }
 
+/** 画面が隠れる・閉じる知らせの出どころ（win = pagehide・doc = visibilitychange）と、控えの置き場（localStorage の形・無くても良い）。 */
+export interface GuidePage { win: EventTarget; doc: EventTarget & { readonly visibilityState: string }; notes?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null }
+
+/**
+ * 隠れる時の、ずれと音量の控え。大きい音は IndexedDB へ書き切る前にページが終わる（読み直しで残らない）ので、この 2 つだけはその場で書ける所にも置き、
+ * 次の読み込みで当てる。since = 置き場の記録がこの時刻以後なら、同じ音。at = 控えた値の時刻（記録の方が新しければ使わない）。
+ */
+const NOTES = 'assetmaker.rig.guide.last';
+interface Note { since: number; at: number; offset: number; volume: number }
+function readNotes(store: GuidePage['notes']): Record<string, Note> {
+  try {
+    const v: unknown = JSON.parse(store?.getItem(NOTES) ?? '{}');
+    return typeof v === 'object' && v !== null ? v as Record<string, Note> : {};
+  } catch { return {}; }
+}
+
+/** 本物の窓。無い環境では null。 */
+function realPage(): GuidePage | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  let notes: Storage | null = null;
+  try { notes = window.localStorage; } catch { /* 使えなければ控えない */ }
+  return { win: window, doc: document, notes };
+}
+
 /** 置いてある 1 本（at = 最後に触った時刻）。 */
 interface Entry { at: number; guide: RigGuide }
 
@@ -139,6 +173,8 @@ export function createGuideStore(o: {
   current?(): string | null;
   /** 入れた音を保存できなかった。続けて失敗しても 1 回だけ（次に保存できたら、また知らせる）。 */
   onFail?(): void;
+  /** 省略した時は本物の窓（窓の無い環境では何も聞かない）。 */
+  page?: GuidePage | null;
 } = {}): RigGuideStore & { readonly ready: Promise<void>; dispose(): void } {
   const backend = o.backend === undefined ? idbBackend() : o.backend;
   const items = new Map<string, Entry>();
@@ -157,34 +193,81 @@ export function createGuideStore(o: {
   /**
    * 書き込みは頼んだ順に 1 つずつ。同じ id は、待つ間は 1 回だけ並べて、順番が来た時の中身を書く。書いたばかりの物は、少し間をあける
    * （ずらす・音量を引く間は毎コマ set が来る。毎回書くと、20 秒の音を 2 秒引くだけで 250 MB を書き、長い音では何秒も遅れる）。
-   * 失敗しても画面の中の物はそのまま。
+   * 失敗しても画面の中の物はそのまま。画面が隠れる・閉じる時は、間を待たずに書く（待つと、最後の値が残らない）。
+   * 音の差し替えと消すのは、続けて来ないので間をあけない（閉じる知らせを受けてから書き始めても、書き切れない）。
    */
   let queue: Promise<void> = Promise.resolve();
   const waiting = new Set<string>();
-  /** 音を書き終えた時刻（時計を直しても狂わないように performance.now）。 */
-  const wrote = new Map<string, number>();
+  /** 最後に書いた音と、書き終えた時刻（時計を直しても狂わないように performance.now）。書けなかった時も覚える（一杯の時に、引く間の毎コマ試さない）。 */
+  const wrote = new Map<string, { pcm: Pcm; at: number }>();
   let failed = false;
+  /** 間をあけるために待っている書き込み。 */
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 次の 1 回は、間をあけない。 */
+  const urgent = new Set<string>();
+  /** 置き場に在ると分かっている音（since = その音を初めて書いた時刻）。 */
+  const stored = new Map<string, { guide: RigGuide; since: number }>();
+  /** 今書いている id。 */
+  let writing: string | null = null;
+  const page = o.page !== undefined ? o.page : realPage();
   const line = (id: string): void => { queue = queue.then(() => write(id)).catch(() => {}); };
+  /** あと何 ms 間をあけるか。書いたばかりの音のまま、ずれや音量だけが変わった時だけ。 */
+  const restOf = (id: string): number => {
+    const e = items.get(id);
+    const last = wrote.get(id);
+    return e && last && last.pcm === e.guide.pcm && !urgent.has(id) ? last.at + REST_MS - performance.now() : 0;
+  };
   const write = async (id: string): Promise<void> => {
     const e = items.get(id);
-    const rest = e ? (wrote.get(id) ?? -REST_MS) + REST_MS - performance.now() : 0; // 消すのは待たない
-    if (rest > 0) { setTimeout(() => line(id), rest); return; } // ほかの音に順番を譲って、後で並び直す
+    const rest = restOf(id);
+    if (rest > 0) { timers.set(id, setTimeout(() => { timers.delete(id); line(id); }, rest)); return; } // ほかの音に順番を譲って、後で並び直す
     waiting.delete(id);
-    if (!e) { await backend?.remove(id); return; }
+    urgent.delete(id);
+    if (!e) { wrote.delete(id); stored.delete(id); await backend?.remove(id); return; } // 消した音を持ち続けない
     try {
       if (!backend) throw new Error('置き場がありません');
+      writing = id;
       await backend.put(packGuide(id, e.guide, e.at));
       failed = false;
+      const before = stored.get(id);
+      stored.set(id, { guide: e.guide, since: before && before.guide.pcm === e.guide.pcm ? before.since : e.at });
     } catch {
       if (!failed) { failed = true; o.onFail?.(); }
     }
-    wrote.set(id, performance.now());
+    writing = null;
+    wrote.set(id, { pcm: e.guide.pcm, at: performance.now() });
   };
   const save = (id: string): void => {
+    const timer = timers.get(id);
+    if (timer !== undefined && restOf(id) <= 0) { clearTimeout(timer); timers.delete(id); line(id); } // 間をあけて待っている所へ、音の差し替え・消すのが来た
     if (waiting.has(id)) return;
     waiting.add(id);
     line(id);
   };
+  /** まだ書き終えていない物のうち、置き場の音のままの物（ずれ・音量だけが違う）を控える。待たずに書ける。 */
+  const note = (): void => {
+    if (!page?.notes) return;
+    const notes = readNotes(page.notes);
+    let added = false;
+    for (const id of new Set(writing === null ? waiting : [...waiting, writing])) {
+      const e = items.get(id);
+      const s = stored.get(id);
+      if (!e || !s || s.guide.pcm !== e.guide.pcm || s.guide.name !== e.guide.name || s.guide.text !== e.guide.text) continue;
+      notes[id] = { since: s.since, at: e.at, offset: e.guide.offset, volume: e.guide.volume };
+      added = true;
+    }
+    if (added) try { page.notes.setItem(NOTES, JSON.stringify(notes)); } catch { /* 一杯なら控えない */ }
+  };
+  /** 待っている書き込みを、間をあけずに始める（書いている途中の物があれば、そのすぐ後に）。 */
+  const hurry = (): void => {
+    note();
+    for (const id of waiting) urgent.add(id);
+    for (const [id, timer] of timers) { clearTimeout(timer); line(id); }
+    timers.clear();
+  };
+  const onHide = (): void => { if (page?.doc.visibilityState === 'hidden') hurry(); };
+  page?.win.addEventListener('pagehide', hurry);
+  page?.doc.addEventListener('visibilitychange', onHide);
 
   /** 40 本を超えたら捨てる。もう無い動きの音（元に戻せるように残していた物）から先に、次に、最後に触ったのが古い物から。今入れた物（now）と開いている動きの物は残す。 */
   function trim(now?: string): void {
@@ -204,11 +287,20 @@ export function createGuideStore(o: {
     const all = await backend.all();
     const hold = await Promise.all([o.hold ?? false, shared]).then((x) => x.some(Boolean), () => true);
     const added: string[] = [];
+    const notes = readNotes(page?.notes);
+    try { page?.notes?.removeItem(NOTES); } catch { /* 残っても、古い控えは使わない */ }
     for (const v of all) {
-      const r = readRecord(v);
+      let r = readRecord(v);
       if (!r || touched.has(r.id)) continue; // 読めない記録は、使わないだけで消さない
       if (!hold && o.exists && !o.exists(r.id)) { save(r.id); continue; }
-      items.set(r.id, { at: r.at, guide: guideOf(r) });
+      const since = r.at;
+      const n = notes[r.id];
+      const newer = !!n && n.since <= r.at && r.at < n.at && Number.isFinite(n.offset) && Number.isFinite(n.volume);
+      if (newer) r = { ...r, at: n.at, offset: within(n.offset, OFFSET_MIN, OFFSET_MAX, 0), volume: within(n.volume, 0, 1, 1) };
+      const guide = guideOf(r);
+      items.set(r.id, { at: r.at, guide });
+      stored.set(r.id, { guide, since });
+      if (newer) save(r.id); // 置き場にも書き直す
       lastAt = Math.max(lastAt, r.at);
       added.push(r.id);
     }
@@ -247,6 +339,11 @@ export function createGuideStore(o: {
       else void ready.then(() => { if (!disposed && !touched.has(to)) copyNow(from, to); });
     },
     subscribe(cb) { subs.add(cb); return () => { subs.delete(cb); }; },
-    dispose() { disposed = true; subs.clear(); close(); },
+    dispose() {
+      disposed = true; subs.clear(); close();
+      page?.win.removeEventListener('pagehide', hurry);
+      page?.doc.removeEventListener('visibilitychange', onHide);
+      hurry(); // 待っているタイマーを外す。最後の値は捨てずに、ここで書く
+    },
   };
 }

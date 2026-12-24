@@ -188,7 +188,7 @@ export const deg = (v: number): string => `${Math.round(v)}°`;
 /** 今のカットで選んでいる置いた物。 */
 export function pickedItem(store: SceneStore): SceneItem | null {
   const v = store.view; const p = v.pick;
-  const id = p.kind === 'item' ? p.id : p.kind === 'motion' ? p.itemId : p.kind === 'key' ? p.who : null;
+  const id = p.kind === 'item' ? p.id : p.kind === 'motion' || p.kind === 'face' || p.kind === 'skin' ? p.itemId : p.kind === 'key' ? p.who : null;
   return id ? store.project.cuts.find((c) => c.id === v.cutId)?.items.find((i) => i.id === id) ?? null : null;
 }
 /** 今のカットで選んでいる照明の id（照明のキーを選んでいるときも）。 */

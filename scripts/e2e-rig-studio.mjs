@@ -41,7 +41,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -211,6 +211,8 @@ async function ctlClick(label) {
   await ev(`[...document.querySelectorAll('.tl .tl-ctl')].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(label)}).click(); true`);
   await sleep(150);
 }
+/** スタジオの間は、「顔の動き」のほかが「ほかの設定」に畳まれる。中を触る・測る前に開く。 */
+const openOthers = () => ev(`(() => { const d = document.querySelector('.rm-others'); if (d) d.open = true; return true; })()`);
 async function openStep(n) {
   await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
   await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
@@ -519,6 +521,7 @@ async function main() {
     const orig = await motOf(mid);
     const moreOfId = async () => { await ev(`document.querySelector('.rm-own-main[data-motion=${JSON.stringify(mid)}]').parentElement.querySelector('.rm-own-more').click(); true`); await sleep(150); };
     await openStep(3);
+    await openOthers();
     await moreOfId();
     await ev(`window.__dl = null; true`);
     await clickText('.ra-menu .ra-mi', '書き出す');
@@ -575,6 +578,7 @@ async function main() {
     await sleep(150);
     await pullHand('L', 110, 0.7);
     await rigX(`d.stage.seek(0)`);
+    await openOthers();
     for (const [w, h] of [[1440, 900], [1000, 800], [375, 760]]) {
       for (const dark of [false, true]) {
         await setSize(w, h, dark);

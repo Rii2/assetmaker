@@ -1,12 +1,13 @@
 // 通り道: スタジオで選んだ骨の関節が、動きの初めから終わりまでにたどる道（純粋。Node で試験する）。仕様は docs/assetmaker/pro-ui-spec.md §2.5。
 import { sampleAnimation } from './anim.ts';
+import { boneDef, unitOf } from './family.ts';
+import { applyMat, mul, rotate, scale, translate } from './math.ts';
 import { KEY_SNAP } from './pose-types.ts';
-import { solveBones } from './skeleton.ts';
-import { jointPositions } from './stage-draw.ts';
+import { localMotions } from './skeleton.ts';
 import { boneKeyTimes } from './stage-live.ts';
 import { toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
-import type { RigAnimation, RigCharacter, RigTemplate } from './types.ts';
+import type { BoneDef, Mat, RigAnimation, RigCharacter, RigTemplate, Vec2 } from './types.ts';
 
 /** 通り道の 1 点（絵の座標）。key = そこにキーがある（大きい点）。 */
 export interface TrailPoint { readonly t: number; readonly x: number; readonly y: number; readonly key: boolean }
@@ -29,14 +30,46 @@ export function trailTimes(dur: number, keys: readonly number[]): { t: number; k
   return out.sort((a, b) => a.t - b.t);
 }
 
-/** 骨 bone の関節の通り道。骨だけを解く（絵は作らない）。自動の動きと接地は掛けない（スタジオの姿勢と同じ）。 */
-export function trailOf(c: RigCharacter, t: RigTemplate, anim: RigAnimation, bone: string): TrailPoint[] {
-  const out: TrailPoint[] = [];
-  for (const { t: at, key } of trailTimes(anim.duration, boneKeyTimes(anim, bone))) {
-    const p = jointPositions(c, t.joints, solveBones(c, t, sampleAnimation(anim, at)), [bone])[bone];
-    if (p) out.push({ t: at, x: p.x, y: p.y, key });
-  }
+/** 足もとから bone までの骨（親が先）。 */
+function lineTo(bone: string): readonly BoneDef[] {
+  const out: BoneDef[] = [];
+  for (let b = boneDef(bone); b; b = b.parent ? boneDef(b.parent) : null) out.unshift(b);
   return out;
+}
+
+/**
+ * 骨 bone の関節の通り道。骨だけを解く（絵は作らない）。自動の動きと接地は掛けない（スタジオの姿勢と同じ）。
+ * 動きを直している間は毎コマ引き直すので、bone とその先祖だけを読んで解く（20 秒の動きは 480 点。全部の骨を解くと、それだけで 1 コマを使い切る）。
+ * 式も計算の順も solveBones と同じにして、値を 1 ビットも変えない（ずれると、点が関節の丸から外れて tests/rig-stage-pro.test.ts の「通り道」が落ちる）。
+ */
+export function trailOf(c: RigCharacter, t: RigTemplate, anim: RigAnimation, bone: string): TrailPoint[] {
+  const joint = (id: string): Vec2 | undefined => c.joints[id] ?? t.joints[id];
+  const tip = joint(bone);
+  const line = lineTo(bone);
+  if (!tip || !line.length) return [];
+  const on = new Set(line.map((b) => b.id));
+  const part: RigAnimation = { ...anim, tracks: anim.tracks.filter((tr) => on.has(tr.bone)), slotTracks: [] };
+  // 動きに依らない所は 1 回だけ: 寄せの角度・長さの単位・親の関節から見た置き場所
+  const still = localMotions(c, t, { bones: {}, slots: {} });
+  const u = unitOf(c.joints);
+  const seats = line.map((b): Mat => {
+    const j = joint(b.id) ?? { x: 0, y: 0 };
+    const pj = b.parent ? joint(b.parent) ?? { x: 0, y: 0 } : null;
+    return pj ? translate(j.x - pj.x, j.y - pj.y) : translate(j.x, j.y);
+  });
+  const home = translate(-tip.x, -tip.y);
+  return trailTimes(anim.duration, boneKeyTimes(anim, bone)).map(({ t: at, key }) => {
+    const pose = sampleAnimation(part, at);
+    let w: Mat = seats[0];
+    for (let i = 0; i < line.length; i++) {
+      const id = line[i].id;
+      const p = pose.bones[id];
+      const m = mul(seats[i], mul(translate((p?.tx ?? 0) * u, (p?.ty ?? 0) * u), mul(rotate((p?.rot ?? 0) + (still[id]?.rot ?? 0)), scale(p?.sx ?? 1, p?.sy ?? 1))));
+      w = i ? mul(w, m) : m;
+    }
+    const q = applyMat(mul(w, home), tip);
+    return { t: at, x: q.x, y: q.y, key };
+  });
 }
 
 /** 通り道の控え。キャラクター・素体・動きの中身・骨のどれかが変わった時だけ計算し直す。 */

@@ -1,8 +1,15 @@
-/* スタジオのタイムライン（src/rig/ui-timeline.ts）。クラスは tl- で始める。色・角丸・影は style.css の変数だけ。 */
+/* スタジオのタイムライン（src/rig/ui-timeline*.ts）。クラスは tl- で始める。色・角丸・影は style.css の変数だけ。 */
 .rg-timeline-host { flex: none; min-width: 0; background: var(--surface); border-top: 1px solid var(--border); }
-.tl { position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-width: 0; max-height: 240px; color: var(--text); font-size: 12px; outline: none; --tl-lab: 112px; }
+/* 高さは中身なり（上限 250 px）。利用者が決めた時・グラフの時は is-sized と height。--tl-lab = 見出しの幅・--tl-o と --tl-z = 横の送りと拡大（.tl-inner） */
+.tl { position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-width: 0; max-height: 250px; color: var(--text); font-size: 12px; outline: none; --tl-lab: 112px; }
+.tl.is-sized { max-height: none; }
 .tl:focus-visible { box-shadow: inset var(--ring); }
 .tl [hidden] { display: none !important; }
+
+/* 高さを変える帯（いちばん上の縁） */
+.tl-grip { position: absolute; left: 0; right: 0; top: -3px; height: 6px; z-index: 8; cursor: ns-resize; touch-action: none; outline: none; }
+.tl-grip::before { content: ""; position: absolute; inset: 2px 0 auto; height: 2px; background: transparent; transition: background-color .15s; }
+.tl-grip:hover::before, .tl-grip:focus-visible::before, .tl.is-ns .tl-grip::before { background: var(--accent); }
 
 /* 上の行（32 px） */
 .tl-top { flex: none; box-sizing: border-box; height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--border); min-width: 0; }
@@ -16,10 +23,12 @@
   transition: background-color .15s, color .15s, border-color .15s;
 }
 .tl-ctl:hover:not(:disabled) { background: var(--surface-2); }
-.tl-ctl:focus-visible, .tl-num:focus-visible, .tl-exp:focus-visible, .tl-easebtn:focus-visible, .tl-key:focus-visible { outline: none; box-shadow: var(--ring); }
+.tl-ctl:focus-visible, .tl-num:focus-visible, .tl-exp:focus-visible, .tl-easebtn:focus-visible, .tl-key:focus-visible, .tl-add:focus-visible, .tl-block:focus-visible, .tl-flag:focus-visible,
+.tl-bar-thumb:focus-visible, .tl-span-h:focus-visible, .tl-range-h:focus-visible, .tl-range-x:focus-visible { outline: none; box-shadow: var(--ring); }
 .tl-ctl:disabled { opacity: .45; cursor: not-allowed; }
 .tl-tog.on { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
 .tl-more { width: 32px; padding: 0; font-size: 15px; }
+.tl-more:not(:hover):not(:focus-visible)::after, .tl-more[aria-expanded="true"]::after { display: none; } /* 札は、出していない間も幅を取る。開いている間は、小窓に重ねない */
 .tl-done { width: auto; min-width: 64px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .tl-done:hover:not(:disabled) { background: var(--accent-hover); }
 .tl-dur { cursor: text; gap: 4px; padding: 0 6px; }
@@ -29,48 +38,101 @@
 }
 .tl-num::-webkit-outer-spin-button, .tl-num::-webkit-inner-spin-button { appearance: none; margin: 0; }
 
-/* 畳んだ物の小窓（上へ開く） */
+/* 畳んだ物と、いつも入る物の小窓（上へ開く）。多い時は 2 列 */
 .tl-pop {
   position: absolute; right: 8px; bottom: calc(100% + 4px); z-index: 20; box-sizing: border-box; width: 168px; max-height: 70vh; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
-  display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
 }
+.tl-pop.is-wide { width: min(312px, calc(100% - 16px)); grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tl-pop.tl-pop-down { bottom: auto; top: calc(32px + 4px); }
 .tl-pop .tl-ctl { width: 100%; height: 28px; justify-content: flex-start; padding: 0 10px; }
 .tl-pop .tl-dur { justify-content: flex-start; }
 .tl-pop .tl-num { width: 40px; text-align: left; }
 .tl-pop .tl-dur::before { content: "長さ"; margin-right: 2px; }
+.tl-pop-sep { grid-column: 1 / -1; height: 1px; margin: 2px 0; background: var(--border); }
 
-/* 行の入れ物（ここだけスクロール・目盛りは上に貼り付く） */
-.tl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; max-height: 208px; scrollbar-width: thin; }
-.tl-inner { position: relative; min-width: 0; }
-.tl-ruler { position: sticky; top: 0; z-index: 3; display: flex; height: 16px; background: var(--surface); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+/* 行の入れ物（ここだけスクロール・範囲の帯と目盛りは上に貼り付く） */
+.tl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
+.tl-inner { position: relative; box-sizing: border-box; display: flex; flex-direction: column; min-width: 0; min-height: 100%; overflow-x: clip; --tl-o: 0; --tl-z: 1; } /* clip = 終わりのキーの押せる所（印より 4 px 広い）で、横に 2 px 動くのを止める */
 .tl-lab { flex: none; box-sizing: border-box; width: var(--tl-lab); display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 6px; border-right: 1px solid var(--border); }
 .tl-lab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: keep-all; line-height: 1.2; }
-.tl-ruler-lab { justify-content: flex-end; padding-right: 4px; }
+.tl-lab-2 { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.tl-lab-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.2; color: var(--muted); }
+/* 時間軸。中の帯（.tl-lane）は動き全体の長さで、拡大すると左右へはみ出す */
 .tl-track { position: relative; flex: 1 1 auto; min-width: 0; }
+.tl-lane { position: absolute; top: 0; bottom: 0; left: calc((100% - 20px) * var(--tl-o)); width: calc((100% - 20px) * var(--tl-z) + 20px); }
+.tl.is-zoomed .tl-track, .tl.is-zoomed .tl-bands, .tl.is-zoomed .tl-ph { overflow-x: clip; }
+
+/* 見えている範囲の帯（10 px） */
+.tl-bar { flex: none; position: sticky; top: 0; z-index: 7; display: flex; height: 10px; background: var(--surface); }
+.tl-bar-track { cursor: pointer; touch-action: none; user-select: none; overflow: visible !important; }
+.tl-bar-track::before { content: ""; position: absolute; left: 10px; right: 10px; top: 3px; height: 4px; border-radius: 2px; background: var(--surface-3); }
+.tl-bar-track::after { content: ""; position: absolute; inset: -4px 0 0; }
+.tl-bar-thumb { position: absolute; top: 1px; height: 8px; box-sizing: border-box; border-radius: 4px; background: color-mix(in srgb, var(--muted) 45%, var(--surface)); outline: none; }
+.tl.is-zoomed .tl-bar-thumb { background: var(--accent); }
+.tl-bar-track:hover .tl-bar-thumb { background: var(--muted); }
+.tl.is-zoomed .tl-bar-track:hover .tl-bar-thumb { background: var(--accent-hover); }
+.tl-bar-h { position: absolute; top: 2px; bottom: 2px; left: 4px; width: 2px; border-radius: 1px; background: var(--surface); }
+.tl-bar-h + .tl-bar-h { left: auto; right: 4px; }
+.tl-bar-track[data-at="end"] { cursor: ew-resize; }
+.tl-bar-track[data-at="body"] { cursor: grab; }
+
+/* 目盛り（16 px） */
+.tl-ruler { flex: none; position: sticky; top: 10px; z-index: 5; display: flex; height: 16px; background: var(--surface); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.tl-ruler-lab { justify-content: flex-end; padding-right: 4px; }
 .tl-ruler-track { cursor: ew-resize; touch-action: none; user-select: none; outline: none; }
 .tl-ruler-track:focus-visible { box-shadow: inset var(--ring); }
 .tl-tick { position: absolute; bottom: 0; width: 1px; height: 5px; margin-left: -.5px; background: var(--border-strong); pointer-events: none; }
 .tl-tick.major { height: 9px; background: var(--muted); }
 .tl-tick-n { position: absolute; top: 0; margin-left: 3px; font-size: 10px; line-height: 12px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; }
+.tl-tick-n.is-end { margin-left: -3px; transform: translateX(-100%); }
 .tl-easebtn {
   box-sizing: border-box; height: 16px; padding: 0 6px; margin: 0; border: 0; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text);
   font: inherit; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; position: relative;
 }
 .tl-easebtn::before { content: ""; position: absolute; inset: -4px -2px; }
 
-/* 行（24 px） */
-.tl-row { display: flex; box-sizing: border-box; height: 24px; border-bottom: 1px solid var(--border); }
-.tl-row.tl-group .tl-lab-text { font-weight: 600; }
+/* 目盛りに重ねる帯: 選びの帯（引く = 動かす・端 = 伸び縮み）と、再生範囲（下の線・端・×） */
+.tl-bands { position: absolute; top: 0; bottom: 0; left: var(--tl-lab); right: 0; pointer-events: none; }
+.tl-span { position: absolute; top: 0; bottom: 0; z-index: 2; box-sizing: border-box; background: color-mix(in srgb, var(--accent) 24%, transparent); border-bottom: 2px solid var(--accent); pointer-events: auto; cursor: grab; touch-action: none; }
+.tl-span-h { position: absolute; top: 0; bottom: -2px; width: 9px; margin: 0; padding: 0; border: 0; background: var(--accent); cursor: ew-resize; touch-action: none; }
+.tl-span-h::before { content: ""; position: absolute; inset: 0 -4px; }
+.tl-span-h::after { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 1px; background: var(--on-accent); }
+.tl-span-h[data-side="from"] { right: 100%; border-radius: 4px 0 0 4px; }
+.tl-span-h[data-side="to"] { left: 100%; border-radius: 0 4px 4px 0; }
+.tl-range { position: absolute; bottom: 0; height: 3px; z-index: 1; background: var(--ok); }
+.tl-range-h { position: absolute; bottom: 0; width: 7px; height: 13px; margin: 0; padding: 0; border: 0; background: var(--ok); pointer-events: auto; cursor: ew-resize; touch-action: none; }
+.tl-range-h::before { content: ""; position: absolute; inset: -2px -5px 0; }
+.tl-range-h[data-side="from"] { right: 100%; border-radius: 4px 0 0 0; }
+.tl-range-h[data-side="to"] { left: 100%; border-radius: 0 4px 0 0; }
+.tl-range-x {
+  position: absolute; bottom: 0; left: calc(100% + 10px); display: grid; place-items: center; width: 14px; height: 14px; margin: 0; padding: 0; border: 0; border-radius: 7px;
+  background: var(--surface-3); color: var(--text-2); pointer-events: auto; cursor: pointer;
+}
+.tl-range[data-x="left"] .tl-range-x { left: auto; right: calc(100% + 10px); }
+.tl-range[data-x="in"] .tl-range-x { left: auto; right: 6px; }
+.tl-range-x::before { content: ""; position: absolute; inset: -2px -5px; }
+.tl-range-x:hover { background: var(--danger-soft); color: var(--danger); }
+.tl-range-x svg { width: 9px; height: 9px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
+
+/* 行（24 px。絵の行は名前と種類の 2 行で 28 px・音の行は 32 px） */
+.tl-row, .tl-line { flex: none; display: flex; box-sizing: border-box; height: 24px; border-bottom: 1px solid var(--border); }
+.tl-row.tl-slot { height: 28px; }
+.tl-line.tl-sndrow { height: 32px; }
+.tl-row .tl-lab, .tl-line .tl-lab { position: relative; background: var(--surface); padding-left: 4px; }
+.tl-row.tl-group .tl-lab-text, .tl-row.tl-all .tl-lab-text, .tl-row.tl-mouth .tl-lab-text, .tl-line .tl-lab-text { font-weight: 600; }
 .tl-row.tl-bone .tl-lab-text { color: var(--text-2); }
-.tl-row .tl-lab { background: var(--surface); }
-.tl-row.tl-all .tl-lab-text { font-weight: 600; }
-.tl-exp {
+.tl-row.tl-mouth .tl-lab-text, .tl-line > .tl-lab > .tl-lab-text:first-child { padding-left: 4px; }
+.tl-line .tl-lab-2 { padding-left: 4px; }
+.tl-row.tl-mouth .tl-lab-text { flex: 1 1 auto; }
+.tl-row.tl-group .tl-lab > .tl-add, .tl-line .tl-lab > .tl-add { margin-left: auto; }
+.tl-line .help-wrap { margin-left: 4px; }
+.tl-exp, .tl-add {
   flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; margin: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; position: relative;
 }
-.tl-exp::before { content: ""; position: absolute; inset: -2px; }
-.tl-exp:hover { background: var(--surface-2); color: var(--text); }
-.tl-exp svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .12s; }
+.tl-exp::before, .tl-add::before { content: ""; position: absolute; inset: -2px; }
+.tl-exp:hover, .tl-add:hover { background: var(--surface-2); color: var(--text); }
+.tl-exp svg, .tl-add svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .12s; }
 .tl-exp.open svg { transform: rotate(90deg); }
 .tl.is-compact .tl-lab-text { font-size: 12px; }
 
@@ -82,13 +144,97 @@
 .tl-key.on i { background: var(--accent); border-color: var(--accent); }
 .tl-key[data-ease="step"] i { border-radius: 0; }
 .tl-key[data-ease="mixed"] i { border-style: dashed; }
-.tl.is-dragging, .tl.is-dragging * { cursor: grabbing; user-select: none; }
-.tl.is-dragging .tl-key.on { z-index: 2; opacity: .85; }
+/* 細かい印（1 行に 300 を超えて見えている時）の canvas。描く側が、color = 縁・border の色 = 中・outline の色 = 選んだ物 を読む（太さ 0 なので、要素そのものには出ない） */
+.tl-dense { position: absolute; left: 0; top: 0; color: var(--text-2); border: 0 solid var(--surface); outline: 0 solid var(--accent); }
+
+/* キーが 1 つも無い動きの、次にすること */
+.tl-empty { position: absolute; left: 24px; right: 0; top: 50%; transform: translateY(-50%); overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.2; color: var(--muted); white-space: nowrap; pointer-events: none; }
+
+/* 口と絵の差し替えの塊。色は形の組・字を必ず添える */
+.tl-block {
+  --tone: var(--muted);
+  position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; min-width: 2px; margin: 0; padding: 0 3px; border: 0; border-left: 2px solid var(--tone); border-radius: 3px; overflow: hidden;
+  background: color-mix(in srgb, var(--tone) 20%, var(--surface)); color: var(--text); font: inherit; font-size: 11px; line-height: 1; text-align: left; white-space: nowrap; cursor: pointer; touch-action: none;
+}
+.tl-block[data-tone="a"] { --tone: var(--danger); }
+.tl-block[data-tone="i"] { --tone: var(--warn); }
+.tl-block[data-tone="u"] { --tone: var(--ok); }
+.tl-block[data-tone="e"] { --tone: color-mix(in srgb, var(--ok) 50%, var(--accent)); }
+.tl-block[data-tone="o"] { --tone: var(--accent); }
+.tl-block[data-tone="pick"] { --tone: color-mix(in srgb, var(--accent) 50%, var(--danger)); }
+.tl-block[data-tone="off"], .tl-block[data-tone="keep"] { background: transparent; border: 1px dashed var(--border-strong); border-left: 2px solid var(--muted); color: var(--text-2); }
+.tl-block:hover { background: color-mix(in srgb, var(--tone) 32%, var(--surface)); }
+.tl-block.on { z-index: 1; background: color-mix(in srgb, var(--tone) 32%, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.tl-block.on:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent), var(--ring); }
+.tl-block-n { pointer-events: none; }
+.tl-track.at-edge, .tl-track.at-edge .tl-block { cursor: ew-resize; }
+
+/* 合図の旗（自動の物は薄く・点線） */
+.tl-flag { position: absolute; top: 0; bottom: 0; margin: 0 0 0 -2px; padding: 0 2px 0 0; border: 0; border-radius: 4px; background: transparent; color: var(--text); display: inline-flex; align-items: center; gap: 1px; font: inherit; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; touch-action: none; }
+.tl-flag::before { content: ""; position: absolute; inset: 0 -3px 0 -5px; }
+.tl-flag svg { flex: none; width: 14px; height: 16px; fill: color-mix(in srgb, var(--warn) 45%, var(--surface)); stroke: var(--warn); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.tl-flag.is-auto { color: var(--muted); }
+.tl-flag.is-auto svg { fill: none; stroke: var(--muted); stroke-dasharray: 3 3; }
+.tl-flag:hover { color: var(--accent-text); }
+.tl-flag:hover svg { stroke: var(--accent); }
+.tl-flag.on { color: var(--accent-text); font-weight: 600; background: var(--accent-soft); }
+.tl-flag.on svg { fill: var(--accent); stroke: var(--accent); stroke-dasharray: none; }
+
+/* 音の波形の canvas。描く側が、color = 波・border の色 = 鳴る所の地 を読む */
+.tl-snd-track { cursor: grab; touch-action: none; outline: none; }
+.tl-snd-track:focus-visible { box-shadow: inset var(--ring); }
+.tl-wave { position: absolute; left: 0; top: 0; color: color-mix(in srgb, var(--accent) 70%, var(--text-2)); border: 0 solid var(--accent-soft); pointer-events: none; }
+.tl-tip { position: absolute; top: 50%; z-index: 3; transform: translateY(-50%); padding: 3px 6px; border-radius: 4px; background: var(--text); color: var(--surface); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+
+/* グラフ（行の所と入れ替わる） */
+.tl-graph { flex: 1 1 auto; position: relative; min-width: 0; min-height: 120px; }
+
+/* 引いている間 */
+.tl.is-dragging, .tl.is-dragging * { cursor: grabbing !important; user-select: none; }
+.tl.is-ew, .tl.is-ew * { cursor: ew-resize !important; }
+.tl.is-ns, .tl.is-ns * { cursor: ns-resize !important; }
+.tl.is-dragging .tl-key.on, .tl.is-dragging .tl-flag.on { z-index: 2; opacity: .85; }
+.tl-box { position: absolute; z-index: 6; box-sizing: border-box; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
+.tl-at { position: fixed; width: 220px; height: 0; overflow: hidden; pointer-events: none; outline: none; }
 
 /* 再生位置の縦線（目盛りの上まで通す） */
-.tl-ph { position: absolute; top: 0; bottom: 0; left: var(--tl-lab); right: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.tl-ph { position: absolute; top: 10px; bottom: 0; left: var(--tl-lab); right: 0; z-index: 6; pointer-events: none; overflow: hidden; }
 .tl-ph-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
 .tl-ph-line::before { content: ""; position: absolute; left: -4px; top: 0; border: 5px solid transparent; border-top-color: var(--accent); border-bottom: 0; }
 
+/* 小さな窓（body の直下・押した所のそば） */
+.tl-card {
+  position: fixed; z-index: 61; box-sizing: border-box; width: min(260px, calc(100vw - 16px)); overflow-y: auto; padding: 10px 12px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); outline: none; font-size: 13px;
+}
+.tl-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.tl-card-t { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-card-x { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; margin: -2px -4px -2px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; }
+.tl-card-x:hover { background: var(--surface-2); color: var(--text); }
+.tl-card-x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.tl-card-body { display: flex; flex-direction: column; gap: 10px; }
+.tl-card-body .field, .tl-card-body .field + .field { margin: 0; }
+.tl-card-body select { width: 100%; }
+.tl-card-row { display: flex; gap: 6px; }
+.tl-card-row .rg-input { flex: 1 1 0; min-width: 0; }
+.tl-card-row .btn { flex: none; }
+.tl-card-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.tl-card-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; }
+.tl-depth { display: flex; flex-direction: column; gap: 6px; }
+.tl-danger { color: var(--danger); }
+.tl-poses { display: flex; flex-direction: column; gap: 2px; max-height: 208px; margin: 0; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; }
+.tl-pose { flex: none; display: flex; align-items: center; gap: 2px; min-height: 32px; }
+.tl-pose-n { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-pose-n small { color: var(--muted); }
+.tl-pose .rg-input { flex: 1 1 0; min-width: 0; }
+.tl-pose .tl-add { width: 24px; height: 24px; }
+.tl-pose .tl-add::before { content: none; }
+
+/* 知らせ（コピーしました など）は、タイムラインのボタンの上に重ねず、すぐ上に出す。--tl-toast = 窓の下からタイムラインの上の縁まで（ui-timeline.ts が、見えている間だけ入れる）。
+   ページがスクロールする幅（760 px 以下）では、今までどおり窓の下端 */
+@media (min-width: 761px) { .toast { bottom: max(calc(var(--status-h) + var(--next-h, 0px) + 64px + var(--float-extra, 0px)), var(--tl-toast, 0px)); } }
+
 /* 狭い幅（375 px）: 全部の 1 行だけ・上の行は名前と終わると … */
 .tl.is-compact { --tl-lab: 84px; }
+
+@media (prefers-reduced-motion: reduce) { .tl *, .tl-card * { transition: none !important; } }

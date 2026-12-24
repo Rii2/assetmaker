@@ -8,7 +8,8 @@ import type { VowelFrame, VowelProfile, VowelStream } from './types.ts';
 const KEEP = 200; // 見本を選ぶのに使う枠（2 秒）
 const AGAIN = 30; // 見本を選び直す間隔（枠）
 const ENOUGH = 20; // 見本を選ぶのに要る、声のはっきりした枠
-const LOUD = 0.05; // 声の上（大きさ）の下限。静かな部屋の雑音を、声の大きさまで持ち上げない
+const LOUD = 0.02; // 声の上（大きさ）の下限。静かな部屋の雑音を、声の大きさまで持ち上げない（マイクの自動の音量は切ってあるので、声が 0.02 に届かない機械もある）
+const STEADY = 100; // これだけの間（1 秒）大きさが 3% も揺れない音は、声帯のように震えていても声ではない（うなり・笛。analyze.ts の gateOf と同じ目安）
 const START = 30; // 始めの 0.3 秒は、雑音の床を決めるのに使う
 const DROP = -18; // こもった音とみなす、高い所の落ち込み（dB）。後の音がまだ分からないので、録音の時（analyze.ts）より厳しく
 
@@ -34,6 +35,13 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     resampler = null; rate = 0; fit = starter(profiles);
   }
 
+  /** 枠 k までの 1 秒、大きさがほとんど揺れていないか。 */
+  function steady(k: number): boolean {
+    let least = Infinity; let most = 0;
+    for (let i = 0; i < STEADY; i++) { const v = ring.rms[(k + KEEP - i) % KEEP]; least = Math.min(least, v); most = Math.max(most, v); }
+    return most < least * 1.03;
+  }
+
   /** 雑音の床と声の上（すぐ上がり、ゆっくり下がる）を追いかけて、声の有無と開き具合を決める。 */
   function gate(k: number): void {
     ring.rms[k] = size;
@@ -41,8 +49,9 @@ export function createVowelStream(o: { profiles?: readonly VowelProfile[] } = {}
     else if (size < floor) floor += (size - floor) * 0.2;
     // 床は「直近 2 秒でいちばん静かな所」へ上がる。長く伸ばした声を雑音と間違えないように、声帯がはっきり震えている間は上げない
     else if (!(on && ring.tone[(k + KEEP - 1) % KEEP] > 0.6)) floor = Math.max(floor, floor + (ring.rms.reduce((a, b) => Math.min(a, b)) - floor) * 0.02);
+    else if (steady(k)) floor = size; // うなりの途中では、口を開けたままにしない
     peak = Math.max(LOUD, size, peak * 0.9993);
-    const bar = Math.max(SILENT, 3 * floor, Math.min(3 * noiseOf(profiles), 0.25 * peak), 0.08 * peak); // 見本の静けさは下限にだけ使う（analyze.ts の gateOf と同じ）
+    const bar = Math.max(3 * floor, 0.08 * peak, Math.min(SILENT, 0.1 * peak), Math.min(3 * noiseOf(profiles), 0.25 * peak)); // 決め方は録音の時（analyze.ts の gateOf）と同じ。見本の静けさは下限にだけ使う
     on = count >= 3 && size > (on ? bar * 0.7 : bar);
     if (!on) { recent.fill(-1); now = { shape: 'n', level: 0 }; return; }
     const top = Math.log10(peak) - 0.1; const low = Math.min(Math.log10(bar * 0.8), top - 0.5);

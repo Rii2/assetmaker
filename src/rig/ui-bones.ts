@@ -2,7 +2,7 @@
 import {
   addCustomSlot, assignLoose, moveSlot, removeAttachment, setJoint, setPoseMatch, shiftZ, unassign,
 } from './character.ts';
-import { boneDef, boneLabel, boneOrder } from './family.ts';
+import { boneDef, boneLabel, boneOrder, slotDef } from './family.ts';
 import { templateFromCharacter } from './package.ts';
 import { aiFillCharacter } from './ai-fill.ts';
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
@@ -14,7 +14,7 @@ import type { RigCharacter } from './types.ts';
 import { CHEV, I_X, closeMenu, esc, helpSpan, moreButton, mountHelps, showMenu, thumbEl } from './ui-a-kit.ts';
 import {
   GROUP_CHAR, LIST_ROWS, LOOSE_ROWS, ROW_H, bonesStatus, canSplit, defaultTemplateName, partRows, percentToPose, poseToPercent,
-  roundJoint, targetGroups, uniqueSlotName,
+  roundJoint, splitPairReason, targetGroups, uniqueSlotName,
 } from './ui-bones-model.ts';
 import { notesLine } from './ui-setup-model.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
@@ -26,6 +26,8 @@ const OPS: Record<Op, { label: string; busy: string; done: string }> = {
   split: { label: 'ひじ・ひざで分ける', busy: 'ひじ・ひざで分けています', done: '分けました' },
   fill: { label: '隠れた所を埋める', busy: '隠れた所を埋めています', done: '埋めました' },
 };
+
+const SPLIT_PAIR = '左右に分ける';
 
 export function mountBones(ctx: RigSectionCtx): RigSection {
   const { store, root } = ctx;
@@ -120,6 +122,22 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
       if (store.character !== c) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
       store.commit(r.character, spec.label);
       msg = notesLine(r.notes) || spec.done;
+    } catch (err) { ctx.showError(err); }
+    finally { ctx.setBusy(null); busy = false; renderTools(); renderMsg(); }
+  }
+  // ---- 左右 1 組で描いた 1 枚を、左と右のスロットに分ける（docs/assetmaker/pro-ui-spec.md §9）------
+  async function runSplitPair(slotId: string): Promise<void> {
+    const c = store.character, pair = c && slotDef(c, slotId)?.pair;
+    if (!c || !pair || busy) return;
+    ctx.showError(null);
+    busy = true; renderTools();
+    try {
+      const call = ctx.request<'character'>({ type: 'split-pair', character: c, template: store.template, slotId });
+      ctx.setBusy({ text: '左右に分けています', cancel: () => call.cancel() });
+      const r = await call.promise, text = notesLine(r.notes);
+      if (store.character !== c) { ctx.toast('途中で変わったので、反映しませんでした', 'error'); return; }
+      if (r.character.slots[pair]?.variants.length) { store.commit(r.character, SPLIT_PAIR); msg = text; }
+      else ctx.toast(text, 'error', 6000); // 分けられない絵: 返ってきた文が理由
     } catch (err) { ctx.showError(err); }
     finally { ctx.setBusy(null); busy = false; renderTools(); renderMsg(); }
   }
@@ -315,6 +333,12 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
       const name = document.createElement('span');
       name.className = 'ra-name'; name.textContent = r.label; name.title = r.label;
       row.append(g, thumbEl(r.attachment.image, 28), name);
+      if (r.guessed) {
+        row.classList.add('is-guessed');
+        const by = document.createElement('span');
+        by.className = 'ra-by'; by.textContent = '（形から）'; by.title = '名前の無いレイヤーを、形から近い骨に付けました';
+        row.append(by);
+      }
       if (r.variants >= 2) {
         const n = document.createElement('span');
         n.className = 'ra-badge'; n.textContent = String(r.variants); n.title = `バリエーション ${r.variants}`;
@@ -346,16 +370,19 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     if (!content) return;
     const ids = content.variants.map((v) => v.id);
     const label = partRows(c, t).find((r) => r.slotId === slotId)?.label ?? slotId;
+    const whole = busy ? '処理中です' : splitPairReason(c, t, slotId);
     const items = [
       { label: '手前へ', disabled: shiftZ(c, t, slotId, 'front') === c, run: () => commit(shiftZ(c, t, slotId, 'front'), '手前へ') },
       { label: '奥へ', disabled: shiftZ(c, t, slotId, 'back') === c, run: () => commit(shiftZ(c, t, slotId, 'back'), '奥へ') },
       { label: '別のスロットへ…', run: () => openMoveMenu(slotId, anchor) },
+      { label: SPLIT_PAIR, disabled: whole !== null, run: () => { void runSplitPair(slotId); } },
       { label: '未割り当てへ戻す', run: () => commit(ids.reduce((x, id) => unassign(x, slotId, id), c), '未割り当てへ戻す') },
       { label: '消す', danger: true, run: () => {
         if (commit(ids.reduce((x, id) => removeAttachment(x, id), c), 'パーツを消す') && store.view.selectedSlot === slotId) store.setView({ selectedSlot: null });
       } },
     ];
     showMenu(anchor, items, `${label}のメニュー`);
+    if (whole) for (const b of document.querySelectorAll<HTMLElement>('.ra-menu .ra-mi')) if (b.textContent === SPLIT_PAIR) b.title = whole;
   }
   function openMoveMenu(from: string, anchor: HTMLElement): void {
     const c = store.character;

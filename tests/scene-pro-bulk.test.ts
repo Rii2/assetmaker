@@ -46,6 +46,7 @@ const marks = (p: SceneProject): string => (p.markers ?? []).map((m) => `${m.nam
   check('拍: 範囲の中の拍だけ・両端を含む・最初の拍より前には無い', round(K.beatTimes(beat, 0, 2)) === '0.25,0.75,1.25,1.75' && round(K.beatTimes(beat, 0.75, 1.75)) === '0.75,1.25,1.75' && round(K.beatTimes(beat, 0.76, 1.7)) === '1.25' && K.beatTimes(beat, 2, 1).length === 0 && round(K.barTimes(beat, 0, 7)) === '0.25,2.25,4.25,6.25', round(K.beatTimes(beat, 0, 2)));
   const long = K.beatTimes({ bpm: 128, offset: 0.1, beats: 4 }, 0, SCENE_MAX_SECONDS);
   check('拍: いちばん長い作品の終わりでも、ずれない', long.length === 1280 && Math.abs(long[1279] - (0.1 + (1279 * 60) / 128)) < 1e-9 && K.beatTimes({ bpm: 300, offset: 0, beats: 4 }, 0, 1e12).length === SCENE_MAX_SECONDS * 5 + 1, `${long.length} 拍・最後 ${long[long.length - 1].toFixed(6)} 秒`);
+  check('拍: 正していない拍（0 以下の速さや拍子）を渡しても、空で終わる', [K.beatTimes({ ...beat, bpm: -120 }, 0, 9), K.beatTimes({ ...beat, bpm: 0 }, 0, 9), K.barTimes({ ...beat, beats: -4 }, 0, 9), K.barTimes({ ...beat, beats: 0 }, 0, 9), K.beatTimes({ ...beat, offset: Number.NaN }, 0, 9)].every((x) => x.length === 0));
   const p = K.setBeat(S, {});
   check('拍: 決める・直す（言わなかった項目は今の値）・消す', JSON.stringify(p.beat) === JSON.stringify(K.BEAT_DEFAULT) && JSON.stringify(K.setBeat(p, { bpm: 90 }).beat) === '{"bpm":90,"offset":0,"beats":4}' && !('beat' in K.setBeat(p, null)) && K.setBeat(S, null) === S && K.setBeat(p, { bpm: 120 }) === p);
   check('拍: 速さ 30〜300・小節の拍 1〜16・ずれは 0 から', JSON.stringify(K.setBeat(S, { bpm: 5, offset: -1, beats: 0 }).beat) === '{"bpm":30,"offset":0,"beats":1}' && JSON.stringify(K.setBeat(S, { bpm: 9999, beats: 99 }).beat) === '{"bpm":300,"offset":0,"beats":16}' && K.setBeat(S, { bpm: Number.NaN }) === S);
@@ -56,7 +57,8 @@ const marks = (p: SceneProject): string => (p.markers ?? []).map((m) => `${m.nam
 // ---- 吸着 ----
 {
   const plain = buildRows(S, c2); let p = must(K.addMarker(S, 1.5)).p; const m = p.markers![0].id; p = must(K.addMarker(p, 4.4)).p; const rows = buildRows(p, c2);
-  check('吸着: 目印も拍も無い作品のタイムラインは、今までと同じ', plain.every((r) => !('marks' in r)) && JSON.stringify(rows.map(({ marks: _m, ...r }) => r)) === JSON.stringify(plain));
+  // 目印を打つと、いちばん上に目印の行が 1 本だけ増える（pro-ui-spec.md §10.1）。ほかの行は、吸い付く時刻（marks）のほかは同じ
+  check('吸着: 目印も拍も無い作品のタイムラインは、今までと同じ', plain.every((r) => !('marks' in r) && r.kind !== 'marks') && rows[0].kind === 'marks' && JSON.stringify(rows.slice(1).map(({ marks: _m, ...r }) => r)) === JSON.stringify(plain));
   const extra = snapTargets(rows, 0, '').filter((t) => !snapTargets(plain, 0, '').includes(t)); check('吸着: 目印に吸い付く', round(extra) === '1.5,4.4' && snapTo(4.43, snapTargets(rows, 0, ''), 0.05) === 4.4, round(extra));
   check('吸着: 動かしている物の、今いる所には吸い付かない', !snapTargets(rows, 0, m, 1.5).includes(1.5) && snapTargets(rows, 0, m, 1.5).includes(p.markers![1].t));
   const b = snapTargets(buildRows(K.setBeat(S, { bpm: 60, offset: 0.35 }), c2), 0, ''); const far = Math.ceil(seconds) + 20.35;
@@ -121,6 +123,24 @@ const mixed = <T>(xs: readonly T[], order: readonly number[]): T[] => order.map(
   check('長い録音: 区間が少なければ、ある分だけ', cut(5, [[0, 1], [2, 3]]) === '0:0-1 1:2-3' && cut(3, []) === '' && cut(0, [[0, 1]]) === '');
   const given = spans([[4, 5], [0, 1], [Number.NaN, 2], [3, 3], [2, 3]]); const copy = JSON.stringify(given);
   check('長い録音: 順がばらばらでも、読めない区間があっても・渡した物は書き換えない', matchSpans(3, given).map((m) => m.span.from).join() === '0,2,4' && JSON.stringify(given) === copy);
+
+  // またいではいけない所（もう手で決めた区間）を渡す
+  type Pairs = readonly (readonly [number, number])[]; const past = (lines: number, xs: Pairs, walls: Pairs): string => matchSpans(lines, spans(xs), spans(walls)).map((m) => `${m.line}:${m.span.from}-${m.span.to}`).join(' ');
+  const rest: Pairs = [[0, 1], [2.8, 3.8], [6, 7], [9, 10]]; const held = past(3, rest, [[1.4, 2.4]]);
+  check('長い録音: もう決めた区間をはさむ 2 つは、間が一番短くてもつながない（ほかの短い所をつなぐ）', held === '0:0-1 1:2.8-3.8 2:6-10' && cut(3, rest) === '0:0-3.8 1:6-7 2:9-10', held);
+  const over = past(2, [[0, 1], [1.2, 2], [4, 5], [7, 8]], [[2.5, 3.5], [5.5, 6.5]]); check('長い録音: つなげずに余った後ろの区間は、当てない', over === '0:0-2 1:4-5' && past(1, [[0, 1], [3, 4]], [[1.5, 2.5]]) === '0:0-1', over);
+  const walls = spans([[5.5, 6.5], [Number.NaN, 99], [1.1, 1.1], [1.15, 1.05], [-Infinity, Infinity], [2.5, 3.5]]); const before = JSON.stringify(walls); const same = matchSpans(2, spans([[0, 1], [1.2, 2], [4, 5], [7, 8]]), walls).map((m) => `${m.line}:${m.span.from}-${m.span.to}`).join(' ');
+  check('長い録音: 決めた区間は、順がばらばらでも、読めない物が混ざってもよい・渡した物は書き換えない', same === '0:0-2 1:4-5' && JSON.stringify(walls) === before, same);
+  let seed = 7; const rnd = (): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; }; const bad: string[] = []; let hard = 0;
+  for (let k = 0; k < 600; k++) {
+    let t = 0; const all = Array.from({ length: 2 + Math.floor(rnd() * 9) }, () => { const from = t + 0.1 + rnd(); t = from + 0.1 + rnd(); return { from, to: t }; }); const done = all.filter(() => rnd() < 0.3); const left = all.filter((x) => !done.includes(x)); const n = 1 + Math.floor(rnd() * 5);
+    const crosses = (r: { span: { from: number; to: number } }[]): boolean => r.some((m) => done.some((w) => w.from < m.span.to && w.to > m.span.from)); const r = matchSpans(n, left, done); if (crosses(matchSpans(n, left))) hard++;
+    if (crosses(r) || r.length > n || r.some((m, i) => m.line !== i || (i > 0 && r[i - 1].span.to > m.span.from)) || JSON.stringify(matchSpans(n, left, [])) !== JSON.stringify(matchSpans(n, left))) bad.push(JSON.stringify([n, left, done]));
+  }
+  check('でたらめな録音 600 本: 決めた区間を 1 つも含まない・上から 1 つずつ・空の並びなら省いた時と同じ', bad.length === 0 && hard > 50, bad[0] ?? `渡さなければ含んでしまう物 ${hard} 本`);
+  // 時間は PC の混み具合で変わるので、決めた区間を見た回数で確かめる（つなぐたびに全部の間を数え直すと 640 万回。1,500 個に分かれた録音では、表を描くたびに 0.4 秒かかる）
+  let looks = 0; const talk = Array.from({ length: 600 }, (_, i) => ({ from: i * 2, to: i * 2 + 1 + ((i * 7919) % 97) / 100 })); const mine = talk.filter((_, i) => i % 30 === 29).map((w) => ({ to: w.to, get from() { looks++; return w.from; } }));
+  const long = matchSpans(100, talk.filter((_, i) => i % 30 !== 29), mine); check('長い録音: 区間が多くても、決めた区間との重なりを数え直さない（区間 580 個・決めた区間 20 個で 4 万回まで）', long.length === 100 && looks < 40000, `${looks} 回`);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

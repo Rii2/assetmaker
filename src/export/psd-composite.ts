@@ -63,7 +63,7 @@ export function baseState(l: Layer): LayerState {
 // ---------------------------------------------------------------------------------------------
 // ブレンド（各チャンネル 0..1）。Photoshop の式。
 
-type BlendFn = (cb: number, cs: number) => number;
+export type BlendFn = (cb: number, cs: number) => number;
 
 const multiply: BlendFn = (b, s) => b * s;
 const screen: BlendFn = (b, s) => b + s - b * s;
@@ -79,7 +79,8 @@ const BLEND: Record<string, BlendFn> = {
   'color dodge': (b, s) => (b <= 0 ? 0 : s >= 1 ? 1 : Math.min(1, b / (1 - s))),
 };
 
-function blendFor(mode: string | undefined, name: string, warnings: string[], warned: Set<string>): BlendFn | null {
+/** 描画モードの式。通常・通り抜け・知らないモードは null（通常で近似し、warnings に 1 回だけ書く）。 */
+export function blendFor(mode: string | undefined, name: string, warnings: string[], warned: Set<string>): BlendFn | null {
   if (!mode || mode === 'normal' || mode === 'pass through') return null;
   const f = BLEND[mode];
   if (f) return f;
@@ -90,9 +91,9 @@ function blendFor(mode: string | undefined, name: string, warnings: string[], wa
   return null;
 }
 
-interface MaskInfo { data: ArrayLike<number>; w: number; h: number; left: number; top: number; def: number }
+export interface MaskInfo { data: ArrayLike<number>; w: number; h: number; left: number; top: number; def: number }
 
-interface BlendParams {
+export interface BlendParams {
   /** opacity * fillOpacity (0..1) */
   alpha: number;
   fn: BlendFn | null;
@@ -102,7 +103,7 @@ interface BlendParams {
 }
 
 /** src（sx, sy に置かれた w×h の画像）を dest（W×H・非乗算 RGBA）へ合成する。 */
-function blendInto(dest: Uint8ClampedArray, W: number, H: number, src: ArrayLike<number>, sw: number, sh: number, sx: number, sy: number, p: BlendParams): void {
+export function blendInto(dest: Uint8ClampedArray, W: number, H: number, src: ArrayLike<number>, sw: number, sh: number, sx: number, sy: number, p: BlendParams): void {
   const x0 = Math.max(0, sx), x1 = Math.min(W, sx + sw);
   const y0 = Math.max(0, sy), y1 = Math.min(H, sy + sh);
   const { fn, mask, clip } = p;

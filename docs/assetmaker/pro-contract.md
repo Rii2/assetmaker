@@ -107,19 +107,20 @@ export function cleanMouthOptions(v: unknown): MouthOptions;
 export const BUILTIN_PROFILES: readonly VowelProfile[];
 ```
 
-- **分析**: 16 kHz・モノラルに直す（折り返しの雑音を防ぐ）→ プリエンファシス 0.97 → 窓 1024・刻み 160（実時間は 256 まで）→ ハミング窓 → FFT → メル 30 本 → 対数 → DCT → c1〜c12。
+- **分析**: 16 kHz・モノラルに直す（折り返しの雑音を防ぐ）→ プリエンファシス 0.97 → 窓 1024・刻み 160（実時間は 256 まで）→ ハミング窓 → FFT → ならす（`smear`。高い声の倍音の山で母音を間違えないため）→ メル 30 本 → 対数 → DCT → c1〜c12。
 - **標準の見本**: 日本語の長い母音の F1・F2 の公表値（男 a 656/1345・i 305/2101・u 350/1653・e 447/1871・o 422/1102、女 a 763/1568・i 329/2472・u 388/1817・e 472/2232・o 458/1187）と、よくある F3・F4・帯域から、声道のスペクトルの山を計算で作り、同じ MFCC にかけて平均にする。男・女・高い声（女の値を約 1.15 倍）の 3 本。距離はばらつきで割った 2 乗和。3 本のうち、その声の全体に合う 1 本を選んでから判定する（実時間は直近 2 秒で選び直す）。
-- **声の有無**: 雑音の床（下から 10% の大きさ）の 3 倍と、最大の 8% の大きい方を超えたら声。戻りは 0.7 倍（行ったり来たりしない）。
+- **声の有無**: 雑音の床（下から 10% の大きさ）の 3 倍と、最大（99% の点で代用）の 8% の大きい方を超えたら声。ただし、しきいは最大の 1/4 を超えない。戻りは 0.7 倍（行ったり来たりしない）。見本の `noise` は、しきいの下限にだけ使う。長い録音（8 秒より長い）で声が全体の 1% より短い時は、いちばん大きい所に声帯の震えが聞こえれば、そこから測り直す。マイクでは、直近 1 秒の大きさが 3% も揺れない音（うなり・笛）は声としない。
 - **開き具合** `level`: `log10(RMS)` の、その声の下と上（10%・95% の点）を 0〜1 に。母音の形は、直近 5 枠の多数決。
-- **読みの割り当て** `alignReading`: 母音・ん・っ・間・子音の並びを左から右へ動的計画法で当てる（刻み 10 ms・母音の最短 40 ms・子音 20〜150 ms・`pau` は声の無い所だけ・頭と終わりの無音は自由）。局所の費用 = 見本との距離＋声の有無。当てた結果の時刻は必ず昇順で、全体が声の長さに収まる。
+- **読みの割り当て** `alignReading`: 母音・ん・っ・間・子音の並びを左から右へ動的計画法で当てる（刻み 10 ms・母音の最短 40 ms・子音 20〜150 ms・`pau` は声の無い所だけ・頭と終わりの無音は自由・ん と っ は 250／350 ms × ゆっくり度まで長くてよい）。読みに書いていない間は、母音・ん・っ の後ろにだけ置く（子音とその母音の間には入れない）。局所の費用 = 見本との距離＋声の有無。当てた結果の時刻は必ず昇順で、全体が声の長さに収まる。
 - **口の決まり** `mouthFromPhones`:
-  - 母音はその形。同じ母音が続く時（ああ・長音）は、2 つ目を `level 0.6` にして動きを残す。無声の母音（大文字）は `level 0.35`。
-  - `m`・`b`・`p`（`my`・`by`・`py` も）は `n`（`o.lips` が false なら飛ばす）。`w`・`f` は `u` の小さい口（`level 0.35`）。ほかの子音は口を閉じず、次の母音の形を `level 0.45` で先に作る。
+  - 母音はその形。同じ母音が続く時（ああ・長音）は、1 つおきに `level 0.6` にして動きを残す。無声の母音（大文字）は `level 0.35`。`mouthFromReading` では、その母音の実際の大きさで `level` を 0.6〜1 に。
+  - `m`・`b`・`p`（`my`・`by`・`py` も）は `n`（`o.lips` が false なら飛ばす）。`w`・`f`（`v`・`kw`・`gw`・`fy` も）は `u` の小さい口（`level 0.35`）。ほかの子音は口を閉じず、次の母音の形を `level 0.45` で先に作る（`0.75 × hold ÷ fps` 秒より短い子音は、次の母音の `level` のまま始める）。
   - `N` = `n`（前後が母音で 60 ms より短ければ飛ばす）。`cl`（っ）は直前の形を `level 0.3` に。`pau` は `n`。
-- **間引き** `thinMouth`（全部の入口がここを通る）: `o.fps` のコマの頭へそろえる（同じコマに複数あれば長い物が勝つ。`n` は `m/b/p` と間の物を優先）→ 1 つの口は最短 `o.hold` コマ（足りない物は、前後の長い方へ吸わせる。`m/b/p` は `max(1, hold − 1)` コマを守る）→ `o.lead` コマ早める（0 より前へは出さない）→ 頭は必ず `t: 0`・終わりは必ず閉じる → `level` は 0.05 刻み → 同じ物が続けば 1 つに。`o.shapes === false` なら `shape`・`level` を付けず、開きと閉じだけ。
+  - 台本の無い声（`mouthFromVoice`）でも、`o.lips` なら、こもった音（ま・ば・ぱ行）で閉じる。`level` の下限は 0.15。
+- **間引き** `thinMouth`（全部の入口がここを通る）: `o.fps` のコマの頭へそろえる（同じコマに複数あれば長い物が勝つ。`n` は `m/b/p` と間の物を優先）→ 1 つの口は最短 `o.hold` コマ（足りない物は、前後の長い方へ吸わせる。`m/b/p` は `max(1, hold − 1)` コマを守る）→ `o.lead` コマ早める（0 より前へは出さない）→ 頭は必ず `t: 0`・終わりは必ず閉じる → `level` は 0.05 刻み → 同じ物が続けば 1 つに。`o.shapes === false` なら `shape`・`level` を付けず、開きと閉じだけ（`level` 0.5 未満は閉じ・母音の変わり目で小さく閉じる）。どの口を残すかは、順番の処理でなく動的計画法で決める（端から順に吸わせると、後ろほどずれるため）。
 - 印は必ず `shape === 'n' ⇔ tag === 'closed'`。1 本の上限は 4,000 個。
 - `mouthFromText`: かなは読めるとおりの母音（拗音・促音・長音・「は／へ」はそのまま字の母音）。漢字・英数字は、字の番号から決まる 1〜2 個の母音（同じ文なら必ず同じ）。句読点で閉じる。今の `guessMouth` と同じ長さの割り振り。
-- `speechSpans`: `gap`（既定 0.35 秒）より長い静けさで切り、前後に `pad`（既定 0.08 秒）を足す。
+- `speechSpans`: `gap`（既定 0.35 秒）より長い静けさで切り、前後に `pad`（既定 0.08 秒）を足す。`most` は区間の数の上限。
 - **試験**: 音源フィルターで作った母音（男・女・高い声 × 5 母音）で、標準の見本が 90% 以上。5 母音の並びを当てた境目の誤差の中央値が 30 ms 以下。`thinMouth` の決まりを全部。乱数の列 1,000 本で「昇順・最短のコマ・終わりは閉じ」が崩れない。60 秒の声の `mouthFromVoice` が 3 秒以内。
 
 **触るファイル**: `src/voice/*`（`types.ts` 以外）。試験 `tests/voice.test.ts`（大きければ `tests/voice-*.test.ts`）。
@@ -149,7 +150,7 @@ export const BUILTIN_PROFILES: readonly VowelProfile[];
 // src/rig/slot-keys.ts — 絵の差し替え・透明度・描く順
 export function setSwap(a: RigAnimation, slot: string, t: number, want: SlotWant): RigAnimation;   // 同じ時刻なら上書き。直前と同じ中身のキーは作らない
 export function setAlpha(a: RigAnimation, slot: string, t: number, v: number): RigAnimation;        // 繰り返す動きは、最初と最後の値をそろえる
-export function setZ(a: RigAnimation, slot: string, t: number, z: number): RigAnimation;            // -200〜200
+export function setZ(a: RigAnimation, slot: string, t: number, z: number): RigAnimation;            // -400〜400（組み込みの動きが 400 まで使う）
 export function swapAt(a: RigAnimation, slot: string, t: number): SwapKey | null;
 export function swapLabel(k: SlotWant): string;                                                    // 「閉じ」「あ」「い（小）」「笑い目」「出さない」「そのまま」
 // src/rig/event-keys.ts — 合図
@@ -213,7 +214,7 @@ export function manualParams(s: { x: number; y: number; blink: boolean; mouth: M
 // source.ts — 全部をまとめて RigLiveSource にする
 export function createLiveSource(d: { character(): RigCharacter; template(): RigTemplate; options(): LiveOptions; now?(): number }): LiveRig;
 export interface LiveRig extends RigLiveSource {
-  setFace(p: LiveParams | null, at: number): void; setMouth(m: LiveMouth | null): void; setManual(p: LiveParams | null): void;   // 口は マイク → 手 → カメラ の順に強い
+  setFace(p: LiveParams | null, at: number): void; /* 見失いは、写した時刻 at でなく届いた時刻で数える（遅い PC で「見えない」に落ちないため） */ setMouth(m: LiveMouth | null): void; setManual(p: LiveParams | null): void;   // 口は マイク → 手 → カメラ の順に強い
   startRecord(o: RecordOptions): void; stopRecord(): RigAnimation | null; readonly recording: boolean; readonly seconds: number;
 }
 // mic.ts・camera.ts — ブラウザだけの薄い所（getUserMedia・AudioContext・canvas → JPEG）。計算は持たない
@@ -227,11 +228,11 @@ export function readVideoFaces(file: Blob, link: FaceLink, o: { fps: number; onP
 - 効き: 向き = 較正からの差 ÷（yaw 28 度・pitch 20 度）を -1〜1 に。`roll` はそのまま度（±25 まで）。視線は `eyeLook*` の差。まぶたは `eyeBlink*` を、較正の値〜0.75 で 0〜1 に伸ばす（0.85 以上で 1・いったん閉じたら 0.75 を下回るまで開かない）。見開きは `eyeWide*`。まゆは `browInnerUp`・`browOuterUp*`・`browDown*`、傾きは `browDown` − `browInnerUp`。
 - 口（カメラ）: `jawOpen` と口の開きで `level`。すぼめ（`mouthPucker`・`mouthFunnel`）が強ければ、開きが小さい時 u・大きい時 o。横へ引く（`mouthStretch*`・`mouthSmile*`）が強ければ、開きが小さい時 i・大きい時 e。ほかは a。`level < 0.12` は n。
 - `livePose`: `withFace` で顔を入れ、`head.rot = roll`・`neck.rot` と `chest.rot` に少し分け（0.3・0.12）、`turnX/Y` を `head.tx/ty` にも少し（体の大きさの 1.2%）、`shiftX/Y` は `chest.tx/ty`。口は `slots.mouth = {tag, shape, level}`。切った所（`parts`）は 0。`gain` を掛けた後で上限に収める。
-- **録り**: `push` は自動の動き（息・揺れ）を掛ける前の姿勢を受ける。`finish` は `RecordOptions.fps` の格子にそろえ、骨ごとに `reduceKeys(…, {curve: true})`（許す差 = 角度 0.35 度・つまみ 0.02・位置 0.0015 × `thin`）、口は `thinMouth`。動かなかった骨は入れない。長さは `KEY_SNAP` に切り上げ・0.25〜20 秒。20 秒で録りを止める（`seconds` で分かる）。
+- **録り**: `push` は自動の動き（息・揺れ）を掛ける前の姿勢を受ける。`finish` は `RecordOptions.fps` の格子にそろえ、骨ごとに `reduceKeys(…, {curve: true})`（許す差 = 角度 0.35 度・つまみ 0.02・位置 0.0015 × `thin`）、口は `thinMouth`。動かなかった骨は入れない。コマが 0.25 秒より長く来なければ「穴」とみなし、その間は口を閉じ、まぶたは両端の開いている方にする（首や体は直線でつなぐ）。長さは `KEY_SNAP` に切り上げ・0.25〜20 秒。20 秒で録りを止める（`seconds` で分かる）。
 - 録った物を今の動きへ重ねるのは、`composeMotion`（§3）の役目。ここではしない。`RigLiveSource.over` は画面が決める（`createLiveSource` は付けない）。
 - **音と動きの頭をそろえる**: `startRecord` は、その時からの秒で `push` を受ける。マイクの音は `MicLive.startRecord` を同じ瞬間に呼んで録る（画面の仕事）。
-- **ブラウザの所**: 映像は 480×360 くらいに縮めて JPEG 0.8。`send` が `'busy'` なら、その 1 枚は捨てる。1 秒に 30 枚まで。止めたら `MediaStreamTrack.stop()` と `AudioContext.close()` を必ず呼ぶ（赤い印が消える）。許しが出ない・機械が無い時は、次に何をすればよいかの文。`readVideoFaces` は、コマの頭へ送って 1 枚ずつ読む（`'busy'` は待って出し直す）。
-- **試験**: `faceToLive` の符号を鏡あり／なしで。較正の後、同じ顔を渡すと全部ほぼ 0。まぶたの行ったり来たりが無い。見失いの時刻。録り → `sampleAnimation` で読み直した差が許す差以内・20 秒の震える列でもキー 600 個以下。`livePose` が `validateAnimation` に通る動きになる。
+- **ブラウザの所**: 映像は 480×360 くらいに縮めて JPEG 0.8。`send` が `'busy'` なら、その 1 枚は捨てる。絵が替わっていなければ送らない（`getVideoPlaybackQuality().totalVideoFrames` で見る）。1 秒に 30 枚まで。止めたら `MediaStreamTrack.stop()` と `AudioContext.close()` を必ず呼ぶ（赤い印が消える）。許しが出ない・機械が無い時は、次に何をすればよいかの文。`readVideoFaces` は、コマの頭へ送って 1 枚ずつ読む（`'busy'` は待って出し直す）。
+- **試験**: `faceToLive` の符号を鏡あり／なしで。較正の後、同じ顔を渡すと全部ほぼ 0。まぶたの行ったり来たりが無い。見失いの時刻。録り → `sampleAnimation` で読み直した差が許す差以内・20 秒の震える列（1 秒 12 個を超えるキーが要る = およそ 4 Hz より速い）は、口込みで 600 個以下。元気な演技（1〜3 Hz）は、数より動きを残す方を取る（許す差を広げるのは 6 倍まで。1,000〜1,700 個になる事がある）。`livePose` が `validateAnimation` に通る動きになる。
 
 **触るファイル**: `src/rig/live/*`（`types.ts` 以外）。試験 `tests/live.test.ts`。
 
@@ -271,11 +272,14 @@ export function splitPair(c: RigCharacter, t: RigTemplate, slotId: string): { ch
 export function isPlainName(name: string): boolean; // 「レイヤー 12」「Layer 3 copy」「選択部分から」「選択範囲」「挿入されたイメージ」「無題」「名称未設定」「グループ 1」「画像 2」、数字だけ、空
 export function guessSlots(layers: readonly RigSourceLayer[], t: RigTemplate, taken: ReadonlySet<string>, box: Rect): { index: number; slot: string | null; bone: string; score: number }[];
 ```
-- 相手は、名前に意味が無く、見えている物だけ（見えていない物は未割り当てのまま）。
+- 相手は、見えている物だけ（見えていない物は未割り当てのまま）で、次の 2 通り。
+  1. 名前に意味が無い物（`isPlainName`）。
+  2. **名前は在るが読めない物**（12-24 に足した）: スロット・付ける骨の分かる物・目の部品・役割だけの名前・背景・無視する名前の、どれでもない名前（「服」「うで装備」「tops_new」など）。描く人ごとに名前は違うので、読めないだけで絵が見た目から消えてはいけない。スロットに入れるのは点が 0.55 以上の時だけにして、それ未満は、重なりがいちばん大きい骨の自分のパーツにする（名前はレイヤーの名前のまま）。`guess` を渡さない時は、今までどおり未割り当て。
 - 比べる形は、素体の人形（`mannequin.ts` の `buildMannequin`）のスロットごとの絵を、`fitGlobal` と同じ写し方で絵の外接に合わせた物。長辺 192 くらいの格子で、重なりの割合・重心の近さ・大きさの比から点を付け、点の高い順に 1 つずつ決める。手首・足首の先まで 1 枚の絵は、前腕＋手・すね＋足先を合わせた形とも比べる。後ろ髪は、頭より大きく、頭の絵より奥に在る物だけ。
 - 決め手の弱い物（点が 0.35 未満）はスロットに入れず、**重なりがいちばん大きい骨に付けた自分のパーツ**にする（見た目が欠けない）。
 - 名前で決まった物を動かさない。1 つのスロットに 2 枚を当てない。
-- `notes`: 「名前の無いレイヤー 7 枚を、形と場所から当てました」「2 枚は、近い骨に付けた自分のパーツにしました」。
+- 名前の後ろの番号・コピー（「前髪 2」「左目のコピー」「brow_L copy 3」）は外して読む。同時に見えている 2 枚目は、今の決まり（目・まゆ・口は 1 枚に重ねる・ほかは同じ骨の自分のパーツ）。替え絵の名前だけの時（「口_あ」「口-あ」「目 閉じ」「mouth_a」= スロットの名前 + 形や印の名前）は、`口/あ` と同じに読む。
+- `notes`: 「名前の無いレイヤー 7 枚を、形と場所から当てました」「2 枚は、近い骨に付けた自分のパーツにしました」「名前を読めないレイヤー 3 枚（服・胸・うで装備）は、近い骨に付けた自分のパーツにしました」（名前は 3 つまで・あとは「ほか n 枚」）。
 
 ### 6.5 重なりの順（`BuildOptions.order`）
 - `psd` は `zFromOrder` で描いた順に。`auto` は、見えている絵どうしが 24 画素以上重なる組のうち、素体の順と描いた順が逆の組が 1 つでもあれば `psd`、無ければ `template`。`keepOrder` の元は、今までどおり描いた順。関節の下を埋めるかどうかは、順とは関係なく `fillHidden` に従う。`auto` が `psd` を選んだ時は `notes` に出す（「重なりの順は、PSD のままにしました」）。
@@ -313,7 +317,7 @@ export function chooseTemplate(ranks: readonly TemplateRank[], currentId: string
 ```
 - **比べ方**: 絵を長辺 512 くらいに縮めた写しを 1 度だけ作り、素体ごとに小さいまま組み立てて（名前と `guess`）、スロットごとに「絵の形」と「素体の人形の形」（`fitGlobal` と同じ写し方）の重なり ÷ 合わせた広さを出す。頭・胴・腰・手足 12・目・口の平均（広さでは重み付けしない。髪・服・飾り・自分のパーツは数えない）。読めたスロットの割合も点に入れる（1 つしか当たらない素体が高い点にならない）。
 - 向き（正面・斜め・横）と頭身が分かれるように、左右の手足の位置の差・目の位置・頭と体の高さの比が点に効くことを試験で確かめる。効かない時は、その 3 つを別の点として足してよい。
-- **四足**の素体は、前足・後足・しっぽ・マズルのような四足だけの名前が 2 つ以上ある時だけ比べる相手に入れる。反対に、四足の名前が 2 つ以上あって人の腕の名前が無い時は、人型を外す。自分で読み込んだ素体（組み込みでない物）も、ふつうに比べる。
+- **四足**の素体は、前足・後足・しっぽ・マズルのような四足だけの名前が 2 つ以上ある時だけ比べる相手に入れる。反対に、前足か後ろ足の名前が在って人の腕の名前が無い時は、人型を外す（しっぽとマズルだけなら獣人かもしれないので、人型も残す）。四足の名前は種類で数える（左右や、しっぽの 3 分割は 1 つ）。自分で読み込んだ素体（組み込みでない物）も、ふつうに比べる。
 - `chooseTemplate`: いちばん高い点が 0.3 未満、または今の素体との差が 0.05 未満なら、今のまま（迷う時は勝手に替えない）。同じ点なら並びの早い方。
 - 選んだ時の `notes`（先頭）: 「素体は、絵の形から「斜めの SD」にしました」。
 - 速さ: 33 枚 × 4,988 × 5,044 の PSD（中身だけ持った後）で、11 種ぜんぶ比べて 1.5 秒以内。
@@ -327,7 +331,7 @@ export function chooseTemplate(ranks: readonly TemplateRank[], currentId: string
 1. `castMotions`: `motionFits` を使う（斜めのキャラで、正面で作った自分の動きが使える）。
 2. `takeFromRig`: 絵が同じでも、動きが変わっていれば入れ替える（同じ物なら「変わっていません」と出す）。
 3. `.ammotion` を落とす・開くと、選んでいるキャラ（居なければ、最初に合うキャラ）の動きに足す。合わない・壊れた時は理由。
-4. `replaceCast`: 無くなった動きを待機に替えた時、名前を返す（新 `replaceCastReport(p, id, m): { p: SceneProject; lost: string[] }`。`replaceCast` は中でこれを呼ぶ）。
+4. `replaceCast`: 無くなった動きを待機に替えた時、名前を返す（新 `replaceCastReport(p, id, m): { p: SceneProject; lost: string[]; faces: string[] }`。`replaceCast` は中でこれを呼ぶ）。`faces` = 表情の段が使っていたのに無くなった口の絵の名前。名前だけが変わった絵（id も絵も同じ）は、段の名前を付け替えて `faces` に入れない。
 5. 同じキャラのセリフが重なった時は、後から始まった方の口にする。
 
 ### 7.2 口の形
@@ -355,7 +359,7 @@ export function skinAtTime(item: ActorItem, t: number): string | null;
 ### 7.5 収録の声をまとめて割り当てる（新 `src/scene/voices-bulk.ts`）
 ```ts
 export function matchRecordings(lines: readonly { cutId: string; id: string; text: string; speaker: string }[], files: readonly { name: string; duration: number }[]): { line: number; file: number; why: 'text' | 'number' | 'order' }[];
-export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[]; // 1 本の長い録音を、間で切って順に
+export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls?: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[]; // walls = またいでつながない所（もう決めた区間）。 1 本の長い録音を、間で切って順に
 ```
 - ファイル名に入っているセリフの文（VOICEVOX の `001_名前（スタイル）_文….wav`・途中で切れた文も）→ 番号 → 並びの順に合わせる。1 つのセリフに 1 つだけ。
 
@@ -425,3 +429,42 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line:
 - `git stash`・`clean`・`reset --hard`・枝の切り替え・push・依存の追加をしない。`git commit` は単独の呼び出しで。
 - 終わる前に: `npx tsc --noEmit` が 0・自分の試験と、触ったファイルに関わる既存の試験（1 回）・自分の枝にコミット。全部の試験は主が統合の後に流す。
 - 報告: 作った物・決めた事（この文書に無い判断）・流した検査と結果・できなかった事・見つけた担当外の不具合。
+
+## 11. アニメで見ている動きと声を、そのまま動画へ（CARRY）
+
+今は、10 アニメでしゃべらせた後に「動画に入れる」を押しても、11 動画では「待機」で置かれ、声も付いて来ない（12-24 に、本物の PSD で通して分かった）。見ている物を、そのまま渡す。
+
+**渡す物** `src/rig/panel.ts` の `getCurrent()`（11 動画の `RigSnapshot`）に 1 つ足す:
+
+```ts
+/** 見ている動きと、それに敷いた音。動きなし・このキャラに使えない動き（motionFits が false）なら null。 */
+showing?: { motionId: string; guide: RigGuide | null } | null
+```
+
+**計算** 新 `src/scene/carry.ts`（DOM・乱数・時計なし。音の符号化も中でしない）:
+
+```ts
+export interface Carry { motionId: string; /** 敷いた音。bytes = encodeWav した物。 */ sound: { name: string; bytes: Uint8Array; seconds: number; offset: number; volume: number; text: string } | null }
+export interface Carried { p: SceneProject; itemId: string | null; lineId: string | null; /** 入らなかった物（音がいっぱい・カットの上限）。 */ left: 'sound' | 'time' | null }
+export function carryInto(p: SceneProject, cutId: string, castId: string, c: Carry): Carried;
+/** この動きを、作品のどこかで使っているか。 */
+export function usesMotion(p: SceneProject, castId: string, motionId: string): boolean;
+```
+
+- **動き**: `addActor` で置いた人の動きを、見ていた動きに替える（頭からカットの終わりまで）。その出演者の一覧に無い動きなら、今までどおり「待機」。
+- **カットの長さ**: 置く前に人・絵・セリフ・効果音が 1 つも無いカットなら、繰り返さない動きか音が在る時だけ、長さ = 動きの終わりと音の終わりの遅い方（コマに切り上げ・0.5〜120 秒）。繰り返す動きで音が無ければ今のまま。何か在るカットは縮めず、足りない時だけ伸ばす。
+- **音に文が在る**（セリフから作った）: セリフにする。文（400 文字まで）・話す人 = 置いた人・始まり = ずれ・声 = その音・音量・字幕あり。口は、動きに口の行が在ればその行をセリフの頭からの秒に直した物（形・開き具合はそのまま。名前で指す絵は、名前から形が読めればその形、読めなければ開き。「出さない」は閉じ）、無ければ文から。`mouthByHand` は付けない。
+- **音に文が無い**: 効果音にする（始まり = ずれ・音量そのまま）。口は、動きの口の行がそのまま動く。
+- ずれが負の音は、頭を切って 0 秒から（切るのは呼ぶ側 = 画面。計算には 0 以上で渡す）。
+- 音がいっぱい（`addSound` が null）なら、動きだけ置いて `left: 'sound'`。
+
+**画面** `src/scene/panel.ts` の `takeFromRig()`（下の帯の「動画に入れる」・① の「＋ アニメから」が通る道）:
+
+- まだ居ないキャラ: 足して、今のカットに上の決まりで置く。知らせは「「演じた動き 1」で置きました」、音が在れば「声は「セリフ」に入れました」か「音は「効果音」に入れました」を続ける。
+- もう居るキャラ: 今までどおり姿を入れ替える。見ていた動きが自分の動きで、まだ作品で使っていない時は聞く:「「演じた動き 1」を、新しいカットにしますか」〔新しいカットにする〕〔姿だけ新しくする〕（姿が変わっていなければ〔やめる〕）。新しいカットは今のカットの次（背景は `addCut` の決まりのまま）。
+- どちらも 1 手（元に戻す 1 回で、姿も・カットも・音も前のまま）。置いた後は、その人を選んで頭へ送る。
+- 入れ替えの知らせに `replaceCastReport` の `faces` をつなぐ:「無くなった口の絵（笑い口）の所は、ふつうの口にしました」。
+
+**試験**: 新 `tests/scene-carry.test.ts`（動き・長さ・文の在る音・無い音・負のずれ・いっぱい・古い作品）。通し 新 `scripts/e2e-pro-carry.mjs`: サンプルのキャラで、声のファイル＋文の口パクを作る → 「動画に入れる」→ その動き・セリフ・声・口・カットの長さ → 書き出した MP4 に音の道が在る → アニメへ戻って別の動きを作る → もう一度入れる → 聞かれて新しいカット → 元に戻す 1 回。`e2e-all.mjs` の組（`['pro-scene-tl', 'pro-scene-voice']`）に足す。
+
+**触るファイル**: 新 `src/scene/carry.ts`・`src/scene/panel.ts`（`RigSnapshot`・`putCast`・`takeFromRig`・`swapCast`）・`src/rig/panel.ts`（`getCurrent` の 1 行と型）・`docs` 以外の上の試験と通し。

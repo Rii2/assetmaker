@@ -2,10 +2,10 @@
 // 11 動画の不具合の直し（docs/assetmaker/pro-contract.md §7.1）の試験: 斜めのキャラの自分の動き・アニメの今の姿・.ammotion の受け取り・入れ替えで無くなった動き・重なったセリフの口。
 import { AMMOTION_MAX_BYTES, motionFromJson, motionToJson, newMotion } from '../src/rig/motion-edit.ts';
 import { RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
-import type { RigAnimation, RigCharacter, RigFamily, RigView } from '../src/rig/types.ts';
+import type { Attachment, RigAnimation, RigCharacter, RigFamily, RigView, Skin } from '../src/rig/types.ts';
 import * as M from '../src/scene/cast-motion.ts';
 import * as E from '../src/scene/edit.ts';
-import { mediaKind } from '../src/scene/media.ts';
+import { mediaKind, takeOrder } from '../src/scene/media.ts';
 import { PoseTrack, castMotions } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
 import type { Pick as Picked } from '../src/scene/store.ts';
@@ -66,6 +66,10 @@ const calm = { breath: 0, blink: 0, sway: 0 };
     [{ kind: 'item', id: img.id }, null], [{ kind: 'key', who: null, t: 0 }, null], [{ kind: 'line', id: 'l1' }, null], [{ kind: 'none' }, null], [{ kind: 'item', id: 'n999' }, null],
   ];
   check('.ammotion: 選んでいるキャラ = 置いた人・その動き・キー・表情・衣装（絵やセリフを選んでいる時は、選んでいない扱い）', picks.every(([k, want]) => M.pickedCast(img.p, c2, k) === want) && M.pickedCast(img.p, p.cuts[0].id, { kind: 'item', id: a }) === null, picks.filter(([k, want]) => M.pickedCast(img.p, c2, k) !== want).map(([k]) => k.kind).join());
+  // まだ誰もいない作品に、キャラと動きを一緒に落とす（渡される順は、フォルダの並びしだい）
+  const bundle = ['走る.ammotion', 'ハル.amchar', '背景.png', '投げる.ammotion', '声.wav'].map((name) => ({ name, k: mediaKind({ name, type: '' }) })); const order = takeOrder(bundle); let q = E.newProject(); let who: string | null = null; const fails: string[] = [];
+  for (const x of order) { if (x.k === 'amchar') { const r = must(addMannequin(q, 'ハル')); q = r.p; who = r.id; } else if (x.k === 'ammotion') { const r = M.addCastMotion(q, mine(x.name.slice(0, -9), 'front'), who); q = r.p; if (!r.castId) fails.push(r.why); } }
+  check('.ammotion: キャラと一緒に入れた時は、動きを最後に足す（ほかは渡された順のまま・渡した並びは書き換えない）', order.map((x) => x.name).join() === 'ハル.amchar,背景.png,声.wav,走る.ammotion,投げる.ammotion' && bundle[0].name === '走る.ammotion' && have(q) === '走る+投げる' && !fails.length, `${have(q)} ${fails.join()}`);
   check('ほかのファイルの見分けは、今までどおり', mediaKind({ name: 'a.amscene', type: '' }) === 'amscene' && mediaKind({ name: 'a.amchar', type: '' }) === 'amchar' && mediaKind({ name: 'a.png', type: '' }) === 'image' && mediaKind({ name: 'a.wav', type: '' }) === 'sound' && mediaKind({ name: 'a.json', type: 'application/json' }) === null && mediaKind({ name: 'ammotion', type: '' }) === null);
 }
 
@@ -79,6 +83,45 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('入れ替え: 作品は replaceCast と同じ', JSON.stringify(r.p?.cuts) === JSON.stringify(E.replaceCast(p, id, next).cuts));
   const same = E.replaceCastReport?.(p, id, { ...p.cast[0] }); const gone = E.replaceCastReport?.(p, 'm999', next);
   check('入れ替え: 無くなった動きが無ければ空・居ない出演者なら作品もそのまま', same?.lost.length === 0 && gone?.lost.length === 0 && gone?.p === p);
+  // 向きの違うキャラへ: アキの動きは 待機 → 手を振る → 待機。「待機」は入れ替えた先の「待機」になるだけなので、無くなった動きに数えない
+  const side = addMannequin(S, 'ヨコ', 'side').p.cast.at(-1)!; const turned = E.replaceCastReport(S, S.cast[0].id, side); const name = (q: SceneProject): string => (q.cuts[1].items[0] as ActorItem).motions.map((m) => castMotions(q.cast[0]).find((x) => x.id === m.motionId)?.name ?? '？').join();
+  check('入れ替え: 向きの違うキャラでも、「待機」は無くなった動きに入れない', name(S) === '待機,手を振る,待機' && name(turned.p) === '待機,待機,待機' && turned.lost.join() === '手を振る', `無くなった動き ${turned.lost.join()}`);
+}
+
+// ---- 4b. 入れ替えで無くなった・名前の変わった、表情の段の口の絵 ----
+{
+  const [aki, haru] = S.cast; const rest = aki.character.slots.mouth.variants[0];
+  /** 口の絵。ink が同じなら絵も同じ（配列は別の物 = ファイルから開き直した時と同じ）。 */
+  const pic = (id: string, name: string, ink: number): Attachment => ({ ...rest, id, name, image: { ...rest.image, data: rest.image.data.map((v, i) => (i % 4 === 3 ? v : ink)) } });
+  const who = (c: CastMember, variants: readonly Attachment[], skins: readonly Skin[] = []): CastMember => ({ ...c, character: { ...c.character, skins, slots: { ...c.character.slots, mouth: { variants, active: 0 } } } });
+  /** 2 つ目のカットの i 番目の人の段を、[始まり, 口の絵の名前] だけにする（長さは次の段まで）。 */
+  const act = (p: SceneProject, i: number, list: readonly (readonly [number, string])[], more: Partial<ActorItem> = {}): SceneProject => E.editItem(p, c2, p.cuts[1].items[i].id, (it) => ({ ...(it as ActorItem), ...more, faces: list.map(([start, mouth], k) => ({ id: `x9${i}${k}`, name: '顔', start, duration: null, face: {}, mouth, fade: 0 })) }));
+  /** アキの口の絵を入れ替える。say = 無くなった物|入れ替えた後の、段の口の絵の名前。 */
+  const swap = (p: SceneProject, variants: readonly Attachment[], skins?: readonly Skin[]): { p: SceneProject; say: string; same: boolean } => { const r = E.replaceCastReport(p, aki.id, who(aki, variants, skins)); return { p: r.p, say: `${r.faces?.join()}|${(r.p.cuts[1].items[0] as ActorItem).faces!.map((f) => f.mouth).join()}`, same: r.p.cuts[1] === p.cuts[1] && !r.lost.length }; };
+  const seen = (p: SceneProject, t: number): string => new PoseTrack({ member: p.cast[0], item: { ...(p.cuts[1].items[0] as ActorItem), auto: calm }, lines: [], fps: 10 }).solve(Math.round(t * 10)).items.find((i) => i.slot === 'mouth')?.attachment.name ?? 'なし';
+  const [shut, grin, puff, spare] = [pic('a1', '閉じ', 10), pic('a2', 'にこ', 20), pic('a3', 'ぷく', 30), pic('a4', '使っていない', 40)]; const was = 'ぷく,にこ,ぷく,前から無い';
+  const p = act({ ...S, cast: [who(aki, [shut, grin, puff, spare]), haru] }, 0, [[0, 'ぷく'], [1, 'にこ'], [2, 'ぷく'], [3, '前から無い']]);
+  const gone = swap(p, [shut]);
+  check('入れ替え: 段が使っていて無くなった口の絵の名前を、使っている順に 1 回ずつ返す（前から無い物・使っていない物は言わない・段はそのまま）', gone.say === `ぷく,にこ|${was}` && gone.same && seen(p, 1.5) === 'にこ' && seen(gone.p, 1.5) === '閉じ', gone.say);
+  const named = swap(p, [shut, pic('a2', 'にっこり', 20), puff]); const faces = (q: SceneProject): ActorItem['faces'] => (q.cuts[1].items[0] as ActorItem).faces;
+  check('入れ替え: 名前だけが変わった口の絵は、段の名前を付け替えて、同じ絵を出す（ほかの段はそのまま）', named.say === '|ぷく,にっこり,ぷく,前から無い' && seen(named.p, 1.5) === 'にっこり' && faces(named.p)!.every((f, i) => i === 1 || f === faces(p)![i]), named.say);
+  let looks = 0; const counted: Attachment = { ...grin, image: { ...grin.image, get data() { looks++; return grin.image.data; } } }; const often = act({ ...S, cast: [who(aki, [shut, counted]), haru] }, 0, [0, 1, 2, 3, 4, 5].map((t) => [t / 2, 'にこ'] as const)); looks = 0;
+  const all = swap(often, [shut, pic('a2', 'にっこり', 20)]); check('入れ替え: 同じ口の絵を使う段が何個あっても、絵の画素を比べるのは 1 回', all.say === `|${Array(6).fill('にっこり').join()}` && looks === 1, `${looks} 回・${all.say}`);
+  const cases: [string, readonly Attachment[], string][] = [
+    ['同じ id でも絵が違う（別のキャラの、関係の無い絵）', [shut, pic('a2', '怒り', 99), puff], `にこ|${was}`], ['新しい名前の絵が先に在って、名前では指せない', [shut, pic('a8', 'にっこり', 50), pic('a2', 'にっこり', 20), puff], `にこ|${was}`],
+    ['同じ名前の別の絵が在る', [shut, pic('a9', 'にこ', 99), puff], `|${was}`], ['2 枚の名前を取り替えた', [shut, pic('a2', 'ぷく', 20), pic('a3', 'にこ', 30)], '|にこ,ぷく,にこ,前から無い'], ['何も変わらない', [shut, grin, puff, spare], `|${was}`],
+  ];
+  const miss = cases.filter(([, v, want]) => swap(p, v).say !== want).map(([n, v]) => `${n}: ${swap(p, v).say}`); check(`入れ替え: 付け替えるのは、同じ絵の名前だけが変わった時（${cases.map(([n]) => n).join('・')}）`, miss.length === 0 && swap(p, cases[2][1]).same, miss.join(' ／ '));
+  // 色違いのスキン「緑」は、閉じ・にこの写しを持つ。元の「にこ」だけを消す
+  const green: Skin = { id: 's1', name: '緑', pick: { mouth: 'a6' }, alts: { mouth: ['a7'] } }; const dyed = [pic('a6', '閉じ 緑', 60), pic('a7', 'にこ 緑', 70)];
+  const dye = (more: Partial<ActorItem>, left = [shut, ...dyed]): ReturnType<typeof swap> => swap(act({ ...S, cast: [who(aki, [shut, grin, ...dyed], [green]), haru] }, 0, [[0, 'にこ'], [1, '']], more), left, [green]);
+  const worn = [dye({ skinId: 's1' }), dye({ skinId: 's1', skinKeys: [{ t: 1, skinId: null }] }), dye({ skinId: 's1', skinKeys: [{ t: 0.5, skinId: null }] }), dye({ skinId: null })].map((x) => x.say);
+  check('入れ替え: 段の間ずっと着ている色違いに写しが残っていれば、無くなった物に数えない（段の途中で脱ぐ・着ていないなら数える）', worn.join(' ') === '|にこ, |にこ, にこ|にこ, にこ|にこ,', worn.join(' '));
+  const [half, both] = [[shut, pic('a2', 'にっこり', 20), ...dyed], [shut, pic('a2', 'にっこり', 20), dyed[0], pic('a7', 'にっこり 緑', 70)]].map((left) => { const r = dye({ skinId: 's1', skinKeys: [{ t: 0.5, skinId: null }] }, left); return `${r.say} ${seen(r.p, 0.2)}→${seen(r.p, 0.8)}`; });
+  check('入れ替え: 段の途中で色違いを脱ぐ時、元の絵だけ名前を変えたら、付け替えずに言う（付け替えると、着ている間の写しが元の色の絵に変わる）・写しの名前も変えてあれば付け替える', half === 'にこ|にこ, にこ 緑→閉じ' && both === '|にっこり, にっこり 緑→にっこり', `${half} ／ ${both}`);
+  const plain = dye({ skinId: 's1' }, [shut, grin, dyed[0]]); check('入れ替え: 着ている色違いの写しだけが消えて、元の絵が残っていれば、何も言わず何も変えない', plain.say === '|にこ,' && plain.same, plain.say);
+  const two = act(act({ ...S, cast: [who(aki, [shut, grin]), who(haru, [shut, grin])] }, 0, [[0, '']]), 1, [[0, 'にこ']]); const other = E.replaceCastReport(p, 'm999', aki); const moves = E.replaceCastReport(E.putMotion(withMotions(p, 0, [mine('a', 'front', { name: '投げる' })]), c2, p.cuts[1].items[0].id, 1, 'user-a').p, aki.id, who(aki, [shut]));
+  check('入れ替え: ほかのキャラの段は見ない・居ない出演者なら空で作品もそのまま・無くなった動きは別に返す', swap(two, [shut]).say === '|' && swap(two, [shut]).same && other.p === p && other.faces?.length === 0 && moves.lost.join() === '投げる' && moves.faces?.join() === 'ぷく,にこ', `${moves.lost.join()} ／ ${moves.faces?.join()}`);
 }
 
 // ---- 5. 同じキャラのセリフが重なったら、後から始まった方の口 ----

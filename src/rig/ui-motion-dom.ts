@@ -51,6 +51,8 @@ export function switchEl(text: string, change: (on: boolean) => void, helpText?:
   const i = h('input');
   i.type = 'checkbox';
   i.setAttribute('role', 'switch');
+  // label の相手は、書かないと中で最初の押せる物 = 先に在る「?」になり、名前やつまみを押しても切り替わらない
+  if (helpText) { i.id = nextId('rg-s'); l.htmlFor = i.id; }
   const tr = h('span', 'track');
   tr.setAttribute('aria-hidden', 'true');
   l.append(t, i, tr);

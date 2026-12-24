@@ -7,7 +7,7 @@ import type { EventRef } from '../src/rig/event-keys.ts';
 import { closeRows, openRows } from '../src/rig/key-rows.ts';
 import { copyRefs, deleteRefs, listRefs, moveRefs, parseRef, pasteClip, refExists, refId, scaleRefs, SCALE_MIN, setEaseRefs, shiftMotion, mirrorMotion } from '../src/rig/key-ops.ts';
 import { anyRefId } from '../src/rig/key-selection.ts';
-import { deleteKeys, MOTION_MAX_KEYS, moveKeys, newMotion, setEase } from '../src/rig/motion-edit.ts';
+import { deleteKeys, MOTION_MAX_KEYS, motionFromJson, motionToJson, moveKeys, newMotion, setEase } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
 import type { AnyRef, KeyRef } from '../src/rig/pose-types.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -122,6 +122,33 @@ const keysOf = (...l: [number, number][]): Key[] => l.map(([t, v]) => ({ t, v })
   check('setEaseRefs: 曲線を渡さなければ、付いていた曲線を消す', setEaseRefs(e, listRefs(e), 'step').slotTracks![0].alpha!.every((k) => k.ease === 'step' && k.curve === undefined));
 }
 
+// ---- 端数の付いた長さ・1 行の上限 ----
+{
+  // 小数 6 桁に丸めた長さ（読み込んだ動き）は、1/24 秒の格子より 1e-6 秒以内だけ長い事がある。その格子は長さ（継ぎ目）と同じ時刻と見なされるので、
+  // そこまで動かしたキーが継ぎ目に飲まれて消えていた（12/24 で止まるのが正しい）
+  const D = 0.541667, L: RigAnimation = { ...one(true), duration: D, tracks: [{ bone: 'head', prop: 'rot', keys: keysOf([0, 0], [0.25, 40], [D, 0]) }], slotTracks: [{ slot: 'mouth', alpha: keysOf([0, 1], [0.25, 0.5], [D, 1]), tags: [{ t: 0.25, tag: 'open' }] }], events: [{ t: 0.25, name: 'hit' }] };
+  const mid = listRefs(L).filter((r) => r.t === 0.25), show = (a: RigAnimation): string => `${text(row(a, 'head'))} ${text(a.slotTracks![0].alpha)} ${a.slotTracks![0].tags![0].t} ${a.events![0].t}`;
+  const m = moveRefs(L, mid, 9), s = scaleRefs(L, mid, 0, 9), want = '0:0,0.5:40,0.5417:0 0:1,0.5:0.5,0.5417:1 0.5 0.5';
+  check('moveRefs・scaleRefs: 長さが格子より 1e-6 秒以内だけ長い繰り返しの動きでも、右端へ動かしたキーが消えない', show(m.anim) === want && m.dt === 0.25 && m.refs.length === 4 && show(s.anim) === want && s.refs.length === 4 && valid(m.anim) && valid(s.anim), `${show(m.anim)}・${show(s.anim)}`);
+
+  // 継ぎ目（0 と長さ）にキーの無い、上限いっぱいの行。最初か最後のキーを動かす・消すと、両端に打ち直す 2 個で上限を超えて、保存した動きが開けなくなっていた
+  const keys = Array.from({ length: MOTION_MAX_KEYS }, (_, i): Key => ({ t: 0.5 + (i * 19) / (MOTION_MAX_KEYS - 1), v: i % (MOTION_MAX_KEYS - 1) ? 0.2 + (i % 7) / 10 : 0.5 }));
+  const full: RigAnimation = { ...one(true, 20), tracks: [{ bone: 'head', prop: 'rot', keys }], slotTracks: [{ slot: 'mouth', alpha: keys }] };
+  let bad = '';
+  for (const [i, dt] of [[0, 5.003], [MOTION_MAX_KEYS - 1, -5.003]] as const) {
+    const refs = listRefs(full).filter((r) => r.t === keys[i].t), rest = keys.filter((_, j) => j !== i);
+    for (const [name, a] of [['動かす', moveRefs(full, refs, dt).anim], ['伸ばす', scaleRefs(full, refs, i ? 20 : 0, i ? 9 : 7).anim], ['消す', deleteRefs(full, refs)]] as const) {
+      const most = Math.max(row(a, 'head')!.length, a.slotTracks![0].alpha!.length);
+      let open = '';
+      try { motionFromJson(motionToJson(a)); } catch (e) { open = (e as Error).message; }
+      if (refs.length !== 2 || a === full || most > MOTION_MAX_KEYS || !valid(a) || open) bad ||= `${i} 番目を${name}: ${most} 個 ${problems(a)} ${open}`;
+      // 足さずに閉じるので、残ったキーの時刻はそのまま・値も両端のほかはそのまま
+      if (name === '消す' && !row(a, 'head')!.every((k, j, l) => k.t === rest[j].t && (j === 0 || j === l.length - 1 ? k.v === 0.5 : k === rest[j]))) bad ||= `${i} 番目を消した後のキーが違う`;
+    }
+  }
+  check(`1 行 ${MOTION_MAX_KEYS} 個の行で、最初と最後のキーを動かす・伸ばす・消すの後も、上限の中（保存して開ける）`, !bad, bad);
+}
+
 // ---- 絵の行 ----
 {
   const a = setSwap(one(false), 'mouth', 0.51, { shape: 'i', level: 0.3 });
@@ -144,7 +171,7 @@ const keysOf = (...l: [number, number][]): Key[] => l.map(([t, v]) => ({ t, v })
   check('setAlpha: 長さに打っても両端がそろう', text(setAlpha(al, 'mouth', 1, 0.5).slotTracks![0].alpha) === '0:0.5,0.5:0.25,1:0.5');
   check('setAlpha: 同じ値なら同じ動きのまま', setAlpha(al, 'mouth', 0.5, 0.25) === al);
   const z = setZ(setZ(one(false), 'handR', 0.5, 999), 'handR', 0, -999);
-  check(`setZ: -${Z_LIMIT}〜${Z_LIMIT} に収める・同じ値なら同じ動きのまま`, z.slotTracks![0].z!.map((x) => `${x.t}:${x.z}`).join() === '0:-200,0.5:200' && setZ(z, 'handR', 0, -200) === z);
+  check(`setZ: -${Z_LIMIT}〜${Z_LIMIT} に収める・同じ値なら同じ動きのまま`, z.slotTracks![0].z!.map((x) => `${x.t}:${x.z}`).join() === `0:${-Z_LIMIT},0.5:${Z_LIMIT}` && setZ(z, 'handR', 0, -Z_LIMIT) === z && Z_LIMIT >= 400 /* 組み込みの動きが 400 まで使う */);
 
   const s = setSwap(setSwap(one(true), 'mouth', 0.25, { shape: 'a' }), 'mouth', 0.75, { shape: 'n' });
   check('swapAt: 効いているキー（まだ無ければ null・繰り返す動きは輪の中の時刻）', swapAt(s, 'mouth', 0.1) === null && swapAt(s, 'mouth', 0.25)?.shape === 'a' && swapAt(s, 'mouth', 0.7)?.shape === 'a' && swapAt(s, 'mouth', 0.99)?.shape === 'n' && swapAt(s, 'mouth', 1.3)?.shape === 'a' && swapAt(s, 'mouth', 1) === null && swapAt(s, 'eyeL', 0.5) === null);

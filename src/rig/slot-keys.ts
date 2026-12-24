@@ -11,7 +11,7 @@ import { MOUTH_SHAPES, RIG_NAME_MAX } from './types.ts';
 import type { Key, MouthShape, RigAnimation, SlotWant, SwapKey } from './types.ts';
 
 /** 描く順の足し分の範囲。 */
-export const Z_LIMIT = 200;
+export const Z_LIMIT = 400;
 
 /** 補間しないキー（差し替え・描く順・合図）を打つ時刻。 */
 export function heldTime(a: RigAnimation, t: number): number {
@@ -64,7 +64,7 @@ export function setAlpha(a: RigAnimation, slot: string, t: number, v: number): R
   return putRow(a, 'alpha', slot, next);
 }
 
-/** 描く順の足し分のキー（-200〜200・次のキーまで続く）。同じ時刻のキーは上書き。 */
+/** 描く順の足し分のキー（-400〜400・次のキーまで続く。組み込みの動きが 400 まで使う）。同じ時刻のキーは上書き。 */
 export function setZ(a: RigAnimation, slot: string, t: number, z: number): RigAnimation {
   if (!isSlotKey(slot) || !Number.isFinite(z)) return a;
   const keys = slotKeys<ZKey>(a, 'z', slot), key: ZKey = { t: heldTime(a, t), z: Math.min(Z_LIMIT, Math.max(-Z_LIMIT, z)) || 0 };

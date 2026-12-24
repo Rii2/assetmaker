@@ -4,7 +4,7 @@
 import { BUILTIN_PROFILES, mouthFromVoice, profileFromUnknown, speechSpans, toMono } from '../src/voice/index.ts';
 import { RATE, createResampler, decibel, loudness, resample, rmsOf } from '../src/voice/dsp.ts';
 import type { MouthKey, MouthOptions } from '../src/voice/types.ts';
-import { SPEAKERS, V5, rng, say } from './voice-synth.ts';
+import { SPEAKERS, STRANGERS, V5, rng, say, speak } from './voice-synth.ts';
 
 let passes = 0;
 let failures = 0;
@@ -36,6 +36,15 @@ for (const drift of [0.04, 0.08]) {
     cells.push(`${who.name} ${[...n].map(([v, [a, b]]) => v + pct(a, b)).join(' ')}`);
   }
   check(`標準の見本の正解率（男・女・高い声 × 5 母音・山の位置の個人差 ±${drift * 100}%）: どの組も 90% 以上`, low >= 0.9, `合わせて ${pct(hit, all)}｜${cells.join('｜')}`);
+}
+// 上の声は、標準の見本と同じ表から作っている。表も作り方も違う声でも、下がり方が知れている事を固定する（下限は、作った時の値 98%・87% より少し下）
+for (const [air, name, total, each] of [[0, '静か', 0.92, 0.85], [0.1, '雑音との差 20 dB', 0.8, 0.7]] as const) {
+  const row = STRANGERS.map((who) => {
+    let hit = 0; let all = 0;
+    for (let s = 0; s < 4; s++) { const r = rng(s + 60); const y = speak(Array.from({ length: 14 }, () => [V5[Math.floor(r() * 5)], 0.14 + r() * 0.1] as const), who, { seed: s + 5, air }); const keys = mouthFromVoice(y.pcm, y.rate, FINE); for (const p of y.phones) for (let t = p.t + p.d * 0.25; t <= p.t + p.d * 0.85; t += 0.01) { all++; if (at(keys, t).shape === p.p) hit++; } }
+    return hit / all;
+  });
+  const mean = row.reduce((s, x) => s + x, 0) / row.length; check(`標準の見本と別の表・別の作り方の声（5 人・${name}）: 合わせて ${total * 100}% 以上・どの人も ${each * 100}% 以上`, mean >= total && row.every((x) => x >= each), `合わせて ${(mean * 100).toFixed(0)}%｜${row.map((x, i) => `${STRANGERS[i].name} ${(x * 100).toFixed(0)}%`).join('・')}`);
 }
 {
   const bad: string[] = [];
@@ -82,6 +91,15 @@ const hum = (parts: readonly number[], size: number): Float32Array => { const y 
   const wrong: string[] = [];
   for (const who of SPEAKERS) for (const size of [0.2, 0.3]) { const y = say(words, who, { rate: HZ, noise: size }); const q = mouthFromVoice(y.pcm, HZ); if (q.length !== 7 || y.phones.some((p) => (at(q, p.t + p.d / 2).tag === 'closed') !== (p.p === 'pau')) || speechSpans(y.pcm, HZ, { pad: 0 }).length !== 3) wrong.push(`${who.name} ${size}: ${shapes(q)}`); }
   check('雑音の大きい録音（声との差 16〜11 dB）でも、間では閉じて、言葉ごとに開く（3 人 × 2 段）', !wrong.length, wrong.join(' ／ '));
+}
+{
+  // 静かな長い録音に、短い声が 1 つだけ。声が全体の 1% より短いと、「99% の点」には静けさしか出てこない
+  const lonely = (seconds: number, d: number, air: number): Float32Array => { const r = rng(5); const x = Float32Array.from({ length: seconds * 24000 }, () => (r() * 2 - 1) * air); say([['a', d]], SPEAKERS[1], { lead: 0.05, noise: 0 }).pcm.forEach((v, i) => { x[seconds * 12000 + i] += v; }); return x; };
+  const missed: string[] = [];
+  for (const [seconds, d] of [[20, 0.3], [40, 0.3], [60, 0.3], [120, 1]] as const) for (const air of [0, 0.003]) { const x = lonely(seconds, d, air); const k = mouthFromVoice(x, 24000); const s = speechSpans(x, 24000, { pad: 0 }); const mid = seconds / 2 + 0.05; if (!/^na+n$/.test(shapes(k)) || Math.abs(k[1].t - mid) > 0.1 || s.length !== 1 || Math.abs(s[0].from - mid) > 0.05 || Math.abs(s[0].to - mid - d) > 0.08) missed.push(`${seconds} 秒の中の ${d} 秒: ${shapes(k)}・${s.length} 区間`); }
+  check('静かな長い録音（20〜120 秒）の中の、短い声 1 つも拾う', !missed.length, missed.join(' ／ '));
+  const r = rng(4); const x = Float32Array.from({ length: 60 * 24000 }, () => (r() * 2 - 1) * 0.0005); for (const t of [7, 21, 22, 40, 55]) for (let i = 0; i < 600; i++) x[t * 24000 + i] += (r() * 2 - 1) * 0.4 * Math.exp(-i / 100);
+  check('カチッという音が 5 回だけの長い録音では、口は閉じたまま・区間も無い', shapes(mouthFromVoice(x, 24000)) === 'n' && !speechSpans(x, 24000).length);
 }
 {
   // 同じ「あ」を、大きい・小さい・大きい の順に言う

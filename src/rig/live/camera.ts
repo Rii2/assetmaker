@@ -71,13 +71,17 @@ export async function openCamera(o: {
   const lost = (): void => fail(lostText('camera'));
 
   async function run(shown: HTMLVideoElement, shoot: () => Blob | null, clock: Waiter): Promise<void> {
+    // 絵が替わると変わる数。カメラの currentTime は絵が替わらなくても進み続けるので、届いた絵の数で見る（数えないブラウザでは currentTime）
+    const pictureNow = (): number => shown.getVideoPlaybackQuality?.().totalVideoFrames || shown.currentTime;
     const began = env.now(); let next = began; let picture = -1; let sent = -Infinity; let told = ''; let fails = 0;
     const tell = (text: string): void => { if (text !== told) { told = text; o.onError(text); } }; // 同じ文は、直るまで 1 回だけ
     while (!stopped) {
       const at = env.now();
       if (at < next) { await clock.wait((next - at) * 1000); continue; }
-      if (shown.currentTime === picture && at - sent < SAME) { await clock.wait(5); continue; }
-      picture = shown.currentTime;
+      if (shown.paused) void shown.play().catch(() => { /* 止めた直後 */ }); // 映像の枠を画面から外すと、ブラウザが一時停止して、顔が固まる
+      const now = pictureNow();
+      if (now === picture && at - sent < SAME) { await clock.wait(5); continue; }
+      picture = now;
       const jpeg = shoot();
       if (!jpeg) {
         if (at - began > NO_PICTURE) tell('カメラの映像が来ません。カメラのふたを開け、ほかのアプリが使っていれば閉じて、もう一度「カメラ」を押してください');
