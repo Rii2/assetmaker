@@ -1,0 +1,205 @@
+// Run with: node --experimental-strip-types --no-warnings tests/pro-intake.test.ts
+// PSD・「パーツ」からの取り込みの流れ（src/rig/intake.ts）: 素体の自動えらび・取り込み直し・絵だけの差し替え・元に戻す（docs/assetmaker/pro-ui-spec.md §9）。
+// worker の受け口（handler.ts）は本物・store も本物。窓（素体を選ぶ・確かめ）だけ、ここで返事をする。絵は psd-import-figure.ts がその場で描く。
+import type { Layer } from 'ag-psd';
+import { setJoint } from '../src/rig/character.ts';
+import { createRigHandler } from '../src/rig/handler.ts';
+import { createIntake } from '../src/rig/intake.ts';
+import type { Intake } from '../src/rig/intake.ts';
+import { ART_NONE, NO_INTAKE, templateNotice } from '../src/rig/intake-model.ts';
+import type { IntakeRecord } from '../src/rig/intake-model.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText } from '../src/rig/panel-model.ts';
+import type { ErrorContext, ImportPrefs } from '../src/rig/panel-model.ts';
+import { animationsFor } from '../src/rig/presets/index.ts';
+import { createRigStore } from '../src/rig/store.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { RigError } from '../src/rig/types.ts';
+import type { RigAnimation, RigCharacter, RigReply, RigRequest, RigSource, RigStore } from '../src/rig/types.ts';
+import type { RigRequestFn } from '../src/rig/ui-types.ts';
+import { box, figure, lay, psd } from './psd-import-figure.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+
+type Asked = Parameters<Parameters<typeof createIntake>[0]['askTemplate']>[0];
+interface Rig {
+  store: RigStore; intake: Intake;
+  sent: Extract<RigRequest, { type: 'build' | 'replace-art' | 'psd' }>[];
+  toasts: string[]; asked: Asked[]; confirms: string[]; errors: string[];
+  /** 窓の返事（素体を選ぶ窓・確かめの窓）。 */
+  reply: { template: string | null; ok: boolean };
+  prefs: ImportPrefs; parts: RigSource | null; busy: boolean;
+  /** worker が返事をする直前に呼ぶ（待つ間に変わった時の試し）。 */
+  onReply: (() => void) | null;
+}
+/** 枠（panel.ts）の代わり: 読み込む・段の 1 行・知らせを、同じ順で行う。 */
+function rig(): Rig {
+  const store = createRigStore({ templates: BUILTIN_TEMPLATES });
+  const r = { store, sent: [], toasts: [], asked: [], confirms: [], errors: [], reply: { template: null, ok: true }, prefs: { ...PREFS_DEFAULT }, parts: null, busy: false, onReply: null } as unknown as Rig;
+  let id = 0;
+  const waits = new Map<number, (m: RigReply) => void>();
+  const handler = createRigHandler({ png: { encode: async () => new Uint8Array(0), decode: async () => { throw new Error('使わない'); } }, progressMs: 0, post: (m) => { if (m.type !== 'progress') waits.get(m.id)?.(m); } });
+  const request = ((body: Omit<RigRequest, 'id'>) => {
+    const req = structuredClone({ ...body, id: ++id }) as RigRequest; // worker へ渡る時と同じ写し
+    r.sent.push(req as Rig['sent'][number]);
+    return { cancel() { /* 使わない */ }, promise: new Promise((ok, no) => { waits.set(id, (m) => { r.onReply?.(); if (m.type === 'error') no(new RigError(m.code, m.message)); else ok(structuredClone(m)); }); void handler.handle(req); }) };
+  }) as unknown as RigRequestFn;
+  const showError = (_step: number, err: unknown, context?: ErrorContext): void => { if (err !== null) r.errors.push(errorText(errorCodeOf(err), context, err instanceof RigError ? err.message : undefined)); };
+  const animations = (): RigAnimation[] => (store.character ? [...animationsFor(store.character.view, store.character.family), ...store.motions] : []);
+  r.intake = createIntake({
+    store, request, animations, showError,
+    run: async (step, _text, start, context) => { try { return await start(() => { /* 進みは見ない */ }).promise; } catch (e) { showError(step, e, context); return null; } },
+    step: () => store.view.step, busy: () => r.busy, prefs: () => r.prefs, setPrefs: (p) => { r.prefs = cleanPrefs({ ...r.prefs, ...p }); }, parts: async () => r.parts,
+    load(c, rec) { r.intake.begin(c, rec); store.load(c); store.setView({ animId: c.view === 'side' ? 'side-idle' : 'idle', step: c.loose.length > 0 ? 2 : 3 }); },
+    toast: (m) => { r.toasts.push(m); }, confirm: async (m) => { r.confirms.push(m); return r.reply.ok; },
+    askTemplate: async (o) => { r.asked.push(o); return r.reply.template; },
+  });
+  store.subscribe((what) => { if (what === 'character') r.intake.fitMotion(); });
+  return r;
+}
+const notice = (r: Rig): string | null => templateNotice(r.intake.record, r.store.template.id, r.store.templates);
+const joints = (c: RigCharacter | null): string => JSON.stringify(c?.joints);
+
+const fig = figure(1), bytes = psd(fig.width, fig.height, fig.layers);
+const file = (name: string, data: Uint8Array = bytes): File => new File([data as unknown as BlobPart], name);
+/** 描き直した絵: 色だけを変える。 */
+const repaint = (l: Layer): Layer => {
+  if (l.children) return { ...l, children: l.children.map(repaint) };
+  const d = new Uint8ClampedArray(l.imageData!.data);
+  for (let i = 0; i < d.length; i += 4) d[i] = 255 - d[i];
+  return { ...l, imageData: { ...l.imageData!, data: d } };
+};
+
+console.log('--- 絵に合わせて選ぶ → ほかの素体で取り込み直す → 元に戻す ---');
+{
+  const r = rig(), { store, intake } = r;
+  check('初めは「絵に合わせて選ぶ」・取り込みの記録は空', intake.auto && intake.record === NO_INTAKE && store.template.id === 'front-standard');
+  await intake.openPsd(file('子.psd'));
+  const build = r.sent.find((q) => q.type === 'build') as Extract<RigRequest, { type: 'build' }>;
+  check('build に pick（全部の素体・auto）と、PSD 向けの設定が渡る（画面だけの項目は混ざらない）', build.pick?.mode === 'auto' && build.pick.templates.map((t) => t.id).join() === BUILTIN_TEMPLATES.map((t) => t.id).join() && build.template.id === 'front-standard' && JSON.stringify(build.options) === '{"splitLimbs":true,"fillHidden":false,"joints":"auto","guess":true,"order":"auto"}', JSON.stringify(build.options));
+  const first = store.character!;
+  check('絵に合う素体で組まれる・変形は入った状態', first.templateId === 'quarter-sd' && store.template.id === 'quarter-sd' && first.deform?.enabled === true && !store.canUndo);
+  check('知らせ: ① の先頭の 1 行と、下の知らせが 1 度', notice(r) === '素体は、絵の形から「斜めの SD」にしました' && r.toasts.join() === '素体は、絵の形から「斜めの SD」にしました', r.toasts.join(' / '));
+  check('記録: 元のファイル・合い具合・取り込みの知らせ', intake.record.src?.kind === 'psd' && intake.record.ranks[0].id === 'quarter-sd' && intake.record.ranks.length === 9 && intake.record.notes.length >= 3 && !intake.record.edited, `${intake.record.notes.length} 件`);
+
+  r.reply.template = null;
+  await intake.retake();
+  check('取り込み直す窓: 合い具合・全部の素体・今の素体が渡る。やめたら何も変わらない', r.asked.length === 1 && r.asked[0].ranks[0].id === 'quarter-sd' && r.asked[0].templates.length === BUILTIN_TEMPLATES.length && r.asked[0].now === 'quarter-sd' && store.character === first && !store.canUndo);
+
+  store.setView({ animId: 'walk' });
+  r.reply.template = 'side-standard';
+  r.sent.length = 0;
+  await intake.retake();
+  const second = store.character!;
+  check('選んだ素体で、同じ元から組み立て直す（PSD は読み直す・pick は渡さない）・1 手', second.templateId === 'side-standard' && r.sent.map((q) => q.type).join() === 'psd,build' && !(r.sent[1] as Extract<RigRequest, { type: 'build' }>).pick && store.undoLabel === 'ほかの素体で取り込み直す' && r.confirms.length === 0);
+  check('取り込み直した後: 素体の知らせは出さない・合い具合は残る（もう一度選び直せる）', notice(r) === null && intake.record.ranks[0].id === 'quarter-sd' && intake.record.src !== null && r.toasts.at(-1) === '素体を「横向き」にして、取り込み直しました', r.toasts.at(-1));
+  check('向きが変わって使えなくなった動きは「待機」になる', store.view.animId === 'side-idle', String(store.view.animId));
+  store.undo();
+  check('元に戻す: 前の素体のキャラクターと、その時の知らせに戻る・動きも使える物になる', store.character === first && store.template.id === 'quarter-sd' && notice(r) === '素体は、絵の形から「斜めの SD」にしました' && store.view.animId === 'idle', String(store.view.animId));
+  store.redo();
+  check('やり直す', store.character === second && notice(r) === null && store.view.animId === 'side-idle');
+  store.undo();
+
+  // 手で直した後
+  store.preview(setJoint(first, 'handL', { x: 5, y: 5 }));
+  const during = intake.record.edited;
+  store.commit(first, '');
+  check('引いている間だけの直しは、取り消せば「直した」にならない', during && !intake.record.edited);
+  store.commit(setJoint(first, 'handL', { x: 5, y: 5 }), '関節を動かす');
+  check('手で直すと「直した」になる・元とは同じ知らせのまま', intake.record.edited && notice(r) !== null);
+  const edited = store.character;
+  r.reply.template = 'front-sd'; r.reply.ok = false;
+  await intake.retake();
+  check('直した所がある時は確かめる・やめたら変わらない', r.confirms.join() === '「正面の SD」で取り込み直しますか。直した所は消えます（元に戻せます）' && store.character === edited);
+  r.reply.ok = true;
+  await intake.retake();
+  check('進めると組み立て直し、元に戻すと直した所も戻る', store.template.id === 'front-sd' && (store.undo(), store.character === edited) && joints(store.character).includes('"handL":{"x":5,"y":5}'));
+
+  // 待つ間に変わった・元が読めない
+  const now = store.character!;
+  r.onReply = () => { r.onReply = null; store.commit(setJoint(now, 'handR', { x: 9, y: 9 }), '関節を動かす'); };
+  await intake.retake();
+  check('組み立てを待つ間に別の操作が入ったら、反映しない', r.toasts.at(-1) === '途中で変わったので、反映しませんでした' && store.undoLabel === '関節を動かす');
+  const src = intake.record.src as { kind: 'psd'; file: File };
+  Object.defineProperty(src.file, 'arrayBuffer', { value: async () => { throw new DOMException('gone', 'NotReadableError'); } });
+  const keep = store.character;
+  await intake.retake();
+  check('元のファイルが動いた・書き換わった: 理由と、次にすることが出る。キャラクターはそのまま', store.character === keep && r.errors.at(-1) === '「子.psd」を読めませんでした。ファイルが動いたか、書き換わっています。「PSD を開く…」から開き直してください', r.errors.at(-1));
+  r.busy = true; r.asked.length = 0;
+  await intake.retake();
+  check('ほかの処理の間は、窓を開かない', r.asked.length === 0 && r.toasts.at(-1) === '処理中です');
+}
+
+console.log('--- 自分で選ぶ・元の無いキャラクター・パーツから ---');
+{
+  const r = rig(), { store, intake } = r;
+  intake.setAuto(false);
+  check('「自分で選ぶ」は設定に覚える', !intake.auto && r.prefs.autoTemplate === false && r.prefs.guess === true);
+  store.setTemplate('front-sd');
+  await intake.openPsd(file('子.psd'));
+  check('自分で選んだ素体のまま組み、合いそうな素体を知らせる', store.template.id === 'front-sd' && (r.sent.at(-1) as Extract<RigRequest, { type: 'build' }>).pick?.mode === 'hint' && notice(r) === '「斜めの SD」の方が合いそうです' && r.toasts.join() === '「斜めの SD」の方が合いそうです。「素体」の段から取り込み直せます', r.toasts.join(' / '));
+
+  // .amchar・サンプル（枠は、記録に元を付けずに入れる）
+  const sample = buildMannequin(BUILTIN_TEMPLATES[1]), rec: IntakeRecord = { ...NO_INTAKE, sample: true };
+  intake.begin(sample, rec); store.load(sample);
+  const asked = r.asked.length;
+  await intake.retake();
+  check('元の無いキャラクターでは、取り込み直せない（窓も出さない）', r.asked.length === asked && intake.record === rec && notice(r) === null);
+  store.commit(setJoint(sample, 'handL', { x: 5, y: 5 }), '関節を動かす');
+  check('サンプルを直すと「直したサンプル」になる・元に戻すと、触っていないサンプル', intake.record.sample && intake.record.edited && (store.undo(), !intake.record.edited));
+  store.load(null);
+  check('閉じると、記録は空', intake.record === NO_INTAKE);
+
+  const parts: RigSource = { name: '絵 1', width: 300, height: 300, scale: 1, skipped: 0, layers: [['頭', 100, 20, 100, 90], ['胴体', 110, 110, 80, 90], ['左腕', 70, 120, 38, 80], ['右腕', 192, 120, 38, 80], ['左脚', 112, 200, 34, 90], ['右脚', 154, 200, 34, 90]].map(([name, x, y, w, h]) => { const a = box(x as number, y as number, w as number, h as number, [200, 60, 60]); return { name: name as string, path: [], image: a.image, x: a.x, y: a.y, hidden: false }; }) };
+  r.parts = parts;
+  await intake.openParts(parts);
+  check('「パーツ」から: 隠れた所を埋める設定のまま・元はパーツ', (r.sent.at(-1) as Extract<RigRequest, { type: 'build' }>).options.fillHidden === true && intake.record.src?.kind === 'parts' && !!store.character);
+  r.reply.template = 'front-standard';
+  await intake.retake();
+  check('「パーツ」から取り込んだ物も、取り込み直せる', store.template.id === 'front-standard' && store.undoLabel === 'ほかの素体で取り込み直す');
+  const held = store.character;
+  r.parts = { ...parts, name: '別の絵' };
+  r.reply.template = 'front-sd';
+  await intake.retake();
+  check('「パーツ」の絵が替わっていたら、別の絵で作り直さない', store.character === held && /取り込んだ時と替わっています/.test(r.errors.at(-1) ?? ''), r.errors.at(-1));
+  r.parts = null;
+  await intake.retake();
+  check('「パーツ」で分けた物が無くなっていたら、そう言う', store.character === held && /もうありません/.test(r.errors.at(-1) ?? ''), r.errors.at(-1));
+}
+
+console.log('--- 絵だけ差し替える ---');
+{
+  const r = rig(), { store, intake } = r;
+  await intake.openPsd(file('子.psd'));
+  store.commit(setJoint(store.character!, 'handL', { x: 111, y: 222 }), '関節を動かす');
+  store.addMotion({ version: 1, id: 'user-00000001', name: '自分の動き', family: 'humanoid', views: ['quarter'], duration: 1, loop: true, tracks: [], builtin: false }, '');
+  const before = store.character!, red = psd(fig.width, fig.height, fig.layers.map(repaint));
+  r.toasts.length = 0;
+  await intake.replaceArt(file('子.psd', red));
+  const after = store.character!;
+  check('絵だけが替わる: 関節・骨組み・自分の動きはそのまま・1 手', after !== before && joints(after) === joints(before) && joints(after).includes('"handL":{"x":111,"y":222}') && store.undoLabel === '絵を差し替える' && store.motions.length === 1 && after.slots.head.variants[0].image.data[4 * (after.slots.head.variants[0].image.width * 40 + 60)] !== before.slots.head.variants[0].image.data[4 * (before.slots.head.variants[0].image.width * 40 + 60)]);
+  check('知らせ: 何枚を差し替えたかが下に出て、取り込みの記録にも入る・素体の知らせは出さない', /^\d+ 枚を差し替え/.test(r.toasts.at(-1) ?? '') && /^\d+ 枚を差し替え/.test(intake.record.notes[0]) && notice(r) === null, `${r.toasts.at(-1)} / ${intake.record.notes.join(' / ')}`);
+  check('同じ名前の PSD は、次から取り込みの元になる（前のファイルはもう読めない）', intake.record.src?.kind === 'psd' && intake.record.src.file.size === red.length);
+  store.undo();
+  check('元に戻すと、前の絵・前の知らせ・前の元', store.character === before && intake.record.notes[0].startsWith('素体は') && notice(r) !== null);
+
+  const label = store.undoLabel, none = psd(64, 64, [lay('ぜんぜん違う名前', box(2, 2, 3, 3, [1, 2, 3]))]);
+  await intake.replaceArt(file('別.psd', none));
+  check('1 枚も合わなければ、変えずに、次にすることを言う', store.character === before && store.undoLabel === label && r.toasts.at(-1) === `${ART_NONE}。取り込んだ時と同じレイヤーの名前の PSD を選んでください`, r.toasts.at(-1));
+  const sent = r.sent.length;
+  await intake.replaceArt(file('絵.png'));
+  check('PSD でない物は、読まずに断る', r.sent.length === sent && r.toasts.at(-1) === UNSUPPORTED_ART_TEXT);
+  await intake.replaceArt(file('壊れた.psd', new Uint8Array([1, 2, 3, 4])));
+  check('壊れた PSD: 段の 1 行に出る・キャラクターはそのまま', store.character === before && r.errors.at(-1) === 'この PSD は開けませんでした', r.errors.at(-1));
+  r.onReply = () => { if (r.sent.at(-1)!.type === 'replace-art') { r.onReply = null; store.commit(setJoint(before, 'handR', { x: 1, y: 1 }), '関節を動かす'); } };
+  await intake.replaceArt(file('子.psd', red));
+  check('待つ間に別の操作が入ったら、反映しない', r.toasts.at(-1) === '途中で変わったので、反映しませんでした' && store.undoLabel === '関節を動かす');
+}
+
+console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
+if (failures) process.exit(1);
