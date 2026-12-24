@@ -12,6 +12,7 @@ import { blob, capsule, ellipse, trap, tri } from '../src/rig/mannequin-shapes.t
 import { sourceFromPsd } from '../src/rig/source.ts';
 import { chooseTemplate, rankTemplates } from '../src/rig/suggest.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { hiddenNote } from '../src/rig/panel-model.ts';
 import type { BuildOptions, RigReply, RigRequest, RigSource, RigSourceLayer, RigTemplate, TemplateRank, Vec2 } from '../src/rig/types.ts';
 import { box, draw, figure, psd, raw, round, source, type Art } from './psd-import-figure.ts';
 import { seeThroughFigure } from './see-through-figure.ts';
@@ -343,11 +344,14 @@ async function ask(req: RigRequest, more: { onPost?: (r: RigReply, cancel: () =>
     ['合わない素体のまま', 'efc6291664dc8926', { id: 7, type: 'build', source: messy, template: of('front-standard'), options: GUESS }],
     ['絵が無い', 'b6c769e07736b247', { id: 7, type: 'build', source: source(512, 512, [raw('#メモ', box(4, 4, 9, 9, RED))]), template: of('front-sd'), options: OLD }],
   ];
-  for (const [name, want, req] of fixed) { const r = await ask(req), got = sha(facts([r.log, r.moved])); check(`pick の無い build は、返事が今とバイトまで同じ: ${name}`, got === want, got); }
+  // 残ったのが隠してあった絵だけの時は、知らせの終わりに 1 行足す（pro-contract §6.10）。その 1 行を外せば、昔の返事とバイトまで同じ
+  const HIDDEN = hiddenNote(1), told = (r: RigReply | undefined): string | undefined => (r?.type === 'character' ? r.notes.at(-1) : undefined);
+  const bare = (r: RigReply): RigReply => (r.type === 'character' && r.notes.at(-1) === HIDDEN ? { ...r, notes: r.notes.slice(0, -1) } : r);
+  for (const [name, want, req] of fixed) { const r = await ask(req), got = sha(facts([r.log.map(bare), r.moved])); check(`pick の無い build は、返事が昔とバイトまで同じ: ${name}`, got === want && (told(r.log.at(-1)) === HIDDEN) === (req.source === messy), `${got} ${told(r.log.at(-1))}`); }
 
   const front = of('front-standard'), q = of('quarter-sd'), templates = [...T], plain = buildCharacter(messy, q, GUESS), asIs = buildCharacter(messy, front, GUESS);
   const auto = await ask({ id: 20, type: 'build', source: messy, template: front, options: GUESS, pick: { templates, mode: 'auto' } }), got = auto.log.at(-1)!;
-  check('auto: いちばん合う素体で組む・知らせの先頭で伝える', got.type === 'character' && got.character.templateId === 'quarter-sd' && facts(got.character) === facts(plain.character) && facts(got.notes) === facts(['素体は、絵の形から「斜めの SD」にしました', ...plain.notes]), got.type === 'character' ? got.notes[0] : got.type);
+  check('auto: いちばん合う素体で組む・知らせの先頭で伝える', got.type === 'character' && got.character.templateId === 'quarter-sd' && facts(got.character) === facts(plain.character) && facts(got.notes) === facts(['素体は、絵の形から「斜めの SD」にしました', ...plain.notes, HIDDEN]), got.type === 'character' ? got.notes[0] : got.type);
   check('auto: 点の一覧が付く（点の高い順・rankTemplates と同じ）', got.type === 'character' && facts(got.ranks) === facts(rankTemplates(messy, T, GUESS)) && got.ranks![0].id === 'quarter-sd', got.type === 'character' ? show(got.ranks ?? []) : '');
   const steps = auto.log.flatMap((r) => (r.type === 'progress' ? [r] : [])), labels = steps.map((p) => p.label), search = labels.filter((l) => l === '合う素体を探しています').length;
   check('進み: 「合う素体を探しています」が素体ごとに出て、組む前に「パーツを組んでいます」へ戻る（割合は戻らない）', search === 9 && labels[0] === 'パーツを組んでいます' && labels.at(-2) === 'パーツを組んでいます' && labels.at(-1) === '完了' && steps.every((p, i) => i === 0 || p.done / p.total >= steps[i - 1].done / steps[i - 1].total), `${search} 回・${steps.map((p) => `${p.done}/${p.total}`).join(' ')}`);
@@ -355,9 +359,9 @@ async function ask(req: RigRequest, more: { onPost?: (r: RigReply, cancel: () =>
   check('進みを間引いても、組む間の文は「パーツを組んでいます」', slow.filter((r) => r.type === 'progress').map((r) => r.label).join() === 'パーツを組んでいます,パーツを組んでいます,完了');
 
   const hint = (await ask({ id: 22, type: 'build', source: messy, template: front, options: GUESS, pick: { templates, mode: 'hint' } })).log.at(-1)!;
-  check('hint: 組み立ても知らせも今の素体のまま・点だけ付く', hint.type === 'character' && facts([hint.character, hint.notes]) === facts([asIs.character, asIs.notes]) && hint.ranks?.[0].id === 'quarter-sd' && chooseTemplate(hint.ranks, front.id) === 'quarter-sd');
+  check('hint: 組み立ても知らせも今の素体のまま・点だけ付く', hint.type === 'character' && facts([hint.character, hint.notes]) === facts([asIs.character, [...asIs.notes, HIDDEN]]) && hint.ranks?.[0].id === 'quarter-sd' && chooseTemplate(hint.ranks, front.id) === 'quarter-sd');
   const stay = (await ask({ id: 23, type: 'build', source: messy, template: q, options: GUESS, pick: { templates, mode: 'auto' } })).log.at(-1)!;
-  check('auto でも、今の素体がいちばん合えば、知らせを足さない', stay.type === 'character' && facts([stay.character, stay.notes]) === facts([plain.character, plain.notes]) && stay.ranks?.length === 9);
+  check('auto でも、今の素体がいちばん合えば、知らせを足さない', stay.type === 'character' && facts([stay.character, stay.notes]) === facts([plain.character, [...plain.notes, HIDDEN]]) && stay.ranks?.length === 9);
   const vague = (await ask({ id: 24, type: 'build', source: boxes, template: of('beast-side'), options: GUESS, pick: { templates: [of('quad-sd')], mode: 'auto' } })).log.at(-1)!;
   check('今の素体が一覧に無くても、比べてから決める（比べる相手が無ければ、今のまま）', vague.type === 'character' && vague.character.templateId === 'beast-side' && vague.ranks?.map((r) => r.id).join() === 'beast-side', vague.type === 'character' ? show(vague.ranks ?? []) : vague.type);
   const broken = (await ask({ id: 25, type: 'build', source: messy, template: q, options: GUESS, pick: {} as never })).log.at(-1)!;
