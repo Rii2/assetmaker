@@ -18,7 +18,6 @@ import { mountMouthOptions } from './ui-mouth-options.ts';
 import { composeName } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
-import { aimSwitches } from './ui-switch.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
 import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
@@ -116,7 +115,6 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
 
   // ---- 共通の物 ----
   const mouthOpts = mountMouthOptions(readMouthOptions, (o) => { saveMouthOptions(o); paint(); });
-  aimSwitches(mouthOpts.el);
   const aimSeg = segEl('行き先', VOICE_AIMS.map((a) => ({ ...a })), (v) => { aim = v as VoiceAim; paint(); });
   const aimNote = h('p', 'rm-note');
   const gapNote = h('p', 'rm-note rm-voice-warn');

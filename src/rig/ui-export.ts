@@ -11,7 +11,6 @@ import {
   soundIds, soundNote, soundsFor, syncAnimIds, TOO_BIG_TEXT, isGameUi, usesAnims, usesFps, usesSound,
 } from './ui-export-model.ts';
 import type { ExportUi, SkinMode, UiKind } from './ui-export-model.ts';
-import { aimSwitches } from './ui-switch.ts';
 import type { RigReply } from './types.ts';
 
 type FilesReply = Extract<RigReply, { type: 'files' }>;
@@ -120,7 +119,6 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   notesBox.setAttribute('role', 'status');
   const showNotes = (notes: readonly string[]): void => { notesBox.replaceChildren(...notes.map((n) => h('p', 'rm-note', n))); notesBox.hidden = notes.length === 0; };
   animBody.append(animField.el, allSw.el, skinField.el, fpsField.el, scaleField.el, soundBox, details, measureLine);
-  aimSwitches(animBody);
 
   // ---- 3. 下端 ----
   const dock = h('div', 'rs-dock re-dock');
