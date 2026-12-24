@@ -101,10 +101,10 @@ function mouthTracks(tags: readonly SwapKey[], duration: number): BoneTrack[] {
 
 export interface LipSyncOptions {
   name: string; duration: number; mouth: readonly MouthKey[]; id?: string; family?: RigFamily;
-  /** 話すキャラクター。口に「開き」も母音の絵も無ければ、口の骨を伸ばすトラックも足す（mouth に口の形がある時だけ）。 */
+  /** 話すキャラクター。口に「開き」も母音の絵も無ければ、口の骨を伸ばすトラックも足す（口の絵が 2 枚以上なら、mouth に口の形がある時だけ）。 */
   character?: RigCharacter | null;
 }
-/** セリフの動き。長さは声の長さ（上限 20 秒）・繰り返さない・口の印（あれば形と開き具合も）と下あごだけ。口の形の無い mouth なら、できる動きは前からと 1 バイトも変わらない。 */
+/** セリフの動き。長さは声の長さ（上限 20 秒）・繰り返さない・口の印（あれば形と開き具合も）と下あごだけ。口の形の無い mouth なら、できる動きは前からと 1 バイトも変わらない（口の絵が 1 枚のキャラクターを渡した時だけは、ただの「開き」の伸びを足す）。 */
 export function lipSyncMotion(view: RigView, o: LipSyncOptions): RigAnimation {
   const duration = Math.min(MOTION_MAX_SECONDS, Math.max(MOTION_MIN_SECONDS, o.duration));
   const m = newMotion(view, { name: o.name, duration, loop: false, id: o.id, family: o.family });
@@ -116,7 +116,7 @@ export function lipSyncMotion(view: RigView, o: LipSyncOptions): RigAnimation {
   // 終わりは口を閉じる
   if (tags[tags.length - 1].tag !== 'closed') tags.push(shut(duration));
   const tracks = jawTrack(view, tags, duration);
-  if (shaped && o.character && mouthReadiness(o.character) === 'no-open') tracks.push(...mouthTracks(tags, duration));
+  if (o.character && mouthReadiness(o.character) === 'no-open' && (shaped || o.character.slots[MOUTH_SLOT]!.variants.length === 1)) tracks.push(...mouthTracks(tags, duration));
   return { ...m, tracks, slotTracks: [{ slot: MOUTH_SLOT, tags }] };
 }
 

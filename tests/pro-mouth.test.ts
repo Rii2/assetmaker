@@ -381,7 +381,12 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     lipSyncMotion(view, { name: '頭から開き', duration: 0.5, mouth: [{ t: 0, tag: 'open' }], id: 'user-00000005', character }),
   ];
   for (const [view, want] of [['front', '76fd8a178d'], ['side', '3dde18006f'], ['quarter', 'c86b9f5bf1']] as const) {
-    check(`口パク（形なし・${view}）: 変更前と 1 バイトも変わらない・キャラクターを渡しても同じ`, raw(all(view)) === want && raw(all(view, oneArt)) === want, `${raw(all(view))} ${raw(all(view, oneArt))}`);
+    const more = ['基本|開き', '基本|笑い', '基本|閉じ', '基本|あ|い', '開き'].map((mouth) => raw(all(view, withArts({ mouth }))));
+    check(`口パク（形なし・${view}）: 変更前と 1 バイトも変わらない・口の絵が 2 枚以上のキャラクター（と、下あごの在る・口の無いキャラクター）を渡しても同じ`, raw(all(view)) === want && more.every((x) => x === want) && raw(all(view, withArts({ mouth: '基本', jaw: '基本' }))) === want && raw(all(view, emptyCharacter(T, 'x', 9, 9))) === want, `${raw(all(view))} ${more.join()}`);
+    // 口の絵が 1 枚なら、ただの「開き」の伸び（0.92・1.7）で話す。口の骨のほかは同じ
+    const bare = all(view), one = all(view, oneArt), rest = one.map((a) => ({ ...a, tracks: a.tracks.filter((x) => x.bone !== 'mouth') }));
+    const opened = one.every((a, i) => { const tags = bare[i].slotTracks![0].tags!, opens = tags.some((g) => g.tag === 'open'), sy = a.tracks.find((x) => x.bone === 'mouth' && x.prop === 'sy'); return opens ? !!sy && tags.every((g, k) => { const next = Math.min(tags[k + 1]?.t ?? a.duration, a.duration - 0.05), t = Math.min(g.t, a.duration - 0.05) + 0.05; if (t > next + 1e-9 && k < tags.length - 1) return true; const v = sampleAnimation({ ...a, loop: false }, t).bones.mouth; return Math.abs((v?.sy ?? 1) - (g.tag === 'open' ? 1.7 : 1)) < 1e-6 && Math.abs((v?.sx ?? 1) - (g.tag === 'open' ? 0.92 : 1)) < 1e-6; }) : !a.tracks.some((x) => x.bone === 'mouth'); });
+    check(`口パク（形なし・${view}）: 口の絵が 1 枚のキャラクターなら、開きの伸び縮みを足す（ほかは同じ）`, raw(rest) === want && opened && one.every((a) => validateAnimation(a).length === 0), raw(rest));
   }
   const keys: MouthKey[] = [{ t: 0, tag: 'closed', shape: 'n', level: 0 }, { t: 0.2, tag: 'open', shape: 'a', level: 1 }, { t: 0.4, tag: 'open', shape: 'i', level: 0.4 }, { t: 0.7, tag: 'open', shape: 'u' }];
   const frozen = JSON.stringify(keys);

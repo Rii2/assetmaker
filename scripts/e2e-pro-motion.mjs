@@ -685,6 +685,20 @@ async function main() {
     check('音を替えて作り直すと、今の音に合う口になる（前の声の文と音素は使わない）', swapped.ok && (await text('.rm-voice-how')) === '声の音だけから作りました', `${J(swapped)} ${await text('.rm-voice-how')}`);
   });
 
+  await step('4c', '口の絵が 1 枚のキャラ: 「あいうえおの形を使う」を切っても、口が動く', async () => {
+    const one = await ev(`(() => { const s = ${S}, c = s.character, m = c.slots.mouth; s.commit({ ...c, slots: { ...c.slots, mouth: { variants: [m.variants[0]], active: 0 } } }, '用意'); return s.character.slots.mouth.variants.length; })()`);
+    await openVoice('声のファイル'); await chooseFile('.rm-voice-pick', undefined, VOICE); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める'); await aim('新しい動きにする');
+    if (!(await ev(`document.querySelector('.rm-voice-box .rm-details').open`))) await tap('.rm-voice-box .rm-details > summary');
+    const SW = '.rm-voice-box .rm-details .switch:has(.help)', used = () => ev(`document.querySelector('${SW} input').checked`);
+    if (await used()) await tap(`${SW} .track`);
+    const off = await used(); await make('口が動く'); await ev(`(${S}.setView({ playing: false }), true)`);
+    const id = (await motions()).at(-1).id, tags = await mouthOf(id), t = tags.find((k) => k.tag === 'open').t;
+    const pics = [await hash(0.001), await hash(t + 0.06)], sy = await ev(`(${S}.motions.at(-1).tracks.find((x) => x.bone === 'mouth' && x.prop === 'sy')?.keys ?? []).map((k) => k.v)`);
+    check('開いた口のコマは、閉じた口のコマと違う絵になる（伸び縮み 1.7 倍）・画面の文は変わらない', one === 1 && off === false && tags.every((k) => k.shape === undefined) && Math.max(...sy) === 1.7 && pics[0] !== pics[1] && (await text('.rm-voice-warn')) === '口の絵が 1 枚なので、口の形は伸び縮みで表します', `${pics.join('・')} ${await text('.rm-voice-warn')}`);
+    if (!(await ev(`document.querySelector('.rm-voice-box .rm-details').open`))) await tap('.rm-voice-box .rm-details > summary');
+    await tap(`${SW} .track`);
+  });
+
   await step('5', '音つきの動画: 箱を読んで、音の道が在る', async () => {
     const id = await makeOwn('歩き', '歩き');
     await openVoice('声のファイル');
