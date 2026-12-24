@@ -55,6 +55,8 @@ const Y = (y: number, z: Zoom): number => z.zero - y * z.unit;
 const GRAB = 24;
 const KNOB_NAMES = ['出る側の取っ手', '着く側の取っ手'] as const;
 const round2 = (v: number): number => Math.round(v * 100) / 100;
+/** 引いた先の値（0.01 ごと）。つかんだ時の値 was のすぐそばでは、was のまま（「なめらか」などの 1/3 を 0.33 に丸めない。元の所へ戻せば、元の形に戻る）。 */
+const pulled = (v: number, was: number): number => (Math.abs(v - was) < 0.005 ? was : round2(v));
 /** 曲線の数は 2 桁（細かく入れた時は 3 桁）。1/3 と 2/3（「なめらか」などの形）は 0.33・0.67 と出す。 */
 const fmtUnit = (v: number): string => fmtNum(v, 2, [1 / 3, 2 / 3].some((x) => Math.abs(v - x) < 0.0006) ? 2 : 3);
 
@@ -201,7 +203,7 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
     raf = 0;
     cur = c;
     draw();
-    if (was && sameCurve(was, c)) o.cancel(); else o.commit(c);
+    if (was && sameCurve(cleanCurve(was), c)) o.cancel(); else o.commit(c);
   }
   function undo(): void {
     if (before) cur = before;
@@ -249,8 +251,8 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
     if (!drag.moved && Math.hypot(e.clientX - drag.px, e.clientY - drag.py) < 2) return;
     drag.moved = true;
     const x = drag.x + (e.clientX - drag.px) / k / UNIT, y = lift(drag.y, (drag.py - e.clientY) / k, drag.from);
-    const [ax, ay] = drag.n === 1 ? [0, 0] : [1, 1], [sx, sy] = e.shiftKey ? snap45(ax, ay, x, y) : [x, y];
-    const next = moveHandle(cur, drag.n, round2(sx), round2(sy));
+    const [ax, ay] = drag.n === 1 ? [0, 0] : [1, 1], [nx, ny] = e.shiftKey ? snap45(ax, ay, x, y).map(round2) : [pulled(x, drag.x), pulled(y, drag.y)];
+    const next = moveHandle(cur, drag.n, nx, ny);
     if (zoomFor(next) === FAR) zoom = FAR; // 離すまでは、近い見え方へ戻さない（端の前後でちらつかせない）
     if (!sameCurve(next, cur)) live(next);
   });
@@ -272,8 +274,8 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
       if (!s || e.ctrlKey || e.metaKey || e.altKey || drag) return;
       e.preventDefault();
       e.stopPropagation();
-      const by = e.shiftKey ? 0.1 : 0.01;
-      live(moveHandle(cur, i ? 2 : 1, round2(cur[i * 2] + s[0] * by), round2(cur[i * 2 + 1] + s[1] * by)));
+      const by = e.shiftKey ? 0.1 : 0.01, to = (j: 0 | 1): number => (s[j] ? round2(cur[i * 2 + j] + s[j] * by) : cur[i * 2 + j]); // 押した向きだけを変える
+      live(moveHandle(cur, i ? 2 : 1, to(0), to(1)));
     });
     const end = (): void => { if (before && !drag) settle(cur); };
     k.addEventListener('keyup', (e) => { if (STEP[e.key]) end(); });
