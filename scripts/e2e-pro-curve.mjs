@@ -742,10 +742,17 @@ async function main() {
       console.log(`      [測った] ${name}: ${all.map((m) => `1 コマの真ん中 ${m.mid} ms・いちばん長い ${m.max} ms（${m.n} コマ）`).join(' → 測り直し ')}`);
       return Math.min(...all.map((m) => m.mid));
     };
+    const knobDrag = async () => { const r = await box(`${RI} .nf-range[data-kind="rot"]`); return measure(r.x, r.y, r.x + 50, r.y); };
+    // 見るのは、数値の欄・グラフ・ステージの分。タイムラインの印の作り直しと塗りは、混ざらないように止めておく（そちらの速さは、タイムラインの通しが見る）
+    const freezeTl = (on) => ev(`(() => { const t = document.querySelector('.tl'); t.style.height = ${on} ? t.offsetHeight + 'px' : ''; t.style.contentVisibility = ${on} ? 'hidden' : ''; return true; })()`);
+    await freezeTl(true);
     const a = await best('グラフの点を引く', async () => { const p = (await dots('rot'))[20]; return measure(p.x, p.y, p.x + 6, p.y - 40); });
-    const b = await best('数値の欄のつまみを引く', async () => { const r = await box(`${RI} .nf-range[data-kind="rot"]`); return measure(r.x, r.y, r.x + 50, r.y); });
+    const b = await best('数値の欄のつまみを引く', knobDrag);
     check('引いている間の 1 コマが 32 ms 以内（真ん中）: グラフの点・つまみ', a <= 32 && b <= 32, `${a} / ${b}`);
+    await freezeTl(false);
     await shot('K-heavy');
+    await closeGraph();
+    await best('（参考・検査はしない）タイムラインも見えている時に、つまみを引く', knobDrag);
   });
 
   await step('I', '5 つの幅 × ライト／ダーク', async () => {

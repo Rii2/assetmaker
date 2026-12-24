@@ -161,8 +161,9 @@ export function slider(o: SliderOptions): Slider {
   el.type = 'range';
   el.step = 'any';
   el.setAttribute('aria-label', o.label);
-  let now = 0, lo = 0, hi = 1;
-  let move: { from: number; v: number } | null = null;
+  let now = 0, lo = 0, hi = 1, raf = 0;
+  /** 動かしている途中（from = 触る前の値・want = 指の所の値・v = 実際に入った値）。 */
+  let move: { from: number; want: number; v: number } | null = null;
   /** 指で押さえている間。やめた（Esc）後は、離すまで動かさない。 */
   let held = false, dead = false;
   const paint = (v: number): void => {
@@ -170,13 +171,23 @@ export function slider(o: SliderOptions): Slider {
     el.style.setProperty('--fill', `${hi > lo ? Math.min(100, Math.max(0, ((v - lo) / (hi - lo)) * 100)) : 0}%`);
     el.setAttribute('aria-valuetext', o.text(v));
   };
-  const go = (v: number): void => {
-    if (!move) { o.begin?.(); move = { from: now, v: now }; }
-    move.v = o.preview(v);
+  /** 次のコマの予定を取りやめる。 */
+  const skip = (): void => { cancelAnimationFrame(raf); raf = 0; };
+  const tell = (): void => {
+    skip();
+    if (!move) return;
+    move.v = o.preview(move.want);
     paint(move.v);
+  };
+  /** 引いている間は、1 コマに 1 回へまとめて見せる（soon）。 */
+  const go = (v: number, soon: boolean): void => {
+    if (!move) { o.begin?.(); move = { from: now, want: now, v: now }; }
+    move.want = v;
+    if (!soon) tell(); else if (!raf) raf = requestAnimationFrame(tell);
   };
   const end = (): void => {
     dead = false;
+    if (raf) tell();
     if (!move) return;
     const { from, v } = move;
     move = null;
@@ -184,6 +195,7 @@ export function slider(o: SliderOptions): Slider {
     if (v === from) o.cancel(); else o.commit(v);
   };
   const stop = (): void => {
+    skip();
     if (!move) return;
     now = move.from;
     move = null;
@@ -198,7 +210,7 @@ export function slider(o: SliderOptions): Slider {
   el.addEventListener('pointercancel', release);
   el.addEventListener('input', () => {
     if (dead) { paint(now); return; }
-    go(Math.min(hi, Math.max(lo, tidyNum(Math.round(Number(el.value) / o.step) * o.step))));
+    go(Math.min(hi, Math.max(lo, tidyNum(Math.round(Number(el.value) / o.step) * o.step))), true);
   });
   el.addEventListener('change', () => { if (!held) end(); });
   el.addEventListener('blur', () => { held = false; end(); });
@@ -211,7 +223,7 @@ export function slider(o: SliderOptions): Slider {
     if (!by) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!held) go(tidyNum((move?.v ?? now) + by));
+    if (!held) go(tidyNum((move?.v ?? now) + by), false);
   });
   el.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow') && !held) end(); });
   return {
@@ -223,6 +235,6 @@ export function slider(o: SliderOptions): Slider {
       paint(v);
     },
     flush: end,
-    drop() { move = null; paint(now); },
+    drop() { skip(); move = null; paint(now); },
   };
 }
