@@ -6,7 +6,7 @@ import { newMotion } from '../src/rig/motion-edit.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { RIG_MAX_MOTIONS } from '../src/rig/types.ts';
-import type { RigAnimation } from '../src/rig/types.ts';
+import type { RigAnimation, RigStore, RigTemplate } from '../src/rig/types.ts';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -131,6 +131,37 @@ console.log('--- 2 つの窓 ---');
   A.addMotion(mot(1, 'a'), ''); same(); A.addMotion(mot(2, 'b'), ''); same(); A.addMotion(mot(3, 'c'), ''); same(); A.removeMotion(id(2), ''); same(); A.undo(); same(); A.commitMotion(named(A.motions[0], 'a2'), ''); same(); A.undo(); same(); A.redo(); same(); A.importMotions([mot(7, 'i')], ''); same();
   const n = b.writes; A.commit({ ...A.character!, name: '名' }, '');
   check('1 つの窓だけの時は、今の一覧をそのまま書く・動きが変わらない手では書かない', none && ok && n === b.writes && n === 9, `${n} 回`);
+}
+
+console.log('--- 自分の素体の一覧（同じ決まり） ---');
+{
+  const TK = 'assetmaker.rig.templates'; const tpl = (n: number, name = `素体${n}`): RigTemplate => ({ ...T0, id: `user-tpl${n}`, name, builtin: false });
+  const listOf = (s: RigStore): string => s.templates.filter((t) => !t.builtin).map((t) => t.name).join(); const saved = (b: ReturnType<typeof browser>): string => (JSON.parse(b.m.get(TK) ?? '[]') as RigTemplate[]).map((t) => t.name).join();
+  {
+    const b = browser(); const A = b.win(); const B = b.win(); const ev: string[] = []; A.subscribe((e) => ev.push(e));
+    A.addTemplate(tpl(1, 'A')); B.addTemplate(tpl(2, 'B'));
+    check('2 つの窓で 1 つずつ足した素体が、置き場にも両方の一覧にも在る', saved(b) === 'A,B' && listOf(A) === 'A,B' && listOf(B) === 'A,B', `${saved(b)}・${listOf(A)}・${listOf(B)}`);
+    check('受けた時に template の合図を出す・開き直しても両方在る', ev.join() === 'template,template' && listOf(b.win()) === 'A,B', ev.join());
+    B.addTemplate(tpl(1, 'A を直した')); check('同じ id を直した物も、もう一方に届く', listOf(A) === 'A を直した,B' && saved(b) === listOf(A), listOf(A));
+  }
+  { // 合図が届く前に、両方が書く
+    const b = browser(); const A = b.win(); A.addTemplate(tpl(1)); A.addTemplate(tpl(2)); const B = b.win(); b.hold = true;
+    A.addTemplate(tpl(3)); B.removeTemplate('user-tpl1');
+    check('合図の前に書いても、書く前に読み直す（足した物は残り、消した物は戻らない）', saved(b) === '素体2,素体3' && listOf(B) === '素体2,素体3', saved(b));
+    b.release(); check('合図が届いた後は、両方が同じ', listOf(A) === '素体2,素体3', listOf(A));
+  }
+  { // 使っている素体を、ほかの窓が消す
+    const b = browser(); const A = b.win(); A.addTemplate(tpl(1)); const B = b.win(); const mine = B.templates.find((t) => t.id === 'user-tpl1')!; B.load(buildMannequin(mine)); const at = B.settled;
+    A.removeTemplate('user-tpl1');
+    check('使っている素体がほかの窓で消えても、開いているキャラはそのまま（一覧からは消える）', listOf(B) === '' && B.template === mine && B.settled === at && !B.canUndo, `${listOf(B)}・${B.template.id}`);
+    B.addTemplate(tpl(2)); check('その後に書いても、消した素体は戻らない', saved(b) === '素体2' && listOf(A) === '素体2' && B.template === mine, saved(b));
+  }
+  { // 引いている途中・壊れた中身
+    const b = browser(); const A = b.win(); const B = b.win(); const c = buildMannequin(T0); B.load(c); B.preview({ ...c, name: '引く' }); A.addTemplate(tpl(1)); const held = listOf(B); B.commit({ ...c, name: '引いた' }, '骨');
+    check('引いている途中は、離してから当てる', held === '' && listOf(B) === '素体1' && B.character?.name === '引いた');
+    b.m.set(TK, JSON.stringify([{ id: 'user-tpl1' }, tpl(2)])); b.wins[0](TK); check('読めない素体が混ざっていたら、無い物を「消した」と取らない', listOf(A).split(',').sort().join() === '素体1,素体2', listOf(A));
+    b.m.set(TK, '{{{'); b.wins[0](TK); A.addTemplate(tpl(3)); check('壊れた中身: この窓の素体は消えず、次に全部を書く', saved(b) === listOf(A) && listOf(A).split(',').length === 3, saved(b));
+  }
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべて成功');

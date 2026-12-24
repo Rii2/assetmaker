@@ -21,7 +21,7 @@ import { createAutosaver } from '../project/autosaver.ts';
 import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
 import type { DraftInfo } from '../project/drafts.ts';
-import type { WorkPart } from '../project/part.ts';
+import type { PartWork } from '../project/session.ts';
 import { createSceneClient } from './client.ts';
 import {
   addActor, addCast, addClip, addCut, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, leftText, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
@@ -86,7 +86,7 @@ export interface ScenePanel {
   /** 開いている作品（空なら null）。最初の画面の行に出す。 */
   current(): { name: string; thumb?: string } | null;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
-  readonly work: WorkPart;
+  readonly work: PartWork;
 }
 
 /** 上からの並び。番号（data-step）は作った順なので、画面に出す番号は並びの順で付ける。 */
@@ -252,21 +252,22 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   async function openPicker(): Promise<void> { const [f] = await pickFiles('.amscene,.ammotion', false); if (f) await addFiles([f]); }
   async function saveProject(): Promise<void> {
     const p = store.project;
-    const r = await run<Uint8Array>(5, '保存しています', async (progress, signal) => pack(p, signal, (d, t) => progress(t ? d / t : undefined)));
+    const r = await run<Awaited<ReturnType<typeof pack>>>(5, '保存しています', async (progress, signal) => pack(p, signal, (d, t) => progress(t ? d / t : undefined)));
     if (!r) return;
-    host.save(new Blob([r as BlobPart], { type: 'application/octet-stream' }), `${safeName(p.name)}.amscene`);
+    host.save(new Blob([r.bytes as BlobPart], { type: 'application/octet-stream' }), `${safeName(p.name)}.amscene`);
     filed(p);
     host.toast(`${safeName(p.name)}.amscene を保存しました`);
+    if (r.notes.length) host.toast(r.notes.join('。'), 'error'); // 入らなかった動きの数（注意の色・.amchar と同じ）
   }
   /** p はファイルに入った。続きを直していなければ、控えを消す。 */
   function filed(p: SceneProject): void {
     if (store.project !== p) return;
     store.markSaved(); autosaver.settle(p);
   }
-  async function pack(p: SceneProject, signal?: AbortSignal, onProgress?: (d: number, t: number) => void): Promise<Uint8Array> {
+  async function pack(p: SceneProject, signal?: AbortSignal, onProgress?: (d: number, t: number) => void): Promise<{ bytes: Uint8Array; notes: string[] }> {
     const r = await client.request({ type: 'pack', project: p }, { signal, onProgress });
     if (r.type !== 'file') throw new SceneError('internal', '保存できませんでした');
-    return r.data;
+    return { bytes: r.data, notes: r.notes };
   }
 
   // ---- 作りかけの控え ----
@@ -283,7 +284,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     },
     async pack(ref) {
       const p = ref as SceneProject; const { of } = meta;
-      const bytes = await pack(p);
+      const { bytes } = await pack(p); // 入らなかった物は、数秒ごとの控えでは言わない
       Object.assign(of, look(p));
       return bytes;
     },
@@ -759,7 +760,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     work: {
       dirty: () => store.dirty && !blank(store.project),
       busy: () => busyStep !== null,
-      async pack() { const p = store.project; return blank(p) ? null : { name: p.name, bytes: await pack(p), done: () => filed(p) }; },
+      async pack() { const p = store.project; return blank(p) ? null : { name: p.name, ...(await pack(p)), done: () => filed(p) }; },
       open: (bytes) => openBytes(bytes, true),
       clear: () => load(newProject(), true),
     },

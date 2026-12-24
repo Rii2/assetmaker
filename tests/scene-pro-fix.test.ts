@@ -166,11 +166,16 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   const t = BUILTIN_TEMPLATES.find((x) => x.view === 'front')!; const doll = (name: string): RigCharacter => ({ ...buildMannequin(t), name });
   const own = newMotion('front', { name: '自分の', duration: 1, loop: true, id: 'user-own' }); const cast = (p: SceneProject, name: string, inside: string, motions: RigAnimation[] = []): SceneProject => E.addCast(p, { character: doll(inside), template: t, motions, name }).p;
   const r = (name: string, motionId = 'user-own'): Parameters<typeof M.knownCast>[1] => ({ character: doll(name), template: t, motions: [own], showing: { motionId } }); const who = (p: SceneProject, x = r('ユイ')): string => { const k = M.knownCast(p, x); return k ? `${p.cast.find((c) => c.id === k.id)!.name}${k.sure ? '' : '？'}` : '-'; };
-  const none = E.newProject(); const renamed = cast(none, 'アキ', 'ユイ');
+  const none = E.newProject(); const renamed = cast(none, 'アキ', 'ユイ', [own]);
   check('もう居る人: 名前が同じ人・動画で名前を変えた人（入れた時の名前で）', who(cast(none, 'ユイ', 'ユイ')) === 'ユイ' && who(renamed) === 'アキ');
+  // 入れた時の名前だけが同じ人は、同じ自分の動きを持つ・使っている時だけ、聞かずに入れ替える（台本で作った人形「アキ」に、アニメのサンプルの人形を黙って重ねない）
+  const script = addMannequin(none, 'アキ', t.view).p;
+  const other = newMotion('front', { name: 'べつの動き', duration: 1, loop: true, id: 'user-other' }); const using = (id: string): SceneProject => { const p = cast(none, 'アキ', 'ユイ', [other]); const a = E.addActor(p, p.cuts[0].id, p.cast[0].id); return { ...a.p, cuts: a.p.cuts.map((c) => ({ ...c, items: c.items.map((i) => (i.kind === 'actor' ? { ...i, motions: [{ ...i.motions[0], motionId: id }] } : i)) })) }; };
+  check('もう居る人: 入れた時の名前だけが同じ人形には、聞く（台本の人形・自分の動きの無い人）', script.cast.length === 1 && who(script, { ...r('人形', 'walk'), motions: [] }) === 'アキ？' && who(script, r('人形')) === 'アキ？' && who(cast(none, 'アキ', 'ユイ')) === 'アキ？' && script.cast[0].character.name === '人形', `${script.cast[0]?.name}・${script.cast[0]?.character.name}`);
+  check('もう居る人: 見ている動きは違っても、同じ自分の動きを使っていれば聞かない・使っている動きが違えば聞く', who(using('user-other'), { ...r('ユイ'), motions: [own, other] }) === 'アキ' && who(using('walk'), { ...r('ユイ'), motions: [own, other] }) === 'アキ？');
   check('もう居る人: 出演者の名前が同じ人を先に', who(cast(renamed, 'ユイ', 'べつ')) === 'ユイ');
   check('もう居る人: 違うキャラ・素体の違うキャラは、別の人（足す）', who(cast(none, 'ハル', 'ハル')) === '-' && who(none) === '-' && M.knownCast(renamed, { ...r('ユイ'), template: { ...t, id: 'べつの素体' } }) === null);
-  check('もう居る人: 入れた時の名前が同じ人が何人も居たら、決めない（サンプルの 2 人の人形）', who(cast(renamed, 'ハル', 'ユイ')) === '-' && who(sampleProject(), r('人形')) === '-');
+  check('もう居る人: 入れた時の名前が同じ人が何人も居たら、決めない（サンプルの 2 人の人形）', who(cast(cast(none, 'アキ', 'ユイ'), 'ハル', 'ユイ')) === '-' && who(sampleProject(), r('人形')) === '-');
   check('もう居る人: 名前では分からず、見ている自分の動きを持つ人が居れば、聞く。組み込みの動き・見ている動きが無い時は聞かない', who(cast(none, 'アキ', 'べつ', [own])) === 'アキ？' && who(cast(none, 'アキ', 'べつ', [own]), r('ユイ', 'walk')) === '-' && M.knownCast(cast(none, 'アキ', 'べつ', [own]), { ...r('ユイ'), showing: null }) === null);
 }
 

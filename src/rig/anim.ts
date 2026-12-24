@@ -108,6 +108,31 @@ export function frameTime(a: RigAnimation, fps: number, i: number): number {
   return i >= n - 1 ? Math.max(0, a.duration) : i / fps;
 }
 
+/** 書き出しのコマの絵を読む時刻に足す秒（動画の側の pose-track.ts と同じ）。 */
+const NUDGE = 1e-6;
+/**
+ * 書き出しのコマの絵を読むための写し。コマの頭ちょうどに在る絵の替わり（口・目・重なり順・step のキー）が、割り算の端数で 1 コマ遅れるのを防ぐ。
+ * 時刻のほうに足すと骨の値もわずかに動くので、コマの時刻と同じ所（前後 NUDGE 以内）に在る替わりだけを、NUDGE だけ早める。そういう替わりが無ければ、渡した物をそのまま返す。
+ */
+export function readAhead(a: RigAnimation, fps: number): RigAnimation {
+  const n = frameCount(a, fps); let moved = false;
+  const due = (t: number): boolean => {
+    const i = a.loop ? Math.round((t * n) / a.duration) : t >= a.duration ? n - 1 : Math.round(t * fps);
+    const hit = t > 0 && Math.abs(t - frameTime(a, fps, i)) <= NUDGE; // 折り返しの足し引きでも端数が落ちるので、ごくわずかに前の物も
+    if (hit) moved = true;
+    return hit;
+  };
+  const swaps = <T extends { t: number }>(keys: readonly T[]): T[] => keys.map((k, i) => (due(k.t) ? { ...k, t: Math.max(k.t - NUDGE, keys[i - 1]?.t ?? 0) } : k));
+  // step の後のキーは、同じ値を先に置くだけ（そのキーから先のなめらかな動きは変えない）
+  const steps = (keys: readonly Key[]): Key[] => keys.flatMap((k, i) => {
+    const p = keys[i - 1];
+    return p?.ease === 'step' && !p.curve && k.t - NUDGE > p.t && due(k.t) ? [{ t: k.t - NUDGE, v: k.v, ease: 'step' as const }, k] : [k];
+  });
+  const tracks = a.tracks.map((tr) => ({ ...tr, keys: steps(tr.keys) }));
+  const slotTracks = a.slotTracks?.map((s) => ({ ...s, ...(s.alpha && { alpha: steps(s.alpha) }), ...(s.z && { z: swaps(s.z) }), ...(s.tags && { tags: swaps(s.tags) }) }));
+  return moved ? { ...a, tracks, ...(slotTracks && { slotTracks }) } : a;
+}
+
 /** 曲線の問題（無ければ null）。 */
 function curveProblem(c: EaseCurve): string | null {
   if (!Array.isArray(c) || c.length !== 4 || !c.every((x) => Number.isFinite(x))) return '曲線が 4 つの数ではありません';

@@ -783,6 +783,23 @@ async function main() {
     await seen('off');
   });
 
+  await step('Q', '色ごとに分かれた PSD: 空のまま黙らず、訳と次にする事を言う', async () => {
+    const SAY = '色ごとに分かれた PSD なので、骨には当てていません。頭・胴・腕などの部位ごとにレイヤーを分けてから、もう一度開いてください';
+    const said = async () => { await openStep(1); return ev(`(() => { const e = document.querySelector('#rig-panel .rig-sec[data-step="1"]'); const p = [...e.querySelectorAll('.ra-note, .ra-notelist li')].find((x) => x.textContent.replace(/\\u00a0/g, ' ') === ${JSON.stringify(SAY)}); const d = p?.closest('details'); if (d) d.open = true; p?.scrollIntoView({ block: 'center' }); return p ? { seen: p.checkVisibility(), wide: p.scrollWidth > p.clientWidth } : null; })()`); };
+    const lea = async (path) => { await openStep(1); await mark(); await choose(path, '.ra-imports [data-a="psd"]'); await changed(); };
+    await fresh(); await lea(new URL('../tests/fixtures/layers/lea-layers.psd', import.meta.url).pathname.slice(1).replace(/\//g, '\\'));
+    const told = await toast(); await shot('Q-toast'); const a = await said(); await sleep(200); await shot('Q-colors');
+    check('開いた時に、下の知らせで言う', told === SAY, told);
+    check('取り込みの知らせにも残る・骨には当てていない', !!a && a.seen && !a.wide && (await store('Object.keys(c.slots).length')) === 0 && (await store('c.loose.length')) === 25, JSON.stringify(a));
+    // 「パーツ」で色ごとに分けた物（PSD ではない）を取り込んだ時は、「PSD なので」と言わない
+    const layers = await ev(`(() => { window.__cut = ${S}.character; return window.__cut.loose.length; })()`);
+    await ev(`(async () => { window.__am.shell.set('import'); const k = document.createElement('canvas'); k.width = k.height = 64; k.getContext('2d').fillRect(8, 8, 40, 40); const d = new DataTransfer(), i = document.getElementById('file-input'); d.items.add(new File([await new Promise((r) => k.toBlob(r))], 'え.png', { type: 'image/png' })); i.files = d.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '絵が開く'); await ev(`window.__am.shell.set('parts'), true`); await waitFor('!!window.__am.parts', 20000, 'パーツの画面');
+    await ev(`window.__am.shell.set('rig'), true`); await openStep(1); await mark(); await ev(`(() => { document.getElementById('toast').hidden = true; const c = window.__cut, p = window.__am.parts; p.hasParts = () => true; p.getRigSource = async () => ({ name: '色で分けた物', width: c.width, height: c.height, scale: 1, skipped: 0, layers: c.loose.slice(1, 7).map((a, i) => ({ name: 'パーツ ' + (i + 1), path: [], x: a.x, y: a.y, hidden: false, kind: 'custom', image: a.image })) }); void window.__am.rig.debug.actions.importFromParts(); return true; })()`);
+    await changed(); check('「パーツ」から取り込んだ物には、PSD の知らせを出さない', layers === 25 && (await store('c.loose.length')) === 6 && (await toast()) !== SAY && (await said()) === null, await toast());
+    await fresh(); await openPsd('斜めの子'); check('部位に分かれた PSD では言わない', (await said()) === null && (await store('Object.keys(c.slots).length')) > 0);
+  });
+
   await step('M', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => /:5181\b/.test(e) || !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 4).join(' / '));

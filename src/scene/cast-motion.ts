@@ -15,13 +15,19 @@ export function sameCast(old: CastMember, r: Pick<CastMember, 'character' | 'tem
 
 /**
  * アニメのキャラ r が、もう居る出演者のどれか（素体が同じ物だけ・契約 §12.4）: 出演者の名前が同じ人 → 入れた時のキャラの名前が同じ人（動画で名前を変えていても見つかる。何人も居たら決められない）。
- * 名前では分からなくても、見ている自分の動きを持つ人が居れば sure = false（聞いてから入れ替える）。
+ * sure = false は、聞いてから入れ替える: 入れた時のキャラの名前だけが同じで、見ている自分の動きを前から持つのでも、同じ自分の動きを使っているのでもない人（台本で作った人形など）・
+ * 名前では分からないが、見ている自分の動きを持つ人。
  */
 export function knownCast(p: SceneProject, r: Pick<CastMember, 'character' | 'template' | 'motions'> & { showing?: { motionId: string } | null }): { id: string; sure: boolean } | null {
   const all = p.cast.filter((c) => c.template.id === r.template.id); const named = all.filter((c) => c.character.name === r.character.name);
-  const it = all.find((c) => c.name === r.character.name) ?? (named.length === 1 ? named[0] : undefined);
+  const it = all.find((c) => c.name === r.character.name);
   if (it) return { id: it.id, sure: true };
-  const own = r.motions.find((m) => m.id === r.showing?.motionId); const had = own && all.find((c) => c.motions.some((m) => m.id === own.id));
+  const own = r.motions.find((m) => m.id === r.showing?.motionId); const holds = (c: CastMember): boolean => !!own && c.motions.some((m) => m.id === own.id);
+  if (named.length === 1) {
+    const [c] = named; const uses = p.cuts.some((k) => k.items.some((i) => i.kind === 'actor' && i.castId === c.id && i.motions.some((x) => r.motions.some((m) => m.id === x.motionId))));
+    return { id: c.id, sure: holds(c) || uses };
+  }
+  const had = all.find(holds);
   return had ? { id: had.id, sure: false } : null;
 }
 

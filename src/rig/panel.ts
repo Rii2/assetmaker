@@ -40,7 +40,7 @@ import type { DraftLook } from '../project/draft-rows.ts';
 import { openDraftBox } from '../project/drafts.ts';
 import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
-import type { WorkPart } from '../project/part.ts';
+import type { PartWork } from '../project/session.ts';
 import { outOfView } from '../shell/in-view.ts';
 import { typingIn } from '../shell/typing.ts';
 import type { RigSettled } from './types.ts';
@@ -89,7 +89,7 @@ export interface RigPanel {
   /** 札に出す、小さい絵とどこまで進んだか。 */
   look(): Promise<DraftLook>;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
-  readonly work: WorkPart;
+  readonly work: PartWork;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
   dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
@@ -102,6 +102,8 @@ const STEP_NAMES: Record<Step, string> = { 1: '素体', 2: 'パーツと骨', 3:
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 const UNDO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>';
 const NO_CHARACTER = 'キャラクターなし';
+/** 色ごとに分かれた PSD を開いた時の知らせ。 */
+const IN_COLORS_TEXT = '色ごとに分かれた PSD なので、骨には当てていません。頭・胴・腕などの部位ごとにレイヤーを分けてから、もう一度開いてください';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -329,12 +331,27 @@ export function createRigPanel(host: RigHost): RigPanel {
       setBusy(step, null);
     }
   }
+  /** 取り込みの依頼。色ごとに分かれた PSD とみなして（assign-read.ts の flat）、どの骨にも当てなかった時は、その訳と次にする事を知らせに足す。 */
+  const intakeRequest = ((req, p) => {
+    const call = request(req, p);
+    if (req.type !== 'build' || req.options.guess !== true || req.source.layers.some((l) => l.kind)) return call; // kind の在る絵は「パーツ」で分けた物（PSD ではない）
+    return { cancel: () => call.cancel(), promise: call.promise.then(async (r) => {
+      if (r.type !== 'character' || Object.keys(r.character.slots).length > 0) return r;
+      const { name, width, height, loose } = r.character, layers = loose.map((a) => ({ name: a.name, path: [], image: a.image, x: a.x, y: a.y, hidden: false }));
+      const read = await import('./assign-read.ts').catch(() => null); // ふだんは要らないので、この時だけ読む
+      const flat = read?.readSource({ name, width, height, layers, scale: 1, skipped: 0 }, req.template, { custom: new Map(), occupied: new Set(), guess: true, shapes: false }).flat;
+      if (!flat) return r;
+      host.toast(IN_COLORS_TEXT, 'error', 8000); // 取り込むと次の段が開いて ① の知らせは見えないので、下にも 1 度（intake.ts の素体の知らせと同じ）
+      return { ...r, notes: [IN_COLORS_TEXT, ...r.notes] };
+    }) };
+  }) as RigRequestFn;
   /** PSD・「パーツ」からの取り込み（素体を選ぶ・取り込み直す・絵だけ差し替える）。段より先に store を見る。 */
   const intake = createIntake({
-    store, request, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
+    store, request: intakeRequest, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
     prefs: () => prefs, setPrefs: (patch) => ctxSetPrefs(patch), parts: () => host.getPartsSource(), load: loadCharacter, toast: (msg, kind, ms) => host.toast(msg, kind, ms),
   });
-  async function openAmchar(bytes: Uint8Array): Promise<boolean> {
+  /** say = 足した物の文の出し方（作品ファイルの中の物は、作品を開いた知らせにまとめる）。 */
+  async function openAmchar(bytes: Uint8Array, say = (text: string): void => host.toast(text)): Promise<boolean> {
     const step = stepOfAction();
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
     if (!r) return false;
@@ -349,8 +366,8 @@ export function createRigPanel(host: RigHost): RigPanel {
     guide.lay(laid);
     loadCharacter(r.character, NO_INTAKE, true);
     const voiced = laid.filter((s) => !had.has(s.motion)).length;
-    if (added > 0) host.toast(`自分の動きを ${added} 個足しました${voiced ? `（声・音つき ${voiced} 個）` : ''}`);
-    else if (laid.length) host.toast(`自分の動き ${laid.length} 個に、声・音を敷きました`);
+    if (added > 0) say(`自分の動きを ${added} 個足しました${voiced ? `（声・音つき ${voiced} 個）` : ''}`);
+    else if (laid.length) say(`自分の動き ${laid.length} 個に、声・音を敷きました`);
     return true;
   }
 
@@ -545,7 +562,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     });
     sync();
   }
-  const work: WorkPart = {
+  const work: PartWork = {
     dirty: isDirty,
     busy: anyBusy,
     async pack() {
@@ -555,9 +572,9 @@ export function createRigPanel(host: RigHost): RigPanel {
       const c = at.c;
       let notes: string[] = [];
       const bytes = await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions(), sounds: motionSounds() }, (n) => { notes = n; });
-      return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); if (notes.length) setTimeout(() => host.toast(notes.join('。'), 'error', 6000)); } }; // 「保存しました」は done のすぐ後に出る。その次に出す
+      return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); }, notes };
     },
-    open: (bytes) => openAmchar(bytes),
+    open: (bytes, said) => openAmchar(bytes, said),
     clear: () => { if (store.character) emptyOut(); },
   };
 

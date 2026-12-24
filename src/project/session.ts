@@ -13,7 +13,14 @@ import type { WorkPart } from './part.ts';
 import { WORK_MAX, WorkError } from './work.ts';
 import type { Work } from './work.ts';
 
-interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; }
+/** 10 アニメ・11 動画の口に、作品の側でまとめて言う知らせを足した物。 */
+export interface PartWork extends WorkPart {
+  /** notes = 大きすぎて入らなかった物の知らせ（「保存しました」の後に、まとめて言う）。 */
+  pack(): Promise<{ name: string; bytes: Uint8Array; done(): void; notes?: readonly string[] } | null>;
+  /** said = 開いて足した物の文を受ける（渡した時は、画面の側では出さない）。 */
+  open(bytes: Uint8Array, said?: (text: string) => void): Promise<boolean>;
+}
+interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: PartWork; }
 export interface SessionHost {
   shell: Shell;
   client: ProjectClient;
@@ -159,6 +166,8 @@ export function createSession(h: SessionHost): Session {
       rig?.done(); scene?.done();
       const inside = [w.source && '絵', w.parts && 'パーツ', rig && 'アニメ', scene && '動画'].filter(Boolean).join('・');
       h.toast(`${file} を保存しました（${inside}）`, 'info', 5000);
+      const left = [...new Set([...(rig?.notes ?? []), ...(scene?.notes ?? [])])];
+      if (left.length) setTimeout(() => h.toast(left.join('。'), 'error', 6000)); // 「保存しました」の次に出す
     });
   }
   async function openFile(file: File): Promise<void> {
@@ -171,17 +180,19 @@ export function createSession(h: SessionHost): Session {
       const lost = await load(work);
       title = stem(file.name); filed = rev; resumed = false;
       saver.settle();
+      let said = '';
       const put = async (label: string, bytes: Uint8Array | null, now: PartScreen | null, get: () => Promise<PartScreen | null>): Promise<void> => {
         if (!bytes) { now?.work.clear(); return; }
         const p = await get();
-        if (!p || !(await p.work.open(bytes))) lost.push(`${label} を開けませんでした`);
+        if (!p || !(await p.work.open(bytes, (text) => { said = text; }))) lost.push(`${label} を開けませんでした`);
       };
       await put('アニメ', work.rig, h.rig(), h.loadRig);
       await put('動画', work.scene, h.scene(), h.loadScene);
       const to = screenOf(work);
       h.shell.set(work.source || to === 'rig' || to === 'scene' ? to : work.rig ? 'rig' : 'scene');
       h.loaded();
-      say(`${file.name} を開きました`, [...notes, ...lost]);
+      const text = `${file.name} を開きました${said && `。${said}`}`;
+      if (said && !notes.length && !lost.length) h.toast(text, 'info', 5000); else say(text, [...notes, ...lost]);
     });
   }
 

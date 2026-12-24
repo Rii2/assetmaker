@@ -485,6 +485,20 @@ async function main() {
     check('中止した後は、両方が開く', true);
   });
 
+  await step('m', '自分の動きが多すぎて入りきらない動画: 保存した後に、入らなかった数を言う（.amscene も .amproj も・控えでは言わない）', async () => {
+    await open({}); await intoScene(); await ev(nameScene('多い動画'));
+    await ev(`(() => { const box = document.getElementById('toast'); window.__told = []; new MutationObserver(() => { const t = box.textContent + (box.classList.contains('error') ? '！' : ''); if (t && window.__told.at(-1) !== t) window.__told.push(t); }).observe(box, { childList: true, characterData: true, subtree: true });
+      const s = ${S}.store, p = s.project, own = Array.from({ length: 6 }, (_, i) => ({ version: 1, id: 'user-many000' + i, name: 'x'.repeat(5 * 1024 * 1024), family: 'humanoid', views: [p.cast[0].character.view], duration: 1, loop: false, builtin: false, tracks: [] }));
+      s.commit({ ...p, cast: p.cast.map((m, i) => (i ? m : { ...m, motions: own })) }, '動きを足す'); return true; })()`);
+    await waitDraft('scene'); await sleep(500);
+    const lost = '自分の動きのうち 2 個は大きすぎて入りませんでした！', told = () => ev(`window.__told.splice(0)`);
+    check('控えでは言わない', !(await told()).some((t) => t.includes('大きすぎて')));
+    const a = await save(60000); await sleep(400); const one = await told();
+    check('.amscene: 保存した後に、注意の色で言う', /\.amscene$/.test(a.name) && one.at(-1) === lost, JSON.stringify(one));
+    await gotoWs('import'); await told(); const b = await save(60000); await sleep(400); const two = await told();
+    check('.amproj: 中の動画の分も、保存した後に言う', /\.amproj$/.test(b.name) && two.at(-1) === lost, JSON.stringify(two));
+  });
+
   await step('z', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));

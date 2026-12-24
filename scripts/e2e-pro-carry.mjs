@@ -41,12 +41,14 @@ const VOICE = join(FIX, 'こえ.wav');
 writeFileSync(VOICE, Buffer.from(encodeWav([[spoken.pcm, spoken.pcm]])));
 /** 貼り付ける絵。 */
 const PNG = (await sharp({ create: { width: 64, height: 64, channels: 4, background: '#e0483c' } }).png().toBuffer()).toString('base64');
+/** 偽のエンジンが、あと何本の声を作れるか（使い切ったら、エンジンが止まった事にする）。 */
+let voices = 0;
 const ai = createHttp((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Private-Network': 'true' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   req.resume(); req.on('end', () => {
-    const path = req.url.split('?')[0]; res.writeHead(200, { 'Content-Type': 'application/json', ...cors });
-    res.end(J(path === '/api/voice/speakers' ? { speakers: [{ name: 'ためしの声', styles: [{ id: 7, name: 'ノーマル' }] }] } : path === '/api/voice/reading' ? { phones: VOWELS.map(([p]) => ({ p, t: 0, d: 0 })), timed: false } : {}));
+    const path = req.url.split('?')[0]; const made = path === '/api/voice' && voices-- > 0; res.writeHead(path === '/api/voice' && !made ? 503 : 200, { 'Content-Type': 'application/json', ...cors });
+    res.end(J(path === '/api/voice/speakers' ? { speakers: [{ name: 'ためしの声', styles: [{ id: 7, name: 'ノーマル' }] }] } : path === '/api/voice' ? (made ? { duration: spoken.pcm.length / 48000, mouth: [], wav: Buffer.from(encodeWav([[spoken.pcm, spoken.pcm]])).toString('base64'), phones: [], timed: false } : { error: { code: 'engine_missing', message: '声のエンジンが見つかりません' } }) : path === '/api/voice/reading' ? { phones: VOWELS.map(([p]) => ({ p, t: 0, d: 0 })), timed: false } : {}));
   });
 });
 await new Promise((r) => ai.listen(0, '127.0.0.1', r));
@@ -512,6 +514,11 @@ async function main() {
     await answer('入れ替える'); s = await now(); check('「入れ替える」: 増えない', s.cast.length === 1 && s.cast[0].name === 'ユイ' && s.items.length === 1, s.cast.map((c) => c.name).join('・')); await undo();
     await rig(); await toVideo(); await answer('新しい人として足す'); s = await now(); check('「新しい人として足す」: 足す', s.cast.length === 2 && s.cast[1].name === 'べつの名前' && s.items.length === 2, s.cast.map((c) => c.name).join('・')); await undo();
     await rig(); await toVideo(); await esc(); await sleep(200); check('Esc で閉じると、何も変えない', !(await dialog()) && (await mark()) === before);
+    // 台本で作った人形「アキ」（中の名前は「人形」）1 人の動画へ、アニメのサンプルの人形
+    await open(); await sample(); await toVideo(); await ev(`(() => { const s = ${S}.store, p = s.project; s.commit({ ...p, cast: p.cast.map((c) => ({ ...c, name: 'アキ', motions: [] })), cuts: p.cuts.map((c) => ({ ...c, items: c.items.map((i) => (i.kind === 'actor' ? { ...i, name: 'アキ', motions: [] } : i)) })) }, '用意'); return true; })()`);
+    const doll = await mark(); await rig(); await toVideo(); const d = await dialog(); await shot('T-doll');
+    check('入れた時の名前だけが同じ人形は、黙って入れ替えずに聞く', d?.text === '前に入れた「アキ」を、今の姿に入れ替えますか' && (await mark()) === doll, J(d));
+    await answer('新しい人として足す'); s = await now(); check('「新しい人として足す」で、アキは残る', s.cast.map((c) => c.name).join('・') === 'アキ・人形', s.cast.map((c) => c.name).join('・'));
   });
 
   await step('U', '読めない声を選んだ時、段の中の文が見えていなければ、知らせでも言う', async () => {
@@ -520,6 +527,19 @@ async function main() {
     const attach = async () => { await ev(`document.getElementById('toast').hidden = true; true`); await giveFile(async () => { await ev(`[...document.querySelectorAll('#scene-panel .se-line button[aria-haspopup]')].find((b) => b.checkVisibility()).dataset.e2e = 'line'; true`); await tap('[data-e2e="line"]'); await tap('.ra-menu button', '録音した声を付ける…'); }, BAD); await waitFor(`!window.__am.scene.isBusy() && [...document.querySelectorAll('#scene-panel .rig-err')].some((x) => !x.hidden && x.textContent)`, 20000, '失敗の文'); await sleep(200); };
     await attach(); const e = await errs(); await shot('U-hidden'); check('見えていない時: 同じ文を知らせでも言う・段の中の文も残る', !!e && !e.seen && (await note()) === e.text, J([e, await note()]));
     await sceneStep(5); await sceneStep(4); await setSize(1440, 2400); await attach(); const f = await errs(); check('見えている時: 知らせは重ねない', !!f && f.seen && (await note()) === '', J([f, await note()]));
+  });
+
+  await step('V', '全部のカットの声を作る途中で失敗した時: 作れた数と、失敗の訳の両方を言う', async () => {
+    const make = async (n) => {
+      await open(); await scene(); await tap('.sg-empty button', 'サンプルで試す'); await waitFor(`${S}.store.project.cuts.length === 3`, 15000, 'サンプル'); await sleep(300); await sceneStep(4);
+      voices = n; await ev(`document.getElementById('toast').hidden = true; true`); await tap('#scene-panel button', '全部のカットの声を作る'); await sleep(200); await waitFor(`!window.__am.scene.isBusy()`, 60000, '終わる'); await sleep(200);
+      return { all: await sx(`p.cuts.flatMap((c) => c.lines).filter((l) => l.text.trim()).length`), made: await sx(`p.cuts.flatMap((c) => c.lines).filter((l) => l.soundId).length`), told: await note(), red: await ev(`document.getElementById('toast').classList.contains('error')`), err: await ev(`[...document.querySelectorAll('#scene-panel .rig-err')].find((x) => !x.hidden)?.textContent ?? ''`) };
+    };
+    const why = '声のエンジンが見つかりません', a = await make(2); await shot('V-partly');
+    check('2 個作れて止まった: 両方を 1 つの知らせで・注意の色', a.made === 2 && a.all > 2 && a.told.startsWith(`声を 2 個作りました。残りは作れませんでした: ${why}`) && a.red && a.err === why, J(a));
+    const b = await make(0); check('初めから失敗した時は、今までどおり（作った数は言わない）', b.made === 0 && !b.told.includes('作りました') && b.err === why && (b.told === '' || b.told === why), J(b));
+    const c = await make(99); check('全部できた時は、今までどおり', c.made === c.all && c.told.startsWith(`声を ${c.all} 個作りました`) && !c.told.includes('作れませんでした') && !c.red, J(c));
+    for (const e of consoleErrors.filter((x) => x.includes('503') && x.includes(`${AI_URL}/api/voice`))) consoleErrors.splice(consoleErrors.indexOf(e), 1); // わざと止めたエンジンの返事（この手順の物だけ）
   });
 
   await step('Z', 'コンソールのエラー 0・外への通信 0', async () => {

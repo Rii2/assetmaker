@@ -88,9 +88,9 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     const long = todo.filter((x) => [...(cutOf(p(), x.cutId)?.lines.find((l) => l.id === x.id)?.text ?? '')].length > VOICE_TEXT_MAX);
     const hand = new Set(todo.filter((x) => { const l = lineOf(p(), x.cutId, x.id); return l?.mouthByHand && l.text.trim() && !long.includes(x); }).map((x) => x.id));
     if (hand.size && !(await ctx.confirm(`手で直した口${todo.length > 1 ? `が ${hand.size} 個あります。` : 'は、'}声の長さが変わると消えます。声を作りますか`, '声を作る'))) return;
-    let done = 0; let left = 0; let laps = 0; const job = ++jobN;
+    let done = 0; let left = 0; let laps = 0; let why = ''; const job = ++jobN;
     await ctx.run(4, '声を作っています', async (progress, signal) => {
-      for (const x of todo) {
+      try { for (const x of todo) {
         if (signal.aborted) throw new SceneError('cancelled', '中止しました');
         const l = cutOf(p(), x.cutId)?.lines.find((y) => y.id === x.id); // 待っている間に消えた・直した物は、今の文で
         const v = l ? voiceOf(l, x.cutId) : undefined;
@@ -114,11 +114,16 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
         done++; laps += overlaps(n) - overlaps(q);
         const who = speakers.find((s) => s.styles.some((t) => t.id === v.speaker));
         noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: who ? `${who.name}（${who.styles.find((t) => t.id === v.speaker)!.name}）` : '', scope: 'scene' });
+      } } catch (e) {
+        if (!(e instanceof SceneError && e.code === 'cancelled')) why = e instanceof SceneError ? e.message : '途中で失敗しました';
+        throw e;
       }
       await ctx.media.ensure(p());
     });
     const lapped = laps > 0 ? `。${lapsText(laps)}` : '';
-    if (long.length) ctx.toast(`${VOICE_TEXT_MAX} 文字より長いセリフ ${long.length} 個は、声を作れませんでした。分けてください${lapped}`, 'error', lapped ? 8000 : undefined);
+    if (why && done > 0) ctx.toast(`声を ${done} 個作りました。残りは作れませんでした: ${why}${lapped}`, 'error', 8000); // 失敗の訳（段の中と、出ていれば知らせ）を、作れた数で消さない
+    else if (why) return;
+    else if (long.length) ctx.toast(`${VOICE_TEXT_MAX} 文字より長いセリフ ${long.length} 個は、声を作れませんでした。分けてください${lapped}`, 'error', lapped ? 8000 : undefined);
     else if (done + left > 0) ctx.toast(`声を ${done} 個作りました${left ? `。途中で口を手で直した ${left} 個には、付けていません` : ''}${lapped}`, 'info', lapped ? 8000 : undefined);
   }
   /** 今のカットの、声の重なったセリフから後ろを、後ろへずらす。 */

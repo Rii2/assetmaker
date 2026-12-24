@@ -4,13 +4,14 @@
 //
 // 動きに敷く音の置き場を、本物の IndexedDB で確かめる（開き直し・続けて入れる・消す／元に戻す・読み込みの途中・ほかの窓・控え・使えない時・触った直後の読み直し）。
 // 選んでいるキーが空になる所と、動画の選び（表情・衣装・口・目印）と再生範囲も、本物の画面で見る。
-// 敷いた音が .amchar と .amproj に入って、何も無いブラウザで開くと戻る所も見る（pro-contract.md §13.1）。
+// 敷いた音が .amchar と .amproj に入って、何も無いブラウザで開くと戻る所も見る（pro-contract.md §13.1）。09 一括と MCP（tools/mcp）で書き直した .amchar と、ほかの窓で敷いた音も。
 // 画面の部品は押さず、__am の debug から置き場を動かす（部品の通しは、それぞれの担当の物）。AI サーバには繋がない。
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { navTo } from './nav.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -472,6 +473,58 @@ async function main() {
     await p.waitFor(`!!D.store.character`, 30000, '作品が開く');
     await sleep(300);
     check('.amproj でも、音・ずれ・音量・文が同じ', same(await p.ev(SOUNDS), want), js(await p.ev(SOUNDS)));
+    await p.waitFor(`/を開きました/.test(document.getElementById('toast').textContent)`, 20000, '開いた知らせ');
+    const opened = await toast(p);
+    check('作品を開いた知らせに、足した動きと声の数も入る', opened === `${work.name} を開きました。自分の動きを 4 個足しました（声・音つき 3 個）`, opened);
+  });
+
+  await step('N', 'ほかの窓で敷いた声が、開き直さなくても載り、.amchar に入る', async () => {
+    await fresh(p);
+    await p.ev(`D.actions.loadSample().then(() => true)`); await p.waitFor(`!!D.store.character`, 20000, 'サンプルが入る');
+    await named(p, 'user-wire00b1', 'もとの動き');
+    const w = await openPage(); await w.go(); await w.into('rig');
+    await named(w, 'user-wire00b2', '声つき'); await put(w, 'user-wire00b2', 1.5, { name: 'こんにちは', offset: 0.25, volume: 0.8, text: 'こんにちは' });
+    await put(w, 'user-wire00b1', 1, { name: '曲', channels: 2 }); // 動きは直さずに、音だけを敷く
+    const got = await p.waitFor(`!!D.guide.get('user-wire00b1') && !!D.guide.get('user-wire00b2')`, 10000, '音が載る').then(() => true, () => false);
+    check('ほかの窓で敷いた音が 2 つとも載る', got && same(await p.ev(SOUNDS), await w.ev(SOUNDS)), js(await p.ev(SOUNDS)));
+    await p.ev(`D.store.setView({ step: 3, animId: 'user-wire00b2', playing: false }), true`); await sleep(300);
+    check('一覧に音の印が出る', (await p.ev(`document.querySelectorAll('.rm-own-card.has-sound').length`)) === 2); await p.shot('N-other-window');
+    const am = await keep(p), all = await p.ev(SOUNDS);
+    await put(p, 'user-wire00b2', 0.5, { name: 'こちらの声' }); await put(w, 'user-wire00b2', 0.7, { name: 'あちらの声' }); await w.ev(`(D.guide.set('user-wire00b1', null), true)`);
+    await p.waitFor(`!D.guide.get('user-wire00b1')`, 10000, '消した音が消える').catch(() => {});
+    check('この窓で敷き直した声は替えない・あちらで消した音は消える', (await p.ev(`D.store.motions.map((m) => D.guide.get(m.id)?.name ?? '-').join()`)) === '-,こちらの声', await p.ev(`D.store.motions.map((m) => D.guide.get(m.id)?.name ?? '-').join()`));
+    await w.close();
+    await fresh(p); await p.ev(`D.actions.openFile(${fileOf(am)}).then(() => true)`); await p.waitFor(`!!D.store.character`, 20000, '開く'); await sleep(200);
+    check('保存した .amchar に、ほかの窓で敷いた声が入っている', all.length === 2 && same(await p.ev(SOUNDS), all), js(await p.ev(SOUNDS)));
+  });
+
+  await step('O', '声つきの .amchar を、09 一括と MCP の道で書き直しても、声が残る', async () => {
+    await fresh(p);
+    await p.ev(`D.actions.loadSample().then(() => true)`); await p.waitFor(`!!D.store.character`, 20000, 'サンプルが入る');
+    await named(p, 'user-wire00c1', 'あいさつ'); await put(p, 'user-wire00c1', 1.5, { name: 'こんにちは', offset: 0.25, volume: 0.8, text: 'こんにちは' });
+    const want = await p.ev(SOUNDS), am = await keep(p);
+    const reopen = async (b64, name) => { await fresh(p); await p.ev(`D.actions.openFile(${fileOf({ b64, name })}).then(() => true)`); await p.waitFor(`!!D.store.character`, 20000, '開く'); await sleep(200); return p.ev(SOUNDS); };
+    // 09: アニメの「一括へ送る」→「キャラクター」だけを ZIP で
+    const press = (sel) => p.ev(`(document.querySelector(${js(sel)}).click(), true)`), B = '#batch-stage .rb-root', P = '#batch-panel .rb-side';
+    await press('.rig-more'); await sleep(150); await p.ev(`([...document.querySelectorAll('.rig-menu .rig-mi')].find((e) => e.textContent.trim() === '一括へ送る').click(), true)`);
+    await p.waitFor(`document.querySelectorAll('${B} tbody tr').length === 1`, 20000, '09 に 1 体入る');
+    await press(`${P} [role="radiogroup"][aria-label="保存先"] button[data-bv="zip"]`);
+    await p.ev(`(() => { for (const e of document.querySelectorAll('${P} [data-kind] input')) if (e.checked !== (e.closest('[data-kind]').dataset.kind === 'package')) e.click(); return true; })()`);
+    await press(`${P} [data-rba="go"]`); await p.waitFor(`!document.querySelector('${B} [data-rb="foot-done"]').hidden`, 60000, '一括の終わり'); await sleep(200);
+    await p.ev(`(window.__dl = null, true)`); await press(`${B} [data-rba="zip"]`); await p.waitFor(`window.__dl !== null`, 30000, 'ZIP');
+    const { unzip } = await import(new URL('../src/util/unzip.ts', import.meta.url).href);
+    const inZip = (await unzip(new Uint8Array(Buffer.from(await p.ev('window.__dl.b64'), 'base64')))).find((e) => /\.amchar$/.test(e.name));
+    check('一括で書き直した .amchar に、声が残る（標本・ずれ・音量・文）', !!inZip && same(await reopen(Buffer.from(inZip.data).toString('base64'), 'batch.amchar'), want), inZip?.name);
+    // MCP
+    const box = join(opt.out, 'mcp'); rmSync(box, { recursive: true, force: true }); mkdirSync(join(box, 'in'), { recursive: true }); writeFileSync(join(box, 'in', 'hito.amchar'), Buffer.from(am.b64, 'base64'));
+    const mcp = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', fileURLToPath(new URL('../tools/mcp/server.ts', import.meta.url)), '--folder', box, '--ai', DEAD_AI], { stdio: ['pipe', 'pipe', 'ignore'] });
+    let said = ''; mcp.stdout.setEncoding('utf8'); mcp.stdout.on('data', (d) => { said += d; }); const ended = new Promise((r) => mcp.on('close', r));
+    const ask = (id, method, params) => mcp.stdin.write(`${js({ jsonrpc: '2.0', id, method, params })}\n`);
+    ask(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } }); ask(2, 'tools/call', { name: 'export_characters', arguments: { input: 'in', kinds: ['package'], out: 'out' } });
+    const answer = () => said.split('\n').slice(0, -1).map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result; for (let i = 0; i < 600 && !answer(); i++) await sleep(100);
+    const r = answer(); mcp.stdin.end(); await Promise.race([ended, sleep(5000)]); mcp.kill();
+    const dir = r?.structuredContent?.units?.[0]?.dir; const made = dir ? readFileSync(join(box, 'out', dir, '人形.amchar')).toString('base64') : null;
+    check('MCP で書き直した .amchar にも、声が残る', !!made && same(await reopen(made, 'mcp.amchar'), want), r?.content?.[0]?.text ?? 'こたえなし');
   });
 
   await step('M', '敷ける音の量を超えた時は、どの動きの声が消えたかを言う', async () => {

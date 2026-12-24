@@ -4,6 +4,7 @@
 import type { RGBAImage } from '../../core/types.ts';
 import { applySkin, setActive } from '../character.ts';
 import { slotPoseOf } from '../family.ts';
+import { readAhead } from '../anim.ts';
 import { bakeFrames } from '../auto.ts';
 import { itemsBounds, renderFrame } from '../raster.ts';
 import { solve } from '../skeleton.ts';
@@ -54,7 +55,7 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   const poses: FramePose[] = [];
   const motions: PartsDoc['motions'] = [];
   for (const a of anims) {
-    const list = bakeFrames(c, t, a, job.fps, job.auto);
+    const list = bakeFrames(c, t, readAhead(a, job.fps), job.fps, job.auto);
     const events = frameEvents(c, t, a, list.length, job.fps).map((e) => ({ frame: e.frame, name: e.name }));
     motions.push({ id: labels.get(a.id) ?? a.id, name: a.name, from: poses.length, to: poses.length + list.length - 1, loop: a.loop, ...(events.length ? { events } : {}) });
     poses.push(...list);
