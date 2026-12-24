@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { bakeFrames, breathAndBlink, createAuto } from '../src/rig/auto.ts';
 import { addCustomSlot, addVariant, applySkin, cleanName, emptyCharacter, setActive } from '../src/rig/character.ts';
-import { activeAttachment, isSlotKey, mouthName, pickAttachment, pickHolds, slotKey, slotPoseOf, variantTag, wornAlts } from '../src/rig/family.ts';
+import { activeAttachment, copyTail, isSlotKey, mouthName, pickAttachment, pickHolds, slotKey, slotPoseOf, variantTag, wornAlts } from '../src/rig/family.ts';
 import { JAW_OPEN_DEG, JAW_OPEN_TY, lipSyncMotion, mouthReadiness, mouthShapes, mouthStretch } from '../src/rig/lipsync.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { newMotion } from '../src/rig/motion-edit.ts';
@@ -172,11 +172,22 @@ function byName(c: SlotContent, pick: string, owned?: readonly string[]): Attach
   const name = base?.name ?? pick;
   // 写しが何枚も当たれば、読み（印・形・半分）が元と同じ物 → 名前の短い物
   const read = (n: string): string => `${oldTag(n)} ${mouthName(n).shape} ${mouthName(n).half}`;
-  // 色違いを着ている時（owned がある時）は、今の絵も「元の名前（開き・閉じ） 色」の形の写しなら数える。印・場所・大きさは元と同じ
+  /** 絵 v の名前の、name より後ろ（空白か（ で始まる。同じ名前なら空）。40 字に収まらない写しは、name の後ろの方が切ってある。 */
+  const tail = (v: Attachment): string | undefined => {
+    if (v.name.startsWith(name)) return /^(?:$|[ （])/.test(v.name.slice(name.length)) ? v.name.slice(name.length) : undefined;
+    for (let k = name.length - 1; k > 0; k--) { const t = v.name.slice(k); if (v.name.startsWith(name.slice(0, k)) && /^[ （]/.test(t) && name.length + t.length > 40) return t; }
+    return undefined;
+  };
+  // 色違いを着ている時（owned がある時）は、今の絵も「元の名前（開き・閉じ） 色」の形の写しなら数える。印・場所・大きさは元と同じ（名前の切ってある写しも、そこまで見る）
   const now = owned ? vs[c.active] : undefined;
   const place = (v: Attachment): string => [v.x, v.y, v.image.width, v.image.height].join();
-  const dyed = !!now && ['', '（開き）', '（閉じ）'].some((m) => now.name.startsWith(`${name}${m} `) && !/^\d+ /.test(now.name.slice(`${name}${m} `.length))) && oldTag(now.name) === oldTag(name) && (!base || place(now) === place(base));
-  const copy = vs.filter((v) => (!!owned && owned.includes(v.id) && (v.name === name || v.name.startsWith(`${name} `) || v.name.startsWith(`${name}（`))) || (v === now && dyed));
+  const dyed = (v: Attachment, t: string): boolean => ['', '（開き）', '（閉じ）'].some((m) => t.startsWith(`${m} `) && !/^\d+ /.test(t.slice(m.length + 1))) && oldTag(v.name) === oldTag(name) && (!base || place(v) === place(base));
+  const copy = vs.filter((v) => {
+    const t = tail(v); const mine = !!owned && owned.includes(v.id);
+    if (t === undefined || !(mine || v === now)) return false;
+    if (vs.some((o) => /^ \d+$/.test(o.name.slice(name.length)) && o.name.startsWith(name) && t.startsWith(`${o.name.slice(name.length)} `))) return false; // 番号の付いた別の絵の写し
+    return (mine && v.name.startsWith(name)) || dyed(v, t);
+  });
   return copy.sort((a, b) => Number(read(b.name) === read(name)) - Number(read(a.name) === read(name)) || a.name.length - b.name.length)[0] ?? base;
 }
 function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant | null | undefined, owned?: readonly string[]): Attachment | null {
@@ -210,10 +221,11 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   return vs[c.active] ?? null;
 }
 {
-  const names = ['基本', '閉じ', '開き', '半開き', 'あ', '口_い', 'う', 'う（小）', 'え', 'お', 'ん', 'あ 緑', '開き 緑', '笑い', 'あ（小） 緑', 'あ（開き） 緑'];
+  const LONG = 'ながいなまえ'.repeat(6) + '笑い目４'; // 40 字
+  const names = ['基本', '閉じ', '開き', '半開き', 'あ', '口_い', 'う', 'う（小）', 'え', 'お', 'ん', 'あ 緑', '開き 緑', '笑い', 'あ（小） 緑', 'あ（開き） 緑', '笑い 2', '笑い 2 緑', LONG, `${LONG.slice(0, 38)} 緑`];
   const wants: SlotWant[] = [];
   for (const tag of TAG_CHOICES) for (const shape of [undefined, ...MOUTH_SHAPES]) for (const level of [undefined, 1, 0.5, 0.49, 0]) wants.push({ ...(tag !== undefined ? { tag } : {}), ...(shape ? { shape } : {}), ...(level !== undefined ? { level } : {}) });
-  for (const pick of ['あ', '笑い', '無い名前', '', null]) for (const w of [{}, { tag: 'closed' }, { tag: 'open', shape: 'i', level: 0.2 }, { shape: 'n' }] as SlotWant[]) wants.push({ ...w, pick });
+  for (const pick of ['あ', '笑い', '無い名前', '', null, '笑い 2', LONG]) for (const w of [{}, { tag: 'closed' }, { tag: 'open', shape: 'i', level: 0.2 }, { shape: 'n' }] as SlotWant[]) wants.push({ ...w, pick });
   let n = 0; const wrong: string[] = [];
   const tryOne = (list: readonly string[], owned: readonly string[] | undefined): void => {
     const c = content(list.join('|'), list.length - 1);
@@ -235,7 +247,7 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   // 名指しが効いているか（まばたきを止める印）は、出る絵と同じ決まり: 名前の当たらない絵（★）を今の絵にすると、効いていれば★は出ない・効いていなければ★が出る。
   // 今の絵も写しに数える時（色違いを着ている時）は、名前に当たる絵が在るかどうかと同じ
   let held = 0; let m = 0; const off: string[] = [];
-  for (const list of lists(names, 3)) if (list.length > 1) for (const owned of [undefined, ['v0'], ['v1', 'v2']]) for (const pick of ['あ', '笑い', '開き', '無い名前', '']) {
+  for (const list of lists(names, 3)) if (list.length > 1) for (const owned of [undefined, ['v0'], ['v1', 'v2']]) for (const pick of ['あ', '笑い', '開き', '無い名前', '', LONG]) {
     const c = content([...list, '★'].join('|'), list.length); const on = pickHolds(c, { pick }, owned); m++; if (on) held++;
     if (on !== (pickAttachment('mouth', c, { pick }, owned)?.name !== '★')) off.push(`${list.join('|')} ${pick} ${owned?.join() ?? ''}`);
     for (const active of [0, 1]) { const x = { ...c, active }; if (pickHolds(x, { pick }, owned) !== (pick !== '' && !!byName(x, pick, owned))) off.push(`${list.join('|')} 今 ${active} ${pick} ${owned?.join() ?? ''}`); }
@@ -270,6 +282,15 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     const two = content('前髪|前髪 ロング 緑', 1); const wide = { ...two, variants: [two.variants[0], { ...two.variants[1], image: solid(2, 5, [0, 0, 0, 255]) }] }; const low = { ...two, variants: [two.variants[0], { ...two.variants[1], y: 3 }] };
     check('色違い: 置き場所か大きさの違う絵は、写しに数えない・元の絵が無ければ名前だけで数える', pickAttachment('hairFront', wide, { pick: '前髪' }, [])?.name === '前髪' && pickAttachment('hairFront', low, { pick: '前髪' }, [])?.name === '前髪' && got('ほか|基本 緑', { pick: '基本' }, { active: 1, owned: [] }) === '基本 緑'
       && pickHolds(content('ほか|基本 緑', 1), { pick: '基本' }, []) && !pickHolds(content('ほか|基本 緑', 1), { pick: '基本' }) && !pickHolds(content('ほか|基本 緑', 0), { pick: '基本' }, []));
+  }
+  check('色違い: 番号の付いた別の絵が在れば、その写しと取り違えない（在れば「笑い 2 緑」は「笑い 2」の写し）', got('笑い|笑い 2|笑い 2 緑', { pick: '笑い' }, { owned: ['v2'] }) === '笑い' && got('笑い|笑い 2|笑い 2 緑', { pick: '笑い 2' }, { owned: ['v2'] }) === '笑い 2 緑'
+    && got('笑い|笑い 2|笑い 2 緑|笑い 緑', { pick: '笑い' }, { owned: ['v2', 'v3'] }) === '笑い 緑' && got('笑い|笑い 2 番目の色', { pick: '笑い' }, { owned: ['v1'] }) === '笑い 2 番目の色');
+  {
+    // 名前が 40 字の上限に当たる写しは、元の名前の後ろの方が切ってある
+    const long = 'ながい名前'.repeat(8); const cut = `${long.slice(0, 38)} 緑`; const two = content(`${long}|${cut}`); const moved = { ...two, variants: [two.variants[0], { ...two.variants[1], x: 9 }] };
+    check('色違い: 名前の側を詰めた写しも、元の名前で見つかる（着ている一覧でも・今の絵でも）', got(`${long}|${cut}`, { pick: long }, { owned: ['v1'] }) === cut && got(`${long}|${cut}`, { pick: long }, { active: 1, owned: [] }) === cut && got(`${long}|${cut}`, { pick: long }) === long
+      && pickAttachment('mouth', moved, { pick: long }, ['v1'])?.name === long && got('ながい名前|ながい 緑', { pick: 'ながい名前' }, { owned: ['v1'] }) === 'ながい名前');
+    check('copyTail: 元の名前より後ろ・写しの名前でなければ null', copyTail('い 緑', 'い') === ' 緑' && copyTail('あ（開き） 緑', 'あ') === '（開き） 緑' && copyTail('い', 'い') === '' && copyTail('いー 緑', 'い') === null && copyTail('い 緑', 'いー') === null && copyTail(cut, long) === ' 緑' && copyTail(cut, long.slice(0, 20)) === null && copyTail(`${long.slice(0, 32)}（閉じ） 赤→緑`, long) === '（閉じ） 赤→緑');
   }
   // 読み足した名前（mouth.a・口:い・あ1・閉）も、ほかの名前と同じ決まりで選ぶ
   check('形: 記号と番号の付いた名前の絵も選ぶ・番号だけの違いなら先の 1 枚', got('基本|mouth.a|口:い', { shape: 'a' }) === 'mouth.a' && got('基本|mouth.a|口:い', { shape: 'i' }) === '口:い' && got('基本|mouth.a', { tag: 'open' }) === 'mouth.a' && got('基本|a2|a1', { shape: 'a' }) === 'a2' && got('基本|あ1|あ', { shape: 'a' }) === 'あ1' && got('基本|う1（小）|う1', { shape: 'u', level: 0.2 }) === 'う1（小）' && got('基本|う1（小）|う1', { shape: 'u' }) === 'う1');
