@@ -1,17 +1,18 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-pose.test.ts
 // ポーズ操作のエンジン（limits.ts・pose-edit.ts）の試験。組み込みの素体ぜんぶ × poseMatch 0／0.5／1 × 基準の姿勢とプリセットの途中のコマ。
-import { angleOf, applyMat, normDeg } from '../src/rig/math.ts';
+import { angleOf, applyMat, invert, normDeg } from '../src/rig/math.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { solveBones } from '../src/rig/skeleton.ts';
+import { setKeysAt } from '../src/rig/motion-edit.ts';
 import { HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
 import { boneDef } from '../src/rig/family.ts';
 import { DEFAULT_LIMITS, QUAD_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
 import { changedBones, clampPose, dragJoint, grabKind, jointWorld, mirrorPose, rotateBone } from '../src/rig/pose-edit.ts';
 import type { JointLimits, PoseEditOptions } from '../src/rig/pose-types.ts';
-import type { FramePose, RigAnimation, RigCharacter, RigTemplate, Vec2 } from '../src/rig/types.ts';
+import type { FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, Vec2 } from '../src/rig/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -983,6 +984,102 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
     ['legUpperL', 'legLowerL', 'legUpperR', 'legLowerR'].forEach((x, i) => { if (Math.abs(bp(out, x).rot - want[i]) > 1e-7) off.push(`${id} ピン ${x} ${bp(out, x).rot.toFixed(3)}（前 ${want[i].toFixed(3)}）`); });
   }
   check(`曲がり始め: 曲がりが 10 度以上ある姿勢からの引きは、前と同じ値（${FIXED.length} 通り・ピン 2 通り）`, off.length === 0, off.slice(0, 4).join(' | '));
+}
+
+// ---- 縦横で違う倍率（sx・sy）の入った姿勢（しゃがむ・構え・吹き飛ぶ など）を引く ----
+// 上の骨か、その親に倍率が入っていると、画面で測った骨の長さが、骨を回すたびに変わる。画面の長さで解くと、届く所でも最大 34 画素外れた（しゃがんだ足を引くと、カーソルから離れる）
+{
+  /**
+   * 可動域の中で、先を g へいちばん近づけた時の外れ（px）。エンジンを使わない総当たり: 下の骨を 0.05 度ずつ振り、上の骨は g の方へ向けて可動域で切る
+   * （上の骨の親の座標で見ると、上の骨を回すのは形を変えない回転なので、向きはその座標で決まる）。
+   */
+  const closest = (c: RigCharacter, t: RigTemplate, pose: FramePose, tip: string, g: Vec2, lim: JointLimits | null): number => {
+    const [up, lo] = CHAIN[tip]; const D = solveBones(c, t, pose, { match: 0 }); const at = (b: string): Vec2 => applyMat(D[b], c.joints[b]); const A = at(up);
+    const P = D[boneDef(up)!.parent!]; const lin: Mat = [P[0], P[1], P[2], P[3], 0, 0]; const back = invert(lin); const local = (p: Vec2): Vec2 => applyMat(back, { x: p.x - A.x, y: p.y - A.y });
+    const w = local(g); const k = applyMat(invert(D[up]), at(lo)); const f = applyMat(invert(D[up]), at(tip)); const turnBy = (v: Vec2, deg: number): Vec2 => { const r = (deg * Math.PI) / 180; return { x: v.x * Math.cos(r) - v.y * Math.sin(r), y: v.x * Math.sin(r) + v.y * Math.cos(r) }; };
+    const rl = bp(pose, lo).rot; const ru = bp(pose, up).rot; const [min, max] = lim?.[lo] ?? [rl - 180, rl + 180]; const [umin, umax] = lim?.[up] ?? [-Infinity, Infinity];
+    let best = Infinity;
+    for (let b = min; b <= max + 1e-9; b += 0.05) {
+      const arm = turnBy({ x: f.x - k.x, y: f.y - k.y }, b - rl); const v = local(applyMat(D[up], { x: k.x + arm.x, y: k.y + arm.y }));
+      for (const q of [-360, 0, 360]) { const e = turnBy(v, Math.min(umax, Math.max(umin, ru + normDeg(angleOf({ x: 0, y: 0 }, w) - angleOf({ x: 0, y: 0 }, v)) + q)) - ru); const m = applyMat(lin, { x: e.x - w.x, y: e.y - w.y }); best = Math.min(best, Math.hypot(m.x, m.y)); }
+    }
+    return best;
+  };
+  const uneven = (p: FramePose, tip: string): boolean => ['root', 'hip', 'chest', CHAIN[tip][0]].some((b) => Math.abs(bp(p, b).sx - bp(p, b).sy) > 1e-9);
+  /** rot のほか（大きさ・位置・ほかの骨・差し替え）が変わっていない。 */
+  const onlyRots = (a: FramePose, b: FramePose, bones: readonly string[]): boolean => JSON.stringify(a.slots) === JSON.stringify(b.slots)
+    && [...new Set([...Object.keys(a.bones), ...Object.keys(b.bones)])].every((id) => { const p = bp(a, id); const q = bp(b, id); return p.sx === q.sx && p.sy === q.sy && p.tx === q.tx && p.ty === q.ty && (p.rot === q.rot || bones.includes(id)); });
+  const miss: string[] = []; const other: string[] = []; const pinned: string[] = []; const back: string[] = [];
+  let pulls = 0; let worst = 0; let hips = 0; let slips = 0; let turns = 0; const used = new Set<string>();
+  for (const t of BUILTIN_TEMPLATES) for (const a of PRESET_ANIMATIONS) {
+    if (a.family !== t.family || !a.views.includes(t.view) || !a.tracks.some((x) => x.prop === 'sx' || x.prop === 'sy')) continue;
+    const c = puppet(t); const p0 = sampleAnimation(a, a.duration * 0.4); const lim = widenLimits(limitsFor(t), p0); const w0 = jointWorld(c, t, p0, 0); const name = `${t.id}/${a.id}`;
+    for (const tip of TIPS) {
+      if (!uneven(p0, tip)) continue;
+      used.add(a.id); const [up, lo] = CHAIN[tip];
+      // 届く所: 上の骨と下の骨を可動域の中で少し回した時に、先が来る所（4〜20 画素くらい）。1 回で引く・4 歩に分けて prev をつないで引く
+      for (const [du, dl] of [[0, -9], [0, 9], [5, -14], [-5, 14]] as const) for (const limits of [lim, null]) {
+        const g = jointWorld(c, t, rotateBone(rotateBone(p0, up, du, limits), lo, dl, limits), 0)[tip];
+        const one = dragJoint(c, t, p0, tip, g, { limits, pins: [], match: 0 }); let prev = p0;
+        for (let i = 1; i <= 4; i++) prev = dragJoint(c, t, p0, tip, { x: w0[tip].x + ((g.x - w0[tip].x) * i) / 4, y: w0[tip].y + ((g.y - w0[tip].y) * i) / 4 }, { limits, pins: [], match: 0, ...(i > 1 ? { prev } : {}) });
+        for (const [how, out] of [['1 回', one], ['4 歩', prev]] as const) {
+          const e = dist(jointWorld(c, t, out, 0)[tip], g); pulls++; worst = Math.max(worst, e);
+          if (!(e <= 0.5)) miss.push(`${name}.${tip} ${how} ${e.toFixed(1)}px`);
+          if (!onlyRots(p0, out, [up, lo, ...(/^foot/.test(tip) ? [tip] : [])]) || (limits && inLimits(out, limits).length)) other.push(`${name}.${tip} ${how}`);
+        }
+      }
+      // 届かない所まで引いてから、元の所へ戻す: 掴んだ時の形に戻る（同じ側に、同じ長さになる曲がりが 2 つある）。真っすぐに近い手足（自然な側へ移る）・4 倍でもまだ届く手足（折りたたんである）・途中で反対の側の方が長く届いて入れ替わった物は除く
+      if (Math.abs(bendOf(w0, tip)) < 10) continue;
+      const far = (k: number): Vec2 => ({ x: w0[up].x + (w0[tip].x - w0[up].x) * k, y: w0[up].y + (w0[tip].y - w0[up].y) * k }); let last: FramePose | undefined; let stayed = true;
+      for (const k of [1.05, 1.2, 1.6, 2.4, 4, 2.4, 1.6, 1.2, 1.05, 1.02, 1]) { last = dragJoint(c, t, p0, tip, far(k), { limits: null, pins: [], match: 0, ...(last ? { prev: last } : {}) }); const w = jointWorld(c, t, last, 0); if (bendOf(w, tip) * bendOf(w0, tip) < 0 || (k === 4 && dist(w[tip], far(k)) < 1)) stayed = false; }
+      if (!stayed) continue;
+      turns++; if (Math.abs(bp(last!, lo).rot - bp(p0, lo).rot) > 0.5 || Math.abs(bp(last!, up).rot - bp(p0, up).rot) > 0.5) back.push(`${name}.${tip} 下 ${bp(p0, lo).rot.toFixed(1)}→${bp(last!, lo).rot.toFixed(1)}`);
+    }
+    // 腰を動かした時の、ピンの足・手: 可動域の中で届くなら 0.5px 以内
+    for (const [dx, dy] of [[0, 6], [5, -3], [-8, 2]] as const) {
+      const out = dragJoint(c, t, p0, 'hip', { x: w0.hip.x + dx, y: w0.hip.y + dy }, { limits: lim, pins: TIPS, match: 0 }); const w = jointWorld(c, t, out, 0);
+      for (const tip of TIPS) {
+        if (!uneven(p0, tip)) continue;
+        const e = dist(w[tip], w0[tip]); hips++;
+        if (e > 0.5) { slips++; const can = closest(c, t, out, tip, w0[tip], lim); if (can < e - 0.5) pinned.push(`${name}.${tip} ${e.toFixed(1)}px（${can.toFixed(1)}px まで届く）`); }
+      }
+    }
+  }
+  check(`倍率のある姿勢: 届く所へ引くと、手足の先が 0.5px 以内（組み込みの動き ${used.size} 本の途中・手足 4 本・${pulls} 回・最悪 ${worst.toFixed(3)}px・外れ ${miss.length} 回）`, used.size >= 35 && pulls > 10000 && miss.length === 0, miss.slice(0, 4).join(' | '));
+  check('倍率のある姿勢: 変わるのは引いた手足の rot だけ（大きさ・位置・ほかの骨はそのまま）・可動域から出ない', other.length === 0, other.slice(0, 4).join(' | '));
+  check(`倍率のある姿勢: 届かない所まで引いてから戻すと、掴んだ時の形に戻る（${turns} 回・戻らない ${back.length} 回）`, turns > 300 && back.length === 0, back.slice(0, 4).join(' | '));
+  check(`倍率のある姿勢: 腰を動かしても、届くピンの足・手はずれない（${hips} 回。可動域の中では届かない物 ${slips - pinned.length} 回）`, hips > 2000 && pinned.length === 0, pinned.slice(0, 4).join(' | '));
+}
+
+// ---- 可動域を外して、180 度を越えて回す ----
+// rot が 180 → -175 と折り返すと、自動のキーで打って再生した時に、残りの 15 度でなく反対回りに 345 度回る
+{
+  const t = BUILTIN_TEMPLATES[0]; const c = puppet(t);
+  /** p0 から、掴んだ関節を付け根のまわりに deg 度まで 10 度ずつ回す（stage.ts と同じく、前の結果を prev で渡す）。 */
+  const spin = (p0: FramePose, grab: string, pivot: string, deg: number, size = 1): FramePose[] => {
+    const w = jointWorld(c, t, p0, 0); const A = w[pivot]; const r = dist(A, w[grab]) * size; const a0 = angleOf(A, w[grab]); const out: FramePose[] = [];
+    for (let d = 10; d <= Math.abs(deg); d += 10) { const a = ((a0 + Math.sign(deg) * d) * Math.PI) / 180; const g = { x: A.x + Math.cos(a) * r, y: A.y + Math.sin(a) * r }; const p = dragJoint(c, t, p0, grab, g, noLimit({ match: 0, ...(out.length ? { prev: out[out.length - 1] } : {}) })); if (dist(jointWorld(c, t, p, 0)[grab], g) > 0.5) lost.push(`${grab} ${d}`); out.push(p); }
+    return out;
+  };
+  const lost: string[] = []; const wrap: string[] = []; const high: string[] = []; const rest: FramePose = { bones: {}, slots: {} };
+  const GRAB = [['head', 'neck', 1], ['chest', 'hip', 1], ['armLowerL', 'armUpperL', 1], ['legLowerR', 'legUpperR', 1], ['handR', 'armUpperR', 0.8], ['footL', 'legUpperL', 0.8]] as const;
+  for (const [grab, bone, size] of GRAB) for (const dir of [1, -1]) {
+    const rots = spin(rest, grab, bone, dir * 6 * 360, size).map((p) => bp(p, bone).rot);
+    for (let i = 1; i < 72; i++) if (Math.abs(rots[i] - rots[i - 1] - dir * 10) > 0.01) { wrap.push(`${bone} ${(i + 1) * 10} 度: ${rots[i - 1].toFixed(1)}→${rots[i].toFixed(1)}`); break; }
+    if (size === 1 && Math.abs(rots[71] - dir * 720) > 0.01) wrap.push(`${bone} 2 周で ${rots[71].toFixed(1)}`);
+    if (rots.some((r) => Math.abs(r) > 1440 + 1e-6)) high.push(`${bone} ${Math.max(...rots.map(Math.abs)).toFixed(0)}`);
+  }
+  check('可動域なし: 頭・胸・ひじ・ひざ・手・足を続けて 2 周回すと、rot も 180 度で折り返さずに ±720 度まで続く（両回り）', wrap.length === 0, wrap.slice(0, 4).join(' | '));
+  check('可動域なし: 6 周回しても rot は ±1440 度まで・見た目はカーソルに付いてくる', high.length === 0 && lost.length === 0, [...high, ...lost].slice(0, 4).join(' | '));
+  // 自動のキー: 1 秒の姿勢を引いて、変わった骨に打つ → 再生は、引いた向きに回る
+  const keyed = (from: number, at1: number, deg: number): number[] => {
+    const a: RigAnimation = { version: 1, builtin: false, id: 'spin', name: '頭を回す', family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [{ bone: 'neck', prop: 'rot', keys: [{ t: 0, v: from, ease: 'linear' }, { t: 1, v: at1 }] }] };
+    const p0 = sampleAnimation(a, 1); const out = spin(p0, 'head', 'neck', deg).at(-1)!; const m = setKeysAt(a, 1, out, changedBones(p0, out));
+    return [0, 0.5, 1].map((s) => bp(sampleAnimation(m, s), 'neck').rot);
+  };
+  const near3 = (a: readonly number[], b: readonly number[]): boolean => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+  const seen = [keyed(170, 0, 190), keyed(-170, 0, -190), keyed(0, 0, 360), keyed(1430, 1430, 20)];
+  check('可動域なし: 0 秒 170 度・1 秒の頭を 190 度まで回して打つ → 再生は 170 → 180 → 190（反対回りに戻らない）・1 周は 0 → 180 → 360・4 周の手前（1430 度）からの続きも戻らない', near3(seen[0], [170, 180, 190]) && near3(seen[1], [-170, -180, -190]) && near3(seen[2], [0, 180, 360]) && near3(seen[3], [1430, 1440, 1450]), seen.map((x) => x.map((v) => v.toFixed(1)).join('→')).join(' ・ '));
 }
 
 check('使い回した人形の関節を、エンジンが書き換えていない', puppetJoints() === jointsAtStart);
