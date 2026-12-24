@@ -429,7 +429,7 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls?: 
 | 2 | LIVE | §4 | BASE と VOICE の後 |
 | 3 | 画面 7 人 | `pro-ui-spec.md` §3〜§11 | 第 2 波が全部入った後 |
 
-- 作業フォルダは `D:\AI\worktrees\am-<担当>`・枝は `assetmaker/pro-<担当>`（元は `assetmaker/pro`）。前の担当の分は、主が `assetmaker/pro` に統合してから、次の作業フォルダを作る。
+- 作業フォルダは担当ごとに分ける（`am-<担当>`）・枝は `assetmaker/pro-<担当>`（元は `assetmaker/pro`）。前の担当の分は、主が `assetmaker/pro` に統合してから、次の作業フォルダを作る。
 - **2 人が同じファイルを触らない**。担当の外の不具合は、直さずに報告する。
 - `git stash`・`clean`・`reset --hard`・枝の切り替え・push・依存の追加をしない。`git commit` は単独の呼び出しで。
 - 終わる前に: `npx tsc --noEmit` が 0・自分の試験と、触ったファイルに関わる既存の試験（1 回）・自分の枝にコミット。全部の試験は主が統合の後に流す。
