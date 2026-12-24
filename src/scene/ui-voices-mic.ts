@@ -1,5 +1,5 @@
 // セリフのすぐ下の「マイクで録る」欄（docs/assetmaker/pro-ui-spec.md §11.1）。録音は src/rig/live/mic.ts の openMic。音は PC の外へ出さない。
-// マイクを放す時: 録り終えた・欄を閉じた・別のセリフを選んだ・段や画面を替えた・作品を開き直した・ページを離れた。
+// マイクを放す時: 録り終えた・欄を閉じた・別のセリフを選んだ・段や画面を替えた・作品を開き直した・ページを離れた。録っている途中で外れた・ほかへ移った時は、そこまでの声を残す。
 import { LiveError } from '../rig/live/device.ts';
 import { listDevices, openMic } from '../rig/live/mic.ts';
 import type { MicLive } from '../rig/live/types.ts';
@@ -110,7 +110,7 @@ export function openMicBox(lineId: string, host: MicHost): MicBox {
     show('opening', 'マイクを開いています');
     const slow = setTimeout(() => { if (opening === ac) show('opening', 'ブラウザが聞いてきたら、「許可」を押してください'); }, 900);
     try {
-      const m = await openMic({ deviceId: id, onFrame: (_f, loudness) => onFrame(loudness), onError: (t) => { live = null; show('error', t); }, signal: ac.signal });
+      const m = await openMic({ deviceId: id, onFrame: (_f, loudness) => onFrame(loudness), onError: (t) => { if (state === 'rec') { stopRec('マイクが外れたので、そこまでの声で止めました'); return; } live = null; show('error', t); }, signal: ac.signal });
       if (ac.signal.aborted) { m.stop(); return; }
       opening = null; live = m; t0 = performance.now(); loudest = 0;
       const list = await listDevices('mic'); // 名前は、許しが出た後でないと分からない

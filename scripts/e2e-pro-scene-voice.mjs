@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-pro-scene-voice.mjs --url http://127.0.0.1:5199/ --out-dir C:\\tmp\\out [--steps A,B]
 //
-// 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。
+// 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。O〜S は境目（1 つずつ別）。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声のエンジンは中の偽のサーバ（声は tests/voice-synth.ts で鳴らす）。マイクは Edge の偽のマイク（用意した WAV を流す）。本物の AI サーバとマイクは使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -150,7 +150,7 @@ async function open({ keep = false } = {}) {
   await sleep(200);
   const l = once('Page.loadEventFired');
   await send('Page.navigate', { url: opt.url });
-  await Promise.race([l, sleep(20000)]);
+  await Promise.race([l, sleep(20000)]); await waitFor(`location.protocol.startsWith('http') && document.readyState === 'complete'`, 20000, '画面が開く');
   if (keep) { await sleep(600); return; }
   await ev(`localStorage.clear(); ["work", "rig", "scene"].forEach((n) => indexedDB.deleteDatabase("assetmaker." + n)); localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); 0`);
   const l2 = once('Page.loadEventFired');
@@ -721,6 +721,153 @@ async function main() {
       if (w > 860) { const put = `document.querySelectorAll('.sv-sounds .btn')`; const t = [await tip(`${put}[0]`, '置く'), await tip(`${put}[7]`, '置く')]; check(`${w}px: 「置く」の説明が、切れずに出る（いちばん上・いちばん下）`, t.every((x) => tipOk(x, '今の時刻に効果音として置く')), J(t.map((x) => x.box))); await shot(`N-${w}-tip`); }
     }
     await setSize(1440, 900);
+  });
+
+  // ---- 境目（前の手順に続かない。どれもサンプルから始める） ----
+  const ask = async (text) => { await waitFor(`(document.querySelector('dialog.rig-confirm[open]')?.textContent ?? '').includes(${J(text)})`, 30000, `確かめの窓「${text}」`); return dialogText(); };
+  const answer = async (t) => { await push(t, 'dialog.rig-confirm button'); await sleep(150); };
+  const attachFile = async (i, path) => { nextFiles = [path]; await menu(`${card(i)}.querySelector('.ra-ibtn')`, '録音した声を付ける…', 'セリフの操作'); await sleep(300); };
+  /** 口を手で直した事にする（用意）。n = 全部のカットを通した番号。 */
+  const byHand = (n) => sx(`(st.commit({ ...p, cuts: p.cuts.map((c) => ({ ...c, lines: c.lines.map((l) => (l.id === p.cuts.flatMap((x) => x.lines)[${n}].id ? { ...l, mouthByHand: true, mouth: [{ t: 0, tag: 'closed', shape: 'n', level: 0 }, { t: 0.5, tag: 'open', shape: 'a', level: 1 }] } : l)) })) }, '口を直す'), 1)`).then(() => sleep(150));
+  const kept = (l) => l.hand && l.mouth.length === 2;
+  const soundIds = () => sx(`p.sounds.map((s) => s.id).join()`);
+
+  await step('O', '手で直した口を、黙って消さない', async () => {
+    await sample(); await pickCut(1); await openStep(4); await hit(`${card(0)}.querySelector('.se-when')`, 'セリフの時刻'); const T = Object.keys(READ);
+    const one = file('take1.wav', wav(voice(T[1]).pcm, 24000)); const same = file('take2.wav', wav(voice(T[1], { seed: 9, who: 1 }).pcm, 24000));
+    await byHand(1); const m0 = await mark();
+    await attachFile(0, one); const q = await ask('手で直した口は消えます'); await shot('O-ask'); await answer('やめる'); await idle(); await sleep(150);
+    check('ファイル: 長さの違う声は、付ける前に確かめる・やめると 1 つも変わらない', (await mark()) === m0, q);
+    await attachFile(0, one); await ask('手で直した口は消えます'); await answer('付ける'); await voiced(1); await sleep(150);
+    let l = await line(1); check('「付ける」なら、新しい声に合わせた口になる', !l.hand && shapes(l.mouth).length >= 3, `形 ${shapes(l.mouth)}・${l.mouth.length} 個`);
+    // 録り直し: 長さが同じなら聞かない・前の録音は残らない
+    await byHand(1); const s0 = await soundIds(); await attachFile(0, same); await waitFor(`${S}.store.project.sounds.map((s) => s.id).join() !== ${J(s0)} && !window.__am.scene.isBusy()`, 30000, '付け直し'); await sleep(150); l = await line(1);
+    check('同じ長さで録り直した声は、聞かずに付いて、手で直した口が残る', !(await dialogText()) && kept(l));
+    check('入れ替えた前の録音は、音の一覧に溜まらない', (await sx(`p.sounds.length`)) === 1, `${s0} → ${await soundIds()}`);
+    // 声のエンジンで作る（1 つ・全部）
+    await pickCut(2); await openStep(4); await byHand(3); const m1 = await mark(); srv.calls.voice = 0;
+    await hit(`${card(0)}.querySelector('.btn')`, '声を作る'); const q1 = await ask('声の長さが変わると消えます'); await answer('やめる'); await idle();
+    check('声を作る: 作る前に確かめる・やめると、エンジンにも頼まない', (await mark()) === m1 && srv.calls.voice === 0, q1);
+    await push('全部のカットの声を作る'); const q2 = await ask('手で直した口が 1 個あります'); await answer('やめる'); check('全部のカットの声を作る時も、数を言って確かめる', (await mark()) === m1 && srv.calls.voice === 0, q2);
+    // まとめて付ける
+    await openBulk(); await give([file(`${T[3]}.wav`, wav(voice(T[3], { who: 1, speed: 0.8 }).pcm, 24000))]); await inBulk('付ける（1 個）'); const q3 = await ask('手で直した口が 1 個消えます'); await shot('O-bulk'); await answer('やめる');
+    check('まとめて付ける: 付ける前に確かめる・やめると、表に戻る', (await mark()) === m1 && (await goText()) === '付ける（1 個）', q3);
+    await inBulk('付ける（1 個）'); await ask('手で直した口が 1 個消えます'); await answer('付ける'); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(150);
+    l = await line(3); check('「付ける」なら、声と新しい口が付く', !!l.sound && !l.hand && shapes(l.mouth).length >= 3); await KEY.undo(); await sleep(150); check('元に戻す 1 回で、手で直した口に戻る', (await mark()) === m1);
+    // 声の無いセリフの文を直して、長さが変わる: 口は文に合わせて替わるが、黙っては替わらない
+    await hit(`${card(0)}.querySelector('textarea')`, 'セリフの文'); await press('End', 'End', 35, { ctrl: true }); await send('Input.insertText', { text: 'ぜひきいてね。' }); await sleep(200);
+    check('文を直して長さが変わり、手で直した口が合わなくなったら、そう知らせる', !(await line(3)).hand && /手で直した口は、文に合わせた口に替わりました。元に戻すと戻ります/.test(await note()), await note()); await shot('O-text');
+    await hit(`document.querySelector('#scene-panel details[data-step="4"] > summary .se-step-name') ?? document.querySelector('#scene-panel details[data-step="4"] > summary')`, '段の見出し'); await openStep(4); await KEY.undo(); await sleep(150); check('元に戻すと、手で直した口が戻る', kept(await line(3)) && (await mark()) === m1);
+    // 口を作り直している間に、手で直した
+    await pickCut(1); await openStep(4); await hit(`${card(0)}.querySelector('.se-when')`, 'セリフの時刻'); await sx(`(st.commit({ ...p, cuts: p.cuts.map((c) => ({ ...c, lines: c.lines.map(({ mouthByHand: _, ...l }) => l) })) }, '用意'), 1)`); await push('全部のカットの声を作る'); await voiced(3); await sleep(150);
+    await push('口の動かし方', '#scene-panel summary'); await sleep(150); srv.wait = 900; await push('全部のセリフの口を作り直す'); await sleep(400); await byHand(2); await idle(); srv.wait = 0; await sleep(150);
+    l = await line(2); check('口を作り直している間に手で直した口は、上書きしない・そう知らせる', kept(l) && /^2 個のセリフの口を作り直しました。途中で直した 1 個は、そのまま残しました/.test(await note()), await note()); await shot('O-left');
+  });
+
+  await step('P', 'まとめて付ける: 読めない物だけ・貼り付け・同じ文・途中の ×・無音・長すぎる声', async () => {
+    await sample(); await pickCut(1); const T = Object.keys(READ); const before = await mark(); const focus = () => ev(`document.activeElement?.textContent`);
+    await openBulk(); await give([file('bad.wav', Buffer.from('音ではない'))]);
+    check('読めない物だけだった: 訳が出て、フォーカスは選ぶボタンへ戻る', /bad\.wav/.test(await ev(`document.querySelector('.sv-bulk .rig-err').textContent`)) && (await focus()) === 'ファイルを選ぶ…', await focus());
+    // 貼り付け（この PC の貼り付けの中身は使わず、出来事だけを起こす）
+    const b64 = wav(voice(T[0]).pcm, 24000).toString('base64');
+    const pasteWav = () => ev(`(() => { const b = Uint8Array.from(atob(${J(b64)}), (c) => c.charCodeAt(0)); const t = new DataTransfer(); t.items.add(new File([b], 'paste.wav', { type: 'audio/wav' })); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: t })); return true; })()`); await pasteWav();
+    await sleep(400); await bulkIdle(); await sleep(600); check('窓を開いている間に貼った音は、この窓に入る（後ろの作品には入らない）', (await rowsNow())[0].file === 'paste' && (await mark()) === before, `${(await rowsNow())[0].file}・作品の音 ${await sx(`p.sounds.length`)} 個`); await KEY.esc(); await sleep(150);
+    // 名前がセリフの文と同じ 1 本（文の中に、0.7 秒の間がある）
+    const gap = say(phonesOf(T[2]).map(([p, d]) => [p, p === 'pau' ? 0.7 : d]), SPEAKERS[1], { rate: 24000, seed: 1, lead: 0.15 });
+    await openBulk(); await give([file(`${T[2]}.wav`, wav(gap.pcm, 24000))]); let r = await rowsNow();
+    check('名前がセリフの文と同じ 1 本は、中に間があっても切り分けず、そのセリフへ', J(r.map((x) => x.file)) === J(['付けない', '付けない', T[2], '付けない']) && r[2].why === '文が合う', r.map((x) => `${x.file}（${x.why}）`).join('・'));
+    await flip('1 本を、間で切り分ける', '.sv-bulk'); await sleep(150); check('自分で切り分けにもできる', (await rowsNow()).filter((x) => x.why === '並びの順').length === 2); await KEY.esc(); await sleep(150);
+    // 途中の ×（自分で選び直した後）: 確かめの窓を出している間に、付いてしまわない
+    const abc = ['いち', 'に', 'さん'].map((n, i) => file(`${n}.wav`, wav(voice(T[i]).pcm, 24000)));
+    await openBulk(); await give(abc); await choose(0, 'さん'); await hit(`document.querySelector('.sv-bulk .sv-x')`, '×'); await ask('選び直した割り当ては消えます'); await pasteWav(); await sleep(600); await answer('やめる'); await sleep(150);
+    check('確かめの窓を出している間に貼った音は、入らない（下の表が変わらない）', (await rowsNow()).map((x) => x.file).join() === 'さん,に,いち,付けない' && (await goText()) === '付ける（3 個）', (await rowsNow()).map((x) => x.file).join('・')); srv.wait = 900; await inBulk('付ける（3 個）'); await sleep(400); await hit(`document.querySelector('.sv-bulk .sv-x')`, '×'); await ask('選び直した割り当ては消えます'); await sleep(3500); srv.wait = 0;
+    check('付けている途中の × は、まず止める（確かめている間に付かない）', (await mark()) === before && !!(await dialogText())); await answer('やめる'); r = await rowsNow(); check('「やめる」なら、選び直した表に戻る', r[0].file === 'さん' && (await goText()) === '付ける（3 個）' && !(await ev(`!document.querySelector('.sv-bulk .sv-busy').hidden`)));
+    await hit(`document.querySelector('.sv-bulk .sv-x')`, '×'); await answer('閉じる'); check('「閉じる」なら、1 つも変えずに閉じる', (await mark()) === before && !(await ev(`!!document.querySelector('dialog.sv-bulk')`)));
+    // 無音の音と、130 秒の声
+    const part = voice(T[1]).pcm; const long = new Float32Array(130 * 24000); for (let i = 0; i + part.length < long.length; i += part.length + 19200) long.set(part, i);
+    await openBulk(); await give([file('1.wav', wav(new Float32Array(48000), 24000)), file('2.wav', wav(long, 24000)), file('3.wav', wav(voice(T[2]).pcm, 24000))]); await inBulk('付ける（3 個）'); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(200);
+    const said = await note(); await shot('P-notes'); const ls = await Promise.all([0, 1, 2].map(line)); const cut = await sx(`p.cuts[1].duration`);
+    check('声の聞こえない音・カットに収まらない声を、付けた後に知らせる', /3 個のセリフに声を付けました/.test(said) && /声の聞こえない音が 1 個あり、その口は閉じたままです（1\.wav）/.test(said) && /カットに収まらないセリフが 1 個あります（1 つのカットは 120 秒・全部で 10 分まで）/.test(said), said);
+    check('無音の口は閉じたまま・長い声のセリフとカットは 120 秒まで・その先の口は作らない', ls[0].mouth.every((k) => k.tag === 'closed') && ls[1].duration === 120 && cut === 120 && ls[1].mouth.at(-1).t <= 120, `口 ${ls[0].mouth.length}・${ls[1].mouth.length} 個（最後 ${ls[1].mouth.at(-1).t.toFixed(1)} 秒）・カット ${cut} 秒`);
+    await KEY.undo(); await sleep(150); check('元に戻す 1 回で、全部戻る', (await mark()) === before);
+    // 1 つだけ付ける時も、同じ事を知らせる
+    await openStep(4); await attachFile(0, file('silent.wav', wav(new Float32Array(48000), 24000))); await voiced(1); await sleep(150); check('1 つだけの時: 無音', /声が聞こえなかったので、口は閉じたままです/.test(await note()), await note());
+    await attachFile(1, file('130.wav', wav(long, 24000))); await voiced(2); await sleep(150); check('1 つだけの時: 長すぎる声', /カットに収まりません（1 つのカットは 120 秒・全部で 10 分まで）/.test(await note()), await note()); await shot('P-long');
+    // 同じ文が 2 回出て、1 つ目にはもう声がある
+    await sample(); await pickCut(1); await sx(`(st.commit({ ...p, cuts: p.cuts.map((c, i) => (i !== 1 ? c : { ...c, lines: c.lines.map((l) => ({ ...l, text: 'おはよう' })) })) }, '用意'), 1)`); await openStep(4); await attachFile(0, abc[0]); await voiced(1); await sleep(150);
+    await openBulk(); await give([file('おはよう.wav', wav(voice(T[0]).pcm, 24000))]); await flip('声の無いセリフだけ', '.sv-bulk'); await sleep(150); r = await rowsNow();
+    check('同じ文の 1 つ目に声があっても、「声の無いセリフだけ」なら、2 つ目に当たる', r.filter((x) => x.file === 'おはよう').length === 1 && r.find((x) => x.file === 'おはよう').text === 'おはよう', `${r.map((x) => `${x.text}: ${x.file}`).join('・')}・${await bulkSum()}`); await KEY.esc();
+  });
+
+  await step('Q', 'マイク: 再生を止める・途中で外れる・途中で別のセリフへ', async () => {
+    const live = () => ev(`window.__mics.filter((t) => t.readyState === 'live').length`); const inBox = (t) => push(t, '.sv-mic button'); const has = (t) => ev(`!!${byText('.sv-mic button', t)}`);
+    const openMic = async (i) => { await menu(`${card(i)}.querySelector('.ra-ibtn')`, 'マイクで録る…', 'セリフの操作'); await waitFor(byText('.sv-mic button', '● 録る'), 15000, 'マイクが開く'); };
+    const playing = () => sx(`[st.view.playing, d.player.playing].join()`);
+    await sample(); await pickCut(1); await openStep(4); const before = await mark();
+    await ev(`document.activeElement?.blur(); true`); await KEY.space(); await sleep(400); const p0 = await playing(); await openMic(1); check('再生中に欄を開くと、動画の音を止める（録音に入らない）', p0 === 'true,true' && (await playing()) === 'false,false', `${p0} → ${await playing()}`);
+    // 録っている途中で、別のセリフの「マイクで録る…」
+    await inBox('● 録る'); await sleep(2600); await menu(`${card(0)}.querySelector('.ra-ibtn')`, 'マイクで録る…', 'セリフの操作'); await ask('まだ使っていません');
+    check('録っている途中で、別のセリフを録ろうとすると、そこで止めて、捨ててよいか確かめる', (await live()) === 0); await answer('やめる'); check('「やめる」なら、そこまでの声が残る', await has('使う') && await ev(`document.querySelector('.sv-mic').parentElement === ${card(1)}`)); await shot('Q-kept');
+    await menu(`${card(0)}.querySelector('.ra-ibtn')`, 'マイクで録る…', 'セリフの操作'); await ask('まだ使っていません'); await answer('捨てて録る'); await waitFor(byText('.sv-mic button', '● 録る'), 15000, 'マイクが開く'); check('「捨てて録る」なら、そのセリフの下に開く（欄は 1 つだけ）', await ev(`document.querySelectorAll('.sv-mic').length === 1 && document.querySelector('.sv-mic').parentElement === ${card(0)}`));
+    // 録っている途中でマイクが外れる（機械が抜けた時と同じ知らせを起こす）
+    await inBox('● 録る'); await sleep(3000); await ev(`window.__mics.at(-1).dispatchEvent(new Event('ended')); true`); await sleep(300); const said = await ev(`document.querySelector('.sv-mic .se-note').textContent`);
+    check('録っている途中でマイクが外れても、そこまでの声が残る・マイクは放す', await has('使う') && (await live()) === 0 && /マイクが外れたので、そこまでの声で止めました/.test(said), said); await shot('Q-lost');
+    check('ここまで、作品は変わっていない', (await mark()) === before); await inBox('使う'); await voiced(1); await sleep(150); const l = await line(1); check('その声を使える', shapes(l.mouth).length >= 3, `声 ${l.sound.duration.toFixed(2)} 秒・形 ${shapes(l.mouth)}`);
+    // 許しを待っている間に離れる: 後から開いたマイクも、放す
+    await ev(`(() => { const md = navigator.mediaDevices; const g = md.getUserMedia; window.__late = 0; md.getUserMedia = async (c) => { await new Promise((r) => setTimeout(r, 1200)); const s = await g(c); window.__late++; return s; }; return true; })()`);
+    const ways = [['Esc', KEY.esc], ['別のセリフ', () => hit(`${card(1)}.querySelector('.se-when')`, '別のセリフ')], ['ほかの画面', () => press('0', 'Digit0', 48, { alt: true })]]; const seen = [];
+    for (const [i, [name, go]] of ways.entries()) { await menu(`${card(0)}.querySelector('.ra-ibtn')`, 'マイクで録る…', 'セリフの操作'); await sleep(200); await go(); await waitFor(`window.__late === ${i + 1}`, 10000, '後から開く'); await sleep(600); seen.push(`${name}: 開いたまま ${await live()} 本`); }
+    check('許しを待っている間に離れても、後から開いたマイクを放す', seen.every((x) => x.endsWith(' 0 本')), seen.join('・'));
+  });
+
+  await step('R', '表情: 前のカットから続く段の長さ・つまみを元の値へ戻して離す・口の動かし方', async () => {
+    await sample(); await pickCut(1); await openStep(3); await push('アキ', '#scene-panel .se-item-name'); const f0 = await sx(`Math.round(p.cuts[0].duration * p.fps)`);
+    await cursor(f0 + 15); await push('ジト目', '#scene-panel .se-chips[aria-label="表情の札"] button');
+    await cursor(f0 + 60); await openStep(2); await push('ここで分ける'); await waitFor(`${S}.store.project.cuts.length === 4`, 5000, '分かれる'); await pickCut(2); await openStep(3); await push('アキ', '#scene-panel .se-item-name');
+    const clip = () => sx(`p.cuts[2].items.find((x) => x.name === 'アキ').faces[0]`); const value = () => ev(`Number(${numberBox('続ける')}.value)`); const len = await sx(`p.cuts[2].duration`); const f1 = f0 + 60;
+    await push('ジト目', '#scene-panel .sv-cues .se-item-name'); await sleep(150); await snap('続き', f1 + 30); const c0 = await clip();
+    await push('秒で決める', '#scene-panel .seg button'); let c = await clip(); await snap('続き2', f1 + 30);
+    check('前のカットから続く表情を「秒で決める」にしても、見えている所は同じ', c0.start < 0 && Math.abs(c.start + c.duration - len) < 0.05 && Math.abs((await value()) - len) < 0.06 && (await apart('続き', '続き2')) === 0, `始まり ${c.start.toFixed(2)}・長さ ${c.duration}・欄 ${await value()} 秒（カット ${len.toFixed(2)} 秒）`); await shot('R-lead');
+    await type(numberBox('続ける'), '0.5', '続ける'); c = await clip(); await snap('短く', f1 + 6); await snap('短く後', f1 + 30); await sx(`(window.__plain = (p) => ({ ...p, cuts: p.cuts.map((x) => ({ ...x, items: x.items.map((i) => ({ ...i, faces: [] })) })) }), 1)`); await snap('素', f1 + 6, 'window.__plain(p)'); await snap('素後', f1 + 30, 'window.__plain(p)');
+    check('0.5 秒と入れれば、このカットの頭から 0.5 秒だけ出る', Math.abs(c.start + c.duration - 0.5) < 0.04 && (await value()) === 0.5 && (await apart('短く', '素')) > 100 && (await apart('短く後', '素後')) === 0, `違う画素 0.2 秒 ${await apart('短く', '素')}・1 秒 ${await apart('短く後', '素後')}`);
+    await type(numberBox('始まり'), '0.4', '始まり'); c = await clip(); check('始まりを動かしても、見えていた長さのまま', Math.abs(c.start - 0.4) < 0.04 && Math.abs(c.duration - 0.5) < 0.04, `${c.start.toFixed(2)} 秒から ${c.duration} 秒`);
+    // つまみを引いて、元の値に戻して、欄の外で離す: 見るだけの状態が残らない（残ると、ほかの仕事が終わらなくなる）
+    await push('顔を細かく決める', '#scene-panel summary'); await sleep(200); const m0 = await mark(); const s = await spot(slider('視線（横）'), '視線（横）'); const v = await ev(`(() => { const i = ${slider('視線（横）')}; return (i.value - i.min) / (i.max - i.min); })()`); const at = (k) => s.l + 8 + (s.w - 16) * k;
+    await mouse('mouseMoved', at(v), s.y); await mouse('mousePressed', at(v), s.y); for (const [i, k] of [0.6, 0.8, 0.9, 0.7, v].entries()) { await mouse('mouseMoved', at(k), s.y + i * 30, { buttons: 1 }); await sleep(30); } const during = await sx(`st.previewing`); await mouse('mouseReleased', at(v), s.y + 120); await sleep(200);
+    check('つまみを元の値に戻して離すと、何も変わらずに終わる', during === true && !(await sx(`st.previewing`)) && (await mark()) === m0);
+    nextFiles = [file('se.wav', wav(voice('はじめての動画').pcm, 24000))]; await openStep(1); await push('＋ 音を足す'); await waitFor(`${S}.store.project.sounds.length === 1 && !window.__am.scene.isBusy()`, 15000, '音を足す仕事が終わる'); check('その後の仕事も終わる', true);
+    // 「口の動かし方」は、作り直した後に直した文・足したセリフにも効く
+    await openStep(4); await pickCut(3); await openStep(4); await hit(`${card(0)}.querySelector('.se-when')`, 'セリフの時刻'); await push('口の動かし方', '#scene-panel summary'); await sleep(150); await flip('あいうえおの形を使う'); await push('全部のセリフの口を作り直す'); await sleep(300); await idle(); await sleep(150);
+    const last = () => sx(`p.cuts[3].lines.map((l) => l.mouth)`); const a = await last(); await hit(`${card(0)}.querySelector('textarea')`, 'セリフの文'); await press('End', 'End', 35, { ctrl: true }); await send('Input.insertText', { text: 'ね' }); await sleep(200); const b = await last(); await push('＋ ハル のセリフ'); await sleep(200); await send('Input.insertText', { text: 'こんにちは' }); await sleep(200); const e = await last();
+    check('形を使わない作品では、直した文・足したセリフの口も、開きと閉じだけ', shapes(a[0]) === '' && shapes(b[0]) === '' && b[0].length > 2 && e.length === 2 && e.every((m) => shapes(m) === '' && m.length > 2), `作り直した後 [${shapes(a[0])}]・文を直した後 [${shapes(b[0])}]・足した後 ${e.map((m) => `[${shapes(m)}]`).join('')}`);
+  });
+
+  await step('S', 'エンジンも AI サーバも無い: ファイル・マイク・文字だけ・まとめて／古い作品の口は、作り直すまでそのまま', async () => {
+    const { oldMouths } = await import(new URL('../tests/scene-old-mouth.ts', import.meta.url).href); const T = Object.keys(READ); const mouths = () => sx(`p.cuts.flatMap((c) => c.lines.map((l) => l.mouth))`);
+    // 古い作品 = 口に形が無く、「口の動かし方」も無い。声の無い 3 個は前の作り方の口・声のある 1 個は開くと閉じるだけの口にして、保存して開き直す
+    await sample(); await pickCut(1); await openStep(4); await attachFile(0, file('old.wav', wav(voice(T[1]).pcm, 24000))); await voiced(1); await sleep(150);
+    const old = oldMouths({ cuts: await sx(`p.cuts.map((c) => ({ lines: c.lines }))`) }).cuts.map((c) => c.lines.map((l) => (l.soundId ? [{ t: 0, tag: 'closed' }, { t: 0.2, tag: 'open' }, { t: 1, tag: 'closed' }] : l.mouth)));
+    await sx(`(st.commit({ ...p, cuts: p.cuts.map((c, i) => ({ ...c, lines: c.lines.map((l, k) => ({ ...l, mouth: ${J(old)}[i][k] })) })) }, '用意'), 1)`); await ev(`document.activeElement?.blur(); window.__dl = null; true`); await KEY.save(); const path = file('古い作品.amscene', (await downloaded(60000)).buf);
+    await open(); await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300);
+    await ev(`localStorage.setItem('assetmaker.aiUrl', 'http://127.0.0.1:${await freePort()}'); true`); // ここから先は、つないでも誰もいない
+    nextFiles = [path]; await menu(`document.querySelector('#scene-panel .rig-more')`, '作品を開く…（Ctrl+O）', '作品の操作'); await waitFor(`${S}.store.project.cuts.length === 3`, 30000, '開く'); await idle(); await sleep(400);
+    check('古い作品を開いても、口は前のまま（形は付かない）', J(await mouths()) === J(old.flat()) && (await sx(`p.lips ?? null`)) === null, `口 ${old.flat().map((m) => m.length).join('・')} 個`);
+    // ファイル
+    await pickCut(1); await openStep(4); let t0 = Date.now(); await attachFile(1, file('take.wav', wav(voice(T[2]).pcm, 24000))); await voiced(2); t0 = Date.now() - t0; await hit(`${card(1)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(150); let l = await line(2);
+    check('録音した声: 声の音だけから、形の付いた口', shapes(l.mouth).length >= 3 && (await how()) === '声の音だけから作りました', `${t0} ミリ秒・形 ${shapes(l.mouth)}・${await how()}`);
+    // マイク
+    await pickCut(2); await openStep(4); await menu(`${card(0)}.querySelector('.ra-ibtn')`, 'マイクで録る…', 'セリフの操作'); await waitFor(byText('.sv-mic button', '● 録る'), 15000, 'マイクが開く'); await push('● 録る', '.sv-mic button'); await sleep(3200); await push('■ 止める', '.sv-mic button'); await sleep(200); await push('使う', '.sv-mic button'); await voiced(3); await sleep(150); l = await line(3);
+    check('マイクで録った声: 形の付いた口', shapes(l.mouth).length >= 3, `声 ${l.sound.duration.toFixed(2)} 秒・形 ${shapes(l.mouth)}`);
+    check('声を付けていないセリフの口は、まだ前のまま', J((await mouths()).slice(0, 2)) === J(old.flat().slice(0, 2)));
+    // 文字だけ
+    await push('＋ ハル のセリフ'); await sleep(200); await send('Input.insertText', { text: 'こんにちは、げんきですか' }); await sleep(250); l = await line(4); check('文字だけのセリフ: 文に合わせた、形の付いた口', !l.sound && shapes(l.mouth).length >= 3 && /声がまだ無い/.test(await how()), `形 ${shapes(l.mouth)}・${await how()}`);
+    // 作り直す
+    await push('口の動かし方', '#scene-panel summary'); await sleep(150); await push('全部のセリフの口を作り直す'); await sleep(300); await idle(); await sleep(150); l = await line(1); check('「全部のセリフの口を作り直す」で、古い口が新しくなる', shapes(l.mouth).length >= 3 && !l.hand, `形 ${shapes(l.mouth)}・${await note()}`);
+    // まとめて
+    t0 = Date.now(); await openBulk(); await give([0, 1].map((i) => file(`${T[i]}.wav`, wav(voice(T[i], { who: 1 }).pcm, 24000)))); await inBulk('付ける（2 個）'); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(200); const two = [await line(0), await line(1)];
+    check('まとめて付ける: 形の付いた口', two.every((x) => !!x.sound && shapes(x.mouth).length >= 3), `${Date.now() - t0} ミリ秒・形 ${two.map((x) => shapes(x.mouth)).join(' / ')}`);
+    // 声を作るのだけは、できない。訳と、次にする事を言う
+    const m0 = await mark(); await hit(`${card(1)}.querySelector('.btn')`, '声を作る'); await waitFor(`/接続できません/.test(document.getElementById('toast').textContent)`, 20000, '訳が出る'); check('「声を作る」は、つながらない訳と、次にする事を言う', (await mark()) === m0 && /ai-server を起こしてください/.test(await note()), await note()); await shot('S-none');
   });
 
   await step('Z', 'コンソールのエラー 0', async () => {

@@ -57,6 +57,9 @@ export function createLook(ctx: SceneCtx): LookFields {
       const q = from; from = null;
       if (dead) { dead = false; back(); } else if (q) ctx.commit(o.next(q, Number(i.value)), label, o.merge);
     });
+    // 引いて元の値に戻して離すと、change が来ない。見るだけの状態を残すと、ほかの仕事が終わるのを待ち続けてしまう
+    const end = (): void => { setTimeout(() => { if (from) { from = null; store.cancelPreview(); back(); } }); };
+    for (const t of ['pointerup', 'pointercancel', 'blur']) i.addEventListener(t, end);
     return el;
   }
   /** 段・切り替えの並び（押すと選んで、そこへ移る）。 */
@@ -109,10 +112,12 @@ export function createLook(ctx: SceneCtx): LookFields {
     // ---- 選んでいる段 ----
     const c = (): FaceClip => now(c0); const put = (patch: Partial<Omit<FaceClip, 'id'>>, label: string, m?: string): void => ctx.commit(setFaceClip(p(), cutId, id, c0.id, patch), label, m && `fc-${c0.id}-${m}`);
     const span = (): number => { const r = faceRange(faces(), c0.id, ctx.now().cut.duration); return r ? r.end - r.start : 1; };
+    /** 前のカットから続いている段（始まりが負）の、このカットの頭より前の長さ（0 か負）。欄に出す長さは、このカットで見えている分にする。 */
+    const lead = (): number => Math.min(0, c().start);
     f.text('表情の名前', () => c().name, (v) => put({ name: v }, '表情の名前', 'n'));
-    f.seg('長さ', [{ id: 'next', name: '次の表情まで' }, { id: 'sec', name: '秒で決める' }], () => (c().duration === null ? 'next' : 'sec'), (v) => put({ duration: v === 'next' ? null : span() }, '表情の長さ'));
-    const long = f.number('続ける', () => c().duration ?? span(), (v) => put({ duration: v }, '表情の長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }); f.on(() => { long.hidden = c().duration === null; });
-    f.row(f.number('始まり', () => Math.max(0, c().start), (v) => put({ start: v }, '表情の時刻'), { min: 0, max: 120, step: 0.1, unit: '秒' }), long);
+    f.seg('長さ', [{ id: 'next', name: '次の表情まで' }, { id: 'sec', name: '秒で決める' }], () => (c().duration === null ? 'next' : 'sec'), (v) => put({ duration: v === 'next' ? null : span() - lead() }, '表情の長さ'));
+    const long = f.number('続ける', () => { const n = c().duration; return n === null ? span() : n + lead(); }, (v) => put({ duration: v - lead() }, '表情の長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }); f.on(() => { long.hidden = c().duration === null; });
+    f.row(f.number('始まり', () => Math.max(0, c().start), (v) => { const n = c().duration; put({ start: v, ...(n === null ? {} : { duration: n + lead() }) }, '表情の時刻'); }, { min: 0, max: 120, step: 0.1, unit: '秒' }), long);
     live(f, 'なじませ', { min: 0, max: 2, step: 0.05, fmt: sec, get: () => c().fade, next: (q, v) => setFaceClip(q, cutId, id, c0.id, { fade: v }), merge: `fc-${c0.id}-f`, help: '前の顔から、この長さで移ります' });
     const knob = (label: string, fmt: (v: number) => string, get: (s: FaceState) => number, patch: (v: number) => Partial<FaceState>, off: string | null): void => {
       const el = live(f, label, { min: -1, max: 1, step: 0.05, fmt, get: () => get(fullFace(c().face)), next: (q, v) => { const k = cutOf(q, cutId)?.items.find((x) => x.id === id) as ActorItem | undefined; const cur = k?.faces?.find((x) => x.id === c0.id); return cur ? setFaceClip(q, cutId, id, c0.id, { face: { ...fullFace(cur.face), ...patch(v) } }) : q; }, merge: `fc-${c0.id}-${label}` });

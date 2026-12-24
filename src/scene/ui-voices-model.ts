@@ -55,7 +55,10 @@ export function bulkRows(lines: readonly BulkLine[], on: (line: number) => boole
   } else {
     const { files } = source; const taken = new Set(used.map((x) => x.file)); const whole = (f: number): Piece => ({ file: f, from: 0, to: files[f].duration });
     // 表に出していないセリフ（もう声がある物）の文が名前に入っている音は、ほかのセリフへ回さない
-    const away = new Set(act.length < lines.length ? matchRecordings(lines, files).filter((m) => m.why === 'text' && !on(m.line)).map((m) => m.file) : []);
+    const hits = act.length < lines.length ? matchRecordings(lines, files).filter((m) => m.why === 'text') : []; const late = hits.filter((m) => !on(m.line)).map((m) => m.file); const away = new Set(late);
+    // ただし、同じくらい合うセリフが表に空いていれば、そちらの物（同じ文が 2 回出る台本で、1 つ目にもう声がある時）
+    const open = act.filter((i) => !hits.some((m) => m.line === i));
+    if (late.length) for (const m of matchRecordings([...open.map((i) => lines[i]), ...lines.filter((_, i) => !on(i))], late.map((f) => files[f]))) if (m.why === 'text' && m.line < open.length) away.delete(late[m.file]);
     const ids = files.map((_, f) => f).filter((f) => !away.has(f));
     const auto = matchRecordings(act.map((i) => lines[i]), ids.map((f) => files[f])).map((m) => ({ line: act[m.line], file: ids[m.file], why: m.why }));
     for (const m of auto) if (m.why !== 'order' && !rows.has(m.line) && !taken.has(m.file)) { put(m.line, whole(m.file), m.why); taken.add(m.file); }
