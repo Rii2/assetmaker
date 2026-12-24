@@ -61,8 +61,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', attrs: Reco
   return e;
 }
 
-/** 枠が元に戻す／やり直すの前に呼ぶ口（溜めた矢印の回転を先に 1 手にする）。 */
-export type RigStageWithFlush = RigStage & { flushPending(): void };
+/**
+ * 枠が元に戻す／やり直すの前に呼ぶ口。flushPending = 溜めた矢印の回転を先に 1 手にする。
+ * dropDrag = 関節を引いている途中なら、引く前へ戻して true（元に戻すは、それで済み。引き続けた手が、戻した物を書き戻さないように）。
+ */
+export type RigStageWithFlush = RigStage & { flushPending(): void; dropDrag(): boolean };
 
 export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const { root, store, actions } = deps;
@@ -1333,6 +1336,11 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       return () => { off(); drawDirty = true; kick(); };
     },
     flushPending(): void { flushNudge(); },
+    dropDrag(): boolean {
+      const d = drag, held = !!d && (d.kind === 'spose' || d.kind === 'srot' || d.kind === 'joint') && d.moved;
+      if (held) cancelDrag();
+      return held;
+    },
     dispose(): void {
       if (disposed) return;
       flushNudge();

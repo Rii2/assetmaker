@@ -640,8 +640,8 @@ export function createRigPanel(host: RigHost): RigPanel {
   menuItems.batch.addEventListener('click', () => { closeMenu(true); void sendToBatch(); });
   menuItems.close.addEventListener('click', () => { closeMenu(true); void closeCharacter(); });
   // 溜めた矢印の回転（600 ms 保留）は、戻す・やり直すの前に 1 手として積む
-  undoBtn.addEventListener('click', () => { stage.flushPending(); store.undo(); });
-  redoBtn.addEventListener('click', () => { stage.flushPending(); store.redo(); });
+  undoBtn.addEventListener('click', () => { if (stage.dropDrag()) return; stage.flushPending(); store.undo(); });
+  redoBtn.addEventListener('click', () => { if (stage.dropDrag()) return; stage.flushPending(); store.redo(); });
 
   // ---- 段の開け閉め ----
   for (const n of STEPS) {
@@ -816,6 +816,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     const h = historyKey(e);
     if (!h) return;
     e.preventDefault();
+    if (stage.dropDrag()) return;
     stage.flushPending();
     if (h === 'undo') store.undo(); else store.redo();
   });

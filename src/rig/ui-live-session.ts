@@ -64,7 +64,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const head = h('div', 'lv-head'); head.append(h('h3', 'lv-title', '演じる'), closeBtn);
 
   const pad = mountPad(hub, holds);
-  const lost = (id: UseId) => (text: string): void => { const u = uses.find((x) => x.id === id)!; u.on = u.ready = false; u.turn++; u.tell.say(text, true); sync(); };
+  const lost = (id: UseId) => (text: string): void => { const u = uses.find((x) => x.id === id)!; u.on = u.ready = false; u.turn++; u.tell.say(text, true); if (phase === 'count' && !uses.some((x) => x.on)) drop(); else sync(); }; // 数えている間に、使う物が 1 つも無くなったら、録り始めない
   const mic = mountMic(hub, lost('mic'));
   const useOf = (id: UseId, name: string, part: LiveUse): Use => {
     const u: Use = { id, btn: button(name), part, tell: note(), on: false, ready: false, turn: 0 };

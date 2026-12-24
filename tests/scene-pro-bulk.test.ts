@@ -90,6 +90,8 @@ const mixed = <T>(xs: readonly T[], order: readonly number[]): T[] => order.map(
   const n = (xs: readonly (string | number)[]): string[] => xs.map((x) => `${x}.wav`);
   check('番号だけ: 番号がセリフの行になる（渡す順には依らない・抜けた所は空く）', match(LINES, n(['3', '1', '6'])) === '0→1番 2→0番 5→2番' && match(LINES, n(['line_002', 'line_004'])) === '1→0番 3→1番' && match(LINES, n(['セリフ０３', 'セリフ０１'])) === '0→1番 2→0番', match(LINES, n(['3', '1', '6'])));
   check('番号だけ: 0 番から始まる物は 0 番が 1 行目', match(LINES, n(['0', '1', '2'])) === '0→0番 1→1番 2→2番' && match(LINES, ['録音.wav', '録音 (1).wav', '録音 (2).wav']) === '0→0番 1→1番 2→2番', match(LINES, ['録音.wav', '録音 (1).wav', '録音 (2).wav']));
+  for (const [who, xs] of [['Windows の録音アプリ', ['録音', '録音 (2)', '録音 (3)']], ['iPhone の録音', ['新規録音', '新規録音 2', '新規録音 3']]] as const)
+    check(`番号だけ: 元の名前の次が 2 番の付け方（${who}）は、上から順`, match(LINES, n(xs)) === '0→0番 1→1番 2→2番', match(LINES, n(xs)));
   check('番号だけ: 作品の番号と行の番号が両方あれば、行の番号を見る', match(LINES, n(['ep2_01', 'ep2_03', 'ep2_02'])) === '0→0番 1→2番 2→1番', match(LINES, n(['ep2_01', 'ep2_03', 'ep2_02'])));
   check('番号だけ: 行の数を超える番号（録音機の通し番号・日付）は信じず、番号の若い順に上から', match(LINES, n(['REC012', 'REC010', 'REC011'])) === '0→1順 1→2順 2→0順' && match(LINES, n(['20261223_153012', '20261223_152900', '20261224_080000'])) === '0→1順 1→0順 2→2順' && match(LINES, n(['REC9', 'REC10', 'REC011'])) === '0→0順 1→1順 2→2順', match(LINES, n(['20261223_153012', '20261223_152900', '20261224_080000'])));
   check('番号だけ: 録音機の REC001〜 は、そのまま行の番号', match(LINES, n(['REC003', 'REC001', 'REC002'])) === '0→1番 1→2番 2→0番');

@@ -678,6 +678,7 @@ async function main() {
     check('音を替えていなければ、声のエンジンの読みどおりに作り直す', (await text('.rm-voice-how')) === '声のエンジンの読みどおり' && J(await mouthOf(made)) !== J(first), await text('.rm-voice-how'));
     await ev(`(() => { const s = ${D}.guide, g = s.get(${J(made)}); s.set(${J(made)}, { name: g.name, pcm: g.pcm, volume: g.volume, offset: 0.5 }); return true; })()`);
     check('音をずらしただけでも、作り直せる', !(await disabled('.rm-voice-result .btn', '口を作り直す'))); await fps(24); await again('ずらした音で作り直す'); check('作り直した後は、また押せない', await disabled('.rm-voice-result .btn', '口を作り直す'));
+    await undo(); await waitFor(`!${pick('.rm-voice-result .btn', '口を作り直す')}.disabled`, 5000, '元に戻すと押せる'); await redo(); await waitFor(`${pick('.rm-voice-result .btn', '口を作り直す')}.disabled`, 5000, 'やり直すと押せない'); check('作り直しを元に戻すと、また押せる・やり直すと押せない', true);
     const opens = async () => (await mouthOf(made)).filter((k) => k.tag === 'open'), moved = await opens(), was = first.filter((k) => k.tag === 'open'), long = (await motions()).at(-1).duration;
     check('音を 0.5 秒ずらして作り直すと、口も 0.5 秒後ろ・動きは声の終わりまで', was.length > 3 && moved.length === was.length && moved.every((k, i) => Math.abs(k.t - was[i].t - 0.5) < 1e-6) && Math.abs(long - spoken.duration - 0.5) < 0.05, `${was[0]?.t} → ${moved[0]?.t}・${long} 秒`);
     await tap('.tl-snd-more'); await chooseFile('.tl-card-btns .btn', '別の音に替える…', OTHER_WAV); await waitFor(`${D}.guide.get(${J(made)}).name === '別の声'`, 10000, '音が替わる');

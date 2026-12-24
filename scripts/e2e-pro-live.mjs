@@ -457,9 +457,15 @@ async function main() {
     await aim(0.8, 0); await sleep(700); await unplug('audio'); await sleep(300);
     check('録っている途中でマイクが抜けたら、理由を出してマイクだけを切る（録りは続く）', (await phase()) === 'rec' && !(await useOn('mic')) && (await useOn('hand')) && (await notes()).some((s) => s.startsWith('!') && s.includes('マイク')) && (await alive()).tracks === 0 && (await alive()).audio === 0, (await notes()).join(' / '));
     await sleep(500); await key('r'); await made();
+    // 数えている間に、マイクだけが抜けた: 録り始めない
     const m3 = await motion((await motions()).at(-1).id);
     const wide = (m3.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).filter((k) => k.tag === 'open').map((k) => k.level);
     check('「口」の強さ 40% は、録った後の口（声から作る）にも効く', wide.length > 0 && Math.max(...wide) <= 0.4, `開き ${wide.join('・')}`);
+    // 数えている間に、1 つだけ使っていたマイクが抜けたら、録り始めない
+    await openPanel(); if (await useOn('hand')) await press('.lv-use[data-use="hand"]'); if (!(await useOn('mic'))) await use('mic'); const had = await ev(`document.querySelector('.lv-dock .chk input').checked`); if (!had) await press('.lv-dock .chk');
+    await key('r'); await sleep(300); const c0 = await phase(); await unplug('audio'); await sleep(300); const c1 = await phase(); await sleep(3200);
+    check('数えている間にマイクだけが抜けたら、録り始めずに、わけを出す', c0 === 'count' && c1 === 'idle' && (await phase()) === 'idle' && (await notes()).some((x) => x.startsWith('!') && x.includes('マイク')), `${c0} → ${c1}・${(await notes()).join(' / ')}`);
+    if (!had) await press('.lv-dock .chk'); await key('Escape');
     check('抜けるまでの声は、録れている', (await guide(m3.id))?.seconds > 0.4 && (await guide(m3.id)).seconds < m3.duration, `${JSON.stringify(await guide(m3.id))}・動き ${m3.duration.toFixed(2)} 秒`);
     await setView({ playing: false });
     voice([['pau', 3]], 1, 0); await openPanel(); await use('mic'); await waitFor(`[...document.querySelectorAll('.lv .lv-bad')].some((e) => e.textContent.includes('音が入っていません'))`, 8000, '消音の知らせ');
@@ -863,6 +869,9 @@ async function main() {
     check('キーボードだけで: 盤の Space で目を閉じ、Tab の先のボタンを Space で押している間、口が動く', blink && at === 'a' && byKey && !(await pressed('a')), `${blink}・${at}・${byKey}`);
     await key('Escape');
     check('閉じた後は、もう受けない（I は、スタジオの範囲になる）', (await phase()) === 'closed');
+    // 欄を開いたまま動きを直し始めたら、欄を閉じる（演じている間は、関節をつかめない）
+    await setView({ studio: false }); await openPanel(); const before = await phase(); await setView({ studio: true }); await sleep(150);
+    check('欄を開いたままスタジオに入ると、演じる欄は閉じる', before === 'idle' && (await phase()) === 'closed', `${before} → ${await phase()}`);
   });
 
   await step('L', '5 つの幅 × ライト／ダーク', async () => {

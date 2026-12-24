@@ -137,14 +137,15 @@ export function addFace(p: SceneProject, cutId: string, itemId: string, t: numbe
   if (old && sameFace(old, next)) return { p, id: old.id };
   return { p: editActor(a.p, cutId, itemId, (x) => putFaces(x, [...have.filter((c) => !under(c)), next])), id: a.id };
 }
-/** 段を直す。始まりは、ほかの段と同じ時刻には動かさない。mouth は、項目があれば（undefined・null でも）その値にする。 */
+/** 段を直す。始まりは、ほかの段と同じ時刻には動かさない（一緒に渡した長さも使わない）。mouth は、項目があれば（undefined・null でも）その値にする。 */
 export function setFaceClip(p: SceneProject, cutId: string, itemId: string, id: string, patch: Partial<Omit<FaceClip, 'id'>>): SceneProject {
   return editActor(p, cutId, itemId, (it) => {
     const cur = it.faces?.find((c) => c.id === id);
     if (!cur) return it;
     let start = patch.start === undefined ? cur.start : inCut(p, cutId, patch.start);
-    if (it.faces!.some((c) => c !== cur && Math.abs(c.start - start) < EPS)) start = cur.start;
-    const next = cleanFace({ id, start, name: patch.name === undefined ? cur.name : cleanName(patch.name, cur.name), duration: patch.duration === undefined ? cur.duration : wholeFrames(patch.duration, p.fps), face: patch.face ?? cur.face, mouth: 'mouth' in patch ? patch.mouth : cur.mouth, fade: patch.fade ?? cur.fade });
+    const stay = it.faces!.some((c) => c !== cur && Math.abs(c.start - start) < EPS);
+    if (stay) start = cur.start;
+    const next = cleanFace({ id, start, name: patch.name === undefined ? cur.name : cleanName(patch.name, cur.name), duration: patch.duration === undefined || (stay && patch.start !== undefined) ? cur.duration : wholeFrames(patch.duration, p.fps), face: patch.face ?? cur.face, mouth: 'mouth' in patch ? patch.mouth : cur.mouth, fade: patch.fade ?? cur.fade });
     return sameFace(cur, next) ? it : putFaces(it, it.faces!.map((c) => (c === cur ? next : c)));
   });
 }

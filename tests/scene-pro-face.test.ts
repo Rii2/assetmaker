@@ -184,6 +184,8 @@ const withMotion = (p: SceneProject, a: Partial<RigAnimation>): SceneProject => 
   const set = (patch: Partial<Omit<FaceClip, 'id'>>): FaceClip => it(F.setFaceClip(b.p, c2, haru, a.id, patch)).faces!.find((f) => f.id === a.id)!;
   check('直す: 長さ・なじませ・口・顔', set({ duration: 0.51 }).duration === 0.5 && set({ duration: 0 }).duration === 1 / 30 && set({ fade: -1 }).fade === 0 && set({ mouth: '笑い' }).mouth === '笑い' && !('mouth' in set({ mouth: '' })) && JSON.stringify(set({ face: { turnX: 0.5 } }).face) === '{"turnX":0.5}');
   check('直す: 始まりを動かす・ほかの段と同じ時刻には動かさない', set({ start: 2.51 }).start === 2.5 && set({ start: 0.5 }).start === 1 && set({ start: 99 }).start === 6 - 1 / 30);
+  const run = F.setFaceClip(b.p, c2, haru, a.id, { start: 0.5, duration: 0.2 });
+  check('直す: 始まりを断った時は、一緒に渡した長さも使わない（続きの段が縮んで消えない）', run === b.p);
   check('直す: 変わらなければ作品もそのまま・無い id も', F.setFaceClip(b.p, c2, haru, a.id, { name: '', fade: 99 }) === b.p && F.setFaceClip(b.p, c2, haru, 'x999', { fade: 1 }) === b.p && F.removeFace(b.p, c2, haru, 'x999') === b.p);
   check('消す: 最後の 1 つを消すと、項目ごと無くなる', !('faces' in it(F.removeFace(a.p, c2, haru, a.id))) && it(F.removeFace(b.p, c2, haru, b.id)).faces!.length === 1);
   check('範囲: 長さを決めない段は次の段かカットの終わりまで・外だけの段は無い', JSON.stringify([F.faceRange(it(b.p).faces!, b.id, 6), F.faceRange(it(b.p).faces!, a.id, 6), F.faceRange(it(b.p).faces!, a.id, 0.9), F.faceRange([clip('z', -2, 3, 0)], 'z', 6)]) === '[{"start":0.5,"end":1},{"start":1,"end":6},null,{"start":0,"end":1}]');

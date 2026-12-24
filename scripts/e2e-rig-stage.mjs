@@ -1131,6 +1131,16 @@ async function main() {
     await sleep(900);
     check('Esc: 保留の回転を取り消す（動きは m0・遅れて積まれない）', JSON.stringify(await getMot(MA)) === m0);
 
+    // ---- 2e. 引いている途中の Ctrl+Z: 引きだけをやめる（引き続けても、戻した物が書き戻らない）----
+    const pz = await clientOf('handL'), undo0 = await ev(`${D}.store.undoLabel`);
+    await mouse('mouseMoved', pz.x, pz.y); await mouse('mousePressed', pz.x, pz.y, { button: 'left', clickCount: 1, buttons: 1 });
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', pz.x + i * 5, pz.y - i * 4, { button: 'left', buttons: 1 });
+    await sleep(80); const pulled = await ev(`${D}.store.motions.find((m) => m.id === '${MA}') !== ${D}.store.settled.motions.find((m) => m.id === '${MA}')`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 });
+    for (let i = 6; i <= 9; i++) await mouse('mouseMoved', pz.x + i * 5, pz.y - i * 4, { button: 'left', buttons: 1 });
+    await mouse('mouseReleased', pz.x + 45, pz.y - 36, { button: 'left', buttons: 0, clickCount: 1 }); await sleep(200);
+    check('引いている途中の Ctrl+Z: 引く前に戻るだけ・前の手は残る・引き続けても書き戻らない', pulled && JSON.stringify(await getMot(MA)) === m0 && (await ev(`${D}.store.undoLabel`)) === undo0, `${pulled}・${undo0} → ${await ev(`${D}.store.undoLabel`)}`);
+
     // ---- 3. 引いている間の 2 本目の指は無視する ----
     const hh = await clientOf('handL');
     const sgn = (await J()).handL[0] < (await J()).hip[0] ? -1 : 1;

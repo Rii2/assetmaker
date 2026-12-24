@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/pro-contract.md §6.6。PSD の読み方は取り込み（assign-read.ts）と同じ。DOM は触らない。引数は書き換えない。
 //   ① スロットと、バリエーションの名前で合わせる ② 名前に意味の無い絵と、名前を読めない絵は、今の絵といちばん場所と形の似た物に合わせる ③ 残りは足す。
 import { OWN_ROOM, arranged, blendNote, blocked, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName, unreadLabel } from './assign.ts';
-import { boneGroup, boundsOf, drawn, readSource, unwrapped } from './assign-read.ts';
+import { boneGroup, boundsOf, drawn, isIgnoredLayer, readSource, unwrapped } from './assign-read.ts';
 import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
 import { allSlots, slotDef } from './family.ts';
@@ -345,11 +345,15 @@ function squeeze(c: RigCharacter, source: RigSource, plan: Plan): void {
 
 /** 前の絵に合わせるのに要る、名前で合った絵の数と、合わせた後に残ってよいずれ（今のキャンバスの長辺に対して）。 */
 const FIT_LEAST = 3, FIT_OFF = 0.02;
+/** 比が同じ紙を合わせ直すのに要る割合（今出している絵のスロットに対して）: 見えている新しい絵の枚数／名前で合ったスロット。と、合わせた後に前の所へ重なる絵の割合。 */
+const WHOLE_LEAST = 0.8, NAMED_LEAST = 0.5, AGREE_LEAST = 0.9;
 const middle = (list: readonly number[]): number => [...list].sort((a, b) => a - b)[list.length >> 1];
 type Pair = [now: number, was: number];
+/** covers = その絵が受け持つスロット（1 枚で描いた腕・脚は先まで）。main = そのスロットで今出している絵。 */
+interface Match { box: Pair[]; covers: string[]; main: boolean }
 
 /** スロットとバリエーションの名前で合った絵の、[新しい絵, 今の絵] の外接（左・上・右・下）。 */
-function namedBoxes(c: RigCharacter, t: RigTemplate, source: RigSource): Pair[][] {
+function namedBoxes(c: RigCharacter, t: RigTemplate, source: RigSource): Match[] {
   const { custom } = knownParts(c, t, source);
   for (const n of [...custom.keys()]) if (isPlainName(n) || source.layers.filter((l) => normalizeName(l.name) === n).length > 1) custom.delete(n);
   const { placed } = readSource(unwrapped(source, t), t, { custom, occupied: new Set(), guess: true, shapes: false });
@@ -357,24 +361,31 @@ function namedBoxes(c: RigCharacter, t: RigTemplate, source: RigSource): Pair[][
     // 腕・脚を 1 枚で描いた絵は、今の絵がひじ・手首で分かれていれば、先まで合わせた外接と比べる
     const row = LIMBS.find((l) => l.includes(slot)), tail: Old[] = [];
     for (const s of row?.slice(row.indexOf(slot) + 1) ?? []) { const v = c.slots[s]?.variants[Math.max(0, c.slots[s].active)]; if (!v || placed.has(s)) break; tail.push({ a: v, slot: s }); }
-    return labeled(units.flatMap((u) => u.layers)).flatMap(({ p: { layer: { x, y, image } }, name }): Pair[][] => {
-      const a = c.slots[slot]?.variants.find((v) => keyOf(v.name) === keyOf(name));
+    return labeled(units.flatMap((u) => u.layers)).flatMap(({ p: { layer: { x, y, image } }, name }): Match[] => {
+      const s = c.slots[slot], a = s?.variants.find((v) => keyOf(v.name) === keyOf(name));
       if (!a) return [];
       const was = boxOf([{ a, slot }, ...tail]);
-      return [[[x, was.l], [y, was.u], [x + image.width, was.r], [y + image.height, was.d]]];
+      return [{ box: [[x, was.l], [y, was.u], [x + image.width, was.r], [y + image.height, was.d]], covers: [slot, ...tail.map((e) => e.slot!)], main: a === s.variants[s.active] }];
     });
   });
 }
 /**
  * 紙を広げた・切った PSD を、今の絵に重なる所へ置く倍率 f と、ずれ (dx, dy)（f 倍した後に足す）。名前で合った絵が足りないか、合わせてもずれる絵（別の構図など）なら null。
  * 描き直した絵は何枚か大きさが変わっているので、平均ではなく真ん中の値を取る。
- * plain = 紙の幅だけで合わせる倍率。渡した時は、それで大きくずれない（合わせ直さなくてよい）なら null。
+ * plain = 縦横の比が同じ紙の、紙の幅だけで合わせる倍率。渡した時は、全身の絵が 1 つの塊のままずれている時だけ合わせる
+ * （大きくずれていない・一部だけの PSD・首を伸ばすなど一部を動かした絵は null = 描いた所に置く）。
  */
 function paperFit(c: RigCharacter, t: RigTemplate, source: RigSource, plain?: number): { f: number; dx: number; dy: number } | null {
-  const boxes = namedBoxes(c, t, source).slice(0, 200);
+  const named = namedBoxes(c, t, source), whole = plain !== undefined, votes = whole ? named.filter((n) => n.main) : named; // 替え絵の多い口や目が、票を何枚分も持たないように
+  if (whole) {
+    const now = Object.values(c.slots).filter((s) => s.active >= 0 && s.variants.length > 0).length, covered = new Set(votes.flatMap((n) => n.covers)).size;
+    const sheets = source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l)).length + covered - new Set(votes.map((n) => n.covers[0])).size; // 1 枚で描いた腕・脚は、先の分も数える
+    if (sheets < WHOLE_LEAST * now || covered < NAMED_LEAST * now) return null;
+  }
+  const boxes = votes.map((n) => n.box).slice(0, 200);
   if (boxes.length < FIT_LEAST) return null;
   const long = Math.max(c.width, c.height) * FIT_OFF;
-  if (plain !== undefined && middle(boxes.map((b) => Math.max(...b.map(([now, was]) => Math.abs(was - now * plain))))) <= long) return null;
+  if (whole && middle(boxes.map((b) => Math.max(...b.map(([now, was]) => Math.abs(was - now * plain))))) <= long) return null;
   // 倍率: 角と角の間の長さの比。遠い組ほど確かなので、長さで重みを付けた真ん中
   const corners = boxes.flatMap(([l, u, r, d]) => [[l, u], [r, d]]), rates: { v: number; w: number }[] = [];
   corners.forEach(([x, y], i) => { for (const [p, q] of corners.slice(i + 1)) { const w = Math.hypot(x[0] - p[0], y[0] - q[0]); if (w > 0) rates.push({ v: Math.hypot(x[1] - p[1], y[1] - q[1]) / w, w }); } });
@@ -384,8 +395,8 @@ function paperFit(c: RigCharacter, t: RigTemplate, source: RigSource, plain?: nu
   const f = Math.abs(raw - 1) <= 0.005 ? 1 : raw; // 紙だけを替えた絵は、拡大・縮小でぼかさない
   const off = ([now, was]: Pair): number => was - now * f;
   const dx = middle(boxes.flatMap(([l, , r]) => [off(l), off(r)])), dy = middle(boxes.flatMap(([, u, , d]) => [off(u), off(d)]));
-  const left = middle(boxes.map(([l, u, r, d]) => Math.max(Math.abs(off(l) - dx), Math.abs(off(r) - dx), Math.abs(off(u) - dy), Math.abs(off(d) - dy))));
-  return left <= long ? { f, dx, dy } : null;
+  const left = boxes.map(([l, u, r, d]) => Math.max(Math.abs(off(l) - dx), Math.abs(off(r) - dx), Math.abs(off(u) - dy), Math.abs(off(d) - dy)));
+  return (whole ? left.filter((v) => v <= long).length >= AGREE_LEAST * left.length : middle(left) <= long) ? { f, dx, dy } : null;
 }
 
 // ---- 入れ替える ----------------------------------------------------------------------------------

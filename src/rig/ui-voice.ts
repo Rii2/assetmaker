@@ -141,8 +141,12 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   resultRow.append(watch, saveWav, remake);
   result.append(how, audio, resultRow, inVideo);
   /** 直前に作った物。sig = 作った時の、口の動かし方。 */
-  /** 最後に作った物。laid = 口を作った時に、その動きに敷いてあった音。 */
-  let last: { take: VoiceTake; id: string; how: string; sig: string; laid: RigGuide | null } | null = null;
+  /** 口をどう作ったか。laid = その時に、動きに敷いてあった音。 */
+  interface Made { how: string; sig: string; laid: RigGuide | null }
+  /** 最後に作った物。past = 作り直す前の動きと、その口の作り方（新しい順。元に戻した時に使う）。 */
+  let last: Made & { take: VoiceTake; id: string; past: (Made & { was: RigAnimation })[] } | null = null;
+  /** 今の動きに入っている口の作り方。作り直しを元に戻していれば、前の物。 */
+  const madeNow = (l: NonNullable<typeof last>): Made => { const m = store.settled.motions.find((x) => x.id === l.id); return l.past.find((p) => p.was === m) ?? l; };
   let audioUrl: string | null = null;
   let profiles = 0;
   const sig = (): string => JSON.stringify([readMouthOptions(), profiles]);
@@ -150,7 +154,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   /** 口を作った後に、敷いた音を替えた・ずらしたか。中身の比べは重いので、同じ音なら前の答えを使う。 */
   let compared: { a: Pcm; b: Pcm; same: boolean } | null = null;
   function moved(): boolean {
-    const g = last && guide?.get(last.id), was = last?.laid;
+    const g = last && guide?.get(last.id), was = last && madeNow(last).laid;
     if (!g) return false;
     if (!was || g.offset !== was.offset) return true;
     if (compared?.a !== was.pcm || compared.b !== g.pcm) compared = { a: was.pcm, b: g.pcm, same: samePcm(was.pcm, g.pcm) };
@@ -172,14 +176,15 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     close.textContent = busy ? '中止' : '閉じる';
     result.hidden = !last;
     if (!last) return;
-    say(how, last.how);
+    const made = madeNow(last);
+    say(how, made.how);
     if (store.view.playing && !audio.paused) audio.pause(); // 声が 2 つ重なって鳴らないように（逆は下の 'play'）
     audio.hidden = saveWav.hidden = inVideo.hidden = !last.take.pcm;
     const gone = !store.settled.motions.some((m) => m.id === last?.id);
     watch.textContent = watchText(!!last.take.pcm);
     watch.disabled = !!busy || gone;
     if (gone) watch.dataset.tip = GONE_TEXT; else delete watch.dataset.tip;
-    const stop = gone ? GONE_TEXT : sig() === last.sig && !moved() ? '「口の動かし方」か音を変えると押せます' : null;
+    const stop = gone ? GONE_TEXT : sig() === made.sig && !moved() ? '「口の動かし方」か音を変えると押せます' : null;
     remake.disabled = !!busy || stop !== null;
     if (stop) remake.dataset.tip = stop; else delete remake.dataset.tip;
   }
@@ -261,7 +266,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       const id = put(take, r.mouth, cur);
       if (take.made !== undefined) noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: take.made, scope: 'rig' });
       if (!id) return;
-      last = { take, id, how: r.how, sig: made, laid: guide?.get(id) ?? null };
+      last = { take, id, how: r.how, sig: made, laid: guide?.get(id) ?? null, past: [] };
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       audioUrl = take.pcm ? URL.createObjectURL(take.wav ?? wavBlob(take.pcm)) : null;
       if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
@@ -288,10 +293,10 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       d.leave();
       const base = store.settled.motions.find((m) => m.id === l.id);
       if (!base) return;
-      const next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
+      const { how: h0, sig: s0, laid: l0 } = madeNow(l), next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
       store.commitMotion(next, '口を作り直す');
       show({ animId: base.id });
-      last = { ...l, how: r.how, sig: made, laid };
+      last = { ...l, how: r.how, sig: made, laid, past: [{ was: base, how: h0, sig: s0, laid: l0 }, ...l.past.filter((p) => p.was !== base)].slice(0, 20) };
       ctx.toast(`「${base.name}」の口を作り直しました${base.loop && !next.loop ? `。${LOOP_CUT_TEXT}` : ''}`);
     });
   }

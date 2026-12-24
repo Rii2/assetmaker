@@ -51,9 +51,10 @@ export const mountLive: RigLiveMount = (ctx) => {
   /** ほかの所へ移ったので閉じる。録っている途中なら、録った物が残らない事を知らせる。 */
   function away(): void { const lost = session?.unsaved; close(); if (lost) ctx.toast(LOST, 'info', 6000); }
 
+  let studio = store.view.studio;
   const offStore = store.subscribe(() => {
-    const { step, animId } = store.view;
-    if (session && (step !== 3 || shapeNow() !== shape)) away(); // 別の段を開いた・キャラクターを閉じた・替えた
+    const { step, animId } = store.view, entered = store.view.studio && !studio; studio = store.view.studio;
+    if (session && (step !== 3 || shapeNow() !== shape || entered)) away(); // 別の段を開いた・キャラクターを閉じた・替えた・動きを直し始めた（演じている間は、関節をつかめない）
     if (noted && (step !== 3 || animId !== noted.id || store.settled !== noted.settled || !store.character)) clearNote();
   });
   const watch = new MutationObserver(() => { if (app?.dataset.ws !== 'rig') away(); });

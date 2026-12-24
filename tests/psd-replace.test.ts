@@ -137,6 +137,13 @@ console.log('--- 絵だけ差し替える ---');
   // 縦横の比が同じでも、全周を広げた紙は前の絵に合わせる。わずかなずれ（長辺の 2% まで）は、描き直した所として動かさない
   const spread = replaceArt(c, QUARTER, sheet(Math.round(W * 1.4), Math.round(H * 1.4), (l) => onto(l, 1, Math.round(W * 0.2), Math.round(H * 0.2))));
   check('比は同じで全周を広げた PSD: 紙が同じ PSD で差し替えた時と、1 画素も違わない・知らせる', facts(spread.character) === want && spread.replaced === 29 && spread.added === 0 && has(spread.notes, PAPER_MOVED) && !has(spread.notes, PAPER_FIT), spread.notes.join(' / '));
+  // 一部を動かして描き直した絵・一部だけの PSD は、描いた所に置く（紙の幅で合わせるだけ）
+  const headish = (n: string): boolean => /顔|髪|もみあげ|耳|目|眉|まゆ|口|鼻|頭|首/.test(n), low = Math.round(H * 0.06);
+  const asDrawn = (s: RigSource, base = c): boolean => { const r = replaceArt(base, QUARTER, s); const main = s.layers.filter((l) => ['顔', '髪', '左腕', '左手', '右腕'].includes(l.name)); return main.length >= 2 && !has(r.notes, PAPER_MOVED) && main.every((l) => attachments(r.character).some(({ a }) => a.x === l.x && a.y === l.y && a.image.width === l.image.width)); };
+  const talker: RigCharacter = { ...c, slots: { ...c.slots, mouth: { ...c.slots.mouth, variants: [...c.slots.mouth.variants, ...['あ', 'い', 'う', 'え', 'お'].map((n) => ({ ...c.slots.mouth.variants[0], id: `v-${n}`, name: n }))] } } };
+  for (const [what, s] of [['頭だけ下げた全身', sheet(W, H, (l) => onto(l, 1, 0, headish(l.name) ? low : 0))], ['頭のほかを下げた（首を伸ばした）全身', sheet(W, H, (l) => onto(l, 1, 0, headish(l.name) ? 0 : low))],
+    ['頭だけの PSD で、頭を下げた物', sheet(W, H, (l) => (headish(l.name) ? onto(l, 1, 0, low) : null))], ['腕だけの PSD で、腕を動かした物', sheet(W, H, (l) => (/腕|手|肩/.test(l.name) ? onto(l, 1, low, -low) : null))]] as const)
+    check(`${what}: 描いた所に置く（口の絵が多くても）`, asDrawn(s) && asDrawn(s, talker));
   const near = Math.round(Math.max(W, H) * 0.015), slid = replaceArt(c, QUARTER, sheet(W, H, (l) => onto(l, 1, near, 0)));
   check('同じ紙で、少しだけ動かして描き直した PSD: 動かした所に入り、何も言わない', !has(slid.notes, PAPER_MOVED) && shown(slid.character, 'head')!.x - shown(stayed, 'head')!.x === near, `${shown(slid.character, 'head')!.x - shown(stayed, 'head')!.x} / ${near}`);
   const wide = replaceArt(plain, QUARTER, sheet(W * 2 + 900, H * 2 + 60, (l) => onto(l, 2, 700, 30))), off = attachments(wide.character).filter(({ a }) => { const o = attachments(stayed).find((e) => e.a.id === a.id)!.a; return Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y), Math.abs(o.image.width - a.image.width), Math.abs(o.image.height - a.image.height)) > 3; });

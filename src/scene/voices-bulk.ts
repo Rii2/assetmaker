@@ -81,8 +81,11 @@ export function matchRecordings(lines: readonly { cutId: string; id: string; tex
 
   // ---- 番号 ----
   const rest = all.filter((f) => !usedFile.has(f));
-  // 「録音」「録音 (1)」「録音 (2)」の最初の物は 0 番
-  const numbersOf = (f: number): readonly number[] => (names[f].numbers.length || !rest.some((o) => o !== f && names[o].base.startsWith(names[f].base)) ? names[f].numbers : [0]);
+  // 番号の無い元の名前は、続きの番号の 1 つ前: 「録音」「録音 (1)」は 0 番・「録音」「録音 (2)」「録音 (3)」は 1 番
+  const numbersOf = (f: number): readonly number[] => {
+    const kin = names[f].numbers.length ? [] : rest.filter((o) => o !== f && names[o].base.startsWith(names[f].base));
+    return kin.length ? [Math.min(...kin.map((o) => names[o].numbers[0] ?? 1)) === 2 ? 1 : 0] : names[f].numbers;
+  };
   const numbered = rest.filter((f) => numbersOf(f).length);
   const anchors = out.map((m) => ({ line: m.line, numbers: names[m.file].numbers }));
   for (let k = 0; numbered.length && k < Math.min(...numbered.map((f) => numbersOf(f).length)); k++) {
