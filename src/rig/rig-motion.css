@@ -17,13 +17,12 @@
 .rm-anims button { height: 44px; padding: 0 4px; justify-content: center; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .rm-anim-h { grid-column: 1 / -1; margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 
-/* 1a. この動きを複製して直す（プリセットを選んでいる間だけ） */
-.rm-dup { margin-top: 2px; white-space: nowrap; }
+/* 1a. この動きを複製して直す・動きを重ねる（プリセットを選んでいる間だけ） */
+.rm-preset-bar { margin-top: 2px; }
 
 /* 1b. 自分の動き（札はプリセットと同じ作り・3 列・高さ 44 px。2 行（94 px）を超えたらその場でスクロール） */
 .rm-note, .rm-own-note { word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
 .rm-own-field > .rm-bar { margin-top: 8px; }
-.rm-own-field > .rm-own-note { margin-top: 6px; }
 .rm-own { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 2px -2px 0; padding: 2px; max-height: 98px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: thin; }
 .rm-own-card { position: relative; min-width: 0; }
 .rm-own-main {
@@ -39,12 +38,49 @@
 /* `…` は 32 × 32 px（札の右端・上下の中央） */
 .rm-own-more { position: absolute; top: 6px; right: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 12px; line-height: 1; }
 .rm-own-more:hover { background: var(--surface-3); color: var(--text); }
-.rm-newform { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
-.rm-newform .field { margin: 0; }
-.rm-newform .seg { max-width: 100%; }
-.rm-newform .seg button { white-space: nowrap; min-width: 0; padding-left: 4px; padding-right: 4px; }
-.rm-newform .rm-bar { margin-top: 0; }
+/* 音の印（左の上の角。名前の字とは重ならない高さ） */
+.rm-own-sound { position: absolute; top: 3px; left: 4px; width: 11px; height: 11px; color: var(--muted); pointer-events: none; }
+.rm-own-sound svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; }
+.rm-own-main[aria-checked="true"] ~ .rm-own-sound { color: var(--accent-text); }
+:is(.rm-newform, .rm-form) { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+:is(.rm-newform, .rm-form) .field { margin: 0; }
+:is(.rm-newform, .rm-form) .seg { max-width: 100%; }
+:is(.rm-newform, .rm-form) .seg button { white-space: nowrap; min-width: 0; padding-left: 4px; padding-right: 4px; }
+:is(.rm-newform, .rm-form) .rm-bar { margin-top: 0; }
 .rm-own-note { color: var(--warn, #b54708); }
+
+/* 1c. 作る（2 段 2 列）。右の欄の幅（252〜340 px）で字の大きさを替える（文は折り返さない）。`?` は fixed なので、この箱の中には入れない */
+.rm-make-field > .rm-own-note { margin-top: 6px; }
+.rm-make { container-type: inline-size; }
+.rm-make-grid { display: grid; grid-template-columns: minmax(max-content, 1.5fr) minmax(max-content, 1fr); gap: 6px; }
+.rm-make-grid .btn { min-width: 0; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+@container (min-width: 332px) { .rm-make-grid .btn { font-size: 13px; padding: 0 8px; } }
+@container (max-width: 288px) { .rm-make-grid { gap: 6px 4px; } .rm-make-grid .btn { padding: 0 4px; font-size: 11px; font-feature-settings: 'palt'; } }
+
+/* 1d. 重ねる・始まりをずらす の欄 */
+.rm-form-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
+.rm-form-head { display: flex; align-items: center; gap: 8px; }
+.rm-form-head .rm-form-title { flex: 1; }
+.rm-form-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
+.rm-form-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.rm-form-row select, .rm-voice-style, .rm-voice-speed { height: 32px; padding: 0 28px 0 8px; background-position: right 8px center; font-size: 13px; text-overflow: ellipsis; }
+.rm-form-knobs { display: flex; flex-direction: column; gap: 10px; }
+.rm-form .switch { margin-top: 0; }
+/* 吹き出しは折り返して、欄の端からはみ出さないようにする */
+.rm-form [data-tip]::after, .rm-voice-box [data-tip]::after, .rm-make-field .rm-own-btns [data-tip]::after { left: 0; right: auto; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 200px; }
+.rm-form [data-tip]:hover::after, .rm-form [data-tip]:focus-visible::after, .rm-voice-box [data-tip]:hover::after, .rm-voice-box [data-tip]:focus-visible::after { transform: none; }
+.rm-voice-result .btn + .btn[data-tip]::after { left: auto; right: 0; }
+/* 見えていない吹き出しが欄の横幅を広げないよう、出す時だけ置く */
+:is(.rm-form, .rm-voice-box, .rm-make-field .rm-own-btns) [data-tip]:not(:hover):not(:focus-visible)::after { display: none; }
+
+/* 1e. 畳める欄（線は 1 本ずつ）と、スタジオ・演じる間の「ほかの設定」 */
+.rm-folds > .ra-details + .ra-details { border-top: 0; }
+.rm-fold > summary .label-text { font-weight: 650; }
+.rm-fold > summary .rm-count { margin-left: auto; }
+.rm-fold > summary .rm-count + .chev { margin-left: 0; }
+.rm-fold-body { padding: 0 0 12px; min-width: 0; }
+.rm-others-body { display: flex; flex-direction: column; gap: 14px; padding: 2px 0 14px; min-width: 0; }
+.rm-rename-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 8px; font-size: 12px; line-height: 18px; color: var(--text-2); word-break: keep-all; }
 
 /* 2. 自動の動き */
 .rm-auto { display: flex; flex-direction: column; }
@@ -149,6 +185,13 @@
 .re-bgrow { display: flex; align-items: center; gap: 8px; }
 .re-color { width: 34px; height: 28px; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); }
 .re-dbody { gap: 14px; }
+/* 動きに敷いた音・付けた合図・GIF のコマ数の知らせ（その欄のすぐ下の 1 行） */
+.re-sound { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.re-sound .switch { margin-top: 0; }
+.re-events, .re-fps-note { margin-top: 6px; }
+/* 直前の書き出しの知らせ */
+.re-notes { display: flex; flex-direction: column; gap: 4px; }
+.re-notes .rm-note { color: var(--warn); }
 .re-measure { margin: 0; min-height: 18px; font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .re-measure.re-warn { color: var(--warn, #b54708); }
 .re-chunk { white-space: nowrap; }
@@ -178,13 +221,21 @@
 .rm-share { margin-left: auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
 .rm-recolor-n { width: auto; flex: none; }
 
-/* セリフから口パク（more-contract.md §3） */
-.rm-voice { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.rm-voice-open { align-self: flex-start; white-space: nowrap; }
-.rm-voice-box { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--border, rgba(127, 127, 127, 0.3)); border-radius: 8px; }
-.rm-voice-text { resize: vertical; min-height: 3em; width: 100%; box-sizing: border-box; }
+/* セリフから口パク（docs/assetmaker/pro-ui-spec.md §7） */
+.rm-voice-box { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+.rm-voice-box > .field, .rm-voice-box .rm-voice-src > .field { margin: 0; }
+.rm-voice-box > .rm-details { margin: -4px 0; }
+.rm-voice-box > .field > .seg button { flex: 1 1 auto; min-width: 0; padding: 0 4px; font-size: 12px; white-space: nowrap; }
+.rm-voice-slot { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rm-voice-src { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.rm-voice-src > .ra-saverow, .rm-voice-src > .field { width: 100%; }
+.rm-voice-text { flex: none; width: 100%; height: auto; min-height: 3.6em; padding: 6px 8px; line-height: 1.45; resize: vertical; }
 .rm-voice-style { flex: 1 1 auto; min-width: 0; }
 .rm-voice-speed { width: auto; flex: none; }
+.rm-voice-drop { flex-flow: row wrap; align-items: center; gap: 6px 8px; padding: 8px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); }
+.rm-voice-drop.is-over { border-color: var(--accent); background: var(--accent-soft); }
+.rm-voice-got { flex: 1 1 90px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
 .rm-voice-warn { color: var(--warn); }
-.rm-voice-result { display: flex; flex-direction: column; gap: 6px; }
-.rm-voice-audio { width: 100%; }
+.rm-voice-result { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+.rm-voice-result .ra-saverow { flex-wrap: wrap; }
+.rm-voice-audio { width: 100%; height: 36px; }

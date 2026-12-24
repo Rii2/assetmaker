@@ -250,6 +250,7 @@ try {
     await openRig();
     await sample();
     await ev(`${DBG}.store.setView({ step: 3 }); true`);
+    await ev(`document.querySelector('.rm-fold[data-fold="var"]').open = true; true`); // 「バリエーション」は、初めは畳んである
     const SLOT = 'mouth';
     await ev(`(() => { const r = [...document.querySelectorAll('.rm-vrow')].find((x) => x.querySelector('.rm-vname').textContent === '口'); if (!r) throw new Error('行「口」が無い'); r.click(); return true; })()`);
     const BTN = '.rm-vpanel [data-act="add-open"]';
