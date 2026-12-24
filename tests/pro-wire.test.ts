@@ -4,7 +4,7 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX_LENGTH, GUIDE_MAX_SAMPLES, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
-import type { GuideBackend, StoredGuide } from '../src/rig/guide-store.ts';
+import type { GuideBackend, GuideChannel, StoredGuide } from '../src/rig/guide-store.ts';
 import { anyRefId, createKeySelection } from '../src/rig/key-selection.ts';
 import { onVoiceProfile, readMouthOptions, readVoiceProfile, saveMouthOptions, saveVoiceProfile } from '../src/rig/voice-prefs.ts';
 import type { AnyRef } from '../src/rig/pose-types.ts';
@@ -69,6 +69,32 @@ const rewritten = () => wait(600);
     { ...ok, offset: NaN }, { ...ok, volume: '1' }, { ...ok, at: undefined }];
   const wrong = bad.map((v, i) => (unpackGuide(v) === null ? -1 : i)).filter((i) => i >= 0);
   check('壊れた記録は null', wrong.length === 0, wrong.join());
+}
+
+// ---- ほかの窓が敷いた音（契約 §13.5）----
+{
+  const back = memory(); const ends: GuideChannel[] = []; let held: (() => void)[] | null = null;
+  /** 送った窓には届かない合図（BroadcastChannel の代わり）。 */
+  const line = (): GuideChannel => {
+    const me: GuideChannel = { onmessage: null, close: () => {}, postMessage: (id) => { for (const c of ends) if (c !== me) { const go = (): void => c.onmessage?.({ data: id } as MessageEvent); if (held) held.push(go); else queueMicrotask(go); } } };
+    ends.push(me); return me;
+  };
+  back.map.set('old', packGuide('old', guide(50), 1));
+  const A = createGuideStore({ backend: back, channel: line() }), B = createGuideStore({ backend: back, channel: line() }); await Promise.all([A.ready, B.ready]);
+  const seen: string[] = []; B.subscribe((id) => seen.push(id));
+  A.set('m1', guide(100, { offset: 0.5, text: 'やあ' })); await settled();
+  check('ほかの窓で敷いた音が、開き直さなくても載る（知らせも出る）', B.get('m1')?.offset === 0.5 && B.get('m1')?.text === 'やあ' && B.sounds(['m1'])[0]?.channels[0].length === 100 && seen.join() === 'm1', seen.join());
+  const pcm = B.get('m1')!.pcm; A.set('m1', { ...A.get('m1')!, offset: 2 }); await rewritten();
+  check('ずれだけを直した時は、同じ音のまま（波形を作り直さない）', B.get('m1')?.offset === 2 && B.get('m1')?.pcm === pcm);
+  A.set('old', null); await settled(); check('ほかの窓で消した音は、こちらでも消える', B.get('old') === null && !back.map.has('old'));
+  B.set('m1', { ...B.get('m1')!, offset: -1 }); A.set('m2', guide(10)); A.set('m1', guide(30, { offset: 9 })); await rewritten();
+  check('この窓で触った音は替えない・ほかの音は載る', B.get('m1')?.offset === -1 && !!B.get('m2'), String(B.get('m1')?.offset));
+  held = []; A.set('m3', guide(20, { offset: 1 })); await settled(); B.set('m3', guide(20, { offset: 5 })); for (const go of held) go(); held = null; await settled();
+  check('合図を待つ間に、この窓で触った音も替えない', B.get('m3')?.offset === 5);
+  back.map.set('m4', packGuide('m4', guide(5), 99)); back.map.set('m5', { ...packGuide('m5', guide(5), 99), rate: 1 as never }); await B.load(['m4', 'm5', 'nothing']);
+  check('load: 頼んだ物を読む・壊れた記録や無い物は載せない', !!B.get('m4') && B.get('m5') === null && B.get('nothing') === null);
+  const puts = back.map.size; await settled(); check('受けただけの音を、置き場へ書き直さない', back.map.size === puts && back.map.get('m4')?.at === 99);
+  A.dispose(); B.dispose();
 }
 
 // ---- 上限（1 本の中身）----

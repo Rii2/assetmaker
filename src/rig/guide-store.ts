@@ -7,7 +7,8 @@ import type { MotionSound } from './types.ts';
 import type { RigGuide, RigGuideStore } from './ui-types.ts';
 
 export interface StoredGuide { id: string; name: string; rate: 48000; channels: Int16Array[]; offset: number; volume: number; text?: string; at: number }
-export interface GuideBackend { all(): Promise<StoredGuide[]>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
+/** get = 1 本だけ読む（無ければ undefined。省略した時は all から探す）。 */
+export interface GuideBackend { all(): Promise<StoredGuide[]>; get?(id: string): Promise<StoredGuide | undefined>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
 export const GUIDE_MAX_SECONDS = 60;
 /** 1 本の長さの上限（標本・1 チャンネル分）。 */
 export const GUIDE_MAX_LENGTH = GUIDE_MAX_SECONDS * AUDIO_RATE;
@@ -152,6 +153,7 @@ function idbBackend(): GuideBackend | null {
   const tx = <T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => (db ? run(db, mode, f) : open().then((d) => run(d, mode, f)));
   return {
     all: () => tx<StoredGuide[]>('readonly', (s) => s.getAll() as IDBRequest<StoredGuide[]>),
+    get: (id) => tx<StoredGuide | undefined>('readonly', (s) => s.get(id) as IDBRequest<StoredGuide | undefined>),
     async put(g) { await tx('readwrite', (s) => s.put(g)); },
     async remove(id) { await tx('readwrite', (s) => s.delete(id)); },
   };
@@ -197,6 +199,9 @@ function realPage(): GuidePage | null {
   return { win: window, doc: document, notes };
 }
 
+/** 窓どうしの合図（BroadcastChannel の形。送った窓には届かない）。 */
+export interface GuideChannel { postMessage(id: string): void; onmessage: ((e: MessageEvent) => void) | null; close(): void }
+
 /** 置いてある 1 本（at = 最後に触った時刻）。 */
 interface Entry { at: number; guide: RigGuide; sound: Sound }
 
@@ -214,18 +219,22 @@ export function createGuideStore(o: {
   onDrop?(motionIds: readonly string[]): void;
   /** 省略した時は本物の窓（窓の無い環境では何も聞かない）。 */
   page?: GuidePage | null;
+  /** ほかの窓との合図（置き場へ書き終えた・消し終えた id を送り合う）。省略した時は、置き場も省略した時だけ本物を使う。 */
+  channel?: GuideChannel | null;
 } = {}): RigGuideStore & {
   readonly ready: Promise<void>;
   /** 動きに敷いた音を、.amchar に入れる形で返す（Int16 のまま・同じ音は同じ配列・音の無い動きは飛ばす）。 */
   sounds(motionIds: readonly string[]): MotionSound[];
   /** .amchar に入っていた音を敷く（motion = 敷く先の動き）。上限は、全部を敷いた後に 1 回だけ見る。 */
   lay(list: readonly MotionSound[]): void;
+  /** 置き場の今の音を読み直して載せる（ほかの窓が敷いた・直した・消した分）。この窓で触った音は替えない。 */
+  load(motionIds: readonly string[]): Promise<void>;
   dispose(): void;
 } {
   const backend = o.backend === undefined ? idbBackend() : o.backend;
   const items = new Map<string, Entry>();
   const subs = new Set<(motionId: string) => void>();
-  /** 読み込みが終わる前に画面で触った id（保存してある古い物で上書きしない）。 */
+  /** この窓で触った id（読み込みの途中でも後でも、置き場の物で上書きしない）。 */
   const touched = new Set<string>();
   let loaded = false;
   let lastAt = 0;
@@ -233,6 +242,7 @@ export function createGuideStore(o: {
   let close = (): void => {};
   const closed = new Promise<void>((res) => { close = res; });
   const shared = o.backend === undefined && backend ? sharedWithOthers(closed) : Promise.resolve(false);
+  const channel: GuideChannel | null = o.channel !== undefined ? o.channel : o.backend === undefined && backend && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(DB) : null;
   const emit = (id: string): void => { for (const cb of [...subs]) cb(id); };
   /** 同じ ms に続けて触っても、順が分かるようにする。 */
   const stamp = (): number => { lastAt = Math.max(Date.now(), lastAt + 1); return lastAt; };
@@ -269,11 +279,12 @@ export function createGuideStore(o: {
     if (rest > 0) { timers.set(id, setTimeout(() => { timers.delete(id); line(id); }, rest)); return; } // ほかの音に順番を譲って、後で並び直す
     waiting.delete(id);
     urgent.delete(id);
-    if (!e) { wrote.delete(id); stored.delete(id); await backend?.remove(id); return; } // 消した音を持ち続けない
+    if (!e) { wrote.delete(id); stored.delete(id); await backend?.remove(id); channel?.postMessage(id); return; } // 消した音を持ち続けない
     try {
       if (!backend) throw new Error('置き場がありません');
       writing = id;
       await backend.put(packGuide(id, e.guide, e.at));
+      channel?.postMessage(id); // 動きの一覧の合図（storage）は、音を書き終える前に届く。書き終えてから、こちらで知らせる
       failed = false;
       const before = stored.get(id);
       stored.set(id, { guide: e.guide, sound: e.sound, since: before && before.sound === e.sound ? before.since : e.at });
@@ -347,7 +358,7 @@ export function createGuideStore(o: {
     if (lost.length) o.onDrop?.(lost);
   }
 
-  async function load(): Promise<void> {
+  async function loadAll(): Promise<void> {
     if (!backend) return;
     const all = await backend.all();
     const hold = await Promise.all([o.hold ?? false, shared]).then((x) => x.some(Boolean), () => true);
@@ -384,10 +395,40 @@ export function createGuideStore(o: {
     for (const id of added) if (items.has(id)) emit(id);
   }
 
+  /** ほかの窓が敷いた・直した・消した分を、置き場から読み直す（こちらからは書かない）。 */
+  async function load(ids: readonly string[]): Promise<void> {
+    await ready;
+    if (!backend) return;
+    const read = async (id: string): Promise<StoredGuide | undefined> => (backend.get ? backend.get(id) : (await backend.all()).find((g) => g.id === id));
+    for (const id of ids) {
+      if (touched.has(id)) continue;
+      const v = await read(id);
+      if (disposed || touched.has(id)) continue; // 待つ間に、この窓で触った
+      const had = items.get(id);
+      const r = readRecord(v);
+      if (!r) {
+        if (v === undefined && had) { items.delete(id); stored.delete(id); emit(id); }
+        continue;
+      }
+      if (had?.at === r.at) continue;
+      // もう在る音（ずれだけを直した・複製した）なら、同じ物を指す
+      const n = r.channels.length * r.channels[0].length;
+      const same = [...new Set([...items.values()].map((e) => e.sound))].find((s) => s.samples === n && sameRaw(int16Of(s), r.channels));
+      const sound = same ?? rawSound(r.channels);
+      const guide = guideOf(sound, r);
+      items.set(id, { at: r.at, guide, sound });
+      stored.set(id, { guide, sound, since: r.at });
+      lastAt = Math.max(lastAt, r.at);
+      trim([id]);
+      emit(id);
+    }
+  }
+  if (channel) channel.onmessage = (e) => { if (typeof e.data === 'string') void load([e.data]).catch(() => {}); };
+
   const get = (id: string): RigGuide | null => items.get(id)?.guide ?? null;
 
   function assign(id: string, guide: RigGuide | null): void {
-    if (!loaded) touched.add(id);
+    touched.add(id);
     const g = guide ? cleanGuide(guide) : null;
     if (!g) {
       const had = items.delete(id);
@@ -403,7 +444,7 @@ export function createGuideStore(o: {
 
   const copyNow = (from: string, to: string): void => { const g = get(from); if (g) assign(to, g); };
 
-  const ready = load().catch(() => {}).then(() => { loaded = true; });
+  const ready = loadAll().catch(() => {}).then(() => { loaded = true; });
 
   return {
     ready,
@@ -428,7 +469,7 @@ export function createGuideStore(o: {
     lay(list) {
       if (disposed || list.length === 0) return;
       for (const m of list) {
-        if (!loaded) touched.add(m.motion);
+        touched.add(m.motion);
         const sound = rawSound(m.channels);
         items.set(m.motion, { at: stamp(), guide: guideOf(sound, m), sound });
         save(m.motion);
@@ -436,9 +477,10 @@ export function createGuideStore(o: {
       trim(list.map((m) => m.motion));
       for (const m of list) emit(m.motion);
     },
+    load,
     subscribe(cb) { subs.add(cb); return () => { subs.delete(cb); }; },
     dispose() {
-      disposed = true; subs.clear(); close();
+      disposed = true; subs.clear(); close(); if (channel) channel.onmessage = null;
       page?.win.removeEventListener('pagehide', hurry);
       page?.doc.removeEventListener('visibilitychange', onHide);
       hurry(); // 待っているタイマーを外す。最後の値は捨てずに、ここで書く
