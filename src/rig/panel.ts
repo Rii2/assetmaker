@@ -334,7 +334,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   /** 取り込みの依頼。色ごとに分かれた PSD とみなして（assign-read.ts の flat）、どの骨にも当てなかった時は、その訳と次にする事を知らせに足す。 */
   const intakeRequest = ((req, p) => {
     const call = request(req, p);
-    if (req.type !== 'build' || req.options.guess !== true) return call;
+    if (req.type !== 'build' || req.options.guess !== true || req.source.layers.some((l) => l.kind)) return call; // kind の在る絵は「パーツ」で分けた物（PSD ではない）
     return { cancel: () => call.cancel(), promise: call.promise.then(async (r) => {
       if (r.type !== 'character' || Object.keys(r.character.slots).length > 0) return r;
       const { name, width, height, loose } = r.character, layers = loose.map((a) => ({ name: a.name, path: [], image: a.image, x: a.x, y: a.y, hidden: false }));
