@@ -436,6 +436,9 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     check('色違い: 印や形の絵の無いスロットも、名指しで着ている色の絵', s.alts !== undefined && Object.keys(s.alts).join() === 'eyeL' && pick(on, 'hairBack', '基本') === '基本 緑' && pick(on, 'eyeL', '基本') === '基本 緑' && pick(on, 'body', '服 汚れ') === '服 汚れ 緑' && pick(on, 'hairBack', 'ショート') === 'ショート' && pick(on, 'itemR', '剣') === '剣',
       [pick(on, 'hairBack', '基本'), pick(on, 'eyeL', '基本'), pick(on, 'body', '服 汚れ')].join());
     check('色違い: 着ていなければ、名指しは元の絵のまま', pick(d, 'hairBack', '基本') === '基本' && pick(d, 'eyeL', '基本') === '基本' && pick(d, 'body', '服 汚れ') === '服 汚れ' && pick(d, 'body', '服') === '服');
+    // 着たまま作った 2 つ目の色を着ても、名指しはその色（間の緑でも、元の色でもない）
+    const e = makeColorSkins(on, [{ name: '青', sources: [GREEN], targets: [[40, 60, 210]] }]).character; const both = applySkin(e, e.skins[1].id);
+    check('色違い: 着たまま作った 2 つ目の色も、名指しで着ている色の絵', ([['hairBack', '基本'], ['eyeL', '基本'], ['body', '服 汚れ']] as const).every(([slot, name]) => pick(both, slot, name) === `${name} 緑 青` && pick(both, slot, `${name} 緑`) === `${name} 緑 青` && pick(applySkin(e, s.id), slot, name) === `${name} 緑`), [pick(both, 'hairBack', '基本'), pick(both, 'eyeL', '基本'), pick(both, 'body', '服 汚れ')].join());
     // 変わる色の無かったスロット: スキンの pick は元の絵のまま。名前の頭が同じ別の絵（場所も大きさも同じ）を、着ている色の写しと取り違えない
     const plain = { ...h, slots: { ...h.slots, body: { ...h.slots.body, variants: h.slots.body.variants.map((v) => ({ ...v, image: blue })) } } };
     const p = makeColorSkins(plain, green('緑')).character; const pw = applySkin(p, p.skins[0].id);
