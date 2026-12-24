@@ -284,13 +284,13 @@ async function main() {
     await sleep(200);
     const went = [await time()];
     await live(HEAD(30));
+    went.push(await time()); // つないだ直後（つなぐ前からの行き来は、混んだ PC で 0.1 秒を超えるので比べない）
     await sleep(700);
     went.push(await time());
-    await unlive();
-    went.push(await time());
+    went.push(await ev(`(() => { ${D}.stage.setLive(null); return ${D}.stage.time(); })()`)); // 外した所（同じ行き来の中で読む）
     await sleep(300);
     went.push(await time());
-    check('再生中につなぐと、下の時刻は止まって待つ・外すと、そこから再生が続く', went[0] > 3.1 && went[1] - went[0] < 0.15 && went[2] - went[1] < 0.2 && went[3] - went[2] > 0.2 && (await view()).playing === true, went.map((t) => t.toFixed(2)).join(' → '));
+    check('再生中につなぐと、下の時刻は止まって待つ・外すと、そこから再生が続く', went[0] > 3.1 && went[1] < 3.9 && Math.abs(went[2] - went[1]) < 0.03 && Math.abs(went[3] - went[2]) < 0.05 && went[4] - went[3] > 0.2 && (await view()).playing === true, went.map((t) => t.toFixed(2)).join(' → '));
 
     // 引いている途中でつながれたら、引く前へ戻す
     await reset();
