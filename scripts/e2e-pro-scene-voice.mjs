@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-pro-scene-voice.mjs --url http://127.0.0.1:5199/ --out-dir C:\\tmp\\out [--steps A,B]
 //
-// 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。O〜S は境目（1 つずつ別）。
+// 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。O〜U は境目（1 つずつ別）。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声のエンジンは中の偽のサーバ（声は tests/voice-synth.ts で鳴らす）。マイクは Edge の偽のマイク（用意した WAV を流す）。本物の AI サーバとマイクは使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -633,7 +633,7 @@ async function main() {
     check('「キャラと絵」の「動き」に並ぶ', await ev(`[...document.querySelectorAll('#scene-panel .se-motions .btn')].some((b) => b.textContent.trim() === 'ばんざい')`));
     const m1 = await mark(); await add([ok]); check('同じ動きをもう一度入れても、重ねない', (await mark()) === m1 && /もう「アキ」の動きに入っています/.test(await note()), await note());
     const err = () => ev(`[...document.querySelectorAll('#scene-panel .rig-err')].filter((x) => x.checkVisibility()).map((x) => x.textContent).join('')`);
-    const two = file('ならぶ.ammotion', motionToJson({ ...motion('ならぶ', ['front']), id: 'cm-e2e2' })); await add([junk, two]); check('読めない物が混ざっていても、読める物は足す・読めない物の名前と、次に何をするかを言う', /ならぶ/.test(J(await sx(`p.cast.find((c) => c.name === 'アキ').motions.map((m) => m.name)`))) && /「こわれた\.ammotion」を読めませんでした/.test(await err()) && /「アニメ」で書き出した/.test(await err()), await err()); await shot('J-error'); await KEY.undo(); await sleep(150);
+    const two = file('ならぶ.ammotion', motionToJson({ ...motion('ならぶ', ['front']), id: 'cm-e2e2' })); await add([junk, two]); check('読めない物が混ざっていても、読める物は足す・読めない物の名前と、次に何をするか（1 回だけ）を言う', /ならぶ/.test(J(await sx(`p.cast.find((c) => c.name === 'アキ').motions.map((m) => m.name)`))) && (await err()) === '「こわれた.ammotion」を読めませんでした。動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください', await err()); await shot('J-error'); await KEY.undo(); await sleep(150);
     await add([side]); check('合わない向きの動きは、訳を言って断る', (await mark()) === m1 && /横向きのキャラのための動き/.test(await err()), await err());
     await add([junk]); check('壊れたファイルは、訳を言って断る', (await mark()) === m1 && (await err()).length > 4, await err());
     await KEY.undo(); await sleep(150); check('元に戻す 1 回', (await mark()) === before); await KEY.redo(); await sleep(150);
@@ -868,6 +868,38 @@ async function main() {
     check('まとめて付ける: 形の付いた口', two.every((x) => !!x.sound && shapes(x.mouth).length >= 3), `${Date.now() - t0} ミリ秒・形 ${two.map((x) => shapes(x.mouth)).join(' / ')}`);
     // 声を作るのだけは、できない。訳と、次にする事を言う
     const m0 = await mark(); await hit(`${card(1)}.querySelector('.btn')`, '声を作る'); await waitFor(`/接続できません/.test(document.getElementById('toast').textContent)`, 20000, '訳が出る'); check('「声を作る」は、つながらない訳と、次にする事を言う', (await mark()) === m0 && /ai-server を起こしてください/.test(await note()), await note()); await shot('S-none');
+  });
+
+  await step('T', '口の塊をマウスで選んでいる間も、右の欄は、その口のセリフを選んでいる時と同じ', async () => {
+    const T = Object.keys(READ); await sample(); await pickCut(1); await openStep(4); await attachFile(0, file('アキ.wav', wav(voice(T[1]).pcm, 24000))); await voiced(1); await attachFile(1, file('ハル.wav', wav(voice(T[2], { who: 1 }).pcm, 24000))); await voiced(2); await sleep(200);
+    await hit(`${card(1)}.querySelector('.se-when')`, '2 つ目のセリフの時刻'); await push('口を直す'); await sleep(300);
+    const id = (await line(2)).id; const field = (label) => ev(`${numberBox(label)}?.value ?? null`); const panel = async () => ({ on: await ev(`[...document.querySelectorAll('#scene-panel .se-line')].map((x) => x.classList.contains('on'))`), head: await ev(`[...document.querySelectorAll('#scene-panel .se-h')].some((x) => x.checkVisibility() && x.textContent.startsWith('選んでいるセリフ'))`), start: await field('始まり'), long: await field('長さ'), off: await ev(`['口を直す', '口を作り直す', '全部のセリフの口を作り直す'].filter((t) => { const b = [...document.querySelectorAll('#scene-panel button')].find((x) => x.textContent.trim() === t && (x.checkVisibility() || t.startsWith('全部'))); return !b || b.disabled; })`), how: await how() });
+    const asLine = await panel(); const wide = await ev(`(() => { const xs = [...document.querySelectorAll('.st-k-mouth')].map((x, i) => ({ i, w: x.getBoundingClientRect().width })); return xs.sort((a, b) => b.w - a.w)[0].i; })()`);
+    await hit(q1('.st-k-mouth', wide), '口の塊'); await sleep(250); const k = await pick(); const asMouth = await panel(); await shot('T-mouth');
+    check('口の塊を押すと、口を選ぶ（そのセリフの口）', k.kind === 'mouth' && k.lineId === id, J(k));
+    check('右の欄は、セリフを選んでいる時と同じ（そのセリフだけが選ばれ・欄が開き・時刻と長さが出て・ボタンが押せる）', J(asMouth) === J(asLine) && J(asMouth.on) === J([false, true]) && asMouth.head && !asMouth.off.length && Number(asMouth.start) === Math.round((await line(2)).start * 10) / 10, `口: ${J(asMouth)}`);
+    // そのまま右の欄を使う: 効くのは、その口のセリフだけ
+    const was = [await line(1), await line(2)]; const vol = () => sx(`p.cuts[1].lines.map((l) => l.volume)`); await ev(`${slider('声の大きさ')}.focus()`); await KEY.left(); await sleep(200);
+    check('「声の大きさ」は、その口のセリフに効く・口は選んだまま', (await vol())[0] === 1 && (await vol())[1] < 1 && (await pick()).kind === 'mouth', J(await vol())); await KEY.undo(); await sleep(150);
+    await sx(`(st.commit({ ...p, cuts: p.cuts.map((c) => ({ ...c, lines: c.lines.map((l) => (l.id === ${J(id)} ? { ...l, mouthByHand: true, mouth: [{ t: 0, tag: 'closed', shape: 'n', level: 0 }, { t: 0.5, tag: 'open', shape: 'a', level: 1 }] } : l)) })) }, '用意'), st.setView({ pick: { kind: 'mouth', lineId: ${J(id)}, i: 1 } }), 1)`); await sleep(250);
+    await push('口を作り直す'); await sleep(150); const asked = await dialogText(); await push('作り直す', 'dialog.rig-confirm button'); await sleep(300); await idle(); await sleep(200); const now = [await line(1), await line(2)];
+    check('「口を作り直す」は、その口のセリフの口を作り直す・ほかのセリフは変わらない', /手で直した口は消えます/.test(asked ?? '') && !now[1].hand && J(now[1].mouth) === J(was[1].mouth) && J(now[0]) === J(was[0]), `${asked}・口 ${now[1].mouth.length} 個`);
+  });
+
+  await step('U', 'まとめて付ける: 長い録音で 1 つ手で決めても、ほかの行がずれない', async () => {
+    // 1 行目・2 行目（短いひとこと）・3 行目（途中に長い間がある）だけの録音。4 行目は録っていない
+    const T = Object.keys(READ); await sample(); await pickCut(1); const before = await mark(); const [a, c, d] = [0, 2, 3].map((i) => voice(T[i], { lead: 0, seed: i + 3 })); const b = say([['y', 0.06], ['a', 0.2], ['a', 0.2]], SPEAKERS[0], { rate: 24000, seed: 9, lead: 0 });
+    const names = async () => (await rowsNow()).map((x) => x.file); await openBulk(); await give([file('間が長い.wav', wav(joined([a, b, c, d], [0.45, 0.45, 1.8]), 24000))]); const auto = await names();
+    check('（用意）4 つに分かれて、上から順に当たる', auto.length === 4 && new Set(auto).size === 4 && !auto.includes('付けない'), auto.join('・'));
+    await choose(1, '付けない'); await choose(1, auto[1]); let r = await rowsNow();
+    check('2 行目を手で決めても、ほかの行は動かない', J(r.map((x) => x.file)) === J(auto) && r[1].why === '自分で選んだ' && r[2].why === '並びの順', r.map((x) => `${x.file}（${x.why}）`).join('・'));
+    await menu(`${row(3)}.querySelector('.ra-ibtn')`, 'このセリフは録っていない（下の音を 1 つずつ下へ）', '行の操作'); await sleep(200); r = await rowsNow(); await shot('U-hand');
+    const joinedName = `${auto[2].split('〜')[0]}〜${auto[3].split('〜')[1]}`;
+    check('録っていないセリフを飛ばすと、手で決めた行の後ろは、間をはさんだ 2 つをつないだ音（ずれない・余りも出ない）', J(r.map((x) => x.file)) === J([auto[0], auto[1], joinedName, '付けない']) && /使っていない音 0 個/.test(await bulkSum()), `${r.map((x) => x.file).join('・')}・${await bulkSum()}`);
+    await ev(`document.querySelector('.sv-bulk .sv-cut input[type=range]').focus()`); await KEY.right(); await sleep(250); const moved = await names(); await KEY.left(); await sleep(250); check('つまみを動かしても、手で決めた行は戻らない', moved[1] === auto[1] && (await names())[1] === auto[1], moved.join('・'));
+    await inBulk('付ける（3 個）'); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(200); const ls = await Promise.all([0, 1, 2, 3].map(line)); const want = [a.duration, b.duration, c.duration + 1.8 + d.duration];
+    check('付いた声の長さも、そのとおり', want.every((x, i) => ls[i].sound && Math.abs(ls[i].sound.duration - x) < 0.35) && !ls[3].sound, ls.map((l, i) => `${l.sound ? l.sound.duration.toFixed(2) : 'なし'}${want[i] ? `（元 ${want[i].toFixed(2)}）` : ''}`).join('・'));
+    await KEY.undo(); await sleep(150); check('元に戻す 1 回で、全部戻る', (await mark()) === before);
   });
 
   await step('Z', 'コンソールのエラー 0', async () => {
