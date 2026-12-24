@@ -208,18 +208,21 @@ function guessNotes(r: ReadResult, weak: readonly Placed[]): string[] {
   ];
 }
 
-export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
+/** hidden = 未割り当てが、PSD で隠してあった絵だけの時の、その枚数（見えていた絵が残った時と、1 枚も見えていないキャラクターは 0）。 */
+export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[]; hidden: number } {
   const guess = o.guess === true, { source: whole, notes: before } = arranged(given, t), source = guess ? unwrapped(whole, t) : whole;
   const r = readSource(source, t, { custom: new Map(), occupied: new Set(), guess });
   const active = source.layers.filter((l) => !isIgnoredLayer(l));
 
   // id は上から順に、読み飛ばさなかった絵へ振る。1 枚を左右に分けた時の 2 枚目は、その後の番号
   const ids = new Map<number, string>();
+  const seen = new Set<string>(); // PSD で見えていた絵の id
   let next = 1;
   source.layers.forEach((l, i) => { if (!isIgnoredLayer(l)) ids.set(i, 'a' + next++); });
   const att = (p: Placed, name: string): Attachment => {
     const id = ids.get(p.index) ?? 'a' + next++;
     ids.delete(p.index);
+    if (!p.layer.hidden) seen.add(id);
     return { id, name, image: p.layer.image, x: p.layer.x, y: p.layer.y };
   };
   const nameOf = (p: Placed): string => cleanName(p.layer.name) || '無題';
@@ -341,7 +344,8 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   }
   const skipped = source.skipped + r.ignored;
   if (skipped > 0) notes.push(`${skipped} 枚を読み飛ばしました`);
-  return { character: c, notes: [...notes, ...blendNote(source)] };
+  const aside = c.loose.every((a) => !seen.has(a.id)) && Object.values(c.slots).some((s) => s.active >= 0);
+  return { character: c, notes: [...notes, ...blendNote(source)], hidden: aside ? c.loose.length : 0 };
 }
 
 // ---- addVariants ------------------------------------------------------------------------------

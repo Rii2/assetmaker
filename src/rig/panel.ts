@@ -305,7 +305,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     cleanRef = store.character;
     clean = filed ? store.settled : null;
     autosaver.touch();
-    store.setView({ animId: idleIdFor(c.view, c.family), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c) });
+    store.setView({ animId: idleIdFor(c.view, c.family), playing: true, selectedSlot: null, selectedBone: null, step: stepAfterLoad(c, rec.notes) });
   }
   /** 依頼 1 つを、進みの帯と中止つきで走らせる。失敗は段の 1 行にして null を返す。 */
   async function runJob<T>(step: Step, text: string, start: (onProgress: RigProgressFn) => RigCall<T>, context?: ErrorContext): Promise<T | null> {

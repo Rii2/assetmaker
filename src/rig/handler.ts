@@ -8,6 +8,7 @@ import { characterPalette, makeColorSkins } from './recolor.ts';
 import { fitJoints } from './fit.ts';
 import { addVariants, buildCharacter, isIgnoredName } from './assign.ts';
 import { droppedNotes, packCharacter, unpackCharacter } from './package.ts';
+import { hiddenNote } from './panel-model.ts';
 import { splitPair } from './pair-split.ts';
 import { buildRigPsd, buildTemplatePsd } from './psd-out.ts';
 import { psdSteps } from './psd-read.ts';
@@ -52,6 +53,8 @@ const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 /** 長い読み込みの間に、中止の知らせを受けるために手放す間隔（ms）。 */
 const REST_MS = 30;
 const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+/** 組み立ての知らせ。残ったのが隠してあった絵だけなら、そう言う（③ で開く。panel-model.ts の stepAfterLoad）。 */
+const builtNotes = (r: ReturnType<typeof buildCharacter>): string[] => (r.hidden > 0 ? [...r.notes, hiddenNote(r.hidden)] : r.notes);
 const cancelledErr = () => new RigError('cancelled', '中止しました');
 
 /** 返事に含まれる大きな ArrayBuffer（重複なし）。 */
@@ -193,12 +196,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
           const made = buildCharacter(src, p.template, req.options);
           guard();
           progress(2, 2, '完了');
-          return send({ id, type: 'character', character: made.character, notes: [...p.notes, ...made.notes], ranks: p.ranks });
+          return send({ id, type: 'character', character: made.character, notes: [...p.notes, ...builtNotes(made)], ranks: p.ranks });
         }
         const r = buildCharacter(src, req.template, req.options);
         guard();
         progress(2, 2, '完了');
-        return send({ id, type: 'character', character: r.character, notes: r.notes });
+        return send({ id, type: 'character', character: r.character, notes: builtNotes(r) });
       }
       case 'add-variants': {
         progress(0, 1, 'バリエーションを足しています');

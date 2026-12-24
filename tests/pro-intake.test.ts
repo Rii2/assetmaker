@@ -14,7 +14,7 @@ import { ART_NONE, NO_INTAKE, templateChoices, templateNotice } from '../src/rig
 import type { IntakeRecord } from '../src/rig/intake-model.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
-import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText } from '../src/rig/panel-model.ts';
+import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText, stepAfterLoad } from '../src/rig/panel-model.ts';
 import type { ErrorContext, ImportPrefs } from '../src/rig/panel-model.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { sourceFromPsd } from '../src/rig/psd-read.ts';
@@ -62,7 +62,7 @@ function rig(): Rig {
     store, request, animations, showError,
     run: async (step, _text, start, context) => { try { return await start(() => { /* 進みは見ない */ }).promise; } catch (e) { showError(step, e, context); return null; } },
     step: () => store.view.step, busy: () => r.busy, prefs: () => r.prefs, setPrefs: (p) => { r.prefs = cleanPrefs({ ...r.prefs, ...p }); }, parts: async () => r.parts,
-    load(c, rec) { r.intake.begin(c, rec); store.load(c); store.setView({ animId: c.view === 'side' ? 'side-idle' : 'idle', step: c.loose.length > 0 ? 2 : 3 }); },
+    load(c, rec) { r.intake.begin(c, rec); store.load(c); store.setView({ animId: c.view === 'side' ? 'side-idle' : 'idle', step: stepAfterLoad(c, rec.notes) }); },
     toast: (m) => { r.toasts.push(m); }, confirm: async (m) => { r.confirms.push(m); return r.reply.ok; },
     askTemplate: async (o) => { r.asked.push(o); return r.reply.template; },
   });
@@ -147,6 +147,22 @@ console.log('--- 絵に合わせて選ぶ → ほかの素体で取り込み直�
   r.busy = true; r.asked.length = 0;
   await intake.retake();
   check('ほかの処理の間は、窓を開かない', r.asked.length === 0 && r.toasts.at(-1) === '処理中です');
+}
+
+console.log('--- PSD で隠してあった絵だけが、未割り当てに残る ---');
+{
+  const memo = (hidden: boolean): Layer => lay('下書き', box(300, 200, 400, 500, [90, 90, 90]), { hidden }), sheet = lay('レイヤー 99', box(0, 0, fig.width, fig.height, [250, 250, 250])), HIDDEN = '隠してあった絵 2 枚は、② の未割り当てに在ります';
+  const load = async (layers: Layer[], how: Partial<ImportPrefs> = {}): Promise<Rig> => { const r = rig(); r.prefs = { ...r.prefs, ...how }; await r.intake.openPsd(file('子.psd', psd(fig.width, fig.height, layers))); return r; };
+  const names = (r: Rig): string => r.store.character!.loose.map((a) => a.name).join();
+  const hid = await load([memo(true), ...fig.layers]), all = await load(fig.layers);
+  check('隠した「下書き」が 1 枚在っても ③ で開く・② の未割り当てには残る・知らせで言う', hid.store.view.step === 3 && names(hid) === '下書き,選択部分から' && hid.intake.record.notes.at(-1) === HIDDEN && all.store.view.step === 3, `${names(hid)}・${hid.intake.record.notes.join(' / ')}`);
+  hid.reply.template = 'front-sd';
+  await hid.intake.retake();
+  check('ほかの素体で取り込み直しても、同じ知らせ', hid.store.template.id === 'front-sd' && hid.intake.record.notes.at(-1) === HIDDEN, hid.intake.record.notes.join(' / '));
+  const seen = await load([memo(true), ...fig.layers, sheet]), off = await load(fig.layers, { guess: false });
+  check('見えていた絵が 1 枚でも残れば、今までどおり ②（知らせも足さない）', [seen, off].every((r) => r.store.view.step === 2 && !r.intake.record.notes.some((n) => n.startsWith('隠して'))) && names(seen).includes('レイヤー 99'), `${names(seen)} ｜ ${names(off)}`);
+  const none = await load([memo(true), lay('レイヤー 1', box(400, 300, 80, 80, [200, 60, 60]), { hidden: true })]);
+  check('全部隠した PSD（絵が 1 枚も入っていないキャラクター）は、② のまま', none.store.view.step === 2 && Object.keys(none.store.character!.slots).length === 0 && none.intake.record.notes.join() === '未割り当て 2', none.intake.record.notes.join(' / '));
 }
 
 console.log('--- 自分で選ぶ・元の無いキャラクター・パーツから ---');
