@@ -163,6 +163,37 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   }
   check('接地: 足の裏より下まで垂れる物・しっぽに付けた物があっても、編集画面と同じ絵になる（首を起こしすぎない・体を持ち上げない）', worst < 0.15 && frames > 150 && over > 100, `${frames} コマ（垂れる物が地面より下 ${over}）・最大のずれ ${worst.toFixed(3)} px（${at}）`);
 }
+// ---- 1d. 接地の基準の低い点は、着せ替えたときだけ測り直す。覚えても、毎コマ測り直しても 1 ビットも違わない ----------
+{
+  type Inner = { _stand: unknown; _standing(): unknown; _mats: unknown };
+  let seed = 41;
+  const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, one = <T>(a: readonly T[]): T => a[Math.floor(R() * a.length)];
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'quad-standard')!, own = addCustomSlot(buildMannequin(t), '垂れる物', 'neck'), j = t.joints.neck;
+  let c = own.character;
+  for (const [k, h] of [60, 420, 560].entries()) c = addSkin(setActive(addVariant(c, own.slotId, `長さ ${h}`, { width: 12, height: h, data: new Uint8ClampedArray(12 * h * 4).fill(255) }, j.x, j.y), own.slotId, k), `長さ ${h}`);
+  const doc = docOf(c, t, PRESET_ANIMATIONS.filter((a) => fits(a, t) && ['quad-idle', 'quad-eat', 'quad-lie', 'quad-run'].includes(a.id)));
+  let wrong = '', measured = 0, looks = 0, frames = 0;
+  for (let n = 0; n < 4; n++) {
+    const pair = [0, 1].map(() => { const asset = new RigAsset(doc); return { asset, hero: asset.create({ seed: n + 1 }) }; });
+    const kept = pair[0].hero as unknown as Inner, fresh = pair[1].hero as unknown as Inner, own1 = kept._standing;
+    kept._standing = () => { measured++; return own1.call(kept); };
+    const both = (f: (x: (typeof pair)[number]) => void): void => pair.forEach((x) => { fresh._stand = null; f(x); });
+    looks++;
+    for (let i = 0; i < 150; i++) {
+      const r = R(), m = one(doc.motions).id, k = one(doc.skins).id, y = Math.floor(R() * 900), s = one([own.slotId, 'itemL', 'tail', 'body']), dt = one([0, 0.016, 0.05]);
+      if (r < 0.1) both((x) => x.hero.play(m, { fade: (y % 2) * 0.2, layer: y % 5 ? 0 : 1 }));
+      else if (r < 0.22) { looks++; both((x) => x.hero.setSkin(k)); }
+      else if (r < 0.28) { looks++; both((x) => x.hero.setSlot(s, y % 3 ? x.asset.slot(s)!.images[0] : null)); }
+      else if (r < 0.34) { looks++; both((x) => x.hero.setSlot(s, x.asset.addImage(s, { image: { width: 20, height: 40 }, x: 300, y }))); }
+      else if (r < 0.36) both((x) => x.asset.addImage(own.slotId, { image: { width: 9, height: 900 }, x: 300, y: 300 }));
+      both((x) => x.hero.update(dt));
+      const [a, b] = pair.map((x) => { fresh._stand = null; const list = x.hero.items(); return JSON.stringify([(x.hero as unknown as Inner)._mats, list.map((q) => [q.slot, q.image.id, q.matrix, q.alpha, q.z])]); });
+      frames++;
+      if (a !== b) wrong ||= `${n} 体目の ${i} 手`;
+    }
+  }
+  check('接地: 基準の低い点は着せ替えたときだけ測り直し、出る姿勢は毎コマ測り直したときと 1 ビットも違わない', !wrong && measured > 4 && measured <= looks, wrong || `${frames} コマ・測ったのは ${measured} 回（着せ替えは ${looks} 回）`);
+}
 
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------
 const read = (f: string): string => readFileSync(new URL(`../src/rig/web/${f}`, import.meta.url), 'utf8');

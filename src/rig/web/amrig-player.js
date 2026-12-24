@@ -361,6 +361,7 @@ class RigCharacter {
     this.drag = o.drag === undefined ? 1 : o.drag;
     this._look = {};
     for (const s of asset.slots) this._look[s.id] = s.use;
+    this._stand = null;
     this._layers = [];
     this._fns = {};
     this._seed(o.seed === undefined ? 1 : o.seed);
@@ -458,6 +459,7 @@ class RigCharacter {
     const s = this.asset.skin(key);
     if (!s) return false;
     for (const slot in s.pick) if (slot in this._look) this._look[slot] = s.pick[slot];
+    this._stand = null;
     this._dirty = true;
     return true;
   }
@@ -472,6 +474,7 @@ class RigCharacter {
       if (!hit) return false;
       this._look[s.id] = hit.id;
     }
+    this._stand = null;
     this._dirty = true;
     return true;
   }
@@ -711,19 +714,24 @@ class RigCharacter {
     }
     return low;
   }
+  /** 基準の姿勢（骨を動かしていない）での低い点。出している絵だけで決まるので、_compute が 1 度測って覚え（_stand）、着せ替えたら測り直す。 */
+  _standing() {
+    const I = [1, 0, 0, 1, 0, 0], still = {};
+    for (const b of this.asset.bones) still[b.id] = I;
+    const at = this._items(emptyPose(), still);
+    const part = (this.asset.doc.ground || {}).lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
+    const rest = this._lowest(at, part);
+    // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す（編集画面の applyGround と同じ）
+    return { part, rest, floor: Math.max(rest, this._lowest(at, 'head')) + 0.5 };
+  }
   _compute(step) {
     let pose = this._applyAuto(this._basePose(), step);
     let mats = this._solve(pose);
     let items = this._items(pose, mats);
     if (pose.ground > 0) {
       // 接地: 一番低い点を、基準の姿勢の足の裏の高さにそろえる
-      const I = [1, 0, 0, 1, 0, 0], still = {};
-      for (const b of this.asset.bones) still[b.id] = I;
-      const at = this._items(emptyPose(), still), lift = (this.asset.doc.ground || {}).lift;
-      const part = lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
-      const rest = this._lowest(at, part), amount = pose.ground;
-      // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す（編集画面の applyGround と同じ）
-      const floor = Math.max(rest, this._lowest(at, 'head')) + 0.5;
+      const { part, rest, floor } = this._stand || (this._stand = this._standing());
+      const lift = (this.asset.doc.ground || {}).lift, amount = pose.ground;
       const dy = (rest - this._lowest(items, part)) * amount;
       if (isFinite(dy) && dy !== 0) {
         const root = this.asset.bones[0].id, p = pose.bones[root] || REST;
