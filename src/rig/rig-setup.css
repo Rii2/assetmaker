@@ -23,6 +23,7 @@
 .ra-card-img { display: inline-flex; height: 44px; }
 .ra-card-img img { height: 44px; width: auto; max-width: 100%; object-fit: contain; }
 .ra-card-name { white-space: nowrap; font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ra-card-note { grid-column: 1 / -1; font-size: 11px; }
 .ra-card-h { grid-column: 1 / -1; margin-top: 2px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 
 /* 自分の素体（1 行 32px・3 行まで） */
@@ -56,6 +57,15 @@
 .ra-sep { height: 0; }
 .ra-psdrow { display: flex; align-items: center; gap: 8px; }
 .ra-after { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+/* 文と、その右の「ほかの素体で取り込み直す…」（狭い欄では次の行へ） */
+.ra-way { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; width: 100%; }
+.ra-way .ra-note { flex: 1 1 108px; }
+/* 取り込みの知らせ（2 件までは 1 行ずつ・3 件からは畳んで、その場でスクロール） */
+.ra-notes { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.ra-notelist { margin: 0; padding: 0 4px 0 16px; max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.5; color: var(--muted); border-radius: var(--radius-sm); }
+.ra-notelist li + li { margin-top: 4px; }
+.ra-notelist:focus-visible { outline: none; box-shadow: var(--ring); }
+.ra-notes .ra-details[open] { padding-bottom: 10px; }
 
 /* ② */
 .ra-tools { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -74,6 +84,9 @@
 .ra-thumb { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .ra-thumb img { max-width: 28px; max-height: 28px; display: block; }
 .ra-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--text); }
+/* 形から骨に付けたパーツ: 名前のすぐ後ろに印（印は切らさず、名前の方を縮める） */
+.ra-prow.is-guessed .ra-name { flex: 0 1 auto; }
+.ra-by { flex: none; margin: 0 auto 0 -4px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .ra-badge { flex: none; min-width: 18px; padding: 1px 5px; border-radius: 9px; box-sizing: border-box; text-align: center; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ra-ibtn { position: relative; flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); }
 .ra-ibtn svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
@@ -116,7 +129,7 @@
 }
 
 /* 狭い欄でも、ボタンは文字より細くしない（折り返して次の行へ） */
-.ra-tools .btn, .ra-psdrow .btn, .ra-after .btn, .ra-userbar .btn, .ra-saverow .btn, .ra-custom .btn { flex: none; }
+.ra-tools .btn, .ra-psdrow .btn, .ra-after .btn, .ra-way .btn, .ra-userbar .btn, .ra-saverow .btn, .ra-custom .btn { flex: none; }
 
 /* 押せる範囲は 32×32（見た目は 26×26 のまま）。隣とは重ならない */
 .ra-ibtn::before { content: ''; position: absolute; inset: -3px; }
@@ -129,6 +142,17 @@
   .ra-lrow .ra-ibtn { grid-row: 1; grid-column: 3; }
   .ra-lrow .ra-sel { grid-row: 2; grid-column: 1 / -1; width: 100%; }
 }
+
+/* 窓: キャラクターが居る時に PSD を開いた 3 択・ほかの素体を選ぶ */
+.ra-ask .dialog-foot { flex-wrap: wrap; }
+.ra-ask .dialog-body .ra-ask-note { margin-top: 8px; font-size: 13px; color: var(--text-2); }
+.ra-pick .ra-cards { margin: 12px 0 14px; }
+.ra-pick .ra-cards button { height: auto; min-height: 76px; justify-content: flex-start; padding: 8px 4px; }
+.ra-pick .ra-card-name { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; font-size: 12px; }
+.ra-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 4px; }
+.ra-mark { padding: 2px 6px; border-radius: 9px; background: var(--surface-3); color: var(--text-2); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.ra-mark.is-best { background: var(--accent-soft); color: var(--accent-text); }
+.ra-pick .ra-details-body .ra-cards { margin: 0; }
 
 /* 手描きのコマ（中割り・docs/assetmaker/top3-contract.md §3） */
 .ra-keys { margin-top: 8px; }

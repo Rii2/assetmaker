@@ -4,7 +4,11 @@ import type { RigCharacter, RigTemplate } from './types.ts';
 export const USER_ROWS_VISIBLE = 3;
 export const USER_ROW_H = 32;
 export const CARD_H = 76;
+/** 札の列の数（rig-setup.css の .ra-cards と同じ）。 */
+export const CARD_COLS = 3;
 export const LOCK_TEXT = '素体を変えるには、キャラクターを閉じます';
+/** 「絵に合わせて選ぶ」の間、選んでいる札の下に出す 1 行。 */
+export const AUTO_HINT = '絵を開くと、合う素体に替わります';
 
 /** 札・行の名前は template.name（組み込みの呼び名は templates.ts が持つ）。 */
 export function cardName(t: RigTemplate): string {

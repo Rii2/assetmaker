@@ -1,5 +1,7 @@
 // ② パーツと骨の、DOM を使わない部分（Node で試験できる）。
 import { allSlots, drawSlots, isAnimal, slotDef, slotLabel, slotsBackToFront } from './family.ts';
+import { isPlainName } from './guess.ts';
+import { pairProblem, splitPair } from './pair-split.ts';
 import { RIG_NAME_MAX, SLOT_GROUP_TITLE } from './types.ts';
 import type { Attachment, RigCharacter, RigTemplate, SlotGroup } from './types.ts';
 
@@ -19,6 +21,8 @@ export interface PartRow {
   variants: number;
   /** 出しているバリエーション（無ければ先頭）。 */
   attachment: Attachment;
+  /** 名前の無いレイヤーを、形から近い骨に付けた自分のパーツ（名前が「レイヤー 12」などのまま残っている物）。 */
+  guessed: boolean;
 }
 
 /** 絵のあるスロットを手前 → 奥の順で（slotsBackToFront の逆）。 */
@@ -28,7 +32,7 @@ export function partRows(c: RigCharacter, t: RigTemplate): PartRow[] {
     const content = c.slots[def.id];
     if (!content || content.variants.length === 0) continue;
     const attachment = content.variants[content.active] ?? content.variants[0];
-    rows.push({ slotId: def.id, label: slotLabel(t, def), group: GROUP_CHAR[def.group], variants: content.variants.length, attachment });
+    rows.push({ slotId: def.id, label: slotLabel(t, def), group: GROUP_CHAR[def.group], variants: content.variants.length, attachment, guessed: def.custom === true && isPlainName(def.name) });
   }
   return rows;
 }
@@ -80,6 +84,17 @@ const SPLIT_PAIRS: readonly (readonly [string, string])[] = [
 /** 「ひじ・ひざで分ける」を選べるか: 上だけに絵があって下が空の組が 1 つでもある。 */
 export function canSplit(c: RigCharacter): boolean {
   return SPLIT_PAIRS.some(([u, l]) => (c.slots[u]?.variants.length ?? 0) > 0 && (c.slots[l]?.variants.length ?? 0) === 0);
+}
+
+/** 押す前に、絵のすき間まで見て確かめる画素の数の上限（これより大きい絵は、押してから worker が理由を返す）。 */
+const PEEK_PIXELS = 2_000_000;
+/** 「左右に分ける」を押せない理由。押せるなら null。 */
+export function splitPairReason(c: RigCharacter, t: RigTemplate, slotId: string): string | null {
+  const bad = pairProblem(c, t, slotId);
+  if (bad) return bad;
+  if (c.slots[slotId].variants.reduce((n, v) => n + v.image.width * v.image.height, 0) > PEEK_PIXELS) return null;
+  const r = splitPair(c, t, slotId);
+  return typeof r === 'string' ? r : null;
 }
 
 /** 関節の数値: 1 px 刻み・キャンバスの中に収める。数でなければ null。 */
