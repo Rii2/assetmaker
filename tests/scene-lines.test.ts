@@ -82,6 +82,11 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const mine = freeze({ ...one, cast: one.cast.map((m) => ({ ...m, character: { ...m.character, name: '自分のキャラ' } })) }); check('自分のキャラクターは、数に入れない', last(join(mine, 'ロ')) === 'ロ=今', last(join(mine, 'ロ')));
   let many = E.newProject(); const given = new Map<string, string | null>(); for (const w of ['イ', 'ロ', 'ハ']) { const r = must(addMannequin(many, w)); given.set(r.id, dollLook(r.p, r.id, given)); many = r.p; } check('一度に 3 人足した時は、今までどおり 2 人目だけ色違い', J([...given.values()]) === J([null, alt, null]));
 
+  // 作り直したカットの名前
+  const names = (b: Built): string => b.p.cuts.map((c) => c.name).join(); const mixed = parseScript('アキ「いち」\n# 夜の道\nハル「に」\n---\nアキ「さん」');
+  check('作り直したカットの名前は「カット 1」から・題の在る場面は題', names(all) === 'カット 1,カット 2' && names(buildFromScript(S, mixed, { ...OPT, unit: 'scene', replace: true }, c1)) === 'カット 1,夜の道,カット 3', `${names(all)} / ${names(buildFromScript(S, mixed, { ...OPT, unit: 'scene', replace: true }, c1))}`);
+  check('後ろに足す時の番号は、続きから', names(more) === 'カット 1,カット 2,カット 3,カット 4', names(more));
+
   // 頭の空のカット
   check('まっさらな作品なら、空の「カット 1」を残さない', first.p.cuts.length === 2 && first.p.cuts[0].lines[0]?.text === 'おはよう' && first.first === first.p.cuts[0].id && first.made === 2, first.p.cuts.map((c) => `${c.name}(${c.lines.length})`).join());
   check('置き換えても、背景の色は引き継ぐ', J(buildFromScript(E.setCut(blank, 'c1', { bg: { color: '#123456' } }), s, OPT, 'c1').p.cuts[0].bg) === J({ ...blank.cuts[0].bg, color: '#123456' }));

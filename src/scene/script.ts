@@ -137,7 +137,7 @@ function untouched(p: SceneProject): boolean {
 /** 今のカット（from）の背景を引き継いで、台本の順にカットを足す。まだ何も入れていない作品なら、頭に空のカットを残さない。 */
 export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, from: string): Built {
   const model = cutOf(p0, from) ?? p0.cuts[p0.cuts.length - 1];
-  const fresh = untouched(p0); const replace = o.replace || fresh;
+  const replace = o.replace || untouched(p0);
   // 作り直すときは、手本のカットだけを短く残して始める（最後に消す）
   let p: SceneProject = replace ? { ...p0, cuts: [{ ...model, duration: CUT_MIN }] } : p0; let made = 0; let dropped = 0; let first: string | null = null; let last: string | null = p.cuts[p.cuts.length - 1].id;
   const stub = replace ? p.cuts[0] : null;
@@ -160,7 +160,7 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
     const c = addCut(p, last);
     if (!c.id) break;
     const id = c.id;
-    let q = setCut(c.p, id, { bg: model.bg, ...(job.title ? { name: cleanText(job.title) } : fresh ? { name: `カット ${made + 1}` } : {}), transition: { kind: job.head && j > 0 ? 'fade' : 'cut', duration: 0.5 } });
+    let q = setCut(c.p, id, { bg: model.bg, ...(job.title ? { name: cleanText(job.title) } : replace ? { name: `カット ${made + 1}` } : {}), transition: { kind: job.head && j > 0 ? 'fade' : 'cut', duration: 0.5 } });
     // 話す人を優先して並べる（いつも同じ左右になるように、並びは場面の登場順）
     const speak = new Set(job.lines.map((l) => l.who)); const on = [...job.people].sort((a, b) => Number(speak.has(b)) - Number(speak.has(a))).slice(0, CROWD); const order = job.people.filter((w) => on.includes(w));
     const xs = spread(order.length, p); const item = new Map<string, string>();
