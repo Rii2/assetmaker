@@ -37,6 +37,8 @@ interface Pending {
 export interface NumField extends Pending {
   readonly el: HTMLElement;
   readonly input: HTMLInputElement;
+  /** 打ちかけ・矢印の途中か。 */
+  readonly busy: boolean;
   /** 今の値を出す。打ちかけの字は消さない。 */
   set(v: number): void;
 }
@@ -79,10 +81,10 @@ export function numField(o: NumFieldOptions): NumField {
     nudge = null;
     if (v === from) o.cancel(); else o.commit(v);
   };
-  const settle = (): void => {
+  /** 途中の物を決める。出ている字と同じ数を打った時は、Enter なら今の値で決める（動かさずにキーを打てる）・ほかを押しただけなら何もしない（打ち直して戻しただけかもしれない）。 */
+  const settle = (enter = false): void => {
     if (nudge) { endNudge(); return; }
-    if (input.value === shown) { typing = false; return; }
-    const v = parseNum(input.value);
+    const v = input.value !== shown ? parseNum(input.value) : enter && typing ? now : null;
     back(); // 空・文字は元へ。数なら、決まった後の値が set で来る
     if (v !== null) o.commit(v);
   };
@@ -101,7 +103,7 @@ export function numField(o: NumFieldOptions): NumField {
       return;
     }
     if (e.ctrlKey || e.metaKey) return;
-    if (e.key === 'Enter') { e.preventDefault(); settle(); input.blur(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); settle(true); input.blur(); return; }
     if (e.key === 'Escape') {
       if (!nudge && input.value === shown) return;
       e.preventDefault();
@@ -120,7 +122,7 @@ export function numField(o: NumFieldOptions): NumField {
     pickAll();
   });
   input.addEventListener('keyup', (e) => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') endNudge(); });
-  input.addEventListener('blur', settle);
+  input.addEventListener('blur', () => settle());
   // 押したら全部を選ぶ（そのまま打てば入れ替わる）。もう 1 度押すと、押した所にカーソルが立つ・一部をなぞって選んだ時は、そのまま
   input.addEventListener('focus', pickAll);
   input.addEventListener('mouseup', (e) => {
@@ -131,6 +133,7 @@ export function numField(o: NumFieldOptions): NumField {
   });
   return {
     el, input,
+    get busy() { return typing || nudge !== null; },
     set(v) {
       const busy = input.value !== shown && !nudge;
       now = v;
@@ -139,7 +142,7 @@ export function numField(o: NumFieldOptions): NumField {
       input.value = shown;
       if (document.activeElement === input) pickAll();
     },
-    flush: settle,
+    flush: () => settle(),
     drop() { nudge = null; back(); },
   };
 }

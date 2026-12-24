@@ -40,7 +40,7 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 /* 畳める欄 */
 .ri-fold { border-bottom: 0; }
 .ri-fold > summary { padding: 8px 0; font-size: 12.5px; white-space: nowrap; }
-.ri-fold > summary .summary-value { color: var(--text-2); }
+.ri-fold > summary .summary-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
 .ri-fold .section-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
 .ri-fold .section-body.ri-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .ri-grid .ri-row { gap: 4px; }

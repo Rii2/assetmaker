@@ -20,7 +20,7 @@ export interface EaseSection {
 }
 
 export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => void): EaseSection {
-  /** 今の相手。曲線を引いている間は、引き始めた時の相手のまま（再生しながら引けるように）。 */
+  /** 今の相手。曲線を触っている間（取っ手をつかんだ・数を打ち始めた時から）は、触り始めた時の相手のまま（再生しながら直せるように）。 */
   let refs: readonly AnyRef[] = [];
   let held: readonly AnyRef[] | null = null;
 
@@ -55,7 +55,7 @@ export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => v
       const to = easeTargets(a, picked, bone, t);
       el.hidden = !bone && !to.picked;
       if (el.hidden) return;
-      if (!held) refs = to.refs;
+      if (!held && !box.busy) refs = to.refs;
       const now = easeStateOf(a, refs), some = now !== null;
       field.text.textContent = some ? `このキーから次まで（${refs.length} 個）` : 'このキーから次まで';
       state.textContent = now && !now.ease ? now.label : '';

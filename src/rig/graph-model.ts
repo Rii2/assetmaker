@@ -218,14 +218,17 @@ export interface ValueAxis {
   /** 3〜5 本。rest = 基準の値（回す・ずれは 0・大きさは 100 %）の線。 */
   readonly ticks: readonly { readonly v: number; readonly label: string; readonly rest: boolean }[];
 }
-/** 中の値 lo〜hi が入る縦の幅と、画面の数で切りのよい目盛り（目盛りが必ず 3〜5 本になるように、少し広げることがある）。 */
-export function axisOf(kind: BoneProp, lo: number, hi: number): ValueAxis {
+/**
+ * 中の値 lo〜hi が入る縦の幅と、画面の数で切りのよい目盛り（目盛りが必ず 3〜5 本になるように、少し広げることがある）。
+ * 広げる分は上下に半分ずつ。keep を渡すと、その端は動かさずに反対の側へ広げる（端で引いている点が、指の所から離れないように）。
+ */
+export function axisOf(kind: BoneProp, lo: number, hi: number, keep: 'lo' | 'hi' | null = null): ValueAxis {
   const k = VALUES[kind].scale, mid = ((lo + hi) / 2) * k;
   let span = Math.max((hi - lo) * k, LEAST[kind]);
   const e = 10 ** Math.floor(Math.log10(span) + 1e-9), m = span / e;
   const step = (m < 2.5 - 1e-6 ? 0.5 : m < 5 - 1e-6 ? 1 : 2) * e;
   span = Math.max(span, step * 3);
-  const from = mid - span / 2, to = mid + span / 2, few = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  const from = keep === 'lo' ? lo * k : keep === 'hi' ? hi * k - span : mid - span / 2, to = from + span, few = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const ticks: { v: number; label: string; rest: boolean }[] = [], rest = restOf(boneRow('hip', kind)) * k;
   for (let n = Math.ceil(from / step - 1e-7); n * step <= to + step * 1e-7; n++) {
     const shown = Math.round(n * step * 1e6) / 1e6 || 0;

@@ -20,6 +20,8 @@ export interface CurveBoxOptions {
 }
 export interface CurveBox {
   readonly el: HTMLElement;
+  /** 触っている途中か（取っ手を押さえている・矢印や数の途中）。この間は、曲線を掛ける相手を替えない。 */
+  readonly busy: boolean;
   /** 今の曲線を出す（引いている間は無視する）。 */
   set(c: EaseCurve): void;
   /** 1 つ目の取っ手へフォーカスを移す。 */
@@ -137,6 +139,13 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
   let ride: Animation | null = null;
   let rode = '';
+  /** 動く点が、画面に見えている間だけ動かす（隠れている・下へ送った時に、毎コマの塗り直しを起こさない）。 */
+  let seen = false;
+  const watch = new IntersectionObserver((list) => {
+    seen = list[list.length - 1].isIntersecting;
+    if (seen) ride?.play(); else ride?.pause();
+  });
+  watch.observe(run);
   /** その曲線で行って、同じ曲線で帰る点。ため・行き過ぎの分も（帰りは反対の端へ出る）、帯の中に収める。 */
   function paintRide(): void {
     const key = `${cur.join()}|${calm.matches}`;
@@ -152,6 +161,7 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
     ];
     if (ride?.effect instanceof KeyframeEffect) ride.effect.setKeyframes(frames); // 引いている間も、頭へ戻らず動き続ける
     else ride = ball.animate(frames, { duration: 2400, iterations: Infinity });
+    if (!seen) ride.pause();
   }
   function draw(): void {
     if (!drag) zoom = zoomFor(cur);
@@ -269,6 +279,7 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
   draw();
   return {
     el,
+    get busy() { return drag !== null || before !== null || fields.some((f) => f.busy); },
     set(c) { if (before || sameCurve(c, cur)) return; cur = c; draw(); },
     focus() { knobs[0].focus(); },
     dispose() {
@@ -276,6 +287,7 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
       cancelAnimationFrame(raf);
       window.clearTimeout(copied);
       window.clearTimeout(empty);
+      watch.disconnect();
       ride?.cancel();
       calm.removeEventListener('change', paintRide);
       clipSubs.delete(syncClip);
