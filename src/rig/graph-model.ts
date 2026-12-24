@@ -257,6 +257,14 @@ export function fitAxis(kind: BoneProp, keys: readonly Key[], from = -Infinity, 
 }
 export const yOf = (ax: ValueAxis, v: number, h: number): number => ((ax.hi - v) / (ax.hi - ax.lo)) * h;
 export const vOf = (ax: ValueAxis, y: number, h: number): number => ax.hi - (y / h) * (ax.hi - ax.lo);
+/**
+ * 縦に引いた分の値 dv（幅 ax の縮尺で読んだ物）→ 足す値。lo〜hi（引いている物の、引き始めの下と上）が幅の外へ出た分は、だんだん速くする（外は画面が狭く、そのままの縮尺では遠い値に届かない）。
+ * 指の場所だけで決まり、途中の道すじに寄らない。行き過ぎても、指を戻せば元の値に戻る。
+ */
+export function reach(ax: ValueAxis, lo: number, hi: number, dv: number): number {
+  const span = ax.hi - ax.lo, room = Math.max(0, dv > 0 ? ax.hi - hi : lo - ax.lo), over = Math.abs(dv) - room;
+  return over > 0 ? Math.sign(dv) * (room + span * Math.expm1(over / span)) : dv;
+}
 
 // ---- 線と点 --------------------------------------------------------------------------------------
 

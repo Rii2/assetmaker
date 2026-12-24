@@ -28,6 +28,7 @@ export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => v
   const el = field.el;
   el.classList.add('ri-ease');
   el.dataset.focus = 'curve';
+  el.dataset.rigCurve = ''; // タイムラインの「曲線…」（右クリックと「補間 ▾」）が探す目印
   el.tabIndex = -1;
   const state = h('output');
   field.head.append(state);
@@ -44,10 +45,12 @@ export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => v
     history,
   });
   el.append(seg.el, box.el, note);
-  // 外から（タイムラインの「曲線…」）この欄へフォーカスが来たら、いちばん使う物へ渡す
+  // 外から（タイムラインの「曲線…」）この欄へフォーカスが来たら、いちばん使う物へ渡す。マウスで来ると :focus-visible の印が出ず、何も起きていないように見えるので、フォーカスが動くまで欄を囲っておく
   el.addEventListener('focus', () => {
     if (!box.el.hidden) box.focus(); else seg.el.querySelector<HTMLElement>('button')?.focus();
+    el.classList.add('is-here');
   });
+  el.addEventListener('focusout', () => el.classList.remove('is-here'));
 
   return {
     el,

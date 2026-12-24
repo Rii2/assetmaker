@@ -51,6 +51,8 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 
 /* 変わり方の札（2 段）と曲線の箱 */
 .ri-ease { display: flex; flex-direction: column; gap: 8px; min-width: 0; outline: none; }
+/* 「曲線…」で来た時の「ここです」の囲み（色は --ring と同じ） */
+.ri-ease.is-here { outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
 .ri-ease .label { flex-wrap: wrap; gap: 2px 8px; margin-bottom: 0; }
 .ri-ease .label output { font-size: 12px; }
 .ri-eases { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -77,8 +79,8 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 .cb-dot { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
 .cb-knob:hover .cb-dot { fill: var(--accent-soft); }
 .cb-knob:focus-visible { box-shadow: none; }
-.cb-knob:focus-visible .cb-dot { fill: var(--accent); stroke: var(--accent); }
-.cb-knob:focus-visible .cb-grab { fill: color-mix(in srgb, var(--accent) 24%, transparent); }
+:is(.cb-knob:focus-visible, .is-here .cb-knob:focus) .cb-dot { fill: var(--accent); stroke: var(--accent); }
+:is(.cb-knob:focus-visible, .is-here .cb-knob:focus) .cb-grab { fill: color-mix(in srgb, var(--accent) 24%, transparent); }
 .cb-run { position: relative; height: 10px; margin-top: 6px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
 .cb-run i { position: absolute; left: 0; top: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 .cb-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -94,7 +96,8 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 .cb-copy .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 
 /* ---- グラフ（gr-）。左に種類の切り替え（タイムラインの見出しの列と同じ幅）・右に線。色のほかに、線の種類と名前でも分かるようにする ---- */
-.gr { position: relative; box-sizing: border-box; width: 100%; height: 100%; min-height: 168px; overflow: hidden; background: var(--surface); color: var(--text); font-size: 12px; --gr-lab: 112px; }
+/* 入れ物（タイムラインの .tl-graph）いっぱいに敷く。入れ物の高さは中身で決まらないので、height: 100% では、つまみで広げた分まで伸びない */
+.gr { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; background: var(--surface); color: var(--text); font-size: 12px; --gr-lab: 112px; }
 .gr [hidden] { display: none !important; }
 .gr::before { content: ''; position: absolute; left: calc(var(--gr-lab) - 1px); top: 0; bottom: 0; width: 1px; background: var(--border); }
 .gr [data-kind="rot"] { --gr-c: var(--accent); }
@@ -114,7 +117,8 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 .gr-tip { fill: var(--surface); stroke: var(--text); stroke-width: 1.5; }
 .gr-rect { display: none; fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); }
 .gr-rect.is-on { display: inline; }
-.gr-side { position: absolute; left: 0; top: 0; bottom: 0; box-sizing: border-box; width: calc(var(--gr-lab) - 36px); display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0 4px 4px; pointer-events: none; }
+/* 低い時（音と合図の行もある時。いちばん低くて 120 px）は、上下の余白と間を詰めて、5 つとも 24 px のまま入れる */
+.gr-side { position: absolute; left: 0; top: clamp(0px, (100% - 120px) / 4, 4px); bottom: clamp(0px, (100% - 120px) / 4, 4px); box-sizing: border-box; width: calc(var(--gr-lab) - 36px); display: flex; flex-direction: column; justify-content: center; gap: clamp(0px, (100% - 120px) / 4, 2px); padding-left: 4px; pointer-events: none; }
 .gr-tab {
   flex: 1 1 0; box-sizing: border-box; min-height: 24px; max-height: 32px; min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--radius-sm);
   background: transparent; color: var(--muted); font: inherit; font-weight: 600; white-space: nowrap; word-break: keep-all; pointer-events: auto; cursor: pointer;
