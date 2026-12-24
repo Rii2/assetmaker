@@ -104,7 +104,9 @@
 .ra-custom { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px 8px 8px; }
 .ra-custom .ra-input { flex: 1 1 100px; }
 .ra-custom .ra-sel-bone { flex: 1 1 100px; width: auto; }
-.ra-input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; box-sizing: border-box; font: inherit; font-size: 13px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.ra-input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; box-sizing: border-box; font: inherit; font-size: 13px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background-color: var(--surface); color: var(--text); }
+/* 選ぶ欄は、下向きの印（style.css の select の背景の絵）の分だけ右を空ける。動画の .se-select は scene.css が空ける */
+select.ra-input:not(.se-select, .se-line select) { padding-right: 32px; }
 .ra-input:focus-visible, .ra-jfield input:focus-visible { outline: none; box-shadow: var(--ring); border-color: var(--accent); }
 
 .ra-joint { display: flex; align-items: center; gap: 8px; min-width: 0; }

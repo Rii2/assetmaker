@@ -1146,6 +1146,9 @@ async function main() {
     check('長い名前は「…」で省き、全部の名前は title で読める・高さはそのまま', !!it && it.title === it.t && it.cut && long.items.every((i) => i.h === it.h), J(it));
     await shot('14-poses');
     await esc();
+    // 選ぶ欄の下向きの印（.ra-input が背景を丸ごと書くと消える）
+    const fields = await ev(`['select', 'input'].map((tag) => { const e = document.createElement(tag); e.className = 'ra-input'; document.body.append(e); const s = getComputedStyle(e), r = [s.backgroundImage !== 'none', s.paddingRight]; e.remove(); return r; })`);
+    check('選ぶ欄には下向きの印と、その分の右の余白・文字の欄はそのまま', J(fields) === J([[true, '32px'], [false, '8px']]), J(fields));
   });
 
   check('コンソールのエラーが無い', consoleErrors.length === 0, consoleErrors.slice(0, 5).join(' / '));
