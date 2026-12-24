@@ -132,7 +132,7 @@ export function eventsNote(kind: UiKind, animIds: readonly string[], anims: read
   if (kind !== 'sheet' && kind !== 'godot' && kind !== 'web' && kind !== 'dragonbones') return '';
   const set = new Set(animIds);
   const n = anims.reduce((sum, a) => sum + (set.has(a.id) ? a.events?.length ?? 0 : 0), 0);
-  return n > 0 ? `合図 ${n} つも入ります` : '';
+  return n > 0 ? `合図 ${n} 個も入ります` : '';
 }
 
 export const nf = (n: number): string => Math.round(n).toLocaleString('en-US');

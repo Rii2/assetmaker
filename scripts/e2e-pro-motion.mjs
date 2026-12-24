@@ -897,7 +897,7 @@ async function main() {
     await tap('.re-set .seg[aria-label="大きさ"] button', '25%');
     const said = {};
     for (const k of ['sheet', 'godot', 'web', 'dragonbones', 'gif', 'mp4']) { await pickKind(k); said[k] = await text('.re-events'); }
-    check('合図のある動き: シート・Godot・Web・DragonBones で「合図 3 つも入ります」', ['sheet', 'godot', 'web', 'dragonbones'].every((k) => said[k] === '合図 3 つも入ります') && said.gif === null && said.mp4 === null, J(said));
+    check('合図のある動き: シート・Godot・Web・DragonBones で「合図 3 個も入ります」', ['sheet', 'godot', 'web', 'dragonbones'].every((k) => said[k] === '合図 3 個も入ります') && said.gif === null && said.mp4 === null, J(said));
     await pickKind('sheet');
     check('コマ数に 60 がある', J(await ev(`[...document.querySelectorAll('.re-set .seg[aria-label="コマ数"] button')].map((b) => b.textContent)`)).includes('"60"'));
     await tap('.re-set .seg[aria-label="コマ数"] button', '60');
