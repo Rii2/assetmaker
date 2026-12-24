@@ -200,11 +200,13 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
 {
   let seed = 9;
   const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, one = <T>(a: readonly T[]): T => a[Math.floor(R() * a.length)];
-  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, c0 = buildMannequin(t), idle = PRESET_ANIMATIONS.find((a) => a.id === 'idle' && fits(a, t))!;
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, idle = PRESET_ANIMATIONS.find((a) => a.id === 'idle' && fits(a, t))!;
+  // 目の骨に付けたほかのパーツ（PSD の取り込みで付く、まつ毛など）も持たせる
+  const own = addCustomSlot(buildMannequin(t), 'まつ毛', 'eyeL'), lash = own.slotId, c0 = addVariant(own.character, lash, '基本', { width: 40, height: 8, data: new Uint8ClampedArray(40 * 8 * 4).fill(255) }, t.joints.eyeL.x - 20, t.joints.eyeL.y - 24);
   const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t) && ['idle', 'walk', 'hit', 'joy', 'surprise'].includes(a.id)), tall = (m: readonly number[]): number => Math.hypot(m[2], m[3]);
   const eye = (items: readonly RigItem[], slot: string): RigItem => items.find((x) => x.slot === slot)!;
   const plain = docOf(c0, t, anims);
-  let off = 0, at = '', shut = 0, blinks = 0, editor = 0, kept = true, before = 0;
+  let off = 0, at = '', shut = 0, blinks = 0, editor = 0, kept = true, before = 0, lashes = 0;
   for (const [lidL, lidR] of [[0.45, 0.7], [-1, 0.2]]) {
     const c = setFace(c0, { lidL, lidR }), doc = docOf(c, t, anims), lid = { eyeL: lidL, eyeR: lidR };
     const scale = (v: number): number => (v > 0 ? 1 - 0.88 * v : 1 - 0.14 * v);
@@ -223,6 +225,7 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
         if (closed) shut++;
         if (d > off) { off = d; at = `${b.playing()} ${slot} ${q.image.name} ${i}`; }
       }
+      lashes = Math.max(lashes, Math.abs(tall(eye(b.items(), lash).matrix) / tall(eye(a.items(), lash).matrix) - 1));
     }
     // 待機のまばたき: 編集画面の「閉じ」の絵と同じ高さ。lids の無い前の JSON は、今までどおり動く（閉じた絵がつぶれるのも同じ）
     const h = new RigAsset(doc).create({ play: 'idle' }), prev = new RigAsset(bare).create({ play: 'idle' }), st = createAuto(1);
@@ -230,6 +233,8 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
       h.update(1 / 30); prev.update(1 / 30);
       const s = solve(c, t, stepAuto(st, c, t, sampleAnimation(idle, h.time()), 1 / 30, JOB.auto)), g = eye(h.items(), 'eyeL'), w = s.items.find((x) => x.slot === 'eyeL')!;
       if (g.image.id !== w.attachment.id) editor = Infinity;
+      const mine = eye(h.items(), lash).matrix, want = s.items.find((x) => x.slot === lash)!.m;
+      lashes = Math.max(lashes, ...mine.map((v, k) => Math.abs(v - want[k])));
       if (g.image.tag !== 'closed') continue;
       blinks++; editor = Math.max(editor, Math.abs(tall(g.matrix) - tall(w.m)));
       before = Math.max(before, Math.abs(tall(eye(prev.items(), 'eyeL').matrix) / tall(g.matrix) - scale(lidL)));
@@ -237,6 +242,7 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   }
   check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
   check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
+  check('半目・見開きの顔でも、目の骨に付けたほかのパーツ（まつ毛など）は、まぶたの分でつぶれない（編集画面と同じ）', lashes < 1e-4, `ずれ 最大 ${lashes.toFixed(6)}`);
   // いつもの顔のまぶたがふつうなら、まぶたを動かす動き（半目など）にも付かない
   const half = PRESET_ANIMATIONS.find((a) => a.id === 'face-half' && fits(a, t) && a.tracks.some((x) => x.bone === 'lidL'))!, none = [c0, setFace(c0, { gazeX: 0.5, browL: 0.4 })].every((c) => !JSON.stringify(docOf(c, t, [idle, half])).includes('"lids"'));
   check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && none);
