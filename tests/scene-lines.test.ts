@@ -47,6 +47,7 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   check('ほかのカットに置いた時は、控えのまま', who(must(E.addActor(out, c3, akiCast)).p) === `-/${akiCast}/アキ`);
 
   const none = E.setLine(out, c1, l1.id, { actorId: null }); check('ナレーションを選ぶと、控えは消える（元に戻せる 1 手になる）', none !== out && !('away' in lineOf(none)) && lineOf(none).actorId === null);
+  const nameless = E.setLine(out, c1, l1.id, { speaker: '' }); check('名前を消してあっても、ナレーションを選ぶと控えは消える', who(E.setLine(nameless, c1, l1.id, { actorId: null })) === '-/-/' && who(nameless) === `-/${akiCast}/`);
   const some = E.setLine(other.p, c1, l1.id, { actorId: other.id }); check('別の人を選ぶと、控えは消える', who(some) === `${other.id}/-/ハル`, who(some));
   const edited = E.setLine(out, c1, l1.id, { text: 'かえた文', volume: 0.5, speaker: 'あき' }); check('文・音量・名前を直しても、控えは残る', who(edited) === `-/${akiCast}/あき`, who(edited));
   const gone = E.removeCast(out, akiCast); check('出演者を消すと、控えも消える・出す名前は残る', who(gone) === '-/-/アキ', who(gone));
