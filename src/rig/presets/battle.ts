@@ -1,6 +1,6 @@
 // バトルの動き（正面と斜めで共有）と、斜め専用の歩き・走り。数の約束は act.ts と同じ（左 = 画面の左・腕を外へ = 左は正）。
 import type { BoneTrack, RigAnimation, RigView, SlotTrack } from '../types.ts';
-import { LEG_RATIO, REST, TAU, Z_FRONT, flip, jawOpen, loop, make, posed, reach, sym, tagAlways, zAt } from './dsl.ts';
+import { LEG_RATIO, REST, TAU, Z_FRONT, flip, jawOpen, loop, make, posed, reach, reshaped, sym, tagAlways, zAt } from './dsl.ts';
 import type { MakeOpts, PoseKey, PoseSpec } from './dsl.ts';
 import { farArmFront, hipDrop, wag } from './act.ts';
 
@@ -112,6 +112,13 @@ function victory(): RigAnimation {
   return make('victory', '勝利', VIEWS, d, true, tracks, [tagAlways('mouth', 'open'), ...front('armUpperR', 'armLowerR', 'handR'), zAt('handL', [[0, -100]])], BAT);
 }
 
+/** 斜めの形: 正面と同じ所へ上げたこぶしは、頭の大きい素体では奥の目に掛かるので、外へ少し低く上げる（上げ下げの幅と描く順は元のまま）。 */
+function victoryQuarter(): RigAnimation {
+  const a = victory();
+  const up = flip(reach(-0.83, -0.6, 'in')); const low = flip(reach(-0.91, -0.44, 'in'));
+  return reshaped(a, posed(a.duration, true, [[0, up], [0.35, low], [0.7, up, 'out'], [1.05, low]]), []);
+}
+
 function taunt(): RigAnimation {
   const d = 1.6;
   const a = reach(-0.42, 0.18, 'in'); const b = reach(-0.36, 0.22, 'in');
@@ -177,4 +184,5 @@ const quarterRun = (): RigAnimation => gait({ id: 'quarter-run', name: '走り',
 export const BATTLE_PRESETS: readonly RigAnimation[] = [
   stance(), punch(), kick(), dodge(), aim(), shoot(), charge(), blast(), taunt(), victory(), knockback(),
 ];
+export const BATTLE_QUARTER_FORMS: readonly RigAnimation[] = [victoryQuarter()];
 export const QUARTER_PRESETS: readonly RigAnimation[] = [quarterWalk(), quarterRun()];

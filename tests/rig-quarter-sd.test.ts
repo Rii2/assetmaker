@@ -147,7 +147,8 @@ const ANIMS = animationsFor(T.view, T.family);
 
 // ---- 上げた手が見える（斜めの腕は頭の奥に描かれる。正面と同じ角度のままだと、頭の大きい素体で手が頭の後ろに隠れる）----
 {
-  const RAISED = ['jump', 'attack', 'joy', 'wave', 'cast']; // 斜めの形に替わる動き（一覧の作りの試験は rig-animal）
+  const RAISED = ['jump', 'attack', 'joy', 'wave', 'cast']; // 斜めの形に替わる動きのうち、元の形だと手が頭の後ろへ入る物（一覧の作りの試験は rig-animal）
+  const SHOWN = [...RAISED, 'victory']; // 顔の高さへ手を上げる物（勝利は、元の形だと上げたこぶしが奥の目に掛かる）
   const parent = new Map(HUMANOID_BONES.map((b) => [b.id, b.parent]));
   const ON_HEAD = new Set(HUMANOID_SLOTS.filter((s) => { for (let b: string | null | undefined = s.bone; b; b = parent.get(b)) if (b === 'head') return true; return false; }).map((s) => s.id));
   /** 絵 1 枚のうち、その上に描かれる絵 over に隠れる割合。 */
@@ -172,26 +173,37 @@ const ANIMS = animationsFor(T.view, T.family);
   };
   const pc = (v: number): string => `${Math.round(v * 100)}%`;
   const get = (id: string): RigAnimation => ANIMS.find((a) => a.id === id)!;
+  const front = (id: string): RigAnimation => PRESET_ANIMATIONS.find((a) => a.id === id)!; // 正面の形（斜めの形に替わる前）
   // PSD から読んだキャラは、PSD の並びが描く順になる（奥の腕が一番後ろ・手前の腕は頭より前）
   const psd: RigCharacter = { ...M, z: { armUpperR: 10, armLowerR: 40, handR: 50, hairBack: 60, body: 112, head: 150, eyeL: 160, eyeR: 170, mouth: 250, hairSideL: 295, hairSideR: 300, hairFront: 320, armUpperL: 340, armLowerL: 350, handL: 360 } };
   const who: [string, RigCharacter, RigTemplate][] = [...['quarter-sd', 'quarter-standard', 'beast-quarter'].map((id): [string, RigCharacter, RigTemplate] => [id, buildMannequin(byId(id)), byId(id)]), ['PSD の並び', psd, T]];
   const over: string[] = []; const hid: string[] = []; const face: string[] = []; let top = { v: 0, tag: '' };
-  for (const [name, c, t] of who) for (const a of c === psd ? RAISED.map(get) : ANIMS) {
-    const raised = RAISED.includes(a.id); const w = worst(c, t, a, raised ? 24 : 8); const tag = `${name} ${a.name}`;
+  for (const [name, c, t] of who) for (const a of ANIMS) {
+    const raised = SHOWN.includes(a.id); const w = worst(c, t, a, raised ? 24 : 8); const tag = `${name} ${a.name}`;
     if (w.head > 0.6) over.push(`${tag} ${pc(w.head)}`);
     if (w.head > top.v) top = { v: w.head, tag };
     if (raised && w.head > 0.05) hid.push(`${tag} ${pc(w.head)}`);
     if (raised && w.face > 0) face.push(`${tag} ${pc(w.face)}`);
   }
-  check(`斜めの 3 つの素体 × 全部の動き ${ANIMS.length} 種: 手が、頭と髪の後ろに 6 割より多く隠れない`, over.length === 0, over.slice(0, 8).join(' | ') || `一番は ${top.tag} ${pc(top.v)}`);
-  check('手を上げる 5 つ: 手が頭と髪に隠れない', hid.length === 0, hid.join(' | '));
-  check('手を上げる 5 つ: 目と口に、腕と手が掛からない', face.length === 0, face.join(' | '));
+  check(`斜めの 3 つの素体と PSD の並び × 全部の動き ${ANIMS.length} 種: 手が、頭と髪の後ろに 6 割より多く隠れない`, over.length === 0, over.slice(0, 8).join(' | ') || `一番は ${top.tag} ${pc(top.v)}`);
+  check('手を上げる 6 つ: 手が頭と髪に隠れない', hid.length === 0, hid.join(' | '));
+  check('手を上げる 6 つ: 目と口に、腕と手が掛からない', face.length === 0, face.join(' | '));
   // 測り方の確かめ: 正面の形のままなら、斜めの SD では 5 つとも引っ掛かる
-  const before = RAISED.map((id) => `${id} ${pc(worst(M, T, PRESET_ANIMATIONS.find((a) => a.id === id)!, 24).head)}`);
+  const before = RAISED.map((id) => `${id} ${pc(worst(M, T, front(id), 24).head)}`);
   check('正面の形のままなら、5 つとも手が 6 割より多く隠れる（上の検査が見落とさない）', before.every((x) => parseInt(x.split(' ')[1], 10) > 60), before.join('・'));
+  const fist = worst(M, T, front('victory'), 24).face; const palm = worst(psd, T, front('shrug'), 24).head;
+  check('正面の形のままなら、勝利はこぶしが目に掛かり、肩をすくめるは PSD の並びで奥の手が 6 割より多く隠れる', fist > 0.1 && palm > 0.6, `${pc(fist)}・${pc(palm)}`);
+  // 肩をすくめるは、PSD の並びのためだけの直し: 素体の順のキャラの絵は 1 画素も変わらない（奥の手に盾を持たせても）。PSD の並びに後から足した盾（z は素体の 95）は、胴の前へ出ない
+  const plate: RGBAImage = { width: 90, height: 110, data: new Uint8ClampedArray(90 * 110 * 4).fill(255) };
+  const armed = (c: RigCharacter): RigCharacter => ({ ...c, slots: { ...c.slots, itemR: { variants: [{ id: 'a900', name: '盾', image: plate, x: c.joints.handR.x - 45, y: c.joints.handR.y - 50 }], active: 0 } } });
+  const print = (c: RigCharacter, t: RigTemplate, a: RigAnimation): string => { const h = createHash('sha256'); for (const f of bakeFrames(c, t, a, 12, AUTO_DEFAULT, { seed: 1 })) h.update(renderFrame(solve(c, t, f).items, { x: 0, y: 0, w: t.width, h: t.height }).data); return h.digest('hex'); };
+  const moved = who.slice(0, 3).flatMap(([name, c, t]): [string, RigCharacter, RigTemplate][] => [[name, c, t], [`${name} + 盾`, armed(c), t]]).filter(([, c, t]) => print(c, t, front('shrug')) !== print(c, t, get('shrug'))).map(([name]) => name);
+  check('肩をすくめる: 素体の順のキャラでは、盾を持っていても絵が 1 画素も変わらない', moved.length === 0, moved.join());
+  const order = solve(armed(psd), T, sampleAnimation(get('shrug'), 0.6)).items.map((it) => it.slot).filter((s) => /^(hairBack|handR|itemR|body)$/.test(s)).join();
+  check('肩をすくめる: PSD の並びに足した盾は、手の前・胴の後ろのまま', order === 'hairBack,handR,itemR,body', order);
   const lim = limitsFor(T); const out: string[] = [];
-  for (const id of RAISED) for (const tr of get(id).tracks) if (tr.prop === 'rot' && lim[tr.bone]) for (const k of tr.keys) if (k.v < lim[tr.bone][0] || k.v > lim[tr.bone][1]) out.push(`${id} ${tr.bone} ${k.v}`);
-  check('手を上げる 5 つ: 決めた角度が、広げる前の可動域の中', out.length === 0, out.join(' | '));
+  for (const id of SHOWN) for (const tr of get(id).tracks) if (tr.prop === 'rot' && lim[tr.bone]) for (const k of tr.keys) if (k.v < lim[tr.bone][0] || k.v > lim[tr.bone][1]) out.push(`${id} ${tr.bone} ${k.v}`);
+  check('手を上げる 6 つ: 決めた角度が、広げる前の可動域の中', out.length === 0, out.join(' | '));
   // 攻撃: 当たりの合図は 1 回・正面と近い時刻。その瞬間から、振り下ろした手が何にも隠れない（正面の形は、胴の後ろへ入る）
   const at = get('attack'); const strike: string[] = [];
   for (const [name, c, t] of who) {
