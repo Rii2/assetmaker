@@ -47,11 +47,8 @@ export function bulkRows(lines: readonly BulkLine[], on: (line: number) => boole
 
   if (source.kind === 'split') {
     const free = act.filter((i) => !rows.has(i)); const pool = without(source.spans, used);
-    for (const { line, span } of matchSpans(free.length, pool)) {
-      // もう決めた所をまたいでつながった時は、その手前まで（残りは、使っていない音になる）
-      const wall = Math.min(span.to, ...used.map((u) => u.from).filter((t) => t > span.from));
-      put(free[line], { file: 0, from: span.from, to: Math.max(...pool.filter((x) => x.from >= span.from && x.to <= wall).map((x) => x.to)) }, 'order');
-    }
+    // もう決めた所と捨てた所をまたいでは、つながない（つなげずに余った後ろの区間は、使っていない音になる）
+    for (const { line, span } of matchSpans(free.length, pool, used)) put(free[line], { file: 0, from: span.from, to: span.to }, 'order');
   } else {
     const { files } = source; const taken = new Set(used.map((x) => x.file)); const whole = (f: number): Piece => ({ file: f, from: 0, to: files[f].duration });
     // 表に出していないセリフ（もう声がある物）の文が名前に入っている音は、ほかのセリフへ回さない
