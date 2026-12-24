@@ -50,7 +50,9 @@ function likeness(p: Pic, f: number, list: readonly Old[], dx = 0, dy = 0): numb
   let both = 0, any = 0;
   for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
     const x = l + ((i + 0.5) / GRID) * (r - l), y = u + ((j + 0.5) / GRID) * (d - u);
-    const n = solid(p, (x - dx) / f, (y - dy) / f), o = list.some(({ a }) => solid(a, x, y));
+    const n = solid(p, (x - dx) / f, (y - dy) / f);
+    let o = false;
+    for (let k = 0; k < list.length && !o; k++) o = solid(list[k].a, x, y);
     if (n && o) both++;
     if (n || o) any++;
   }
@@ -92,8 +94,18 @@ const isPair = (c: RigCharacter, to: readonly Old[]): boolean => to.length === 2
 /** 近い骨を探す時に見る骨（揺れる骨・目や口の骨は見ない）。 */
 const FIRM = /^(head|neck|chest|hip|(arm|leg)(Upper|Lower)[LR]|(hand|foot)[LR])$/;
 
-/** 読み方を替えても変わらない物（1 度だけ作る）。packed = 形から当てて取り込んだ時の、重ねた後の自分のパーツ・near = 絵 → いちばん近い今の絵の骨。 */
-interface Shared { packed(): OwnPart[]; near(p: RigSourceLayer): ReturnType<typeof nearBone> }
+type Compare = (p: Pic, to: readonly Old[]) => number;
+/** 読み方を替えても変わらない物（1 度だけ作る）。packed = 形から当てて取り込んだ時の、重ねた後の自分のパーツ・near = 絵 → いちばん近い今の絵の骨・like と loose = 似かた。 */
+interface Shared { packed(): OwnPart[]; near(p: RigSourceLayer): ReturnType<typeof nearBone>; like: Compare; loose: Compare }
+/** 同じ組の似かたを、読み方を替えるたびに測り直さない。 */
+function once(calc: Compare): Compare {
+  const seen = new Map<Pic, Map<string, number>>();
+  return (p, to) => {
+    const row = seen.get(p) ?? new Map<string, number>(), key = to.map((e) => e.a.id).join(), v = row.get(key) ?? calc(p, to);
+    seen.set(p, row.set(key, v));
+    return v;
+  };
+}
 
 /** 1 通りの読み方で、新しい絵の行き先を全部決める。 */
 function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: Omit<ReadOptions, 'shapes'>, shared: Shared): Plan {
@@ -102,7 +114,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   /** まだ新しい絵の決まっていない、今の絵。 */
   const free = new Set<Old>([...Object.entries(c.slots).flatMap(([slot, s]) => s.variants.map((a): Old => ({ a, slot }))), ...c.loose.map((a): Old => ({ a, slot: null }))]);
   const inSlot = (slot: string): Old[] => [...free].filter((e) => e.slot === slot);
-  const like = (p: Placed, to: readonly Old[]): number => likeness(p.layer, f, to);
+  const like = (p: Placed, to: readonly Old[]): number => shared.like(p.layer, to);
   const take = (p: Placed, to: Old[], limb = false): void => { plan.swaps.push({ p, to, limb }); for (const e of to) free.delete(e); };
   /** list のうち、いちばん似た 1 枚（似かたが least に満たなければ null）。 */
   const closest = (p: Placed, list: readonly Old[], least: number): Old | null => {
@@ -215,7 +227,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   const born = (e: Old): number => Number(e.a.id.slice(1)) || 0; // 色違いの写しは後から足した物なので、同じ形なら先の物
   // 見えている絵なので、いま出している絵の方を少し先にする（よく似た着替えの方へ行かないように）
   const shown = (e: Old): number => (e.slot !== null && c.slots[e.slot].variants[c.slots[e.slot].active] === e.a ? 0.1 : 0);
-  const table = [...rest].filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => [...free].flatMap((e) => [...chains(e), ...twins(e)]).map((to) => ({ p, to, v: looseLikeness(p.layer, f, to) })))
+  const table = [...rest].filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => [...free].flatMap((e) => [...chains(e), ...twins(e)]).map((to) => ({ p, to, v: shared.loose(p.layer, to) })))
     .filter((e) => e.v >= ALIKE && (!isPair(c, e.to) || halvesOf(e.p.layer))).map((e) => ({ ...e, v: e.v + shown(e.to[0]) }));
   for (const { p, to } of table.sort((a, b) => b.v - a.v || b.to.length - a.to.length || born(a.to[0]) - born(b.to[0]))) {
     if (rest.has(p) && to.every((e) => free.has(e))) { take(p, to); rest.delete(p); }
@@ -268,6 +280,8 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   const shared: Shared = {
     packed: () => (packed ??= packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, true)),
     near: (p) => { const b = near.get(p) ?? nearBone(c, p, f); near.set(p, b); return b; },
+    like: once((p, to) => likeness(p, f, to)),
+    loose: once((p, to) => looseLikeness(p, f, to)),
   };
   for (const guess of [true, false]) for (const occupied of [new Set<string>(), filled]) {
     const p = planFor(c, t, source, f, { custom, groups, split, occupied, guess }, shared);
