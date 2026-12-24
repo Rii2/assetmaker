@@ -1880,6 +1880,7 @@ window.addEventListener('drop', (e) => {
   overlay.classList.remove('show');
   if (inBatch()) return; // 09 一括の一覧が自分で受ける（開いている絵は替えない）
   if (inRigArea(e)) return; // 10 アニメの画面が自分で受ける
+  if (document.querySelector('dialog[open]')) return; // 窓が開いている間は、後ろで絵を開かない（窓が受ける物は、窓の側が先に取る）
   const f = e.dataTransfer?.files?.[0];
   if (f) loadFile(f);
 });
@@ -1887,6 +1888,7 @@ window.addEventListener('drop', (e) => {
 // Paste from clipboard.
 window.addEventListener('paste', (e) => {
   if (inBatch() || shell.current === 'scene') return; // 11 動画は自分で受ける
+  if (document.querySelector('dialog[open]')) return; // 窓が開いている間は、後ろの絵を貼った物に替えない
   const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file');
   const f = item?.getAsFile();
   if (f) { e.preventDefault(); loadFile(f); }
