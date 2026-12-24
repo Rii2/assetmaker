@@ -512,6 +512,11 @@ async function main() {
     await answer('入れ替える'); s = await now(); check('「入れ替える」: 増えない', s.cast.length === 1 && s.cast[0].name === 'ユイ' && s.items.length === 1, s.cast.map((c) => c.name).join('・')); await undo();
     await rig(); await toVideo(); await answer('新しい人として足す'); s = await now(); check('「新しい人として足す」: 足す', s.cast.length === 2 && s.cast[1].name === 'べつの名前' && s.items.length === 2, s.cast.map((c) => c.name).join('・')); await undo();
     await rig(); await toVideo(); await esc(); await sleep(200); check('Esc で閉じると、何も変えない', !(await dialog()) && (await mark()) === before);
+    // 台本で作った人形「アキ」（中の名前は「人形」）1 人の動画へ、アニメのサンプルの人形
+    await open(); await sample(); await toVideo(); await ev(`(() => { const s = ${S}.store, p = s.project; s.commit({ ...p, cast: p.cast.map((c) => ({ ...c, name: 'アキ', motions: [] })), cuts: p.cuts.map((c) => ({ ...c, items: c.items.map((i) => (i.kind === 'actor' ? { ...i, name: 'アキ', motions: [] } : i)) })) }, '用意'); return true; })()`);
+    const doll = await mark(); await rig(); await toVideo(); const d = await dialog(); await shot('T-doll');
+    check('入れた時の名前だけが同じ人形は、黙って入れ替えずに聞く', d?.text === '前に入れた「アキ」を、今の姿に入れ替えますか' && (await mark()) === doll, J(d));
+    await answer('新しい人として足す'); s = await now(); check('「新しい人として足す」で、アキは残る', s.cast.map((c) => c.name).join('・') === 'アキ・人形', s.cast.map((c) => c.name).join('・'));
   });
 
   await step('U', '読めない声を選んだ時、段の中の文が見えていなければ、知らせでも言う', async () => {
