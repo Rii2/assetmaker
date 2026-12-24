@@ -595,6 +595,8 @@ export interface RigStore {
   addMotion(m: RigAnimation, label: string): boolean;
   commitMotion(next: RigAnimation, label: string): void;
   previewMotion(next: RigAnimation): void;
+  /** 積んでいない動きを 1 つだけ、見ている間だけ motions の最後に見せる（プリセットに重ねる時の写し）。null でやめる。履歴に入らず、覚えない（settled には出ない）。 */
+  tryMotion(next: RigAnimation | null): void;
   removeMotion(id: string, label: string): void;
   importMotions(list: readonly RigAnimation[], label: string): number;
   /**

@@ -786,14 +786,20 @@ async function main() {
 
     // プリセットの上
     await tap('.rm-anims button', '走り');
-    const h2 = await history(), p2 = await looks();
+    const h2 = await history(), p2 = await looks(), again = () => ev(`${S}.canRedo`), kept = () => ev(`localStorage.getItem('assetmaker.rig.motions')`), k2 = await kept();
     await tap('.rm-stack');
     await frames(4);
+    check('プリセットに重ねて見ている間も、積まない・覚えない・やり直しの列はそのまま', (await history()) === h2 && (await again()) && (await kept()) === k2, await kept());
     check('プリセットの上でも重ねて見える・一覧には出さない・プリセットに印', (await looks()) !== p2 && J(await cards()) === J(['歩き']) && await ev(`${pick('.rm-anims button', '走り')}.getAttribute('aria-checked') === 'true'`) && !(await exists('.rm-compose .btn', 'この動きを直す')), J(await cards()));
     await shot('7-preset');
     await tap('.rm-compose .btn', '閉じる');
     await frames(4);
-    check('閉じると、写しは残らない・プリセットに戻る', (await history()) === h2 && (await view()).animId === 'run' && (await looks()) === p2);
+    check('閉じると、写しは残らない・プリセットに戻る', (await history()) === h2 && (await view()).animId === 'run' && (await looks()) === p2 && (await kept()) === k2 && (await motions()).length === 1);
+    await redo();
+    check('その後のやり直すは、前の列のまま（決めていない写しは出ない）', J(await cards()) === J(['歩き', '歩き＋手を振る']), J(await cards()));
+    await undo();
+    await tap('.rm-anims button', '走り');
+    await frames(4);
     await tap('.rm-stack');
     await frames(4);
     await tap('.rm-compose .btn', '新しい動きにする');

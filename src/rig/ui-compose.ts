@@ -15,7 +15,7 @@ const LABEL = '動きを重ねる';
 
 export interface ComposePanel {
   readonly el: HTMLElement;
-  /** 自分の動きかプリセットの id。プリセットの上に重ねる時は、見ている間だけの写しを足す（閉じると消える）。 */
+  /** 自分の動きかプリセットの id。プリセットの上に重ねる時は、見ている間だけの写しを見せる（積まない・閉じると消える）。 */
   open(baseId: string): void;
   /** id が、見ている間だけの写しなら、元のプリセットの id。違えば null。 */
   presetOf(id: string | null): string | null;
@@ -64,8 +64,8 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
   let masked = false;
   /** 重ねる元の名前（プリセットの写しでは、プリセットの名前）。 */
   let baseName = '';
-  /** プリセットの写し。motions = 足した直後の自分の動きの一覧（この後に何も積まれていなければ、元に戻すで消せる）。 */
-  let copy: { id: string; preset: string; motions: readonly RigAnimation[] | null } | null = null;
+  /** 見ている間だけの、プリセットの写し。 */
+  let copy: { id: string; preset: string } | null = null;
   let studio = false;
   let raf = 0;
   let listSig = '';
@@ -140,13 +140,7 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     offStore = null;
     const c = copy;
     copy = null;
-    if (c) {
-      if (store.view.animId === c.id) store.setView({ animId: c.preset });
-      if (store.settled.motions.some((m) => m.id === c.id)) {
-        if (store.settled.motions === c.motions && store.undoLabel === LABEL) store.undo();
-        else queueMicrotask(() => store.removeMotion(c.id, '動きを重ねるのをやめる'));
-      }
-    }
+    if (c && store.view.animId === c.id) store.setView({ animId: c.preset });
     if (why === 'cancel' && studio) store.setView({ studio: true });
     if (why === 'cancel' && inside && opener?.isConnected) opener.focus();
   }
@@ -161,13 +155,12 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     studio = store.view.studio && store.view.animId === src.id;
     baseName = src.name;
-    let id = src.id;
+    let what: string | RigAnimation = src.id;
     if (src.builtin) {
       const c = simplifyMotion(duplicateMotion(src));
-      copy = { id: c.id, preset: src.id, motions: null };
-      if (!store.addMotion(c, LABEL)) { copy = null; ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-      copy.motions = store.settled.motions;
-      id = c.id;
+      copy = { id: c.id, preset: src.id };
+      store.tryMotion(c);
+      what = c;
     }
     title.textContent = `「${baseName}」に重ねる`;
     title.title = baseName;
@@ -182,9 +175,9 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     fillOvers();
     adopt();
     el.hidden = false;
-    store.setView({ animId: id, playing: true, studio: false });
+    store.setView({ animId: copy?.id ?? src.id, playing: true, studio: false });
     offStore = store.subscribe((what) => { if (what === 'motions') fillOvers(); });
-    trial.start(id);
+    trial.start(what);
     el.scrollIntoView({ block: 'nearest' });
     overSel.focus({ preventScroll: true });
   }

@@ -88,6 +88,14 @@ export function createRigStore(opt: {
   /** 今の自分の動き。previewMotion 中は stack[at].motions と違う（積まない差し替え）。 */
   let motions: readonly RigAnimation[] = noMotions;
   let savedMotions: readonly RigAnimation[] = motions;
+  /** 積んでいない、見ている間だけの動き（tryMotion）と、それを足した一覧。 */
+  let tried: RigAnimation | null = null;
+  let withTried: { from: readonly RigAnimation[]; tried: RigAnimation; list: readonly RigAnimation[] } | null = null;
+  const shownMotions = (): readonly RigAnimation[] => {
+    if (!tried) return motions;
+    if (withTried?.from !== motions || withTried.tried !== tried) withTried = { from: motions, tried, list: [...motions, tried] };
+    return withTried.list;
+  };
   /** 直前の自分の動きの書き込みが失敗した（容量の上限など）。次に書けたら false。 */
   let saveFailed = false;
   /** saveFailed が変わったのにまだ 'motions' を出していない。 */
@@ -232,11 +240,11 @@ export function createRigStore(opt: {
   const store: RigStore = {
     get character() { return current(); },
     get settled() { return stack[at]; },
-    get previewing() { return live !== undefined || motions !== stack[at].motions; },
+    get previewing() { return live !== undefined || tried !== null || motions !== stack[at].motions; },
     get template() { return resolveTemplate(); },
     get view() { return view; },
     get templates() { return all(); },
-    get motions() { return motions; },
+    get motions() { return shownMotions(); },
     get motionsSaveFailed() { return saveFailed; },
     get canUndo() { return at > 0; },
     get canRedo() { return at < stack.length - 1; },
@@ -387,6 +395,11 @@ export function createRigStore(opt: {
     previewMotion(next) {
       if (!motions.some((x) => x.id === next.id)) return;
       motions = motions.map((x) => (x.id === next.id ? next : x));
+      emit('motions');
+    },
+    tryMotion(next) {
+      if (next === tried) return;
+      tried = next;
       emit('motions');
     },
     removeMotion(id, label) {
