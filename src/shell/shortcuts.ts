@@ -4,7 +4,7 @@
 export interface Shortcut { group: string; keys: string[]; label: string }
 
 /** 組の並び。 */
-export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き', 'パーツ', '一括', 'アニメ', '動画'] as const;
+export const GROUPS = ['共通', '表示', '色・レイヤー', '切り抜き', 'パーツ', '一括', 'アニメ', 'アニメ（演じる）', '動画'] as const;
 
 // keys は 1 つの操作に使う「同じ意味の別のキー」の並び（どれか 1 つでよい）。「+」でつなぐ物は同時押し。
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -76,7 +76,32 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: 'アニメ', keys: ['ドラッグ'], label: 'スタジオ: 関節を引く（手首・足首は腕・脚ごと）' },
   { group: 'アニメ', keys: ['ダブルクリック', 'P'], label: 'スタジオ: 手・足の関節のピンを切り替える' },
   { group: 'アニメ', keys: ['K'], label: 'スタジオ: 今の時刻に選んだ骨のキーを打つ' },
-  { group: 'アニメ', keys: ['Esc'], label: 'スタジオ: 引いている途中の操作を取り消す' },
+  { group: 'アニメ', keys: ['Esc'], label: 'スタジオ: 引いている途中の操作を取り消す・キーの選びを外す' },
+  // 時刻と見た目（src/rig/stage.ts）
+  { group: 'アニメ', keys: [',', '.'], label: '1 コマ戻る・進む' },
+  { group: 'アニメ', keys: ['<', '>'], label: '前・次のキーの時刻へ（骨を選んでいれば、その骨のキー）' },
+  { group: 'アニメ', keys: ['F'], label: 'スタジオ: 仕上がりの見た目の入／切' },
+  { group: 'アニメ', keys: ['T'], label: 'スタジオ: 選んだ骨の通り道の入／切' },
+  // タイムライン（src/rig/ui-timeline-keys.ts。ステージを触っている間も効く。Shift+←→ はタイムラインの中だけ）
+  { group: 'アニメ', keys: ['Home', 'End'], label: 'スタジオ: 動きの初め・終わりの時刻へ' },
+  { group: 'アニメ', keys: ['Ctrl+A'], label: 'スタジオ: 見えている行のキーを全部選ぶ' },
+  { group: 'アニメ', keys: ['Ctrl+C'], label: 'スタジオ: 選んだキーをコピー（無ければ今の姿勢）' },
+  { group: 'アニメ', keys: ['Ctrl+X'], label: 'スタジオ: 選んだキーを切り取る' },
+  { group: 'アニメ', keys: ['Ctrl+V'], label: 'スタジオ: コピーした物を今の時刻に貼り付ける' },
+  { group: 'アニメ', keys: ['Ctrl+Shift+V'], label: 'スタジオ: 左右を入れ替えて貼る' },
+  { group: 'アニメ', keys: ['Ctrl+D'], label: 'スタジオ: 選んだキーと同じ物を、すぐ後ろへ足す' },
+  { group: 'アニメ', keys: ['Delete', 'Backspace'], label: 'スタジオ: 選んだキーを消す' },
+  { group: 'アニメ', keys: ['Shift+←', 'Shift+→'], label: 'タイムライン: 選んだキーを 1 コマ動かす' },
+  { group: 'アニメ', keys: ['Shift+F10'], label: 'タイムライン: キーの操作の一覧を出す（右クリックと同じ）' },
+  { group: 'アニメ', keys: ['I', 'O'], label: 'スタジオ: 今の時刻を再生範囲の頭・終わりにする' },
+  { group: 'アニメ', keys: ['M'], label: 'スタジオ: 今の時刻に合図を打つ' },
+  { group: 'アニメ', keys: ['G'], label: 'スタジオ: グラフの入／切' },
+  { group: 'アニメ', keys: ['+', '-'], label: 'スタジオ: タイムラインの拡大・縮小' },
+  // ---- 10 アニメの「演じる」（欄を開いている間だけ。上のキーより先に受ける）----
+  { group: 'アニメ（演じる）', keys: ['A', 'I', 'U', 'E', 'O'], label: '押している間、口の形を変える（あ・い・う・え・お）' },
+  { group: 'アニメ（演じる）', keys: ['Q', 'W'], label: '押している間、首をかしげる' },
+  { group: 'アニメ（演じる）', keys: ['R'], label: '録り始める・止める' },
+  { group: 'アニメ（演じる）', keys: ['Esc'], label: '録るのをやめる（録った物は捨てる）／もう一度で欄を閉じる' },
   // ---- 11 動画 ----
   { group: '動画', keys: ['Space'], label: '再生／停止' },
   { group: '動画', keys: ['←', '→'], label: '1 コマ戻る・進む（Shift で 1 秒）' },
@@ -91,6 +116,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: '動画', keys: ['C'], label: 'カメラを動かすモードの入／切' },
   { group: '動画', keys: ['Alt'], label: 'タイムライン: 押している間は吸い付かない' },
   { group: '動画', keys: ['Esc'], label: '引いている途中の操作を取り消す・選択を外す' },
+  { group: '動画', keys: [',', '.'], label: '1 コマ戻る・進む' },
+  { group: '動画', keys: ['<', '>'], label: '前・次の目印かカットの頭へ' },
+  { group: '動画', keys: ['M'], label: '今の時刻に目印を打つ' },
+  { group: '動画', keys: ['I', 'O'], label: '今の時刻を再生範囲の頭・終わりにする' },
 ];
 
 /** 表の検査（組の外の組名・空の文言・同じ組で同じキーの重なり）。問題の文を返す。 */
