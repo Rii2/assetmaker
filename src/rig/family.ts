@@ -183,21 +183,31 @@ const tagOfName = remember((name: string): VariantTag | null => {
 
 /** 口の形の語（docs/assetmaker/pro-contract.md §1.1）。語は NFKC・小文字にそろえた物。 */
 const SHAPE_WORDS: ReadonlyMap<string, MouthShape> = new Map(([
-  ['a', 'a aa ah あ ア ぁ'], ['i', 'i ih い イ'], ['u', 'u ou う ウ'], ['e', 'e ee eh え エ'], ['o', 'o oh お オ'], ['n', 'n m mbp rest sil ん ン'],
+  ['a', 'a aa ah あ ア ぁ'], ['i', 'i ih い イ'], ['u', 'u ou う ウ'], ['e', 'e ee eh え エ'], ['o', 'o oh お オ'], ['n', 'n m mbp rest sil ん ン 閉 shut'],
 ] as [MouthShape, string][]).flatMap(([shape, words]) => words.split(' ').map((w) => [w, shape] as const)));
 const HALF_WORDS: ReadonlySet<string> = new Set(['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid']);
+
+/** 名前を cut で語に分け、語の前後の「口」「mouth」「kuchi」「の」を外す。 */
+const mouthWords = (name: string, cut: RegExp): string[] => name.normalize('NFKC').toLowerCase().split(cut)
+  .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
 
 export interface MouthName { readonly shape: MouthShape | null; readonly half: boolean }
 /**
  * 口の絵の名前 → 形。読めなければ null。half = 半分だけ開いた絵（形が読めなくても返す）。
  * 名前を空白と記号（_ - / （） ・ 、）で語に分け、語の前後の「口」「mouth」「kuchi」「の」を外して、残った最初の語で決める
- * （「口_あ」「mouth-A」「口のい」「う（小）」）。印が「閉じ」の名前は、いつも n。返す物は覚えて使い回すので書き換えない。
+ * （「口_あ」「mouth-A」「口のい」「う（小）」）。それで読めない時だけ、. : [ ] 【 】 でも分け、最初の語の後ろの番号を外して読み直す
+ * （「mouth.a」「口：あ」「口【あ】」「あ1」）。印が「閉じ」の名前は、いつも n。返す物は覚えて使い回すので書き換えない。
  */
 export function mouthName(name: string): MouthName { return shapeOfName(name); }
 const shapeOfName = remember((name: string): MouthName => {
-  const words = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/)
-    .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
-  return Object.freeze({ shape: variantTag(name) === 'closed' ? 'n' : SHAPE_WORDS.get(words[0] ?? '') ?? null, half: words.some((w) => HALF_WORDS.has(w)) });
+  let words = mouthWords(name, /[\s_\-/()・、]+/);
+  let shape = variantTag(name) === 'closed' ? 'n' : SHAPE_WORDS.get(words[0] ?? '') ?? null;
+  if (!shape) {
+    const more = mouthWords(name, /[\s_\-/()・、.:[\]【】]+/);
+    shape = SHAPE_WORDS.get((more[0] ?? '').replace(/\d+$/, '')) ?? null;
+    if (shape) words = more;
+  }
+  return Object.freeze({ shape, half: words.some((w) => HALF_WORDS.has(w)) });
 });
 
 /**

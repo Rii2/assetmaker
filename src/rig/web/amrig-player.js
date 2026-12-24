@@ -75,21 +75,26 @@ function bezierEase(c, u) {
 // ---- 絵の選び方（family.ts の pickAttachment と同じ決まり。tests/rig-export-pro.test.ts が総当たりで確かめる）----
 const OPEN_WORDS = ['開き', '開け', 'あ', 'open'];
 const CLOSED_WORDS = ['閉じ', 'とじ', 'closed', 'close', 'blink'];
-const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン' };
+const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン 閉 shut' };
 const HALF_WORDS = ['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid'];
 const NEAR_SHAPES = { a: ['a', 'o', 'e'], i: ['i', 'e', 'a'], u: ['u', 'o', 'a'], e: ['e', 'a', 'i'], o: ['o', 'u', 'a'], n: ['n'] };
 const OPEN_SHAPES = ['a', 'o', 'e', 'i', 'u'];
 const fold = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-/** 名前の読み { tag, shape, half }（名指しの名前の絵が無い時に、写しを選ぶのに使う）。 */
+const mouthWords = (name, cut) => name.normalize('NFKC').toLowerCase().split(cut)
+  .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
+const shapeOf = (word) => Object.keys(SHAPE_WORDS).find((k) => SHAPE_WORDS[k].split(' ').includes(word)) || null;
+/** 名前の読み { tag, shape, half }（名指しの名前の絵が無い時に、写しを選ぶのに使う）。family.ts の variantTag・mouthName と同じ。 */
 function readName(name) {
   const n = fold(name);
   const hit = (words) => !!n && words.some((w) => (fold(w).length === 1 ? n === fold(w) : n.includes(fold(w))));
   const tag = hit(CLOSED_WORDS) ? 'closed' : hit(OPEN_WORDS) ? 'open' : null;
-  const words = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/)
-    .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
-  let shape = null;
-  if (tag === 'closed') shape = 'n';
-  else for (const k in SHAPE_WORDS) if (words.length && SHAPE_WORDS[k].split(' ').includes(words[0])) shape = k;
+  let words = mouthWords(name, /[\s_\-/()・、]+/);
+  let shape = tag === 'closed' ? 'n' : shapeOf(words[0]);
+  if (!shape) {
+    const more = mouthWords(name, /[\s_\-/()・、.:[\]【】]+/);
+    shape = shapeOf((more[0] || '').replace(/\d+$/, ''));
+    if (shape) words = more;
+  }
   return { tag, shape, half: words.some((w) => HALF_WORDS.includes(w)) };
 }
 /** 印・形・半分の読みが全部合う最初の絵（null の項目は見ない）。合う物の中に owned の絵があれば、それを先に。 */

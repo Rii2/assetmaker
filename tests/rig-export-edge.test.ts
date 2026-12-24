@@ -107,7 +107,7 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
 // ---- 2. 名前の読みの語: player = 正本（types.ts の VARIANT_TAG_WORDS）-----------------------------
 {
   // 元の絵が無く、色の写しだけが 2 枚当たる時は、名前の読みで選ぶ（ここだけ player が自分で名前を読む）
-  const words = [...VARIANT_TAG_WORDS.closed, ...VARIANT_TAG_WORDS.open, '閉眼', '半目', 'い', 'ん', 'mouth', 'n', 'small', '笑い目', 'Blink', 'ｂｌｉｎｋ', 'closed eye'];
+  const words = [...VARIANT_TAG_WORDS.closed, ...VARIANT_TAG_WORDS.open, '閉眼', '半目', 'い', 'ん', 'mouth', 'n', 'small', '笑い目', 'Blink', 'ｂｌｉｎｋ', 'closed eye', '閉', 'shut', 'mouth.a', '口：い', '口［う］', '口【え・小】', 'お1', 'n２', 'viseme_aa', '口:1'];
   const tails = ['（左の目のほう） 赤', '（小） 赤', '（開き） 赤', '（閉じ） 赤', '（とじ目のほう） 赤', ' 赤', '（い） 赤い'];
   let cases = 0, wrong = '';
   for (const slot of ['eyeL', 'mouth']) for (const w of words) for (const p of tails) for (const q of tails) {
