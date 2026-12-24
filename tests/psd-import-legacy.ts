@@ -19,10 +19,10 @@ export const LEGACY: Readonly<Record<string, string>> = {
   縮める: '8ee6b1915056284a',
   全身を組む: 'e79f75d18e0b85be',
   全身を足す: '0736de071f2b5bcf',
-  名前だけ: 'c206488a8ebda904',
-  グループ: 'ef66975df1ca03d9',
-  入れ子: '747d6b27d8e116d2',
-  '乱数の PSD を読む': '852f4b45bc3dd78d',
+  名前だけ: '5a0ee1cc6806f810',
+  グループ: 'b9483881a31f792c',
+  入れ子: 'c3fa18ccad16c79d',
+  '乱数の PSD を読む': '5790f646c046475c',
 };
 
 // ---- 素体（da43968 の写し）------------------------------------------------------------------------
@@ -84,7 +84,9 @@ type Mode = '名前だけ' | 'グループ' | '入れ子';
 
 export function legacyDigest(api: ReadApi): Record<string, string> {
   let seed = 20260914;
-  const rnd = (): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  // mulberry32。はじめは「1103515245 を掛けて 31 ビットに切る」式だったが、掛け算が 2^53 を超えて下の桁が落ち、2,497 回の後は 10,466 回ごとに
+  // 同じ並びへ戻っていた（下の 780 件と 120 件の多くが、同じ絵の繰り返しになる）。乱数の 4 つの値は、式を替えた後に、同じ da43968 のコードで出し直した
+  const rnd = (): number => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const int = (a: number, b: number): number => a + Math.floor(rnd() * (b - a + 1));
   const pick = <T>(l: readonly T[]): T => l[int(0, l.length - 1)];
 

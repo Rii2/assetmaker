@@ -3,8 +3,9 @@
 import { getLayerImageData, getLayerMaskImageData, initializeCanvas, readPsd, type Layer, type Psd } from 'ag-psd';
 import type { RGBAImage } from '../core/types.ts';
 import { colorViewOf } from '../delivery/doc-color.ts';
-import { blendFor, blendInto } from '../export/psd-composite.ts';
+import { blendFor, blendInto, type BlendFn } from '../export/psd-composite.ts';
 import { isSeeThrough } from '../see-through/names.ts';
+import { flatten as pile } from '../see-through/pixels.ts';
 import { applyPlane, planeOf, removeStray, scaleLayerImage, trimImage, type AlphaPlane } from './layer-image.ts';
 import { isPaperName, isRoleName, matchSlotName, slotKind } from './slot-names.ts';
 import { RIG_MAX_SIDE, RigError } from './types.ts';
@@ -140,17 +141,17 @@ function shrink(a: Art, f: number): Art {
   return scaleLayerImage(art.image, art.x, art.y, k);
 }
 
-/** clip（下の絵の α の中だけ）を守って src を base の上に重ねる。base の形（α）は変えない。 */
-function overlay(base: Art, src: Art, blendMode: string | undefined): void {
+/** clip（下の絵の α の中だけ）を守って src を base の上に重ねる。base の形（α）は変えない。fn = 合成モードの式（null = 通常）。 */
+function overlay(base: Art, src: Art, fn: BlendFn | null): void {
   const d = base.image.data, keep = planeOf(base.image, base.x, base.y);
   const inside = keep.data.map((v) => (v > 0 ? 255 : 0));
   for (let i = 0; i < inside.length; i++) if (inside[i]) d[i * 4 + 3] = 255;
   blendInto(d, base.image.width, base.image.height, src.image.data, src.image.width, src.image.height, src.x - base.x, src.y - base.y,
-    { alpha: 1, fn: blendFor(blendMode, '', [], new Set()), mask: null, clip: inside });
+    { alpha: 1, fn, mask: null, clip: inside });
   for (let i = 0; i < inside.length; i++) if (inside[i]) d[i * 4 + 3] = keep.data[i];
 }
 /** src を acc の上に重ねる（形も広がる）。acc を書き換えるか、広げた新しい物を返す。 */
-function stack(acc: Art | null, src: Art, blendMode: string | undefined): Art {
+function stack(acc: Art | null, src: Art, fn: BlendFn | null): Art {
   if (!acc) return src;
   const x0 = Math.min(acc.x, src.x), y0 = Math.min(acc.y, src.y);
   const w = Math.max(acc.x + acc.image.width, src.x + src.image.width) - x0, h = Math.max(acc.y + acc.image.height, src.y + src.image.height) - y0;
@@ -161,8 +162,13 @@ function stack(acc: Art | null, src: Art, blendMode: string | undefined): Art {
     out = { image: { data, width: w, height: h }, x: x0, y: y0 };
   }
   blendInto(out.image.data, w, h, src.image.data, src.image.width, src.image.height, src.x - x0, src.y - y0,
-    { alpha: 1, fn: blendFor(blendMode, '', [], new Set()), mask: null, clip: null });
+    { alpha: 1, fn, mask: null, clip: null });
   return out;
+}
+/** グループの中身を重ねた形（見えている物が在れば、その分だけ）。 */
+function shapeOf(list: readonly RigSourceLayer[]): AlphaPlane {
+  const seen = list.filter((l) => !l.hidden), all = pile([...(seen.length ? seen : list)].reverse()); // 奥 → 手前
+  return all ? planeOf(all.image, all.x, all.y) : { data: new Uint8Array(0), width: 0, height: 0, x: 0, y: 0, def: 0 };
 }
 function fade(a: Art, op: number): void {
   if (op < 1) for (let k = 3, d = a.image.data; k < d.length; k += 4) d[k] = Math.round(d[k] * op);
@@ -194,7 +200,9 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
   const tidy = !isSeeThrough({ layers: leaves.map((l) => ({ name: nameOf(l) })) as RigSourceLayer[] });
   let done = 0, held = 0, skipped = 0, nonNormal = 0;
   const n = { masks: 0, roles: 0, strays: 0, papers: 0 };
-  const clipped = new Set<Layer>();
+  const clipped = new Set<Layer>(), rough = new Set<Layer>();
+  /** 合成モードの式。計算できないモードは通常（null）で重ね、知らせに数える。 */
+  const modeOf = (l: Layer): BlendFn | null => { const odd: string[] = [], fn = blendFor(l.blendMode, '', odd, new Set()); if (odd.length) rough.add(l); return fn; };
 
   /** 1 枚を展開して切り詰める。次を展開する前に、展開した大きな画素は手放す。 */
   const decode = (l: Layer): Art | null => {
@@ -254,7 +262,7 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
     a = { ...a, image: color.show(a.image) };
     for (const c of on) {
       const s = yield* art(c, { path: [], hidden: false, op: 1, masks: [], clip: null, over: [] });
-      if (s) { overlay(a, s, c.blendMode); clipped.add(c); }
+      if (s) { overlay(a, s, modeOf(c)); clipped.add(c); }
     }
     fade(a, op);
     return a;
@@ -275,9 +283,9 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
       const a: Art | null = kids ? yield* flatten(base, clipUnits(kids), { ...inner, over: shown }) : yield* leaf(base, inner, shown);
       const lost = leavesOf(clips).length - leavesOf(shown).length;
       skipped += lost; done += lost;
-      if (a) acc = stack(acc, a, kids && base.blendMode === 'pass through' ? 'normal' : base.blendMode);
+      if (a) acc = stack(acc, a, modeOf(base));
     }
-    if (acc && ctx.over.length) for (const c of ctx.over) { const s = yield* art(c, inner); if (s) { overlay(acc, s, c.blendMode); clipped.add(c); } }
+    if (acc && ctx.over.length) for (const c of ctx.over) { const s = yield* art(c, inner); if (s) { overlay(acc, s, modeOf(c)); clipped.add(c); } }
     if (acc) acc = masked(acc, [...ctx.masks, g.mask ? maskOf(g) : null], true);
     if (acc && ctx.clip) acc = masked(acc, [ctx.clip], false);
     if (acc) fade(acc, ctx.op * opacityOf(g));
@@ -310,13 +318,15 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
       let shape: AlphaPlane | null = null;
       let gone = false;
       if (kids && isRoleGroup(base)) {
-        // 線と塗りに分かれたグループ: 1 枚にする。見えていない替え絵と、別のスロットの名前の子は残す
+        // 線と塗りに分かれたグループ: 1 枚にする。見えていない替え絵と、別のスロットの名前の子は残す（1 枚にした物より奥に在った子は、奥のまま）
         const all = clipUnits(kids);
         const lone = (u: ClipUnit): boolean => holdsOther(u.base, base) || (!!u.base.hidden && !isRoleName(nameOf(u.base)));
-        const kept = all.filter(lone);
-        if (kept.length) below = yield* walk(kept, inside(base, ctx, hidden, merge));
+        const lowest = all.findIndex((u) => !lone(u)), front = all.filter((u, k) => k > lowest && lone(u)), back = all.slice(0, Math.max(0, lowest));
+        const into = front.length + back.length > 0 ? inside(base, ctx, hidden, merge) : ctx;
+        if (front.length) below.push(...(yield* walk(front, into)));
         const a = yield* flatten(base, all.filter((u) => !lone(u)), { ...ctx, over: [...merge, ...ctx.over] });
-        if (a) { n.roles++; if (apart.length) shape = planeOf(a.image, a.x, a.y); below.push(hold(a, base, ctx, hidden)); }
+        if (a) { n.roles++; below.push(hold(a, base, ctx, hidden)); }
+        if (back.length) below.push(...(yield* walk(back, into)));
       } else if (kids) {
         below = yield* walk(clipUnits(kids), inside(base, ctx, hidden, merge));
       } else {
@@ -325,13 +335,18 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
           if (apart.length) shape = planeOf(a.image, a.x, a.y);
           if (base.blendMode && base.blendMode !== 'normal') nonNormal++;
           below = [hold(a, base, ctx, hidden)];
-        } else gone = true;
+        }
       }
+      if (below.length === 0) gone = true;
+      // 土台がグループなら、読んだ絵（縮めた後）を重ねた形で切る
+      const cover = kids && apart.length > 0 && !gone ? shapeOf(below) : null;
       for (let k = apart.length - 1; k >= 0; k--) {
-        const c = apart[k];
+        const c = apart[k], above = merge.filter((m) => clips.indexOf(m) > clips.indexOf(c)); // 上に乗る影などは、この絵にも掛かる
         if (gone) { const lost = leavesOf([c]).length; skipped += lost; done += lost; continue; } // 土台に絵が無ければ、乗っている絵も出ない
-        // 土台がグループの時は、形で切らずにそのまま出す
-        out.push(...(yield* walk([{ base: c, clips: [] }], { ...ctx, hidden, clip: shape ?? ctx.clip, over: [] })));
+        for (const l of yield* walk([{ base: c, clips: [] }], { ...ctx, hidden: below.every((b) => b.hidden), clip: shape ?? ctx.clip, over: [...above, ...ctx.over] })) {
+          const cut = cover && applyPlane(l.image, l.x, l.y, cover) ? trimImage(l.image, l.x, l.y) : l;
+          if (cut) out.push({ ...l, ...cut }); else skipped++;
+        }
       }
       out.push(...below);
     }
@@ -341,7 +356,7 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
   const layers = yield* walk(clipUnits(psd.children ?? []), { path: [], hidden: false, op: 1, masks: [], clip: null, over: [] });
   const width = f === 1 ? W : Math.max(1, Math.round(W * f)), height = f === 1 ? H : Math.max(1, Math.round(H * f));
   const out: RigSourceX = { name, width, height, layers, scale: f, skipped };
-  if (nonNormal > 0) out.nonNormalBlend = nonNormal;
+  if (nonNormal + rough.size > 0) out.nonNormalBlend = nonNormal + rough.size;
   const notes: string[] = [];
   if (f !== 1) notes.push(`絵が大きいので、${W}×${H} から ${width}×${height} に縮めました`);
   if (n.papers > 0) notes.push('背景を外しました');

@@ -121,9 +121,24 @@ export function blobsOf(img: RGBAImage): Blob[] {
 const blobGap = (a: Blob, b: Blob): number => Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.y0 - b.y1, b.y0 - a.y1));
 
 /**
+ * 塊 b から d 以内に、main のどれか（b 自身を除く）が在るかを調べる関数。外接を粗い升 cell に入れておき、近くの升だけを見る
+ * （ざらついた絵では塊が 10 万個を超え、総当たりでは 1 枚に 1 分かかる）。
+ */
+function finder(main: readonly Blob[], cell: number): (b: Blob, d: number) => boolean {
+  const grid = new Map<number, Blob[]>();
+  const walk = (b: Blob, d: number, f: (key: number) => boolean): boolean => {
+    for (let j = Math.floor((b.y0 - d) / cell), j1 = Math.floor((b.y1 + d) / cell); j <= j1; j++) for (let i = Math.floor((b.x0 - d) / cell), i1 = Math.floor((b.x1 + d) / cell); i <= i1; i++) if (f(j * 65536 + i)) return true;
+    return false;
+  };
+  for (const m of main) walk(m, 0, (k) => { const list = grid.get(k); if (list) list.push(m); else grid.set(k, [m]); return false; });
+  return (b, d) => walk(b, d, (k) => grid.get(k)?.some((m) => m !== b && blobGap(m, b) <= d) === true);
+}
+
+/**
  * はぐれ点を消す（絵を書き換える）。消した塊の数を返す。いちばん大きな塊は消さない。(x, y) = 絵の左上・(W, H) = キャンバス。
  * - 小さな点: いちばん大きな塊の面積の 0.05% より小さく、小さな点でない塊から画面の長辺の 6% より離れている。近くの点（ほくろ・飛沫）は残す。
- * - 画面の縁に張り付いた細い線: 厚さ 2 画素まで（大きなキャンバスでは長辺の 0.1% まで）。
+ * - 画面の縁に張り付いた細い線: 厚さ 2 画素まで（大きなキャンバスでは長辺の 0.1% まで）。小さな点より大きい塊は、長さが厚さの 10 倍以上の物だけ
+ *   （小さなドット絵の、画面の下の端に立つ靴の片方などを消さない）。
  * - 離れた所の細い線: 厚さが長辺の 0.1% まで・長さが厚さの 20 倍以上・いちばん大きな塊の面積の 1% より小さく、長辺の 2% より離れている
  *   （切り抜きで残った、足もとの地面の線など。残すと、絵の下の端を足もとと間違える）。
  */
@@ -135,14 +150,13 @@ export function removeStray(img: RGBAImage, x: number, y: number, W: number, H: 
   r.blobs.forEach((b, i) => { if (b.area > r.blobs[top].area) top = i; });
   const max = r.blobs[top].area;
   const main = r.blobs.filter((b) => b.area >= max * 0.0005);
-  const farther = (b: Blob, d: number): boolean => main.every((m) => m === b || blobGap(m, b) > d);
+  const near = finder(main, Math.max(1, long * 0.06, img.width / 64, img.height / 64));
   const drop = r.blobs.map((b, i) => {
     if (i === top) return false;
-    const bw = b.x1 - b.x0, bh = b.y1 - b.y0, edge = Math.max(2, thin);
-    if ((bh <= edge && (y + b.y0 <= 0 || y + b.y1 >= H)) || (bw <= edge && (x + b.x0 <= 0 || x + b.x1 >= W))) return true;
-    if (b.area < max * 0.0005) return farther(b, long * 0.06);
-    const t = Math.min(bw, bh);
-    return t <= thin && Math.max(bw, bh) >= t * 20 && b.area < max * 0.01 && farther(b, long * 0.02);
+    const bw = b.x1 - b.x0, bh = b.y1 - b.y0, edge = Math.max(2, thin), t = Math.min(bw, bh), size = Math.max(bw, bh), speck = b.area < max * 0.0005;
+    if ((speck || size >= t * 10) && ((bh <= edge && (y + b.y0 <= 0 || y + b.y1 >= H)) || (bw <= edge && (x + b.x0 <= 0 || x + b.x1 >= W)))) return true;
+    if (speck) return !near(b, long * 0.06);
+    return t <= thin && size >= t * 20 && b.area < max * 0.01 && !near(b, long * 0.02);
   });
   const n = drop.filter(Boolean).length;
   if (n > 0) for (let k = 0; k < r.y.length; k++) if (drop[r.of[k]]) img.data.fill(0, (r.y[k] * img.width + r.from[k]) * 4, (r.y[k] * img.width + r.to[k]) * 4);
