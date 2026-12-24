@@ -1,12 +1,13 @@
 // グラフ: 選んだ骨の値を、時刻と値の線で出して直す（タイムラインの「グラフ」の間、行の所と入れ替わりで出る）。仕様 docs/assetmaker/pro-ui-spec.md §4.2。
 // ここは、何を出すかと、引く・押す・キーの操作。描くのは ui-graph-draw.ts・計算は graph-model.ts・見せて決めるのは motion-gesture.ts（引いている間は見せるだけ・離したら 1 手）。
 // 横はタイムラインの軸（deps.axis）。今の時刻の線は、タイムラインが上に重ねる（ここは時刻を知らない）。
+import { sampleAnimation } from './anim.ts';
 import { isFaceControl } from './family.ts';
 import { axisOf, bendRefs, bendTo, dragKeys, fitAxis, hitPoint, moveHandle, pointsIn, propsOf, reach, snap45, VALUES, withUnit } from './graph-model.ts';
 import type { GraphPoint, ValueAxis } from './graph-model.ts';
 import { deleteRefs, refExists, refId } from './key-ops.ts';
 import { EPS_T } from './key-rows.ts';
-import { limitsFor } from './limits.ts';
+import { limitsFor, widenLimits } from './limits.ts';
 import { motionGesture } from './motion-gesture.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import type { AnyRef } from './pose-types.ts';
@@ -80,17 +81,20 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
     const mine = split(keys.refs).mine, n = mine.length, p = pull;
     const one = p?.what === 'point' ? points.find((q) => q.kind === p.pt.kind && Math.abs(q.t - p.t) <= EPS_T) : n === 1 ? points.find((q) => q.id === refId(mine[0])) : undefined;
     if (one) {
-      const lim = one.kind === 'rot' ? limitOf('rot') : null;
+      const lim = one.kind === 'rot' ? (p?.what === 'point' ? p.group : nudge?.group)?.lim ?? limitOf('rot', [one.t]) : null; // 引いている間は、引き始めた時の範囲のまま
       return `${one.t.toFixed(2)} 秒・${VALUES[one.kind].label} ${withUnit(one.kind, one.v)}${lim && (one.v <= lim[0] || one.v >= lim[1]) ? '（可動域の端）' : ''}${n > 1 ? `・${n} 個` : ''}`;
     }
     return n ? `${n} 個を選んでいます` : '';
   }
 
   // ---- 直す相手 ----
-  /** 可動域（顔のつまみは -100〜100 %）。無ければ null。 */
-  function limitOf(kind: BoneProp): readonly [number, number] | null {
-    const b = bone();
-    return !b ? null : isFaceControl(b) ? [-1, 1] : kind === 'rot' && store.view.limitsOn ? limitsFor(store.template)[b] ?? null : null;
+  /** 可動域（顔のつまみは -100〜100 %）。数値の欄と同じ物 = 時刻 ts のキーの姿勢で広げた物（いくつもあれば、全部が入る広さ）。無ければ null。 */
+  function limitOf(kind: BoneProp, ts: readonly number[]): readonly [number, number] | null {
+    const b = bone(), a = g.motion();
+    if (!b || !a) return null;
+    if (isFaceControl(b)) return [-1, 1];
+    const lims = limitsFor(store.template), own = kind === 'rot' && store.view.limitsOn ? lims[b] : undefined;
+    return !own ? null : ts.map((t) => widenLimits(lims, sampleAnimation(a, t))[b]).reduce((p, q) => [Math.min(p[0], q[0]), Math.max(p[1], q[1])], own);
   }
   /** 選んでいるキーを、この骨の物と、ほかの物に分ける。 */
   function split(refs: readonly AnyRef[]): { mine: AnyRef[]; others: AnyRef[] } {
@@ -99,11 +103,11 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
   }
   function groupOf(kind: BoneProp): Group {
     const { mine, others } = split(keys.refs), ids = new Set(mine.map(refId));
-    const vs = (lines.find((l) => l.kind === kind)?.keys ?? []).filter((k) => ids.has(refId(refAt(kind, k.t)))).map((k) => k.v);
+    const own = (lines.find((l) => l.kind === kind)?.keys ?? []).filter((k) => ids.has(refId(refAt(kind, k.t)))), vs = own.map((k) => k.v);
     // 拡大していて見えていない物は、縦の幅に入れない（引き始めた途端に、その値まで幅が広がって、つかんだ点が指の所から飛ばないように）
     const seen = points.filter((q) => q.kind === kind && ids.has(q.id)).map((q) => q.v);
     // 可動域が無い物も、入れられる数の端（幅と高さは 1 %）で止める。値だけが止まって、縦の幅が下へ広がり続けないように。今のキーが外なら、そこまでは許す
-    const { min, max, scale } = VALUES[kind], lim = limitOf(kind) ?? [min / scale, max / scale];
+    const { min, max, scale } = VALUES[kind], lim = limitOf(kind, own.map((k) => k.t)) ?? [min / scale, max / scale];
     return { refs: mine, others, kind, lo: Math.min(...vs), hi: Math.max(...vs), see: [Math.min(...seen), Math.max(...seen)], lim: [Math.min(lim[0], ...vs), Math.max(lim[1], ...vs)] };
   }
   /** 引いている物が dv だけ動いた姿が入るように、縦の幅を決める（端で止まる分は除く）。 */

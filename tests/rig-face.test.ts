@@ -198,6 +198,7 @@ for (const deform of [true, false]) {
   const f = shownFace(c, SD, m1, 0.5);
   check('keyFace: 打った値がその時刻で読める', Math.abs(f.gazeX - 0.6) < 1e-6 && Math.abs(f.lidL - 0.3) < 1e-6 && Math.abs(f.browL - 0.5) < 1e-3 && Math.abs(f.browTilt + 0.4) < 1e-3, JSON.stringify(f));
   check('keyFace: 触っていない顔の項目と体にはキーを打たない・動きとして正しい', m1.tracks.every((x) => ['gaze', 'lidL', 'browL', 'browR'].includes(x.bone)) && !m1.tracks.some((x) => x.bone === 'gaze' && x.prop !== 'tx') && validateAnimation(m1).length === 0, m1.tracks.map((x) => `${x.bone}.${x.prop}`).join());
+  check('keyFace: 初めて打っても、0 秒は直す前の顔のまま', ((z) => Object.values(z).every((v) => Math.abs(v) < 1e-6))(shownFace(c, SD, m1, 0)), JSON.stringify(shownFace(c, SD, m1, 0)));
   const m2 = keyFace(c, SD, m1, 1.2, { gazeX: -0.6 });
   check('keyFace: 2 つ目のキーで、間が動く・繰り返しは閉じている', shownFace(c, SD, m2, 0.85).gazeX < 0.5 && validateAnimation(m2).length === 0 && validateAnimation(setDuration(m2, 1, 'scale')).length === 0);
   check('shownFace: スタジオでなければ、いつもの顔', shownFace(setFace(c, { lidR: 0.5 }), SD, null, 3).lidR === 0.5);

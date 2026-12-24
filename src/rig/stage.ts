@@ -14,7 +14,8 @@ import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
 import { boneDef, boneOrder, childrenOf, boneLabel, slotDef, usedBones } from './family.ts';
 import { limitsFor, widenLimits } from './limits.ts';
-import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
+import { ownsSpace, typingIn } from '../shell/typing.ts';
+import { keepStart, keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
 import type { JointLimits } from './pose-types.ts';
 import { solve, solveStill } from './skeleton.ts';
@@ -843,7 +844,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         pose = rotateBone(d.p0, d.id, d.acc, d.limits);
         bones = changedBones(d.p0, pose).length ? [d.id] : [];
       }
-      d.a1 = bones.length ? setKeysAt(d.a0, d.t, pose, bones) : d.a0;
+      d.a1 = bones.length ? keepStart(d.a0, setKeysAt(d.a0, d.t, pose, bones)) : d.a0;
       emitMotion(() => store.previewMotion(d.a1));
       limitMarks = limitHits(pose, d.limits, bones);
       drawDirty = true;
@@ -959,7 +960,14 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   range.addEventListener('pointercancel', endScrub);
   range.addEventListener('blur', endScrub);
   window.addEventListener('pointerup', endScrub);
-  const onHold = (e: PointerEvent): void => { pointerHeld = e.type === 'pointerdown'; };
+  const onHold = (e: PointerEvent): void => { pointerHeld = e.type === 'pointerdown'; if (pointerHeld) byMouse = lastMouse = true; };
+  /**
+   * 今のフォーカスが、マウスや指で押した後に残っているだけの物か。:focus-visible だけでは分からない（Chromium は、マウスで押したボタンでも、次のキーを押した瞬間に :focus-visible にする）。
+   * 押すと true・キーでフォーカスが別の部品へ移ると false。窓を替えて戻っただけでは変えない。
+   */
+  let byMouse = false, lastMouse = false, focusedLast: EventTarget | null = null;
+  const onFocusIn = (e: FocusEvent): void => { if (e.target !== focusedLast) byMouse = lastMouse; focusedLast = e.target; };
+  document.addEventListener('focusin', onFocusIn, true);
   for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.addEventListener(type, onHold, true);
   const onScrubInput = (): void => {
     if (frozen() || acting.on) return;
@@ -1029,8 +1037,9 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   });
 
   // ---- キー -----------------------------------------------------------------------------------
-  const typing = (t: EventTarget | null): boolean =>
-    t instanceof Element && t.closest('input, select, textarea, [contenteditable="true"], [contenteditable=""], dialog, [role="dialog"]') !== null;
+  const typing = (t: EventTarget | null): boolean => typingIn(t) || (t instanceof Element && t.closest('dialog, [role="dialog"]') !== null);
+  /** 矢印がその部品の物か（つまみ・切り替え）。つまみを動かす矢印で、骨や関節まで動かさない。 */
+  const ownsArrows = (t: EventTarget | null): boolean => t instanceof HTMLInputElement;
   const blocked = (e: KeyboardEvent): boolean => typing(e.target) || document.querySelector('dialog[open]') !== null;
 
   /** スタジオ: 選んだ骨を deg 度回してキーを打つ（600 ms 止まったら 1 手として積む）。 */
@@ -1052,7 +1061,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!rotNudge) { const v = store.view; rotNudge = { id: m.id, a0: m, timer: 0, animId: v.animId, step: v.step, studio: v.studio, tpl: store.template.id }; }
     window.clearTimeout(rotNudge.timer);
     rotNudge.timer = window.setTimeout(flushRot, NUDGE_COMMIT_MS);
-    const a1 = setKeysAt(m, clock.t, pose, [sel]);
+    const a1 = keepStart(m, setKeysAt(m, clock.t, pose, [sel]));
     emitMotion(() => store.previewMotion(a1));
     kick();
   }
@@ -1068,7 +1077,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     flushRot();
     const cur = curMotion();
     if (!cur) return;
-    const a1 = setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]);
+    const a1 = keepStart(cur, setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]));
     const def = boneDef(sel);
     const name = def ? boneLabel(c, sel) : sel;
     if (JSON.stringify(a1.tracks) === JSON.stringify(cur.tracks)) { live.textContent = `${name}のキーは ${clock.t.toFixed(2)} 秒にすでにあります`; return; }
@@ -1111,11 +1120,12 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
+    lastMouse = false;
     if (!active || disposed) return;
     // Ctrl+Z などは枠が受ける。その前に、溜めた矢印の動きを 1 手として積んでおく
     if (e.ctrlKey || e.metaKey) { flushNudge(); return; }
     {
-      const takes = posing() && !blocked(e) && studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
+      const takes = posing() && !blocked(e) && !ownsArrows(e.target) && studioKeyTarget(e.target as Node | null, { body: document.body, wrap, timelineHost });
       if (rotNudge && keyFlushesRot(e.key, takes)) flushRot();
     }
     if (!e.altKey && onTimeKey(e)) return;
@@ -1145,7 +1155,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     }
     if (e.key === ' ' || e.code === 'Space') {
       const t = e.target;
-      if (t instanceof Element && t.closest('button, a, summary, [role="button"], [role="tab"]') && t !== canvas) return;
+      if ((ownsSpace(t) && !byMouse) || (t instanceof Element && t.closest('.ra-menu, [role="menu"]'))) return;
       e.preventDefault();
       if (!e.repeat) { spaceHeld = true; spaceUsed = false; canvas.classList.add('rg-space'); }
       return;
@@ -1182,6 +1192,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       live.textContent = def ? `${boneLabel(c, id)}を選びました` : '';
       return;
     }
+    if (ownsArrows(e.target)) return;
     if (posing()) {
       if (!stKey) return;
       const dr = rotStep(e.key, e.shiftKey);
@@ -1205,6 +1216,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   function onKeyUp(e: KeyboardEvent): void {
     if (e.key !== ' ' && e.code !== 'Space') return;
     if (!spaceHeld) return;
+    e.preventDefault(); // 押した時に再生へ使ったので、フォーカスの残っているボタンを、離した時に押さない
     spaceHeld = false;
     canvas.classList.remove('rg-space');
     if (!active || disposed || spaceUsed || blocked(e) || !store.character || !canPlay()) return;
@@ -1343,6 +1355,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       document.removeEventListener('visibilitychange', restIfHidden);
       for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.removeEventListener(type, onHold, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
       document.removeEventListener('input', onDocPointerDown, true);

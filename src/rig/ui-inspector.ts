@@ -3,7 +3,7 @@
 import './rig-inspector.css';
 import { sampleAnimation } from './anim.ts';
 import { allSlots, boneDef, boneLabel, isFaceControl, slotKey, slotLabel } from './family.ts';
-import { boneRefsAt, boneRow, fmtNum, innerOf, keyBone, propsOf, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
+import { boneRefsAt, boneRow, fmtNum, innerOf, keyBone, propsOf, pulledBones, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
 import type { SwapChoice, ValueKind } from './graph-model.ts';
 import { deleteRefs } from './key-ops.ts';
 import { EPS_T, indexAt, openRows, rowId } from './key-rows.ts';
@@ -11,7 +11,7 @@ import type { RowAt, Rows, ZKey } from './key-rows.ts';
 import { sameWant, stateAt } from './key-split.ts';
 import { limitsFor, widenLimits } from './limits.ts';
 import { motionGesture } from './motion-gesture.ts';
-import { snapMotionTime } from './motion-edit.ts';
+import { keepStart, snapMotionTime } from './motion-edit.ts';
 import type { AnyRef } from './pose-types.ts';
 import { heldTime, setSwap, setZ, slotKeys, swapAt, Z_LIMIT } from './slot-keys.ts';
 import { stepKeyTime } from './timeline-model.ts';
@@ -95,7 +95,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   const change = (kind: Smooth, shown: number, done: boolean): number => {
     const row = at(kind);
     if (!on || !row) return shown;
-    const v = inner(kind, shown), { t } = on, make = (a: RigAnimation): RigAnimation => putValue(a, row, t, v);
+    const v = inner(kind, shown), { t } = on, make = (a: RigAnimation): RigAnimation => keepStart(a, putValue(a, row, t, v));
     if (!done) { g.preview(make); return shownOf(kind, v); }
     begin();
     g.commit('キーを打つ', make);
@@ -143,7 +143,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
       const row = at(kind);
       if (!row) return;
       if (was) erase((a, t) => (keyed(openRows(a), row, t) ? [refOf(row, t)!] : []));
-      else edit('キーを打つ', (a, t) => putValue(a, row, t, valueOf(kind, a, t)));
+      else edit('キーを打つ', (a, t) => keepStart(a, putValue(a, row, t, valueOf(kind, a, t))));
     });
     dots[kind] = d;
     d.el.dataset.kind = kind;
@@ -179,14 +179,49 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     if (!on) return;
     const { bone } = on;
     if (was) erase((a, t) => boneRefsAt(a, bone, t));
-    else edit('キーを打つ', (a, t) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keyBone(a, bone, t, (k) => p[k]); });
+    else edit('キーを打つ', (a, t) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keepStart(a, keyBone(a, bone, t, (k) => p[k])); });
   });
   const steps = h('div', 'ri-steps');
   steps.append(prev, boneDot.el, next);
   head.append(h('span', 'ri-cap', '選んだ骨'), name, help(HELP, '数値の欄'), steps);
 
+  // ---- 今の時刻（どの時刻の値を直すのか）----
+  const when = h('div', 'ri-when'), whenText = h('span'), toPick = h('button', 'ri-to');
+  toPick.type = 'button';
+  toPick.addEventListener('click', () => { const t = pickedTime(); if (t !== null) ctx.seek?.(t); });
+  when.append(whenText, toPick);
+  /** 選んでいるキーが 1 つの時刻だけなら、その時刻。合図は数えない（直す値が無い。自動の合図は 1/24 秒の外に在り、そこへは移れないので、札が押しても消えない）。 */
+  function pickedTime(): number | null {
+    const refs = (ctx.keys?.refs ?? []).filter((r) => r.kind !== 'event');
+    return refs.length && refs.every((r) => Math.abs(r.t - refs[0].t) <= EPS_T) ? refs[0].t : null;
+  }
+
   // ---- 値の行 ----
   const rotRow = row('回す', field('rot'), dot('rot'), range('rot'));
+  // 引くと、選んだ骨ではなく、根元の側の骨が動く関節（手・ひざ・頭 …）。付いた値がどこに在るのかを出し、押すとその骨へ移る
+  const pulled = h('div', 'ri-pulled'), pulledList = h('span', 'ri-pulls');
+  pulled.append(h('span', 'ri-pullcap', '引くと動く骨'), pulledList);
+  let pulls: { bone: string; value: HTMLElement }[] = [], pulledOf = '';
+  function drawPulled(bone: string, bones: Readonly<Record<string, BonePose>>): void {
+    const sig = `${bone} ${store.template.id}`;
+    if (sig !== pulledOf) {
+      pulledOf = sig;
+      pulls = pulledBones(bone).map((id) => ({ bone: id, value: h('b') }));
+      pulledList.replaceChildren(...pulls.map(({ bone: id, value }) => {
+        const b = h('button', 'ri-to', `${boneLabel(store.template, id)} `);
+        b.type = 'button';
+        b.dataset.bone = id;
+        b.append(value);
+        b.addEventListener('click', () => store.setView({ selectedBone: id }));
+        return b;
+      }));
+    }
+    pulled.hidden = pulls.length === 0;
+    for (const { bone: id, value } of pulls) {
+      const p = bones[id] ?? REST_BONE;
+      value.textContent = id === 'root' ? `横 ${withUnit('tx', p.tx)}・縦 ${withUnit('ty', p.ty)}` : withUnit('rot', p.rot);
+    }
+  }
   const move = fold('ずらす・大きさ');
   const cells = Object.fromEntries((['tx', 'ty', 'sx', 'sy'] as const).map((k) => [k, row(VALUES[k].label, field(k), dot(k))])) as Record<Exclude<BoneProp, 'rot'>, HTMLElement>;
   move.body.classList.add('ri-grid');
@@ -227,7 +262,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   art.body.append(partRow, row('絵', swapSel, swapDot.el), row('透明度', field('alpha'), range('alpha'), dot('alpha')), row('描く順', order.el, zDot.el));
 
   const values = h('div', 'ri-values');
-  values.append(head, rotRow, move.el, art.el);
+  values.append(head, when, rotRow, pulled, move.el, art.el);
   const ease = easeSection(g, history);
   el.append(none, values, ease.el);
 
@@ -255,7 +290,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
 
   // ---- 描く ----
   function drawBone(a: RigAnimation, c: RigCharacter, bone: string, t: number): void {
-    const p: BonePose = sampleAnimation(a, t).bones[bone] ?? REST_BONE, rows = openRows(a), props = propsOf(bone);
+    const { bones } = sampleAnimation(a, t), p: BonePose = bones[bone] ?? REST_BONE, rows = openRows(a), props = propsOf(bone);
     const parts = partsOf(c, bone);
     if (!g.busy) {
       const lim = store.view.limitsOn ? widenLimits(limitsFor(store.template), sampleAnimation(a, t))[bone] ?? null : null;
@@ -270,6 +305,10 @@ export const mountInspector: RigInspectorMount = (ctx) => {
       b.setAttribute('aria-disabled', String(!can));
       b.dataset.tip = can ? `${text}のキーへ` : !times.length ? 'この骨には、まだキーがありません' : dir < 0 ? 'これより前にキーはありません' : 'これより後ろにキーはありません';
     }
+    const picked = pickedTime();
+    whenText.textContent = `${t.toFixed(2)} 秒の値`;
+    toPick.hidden = picked === null || Math.abs(picked - t) <= EPS_T;
+    if (picked !== null) toPick.textContent = `選んだキー（${picked.toFixed(2)} 秒）へ`;
     boneDot.set(props.some((k) => keyed(rows, boneRow(bone, k), t)));
     // 値
     const base = REST_BONE;
@@ -283,6 +322,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     rotRow.hidden = !props.includes('rot');
     for (const k of ['tx', 'ty', 'sx', 'sy'] as const) cells[k].hidden = !props.includes(k);
     props.forEach(show);
+    drawPulled(bone, bones);
     const moved = props.filter((k) => k !== 'rot' && Math.abs(p[k] - base[k]) > 5e-5);
     move.set(moved.length > 1 ? `${moved.length} 項目` : moved.length ? `${VALUES[moved[0]].label} ${withUnit(moved[0], p[moved[0]])}` : '', props.some((k) => k !== 'rot' && keyed(rows, boneRow(bone, k), t)));
     const want = wish.get(group(bone)) ?? group(bone) !== 'move:limb';

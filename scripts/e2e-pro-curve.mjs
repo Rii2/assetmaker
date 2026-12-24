@@ -274,6 +274,9 @@ async function lineSeen() {
   })()`);
 }
 
+/** タイムラインの行 row の、時刻 t の印の真ん中。 */
+const markBox = (row, t) => ev(`(() => { const e = [...document.querySelectorAll('.tl-row[data-row="${row}"] .tl-key')].find((x) => Math.abs(Number(x.dataset.t) - ${t}) < 0.001); if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+
 const ARM = [track('armUpperL', 'rot', [[0, 0], [0.5, -40], [1, 0]])];
 /** 4 つのキー（最後の 1 つの手前まで 3 個が「次」を持つ）。 */
 const FOUR = { duration: 2, tracks: [track('armUpperL', 'rot', [[0, 0], [0.5, -40], [1, 10], [1.5, -30]]), track('head', 'rot', [[0, 0], [1, 20]])] };
@@ -389,7 +392,7 @@ async function main() {
     await setView({ selectedBone: 'head' });
     await seek(0.5);
     await enter('rot', '90');
-    check('可動域で止まる（頭は ±35°）・わけが出る', (await value('rot')) === '35.0' && (await keysOf('head', 'rot'))[0].v === 35 && /可動域の端（35\.0°）で止めました/.test(await toast()), `${await value('rot')} ${await toast()}`);
+    check('可動域で止まる（頭は ±35°）・わけが出る', (await value('rot')) === '35.0' && at(await keysOf('head', 'rot')) === '0:0 0.5:35' && /可動域の端（35\.0°）で止めました/.test(await toast()), `${await value('rot')} ${await toast()}`);
     await setView({ limitsOn: false });
     await enter('rot', '90');
     check('可動域を切ると、そのまま入る', (await value('rot')) === '90.0');
@@ -398,12 +401,12 @@ async function main() {
     await type('12');
     await setView({ selectedBone: 'neck' });
     await frames(3);
-    check('打ちかけのまま骨を替えると、前の骨に入る（替えた先に入らない）', (await keysOf('head', 'rot'))[0].v === 12 && (await keysOf('neck', 'rot')).length === 0 && (await value('rot')) === '0.0', `${at(await keysOf('head', 'rot'))} / ${at(await keysOf('neck', 'rot'))}`);
+    check('打ちかけのまま骨を替えると、前の骨に入る（替えた先に入らない）', at(await keysOf('head', 'rot')) === '0:0 0.5:12' && (await keysOf('neck', 'rot')).length === 0 && (await value('rot')) === '0.0', `${at(await keysOf('head', 'rot'))} / ${at(await keysOf('neck', 'rot'))}`);
     await setView({ selectedBone: 'head' });
     await clickOn(num('rot'));
     await type('7');
     await seek(0.75);
-    check('打ちかけのまま時刻が動くと、前の時刻に入る', at(await keysOf('head', 'rot')) === '0.5:7', at(await keysOf('head', 'rot')));
+    check('打ちかけのまま時刻が動くと、前の時刻に入る', at(await keysOf('head', 'rot')) === '0:0 0.5:7', at(await keysOf('head', 'rot')));
     // 再生中
     await setView({ playing: true });
     await sleep(150);
@@ -468,6 +471,27 @@ async function main() {
     const want = Number(await value('rot'));
     check('再生中に ◆ を押すと、止まって、その時刻の値でキーになる（線は変わらない）', still && four.length === 4 && near(stop * 24, Math.round(stop * 24), 1e-6) && !!hitKey && near(hitKey.v, want, 0.006), `時刻 ${stop}・${at(four)}・元の値 ${want}`);
     await setView({ speed: 1 });
+    // どの時刻の値か・選んだキーの時刻へ
+    await setMotion({ tracks: ARM });
+    await seek(0.5);
+    const when = () => ev(`document.querySelector('${RI} .ri-when').innerText.replace(/\\s+/g, ' ').trim()`), tall = () => ev(`document.querySelector('${RI} .ri-values').getBoundingClientRect().height`);
+    const h1 = await tall(), w1 = await when(), one = await markBox('all', 1);
+    await clickAt(one.x, one.y);
+    check('キーを選んだだけでは時刻は動かず、「0.50 秒の値」と「選んだキー（1.00 秒）へ」が出る（欄の高さは変わらない）', w1 === '0.50 秒の値' && (await when()) === '0.50 秒の値 選んだキー（1.00 秒）へ' && near(await time(), 0.5) && (await tall()) === h1, `${w1} → ${await when()}・${await time()}`);
+    await shot('C-when');
+    await enter('rot', '-33', null);
+    await clickOn(`${RI} .ri-to`);
+    check('押すと、打ちかけの数は前の時刻に入ってから、その時刻へ移る', near(await time(), 1) && at(await keysOf('armUpperL', 'rot')) === '0:0 0.5:-33 1:0' && (await when()) === '1.00 秒の値', `${await when()}・${at(await keysOf('armUpperL', 'rot'))}`);
+    await enter('rot', '15');
+    check('続けて数を入れると、選んだキーが直る（別のキーは増えない）', at(await keysOf('armUpperL', 'rot')) === '0:0 0.5:-33 1:15', at(await keysOf('armUpperL', 'rot')));
+    await ev(`${D}.keys.set([{ kind: 'bone', bone: 'armUpperL', prop: 'rot', t: 0 }, { kind: 'bone', bone: 'armUpperL', prop: 'rot', t: 0.5 }]); true`);
+    await frames(3);
+    check('選んだキーが 2 つの時刻なら、「選んだキーへ」は出ない', (await when()) === '1.00 秒の値', await when());
+    await setMotion({ tracks: ARM, events: [{ t: 0.53, name: '足音' }] });
+    await frames(4);
+    await tap(`document.querySelector('.tl-flag')`, '合図の旗');
+    check('合図の旗を選んだ時は、「選んだキーへ」は出ない（直す値が無い）', (await picked()) === 1 && (await when()) === '1.00 秒の値', `${await picked()}・${await when()}`);
+    await ev(`${D}.keys.set([]); true`);
     // 繰り返しの継ぎ目
     await setMotion({ loop: true, tracks: [track('head', 'rot', [[0, 5], [0.5, 20], [1, 5]])] });
     await setView({ selectedBone: 'head' });
@@ -477,6 +501,47 @@ async function main() {
     check('繰り返す動きの頭のキーは、間のキーがある間は消えない・わけが出る', (await lit(dot('rot'))) && /つなぎ目/.test(await toast()), await toast());
     await clickOn(dot('rot')); // 2 回目は、中身が何も変わらない
     await undoesTo(loop0, 'つなぎ目の ◆ を続けて 2 回');
+  });
+
+  await step('M', '引くと動く骨・タイムラインの骨の行から選ぶ', async () => {
+    await setMotion({ duration: 2, tracks: [track('armUpperR', 'rot', [[0, 0], [1, -40]]), track('armLowerR', 'rot', [[0, 0], [1, 60]]), track('root', 'tx', [[0, 0], [1, 0.1]])] });
+    const picks = () => ev(`document.querySelector('${RI} .ri-pulled').checkVisibility() ? [...document.querySelectorAll('${RI} .ri-pulls button')].map((b) => b.textContent).join(' / ') : ''`), bone = () => ev(`${D}.store.view.selectedBone`);
+    const see = async (b) => { await setView({ selectedBone: b }); await frames(3); return picks(); };
+    await seek(1);
+    const m0 = await motion(), hand = await see('handR'), hip = await see('hip'), knee = await see('legLowerL'), arm = await see('armUpperR');
+    check('手を選ぶと、本当に回る上腕と前腕の角度が並ぶ', hand === '上腕（右） -40.0° / 前腕（右） 60.0°', hand);
+    check('札の前に「引くと動く骨」と出る', (await ev(`document.querySelector('${RI} .ri-pullcap').textContent`)) === '引くと動く骨');
+    check('腰は全身のずれ・ひざはもも・自分が回る骨には出ない', hip === '足もと 横 10.0%・縦 0.0%' && /^太もも（左） 0.0°$/.test(knee) && arm === '', `${hip}・${knee}・${arm}`);
+    await see('handR');
+    await shot('M-hand');
+    await clickOn(`${RI} .ri-pulls button[data-bone="armLowerR"]`);
+    check('札を押すと、その骨へ移る（時刻も動きも変わらない）', (await bone()) === 'armLowerR' && (await value('rot')) === '60.0' && near(await time(), 1) && (await motion()) === m0, String(await bone()));
+    await setView({ finish: false }); // 関節が見えていないと引けない
+    await see('handR');
+    const p = await ev(`(() => { const c = document.querySelector('#rig-stage canvas[data-joints]'), r = c.getBoundingClientRect(), [z, ox, oy] = c.dataset.xf.split(',').map(Number), q = JSON.parse(c.dataset.joints).handR; return { x: r.x + q[0] * z + ox, y: r.y + q[1] * z + oy }; })()`);
+    let mid = '';
+    await drag(p.x, p.y, p.x - 30, p.y - 40, {}, async () => { mid = await picks(); });
+    check('手を引いている間も、札の角度が付いてくる・離すとその値でキーになる', mid !== hand && mid === (await picks()) && near(Number(/前腕（右） ([\d.-]+)°/.exec(mid)?.[1]), (await keysOf('armLowerR', 'rot')).at(-1).v, 0.006), `${hand} → ${mid}`);
+    await undoesTo(m0, '手を引く');
+    // 行から選ぶ
+    const row = (r, s) => `.tl-row[data-row="${r}"] ${s}`;
+    await clickOn(row('all', '.tl-exp'));
+    await clickOn(row('g:armR', '.tl-exp'));
+    await seek(0.5);
+    await clickOn(row('b:armUpperR', '.tl-lab-text'));
+    check('骨の行の名前を押すと、その骨を選ぶ', (await bone()) === 'armUpperR' && (await value('rot')) === '-20.0' && near(await time(), 0.5), String(await bone()));
+    const k = await markBox('b:armLowerR', 1);
+    await clickAt(k.x, k.y);
+    check('骨の行の印を押すと、キーとその骨を選ぶ（時刻は動かない）', (await bone()) === 'armLowerR' && (await picked()) === 1 && near(await time(), 0.5), `${await bone()}・${await picked()}・${await time()}`);
+    const k2 = await markBox('b:armUpperR', 1);
+    await clickAt(k2.x, k2.y, SHIFT);
+    check('Shift で足す時は、骨は替わらない', (await bone()) === 'armLowerR' && (await picked()) === 2, `${await bone()}・${await picked()}`);
+    const k3 = await markBox('all', 1);
+    await clickAt(k3.x, k3.y);
+    check('「全部」の行の印では、骨は替わらない', (await bone()) === 'armLowerR', String(await bone()));
+    await clickOn(row('g:armR', '.tl-exp'));
+    await clickOn(row('all', '.tl-exp'));
+    check('ここまでで、動きは変わっていない', (await motion()) === m0);
   });
 
   await step('D', 'つまみ', async () => {
@@ -501,18 +566,84 @@ async function main() {
     await undoesTo(m0, 'つまみの矢印');
   });
 
+  await step('N', 'つまみ・札・切り替えの直後の Space は再生（本物のキー）', async () => {
+    await setMotion({ ...FOUR, loop: false });
+    await setView({ selectedBone: 'armUpperL', finish: false });
+    await seek(0.5);
+    const playing = () => ev(`${D}.store.view.playing`), onion = () => ev(`${D}.store.view.onion`);
+    const down = () => send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
+    /** Space を押して離す → 再生しているか。止めてから返す。動きと元に戻す物が変わっていれば、そのわけ。 */
+    const space = async () => { const m = await motion(), u = await undoLabel(), o = await onion(); await down(); await sleep(60); await keyUp(' '); await sleep(120); const on = await playing(); await setView({ playing: false }); await frames(2); return (await motion()) !== m || (await undoLabel()) !== u || (await onion()) !== o ? '押し直した' : on; };
+    await clickOn(chip('in'));
+    check('変わり方の札を押した直後: 再生する・離しても札は押し直されない', (await space()) === true && (await chips()) === 'だんだん速く', await chips());
+    await clickOn(`${RI} .cb-pre[data-preset="overshoot"]`);
+    const bent = await space();
+    await tap(byText('.tl .tl-ctl', 'オニオン'), 'オニオン');
+    const on = await onion(), after = await space();
+    check('見本・「オニオン」を押した直後も同じ', bent === true && on && after === true && (await onion()), `${bent} ${after}`);
+    const fold = `document.querySelector('${RI} .ri-fold').open`;
+    await clickOn(`${RI} .ri-fold summary`);
+    const opened = await ev(fold), folded = await space();
+    check('見出しを押して開いた直後も同じ（閉じない）', opened && folded === true && (await ev(fold)), `${opened} ${folded}`);
+    await seek(0.5);
+    const R = `${RI} .nf-range[data-kind="rot"]`, r = await box(R);
+    await clickAt(r.x, r.y);
+    check('「回す」のつまみの直後', (await active()).startsWith('INPUT') && (await space()) === true, await active());
+    await seek(0.5);
+    const v = Number(await value('rot'));
+    await ev(`document.querySelector('${R}').focus(); true`);
+    await key('ArrowRight');
+    check('つまみの矢印は、つまみの物（1 度だけ動く）', Number(await value('rot')) === v + 1, `${v} → ${await value('rot')}`);
+    const S = '#rig-stage .rg-scrub', s = await box(S);
+    await clickAt(s.x, s.y);
+    await sleep(400); // つまみを離してから 0.3 秒は、時刻を進めない
+    check('時刻のつまみの直後', (await active()).includes('rg-scrub') && (await space()) === true, await active());
+    await clickAt(s.x, s.y);
+    const m0 = await motion(), t0 = await time();
+    await key('ArrowRight');
+    check('時刻のつまみの矢印は、時刻だけを動かす（選んだ骨は回さない）', near(await time() - t0, 1 / 24, 1e-3) && (await motion()) === m0 && !(await previewing()), `${t0} → ${await time()}`);
+    await setView({ step: 2 });
+    await frames(4);
+    const j0 = await ev(`JSON.stringify(${D}.store.character.joints)`);
+    await ev(`(() => { const e = document.querySelector('${S}'); e.disabled = false; e.focus(); return true; })()`);
+    await key('ArrowRight');
+    await sleep(700);
+    check('② で、つまみに居る時の矢印は、選んだ関節を動かさない', (await active()).includes('rg-scrub') && (await ev(`JSON.stringify(${D}.store.character.joints)`)) === j0);
+    await setView({ step: 3, studio: true });
+    await frames(6);
+    // 字の欄と、Tab で来たボタンは、そのまま
+    await clickOn(num('rot'));
+    check('数の欄に居る時の Space は、再生にしない', (await space()) === false);
+    await key('Escape');
+    await ev(`${byText('.tl .tl-ctl', '仕上がり')}.focus(); true`);
+    for (let i = 0; i < 6 && (await ev(`document.activeElement.textContent.trim()`)) !== 'オニオン'; i++) await key('Tab');
+    const o0 = await onion(), was = await ev(`document.activeElement.textContent.trim()`);
+    await down(); await sleep(60); await keyUp(' '); await sleep(120);
+    check('Tab で来たボタンの Space は、そのボタンの物', was === 'オニオン' && (await onion()) === !o0 && !(await playing()), `${was} ${o0} → ${await onion()}`);
+    // 押しながら引いて送る
+    await ev(`document.activeElement.blur(); true`);
+    await tap(byText('.tl .tl-ctl', 'オニオン'), 'オニオン');
+    const o1 = await onion(), cv = await box('#rig-stage .rg-canvas'), xf = () => ev(`${CV}.dataset.xf`), x0 = await xf();
+    await down();
+    await drag(cv.x + 40, cv.t + 60, cv.x + 90, cv.t + 80);
+    await keyUp(' ');
+    await sleep(120);
+    check('ボタンを押した後でも、Space を押しながら引くと送れる（再生も、押し直しもしない）', (await xf()) !== x0 && !(await playing()) && (await onion()) === o1, `${x0} → ${await xf()}`);
+    await tap(byText('#rig-stage button', '全体'), '全体');
+  });
+
   await step('E', 'ずらす・大きさ と 絵', async () => {
     await setView({ selectedBone: 'hip' });
     await seek(0.5);
     const m0 = await motion(), h0 = await hash(), j0 = await joints();
     await enter('tx', '20');
     const j1 = await joints(), unit = Math.hypot(j0.neck[0] - j0.hip[0], j0.neck[1] - j0.hip[1]);
-    check('横 20 % = 体の大きさの 0.2 だけ右へ', near((await keysOf('hip', 'tx'))[0].v, 0.2) && near((j1.hip[0] - j0.hip[0]) / unit, 0.2, 0.01) && (await hash()) !== h0, `${((j1.hip[0] - j0.hip[0]) / unit).toFixed(3)}`);
+    check('横 20 % = 体の大きさの 0.2 だけ右へ', at(await keysOf('hip', 'tx')) === '0:0 0.5:0.2' && near((j1.hip[0] - j0.hip[0]) / unit, 0.2, 0.01) && (await hash()) !== h0, `${((j1.hip[0] - j0.hip[0]) / unit).toFixed(3)}`);
     await undoesTo(m0, '横');
     await enter('sy', '0');
     check('大きさは 0 にならない（1 % まで）', (await value('sy')) === '1');
     await enter('sy', '110.5');
-    check('入れた数がそのまま出る（110.5 %）', (await value('sy')) === '110.5' && near((await keysOf('hip', 'sy'))[0].v, 1.105));
+    check('入れた数がそのまま出る（110.5 %）', (await value('sy')) === '110.5' && at(await keysOf('hip', 'sy')) === '0:1 0.5:1.105');
     // 絵
     await setMotion({ tracks: ARM });
     await setView({ selectedBone: 'head' });
@@ -540,8 +671,8 @@ async function main() {
     // 透明度
     await enter('alpha', '40');
     const faded = await hash();
-    check('透明度 40 % で薄くなる', near((await slotOf('mouth')).alpha[0].v, 0.4) && faded !== h1);
-    check('◆ が点く・押すと消える', (await lit(dot('alpha'))) && (await clickOn(dot('alpha')), !(await slotOf('mouth')).alpha));
+    check('透明度 40 % で薄くなる', at((await slotOf('mouth')).alpha) === '0:1 0.5:0.4' && faded !== h1);
+    check('◆ が点く・押すと消える', (await lit(dot('alpha'))) && (await clickOn(dot('alpha')), at((await slotOf('mouth')).alpha) === '0:1'));
     // 描く順（端は slot-keys.ts の Z_LIMIT）
     const face = (await choose(part, '口')) === '口';
     await clickOn(`${RI} .ri-order button[data-v="-1"]`);
@@ -860,6 +991,23 @@ async function main() {
     p = await dots('rot');
     await drag(p[1].x, p[1].y, p[1].x, p[1].y - 150);
     check('可動域で止まり、右上の字で分かる', (await keysOf('head', 'rot'))[1].v === 35 && /35\.0°（可動域の端）/.test(await readText()), `${at(await keysOf('head', 'rot'))} ${await readText()}`);
+    // 可動域の外の姿（組み込みの斜めの「しゃがみ」のすねなど）のキーは、数値の欄と同じだけ広げた範囲で直せる
+    await setMotion({ duration: 2, tracks: [track('legLowerL', 'rot', [[0, 0], [1, 20], [2, 0]])] });
+    await setView({ selectedBone: 'legLowerL' });
+    await frames(3);
+    p = await dots('rot');
+    await clickAt(p[1].x, p[1].y);
+    const top = await ev(`Number(document.querySelector('${RI} .nf-range[data-kind="rot"]').max)`), said = await readText();
+    p = await dots('rot');
+    await drag(p[1].x, p[1].y, p[1].x, p[1].y - 30);
+    const some = (await keysOf('legLowerL', 'rot'))[1].v;
+    p = await dots('rot');
+    await drag(p[1].x, p[1].y, p[1].x, p[1].y - 400, {}, async () => { mid = await readText(); });
+    check('可動域の外のキー: 「可動域の端」と出ず、数値の欄と同じ所まで引ける', said === '1.00 秒・回す 20.0°' && top > 60 && some > 21 && (await keysOf('legLowerL', 'rot'))[1].v === top && /可動域の端/.test(mid), `${said}・欄の端 ${top}・${some} → ${at(await keysOf('legLowerL', 'rot'))}・${mid}`);
+    await ev(`${D}.keys.set([]); true`);
+    p = await dots('rot');
+    await drag(p[0].x, p[0].y, p[0].x, p[0].y - 150);
+    check('可動域の中のキーは、いつもの端で止まる', (await keysOf('legLowerL', 'rot'))[0].v === 5 && /5\.0°（可動域の端）/.test(await readText()), `${at(await keysOf('legLowerL', 'rot'))} ${await readText()}`);
     // 顔のつまみ（ずらすだけ）
     await setMotion({ tracks: [track('gaze', 'tx', [[0, -0.5], [1, 0.5]]), track('gaze', 'ty', [[0, 0], [1, 0.4]])] });
     await setView({ selectedBone: 'gaze' });
@@ -1078,6 +1226,10 @@ async function main() {
       await sleep(150);
       const a = await ev(`${LOOK}(document.querySelector('${RI}'), document.querySelector('.inspector-scroll'))`);
       await shot(`I-${tag}`);
+      await setView({ selectedBone: 'handL' }); // 引くと動く骨が 2 つ
+      await frames(4);
+      const two = await ev(`${LOOK}(document.querySelector('${RI}'), document.querySelector('.inspector-scroll'))`);
+      await shot(`I-${tag}-hand`);
       await setView({ selectedBone: 'head' });
       await frames(4);
       await ev(`document.querySelector('${RI}').scrollIntoView({ block: 'start' }); true`);
@@ -1091,7 +1243,7 @@ async function main() {
       const c = await ev(`${LOOK}(document.querySelector('#gr-host'), null)`), col = await ev(COLORS);
       await shot(`I-${tag}-graph`);
       await closeGraph();
-      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 数値の欄（${a.w}px）に、重なり・はみ出し・切れた字・小さすぎる物なし`, a.bad.length + b.bad.length === 0, [...a.bad, ...b.bad].join(' / '));
+      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 数値の欄（${a.w}px）に、重なり・はみ出し・切れた字・小さすぎる物なし`, a.bad.length + b.bad.length + two.bad.length === 0, [...a.bad, ...b.bad, ...two.bad].join(' / '));
       check(`${w}px ${dark ? 'ダーク' : 'ライト'}: グラフ（${c.w}px）も同じ・線の色は 5 種で 3:1 以上`, c.bad.length === 0 && col.min >= 3 && col.kind === 5 && col.rest >= 3, `${JSON.stringify(col)} ${c.bad.join(' / ')}`);
       // タイムラインの中の物
       GR = REAL;

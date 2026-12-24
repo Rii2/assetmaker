@@ -178,6 +178,26 @@ export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones, opts) => {
   return { ...anim, tracks };
 };
 
+/**
+ * ポーズを付ける操作で 0 秒より後に初めて打った行（骨の項目・透明度）に、直す前の値のキーを 0 秒にも足す。足す物が無ければ after をそのまま返す。
+ * 最初のキーより前はその値で埋まるので、足さないと 0 秒の姿まで変わる。差し替えと描く順は、最初のキーの前が「いつもの物」なので足さない。
+ * 骨の動きを付ける入口（ステージ・数値の欄・表情・ポーズ集・ポーズの貼り付け）だけが通す。キーの貼り付け・重ねる・録り・読み込みは通さない。
+ */
+export function keepStart(before: RigAnimation, after: RigAnimation): RigAnimation {
+  if (after === before) return after;
+  const rows = new Set(before.tracks.filter((x) => x.keys.length).map((x) => trackKey(x.bone, x.prop)));
+  const seen = new Set((before.slotTracks ?? []).filter((x) => x.alpha?.length).map((x) => x.slot));
+  let changed = false;
+  const from0 = (keys: Key[], v: number): Key[] => {
+    if (!keys.length || keys[0].t <= EPS) return keys;
+    changed = true;
+    return after.loop ? writeEnds(keys, after.duration, v) : upsert(keys, 0, v);
+  };
+  const tracks = after.tracks.map((x) => { const keys = rows.has(trackKey(x.bone, x.prop)) ? x.keys : from0(x.keys, PROP_DEFAULT[x.prop]); return keys === x.keys ? x : { ...x, keys }; });
+  const slotTracks = after.slotTracks?.map((x) => { const alpha = !x.alpha || seen.has(x.slot) ? x.alpha : from0(x.alpha, 1); return alpha === x.alpha ? x : { ...x, alpha }; });
+  return changed ? { ...after, tracks, ...(slotTracks ? { slotTracks } : {}) } : after;
+}
+
 /** ポーズ集の姿勢を時刻 time に当てる。姿勢に無い物は基準へ戻す（沈み込み hip.ty などの位置・大きさも）。打つ骨が無ければ null。 */
 export function applyPoseAt(anim: RigAnimation, time: number, pose: FramePose): RigAnimation | null {
   const bones = [...new Set([...Object.keys(pose.bones), ...anim.tracks.map((x) => x.bone)])].filter((b) => boneDef(b) !== null);

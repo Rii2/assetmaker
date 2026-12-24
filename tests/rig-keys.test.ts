@@ -3,10 +3,11 @@
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import { moveRefs } from '../src/rig/key-ops.ts';
 import {
-  applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keyTimes, lastGridOf, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
+  applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keepStart, keyTimes, lastGridOf, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
 import { mirrorPose } from '../src/rig/pose-edit.ts';
+import { setAlpha, setSwap, setZ } from '../src/rig/slot-keys.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
 import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -517,6 +518,30 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
     }
   }
   check(`乱択の操作列 ${RUNS} 通り（各 20 手）で validate が常に空`, bad === '', bad);
+}
+
+// ---- keepStart（初めて打つキーで、0 秒の姿を変えない）----
+{
+  const once = newMotion('front', { name: 'x', duration: 2, loop: false, id: 'user-00000001' }), loop = { ...once, loop: true };
+  const raise = (a: RigAnimation, t: number, v = -100): RigAnimation => keepStart(a, setKeysAt(a, t, P({ armUpperR: v }), ['armUpperR']));
+  const a1 = raise(once, 1), a2 = raise(loop, 1);
+  check('keepStart: 1 秒で初めて打つと、0 秒に直す前の値が残る', vals(a1, 'armUpperR') === '0:0,1:-100' && sampleAnimation(a1, 0).bones.armUpperR.rot === 0 && sampleAnimation(a1, 0.5).bones.armUpperR.rot === -50 && valid(a1), vals(a1, 'armUpperR'));
+  check('keepStart: 繰り返す動きは、終わりも 0 秒とそろう', vals(a2, 'armUpperR') === '0:0,1:-100,2:0' && valid(a2), vals(a2, 'armUpperR'));
+  check('keepStart: 0 秒に打つ時・繰り返しの終わりに打つ時は、足さない', vals(raise(once, 0), 'armUpperR') === '0:-100' && vals(raise(loop, 2), 'armUpperR') === '0:-100,2:-100');
+  const late = setKeysAt(once, 1, P({ armUpperR: 20 }), ['armUpperR']);
+  check('keepStart: もうキーのある項目には足さない（0 秒に無くても）', vals(raise(late, 1.5), 'armUpperR') === '1:20,1.5:-100');
+  check('keepStart: 何も足さない時は、同じ物を返す', keepStart(once, once) === once && keepStart(late, late) === late && ((n: RigAnimation) => keepStart(once, n) === n)(setKeysAt(once, 0, P({ armUpperR: 5 }), ['armUpperR'])));
+  const big = keepStart(once, setKeysAt(once, 1, { bones: { hip: { rot: 5, tx: 0.1, ty: 0.2, sx: 1.5, sy: 0.5 } }, slots: {} }, ['hip'], { props: ['tx', 'ty', 'sx', 'sy'] }));
+  check('keepStart: ずれは 0・大きさは 1 から', ['rot', 'tx', 'ty', 'sx', 'sy'].map((p) => track(big, 'hip', p)?.keys[0]).map((k) => `${k?.t}:${k?.v}`).join() === '0:0,0:0,0:0,0:1,0:1' && valid(big));
+  const art = keepStart(loop, setZ(setSwap(setAlpha(loop, 'mouth', 1, 0.2), 'mouth', 1, { tag: 'closed' }), 'mouth', 1, 100)), row = art.slotTracks?.[0];
+  check('keepStart: 透明度は 100 % から・差し替えと描く順には足さない', row?.alpha?.map((k) => `${k.t}:${k.v}`).join() === '0:1,1:0.2,2:1' && row.tags?.length === 1 && row.z?.length === 1 && sampleAnimation(art, 0).slots.mouth?.z === undefined && valid(art), JSON.stringify(row));
+  const full: RigAnimation = { ...once, tracks: [{ bone: 'armUpperR', prop: 'rot', keys: Array.from({ length: MOTION_MAX_KEYS }, (_, i) => ({ t: 0.5 + i / 2000, v: i % 7 })) }] };
+  check(`keepStart: ${MOTION_MAX_KEYS} 個でいっぱいの行は、そのまま`, vals(raise(full, 1.9), 'armUpperR').split(',').length === MOTION_MAX_KEYS);
+  const two = ['お座り', '両手を上げる'].map((name) => {
+    const p = POSE_LIBRARY.find((x) => x.name === name)!.pose, m = { ...once, family: name === 'お座り' ? 'quadruped' as const : 'humanoid' as const }, n = keepStart(m, applyPoseAt(m, 1, p)!);
+    return Object.values(sampleAnimation(n, 0).bones).every((b) => Math.abs(b.rot) + Math.abs(b.tx) + Math.abs(b.ty) + Math.abs(b.sx - 1) + Math.abs(b.sy - 1) < 1e-9) && Object.values(sampleAnimation(n, 1).bones).some((b) => Math.abs(b.rot) > 1);
+  });
+  check('keepStart: ポーズ集を 1 秒に当てても、0 秒は立ったまま', two.every(Boolean), two.join());
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);
