@@ -20,7 +20,7 @@ import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { aimSwitches } from './ui-switch.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
-import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS } from './ui-voice-model.ts';
+import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
 import { mountVoiceSynth, voiceErrorText } from './ui-voice-synth.ts';
 import { mountVoiceText } from './ui-voice-text.ts';
@@ -69,6 +69,8 @@ export interface VoiceDeps {
   opened(): void;
 }
 export interface VoicePanel { readonly openBtn: HTMLButtonElement; readonly el: HTMLElement; close(): void; render(): void; dispose(): void }
+
+const GONE_TEXT = '作った動きが、もうありません';
 
 /** 画面を 1 度描かせる（口の計算は、終わるまで画面を止める）。隠れたタブでは描かないので、待ち切る。 */
 const painted = (): Promise<void> => new Promise((r) => { const t = setTimeout(r, 150); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); });
@@ -131,11 +133,13 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   const how = h('p', 'rm-note rm-voice-how');
   const audio = h('audio', 'rm-voice-audio');
   audio.controls = true;
+  const watch = button('btn-secondary', watchText(true)); // 上の再生は音だけで、口は動かない
+  watch.classList.add('rm-voice-watch');
   const saveWav = button('btn-secondary', '声を WAV で保存');
   const remake = button('btn-secondary', '口を作り直す');
   const inVideo = h('p', 'rm-note', SOUND_IN_VIDEO);
   const resultRow = h('div', 'ra-saverow');
-  resultRow.append(saveWav, remake);
+  resultRow.append(watch, saveWav, remake);
   result.append(how, audio, resultRow, inVideo);
   /** 直前に作った物。sig = 作った時の、口の動かし方。 */
   let last: { take: VoiceTake; id: string; how: string; sig: string } | null = null;
@@ -160,9 +164,13 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     result.hidden = !last;
     if (!last) return;
     say(how, last.how);
+    if (store.view.playing && !audio.paused) audio.pause(); // 声が 2 つ重なって鳴らないように（逆は下の 'play'）
     audio.hidden = saveWav.hidden = inVideo.hidden = !last.take.pcm;
     const gone = !store.settled.motions.some((m) => m.id === last?.id);
-    const stop = gone ? '作った動きが、もうありません' : sig() === last.sig ? '「口の動かし方」を変えると押せます' : null;
+    watch.textContent = watchText(!!last.take.pcm);
+    watch.disabled = !!busy || gone;
+    if (gone) watch.dataset.tip = GONE_TEXT; else delete watch.dataset.tip;
+    const stop = gone ? GONE_TEXT : sig() === last.sig ? '「口の動かし方」を変えると押せます' : null;
     remake.disabled = !!busy || stop !== null;
     if (stop) remake.dataset.tip = stop; else delete remake.dataset.tip;
   }
@@ -273,7 +281,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   function setOpen(on: boolean): void {
     box.hidden = !on;
     openBtn.setAttribute('aria-expanded', String(on));
-    if (!on) return;
+    if (!on) { audio.pause(); return; }
     d.opened();
     if (!built) { // 開くまで、中身は置かない（使わない人の画面を重くしない）
       built = true;
@@ -290,6 +298,15 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   textIn.addEventListener('keydown', (e) => e.stopPropagation()); // ③ の近道キーに取られない
   make.addEventListener('click', build);
   remake.addEventListener('click', rebuild);
+  watch.addEventListener('click', () => {
+    if (!last) return;
+    d.leave();
+    store.setView({ animId: last.id });
+    ctx.seek?.(0);
+    store.setView({ playing: true });
+    document.getElementById('rig-stage')?.scrollIntoView({ block: 'nearest' }); // 1 列の幅では、絵が画面の外に在る
+  });
+  audio.addEventListener('play', () => { if (store.view.playing) store.setView({ playing: false }); });
   saveWav.addEventListener('click', () => { if (last?.take.pcm) ctx.save(last.take.wav ?? wavBlob(last.take.pcm), voiceFileName(last.take.title)); });
   const offProfile = onVoiceProfile(() => { profiles++; changed(); });
   paint();

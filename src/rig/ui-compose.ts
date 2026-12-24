@@ -23,7 +23,8 @@ export interface ComposePanel {
   dispose(): void;
 }
 
-export function mountCompose(ctx: RigSectionCtx): ComposePanel {
+/** made = 重ね終わった（欄はもう閉じている）。 */
+export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePanel {
   const { store } = ctx;
   const el = h('div', 'rm-form rm-compose');
   el.hidden = true;
@@ -106,17 +107,17 @@ export function mountCompose(ctx: RigSectionCtx): ComposePanel {
   let same = false;
   const make = (b: RigAnimation): RigAnimation => {
     const over = overOf(overSel.value);
-    let made = b, laps = 1;
+    let out = b, laps = 1;
     if (over) {
       const f = fitCompose(b, over, opts);
       const next = composeMotion(f.base, f.over, opts);
-      if (next !== f.base) { made = next; laps = f.laps; }
+      if (next !== f.base) { out = next; laps = f.laps; }
     }
-    same = made === b;
-    note.textContent = same ? composeSameText(opts.amount) : laps > 1 ? lapsText(baseName, laps, made.duration) : '';
+    same = out === b;
+    note.textContent = same ? composeSameText(opts.amount) : laps > 1 ? lapsText(baseName, laps, out.duration) : '';
     note.hidden = !note.textContent;
     for (const x of [makeNew, fixThis]) x.disabled = same;
-    return same || !copy || !over ? made : { ...made, name: composeName(baseName, over.name) };
+    return same || !copy || !over ? out : { ...out, name: composeName(baseName, over.name) };
   };
   const trial = createTrial(store, { el, make, ended });
   const later = (): void => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; trial.refresh(); }); };
@@ -138,7 +139,7 @@ export function mountCompose(ctx: RigSectionCtx): ComposePanel {
       }
     }
     if (why === 'cancel' && studio) store.setView({ studio: true });
-    if (why === 'cancel' && inside && opener?.isConnected) opener.focus({ preventScroll: true });
+    if (why === 'cancel' && inside && opener?.isConnected) opener.focus();
   }
   let offStore: (() => void) | null = null;
   let opener: HTMLElement | null = null;
@@ -185,25 +186,27 @@ export function mountCompose(ctx: RigSectionCtx): ComposePanel {
   makeNew.addEventListener('click', () => {
     const b = trial.base(), over = overOf(overSel.value);
     if (!b || !over) return;
-    const made = make(b);
-    if (made === b) return;
+    const next = make(b);
+    if (next === b) return;
     if (!copy && !canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    const m = duplicateMotion(made, { name: composeName(baseName, over.name) });
+    const m = duplicateMotion(next, { name: composeName(baseName, over.name) });
     trial.stop('done');
     if (!store.addMotion(m, LABEL)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
     ctx.guide?.copy(b.id, m.id);
     store.setView({ animId: m.id, playing: true, studio: false });
     ctx.toast(addedMotionText(m.name));
+    made?.();
   });
   fixThis.addEventListener('click', () => {
     const b = trial.base(), over = overOf(overSel.value);
     if (!b || !over || copy) return;
-    const made = make(b);
-    if (made === b) return;
+    const next = make(b);
+    if (next === b) return;
     trial.stop('done');
-    store.commitMotion(made, LABEL);
+    store.commitMotion(next, LABEL);
     if (studio) store.setView({ studio: true });
     ctx.toast(`「${b.name}」に「${over.name}」を重ねました`);
+    made?.();
   });
 
   return {

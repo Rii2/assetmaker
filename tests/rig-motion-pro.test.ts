@@ -16,7 +16,7 @@ import { composeName, composeSameText, fitCompose, fitQuestion, fitToSound, laps
 import { createSoundUndo } from '../src/rig/ui-sound-undo.ts';
 import { createTrial } from '../src/rig/ui-trial.ts';
 import type { RigGuide, RigGuideStore } from '../src/rig/ui-types.ts';
-import { aimText, cutPcm, mouthGapText, putMouth, soundName, VOICE_AIMS, VOICE_WAYS } from '../src/rig/ui-voice-model.ts';
+import { aimText, cutPcm, mouthGapText, putMouth, soundName, VOICE_AIMS, VOICE_WAYS, watchText } from '../src/rig/ui-voice-model.ts';
 
 let passes = 0;
 let failures = 0;
@@ -199,6 +199,7 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   const walk = own('歩き');
   check('行き先の 1 行: 自分の動きは直す・プリセットは複製・動きが無ければ理由', aimText(walk, false) === '「歩き」の口を替えます' && aimText(walk, true) === '「歩き」の口と音を替えます' && aimText(preset('歩き'), true) === '「歩き」を複製して、口を付けます'
     && aimText(null, false) === '「今の動きの口にする」は、動きを選ぶと使えます');
+  check('できた動きを見せるボタン: 音が在れば「聞く」・無ければ「見る」', watchText(true) === '口と一緒に聞く' && watchText(false) === '動かして見る');
   check('音の名前: セリフの頭 20 字', soundName(' おはよう\nございます ') === 'おはよう ございます' && soundName('あ'.repeat(30)) === `${'あ'.repeat(20)}…` && soundName('  ') === '声');
   const p = { channels: [new Float32Array(48000 * 25), new Float32Array(48000 * 25)], length: 48000 * 25 };
   const c = cutPcm(p, 20);

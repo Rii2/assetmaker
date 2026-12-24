@@ -50,7 +50,8 @@ export interface OwnList {
 
 export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
   const { store, guide } = ctx;
-  const compose = mountCompose(ctx);
+  // 重ねる欄が閉じると下の欄が上がってくるので、できた札の見える所へ送る（スタジオの間は、一覧ごと畳んである）
+  const compose = mountCompose(ctx, () => { requestAnimationFrame(() => { if (!store.view.studio) el.scrollIntoView({ block: 'nearest' }); }); });
   const shift = mountShift(ctx);
   const head = fieldEl('自分の動き', null, '自分で作った動きです。スタジオで直せます。プリセットは複製して直します');
   const count = h('span', 'rm-count rm-own-count');
@@ -147,7 +148,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     if (card.classList.contains('has-sound') === on) return;
     card.classList.toggle('has-sound', on);
     const main = card.querySelector<HTMLElement>('.rm-own-main');
-    if (on) { card.insertAdjacentHTML('beforeend', `<span class="rm-own-sound">${I_SOUND}</span>`); main?.setAttribute('aria-label', `${m.name}（音あり）`); }
+    if (on) { card.querySelector('.rm-own-text')?.insertAdjacentHTML('afterbegin', `<span class="rm-own-sound">${I_SOUND}</span>`); main?.setAttribute('aria-label', `${m.name}（音あり）`); }
     else { card.querySelector('.rm-own-sound')?.remove(); main?.removeAttribute('aria-label'); }
   };
   const cardOf = (m: RigAnimation): HTMLElement => {
@@ -157,7 +158,9 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     main.title = m.name;
     main.dataset.motion = m.id;
     main.setAttribute('role', 'radio');
-    main.append(h('span', 'rm-own-text', m.name));
+    const name = h('span', 'rm-own-text');
+    m.name.split(/(?<=＋)/).forEach((t, i) => name.append(...(i ? [h('wbr'), t] : [t]))); // 「歩き＋手を振る」は「＋」の後で折る
+    main.append(name);
     main.addEventListener('click', () => { store.setView({ animId: m.id, playing: true }); });
     const more = h('button', 'rm-own-more', '…');
     more.type = 'button';

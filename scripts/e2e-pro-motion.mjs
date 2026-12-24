@@ -327,6 +327,9 @@ async function make(what, how = () => tap('.rm-voice-make')) {
 }
 const aim = (t) => tap('.rm-voice-box .seg button', t);
 
+/** 送らなくても、右の欄の見えている所に丸ごと在るか（上に別の物が載っていない事も）。 */
+const inSight = (sel, t) => ev(`(() => { const e = ${pick(sel, t)}; if (!e) return false; const r = e.getBoundingClientRect(), p = e.closest('.inspector-scroll').getBoundingClientRect(), on = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return r.top >= p.top - 1 && r.bottom <= p.bottom + 1 && !!on && (on === e || e.contains(on)); })()`);
+
 /** 見えている物の、はみ出し・切れた文・重なり・小さすぎる当たり。 */
 const layout = (root) => ev(`(() => {
   const R = document.querySelector(${J(root)}), pane = R.closest('.inspector-scroll') ?? document.documentElement, P = pane.getBoundingClientRect();
@@ -348,6 +351,7 @@ const layout = (root) => ev(`(() => {
     if (more > 1 && e.clientWidth > 0 && !soft) cut.push(name(e) + ' ' + Math.round(more) + 'px' + (clip ? '（切れ）' : ''));
     if (e.tagName === 'BUTTON' && !soft && e.closest('.rm-make, .rm-form, .rm-voice-box, .rm-preset-bar') && !e.querySelector('small') && e.getBoundingClientRect().height > 40) cut.push(name(e) + ' が 2 行');
   }
+  for (const e of R.querySelectorAll('.rm-own-text')) if (e.checkVisibility() && (e.scrollHeight > e.clientHeight + 1 || e.clientHeight > e.closest('.rm-own-main').clientHeight)) cut.push(name(e) + '（札の名前）');
   for (const { e, r } of list) {
     if (e.matches('input[type=range], input[type=checkbox], audio') || e.closest('.re-check')) continue; // つまみは OS の太さ・札と一緒に押す物
     const w = r.r - r.l, h = r.b - r.t;
@@ -532,6 +536,20 @@ async function main() {
     check('どうやって作ったかを 1 行・聞ける・動画にも入ると書く', (await text('.rm-voice-how')) === '声の音だけから作りました' && await exists('.rm-voice-audio') && (await text('.rm-voice-result')).includes('MP4 と WebM には、この声も入ります'), await text('.rm-voice-how'));
     check('スタジオに入って、直せる', (await view()).studio && (await view()).animId === m.id);
     await shot('3-made');
+    // 上の再生は音だけ。口が動く所は「口と一緒に聞く」で見せる
+    check('「口と一緒に聞く」が在る', (await text('.rm-voice-watch')) === '口と一緒に聞く', await text('.rm-voice-watch'));
+    await tap('.rm-voice-watch');
+    await waitFor(`${D}.stage.time() > 0.15 && ${D}.stage.canvas.dataset.audio === '1'`, 5000, '頭から動き、声が鳴る').then(() => check('押すと、動きが頭から声と一緒に動く', true), (e) => check('押すと、動きが頭から声と一緒に動く', false, e.message));
+    /** ブラウザの再生の道具の、左端の再生のボタン。 */
+    const listenOnly = async () => { const p = await at('.rm-voice-audio'); await clickAt(p.left + 20, p.y); await waitFor(`!document.querySelector('.rm-voice-audio').paused`, 5000, '音だけの再生'); };
+    await listenOnly();
+    check('音だけを聞く間、ステージは止まる（声が 2 つ重ならない）', !(await view()).playing);
+    await tap('.rm-voice-watch');
+    check('もう一度「口と一緒に聞く」で、音だけの再生は止まる', (await ev(`document.querySelector('.rm-voice-audio').paused`)) && (await view()).playing);
+    await listenOnly();
+    await tap('.rm-voice-box .btn', '閉じる');
+    check('欄を閉じると、音だけの再生も止まる', await ev(`document.querySelector('.rm-voice-audio').paused`));
+    await openVoice('声のファイル');
     check('AI サーバには 1 度も繋がない', engine.all.length === 0, engine.all.join(' '));
     await tap('.rm-voice-result .btn', '声を WAV で保存');
     const f = await saved();
@@ -602,18 +620,21 @@ async function main() {
     await make('口が付く');
     const len = (await motions())[0].duration;
     await openStep(4);
+    check('④ を開くと、選ばれている動きが一覧の見えている所に出る', await ev(`(() => { const l = document.querySelector('.re-list-anim'), r = l.querySelector('input:checked')?.closest('label'); if (!r) return false; const a = l.getBoundingClientRect(), b = r.getBoundingClientRect(); return l.scrollHeight > l.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1; })()`));
     await tap('.re-set .seg[aria-label="大きさ"] button', '25%');
     await pickKind('sheet');
     check('シートでは「音を入れる」は出ない', !(await exists('.re-sound')));
     await pickKind('mp4');
     check('MP4 で、音のある動きを選ぶと「音を入れる」が出る（初めは入）', (await exists('.re-sound')) && await ev(`document.querySelector('.re-sound input').checked`));
     await shot('5-mp4');
-    const mp4 = await exportNow(), tr = tracksOf(mp4.buf), a = tr.find((t) => t.kind === 'soun'), v = tr.find((t) => t.kind === 'vide');
+    const mp4 = await exportNow(), said = await toast(), tr = tracksOf(mp4.buf), a = tr.find((t) => t.kind === 'soun'), v = tr.find((t) => t.kind === 'vide');
     check('MP4 の箱: 映像の道と音の道が 1 つずつ', tr.length === 2 && !!a && v?.codec === 'avc1' && ['mp4a', 'Opus'].includes(a.codec), J(tr));
     check('音の道の長さは、映像とだいたい同じ', !!a && Math.abs(a.seconds - v.seconds) < 0.15 && Math.abs(v.seconds - len) < 0.05, J(tr));
     const heard = await listen(mp4.buf);
     check('読み戻すと、本当に鳴っている', heard.rms > 0.005, J(heard));
     check('書き出しの知らせが、欄に残る（背景を塗った事）', (await text('.re-notes')).includes('MP4 は透明を使えないので'), await text('.re-notes'));
+    check('その知らせは、送らなくてもボタンのすぐ上に見える', await inSight('.re-notes .rm-note'));
+    check('画面の下の知らせは「保存しました」（注意に消されない・失敗の赤にしない）', /^人形.*\.mp4 を保存しました$/.test(said) && !(await ev(`document.getElementById('toast').classList.contains('error')`)), said);
     // 音の無い動きも選ぶ
     const quiet = await makeOwn('走り', '音の無い走り');
     await ev(`${S}.setView({ step: 4 }); true`);
@@ -658,6 +679,9 @@ async function main() {
     const [m] = await motions();
     check('音の無い口パク・口の形が 3 種類以上・長さは出ていたとおり', (await guide(m.id)) === null && shapes(await mouthOf(m.id)).length >= 3 && Math.abs(m.duration - parseFloat(auto.slice(3))) < 0.06, `${J(m)} ${shapes(await mouthOf(m.id))}`);
     check('作り方の 1 行・音の道具は出さない', (await text('.rm-voice-how')) === '文字だけから作りました（音は入りません）' && !(await exists('.rm-voice-audio')) && !(await exists('.rm-voice-result .btn', '声を WAV で保存')));
+    await tap('.rm-voice-watch', '動かして見る');
+    await waitFor(`${D}.stage.time() > 0.1`, 5000, '動く').then(() => check('音が無い時は「動かして見る」・押すと頭から動く', true), (e) => check('音が無い時は「動かして見る」・押すと頭から動く', false, e.message));
+    await press(' ', 'Space', 32);
     const own = await slide('.rm-voice-src input[type="range"]', 0.3);
     check('つまみで長さを決められる・「自動に戻す」が出る', (await text('.rm-voice-src output')) === `${own.toFixed(1)} 秒` && await exists('.rm-voice-src .btn', '自動に戻す'), await text('.rm-voice-src output'));
     await make('決めた長さの動き');
@@ -753,6 +777,8 @@ async function main() {
     await frames(4);
     await tap('.rm-compose .btn', '新しい動きにする');
     check('「走り＋手を振る」だけが増える（写しは残らない）', J(await cards()) === J(['歩き', '走り＋手を振る']), J(await cards()));
+    await frames(4);
+    check('できた札が、送らなくても見える', await inSight('.rm-own-main', '走り＋手を振る'));
     await undo();
     check('元に戻す 1 回で、増える前へ', (await settled()) === was, J(await cards()));
   });
@@ -820,6 +846,12 @@ async function main() {
     check('「音を WAV で保存」', wav.name === 'こえ.wav' && wav.buf.toString('latin1', 0, 4) === 'RIFF', wav.name);
     await more('歩き', '音を外す');
     await tap('.rig-confirm .btn', '外す');
+    const long = await makeOwn('歩き', '歩き＋手を振る（左右）');
+    await ev(`${D}.guide.copy(${J(copy.id)}, ${J(long)}); true`);
+    await frames();
+    const names = await ev(`[...document.querySelectorAll('.rm-own-text')].map((e) => ({ t: e.textContent, all: e.scrollHeight <= e.clientHeight + 1 && e.scrollWidth <= e.clientWidth + 1, h: e.clientHeight }))`);
+    check('長い名前も、札の中で切れずに読める（音の印が付いていても）', names.length === 4 && names.every((n) => n.all && n.h <= 42), J(names));
+    await shot('8-names', '.rm-own');
     check('「音を外す」で印も消える・写しの音は残る', (await guide(id)) === null && !!(await guide(copy.id)) && await ev(`!document.querySelector('.rm-own-main[data-motion="${id}"]').parentElement.classList.contains('has-sound')`));
   });
 
@@ -994,6 +1026,7 @@ async function main() {
       await sleep(120);
     };
     const R3 = '.rig-sec[data-step="3"]', R4 = '.rig-sec[data-step="4"]';
+    await makeOwn('歩き', '歩き＋手を振る（左右）');
     await makeOwn('歩き', '歩き');
     for (const f of ['auto', 'deform', 'var']) if (!(await folds())[f]) await tap(`.rm-fold[data-fold="${f}"] > summary`);
     await ev(`document.head.insertAdjacentHTML('beforeend', '<style id="bad">.rm-make-grid .btn { width: 40px }</style>'); true`);
