@@ -194,10 +194,10 @@ async function main() {
     for (const id of ['user-wire0003', 'user-wire0004', 'user-wire0005', 'user-wire0006']) await addMotion(p, id);
     for (const id of ['user-wire0003', 'user-wire0004', 'user-wire0005']) await put(p, id, 1);
     await until(p, 's.length === 4');
-    // 置き場を開くのを 1.5 秒遅らせた窓
+    // 置き場を開くのを、下で放す（__quick）まで待たせた窓（決まった秒で遅らせると、混んでいる時は触る前に開いてしまう）
     const q = await openPage(`{ const real = IDBFactory.prototype.open; IDBFactory.prototype.open = function (name, v) {
       if (name !== 'assetmaker.rig.guide' || window.__quick) return real.call(this, name, v);
-      const f = {}; setTimeout(() => { const r = real.call(this, name, v); for (const k of ['onupgradeneeded', 'onsuccess', 'onerror', 'onblocked']) r[k] = (e) => { f.result = r.result; f.error = r.error; f[k]?.(e); }; }, 1500); return f; }; }`);
+      const f = {}; (window.__held ??= []).push(() => { const r = real.call(this, name, v); for (const k of ['onupgradeneeded', 'onsuccess', 'onerror', 'onblocked']) r[k] = (e) => { f.result = r.result; f.error = r.error; f[k]?.(e); }; }); return f; }; }`);
     await q.go();
     await q.into('rig', false);
     const early = await q.ev(`(() => {
@@ -208,8 +208,8 @@ async function main() {
       D.store.removeMotion('user-wire0005', '動きを消す');
       let done = false; void D.guide.ready.then(() => { done = true; }); return Promise.resolve().then(() => ({ none, done, set: D.guide.get('user-wire0003')?.name }));
     })()`);
-    await q.ev(`D.guide.ready.then(() => { D.store.undo(); return true; })`);
-    const after = await q.ev(`(window.__quick = true, ['user-wire0003', 'user-wire0004', 'user-wire0005', 'user-wire0006', 'user-wire0002'].map((id) => D.guide.get(id)?.name ?? null))`);
+    await q.ev(`(window.__quick = true, (window.__held ?? []).forEach((go) => go()), D.guide.ready.then(() => { D.store.undo(); return true; }))`);
+    const after = await q.ev(`(['user-wire0003', 'user-wire0004', 'user-wire0005', 'user-wire0006', 'user-wire0002'].map((id) => D.guide.get(id)?.name ?? null))`);
     check('読み込みの前は空・入れた物はすぐ使える', early.none && !early.done && early.set === '新しい', js(early));
     check('読み終わっても、入れた物・消した物はそのまま。写した物・ほかの音も在る', after[0] === '新しい' && after[1] === null && after[3] === '声' && after[4] === '入れ直し', js(after));
     check('読み込みの間に消した動きを元に戻すと、音も在る', after[2] === '声' && (await q.ev(`D.store.motions.some((m) => m.id === 'user-wire0005')`)));
