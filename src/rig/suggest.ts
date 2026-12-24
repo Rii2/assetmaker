@@ -71,8 +71,8 @@ function shrinkImage({ data, width: w, height: h }: RGBAImage, f: number): RGBAI
 
 // ---- 素体の人形 ----------------------------------------------------------------------------------
 
-/** 素体の人形の、スロットごとの形。t = 人形を描いた大きさの素体・tall = 人形の高さ・joined = つないだ形の覚え。 */
-interface Doll { t: RigTemplate; parts: ReadonlyMap<string, Shape>; tall: number; joined: Map<string, Shape | null> }
+/** 素体の人形の、スロットごとの形。t = 人形を描いた大きさの素体・tall = 人形の高さ・face = 顔の部品の位置（faceOf）・joined = つないだ形の覚え。 */
+interface Doll { t: RigTemplate; parts: ReadonlyMap<string, Shape>; tall: number; face: Face; joined: Map<string, Shape | null> }
 
 const scaled = (t: RigTemplate, f: number): RigTemplate => (f === 1 ? t : { ...t, width: t.width * f, height: t.height * f, joints: Object.fromEntries(Object.entries(t.joints).map(([id, p]) => [id, { x: p.x * f, y: p.y * f }])) });
 /** 人形を描く倍率。人は組み込みの素体と同じくらいの大きさ（太さや丸みの一部が画素で決まっていて、大きさを変えると体つきが変わる）・動物は形が変わらないので半分（人形を描くのがいちばん重い。これより小さくすると、頭を大きく描いた獣人の SD が、正面の SD に負ける）。 */
@@ -89,7 +89,7 @@ function dollOf(given: RigTemplate): Doll | null {
     if (p) parts.set(id, p);
   }
   const all = [...parts.values()];
-  return all.length > 0 ? { t, parts, tall: Math.max(...all.map((p) => p.y + p.h)) - Math.min(...all.map((p) => p.y)), joined: new Map() } : null;
+  return all.length > 0 ? { t, parts, tall: Math.max(...all.map((p) => p.y + p.h)) - Math.min(...all.map((p) => p.y)), face: faceOf([...parts].map(([slot, shape]) => ({ slot, shape }))), joined: new Map() } : null;
 }
 /** 人形のスロットをつないだ形（在る物だけ）。 */
 function dollShape(d: Doll, ids: readonly string[]): Shape | null {
@@ -144,8 +144,6 @@ const CHAINS = [['armUpper', 'armLower', 'hand'], ['legUpper', 'legLower', 'foot
 const LIMBS: readonly string[] = CHAINS.flat();
 /** 点に数えるスロット（髪・服・飾り・自分のパーツは、絵ごとに大きさが違うので数えない）。 */
 const COUNTED: ReadonlySet<string> = new Set(['head', 'body', 'hips', ...LIMBS.flatMap((id) => [id + 'L', id + 'R']), 'eyeL', 'eyeR', 'mouth']);
-/** 動物の体の目印。 */
-const MARKS = ['muzzle', 'animalEarL', 'animalEarR', 'tail'];
 
 /** 「左手」などの左右を、キャラクターから見た向き（画面の右が左）で付けた絵か。両側の揃った所の並ぶ向きで決める。 */
 function mirrored(parts: readonly Part[], d: Doll): boolean {
@@ -194,7 +192,32 @@ function spans(slot: string, have: ReadonlySet<string>): string[][] {
   return out;
 }
 
-/** 点（0〜1）: 数えるスロットごとの「重なり ÷ 合わせた広さ」の平均。人形か絵の片方にしか無いスロットは 0 とみなす（1 つしか当たらない素体が高い点にならない）。 */
+/** 顔の部品（eye = 両目・eyeL・eyeR・mouth）→ 頭の重心からどれだけ右にあるか（頭の幅で割った数）。頭が無ければ空。 */
+type Face = ReadonlyMap<string, number>;
+function faceOf(parts: readonly Part[]): Face {
+  const get = (id: string): Shape | undefined => parts.find((p) => p.slot === id)?.shape, head = get('head'), pair = get('eye?'), out = new Map<string, number>();
+  const put = (id: string, ...given: (Shape | undefined)[]): void => { const l = given.flatMap((s) => s ?? []); if (head && l.length === given.length) out.set(id, ((Math.min(...l.map((p) => p.x)) + Math.max(...l.map((p) => p.x + p.w))) / 2 - head.cx) / head.w); };
+  if (pair) put('eye', pair); else { put('eye', get('eyeL'), get('eyeR')); put('eyeL', get('eyeL')); put('eyeR', get('eyeR')); }
+  put('mouth', get('mouth'));
+  return out;
+}
+/** 顔の向きの合い方（0.7〜1）。正面の素体は、横を向いた分だけ（わずかな向きは正面のうち）・斜めと横の素体（右を向く）は、人形ほど右を向いていない分だけ引く。手足の重なりだけでは、正面の SD の絵が斜めの SD に、左を向いた絵が右を向く素体に替わる。 */
+function facing(face: Face, d: Doll): number {
+  const q = d.face.get('eye') ?? d.face.get('eyeR') ?? d.face.get('eyeL'); // 人形の向き（正面 = 0）。横向きの人形は、目が 1 つ
+  const off = (face.has('eye') ? ['eye', 'mouth'] : ['eyeL', 'eyeR', 'mouth']).flatMap((id) => { const a = face.get(id), b = id === 'eye' ? q : d.face.get(id); return a === undefined || b === undefined ? [] : [a - b]; });
+  if (q === undefined || off.length === 0) return 1;
+  const p = q + off.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)); // 絵の向き。目と口で違えば、この素体に近い方
+  const miss = Math.abs(q) < 0.03 ? Math.abs(p) - 0.06 : Math.abs(q) - p * Math.sign(q);
+  return 1 - Math.min(0.3, Math.max(0, miss * 4));
+}
+/** 体つき（人か獣人か）の合い方（0.4〜1）。獣人の素体は 4 頭身ほどなので、重なりだけでは 3.5〜5 頭身の人の絵が獣人に替わる。絵に在る目印（マズルとしっぽ。「耳」は人の耳にも付く名前なので軽い）の分だけ点を残す。人の素体は、マズルのある絵だけ引く（猫耳としっぽだけの子は人の体）。四足は、名前で絞ってあるので引かない。 */
+function kin({ t }: Doll, have: ReadonlySet<string>): number {
+  const has = (id: string): number => ([...have].some((slot) => slot.startsWith(id)) ? 1 : 0);
+  if (t.family === 'quadruped') return 1;
+  return isAnimal(t) ? [0.4, 0.7, 0.9][has('muzzle') + has('tail')] + has('animalEar') * 0.1 : has('muzzle') ? 0.6 : 1;
+}
+
+/** 点（0〜1。顔の向きを掛ける前）: 数えるスロットごとの「重なり ÷ 合わせた広さ」の平均に、体つきの合い方を掛ける。人形か絵の片方にしか無いスロットは 0 とみなす（1 つしか当たらない素体が高い点にならない）。 */
 function scoreOf(given: readonly Part[], d: Doll): number {
   let parts = given;
   if (d.t.view === 'side') {
@@ -225,9 +248,7 @@ function scoreOf(given: readonly Part[], d: Doll): number {
     }
   }
   const count = [...COUNTED].filter((id) => d.parts.has(id) || have.has(id)).length;
-  // 動物の目印が、素体のとおりに絵にも在るか。人の素体は、マズルのある絵だけ引く（猫耳としっぽだけの子は人の体）
-  const marks = MARKS.filter((id) => d.parts.has(id) || (id === 'muzzle' && have.has(id))), found = marks.filter((id) => d.parts.has(id) && have.has(id)).length;
-  return (sum / count) * ((count + found) / (count + marks.length));
+  return (sum / count) * kin(d, have);
 }
 
 // ---- 比べる相手 ----------------------------------------------------------------------------------
@@ -240,8 +261,9 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
     const slot = matchSlotName(name, 'front')?.slot, kind = slot ? slotKind(slot) : '', text = name.normalize('NFKC').toLowerCase();
     if (/^tail/.test(kind)) quad.add('tail');
     else if (kind === 'muzzle' || kind === 'jaw') quad.add('muzzle');
-    // 前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「前腕」「forearm」「腕（手前）」は人の腕）
-    else if (/^(arm|hand)/.test(kind)) { if (/(?<!手)前(?!腕)|front|fore(?!arm)/.test(text)) quad.add('front'); else arm = true; }
+    // 腕の字が在れば、スロットに読めない書き方（「前の腕」「front arm」）でも人の腕。前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「腕（手前）」の「前」・「forearm」は前足ではない）
+    else if (/腕|(?<![a-z])(arm|hand)s?(?![a-z])/.test(text)) arm = true;
+    else if (/^(arm|hand)/.test(kind)) { if (/(?<!手)前|front|fore(?!arm)/.test(text)) quad.add('front'); else arm = true; }
     else if (/^(leg|foot)/.test(kind) && /後|hind|back|rear/.test(text)) quad.add('hind');
   }
   const four = quad.size >= 2, two = !(four && !arm && (quad.has('front') || quad.has('hind')));
@@ -250,18 +272,20 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
 
 /** 素体を 1 つ比べるたびに手放す（worker が、間で中止を受けるため）。最後に、点の高い順の一覧を返す（同じ点は、渡した並びの順）。 */
 function* rankSteps(source: RigSource, templates: readonly RigTemplate[], o: BuildOptions): Generator<{ done: number; total: number }, TemplateRank[]> {
-  const list = rivals(source, templates), ranks: TemplateRank[] = [];
-  if (list.length === 0) return ranks;
+  const list = rivals(source, templates), rows: { id: string; fit: number; d: Doll | null; face: Face }[] = [];
+  if (list.length === 0) return [];
   const small = shrink(source), views = new Map<RigView, RigSource>(), shapes = new WeakMap<RigSourceLayer, { s: Shape | null }>();
   const shape = (l: RigSourceLayer): Shape | null => { let e = shapes.get(l); if (!e) { e = { s: imageShape(l.image, l.x, l.y) }; shapes.set(l, e); } return e.s; };
   for (const t of list) {
-    yield { done: ranks.length, total: list.length };
+    yield { done: rows.length, total: list.length };
     let s = views.get(t.view); // See-through の PSD の組み替えは、向きだけで決まる
     if (!s) { s = arranged(small, t).source; views.set(t.view, s); }
-    const d = dollOf(t), score = d ? scoreOf(readParts(s, d, o.guess === true, shape), d) : 0;
-    ranks.push({ id: t.id, score: Math.round(score * 1e4) / 1e4 });
+    const d = dollOf(t), parts = d ? readParts(s, d, o.guess === true, shape) : [];
+    rows.push({ id: t.id, fit: d ? scoreOf(parts, d) : 0, d, face: faceOf(parts) });
   }
-  return ranks.sort((a, b) => b.score - a.score);
+  // 絵の向きは 1 つなので、顔がいちばんよく読めた所の物を全部の素体に使う（名前の無い絵は、合わない素体では目や口を取り違える）
+  const { face } = rows.reduce((a, b) => (b.face.size > a.face.size || (b.face.size === a.face.size && b.fit > a.fit) ? b : a));
+  return rows.map(({ id, fit, d }): TemplateRank => ({ id, score: Math.round((d ? fit * facing(face, d) : 0) * 1e4) / 1e4 })).sort((a, b) => b.score - a.score);
 }
 
 /** 絵が、それぞれの素体にどれだけ合うか（点の高い順・同じ点は渡した並びの順）。四足は、四足の名前が在る絵だけ比べる。名前に意味の無い絵は、o.guess の時だけ形から当てて使う。 */

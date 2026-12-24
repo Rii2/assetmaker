@@ -1,6 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pro-suggest.test.ts
 // 絵に合う素体を選ぶ（rankTemplates・chooseTemplate）と、worker の build の pick（docs/assetmaker/pro-contract.md §6.9）。
-// 絵は全部この場で作る: 組み込みの素体の人形を、大きさ・位置・線の太さ・体つきを崩して PSD の元（RigSource）にする。
+// 絵は全部この場で作る: 組み込みの素体の人形を、大きさ・位置・線の太さ・体つきを崩して PSD の元（RigSource）にする。人形に頼らず、頭身と向きから描く人（person）でも見る。
 import { createHash } from 'node:crypto';
 import type { RGBAImage } from '../src/core/types.ts';
 import { buildCharacter } from '../src/rig/assign.ts';
@@ -8,7 +8,7 @@ import { slotDef, slotLabel, slotsBackToFront } from '../src/rig/family.ts';
 import { createRigHandler } from '../src/rig/handler.ts';
 import { trimImage } from '../src/rig/layer-image.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
-import { ellipse, trap } from '../src/rig/mannequin-shapes.ts';
+import { blob, capsule, ellipse, trap, tri } from '../src/rig/mannequin-shapes.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
 import { chooseTemplate, rankTemplates } from '../src/rig/suggest.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -97,6 +97,56 @@ function doll(t: RigTemplate, o: Warp = {}, parts = dollArt(t)): RigSource {
 const hairLump = (t: RigTemplate): [string, Art] => { const h = partBox(t, 'head'); return ['後ろ髪', draw(ellipse(h.x + h.w * 0.35, h.y + h.h * 1.1, h.w * 1.1, h.h * 1.2, RED, null))]; };
 const skirtLump = (t: RigTemplate): [string, Art] => { const h = partBox(t, 'hips'), wide = Math.max(partBox(t, 'head').w, h.w) * 0.95; return ['スカート', draw(trap(h.x + h.w / 2, h.y, h.y + (t.joints.root.y - t.joints.hip.y) * 0.5, h.w * 0.6, wide, 6, RED, null))]; };
 
+// ---- 人形に頼らない、人の絵 ----------------------------------------------------------------------
+
+interface Look {
+  /** 腕を体から離す角度・手足の太さ・顔をかしげる角度。 */
+  arm?: number; thick?: number; tilt?: number;
+  skirt?: boolean; ears?: boolean; named?: boolean;
+  /** 動物の目印（マズル・しっぽ・猫耳）。 */
+  beast?: boolean;
+}
+/**
+ * 頭身 N・体の向き yaw（度。正 = 右・負 = 左）の人。寸法は頭身から決めて、体の点（x = 右・y = 下・z = 手前）を回して写す。
+ * 点を付ける側は素体の人形と比べるので、人形を崩した絵だけで試すと、素体と少し違う体つきの絵で取り違えても気づけない。
+ */
+function person(N: number, yaw = 0, { arm = 8, thick = 1, tilt = 0, skirt, ears, named = true, beast }: Look = {}): RigSource {
+  const h = 1000 / N, B = 1000 - h, sd = Math.min(1, Math.max(0, (5.5 - N) / 3)), mix = (a: number, b: number): number => a + (b - a) * sd; // sd: 0 = ふつうの体つき → 1 = SD の体つき
+  const rad = (v: number): number => (v * Math.PI) / 180, c = Math.cos(rad(yaw)), s = Math.sin(rad(yaw)), r = h / 2;
+  type P = [number, number];
+  const at = (x: number, y: number, z = 0): P => [450 + x * c + z * s, 40 + y], wide = (x: number, z: number): number => Math.hypot(x * c, z * s);
+  // 頭の上の点（首の付け根のまわりに、かしげる）。turn = 顔の球の上の点
+  const on = (x: number, y: number): P => { const [ox, oy] = [450 + 0.04 * h * s, 40 + h], a = rad(tilt), dx = x, dy = y - h; return [ox + dx * Math.cos(a) - dy * Math.sin(a), oy + dx * Math.sin(a) + dy * Math.cos(a)]; };
+  const turn = (x: number, y: number): P => on(x * c + Math.sqrt((r * 0.86) ** 2 - x * x) * s, y);
+  const ring = (pts: readonly P[], w: number, ry: number, cy: number): P[] => pts.map(([x, y]) => on(x * w, cy + y * ry));
+  const w = r * mix(0.8, 0.98), sh = h + mix(0.075, 0.11) * B, hip = h + mix(0.44, 0.47) * B, knee = h + 0.71 * B, ankle = h + mix(0.955, 0.92) * B;
+  const sw = mix(0.1, 0.18) * B, hw = mix(0.05, 0.085) * B, up = 0.19 * B, lo = 0.17 * B, hd = 0.09 * B, rA = mix(0.025, 0.042) * B * thick, rT = mix(0.045, 0.068) * B * thick, rS = mix(0.031, 0.055) * B * thick;
+  const HAIR = [60, 50, 80] as const, TOP = [80, 120, 90] as const, LEG = [70, 60, 60] as const, INK = [30, 20, 30] as const;
+  const layers: [string, Art][] = [], add = (name: string, ...shapes: Parameters<typeof draw>): void => { layers.push([name, draw(...shapes)]); };
+  const side = Math.abs(yaw) >= 70, near = yaw > 0 ? 1 : -1, who = (m: number): string => (side ? (m === near ? '手前の' : '奥の') : m < 0 ? '左' : '右');
+  const limb = (a: P, b: P, r1: number, r2: number, col: readonly [number, number, number]): Parameters<typeof draw>[0] => capsule(...a, ...b, r1, r2, col, INK);
+  const drawArm = (m: number): void => {
+    const a = rad(arm), p = (d: number, z: number): P => at(m * (sw + Math.sin(a) * d), sh + Math.cos(a) * d, z), pts = [p(0, 0), p(up, 0), p(up + lo, lo * 0.12), p(up + lo + hd, lo * 0.16)];
+    add(who(m) + '手', limb(pts[2], pts[3], rA * 0.8, rA * 0.7, SKIN)); add(who(m) + '前腕', limb(pts[1], pts[2], rA * 0.9, rA * 0.7, TOP)); add(who(m) + '上腕', limb(pts[0], pts[1], rA * 1.1, rA * 0.9, TOP));
+  };
+  add('前髪', blob(ring([[-1.08, 0.1], [-1.12, -0.5], [-0.7, -1.1], [0, -1.22], [0.7, -1.1], [1.12, -0.5], [1.08, 0.1], [0.5, -0.05], [0, 0.1], [-0.5, -0.05]], w, r, r), HAIR, INK));
+  for (const m of [-1, 1]) if (!side || m === near) { const [x, y] = turn(m * 0.4 * r, h * mix(0.56, 0.62)); add(who(m) + '目', ellipse(x, y, r * 0.18 * Math.max(0.35, Math.cos(rad(yaw) + m * 0.35)), r * 0.22, BLUE, INK)); }
+  { const [x, y] = turn(0, h * mix(0.8, 0.84)); add('口', ellipse(x, y, r * 0.14, r * 0.05, RED, null)); if (beast) add('マズル', ellipse(x, y - r * 0.08, r * 0.4, r * 0.3, [235, 215, 200], INK)); }
+  if (ears) for (const m of [-1, 1]) add(who(m) + '耳', ellipse(...on(m * w, r * 1.1), w * 0.14, r * 0.2, SKIN, INK));
+  if (beast) for (const m of [-1, 1]) add(who(m) + '猫耳', tri(on(m * w * 0.35, r * 0.2), on(m * w * 0.75, -r * 0.5), on(m * w, r * 0.45), HAIR, INK));
+  add('頭', blob(ring([[0, -1], [0.62, -0.86], [0.98, -0.3], [0.95, 0.22], [0.62, 0.72], [0.12, 1], [-0.12, 1], [-0.62, 0.72], [-0.95, 0.22], [-0.98, -0.3], [-0.62, -0.86]], w, r, r), SKIN, INK));
+  add('首', limb(at(0, h * 0.95), at(0, sh), rA, rA * 1.2, SKIN));
+  drawArm(yaw < 20 ? -1 : -near); if (yaw < 20) drawArm(1);
+  if (skirt) add('スカート', trap(at(0, 0)[0], 40 + hip - 0.06 * B, 40 + hip + 0.17 * B, sw * 0.75, sw * 1.5, 4, RED, INK));
+  add('胴体', trap(at(0, 0)[0], 40 + sh - rA, 40 + hip - 0.03 * B, wide(sw, sw * 0.6), wide(hw + rT * 0.8, hw + rT * 0.5), rA, TOP, INK));
+  add('腰', trap(at(0, 0)[0], 40 + hip - 0.085 * B, 40 + hip + 0.055 * B, wide(sw * 0.74, sw * 0.5), wide(hw + rT, hw + rT * 0.7), rA, LEG, INK));
+  for (const m of [-1, 1]) { const f = 40 + 1000 - rS * 0.75, a = at(m * hw * 1.2, 0, -rS * 0.4)[0], b = at(m * hw * 1.4, 0, rS * 2.6)[0]; add(who(m) + '足先', limb([a, f], [b, f + rS * 0.4], rS * 0.8, rS * 0.7, INK)); add(who(m) + 'すね', limb(at(m * hw * 1.1, knee), at(m * hw * 1.2, ankle), rS * 1.1, rS * 0.75, LEG)); add(who(m) + '太もも', limb(at(m * hw, hip), at(m * hw * 1.1, knee), rT, rS * 1.05, LEG)); }
+  if (yaw >= 20) drawArm(near);
+  if (beast) add('しっぽ', capsule(...at(0, hip, -0.1 * B), ...at(-0.2 * B, hip + 0.02 * B, -0.2 * B), rA, rA * 0.7, HAIR, INK));
+  add('後ろ髪', blob(ring([[-1.15, 0.2], [-1.2, -0.5], [-0.75, -1.15], [0, -1.25], [0.75, -1.15], [1.2, -0.5], [1.15, 0.2], [1.2, 1.3], [0, 1.5], [-1.2, 1.3]], w, r, r), HAIR, INK));
+  return source(900, 1080, layers.map(([name, art], i) => raw(named ? name : `レイヤー ${i + 1}`, art)));
+}
+
 /** 全部の素体の絵を並べて、自分の素体が 1 位かを見る。 */
 function firstPlace(name: string, make: (t: RigTemplate, i: number) => Warp, list: readonly RigTemplate[] = T): void {
   const miss: string[] = [];
@@ -144,6 +194,26 @@ console.log('--- 体つきを崩した絵 ---');
   firstPlace('名前なし: 目と口と片腕が無い', () => ({ k: 1.3, named: false, omit: /^(eye|mouth)|^(armUpper|armLower|hand)L$/ }), HUMANS);
 }
 
+console.log('--- 人形に頼らない、人の絵 ---');
+{
+  const FRONT = ['front-standard', 'front-sd'], suits = (N: number): string[] => (N <= 3 ? ['front-sd'] : N < 4.5 ? FRONT : ['front-standard']);
+  /** from のどれを使っている時でも、選ぶ物が ok のどれかになるか。 */
+  const settles = (name: string, from: readonly string[], list: readonly (readonly [at: string, art: RigSource, ok: readonly string[]])[]): void => {
+    const miss = list.flatMap(([at, art, ok]) => { const r = rankTemplates(art, T, GUESS); return from.flatMap((now) => { const got = chooseTemplate(r, now); return ok.includes(got) ? [] : [`${at}: ${now} → ${got}（${show(r)}）`]; }); });
+    check(`${name}（${list.length} 枚）`, miss.length === 0, miss.join(' ｜ '));
+  };
+  const TALL = [2.3, 2.6, 3, 3.5, 4, 4.5, 5, 6, 7], both = [true, false], tag = (named: boolean): string => (named ? '' : '・名前なし');
+  settles('正面の人は、正面の素体のうち頭身の合う方（斜め・獣人には替わらない）', FRONT, TALL.map((N) => [`${N} 頭身`, person(N), suits(N)]));
+  settles('名前が 1 つも無くても、正面のまま', FRONT, TALL.map((N) => [`${N} 頭身`, person(N, 0, { named: false }), suits(N)]));
+  const looks: [string, Look][] = [['腕を 45 度', { arm: 45 }], ['手足が太い', { thick: 1.4 }], ['顔をかしげる', { tilt: 12 }], ['スカートと人の耳', { skirt: true, ears: true }]];
+  settles('正面の人の、腕の角度・太さ・顔のかしげ・服が違っても', FRONT, [2.6, 4.5, 6.5].flatMap((N) => looks.map(([k, o]) => [`${N} 頭身・${k}`, person(N, 0, o), suits(N)] as const)));
+  settles('右ななめを向いた SD は、斜めの SD', ['front-standard', 'quarter-sd'], [25, 35].flatMap((yaw) => both.map((named) => [`${yaw} 度${tag(named)}`, person(2.6, yaw, { named }), ['quarter-sd']] as const)));
+  settles('右ななめを向いた 6.5 頭身は、斜めの標準', ['front-standard', 'quarter-standard'], [25, 35].flatMap((yaw) => both.map((named) => [`${yaw} 度${tag(named)}`, person(6.5, yaw, { named }), ['quarter-standard']] as const)));
+  settles('右を向いた人は、横向き', ['front-standard', 'side-standard'], [3, 5, 6.5].flatMap((N) => both.map((named) => [`${N} 頭身${tag(named)}`, person(N, 90, { named }), ['side-standard']] as const)));
+  settles('左を向いた人は、右を向く素体（斜め・横）に替えない', FRONT, [2.6, 4.5, 6.5].flatMap((N) => [-35, -90].map((yaw) => [`${N} 頭身・${yaw} 度`, person(N, yaw), FRONT] as const)));
+  settles('マズル・しっぽ・動物の耳のある子は、獣人', ['front-standard', 'beast-front'], [3.6, 4.3, 5].map((N) => [`${N} 頭身`, person(N, 0, { beast: true }), ['beast-front']]));
+}
+
 console.log('--- 点に効く物: 手足の左右の位置・目の位置・頭と体の比 ---');
 {
   const front = of('front-standard'), quarter = of('quarter-standard'), side = of('side-standard'), sd = of('front-sd');
@@ -171,6 +241,8 @@ console.log('--- 比べる相手（四足・自分の素体）---');
     ['四足の名前と人の腕の両方 = 全部', ['頭', '体', '前足', 'しっぽ', '上腕（左）'], '人型 9・四足 2'],
     ['しっぽとマズルだけでは、獣人かもしれないので人型も残す', ['頭', '体', 'しっぽ', 'マズル'], '人型 9・四足 2'],
     ['読み飛ばす名前（# 始まり）は数えない', ['頭', '体', '#前足', '#後ろ足'], '人型 9・四足 0'],
+    ['人の脚を「前足・後ろ足」と付けても、腕の名前が在れば人型も残す', ['頭', '体', '前の腕', '後ろの腕', '前足', '後ろ足'], '人型 9・四足 2'],
+    ['英語でも同じ', ['head', 'body', 'front arm', 'back arm', 'front leg', 'back leg'], '人型 9・四足 2'],
   ];
   for (const [name, names, want] of cases) { const got = ids(...names); check(name, got === want, got); }
 
