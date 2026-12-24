@@ -214,7 +214,7 @@ const shapeOfName = remember((name: string): MouthName => {
  * スキンの pick の絵が、色違いを作った時の写しか（変わる色の無かったスロットの pick は、元の絵のまま）。alts のあるスロットの pick は必ず写しなので、そこから数える:
  * 絵の id（a12）は足した順の番号で、写しはスロットの並びの順に続き番号で入る（recolor.ts の makeColorSkins）。
  */
-function dyedBy(s: Skin, slotId: string): boolean {
+export function dyedBy(s: Skin, slotId: string): boolean {
   const slots = Object.keys(s.pick); const at = slots.findIndex((k) => (s.alts?.[k]?.length ?? 0) > 0);
   const born = (k: string): number => parseInt(String(s.pick[k]).slice(1), 10);
   return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - slots.indexOf(slotId));
@@ -274,16 +274,27 @@ function seekShape(list: readonly Attachment[], shapes: readonly MouthShape[], s
 }
 
 /** 写しの名前の、元の名前より後ろ（recolor.ts の copyName）: 「（開き）」か「（閉じ）」・空白・色の名前。「基本 2 緑」は「基本 2」の写しで、「基本」の写しではない。 */
-const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
+export const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
+/**
+ * 写しの名前 copy の、元の名前 name より後ろ（「 緑」「（開き） 緑」・同じ名前なら空）。name の後が空白でも（ でもなければ null。
+ * 40 字に収まらない写しは元の名前の側が詰めてある（character.ts の dyedName）ので、詰めた所から後ろ。
+ */
+export function copyTail(copy: string, name: string): string | null {
+  const from = (i: number): string | null => (i === copy.length || copy[i] === ' ' || copy[i] === '（' ? copy.slice(i) : null);
+  if (copy.startsWith(name)) return from(name.length);
+  for (let i = copy.length - 1; i > 0; i--) if (name.length + copy.length - i > RIG_NAME_MAX && from(i) && name.startsWith(copy.slice(0, i))) return from(i);
+  return null;
+}
 /** 着ている色の写し v は、名前が name の絵（base。消してあれば null）を塗った物か。写しは、印も置き場所も大きさも元と同じ。 */
 function copyOf(v: Attachment, name: string, base: Attachment | null): boolean {
-  return v.name.startsWith(name) && COPY_TAIL.test(v.name.slice(name.length)) && variantTag(v.name) === variantTag(name)
+  return COPY_TAIL.test(copyTail(v.name, name) ?? '') && variantTag(v.name) === variantTag(name)
     && (!base || (v.x === base.x && v.y === base.y && v.image.width === base.image.width && v.image.height === base.image.height));
 }
 /**
  * 名前が pick の絵（まず完全に同じ・次に全角半角と大小と空白をそろえて同じ）。owned の中に、その名前か、その名前の後に空白か（ が続く写しがあれば先に。
  * 今の絵 now も、着ている色（owned がある時だけ）の写しなら同じに数える（スキンの pick の絵は、印や形で選ばれる物でなければ alts に無い）。
  * 写しが 2 枚以上当たれば、印・形・半分の読みが元と同じ物 → 名前の短い物（「あ」に「あ（小） 緑」でなく「あ（開き） 緑」を当てる。recolor.ts の copyName は読みを変えない）。
+ * 番号の付いた別の絵「笑い目 2」が在れば、「笑い目 2 緑」はその写しで、「笑い目」には当てない。
  */
 function seekName(list: readonly Attachment[], pick: string, owned?: readonly string[], now?: Attachment): Attachment | null {
   let base: Attachment | null = null;
@@ -294,9 +305,10 @@ function seekName(list: readonly Attachment[], pick: string, owned?: readonly st
   const tag = variantTag(name); const m = mouthName(name);
   let mine: Attachment | null = null; let least = Infinity;
   for (const v of list) {
-    if (!(owned.includes(v.id) || (v === now && copyOf(v, name, base))) || !v.name.startsWith(name)) continue;
-    const next = v.name[name.length]; const k = mouthName(v.name);
-    if (next !== undefined && next !== ' ' && next !== '（') continue;
+    const own = owned.includes(v.id); const tail = own || v === now ? copyTail(v.name, name) : null;
+    if (tail === null || !((own && v.name.startsWith(name)) || copyOf(v, name, base))) continue;
+    const no = /^ \d+(?= )/.exec(tail); const k = mouthName(v.name);
+    if (no && list.some((o) => o.name === name + no[0])) continue;
     const far = v.name.length + (variantTag(v.name) === tag && k.shape === m.shape && k.half === m.half ? 0 : 1000);
     if (far < least) { least = far; mine = v; }
   }

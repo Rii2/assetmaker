@@ -1,13 +1,22 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pro-names.test.ts
 // NAMES: 絵の名前を変えた後に、名前で指している動きを直す計算（rig/rename-refs.ts）と store.commitMotions。
+// 絵の名前の付け方（rig/character.ts）: 同じスロットに同じ名前を作らない・元の絵の名前を変えたら色違いの写しの名前も変える。
+import type { RGBAImage } from '../src/core/types.ts';
 import { validateAnimation } from '../src/rig/anim.ts';
-import { addCustomSlot, addVariant, emptyCharacter, renameVariant, setActive } from '../src/rig/character.ts';
-import { pickAttachment } from '../src/rig/family.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, assignLoose, emptyCharacter, moveSlot, moveVariant, renameVariant, setActive } from '../src/rig/character.ts';
+import { addParts, kindOf } from '../src/rig/face/variant.ts';
+import type { VariantPlan } from '../src/rig/face/variant.ts';
+import { mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
 import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
+import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
+import { addPngVariant } from '../src/rig/panel-model.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
+import type { RGB } from '../src/rig/recolor.ts';
 import { renameRefs } from '../src/rig/rename-refs.ts';
+import { solve } from '../src/rig/skeleton.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import type { RigAnimation, RigCharacter, RigStoreEvent, RigView, SlotTrack, SwapKey } from '../src/rig/types.ts';
+import type { PngCodec, RigAnimation, RigCharacter, RigStoreEvent, RigView, SlotTrack, SwapKey } from '../src/rig/types.ts';
 import { ownMotionsFor } from '../src/rig/ui-motion-model.ts';
 
 let passes = 0;
@@ -21,6 +30,12 @@ const T = BUILTIN_TEMPLATES[0];
 const img = { data: new Uint8ClampedArray(4), width: 1, height: 1 };
 const add = (c: RigCharacter, slot: string, ...names: string[]): RigCharacter => names.reduce((x, n) => addVariant(x, slot, n, img, 0, 0), c);
 const vid = (c: RigCharacter, slot: string, i: number): string => c.slots[slot].variants[i].id;
+/** 番号を付けずに、そのままの名前にする。同じ名前の絵が 2 枚あるキャラクター（.amchar から開いた物・前の版で作った物にだけ在る）を組む。 */
+const named = (c: RigCharacter, slot: string, id: string, name: string): RigCharacter =>
+  ({ ...c, slots: { ...c.slots, [slot]: { ...c.slots[slot], variants: c.slots[slot].variants.map((v) => (v.id === id ? { ...v, name } : v)) } } });
+const addRaw = (c: RigCharacter, slot: string, ...names: string[]): RigCharacter =>
+  names.reduce((x, n) => { const y = addVariant(x, slot, '仮', img, 0, 0); return named(y, slot, y.slots[slot].variants.at(-1)!.id, n); }, c);
+const listed = (c: RigCharacter, slot = 'eyeL'): string => c.slots[slot].variants.map((v) => v.name).join();
 const key = (t: number, pick?: string | null): SwapKey => ({ t, tag: null, ...(pick !== undefined ? { pick } : {}) });
 const motion = (id: string, tracks: SlotTrack[], extra: Partial<RigAnimation> = {}): RigAnimation =>
   ({ ...newMotion('front', { name: id, duration: 1, loop: false, id: `user-${id}` }), slotTracks: tracks, ...extra });
@@ -50,19 +65,19 @@ const hidden = setActive(base, 'eyeL', -1);
 check('出さない（active -1）スロットでも指し先の名前は直す', renameRefs(hidden, renameVariant(hidden, 'eyeL', vid(base, 'eyeL', 1), 'にっこり'), [walk])[0]?.slotTracks![0].tags![0].pick === 'にっこり');
 
 // ---- 同じ名前の絵が 2 枚 ----
-const two = add(emptyCharacter(T, 'b', 100, 100), 'eyeL', '基本', '笑', '笑');
+const two = addRaw(emptyCharacter(T, 'b', 100, 100), 'eyeL', '基本', '笑', '笑');
 const one = motion('b', [{ slot: 'eyeL', tags: [key(0, '笑')] }]);
 check('同じ名前が 2 枚: 後の方の名前が変わっても直さない', renameRefs(two, renameVariant(two, 'eyeL', vid(two, 'eyeL', 2), '泣'), [one]).length === 0);
 check('同じ名前が 2 枚: 先に当たる方の名前が変われば直す', picks(renameRefs(two, renameVariant(two, 'eyeL', vid(two, 'eyeL', 1), '泣'), [one])[0]) === '["泣"]');
 // 新しい名前と同じ名前の絵が先に在ると、名前ではその絵を指せない（替えると先の絵に変わり、名前を戻しても戻らない）
 const wink = motion('w', [{ slot: 'eyeL', tags: [key(0, 'Wink')] }]);
-const clash = renameVariant(base, 'eyeL', vid(base, 'eyeL', 2), '笑い目');
+const clash = named(base, 'eyeL', vid(base, 'eyeL', 2), '笑い目');
 const w1 = renameRefs(base, clash, [wink]);
 check('新しい名前の絵が先に在る: 替えない（別の絵を指させない）', w1.length === 0, picks(w1[0]));
 const unclash = renameVariant(clash, 'eyeL', vid(base, 'eyeL', 2), 'Wink');
 const w2 = renameRefs(clash, unclash, [w1[0] ?? wink])[0] ?? w1[0] ?? wink;
 check('新しい名前の絵が先に在る: 名前を戻せば、また同じ絵に当たる', shown(unclash, 'eyeL', w2.slotTracks![0].tags![0]) === vid(base, 'eyeL', 2));
-check('新しい名前の絵が後に在る: 名前で指せるので直す', picks(renameRefs(base, renameVariant(base, 'eyeL', vid(base, 'eyeL', 1), 'Wink'), [motion('l', [{ slot: 'eyeL', tags: [key(0, '笑い目')] }])])[0]) === '["Wink"]');
+check('新しい名前の絵が後に在る: 名前で指せるので直す', picks(renameRefs(base, named(base, 'eyeL', vid(base, 'eyeL', 1), 'Wink'), [motion('l', [{ slot: 'eyeL', tags: [key(0, '笑い目')] }])])[0]) === '["Wink"]');
 
 // ---- 合わない動き ----
 const others = [
@@ -104,14 +119,15 @@ let seed = 12345;
 const rnd = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
 const WORDS = ['笑', '笑い目', 'Smile', 'smile', 'ｓｍｉｌｅ', 'S mile', '閉じ', '開き', 'あ', 'A', '基本', '怒り'];
 const word = (): string => WORDS[rnd(WORDS.length)];
+for (const [label, put, rename] of [['開いた物（同じ名前もある）', addRaw, named], ['足して名前を変えた物', add, renameVariant]] as const) {
 let changedN = 0; let unreachable = 0; let stolen = 0; const bad: string[] = [];
 for (let n = 0; n < 300; n++) {
   const slot = rnd(2) ? 'mouth' : 'eyeL';
-  let before = add(emptyCharacter(T, 'r', 100, 100), slot, ...Array.from({ length: 2 + rnd(4) }, word));
+  let before = put(emptyCharacter(T, 'r', 100, 100), slot, ...Array.from({ length: 2 + rnd(4) }, word));
   if (rnd(5) === 0) before = setActive(before, slot, -1);
   const vs = before.slots[slot].variants;
   const target = vs[rnd(vs.length)];
-  const after = renameVariant(before, slot, target.id, word());
+  const after = rename(before, slot, target.id, word());
   const renamed = after.slots[slot].variants.find((v) => v.id === target.id)!.name;
   const m = motion('r', [{ slot, tags: [0, 0.25, 0.5, 0.75, 1].map((t) => (rnd(8) === 0 ? key(t, null) : key(t, word()))) }]);
   const got = renameRefs(before, after, [m]);
@@ -140,8 +156,118 @@ for (let n = 0; n < 300; n++) {
     else bad.push(`${n}.${i}: 絵が変わった ${k.pick} → ${k2.pick}（${target.name} → ${renamed}）`);
   });
 }
-check('乱数 300 通り: 直した後も同じ絵（指し切れない形を除く）', bad.length === 0, bad.slice(0, 3).join(' / '));
-check('乱数 300 通り: 直す形が十分に出ている・除いた形は少数', changedN >= 30 && unreachable + stolen < 200, `直した ${changedN}・同じ名前が先に在る ${unreachable}・新しい名前が、ほかの絵を指していた（または外れていた）キーの指し方に当たった ${stolen}`);
+check(`乱数 300 通り・${label}: 直した後も同じ絵（指し切れない形を除く）`, bad.length === 0, bad.slice(0, 3).join(' / '));
+check(`乱数 300 通り・${label}: 直す形が十分に出ている・除いた形は少数`, changedN >= 30 && unreachable + stolen < 200 && (rename === named || unreachable === 0), `直した ${changedN}・同じ名前が先に在る ${unreachable}・新しい名前が、ほかの絵を指していた（または外れていた）キーの指し方に当たった ${stolen}`);
+}
+
+// ---- 同じスロットに、同じ名前の絵を作らない ----
+{
+  const [smile, winkId] = [vid(base, 'eyeL', 1), vid(base, 'eyeL', 2)];
+  const late = renameVariant(base, 'eyeL', winkId, '笑い目'); const early = renameVariant(base, 'eyeL', smile, 'Wink');
+  check('名前を変えて重なる: 後から来た方が「笑い目 2」。前からの名前は、前からの絵のまま（並びが先でも後でも）', listed(late) === '基本,笑い目,笑い目 2' && shown(late, 'eyeL', key(0, '笑い目')) === smile && listed(early) === '基本,Wink 2,Wink' && shown(early, 'eyeL', key(0, 'Wink')) === winkId, `${listed(late)} / ${listed(early)}`);
+  check('名前を変えて重なる: 名前を変えた絵を指していたキーは、番号の付いた名前に直る', picks(renameRefs(base, late, [wink])[0]) === '["笑い目 2"]' && shown(late, 'eyeL', key(0, '笑い目 2')) === winkId);
+  const more = add(base, 'eyeL', '笑い目', '笑い目', 'ＷＩＮＫ', 'wink', '笑い 目');
+  check('続けて足す: 2・3・…（全角半角・大小の違いは同じ名前・空白の有無は別の名前）', listed(more) === '基本,笑い目,Wink,笑い目 2,笑い目 3,ＷＩＮＫ 2,wink 3,笑い 目', listed(more));
+  check('別のスロットの同じ名前・自分自身は、重なりに数えない', listed(add(base, 'eyeR', 'Wink'), 'eyeR') === '基本,笑い目,Wink' && listed(renameVariant(base, 'eyeL', winkId, 'ｗｉｎｋ')) === '基本,笑い目,ｗｉｎｋ');
+  check('変わらない時は何もしない（今と同じ名前・番号を付けると今と同じ名前・同じ名前が 2 枚ある開いた物）', renameVariant(base, 'eyeL', smile, ' 笑い目 ') === base && renameVariant(more, 'eyeL', vid(more, 'eyeL', 3), '笑い目') === more && renameVariant(two, 'eyeL', vid(two, 'eyeL', 2), '笑') === two);
+  const thrice = (name: string): string[] => add(emptyCharacter(T, 'n', 100, 100), 'eyeL', name, name, name).slots.eyeL.variants.map((v) => v.name);
+  check('40 字を超える時は頭の側を詰める（絵文字の途中で切らない・空白を重ねない）', thrice('あ'.repeat(40)).join() === [40, 38, 38].map((n, i) => 'あ'.repeat(n) + ['', ' 2', ' 3'][i]).join() && thrice(`x${'👍'.repeat(19)}y`)[1] === `x${'👍'.repeat(18)} 2` && thrice(`${'あ'.repeat(37)} い`)[2] === `${'あ'.repeat(37)} 3`, thrice(`x${'👍'.repeat(19)}y`)[1]);
+  // 足す入り口: PNG・AI の差分・未割り当て・別のスロットから
+  const dot: RGBAImage = { data: new Uint8ClampedArray(16).fill(255), width: 2, height: 2 };
+  const twice = (f: (c: RigCharacter) => RigCharacter): RigCharacter => f(f(base));
+  const png2 = twice((c) => { const r = addPngVariant(c, 'eyeL', '夏', dot); return 'character' in r ? r.character : c; });
+  const ai = (id: 'eyesSmile' | 'eyesClosed'): RigCharacter => twice((c) => addParts(c, { kind: kindOf(id) } as VariantPlan, [{ slot: 'eyeL', image: dot, x: 0, y: 0 }]));
+  check('PNG を同じ名前で 2 回・差分を AI で 2 回', listed(png2) === '基本,笑い目,Wink,夏,夏 2' && listed(ai('eyesSmile')) === '基本,笑い目,Wink,笑い目（AI）,笑い目（AI） 2', `${listed(png2)} / ${listed(ai('eyesSmile'))}`);
+  check('AI の「閉じ」を 2 回: 番号が付いても、今までどおり後から足した方が印で選ばれる', listed(ai('eyesClosed')) === '基本,笑い目,Wink,閉じ（AI） 2,閉じ（AI）' && pickAttachment('eyeL', ai('eyesClosed').slots.eyeL, { tag: 'closed' })?.name === '閉じ（AI） 2');
+  const stray: RigCharacter = { ...base, loose: [{ id: 'a90', name: 'WINK', image: img, x: 0, y: 0 }], nextId: 91 };
+  check('未割り当てから入れる・別のスロットから移す・スロットごと移す', listed(assignLoose(stray, 'a90', 'eyeL')) === '基本,笑い目,Wink,WINK 2' && listed(assignLoose(stray, 'a90', 'eyeL', '基本')) === '基本,笑い目,Wink,基本 2'
+    && listed(moveVariant(base, 'eyeR', vid(base, 'eyeR', 1), 'eyeL')) === '基本,笑い目,Wink,笑い目 2' && listed(moveSlot(base, 'eyeR', 'eyeL')) === '基本,笑い目,Wink,基本 2,笑い目 2' && listed(moveSlot(base, 'eyeR', 'mouth'), 'mouth') === '基本,笑い目');
+  check('重ならない絵は、同じ物のまま入る', assignLoose(stray, 'a90', 'eyeR').slots.eyeR.variants[2] === stray.loose[0] && moveVariant(base, 'eyeL', winkId, 'eyeR').slots.eyeR.variants[2] === base.slots.eyeL.variants[2]);
+  const codec: PngCodec = { async encode() { return new Uint8Array([1]); }, async decode() { return img; } };
+  check('同じ名前が 2 枚ある .amchar を開いても、名前を直さない', listed((await unpackCharacter(await packCharacter(two, T, codec), codec)).character) === '基本,笑,笑');
+}
+
+// ---- 元の絵の名前を変えたら、色違いの写しの名前も ----
+{
+  const RED: RGB = [220, 40, 40]; const GREEN: RGB = [40, 200, 60]; const BLUE: RGB = [40, 60, 210];
+  const block = (w: number, h: number, rgb: RGB): RGBAImage => { const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < data.length; i += 4) data.set([...rgb, 255], i); return { data, width: w, height: h }; };
+  /** 赤い絵を足す（1 枚ごとに場所と大きさが違う）。 */
+  const paint = (c: RigCharacter, slot: string, ...names: string[]): RigCharacter => names.reduce((x, n) => addVariant(x, slot, n, block(3 + (x.nextId % 4), 3 + x.nextId, RED), x.nextId, x.nextId), c);
+  const blank = emptyCharacter(T, '写し', 200, 200);
+  const dye = (c: RigCharacter, name: string, from = RED, to = GREEN): RigCharacter => makeColorSkins(c, [{ name, sources: [from], targets: [to] }]).character;
+  /** 最後に作ったスキンを着る。 */
+  const wear = (c: RigCharacter): RigCharacter => applySkin(c, c.skins[c.skins.length - 1].id);
+  const rename = (c: RigCharacter, slot: string, from: string, to: string): RigCharacter => renameVariant(c, slot, c.slots[slot].variants.find((v) => v.name === from)!.id, to);
+  /** 名指しした時に、画面に出る絵の名前。 */
+  const drawn = (c: RigCharacter, slot: string, pick: string): string | undefined => solve(c, T, { bones: {}, slots: { [slot]: { tag: null, pick } } }).items.find((i) => i.slot === slot)?.attachment.name;
+  // 「い 大」は手で作ったスキン「大」の絵。「基本 2」「服 汚れ」は名前の頭が同じだけの別の絵
+  let c = paint(paint(paint(paint(blank, 'mouth', '基本', 'い', 'い 大', '開き'), 'eyeL', '基本', '閉じ'), 'hairBack', '基本', '基本 2'), 'body', '服', '服 汚れ');
+  c = setActive(addSkin(setActive(c, 'mouth', 2), '大'), 'mouth', 0);
+  const green = wear(dye(c, '緑'));
+  const g1 = rename(green, 'mouth', 'い', 'いー');
+  check('「い」→「いー」: 写し「い 緑」も「いー 緑」。着て再生しても緑のまま', drawn(green, 'mouth', 'い') === 'い 緑' && listed(g1, 'mouth') === '基本,いー,い 大,開き,基本 緑,開き 緑,いー 緑' && drawn(g1, 'mouth', 'いー') === 'いー 緑', `${listed(g1, 'mouth')} → ${drawn(g1, 'mouth', 'いー')}`);
+  const talk = motion('t', [{ slot: 'mouth', tags: [key(0, 'い'), key(0.5, 'い 緑'), key(0.8, 'い 大')] }]);
+  check('動きは renameRefs で直る（写しを直に指したキーも）', picks(renameRefs(green, g1, [talk])[0]) === '["いー","いー 緑","い 大"]', picks(renameRefs(green, g1, [talk])[0]));
+  const spots = [['mouth', '基本'], ['mouth', '開き'], ['eyeL', '基本'], ['eyeL', '閉じ'], ['hairBack', '基本'], ['body', '服']] as const;
+  const lost = spots.filter(([slot, name]) => drawn(green, slot, name) !== `${name} 緑` || drawn(rename(green, slot, name, '新しい'), slot, '新しい') !== '新しい 緑');
+  check('スキンの今の絵（pick）の写しも・印の絵の無い髪や体も', lost.length === 0 && !green.skins[1].alts?.hairBack, lost.join(' / '));
+  check('写しでない絵の名前は変えない（名前の頭が同じ別の絵・手で作ったスキンの絵）', listed(rename(green, 'hairBack', '基本', '髪'), 'hairBack') === '髪,基本 2,髪 緑' && listed(rename(green, 'body', '服', '制服'), 'body') === '制服,服 汚れ,制服 緑' && g1.slots.eyeL === green.slots.eyeL && g1.skins === green.skins);
+  const second = wear(dye(setActive(c, 'hairBack', 1), '緑'));
+  check('「基本 2 緑」は「基本 2」の写し（「基本」の名前を変えても動かない）', listed(rename(second, 'hairBack', '基本', '髪'), 'hairBack') === '髪,基本 2,基本 2 緑' && listed(rename(second, 'hairBack', '基本 2', '短い'), 'hairBack') === '基本,短い,短い 緑' && drawn(rename(second, 'hairBack', '基本 2', '短い'), 'hairBack', '短い') === '短い 緑');
+  check('写しの名前だけを変えた時は、その 1 枚だけ', listed(rename(green, 'mouth', 'い 緑', 'みどり'), 'mouth') === '基本,い,い 大,開き,基本 緑,開き 緑,みどり');
+  const blue = wear(dye(green, '青', GREEN, BLUE));
+  check('写しの写しも、元の絵の名前と一緒に変わる。間の写しだけを変えた時は 1 枚だけ', listed(rename(blue, 'mouth', 'い', 'いー'), 'mouth').endsWith('いー 緑,基本 緑 青,開き 緑 青,いー 緑 青') && drawn(rename(blue, 'mouth', 'い', 'いー'), 'mouth', 'いー') === 'いー 緑 青' && listed(rename(blue, 'mouth', 'い 緑', 'みどり'), 'mouth').endsWith('みどり,基本 緑 青,開き 緑 青,い 緑 青'), listed(rename(blue, 'mouth', 'い', 'いー'), 'mouth'));
+  // 印の足し（「あ（開き） 緑」）は、新しい名前の読みに合わせて付け直す
+  const aa = wear(dye(paint(blank, 'mouth', 'にっこり', 'あ'), '緑'));
+  check('印の足しは付け直す: 「あ（開き） 緑」→「ああ 緑」・「にっこり 緑」→「あ（開き） 緑」', listed(aa, 'mouth') === 'にっこり,あ,にっこり 緑,あ（開き） 緑' && listed(rename(aa, 'mouth', 'あ', 'ああ'), 'mouth') === 'にっこり,ああ,にっこり 緑,ああ 緑' && drawn(rename(aa, 'mouth', 'あ', 'ああ'), 'mouth', 'ああ') === 'ああ 緑'
+    && drawn(rename(rename(aa, 'mouth', 'あ', '大きく'), 'mouth', 'にっこり', 'あ'), 'mouth', 'あ') === 'あ（開き） 緑');
+  // 40 字
+  const LONG = 'ながい名前'.repeat(8); const g2 = rename(green, 'mouth', 'い', LONG);
+  check('40 字を超える写し: 色の名前を残して、元の名前の側を詰める。それでも着ている色で出る・短い名前に戻せば元どおり', g2.slots.mouth.variants[1].name === LONG && g2.slots.mouth.variants[6].name === `${LONG.slice(0, 38)} 緑` && drawn(g2, 'mouth', LONG) === `${LONG.slice(0, 38)} 緑` && listed(rename(g2, 'mouth', LONG, 'い'), 'mouth') === listed(green, 'mouth'), listed(g2, 'mouth'));
+  const shut = `${'x'.repeat(33)}_closed`; const g3 = wear(dye(paint(blank, 'eyeL', '基本', shut), '赤→緑'));
+  check('40 字の名前の絵の色違い: 同じ名前にならず、印も色の名前も残り、着ている色で出る', g3.slots.eyeL.variants[3].name === `${'x'.repeat(32)}（閉じ） 赤→緑` && pickAttachment('eyeL', g3.slots.eyeL, { tag: 'closed' }, wornAlts(g3.skins, 'eyeL', g3.slots.eyeL)) === g3.slots.eyeL.variants[3] && drawn(g3, 'eyeL', shut) === g3.slots.eyeL.variants[3].name, listed(g3));
+  // 印の絵が 1 枚も無いキャラクターの色違い（スキンに alts が無い）。手で作ったスキンの同じ形の別の絵は、写しと見なさない
+  const hair = wear(dye(paint(blank, 'hairBack', '基本'), '緑'));
+  const own = addSkin(setActive(['夏', '夏 夜'].reduce((x, n, i) => addVariant(x, 'body', n, block(4, 4, i ? BLUE : RED), 5, 5), blank), 'body', 1), '手作り');
+  check('alts の無いスキンでも。手で作ったスキンの、同じ形の別の絵は変えない', !hair.skins[0].alts && listed(rename(hair, 'hairBack', '基本', '髪'), 'hairBack') === '髪,髪 緑' && listed(rename(own, 'body', '夏', '冬'), 'body') === '冬,夏 夜', `${listed(rename(hair, 'hairBack', '基本', '髪'), 'hairBack')} / ${listed(rename(own, 'body', '夏', '冬'), 'body')}`);
+  // 重なり
+  const taken = rename(paint(green, 'mouth', 'いー 緑'), 'mouth', 'い', 'いー');
+  check('写しの新しい名前も、在る名前と重ならない', listed(taken, 'mouth').endsWith('いー 緑 2,いー 緑') && drawn(taken, 'mouth', 'いー') === 'いー 緑 2', listed(taken, 'mouth'));
+  const twin = paint(blank, 'mouth', '基本', 'い', 'もう 1 枚'); const twins = wear(dye(named(twin, 'mouth', vid(twin, 'mouth', 2), 'い'), '緑'));
+  check('同じ名前が 2 枚ある開いた物: 写しを作った方の名前を変えた時だけ、写しも変わる', listed(renameVariant(twins, 'mouth', vid(twins, 'mouth', 2), 'う'), 'mouth') === '基本,い,う,基本 緑,い 緑' && listed(renameVariant(twins, 'mouth', vid(twins, 'mouth', 1), 'う'), 'mouth') === '基本,う,い,基本 緑,う 緑');
+  // 元の絵だけ描き直した（形の違う前の絵の）写しも、スキンの一覧に在れば写し
+  const redrawn = { ...green, slots: { ...green.slots, mouth: { ...green.slots.mouth, variants: green.slots.mouth.variants.map((v) => (v.name === 'い' ? { ...v, x: 90, image: block(20, 9, BLUE) } : v)) } } };
+  check('元の絵を描き直した後でも', drawn(rename(redrawn, 'mouth', 'い', 'いー'), 'mouth', 'いー') === 'いー 緑');
+  // 1 手で元に戻る
+  const st = createRigStore({ templates: [T], storage: { getItem: () => null, setItem: () => undefined } });
+  st.load(green); st.commit(rename(st.character!, 'mouth', 'い', 'いー'), 'バリエーション名を変える');
+  const [done, undone] = [listed(st.character!, 'mouth'), (st.undo(), st.character)];
+  check('1 手で、元の絵と写しの両方の名前が戻る', done === listed(g1, 'mouth') && undone === green && (st.redo(), listed(st.character!, 'mouth')) === done);
+
+  // 乱数: 元の絵を名指しして写しが出ていたら、名前を何に変えても、新しい名前で同じ写しが出る
+  const WORD = ['基本', '閉じ', '閉じ 大', '開き', '半開き', 'あ', 'あ（小）', 'い', 'う', 'ん', 'にっこり', '笑い', '笑い 2', '笑い 2 大', '服（冬）', '服 汚れ', 'Wink', 'ｗｉｎｋ', '基本 緑', 'mouth.a', LONG, shut, '👍'.repeat(20), `${'長'.repeat(37)}（小）`];
+  const COLOR = ['緑', '赤→緑', 'とじ色', '小', 'あ', '薄い 緑', '色違い 1'];
+  const any = <V>(list: readonly V[]): V => list[rnd(list.length)];
+  let held = 0; const off: string[] = [];
+  for (let n = 0; n < 1500; n++) {
+    const slot = any(['mouth', 'eyeL', 'hairBack']); const own1 = Array.from({ length: 2 + rnd(5) }, () => any(WORD));
+    let x = setActive(paint(rnd(3) ? paint(blank, 'eyeR', '基本', '閉じ') : blank, slot, ...own1), slot, rnd(own1.length));
+    x = dye(x, any(COLOR)); if (rnd(2)) x = dye(rnd(2) ? wear(x) : x, any(COLOR), rnd(2) ? GREEN : RED, BLUE);
+    if (!x.skins.length) continue;
+    x = applySkin(x, any(x.skins).id);
+    const list = x.slots[slot].variants; const me = list[rnd(own1.length)];
+    const show = (y: RigCharacter, name: string) => pickAttachment(slot, y.slots[slot], { pick: name }, wornAlts(y.skins, slot, y.slots[slot]))!;
+    const was = show(x, me.name); const y = renameVariant(x, slot, me.id, any(WORD)); const after = y.slots[slot].variants; const mine = after.find((v) => v.id === me.id)!;
+    const text = `${n} ${slot} [${list.map((v) => v.name).join('|')}] ${me.name} → [${after.map((v) => v.name).join('|')}]`;
+    if (new Set(after.map((v) => v.name.normalize('NFKC').toLowerCase())).size !== after.length || after.some((v) => v.name.length > 40 || v.name !== v.name.trim() || /[\ud800-\udbff](?![\udc00-\udfff])/.test(v.name))) off.push(`名前: ${text}`);
+    if (after.some((v, i) => i < own1.length && v !== mine && v.name !== list[i].name)) off.push(`写しでない絵: ${text}`);
+    if (was.id === me.id || was.x !== me.x) continue; // 写しの無い絵（元の色のまま出る）
+    held++;
+    const now = show(y, mine.name); const same = (a: string, b: string): boolean => variantTag(a) === variantTag(b) && (slot !== 'mouth' || mouthName(a).shape === mouthName(b).shape);
+    if (now.id !== was.id || !same(now.name, mine.name)) off.push(`写し: ${text} ${was.name} → ${now.name}`);
+  }
+  check(`乱数 1500 通り: 名前を変えても、着ている色の写しが出る・名前が重ならない・写しでない絵の名前は変わらない（写しの出ていた組 ${held}）`, off.length === 0 && held > 200, off.slice(0, 3).join(' / '));
+}
 
 // ---- store.commitMotions ----
 const mem = new Map<string, string>();

@@ -55,15 +55,16 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
 
 // ---- 1. 再生プログラムの絵の選び方 = pickAttachment（総当たり）----------------------------------
 {
-  const NAMES = ['基本', '閉じ', '閉じ（半）', '開き', '開き 半分', 'あ', 'あ（小）', 'い', '口_う', 'え', 'お（半）', 'ん', 'mouth-A', '笑い目', 'ぽかん', '基本 2', '基本（冬）'];
-  const copies = (n: string): string[] => [`${n} 赤`, `${n}（開き） 緑`];
+  const LONG = 'ながいなまえ'.repeat(6) + '笑い目４'; // 40 字。写しは、元の名前の側が詰めてある
+  const NAMES = ['基本', '閉じ', '閉じ（半）', '開き', '開き 半分', 'あ', 'あ（小）', 'い', '口_う', 'え', 'お（半）', 'ん', 'mouth-A', '笑い目', 'ぽかん', '基本 2', '基本（冬）', LONG];
+  const copies = (n: string): string[] => [' 赤', '（開き） 緑'].map((t) => n.slice(0, 40 - t.length) + t);
   const image = (v: Attachment) => { const m = mouthName(v.name); return { id: v.id, name: v.name, tag: variantTag(v.name), ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}), page: 0, src: [0, 0, 1, 1], at: [v.x, v.y, 1, 1] }; };
-  const picks: (string | null | undefined)[] = [undefined, null, 'ない名前', '開き', 'あ', 'ａ', 'Mouth-A', '笑い目', 'あ 赤', '閉じ', '基本', '基本 2'];
+  const picks: (string | null | undefined)[] = [undefined, null, 'ない名前', '開き', 'あ', 'ａ', 'Mouth-A', '笑い目', 'あ 赤', '閉じ', '基本', '基本 2', LONG];
   const wants: SlotWant[] = [];
   for (const tag of [undefined, null, 'open', 'closed'] as const) for (const shape of [undefined, 'a', 'i', 'u', 'e', 'o', 'n'] as const) for (const level of [undefined, 0.2, 0.5, 1]) for (const pick of picks) {
     wants.push({ ...(tag !== undefined ? { tag } : {}), ...(shape ? { shape } : {}), ...(level !== undefined ? { level } : {}), ...(pick !== undefined ? { pick } : {}) });
   }
-  let cases = 0, wrong = '', picked = 0, owned = 0, dyed = 0;
+  let cases = 0, wrong = '', picked = 0, owned = 0, dyed = 0, cut = 0;
   for (let n = 0; n < 400; n++) {
     const slot = n % 4 === 0 ? 'eyeL' : 'mouth';
     const base = NAMES.filter(() => R() < (n % 3 === 0 ? 0.12 : 0.35));
@@ -94,10 +95,11 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
       if (a && active >= 0 && a.id !== list[active].id) picked++;
       if (a && worn?.includes(a.id) && want) owned++;
       if (a && worn && want?.pick && a.name !== want.pick && a === list[active] && !worn.includes(a.id) && list.some((v) => v.name === want.pick)) dyed++;
+      if (a && want?.pick === LONG && a.name !== LONG && LONG.startsWith(a.name.slice(0, 30))) cut++;
       if ((a?.id ?? null) !== (b?.id ?? null)) wrong ||= `${slot} [${names.join(',')}] active ${active} alts ${alts.join()} ${JSON.stringify(want)} → 本体 ${a?.name} / player ${asset.image(b?.id ?? '')?.name}`;
     }
   }
-  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000 && dyed > 400, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}・着ている色の今の絵 ${dyed}）`);
+  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000 && dyed > 400 && cut > 50, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}・着ている色の今の絵 ${dyed}・名前の側を詰めた写し ${cut}）`);
 }
 
 // ---- 2. 自由な曲線: player = bezierEase ------------------------------------------------------

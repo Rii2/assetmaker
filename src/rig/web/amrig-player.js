@@ -121,7 +121,14 @@ function dyedBy(s, slotId) {
 }
 /** 着ている色の写し v は、名前が name の絵（base。無ければ null）を塗った物か（family.ts の copyOf と同じ）。 */
 const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
-const copyOf = (v, name, tag, base) => v.name.startsWith(name) && COPY_TAIL.test(v.name.slice(name.length)) && v.tag === tag && (!base || v.at.every((n, i) => n === base.at[i]));
+const copyOf = (v, name, tag, base) => COPY_TAIL.test(copyTail(v.name, name) || '') && v.tag === tag && (!base || v.at.every((n, i) => n === base.at[i]));
+/** 写しの名前の、元の名前より後ろ。写しの名前でなければ null（family.ts の copyTail と同じ。40 = 名前の字数の上限）。 */
+function copyTail(copy, name) {
+  const from = (i) => (i === copy.length || copy[i] === ' ' || copy[i] === '（' ? copy.slice(i) : null);
+  if (copy.startsWith(name)) return from(name.length);
+  for (let i = copy.length - 1; i > 0; i--) if (name.length + copy.length - i > 40 && from(i) && name.startsWith(copy.slice(0, i))) return from(i);
+  return null;
+}
 /** now = 今の絵。色違いを着ている時（owned がある時）は、写しなら同じに数える。 */
 function seekName(list, pick, owned, now) {
   let base = list.find((v) => v.name === pick) || null;
@@ -131,9 +138,10 @@ function seekName(list, pick, owned, now) {
   const m = base ? { tag: base.tag, shape: base.shape || null, half: !!base.half } : readName(pick);
   let mine = null, least = Infinity;
   for (const v of list) {
-    if (!(owned.includes(v.id) || (v === now && copyOf(v, name, m.tag, base))) || !v.name.startsWith(name)) continue;
-    const next = v.name[name.length];
-    if (next !== undefined && next !== ' ' && next !== '（') continue;
+    const own = owned.includes(v.id), tail = own || v === now ? copyTail(v.name, name) : null;
+    if (tail === null || !((own && v.name.startsWith(name)) || copyOf(v, name, m.tag, base))) continue;
+    const no = /^ \d+(?= )/.exec(tail);
+    if (no && list.some((o) => o.name === name + no[0])) continue;
     const far = v.name.length + (v.tag === m.tag && (v.shape || null) === m.shape && !!v.half === m.half ? 0 : 1000);
     if (far < least) { least = far; mine = v; }
   }
