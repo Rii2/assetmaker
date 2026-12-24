@@ -184,6 +184,11 @@ function world(o: { pre?: Partial<Record<DraftSlot, string>>; taken?: DraftSlot[
   x.edit('次'); await x.pass(200); const open2 = x.hold(); x.edit('次 2'); await x.pass(150); x.st.cur = null; x.saver.touch(); open2(); await settle();
   check('その後で、書いている途中に変更が無くなった時は、控えを消す', [...x.data.values()].map((d) => d.name).join() === '途中', [...x.data.values()].map((d) => d.name).join());
 }
+{ // 書いている途中で、前回の控えを開いた（動画は、今の控えを残してから開いた所へ移る）
+  const w = world({ pre: { b: '前回' } }); await w.saver.init(); w.edit('今'); await w.pass(200); w.edit('今 2'); const open = w.hold(); await w.pass(5000);
+  await w.saver.take('b'); w.saver.leave(); w.st.cur = { ref: {}, name: '前回' }; w.saver.adopt('b', w.st.cur.ref); open(); await settle();
+  check('書いている途中で前回の控えを開いても、残した控えは消えない', w.data.get('a')?.name === '今 2' && w.data.get('b')?.name === '前回' && [...w.held].join() === 'b' && w.saver.drafts.map((d) => d.slot).join() === 'a', [...w.data].map(([s, d]) => `${s}:${d.name}`).join());
+}
 check('isFull', isFull({ name: 'QuotaExceededError' }) && !isFull(new Error('x')) && !isFull(null));
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべて成功');

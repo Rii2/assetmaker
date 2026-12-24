@@ -164,7 +164,7 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
     },
     adopt(slot, ref) {
       const old = mine;
-      gen++; left = false; clearTimer(timer);
+      gen++; clearTimer(timer); // left はそのまま: 先に手放した（leave）前の作品を書いている途中なら、書き終えた物を残す
       mine = slot; stored = ref;
       if (old && old !== slot) void h.box.clear(old).catch(() => {}).then(() => { if (mine !== old) h.box.release(old); });
       drafts = drafts.filter((d) => d.slot !== slot); publish();
