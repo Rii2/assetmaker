@@ -254,18 +254,20 @@ export function rigidFaceMotion(c: RigCharacter, t: RigTemplate, a: RigAnimation
     if (i >= 0) slotTracks[i] = { ...slotTracks[i], tags }; else slotTracks.push({ slot, tags });
   }
   const flat: RigAnimation = { ...a, tracks, ...(slotTracks.length ? { slotTracks } : {}) };
-  for (const slot of ['eyeL', 'eyeR']) holdLid(c, t, a, flat, slot);
+  for (const slot of ['eyeL', 'eyeR']) holdLid(c, t, a, flat, slot, rows.map((r) => r.at));
   return flat;
 }
 /**
  * 「閉じ」の絵に替わる所と戻る所で、まぶたのつぶれ（目の sy）をつながない。閉じた絵はつぶさないので、直線でつなぐと、閉じる手前で目が開いて見え、開く手前で閉じた絵がつぶれる。
  * 絵が替わる時刻まで前の値で止めて、替わった所から次の値にする（その時刻にキーが無ければ足す）。flat の目の行は rigidFaceMotion が作った物なので、書き換えてよい。
  */
-function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnimation, slot: string): void {
+function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnimation, slot: string, times: readonly number[]): void {
   const lid = slot === 'eyeL' ? 'lidL' : 'lidR';
   if (!c.face?.[lid] && !a.tracks.some((x) => x.bone === lid)) return; // まぶたを使わない目は、元のまま
-  const line = flat.tracks.find((x) => x.bone === slot && x.prop === 'sy'); const content = c.slots[slot];
-  if (!line || !content?.variants.some((v) => variantTag(v.name) === 'closed')) return;
+  const made = flat.tracks.find((x) => x.bone === slot && x.prop === 'sy'); const content = c.slots[slot];
+  if (!content?.variants.some((v) => variantTag(v.name) === 'closed')) return;
+  // 格子（times）のどの時刻でも閉じていると、行が無い。格子の間だけ開く所があれば、最後に足す
+  const line: BoneTrack = made ?? { bone: slot, prop: 'sy', keys: times.map((at): Key => ({ t: at, v: 1, ease: 'linear' })) };
   const owned = wornAlts(c.skins, slot, content);
   /** その指し方の間、まぶたの分だけつぶすか（rigidFace と同じ決まり）。 */
   const soft = (g?: SwapKey): boolean => {
@@ -291,6 +293,7 @@ function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnim
     line.keys.splice(i, line.keys[i].t < at + NEAR ? 1 : 0, { t: at, v: Math.round(v * 1e5) / 1e5, ease: 'linear' });
     prev.ease = 'step';
   }
+  if (!made && line.keys.some((k) => Math.abs(k.v - 1) > 1e-5)) flat.tracks.push(line);
 }
 /** 同じ時刻と見る差（秒。書き出しの時刻は 1e-5 きざみ）。 */
 const NEAR = 1e-5;
