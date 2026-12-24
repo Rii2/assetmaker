@@ -2,12 +2,12 @@
 // 契約: docs/assetmaker/pro-contract.md §6.9。DOM は触らない。引数は書き換えない。
 import type { RGBAImage } from '../core/types.ts';
 import { arranged } from './assign.ts';
-import { boundsOf, isIgnoredLayer, readSource } from './assign-read.ts';
+import { boundsOf, isIgnoredLayer, readSource, unwrapped } from './assign-read.ts';
 import { isAnimal } from './family.ts';
 import { templateBox } from './fit.ts';
 import { guessSlots, isGuessTarget } from './guess.ts';
 import { buildMannequin } from './mannequin.ts';
-import { matchSlotName, slotKind } from './slot-names.ts';
+import { isForeName, isHindName, matchSlotName, slotKind } from './slot-names.ts';
 import type { BuildOptions, Rect, RigSource, RigSourceLayer, RigTemplate, RigView, TemplatePick, TemplateRank } from './types.ts';
 
 /** 比べる時の、絵の載っている所の長辺（画素）。 */
@@ -156,7 +156,8 @@ function mirrored(parts: readonly Part[], d: Doll): boolean {
 }
 
 /** 名前と形で、絵を人形のスロットへ振り分ける。 */
-function readParts(source: RigSource, d: Doll, guess: boolean, shape: (l: RigSourceLayer) => Shape | null): Part[] {
+function readParts(given: RigSource, d: Doll, guess: boolean, shape: (l: RigSourceLayer) => Shape | null): Part[] {
+  const source = guess ? unwrapped(given, d.t) : given;
   const r = readSource(source, d.t, { custom: new Map(), occupied: new Set(), guess, shapes: false });
   let named = [...r.placed].flatMap(([slot, list]) => {
     const layer = list.flatMap((u) => u.layers).find((p) => !p.layer.hidden)?.layer, s = layer && shape(layer);
@@ -164,7 +165,7 @@ function readParts(source: RigSource, d: Doll, guess: boolean, shape: (l: RigSou
   });
   if (d.t.view !== 'side' && mirrored(named, d)) named = named.map((p) => ({ ...p, slot: p.slot.replace(/(?<=[a-z])[LR]$/, (s) => (s === 'L' ? 'R' : 'L')) }));
   const canvas: Rect = { x: 0, y: 0, w: source.width, h: source.height };
-  const nameless = new Map((guess ? r.loose : []).filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => { const s = shape(p.layer); return s ? [[p.index, s] as const] : []; }));
+  const nameless = new Map((guess && !r.flat ? r.loose : []).filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => { const s = shape(p.layer); return s ? [[p.index, s] as const] : []; }));
   if (nameless.size === 0) return named;
 
   // 人形を置く所: 名前で分かった絵の重心から。足りなければ、全部の絵を重ねた形の上下の端と、左右の重心から。
@@ -266,8 +267,8 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
     else if (kind === 'muzzle' || kind === 'jaw') quad.add('muzzle');
     // 腕か手の字が在れば、スロットに読めない書き方（「前の腕」「前手」「front arm」「FrontArm」）でも人の腕（「手前」は手ではない）。前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「腕（手前）」の「前」・「forearm」は前足ではない）
     else if (/腕|手(?!前)|(arm|hand)s?(?![a-z])/.test(text)) arm = true;
-    else if (/^(arm|hand)/.test(kind)) { if (/(?<!手)前|front|fore(?!arm)/.test(text)) quad.add('front'); else arm = true; }
-    else if (/^(leg|foot)/.test(kind) && /後|hind|back|rear/.test(text)) quad.add('hind');
+    else if (/^(arm|hand)/.test(kind)) { if (isForeName(name)) quad.add('front'); else arm = true; }
+    else if (/^(leg|foot)/.test(kind) && isHindName(name)) quad.add('hind');
   }
   const four = quad.size >= 2, two = !(four && !arm && (quad.has('front') || quad.has('hind')));
   return templates.filter((t) => (t.family === 'quadruped' ? four : two));
@@ -277,8 +278,8 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
 function* rankSteps(source: RigSource, templates: readonly RigTemplate[], o: BuildOptions): Generator<{ done: number; total: number }, TemplateRank[]> {
   const list = rivals(source, templates), rows: { id: string; fit: number; d: Doll | null; face: Face }[] = [];
   if (list.length === 0) return [];
-  const small = shrink(source), views = new Map<RigView, RigSource>(), shapes = new WeakMap<RigSourceLayer, { s: Shape | null }>();
-  const shape = (l: RigSourceLayer): Shape | null => { let e = shapes.get(l); if (!e) { e = { s: imageShape(l.image, l.x, l.y) }; shapes.set(l, e); } return e.s; };
+  const small = shrink(source), views = new Map<RigView, RigSource>(), shapes = new WeakMap<RGBAImage, { s: Shape | null }>();
+  const shape = (l: RigSourceLayer): Shape | null => { let e = shapes.get(l.image); if (!e) { e = { s: imageShape(l.image, l.x, l.y) }; shapes.set(l.image, e); } return e.s; };
   for (const t of list) {
     yield { done: rows.length, total: list.length };
     let s = views.get(t.view); // See-through の PSD の組み替えは、向きだけで決まる

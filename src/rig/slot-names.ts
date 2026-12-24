@@ -25,6 +25,12 @@ export function isIgnoredName(name: string): boolean {
   return IGNORED_PREFIXES.some((p) => n.startsWith(p));
 }
 
+/** カタカナをひらがなにそろえる。辞書をそのままで引けなかった名前（「ウデ」「マエガミ」）を、もう一度引く時に使う。 */
+const hira = (s: string): string => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+/** 書いてあるとおりに引き、無ければひらがなにそろえて引く。 */
+const either = <T>(dict: ReadonlyMap<string, T>, word: string): T | undefined => dict.get(word) ?? dict.get(hira(word));
+const listed = (words: ReadonlySet<string>, word: string): boolean => words.has(word) || words.has(hira(word));
+
 /** 名前の辞書。値の末尾の `?` は左右の対（左右が決まっていない）。`ashi?` は「足」（すね・太ももがあるかで変わる）。 */
 const BASE = new Map<string, string>();
 /** 後から足した言い方（later = 足している間）。見えている絵だけを読む: 見えていない絵は、今までどおり未割り当てのまま。 */
@@ -93,6 +99,8 @@ def('legUpper?', 'ふともも', '太股', 'ふと腿', 'モモ', '脚上', 'thi
 def('legLower?', 'スネ', '脚下', '膝下', 'ひざ下', 'ヒザ下', 'shins', 'calves', 'sune');
 def('foot?', 'feet');
 def('ashi?', 'あし', 'ashi');
+def('armUpper?', 'まえあし', '前肢');
+def('legUpper?', 'うしろあし', '後あし', '後肢', '後ろ肢');
 def('tail', 'シッポ', '尾', 'shippo');
 def('animalEar?', '獣みみ', 'けもみみ', 'ケモミミ', '猫みみ', 'ねこみみ', 'ねこ耳', 'ネコミミ', 'うさみみ', 'ウサ耳', '兎耳', '犬みみ', '狐耳', 'きつね耳', 'animalears', 'catear', 'catears', 'bunnyears', 'foxears');
 def('cape', 'ケープ', '外套', 'cloak', 'mantle');
@@ -138,8 +146,14 @@ function stripSide(n: string, view: RigView = 'front'): { rest: string; side: Si
   if (side) rest = rest.replace(/^の+|の+$/g, '');
   return { rest, side, words: kept };
 }
-/** 辞書 dict を、左右の印を外した名前で引く。eyeL・armUpperR・ブーツL のような詰めた書き方も読む。 */
+/** 辞書 dict を、左右の印を外した名前で引く。eyeL・armUpperR・ブーツL のような詰めた書き方も読む。カタカナの名前は、そのままで引けなければ、ひらがなにそろえて引く。 */
 function lookUp<T>(dict: ReadonlyMap<string, T>, n: string, view: RigView): { hit: T; word: string; side: Side | null } | null {
+  const e = lookIn(dict, n, view), even = hira(n);
+  if (e || even === n) return e;
+  const { rest } = stripSide(n, view);
+  return SIDED.has(rest) || SIDED.has(rest.slice(0, -1)) ? null : lookIn(dict, even, view); // 「モモ」は「もも」と違い、左右の印の無い時は読まない
+}
+function lookIn<T>(dict: ReadonlyMap<string, T>, n: string, view: RigView): { hit: T; word: string; side: Side | null } | null {
   const { rest, side } = stripSide(n, view), hit = dict.get(rest);
   if (hit !== undefined) return side || !SIDED.has(rest) ? { hit, word: rest, side } : null;
   const last = rest.slice(-1), word = rest.slice(0, -1), near = side || SIDED.has(word) || (last !== 'l' && last !== 'r') ? undefined : dict.get(word);
@@ -174,7 +188,7 @@ export function matchSlotName(name: string, view: RigView): { slot: string; vari
 
 const AMBIG: ReadonlySet<string> = new Set(['足', '手', '前足', '後ろ足', '後足', 'あし', 'ashi', 'te']);
 /** 名前の中身が「足」「手」だけか（左右の印を除いて）。 */
-export function isAmbigName(name: string): boolean { return AMBIG.has(readHead(name, 'front').rest); }
+export function isAmbigName(name: string): boolean { return listed(AMBIG, readHead(name, 'front').rest); }
 
 /** スロットの種類（左右の印と `?` を外した形。「足」「手」は foot・hand と同じ種類）。 */
 export function slotKind(slot: string): string {
@@ -184,12 +198,12 @@ export function slotKind(slot: string): string {
 }
 
 /** ゆずる名前（髪・肩・額当て・ズボンなど）か。付ける骨の `?` は、その絵の側に合わせて呼ぶ側が決める。 */
-export function softName(name: string): SoftName | null { return SOFT.get(readHead(name, 'front').rest) ?? null; }
+export function softName(name: string): SoftName | null { return either(SOFT, readHead(name, 'front').rest) ?? null; }
 /** 腕ぜんたいを指す名前（「腕」「arm」）か。同じ側に「肩」があれば、前腕と読む。 */
-export function isWholeArmName(name: string): boolean { return ['腕', 'arm', 'うで', 'arms', 'ude'].includes(readHead(name, 'front').rest); }
-const LIMB: ReadonlySet<string> = new Set([...AMBIG, '腕', 'arm', 'うで', 'arms', 'ude', '肩', 'shoulder', '脚', 'leg', 'legs', '前脚', '前あし', 'frontleg', 'foreleg', '後ろ脚', '後脚', '後ろあし', 'hindleg', 'backleg', 'rearleg']);
+export function isWholeArmName(name: string): boolean { return ['腕', 'arm', 'うで', 'arms', 'ude'].includes(hira(readHead(name, 'front').rest)); }
+const LIMB: ReadonlySet<string> = new Set([...AMBIG, '腕', 'arm', 'うで', 'arms', 'ude', '肩', 'shoulder', '脚', 'leg', 'legs', '前脚', '前あし', 'まえあし', '前肢', 'frontleg', 'foreleg', '後ろ脚', '後脚', '後ろあし', 'うしろあし', '後あし', '後肢', '後ろ肢', 'hindleg', 'backleg', 'rearleg']);
 /** 描き分け方しだいで、付け根とも先とも全体とも読める手足の名前（「腕」「脚」「肩」「手」「足」）か。 */
-export function isLimbName(name: string): boolean { return LIMB.has(readHead(name, 'front').rest); }
+export function isLimbName(name: string): boolean { return listed(LIMB, readHead(name, 'front').rest); }
 
 // ---- 名前の芯（後ろの番号・コピーを外す）----------------------------------------------------------
 
@@ -236,7 +250,7 @@ attach('skirt', 'body', 'スカート後ろ', 'スカート裏', 'スカート�
 attach('cape', 'other', 'マント裏', 'マントの裏', 'capeback');
 later = false;
 /** 標準のスロットは無いが、付ける骨が名前で分かる物（眼鏡 → 頭・マフラー → 首・刀 → 腰）。左右の印と番号は外して読む。 */
-export function attachOf(name: string): AttachTo | null { return ATTACH.get(coreName(name)) ?? null; }
+export function attachOf(name: string): AttachTo | null { return either(ATTACH, coreName(name)) ?? null; }
 
 // ---- ゆずる言い方: 着る物・持つ物・体のおおまかな言い方 -----------------------------------------------
 
@@ -299,13 +313,18 @@ const midCore = (core: string): string => core.replace(/^[上下]の?|の?[上�
 /** 目の部品（白目・黒目・まつ毛など）なら、その側（分からなければ '?'）。目の部品でなければ null。 */
 export function eyePartSide(name: string, view: RigView): Side | '?' | null {
   const core = coreName(name);
-  if (!EYE_PARTS.has(core) && !EYE_PARTS.has(midCore(core))) return null;
+  if (!listed(EYE_PARTS, core) && !listed(EYE_PARTS, midCore(core))) return null;
   return stripSide(nameStem(name.normalize('NFKC').split('/')[0] ?? ''), view).side ?? '?';
 }
-/** 後から足した言い方か。`くち/い` のような替え絵の名前は、見えていなくても読む。 */
+/** 四足の後ろ脚の名前か・前脚の名前か（「前」「後」の字が在るか。かなで書いた物も）。 */
+export const isHindName = (name: string): boolean => /後|hind|back|rear|うしろ/i.test(hira(name.normalize('NFKC')));
+export const isForeName = (name: string): boolean => /(?<!手)前|front|fore(?!arm)|まえ/i.test(hira(name.normalize('NFKC')));
+/** 辞書の言葉のとおりに書いてある名前か（ひらがなにそろえて、やっと読める名前でない）。 */
+const spelled = (name: string, core: string, view: RigView): boolean => { const n = normalizeName(name); return lookIn(BASE, n, view) !== null || lookIn(WEAR, n, view) !== null || ATTACH.has(core) || EYE_PARTS.has(core) || EYE_PARTS.has(midCore(core)); };
+/** 後から足した言い方か（ひらがなにそろえて読む名前も）。`くち/い` のような替え絵の名前は、見えていなくても読む。 */
 export function isLaterName(name: string, view: RigView): boolean {
   const core = coreName(name);
-  return !name.normalize('NFKC').includes('/') && (lookUp(LATER, normalizeName(name), view) !== null || LATER.has(core) || LATER.has(midCore(core)));
+  return !name.normalize('NFKC').includes('/') && (lookIn(LATER, normalizeName(name), view) !== null || LATER.has(core) || LATER.has(midCore(core)) || (isKnownName(name, view) && !spelled(name, core, view)));
 }
 
 const ROLES: ReadonlySet<string> = new Set(['線', '線画', '主線', '塗り', '下塗り', 'ベース', '影', '陰', 'ハイライト', '光',
@@ -353,7 +372,7 @@ function loosen(name: string, view: RigView): EasyName | null {
   if (plain(text)) return plain(text);
   for (let n = text.length - 1; n > 0; n--) {
     const head = text.slice(0, n).trim(), slot = matchSlotName(head + mark, view)?.slot, kind = slot ? slotKind(slot) : '', tail = text.slice(n).replace(/^[ の]+/, '').replace(/ /g, '');
-    if (!tail) continue;
+    if (!tail || /( |腕|脚|服)下\|塗り$/.test(`${text.slice(0, n)}|${text.slice(n)}`)) continue; // 「左腕_下塗り」は、「腕下」の塗りではなく、「腕」の下塗り（「靴下塗り」は、靴下の塗り）
     if (kind === 'eye' && eyePartSide(tail, view) !== null) return { name: tail + mark, form: false }; // 「左目_まつ毛」
     if (/^(eye|brow|mouth)$/.test(kind)) {
       const word = /^(閉|閉眼|つぶり|つむり|瞑り|shut)$/.test(tail) ? '閉じ' : tail;

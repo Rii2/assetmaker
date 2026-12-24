@@ -13,6 +13,7 @@ import { stroke, type Rgb } from '../src/rig/mannequin-shapes.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { replaceArt } from '../src/rig/replace-art.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
+import { rankTemplates } from '../src/rig/suggest.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import type { BuildOptions, RigCharacter, RigSource, RigSourceLayer, RigTemplate } from '../src/rig/types.ts';
 import { box, diffRate, draw, group, lay, psd, raw, restOnWhite, round, sameArt, shown, source, stackOnWhite, trim, type Art } from './psd-import-figure.ts';
@@ -85,19 +86,19 @@ console.log('--- 1 枚だけ名前を替えて、入る所を見る ---');
     ['顔と頭', '鼻', 'nose', '鼻|Nose|鼻_線'], ['顔と頭', '耳', 'earL @head', '左耳|左みみ|耳_L|エルフ耳 L|Ear_L|mimi_L'], ['顔と頭', '頬', '@head', '頬|ほっぺ|チーク|頬紅|照れ|頬の赤み|cheek_L|blush|hoho'],
     ['目', 'eyeL', 'eyeL', '左目|目L|目_L|左目2|左目のコピー|左目 のコピー 2|左目_通常|左目もと|目（左）2|Eye_L|EyeL|LeftEye|Eye Left|eye_l 2|me_L'], ['目', 'eyeL+eyeR', 'eyeL eyeR', '目|両目|目 2|目元|目_基本|目（通常）|Eyes|eye_normal|eye-indifferent'],
     ['目', 'eyeL', 'eyeL', '左白目|左黒目|左の瞳|左まつげ|左上まつ毛|左まぶた|左目ハイライト|左目_まつげ|Eyelash_L|EyeBall_L|Iris_L|Upper Eyelash L|matsuge_L'],
-    ['まゆ', 'browL', 'browL', '左眉|左まゆ|左まゆげ|左眉毛|左マユ|眉_L|まゆ左|左眉のコピー|Eyebrow_L|brow_L copy 3|mayu_L|mayuge_L'], ['まゆ', 'browL+browR', 'browL browR', '眉|まゆ|まゆげ|両眉|眉 2|眉_困り|Eyebrows|mayu'],
+    ['まゆ', 'browL', 'browL', '左眉|左まゆ|左まゆげ|左眉毛|左マユ|左マユ毛|眉_L|まゆ左|左眉のコピー|Eyebrow_L|brow_L copy 3|mayu_L|mayuge_L'], ['まゆ', 'browL+browR', 'browL browR', '眉|まゆ|まゆげ|両眉|眉 2|眉_困り|Eyebrows|mayu'],
     ['口', 'mouth', 'mouth', '口|くち|口もと|口元|口 2|口のコピー|口_あ|口-あ|口（通常）|口閉じ|口_笑顔|唇|Mouth|mouth_a|mouth_closed|mouth-smile|lips|kuchi'],
-    ['髪', 'hairFront', 'hairFront', '前髪|まえがみ|前がみ|前髪 2|前髪のコピー|前髪(1)|01_前髪|前髪A|髪_前|髪|髪の毛|Hair Front|front_hair|HairFront|bangs copy|Hair|maegami'],
+    ['髪', 'hairFront', 'hairFront', '前髪|まえがみ|前がみ|前髪 2|前髪のコピー|前髪(1)|01_前髪|前髪A|髪_前|髪|髪の毛|Hair Front|front_hair|HairFront|bangs copy|Hair|maegami|マエガミ|マエガミ 2'],
     ['髪', 'hairBack', 'hairBack', '後ろ髪|後髪|うしろ髪|後ろ髪 2|後ろ髪のコピー|髪_後ろ|襟足|Hair Back|BackHair|back_hair_01|ushirogami'], ['髪', 'hairSideL', 'hairSideL', '左横髪|横髪 左|左よこ髪|左サイドの髪|左もみあげ|左触角|左横髪2|SideHair_L|sidelock_L|momiage_L'],
     ['髪', 'hairSideL+hairSideR', 'hairSideL hairSideR', '横髪|もみあげ|触角|side hair'], ['髪', '髪飾り', '@head', 'アホ毛|毛束|アホ毛2|ahoge'], ['髪', '束ねた髪', '@head @hairSideL @hairBack', 'ポニーテール|ツインテール|左おさげ|左三つ編み|Twintail_L|ponytail'],
-    ['首と体', 'neck', 'neck', '首|くび|首元|首2|Neck|kubi'], ['首と体', 'body', 'body', '体|胴体|からだ|身体|ボディ|上半身|素体|体 2|胸|むね|お腹|体のコピー|Body|Torso|body_base|Upper Body|Chest|karada'], ['首と体', 'hips', 'hips', '腰|お尻|腰回り|下半身|Hips|Pelvis|Waist|koshi'],
-    ['服', 'body', 'body', '服|洋服|衣装|上着|うわぎ|シャツ|Tシャツ|ブラウス|ジャケット|コート|パーカー|セーター|制服|ワンピース|ドレス|着物|鎧|服2|服のコピー|Clothes|Shirt|T-shirt|jacket_01|Hoodie|top|outfit|fuku'],
+    ['首と体', 'neck', 'neck', '首|くび|首元|首2|Neck|kubi|クビ'], ['首と体', 'body', 'body', '体|胴体|からだ|身体|ボディ|上半身|素体|体 2|胸|むね|お腹|体のコピー|Body|Torso|body_base|Upper Body|Chest|karada|カラダ'], ['首と体', 'hips', 'hips', '腰|お尻|腰回り|下半身|Hips|Pelvis|Waist|koshi'],
+    ['服', 'body', 'body', '服|洋服|衣装|上着|うわぎ|シャツ|Tシャツ|ブラウス|ジャケット|コート|パーカー|セーター|制服|ワンピース|ドレス|着物|鎧|服2|服のコピー|服_下塗り|Clothes|Shirt|T-shirt|jacket_01|Hoodie|top|outfit|fuku'],
     ['服', 'body', 'body @chest', 'tops_new|服の影|冬服|シャツの柄|衣装差分A'], ['服', 'hips', 'hips', 'ズボン|パンツ|短パン|ジーンズ|スパッツ|袴|Pants|Shorts|zubon'], ['服', '裾', 'skirt', 'スカート|ミニスカート|スカート 2|スカート前|Skirt'],
     ['服', '首元', '@neck @chest', 'えり|襟|衿|ネクタイ|リボンタイ|ネックレス|チョーカー|マフラー|Collar|Tie|scarf'], ['服', '胸元', '@chest', 'ボタン|ブローチ|バッジ|胸ポケット|名札|胸当て|button'], ['服', '腰', '@hip', 'ベルト|帯|腰布|ベルト2|Belt|obi'], ['服', '背中', 'cape', 'マント|ケープ|マント 2|Cape|cloak'], ['服', '背中', '@chest', '羽|翼|つばさ|天使の羽|Wings|リュック'],
-    ['腕と手', 'armUpperL', 'armUpperL', '左上腕|左二の腕|上腕 左|左上腕2|左肩|左袖|左そで|袖_L|Upper Arm L|UpperArm_L|arm_upper_l|Sleeve_L|sode_L'], ['腕と手', 'armLowerL', 'armLowerL', '左前腕|左腕下|左下腕|左前腕のコピー|LowerArm_L|Forearm_L'], ['腕と手', 'handL', 'handL', '左手|左手首|左手 2|手_L|左こぶし|左手袋|左グローブ|Hand_L|LeftHand|hand_L copy|Glove_L|te_L'],
-    ['腕と手', 'handL+armLowerL+armUpperL', 'armUpperL', '左腕|左うで|腕_L|左腕 2|左腕のコピー|左腕_塗り|Arm_L|LeftArm|ude_L'], ['腕と手', '手首', '@armLowerL @handL', '左腕輪|左ブレスレット|腕時計|左袖口|うで装備|watch'], ['腕と手', '指', '@handL', '指輪|左爪|ネイル|ring'], ['腕と手', '肩', '@armUpperL', '左肩当て|腕章|shoulderpad_L'],
-    ['脚と足', 'legUpperL', 'legUpperL', '左太もも|左もも|左ふともも|左太股|もも_L|左太もも 2|Thigh_L|UpperLeg_L|futomomo_L'], ['脚と足', 'legLowerL', 'legLowerL', '左すね|左スネ|左ふくらはぎ|左ひざ下|左靴下|左ソックス|左ニーハイ|左ストッキング|Shin_L|Calf_L|Socks L|sune_L'], ['脚と足', 'footL', 'footL', '左足先|左つま先|左靴|左くつ|左ブーツ|左スニーカー|左ブーツ 2|靴_L|Foot_L|Shoe_L|Boot_L|kutsu_L'],
-    ['脚と足', 'footL+legLowerL+legUpperL', 'legUpperL', '左脚|左足|左あし|脚_L|左脚 2|Leg_L|LeftLeg|ashi_L'], ['脚と足', 'footL+footR', 'footL footR', '靴|くつ|ブーツ|スニーカー|靴 2|Shoes|Boots'], ['脚と足', '膝', '@legLowerL', '左膝|左ひざ|左膝当て|knee_L'],
+    ['腕と手', 'armUpperL', 'armUpperL', '左上腕|左二の腕|上腕 左|左上腕2|左肩|左袖|左そで|袖_L|Upper Arm L|UpperArm_L|arm_upper_l|Sleeve_L|sode_L'], ['腕と手', 'armLowerL', 'armLowerL', '左前腕|左腕下|左下腕|左前腕のコピー|左腕下_塗り|LowerArm_L|Forearm_L'], ['腕と手', 'handL', 'handL', '左手|左手首|左手 2|手_L|左こぶし|左手袋|左グローブ|Hand_L|LeftHand|hand_L copy|Glove_L|te_L'],
+    ['腕と手', 'handL+armLowerL+armUpperL', 'armUpperL', '左腕|左うで|腕_L|左腕 2|左腕のコピー|左腕_塗り|左腕_下塗り|Arm_L|LeftArm|ude_L|左ウデ|ウデ_L'], ['腕と手', '手首', '@armLowerL @handL', '左腕輪|左ブレスレット|腕時計|左袖口|うで装備|watch'], ['腕と手', '指', '@handL', '指輪|左爪|ネイル|ring'], ['腕と手', '肩', '@armUpperL', '左肩当て|腕章|shoulderpad_L'],
+    ['脚と足', 'legUpperL', 'legUpperL', '左太もも|左もも|左ふともも|左太股|もも_L|左太もも 2|Thigh_L|UpperLeg_L|futomomo_L'], ['脚と足', 'legLowerL', 'legLowerL', '左すね|左スネ|左ふくらはぎ|左ひざ下|左靴下|左靴下_塗り|左靴下_下塗り|左ソックス|左ニーハイ|左ストッキング|Shin_L|Calf_L|Socks L|sune_L'], ['脚と足', 'footL', 'footL', '左足先|左つま先|左靴|左くつ|左ブーツ|左スニーカー|左ブーツ 2|左靴_下塗り|靴_L|Foot_L|Shoe_L|Boot_L|kutsu_L'],
+    ['脚と足', 'footL+legLowerL+legUpperL', 'legUpperL', '左脚|左足|左あし|脚_L|左脚 2|左脚_下塗り|Leg_L|LeftLeg|ashi_L|左アシ|アシ_L'], ['脚と足', 'footL+footR', 'footL footR', '靴|くつ|ブーツ|スニーカー|靴 2|Shoes|Boots'], ['脚と足', '膝', '@legLowerL', '左膝|左ひざ|左膝当て|knee_L'],
     ['頭の飾り', '帽子', 'headAcc @head', '帽子|ぼうし|ハット|王冠|ヘルメット|帽子 2|Hat|Crown'], ['頭の飾り', '髪飾り', '@head headAcc', '髪飾り|ヘアピン|髪留め|リボン|カチューシャ|ヘッドドレス|髪飾り2|花飾り|hairpin|Hair Clip|ribbon'], ['頭の飾り', '眼鏡', '@head', '眼鏡|メガネ|サングラス|マスク|眼帯|めがね2|Glasses|mask'], ['頭の飾り', '猫耳', 'animalEarL @head', '左猫耳|けもみみ|うさ耳|Cat Ear L'],
     ['尾と持ち物', 'しっぽ', 'tail', 'しっぽ|尻尾|尾|しっぽ 2|Tail|shippo'], ['尾と持ち物', 'しっぽの先', '@tail', 'しっぽ飾り|しっぽのリボン|尻尾飾り'], ['尾と持ち物', '右手の先', 'itemR @handR @hip', '武器|持ち物|剣|刀|杖|槍|杖2|Sword|weapon'], ['尾と持ち物', '左手の前', 'itemL @handL @armLowerL', '盾|左手の盾|Shield'], ['尾と持ち物', '腰の横', '@hip', 'かばん|バッグ|ポーチ|Bag'],
     ['ソフトが付ける名前', 'body', 'body', 'レイヤー 12|レイヤー 12 のコピー|レイヤー 3 のコピー 2|Layer 7|Layer 7 copy 2|新規レイヤー|選択部分から|挿入されたイメージ|べた塗り 1|グラデーション 1|シェイプ 1|長方形 1|ベクトルスマートオブジェクト|Color Fill 1|12'],
@@ -171,6 +172,87 @@ console.log('--- 作法ごとの全身の PSD ---');
   const face = [lay('前髪', doll.art('hairFront')), lay('左目', doll.art('eyeL')), lay('右目', doll.art('eyeR')), lay('口もと', doll.art('mouth')), lay('まゆ', doll.art('browL', 'browR')), lay('顔', HEAD)], sleeves = both((k, s) => ({ ['armUpper' + s]: k + '袖' })), up = (s: string) => ['legUpper' + s, 'legLower' + s, 'foot' + s];
   whole('服だけの立ち絵（服・袖・ズボン・ブーツ）', read([...face, lay('左手', doll.art('handL')), lay('右手', doll.art('handR')), ...(['L', 'R'] as const).map((s) => lay(sleeves['armUpper' + s], doll.art('armLower' + s, 'armUpper' + s))), lay('服', doll.art('body')), lay('ズボン', doll.art('hips', 'legUpperL', 'legUpperR')), lay('ブーツ', doll.art('footL', 'footR', 'legLowerL', 'legLowerR')), lay('後ろ髪', doll.art('hairBack'))]), [...FACE, ...TRUNK, 'armUpperL', 'armUpperR', 'handL', 'handR', 'footL', 'footR'], '');
   whole('体に服を重ねた立ち絵（服は胸の骨のパーツ）', read([...face, lay('服', tint(doll.art('body'), -60)), lay('左腕', doll.art('handL', 'armLowerL', 'armUpperL')), lay('右腕', doll.art('handR', 'armLowerR', 'armUpperR')), lay('左脚', doll.art(...up('L'))), lay('右脚', doll.art(...up('R'))), lay('体', doll.art('body', 'hips', 'neck')), lay('後ろ髪', doll.art('hairBack'))]), [...FACE, 'body', 'hairFront', 'hairBack', 'armUpperL', 'armUpperR', 'legUpperL', 'legUpperR'], '服→chest');
+}
+
+console.log('--- 四足の脚の、かなの名前 ---');
+{
+  const t = template('quad-sd'), d = dollOf(t), leg = (id: string): string | null => (/^arm(Upper|Lower)|^hand/.test(id) ? 'arm' : /^leg|^foot/.test(id) ? 'leg' : null), sides = ['L', 'R'], at = (kind: string, s: string): string[] => d.ids.filter((id) => leg(id) === kind && id.endsWith(s));
+  const make = (fore: string, hind: string, o: BuildOptions): string => {
+    const legs = sides.flatMap((s) => [raw(`${fore}（${s === 'R' ? '手前' : '奥'}）`, d.art(...at('arm', s))), raw(`${hind}（${s === 'R' ? '手前' : '奥'}）`, d.art(...at('leg', s)))]);
+    const c = buildCharacter(page([...legs, ...d.ids.filter((id) => !leg(id)).map((id) => raw(d.label(id), d.art(id)))], t), t, o).character;
+    return Object.keys(c.slots).filter((id) => leg(id)).map((id) => `${id}=${shown(c, id)!.x}`).sort().join(' ') + c.loose.length + own(c);
+  };
+  const want = [GUESS, PLAIN].map((o) => make('前脚', '後ろ脚', o)), bad = [['まえあし', 'うしろあし'], ['マエアシ', 'ウシロアシ'], ['前肢', '後肢'], ['前あし', '後あし']].filter(([a, b]) => [GUESS, PLAIN].some((o, i) => make(a, b, o) !== want[i]));
+  check('「まえあし」「うしろあし」「前肢」「後肢」は、「前脚」「後ろ脚」と同じ所に入る', bad.length === 0 && /^armUpperL=\d+ armUpperR=\d+ legUpperL=\d+ legUpperR=\d+0$/.test(want[0]), `${want[0]} ${bad.join(' ')}`);
+  const ids = rankTemplates(page([...sides.flatMap((s) => [raw('まえあし', d.art(...at('arm', s))), raw('ウシロアシ', d.art(...at('leg', s)))]), ...d.ids.filter((id) => !leg(id) && !/^(tail|muzzle|jaw)/.test(id)).map((id) => raw(d.label(id), d.art(id)))], t), BUILTIN_TEMPLATES, GUESS).map((e) => e.id);
+  check('かなの前足と後ろ足の名前が在る絵は、四足の素体とだけ比べる', ids.length === 2 && ids.every((id) => id.startsWith('quad')), ids.join());
+}
+
+console.log('--- 全体を包むグループの名前（人の名前・「体」など）---');
+{
+  const inside = (list: RigSourceLayer[], ...path: string[]): RigSourceLayer[] => list.map((l) => ({ ...l, path: [...path, ...l.path] })), blank = (ids = doll.ids): RigSourceLayer[] => ids.map((id) => raw('レイヤー 1', doll.art(id)));
+  /** 入った所と、出している絵。 */
+  const seats = (c: RigCharacter): string => Object.keys(c.slots).map((id) => `${c.customSlots.find((k) => k.id === id)?.name ?? id}=${doll.ids.find((v) => sameArt(shown(c, id), doll.art(v))) ?? '?'}`).sort().join(' ');
+  const make = (list: RigSourceLayer[], o = GUESS): RigCharacter => buildCharacter(page(list), FRONT, o).character, plain = make(blank()), want = seats(plain);
+  const WORDS = ['mayu', 'マユ', 'くび', 'うで', '帯', '体', '頭', '顔', 'かお', '腕', '剣', '瞳', '髪', '首 2', 'キャラ'];
+  const guide = raw('ガイド', round(80, 80, 30, 30, GREEN)), paper = raw('背景の絵', round(90, 90, 40, 40, GREEN), { path: ['背景'] });
+  const bad = WORDS.filter((w) => [inside(blank(), w), inside(blank(), 'キャラ', w), inside(blank(), w, w), [guide, ...inside(blank(), w)]].some((list) => seats(make(list)) !== want) || !seats(make([...inside(blank(), w), paper])).includes('armUpperL=armUpperL'));
+  check(`中の名前の無い PSD を包むグループの名前は、部品の名前と読まない（${WORDS.length} 個）`, bad.length === 0 && Object.keys(plain.slots).length === doll.ids.length, bad.join() || want.slice(0, 60));
+  const white = ['レイヤー 0', '白背景'].map((n) => make([...inside(blank(), 'mayu'), raw(n, box(0, 0, FRONT.width, FRONT.height, [255, 255, 255]))]));
+  check('グループの外に、画面を覆う白地が在っても同じ（白地は未割り当て）', white.every((c) => seats(c) === want && c.loose.length === 1), white.map((c) => Object.keys(c.slots).length).join());
+  const labeled = seats(make(base())), named = WORDS.filter((w) => seats(make(inside(base(), w))) !== labeled);
+  check('中に名前が在る PSD は、包んでも包まなくても同じ', named.length === 0, named.join());
+  const ranks = JSON.stringify(rankTemplates(page(blank()), BUILTIN_TEMPLATES, GUESS)), other = ['mayu', '体', '剣'].filter((w) => JSON.stringify(rankTemplates(page(inside(blank(), w)), BUILTIN_TEMPLATES, GUESS)) !== ranks);
+  check('合う素体えらびも、包まない時と同じ点', other.length === 0, other.join());
+  const swap = ['mayu', '頭'].map((w) => replaceArt(make(inside(blank(), w)), FRONT, page(inside(blank().map((l, i) => ({ ...l, image: tint({ ...l }, -20 - i).image })), w))));
+  check('差し替えも同じ読み方: 25 枚とも、自分の描き直しに入れ替わる', swap.every((r) => r.replaced === doll.ids.length && r.added === 0 && !has(r.notes, '前の絵のまま')), swap.map((r) => `${r.replaced}+${r.added}`).join());
+  // 描き直した所だけの PSD: 広く描いてあるのは全身だけなので、グループの名前は部品の名前。中の絵が、どれも別の今の絵とそっくりなら、その絵へ
+  const all = make(base()), part = (name: string, list: [string, Art][]) => { const r = replaceArt(all, FRONT, page(inside(list.map(([n, a]) => raw(n, a)), name))); return `${r.replaced}+${r.added} ${Object.keys(r.character.slots).filter((id) => r.character.slots[id].variants.some((v, i) => v.image !== all.slots[id]?.variants[i]?.image)).sort()}`; };
+  const again = (id: string, d = 20): Art => tint(doll.art(id), d), lip = (w: number): Art => round(J.mouth.x, J.mouth.y, w, 5, RED);
+  const redrawn = [part('前髪', [['レイヤー 1', again('hairFront')], ['レイヤー 2', again('hairFront', 10)]]), part('口', [['あ', lip(12)], ['い', lip(16)]]), part('髪', ['hairFront', 'hairSideL', 'hairSideR', 'hairBack'].map((id, i) => ['レイヤー ' + i, again(id)]))];
+  check('描き直した所だけの PSD: 「前髪」の中の 2 枚は前髪へ（頭の絵を、髪の絵に替えない）・「口」の「あ」「い」は口へ・「髪」の中の 4 枚はそれぞれの髪へ', redrawn.join(' ') === '2+0 hairFront 0+2 mouth 4+0 hairBack,hairFront,hairSideL,hairSideR', redrawn.join(' '));
+  // グループの名前が、部品の名前の物
+  const FACE = doll.ids.filter((id) => /^(head|hair|eye|brow|mouth)/.test(id)), only = make(inside(blank(FACE), '頭')), arm = ['handL', 'armLowerL', 'armUpperL'];
+  check('頭だけの PSD の「頭」・左右の決まった「左腕」・1 枚だけ・2 つに分かれたグループの名前は、今までどおり部品の名前', Object.keys(only.slots).join() === 'head' && Object.keys(make(inside(blank(arm), '左腕')).slots).join() === 'armUpperL' && Object.keys(make(inside(blank(['body']), '腰')).slots).join() === 'hips'
+    && Object.keys(make([...inside(blank(FACE), '頭'), ...inside(blank(doll.ids.filter((id) => !FACE.includes(id))), '体')]).slots).sort().join() === 'body,head', Object.keys(only.slots).join());
+  const bangs = addVariants(plain, FRONT, page(inside([raw('レイヤー 1', doll.art('hairFront')), raw('レイヤー 2', tint(doll.art('hairFront'), 20))], '前髪')), '別の髪');
+  check('「PSD から足す」と、形から当てない取り込みでは、グループの名前のまま', bangs.added === 2 && bangs.character.slots.hairFront.variants.length === 3 && Object.keys(make(inside(blank(), 'くび'), PLAIN).slots).join() === 'neck', `${bangs.added}`);
+}
+
+console.log('--- 色ごとに分けた PSD と、大まかに分けた PSD ---');
+{
+  const FACE = /^(head|hair|eye|brow|mouth|muzzle|jaw|animalEar)/, limb = (kind: string, side = ''): RegExp => new RegExp(`^(${kind}).*${side}$`), ARM = 'arm|hand', LEG = 'leg|foot', TRUNK = /^(body|hips|neck)/;
+  /** 部位の分け方: 3 枚（頭・胴と腕・脚）から 8 枚（髪の前後・頭・胴・手足 4 本）まで。 */
+  const CUTS: readonly RegExp[][] = [[FACE, new RegExp(`^(body|hips|neck|${ARM})`), limb(LEG)], [FACE, TRUNK, limb(ARM), limb(LEG)], [FACE, TRUNK, limb(ARM, 'L'), limb(ARM, 'R'), limb(LEG, 'L'), limb(LEG, 'R')], [/^hair(Front|Side)/, /^(head|eye|brow|mouth|muzzle|jaw|animalEar)/, /^hairBack/, TRUNK, limb(ARM, 'L'), limb(ARM, 'R'), limb(LEG, 'L'), limb(LEG, 'R')]];
+  /** 絵を k 色に寄せて、色ごとの 1 枚に分ける。 */
+  const inks = (im: Art['image'], k: number): RigSourceLayer[] => {
+    const key = (i: number): number => ((im.data[i] >> 4) << 8) | ((im.data[i + 1] >> 4) << 4) | (im.data[i + 2] >> 4), n = new Map<number, number>();
+    for (let i = 0; i < im.data.length; i += 4) if (key(i) !== 0xfff) n.set(key(i), (n.get(key(i)) ?? 0) + 1);
+    const top = [...n].sort((a, b) => b[1] - a[1]).slice(0, k).map(([c]) => c), far = (a: number, b: number): number => Math.abs((a >> 8) - (b >> 8)) + Math.abs(((a >> 4) & 15) - ((b >> 4) & 15)) + Math.abs((a & 15) - (b & 15)), out = top.map(() => new Uint8ClampedArray(im.data.length));
+    for (let i = 0; i < im.data.length; i += 4) if (key(i) !== 0xfff) out[top.reduce((b, c, m) => (far(key(i), c) < far(key(i), top[b]) ? m : b), 0)].set([im.data[i], im.data[i + 1], im.data[i + 2], 255], i);
+    return out.map((data, i) => raw(i === 0 ? '線画' : `色 ${i}`, trim({ image: { data, width: im.width, height: im.height }, x: 0, y: 0 })));
+  };
+  const split: string[] = [], whole: string[] = [], ranked: string[] = [];
+  for (const t of BUILTIN_TEMPLATES) {
+    const d = dollOf(t);
+    CUTS.forEach((cut) => {
+      const list = cut.map((re) => d.ids.filter((id) => re.test(id))).filter((ids) => ids.length > 0).map((ids, i) => raw(`レイヤー ${i + 1}`, d.art(...ids)));
+      if (buildCharacter(page(list, t), t, GUESS).character.loose.length > 0) split.push(`${t.id} ${list.length} 枚`);
+    });
+    const im = stackOnWhite(page(d.ids.map((id) => raw(id, d.art(id))), t));
+    for (const k of [3, 5, 8]) {
+      const list = inks(im, k), got = [page(list, t), page(list.map((l) => ({ ...l, path: ['mayu'] })), t), page(list.map((l, i) => ({ ...l, name: `レイヤー ${i + 1}` })), t)].map((q) => buildCharacter(q, t, GUESS));
+      if (got.some(({ character: c, notes }) => c.loose.length !== list.length || Object.keys(c.slots).length > 0 || notes.join() !== `未割り当て ${list.length}`)) whole.push(`${t.id} ${k} 色`);
+    }
+    if (rankTemplates(page(inks(im, 5), t), [t], GUESS).some((e) => e.score > 0)) ranked.push(t.id);
+  }
+  check('名前の無い PSD が 3〜8 枚の大まかな部位でも、素体 11 種とも、どの絵も骨に付く', split.length === 0, split.join());
+  check('色ごとに分けた PSD（線画と 2〜7 色・グループに包んだ物・「レイヤー 1」の名前）は、素体 11 種とも、全部が未割り当て（骨に付けて、ちぎらない）', whole.length === 0, whole.join());
+  check('色ごとに分けた PSD は、どの素体にも当たらない（0 点）', ranked.length === 0, ranked.join());
+  const c = buildCharacter(page(base()), FRONT, GUESS).character, wide = replaceArt(c, FRONT, page([raw('tops_new', tint(doll.art('body'), 20)), ...['羽衣 1', '羽衣 2'].map((n, i) => raw(n, round(J.chest.x, J.chest.y, 200 - i * 10, 260 - i * 10, GREEN)))]));
+  check('組み立てたキャラクターへの差し替えでは、広い絵ばかりの PSD でも、読めない名前の絵を消さない', wide.character.loose.length === 0 && wide.replaced === 1 && wide.added === 2, `${wide.replaced}+${wide.added}・未割り当て ${wide.character.loose.length}`);
+  const named = buildCharacter(page([...inks(stackOnWhite(page(base())), 5), ...base()]), FRONT, GUESS).character;
+  check('名前で読めた絵が在れば、今までどおり（読めない絵も見える所に出す）', named.loose.length === 0 && named.slots.head?.active >= 0, loose(named));
 }
 
 console.log('--- 番号・コピー・替え絵の名前 ---');
@@ -277,8 +359,8 @@ console.log('--- 形から当てない取り込み（guess 無し）---');
   const plain = (list: RigSourceLayer[], skip: string[] = []) => buildCharacter(page([...list, ...base(skip)]), FRONT, PLAIN).character, at = (i: number): Art => box(20 + (i % 3) * 200, 60 + Math.floor(i / 3) * 120, 60, 60, RED);
   const odd = ['前髪 2', '左目2', '前髪のコピー', '口_あ', '左腕_線', 'うで装備', 'tops_new', '服の影', 'LeftEye', 'front-thigh', 'レイヤー 3'], o = plain(odd.map((n, i) => raw(n, at(i))));
   check('番号・コピー・読めない名前・「口_あ」は、今までどおり未割り当て', loose(o) === odd.join() && own(o) === '', loose(o));
-  const added = plain([raw('髪飾り', at(0)), raw('左まゆ', doll.art('browL')), raw('左ブーツ', doll.art('footL')), raw('服', at(1)), raw('まつげ', at(2), { hidden: true }), raw('髪留め', at(3), { hidden: true }), raw('上着', at(4), { hidden: true }), raw('みぎまゆ', at(5))], ['browL', 'footL']);
-  check('辞書に足した言葉は読む（見えている絵だけ。隠してある絵は未割り当てのまま）', own(added) === '髪飾り→head 服→chest' && !!added.slots.browL && !!added.slots.footL && loose(added) === 'まつげ,髪留め,上着,みぎまゆ', `${own(added)}・未割り当て ${loose(added)}`);
+  const added = plain([raw('髪飾り', at(0)), raw('左まゆ', doll.art('browL')), raw('左ブーツ', doll.art('footL')), raw('服', at(1)), raw('まつげ', at(2), { hidden: true }), raw('髪留め', at(3), { hidden: true }), raw('上着', at(4), { hidden: true }), raw('みぎまゆ', at(5)), raw('マエガミ', at(3), { hidden: true })], ['browL', 'footL']);
+  check('辞書に足した言葉は読む（見えている絵だけ。隠してある絵は未割り当てのまま）', own(added) === '髪飾り→head 服→chest' && !!added.slots.browL && !!added.slots.footL && loose(added) === 'まつげ,髪留め,上着,みぎまゆ,マエガミ', `${own(added)}・未割り当て ${loose(added)}`);
 }
 {
   // 前から読めた名前と、今も読めない名前だけで作った PSD 240 組の結果を、直す前のコード（コミット 7cf622f の src/rig）で出した値と比べる。

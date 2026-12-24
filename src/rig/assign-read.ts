@@ -2,11 +2,11 @@
 // 契約: docs/assetmaker/p9-contract.md §3・pro-contract.md §6.2〜6.4。名前の辞書は slot-names.ts・左右の分けは pair-split.ts・名前の無い物は guess.ts。
 import { flatten } from '../see-through/pixels.ts';
 import { isAnimal, labelFor, slotDef, variantTag } from './family.ts';
-import { fullness, givenName, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
+import { covers, fullness, givenName, guessSlots, isGuessTarget, isPlainName, readable } from './guess.ts';
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
-import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isIgnoredName, isLaterName, isLimbName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
+import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isHindName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
 import type { AttachTo, SoftName, WearName } from './slot-names.ts';
 import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS } from './types.ts';
 import type { Rect, RigSource, RigSourceLayer, RigTemplate, RigView, SlotGroup, Vec2 } from './types.ts';
@@ -54,6 +54,8 @@ export interface ReadResult {
   unread: string[];
   /** 手首・足首の先まで 1 枚の絵（前腕・すねのスロット → 先のスロットと、切る所）。 */
   tips: Map<string, Tip>;
+  /** 部位に分かれていない絵（色ごとのレイヤーなど）とみなして、形からも当てなかったか（inColors）。 */
+  flat: boolean;
 }
 
 export const boxOf = (l: RigSourceLayer): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
@@ -92,7 +94,7 @@ function kindKey(kind: RigSourceLayer['kind']): string | null {
 function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 'anatomy'>, x: number, mid: number): string {
   if (!isAnimal(t)) return slot;
   if (/^ear[LR?]$/.test(slot) && !name.includes('人')) return 'animalEar' + slot.slice(3);
-  if (t.family !== 'quadruped' || x <= mid || /後|hind|back|rear/i.test(name.normalize('NFKC'))) return slot;
+  if (t.family !== 'quadruped' || x <= mid || isHindName(name)) return slot;
   if (slot === 'ashi?') return 'te?';
   return slot.replace(/^legUpper/, 'armUpper').replace(/^legLower/, 'armLower').replace(/^foot/, 'hand');
 }
@@ -100,7 +102,7 @@ function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 
 /** 前後の書いていない四足の脚の名前か（「脚」「すね」「足先（手前）」など）。 */
 function plainLeg(name: string, view: RigView): boolean {
   const m = matchSlotName(name, view);
-  return !!m && /^(leg|foot|ashi)/.test(m.slot) && !/後|hind|back|rear/i.test(name.normalize('NFKC'));
+  return !!m && /^(leg|foot|ashi)/.test(m.slot) && !isHindName(name);
 }
 
 /** 四足の前脚と後ろ脚の境（x）。脚の絵の並びのいちばん大きいすき間。脚が片方の側にしか無ければ、胴（無ければしっぽ・持ち物を除いた全体）の真ん中。easy = 読む時の名前。 */
@@ -465,11 +467,52 @@ function dressUp(wears: readonly Unit[], ctx: PlaceCtx): Worn[] {
   }).sort((a, b) => b.u.wear!.seat - a.u.wear!.seat || b.u.box.w * b.u.box.h - a.u.box.w * a.u.box.h);
 }
 
+// ---- 全体を包むグループ ---------------------------------------------------------------------------
+
+/** 見えている絵（ガイドと、背景の名前の絵と、「レイヤー 0」のような名前でも画面をほとんど覆う白地などを除く）。 */
+export const drawn = (source: RigSource): RigSourceLayer[] => source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName) && !covers(l, { x: 0, y: 0, w: source.width, h: source.height }));
+/** 顔だけの PSD と見分けるのに数える、胴と脚のスロット。 */
+const LOWER = /^(body|hips|leg|foot)/;
+/**
+ * 見えている絵（ガイドと背景を除く）が全部入っているグループの名前は、部品の名前ではなく、描いた人や人物の名前（「まゆ」「くび」）か、「体」「キャラ」のような全体の名前。
+ * 部品の名前として読むと、中の名前の無い絵が全部 1 つのスロットに重なるので、道筋から外した写しを返す。外す物が無ければ、渡した物のまま。
+ * 「頭」「顔」は、顔だけを描いた PSD が在り得るので、外して読むと胴と脚に 3 つ以上入る時だけ外す。「左腕」のように左右の決まった名前は、その部品だけの PSD なので外さない。形から当てる時だけ使う。
+ */
+export function unwrapped(source: RigSource, t: RigTemplate): RigSource {
+  const seen = drawn(source);
+  if (seen.length < 2) return source; // 1 枚だけなら、グループの名前がその絵の名前
+  const first = seen[0].path, split = first.findIndex((n, d) => seen.some((l) => l.path[d] !== n)), outer = split < 0 ? first : first.slice(0, split);
+  const slotOf = (n: string): string => (matchSlotName(readable(n), t.view) ?? wearOf(readable(n), t.view))?.slot ?? '';
+  const gone = outer.map((n) => isKnownName(readable(n), t.view) && sideOf(slotOf(n)) === null && !/^[LR]$/.test(eyePartSide(readable(n), t.view) ?? ''));
+  if (!gone.includes(true)) return source;
+  const strip = (drop: readonly boolean[]): RigSource => ({ ...source, layers: source.layers.map((l) => {
+    const off = l.path.findIndex((n, d) => n !== outer[d]), same = off < 0 ? l.path.length : off;
+    return drop.slice(0, same).includes(true) ? { ...l, path: l.path.filter((_, d) => d >= same || !drop[d]) } : l;
+  }) });
+  const heads = outer.map((n, d) => gone[d] && /^(head|face)$/.test(slotOf(n))), all = strip(gone);
+  if (!heads.includes(true)) return all;
+  const lower = [...readSource(all, t, { custom: new Map(), occupied: new Set(), guess: true }).placed].filter(([slot, list]) => LOWER.test(slot) && list.some((u) => u.layers.some(shown))).length;
+  return lower >= 3 ? all : heads.every((h, d) => h === gone[d]) ? source : strip(gone.map((g, d) => g && !heads[d]));
+}
+
 // ---- まとめ ---------------------------------------------------------------------------------------
 
 /** 小物の付く骨は名前で決まる（ベルト → 腰）。手足・髪・しっぽのグループの中の小物は、そのグループの骨（右手の中の剣 → 右手）。 */
 const FOLLOW = /^(arm|hand|leg|foot|hair|tail|animalEar)/;
 export const boneGroup = (bone: string): SlotGroup => (/^(arm|hand)/.test(bone) ? 'arm' : /^(leg|foot)/.test(bone) ? 'leg' : bone === 'head' ? 'head' : 'other');
+
+/**
+ * 部位ではなく、色ごとに分けたレイヤー（線画・色 1・色 2…）か。色の面は体じゅうに散っているので、1 枚の外接が広く、ほかの絵の真ん中の半分より多くを囲む。
+ * 広さ（全部の外接に対する割合の、真ん中の値）は、部位ごとの絵で 0.01〜0.05・色ごとで 0.3 より上。3〜6 枚だけの大まかな部位は 0.37 まで広いが、どれも体の別の所に在るので、ほかの絵の真ん中を囲むのは半分まで。
+ */
+function inColors(layers: readonly RigSourceLayer[]): boolean {
+  const all = boundsOf(layers);
+  if (!all || layers.length < 3) return false;
+  const middle = (list: number[]): number => list.sort((a, b) => a - b)[(list.length - 1) >> 1];
+  const holds = (a: RigSourceLayer, b: RigSourceLayer): boolean => { const x = midX(b), y = b.y + b.image.height / 2; return a !== b && x > a.x && x < a.x + a.image.width && y > a.y && y < a.y + a.image.height; };
+  return middle(layers.map((l) => (l.image.width * l.image.height) / (all.w * all.h))) >= 0.15
+    && middle(layers.map((a) => layers.filter((b) => holds(a, b)).length / (layers.length - 1))) > 0.5;
+}
 
 /** 取り込んだレイヤーを読み分ける。source は書き換えない。 */
 export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): ReadResult {
@@ -505,6 +548,8 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   }
   for (const u of c.units) if (u.layers.length === 0) for (const p of u.extras ?? []) c.own.push({ name: p.layer.name, ...p.word!, layers: [p] });
 
+  // 名前で読めた絵が 1 枚も無い時だけ見る
+  const flat = o.guess && placed.size === 0 && c.own.length === 0 && wears.length === 0 && inColors(use.filter((l) => !l.hidden));
   const tips: ReadResult['tips'] = new Map();
   const unread: string[] = [];
   let guessed = 0;
@@ -527,7 +572,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     if (skin && fullness(skin.layer) >= 0.45) { placed.delete('face'); placed.set('head', face!); }
 
     const canvas: Rect = { x: 0, y: 0, w: source.width, h: source.height };
-    const nameless = new Map(o.shapes === false ? [] : c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
+    const nameless = new Map(o.shapes === false || flat ? [] : c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
     const meant = (p: Placed): boolean => !isPlainName(givenName(p.layer)); // 名前は在るが、読めなかった絵
     // 手足の着る物の行き先は、脚・腕 1 枚の絵を当てた後で決める。ここでは、人形を合わせる目印にだけ使う
     const known = new Map([...wears.filter((w) => w.u.wear!.seat > 0).reverse().map((w): [string, Unit[]] => [w.slot, [w.u]]), ...placed].flatMap(([slot, list]): [string, RigSourceLayer][] => { const p = list.flatMap((u) => u.layers).find(shown); return p ? [[slot, p.layer]] : []; }));
@@ -549,5 +594,5 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     dress(wears.filter((w) => !isWideWear(w.slot)));
   }
   c.own.sort((a, b) => a.layers[0].index - b.layers[0].index);
-  return { placed, own: c.own, loose: c.loose, ignored: c.ignored, guessed, unread, tips };
+  return { placed, own: c.own, loose: c.loose, ignored: c.ignored, guessed, unread, tips, flat };
 }
