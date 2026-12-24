@@ -54,19 +54,37 @@ export function ownVariants(w: Pick<OwnPart, 'layers'>, size: RigSource): Placed
 export const OWN_ROOM = RIG_MAX_SLOTS - allSlots(null).length;
 /** 名前は在るが読めない絵か（形から当てた物の知らせと、重ねる順に使う）。 */
 const meant = (p: Placed): boolean => !isPlainName(givenName(p.layer));
+/** 見えている絵 list を、見えている絵 to の所（重なりの順）へ重ねると、見た目が変わるか（間に、list に重なる見えている絵が在るか）。大きな PSD では間引いて見る。 */
+export function blocked(source: RigSource, list: readonly Placed[], to: readonly Placed[]): boolean {
+  const mine = new Set([...list, ...to].flatMap((p) => p.from ?? [p.index])), at = Math.min(...to.map((p) => p.index)), step = Math.max(1, Math.round(Math.hypot(source.width, source.height) / 1500));
+  return list.some((p) => source.layers.some((l, k) => k > Math.min(at, p.index) && k < Math.max(at, p.index) && !l.hidden && !mine.has(k) && overlapPixels(l, p.layer, OVERLAP, step) >= OVERLAP && !isIgnoredLayer(l)));
+}
 /**
  * 自分のパーツが OWN_ROOM 個に入りきらない時は、同じ骨の物どうしを、並びの隣（足りなければ、離れた物も）から 1 つに重ねる。
  * 名前に意味の無い物 → 名前を読めない物も → （all = 形から当てる時）名前で骨の決まった見えている物も、の順。レイヤーが何十枚も在る PSD で、残りを未割り当てにすると、絵が欠ける。
+ * 重ねた物は手前の方の所へ出るので、まず、間に重なる絵の無い組から（体の後ろの大きな絵が、体の前へ出て隠さないように）。keep = ほかの物へは重ねない（重ねる先にはなる）物。
  */
-export function packOwn(own: readonly OwnPart[], all = false): OwnPart[] {
-  const out = [...own], steps: ((w: OwnPart) => boolean)[] = [(w) => w.guessed === true && !w.layers.some(meant), (w) => w.guessed === true];
-  if (all) steps.push((w) => !w.given && w.layers.some((p) => !p.layer.hidden));
-  for (const ok of steps) for (const next of [true, false]) for (let i = out.length - 1; i > 0 && out.length > OWN_ROOM; i--) {
+export function packOwn(own: readonly OwnPart[], source: RigSource, all = false, keep: (w: OwnPart) => boolean = () => false): OwnPart[] {
+  const out = [...own], seen = (w: OwnPart): Placed[] => w.layers.filter((p) => !p.layer.hidden);
+  const steps: ((w: OwnPart) => boolean)[] = [(w) => w.guessed === true && !w.layers.some(meant), (w) => w.guessed === true];
+  if (all) steps.push((w) => !w.given && seen(w).length > 0);
+  /** i を重ねる先（手前の、同じ骨の物。next = 並びの隣だけ）。無ければ -1。 */
+  const host = (i: number, ok: (w: OwnPart) => boolean, next = false): number => {
     let j = i - 1;
     while (!next && j >= 0 && !(ok(out[j]) && out[j].bone === out[i].bone)) j--;
-    if (j < 0 || !ok(out[i]) || !ok(out[j]) || out[j].bone !== out[i].bone) continue;
-    out[j] = { ...out[j], layers: [...out[j].layers, ...out[i].layers] };
-    out.splice(i, 1);
+    return j >= 0 && ok(out[i]) && ok(out[j]) && out[j].bone === out[i].bone && !keep(out[i]) ? j : -1;
+  };
+  const join = (i: number, j: number): void => { out[j] = { ...out[j], layers: [...out[j].layers, ...out[i].layers] }; out.splice(i, 1); };
+  for (const ok of steps) for (const next of [true, false]) for (let i = out.length - 1; i > 0 && out.length > OWN_ROOM; i--) {
+    const j = host(i, ok, next);
+    if (j >= 0 && !blocked(source, seen(out[i]), seen(out[j]))) join(i, j);
+  }
+  // それでも入りきらない分は、小さい絵から（見た目の変わる所が狭い）
+  const last = steps[steps.length - 1], area = (w: OwnPart): number => seen(w).reduce((n, { layer: { image } }) => n + image.width * image.height, 0);
+  while (out.length > OWN_ROOM) {
+    const i = out.reduce((a, w, k) => (host(k, last) >= 0 && (a < 0 || area(w) < area(out[a])) ? k : a), -1);
+    if (i < 0) break;
+    join(i, host(i, last));
   }
   return out;
 }
@@ -104,13 +122,13 @@ export function cutAtJoint(c: RigCharacter, t: RigTemplate, from: string, to: st
 
 // ---- 重なりの順 -----------------------------------------------------------------------------------
 
-/** 出している絵（α 128 以上）どうしが重なる画素の数。enough に届いたらそこでやめる。 */
-function overlapPixels(a: Attachment, b: Attachment, enough: number): number {
+/** 出している絵（α 128 以上）どうしが重なる画素の数。enough に届いたらそこでやめる。step = 何画素おきに見るか。 */
+function overlapPixels(a: Pick<Attachment, 'image' | 'x' | 'y'>, b: Pick<Attachment, 'image' | 'x' | 'y'>, enough: number, step = 1): number {
   const x0 = Math.max(a.x, b.x), x1 = Math.min(a.x + a.image.width, b.x + b.image.width);
   const y0 = Math.max(a.y, b.y), y1 = Math.min(a.y + a.image.height, b.y + b.image.height);
   let n = 0;
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-    if (a.image.data[((y - a.y) * a.image.width + x - a.x) * 4 + 3] >= 128 && b.image.data[((y - b.y) * b.image.width + x - b.x) * 4 + 3] >= 128 && ++n >= enough) return n;
+  for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
+    if (a.image.data[((y - a.y) * a.image.width + x - a.x) * 4 + 3] >= 128 && b.image.data[((y - b.y) * b.image.width + x - b.x) * 4 + 3] >= 128 && (n += step * step) >= enough) return n;
   }
   return n;
 }
@@ -256,7 +274,7 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   const own = new Set<string>(); // 名前と形から足した自分のパーツ（関節を絵に合わせる時に数えない）
   const names = new Set<string>();
   const weak: Placed[] = [];
-  for (const w of packOwn(r.own, guess)) {
+  for (const w of packOwn(r.own, source, guess)) {
     const list = ownVariants(w, source);
     const n = cleanName(w.name) || '無題', name = w.given ? n : uniqueName(n, names);
     const added = Object.keys(c.slots).length < RIG_MAX_SLOTS ? addCustomSlot(c, name, w.bone) : { character: c, slotId: '' };

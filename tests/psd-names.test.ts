@@ -260,6 +260,13 @@ console.log('--- 書き出しと差し替え ---');
   check('人が描いた PSD の「足（左）」のグループは、今までどおり脚 1 枚', !!human.slots.legUpperL && !human.slots.footL, Object.keys(human.slots).join());
   const next = (l: RigSourceLayer): RigSourceLayer => ({ ...l, image: { ...l.image, data: l.image.data.map((v, i) => (i % 4 === 0 ? 255 - v : v)) } }), swap = replaceArt(c, FRONT, { ...s, layers: s.layers.map(next) }), want = stackOnWhite({ ...s, layers: s.layers.map(next) });
   check('描き直した PSD で差し替えると、どの絵も自分の描き直しに入れ替わる（増えない）', swap.replaced === s.layers.length && swap.added === 0 && keys(swap.character) === keys(c) && diffRate(restOnWhite(swap.character, FRONT), want) <= 0.1, `${swap.replaced}/${s.layers.length}・足した ${swap.added}`);
+  // 読めない名前の絵が、自分のパーツの数（22）より多い PSD。取り込みが、何枚かずつ 1 つのパーツに重ねる
+  const spots = doll.ids.map((id) => doll.art(id)), dot = (i: number): Art => { const a = spots[(i * 5) % spots.length], w = 10 + (i % 5) * 2, h = 8 + (i % 4) * 3; return box(Math.floor(a.x + ((i * 7) % 11) / 11 * Math.max(1, a.image.width - w)), Math.floor(a.y + ((i * 3) % 13) / 13 * Math.max(1, a.image.height - h)), w, h, [(i * 37) % 200, (i * 91) % 200, (i * 53) % 200]); };
+  const cloak = raw('羽衣', round(J.chest.x, J.chest.y + 40, 360, 500, GREEN)), stack = (list: RigSourceLayer[]): RigSource => page([...list, ...base(), cloak]);
+  for (const [kind, name] of [['1 枚ずつ別の名前', (i: number) => `${['ぬいめ', 'ひだの線', 'もよう', 'detail'][i % 4]} ${i}`], ['名前の無い絵・リボン・同じ名前もまざる', (i: number) => [`ぬいめ ${i}`, `レイヤー ${i}`, `リボン ${i}`, 'もよう', `detail ${i}`][i % 5]]] as const) {
+    const bits = Array.from({ length: 40 }, (_, i) => raw(name(i), dot(i))), full = stack(bits), k = buildCharacter(full, FRONT, GUESS).character;
+    check(`読めない名前の絵が 41 枚の PSD: どれも失くさず、体の後ろの大きな絵が前へ出ない（${kind}）`, k.customSlots.length === 22 && k.loose.length === 0 && off(k, full) <= 0.1, `パーツ ${k.customSlots.length}・未割り当て ${k.loose.length}・差 ${off(k, full).toFixed(2)}%`);
+  }
 }
 
 console.log('--- 形から当てない取り込み（guess 無し）---');

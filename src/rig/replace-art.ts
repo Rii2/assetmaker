@@ -178,7 +178,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
     (c.slots[slot] ? plan.adds : moved).push(...byName(slot, list).map((w) => ({ ...w, slot })));
   }
   // 骨に付けた自分のパーツ: 同じ名前のパーツのうち、いちばん似た物へ（とても多い時は、取り込みと同じ重ね方をしてから）
-  const named = packOwn(r.own, true), seats = new Map<OwnPart, string>();
+  const named = packOwn(r.own, source, true), seats = new Map<OwnPart, string>();
   const pairs = named.flatMap((w) => c.customSlots.filter((s) => nameStem(s.name) === nameStem(w.name)).map((s) => ({ w, id: s.id, v: Math.max(0, ...inSlot(s.id).map((e) => like(w.layers[0], [e]))) })));
   for (const { w, id } of pairs.sort((a, b) => b.v - a.v)) if (!seats.has(w) && inSlot(id).length > 0 && ![...seats.values()].includes(id)) seats.set(w, id);
   for (const w of named) {
@@ -278,7 +278,7 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   let best: Plan | null = null, packed: OwnPart[] | undefined;
   const near = new Map<RigSourceLayer, ReturnType<typeof nearBone>>();
   const shared: Shared = {
-    packed: () => (packed ??= packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, true)),
+    packed: () => (packed ??= packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, source, true)),
     near: (p) => { const b = near.get(p) ?? nearBone(c, p, f); near.set(p, b); return b; },
     like: once((p, to) => likeness(p, f, to)),
     loose: once((p, to) => looseLikeness(p, f, to)),
