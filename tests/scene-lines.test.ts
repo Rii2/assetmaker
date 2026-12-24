@@ -2,7 +2,9 @@
 // 11 動画の話す人とセリフ（docs/assetmaker/pro-contract.md §12.5〜12.8）の試験: 話す人の控え・台本から作り直す・声の重なり・名前を変える。
 import * as E from '../src/scene/edit.ts';
 import { sampleProject } from '../src/scene/sample.ts';
-import type { Line, SceneProject } from '../src/scene/types.ts';
+import { buildFromScript, parseScript } from '../src/scene/script.ts';
+import type { Built, ScriptOptions } from '../src/scene/script.ts';
+import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -52,6 +54,36 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const cut = E.removeItem(S, c2, aki); const again = must(E.addActor(cut, c2, akiCast)); check('カットから人を消して、置き直した時も、話す人に戻る', who(cut) === `-/${akiCast}/アキ` && who(again.p) === `${again.id}/-/アキ` && lineOf(again.p, l2.id).actorId === haru, `${who(cut)}・${who(again.p)}`);
   const dup = must(E.duplicateCut(out, c1)); const copy = E.cutOf(dup.p, dup.id)!.lines.find((l) => l.text === l1.text)!; check('控えの在るカットを複製しても、控えは付いて行く', copy.away === akiCast && copy.actorId === null);
   const split = must(E.splitCut(out, c1, 0.4)); const later = E.cutOf(split.p, split.id)!.lines.find((l) => l.text === l1.text)!; check('分けたカットの後ろへ移ったセリフにも、控えは付いて行く', later.away === akiCast);
+}
+
+// ---- 2. 台本から作り直す（§12.6） ----
+{
+  const s = parseScript('アキ「おはよう」\nハル「おはようございます」'); const OPT: ScriptOptions = { unit: 'line', cast: { アキ: akiCast, ハル: haruCast }, look: 'subtitle', vertical: true, shots: true, replace: false };
+  const blank = freeze({ ...E.newProject(), cast: S.cast, nextId: 100 }); const red = S.cast[1].character.skins.at(-1)!.id;
+  const worn = (cuts: readonly Cut[]): string => [...new Set(cuts.flatMap((c) => c.items.map((i) => `${i.name}=${(i as ActorItem).skinId ?? '今'}`)))].join();
+  const first = freeze(buildFromScript(blank, s, { ...OPT, skins: { ハル: red } }, 'c1')); check('（用意）1 度目: ハルだけ色違い', worn(first.p.cuts) === `アキ=今,ハル=${red}`, worn(first.p.cuts));
+  const again = (o: Partial<ScriptOptions>, p = first.p): Built => buildFromScript(p, s, { ...OPT, ...o }, p.cuts[0].id);
+  const all = again({ replace: true }); const more = again({});
+  check('作り直しても・後ろに足しても、ハルは色違いのまま', worn(all.p.cuts) === `アキ=今,ハル=${red}` && worn(more.p.cuts.slice(first.p.cuts.length)) === `アキ=今,ハル=${red}`, `${worn(all.p.cuts)} / ${worn(more.p.cuts)}`);
+  const lastCut = first.p.cuts.at(-1)!; const akiItem = lastCut.items.find((i) => i.name === 'アキ')!; const dressed = E.setItem(first.p, lastCut.id, akiItem.id, { skinId: red });
+  check('最後に着ていた衣装を使う（手で替えた人も）', worn(again({ replace: true }, dressed).p.cuts) === `アキ=${red},ハル=${red}`, worn(again({ replace: true }, dressed).p.cuts));
+  const lost = { ...first.p, cast: first.p.cast.map((m) => (m.id === haruCast ? { ...m, character: { ...m.character, skins: [] } } : m)) }; check('無くなった衣装なら、今の見た目', worn(again({ replace: true }, lost).p.cuts) === 'アキ=今,ハル=今');
+  check('skins で渡した衣装が勝つ', worn(again({ replace: true, skins: { ハル: null } }).p.cuts) === 'アキ=今,ハル=今');
+
+  // 頭の空のカット
+  check('まっさらな作品なら、空の「カット 1」を残さない', first.p.cuts.length === 2 && first.p.cuts[0].lines[0]?.text === 'おはよう' && first.first === first.p.cuts[0].id && first.made === 2, first.p.cuts.map((c) => `${c.name}(${c.lines.length})`).join());
+  check('置き換えても、背景の色は引き継ぐ', J(buildFromScript(E.setCut(blank, 'c1', { bg: { color: '#123456' } }), s, OPT, 'c1').p.cuts[0].bg) === J({ ...blank.cuts[0].bg, color: '#123456' }));
+  const img = must(E.addImage(blank, { name: '絵', mime: 'image/png', bytes: new Uint8Array(4), width: 10, height: 10 })); const snd = must(E.addSound(blank, { name: '音', mime: 'audio/wav', bytes: new Uint8Array(4), duration: 1 }));
+  const kept: [string, SceneProject][] = [
+    ['人', must(E.addActor(blank, 'c1', akiCast)).p], ['絵', must(E.addImageItem(img.p, 'c1', img.id)).p], ['セリフ', must(E.addLine(blank, 'c1', 0, { text: '題' })).p], ['効果音', must(E.addClip(snd.p, 'c1', snd.id, 0)).p],
+    ['背景の絵', E.setCut(img.p, 'c1', { bg: { kind: 'image', imageId: img.id } })], ['音楽', must(E.addClip(snd.p, null, snd.id, 0)).p], ['効果', must(E.addEffect(blank, 'c1', 0, 'rain')).p], ['揺れ', must(E.addShake(blank, 'c1', 0)).p], ['カメラの動き', E.applyCameraMove(blank, 'c1', 'zoom-in')], ['空のカット 2 つ', must(E.addCut(blank, 'c1')).p],
+  ];
+  const cutOff = kept.filter(([, p]) => { const b = buildFromScript(p, s, OPT, 'c1'); return b.made !== 2 || !p.cuts.every((c, i) => b.p.cuts[i] === c); }).map(([n]) => n); check(`何か入っているカットは消さない（${kept.map(([n]) => n).join('・')}）`, cutOff.length === 0, cutOff.join());
+  const e = buildFromScript(blank, parseScript(''), OPT, 'c1'); check('カットを 1 つも作れなければ、空のカットもそのまま', e.p === blank && e.made === 0);
+
+  // 出す名前
+  const own = buildFromScript(blank, parseScript('ユイ「やあ」\nユイ（ふむ）\nだれかの声。\nケン「おう」'), { ...OPT, unit: 'scene', cast: { ユイ: akiCast, ケン: null } }, 'c1').p.cuts[0];
+  check('自分のキャラを当てても、セリフの名前は台本に書いた名前・ナレーションは空', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join() === 'ユイ:人,ユイ:人,:-,ケン:-' && own.items[0].name === 'アキ', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join());
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
