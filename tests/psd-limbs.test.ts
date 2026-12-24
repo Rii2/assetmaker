@@ -144,6 +144,17 @@ console.log('--- 分け方の違う PSD ---');
   check('番号で分けた手足の PSD でも、絵に合う素体が選ばれる', picks.every(([a, b]) => a === b), picks.map((p) => p.join('→')).join(' '));
   const s = num(SD), c = buildCharacter(s, SD.t, GUESS).character, next = { ...s, layers: s.layers.map((l) => ({ ...l, image: tint({ ...l }, -20).image })) }, again = replaceArt(c, SD.t, next);
   check('その PSD を描き直して差し替えると、どの絵も自分の描き直しに替わる', again.replaced === s.layers.length && again.added === 0 && s.layers.every((l, i) => seatOf(c, l) === seatOf(again.character, next.layers[i])), `${again.replaced}/${s.layers.length}・足した ${again.added}`);
+  // 描き直した手足だけの PSD（胴も頭も無い）でも、番号の手足は自分の描き直しに替わる
+  for (const d of [FRONT, SD]) for (const pick of [['左足2'], ['左足1', '左足2'], ['左足2', '左足3'], ['左足1', '左足2', '左足3'], ['左足1', '左足3'], ['左腕1', '左腕3'], ['左腕1', '左腕2', '左腕3']]) {
+    const all = drawn(d, [ARM, LEG], (_s, k) => [0, 1, 2].map((i): Piece => [`X${k === ARM ? '腕' : '足'}${i + 1}`, [i], i])).s, mine = buildCharacter(all, d.t, GUESS).character, part = { ...all, layers: all.layers.filter((l) => pick.includes(l.name)).map((l) => ({ ...l, image: tint({ ...l }, -20).image })) }, r = replaceArt(mine, d.t, part);
+    check(`描き直した「${pick.join('・')}」だけの差し替え（${d.t.name}）`, r.replaced === pick.length && r.added === 0 && part.layers.every((l) => seatOf(r.character, l) === seatOf(mine, all.layers.find((o) => o.name === l.name)!)), `${r.replaced} 枚・足した ${r.added}・${r.notes.join(' / ')}`);
+  }
+  // 横向きで、左右の書いていない「腕1〜3」「足1〜3」。両側が在れば先の 3 枚が手前、手前の側だけなら手前へまとまる
+  for (const both of [true, false]) {
+    const d = dollOf('side-standard'), layers = d.ids.flatMap((id): RigSourceLayer[] => { const k = [...ARM, ...LEG].indexOf(id.slice(0, -1)); return k < 0 ? [raw(d.label(id), d.art(id))] : both || id.endsWith('R') ? [raw((k < 3 ? '腕' : '足') + ((k % 3) + 1), d.art(id))] : []; }), r = buildCharacter(source(d.t.width, d.t.height, layers), d.t, GUESS).character;
+    const bad = (both ? SIDES : ['R']).flatMap((k) => [...ARM, ...LEG].filter((id) => !r.slots[id + k]).map((id) => id + k));
+    check(`横向きで左右の書いていない「腕1〜3・足1〜3」（${both ? '両側' : '手前だけ'}）`, bad.length === 0 && r.loose.length === 0 && r.customSlots.length === 0, `無い所: ${bad.join()}・パーツ ${r.customSlots.length}・未割り当て ${r.loose.length}`);
+  }
 }
 
 console.log('--- 「太もも・足・靴」（足 = すね）---');
