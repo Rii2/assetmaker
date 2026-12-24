@@ -1,11 +1,11 @@
 // 描き直した PSD で、組み立て済みのキャラクターの絵だけを入れ替える。関節・スキン・重なり順・自分の動き・いつもの顔・変形の設定はそのまま。
 // 契約: docs/assetmaker/pro-contract.md §6.6。PSD の読み方は取り込み（assign-read.ts）と同じ。DOM は触らない。引数は書き換えない。
 //   ① スロットと、バリエーションの名前で合わせる ② 名前に意味の無い絵と、名前を読めない絵は、今の絵といちばん場所と形の似た物に合わせる ③ 残りは足す。
-import { OWN_ROOM, arranged, blendNote, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName, unreadLabel } from './assign.ts';
+import { OWN_ROOM, arranged, blendNote, blocked, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName, unreadLabel } from './assign.ts';
 import { boneGroup, readSource } from './assign-read.ts';
 import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
-import { slotDef } from './family.ts';
+import { allSlots, slotDef } from './family.ts';
 import { givenName, isGuessTarget, isPlainName } from './guess.ts';
 import { splitPairs } from './pair-split.ts';
 import type { PairHalves } from './pair-split.ts';
@@ -95,8 +95,10 @@ const isPair = (c: RigCharacter, to: readonly Old[]): boolean => to.length === 2
 const FIRM = /^(head|neck|chest|hip|(arm|leg)(Upper|Lower)[LR]|(hand|foot)[LR])$/;
 
 type Compare = (p: Pic, to: readonly Old[]) => number;
-/** 読み方を替えても変わらない物（1 度だけ作る）。packed = 形から当てて取り込んだ時の、重ねた後の自分のパーツ・near = 絵 → いちばん近い今の絵の骨・like と loose = 似かた。 */
-interface Shared { packed(): OwnPart[]; near(p: RigSourceLayer): ReturnType<typeof nearBone>; like: Compare; loose: Compare }
+/** 自分のパーツが多すぎる PSD で、取り込みが何枚かを 1 つに重ねる物。list = 重ねた絵と替え絵・seat = 名前の同じ、今のパーツのスロット。 */
+interface Pack { w: OwnPart; list: Named[]; seat?: string }
+/** 読み方を替えても変わらない物（1 度だけ作る）。packed = 重ねる物・near = 絵 → いちばん近い今の絵の骨・like と loose = 似かた。 */
+interface Shared { packed(): Pack[]; near(p: RigSourceLayer): ReturnType<typeof nearBone>; like: Compare; loose: Compare }
 /** 同じ組の似かたを、読み方を替えるたびに測り直さない。 */
 function once(calc: Compare): Compare {
   const seen = new Map<Pic, Map<string, number>>();
@@ -164,9 +166,24 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
     return right ? [[e, right]] : [];
   };
 
+  // 取り込みが何枚かを重ねて 1 つにしたパーツは、名前で合わせるより先に、同じ重ね方をした絵と入れ替える
+  // （パーツの名前は、重ねた中の 1 枚の名前。名前で合わせると、その 1 枚だけになって、残りの絵が見えなくなる）
+  const gone = new Set<number>(), left = (p: Placed): boolean => !(p.from ?? [p.index]).every((i) => gone.has(i));
+  const isOwn = (slot: string | null): boolean => slot !== null && slotDef(c, slot)?.custom === true;
+  const many = r.loose.filter((p) => !p.layer.hidden).length + r.own.length + [...r.placed].reduce((n, [slot, units]) => n + (isOwn(slot) ? units.length : 0), 0);
+  if (many > OWN_ROOM) for (const { w, list, seat } of shared.packed()) {
+    const p = list[0].p, e = (seat ? closest(p, inSlot(seat), isPlainName(w.name) ? ALIKE : 0) : null) ?? closest(p, [...free].filter((q) => isOwn(q.slot)), SAME);
+    if (!e?.slot) continue;
+    const slot = e.slot;
+    take(p, [e]);
+    plan.adds.push(...byName(slot, list.slice(1)).map((x) => ({ ...x, slot })));
+    for (const q of w.layers) for (const i of q.from ?? [q.index]) gone.add(i);
+  }
+
   const moved: (Named & { slot: string })[] = [];
   for (const [slot, units] of r.placed) {
-    const layers = units.flatMap((u) => u.layers);
+    const layers = units.flatMap((u) => u.layers).filter(left);
+    if (layers.length === 0) continue;
     let list = labeled(layers);
     if (slotDef(c, slot)?.custom && units.some((u) => u.group)) {
       // 自分のパーツのグループは、取り込みで見えている絵を重ねた「基本」にした物のこともある。今の絵の名前に合う方で読む
@@ -178,7 +195,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
     (c.slots[slot] ? plan.adds : moved).push(...byName(slot, list).map((w) => ({ ...w, slot })));
   }
   // 骨に付けた自分のパーツ: 同じ名前のパーツのうち、いちばん似た物へ（とても多い時は、取り込みと同じ重ね方をしてから）
-  const named = packOwn(r.own, source, true), seats = new Map<OwnPart, string>();
+  const named = packOwn(r.own.map((w) => ({ ...w, layers: w.layers.filter(left) })).filter((w) => w.layers.length > 0), source, true), seats = new Map<OwnPart, string>();
   const pairs = named.flatMap((w) => c.customSlots.filter((s) => nameStem(s.name) === nameStem(w.name)).map((s) => ({ w, id: s.id, v: Math.max(0, ...inSlot(s.id).map((e) => like(w.layers[0], [e]))) })));
   for (const { w, id } of pairs.sort((a, b) => b.v - a.v)) if (!seats.has(w) && inSlot(id).length > 0 && ![...seats.values()].includes(id)) seats.set(w, id);
   for (const w of named) {
@@ -204,14 +221,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   }
 
   // 名前に意味の無い絵と、名前を読めない絵: 場所と形のいちばん似た、残っている絵へ（似た組から 1 つずつ）
-  const rest = new Set(r.loose), canvas = { x: 0, y: 0, w: source.width, h: source.height };
-  // 名前の無い絵がとても多い PSD では、取り込みが何枚かを 1 つのパーツに重ねている。同じ重ね方をして、よく似た自分のパーツと入れ替える
-  const packs = (): Old[] => [...free].filter((e) => e.slot !== null && slotDef(c, e.slot)?.custom === true);
-  if (rest.size + r.own.length > OWN_ROOM && packs().length > 0) for (const w of shared.packed()) {
-    const mine = w.guessed && w.layers.length > 1 ? [...rest].filter((p) => w.layers.some((q) => q.index === p.index)) : [];
-    const one = mine.length > 0 ? ownVariants({ layers: mine }, source)[0] : null, e = one && closest(one, packs(), SAME);
-    if (one && e) { take(one, [e]); for (const p of mine) rest.delete(p); }
-  }
+  const rest = new Set(r.loose.filter(left)), canvas = { x: 0, y: 0, w: source.width, h: source.height };
   /** 名前の同じ、未割り当ての絵と、自分のパーツ。 */
   const sameName = (p: Placed): Old[] => [...free].filter((e) => (e.slot === null ? nameStem(e.a.name) === nameStem(p.layer.name)
     : !p.layer.hidden && slotDef(c, e.slot)?.custom === true && nameStem(slotDef(c, e.slot)!.name) === nameStem(p.layer.name)));
@@ -269,16 +279,24 @@ function nearBone(c: RigCharacter, p: Pic, f: number): { bone: string; group: Ow
 function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number): Plan {
   const { custom, groups, split } = knownParts(c, t, source);
   // 意味の無い名前・同じ名前が何枚もある物は、名前では決めず、場所と形で合わせる
-  const names = source.layers.map((l) => normalizeName(l.name));
+  const names = source.layers.map((l) => normalizeName(l.name)), known = new Map([...custom].filter(([n]) => names.indexOf(n) === names.lastIndexOf(n)));
   for (const n of [...custom.keys()]) if (isPlainName(n) || names.filter((m) => m === n).length > 1) custom.delete(n);
   // 「パーツの名前 ＞ バリエーションの名前」のグループは、書き出した PSD の物。絵の名前が 1 つも合わなければ、たまたま同じ名前のグループ。そろえると同じになる名前のパーツ（「Layer 1」と「layer 1」）も、場所と形で合わせる
   const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
   for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
-  let best: Plan | null = null, packed: OwnPart[] | undefined;
+  let best: Plan | null = null, packed: Pack[] | undefined;
   const near = new Map<RigSourceLayer, ReturnType<typeof nearBone>>();
   const shared: Shared = {
-    packed: () => (packed ??= packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, source, true)),
+    packed: () => {
+      if (packed) return packed;
+      // 1 枚ずつ未割り当てに在る絵（形から当てずに取り込んだ物）は、重ねない。今のキャラクターに在る名前のパーツは、重ねる先にする（1 枚足した・消した PSD でも、組が変わらないように）
+      const aside = c.loose.map((a) => ({ key: keyOf(a.name), old: { a, slot: null } }));
+      const alone = ({ layers: [p, ...more] }: OwnPart): boolean => more.length === 0 && aside.some((e) => e.key === keyOf(cleanName(p.layer.name) || '無題') && shared.like(p.layer, [e.old]) >= SAME);
+      const own = readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own.filter((w) => !alone(w));
+      const seat = (w: OwnPart): string | undefined => known.get(normalizeName(w.name));
+      return (packed = packOwn(own, source, true, (w) => seat(w) !== undefined).filter((w) => !own.includes(w)).map((w) => ({ w, list: labeled(ownVariants(w, source)), seat: seat(w) })).sort((a, b) => Number(!a.seat) - Number(!b.seat)));
+    },
     near: (p) => { const b = near.get(p) ?? nearBone(c, p, f); near.set(p, b); return b; },
     like: once((p, to) => likeness(p, f, to)),
     loose: once((p, to) => looseLikeness(p, f, to)),
@@ -289,6 +307,21 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
     if (best.sure) return best;
   }
   return best!;
+}
+
+/** 足す所の無い自分のパーツの見えている絵を、取り込みと同じに、入れ替える同じ骨のパーツの絵へ重ねる（見た目の変わらない所へだけ。近い順）。隠してある替え絵は、足せなかった物として残す。 */
+function squeeze(c: RigCharacter, source: RigSource, plan: Plan): void {
+  let room = RIG_MAX_SLOTS - allSlots(c).length;
+  const hosts = plan.swaps.filter(({ p, to: [e, ...more] }) => { const s = e.slot === null ? undefined : c.slots[e.slot]; return s && more.length === 0 && slotDef(c, e.slot!)?.custom && s.variants[s.active] === e.a && !p.layer.hidden; });
+  plan.own = plan.own.flatMap((w) => {
+    const seen = w.layers.filter((p) => !p.layer.hidden), far = (s: Swap): number => Math.abs(s.p.index - w.layers[0].index);
+    if (room-- > 0 || seen.length === 0) return [w];
+    const host = hosts.filter((s) => slotDef(c, s.to[0].slot!)!.bone === w.bone).sort((a, b) => far(a) - far(b)).find((s) => !blocked(source, seen, [s.p]));
+    if (!host) return [w];
+    host.p = ownVariants({ layers: [host.p, ...seen] }, source)[0];
+    const rest = w.layers.filter((p) => p.layer.hidden);
+    return rest.length > 0 ? [{ ...w, layers: rest }] : [];
+  });
 }
 
 // ---- 入れ替える ----------------------------------------------------------------------------------
@@ -318,6 +351,7 @@ export function replaceArt(c: RigCharacter, t: RigTemplate, given: RigSource): {
   const { source, notes: before } = arranged(given, t);
   const f = source.width > 0 ? c.width / source.width : 1;
   const plan = bestPlan(c, t, source, f);
+  squeeze(c, source, plan);
   const notes: string[] = [...(given.notes ?? []), ...before];
   const tail = (): string[] => [...(plan.ignored + source.skipped > 0 ? [`${plan.ignored + source.skipped} 枚を読み飛ばしました`] : []), ...blendNote(source)];
   if (plan.swaps.length + plan.adds.length === 0) return { character: c, replaced: 0, added: 0, notes: [...notes, ...tail()] };
