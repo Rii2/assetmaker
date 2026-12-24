@@ -1,14 +1,14 @@
 // プリセットのアニメーション（並びは一覧の並び）。書き方の約束は docs/assetmaker/animal-contract.md。
 import type { BoneProp, Key, RigAnimation, RigFamily, RigView } from '../types.ts';
 import { motionFits } from '../family.ts';
-import { FRONT_PRESETS } from './front.ts';
+import { FRONT_PRESETS, FRONT_QUARTER_FORMS } from './front.ts';
 import { SIDE_PRESETS } from './side.ts';
 import { ACT_PRESETS } from './act.ts';
 import { SIDE_MORE } from './side-more.ts';
 import { QUAD_PRESETS } from './quad.ts';
 import { BATTLE_PRESETS, QUARTER_PRESETS } from './battle.ts';
 import { FACE_ANIMATIONS } from './face.ts';
-import { EXTRA_FRONT, EXTRA_SIDE } from './extra.ts';
+import { EXTRA_FRONT, EXTRA_QUARTER_FORMS, EXTRA_SIDE } from './extra.ts';
 
 /** 繰り返しのトラック: 値の並び（最初と最後は同じ）を等間隔のキーにする。 */
 export function loopTrack(bone: string, prop: BoneProp, duration: number, values: readonly number[]): RigAnimation['tracks'][number] {
@@ -47,7 +47,15 @@ const sideIdle: RigAnimation = {
 
 export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...QUARTER_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, ...BATTLE_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...SIDE_MORE, ...FACE_ANIMATIONS, ...QUAD_PRESETS];
 
-/** その骨格の型・向きで使えるプリセット。 */
+/**
+ * 斜めの一覧でだけ、同じ id の動きと差し替える形（手を上げる 5 つ。正面の角度のままだと、手が大きな頭の後ろに隠れる）。
+ * id・名前・長さは元のままなので、id や名前で動きを指している物（保存した作品・動画のカット・一括・MCP）は切れない。
+ * PRESET_ANIMATIONS（id は 1 つずつ）には入れない。
+ */
+const QUARTER_FORMS: ReadonlyMap<string, RigAnimation> = new Map([...FRONT_QUARTER_FORMS, ...EXTRA_QUARTER_FORMS].map((a) => [a.id, a]));
+
+/** その骨格の型・向きで使えるプリセット。斜めは、手を上げる動きだけ斜めの形になる。 */
 export function animationsFor(view: RigView, family: RigFamily = 'humanoid'): RigAnimation[] {
-  return PRESET_ANIMATIONS.filter((a) => motionFits(a, view, family));
+  const list = PRESET_ANIMATIONS.filter((a) => motionFits(a, view, family));
+  return view === 'quarter' ? list.map((a) => QUARTER_FORMS.get(a.id) ?? a) : list;
 }

@@ -113,7 +113,8 @@ same('同じ: サンプルの姿勢と絵の並び（2 カット 3 人）', `${p
 same('同じ: 口の絵が 2 枚のキャラ', poses(talker, 1), '02d22990c756');
 same('同じ: 口の絵が 1 枚のキャラ（口の骨を伸ばす）', poses(plain, 1), 'f417f206f323');
 same('同じ: 24 秒のセリフ（15 秒の区切りをまたぐ）', poses(long, 1), 'badd606eb890');
-for (const [i, [id, p]] of crowd.entries()) same(`同じ: ${id}（着せ替え・動きの混ぜ・セリフ 2 つ）`, poses(p, 0), ['2b47277949d1', '8d14e1466a8d', 'faf4c6c9f5ae', '7ca77bf85213'][i]);
+// quarter-standard だけは、中で使う「ジャンプ」に斜めの形（手が頭の両わき）を足した時に取り直した値
+for (const [i, [id, p]] of crowd.entries()) same(`同じ: ${id}（着せ替え・動きの混ぜ・セリフ 2 つ）`, poses(p, 0), ['2b47277949d1', '4132e23f7725', 'faf4c6c9f5ae', '7ca77bf85213'][i]);
 same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}`, '43eca9fd93e7 1586a37b586d');
 
 // ---- 描く命令 ----

@@ -240,3 +240,12 @@ export function withTracks(a: RigAnimation, extra: readonly BoneTrack[]): RigAni
   const have = new Set(a.tracks.map((t) => `${t.bone}.${t.prop}`));
   return { ...a, tracks: [...a.tracks, ...extra.filter((t) => !have.has(`${t.bone}.${t.prop}`))] };
 }
+
+/** 同じ動きの別の形: 同じ骨・同じ項目のトラックと、同じスロットの行を替えた写し（id・名前・長さ・ほかの骨は元のまま）。 */
+export function reshaped(a: RigAnimation, tracks: readonly BoneTrack[], slotTracks: readonly SlotTrack[]): RigAnimation {
+  const slots = new Set(slotTracks.map((s) => s.slot));
+  return { ...withTracks({ ...a, tracks: [...tracks] }, a.tracks), slotTracks: [...(a.slotTracks ?? []).filter((s) => !slots.has(s.slot)), ...slotTracks] };
+}
+
+/** 前腕と手のスロット（sides = 'L'・'R'・'LR'）。上げた手を頭より手前に描くときに使う。 */
+export const handSlots = (sides: string): string[] => [...sides].flatMap((s) => ['armLower' + s, 'hand' + s]);
