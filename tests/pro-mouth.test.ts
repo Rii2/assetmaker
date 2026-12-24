@@ -10,7 +10,7 @@ import { activeAttachment, copyTail, isSlotKey, mouthName, pickAttachment, pickH
 import { JAW_OPEN_DEG, JAW_OPEN_TY, lipSyncMotion, mouthReadiness, mouthShapes, mouthStretch } from '../src/rig/lipsync.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { newMotion } from '../src/rig/motion-edit.ts';
-import { animationsFor } from '../src/rig/presets/index.ts';
+import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { renderFrame } from '../src/rig/raster.ts';
 import { copyName, makeColorSkins } from '../src/rig/recolor.ts';
 import { solve, solveStill } from '../src/rig/skeleton.ts';
@@ -483,7 +483,8 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     const t = BUILTIN_TEMPLATES.find((x) => x.id === id);
     if (!t) { check(`素体 ${id} がある`, false); continue; }
     const c = buildMannequin(t);
-    const list = animationsFor(t.view, t.family).filter((a) => KNOWN.has(a.id));
+    // 斜めの一覧で形が替わる物（後から足した「斜めの形」）は、変更前から在る元の形で比べる
+    const list = animationsFor(t.view, t.family).filter((a) => KNOWN.has(a.id)).map((a) => PRESET_ANIMATIONS.find((x) => x.id === a.id)!);
     const shut: RigCharacter = { ...applySkin(c, c.skins[1].id), face: { lidL: 1, lidR: 0.9, gazeX: 0.3 } };
     const rows: unknown[] = [itemsOf(solveStill(c, t)), itemsOf(solveStill(shut, t))];
     for (const a of list) for (const u of [0, 0.13, 0.37, 0.61, 1]) rows.push(itemsOf(solve(c, t, sampleAnimation(a, a.duration * u))));
