@@ -1,0 +1,401 @@
+// アニメで見ている動きと声を、そのまま動画へ（docs/assetmaker/pro-contract.md §11）の通し。Edge を CDP で動かす・Node だけで動く。
+//
+//   node scripts/e2e-pro-carry.mjs --url http://127.0.0.1:5199/ --out-dir C:\tmp\e2e-pro-carry [--steps A,B]
+//
+// A〜D は続き物（前の手順の作品を使うので、B〜D だけを流す時は A から）。E〜K は 1 つずつ別。
+// 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
+// 声は tests/voice-synth.ts で作る。AI サーバは中の偽物（読みだけを返す）。本物の声・マイク・AI サーバ・この PC の貼り付けの中身は使わない。
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttp } from 'node:http';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+
+const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const argv = process.argv.slice(2);
+const opt = { url: 'http://127.0.0.1:5199/', out: join(process.cwd(), 'tests', 'out', 'e2e-pro-carry'), steps: null };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const next = () => argv[++i];
+  if (a === '--url') opt.url = next();
+  else if (a === '--out-dir') opt.out = next();
+  else if (a === '--steps') opt.steps = next().split(',');
+  else throw new Error(`知らない引数: ${a}`);
+}
+if (!/[?&]e2e=1/.test(opt.url)) opt.url += (opt.url.includes('?') ? '&' : '?') + 'e2e=1';
+const FIX = join(opt.out, 'fixtures');
+mkdirSync(FIX, { recursive: true });
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res, rej) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
+
+// ---- 声（作り物）と、偽の AI サーバ -----------------------------------------------------------
+const { say, SPEAKERS } = await import(new URL('../tests/voice-synth.ts', import.meta.url).href);
+const { encodeWav } = await import(new URL('../src/scene/mix.ts', import.meta.url).href);
+/** 「あ い う え お」（間に k）。1.95 秒ほど。 */
+const VOWELS = [['a', 0.3], ['k', 0.07], ['i', 0.3], ['k', 0.07], ['u', 0.3], ['k', 0.07], ['e', 0.3], ['k', 0.07], ['o', 0.3]];
+const spoken = say(VOWELS, SPEAKERS[1], { rate: 48000 });
+const VOICE = join(FIX, 'こえ.wav');
+writeFileSync(VOICE, Buffer.from(encodeWav([[spoken.pcm, spoken.pcm]])));
+/** 貼り付ける絵。 */
+const PNG = (await sharp({ create: { width: 64, height: 64, channels: 4, background: '#e0483c' } }).png().toBuffer()).toString('base64');
+const ai = createHttp((req, res) => {
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Private-Network': 'true' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  req.resume(); req.on('end', () => {
+    const path = req.url.split('?')[0]; res.writeHead(200, { 'Content-Type': 'application/json', ...cors });
+    res.end(J(path === '/api/voice/speakers' ? { speakers: [{ name: 'ためしの声', styles: [{ id: 7, name: 'ノーマル' }] }] } : path === '/api/voice/reading' ? { phones: VOWELS.map(([p]) => ({ p, t: 0, d: 0 })), timed: false } : {}));
+  });
+});
+await new Promise((r) => ai.listen(0, '127.0.0.1', r));
+const AI_URL = `http://127.0.0.1:${ai.address().port}`;
+const HOME = new URL(opt.url).origin;
+
+// ---- ブラウザ -------------------------------------------------------------------------------
+const port = await freePort();
+const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+let ws = null;
+const consoleErrors = [];
+const outside = [];
+const results = [];
+let failed = 0, passed = 0;
+async function cleanup() {
+  ai.closeAllConnections?.(); ai.close();
+  try { ws?.close(); } catch { /* 閉じている */ }
+  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+  await sleep(300);
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* 後で消える */ }
+}
+let id = 0;
+const pending = new Map();
+const waiters = [];
+/** 次に開く「ファイルを選ぶ」窓へ渡す物・開いた窓の数。 */
+let chooserFile = null;
+let choosers = 0;
+const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(J({ id: n, method, params })); });
+const once = (method) => new Promise((res) => waiters.push({ method, res }));
+async function connect() {
+  let target = null;
+  for (let i = 0; i < 100 && !target; i++) {
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* まだ */ }
+    if (!target) await sleep(150);
+  }
+  if (!target) throw new Error('Edge の DevTools に繋がりません');
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('WebSocket エラー')); });
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); return; }
+    if (m.method === 'Page.fileChooserOpened') { choosers++; const f = chooserFile; chooserFile = null; if (f) send('DOM.setFileInputFiles', { files: [f], backendNodeId: m.params.backendNodeId }).catch(() => {}); return; }
+    if (m.method === 'Network.requestWillBeSent') { const u = m.params.request.url; if (/^https?:/.test(u) && ![HOME, AI_URL].includes(new URL(u).origin)) outside.push(u); }
+    else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) consoleErrors.push('console: ' + m.params.args.map((a) => a.value ?? a.description ?? a.type).join(' '));
+    else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) consoleErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
+  };
+  for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Page.setInterceptFileChooserDialog', { enabled: true });
+  // 宛先は偽の AI サーバ。保存（a[download]）を拾う
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${J(AI_URL)}); } catch {}
+    window.__dl = null; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); return; } return oc.call(this); };` });
+}
+async function setSize(w, h, dark = false) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
+  await sleep(200);
+}
+async function ev(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitFor(expr, ms = 20000, what = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { if (await ev(expr)) return (Date.now() - t0) / 1000; } catch { /* 続ける */ }
+    await sleep(80);
+  }
+  throw new Error(`タイムアウト（${ms / 1000}s）: ${what}`);
+}
+/** まっさらな所から開く（前の手順の物を残さない）。 */
+async function open() {
+  const go = async (method, params) => { const l = once('Page.loadEventFired'); await send(method, params); await Promise.race([l, sleep(20000)]); };
+  await go('Page.navigate', { url: opt.url });
+  await waitFor(`location.protocol.startsWith('http') && document.readyState === 'complete'`, 20000, '画面が開く');
+  await ev(`localStorage.clear(); localStorage.setItem('assetmaker.aiUrl', ${J(AI_URL)}); ['work', 'rig', 'scene', 'rig.guide'].forEach((n) => indexedDB.deleteDatabase('assetmaker.' + n)); 0`);
+  await go('Page.reload'); await sleep(600);
+}
+
+// ---- 検査の道具・本物の入力 -------------------------------------------------------------------
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const p = join(opt.out, `${name}.png`);
+  writeFileSync(p, Buffer.from(r.data, 'base64'));
+  console.log(`      [shot] ${p}`);
+}
+function check(name, ok, detail = '') {
+  console.log(`    ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passed++; else failed++;
+  return ok;
+}
+async function step(letter, title, fn) {
+  if (opt.steps && !opt.steps.includes(letter)) return;
+  console.log(`[${letter}] ${title}`);
+  const before = failed;
+  try { await setSize(1440, 900); await fn(); } catch (e) { check('手順が最後まで進む', false, e.message); try { await shot(`${letter}-error`); } catch { /* 撮れない */ } }
+  results.push({ letter, title, ok: failed === before });
+}
+/** 選び方と文（空白をならして完全に同じ）で、見えている物を 1 つ。 */
+const pick = (sel, t) => `[...document.querySelectorAll(${J(sel)})].find((e) => e.checkVisibility() ${t === undefined ? '' : `&& e.textContent.replace(/\\s+/g, ' ').trim() === ${J(t)}`})`;
+const exists = (sel, t) => ev(`!!${pick(sel, t)}`);
+/** 見える所へ寄せて、本物のマウスで押す。上に別の物が載っていたら（押しても届かない）投げる。 */
+async function tap(sel, t) {
+  const p = await ev(`(() => { const e = ${pick(sel, t)}; if (!e) return null; e.scrollIntoView({ block: 'center', inline: 'nearest' }); const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y); return { x, y, hit: !!on && (on === e || e.contains(on)), on: on ? on.tagName + '.' + on.className : 'なし' }; })()`);
+  if (!p) throw new Error(`要素が無い: ${sel}${t ? ` / ${t}` : ''}`);
+  if (!p.hit) throw new Error(`別の物が載っている: ${sel}${t ? ` / ${t}` : ''} ← ${p.on}`);
+  const mouse = (type, extra = {}) => send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, ...extra });
+  await mouse('mouseMoved'); await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 }); await mouse('mouseReleased', { button: 'left', clickCount: 1 });
+  await sleep(140);
+}
+async function press(key, code, vk, { ctrl = false, alt = false, text } = {}) {
+  const modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0);
+  await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers, ...(text ? { text } : {}) });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers });
+  await sleep(120);
+}
+const esc = () => press('Escape', 'Escape', 27);
+const undo = () => press('z', 'KeyZ', 90, { ctrl: true });
+const redo = () => press('y', 'KeyY', 89, { ctrl: true });
+async function type(sel, t) { await tap(sel); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: t }); await sleep(100); }
+/** ファイルを選ぶボタンを押して、出た窓にファイルを渡す。 */
+async function giveFile(press1, path) {
+  const n = choosers; chooserFile = path; await press1();
+  for (let i = 0; i < 50 && choosers === n; i++) await sleep(60);
+  if (choosers === n) throw new Error('ファイルを選ぶ窓が出ない');
+  await sleep(200);
+}
+
+// ---- 10 アニメ ------------------------------------------------------------------------------
+const D = 'window.__am.rig.debug';
+async function rig() {
+  await press('0', 'Digit0', 48, { alt: true });
+  await waitFor(`document.getElementById('app').dataset.ws === 'rig' && !!window.__am?.rig?.debug`, 15000, '10 が開く'); await sleep(250);
+}
+async function rigStep(n) { if (!(await ev(`document.querySelector('.rig-sec[data-step="${n}"]').open`))) await tap(`.rig-sec[data-step="${n}"] > summary`); await sleep(200); }
+/** サンプルのキャラを開いて、③ を開く。 */
+async function sample() {
+  await rig(); await tap('.rg-empty button', 'サンプルで試す');
+  await waitFor(`!!${D}.store.character`, 20000, 'サンプルのキャラ'); await sleep(300); await rigStep(3);
+}
+/** ③「＋ セリフから口パクを作る…」で、新しい動きを作って、「終わる」を押す。作った動きの id。 */
+async function speak(way, text) {
+  await rigStep(3);
+  if (!(await exists('.rm-voice-box'))) await tap('.rm-voice-open');
+  await tap('.rm-voice-box .seg button', way); await tap('.rm-voice-box .seg button', '新しい動きにする');
+  if (way === '声のファイル') { await giveFile(() => tap('.rm-voice-pick'), VOICE); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める'); }
+  await type('.rm-voice-text', text);
+  await ev(`document.getElementById('toast').textContent = ''; true`); await tap('.rm-voice-make');
+  await waitFor(`/を作りました（/.test(document.getElementById('toast').textContent)`, 40000, '口パクができる'); await sleep(200);
+  await tap('.tl-done');
+  return ev(`${D}.store.view.animId`);
+}
+const motionOf = (mid) => ev(`(() => { const m = ${D}.animations().find((a) => a.id === ${J(mid)}); return m ? { id: m.id, name: m.name, duration: m.duration, loop: m.loop, mouth: m.slotTracks?.find((t) => t.slot === 'mouth')?.tags ?? null } : null; })()`);
+const guideOf = (mid) => ev(`(() => { const g = ${D}.guide.get(${J(mid)}); return g ? { name: g.name, length: g.pcm.length, offset: g.offset, volume: g.volume, text: g.text ?? null } : null; })()`);
+/** 組み込みの動きを写して、自分の動きにする（用意）。 */
+const own = (preset, name) => ev(`(() => { const d = ${D}, src = d.animations().find((a) => a.name === ${J(preset)}), m = { ...structuredClone(src), id: 'user-e2e' + Math.random().toString(36).slice(2, 9), name: ${J(name)}, builtin: false, baseId: src.id }; if (!d.store.addMotion(m, '用意')) throw new Error('足せない'); d.store.setView({ animId: m.id, studio: false }); return m.id; })()`);
+/** 下の帯の「動画に入れる」を押す。 */
+async function toVideo() {
+  await waitFor(`!document.getElementById('next').hidden && document.querySelector('#next [data-next="main"]').textContent === '動画に入れる'`, 10000, '下の帯の「動画に入れる」');
+  await ev(`document.getElementById('toast').hidden = true; true`);
+  await tap('#next [data-next="main"]');
+  await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 20000, '11 が開く'); await sleep(500);
+}
+
+// ---- 11 動画 --------------------------------------------------------------------------------
+const S = 'window.__am.scene.debug';
+const sx = (expr) => ev(`(async () => { const d = ${S}, st = d.store, p = st.project; return (${expr}); })()`);
+async function scene() { await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300); }
+const sceneStep = async (n) => { await sx(`(st.setView({ step: ${n} }), 1)`); await sleep(200); };
+const note = () => ev(`(() => { const t = document.getElementById('toast'); return t.hidden ? '' : t.textContent; })()`);
+/** 作品の中身の印（元に戻ったかを見る。同じ中身なら同じ字。id の続き番号も入る）。 */
+const mark = () => sx(`JSON.stringify(p, (k, v) => (v instanceof Uint8Array ? 'b' + v.length : k === 'character' ? undefined : v))`);
+/** 今のカットと、選んでいる物・時刻・出演者。 */
+const now = () => sx(`(() => { const v = st.view, i = p.cuts.findIndex((c) => c.id === v.cutId), c = p.cuts[i], fps = p.fps, start = p.cuts.slice(0, i).reduce((n, x) => n + Math.round(x.duration * fps), 0);
+  return { cuts: p.cuts.length, at: i, fps, duration: c.duration, bg: c.bg, head: v.frame === start, frame: v.frame, pick: v.pick, cast: p.cast.map((m) => ({ id: m.id, name: m.name, motions: m.motions.map((x) => x.name) })), sounds: p.sounds.map((s) => ({ id: s.id, name: s.name, duration: s.duration, size: s.bytes.length, wav: String.fromCharCode(...s.bytes.slice(0, 4)) === 'RIFF', heard: !!d.media.pcm(s) })),
+    items: c.items.map((x) => ({ id: x.id, name: x.name, castId: x.castId, keys: x.keys, motions: x.motions?.map((m) => ({ id: m.motionId, start: m.start, speed: m.speed })) })), lines: c.lines, clips: c.sounds }; })()`);
+const dialog = () => ev(`(() => { const d = document.querySelector('dialog.rig-confirm[open]'); return d ? { text: d.querySelector('.dialog-body').textContent, buttons: [...d.querySelectorAll('.dialog-foot button')].map((b) => b.textContent), focus: document.activeElement?.textContent } : null; })()`);
+const answer = async (t) => { await tap('dialog.rig-confirm button', t); await sleep(300); };
+/** その秒数を、コマに切り上げた長さ。 */
+const whole = (sec, fps) => Math.ceil(sec * fps - 1e-6) / fps;
+const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
+/** 絵や音を貼り付けた出来事だけを起こす（この PC の貼り付けの中身は使わない）。 */
+const paste = (name, mime, b64) => ev(`(() => { const u = Uint8Array.from(atob(${J(b64)}), (c) => c.charCodeAt(0)), t = new DataTransfer(); t.items.add(new File([u], ${J(name)}, { type: ${J(mime)} })); (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: t })); return true; })()`);
+/** MP4 の中の道の種類（vide・soun）と長さ（秒）。 */
+function tracksOf(buf) {
+  const boxes = (from, to) => { const out = []; for (let p = from; p + 8 <= to;) { let n = buf.readUInt32BE(p), head = 8; if (n === 1) { n = Number(buf.readBigUInt64BE(p + 8)); head = 16; } else if (n === 0) n = to - p; if (n < head) break; out.push({ type: buf.toString('latin1', p + 4, p + 8), from: p + head, to: p + n }); p += n; } return out; };
+  const inside = (b, t) => boxes(b.from, b.to).find((x) => x.type === t); const moov = boxes(0, buf.length).find((b) => b.type === 'moov');
+  return moov ? boxes(moov.from, moov.to).filter((b) => b.type === 'trak').map((trak) => { const mdia = inside(trak, 'mdia'), hdlr = inside(mdia, 'hdlr'), mdhd = inside(mdia, 'mdhd'), long = buf[mdhd.from] === 1; return { kind: buf.toString('latin1', hdlr.from + 8, hdlr.from + 12), seconds: (long ? Number(buf.readBigUInt64BE(mdhd.from + 24)) : buf.readUInt32BE(mdhd.from + 16)) / buf.readUInt32BE(mdhd.from + (long ? 20 : 12)) }; }) : [];
+}
+
+async function main() {
+  await connect();
+  let first = ''; // A で入れた後の作品
+
+  await step('A', '声のファイル＋文の口パク → 「動画に入れる」: 動き・セリフ・声・口・カットの長さが、そのまま渡る', async () => {
+    await open(); await sample(); const mid = await speak('声のファイル', 'あいうえお'); const m = await motionOf(mid), g = await guideOf(mid); await shot('A-rig');
+    check('（用意）アニメに、文つきの声を敷いた口パクの動きができている', !!m && m.mouth?.length > 5 && g?.text === 'あいうえお', J({ name: m?.name, duration: m?.duration, mouth: m?.mouth?.length, guide: g }));
+    await toVideo(); const s = await now(), told = await note(), item = s.items[0], l = s.lines[0], snd = s.sounds[0]; await shot('A-scene'); first = await mark();
+    check('見ていた動きで置く（頭から・元の速さ）', s.cast.length === 1 && s.items.length === 1 && J(item.motions) === J([{ id: mid, start: 0, speed: 1 }]), `${J(item?.motions)}・見ていた動き ${mid}`);
+    check('置く所・大きさ・背景は、今までどおり', J(item?.keys) === J([{ t: 0, x: 0.5, y: 0.8, size: 0.55, rot: 0, alpha: 1, flip: false }]) && s.bg.kind === 'gradient' && s.bg.color === '#bfe3ff', J(item?.keys));
+    check('カットの長さ = 動きの終わりと声の終わりの遅い方（コマに切り上げ）', near(s.duration, whole(Math.max(m.duration, g.offset + g.length / 48000), s.fps)), `${s.duration} 秒（動き ${m.duration}・声 ${g.length / 48000}）`);
+    check('セリフになる: 文・話す人・始まり・字幕', s.lines.length === 1 && l.text === 'あいうえお' && l.actorId === item.id && l.speaker === item.name && l.start === 0 && l.subtitle === true && l.volume === g.volume && s.clips.length === 0, J({ ...l, mouth: l?.mouth.length }));
+    check('声が付く: 同じ長さの WAV・そのまま聞ける', s.sounds.length === 1 && l.soundId === snd.id && snd.wav && snd.size === 44 + g.length * 4 && near(snd.duration, g.length / 48000) && snd.heard, J(s.sounds));
+    const row = (k) => J(k.map((x) => [x.t, x.tag, x.shape ?? null, x.level ?? null]));
+    check('口は、動きの口の行と同じ（手で直した口にはしない）', !!l && row(l.mouth) === row(m.mouth) && !l.mouthByHand, `セリフの口 ${l?.mouth.length} 個・動きの口 ${m.mouth.length} 個`);
+    check('知らせ: 何で置いたか・声をどこに入れたか', told === `「${m.name}」で置きました。声は「セリフ」に入れました`, told);
+    check('置いた人を選んで、頭へ送る', J(s.pick) === J({ kind: 'item', id: item.id }) && s.frame === 0, J([s.pick, s.frame]));
+    await undo(); const z = await now(); check('元に戻す 1 回で、まっさらに戻る', z.cast.length === 0 && z.items.length === 0 && z.lines.length === 0 && z.sounds.length === 0 && z.duration === 3, J({ cast: z.cast.length, lines: z.lines.length, sounds: z.sounds.length, duration: z.duration }));
+    await redo(); check('やり直す 1 回で、入れた後に戻る', (await mark()) === first);
+  });
+
+  await step('B', '書き出した MP4 に、音の道が在る', async () => {
+    const { duration } = await now(); await ev(`window.__dl = null; true`);
+    await sx(`(d.ctx.export({ kind: 'mp4', scale: 0.25, quality: 'normal', subtitles: true, sound: true, transparent: false, cutId: null, frame: 0 }), 1)`);
+    await waitFor(`window.__dl !== null`, 120000, '書き出し'); const f = await ev(`window.__dl`); const buf = Buffer.from(f.b64, 'base64'); const tr = tracksOf(buf), a = tr.find((t) => t.kind === 'soun'), v = tr.find((t) => t.kind === 'vide');
+    check('映像の道と音の道が 1 つずつ・長さはカットと同じ', tr.length === 2 && !!a && !!v && near(v.seconds, duration, 0.05) && near(a.seconds, duration, 0.15), J(tr));
+    const rms = await ev(`(async () => { const u = Uint8Array.from(atob(${J(f.b64)}), (c) => c.charCodeAt(0)); const b = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(u.buffer); const d = b.getChannelData(0); let s = 0; for (const x of d) s += x * x; return Math.sqrt(s / d.length); })()`).catch((e) => `読めない（${e.message.split('\n')[0]}）`);
+    check('読み戻すと、本当に鳴っている', rms > 0.005, String(rms)); await waitFor(`!window.__am.scene.isBusy()`, 20000, '書き出しが終わる');
+  });
+
+  await step('C', 'アニメへ戻って別の動きを作り、もう一度入れる → 聞かれて、新しいカット → 元に戻す 1 回', async () => {
+    await rig(); const mid = await speak('文字だけ', 'きょうは いい てんきですね'); const m = await motionOf(mid); check('（用意）「文字だけ」の動きには、音が無い', !!m && (await guideOf(mid)) === null, m?.name);
+    await toVideo(); const q = await dialog(); await shot('C-ask');
+    check('新しいカットにするかを聞く', q?.text === `「${m.name}」を、新しいカットにしますか` && J(q.buttons) === J(['姿だけ新しくする', '新しいカットにする']), J(q));
+    check('答えるまでは、作品は変わらない', (await mark()) === first);
+    await answer('新しいカットにする'); const s = await now(), told = await note(); await shot('C-scene');
+    check('同じキャラのまま（増やさない）・次のカットに、見ていた動きで置く', s.cast.length === 1 && s.cuts === 2 && s.at === 1 && s.items.length === 1 && s.items[0].castId === s.cast[0].id && J(s.items[0].motions) === J([{ id: mid, start: 0, speed: 1 }]), J({ cuts: s.cuts, at: s.at, motions: s.items[0]?.motions }));
+    check('長さは動きの終わりまで・音もセリフも増えない・背景は前のカットと同じ', near(s.duration, whole(m.duration, s.fps)) && s.lines.length === 0 && s.clips.length === 0 && s.sounds.length === 1 && s.bg.color === '#bfe3ff', `${s.duration} 秒（動き ${m.duration}）`);
+    check('姿も新しくなる（作った動きが一覧に入る）', s.cast[0].motions.length === 2 && s.cast[0].motions.includes(m.name), J(s.cast[0].motions));
+    check('知らせに、姿と、置いた動きの両方', told === `動画の「${s.cast[0].name}」を、今の姿に入れ替えました。「${m.name}」を、新しいカットに置きました`, told);
+    check('置いた人を選んで、そのカットの頭へ送る', J(s.pick) === J({ kind: 'item', id: s.items[0].id }) && s.head, J([s.pick, s.frame]));
+    await undo(); check('元に戻す 1 回で、姿も・カットも・音も前のまま', (await mark()) === first, `カット ${(await now()).cuts}`);
+  });
+
+  await step('D', '聞かれた時の「姿だけ新しくする」「やめる」・Esc・① の「＋ アニメから」も同じ道', async () => {
+    const name = await sx(`p.cast[0].name`); await rig(); const mid = await ev(`${D}.store.view.animId`); const m = await motionOf(mid);
+    await toVideo(); await esc(); await sleep(200); check('Esc で閉じると、何も変えない', !(await dialog()) && (await mark()) === first, J(await dialog()));
+    await rig(); await toVideo(); await answer('姿だけ新しくする'); let s = await now(); const looked = await mark();
+    check('「姿だけ新しくする」: カットは増えず、姿だけ替わる', s.cuts === 1 && s.cast.length === 1 && s.cast[0].motions.length === 2 && s.lines.length === 1 && (await note()) === `動画の「${name}」を、今の姿に入れ替えました`, `${J(s.cast[0].motions)} ${await note()}`);
+    await rig(); await toVideo(); let q = await dialog(); check('姿が変わっていなければ、断る方は「やめる」', q?.text === `「${m.name}」を、新しいカットにしますか` && J(q.buttons) === J(['やめる', '新しいカットにする']) && q.focus === 'やめる', J(q));
+    await answer('やめる'); check('「やめる」: 何も変えない', (await mark()) === looked);
+    await sceneStep(1); await tap('#scene-panel button', '＋ アニメから'); await sleep(300); q = await dialog(); check('① の「＋ アニメから」も、同じように聞く', q?.text === `「${m.name}」を、新しいカットにしますか`, J(q));
+    if (q) await answer('新しいカットにする'); s = await now(); check('① からでも、キャラは増えず、次のカットに置く', s.cast.length === 1 && s.cuts === 2 && s.at === 1 && s.items[0]?.motions[0].id === mid && (await note()) === `「${m.name}」を、新しいカットに置きました`, `${s.cast.map((c) => c.name).join('・')} ${await note()}`);
+    const placed = await mark(); await rig(); await toVideo(); check('もう使っている動きなら、聞かない（今までどおり、姿だけ）', !(await dialog()) && (await mark()) === placed && /もうアニメの今の姿です。変わっていません$/.test(await note()), await note());
+  });
+
+  await step('E', '文の無い音は効果音へ・途中から始まる音は頭を切る', async () => {
+    await open(); await sample(); const mid = await own('歩き', '歩き（音つき）'); await sleep(200);
+    await giveFile(async () => { await tap(`.rm-own-more[aria-label="歩き（音つき） の操作"]`); await tap('.ra-menu [role="menuitem"]', '音を敷く…'); }, VOICE);
+    await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 10000, '長さを合わせるかを尋ねる'); await tap('dialog.rig-confirm button', '合わせる'); await sleep(400);
+    await ev(`(() => { const s = ${D}.guide, g = s.get(${J(mid)}); s.set(${J(mid)}, { ...g, offset: -0.5, volume: 0.6 }); return true; })()`); const m = await motionOf(mid), g = await guideOf(mid);
+    await toVideo(); const s = await now(), told = await note(), c = s.clips[0], snd = s.sounds[0]; await shot('E-scene');
+    check('（用意）文の無い音・0.5 秒の所から始まる', g?.text === null && g.offset === -0.5 && g.volume === 0.6, J(g));
+    check('効果音になる: 0 秒から・音量はそのまま・セリフは増えない', s.clips.length === 1 && c.start === 0 && c.offset === 0 && near(c.volume, 0.6) && c.soundId === snd.id && s.lines.length === 0, J(s.clips));
+    check('音は、頭の 0.5 秒を切った物', near(snd?.duration, g.length / 48000 - 0.5) && snd.size === 44 + (g.length - 24000) * 4 && snd.heard && snd.name === g.name, J(s.sounds));
+    check('長さは、動きと音の遅い方', near(s.duration, whole(Math.max(m.duration, snd?.duration ?? 0), s.fps)), `${s.duration} 秒（動き ${m.duration}・音 ${snd?.duration}）`);
+    check('知らせ: 効果音に入れた', told === `「${m.name}」で置きました。音は「効果音」に入れました`, told);
+  });
+
+  await step('F', '見ている動きが無い・組み込みの動き: 置く所・大きさ・背景・長さは今までどおり', async () => {
+    const fresh = async (name) => { await open(); await sample(); if (name === null) await ev(`${D}.store.setView({ animId: null }); true`); else if (name) await tap('.rm-anims button', name); await sleep(200); await toVideo(); const s = await now(); return { ...s, told: await note(), motion: await sx(`d.stage && p.cuts[0].items[0].motions[0].motionId`) }; };
+    const plain = (s) => J(s.items[0]?.keys) === J([{ t: 0, x: 0.5, y: 0.8, size: 0.55, rot: 0, alpha: 1, flip: false }]) && s.bg.color === '#bfe3ff' && s.cuts === 1 && s.cast.length === 1 && !s.lines.length && !s.clips.length && !s.sounds.length;
+    const idle = await fresh(); const none = await fresh(null); const walk = await fresh('歩き');
+    check('開いたままの「待機」: 3 秒・待機', plain(idle) && idle.duration === 3 && /idle/.test(idle.motion), `${idle.duration} 秒・${idle.motion}・${idle.told}`);
+    check('動き「なし」: 3 秒・待機・知らせは出ない', plain(none) && none.duration === 3 && none.motion === idle.motion && none.told === '', `${none.duration} 秒・${none.motion}・「${none.told}」`);
+    check('繰り返す組み込みの動き: その動きで置く・3 秒のまま', plain(walk) && walk.duration === 3 && /walk/.test(walk.motion) && walk.told === '「歩き」で置きました', `${walk.duration} 秒・${walk.motion}・${walk.told}`);
+  });
+
+  await step('G', '口の絵を消してから入れ替えると、知らせに出る', async () => {
+    const drop = (names) => ev(`(() => { const s = ${D}.store, c = s.character, m = c.slots.mouth; s.commit({ ...c, slots: { ...c.slots, mouth: { ...m, active: 0, variants: m.variants.filter((v) => !${J(names)}.includes(v.name)) } } }, '用意'); return true; })()`);
+    const grow = (names) => ev(`(() => { const s = ${D}.store, c = s.character, m = c.slots.mouth, o = m.variants.find((v) => v.name === '開き'); s.commit({ ...c, slots: { ...c.slots, mouth: { ...m, variants: [...m.variants, ...${J(names)}.map((name, i) => ({ ...o, id: 'e2e' + s.view.step + i + name, name }))] } } }, '用意'); return true; })()`);
+    /** 表情の段を、口の絵ごとに 1 つずつ置く（用意）。 */
+    const faces = (names) => sx(`(st.commit({ ...p, cuts: p.cuts.map((c) => ({ ...c, items: c.items.map((x) => ({ ...x, faces: ${J(names)}.map((mouth, i) => ({ id: 'x9' + i, name: '表情' + i, start: i * 0.5, duration: 0.5, fade: 0.1, face: {}, mouth })) })) })) }, '用意'), 1)`);
+    await open(); await sample(); await grow(['笑い口']); await toVideo(); const name = await sx(`p.cast[0].name`); await faces(['笑い口']);
+    await rig(); await drop(['笑い口']); await toVideo(); const one = await note(); await shot('G-one');
+    check('無くなった口の絵の名前を言う', one === `動画の「${name}」を、今の姿に入れ替えました。無くなった口の絵（笑い口）の所は、ふつうの口にしました`, one);
+    // 4 つ・動きも一緒に
+    const many = ['笑い口', '怒り口', '泣き口', '驚き口']; await open(); await sample(); await grow(many); const mid = await own('歩き', '投げる'); await toVideo(); await faces(many);
+    await rig(); await drop(many); await ev(`${D}.store.removeMotion(${J(mid)}, '用意'); true`); await sleep(200); await toVideo(); const both = await note(); await shot('G-both');
+    check('動きも口の絵も無くなった時は、1 つの知らせにまとめる・3 つまで名前を出す', both === `動画の「${name}」を、今の姿に入れ替えました。無くなった動き（投げる）の所は「待機」にしました。無くなった口の絵（笑い口・怒り口・泣き口 ほか 1 つ）の所は、ふつうの口にしました`, both);
+  });
+
+  await step('H', '画面を覆う窓が開いている間の貼り付けは、後ろの作品に入らない', async () => {
+    const wav = Buffer.from(encodeWav([[spoken.pcm, spoken.pcm]])).toString('base64'); const settle = async () => { await sleep(700); await waitFor(`!window.__am.scene.isBusy()`, 20000, '読み終わる'); await sleep(150); };
+    await open(); await scene(); await tap('.sg-empty button', 'サンプルで試す'); await waitFor(`${S}.store.project.cuts.length === 3`, 15000, 'サンプル'); await sleep(300);
+    await sx(`(st.setView({ cutId: p.cuts[1].id, pick: { kind: 'none' }, frame: 80 }), 1)`); await sx(`(st.commit({ ...p, name: 'ためし' }, '用意'), 1)`); await sleep(200);
+    const size = () => sx(`[p.images.length, p.sounds.length, p.cuts[1].items.length, p.cuts[1].sounds.length].join()`); const m0 = await mark();
+    const windows = [
+      ['確かめの窓', async () => { await tap('#scene-panel .rig-more'); await tap('.ra-menu button', '新しい作品'); }, 'dialog.rig-confirm[open]'],
+      ['立体感の窓', async () => { await sceneStep(1); await tap('#scene-panel .se-asset .ra-ibtn'); await tap('.ra-menu button', '立体感とノーマルマップ…'); }, 'dialog.lt-dialog[open]'],
+      ['まとめて付ける窓', async () => { await sceneStep(4); await tap('#scene-panel button', '収録した声をまとめて…'); }, 'dialog.sv-bulk[open]'],
+    ];
+    for (const [what, openIt, sel] of windows) {
+      await openIt(); await waitFor(`!!document.querySelector(${J(sel)})`, 10000, what); await sleep(300);
+      await paste('はった絵.png', 'image/png', PNG); await settle(); await paste('はった音.wav', 'audio/wav', wav); await settle(); await shot(`H-${what}`);
+      check(`${what}: 絵も音も、後ろの作品に入らない・窓は開いたまま`, (await mark()) === m0 && (await exists(sel)), `絵・音・置いた物・効果音 ${await size()}`);
+      if (what === 'まとめて付ける窓') check('まとめて付ける窓は、貼った音を今までどおり自分で受ける', await ev(`[...document.querySelectorAll('.sv-bulk .sv-row select')].some((s) => s.selectedOptions[0]?.textContent === 'はった音')`));
+      await esc(); await sleep(300); if (await exists('dialog.rig-confirm[open]')) await answer('閉じる');
+      if (await exists(sel)) throw new Error(`${what}が閉じない`);
+      if ((await mark()) !== m0) for (let i = 0; i < 4 && (await mark()) !== m0; i++) await undo();
+    }
+    await ev(`document.activeElement?.blur(); true`); await paste('はった絵.png', 'image/png', PNG); await settle(); check('窓が無ければ、貼った絵は今までどおり今のカットに置く', (await size()) === '1,0,3,0', await size());
+    await ev(`document.activeElement?.blur(); true`); await paste('はった音.wav', 'audio/wav', wav); await settle(); check('窓が無ければ、貼った音は今までどおり効果音に置く', (await size()) === '1,1,3,1', await size());
+  });
+
+  await step('I', '確かめの窓の見え方: 幅 375・長い名前・ダーク', async () => {
+    await open(); await sample(); await toVideo(); await rig(); await own('歩き', 'とても長い名前の動きを、確かめの窓に出してみるためのもの、その 2'); await toVideo();
+    for (const [w, h, dark] of [[1440, 900, false], [375, 812, false], [375, 812, true]]) {
+      await setSize(w, h, dark); const r = await ev(`(() => { const d = document.querySelector('dialog.rig-confirm[open]'); if (!d) return null; const b = d.getBoundingClientRect(); const bs = [...d.querySelectorAll('button')].map((x) => x.getBoundingClientRect()); return { inside: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, side: d.scrollWidth > d.clientWidth + 1, buttons: bs.every((x) => x.left >= b.left && x.right <= b.right && x.bottom <= b.bottom && x.height >= 24), cut: [...d.querySelectorAll('button, p')].some((x) => x.scrollWidth > x.clientWidth + 1), over: bs[0].right > bs[1].left && bs[0].bottom > bs[1].top && bs[1].bottom > bs[0].top }; })()`);
+      check(`${w}px${dark ? '・ダーク' : ''}: はみ出し・切れた字・重なりなし`, !!r && r.inside && !r.side && r.buttons && !r.cut && !r.over, J(r)); await shot(`I-${w}${dark ? '-dark' : ''}`);
+    }
+    await setSize(1440, 900); if (await dialog()) await esc();
+  });
+
+  await step('J', 'いっぱいのカットには、何も入れずに訳を言う', async () => {
+    await open(); await sample(); const mid = await speak('声のファイル', 'あいうえお'); await scene(); await tap('.sg-empty button', 'サンプルで試す'); await waitFor(`${S}.store.project.cuts.length === 3`, 15000, 'サンプル'); await sleep(300);
+    await sx(`(() => { const c = p.cuts[1], items = Array.from({ length: 24 }, (_, i) => ({ ...c.items[i % 2], id: 'n9' + i })); st.commit({ ...p, cuts: p.cuts.map((x) => (x === c ? { ...x, items } : x)) }, '用意'); st.setView({ cutId: c.id }); return 1; })()`);
+    const full = await mark(); await rig(); await toVideo(); check('人と絵が 24 個のカット: 作品は変えない・訳と、次にする事を言う', (await mark()) === full && (await note()) === 'このカットには、これ以上置けません。ほかのカットを選んで、もう一度入れてください', await note());
+    await sx(`(st.setView({ cutId: p.cuts[2].id }), 1)`); await rig(); await toVideo(); const s = await now(), who = s.items.at(-1), l = s.lines.find((x) => x.actorId === who.id); check('ほかのカットを選んで入れ直すと、動きも声も入る・前からあるセリフはそのまま', s.at === 2 && s.cast.length === 3 && who.motions[0].id === mid && l?.text === 'あいうえお' && s.sounds.some((x) => x.id === l.soundId && x.heard) && s.lines.length === 2 && s.lines[1].start === 0.5, `${s.at + 1} つ目のカット・${J(s.lines.map((x) => [x.start, x.text]))}・${await note()}`);
+  });
+
+  await step('K', 'アニメで「重ねる」「始まりをずらす」を見ている間に入れても、まだ決めていない見本は渡らない', async () => {
+    const menu = async (item) => { await tap('.rm-own-more[aria-label="わたしの歩き の操作"]'); await tap('.ra-menu [role="menuitem"]', item); };
+    /** 見本（積んである動きとは違う物）が、ステージに出るまで待つ。 */
+    const trying = (sel) => waitFor(`!!${pick(sel)} && ${D}.store.previewing`, 5000, '見本が出る');
+    /** 11 に渡った自分の動きが、10 で積んである物と同じか。 */
+    const settled = () => ev(`JSON.stringify(${S}.store.project.cast[0].motions) === JSON.stringify(${D}.store.settled.motions)`);
+    // 11 を先に一度開いておく（初めて開く時は読み込みに時間がかかり、その間に見本が外れてしまう）
+    await open(); await scene(); await sample(); const mid = await own('歩き', 'わたしの歩き'); await sleep(200);
+    await menu('別の動きを重ねる…'); await trying('.rm-compose'); await toVideo(); let s = await now();
+    check('自分の動きに「重ねる」: 渡るのは、積んである動き', s.items[0]?.motions[0].id === mid && (await settled()) && (await note()) === '「わたしの歩き」で置きました', `${await note()}・積んである物と同じ ${await settled()}`);
+    const placed = await mark(); await rig(); await menu('始まりをずらす…'); await tap('.rm-shift input'); await trying('.rm-shift'); await toVideo();
+    check('「始まりをずらす」: 決めていないので、何も変わらない', (await mark()) === placed && /もうアニメの今の姿です。変わっていません$/.test(await note()), await note());
+    await open(); await scene(); await sample(); await tap('.rm-anims button', '走り'); await tap('.rm-stack'); await trying('.rm-compose'); await toVideo(); s = await now();
+    check('プリセットに「重ねる」: 渡るのは、そのプリセット（見本のための写しは、出演者に残らない）', s.items[0]?.motions[0].id === 'run' && s.cast[0].motions.length === 0 && (await note()) === '「走り」で置きました', `${J(s.items[0]?.motions)}・${J(s.cast[0]?.motions)}・${await note()}`);
+  });
+
+  await step('Z', 'コンソールのエラー 0・外への通信 0', async () => {
+    check('コンソールのエラーが無い', consoleErrors.length === 0, consoleErrors.slice(0, 5).join(' / '));
+    check('この通しの画面と偽の AI サーバのほかには、どこにも繋がない', outside.length === 0, outside.slice(0, 3).join(' '));
+  });
+}
+
+try { await main(); } catch (e) { failed++; console.error('e2e-pro-carry 失敗:', e); } finally { await cleanup(); }
+console.log('\n==== 結果 ====');
+for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  [${r.letter}] ${r.title}`);
+console.log(`${failed ? `FAIL（${failed} 件）` : 'ALL PASS'}・${passed} 件 PASS`);
+process.exit(failed ? 1 : 0);

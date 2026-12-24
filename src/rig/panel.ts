@@ -72,8 +72,8 @@ export interface RigPanel {
   /** PSD（.amchar）を開く。画面で開いたのと同じ（編集していれば確かめる・06 の「動きへ送る」から）。 */
   openFile(file: File): Promise<void>;
   isBusy(): boolean;
-  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
-  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
+  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。showing = 見ている動きと、それに敷いた音（動きなしなら null）。 */
+  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[]; showing: { motionId: string; guide: import('./ui-types.ts').RigGuide | null } | null } | null;
   /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
   resume(slot: DraftSlot): Promise<void>;
   /** 「書き出し」の段を開く（キャラがいなければ false）。 */
@@ -798,7 +798,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     importFromParts: () => actions.importFromParts(),
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
-    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)) } : null),
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)), showing: animations().filter((a) => a.id === store.view.animId).map((a) => ({ motionId: a.id, guide: guide.get(a.id) }))[0] ?? null } : null),
     resume,
     openFace() {
       if (!store.character) return false;
