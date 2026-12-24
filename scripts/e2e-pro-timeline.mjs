@@ -1452,6 +1452,13 @@ async function main() {
     await sleep(400);
     const again2 = [await flips('g', graph), await does('+', {}, zoomed), await does('-', {}, zoomed), (await allKeys()) === 5];
     check('「…」→「直す」の直後も、何も押さずに G・＋・−・Ctrl+A が効く', (await view()).studio && again2.every(Boolean), JSON.stringify([again2, await focusAt()]));
+    // 動画へ行って戻った時も（最後に押したのは、上の作業の札）
+    const toWs = async (ws) => { await tap(`[...document.querySelectorAll('[data-ws="${ws}"]')].find((e) => e.getClientRects().length)`, `作業の札 ${ws}`); await waitFor(`document.getElementById('app').dataset.ws === '${ws}'`, 20000, ws); await sleep(700); };
+    await toWs('scene');
+    await toWs('rig');
+    const again3 = [await flips('g', graph), await does('m', {}, evs), (await allKeys()) === 6];
+    check('スタジオのまま動画へ行って戻った直後も、何も押さずに G・M・Ctrl+A が効く', (await view()).studio && again3.every(Boolean), JSON.stringify([again3, await focusAt()]));
+    await undo();
     // 右の欄を自分で触った後の、字のキーは今までどおり受けない
     await rigX(`(d.store.setView({ selectedBone: 'chest' }), 0)`);
     await sleep(150);

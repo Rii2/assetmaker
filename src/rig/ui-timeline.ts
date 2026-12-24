@@ -321,12 +321,13 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   });
 
   // ---- 幅・明暗 ----
-  let sizeRaf = 0;
+  let sizeRaf = 0, away = false;
   const onSize = (): void => {
     sizeRaf ||= requestAnimationFrame(() => {
       sizeRaf = 0;
       const w = tl.clientWidth;
-      if (w === 0) { liftToast(); return; }
+      if (w === 0) { away = true; liftToast(); return; }
+      if (away) { away = false; bound.enter(); } // 動画などへ行って戻った時も、開いた直後と同じ（押したのは作業の札なので、このままだとキーが効かない）
       if (w !== width) { width = w; layout(); renderNow(); } else { applyHeight(); win.sync(); } // 縦のスクロールの棒が出て、時間軸だけが狭くなった時も
     });
   };
