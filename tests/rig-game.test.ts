@@ -237,7 +237,9 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   }
   check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
   check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
-  check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && !JSON.stringify(docOf(setFace(c0, { gazeX: 0.5, browL: 0.4 }), t, [idle])).includes('"lids"'));
+  // いつもの顔のまぶたがふつうなら、まぶたを動かす動き（半目など）にも付かない
+  const half = PRESET_ANIMATIONS.find((a) => a.id === 'face-half' && fits(a, t) && a.tracks.some((x) => x.bone === 'lidL'))!, none = [c0, setFace(c0, { gazeX: 0.5, browL: 0.4 })].every((c) => !JSON.stringify(docOf(c, t, [idle, half])).includes('"lids"'));
+  check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && none);
 }
 
 // ---- 1f. 着ている色違いに、対になる写しが 1 枚も無いスロットでも、名指しの「基本」は着ている色のまま ----------------
