@@ -30,6 +30,12 @@ export function swapKeys(a: RigAnimation, def: SlotDef): SwapKey[] {
   return rows.flatMap((s) => (s.slot === mine ? s.tags ?? [] : []));
 }
 
+/**
+ * そのスロットの絵を、名前で指す動きがあるか。色違いを着ていて、対になる写しが 1 枚も無いスロット（髪など）は、この時だけ空の一覧を書く
+ * （player は、一覧があれば今の絵を「その名前の絵を塗った物」に数える。family.ts の wornAlts の空の一覧と同じ意味）。
+ */
+export const namesImage = (anims: readonly RigAnimation[], def: SlotDef): boolean => anims.some((a) => swapKeys(a, def).some((g) => !!g.pick));
+
 /** 指し方に合う絵を、画面（skeleton.ts の solve）と同じ決まりで 1 枚選ぶ。 */
 export function shownFor(c: RigCharacter, slot: string, want: SlotWant | null): Attachment | null {
   const content = c.slots[slot];
@@ -89,8 +95,8 @@ export function collectLook(c: RigCharacter, t: RigTemplate, job: Pick<RigExport
     // 閉じ・開きの対は、編集画面と同じにキャラクターの全部のスキンから引く（対を持つスキンを入れなくても、色が元に戻らないように）
     for (const [slot, id] of Object.entries(pick)) {
       const content = c.slots[slot], active = id === null ? -1 : content.variants.findIndex((v) => v.id === id);
-      const list = (wornAlts(c.skins, slot, { variants: content.variants, active }) ?? []).filter((k) => has.get(slot)!.has(k));
-      if (list.length) alts[slot] = list;
+      const worn = wornAlts(c.skins, slot, { variants: content.variants, active }), list = worn?.filter((k) => has.get(slot)!.has(k)) ?? [];
+      if (list.length || (worn && namesImage(anims, defs.get(slot)!))) alts[slot] = list;
     }
     return { id: s.id, name: s.name, pick, ...(Object.keys(alts).length ? { alts } : {}) };
   });

@@ -682,7 +682,7 @@ class RigCharacter {
   /**
    * 色違いのスキンを着ている時の、その色の写しの id（絵を選ぶ時に先に見る。family.ts の wornAlts と同じ）。
    * 着ているスキンが書き出しに入っていない時は、最初の絵のままの間だけ、スロットの alts を使う。
-   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧。
+   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧（書き出しに空の一覧があるか、無ければ名前で見る）。
    */
   _owned(slotId) {
     const id = this._look[slotId];
@@ -693,7 +693,7 @@ class RigCharacter {
       if (s.pick[slotId] !== id) continue;
       const alts = s.alts && s.alts[slotId];
       if (alts && alts.length) return alts;
-      if (!worn && sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))) worn = [];
+      if (!worn && (alts || (sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))))) worn = [];
     }
     return sd && sd.alts && sd.use === id ? sd.alts : worn;
   }

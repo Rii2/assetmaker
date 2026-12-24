@@ -10,7 +10,7 @@ import { sampleAnimation } from '../anim.ts';
 import { rigidFaceMotion } from '../face/warp.ts';
 import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, SwapKey, VariantTag, Vec2 } from '../types.ts';
 import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigDocSlot, RigKey, RigTagKey } from '../web/amrig-player.js';
-import { EDGE, swapKeys, tagOf, TAGS, wearLook } from './look.ts';
+import { EDGE, namesImage, swapKeys, tagOf, TAGS, wearLook } from './look.ts';
 import type { Atlas, Look, LookSlot } from './look.ts';
 import { motionLabels } from './names.ts';
 
@@ -233,10 +233,10 @@ export function buildWebDoc(o: {
   // （写しの名前には色が付くので、添えないと player が名指しの絵を見つけられない）
   const altsOf = (x: LookSlot): Pick<RigDocSlot, 'alts'> => {
     const id = x.def.id;
-    if (x.use === null || look.skins.some((k) => k.pick[id] === x.use && k.alts?.[id]?.length)) return {};
+    if (x.use === null || look.skins.some((k) => k.pick[id] === x.use && k.alts?.[id])) return {};
     if (!anims.some((a) => swapKeys(a, x.def).some((g) => g.shape !== undefined || g.pick !== undefined))) return {};
-    const alts = wornAlts(c.skins, id, c.slots[id])?.filter((k) => x.images.some((v) => v.id === k)) ?? [];
-    return alts.length ? { alts } : {};
+    const alts = wornAlts(c.skins, id, c.slots[id])?.filter((k) => x.images.some((v) => v.id === k));
+    return alts?.length || (alts && namesImage(anims, x.def)) ? { alts } : {};
   };
 
   const images: RigDocImage[] = [];

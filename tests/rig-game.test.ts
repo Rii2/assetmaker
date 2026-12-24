@@ -16,7 +16,8 @@ import { renderFrame } from '../src/rig/raster.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 import { motionFromUnknown } from '../src/rig/motion-edit.ts';
 import { PartsAsset } from '../src/rig/web/amparts-player.js';
-import { addCustomSlot, addSkin, addVariant, applySkin, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, emptyCharacter, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { lowestPoint, solve } from '../src/rig/skeleton.ts';
@@ -38,7 +39,7 @@ function check(name: string, ok: boolean, detail = ''): void {
 const JOB: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'web', allVariants: true };
 const fits = (a: RigAnimation, t: RigTemplate): boolean => a.family === t.family && a.views.includes(t.view);
 function docOf(c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], job: RigExportJob = JOB): RigDoc {
-  const look = collectLook(c, t, job);
+  const look = collectLook(c, t, job, anims);
   const atlas = planAtlas(look, job.scale, job.maxSheet);
   return JSON.parse(webJson(buildWebDoc({ job, character: c, template: t, anims, look, atlas, pageNames: atlas.layout.pages.map((_, i) => `p${i}.png`) }))) as RigDoc;
 }
@@ -237,6 +238,38 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
   check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
   check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && !JSON.stringify(docOf(setFace(c0, { gazeX: 0.5, browL: 0.4 }), t, [idle])).includes('"lids"'));
+}
+
+// ---- 1f. 着ている色違いに、対になる写しが 1 枚も無いスロットでも、名指しの「基本」は着ている色のまま ----------------
+{
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, slots = ['eyeL', 'hairFront', 'body'], auto = { breath: 0, blink: 1, sway: 0 };
+  const block = (h: number, rgb: readonly number[]): RGBAImage => { const data = new Uint8ClampedArray(8 * h * 4); for (let i = 0; i < data.length; i += 4) data.set([...rgb, 255], i); return { data, width: 8, height: h }; };
+  const motion = (pick?: string): RigAnimation => motionFromUnknown({ version: 1, id: 'user-1', name: '名指し', family: 'humanoid', views: ['front'], duration: 2, loop: true, tracks: [], builtin: false,
+    slotTracks: slots.map((slot) => ({ slot, tags: [{ t: 0, tag: null }, { t: 0.5, tag: null, ...(pick ? { pick } : {}) }, { t: 1.5, tag: null }] })) });
+  // 赤だけを緑に塗る。前髪と体には印の絵が無く、目の「閉じ」は黒いので、どのスロットにも対になる写しが無い
+  const plain = addSkin(slots.reduce((c, s) => addVariant(c, s, '基本', block(8, [220, 40, 40]), 100, 100), emptyCharacter(t, 'x', 400, 400)), '元');
+  const dye = (c: RigCharacter): RigCharacter => makeColorSkins(c, [{ name: '緑', sources: [[220, 40, 40]], targets: [[40, 200, 60]] }]).character;
+  const wear = (c: RigCharacter, name: string): RigCharacter => applySkin(c, c.skins.find((s) => s.name === name)!.id);
+  const blinks = wear(dye(addVariant(plain, 'eyeL', '閉じ', block(3, [20, 20, 20]), 100, 104)), '緑'), hand = addSkin(wear(dye(plain), '緑'), '手作り');
+  const only = (...names: string[]): RigExportJob => ({ ...JOB, allVariants: false, skinIds: hand.skins.filter((s) => names.includes(s.name)).map((s) => s.id) });
+  /** 編集画面と違う絵を出したコマの数と、出た目の絵の名前。 */
+  const compare = (w: RigCharacter, doc: RigDoc, a: RigAnimation, skin?: string): { wrong: number; eyes: string } => {
+    const hero = new RigAsset(doc).create({ auto, ...(skin ? { skin } : {}) }), st = createAuto(1), eyes = new Set<string>(); let wrong = 0;
+    for (let i = 0; i < 1200; i++) {
+      hero.update(1 / 30);
+      const want = solve(w, t, stepAuto(st, w, t, sampleAnimation(a, hero.time()), 1 / 30, auto)).items, got = hero.items();
+      if (want.length !== got.length || want.some((x, k) => x.slot !== got[k].slot || x.attachment.id !== got[k].image.id)) wrong++;
+      eyes.add(got.find((x) => x.slot === 'eyeL')!.image.name);
+    }
+    return { wrong, eyes: [...eyes].sort().join() };
+  };
+  const named = motion('基本'), d1 = docOf(blinks, t, [named], only()), r1 = compare(blinks, d1, named);
+  check('色違いを着たままスキンなしで書き出しても、名指しの「基本」の間は着ている色のまま（閉じ目を塗らない目も、まばたきしない）', r1.wrong === 0 && r1.eyes === '基本 緑,閉じ' && JSON.stringify(d1.slots.find((x) => x.id === 'eyeL')!.alts) === '[]', `${r1.wrong} / 1200 コマ・${r1.eyes}`);
+  const d2 = docOf(hand, t, [named], only('元', '手作り')), r2 = ['手作り', '元'].map((n) => compare(wear(hand, n), d2, named, n));
+  check('塗った絵を着た手作りのスキンだけを書き出しても、名指しの「基本」は着ている色のまま。元のスキンは元の色', r2.every((r) => r.wrong === 0) && r2.map((r) => r.eyes).join('・') === '基本 緑・基本' && JSON.stringify(d2.skins.map((s) => s.alts ?? null)) === '[null,{"eyeL":[],"hairFront":[],"body":[]}]', r2.map((r) => `${r.wrong} / 1200 コマ・${r.eyes}`).join(' ／ '));
+  // 書くのは、色違いを着ていて、名指しの動きがある時だけ
+  const none = [docOf(blinks, t, [motion()], only()), docOf(hand, t, [motion()], only('元', '手作り')), docOf(wear(blinks, '元'), t, [named], only()), docOf(hand, t, [named], only('元'))];
+  check('写しの無い色違いの印（空の alts）は、色違いを着ていない・名指しの動きが無い書き出しには書かない', none.every((d) => !JSON.stringify(d).includes('"alts"')));
 }
 
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------
