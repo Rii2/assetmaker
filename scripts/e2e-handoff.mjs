@@ -38,7 +38,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -72,6 +72,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'deny' }); // 利用者のダウンロードの置き場に、物を出さない
   await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(AI_URL)}); } catch {}` });
 }
@@ -232,6 +233,8 @@ try {
     await pressToRig();
     await waitFor(dlgOpen('rig-confirm'), 30000, '入れ替えの確かめ');
     check('確かめの文（10 で PSD を開いたときと同じ）', /今のキャラクターを入れ替えますか/.test(await text('dialog.rig-confirm p')), await text('dialog.rig-confirm p'));
+    const ways = await ev(`[...document.querySelectorAll('dialog.rig-confirm button')].map((b) => b.dataset.v + ':' + b.textContent + (b === document.activeElement ? '*' : '')).join()`);
+    check('選び方は 3 つ（初めのフォーカスは「絵だけ差し替える」）', ways === 'no:やめる,yes:新しく取り込む,art:絵だけ差し替える*', ways);
     await answer('rig-confirm', 'no');
     check('「やめる」なら 10 のキャラクターは変わらない', (await ch()).name === '直した子');
     await gotoWs('layers');
@@ -239,7 +242,7 @@ try {
     await waitFor(dlgOpen('rig-confirm'), 30000, '入れ替えの確かめ');
     await answer('rig-confirm', 'yes');
     await waitFor(`${DBG}.store.character?.name === 'hero'`, 30000, '入れ替わる');
-    check('「入れ替える」で入れ替わる', true);
+    check('「新しく取り込む」で入れ替わる', true);
     await gotoWs('layers');
     check('送り終わったらボタンは元の文字に戻る', (await text(TO_RIG)) === 'アニメで動かす' && !(await ev(`document.querySelector('${TO_RIG}').disabled`)));
   });
@@ -249,6 +252,7 @@ try {
     await openRig();
     await sample();
     await ev(`${DBG}.store.setView({ step: 3 }); true`);
+    await ev(`document.querySelector('.rm-fold[data-fold="var"]').open = true; true`); // 「バリエーション」は、初めは畳んである
     const SLOT = 'mouth';
     await ev(`(() => { const r = [...document.querySelectorAll('.rm-vrow')].find((x) => x.querySelector('.rm-vname').textContent === '口'); if (!r) throw new Error('行「口」が無い'); r.click(); return true; })()`);
     const BTN = '.rm-vpanel [data-act="add-open"]';

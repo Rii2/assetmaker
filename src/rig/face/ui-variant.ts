@@ -16,7 +16,7 @@ import { CHEV } from '../ui-a-kit.ts';
 import { splitGrid } from '../ui-keys-model.ts';
 import { h, help, nextId, rangeEl, segEl } from '../ui-motion-dom.ts';
 import type { RigSectionCtx } from '../ui-types.ts';
-import { COMFY_DOWNLOAD, VARIANT_HELP, guideOf, joinPrompt, pickModel, seedOf, strengthText } from './ui-variant-model.ts';
+import { COMFY_DOWNLOAD, VARIANT_HELP, addedNames, guideOf, joinPrompt, pickModel, seedOf, strengthText } from './ui-variant-model.ts';
 import { MASK_SIZE, VARIANT_KINDS, addParts, aiSize, cutVariant, defaultMask, kindOf, maskEmpty, maskImage, paintMask, planImage, planVariant } from './variant.ts';
 import type { CutPart, VariantKind, VariantPlan } from './variant.ts';
 
@@ -100,12 +100,12 @@ export function mountVariantAi(ctx: RigSectionCtx): { el: HTMLElement; render():
   use.addEventListener('click', () => {
     const c = store.character;
     if (!c || !made || busy) return;
-    const k = made.plan.kind; const next = addParts(c, made.plan, made.parts);
+    const k = made.plan.kind; const { parts } = made; const next = addParts(c, made.plan, parts);
     if (next === c) { ctx.toast('バリエーションの数がいっぱいで入りません。使っていない物を消してください', 'error'); return; }
     noteAi({ step: `目と口の差分（${k.label}）`, tool: toolName('comfyui'), model: madeWith, scope: 'rig' });
     made = null;
     store.commit(next, `${k.label}を足す`);
-    say(`「${k.variant}」を足しました。${k.id === 'eyesClosed' ? 'まばたきと、まぶたを閉じた時に使います' : k.id === 'mouthOpen' || k.id === 'mouthClosed' ? '口パクが使います' : '下の「バリエーション」で選ぶと出ます'}`);
+    say(`${addedNames(next, parts)}を足しました。${k.id === 'eyesClosed' ? 'まばたきと、まぶたを閉じた時に使います' : k.id === 'mouthOpen' || k.id === 'mouthClosed' ? '口パクが使います' : '下の「バリエーション」で選ぶと出ます'}`);
     paint();
   });
   const useRow = h('div', 'ra-saverow'); useRow.append(use, retry);

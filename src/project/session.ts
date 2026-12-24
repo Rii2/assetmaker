@@ -13,7 +13,14 @@ import type { WorkPart } from './part.ts';
 import { WORK_MAX, WorkError } from './work.ts';
 import type { Work } from './work.ts';
 
-interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; /** 今開いている物の控え（「続きから」には並べない）。 */ slot?(): DraftSlot | null }
+/** 10 アニメ・11 動画の口に、作品の側でまとめて言う知らせを足した物。 */
+export interface PartWork extends WorkPart {
+  /** notes = 大きすぎて入らなかった物の知らせ（「保存しました」の後に、まとめて言う）。 */
+  pack(): Promise<{ name: string; bytes: Uint8Array; done(): void; notes?: readonly string[] } | null>;
+  /** said = 開いて足した物の文を受ける（渡した時は、画面の側では出さない）。 */
+  open(bytes: Uint8Array, said?: (text: string) => void): Promise<boolean>;
+}
+interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: PartWork; }
 export interface SessionHost {
   shell: Shell;
   client: ProjectClient;
@@ -104,7 +111,7 @@ export function createSession(h: SessionHost): Session {
   async function readOthers(): Promise<void> {
     const row = (where: string, screen: WorkspaceId, load: () => Promise<PartScreen | null>) => (info: DraftInfo): DraftRow => ({ info, where, open: () => { h.shell.set(screen); void load().then((p) => p?.resume(info.slot)); } });
     const [rig, scene] = await Promise.all([openDraftBox('assetmaker.rig').list(), openDraftBox('assetmaker.scene').list()]);
-    others = [...rig.map(row('アニメ', 'rig', h.loadRig)), ...scene.filter((d) => d.slot !== h.scene()?.slot?.()).map(row('動画', 'scene', h.loadScene))];
+    others = [...rig.map(row('アニメ', 'rig', h.loadRig)), ...scene.map(row('動画', 'scene', h.loadScene))];
     renderRows();
   }
   async function resume(slot: DraftSlot): Promise<void> {
@@ -113,7 +120,7 @@ export function createSession(h: SessionHost): Session {
     const d = await saver.take(slot);
     if (!d) { h.toast(DRAFT_GONE, 'error', 6000); return; }
     await busyWith('前回の続きを開いています', async (progress) => {
-      const { work, notes } = await h.client.unpackWork(d.bytes, progress);
+      const { work, notes } = await h.client.unpackWork(d.bytes, progress).catch((e: unknown) => { saver.giveUp(slot); throw e; });
       const lost = await load(work);
       title = ''; filed = null; resumed = work.source !== null;
       saver.adopt(slot, rev);
@@ -159,10 +166,13 @@ export function createSession(h: SessionHost): Session {
       rig?.done(); scene?.done();
       const inside = [w.source && '絵', w.parts && 'パーツ', rig && 'アニメ', scene && '動画'].filter(Boolean).join('・');
       h.toast(`${file} を保存しました（${inside}）`, 'info', 5000);
+      const left = [...new Set([...(rig?.notes ?? []), ...(scene?.notes ?? [])])];
+      if (left.length) setTimeout(() => h.toast(left.join('。'), 'error', 6000)); // 「保存しました」の次に出す
     });
   }
   async function openFile(file: File): Promise<void> {
     if (working) { h.toast('処理中です'); return; }
+    if (h.rig()?.work.busy() || h.scene()?.work.busy()) { h.toast('書き出しが終わるか、中止してから開いてください', 'error', 6000); return; } // 片方だけが替わらないように、何も替えない
     if (file.size > WORK_MAX) { h.toast('ファイルが大きすぎます', 'error'); return; }
     if ((unsaved() || h.rig()?.work.dirty() || h.scene()?.work.dirty()) && !(await askDialog('今の作業を閉じて、作品を開きますか。保存していない変更は消えます', '開く'))) return;
     await busyWith('作品を開いています', async (progress) => {
@@ -170,17 +180,19 @@ export function createSession(h: SessionHost): Session {
       const lost = await load(work);
       title = stem(file.name); filed = rev; resumed = false;
       saver.settle();
+      let said = '';
       const put = async (label: string, bytes: Uint8Array | null, now: PartScreen | null, get: () => Promise<PartScreen | null>): Promise<void> => {
         if (!bytes) { now?.work.clear(); return; }
         const p = await get();
-        if (!p || !(await p.work.open(bytes))) lost.push(`${label} を開けませんでした`);
+        if (!p || !(await p.work.open(bytes, (text) => { said = text; }))) lost.push(`${label} を開けませんでした`);
       };
       await put('アニメ', work.rig, h.rig(), h.loadRig);
       await put('動画', work.scene, h.scene(), h.loadScene);
       const to = screenOf(work);
       h.shell.set(work.source || to === 'rig' || to === 'scene' ? to : work.rig ? 'rig' : 'scene');
       h.loaded();
-      say(`${file.name} を開きました`, [...notes, ...lost]);
+      const text = `${file.name} を開きました${said && `。${said}`}`;
+      if (said && !notes.length && !lost.length) h.toast(text, 'info', 5000); else say(text, [...notes, ...lost]);
     });
   }
 

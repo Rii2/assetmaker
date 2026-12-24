@@ -7,8 +7,8 @@ import type { RigCall, RigSection, RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, rangeEl, segEl, switchEl } from './ui-motion-dom.ts';
 import { ownMotionSig } from './ui-motion-model.ts';
 import {
-  buildJob, defaultAnimIds, EXPORT_UI_DEFAULT, exportReason, jobSig, KIND_META, kindMeta, measureChunks, mimeOf, SCALE_CHOICES, scaleText, savedText, syncAnimIds,
-  TOO_BIG_TEXT, isGameUi, usesAnims, usesFps,
+  buildJob, defaultAnimIds, eventsNote, EXPORT_UI_DEFAULT, exportReason, gifFpsNote, jobSig, KIND_META, kindMeta, measureChunks, mimeOf, SCALE_CHOICES, scaleText, savedText,
+  soundIds, soundNote, soundsFor, syncAnimIds, TOO_BIG_TEXT, isGameUi, usesAnims, usesFps, usesSound,
 } from './ui-export-model.ts';
 import type { ExportUi, SkinMode, UiKind } from './ui-export-model.ts';
 import type { RigReply } from './types.ts';
@@ -65,6 +65,8 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const animBtns = h('span', 're-head-btns');
   animBtns.append(animAll, animNow);
   animField.head.append(animBtns);
+  const eventsLine = h('p', 'rm-note re-events');
+  animField.el.append(eventsLine);
 
   const skinSeg = segEl('スキン', [{ v: 'current', t: '今の見た目' }, { v: 'pick', t: '選ぶ' }, { v: 'all', t: '全部' }], (v) => { ui.skinMode = v as SkinMode; changed(); });
   const skinList = h('div', 're-list re-list-skin');
@@ -75,8 +77,16 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const fpsSeg = segEl('コマ数', RIG_FPS_CHOICES.map((n) => ({ v: String(n), t: String(n) })), (v) => { ui.fps = Number(v); changed(); });
   const fpsField = fieldEl('コマ数', fpsSeg.el);
   fpsField.head.append(h('span', 're-unit', 'コマ／秒'));
+  const fpsLine = h('p', 'rm-note re-fps-note');
+  fpsField.el.append(fpsLine);
   const scaleSeg = segEl('大きさ', SCALE_CHOICES.map((s) => ({ v: String(s), t: scaleText(s) })), (v) => { ui.scale = Number(v); changed(); });
   const scaleField = fieldEl('大きさ', scaleSeg.el);
+
+  // 動きに敷いた音（動画だけ）
+  const soundSw = switchEl('音を入れる', (on) => { ui.sound = on; changed(); });
+  const soundLine = h('p', 'rm-note');
+  const soundBox = h('div', 're-sound');
+  soundBox.append(soundSw.el, soundLine);
 
   const details = h('details', 'section rm-details');
   const dSum = h('summary');
@@ -85,6 +95,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const dBody = h('div', 'section-body re-dbody');
   details.append(dSum, dBody);
   const padRange = rangeEl('余白', 0, 16, 1, (v) => `${v} px`, (v) => { ui.padding = v; changed(); });
+  const trimSw = switchEl('余白を詰める（ゲーム用）', (on) => { ui.trim = on; changed(); }, 'コマごとに透明な縁を切って詰めます。JSON に元の位置が入ります');
   const bgSeg = segEl('背景', [{ v: 'clear', t: '透明' }, { v: 'color', t: '色' }], (v) => { ui.bgMode = v as 'clear' | 'color'; changed(); });
   const bgColor = h('input', 're-color');
   bgColor.type = 'color';
@@ -99,17 +110,22 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const layoutField = fieldEl('並べ方', layoutSeg.el);
   const namesSeg = segEl('名前の型', [{ v: 'plain', t: '名前_0001' }, { v: 'toonz', t: 'OpenToonz（名前.0001）' }], (v) => { ui.frameNames = v as 'plain' | 'toonz'; changed(); });
   const namesField = fieldEl('名前の型', namesSeg.el, 'OpenToonz・Tahoma2D は「名前.0001.png」の並びを 1 つの連番として読み込みます');
-  dBody.append(padRange.el, bgField.el, flipSw.el, autoSw.el, layoutField.el, namesField.el);
+  dBody.append(padRange.el, trimSw.el, bgField.el, flipSw.el, autoSw.el, layoutField.el, namesField.el);
 
   const measureLine = h('p', 're-measure');
   measureLine.setAttribute('aria-live', 'polite');
-  animBody.append(animField.el, allSw.el, skinField.el, fpsField.el, scaleField.el, details, measureLine);
+  /** 直前の書き出しの注意（音を入れられなかった・背景を塗った・入らなかった動きの数 など）。次に何か変えるまで残す。画面の下の知らせに出すと、1 つしか出ないので「保存しました」を消し、失敗したように見える。 */
+  const notesBox = h('div', 're-notes');
+  notesBox.setAttribute('role', 'status');
+  const showNotes = (notes: readonly string[]): void => { notesBox.replaceChildren(...notes.map((n) => h('p', 'rm-note', n))); notesBox.hidden = notes.length === 0; };
+  animBody.append(animField.el, allSw.el, skinField.el, fpsField.el, scaleField.el, soundBox, details, measureLine);
 
   // ---- 3. 下端 ----
   const dock = h('div', 'rs-dock re-dock');
   const go = h('button', 'btn btn-primary btn-block rs-go', '書き出す');
   go.type = 'button';
-  dock.append(go);
+  dock.append(notesBox, go); // 押したボタンのすぐ上（設定の続きに置くと、下に隠れて見えない）
+  showNotes([]);
 
   const empty = h('p', 'rm-note rm-empty', '絵を入れると使えます');
   const body = h('div', 'rm-body');
@@ -117,6 +133,8 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   wrap.append(empty, body, dock);
 
   // ---- 状態 → 画面 ----
+  const guideOf = (id: string) => ctx.guide?.get(id) ?? null;
+  const line = (el: HTMLElement, text: string): void => { el.textContent = text; el.hidden = !text; };
   const currentJob = () => {
     const c = store.character;
     return buildJob(ui, (c?.skins ?? []).map((s) => s.id), store.view.auto, ctx.animations());
@@ -126,9 +144,10 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     const c = store.character;
     const anims = ctx.animations();
     // アニメーション
-    const sig = anims.map((a) => a.id).join('|');
+    const sig = anims.map((a) => `${a.id}:${a.name}`).join('|');
     if (animList.dataset.sig !== sig) {
       animList.dataset.sig = sig;
+      shownAnims = '';
       animList.replaceChildren(...anims.map((a) => checkRow(a.id, a.name, (on) => {
         ui.animTouched = true;
         const set = new Set(ui.animIds);
@@ -155,6 +174,21 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     skinList.hidden = ui.skinMode !== 'pick';
   }
 
+  /** 直前に見せた「選ばれている動き」。 */
+  let shownAnims = '';
+  /** 選ばれている動きを、一覧の見えている所へ出す（自分の動きは一覧の終わりに在るので、何が書き出されるのか分からない）。自分で選んでいる間は動かさない。 */
+  function showPicked(): void {
+    const key = ui.animIds.join('|');
+    if (store.view.step !== 4 || ui.animTouched || key === shownAnims) return;
+    requestAnimationFrame(() => { // 段が開くのを待つ
+      const row = animList.querySelector('input:checked')?.closest('label');
+      if (!alive || !row || !animList.clientHeight) return;
+      shownAnims = key;
+      const a = animList.getBoundingClientRect(), b = row.getBoundingClientRect();
+      if (b.top < a.top || b.bottom > a.bottom) animList.scrollTop += (b.top + b.bottom - a.top - a.bottom) / 2;
+    });
+  }
+
   function paintMeasure(reason: string | null): void {
     measureLine.dataset.state = measureState;
     measureLine.classList.toggle('re-warn', !!reason && (measure?.tooBig ?? false));
@@ -164,7 +198,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     measureLine.classList.remove('re-warn');
     if (measureState === 'fail') { measureLine.textContent = '見積もれませんでした'; return; }
     if (!measure) { measureLine.textContent = measureState === 'wait' ? '見積もっています…' : ''; return; }
-    measureChunks(measure).forEach((t, i) => {
+    measureChunks(measure, ui.kind === 'sheet' && ui.trim).forEach((t, i) => {
       if (i) measureLine.append('・');
       measureLine.append(h('span', 're-chunk', t));
     });
@@ -202,8 +236,17 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     autoSw.set(ui.autoOn);
     layoutSeg.set(ui.sheetLayout);
     namesSeg.set(ui.frameNames);
+    trimSw.el.hidden = ui.kind !== 'sheet';
+    trimSw.set(ui.trim);
     renderLists();
+    showPicked();
     const job = currentJob();
+    const withSound = soundIds(job.animIds, guideOf).length;
+    soundBox.hidden = !usesSound(ui.kind) || withSound === 0;
+    soundSw.set(ui.sound);
+    line(soundLine, ui.sound ? soundNote(job.animIds.length, withSound) : '');
+    line(fpsLine, gifFpsNote(ui));
+    line(eventsLine, eventsNote(ui.kind, job.animIds, anims));
     const reason = exportReason(ui, job, c.skins.length, measure);
     paintMeasure(anim ? reason : null);
     go.disabled = !!reason || running;
@@ -251,7 +294,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     mcall = null;
     paint();
   }
-  function changed(): void { refresh(); }
+  function changed(): void { showNotes([]); refresh(); }
 
   // ---- 書き出す ----
   async function run(): Promise<void> {
@@ -260,18 +303,20 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     const job = currentJob();
     if (exportReason(ui, job, c.skins.length, measure)) return;
     running = true;
+    showNotes([]);
     ctx.showError(null);
     paint();
     let call: RigCall<FilesReply> | null = null;
     const show = (text: string, ratio?: number): void => ctx.setBusy({ text, ratio, cancel: () => call?.cancel() });
     show('書き出しています', 0);
     try {
-      call = ctx.request<'files'>({ type: 'export', job, character: c, template: store.template, animations: ctx.animations() },
+      const sounds = soundsFor(job, ui.sound, guideOf);
+      call = ctx.request<'files'>({ type: 'export', job, character: c, template: store.template, animations: ctx.animations(), ...(sounds.length ? { sounds } : {}) },
         (d, t, label) => show(label || '書き出しています', t > 0 ? d / t : undefined));
-      const { files, notes } = await call.promise;
+      const { files, notes = [] } = await call.promise;
       for (const f of files) ctx.save(new Blob([f.data as BlobPart], { type: mimeOf(f.name) }), f.name);
+      showNotes(notes);
       if (files.length) ctx.toast(savedText(files[0].name));
-      for (const n of notes ?? []) ctx.toast(n, 'error'); // 入らなかった動きの数など（注意の色）
     } catch (e) {
       ctx.showError(e, 'export');
     } finally {
@@ -284,11 +329,13 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
 
   refresh(true);
   const off = store.subscribe((what) => { if (what === 'view') { if (!store.character) return; } refresh(); });
+  const offGuide = ctx.guide?.subscribe(() => { if (usesSound(ui.kind)) paint(); });
 
   return {
     dispose() {
       alive = false;
       off();
+      offGuide?.();
       cancelMeasure();
       root.replaceChildren();
     },

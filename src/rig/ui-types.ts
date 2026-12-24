@@ -8,7 +8,9 @@
  * 画面どうしは store を通して話す（互いの関数を呼ばない）。キャラクターの出し入れは枠（PANEL）が持ち、段とステージは ctx／actions を呼ぶだけ。
  */
 import type { RGBAImage } from '../core/types.ts';
-import type { BuildOptions, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
+import type { Pcm } from '../scene/mix.ts';
+import type { AnyRef } from './pose-types.ts';
+import type { BuildOptions, FramePose, PngCodec, RigAnimation, RigReply, RigRequest, RigStore } from './types.ts';
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** worker への依頼（id は枠が振る。cancel は RigCall.cancel から）。 */
@@ -51,6 +53,50 @@ export interface RigActions {
   toast(msg: string, kind?: 'info' | 'error', ms?: number): void;
 }
 
+// ---- 動きに敷く音（ガイド）と、演じる（docs/assetmaker/pro-contract.md §4・§5）-------------------
+
+/** 動きに敷く音。波形をタイムラインに出し、再生のときに一緒に鳴らし、MP4・WebM の書き出しに入れられる。 */
+export interface RigGuide {
+  readonly name: string;
+  /** 48 kHz（src/scene/types.ts の AUDIO_RATE）。 */
+  readonly pcm: Pcm;
+  /** 動きの頭から、音の頭までの秒（負 = 音の途中から始まる）。 */
+  readonly offset: number;
+  /** 0〜1。 */
+  readonly volume: number;
+  /** セリフの文（あれば、口パクの作り直しに使う）。 */
+  readonly text?: string;
+}
+/** 自分の動きの id ごとに音を 1 本まで持つ。ブラウザ（IndexedDB）に覚える。.amchar には音も入る（pro-contract.md §13.1）。.ammotion には入らない（音は別に WAV で保存する）。 */
+export interface RigGuideStore {
+  get(motionId: string): RigGuide | null;
+  set(motionId: string, guide: RigGuide | null): void;
+  /** 動きを複製した時に、音も写す。 */
+  copy(fromId: string, toId: string): void;
+  subscribe(cb: (motionId: string) => void): () => void;
+}
+
+/** 実時間の姿勢の出どころ（演じる）。ステージが毎コマ聞く。 */
+export interface RigLiveSource {
+  /** このコマの姿勢（動きのキーと同じ意味）。null = 基準の姿勢。 */
+  pose(dt: number): FramePose | null;
+  /** 自動のまばたきを掛けるか（目を追っている間は false）。 */
+  blink(): boolean;
+  /** 下に敷く物。'motion' = 今の動きを再生しながら、その上に足す（角度とずれは足し算・大きさは掛け算・絵は入れ替え）。省略 = 'rest'（基準の姿勢の上）。 */
+  over?(): 'rest' | 'motion';
+  /** 下に敷いた 1 回きりの動きを、終わりの姿勢で止めるか（録っている間は true: 録った物は 1 回だけ動くので、見えている物とそろえる）。省略 = 頭へ戻って繰り返す。 */
+  once?(): boolean;
+}
+
+/** 選んでいるキー（タイムライン・数値の欄・グラフで共通）。枠が 1 つ作って、それぞれに渡す。中身は src/rig/key-selection.ts。 */
+export interface RigKeySelection {
+  readonly refs: readonly AnyRef[];
+  /** refs の refId（src/rig/key-ops.ts）の集まり。 */
+  readonly ids: ReadonlySet<string>;
+  set(refs: readonly AnyRef[]): void;
+  subscribe(cb: () => void): () => void;
+}
+
 /** 段（① 素体・② パーツと骨・③ 動きと着せ替え・④ 書き出し）が枠から受け取る物。animations() は自分の動きも含む（スタジオ以降）。 */
 export interface RigSectionCtx extends RigActions {
   /** その段の中身を入れる要素（見出しと開け閉めは枠が持つ）。 */
@@ -77,6 +123,16 @@ export interface RigSectionCtx extends RigActions {
   /** ステージの今の時刻（秒）と、その知らせ（スタジオで今の時刻にキーを打つ欄が使う）。ステージができる前は 0。 */
   time?(): number;
   onTime?(cb: (t: number) => void): () => void;
+  /** 再生を止めて、時刻 t（秒）へ動かす（ステージができる前は何もしない）。 */
+  seek?(t: number): void;
+  /** 動きに敷く音。 */
+  guide?: RigGuideStore;
+  /** 選んでいるキー（スタジオ）。 */
+  keys?: RigKeySelection;
+  /** 演じる: ステージに実時間の姿勢をつなぐ・外す（ステージができる前に呼んでも、できた時につながる）。 */
+  setLive?(source: RigLiveSource | null): void;
+  /** 今のステージの絵の写し先（配信用の窓が使う）。毎コマ、同じ姿勢を canvas いっぱいに描く。戻り値で外す。 */
+  mirrorTo?(canvas: HTMLCanvasElement, bg: string | null): () => void;
 }
 export interface RigSection { dispose(): void }
 /** 段の入口の形。ui-setup.ts = mountSetup／ui-bones.ts = mountBones／ui-motion.ts = mountMotion／ui-export.ts = mountExport。 */
@@ -90,6 +146,8 @@ export interface RigStageDeps {
   animations(): RigAnimation[];
   /** 空のときのボタンとドロップで使う。 */
   actions: RigActions;
+  /** 動きに敷く音（再生と一緒に鳴らす）。 */
+  guide?: RigGuideStore;
 }
 export interface RigStage {
   readonly canvas: HTMLCanvasElement;
@@ -105,6 +163,10 @@ export interface RigStage {
   onTime(cb: (t: number) => void): () => void;
   /** タイムラインを入れる要素（ステージの中・再生の帯のすぐ上）。スタジオ（view.studio）の間だけ見せる（hidden の切り替えはステージ）。 */
   readonly timelineHost: HTMLElement;
+  /** 演じる: ある間は、毎コマ source.pose(dt) に自動の動き（息・揺れ。まばたきは source.blink() の時だけ）を掛けて描く。スタジオと再生より先。null で元に戻る。 */
+  setLive(source: RigLiveSource | null): void;
+  /** 今描いている姿勢を、別の canvas にも毎コマ描く（bg = null は透明）。戻り値で外す。 */
+  mirrorTo(canvas: HTMLCanvasElement, bg: string | null): () => void;
   dispose(): void;
 }
 /** stage.ts の入口の形（createRigStage）。 */
@@ -119,10 +181,49 @@ export interface RigTimelineDeps {
   animations(): RigAnimation[];
   actions: RigActions;
   save(blob: Blob, filename: string): void;
+  /** 動きに敷く音（波形の行と、音のずらし）。 */
+  guide?: RigGuideStore;
+  /** 選んでいるキー（数値の欄・グラフと共通）。 */
+  keys?: RigKeySelection;
 }
 export interface RigTimeline { dispose(): void }
 /** ui-timeline.ts の入口の形（mountTimeline）。 */
 export type RigTimelineFactory = (deps: RigTimelineDeps) => RigTimeline;
+
+/** タイムラインの横の軸。時刻 ⇔ グラフの要素の左端からの画素。label = 見出しの列の幅・from／to = 見えている時刻。 */
+export interface RigTimeAxis { x(t: number): number; t(x: number): number; readonly from: number; readonly to: number; readonly label: number }
+/** グラフ（ui-graph.ts）がタイムラインから受け取る物。タイムラインの行の所と入れ替わりで出る。 */
+export interface RigGraphDeps {
+  /** 中身を入れる要素（見出しの列の分も中に含む。幅は行の所と同じ）。 */
+  root: HTMLElement;
+  store: RigStore;
+  keys: RigKeySelection;
+  axis(): RigTimeAxis;
+  /** 横の軸（拡大・送り・幅）が変わった時の知らせ。戻り値で外す。 */
+  onAxis(cb: () => void): () => void;
+  /** 時刻の吸着（今の動きのキーと 1/24 秒の格子）。 */
+  snap(t: number): number;
+  seek(t: number): void;
+}
+export interface RigGraph { setActive(on: boolean): void; dispose(): void }
+/** ui-graph.ts の入口の形（mountGraph）。 */
+export type RigGraphFactory = (deps: RigGraphDeps) => RigGraph;
+
+/** 選んだ骨とキーの数値の欄（ui-inspector.ts = mountInspector）。③ の先頭に入り、スタジオの間だけ見える（hidden は中で切り替える）。 */
+export interface RigInspector { readonly el: HTMLElement; dispose(): void }
+export type RigInspectorMount = (ctx: RigSectionCtx) => RigInspector;
+
+/** 演じる欄（ui-live.ts = mountLive）。③ の先頭に入る。open() で開き、閉じるとカメラとマイクを必ず放す。 */
+export interface RigLivePanel {
+  readonly el: HTMLElement;
+  readonly opened: boolean;
+  open(): void;
+  close(): void;
+  /** 開け閉めの知らせ（③ が、ほかの欄を畳むのに使う）。 */
+  onToggle(cb: (open: boolean) => void): () => void;
+  dispose(): void;
+}
+export type RigLiveMount = (ctx: RigSectionCtx) => RigLivePanel;
 
 /** `?e2e=1` のとき `window.__am.rig.debug` に出す物（通しの試験用）。 */
 export interface RigDebug {

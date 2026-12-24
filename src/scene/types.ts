@@ -5,8 +5,8 @@
  * 場所は枠の比: x = 0（左端）〜1（右端）・y = 0（上端）〜1（下端）。大きさは枠の高さの比。縦横を変えても置き場所が保たれる。
  * どれも書き換えない（編集は edit.ts が新しい物を返す。変わらない部分は同じ物を共有する = 履歴が軽い）。
  */
-import type { AutoMotion, Ease, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
-import type { MouthKey } from '../rig/lipsync.ts';
+import type { AutoMotion, Ease, MouthKey, RigAnimation, RigCharacter, RigFace, RigTemplate } from '../rig/types.ts';
+import type { MouthOptions } from '../voice/types.ts';
 import type { LightKind, LightLook, Relief } from '../light/types.ts';
 
 export type { Ease, LightKind, MouthKey, Relief };
@@ -22,6 +22,12 @@ export const SCENE_MAX_KEYS = 200;
 export const SCENE_MAX_LINES = 100;
 export const SCENE_MAX_CLIPS = 100;
 export const SCENE_MAX_EFFECTS = 40;
+/** 1 人の表情の段・衣装の切り替え（カットごと）と、全体の目印の上限。 */
+export const SCENE_MAX_FACES = 100;
+export const SCENE_MAX_SKIN_KEYS = 60;
+export const SCENE_MAX_MARKERS = 200;
+/** 1 つのセリフの口の印の上限。 */
+export const SCENE_MAX_MOUTH = 4000;
 /** 1 つのカットに置ける照明（一度に計算できる数と同じ）。 */
 export const SCENE_MAX_LIGHTS = 8;
 export const SCENE_NAME_MAX = 40;
@@ -132,6 +138,11 @@ export interface MotionClip {
   readonly speed: number;
   /** 前の動きからなめらかに移る秒。 */
   readonly blend: number;
+  /**
+   * アニメから声つきで入れた動きだけに付く印（carry.ts）: 動きの口を、セリフの側へ写した区間（**動きの時刻**・秒・from ≤ t < to）と、その時の音量。
+   * この区間では、動きの側の口（出す絵と、口の骨の開け閉めの伸び）を使わない = 口を動かすのはセリフだけ。区間の外と、印の無い動きは今までどおり。動きを別の物に替えたら外れる。
+   */
+  readonly spoken?: { readonly from: number; readonly to: number; readonly volume: number };
 }
 
 interface ItemBase {
@@ -145,6 +156,24 @@ interface ItemBase {
   /** 照明を受けない（光る看板・画面に貼る文字など）。 */
   readonly unlit?: boolean;
 }
+/**
+ * 表情の段（docs/assetmaker/pro-contract.md §7）: 区間の間だけ、この顔にする。向き・視線・まぶた・まゆは動きの顔に足す（重なった区間は後ろの物が勝つ）。
+ * mouth = セリフの無い間に出す口の絵の名前（バリエーション・無ければ今の口）。
+ */
+export interface FaceClip {
+  readonly id: string;
+  readonly name: string;
+  /** 負 = 前のカットから続いている（分けたカット）。 */
+  readonly start: number;
+  /** null = 次の表情か、カットの終わりまで。 */
+  readonly duration: number | null;
+  readonly face: RigFace;
+  readonly mouth?: string | null;
+  /** 入りと終わりのなめらかさ（秒）。 */
+  readonly fade: number;
+}
+/** 衣装の切り替え（その時刻から）。skinId = null は今の見た目。 */
+export interface SkinKey { readonly t: number; readonly skinId: string | null }
 export interface ActorItem extends ItemBase {
   readonly kind: 'actor';
   readonly castId: string;
@@ -154,6 +183,10 @@ export interface ActorItem extends ItemBase {
   readonly auto: AutoMotion;
   /** 足もとの影の濃さ（0〜1）。 */
   readonly shadow: number;
+  /** 表情の段（start の昇順）。無ければ、今までと同じ。 */
+  readonly faces?: readonly FaceClip[];
+  /** 衣装の切り替え（時刻の昇順）。無い時・最初のキーより前は skinId。 */
+  readonly skinKeys?: readonly SkinKey[];
 }
 export interface ImageItem extends ItemBase {
   readonly kind: 'image';
@@ -273,6 +306,8 @@ export interface Line {
   readonly text: string;
   /** 話すキャラ（SceneItem.id）。null = ナレーション・見出し。 */
   readonly actorId: string | null;
+  /** 話していた出演者（CastMember.id）。その人の居ないカットへ移した間だけ在る（actorId は null）。その人の居るカットへ移すか、その人をカットに足すと、話す人に戻って消える。 */
+  readonly away?: string;
   /** 字幕に出す名前（空 = 出さない）。 */
   readonly speaker: string;
   readonly start: number;
@@ -282,6 +317,8 @@ export interface Line {
   readonly volume: number;
   /** 口の開け閉め（セリフの頭からの秒）。 */
   readonly mouth: readonly MouthKey[];
+  /** 口を手で直した（声を作り直しても、長さが同じ間は残す。作り直す前に確かめる）。 */
+  readonly mouthByHand?: boolean;
   /** 字幕を出す。 */
   readonly subtitle: boolean;
   readonly position: LinePosition;
@@ -338,6 +375,11 @@ export interface SubtitleStyle {
 
 export interface Ending { readonly kind: 'none' | 'black' | 'white'; readonly duration: number }
 
+/** 目印（全体の時刻）。タイムラインの吸着の相手になり、名前を付けて残せる。 */
+export interface Marker { readonly id: string; readonly t: number; readonly name: string }
+/** 拍（BGM に合わせて動かす時の目盛り）。offset = 最初の拍の時刻（全体の秒）・beats = 1 小節の拍の数。 */
+export interface Beat { readonly bpm: number; readonly offset: number; readonly beats: number }
+
 export interface SceneProject {
   readonly version: 1;
   readonly name: string;
@@ -355,6 +397,11 @@ export interface SceneProject {
   readonly ducking: number;
   readonly subtitle: SubtitleStyle;
   readonly ending: Ending;
+  /** 目印（時刻の昇順）。 */
+  readonly markers?: readonly Marker[];
+  readonly beat?: Beat;
+  /** 口の作り方（無ければ標準）。 */
+  readonly lips?: MouthOptions;
   /** 次に振る id の番号。 */
   readonly nextId: number;
 }

@@ -39,7 +39,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -223,12 +223,13 @@ async function main() {
   await intoRig();
   await prepare();
 
-  await step('A', '見える・畳んだ高さ約 72px・全部の 1 行・開くと 240px 以下', async () => {
+  // 高さの値は、どれも前より 10 大きい: 上の行と目盛りの間に「見えている範囲の帯」（10px）が入った（pro-ui-spec.md §3.1）。行・目盛り・上の行の高さは前と同じ
+  await step('A', '見える・畳んだ高さ約 82px・全部の 1 行・開くと 250px 以下', async () => {
     const r = await rect('.tl');
     check('タイムラインが見える', !!r && r.w > 200, JSON.stringify(r));
-    check('畳んだ高さは約 72px（上 32・目盛り 16・全部の行 24）', !!r && r.h >= 70 && r.h <= 74, `h=${r?.h}`);
+    check('畳んだ高さは約 82px（上 32・範囲の帯 10・目盛り 16・全部の行 24）', !!r && r.h >= 80 && r.h <= 84, `h=${r?.h}`);
     check('行は「全部」の 1 行', (await count('.tl-row')) === 1 && (await text('.tl-row .tl-lab-text')) === '全部');
-    check('上の行の高さ 32・目盛り 16・行 24', (await rect('.tl-top')).h === 32 && (await rect('.tl-ruler')).h === 16 && (await rect('.tl-row')).h === 24);
+    check('上の行の高さ 32・範囲の帯 10・目盛り 16・行 24', (await rect('.tl-top')).h === 32 && (await rect('.tl-bar')).h === 10 && (await rect('.tl-ruler')).h === 16 && (await rect('.tl-row')).h === 24);
     check('動きの名前が出る', (await text('.tl-name')) === '試し');
     check('長さの入力が 1', (await ev(`document.querySelector('.tl-num').value`)) === '1', await ev(`document.querySelector('.tl-num').value`));
     await shot('A-closed');
@@ -236,7 +237,7 @@ async function main() {
     await sleep(200);
     const o = await rect('.tl');
     check('開く → 区分 7 行 + 全部 = 8 行', (await count('.tl-row')) === 8, String(await count('.tl-row')));
-    check('開いた高さは 240px 以下', o.h <= 240 && o.h >= 230, `h=${o.h}`);
+    check('開いた高さは 250px 以下', o.h <= 250 && o.h >= 240, `h=${o.h}`);
     const names = await ev(`[...document.querySelectorAll('.tl-row .tl-lab-text')].map((e) => e.textContent).join()`);
     check('区分の名前と順', names === '全部,体,頭,左腕,右腕,左脚,右脚,揺れ物', names);
     await ev(`document.querySelectorAll('.tl-row.tl-group .tl-exp').forEach((b) => b.click()); true`);
@@ -244,13 +245,13 @@ async function main() {
     const rows = await count('.tl-row');
     const o2 = await rect('.tl');
     const sc = await ev(`(() => { const s = document.querySelector('.tl-scroll'); return { sh: s.scrollHeight, ch: s.clientHeight }; })()`);
-    check(`全部の区分を開く（${rows} 行）でも全体は 240px 以下・行の所がスクロール`, o2.h <= 240 && sc.sh > sc.ch, JSON.stringify({ h: o2.h, ...sc }));
+    check(`全部の区分を開く（${rows} 行）でも全体は 250px 以下・行の所がスクロール`, o2.h <= 250 && sc.sh > sc.ch, JSON.stringify({ h: o2.h, ...sc }));
     const bn = await ev(`[...document.querySelectorAll('.tl-row.tl-bone .tl-lab-text')].map((e) => e.textContent).join()`);
     check('骨の名前は labelFor の画面名', /上腕（左）/.test(bn) && /足もと/.test(bn), bn);
     await shot('A-open-all');
     await collapseAll();
     await sleep(150);
-    check('畳み直すと 72px', Math.abs((await rect('.tl')).h - 72) <= 2);
+    check('畳み直すと 82px', Math.abs((await rect('.tl')).h - 82) <= 2);
   });
 
   await step('B', 'ポーズ集 → 印が出る・目盛りで時刻が動く', async () => {
@@ -290,8 +291,9 @@ async function main() {
     check('離して 1 手（元に戻す = キーを動かす）', (await rigX(`d.store.undoLabel`)) === 'キーを動かす', String(await rigX(`d.store.undoLabel`)));
     await ev(`document.querySelector('.tl-easebtn').click(); true`);
     await sleep(150);
-    check('補間のメニューは 5 種 + キーを消す', (await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((e) => e.textContent).join()`)).replace('✓ ', '') === 'なめらか,等速,ゆっくり始まる,ゆっくり終わる,切り替え,キーを消す');
-    await clickText('.ra-menu .ra-mi', 'ゆっくり始まる');
+    // 「曲線…」（③ の曲線の欄へ）が増えた（pro-ui-spec.md §3.4）。名前は、数値の欄の札と同じ物（§4.1）
+    check('補間のメニューは 5 種 + 曲線… + キーを消す', (await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((e) => e.textContent).join()`)).replace('✓ ', '') === 'なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す');
+    await clickText('.ra-menu .ra-mi', 'だんだん速く');
     await sleep(150);
     m = await mot();
     const eases = m.tracks.flatMap((t) => t.keys.filter((q) => near(q.t, 18 / 24, 1e-4)).map((q) => q.ease));
@@ -302,7 +304,7 @@ async function main() {
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: ks[0].x, y: ks[0].y, button: 'right', buttons: 0, clickCount: 1 });
     await sleep(200);
     check('右クリックで補間のメニュー', (await count('.ra-menu')) === 1);
-    await clickText('.ra-menu .ra-mi', '切り替え');
+    await clickText('.ra-menu .ra-mi', '止めて切り替え');
     await sleep(150);
     m = await mot();
     check('0 秒のキーが step に', m.tracks.flatMap((t) => t.keys.filter((q) => near(q.t, 0)).map((q) => q.ease)).every((e) => e === 'step'));
@@ -482,7 +484,7 @@ async function main() {
           const clipped = [...document.querySelectorAll('.tl-lab-text')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
           const clippedCtl = [...document.querySelectorAll('.tl-top .tl-ctl, .tl-pop .tl-ctl')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
           const keysOut = [...document.querySelectorAll('.tl-key')].filter((k) => { const b = k.getBoundingClientRect(); const t = k.parentElement.getBoundingClientRect(); return b.left < t.left - 1 || b.right > t.right + 1; }).length;
-          return { w: r.width, h: r.height, overlap, outTop, clipped, clippedCtl, keysOut, docOver: document.documentElement.scrollWidth - window.innerWidth, tlOver: tl.scrollWidth - tl.clientWidth, inline: document.querySelectorAll('.tl-ctls > *').length, folded: document.querySelectorAll('.tl-pop > *').length, rows: document.querySelectorAll('.tl-row').length, exp: document.querySelectorAll('.tl-exp').length, more: !document.querySelector('.tl-more').hidden };
+          return { w: r.width, h: r.height, overlap, outTop, clipped, clippedCtl, keysOut, docOver: document.documentElement.scrollWidth - window.innerWidth, tlOver: tl.scrollWidth - tl.clientWidth, inline: document.querySelectorAll('.tl-ctls > *').length, folded: document.querySelectorAll('.tl-pop .tl-ctl').length, rows: document.querySelectorAll('.tl-row').length, exp: document.querySelectorAll('.tl-exp').length, more: !document.querySelector('.tl-more').hidden };
         })()`);
         const tag = `${w}-${dark ? 'dark' : 'light'}`;
         console.log(`      ${tag}: ${JSON.stringify(info)}`);
@@ -490,7 +492,8 @@ async function main() {
         check(`${tag}: 横はみ出し 0（ページ・タイムライン）`, info.docOver <= 0 && info.tlOver <= 0, `${info.docOver}/${info.tlOver}`);
         check(`${tag}: 見出し・ボタンの字が切れない`, info.clipped.length === 0 && info.clippedCtl.length === 0, JSON.stringify([info.clipped, info.clippedCtl]));
         check(`${tag}: 印が時間軸の外に出ない`, info.keysOut === 0);
-        if (w === 375) check('375: 全部の 1 行だけ・区分を開けない・部品は全部 … の中', info.rows === 1 && info.exp === 0 && info.inline === 0 && info.more && info.folded === 9, JSON.stringify(info));
+        // 9 → 20: 上の行の物が 12（仕上がり・グラフ・通り道 が増えた）と、いつも … に入る物が 8（音を敷く… から 全体を見る まで。pro-ui-spec.md §3.1）
+        if (w === 375) check('375: 全部の 1 行だけ・区分を開けない・部品は全部 … の中', info.rows === 1 && info.exp === 0 && info.inline === 0 && info.more && info.folded === 20, JSON.stringify(info));
         await shot(`I-${tag}`);
         if (info.more) {
           await click('.tl-more');
@@ -588,14 +591,14 @@ async function main() {
     await sleep(250);
     const pr = await rect('.tl-pop');
     check('375×667: 小窓が画面の中（上が切れない）', pr.y >= 0 && pr.y + pr.h <= 667.5 && pr.x >= 0 && pr.x + pr.w <= 375.5, JSON.stringify(pr));
-    const parts = await ev(`[...document.querySelectorAll('.tl-pop > *')].map((_, i) => i)`);
+    const parts = await ev(`[...document.querySelectorAll('.tl-pop .tl-ctl')].map((_, i) => i)`); // 間の区切りの線は数えない
     let allOk = true;
     const bad = [];
     for (const i of parts) {
-      const r = await ev(`(() => { const e = document.querySelectorAll('.tl-pop > *')[${i}]; e.scrollIntoView({ block: 'nearest' }); const b = e.getBoundingClientRect(); const p = document.querySelector('.tl-pop').getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { label: e.textContent.trim() || e.className, inPop: b.top >= p.top - 1 && b.bottom <= p.bottom + 1, inView: b.top >= 0 && b.bottom <= window.innerHeight, hit: !!hit && e.contains(hit) }; })()`);
+      const r = await ev(`(() => { const e = document.querySelectorAll('.tl-pop .tl-ctl')[${i}]; e.scrollIntoView({ block: 'nearest' }); const b = e.getBoundingClientRect(); const p = document.querySelector('.tl-pop').getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { label: e.textContent.trim() || e.className, inPop: b.top >= p.top - 1 && b.bottom <= p.bottom + 1, inView: b.top >= 0 && b.bottom <= window.innerHeight, hit: !!hit && e.contains(hit) }; })()`);
       if (!(r.inPop && r.inView && r.hit)) { allOk = false; bad.push(r); }
     }
-    check(`375×667: 小窓の 9 つの部品が全部見えて押せる（必要ならその場スクロール）`, allOk && parts.length === 9, JSON.stringify(bad));
+    check(`375×667: 小窓の 20 の部品が全部見えて押せる（必要ならその場スクロール。9 → 20 の理由は I と同じ）`, allOk && parts.length === 20, JSON.stringify(bad));
     await shot('K-375x667-pop');
     await ev(`document.querySelector('.tl-pop .tl-dur').scrollIntoView({ block: 'nearest' }); true`);
     const dr = await rect('.tl-pop .tl-dur');
@@ -637,6 +640,8 @@ async function main() {
 
   await step('L', 'ドラッグ中の Esc・2 本目の指', async () => {
     const before = JSON.stringify(await mot());
+    // 引いている間は previewMotion で、ステージの絵も一緒に動く（pro-ui-spec.md §0）。だから store.motions は仮の姿。「まだ直していない」は、積んだ側（settled）で見る
+    const settled = async () => JSON.stringify(await rigX(`JSON.parse(JSON.stringify(d.store.settled.motions.find((m) => m.id === ${JSON.stringify(ID)}) ?? null))`));
     const label0 = await rigX(`d.store.undoLabel`);
     let ks = await keyBtns('all');
     let k = ks[1];
@@ -655,10 +660,10 @@ async function main() {
     const ghost0 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
     await ev(`(() => { for (const type of ['pointermove', 'pointerup']) window.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: 5, clientY: 5, bubbles: true })); return true; })()`);
     const ghost1 = await ev(`[...document.querySelectorAll('.tl-row[data-row="all"] .tl-key')][1].style.transform`);
-    check('引いている間の 2 本目の指は無視（印は動かない・離しても確定しない）', ghost0 !== '' && ghost1 === ghost0 && JSON.stringify(await mot()) === before, JSON.stringify({ ghost0, ghost1 }));
+    check('引いている間の 2 本目の指は無視（印は動かない・離しても確定しない）', ghost0 !== '' && ghost1 === ghost0 && (await settled()) === before && (await rigX(`d.store.undoLabel`)) === label0, JSON.stringify({ ghost0, ghost1 }));
     await mouse('mouseReleased', k.x - 60, k.y);
     await sleep(150);
-    check('最初の指を離すと 1 手', JSON.stringify(await mot()) !== before && (await rigX(`d.store.undoLabel`)) === 'キーを動かす');
+    check('最初の指を離すと 1 手', (await settled()) !== before && (await rigX(`d.store.undoLabel`)) === 'キーを動かす');
   });
 
   await step('J', 'コンソールのエラー 0', async () => {

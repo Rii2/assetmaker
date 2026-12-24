@@ -1,18 +1,19 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-deform.test.ts
 // なめらかな変形（関節の曲げ・揺れの鎖・保存・再生と書き出しの一致）の試験。docs/assetmaker/p11-contract.md。
-import { addCustomSlot, addVariant, emptyCharacter, moveSlot, removeCustomSlot, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addVariant, applySkin, emptyCharacter, moveSlot, removeCustomSlot, setActive } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { frameCount, frameTime, sampleAnimation } from '../src/rig/anim.ts';
-import { slotRig } from '../src/rig/deform/items.ts';
+import { slotGeom, slotRig } from '../src/rig/deform/items.ts';
 import { softItems } from '../src/rig/deform/gl-draw.ts';
 import { meshBounds, meshRestPoint } from '../src/rig/deform/mesh.ts';
 import { deformFromUnknown, setDeform, setSlotDeform } from '../src/rig/deform/plan.ts';
 import { createTimeline, stagePose } from '../src/rig/deform/timeline.ts';
-import { usedBones } from '../src/rig/family.ts';
+import { slotDef, usedBones } from '../src/rig/family.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { alphaBounds, itemsBounds, renderFrame } from '../src/rig/raster.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
 import { lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { hitSlot, itemBox } from '../src/rig/stage-model.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -213,6 +214,37 @@ function moved(it: DrawItem, x: number, y: number): Vec2 | null {
   check('1 コマずつ進めても、髪が鎖で揺れる（なめらかに）', prev !== null && jump < 5, `1 コマの最大 ${jump.toFixed(1)} 度`);
   check('1 コマずつ進めた揺れは、繰り返しの揺れに落ち着く', far < 2.5, `差の最大 ${far.toFixed(1)} 度`);
 }
+{
+  // 走りの途中で絵が替わる: 色違いの写し（絵は別の物・網の形は同じ）なら揺れは続き、形の違う絵なら初めから
+  const run = preset('run'); const made = makeColorSkins(setDeform(ONE, { wind: 0.5 }), [{ name: '緑', sources: [[196, 120, 70], [215, 90, 110]], targets: [[60, 200, 90], [80, 90, 210]] }]).character; const green = applySkin(made, made.skins[0].id);
+  /** i コマ目に who(i) を出して進める。cut = 後ろ髪の揺れだけを、わざと初めからにするコマ。 */
+  const play = (who: (i: number) => RigCharacter, cut = -1): { soft: string[]; hair: string[]; move: number[]; live: ReturnType<typeof createAuto> } => {
+    const live = createAuto(1); const soft: string[] = []; const hair: string[] = []; const move: number[] = []; let prev: Float32Array | null = null;
+    for (let i = 0; i < 120; i++) {
+      if (i === cut) delete live.soft!.chains.hairBack;
+      const c = who(i); const f = stepAuto(live, c, FS, sampleAnimation(run, i / 60), i ? 1 / 60 : 0, AUTO_DEFAULT); const xy = item(solve(c, FS, f).items, 'hairBack')?.mesh?.xy;
+      soft.push(JSON.stringify(Object.entries(f.soft ?? {}).map(([k, v]) => [k, ...v]))); hair.push(JSON.stringify([...(f.soft?.hairBack ?? [])]));
+      let far = 0; if (xy && prev?.length === xy.length) for (let k = 0; k < xy.length; k += 2) far = Math.max(far, Math.hypot(xy[k] - prev[k], xy[k + 1] - prev[k + 1]));
+      move.push(far); prev = xy ? new Float32Array(xy) : prev;
+    }
+    return { soft, hair, move, live };
+  };
+  const equal = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+  const plain = play(() => made); const swaps = [31, 44, 58, 73].map((at) => ({ at, r: play((i) => (i < at ? made : green)) })); const most = Math.max(...plain.move.slice(30)); const pop = Math.max(...swaps.map(({ at, r }) => r.move[at]));
+  const softs = Object.keys(plain.live.soft!.chains);
+  check('着替え: 色違いのスキンに替えたコマでも、髪・しっぽ・スカートの揺れは替えない時とぴったり同じ', softs.length >= 3 && softs.every((k) => green.slots[k].variants[green.slots[k].active].name === '基本 緑') && swaps.every(({ r }) => equal(r.soft, plain.soft)) && pop <= most, `${softs.join()}・後ろ髪の 1 コマの動き ${pop.toFixed(1)} 画素（替えない時の最大 ${most.toFixed(1)}）`);
+  check('着替え: 1 コマごとに替えても・元の見た目に戻しても同じ', equal(play((i) => (i > 40 && i % 2 ? green : made)).soft, plain.soft));
+  const now = green.slots.hairBack.variants[green.slots.hairBack.active];
+  check('着替え: 形を比べるのは替わったコマだけ（その後は、新しい絵の網を持つ）', swaps[0].r.live.soft!.chains.hairBack.nodes === slotGeom(green, FS, slotDef(green, 'hairBack')!, now).geom!.nodes && plain.live.soft!.chains.hairBack.nodes !== swaps[0].r.live.soft!.chains.hairBack.nodes);
+  // 形の違う絵: 長さだけが違う（節の数は同じ）・ずっと短い
+  const cut = 50; const other = (h: number): RigCharacter => { const a = box(J.head.x - 60, 60, 120, h, [196, 120, 70]); const c = addVariant(made, 'hairBack', '別の形', a.image, a.x, a.y); return setActive(c, 'hairBack', c.slots.hairBack.variants.length - 1); };
+  const nodes = (c: RigCharacter): string => { const g = slotGeom(c, FS, slotDef(c, 'hairBack')!, c.slots.hairBack.variants[c.slots.hairBack.active]).geom!; return `${g.cols}×${g.n}`; };
+  const shapes = [372, 200].map(other); const began = shapes.map((c) => { const who = (i: number): RigCharacter => (i < cut ? made : c); const r = play(who); return equal(r.hair, play(who, cut).hair) && r.hair[cut] !== plain.hair[cut]; });
+  check('形の違う絵に替えた時は、今までどおり揺れの初めから', nodes(shapes[0]) === nodes(made) && nodes(shapes[1]) !== nodes(made) && began.every(Boolean), `列×節 ${nodes(made)} → ${shapes.map(nodes).join()}`);
+  // しまっている間に着替えた髪（形は同じ）は、しまう前の揺れの続きにしない
+  const off = [1, 25].map((n) => { const who = (i: number): RigCharacter => (i < cut ? made : i < cut + n ? setActive(green, 'hairBack', -1) : green); return equal(play(who).hair, play(who, cut + n).hair); });
+  check('しまっている間に着替えて戻した絵は、今までどおり揺れの初めから', off.every(Boolean));
+}
 
 // ---- 5. 飾り・替えの絵 ---------------------------------------------------------------------------
 {
@@ -329,6 +361,52 @@ for (const T of BUILTIN_TEMPLATES) {
   const c = setDeform(buildMannequin(SS), { enabled: true }); const s = Object.keys(c.slots).find((k) => k === 'armUpperR')!;
   const att: Attachment = c.slots[s].variants[0];
   check('同じキャラクターでは、網を 1 度だけ作る', slotRig(c, SS, s, att) === slotRig(c, SS, s, att) && slotRig({ ...c }, SS, s, att) === slotRig(c, SS, s, att));
+}
+
+// ---- 10. 足首（つま先の形を保つ・継ぎ目を割らない）-------------------------------------------------------
+{
+  const SIDE = BUILTIN_TEMPLATES.find((t) => t.id === 'side-standard')!;
+  const via = (m: readonly number[], x: number, y: number): Vec2 => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+  const apart = (a: Vec2 | null, b: Vec2 | null): number => (a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 999);
+  /** 絵の不透明な点（3 画素おき）。 */
+  const dots = (a: { image: RGBAImage; x: number; y: number }): P[] => { const o: P[] = []; for (let y = 1; y < a.image.height; y += 3) for (let x = 1; x < a.image.width; x += 3) if (a.image.data[(y * a.image.width + x) * 4 + 3] > 200) o.push([a.x + x, a.y + y]); return o; };
+  const BENDS = [-60, -40, -20, 20, 40];
+  /** 足首を曲げて、点（足の骨 or すねの骨に付くはずの所）がいちばんずれた幅。 */
+  const drift = (c: RigCharacter, T: typeof SIDE, slot: string, bone: string, pts: readonly P[]): number => Math.max(...BENDS.map((deg) => { const s = solve(c, T, posed({ legLowerR: -deg, footR: deg })); const it = item(s.items, slot); return Math.max(...pts.map(([x, y]) => apart(moved(it, x, y), via(s.bones[bone], x, y)))); }));
+
+  const bad: string[] = []; let worst = 0;
+  for (const T of BUILTIN_TEMPLATES) {
+    const c = setDeform(buildMannequin(T), { enabled: true }); const j = c.joints.footR; const all = dots(c.slots.footR.variants[0]); const far = Math.max(...all.map(([x]) => x - j.x));
+    const d = drift(c, T, 'footR', 'footR', all.filter(([x]) => x - j.x > far * 0.65)); worst = Math.max(worst, d); if (d > 0.6) bad.push(`${T.name} ${d.toFixed(1)}`);
+  }
+  check('素体の全部で、足首を -60〜40 度曲げてもつま先の形が変わらない', bad.length === 0, bad.join('・') || `ずれ 最大 ${worst.toFixed(2)} 画素`);
+  const base = setDeform(buildMannequin(SIDE), { enabled: true }); const j = base.joints.footR; const k = base.joints.legLowerR;
+  check('靴（筒の無い足）は曲げずに足の骨に付き、すねはまっすぐのまま', item(solve(base, SIDE, posed({ footR: -50 })).items, 'footR').mesh === undefined && item(solve(base, SIDE, posed({ footR: -50 })).items, 'legLowerR').mesh === undefined);
+  const plan = (c: RigCharacter, id: string): string => { const g = slotRig(c, SIDE, id, c.slots[id].variants[0]); return g?.kind === 'bend' ? g.plan.joints.filter((x) => !/^foot/.test(x.bone)).map((x) => `${x.bone} ${x.b0.toFixed(1)}/${x.reach.toFixed(1)}`).join() : ''; };
+  const WANT = [['legUpperR', 'legLowerR 20.0/33.0'], ['legLowerR', 'legLowerR 20.0/33.0'], ['armLowerR', 'armLowerR 15.0/25.0,handR 11.0/18.6'], ['handR', 'handR 11.0/18.6']] as const;
+  check('ひざ・手首の曲がる幅は、足首の測り方で変わらない', WANT.every(([id, want]) => plan(base, id) === want), WANT.map(([id]) => plan(base, id)).join('｜'));
+
+  // 自分で描いた足: 長ぐつ（すねの途中まで筒）・平らに切り分けたはだし・すねと足が 1 枚
+  const put = (c: RigCharacter, id: string, a: Art | null): RigCharacter => ({ ...c, slots: { ...c.slots, [id]: { variants: a ? [{ ...base.slots[id].variants[0], ...a }] : [], active: 0 } } });
+  const g = SIDE.joints.root.y; const toe: P[] = [[j.x + 40, g - 8], [j.x + 55, g - 12], [j.x + 60, g - 6]];
+  const over = (...a: Art[]): Art => { const x = Math.min(...a.map((q) => q.x)); const y = Math.min(...a.map((q) => q.y)); const width = Math.max(...a.map((q) => q.x + q.image.width)) - x; const height = Math.max(...a.map((q) => q.y + q.image.height)) - y; const data = new Uint8ClampedArray(width * height * 4); for (const q of a) for (let v = 0; v < q.image.height; v++) for (let u = 0; u < q.image.width; u++) { const i = (v * q.image.width + u) * 4; const o = ((v + q.y - y) * width + u + q.x - x) * 4; if (q.image.data[i + 3] > data[o + 3]) data.set(q.image.data.subarray(i, i + 4), o); } return { image: { data, width, height }, x, y }; };
+  const SKIN = [255, 224, 200]; const sole = tube([[j.x, g - 13], [j.x + 62, g - 10]], [13, 9], SKIN); const instep = tube([[j.x, j.y], [j.x + 38, g - 12]], [14, 9], SKIN); const shin = tube([[k.x, k.y], [j.x, j.y]], [21, 14], SKIN);
+  const mid: P = [k.x + (j.x - k.x) * 0.5, k.y + (j.y - k.y) * 0.5];
+  const boot = put(base, 'footR', over(tube([mid, [j.x, j.y]], [22, 17], SKIN), instep, sole));
+  const cuff: P[] = [[mid[0] - 12, mid[1]], [mid[0] + 12, mid[1]], [mid[0], mid[1] + 25]];
+  check('長ぐつ: つま先は足に、筒の上はすねに付いて行く', drift(boot, SIDE, 'footR', 'footR', toe) < 0.6 && drift(boot, SIDE, 'footR', 'legLowerR', cuff) < 0.6, `${drift(boot, SIDE, 'footR', 'footR', toe).toFixed(2)}・${drift(boot, SIDE, 'footR', 'legLowerR', cuff).toFixed(2)} 画素`);
+  const wide = [22, 24, 28].map((r) => { const b = put(base, 'footR', over(tube([mid, [j.x, j.y]], [r, r], SKIN), instep, sole)); return Math.max(drift(b, SIDE, 'footR', 'footR', toe), drift(b, SIDE, 'footR', 'legLowerR', cuff)); });
+  check('すねより太い長ぐつ: 筒はすねに付いて行き（すねが横から抜けない）、つま先は足に付く', wide.every((v) => v < 0.6), `${wide.map((v) => v.toFixed(2)).join('・')} 画素`);
+  const note = (c: RigCharacter, id: string): string => { const r = deformRow(c, SIDE, id)!; return `${r.knobs}:${r.note}`; }; const HARD = 'none:つま先がつぶれないように、足は硬いまま動きます';
+  check('欄: 靴の足は、硬いまま動く本当の訳を言う（手で「曲がる」にしても）・長ぐつと、ほかの部位は今までどおり', note(base, 'footR') === HARD && note(setSlotDeform(base, 'footR', { mode: 'bend' }), 'footR') === HARD && note(boot, 'footR') === 'bend:自動では「曲がる」です' && note(setSlotDeform(base, 'head', { mode: 'bend' }), 'head') === 'none:曲がる関節が無いので、硬いまま動きます', `${note(base, 'footR')}・${note(boot, 'footR')}`);
+  /** y で切り分ける（above = 上の側を残す）。 */
+  const cut = (a: Art, y: number, above: boolean): Art => { const data = a.image.data.slice(); for (let v = 0; v < a.image.height; v++) if ((v + a.y < y) !== above) data.fill(0, v * a.image.width * 4, (v + 1) * a.image.width * 4); return { ...a, image: { ...a.image, data } }; };
+  const whole = over(shin, instep, sole); const line = Math.round(j.y) - 4;
+  const bare = put(put(base, 'legLowerR', cut(whole, line, true)), 'footR', cut(whole, line, false)); let gap = 0;
+  for (const deg of BENDS) { const s = solve(bare, SIDE, posed({ legLowerR: -deg, footR: deg })).items; for (let x = -12; x <= 12; x += 3) gap = Math.max(gap, apart(moved(item(s, 'legLowerR'), j.x + x, line), moved(item(s, 'footR'), j.x + x, line))); }
+  check('平らに切り分けたはだし: かかとの継ぎ目が割れず、つま先は変わらない', gap < 1.2 && drift(bare, SIDE, 'footR', 'footR', toe) < 0.6, `継ぎ目 ${gap.toFixed(2)}・つま先 ${drift(bare, SIDE, 'footR', 'footR', toe).toFixed(2)} 画素`);
+  const one = put(put(base, 'legLowerR', whole), 'footR', null);
+  check('すねと足が 1 枚の絵でも、つま先の形が変わらない', drift(one, SIDE, 'legLowerR', 'footR', toe) < 0.6, `${drift(one, SIDE, 'legLowerR', 'footR', toe).toFixed(2)} 画素`);
 }
 
 console.log(`\n${passes} 件成功・${failures} 件失敗`);

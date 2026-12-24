@@ -2,7 +2,7 @@
 import type { RGBAImage } from '../../core/types.ts';
 import { RigError } from '../types.ts';
 import type {
-  AutoMotion, DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure,
+  AutoMotion, DrawItem, FramePose, PngCodec, Rect, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportMeasure, RigExportSound,
   RigTemplate, SolvedPose,
 } from '../types.ts';
 import { assembleApng } from './apng.ts';
@@ -12,6 +12,10 @@ import type { SheetTag } from './sheet.ts';
 import { motionLabels, safeName } from './names.ts';
 import { godotTres, godotTscn, sheetCapacity } from './godot.ts';
 import type { VideoFactory } from './video.ts';
+import { readAhead } from '../anim.ts';
+import { frameEvents } from './events.ts';
+import { motionSound } from './sound.ts';
+import { trimPacker } from './trim.ts';
 
 /** 本物は ENGINE と IMPORT の関数。試験では偽物を渡す。 */
 export interface ExportEngine {
@@ -28,6 +32,11 @@ const MAX_PIXELS = 600_000_000;
 /** GIF は 1 つの動きのコマを全部持ってから色を決めるので、動きごとの上限も見る。 */
 const MAX_GIF_PIXELS = 100_000_000;
 const SUPPORTED = ['sheet', 'frames', 'gif', 'apng', 'mp4', 'webm', 'godot'];
+/** GIF の時間は 1/100 秒きざみ。50 コマ／秒より速くは並べられない。 */
+const GIF_MAX_FPS = 50;
+const fpsOf = (job: RigExportJob): number => (job.kind === 'gif' && job.fps > GIF_MAX_FPS ? GIF_MAX_FPS : job.fps);
+/** 詰めたシートを作るか（シートだけ）。 */
+const trims = (job: RigExportJob): boolean => job.kind === 'sheet' && job.trim === true;
 
 interface Group { label: string; skinName: string | null; c: RigCharacter; anim: RigAnimation; solved: SolvedPose[] }
 interface Plan { groups: Group[]; region: Rect | null; cellW: number; cellH: number; frames: number; skins: (string | null)[] }
@@ -50,6 +59,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
   }
   if (chosen.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
   const labels = motionLabels(chosen);
+  const read = new Map(chosen.map((a) => [a, readAhead(a, fpsOf(job))]));
   const skinSets: { id: string | null; name: string | null }[] = job.skinIds.length === 0
     ? [{ id: null, name: null }]
     : job.skinIds.map((id) => ({ id, name: c.skins.find((s) => s.id === id)?.name ?? id }));
@@ -60,7 +70,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
     for (const a of chosen) {
       if (signal?.aborted) throw cancelled();
       const solved: SolvedPose[] = [];
-      for (const pose of e.bake(cs, t, a, job.fps, job.auto)) {
+      for (const pose of e.bake(cs, t, read.get(a)!, fpsOf(job), job.auto)) {
         const s = e.solve(cs, t, pose);
         solved.push(s);
         const b = e.itemsBounds(s.items);
@@ -128,7 +138,10 @@ function measureOf(job: RigExportJob, p: Plan, c: RigCharacter): RigExportMeasur
   const per = p.groups.length / skinCount;
   const addSheet = (name: string, count: number) => {
     const l = layoutSheet(count, p.cellW, p.cellH, job.maxSheet);
-    if (!l) { tooBig = true; sheets.push({ name, w: p.cellW * count, h: p.cellH }); } else sheets.push({ name, w: l.w, h: l.h });
+    if (l) sheets.push({ name, w: l.w, h: l.h });
+    // 詰めたシートは描くまで大きさが分からない。マス目で入らなくても、詰めれば入ることがある（入らなければ run が too_large）
+    else if (trims(job)) sheets.push({ name, w: job.maxSheet, h: job.maxSheet });
+    else { tooBig = true; sheets.push({ name, w: p.cellW * count, h: p.cellH }); }
   };
   if (job.kind === 'sheet') {
     p.skins.forEach((_, si) => {
@@ -173,7 +186,7 @@ function padCell(img: RGBAImage, pad: number, fill: [number, number, number] | n
 }
 
 export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], e: ExportEngine, png: PngCodec,
-  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; video?: VideoFactory; onNote?(text: string): void }): Promise<RigExportFile[]> {
+  hooks?: { onProgress?(done: number, total: number, label: string): void; signal?: AbortSignal; video?: VideoFactory; onNote?(text: string): void; /** 動画に入れる音（pro-contract.md §9）。 */ sounds?: readonly RigExportSound[] }): Promise<RigExportFile[]> {
   const signal = hooks?.signal;
   if (signal?.aborted) throw cancelled();
   const p = plan(job, c, t, anims, e, signal);
@@ -207,7 +220,8 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
   const per = p.groups.length / p.skins.length;
   const stems = groupStems(p.groups, bases, per);
   const sheetName = godotSheetNamer(bases);
-  const fps = job.fps;
+  const fps = fpsOf(job);
+  if (fps !== job.fps) hooks?.onNote?.(`GIF は 1/100 秒きざみなので、${job.fps} コマではなく ${fps} コマで作りました`);
   const delayMs = 1000 / fps;
   for (let si = 0; si < p.skins.length; si++) {
     const base = bases[si];
@@ -223,19 +237,29 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
           g.solved.forEach((_, k) => names.push(`${id}_${String(k + 1).padStart(4, '0')}`));
           count += g.solved.length;
         }
-        const l = layoutSheet(count, cellW, cellH, job.maxSheet);
-        if (!l) throw new RigError('too_large', 'シートが上限に入りません');
-        // シート 1 枚 + コマ 1 枚だけが同時に載る
-        const sheet: RGBAImage = { data: new Uint8ClampedArray(l.w * l.h * 4), width: l.w, height: l.h };
-        let i = 0;
-        for (const gi of ids) for (const s of p.groups[gi].solved) {
-          const cell = await drawCell(p.groups[gi], s);
-          const ox = (i % l.cols) * cellW, oy = Math.floor(i / l.cols) * cellH;
-          for (let y = 0; y < cellH; y++) sheet.data.set(cell.data.subarray(y * cellW * 4, (y + 1) * cellW * 4), ((oy + y) * l.w + ox) * 4);
-          i++;
+        const events = ids.flatMap((gi) => { const g = p.groups[gi]; return frameEvents(g.c, t, g.anim, g.solved.length, fps).map((x) => ({ anim: g.label, ...x })); });
+        let sheet: RGBAImage, cols = 1, trimmed;
+        if (trims(job)) {
+          // 持つのは、切ったあとの違う絵だけ
+          const packer = trimPacker(job.maxSheet);
+          for (const gi of ids) for (const s of p.groups[gi].solved) packer.add(await drawCell(p.groups[gi], s));
+          ({ sheet, frames: trimmed } = packer.finish());
+        } else {
+          const l = layoutSheet(count, cellW, cellH, job.maxSheet);
+          if (!l) throw new RigError('too_large', 'シートが上限に入りません');
+          // シート 1 枚 + コマ 1 枚だけが同時に載る
+          sheet = { data: new Uint8ClampedArray(l.w * l.h * 4), width: l.w, height: l.h };
+          cols = l.cols;
+          let i = 0;
+          for (const gi of ids) for (const s of p.groups[gi].solved) {
+            const cell = await drawCell(p.groups[gi], s);
+            const ox = (i % l.cols) * cellW, oy = Math.floor(i / l.cols) * cellH;
+            for (let y = 0; y < cellH; y++) sheet.data.set(cell.data.subarray(y * cellW * 4, (y + 1) * cellW * 4), ((oy + y) * l.w + ox) * 4);
+            i++;
+          }
         }
         files.push({ name: `${name}.png`, data: await png.encode(sheet) });
-        const json = sheetJson({ image: `${name.split('/').pop()}.png`, w: l.w, h: l.h, cellW, cellH, cols: l.cols, count, fps, tags, names, origin, character: c.name, skin, scale: job.scale });
+        const json = sheetJson({ image: `${name.split('/').pop()}.png`, w: sheet.width, h: sheet.height, cellW, cellH, cols, count, fps, tags, names, origin, character: c.name, skin, scale: job.scale, trimmed, events });
         files.push({ name: `${name}.json`, data: new TextEncoder().encode(json) });
       };
       if (job.sheetLayout === 'all-in-one') await emit(base, idxs);
@@ -265,7 +289,8 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
       }
       const tres = godotTres({ sheets: sheetNames, cellW, cellH, cols, perSheet: cap, anims: idxs.map((gi) => ({ id: p.groups[gi].label, fps, loop: p.groups[gi].anim.loop, count: p.groups[gi].solved.length })) });
       files.push({ name: `${base}.tres`, data: new TextEncoder().encode(tres) });
-      const tscn = godotTscn({ name: base, tres: `${base}.tres`, first: p.groups[idxs[0]].label, cellW, cellH, origin });
+      const events = idxs.map((gi) => { const g = p.groups[gi]; return { anim: g.label, events: frameEvents(g.c, t, g.anim, g.solved.length, fps) }; });
+      const tscn = godotTscn({ name: base, tres: `${base}.tres`, first: p.groups[idxs[0]].label, cellW, cellH, origin, events });
       files.push({ name: `${base}.tscn`, data: new TextEncoder().encode(tscn) });
     } else {
       for (const gi of idxs) {
@@ -277,8 +302,9 @@ export async function runExport(job: RigExportJob, c: RigCharacter, t: RigTempla
           for (const s of g.solved) files.push({ name: `${base}/${id}/${id}${sep}${String(++k).padStart(4, '0')}.png`, data: await png.encode(await drawCell(g, s)) });
         } else if (job.kind === 'mp4' || job.kind === 'webm') {
           let sink;
+          const audio = motionSound(hooks?.sounds, g.anim, g.solved.length, fps);
           try {
-            sink = await hooks!.video!({ format: job.kind, fps, width: cellW, height: cellH, alpha: bg === null, background: bg ?? [255, 255, 255] });
+            sink = await hooks!.video!({ format: job.kind, fps, width: cellW, height: cellH, alpha: bg === null, background: bg ?? [255, 255, 255], ...(audio ? { audio } : {}) });
           } catch (e) {
             throw new RigError('unsupported', e instanceof Error ? e.message : '動画を作れません');
           }

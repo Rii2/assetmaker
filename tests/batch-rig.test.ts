@@ -3,7 +3,7 @@
 import { decodePng, encodePng, streamDeflate, streamInflate } from '../src/rig/png-browser.ts';
 import { readFileSync } from 'node:fs';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
+import { animationsFor, PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { runGame } from '../src/rig/export/game.ts';
@@ -12,7 +12,8 @@ import { bakeFrames } from '../src/rig/auto.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { applySkin } from '../src/rig/character.ts';
-import type { PngCodec, RigAnimation } from '../src/rig/types.ts';
+import { motionFits } from '../src/rig/family.ts';
+import type { MotionSound, PngCodec, RigAnimation, RigReply, RigRequest, RigTemplate } from '../src/rig/types.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import type { BatchItem, LogLine } from '../src/batch/types.ts';
 import { BatchError } from '../src/batch/types.ts';
@@ -23,7 +24,10 @@ import type { RigBatchSettings, RigUnitState } from '../src/batch/rig-model.ts';
 import { createUnitFolder, createUnitZip, MARK_NAME } from '../src/batch/rig-sink.ts';
 import { runRigBatch } from '../src/batch/rig-runner.ts';
 import type { RigPort } from '../src/batch/rig-runner.ts';
-import { templateOf } from '../src/batch/rig-port.ts';
+import { createRigPort, templateOf } from '../src/batch/rig-port.ts';
+import { createRigHandler } from '../src/rig/handler.ts';
+import { buildTemplatePsd } from '../src/rig/psd-out.ts';
+import { errorText } from '../src/rig/panel-model.ts';
 import { unzip } from '../src/util/unzip.ts';
 
 let passes = 0, fails = 0;
@@ -102,6 +106,11 @@ const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BAT
   const m = pickMotions(S({ motions: ['待機', '歩き', NOWHERE] }), { view: 'side' }, side, [own]);
   check('動き: 向きが違っても同じ名前・無い名前は知らせる・違う向きの自分の動きは入れない', eq(m.anims.map((a) => a.id), ['side-idle', 'side-walk']) && eq(m.missing, [NOWHERE]));
   check('動き: 全部 = その向きの全部 + 自分の動き', pickMotions(S({ motions: null }), { view: 'front' }, front, [own]).anims.length === PRESET_ANIMATIONS.filter((a) => a.views.includes('front')).length + 1 && MOTION_NAMES.length === new Set(MOTION_NAMES).size);
+  // 初めの一覧は、画面（10・11）と同じ物。斜めだけ、手を見せる動きが斜めの形になる。ほかの向きは、プリセットそのまま（数・並び・中身）
+  const all = (t: RigTemplate): RigAnimation[] => pickMotions(S({ motions: null }), { view: t.view }, t, []).anims, quarters = BUILTIN_TEMPLATES.filter((t) => t.view === 'quarter');
+  check('動き: 斜めの一覧は画面と同じ（「手を振る」も斜めの形）・名前の一覧は変わらない', quarters.length === 3 && quarters.every((t) => { const a = all(t), b = animationsFor(t.view, t.family); return a.length === b.length && a.every((x, i) => x === b[i]) && a.find((x) => x.name === '手を振る') !== PRESET_ANIMATIONS.find((x) => x.name === '手を振る'); }) && eq(MOTION_NAMES, [...new Set(PRESET_ANIMATIONS.map((a) => a.name))]));
+  check('動き: 正面・横・四足・獣人の一覧は、プリセットのまま', BUILTIN_TEMPLATES.filter((t) => t.view !== 'quarter').every((t) => { const a = all(t), b = PRESET_ANIMATIONS.filter((x) => motionFits(x, t.view, t.family)); return a.length === b.length && a.length > 20 && a.every((x, i) => x === b[i]); }));
+  check('動き: 一覧を渡せば、渡した物のまま', eq(pickMotions(S({ motions: null }), { view: 'quarter' }, quarters[0], [], PRESET_ANIMATIONS).anims, PRESET_ANIMATIONS.filter((x) => motionFits(x, 'quarter', quarters[0].family))));
   const c = { skins: [{ id: 's1' }, { id: 's2' }] } as never;
   check('依頼: ゲーム向けは allVariants・シートはスキンを全部・今の見た目だけなら空', unitJob(S(), 'web', c, []).allVariants === true && eq(unitJob(S(), 'sheet', c, []).skinIds, ['s1', 's2']) && eq(unitJob(S({ skins: 'current' }), 'sheet', c, []).skinIds, []) && unitJob(S({ skins: 'current' }), 'web', c, []).allVariants === false);
   check('印: コマ数は、コマ数を使う種類だけに効く・素体と取り込みの設定は PSD だけに効く', unitSettings(S(), 'web', false) === unitSettings(S({ fps: 30, templateId: 'side-standard' }), 'web', false) && unitSettings(S(), 'parts', false) !== unitSettings(S({ fps: 30 }), 'parts', false) && unitSettings(S(), 'web', true) !== unitSettings(S({ templateId: 'side-standard' }), 'web', true) && unitSettings(S(), 'web', true) !== unitSettings(S({ build: { splitLimbs: false, fillHidden: false, joints: 'fit' } }), 'web', true));
@@ -193,6 +202,50 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
   const doc = pj ? JSON.parse(new TextDecoder().decode(d!.files.get(pj)!)) as { slots: { variants: { image: string }[] }[] } : null;
   const all = new Set(d?.list() ?? []);
   check('名前の末尾が「.」のキャラクターも書ける・JSON の中の名前 = ファイル', r.sum.done === 2 && !!doc && doc.slots.every((s) => s.variants.every((v) => all.has(v.image))), pj);
+}
+
+{
+  // 斜めのキャラクター: 一括で書き出した「手を振る」は、10 の ④（画面の一覧の動きをそのまま書き出す）と 1 バイトも違わない
+  const quarter = BUILTIN_TEMPLATES.find((t) => t.id === 'quarter-sd')!, amQ = await packCharacter({ ...buildMannequin(quarter), name: 'ななめ' }, quarter, png, []);
+  const root = memDir('out'), s = S({ kinds: ['web', 'dragonbones', 'parts'], motions: ['手を振る', '肩をすくめる'] }), r = await run([item('q1', 'naname.amchar', amQ)], s, root);
+  const who = await unpackCharacter(amQ, png), t = templateOf(who.character, who.template), anims = animationsFor(t.view, t.family).filter((a) => s.motions!.includes(a.name)), wrong: string[] = [];
+  let files = 0;
+  for (const kind of s.kinds as ('web' | 'dragonbones' | 'parts')[]) for (const f of await runGame(unitJob(s, kind, who.character, anims), who.character, t, anims, png, GAME)) {
+    const at = `naname/${kind}/${f.name}`.split('/'), got = at.slice(0, -1).reduce<MemDir | undefined>((d, n) => d?.dirs.get(n), root)?.files.get(at[at.length - 1]);
+    files++; if (!got || !Buffer.from(got).equals(Buffer.from(f.data))) wrong.push(at.join('/'));
+  }
+  check('斜め: 一括の「手を振る」「肩をすくめる」は、画面から書き出した物と同じ（Web・DragonBones・パーツ別）', r.sum.done === 3 && anims.length === 2 && files > 10 && wrong.length === 0, wrong.length ? `違う ${wrong.join(', ')}` : `${files} ファイル`);
+}
+
+// ---- 本物の口（rig-port）: worker の代わりに、同じ中身をその場で動かす ---------------------------
+{
+  /** 本物の worker と同じに、渡した物は写しになる。 */
+  const fakeWorker = (): Worker => {
+    const subs = new Set<(e: { data: RigReply }) => void>();
+    const h = createRigHandler({ png, gameFiles: GAME, post: (r) => { const data = structuredClone(r); for (const cb of subs) cb({ data }); } });
+    return { postMessage: (m: RigRequest) => { void h.handle(structuredClone(m)); }, addEventListener: (t: string, cb: never) => { if (t === 'message') subs.add(cb); }, terminate: () => {} } as unknown as Worker;
+  };
+  const real = createRigPort(fakeWorker);
+  const go = async (it: BatchItem, s: RigBatchSettings): Promise<{ root: MemDir; states: Map<string, RigUnitState> }> => {
+    const root = memDir('out');
+    const r = await runRigBatch(planUnits([it], s), s, real, createUnitFolder(root), { signal: new AbortController().signal, which: 'all', onState: () => {}, onProgress: () => {}, onLog: () => {} });
+    return { root, states: r.states };
+  };
+  const written = (root: MemDir, dir: string): Uint8Array => root.dirs.get(dir)!.dirs.get('amchar')!.files.get('あかり.amchar')!;
+  const mine: RigAnimation = { ...own, id: 'user-0000abcd' }; // user- で始まらない id は、開くたびに付け直される
+  const voice: MotionSound = { motion: mine.id, name: 'こんにちは', channels: [Int16Array.from({ length: 4800 }, (_, i) => Math.round(9000 * Math.sin(i / 7)))], offset: 0.25, volume: 0.6, text: 'こんにちは' };
+  const chara = { ...buildMannequin(front), name: 'あかり' };
+  const loud = await packCharacter(chara, front, png, [mine], undefined, [voice]), quiet = await packCharacter(chara, front, png, [mine]);
+  const { root } = await go(item('v', 'voice.amchar', loud), S({ kinds: ['web', 'package'] }));
+  const got = (await unpackCharacter(written(root, 'voice'), png)).sounds;
+  check('.amchar を開いて書き直しても、動きに敷いた声が残る（ずれ・音量・文も）', got.length === 1 && got[0].motion === mine.id && got[0].offset === 0.25 && got[0].volume === 0.6 && got[0].text === 'こんにちは' && eq([...got[0].channels[0]], [...voice.channels[0]]), `${got.length} 本`);
+  const plain = await go(item('p', 'plain.amchar', quiet), S({ kinds: ['package'] }));
+  const re = await unpackCharacter(quiet, png), want = await packCharacter(re.character, templateOf(re.character, re.template), png, re.motions);
+  check('音の無い .amchar の結果は、今までと 1 バイトも違わない', Buffer.from(written(plain.root, 'plain')).equals(Buffer.from(want)));
+  const blank = await go(item('b', 'blank.psd', buildTemplatePsd(chara, front)), S({ kinds: ['web'] })), wrong = await go(item('w', 'wrong.psd', new Uint8Array([1, 2, 3])), S({ kinds: ['web'] }));
+  const said = (r: { states: Map<string, RigUnitState> }): string => [...r.states.values()][0].message;
+  check('描いていない素体の PSD は、どこに描けばよいかを言う・読めない PSD の文は今までどおり', said(blank) === errorText('empty', 'psd-build') && said(wrong) === errorText('bad_file', 'psd'), `${said(blank)} ／ ${said(wrong)}`);
+  real.dispose();
 }
 
 // ---- 3. ZIP -------------------------------------------------------------------------------------

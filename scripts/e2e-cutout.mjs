@@ -45,7 +45,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 let consoleErrors = [];
 let posts = 0;
@@ -172,6 +172,21 @@ async function mouseClick(x, y) {
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
+/** 入切の名前・つまみ・「?」を本物のマウスで押す。名前とつまみは切り替わり、「?」では切り替わらない。 */
+async function pressSwitch(f) {
+  const on = () => ev(`document.querySelector('${f} input').checked`);
+  const at = (js) => ev(`(() => { const l = document.querySelector('${f}'); l.scrollIntoView({ block: 'center' }); const e = ${js}; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const push = async (js) => { const p = await at(js); await mouseClick(p.x, p.y); await sleep(250); return on(); };
+  const q = `l.querySelector('.help-wrap button')`;
+  const was = await on();
+  const name = await push(`(() => { const g = document.createRange(); g.selectNodeContents(l.querySelector('.label-text').firstChild); return g; })()`);
+  const knob = await push(`l.querySelector('.track')`);
+  const help = await push(q);
+  await push(q); // 開いた説明の固定を外す
+  await ev(`document.activeElement?.blur()`); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }); await sleep(150); // 説明を閉じる（開いたままだと、次の Esc が説明の方に使われる）
+  return { ok: name === !was && knob === was && help === was && (await on()) === was, detail: JSON.stringify({ was, name, knob, help }) };
+}
+
 const workers = () => ev(`window.__workers.filter((u) => /\\/worker-[\\w-]+\\.js/.test(u)).length`);
 
 
@@ -394,6 +409,9 @@ async function main() {
     const gap = await ev(`(() => { const t = document.querySelector('${R} [data-f="b-con"] .label-text'); const w = t.querySelector('.help-wrap'); const rg = document.createRange(); rg.selectNodeContents(t.firstChild); const a = rg.getBoundingClientRect(); const b = w.getBoundingClientRect(); const t2 = document.querySelector('${R} [data-f="b-tol"] .label-text'); const r2 = document.createRange(); r2.selectNodeContents(t2.firstChild); return { sw: Math.round(b.left - a.right), range: Math.round(t2.querySelector('.help-wrap').getBoundingClientRect().left - r2.getBoundingClientRect().right) }; })()`);
     check('「つながった所だけ」と「?」の間隔が「範囲」と同じ', gap.sw === gap.range && gap.sw >= 4, JSON.stringify(gap));
     check('範囲は既定 12・つながった所だけ ON', (await getVal('b-tol')) === '12' && (await ev(`document.querySelector('${R} [data-k="b-con"]').checked`)));
+    const sb = await pressSwitch(`${R} [data-f="b-con"]`);
+    check('「つながった所だけ」は名前とつまみで切り替わる・「?」では切り替わらない', sb.ok, sb.detail);
+    await settled();
     // 範囲を動かす
     await setRange('b-tol', 60);
     const h1 = await changed(h0);
@@ -427,6 +445,8 @@ async function main() {
     await sleep(200);
     check('結果が無いときは「ブラシで直す」を開けない（data-tip つき）', !(await ev(`document.querySelector('${R} [data-r="brush-d"]').open`)) && (await ev(`document.querySelector('${R} [data-r="brush-sum"]').dataset.tip`)) === '結果が出ると使えます');
     check('「つながった所だけ」は既定 OFF', !(await ev(`document.querySelector('${R} [data-k="p-con"]').checked`)));
+    const sp = await pressSwitch(`${R} [data-f="p-con"]`);
+    check('色を選ぶの「つながった所だけ」も、名前とつまみで切り替わる・「?」では切り替わらない', sp.ok, sp.detail);
     check('中央のカーソルは十字', (await toolOn()) && (await cursorNow()) === 'crosshair', await cursorNow());
     await clickImg(5, 5);
     await waitFor(`document.querySelectorAll('${R} .ct-dot').length === 1`, 5000, '丸が 1 つ');

@@ -37,7 +37,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -298,6 +298,81 @@ try {
     await sleep(200);
     const f2 = await sx(`st.view.frame`); await sleep(300);
     check('もう一度で止まる', !(await sx(`st.view.playing`)) && (await sx(`st.view.frame`)) === f2);
+    // マウスで押した部品の直後の Space は再生（その部品は押し直さない）。Tab で来た時は、その部品の物
+    const tapAt = async (expr) => { const r = await ev(`(() => { const e = ${expr}; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`); await mouseClick(r.x, r.y); await sleep(150); };
+    const space = async () => { await press(' ', 'Space', 32, { text: ' ' }); await sleep(250); };
+    const playing = () => sx(`st.view.playing`);
+    const LOOP = `document.querySelector('[aria-label="今のカットを繰り返す"]')`;
+    const loop = () => ev(`${LOOP}.getAttribute('aria-pressed')`);
+    await tapAt(LOOP);
+    const l0 = await loop();
+    await space();
+    const m1 = [await playing(), await loop()];
+    await space();
+    check('ボタンをマウスで押した後の Space: 再生と停止だけ（ボタンは押し直されない）', m1[0] === true && m1[1] === l0 && !(await playing()) && (await loop()) === l0, JSON.stringify([l0, m1, await playing(), await loop()]));
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await press('Tab', 'Tab', 9);
+    const onLoop = await ev(`document.activeElement === ${LOOP}`);
+    await space();
+    check('Tab で来たボタンの Space は、そのボタンの物（再生しない。繰り返しも元へ戻る）', onLoop && (await loop()) !== l0 && !(await playing()), JSON.stringify([onLoop, l0, await loop(), await playing()]));
+    // マウスで押したボタンから離れて、同じボタンへ Tab で戻る
+    const CAM = `document.querySelector('.sg-bar [aria-label^="カメラを動かす"]')`;
+    const cam = () => ev(`${S}.stage.cameraMode`);
+    await tapAt(CAM);
+    const g0 = await cam();
+    await tapAt(`document.querySelector('.sg-bar .sg-time')`);
+    const off = await ev(`document.activeElement !== ${CAM}`);
+    await press('Tab', 'Tab', 9);
+    const onCam = await ev(`document.activeElement === ${CAM}`);
+    await space();
+    check('マウスで押した後に空いた所を押し、Tab で同じボタンへ戻った時の Space も、そのボタンの物', g0 === true && off && onCam && (await cam()) === false && !(await playing()), JSON.stringify([g0, off, onCam, await cam(), await playing()]));
+    if (await playing()) await space();
+    if (await cam()) await tapAt(CAM);
+    const SUM = `[...document.querySelectorAll('#scene-panel summary')].find((x) => x.getClientRects().length)`;
+    await tapAt(SUM);
+    const o0 = await ev(`${SUM}.parentElement.open`);
+    await space();
+    check('折りたたみをマウスで押した後の Space も再生（開き閉じは変わらない）', (await playing()) && (await ev(`${SUM}.parentElement.open`)) === o0, JSON.stringify([o0, await playing()]));
+    await space();
+    await tapAt(SUM); // 開き閉じを元へ
+    await openStep(1);
+    const CHK = `[...document.querySelectorAll('#scene-panel input[type="checkbox"]')].find((x) => x.getClientRects().length && !x.disabled)`;
+    const has = await ev(`!!${CHK}`);
+    if (has) await tapAt(CHK);
+    const c0 = has && (await ev(`${CHK}.checked`));
+    await space();
+    check('切り替えをマウスで押した後の Space も再生（切り替えは変わらない）', has && (await playing()) && (await ev(`${CHK}.checked`)) === c0, JSON.stringify([has, c0, await playing()]));
+    await space();
+    if (has) await tapAt(CHK); // 切り替えを元へ
+    await openStep(1);
+    // 欄が作り直されてフォーカスを戻した後も、マウスで来たまま（次のカットへ入った時・元に戻した時）
+    await openStep(2);
+    const DUP = `[...document.querySelectorAll('[data-step="2"] button')].find((x) => x.textContent.trim() === '複製')`;
+    const cuts = () => sx(`p.cuts.length`);
+    const onDup = () => ev(`document.activeElement === ${DUP}`);
+    const n0 = await cuts();
+    await tapAt(DUP);
+    const u0 = [await onDup(), await cuts()];
+    await pressUndo(); await sleep(250);
+    const u1 = [await onDup(), await cuts()];
+    await space();
+    const u2 = [await playing(), await cuts()];
+    await space();
+    check('マウスで「複製」→ Ctrl+Z → Space: 再生と停止だけ（複製は押し直されない）', u0[0] && u0[1] === n0 + 1 && u1[0] && u1[1] === n0 && u2[0] && u2[1] === n0 && !(await playing()) && (await cuts()) === n0, JSON.stringify([n0, u0, u1, u2, await playing(), await cuts()]));
+    if (await playing()) await space();
+    while ((await cuts()) > n0) { await pressUndo(); await sleep(200); }
+    await tapAt(DUP);
+    const at0 = await sx(`(() => { const i = p.cuts.findIndex((c) => c.id === st.view.cutId); const f = p.cuts.slice(0, i + 1).reduce((n, c) => n + Math.round(c.duration * p.fps), 0); if (i < 0 || i === p.cuts.length - 1) throw new Error('次のカットが無い'); st.setView({ frame: f - 8 }); return st.view.cutId; })()`);
+    await space();
+    await waitFor(`${S}.store.view.cutId !== ${JSON.stringify(at0)}`, 5000, '次のカットへ入る');
+    await sleep(200);
+    const q0 = [await onDup(), await playing(), await cuts()];
+    await space();
+    check('再生が次のカットへ入って欄が作り直された後の Space: 止めるだけ', q0[0] && q0[1] && q0[2] === n0 + 1 && !(await playing()) && (await cuts()) === n0 + 1, JSON.stringify([q0, await playing(), await cuts()]));
+    if (await playing()) await space();
+    while ((await cuts()) > n0) { await pressUndo(); await sleep(200); }
+    await openStep(1);
   });
 
   await step('6', '書き出し MP4: 長さ・大きさ・音のずれ・プレビューと同じ絵', async () => {

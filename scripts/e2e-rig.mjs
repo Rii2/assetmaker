@@ -44,7 +44,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -84,7 +84,7 @@ async function connect() {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(DEAD_AI)}); } catch {}` });
   // ダウンロード（a.click）を拾う・worker への依頼を記録する・window.__hold の間は 'psd' の依頼を worker へ渡さない（進みの帯と中止を見るため）
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__dl = null; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return oc.call(this); };
-    window.__hold = false; window.__posted = []; const pm = Worker.prototype.postMessage; Worker.prototype.postMessage = function (m, ...r) { if (m && typeof m.type === 'string') { window.__posted.push({ type: m.type, options: m.options, template: m.template && m.template.id, target: m.target }); if (window.__hold && m.type === 'psd') return; } return pm.call(this, m, ...r); };` });
+    window.__hold = false; window.__posted = []; const pm = Worker.prototype.postMessage; Worker.prototype.postMessage = function (m, ...r) { if (m && typeof m.type === 'string') { window.__posted.push({ type: m.type, id: m.id, options: m.options, template: m.template && m.template.id, target: m.target }); if (window.__hold && m.type === 'psd') return; } return pm.call(this, m, ...r); };` });
 }
 async function setSize(w, h, dark = false) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -211,7 +211,7 @@ async function main() {
     check('タブの印は出ていない', await ev(`document.querySelector('#tab-rig .ws-dot').hidden`));
     check('isBusy() は false', (await ev(`window.__am.rig.isBusy()`)) === false);
     await click('.rig-more');
-    check('… を押すとメニュー: 保存・レイヤーで開く・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 一括へ送る:off 閉じる:off');
+    check('… を押すとメニュー: 保存・レイヤーで開く・絵だけ差し替える…・一括へ送る・閉じるは選べず、開く… は選べる', (await ev(`(() => { const m = document.querySelector('.rig-menu'); const b = [...m.querySelectorAll('button')]; return !m.hidden && b.map((x) => x.textContent + ':' + (x.disabled ? 'off' : 'on')).join(' '); })()`)) === '保存（.amchar）:off 開く…:on レイヤーで開く:off 絵だけ差し替える…:off 一括へ送る:off 閉じる:off');
     await pressEsc();
     await sleep(150);
     check('Esc でメニューが閉じる', await ev(`document.querySelector('.rig-menu').hidden`));
@@ -350,8 +350,10 @@ async function main() {
     await shot('c-busy');
     await click('#rig-panel .rig-sec[data-step="1"] .rig-busy button');
     await sleep(300);
-    const cancels = await posted('cancel');
-    check('「中止」を押すと worker へ cancel が届く（target = 依頼の番号）', cancels.length === 1 && typeof cancels[0].target === 'number');
+    // ④ の大きさの見積もりも、キャラが替わると自分の依頼を取り消す。ここで見るのは、開いている PSD の依頼への cancel だけ
+    const held = (await posted('psd')).at(-1)?.id;
+    const cancels = (await posted('cancel')).filter((m) => m.target === held);
+    check('「中止」を押すと worker へ cancel が届く（target = 依頼の番号）', typeof held === 'number' && cancels.length === 1, `${held} ← ${JSON.stringify(cancels)}`);
     await waitFor(`!window.__am.rig.isBusy()`, 9000, '中止が済む（worker が応えなければ 5 秒で捨てる）');
     check('中止: toast「中止しました」・帯が消える・失敗の行は出ない', /中止しました/.test(await toastText()) && (await ev(`document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-busy').hidden && document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-err').hidden`)) && (await ev(`document.getElementById('jobs').textContent`)).indexOf('PSD を読んでいます') < 0);
     await ev(`window.__hold = false; true`);
@@ -371,7 +373,7 @@ async function main() {
     await ev(`${D}.actions.openFile(new File([new Uint8Array(64)], 'broken.psd')).then(() => true)`);
     await waitFor(`!document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-err').hidden`, 8000, '失敗の行');
     const e1 = await text('#rig-panel .rig-sec[data-step="1"] .rig-err');
-    workerCheck('壊れた PSD → 段の中に 1 行「この PSD は開けませんでした」', e1 === 'この PSD は開けませんでした', e1);
+    workerCheck('壊れた PSD → 段の中に 1 行。次にする事も言う', e1 === 'この PSD は開けませんでした。描いたソフトで、PSD に書き出し直してください', e1);
     check('壊れた PSD → 失敗の行が出る（--warn の色）', !!e1 && (await ev(`getComputedStyle(document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-err')).color`)) !== (await ev(`getComputedStyle(document.querySelector('.rig-name')).color`)));
     check('失敗しても何も入らない・busy は残らない', !(await chr('1')) && (await ev(`!window.__am.rig.isBusy()`)));
     await ev(`${D}.actions.openFile(new File([new Uint8Array(64)], 'broken.amchar')).then(() => true)`);

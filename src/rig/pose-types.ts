@@ -6,7 +6,7 @@
  * どれも DOM を触らない・引数を書き換えない（新しい物を返す）・Node で試験できる。
  * 座標と角度は types.ts と同じ（画素・y は下向き・正の回転は画面で時計回り）。
  */
-import type { BoneProp, Ease, FramePose, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, Vec2 } from './types.ts';
+import type { BoneProp, Ease, EaseCurve, FramePose, Key, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, SwapKey, Vec2 } from './types.ts';
 
 // ---- 可動域（limits.ts）-------------------------------------------------------------------
 
@@ -42,7 +42,7 @@ export interface PoseEditOptions {
    * 同じドラッグの直前の結果（ステージが 1 回目は渡さず、2 回目からは前の move の戻り値を渡す）。渡した時は、どの骨も:
    * - 可動域の中に入る表し方が無い向き（動かせない範囲）を指した時は、指した角度を prev の rot から ±180 度以内の表し方に直してから、可動域で切る
    *   （= prev から指した向きへ短い方に回り、先に当たる端で止める。当たった端に留まり、引き続けても反対の端へ飛ばない。速く引いても、向いた側の端で止まる）。
-   * - IK の 2 つの解が両方とも使える時は、prev の rot に近い方を取る（ドラッグの途中でひじ・ひざの曲がる向きが入れ替わらない）。
+   * - IK の 2 つの解が両方とも使える時は、prev でひじ・ひざの曲がりが残っている間は今の側を先に取り、同じ側の中では prev の rot に近い方を取る（速く引いても、曲がる向きが入れ替わらない）。
    * 渡さない時は今どおり（P0 = 呼び出しの pose を基準に選ぶ）。
    * IK の候補の選び方（prev の有無によらない）: 先の外れ（err）が一番小さい候補を取る。可動域に入る（valid）候補を先にするのは、err の差が 0.5px 以内の時だけ
    * （端で止まって大きく外れる valid の解が、少しだけ外れる解に勝たない）。
@@ -111,8 +111,8 @@ export type CloseLoopFn = (anim: RigAnimation) => RigAnimation;
 export type DeleteKeysFn = (anim: RigAnimation, keys: readonly KeyRef[]) => RigAnimation;
 /** キーを dt 秒ずらす（吸着・0〜長さに収める・行き先の同じ時刻のキーは動かした方が勝つ）。loop の 0 と長さのキーは動かさない。 */
 export type MoveKeysFn = (anim: RigAnimation, keys: readonly KeyRef[], dt: number) => RigAnimation;
-/** キーの ease を変える。 */
-export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease) => RigAnimation;
+/** キーの ease を変える。curve = 曲線（付ける時は ease に nearEase(curve) を渡す）。渡さなければ、付いていた曲線を消す。 */
+export type SetEaseFn = (anim: RigAnimation, keys: readonly KeyRef[], ease: Ease, curve?: EaseCurve | null) => RigAnimation;
 /** キーのある時刻（昇順・同じ時刻は 1 つ）。bones を渡せばその骨だけ。 */
 export type KeyTimesFn = (anim: RigAnimation, bones?: readonly string[]) => number[];
 /** 空の自分の動き（id = 'user-' + 乱数 8 桁の 16 進・views = [view]・family は o.family（省略 = humanoid）・tracks 空・builtin false）。duration は範囲に収める。 */
@@ -137,3 +137,60 @@ export interface PoseLibraryItem {
   family?: RigFamily;
   pose: FramePose;
 }
+
+// ---- 骨・絵・合図のキーをまとめて扱う（key-ops.ts・slot-keys.ts・event-keys.ts）。正本は docs/assetmaker/pro-contract.md §3 ----
+
+/** 絵の行の種類。swap = 絵の差し替え（SlotTrack.tags）・alpha = 透明度・z = 描く順。 */
+export type SlotRowKind = 'swap' | 'alpha' | 'z';
+/** タイムラインに出る、どのキーでも指せる形。event の n は、同じ時刻に同じ名前の合図が並んだ時の番号（0 から）。 */
+export type AnyRef =
+  | ({ kind: 'bone' } & KeyRef)
+  | { kind: SlotRowKind; slot: string; t: number }
+  | { kind: 'event'; name: string; t: number; n: number };
+
+/** コピーしたキー（控え）。時刻は、いちばん早いキーを 0 とした秒。 */
+export interface KeyClip {
+  readonly version: 1;
+  readonly family: RigFamily;
+  readonly view: RigView;
+  /** いちばん遅いキーの時刻。 */
+  readonly span: number;
+  readonly bones: readonly { readonly bone: string; readonly prop: BoneProp; readonly keys: readonly Key[] }[];
+  readonly swap: readonly { readonly slot: string; readonly keys: readonly SwapKey[] }[];
+  readonly alpha: readonly { readonly slot: string; readonly keys: readonly Key[] }[];
+  readonly z: readonly { readonly slot: string; readonly keys: readonly { t: number; z: number }[] }[];
+  readonly events: readonly { readonly t: number; readonly name: string }[];
+}
+
+// ---- 動きの重ね合わせ（compose.ts）-----------------------------------------------------------
+
+/** 重ねる体の部分。face = 顔のつまみとまゆ・mouth = 口と下あごだけ・upper = 胸から上と腕・lower = 腰と脚。 */
+export type ComposeMask = 'all' | 'upper' | 'lower' | 'arms' | 'armL' | 'armR' | 'head' | 'face' | 'mouth' | 'sway';
+export const COMPOSE_MASKS: readonly { id: ComposeMask; name: string }[] = [
+  { id: 'all', name: '全部' }, { id: 'upper', name: '上半身' }, { id: 'lower', name: '下半身' }, { id: 'arms', name: '両腕' }, { id: 'armL', name: '左の腕' }, { id: 'armR', name: '右の腕' },
+  { id: 'head', name: '頭と顔' }, { id: 'face', name: '表情だけ' }, { id: 'mouth', name: '口だけ' }, { id: 'sway', name: '揺れ物' },
+];
+export interface ComposeOptions {
+  mask: ComposeMask;
+  /** replace = その部分を置き換える・add = 今の動きに足す。 */
+  mode: 'replace' | 'add';
+  /** 重ね始める時刻（秒）。 */
+  start: number;
+  /** 効き（0〜1）。 */
+  amount: number;
+  /** 入りと終わりをなじませる秒。 */
+  fade: number;
+  /** 重ねる動きが短い時、元の動きの終わりまで繰り返す。 */
+  repeat: boolean;
+}
+export const COMPOSE_DEFAULT: Readonly<ComposeOptions> = { mask: 'arms', mode: 'replace', start: 0, amount: 1, fade: 0.15, repeat: true };
+
+// ---- 足の固定（contact.ts）-------------------------------------------------------------------
+
+/** 足（四足は前足も）が地面に付いている間。 */
+export interface ContactRange { foot: 'footL' | 'footR' | 'handL' | 'handR'; from: number; to: number }
+
+// ---- 自分のポーズ集（pose-store.ts）------------------------------------------------------------
+
+export interface SavedPose { readonly id: string; readonly name: string; readonly family: RigFamily; readonly view: RigView; readonly pose: FramePose }
+export const POSE_MAX = 100;

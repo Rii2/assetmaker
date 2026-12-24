@@ -5,6 +5,7 @@ import { applyMat, mul } from './math.ts';
 import { boneDef, boneLabel } from './family.ts';
 import { HANDLE_R, JOINT_R, JOINT_R_SELECTED, ONION_ALPHA, smoothAt, toScreen } from './stage-model.ts';
 import type { ViewXform } from './stage-model.ts';
+import type { TrailPoint } from './stage-trail.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { Attachment, Mat, RigCharacter, RigFamily, RigStageBg, RigView, SolvedPose, Vec2 } from './types.ts';
 
@@ -90,6 +91,8 @@ export interface PaintArgs {
   onion?: readonly SolvedPose[];
   /** スタジオの印（ピン・可動域の弧・回す取っ手）。bones があるときだけ描く。 */
   studio?: StudioMarks | null;
+  /** 通り道（選んだ骨の関節がたどる道）と、今の関節の位置（絵の座標）。骨の下に描く。 */
+  trail?: { points: readonly TrailPoint[]; now: Vec2 | null } | null;
 }
 
 export interface StudioMarks {
@@ -148,6 +151,7 @@ export function paint(a: PaintArgs): void {
     ctx.restore();
   }
 
+  if (a.trail?.points.length) paintTrail(a, a.trail);
   if (a.bones) paintBones(a, a.bones);
 }
 
@@ -175,6 +179,33 @@ export function drawItems(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderi
     ctx.drawImage(bmp, it.attachment.x, it.attachment.y);
   }
   ctx.globalAlpha = 1;
+}
+
+/** 通り道: 線（白い縁つき。明るい下地でも暗い下地でも見える）→ 1 コマごとの小さい点 → キーのある所の大きい点（中は白）→ 今の時刻（塗った点）。 */
+function paintTrail(a: PaintArgs, tr: NonNullable<PaintArgs['trail']>): void {
+  const { ctx, xf } = a;
+  const pts = tr.points.map((p) => ({ s: toScreen(xf, p.x, p.y), key: p.key }));
+  const dot = (p: Vec2, r: number, fill: string, w = 0, line = ''): void => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (w > 0) { ctx.lineWidth = w; ctx.strokeStyle = line; ctx.stroke(); }
+  };
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const [w, col] of [[4, 'rgba(255,255,255,0.85)'], [1.5, a.accent]] as const) {
+    ctx.beginPath();
+    pts.forEach((p, i) => { if (i) ctx.lineTo(p.s.x, p.s.y); else ctx.moveTo(p.s.x, p.s.y); });
+    ctx.lineWidth = w;
+    ctx.strokeStyle = col;
+    ctx.stroke();
+  }
+  for (const p of pts) if (!p.key) dot(p.s, 2.25, a.accent);
+  for (const p of pts) if (p.key) dot(p.s, 5, '#ffffff', 2, a.accent);
+  if (tr.now) dot(toScreen(xf, tr.now.x, tr.now.y), 4.5, a.accent, 1.5, '#ffffff');
+  ctx.restore();
 }
 
 function paintStudio(a: PaintArgs, m: StudioMarks): void {

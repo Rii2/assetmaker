@@ -96,8 +96,15 @@ export function showMenu(anchor: HTMLElement, items: MenuItem[], label: string):
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
   const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
-  const w = Math.min(220, vw - 16);
+  let w = Math.min(220, vw - 16);
   m.style.width = `${w}px`;
+  // 長い名前（自分のポーズ・合図）が在る時だけ広げる。それでも切れる分は「…」で省き、全部の名前は title で読める
+  const long = [...m.querySelectorAll<HTMLElement>('.ra-mi')].filter((b) => b.scrollWidth > b.clientWidth);
+  if (long.length) {
+    for (const b of long) b.title = b.textContent ?? '';
+    w = Math.min(320, vw - 16);
+    m.style.width = `${w}px`;
+  }
   m.style.left = `${Math.min(Math.max(r.right - w, 8), vw - w - 8)}px`;
   const h = m.offsetHeight;
   m.style.top = `${r.bottom + 4 + h <= vh - 8 ? r.bottom + 4 : Math.max(8, r.top - 4 - h)}px`;

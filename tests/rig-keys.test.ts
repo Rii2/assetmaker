@@ -1,15 +1,18 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-keys.test.ts
 // KEYS: キー編集の純粋な関数（motion-edit.ts）とポーズ集（presets/poses.ts）の試験。
 import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
+import { moveRefs } from '../src/rig/key-ops.ts';
 import {
-  applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keyTimes, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
+  applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keepStart, keyTimes, lastGridOf, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
+import { mirrorPose } from '../src/rig/pose-edit.ts';
+import { setAlpha, setSwap, setZ } from '../src/rig/slot-keys.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
 import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { HUMANOID_BONES, HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
-import type { FramePose, Key, RigAnimation } from '../src/rig/types.ts';
+import type { BoneProp, FramePose, Key, RigAnimation } from '../src/rig/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -186,6 +189,19 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('読み込み: loop なのに最初と最後が違う（継ぎ目が開いた）物は閉じて読む（断らない）', (() => { const r = motionFromUnknown(mk2((a) => { a.loop = true; a.tracks[0].keys = [{ t: 0, v: 0 }, { t: 1, v: 5 }]; })); return valid(r) && r.tracks[0].keys.at(-1)!.v === 0; })());
   check('壊れた入力: 型が違う入力はすべて bad_file', [null, 1, 'x', [], {}, { animation: 3 }, { format: 'other', animation: {} }, { format: 'assetmaker-motion', version: 2, animation: {} },
     mk2((a) => { a.views = []; }), mk2((a) => { a.views = ['top']; }), mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.family = 'dragon'; })].every((x) => throws(() => motionFromUnknown(x)) === 'bad_file'));
+  {
+    // 断りの文は、画面にそのまま出る（動画の「動きを足す…」・.ammotion を落とした時）
+    const why = (f: () => unknown): string => { try { f(); return '読めた'; } catch (e) { return e instanceof RigError && e.code === 'bad_file' ? e.message : `違う物 ${String(e)}`; } };
+    const many = Array.from({ length: MOTION_MAX_KEYS + 1 }, (_, i) => ({ t: i / 5000, v: 0, z: 0, tag: 'open' })), rows = (o: object) => Array.from({ length: 201 }, () => o);
+    const broken = [...['', '{"format":"assetmaker-motion","anim', 'これは動きではありません'].map((s) => why(() => motionFromJson(s))), ...[3, [1], { a: 1 }, { format: 'assetmaker-motion', version: 1 },
+      mk2((a) => { a.duration = 'x'; }), mk2((a) => { a.tracks = 'x'; }), mk2((a) => { a.tracks[0].keys = 'x'; }), mk2((a) => { a.slotTracks = 'x'; }), mk2((a) => { a.slotTracks = [{ slot: 'mouth', alpha: 'x' }]; })].map((x) => why(() => motionFromUnknown(x)))];
+    const over = [mk2((a) => { a.tracks[0].keys = many; }), ...['alpha', 'tags', 'z'].map((k) => mk2((a) => { a.slotTracks = [{ slot: 'mouth', [k]: many }]; })), mk2((a) => { a.tracks = rows(a.tracks[0]); }), mk2((a) => { a.slotTracks = rows({ slot: 'mouth' }); }), mk2((a) => { a.family = 'dragon'; })].map((x) => why(() => motionFromUnknown(x)));
+    const plain = [mk2((a) => { a.version = 2; }), mk2((a) => { a.views = []; }), { format: 'other' }].map((x) => why(() => motionFromUnknown(x))).concat(why(() => motionFromJson('', 2 ** 21)));
+    const makers = [...broken, ...over, ...plain].filter((s) => /[A-Za-z]|配列|トラック|数では|違う物|読めた/.test(s.replaceAll('.ammotion', '')));
+    check('断りの文: 作る側の言葉（JSON・項目や骨の内部の名前・配列）が出ない', makers.length === 0 && broken.length + over.length + plain.length === 23, makers.join(' | '));
+    check('断りの文: 壊れた物は、何が起きたかと、選び直す物を言う', broken.every((s) => s === '動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください'), [...new Set(broken)].join(' | '));
+    check('断りの文: キーや行が多すぎる・骨格が違う時も、訳と次にする事を言う', over.every((s) => /。.+ください$/.test(s)) && over.slice(0, 4).every((s) => s.includes(`${MOTION_MAX_KEYS} 個を超えています`)) && over[4] === over[5] && /骨格/.test(over[6]), [...new Set(over)].join(' | '));
+  }
   check('壊れた入力: 入力を書き換えない', (() => { const x = mk2((a) => { a.builtin = true; a.id = 'walk'; }); const before = JSON.stringify(x); motionFromUnknown(x); return JSON.stringify(x) === before; })());
   check('壊れた入力: __proto__ などの余計な項目は結果に入らない', (() => { const r = motionFromUnknown(JSON.parse('{"__proto__":{"x":1},"views":["front"],"duration":1,"tracks":[],"name":"a","extra":1}')) as unknown as Record<string, unknown>; return r.extra === undefined && ({} as Record<string, unknown>).x === undefined; })());
   check('slotTracks: 知らないスロット・範囲外の alpha は直す', (() => {
@@ -211,6 +227,8 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
     }
   }
   check('ポーズ集: どれも setKeysAt で新しい動きに打って validateAnimation が空（loop も）・値は有限で ±150° 以内', allOk, why);
+  const turned = POSE_LIBRARY.filter((p) => p.views.includes('front')).filter((p) => JSON.stringify(POSE_LIBRARY.find((q) => q.id === `${p.id}-quarter`)?.pose) !== JSON.stringify(p.pose)).map((p) => p.name);
+  check('ポーズ集: 斜めは正面と同じ姿勢（「両手を上げる」だけは、手が頭に隠れない斜めの形）', turned.join() === '両手を上げる', turned.join());
   check('ポーズ集: 左右の腕は符号が逆（構える・両手を上げる）', POSE_LIBRARY[1].pose.bones.armUpperL.rot === -POSE_LIBRARY[1].pose.bones.armUpperR.rot && POSE_LIBRARY[2].pose.bones.armUpperL.rot === -POSE_LIBRARY[2].pose.bones.armUpperR.rot);
 }
 
@@ -324,6 +342,24 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   const lp = setKeysAt(L0, 0.5, { bones: { hip: { rot: 0, tx: 0.2, ty: 0, sx: 1, sy: 1 } }, slots: {} }, ['hip'], { props: ['tx'] });
   check('setKeysAt props: loop でも有効（新しいトラックの 1 キーはそのまま）', valid(lp) && vals(lp, 'hip', 'tx') === '0.5:0.2', vals(lp, 'hip', 'tx') + ' ' + detail(lp));
 
+  // 行き過ぎる曲線の倍率は、画面では 0.01 で止まる（契約 §1.2）。打つ側が止めない値と比べると、触っていない倍率に 0.01 のキーが入って、前後の大きさまで変わる
+  {
+    const ALL = ['rot', 'tx', 'ty', 'sx', 'sy'] as const, frames = Array.from({ length: 23 }, (_, i) => (i + 1) / 24);
+    const bent = (prop: BoneProp, from: number, to: number): RigAnimation => ({ ...newMotion('front', { name: '倍率', duration: 1, loop: false }), tracks: [
+      { bone: 'head', prop: 'rot', keys: [{ t: 0, v: 10 }, { t: 1, v: 10 }] }, { bone: 'head', prop, keys: [{ t: 0, v: from, curve: [0.34, 1.56, 0.64, 1] }, { t: 1, v: to }] }] });
+    /** 1 コマごとに、その時刻の姿勢（turn で変えた物）を打って、prop の行にキーが増えたコマの数。 */
+    const grown = (prop: BoneProp, from: number, to: number, turn: (p: FramePose) => FramePose): number => {
+      const a = bent(prop, from, to);
+      return frames.filter((t) => { const out = setKeysAt(a, t, turn(sampleAnimation(a, t)), ['head'], { props: ALL }); return track(out, 'head', 'rot')!.keys.length !== 3 || track(out, 'head', prop)!.keys.length !== 2; }).length;
+    };
+    const flat = frames.filter((t) => sampleAnimation(bent('sx', 1, 0.05), t).bones.head.sx === 0.01).length;
+    const flip = (p: FramePose): FramePose => mirrorPose(p, 'front'), same = (p: FramePose): FramePose => p;
+    check(`setKeysAt props: 倍率が行き過ぎて止まっている間（${flat} コマ）に左右を写しても、傾きのキーだけが入る`, flat > 5 && grown('sx', 1, 0.05, flip) === 0 && grown('sy', 1, 0.05, flip) === 0, `${grown('sx', 1, 0.05, flip)}・${grown('sy', 1, 0.05, flip)} コマで増えた`);
+    check('setKeysAt props: 行き過ぎた位置（tx・ty）と、端が 0 以下の倍率は、止めずに比べる（増えない）', grown('tx', 0.2, 0.01, same) === 0 && grown('ty', 0.2, 0.01, same) === 0 && grown('sx', 1, -0.4, same) === 0);
+    const posed = setKeysAt(bent('sx', 1, 0.05), 0.5, { bones: { head: { ...REST_BONE, sx: 0.4 } }, slots: {} }, ['head'], { props: ALL });
+    check('setKeysAt props: 止まっている間でも、違う倍率は入る', vals(posed, 'head', 'sx') === '0:1,0.5:0.4,1:0.05' && valid(posed), vals(posed, 'head', 'sx'));
+  }
+
   // deleteKeys loop 端 3 通り
   const Lk: RigAnimation = { ...newMotion('front', { name: 'l', duration: 1, loop: true }), tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.25, v: 10 }, { t: 0.5, v: 20 }, { t: 0.75, v: 5 }, { t: 1, v: 0 }] }] };
   const e1 = deleteKeys(Lk, [{ bone: 'head', prop: 'rot', t: 0 }]);
@@ -387,6 +423,59 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('ポーズ集: 立つを当てると、しゃがみ・倒れる・ジャンプの沈み込みや大きさも残らない', off.length === 0, off.slice(0, 5).join());
 }
 
+// ---- 端数の付いた長さの右端 ----
+{
+  // 小数 6 桁に丸めた長さ（読み込んだ動き）は、1/24 秒の格子より 1e-6 秒以内だけ長い事がある。その格子は長さ（継ぎ目）と同じ時刻と見なされるので、そこまで動かしたキーが継ぎ目に飲まれて消えていた
+  const f = (n: number) => n / 24;
+  const of = (duration: number, loop = true): RigAnimation => ({ ...newMotion('front', { name: 'x', duration: 1, loop }), duration, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 5 }, { t: f(3), v: 10 }, { t: f(4), v: 20 }, { t: duration, v: 5 }] }] });
+  const refs = [f(3), f(4)].map((t) => ({ bone: 'head', prop: 'rot' as const, t }));
+  const m = moveKeys(of(0.541667), refs, 9);
+  check('moveKeys: 長さ 0.541667 秒の繰り返しで右端まで動かしても、キーが消えない（11 と 12 コマ目で止まる）', valid(m) && vals(m, 'head') === '0:5,0.4583:10,0.5:20,0.5417:5' && Math.abs(clampMoveDt(of(0.541667), refs, 9) - f(8)) < 1e-9, vals(m, 'head'));
+  check('moveKeys: 1 回きりの動きは、今までどおり長さまで動く', vals(moveKeys(of(0.541667, false), refs, 9), 'head') === '0:5,0.5417:20');
+  const bad: string[] = [];
+  for (let n = 6; n <= 480; n++) for (const [name, d, edge] of [['ちょうど', f(n), n - 1], ['6 桁に丸めた', +f(n).toFixed(6), n - 1], ['5e-7 短い', f(n) - 5e-7, n - 1], ['5e-7 長い', f(n) + 5e-7, n - 1], ['2e-6 長い', f(n) + 2e-6, n], ['半コマ長い', f(n + 0.5), n]] as const) {
+    const a = moveKeys(of(d), refs, 99), keys = track(a, 'head', 'rot')!.keys, all = moveRefs(of(d), refs.map((r) => ({ kind: 'bone' as const, ...r })), 99).anim;
+    if (!valid(a) || keys.length !== 4 || Math.abs(keys[2].t - f(edge)) > 1e-9 || Math.abs(keys[1].t - f(edge - 1)) > 1e-9 || lastGridOf(d) !== f(edge) || vals(all, 'head') !== vals(a, 'head')) bad.push(`${n} コマ・${name}: ${vals(a, 'head')} / ${vals(all, 'head')}`);
+  }
+  check('moveKeys: 6〜480 コマの長さ（ちょうど・6 桁に丸めた物・少し短い・少し長い）で、右端は継ぎ目のひとつ手前の格子。key-ops.ts の moveRefs と同じ所で止まる', bad.length === 0, bad.slice(0, 3).join(' | '));
+}
+
+// ---- キーが上限いっぱいの行 ----
+{
+  // 継ぎ目（0 と長さ）にキーの無い行では、両端に打ち直す 2 個で上限を超えて、保存した動きが「キーが多すぎる」で開けなくなっていた
+  const N = MOTION_MAX_KEYS;
+  const line = (n: number, from: number, to: number, last = 0.5): Key[] => Array.from({ length: n }, (_, i): Key => ({ t: i === n - 1 ? to : from + (i * (to - from)) / (n - 1), v: i === n - 1 ? last : i ? 0.2 + (i % 7) / 10 : 0.5 }));
+  const row = (keys: Key[], loop = true): RigAnimation => ({ ...newMotion('front', { name: 'x', duration: 20, loop }), tracks: [{ bone: 'head', prop: 'rot', keys }] });
+  const inner = line(N, 0.5, 19.5), head = line(N, 0, 19.5), late = line(N, 0.5, 15), open = line(N, 0.5, 19.5, 9), R = (t: number) => [{ bone: 'head', prop: 'rot' as const, t }], nine = P({ head: 9 });
+  const bad: string[] = [];
+  /** 上限の中・正しい・保存して開ける。残ったキーは、両端のほかは元のキーのまま（moved = 動かしたキーは数えない）。 */
+  const test = (name: string, a: RigAnimation, from: readonly Key[], n: number, ends: number | null, moved = 0): void => {
+    const keys = track(a, 'head', 'rot')!.keys, kept = keys.slice(1, -1).filter((k) => !from.includes(k) && !from.some((x) => x.t === k.t && x.v === k.v)).length;
+    const back = (() => { try { return deepSame(motionFromJson(motionToJson(a)), a); } catch { return false; } })();
+    if (keys.length !== n || !valid(a) || !back || kept > moved || (ends !== null && (keys[0].v !== ends || keys[n - 1].v !== ends))) bad.push(`${name}: ${keys.length} 個・${back ? '開ける' : '開けない'}・違うキー ${kept}・両端 ${keys[0].v} ${keys[keys.length - 1].v} ${detail(a)}`);
+  };
+  test('最初を動かす', moveKeys(row(inner), R(0.5), 5.003), inner, N, 0.5, 1);
+  test('最後を動かす', moveKeys(row(inner), R(19.5), -5.003), inner, N, 0.5, 1);
+  test('最初を消す', deleteKeys(row(inner), R(0.5)), inner, N - 1, 0.5);
+  test('最後を消す', deleteKeys(row(inner), R(19.5)), inner, N - 1, 0.5);
+  test('0 のキーを消す', deleteKeys(row(head), R(0)), head, N - 1, null);
+  for (const [name, keys] of [['両端に無い', inner], ['0 にだけある', head]] as const) for (const t of [0, 20]) {
+    test(`${t} 秒に打つ（${name}）`, setKeysAt(row(keys), t, nine, ['head']), keys, N, 9);
+    test(`${t} 秒に姿勢を当てる（${name}）`, applyPoseAt(row(keys), t, nine)!, keys, N, 9);
+  }
+  test('空いた時刻に打つ', setKeysAt(row(late), 17, nine, ['head']), late, N, 0.5);
+  test('1 回きりの動きの、空いた時刻に打つ', setKeysAt(row(late, false), 17, nine, ['head']), late, N, 0.5);
+  test('継ぎ目を閉じる', closeLoop(row(open)), open, N, 0.5);
+  test('継ぎ目の開いた動きを読む', motionFromUnknown(JSON.parse(motionToJson(row(open)))), open, N, 0.5);
+  const alpha = closeLoop({ ...row(inner), slotTracks: [{ slot: 'head', alpha: line(N, 0.5, 19.5, 1) }] }).slotTracks![0].alpha!;
+  if (alpha.length !== N || alpha[N - 1].v !== 0.5) bad.push(`透明度の継ぎ目を閉じる: ${alpha.length} 個`);
+  check(`1 行 ${N} 個の行で、端のキーを動かす・消す・打つ、継ぎ目を閉じるの後も、上限の中（足さずに、最初と最後の値をそろえる・保存して開ける）`, bad.length === 0, bad.slice(0, 4).join(' | '));
+  const on = (t: number, v: number) => vals(setKeysAt(row(late), t, P({ head: v }), ['head']), 'head');
+  check('いっぱいの行でも、今あるキーの上には打てる・空いた時刻には足さない', on(late[700].t, 77).split(':77').length === 2 && on(17, 77) === vals(row(late), 'head') && setKeysAt(row(late), 17, nine, ['head']).tracks[0].keys === late);
+  const near = setKeysAt(row(line(N - 2, 0.5, 19.5)), 0, nine, ['head']), k = track(near, 'head', 'rot')!.keys;
+  check(`上限に届かない行は、今までどおり両端に足す（${N - 2} 個 → ちょうど ${N} 個）`, k.length === N && k[0].t === 0 && k[0].v === 9 && k[1].t === 0.5 && k[1].v === 0.5 && k[N - 1].t === 20 && k[N - 1].v === 9 && valid(near) && deepSame(motionFromJson(motionToJson(near)), near), `${k.length} 個`);
+}
+
 // ---- 乱択の操作列（setKeysAt・deleteKeys・moveKeys・setEase・setDuration・closeLoop）----
 {
   let seed = 987654321;
@@ -429,6 +518,30 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
     }
   }
   check(`乱択の操作列 ${RUNS} 通り（各 20 手）で validate が常に空`, bad === '', bad);
+}
+
+// ---- keepStart（初めて打つキーで、0 秒の姿を変えない）----
+{
+  const once = newMotion('front', { name: 'x', duration: 2, loop: false, id: 'user-00000001' }), loop = { ...once, loop: true };
+  const raise = (a: RigAnimation, t: number, v = -100): RigAnimation => keepStart(a, setKeysAt(a, t, P({ armUpperR: v }), ['armUpperR']));
+  const a1 = raise(once, 1), a2 = raise(loop, 1);
+  check('keepStart: 1 秒で初めて打つと、0 秒に直す前の値が残る', vals(a1, 'armUpperR') === '0:0,1:-100' && sampleAnimation(a1, 0).bones.armUpperR.rot === 0 && sampleAnimation(a1, 0.5).bones.armUpperR.rot === -50 && valid(a1), vals(a1, 'armUpperR'));
+  check('keepStart: 繰り返す動きは、終わりも 0 秒とそろう', vals(a2, 'armUpperR') === '0:0,1:-100,2:0' && valid(a2), vals(a2, 'armUpperR'));
+  check('keepStart: 0 秒に打つ時・繰り返しの終わりに打つ時は、足さない', vals(raise(once, 0), 'armUpperR') === '0:-100' && vals(raise(loop, 2), 'armUpperR') === '0:-100,2:-100');
+  const late = setKeysAt(once, 1, P({ armUpperR: 20 }), ['armUpperR']);
+  check('keepStart: もうキーのある項目には足さない（0 秒に無くても）', vals(raise(late, 1.5), 'armUpperR') === '1:20,1.5:-100');
+  check('keepStart: 何も足さない時は、同じ物を返す', keepStart(once, once) === once && keepStart(late, late) === late && ((n: RigAnimation) => keepStart(once, n) === n)(setKeysAt(once, 0, P({ armUpperR: 5 }), ['armUpperR'])));
+  const big = keepStart(once, setKeysAt(once, 1, { bones: { hip: { rot: 5, tx: 0.1, ty: 0.2, sx: 1.5, sy: 0.5 } }, slots: {} }, ['hip'], { props: ['tx', 'ty', 'sx', 'sy'] }));
+  check('keepStart: ずれは 0・大きさは 1 から', ['rot', 'tx', 'ty', 'sx', 'sy'].map((p) => track(big, 'hip', p)?.keys[0]).map((k) => `${k?.t}:${k?.v}`).join() === '0:0,0:0,0:0,0:1,0:1' && valid(big));
+  const art = keepStart(loop, setZ(setSwap(setAlpha(loop, 'mouth', 1, 0.2), 'mouth', 1, { tag: 'closed' }), 'mouth', 1, 100)), row = art.slotTracks?.[0];
+  check('keepStart: 透明度は 100 % から・差し替えと描く順には足さない', row?.alpha?.map((k) => `${k.t}:${k.v}`).join() === '0:1,1:0.2,2:1' && row.tags?.length === 1 && row.z?.length === 1 && sampleAnimation(art, 0).slots.mouth?.z === undefined && valid(art), JSON.stringify(row));
+  const full: RigAnimation = { ...once, tracks: [{ bone: 'armUpperR', prop: 'rot', keys: Array.from({ length: MOTION_MAX_KEYS }, (_, i) => ({ t: 0.5 + i / 2000, v: i % 7 })) }] };
+  check(`keepStart: ${MOTION_MAX_KEYS} 個でいっぱいの行は、そのまま`, vals(raise(full, 1.9), 'armUpperR').split(',').length === MOTION_MAX_KEYS);
+  const two = ['お座り', '両手を上げる'].map((name) => {
+    const p = POSE_LIBRARY.find((x) => x.name === name)!.pose, m = { ...once, family: name === 'お座り' ? 'quadruped' as const : 'humanoid' as const }, n = keepStart(m, applyPoseAt(m, 1, p)!);
+    return Object.values(sampleAnimation(n, 0).bones).every((b) => Math.abs(b.rot) + Math.abs(b.tx) + Math.abs(b.ty) + Math.abs(b.sx - 1) + Math.abs(b.sy - 1) < 1e-9) && Object.values(sampleAnimation(n, 1).bones).some((b) => Math.abs(b.rot) > 1);
+  });
+  check('keepStart: ポーズ集を 1 秒に当てても、0 秒は立ったまま', two.every(Boolean), two.join());
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

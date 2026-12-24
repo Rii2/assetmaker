@@ -578,6 +578,21 @@ console.log('--- store: 自分の動き（履歴・保存）---');
   s.previewMotion(A);
   s.commitMotion(A3, '元の位置で離す');
   check('preview の前と同じ物の commitMotion は積まず preview を解くだけ', s.motions[0] === A3 && s.undoLabel === '離した');
+  // 積んでいない動きを、見ている間だけ見せる（プリセットに重ねる時の写し）
+  s.undo();
+  const try1 = mot('試し'), try2 = { ...try1, duration: try1.duration * 2 }, base = s.motions, kept = s.settled.motions, wasUndo = s.undoLabel;
+  ev.length = 0;
+  s.tryMotion(try1);
+  s.tryMotion(try1);
+  check('tryMotion: 一覧の最後に見える・合図は 1 回・積んである物には出ない・previewing', s.motions.length === base.length + 1 && s.motions.at(-1) === try1 && ev.join() === 'motions' && s.settled.motions === kept && s.previewing);
+  check('tryMotion: 変わらない間は、同じ一覧を返す', s.motions === s.motions);
+  s.tryMotion(try2);
+  check('tryMotion: 差し替えると、最後の 1 つだけが替わる', s.motions.length === base.length + 1 && s.motions.at(-1) === try2);
+  check('tryMotion: 元に戻す・やり直すの列に触らない', s.undoLabel === wasUndo && s.canRedo);
+  s.tryMotion(null);
+  check('tryMotion(null): 見せる前の一覧に戻る', s.motions === base && !s.previewing);
+  s.redo();
+  check('その後の「やり直す」は、前の列のまま', s.motions[0] === A3 && s.undoLabel === '離した');
   // remove
   s.removeMotion(B.id, 'B を消す');
   const afterRemove = s.motions.length === 1 && s.undoLabel === 'B を消す';
@@ -810,7 +825,7 @@ console.log('--- handler: 包みで入らなかった動きの notes ---');
   const { call } = setup();
   const mk = (name: string): RigAnimation => setKeysAt(newMotion('front', { name, duration: 1, loop: false }), 0.5, { bones: { head: { ...REST_BONE, rot: 5 } }, slots: {} }, ['head']);
   const small = mk('小');
-  const huge: RigAnimation = { ...mk('大'), name: 'x'.repeat(2 * 1024 * 1024 + 10) }; // motions.json の上限（2MB）を超える
+  const huge: RigAnimation = { ...mk('大'), name: 'x'.repeat(24 * 1024 * 1024 + 10) }; // motions.json の上限（24MB）を超える
   const c = buildMannequin(T0);
   const ex = await call((id) => ({ id, type: 'export', job: job({ kind: 'package' }), character: c, template: T0, animations: [huge, small] }));
   const notes = ex.reply.type === 'files' ? ex.reply.notes : undefined;

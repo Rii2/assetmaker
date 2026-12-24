@@ -1,0 +1,157 @@
+/* スタジオの数値と曲線（docs/assetmaker/pro-ui-spec.md §4）。クラスは ri-（数値の欄）・nf-（数の部品）・cb-（曲線の箱）・gr-（グラフ）。色・角丸・影は style.css の変数だけ。 */
+
+/* ---- 数を打つ欄・つまみ（nf-）---- */
+.nf {
+  display: inline-flex; align-items: center; box-sizing: border-box; height: 28px; min-width: 0; cursor: text;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+}
+.nf:hover { border-color: var(--muted); }
+.nf:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.nf-in { flex: 1 1 0; width: 0; min-width: 0; height: 100%; padding: 0 2px 0 5px; border: 0; background: transparent; font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
+.nf-in:focus-visible { outline: none; box-shadow: none; }
+.nf-in:last-child { padding-right: 6px; }
+.nf-pre, .nf-unit { flex: none; font-size: 11px; color: var(--muted); user-select: none; }
+.nf-pre { padding-left: 6px; }
+.nf-unit { padding-right: 6px; }
+input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px; }
+
+/* ---- 数値の欄（ri-）---- */
+.ri-root { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-bottom: 14px; border-bottom: 1px solid var(--border); word-break: keep-all; line-break: strict; }
+.ri-root [hidden] { display: none !important; }
+.ri-values { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ri-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ri-cap { flex: none; font-size: 12px; color: var(--muted); }
+.ri-name { min-width: 0; font-size: 13.5px; font-weight: 650; white-space: nowrap; }
+.ri-steps { flex: none; margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.ri-steps .ra-ibtn svg { fill: none; stroke: currentColor; }
+.ri-steps .ra-ibtn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+/* どの時刻の値か ＋ 選んだキーの時刻へ（出入りしても高さは変えない） */
+.ri-when { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 24px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ri-to {
+  flex: none; min-height: 24px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+  font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+}
+.ri-to:hover { background: var(--surface-3); }
+.ri-to:focus-visible { outline: none; box-shadow: var(--ring); }
+/* 引くと動く骨の札（見出しは上の行に置く。引いている間に数の桁が変わっても、折り返しが出入りして下の欄が跳ねないように） */
+.ri-pullcap { font-size: 12px; color: var(--muted); }
+.ri-pulled { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ri-pulls { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.ri-pulls b { font-weight: 600; }
+.ri-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ri-lab { flex: none; min-width: 26px; font-size: 12.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.ri-row > .nf { flex: 1 1 0; }
+.ri-row:has(> .nf-range) > .nf { flex: none; width: 74px; }
+.ri-row > .nf-range { margin-left: 4px; }
+/* ◆ = 今の時刻のキー（タイムラインと同じ形） */
+.ri-key { position: relative; flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; }
+.ri-key:hover { background: var(--surface-3); }
+.ri-key:focus-visible { outline: none; box-shadow: var(--ring); }
+.ri-key i, .ri-mark { display: block; box-sizing: border-box; width: 10px; height: 10px; border: 1.5px solid var(--text-2); border-radius: 2px; background: var(--surface); transform: rotate(45deg); }
+.ri-key[aria-pressed="true"] i, .ri-mark { border-color: var(--accent); background: var(--accent); }
+.ri-mark { flex: none; width: 7px; height: 7px; }
+/* 畳める欄 */
+.ri-fold { border-bottom: 0; }
+.ri-fold > summary { padding: 8px 0; font-size: 12.5px; white-space: nowrap; }
+.ri-fold > summary .summary-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.ri-fold .section-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+.ri-fold .section-body.ri-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+.ri-grid .ri-row { gap: 4px; }
+.ri-fold .section-body:not(.ri-grid) .ri-lab { min-width: 38px; }
+.ri-sel { flex: 1 1 0; width: 0; min-width: 0; height: 28px; padding: 0 26px 0 8px; font-size: 12.5px; background-position: right 6px center; text-overflow: ellipsis; }
+.ri-order { flex: 1 1 0; min-width: 0; padding: 2px; }
+.ri-order button { min-width: 0; min-height: 24px; padding: 0 2px; font-size: 12px; }
+
+/* 変わり方の札（2 段）と曲線の箱 */
+.ri-ease { display: flex; flex-direction: column; gap: 8px; min-width: 0; outline: none; }
+/* 「曲線…」で来た時の「ここです」の囲み（色は --ring と同じ） */
+.ri-ease.is-here { outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: 5px; border-radius: var(--radius-sm); }
+.ri-ease .label { flex-wrap: wrap; gap: 2px 8px; margin-bottom: 0; }
+.ri-ease .label output { font-size: 12px; }
+.ri-eases { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.ri-eases button { min-width: 0; min-height: 28px; padding: 0 2px; font-size: 12.5px; }
+.ri-eases button:nth-child(1) { grid-column: span 2; }
+.ri-eases button:nth-child(n + 3) { grid-column: span 3; }
+
+/* 吹き出しは、見えている時だけ置いて（欄の横幅を広げない）、欄の内側へ寄せる */
+.inspector-scroll .ri-root [data-tip]:not(:hover):not(:focus-visible)::after { display: none; }
+.inspector-scroll .ri-root [data-tip]::after { left: auto; right: 0; transform: translate(0, -4px); white-space: normal; width: max-content; max-width: 200px; }
+.inspector-scroll .ri-root [data-tip]:hover::after, .inspector-scroll .ri-root [data-tip]:focus-visible::after { transform: none; }
+.inspector-scroll .ri-root :is(.ri-grid > .ri-row:nth-child(odd), .ri-row:has(> .nf-range)) > .ri-key[data-kind]:not([data-kind="alpha"])::after { left: 0; right: auto; }
+
+/* ---- 曲線の箱（cb-）。左に 140 px の箱と動く点・右に見本・下に数とコピー ---- */
+.cb { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 8px 10px; min-width: 0; }
+.cb-box { grid-row: 1; width: 140px; }
+.cb-svg { display: block; width: 140px; height: 180px; border-radius: var(--radius-sm); background: var(--surface-2); touch-action: none; user-select: none; stroke-width: 1; }
+.cb-frame { fill: var(--surface); stroke: var(--border-strong); }
+.cb-line { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.cb-arm { fill: none; stroke: var(--text-2); stroke-width: 1.25; }
+.cb-knob { cursor: grab; outline: none; }
+.cb.is-drag, .cb.is-drag .cb-knob { cursor: grabbing; }
+.cb-grab { fill: transparent; stroke: none; }
+.cb-dot { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+.cb-knob:hover .cb-dot { fill: var(--accent-soft); }
+.cb-knob:focus-visible { box-shadow: none; }
+:is(.cb-knob:focus-visible, .is-here .cb-knob:focus) .cb-dot { fill: var(--accent); stroke: var(--accent); }
+:is(.cb-knob:focus-visible, .is-here .cb-knob:focus) .cb-grab { fill: color-mix(in srgb, var(--accent) 24%, transparent); }
+.cb-run { position: relative; height: 10px; margin-top: 6px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+.cb-run i { position: absolute; left: 0; top: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.cb-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cb-pre {
+  box-sizing: border-box; flex: 1 1 0; min-width: 0; min-height: 28px; max-height: 36px; padding: 0 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+  color: var(--text-2); font-size: 12px; font-weight: 600; white-space: nowrap; word-break: keep-all; transition: border-color .15s, background-color .15s, color .15s;
+}
+.cb-pre:hover { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); }
+.cb-pre[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.cb-pre:focus-visible { outline: none; box-shadow: var(--ring); }
+.cb-nums { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.cb-copy { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.cb-copy .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+
+/* ---- グラフ（gr-）。左に種類の切り替え（タイムラインの見出しの列と同じ幅）・右に線。色のほかに、線の種類と名前でも分かるようにする ---- */
+/* 入れ物（タイムラインの .tl-graph）いっぱいに敷く。入れ物の高さは中身で決まらないので、height: 100% では、つまみで広げた分まで伸びない */
+.gr { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; background: var(--surface); color: var(--text); font-size: 12px; --gr-lab: 112px; }
+.gr [hidden] { display: none !important; }
+.gr::before { content: ''; position: absolute; left: calc(var(--gr-lab) - 1px); top: 0; bottom: 0; width: 1px; background: var(--border); }
+.gr [data-kind="rot"] { --gr-c: var(--accent); }
+.gr [data-kind="tx"] { --gr-c: var(--danger); }
+.gr [data-kind="ty"] { --gr-c: var(--ok); --gr-d: 9 3; }
+.gr [data-kind="sx"] { --gr-c: var(--warn); --gr-d: 2.5 3; }
+.gr [data-kind="sy"] { --gr-c: var(--text-2); --gr-d: 9 3 2 3; }
+.gr-svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; user-select: none; outline: none; stroke-width: 1; }
+.gr-svg:focus-visible { box-shadow: inset var(--ring); }
+.gr-tick { stroke: var(--border); }
+.gr-tick.is-rest { stroke: var(--muted); }
+.gr-ticks text { fill: var(--muted); stroke: none; font-size: 10px; font-variant-numeric: tabular-nums; text-anchor: end; dominant-baseline: central; }
+.gr-line { fill: none; stroke: var(--gr-c); stroke-width: 2; stroke-dasharray: var(--gr-d, none); stroke-linecap: butt; }
+.gr-pts { fill: var(--surface); stroke: var(--gr-c); stroke-width: 1.75; }
+.gr-pts.is-on { fill: var(--gr-c); }
+.gr-arm { stroke: var(--text-2); }
+.gr-tip { fill: var(--surface); stroke: var(--text); stroke-width: 1.5; }
+.gr-rect { display: none; fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); }
+.gr-rect.is-on { display: inline; }
+/* 低い時（音と合図の行もある時。いちばん低くて 120 px）は、上下の余白と間を詰めて、5 つとも 24 px のまま入れる */
+.gr-side { position: absolute; left: 0; top: clamp(0px, (100% - 120px) / 4, 4px); bottom: clamp(0px, (100% - 120px) / 4, 4px); box-sizing: border-box; width: calc(var(--gr-lab) - 36px); display: flex; flex-direction: column; justify-content: center; gap: clamp(0px, (100% - 120px) / 4, 2px); padding-left: 4px; pointer-events: none; }
+.gr-tab {
+  flex: 1 1 0; box-sizing: border-box; min-height: 24px; max-height: 32px; min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--muted); font: inherit; font-weight: 600; white-space: nowrap; word-break: keep-all; pointer-events: auto; cursor: pointer;
+}
+.gr-tab:hover { background: var(--surface-2); color: var(--text); }
+.gr-tab[aria-pressed="true"] { color: var(--text); border-color: var(--border); background: var(--surface-2); }
+.gr-tab.is-main { border-color: var(--border-strong); background: var(--surface-3); }
+.gr-tab:focus-visible { outline: none; box-shadow: var(--ring); }
+.gr-mark { flex: 0 1 14px; min-width: 6px; width: 14px; height: 8px; }
+.gr-tab:not([aria-pressed="true"]) .gr-mark { opacity: .55; }
+/* 下地を付けて、後ろの 0 の線で字が消し線のようにならないようにする */
+.gr-note {
+  position: absolute; left: calc((100% + var(--gr-lab)) / 2); top: 50%; transform: translate(-50%, -50%); box-sizing: border-box; width: max-content; max-width: calc(100% - var(--gr-lab) - 16px); margin: 0; padding: 2px 8px;
+  border-radius: 4px; background: var(--surface); text-align: center; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; pointer-events: none;
+}
+.gr-read { position: absolute; top: 4px; right: 6px; margin: 0; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+
+/* 設定欄がいちばん細い幅（768 px のあたり）では、見出しの「選んだ骨」を省く */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .ri-cap { display: none; }
+  .ri-row:has(> .nf-range) > .nf { width: 66px; }
+}
+@media (prefers-reduced-motion: reduce) { .cb-pre { transition: none; } }

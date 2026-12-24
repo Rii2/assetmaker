@@ -198,6 +198,8 @@ function eyeBuilder(lr: 'L' | 'R'): SlotBuilder {
 function browBuilder(lr: 'L' | 'R'): SlotBuilder {
   return (g) => {
     const b = g.J['brow' + lr]; const w = g.eyeW * 0.9;
+    // 斜めの SD の奥（右）の眉は、短くして内側へ寄せる（顔の端まで描くと、前髪の右の端から横へはみ出して、短い太い線に見える）
+    if (g.quarter && g.chibi && lr === 'R') return [capsule(b.x - w * 1.37, b.y - 1.6, b.x - w * 0.08, b.y + 0.4, 3, 3, HAIR_LINE, null)];
     const outer = g.side ? 0 : lr === 'L' ? 2 : 2;
     const l = g.side || lr === 'L' ? [b.x - w, b.y + outer] : [b.x - w, b.y - 1];
     const r = g.side || lr === 'L' ? [b.x + w, b.y - 1] : [b.x + w, b.y + outer];
@@ -208,6 +210,10 @@ function hairSide(lr: 'L' | 'R'): SlotBuilder {
   return (g) => {
     const s = lr === 'L' ? -1 : 1;
     if (g.side) return [capsule(g.hx - g.rx * 0.35, g.cyH - g.ry * 0.25, g.hx - g.rx * 0.4, g.cyH + g.ry * 0.45, g.rx * 0.17, g.rx * 0.12, HAIR, HAIR_LINE)];
+    // 斜めの SD は顔の部品が右へ寄るので、奥（右）の横髪を頭の外へ逃がして細くする（目にかぶせない）
+    if (g.quarter && g.chibi && lr === 'R') {
+      return [capsule(g.hx + g.rx * 1.1, g.cyH - g.ry * 0.2, g.hx + g.rx * 1.06, g.cyH + g.ry * 0.78, g.rx * 0.11, g.rx * 0.07, HAIR, HAIR_LINE)];
+    }
     return [capsule(g.hx + s * g.rx * 0.98, g.cyH - g.ry * 0.2, g.hx + s * g.rx * 0.95, g.cyH + g.ry * 0.78, g.rx * 0.16, g.rx * 0.1, HAIR, HAIR_LINE)];
   };
 }

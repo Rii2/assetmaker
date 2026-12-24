@@ -96,7 +96,8 @@ function rangeHtml(id: string, label: string, min: number, max: number, step: nu
   return `<div class="field" data-f="${id}"><label class="label" for="pt-${id}"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span><output data-o="${id}"></output></label><input type="range" id="pt-${id}" data-k="${id}" min="${min}" max="${max}" step="${step}" /></div>`;
 }
 function switchHtml(id: string, label: string, help?: string): string {
-  return `<label class="switch" data-f="${id}"><span class="switch-text"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span></span><input type="checkbox" role="switch" data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
+  // label の相手は、書かないと中で最初の押せる物 = 先に在る「?」になり、名前やつまみを押しても切り替わらない
+  return `<label class="switch" data-f="${id}"${help ? ` for="pt-sw-${id}"` : ''}><span class="switch-text"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span></span><input type="checkbox" role="switch"${help ? ` id="pt-sw-${id}"` : ''} data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
 }
 
 export function createPartsPanel(host: PartsHost): PartsPanel {

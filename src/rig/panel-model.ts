@@ -17,6 +17,7 @@ export function fileKind(name: string): FileKind {
 }
 
 export const UNSUPPORTED_FILE_TEXT = 'PSD・.amchar・PNG を入れられます';
+export const UNSUPPORTED_ART_TEXT = '絵の差し替えには PSD を選びます';
 
 const ERROR_TEXT: Record<RigErrorCode, string> = {
   cancelled: '中止しました',
@@ -36,13 +37,19 @@ export function errorCodeOf(err: unknown): RigErrorCode {
   }
   return 'internal';
 }
-export type ErrorContext = 'psd' | 'amchar' | 'png' | 'save' | 'export' | 'template';
+/** psd-build = 読めた PSD から組み立てる時。 */
+export type ErrorContext = 'psd' | 'psd-build' | 'amchar' | 'png' | 'save' | 'export' | 'template';
 /**
- * 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。
+ * 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。大きすぎる PSD は、読む側が何がどこまでかを書いて投げるので、その文のまま。
  * 書き出し（export）と素体の読み込み（template）は、投げた側の文（message）が理由そのもの（「このブラウザは動画を作れません」など）なのでそのまま出す。
  */
 export function errorText(code: RigErrorCode, context?: ErrorContext, message?: string): string {
   if ((context === 'export' || context === 'template') && message && code !== 'internal' && code !== 'cancelled') return message;
+  if (code === 'too_large' && context === 'psd' && message) return message;
+  if (code === 'bad_file' && context === 'psd') return `${ERROR_TEXT.bad_file}。描いたソフトで、PSD に書き出し直してください`;
+  if (code === 'empty' && context === 'psd') return `${ERROR_TEXT.empty}。レイヤーに分けた PSD を選んでください`;
+  // 書き出した素体の PSD を描かずに開いたか、「ガイド」に描いた時
+  if (code === 'empty' && context === 'psd-build') return `${ERROR_TEXT.empty}。名前の付いたレイヤー（「頭」「胴体」など）に描いてから、開いてください。「ガイド」に描いた絵は入りません`;
   if (code === 'too_large' && context === 'png') return '大きすぎます（長辺 4096px まで）';
   if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
   if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
@@ -53,6 +60,7 @@ export function errorText(code: RigErrorCode, context?: ErrorContext, message?: 
 /** ファイルの大きさの上限（読む前に断る）。PNG は 64 MB・.psd と .amchar は 512 MB。 */
 export const MAX_PNG_BYTES = 64 * 1024 * 1024;
 export const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
+export const TOO_LARGE_FILE_TEXT = 'ファイルが大きすぎます（512 MB まで）。要らないレイヤーを消してから開いてください';
 export function tooLargeFile(kind: FileKind, size: number): boolean {
   return size > (kind === 'png' ? MAX_PNG_BYTES : MAX_PACKAGE_BYTES);
 }
@@ -82,23 +90,35 @@ export function baseName(file: string): string {
 // ---- 取り込みの設定（localStorage） -----------------------------------------------------------
 
 export const PREFS_KEY = 'assetmaker.rig.prefs';
-export const PREFS_DEFAULT: Readonly<BuildOptions> = { splitLimbs: true, fillHidden: true, joints: 'auto' };
-export function cleanPrefs(v: unknown): BuildOptions {
+/** 取り込みの設定。worker に渡す物（BuildOptions）と、画面だけが使う autoTemplate（素体を絵に合わせて選ぶか）。 */
+export interface ImportPrefs extends BuildOptions { guess: boolean; order: 'auto' | 'template' | 'psd'; autoTemplate: boolean }
+export const PREFS_DEFAULT: Readonly<ImportPrefs> = { splitLimbs: true, fillHidden: true, joints: 'auto', guess: true, order: 'auto', autoTemplate: true };
+/** 保存した物・渡された物を正す。前の版の記録に無い項目は、初めの値。 */
+export function cleanPrefs(v: unknown): ImportPrefs {
   const o = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
+  const on = (k: 'splitLimbs' | 'fillHidden' | 'guess' | 'autoTemplate'): boolean => (typeof o[k] === 'boolean' ? (o[k] as boolean) : PREFS_DEFAULT[k]);
   return {
-    splitLimbs: typeof o.splitLimbs === 'boolean' ? o.splitLimbs : PREFS_DEFAULT.splitLimbs,
-    fillHidden: typeof o.fillHidden === 'boolean' ? o.fillHidden : PREFS_DEFAULT.fillHidden,
+    splitLimbs: on('splitLimbs'),
+    fillHidden: on('fillHidden'),
     joints: o.joints === 'template' || o.joints === 'fit' || o.joints === 'auto' ? o.joints : PREFS_DEFAULT.joints,
+    guess: on('guess'),
+    order: o.order === 'template' || o.order === 'psd' || o.order === 'auto' ? o.order : PREFS_DEFAULT.order,
+    autoTemplate: on('autoTemplate'),
   };
 }
-export function readPrefs(storage: Pick<Storage, 'getItem'> | null): BuildOptions {
+export function readPrefs(storage: Pick<Storage, 'getItem'> | null): ImportPrefs {
   try {
     const raw = storage?.getItem(PREFS_KEY);
     return cleanPrefs(raw ? JSON.parse(raw) : null);
   } catch { return { ...PREFS_DEFAULT }; }
 }
+/** worker に渡す形（画面だけの項目を外す）。08 のパーツからはこのまま。 */
+export function buildOptions(p: BuildOptions): BuildOptions {
+  const { splitLimbs, fillHidden, joints, guess, order } = p;
+  return { splitLimbs, fillHidden, joints, ...(guess === undefined ? {} : { guess }), ...(order === undefined ? {} : { order }) };
+}
 /** PSD から取り込むときは「隠れた所を埋める」を使わない。 */
-export function psdOptions(p: BuildOptions): BuildOptions { return { ...p, fillHidden: false }; }
+export function psdOptions(p: BuildOptions): BuildOptions { return { ...buildOptions(p), fillHidden: false }; }
 
 // ---- 取り込んだ後の行き先 ---------------------------------------------------------------------
 
@@ -106,8 +126,19 @@ export function psdOptions(p: BuildOptions): BuildOptions { return { ...p, fillH
 export function idleIdFor(view: RigView, family: RigFamily = 'humanoid'): string {
   return family === 'quadruped' ? 'quad-idle' : view === 'side' ? 'side-idle' : 'idle';
 }
-/** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。 */
-export function stepAfterLoad(c: RigCharacter): 2 | 3 { return c.loose.length > 0 ? 2 : 3; }
+/** 未割り当てが、PSD で隠してあった絵だけの時の、取り込みの知らせ（handler.ts の build が足す）。 */
+export const hiddenNote = (n: number): string => `隠してあった絵 ${n} 枚は、② の未割り当てに在ります`;
+/** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。隠してあった絵だけなら、見た目はそろっているので ③。notes = 取り込みの知らせ。 */
+export function stepAfterLoad(c: RigCharacter, notes: readonly string[] = []): 2 | 3 { return c.loose.length > 0 && !notes.includes(hiddenNote(c.loose.length)) ? 2 : 3; }
+
+// ---- 絵だけ差し替える（紙の縦横の比が違う PSD）の知らせ。replace-art.ts が足し、intake.ts が下の知らせの 1 件目に出す ----
+
+/** 前の絵に合わせて置いた時。 */
+export const PAPER_FIT = '紙の大きさが違うので、前の絵に合わせて置きました';
+/** 縦横の比は同じでも、紙を広げた・絵を動かした PSD を、前の絵に合わせて置いた時。 */
+export const PAPER_MOVED = '絵の位置が前とずれていたので、前の絵に合わせて置きました';
+/** 合わせられなかった時。 */
+export const PAPER_OFF = 'PSD の縦横の比が、今のキャラクターと違います。絵の位置がずれていたら、前と同じ大きさのキャンバスで書き出してください';
 
 // ---- 元に戻す・やり直す --------------------------------------------------------------------------
 
@@ -193,12 +224,15 @@ export function addPngVariant(c: RigCharacter, slotId: string, name: string, img
   return { character: setActive(added, slotId, added.slots[slotId].variants.length - 1) };
 }
 
-/** 「…」のメニューの、選べない項目。06・09 へ渡すには書き出しが要るので、処理中は選べない。 */
-export function menuDisabled(o: { character: boolean; busy: boolean }): { save: boolean; open: boolean; layers: boolean; batch: boolean; close: boolean } {
-  return { save: !o.character, open: false, layers: !o.character || o.busy, batch: !o.character || o.busy, close: !o.character };
+/** 「…」のメニューの、選べない項目。06・09 へ渡すには書き出し、絵の差し替えには読み込みが要るので、処理中は選べない。 */
+export function menuDisabled(o: { character: boolean; busy: boolean }): { save: boolean; open: boolean; layers: boolean; art: boolean; batch: boolean; close: boolean } {
+  const idle = o.character && !o.busy;
+  return { save: !o.character, open: false, layers: !idle, art: !idle, batch: !idle, close: !o.character };
 }
 
 /** 確かめの文。 */
 export const TO_LAYERS_MESSAGE = '今の絵を閉じて、キャラクターを PSD として開きます';
 export const CLOSE_MESSAGE = '今のキャラクターを閉じますか。保存していない変更は消えます';
 export const REPLACE_MESSAGE = '今のキャラクターを入れ替えますか。保存していない変更は消えます';
+/** 編集していないキャラクターが居る時に PSD を開いた。 */
+export const REPLACE_CLEAN_MESSAGE = '今のキャラクターを入れ替えますか';

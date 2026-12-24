@@ -1,6 +1,6 @@
 // 「顔の動き」の欄の計算（DOM なし。Node で試験する）。docs/assetmaker/face-contract.md §6。
 import { sampleAnimation } from '../anim.ts';
-import { setKeysAt, snapMotionTime } from '../motion-edit.ts';
+import { keepStart, setKeysAt, snapMotionTime } from '../motion-edit.ts';
 import { FACE_BONES, FACE_KEYS, FACE_REST, browRise, faceOfPose, fullFace, withFace } from './params.ts';
 import type { FaceState } from './params.ts';
 import { headShape } from './warp.ts';
@@ -45,10 +45,9 @@ export function shownFace(c: RigCharacter, t: RigTemplate, motion: RigAnimation 
 export function keyFace(c: RigCharacter, t: RigTemplate, motion: RigAnimation, time: number, patch: Partial<FaceState>): RigAnimation {
   const at = snapMotionTime(motion, time);
   const cur = sampleAnimation(motion, at);
-  // 1 回きりの動きに初めて打つキーは、そこからずっと続くだけでよい（頭に基準のキーを足さない）
   const pose = withFace(cur, patch, browRise(c, headShape(c, t).ry));
   const bones = [...new Set(FACE_KEYS.filter((k) => patch[k] !== undefined).flatMap((k) => FACE_BONES[k]))];
-  return setKeysAt(motion, at, pose, bones, { props: ['tx', 'ty', 'rot'] });
+  return keepStart(motion, setKeysAt(motion, at, pose, bones, { props: ['tx', 'ty', 'rot'] })); // 初めて打つ時は、直す前の顔を 0 秒に残す
 }
 /** 全部を描いたままへ戻す値。 */
 export const FACE_ZERO: Partial<FaceState> = { ...FACE_REST };

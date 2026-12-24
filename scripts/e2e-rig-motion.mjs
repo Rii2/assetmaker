@@ -40,7 +40,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -168,6 +168,10 @@ const skipped = [];
 const waitingStage = (what) => { skipped.push(what); console.log(`    SKIP  ${what}  — ステージ待ち（canvas の画素。ステージが入ったら再実行）`); };
 const clickText = (sel, t) => ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)}); if (!e) throw new Error('要素が無い: ${sel} / ${t}'); e.click(); return true; })()`);
 const hasText = (sel, t) => ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].some((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)})`);
+/** ③ の畳める欄を開く（auto 自動の動き・deform なめらかな変形・skin スキン・var バリエーション）。開け閉めは画面が覚える。 */
+const openFold = (id) => ev(`document.querySelector('.rm-fold[data-fold="${id}"]').open = true; true`);
+/** スタジオの間は、「顔の動き」のほかが「ほかの設定」に畳まれる。中を触る・測る前に開く。 */
+const openOthers = () => ev(`(() => { const d = document.querySelector('.rm-others'); if (d) d.open = true; return true; })()`);
 async function openStep(n) {
   await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
   await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
@@ -212,6 +216,23 @@ function unzip(buf) {
   return out;
 }
 const decodeInPage = (buf, type) => ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(buf.toString('base64'))}), (c) => c.charCodeAt(0)); const dec = new ImageDecoder({ data: b, type: ${JSON.stringify(type)} }); await dec.tracks.ready; const t = dec.tracks.selectedTrack; const f = await dec.decode({ frameIndex: 0 }); const r = { frames: t.frameCount, w: f.image.displayWidth, h: f.image.displayHeight }; f.image.close(); dec.close(); return r; })()`);
+/**
+ * 書き出した動画を、同じ Edge の video で最後まで再生する。長さや ended だけでは絵の止まりに気づけないので、復号したコマの数（decoded）を見る。
+ * hard = この PC は、この大きさの VP9 を画像の回路で復号できるか（できない PC では、色の決まりが無くても止まらない）。
+ */
+const playBack = (buf, type) => ev(`(async () => {
+  const b = Uint8Array.from(atob(${JSON.stringify(buf.toString('base64'))}), (c) => c.charCodeAt(0));
+  const v = document.createElement('video'); v.muted = true; v.style.cssText = 'position:fixed;left:0;top:0;width:160px;z-index:99999'; v.src = URL.createObjectURL(new Blob([b], { type: '${type}' })); document.body.append(v);
+  const within = (name, ms) => new Promise((r) => { v.addEventListener(name, () => r(true), { once: true }); setTimeout(() => r(false), ms); });
+  try {
+    if (v.readyState < 2 && !(await within('loadeddata', 15000))) return { err: v.error?.message ?? '開けない' };
+    const hard = typeof VideoDecoder !== 'undefined' && !!(await VideoDecoder.isConfigSupported({ codec: 'vp09.00.10.08', codedWidth: v.videoWidth, codedHeight: v.videoHeight, hardwareAcceleration: 'prefer-hardware' }).catch(() => null))?.supported;
+    const end = within('ended', v.duration * 1000 + 15000); await v.play(); const ended = await end;
+    const decoded = v.getVideoPlaybackQuality().totalVideoFrames;
+    const back = within('seeked', 8000); v.currentTime = v.duration / 2; const sought = await back;
+    return { ended, decoded, sought, hard, sec: v.duration, w: v.videoWidth, h: v.videoHeight };
+  } finally { URL.revokeObjectURL(v.src); v.remove(); }
+})()`);
 const measureNums = async () => {
   const t = await text('.re-measure');
   const num = (s) => Number(s.replace(/,/g, ''));
@@ -278,6 +299,7 @@ async function main() {
   });
 
   await step('2', '自動の動き: 「なし」+ 3 つとも切 → 2 つの時刻で canvas が同じ。入 → 違う', async () => {
+    await openFold('auto');
     await clickText('.rm-anims button', 'なし');
     const inputs = await count('.rm-auto .switch input');
     check('スイッチは 3 つ・既定は全部 ON（強さ 1）', inputs === 3 && JSON.stringify((await view()).auto) === '{"breath":1,"blink":1,"sway":1}', JSON.stringify((await view()).auto));
@@ -298,6 +320,7 @@ async function main() {
   });
 
   await step('3', 'バリエーション: 目を「閉じ目」→ 変わる → 元に戻す →「なし」→ 名前を変える', async () => {
+    await openFold('var');
     const rows = await ev(`[...document.querySelectorAll('.rm-vrow .rm-vname')].map((e) => e.textContent)`);
     check('行は多い順（2 つ以上ある物が先）・先頭は体か目か口か髪', rows.length >= 10 && ['胴体', '目（左）', '目（右）', '口', '前髪'].includes(rows[0]), rows.slice(0, 6).join(','));
     check('一覧は 6 行まで見せてスクロール（高さ <= 216）', await ev(`document.querySelector('.rm-vlist').getBoundingClientRect().height <= 217 && document.querySelector('.rm-vlist').scrollHeight > document.querySelector('.rm-vlist').clientHeight`));
@@ -689,7 +712,9 @@ async function main() {
     // 1. 0 個
     check('自分の動き 0 個: 見出しの数 0・説明が 1 つ・札の一覧は出ない', (await text('.rm-own-field .rm-count')) === '0' && (await text('.rm-own-empty')) === 'まだありません。新しく作るか、プリセットを複製して直せます' && await ev(`document.querySelector('.rm-own').hidden && !document.querySelector('.rm-own-empty').hidden`));
     check('「この動きを複製して直す」は、動きが「なし」の間は出ない', await ev(`document.querySelector('.rm-dup').hidden`));
-    check('ボタンの行: 「新しい動き…」「動きを読み込む…」', JSON.stringify(await ev(`[...document.querySelectorAll('.rm-own-btns button')].map((b) => b.textContent)`)) === JSON.stringify(['新しい動き…', '動きを読み込む…']));
+    const mk = await ev(`[...document.querySelectorAll('.rm-own-btns button')].map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent, l: Math.round(r.left), r: Math.round(r.right), y: Math.round(r.top), b: Math.round(r.bottom) }; })`);
+    check('「作る」のボタン: 「新しい動き…」「演じて作る…」「＋ セリフから口パクを作る…」「動きを読み込む…」の 4 つ・この並び', JSON.stringify(mk.map((b) => b.t)) === JSON.stringify(['新しい動き…', '演じて作る…', '＋ セリフから口パクを作る…', '動きを読み込む…']), JSON.stringify(mk.map((b) => b.t)));
+    check('「作る」のボタンは 2 段 2 列（段と左右の端がそろい、重ならない）', mk.length === 4 && mk[0].y === mk[1].y && mk[2].y === mk[3].y && mk[2].y >= mk[0].b && mk[0].l === mk[2].l && mk[1].l === mk[3].l && mk[1].r === mk[3].r && mk[1].l >= mk[0].r, JSON.stringify(mk));
     check('0 個の説明が語の途中で折り返さない', (await midWord('.rm-own-empty')).length === 0);
 
     // 2. 新しい動き（Esc でやめる → もう一度開く → 作る）
@@ -741,12 +766,13 @@ async function main() {
 
     // 4. `…`
     await moreOf(0);
-    check('`…` の項目は 直す・名前を変える・複製・書き出す・消す（消すは危険の色）', JSON.stringify(await menuItems()) === JSON.stringify(['直す', '名前を変える', '複製', '書き出す', '消す']) && await ev(`document.querySelector('.ra-menu .ra-mi:last-child').classList.contains('is-danger')`));
+    check('`…` の項目は 直す・名前を変える・複製・書き出す・左右を入れ替え・重ねる・足の固定・音を敷く・消す（消すは最後・危険の色）', JSON.stringify(await menuItems()) === JSON.stringify(['直す', '名前を変える', '複製', '書き出す', '左右を入れ替えた動きを作る', '別の動きを重ねる…', '足がすべらないようにする', '音を敷く…', '消す']) && await ev(`document.querySelector('.ra-menu .ra-mi:last-child').classList.contains('is-danger')`));
     await shot('15-menu');
     await clickText('.ra-menu .ra-mi', '直す');
     await sleep(150);
     const v4 = await view();
     check('「直す」→ studio・animId が「みどり」', v4.studio === true && v4.animId === ms[0].id);
+    await openOthers();
     // 書き出す（名前を変える前に・同じファイルを後で読み込む）
     await moreOf(0);
     await ev(`window.__dl = null; true`);
@@ -809,12 +835,13 @@ async function main() {
     await nextFile('bad.ammotion', Buffer.from('{ なにか違う'));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('壊れたファイル → 増えない・「動きのファイルとして読めませんでした」の 1 行', (await motions()).length === 4 && (await text('.rm-own-field > .rm-own-note')) === '動きのファイルとして読めませんでした', await text('.rm-own-field > .rm-own-note'));
+    const why = async (file, reason) => { const t = await text('.rm-make-field > .rm-own-note'); return [t === `「${file}」を読めませんでした。${reason}` && await ev(`document.body.innerText.includes(${JSON.stringify(t)}) && !document.querySelector('.rm-make-field > .rm-own-note').hidden`), t]; };
+    check('壊れたファイル → 増えない・どのファイルが・なぜ・次にする事の 1 行', (await motions()).length === 4 && (await why('bad.ammotion', '動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください'))[0], (await why('bad.ammotion', ''))[1]);
     check('エラーの 1 行が語の途中で折り返さない', (await midWord('.rm-own-note')).length === 0);
     await nextFile('wrong.ammotion', Buffer.from(JSON.stringify({ format: 'x', version: 1 })));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('形の違う JSON も増えない', (await motions()).length === 4);
+    check('形の違う JSON も増えない・理由の文が替わる', (await motions()).length === 4 && (await why('wrong.ammotion', '.ammotion の形式ではありません。アセットメーカーで書き出した .ammotion を選んでください'))[0], (await why('wrong.ammotion', ''))[1]);
     // 消す（確かめ → 消える・元に戻すで戻る）
     await moreOf(2);
     await clickText('.ra-menu .ra-mi', '消す');
@@ -908,6 +935,7 @@ async function main() {
     await rigX(`d.store.addMotion({ version: 1, id: ${JSON.stringify(OID)}, name: '引く', family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [], builtin: false }, '')`);
     await rigX(`d.store.setView({ animId: ${JSON.stringify(OID)}, studio: true })`);
     await openStep(3);
+    await openOthers();
     await sleep(200);
     await ev(`window.__moreBtn = document.querySelector('.rm-own-more'); window.__moreBtn.click(); true`);
     await sleep(200);
@@ -938,6 +966,60 @@ async function main() {
     const m2 = await measureNums();
     check(`④ の見積もり: 長さ 1 → 2 秒でコマ数が変わる（${m1.frames} → ${m2.frames}）`, m1.frames > 0 && m2.frames > m1.frames, `${m1.t} / ${m2.t}`);
     await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
+  });
+
+  await step('17', '「?」の付いた入切: 名前・つまみを本物のマウスで押すと切り替わる・「?」は説明が出るだけで切り替わらない', async () => {
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await openStep(4);
+    await click('.re-kinds button[data-kind="sheet"]'); // 見積もりは待たない（前の手順の後は、動きが 1 つも選ばれていない）
+    await ev(`document.querySelector('.re-set .rm-details').open = true; true`);
+    await sleep(300);
+    const L = `[...document.querySelectorAll('.re-set label.switch')].find((l) => l.querySelector('.switch-text').firstChild.textContent === '自動の動きを入れる')`;
+    const look = () => ev(`(() => { const l = ${L}; return { on: l.querySelector('input').checked, help: l.querySelector('.help-wrap').classList.contains('open') }; })()`);
+    /** part（空 = 名前の字）の真ん中を、画面の座標で押す。at = 押した所に在った物。 */
+    const hit = async (part) => {
+      const p = await ev(`(() => { const l = ${L}; l.scrollIntoView({ block: 'center' }); const g = document.createRange(); g.selectNode(l.querySelector('.switch-text').firstChild); const q = (${JSON.stringify(part)} ? l.querySelector(${JSON.stringify(part)}) : g).getBoundingClientRect(); const x = q.left + q.width / 2, y = q.top + q.height / 2; return { x, y, at: document.elementFromPoint(x, y)?.className }; })()`);
+      await mouseClick(p.x, p.y);
+      await sleep(200);
+      return { at: p.at, ...(await look()) };
+    };
+    const { on } = await look();
+    let r = await hit('');
+    check('名前を押すと切り替わる・説明は出ない', r.at === 'switch-text' && r.on === !on && !r.help, JSON.stringify({ 前: on, ...r }));
+    r = await hit('.track');
+    check('つまみを押すと元に戻る・説明は出ない', r.at === 'track' && r.on === on && !r.help, JSON.stringify(r));
+    r = await hit('.help');
+    check('「?」を押すと、説明が出るだけ（切り替わらない）', r.at === 'help' && r.on === on && r.help, JSON.stringify(r));
+    await shot('17-switch-help');
+    r = await hit('');
+    check('説明が出ている時も、名前を押すと切り替わる・説明は閉じる', r.on === !on && !r.help, JSON.stringify(r));
+    await hit('.track');
+    const wrong = await ev(`[...document.querySelectorAll('.re-set label.switch')].filter((l) => l.control !== l.querySelector('input')).map((l) => l.querySelector('.switch-text').firstChild.textContent)`);
+    check('④ の入切は、どれも名前の相手が自分の入切', wrong.length === 0, wrong.join(' / '));
+  });
+
+  await step('18', '動画: 書き出した WebM・MP4 を video で最後まで再生 → 全部のコマが復号される・頭出しが返る', async () => {
+    await sample('front-standard');
+    await openStep(3);
+    await clickText('.rm-anims button', '歩き');
+    await openStep(4);
+    await setAnims(['walk']);
+    await pickKind('gif');
+    await seg('大きさ', '1'); await seg('コマ数', '12');
+    await sleep(100);
+    await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり');
+    const { frames } = await measureNums(); // 動画は見積もりにコマ数が出ないので、同じ設定の GIF で数える
+    await pickKind('webm');
+    const webm = await exportNow();
+    check('WebM: 入れ物に色の決まり（Colour）が在る', /\.webm$/.test(webm.name) && webm.buf.subarray(0, webm.buf.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]))).includes(Buffer.from([0x55, 0xb0])), `${webm.name} ${webm.buf.length} バイト`);
+    const p = await playBack(webm.buf, 'video/webm');
+    if (p.err || p.hard) check('WebM: 最後まで再生して、全部のコマが復号される・頭出しが返る', p.ended && p.decoded === frames && p.sought, `${JSON.stringify(p)} / ${frames} コマ`);
+    else console.log(`      この PC は画像の回路で VP9 を復号できないので、再生の止まりは見ていない（色の決まりが在る事だけを見た）: ${JSON.stringify(p)}`);
+    await pickKind('mp4');
+    const mp4 = await exportNow();
+    const q = await playBack(mp4.buf, 'video/mp4');
+    check('MP4: 最後まで再生して、全部のコマが復号される・頭出しが返る', q.ended && q.decoded === frames && q.sought, `${mp4.name} ${JSON.stringify(q)} / ${frames} コマ`);
   });
 
   await step('11', 'コンソールのエラー 0', async () => {

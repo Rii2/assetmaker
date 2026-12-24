@@ -4,10 +4,11 @@
 //
 // 手順: a 最初の画面（文言・一括への入口・折り返しを行ごとの文字列で検査・1440/1000/375）/ b 履歴の 2 行目と「この段を PNG で保存」（保存した PNG の大きさが段と合う）/
 //       c 12,000×12,000 の PNG を開く（落ちない・30 秒以内に縮めて開く／断る）/ d 下の帯の仕事の札（出入り・2 つまで・ほか N・押すと移る・375）/
-//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）/ h 10 アニメの枠（タブ 10 個・Alt+0・4 つの幅・中央の差し替え・画像なし）
+//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）/ h 10 アニメの枠（タブ 10 個・Alt+0・4 つの幅・中央の差し替え・画像なし）/
+//       j 窓が開いている間の落とす・貼る（後ろの絵は替わらない・閉じた後は開く）
 // URL には ?e2e=1 を自動で足す（window.__am.shell を使う）。--ai-off は AI サーバに繋がないことを明示するだけ（この通しは AI を使わない）。
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +43,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -451,7 +452,8 @@ async function main() {
     await pressQuestion();
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '? で開く');
     check('? で開く', true);
-    check('8 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,動画');
+    // 「演じる」はスタジオと同じ字のキー（I・O・Esc）を別の意味で受けるので、組を分けた（pro-ui-spec.md §5.4）
+    check('9 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,アニメ（演じる）,動画');
     const rows = await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`);
     check('行がある（表と同じ数）', rows >= 40, String(rows));
     check('「5 ＝ 並べる」と「P ＝ 画素表示」が載っている', await ev(`(() => { const r = [...document.querySelectorAll('#shortcuts-dialog .sc-row')]; return r.some((x) => x.querySelector('kbd').textContent === '5' && /並べる/.test(x.textContent)) && r.some((x) => x.querySelector('kbd').textContent === 'P' && /画素表示/.test(x.textContent)); })()`));
@@ -622,6 +624,41 @@ async function main() {
     await waitFor(loaded, 20000, '後の画像');
     await sleep(4500);
     check('遅れて終わった前の画像に入れ替わらない', (await text('.file-name')) === 'quick.png', await text('.file-name'));
+  });
+
+  // ---- j: 窓が開いている間の落とす・貼る ----
+  await step('j', '窓が開いている間に絵を落とす・貼る: 後ろの絵は替わらない・閉じた後はふつうに開く', async () => {
+    await open({});
+    for (const [n, c] of [['dropped', '#22aa55'], ['pasted', '#aa22aa']]) await sharp({ create: { width: 64, height: 48, channels: 3, background: c } }).png().toFile(join(FIX, `${n}.png`));
+    await click('#btn-sample');
+    await waitFor(loaded, 20000, 'サンプル');
+    await gotoWs('vector');
+    const veil = () => ev(`document.getElementById('drop-overlay').classList.contains('show')`);
+    let veiled = false; // 落とす手前で、「ここに落とすと…」の重ねが出ていたか
+    const drop = async (x, y, name = 'dropped.png') => { const data = { items: [], files: [join(FIX, name)], dragOperationsMask: 1 }; for (const type of ['dragEnter', 'dragOver', 'drop']) { if (type === 'drop') veiled = await veil(); await send('Input.dispatchDragEvent', { type, x, y, data }); } await sleep(900); };
+    const paste = async () => { await ev(`(() => { const png = Uint8Array.from(atob(${JSON.stringify(readFileSync(join(FIX, 'pasted.png')).toString('base64'))}), (c) => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([png], 'pasted.png', { type: 'image/png' })); (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`); await sleep(900); };
+    const nameNow = () => text('.file-name');
+    await pressQuestion();
+    await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '一覧');
+    const href = await ev(`location.href`);
+    const mid = await ev(`(() => { const r = document.getElementById('shortcuts-dialog').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), l: r.left, t: r.top }; })()`);
+    check('（用意）窓の外側の点がある', mid.l > 8 && mid.t > 8, JSON.stringify(mid));
+    await drop(mid.x, mid.y);
+    check('窓の上へ落とす: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
+    await drop(4, 4);
+    check('窓の外側へ落とす: 絵は替わらない・ページも移らない・重ねは残らない', (await nameNow()) === 'sample.png' && (await ev(`location.href`)) === href && !(await ev(`document.getElementById('drop-overlay').classList.contains('show')`)), await nameNow());
+    check('窓が開いている間は、「ここに落とすと…」の重ねも出ない', !veiled);
+    writeFileSync(join(FIX, 'work.amproj'), 'x');
+    await drop(4, 4, 'work.amproj');
+    check('窓が開いている間に作品ファイル（.amproj）を落とす: 読みに行かない（絵も知らせも変わらない）', (await nameNow()) === 'sample.png' && !(await ev(`!document.getElementById('toast').hidden && /作品/.test(document.getElementById('toast').textContent)`)), await text('#toast'));
+    await paste();
+    check('窓が開いている間に貼る: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    await drop(mid.x, mid.y);
+    check('閉じた後は、落とすと開く（重ねも出る）', (await nameNow()) === 'dropped.png' && veiled, await nameNow());
+    await paste();
+    check('閉じた後は、貼ると開く', (await nameNow()) === 'pasted.png', await nameNow());
   });
 
   // ---- h: 10 アニメの枠（契約 p9 §5.1） ----

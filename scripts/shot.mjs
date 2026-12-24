@@ -59,7 +59,7 @@ const edge = spawn(
     '--headless=new',
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
-    '--no-first-run',
+    '--no-first-run', '--disable-component-update', '--disable-background-networking',
     '--no-default-browser-check',
     '--disable-extensions',
     '--disable-gpu',
@@ -125,6 +125,7 @@ try {
   await send('Runtime.enable');
   await send('Log.enable');
   await send('DOM.enable');
+  await send('Browser.setDownloadBehavior', { behavior: 'deny' }); // 利用者のダウンロードの置き場に、物を出さない
   await send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
   const loaded = once('Page.loadEventFired');

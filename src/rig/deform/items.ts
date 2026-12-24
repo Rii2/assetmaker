@@ -3,7 +3,7 @@ import { allSlots, boneOrder, slotDef } from '../family.ts';
 import { mul, rotate, translate } from '../math.ts';
 import { bendChain, bendLimb, isStill } from './bend.ts';
 import type { BendWeights } from './bend.ts';
-import { limbCell, limbOrder, limbPlan, limbWeights } from './limb.ts';
+import { limbOrder, limbPlan, limbWeights } from './limb.ts';
 import type { LimbPlan } from './limb.ts';
 import { buildMesh, cellFor } from './mesh.ts';
 import { deformOn, followSlot, modeOf, softRoot, softSpec, swayTop } from './plan.ts';
@@ -100,7 +100,7 @@ function build(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachment): 
   }
   const plan = limbPlan(c, t, def, allSlots(c), c.deform?.slots[def.id]?.width ?? 1, att);
   if (!plan) return null;
-  const mesh = buildMesh(att.image, att.x, att.y, cellFor(att.image, limbCell(plan)), limbOrder(plan));
+  const mesh = buildMesh(att.image, att.x, att.y, cellFor(att.image, plan.cell), limbOrder(plan));
   return mesh ? { kind: 'bend', mesh, weights: limbWeights(plan, mesh.rest), plan } : null;
 }
 

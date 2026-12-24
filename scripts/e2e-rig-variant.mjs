@@ -74,7 +74,7 @@ const AI_URL = `http://127.0.0.1:${aiPort}`;
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -297,6 +297,9 @@ async function main() {
     check('別の案は、種が変わる', mock.runs.at(-1).seed !== s1);
     await click(`${RV} [data-a="use"]`); await sleep(150);
     check('口に「開き（AI）」が入る', (await slot('mouth')).includes('開き（AI）'), JSON.stringify(await slot('mouth')));
+    check('足した知らせに、付いた名前が出る', (await text(`${RV} .rv-msg`)).startsWith('「開き（AI）」を足しました。'), await text(`${RV} .rv-msg`));
+    await make(); await click(`${RV} [data-a="use"]`); await sleep(150);
+    check('同じ名前が在って番号が付いた時は、番号の付いた名前で知らせる', (await slot('mouth')).includes('開き（AI） 2') && (await text(`${RV} .rv-msg`)).startsWith('「開き（AI） 2」を足しました。'), await text(`${RV} .rv-msg`));
   });
 
   await step('4', '失敗と中止', async () => {

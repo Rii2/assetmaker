@@ -504,12 +504,30 @@ const lines = (s: string): string => parseScript(s).scenes.map((x) => `#${x.titl
 }
 {
   const slow: string[] = [];
-  const N = 60000; const many: [string, string][] = [['セリフ', 'アキ「きょうはいい天気だね。」\n'.repeat(N / 16)], ['かぎかっこだけ', '「'.repeat(N)], ['閉じない行', '「あ\n'.repeat(N / 3)], ['かっこだけ', '（'.repeat(N)], ['記号だけ', `${'-'.repeat(N - 1)}x`], ['句点', 'あ。'.repeat(N / 2)], ['コロン', '：'.repeat(N)], ['切れ目なし', 'あ'.repeat(N)], ['空行', '\n'.repeat(N)]];
+  const N = 60000; const many: [string, string][] = [['セリフ', 'アキ「きょうはいい天気だね。」\n'.repeat(N / 16)], ['かぎかっこだけ', '「'.repeat(N)], ['閉じない行', '「あ\n'.repeat(N / 3)], ['かっこだけ', '（'.repeat(N)], ['閉じないかっこの後にかぎかっこ', `${'（'.repeat(N - 3)}「あ」`], ['記号だけ', `${'-'.repeat(N - 1)}x`], ['句点', 'あ。'.repeat(N / 2)], ['コロン', '：'.repeat(N)], ['切れ目なし', 'あ'.repeat(N)], ['空行', '\n'.repeat(N)]];
   for (const [n, s] of many) { const t = performance.now(); parseScript(s); const ms = performance.now() - t; if (ms > 2000) slow.push(`${n} ${ms.toFixed(0)}ms`); }
   none('台本: 60,000 字の変な文でも 2 秒かからない', slow);
+  // 時間は PC の混み具合で変わるので、字の数を数えさせた量でも見る（文をつなぐたびに先頭から数え直すと、「句点」で 62,000 回・字の数の 37 倍になる）
+  const seg = Intl.Segmenter.prototype; const real = seg.segment; const heavy: string[] = [];
+  for (const [n, s] of many) { let calls = 0; let sum = 0; seg.segment = function (x: string) { calls++; sum += x.length; return real.call(this, x); }; try { parseScript(s); } finally { seg.segment = real; } if (calls > N / 20 || sum > N * 4) heavy.push(`${n} ${calls} 回・${(sum / N).toFixed(1)} 倍`); }
+  none('台本: 60,000 字の変な文でも、字を数え直さない（3,000 回・字の数の 4 倍まで）', heavy);
   const t = performance.now(); parseScript(`あ${' '.repeat(N / 2)}い`); const ms = performance.now() - t; check('台本: 途中に空白が 30,000 個あっても 0.5 秒かからない（打つたびに読むため）', ms < 500, `${ms.toFixed(0)}ms`);
   const parts = splitLong('きょうは晴れ。あしたは雨！あさっては？'.repeat(10)); check('長いセリフ: 文の切れ目で 60 字までに分け、字は減らない', parts.every((x) => letters(x).length <= 60) && parts.length > 2 && parts.join('') === 'きょうは晴れ。あしたは雨！あさっては？'.repeat(10));
   check('長いセリフ: 短い文・空・閉じかっこで終わる文', splitLong('やあ')[0] === 'やあ' && splitLong('').length === 1 && splitLong(`${'あ'.repeat(40)}。」${'い'.repeat(40)}。`).join('|') === `${'あ'.repeat(40)}。」|${'い'.repeat(40)}。`);
+}
+{
+  // 台本の読み方は、速さのための書き換えで変えない: でたらめな台本を読んだ結果の要約を、書き換える前の版（0a4d84e）の値と比べる
+  const r = rng(20261224); const any = <T>(a: readonly T[]): T => a[Math.floor(r() * a.length)]; let h = 2166136261; let said = 0; let wide = 0;
+  const who = ['アキ', 'ハル', '山田 太郎', 'Bob', 'ナレーション', '先生（小声）', '先生', '長すぎる名前の人は名前にならない人です', ''];
+  const bits = ['きょうは', 'いい天気', 'あ', 'OK ', '𠮷', 'か\u3099', '。', '。', '！', '？！', '…', '、', '「', '」', '『', '』', '（', '）', '：', '7:30', '　', 'そして夕方になったので、みんなで駅まで歩いて行きました'];
+  const say = (): string => any(['', any(['あ。', '𠮷。', 'か\u3099！', '。', 'うん。」']).repeat(1 + Math.floor(r() * 90)), Array.from({ length: 1 + Math.floor(r() * 24) }, () => any(bits)).join('')]);
+  const row = (): string => { const n = any(who); const t = say(); return any(['', `# ${t}`, `【${t}】`, '---', `（${t}）`, `${n}「${t}」`, `${n}「${t}」${say()}`, `${n}『${t}』`, `${n}「${t}`, `${n}「${t}`, `${t}」`, `${n}：${t}`, `${n}（${t}）`, t]); };
+  for (let k = 0; k < 400; k++) {
+    const x = parseScript(Array.from({ length: 1 + Math.floor(r() * 14) }, row).join('\n'), r() < 0.3 ? ['先生'] : []); const cut = splitLong(say() + say(), any([60, 60, 17, 5])); for (const l of x.scenes.flatMap((y) => y.lines)) { said++; if (l.text.includes('\n')) wide++; }
+    for (const c of JSON.stringify([x, cut])) h = Math.imul(h ^ c.codePointAt(0)!, 16777619);
+  }
+  const got = `${(h >>> 0).toString(16)}・セリフ ${said} 個・2 行以上 ${wide} 個`;
+  check('台本: でたらめな台本 400 本を、前と 1 文字も違わずに読む', got === '21379e78・セリフ 2697 個・2 行以上 99 個', got);
 }
 
 // ---- 台本: 組み立て ----
@@ -553,7 +571,7 @@ function builtBad(p: SceneProject): string[] {
   const b = buildFromScript(full, parseScript(say(5)), { ...OPT, replace: true }, 'c1'); check('上限: いっぱいでも、作り直しならできる', b.made === 5 && b.p.cuts.length === 5 && builtBad(b.p).length === 0);
   const c = buildFromScript(BASE.p, parseScript(say(SCENE_MAX_CUTS)), { ...OPT, replace: true }, 'c1'); check(`上限: 作り直しなら、ちょうど ${SCENE_MAX_CUTS} セリフを全部入れられる`, c.p.cuts.length === SCENE_MAX_CUTS && c.dropped === 0, `${c.made} 個・入らない ${c.dropped}`);
   const bad: string[] = []; const t = performance.now(); const huge = parseScript(say(6600));
-  for (const unit of ['scene', 'line'] as const) for (const replace of [true, false]) { const r = buildFromScript(BASE.p, huge, { ...OPT, unit, replace }, 'c1'); bad.push(...builtBad(r.p)); const kept = (replace ? r.p.cuts : r.p.cuts.slice(1)).reduce((n, x) => n + x.lines.length, 0); if (kept + r.dropped !== 6600) bad.push(`${unit}: 数 ${kept} + ${r.dropped}`); }
+  for (const unit of ['scene', 'line'] as const) for (const replace of [true, false]) { const r = buildFromScript(BASE.p, huge, { ...OPT, unit, replace }, 'c1'); bad.push(...builtBad(r.p)); const kept = r.p.cuts.reduce((n, x) => n + x.lines.length, 0); if (kept + r.dropped !== 6600) bad.push(`${unit}: 数 ${kept} + ${r.dropped}`); }
   const ms = performance.now() - t; none('上限: 60,000 字の台本でも、上限の中で止まり、入らなかった数が合う', bad); check('上限: 60,000 字の台本を 4 通り組み立てて 6 秒かからない', ms < 6000, `${ms.toFixed(0)}ms`);
   // 長い場面（全体の長さにはまだ余裕がある）
   const talk = parseScript(`# 長い話\n${say(24, 'きのう駅前の喫茶店で偶然昔の友達に会って、三時間も話し込んでしまったんだよ。')}`); const l = buildFromScript(BASE.p, talk, { ...OPT, unit: 'scene', replace: true }, 'c1');

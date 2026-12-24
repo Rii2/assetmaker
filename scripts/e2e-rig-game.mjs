@@ -37,7 +37,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -396,7 +396,8 @@ async function main() {
     await sample('front-standard');
     await rigX(`(d.store.commit({ ...d.store.character, name: 'あとから' }, '名前'), 0)`);
     await menuItem('一括へ送る');
-    await waitFor(doneCond, 120000, '一括の終わり');
+    // 全部の動き（正面 57 種・横向き 44 種の 2 体）× 3 種類で、この PC では 130 秒・混んでいる時は 190 秒ほどかかる。固まった時の見切りなので長めに取る（速さの検査ではない）
+    await waitFor(doneCond, 300000, '一括の終わり');
     await waitFor(`document.querySelectorAll('${B} tbody tr').length === 3`, 10000, '待っていた 1 体が入る');
     check('動いている間に送った物は、終わったら入る・ほかの結果は消えない', (await units()).filter((u) => /:done$/.test(u)).length === 6 && (await units()).length === 9, (await units()).join());
     await click('#batch-panel .bt-mode button[data-bv="image"]');

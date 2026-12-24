@@ -41,7 +41,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -209,6 +209,8 @@ async function ctlClick(label) {
   await ev(`[...document.querySelectorAll('.tl .tl-ctl')].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(label)}).click(); true`);
   await sleep(150);
 }
+/** スタジオの間は、「顔の動き」のほかが「ほかの設定」に畳まれる。中を触る・測る前に開く。 */
+const openOthers = () => ev(`(() => { const d = document.querySelector('.rm-others'); if (d) d.open = true; return true; })()`);
 async function openStep(n) {
   await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
   await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
@@ -447,6 +449,50 @@ async function main() {
   await step('1b', '正面・SD: 同じ（腰は 13px）', async () => { await bodyRun('front-sd', 'L', 13, 'front-sd'); });
   await step('1c', '横向き: 同じ（手は手前の handR）', async () => { await bodyRun('side-standard', 'R', 40, 'side-standard'); });
 
+  await step('1d', '途中の時刻で初めてポーズを付けても、0 秒の姿は変わらない（関節を引く・ポーズ集）', async () => {
+    const same = (a, b) => Object.keys(a).every((k) => dist(a[k], b[k]) <= 0.05);
+    const at = async (t) => { await rigX(`d.stage.seek(${t})`); await sleep(200); return J(); };
+    const now = async () => motOf((await view()).animId);
+    /** Space で再生して止め、関節 id が動いた幅を返す。 */
+    const ride = async (id) => {
+      await rigX(`d.stage.seek(0)`);
+      await rigX(`(d.store.setView({ playing: true }), 0)`);
+      const seen = [];
+      for (let i = 0; i < 12; i++) { seen.push((await J())[id]); await sleep(60); }
+      await rigX(`(d.store.setView({ playing: false }), 0)`);
+      return Math.max(...seen.map((p) => dist(p, seen[0])));
+    };
+    await sample('front-standard');
+    await newMotionUI('通し初めて');
+    const j0 = await at(0);
+    await at(1);
+    await pullHand('L', 110, 0.7);
+    const up = await J(), keys = (await now()).tracks.map((x) => `${x.bone}:${x.keys.map((k) => k.t).join('/')}`).join(' '), start = await at(0);
+    checks('1 秒で初めて手を上げる: 0 秒は元の姿のまま・1 秒は上げた姿', same(j0, start) && dist(up.handL, j0.handL) > 20 && same(up, await at(1)), `${keys}・0 秒のずれ ${dist(start.handL, j0.handL).toFixed(2)}px`);
+    const went = await ride('handL');
+    checks('再生すると、手が動く', went > 10, `${went.toFixed(1)}px`);
+    await shot('1d-first');
+    await pressUndo();
+    await sleep(250);
+    checks('元に戻す 1 回で、キーの無い動きに戻る', (await now()).tracks.length === 0 && same(j0, await at(1)));
+    // ポーズ集だけで 2 つ並べる
+    const pose = async (name) => { await ctlClick('ポーズ集 ▾'); await sleep(150); await clickText('.ra-menu .ra-mi', name); await sleep(250); };
+    for (const [tpl, first, second, tip] of [['quad-standard', '立つ', 'お座り', 'head'], ['quarter-sd', '両手を上げる', '指さす', 'handR']]) {
+      await sample(tpl);
+      await newMotionUI(`通し${first}`);
+      await at(0);
+      await pose(first);
+      const said = await ev(`(() => { const t = document.getElementById('toast'); return t && !t.hidden ? t.textContent : ''; })()`), a = await at(0);
+      await at(1);
+      await pose(second);
+      const b = await J(), z = (await now()).slotTracks?.map((x) => x.z?.map((k) => `${k.t}:${k.z}`).join(' ')) ?? [], back = await at(0), wide = await ride(tip);
+      checks(`${tpl}: 0 秒に「${first}」・1 秒に「${second}」 → 0 秒は「${first}」のまま・再生で動く`, same(a, back) && dist(a[tip], b[tip]) > 5 && wide > 3, `${tip} ${dist(a[tip], b[tip]).toFixed(1)}px・再生の幅 ${wide.toFixed(1)}px`);
+      if (tpl === 'quad-standard') checks('まだキーの無い動きに「立つ」: 何が起きるかの文が出る', said.includes('もう「立つ」の姿です。ほかの時刻でポーズを付けると、ここは「立つ」のまま残ります'), said);
+      else checks('「両手を上げる」の描く順は、次のポーズに残らない', z.length === 4 && z.every((x) => x === '0:400 1:0'), z.join(' / '));
+      await shot(`1d-${tpl}`);
+    }
+  });
+
   await step('2', '歩きを複製して直す → 腰を下げる → 元に戻す・やり直し・プリセットは不変', async () => {
     await sample('front-standard');
     await openStep(3);
@@ -517,6 +563,7 @@ async function main() {
     const orig = await motOf(mid);
     const moreOfId = async () => { await ev(`document.querySelector('.rm-own-main[data-motion=${JSON.stringify(mid)}]').parentElement.querySelector('.rm-own-more').click(); true`); await sleep(150); };
     await openStep(3);
+    await openOthers();
     await moreOfId();
     await ev(`window.__dl = null; true`);
     await clickText('.ra-menu .ra-mi', '書き出す');
@@ -573,6 +620,7 @@ async function main() {
     await sleep(150);
     await pullHand('L', 110, 0.7);
     await rigX(`d.stage.seek(0)`);
+    await openOthers();
     for (const [w, h] of [[1440, 900], [1000, 800], [375, 760]]) {
       for (const dark of [false, true]) {
         await setSize(w, h, dark);

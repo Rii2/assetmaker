@@ -29,16 +29,16 @@ export function createRigPort(makeWorker?: () => Worker): RigPort & { dispose():
     async open(bytes, name, { templateId, build }, signal) {
       if (/\.amchar$/i.test(name)) {
         const u = await ask<'unpacked'>({ type: 'unpack', bytes }, signal, 'amchar');
-        return { character: u.character, template: templateOf(u.character, u.template), motions: u.motions, notes: [] };
+        return { character: u.character, template: templateOf(u.character, u.template), motions: u.motions, notes: [], ...(u.sounds ? { sounds: u.sounds } : {}) };
       }
       const template = BUILTIN_TEMPLATES.find((t) => t.id === templateId) ?? BUILTIN_TEMPLATES[0];
       const base = name.replace(/\.[^.]+$/, '');
       const s = await ask<'source'>({ type: 'psd', bytes, name: base }, signal, 'psd');
-      const c = await ask<'character'>({ type: 'build', source: s.source, template, options: build }, signal, 'psd');
+      const c = await ask<'character'>({ type: 'build', source: s.source, template, options: build }, signal, 'psd-build');
       return { character: c.character, template, motions: [], notes: c.notes };
     },
     async export(job, o, anims, signal, onProgress) {
-      const f = await ask<'files'>({ type: 'export', job, character: o.character, template: o.template, animations: anims, loose: true }, signal, 'export', (d, t, l) => onProgress(t > 0 ? d / t : 0, l));
+      const f = await ask<'files'>({ type: 'export', job, character: o.character, template: o.template, animations: anims, loose: true, ...(job.kind === 'package' && o.sounds ? { guides: o.sounds } : {}) }, signal, 'export', (d, t, l) => onProgress(t > 0 ? d / t : 0, l));
       return { files: f.files, notes: f.notes ?? [] };
     },
     dispose: () => r.dispose(),

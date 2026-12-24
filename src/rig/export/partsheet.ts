@@ -2,17 +2,19 @@
 // スロットごとに、同じ並びのコマを 1 枚の PNG にする。替えの絵（髪型・服）はファイルを差し替えるだけで、位置も動きもそろう。
 // どのスロットも「同じ姿勢」から描く（体の動き・揺れ・接地は最初の見た目で 1 回だけ計算する）ので、重ねてもずれない。
 import type { RGBAImage } from '../../core/types.ts';
-import { setActive } from '../character.ts';
+import { applySkin, setActive } from '../character.ts';
+import { slotPoseOf } from '../family.ts';
+import { readAhead } from '../anim.ts';
 import { bakeFrames } from '../auto.ts';
 import { itemsBounds, renderFrame } from '../raster.ts';
 import { solve } from '../skeleton.ts';
 import { RigError } from '../types.ts';
 import type { DrawItem, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect } from '../types.ts';
+import { frameEvents } from './events.ts';
 import { blit, tagOf, uniqueName, wearLook } from './look.ts';
 import type { Look } from './look.ts';
 import { motionLabels, safeName } from './names.ts';
 import { layoutSheet } from './sheet.ts';
-import { motionEvents } from './web.ts';
 
 export const PARTS_FORMAT = 'assetmaker-parts';
 export const PARTS_VERSION = 1;
@@ -53,8 +55,8 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   const poses: FramePose[] = [];
   const motions: PartsDoc['motions'] = [];
   for (const a of anims) {
-    const list = bakeFrames(c, t, a, job.fps, job.auto);
-    const events = motionEvents(c, t, a).map((e) => ({ frame: Math.min(list.length - 1, Math.round(e.t * job.fps)), name: e.name }));
+    const list = bakeFrames(c, t, readAhead(a, job.fps), job.fps, job.auto);
+    const events = frameEvents(c, t, a, list.length, job.fps).map((e) => ({ frame: e.frame, name: e.name }));
     motions.push({ id: labels.get(a.id) ?? a.id, name: a.name, from: poses.length, to: poses.length + list.length - 1, loop: a.loop, ...(events.length ? { events } : {}) });
     poses.push(...list);
   }
@@ -64,11 +66,13 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   const slots: PartsDoc['slots'] = [];
   /** スロット → 絵の id → variants の番号（スキンの組を直すのに使う）。 */
   const numberOf: Map<string, number>[] = [];
+  const worn = look.skins.length ? look.skins.map((k) => applySkin(o.character, k.id)) : [o.character];
   look.slots.forEach((x, si) => {
     const content = c.slots[x.def.id];
-    // 閉じ目・開いた口は動きの中で勝手に替わるので、選ぶ絵の一覧には出さない（スキンが選んでいる物は出す）
+    // 閉じ目・開いた口や、口の形・名前で指す絵は、動きの中で勝手に替わるので、選ぶ絵の一覧には出さない（スキンが選んでいる物と、全部の絵を入れる時の印の無い物は出す）
     const picked = new Set([x.use, ...look.skins.map((k) => k.pick[x.def.id])]);
-    const list = x.images.filter((v) => tagOf(v) === null || picked.has(v.id));
+    const now = new Set(worn.map((w) => { const q = w.slots[x.def.id]; return q && q.active >= 0 ? q.variants[q.active]?.id : undefined; }));
+    const list = x.images.filter((v) => picked.has(v.id) || (tagOf(v) === null && (job.allVariants === true || now.has(v.id))));
     const rows = (list.length ? list : x.images).map((v) => {
       const cv = setActive(c, x.def.id, content.variants.findIndex((q) => q.id === v.id));
       return { v, items: poses.map((p) => solve(cv, t, p).items.find((it) => it.slot === x.def.id) ?? null) };
@@ -93,10 +97,10 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   if (slots.length === 0 || poses.length === 0) throw new RigError('empty', '描く物がありません');
 
   const at = new Map(slots.map((x, i) => [x.id, i]));
-  const zs = slots.map((x) => look.slots.find((q) => q.def.id === x.id)!.z);
+  const drawn = slots.map((x) => look.slots.find((q) => q.def.id === x.id)!);
   const order: PartsDoc['order'] = [];
   poses.forEach((p, f) => {
-    const idx = slots.map((x, i) => ({ i, z: zs[i] + (p.slots[x.id]?.z ?? 0) })).sort((a, b) => a.z - b.z || a.i - b.i).map((e) => e.i);
+    const idx = drawn.map((x, i) => ({ i, z: x.z + (slotPoseOf(p, x.def)?.z ?? 0) })).sort((a, b) => a.z - b.z || a.i - b.i).map((e) => e.i);
     if (idx.every((v, i) => v === i)) return;
     const last = order[order.length - 1];
     if (last && last.to === f - 1 && last.slots.every((v, i) => v === idx[i])) last.to = f;

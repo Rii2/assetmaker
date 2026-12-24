@@ -1,5 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-game.test.ts
 // ゲーム向けの書き出し（web・dragonbones・parts）の試験。契約は docs/assetmaker/game-contract.md。依存なしで走る。
+import { setFace } from '../src/rig/face/params.ts';
 import { rigidFaceMotion } from '../src/rig/face/warp.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -15,10 +16,11 @@ import { renderFrame } from '../src/rig/raster.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 import { motionFromUnknown } from '../src/rig/motion-edit.ts';
 import { PartsAsset } from '../src/rig/web/amparts-player.js';
-import { addCustomSlot, addSkin, addVariant, applySkin, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, emptyCharacter, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
-import { solve } from '../src/rig/skeleton.ts';
+import { lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -37,7 +39,7 @@ function check(name: string, ok: boolean, detail = ''): void {
 const JOB: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'web', allVariants: true };
 const fits = (a: RigAnimation, t: RigTemplate): boolean => a.family === t.family && a.views.includes(t.view);
 function docOf(c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[], job: RigExportJob = JOB): RigDoc {
-  const look = collectLook(c, t, job);
+  const look = collectLook(c, t, job, anims);
   const atlas = planAtlas(look, job.scale, job.maxSheet);
   return JSON.parse(webJson(buildWebDoc({ job, character: c, template: t, anims, look, atlas, pageNames: atlas.layout.pages.map((_, i) => `p${i}.png`) }))) as RigDoc;
 }
@@ -81,7 +83,10 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
         // 時刻の進み方は別に確かめて、姿勢は同じ時刻で比べる（切り替えのキーの真上では、足し算の端数で 1 コマ分かれる）
         const lap = a.loop ? Math.abs(hero.time() - (time % a.duration)) : Math.abs(hero.time() - Math.min(time, a.duration));
         if (Math.min(lap, Math.abs(lap - a.duration)) > 1e-6) worst = Infinity;
-        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, hero.time()), dt, JOB.auto));
+        const now = sampleAnimation(a, hero.time()), pose = stepAuto(auto, c, t, now, dt, JOB.auto), bones = { ...pose.bones };
+        // まぶたを動かす動きの間の自動のまばたき: 「閉じ」の絵に、焼き込んだまぶたの分は掛からない（編集画面で元の動きを見た時と同じ。1e でも確かめる）
+        for (const [eye, lid] of [['eyeL', 'lidL'], ['eyeR', 'lidR']]) if (pose.slots[eye]?.tag === 'closed' && now.slots[eye]?.tag !== 'closed' && own.tracks.some((x) => x.bone === lid) && bones[eye]) bones[eye] = { ...bones[eye], sy: 1 };
+        const s = solve(c, t, { ...pose, bones });
         const g = gap(hero.items(), s);
         cases++;
         if (g > worst) { worst = g; worstAt = `${t.id}/${a.id} ${time.toFixed(3)} 秒`; }
@@ -141,6 +146,162 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
     });
   }
   check('でたらめなキャラクターと動きでも、編集画面と同じ絵になる', !wrong && worst < 0.5, `${frames} コマ・最大のずれ ${worst.toFixed(3)} px ${wrong}`);
+}
+// ---- 1c. 接地: 足の裏より下まで垂れる物（たてがみ・手綱）と、しっぽに付けた物があっても同じ ---------------------
+{
+  let worst = 0, at = '', frames = 0, over = 0;
+  for (const [id, bone, below, ids] of [['quad-standard', 'neck', 60, ['quad-idle', 'quad-eat']], ['quad-sd', 'head', 40, ['quad-walk', 'quad-eat']], ['quad-standard', 'tailTip', 60, ['quad-lie', 'quad-sit']], ['beast-side', 'tailTip', 60, ['side-down']]] as const) {
+    const t = BUILTIN_TEMPLATES.find((x) => x.id === id)!, own = addCustomSlot(buildMannequin(t), '垂れる物', bone), j = t.joints[bone];
+    const floor = lowestPoint(solve(own.character, t, null).items.filter((x) => !x.slot.startsWith('tail')))!, h = Math.round(floor - j.y) + below;
+    const c = addVariant(own.character, own.slotId, '基本', { width: 12, height: h, data: new Uint8ClampedArray(12 * h * 4).fill(255) }, j.x, j.y);
+    const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t) && a.ground === 'lock' && (ids as readonly string[]).includes(a.id)), asset = new RigAsset(docOf(c, t, anims));
+    for (const a of anims) {
+      const hero = asset.create({ play: a.id }), auto = createAuto(1);
+      for (let i = 0; i < Math.max(a.duration, 1) * 14; i++) {
+        hero.update(0.07);
+        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, hero.time()), 0.07, JOB.auto)), g = gap(hero.items(), s);
+        frames++;
+        if (lowestPoint(s.items.filter((x) => x.slot === own.slotId))! > floor + 1) over++;
+        if (g > worst) { worst = g; at = `${id}/${a.id} ${bone} ${hero.time().toFixed(2)} 秒`; }
+      }
+    }
+  }
+  check('接地: 足の裏より下まで垂れる物・しっぽに付けた物があっても、編集画面と同じ絵になる（首を起こしすぎない・体を持ち上げない）', worst < 0.15 && frames > 150 && over > 100, `${frames} コマ（垂れる物が地面より下 ${over}）・最大のずれ ${worst.toFixed(3)} px（${at}）`);
+}
+// ---- 1d. 接地の基準の低い点は、着せ替えたときだけ測り直す。覚えても、毎コマ測り直しても 1 ビットも違わない ----------
+{
+  type Inner = { _stand: unknown; _standing(): unknown; _mats: unknown };
+  let seed = 41;
+  const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, one = <T>(a: readonly T[]): T => a[Math.floor(R() * a.length)];
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'quad-standard')!, own = addCustomSlot(buildMannequin(t), '垂れる物', 'neck'), j = t.joints.neck;
+  let c = own.character;
+  for (const [k, h] of [60, 420, 560].entries()) c = addSkin(setActive(addVariant(c, own.slotId, `長さ ${h}`, { width: 12, height: h, data: new Uint8ClampedArray(12 * h * 4).fill(255) }, j.x, j.y), own.slotId, k), `長さ ${h}`);
+  const doc = docOf(c, t, PRESET_ANIMATIONS.filter((a) => fits(a, t) && ['quad-idle', 'quad-eat', 'quad-lie', 'quad-run'].includes(a.id)));
+  let wrong = '', measured = 0, looks = 0, frames = 0;
+  for (let n = 0; n < 4; n++) {
+    const pair = [0, 1].map(() => { const asset = new RigAsset(doc); return { asset, hero: asset.create({ seed: n + 1 }) }; });
+    const kept = pair[0].hero as unknown as Inner, fresh = pair[1].hero as unknown as Inner, own1 = kept._standing;
+    kept._standing = () => { measured++; return own1.call(kept); };
+    const both = (f: (x: (typeof pair)[number]) => void): void => pair.forEach((x) => { fresh._stand = null; f(x); });
+    looks++;
+    for (let i = 0; i < 150; i++) {
+      const r = R(), m = one(doc.motions).id, k = one(doc.skins).id, y = Math.floor(R() * 900), s = one([own.slotId, 'itemL', 'tail', 'body']), dt = one([0, 0.016, 0.05]);
+      if (r < 0.1) both((x) => x.hero.play(m, { fade: (y % 2) * 0.2, layer: y % 5 ? 0 : 1 }));
+      else if (r < 0.22) { looks++; both((x) => x.hero.setSkin(k)); }
+      else if (r < 0.28) { looks++; both((x) => x.hero.setSlot(s, y % 3 ? x.asset.slot(s)!.images[0] : null)); }
+      else if (r < 0.34) { looks++; both((x) => x.hero.setSlot(s, x.asset.addImage(s, { image: { width: 20, height: 40 }, x: 300, y }))); }
+      else if (r < 0.36) both((x) => x.asset.addImage(own.slotId, { image: { width: 9, height: 900 }, x: 300, y: 300 }));
+      both((x) => x.hero.update(dt));
+      const [a, b] = pair.map((x) => { fresh._stand = null; const list = x.hero.items(); return JSON.stringify([(x.hero as unknown as Inner)._mats, list.map((q) => [q.slot, q.image.id, q.matrix, q.alpha, q.z])]); });
+      frames++;
+      if (a !== b) wrong ||= `${n} 体目の ${i} 手`;
+    }
+  }
+  check('接地: 基準の低い点は着せ替えたときだけ測り直し、出る姿勢は毎コマ測り直したときと 1 ビットも違わない', !wrong && measured > 4 && measured <= looks, wrong || `${frames} コマ・測ったのは ${measured} 回（着せ替えは ${looks} 回）`);
+}
+// ---- 1e. いつもの顔が半目・見開きでも、「閉じ」の絵はつぶれない・伸びない（自動のまばたき・混ぜ・重ね・着せ替え）---------
+{
+  let seed = 9;
+  const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, one = <T>(a: readonly T[]): T => a[Math.floor(R() * a.length)];
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, idle = PRESET_ANIMATIONS.find((a) => a.id === 'idle' && fits(a, t))!;
+  // 目の骨に付けたほかのパーツ（PSD の取り込みで付く、まつ毛など）も持たせる
+  const own = addCustomSlot(buildMannequin(t), 'まつ毛', 'eyeL'), lash = own.slotId, c0 = addVariant(own.character, lash, '基本', { width: 40, height: 8, data: new Uint8ClampedArray(40 * 8 * 4).fill(255) }, t.joints.eyeL.x - 20, t.joints.eyeL.y - 24);
+  const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t) && ['idle', 'walk', 'hit', 'joy', 'surprise'].includes(a.id)), tall = (m: readonly number[]): number => Math.hypot(m[2], m[3]);
+  const eye = (items: readonly RigItem[], slot: string): RigItem => items.find((x) => x.slot === slot)!;
+  const plain = docOf(c0, t, anims);
+  let off = 0, at = '', shut = 0, blinks = 0, editor = 0, kept = true, before = 0, lashes = 0;
+  for (const [lidL, lidR] of [[0.45, 0.7], [-1, 0.2]]) {
+    const c = setFace(c0, { lidL, lidR }), doc = docOf(c, t, anims), lid = { eyeL: lidL, eyeR: lidR };
+    const scale = (v: number): number => (v > 0 ? 1 - 0.88 * v : 1 - 0.14 * v);
+    // 足した項目は lids だけ: 骨の sy は、まぶたの分こみのまま（前の版の再生プログラムは、今までと同じ絵を出す）
+    const bare = JSON.parse(JSON.stringify(doc)) as RigDoc;
+    for (const m of bare.motions) delete m.lids;
+    kept &&= doc.motions.every((m) => m.lids) && Math.abs((bare.motions[0].bones.eyeL.sy ?? [[0, 1]])[0][1] - scale(lidL)) < 1e-4;
+    // ふつうの顔のキャラクターと同じ操作をして、目の縦の長さを比べる
+    const [a, b, old] = [plain, doc, bare].map((d) => new RigAsset(d).create({ seed: 1 }));
+    for (let i = 0; i < 900; i++) {
+      const r = R(), m = one(plain.motions).id, fade = one([0, 0.15, 0.4]), layer = one([0, 0, 1]), im = one(plain.slots.find((x) => x.id === 'eyeL')!.images), back = one([true, true, false]);
+      for (const h of [a, b, old]) { if (r < 0.05) h.play(m, layer ? { fade, layer, bones: ['eyeL', 'eyeR', 'armUpperL'] } : { fade }); else if (r < 0.06) h.setSlot('eyeL', im); else if (r < 0.09 && back) h.setLook(new RigAsset(plain).create({ play: null }).look()); h.update(1 / 30); }
+      for (const slot of ['eyeL', 'eyeR'] as const) {
+        const p = eye(a.items(), slot), q = eye(b.items(), slot), closed = q.image.tag === 'closed';
+        const d = p.image.id === q.image.id ? Math.abs(tall(q.matrix) / tall(p.matrix) - (closed ? 1 : scale(lid[slot]))) : Infinity;
+        if (closed) shut++;
+        if (d > off) { off = d; at = `${b.playing()} ${slot} ${q.image.name} ${i}`; }
+      }
+      lashes = Math.max(lashes, Math.abs(tall(eye(b.items(), lash).matrix) / tall(eye(a.items(), lash).matrix) - 1));
+    }
+    // 待機のまばたき: 編集画面の「閉じ」の絵と同じ高さ。lids の無い前の JSON は、今までどおり動く（閉じた絵がつぶれるのも同じ）
+    const h = new RigAsset(doc).create({ play: 'idle' }), prev = new RigAsset(bare).create({ play: 'idle' }), st = createAuto(1);
+    for (let i = 0; i < 360; i++) {
+      h.update(1 / 30); prev.update(1 / 30);
+      const s = solve(c, t, stepAuto(st, c, t, sampleAnimation(idle, h.time()), 1 / 30, JOB.auto)), g = eye(h.items(), 'eyeL'), w = s.items.find((x) => x.slot === 'eyeL')!;
+      if (g.image.id !== w.attachment.id) editor = Infinity;
+      const mine = eye(h.items(), lash).matrix, want = s.items.find((x) => x.slot === lash)!.m;
+      lashes = Math.max(lashes, ...mine.map((v, k) => Math.abs(v - want[k])));
+      if (g.image.tag !== 'closed') continue;
+      blinks++; editor = Math.max(editor, Math.abs(tall(g.matrix) - tall(w.m)));
+      before = Math.max(before, Math.abs(tall(eye(prev.items(), 'eyeL').matrix) / tall(g.matrix) - scale(lidL)));
+    }
+  }
+  // ふつうの顔でも、まぶたを動かす動き（半目・ジト目など）の間の自動のまばたきは、閉じた絵をつぶさない
+  let lidded = 0, squash = 0, which = '';
+  for (const a of PRESET_ANIMATIONS.filter((x) => fits(x, t) && ['face-half', 'face-jito', 'face-down', 'face-doubt', 'face-turn'].includes(x.id))) {
+    const h = new RigAsset(docOf(c0, t, [a])).create({ play: a.id }), st = createAuto(1);
+    for (let i = 0; i < 360; i++) {
+      h.update(1 / 30);
+      const s = solve(c0, t, stepAuto(st, c0, t, sampleAnimation(a, h.time()), 1 / 30, JOB.auto)), g = eye(h.items(), 'eyeL'), w = s.items.find((x) => x.slot === 'eyeL')!;
+      lashes = Math.max(lashes, Math.abs(tall(eye(h.items(), lash).matrix) - tall(s.items.find((x) => x.slot === lash)!.m))); // 位置は、顔の向きと視線を骨の動きに写す分だけ違う
+      if (g.image.tag !== 'closed' || w.attachment.id !== g.image.id) continue;
+      lidded++; const d = Math.abs(tall(g.matrix) - tall(w.m)); if (d > squash) { squash = d; which = `${a.id} ${h.time().toFixed(2)} 秒`; }
+    }
+  }
+  check('ふつうの顔でも、まぶたを動かす動きの間のまばたきは、編集画面の「閉じ」の絵と同じ高さ', lidded > 20 && squash < 1e-4, `${lidded} 回・ずれ ${squash.toFixed(6)} ${which}`);
+  // 閉じ目の衣装を着たまま書き出しても、内訳は付く: 閉じ目はつぶれず、開いた目の衣装に替えると半目になる
+  const wake = addSkin(setFace(c0, { lidL: 0.6, lidR: 0.6 }), 'ふだん'), closedAt = c0.slots.eyeL!.variants.findIndex((v) => v.name === '閉じ目'), nap = addSkin(['eyeL', 'eyeR'].reduce((c, s) => setActive(c, s, closedAt), wake), '寝顔');
+  const doze = new RigAsset(docOf(nap, t, [idle])).create({ play: 'idle', auto: { breath: 0, blink: 0, sway: 0 } }), worn = ['寝顔', 'ふだん'].map((skin) => { doze.setSkin(skin); doze.update(0); const e = eye(doze.items(), 'eyeL'); return `${e.image.name} ${tall(e.matrix).toFixed(3)}`; }).join('・');
+  check('半目の顔のキャラクターを、閉じ目の衣装のまま書き出しても、ふだんの衣装に替えると半目になる', closedAt >= 0 && worn === '閉じ目 1.000・基本 0.472', worn);
+  check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
+  check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
+  check('半目・見開きの顔でも、まぶたを動かす動きの間も、目の骨に付けたほかのパーツ（まつ毛など）は、まぶたの分でつぶれない（編集画面と同じ）', lashes < 1e-4, `ずれ 最大 ${lashes.toFixed(6)}`);
+  // ふつうの顔: まぶたを動かさない動きには付かず、まぶたを動かす動き（半目など）にだけ付く
+  const half = PRESET_ANIMATIONS.find((a) => a.id === 'face-half' && fits(a, t) && a.tracks.some((x) => x.bone === 'lidL'))!;
+  const only = [c0, setFace(c0, { gazeX: 0.5, browL: 0.4 })].every((c) => docOf(c, t, [idle, half]).motions.every((m) => ('lids' in m) === (m.id === half.id)));
+  check('目の内訳（lids）は、半目・見開きの顔か、まぶたを動かす動きにだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && only);
+}
+
+// ---- 1f. 着ている色違いに、対になる写しが 1 枚も無いスロットでも、名指しの「基本」は着ている色のまま ----------------
+{
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, slots = ['eyeL', 'hairFront', 'body'], auto = { breath: 0, blink: 1, sway: 0 };
+  const block = (h: number, rgb: readonly number[]): RGBAImage => { const data = new Uint8ClampedArray(8 * h * 4); for (let i = 0; i < data.length; i += 4) data.set([...rgb, 255], i); return { data, width: 8, height: h }; };
+  const motion = (pick?: string): RigAnimation => motionFromUnknown({ version: 1, id: 'user-1', name: '名指し', family: 'humanoid', views: ['front'], duration: 2, loop: true, tracks: [], builtin: false,
+    slotTracks: slots.map((slot) => ({ slot, tags: [{ t: 0, tag: null }, { t: 0.5, tag: null, ...(pick ? { pick } : {}) }, { t: 1.5, tag: null }] })) });
+  // 赤だけを緑に塗る。前髪と体には印の絵が無く、目の「閉じ」は黒いので、どのスロットにも対になる写しが無い
+  const plain = addSkin(slots.reduce((c, s) => addVariant(c, s, '基本', block(8, [220, 40, 40]), 100, 100), emptyCharacter(t, 'x', 400, 400)), '元');
+  const dye = (c: RigCharacter): RigCharacter => makeColorSkins(c, [{ name: '緑', sources: [[220, 40, 40]], targets: [[40, 200, 60]] }]).character;
+  const wear = (c: RigCharacter, name: string): RigCharacter => applySkin(c, c.skins.find((s) => s.name === name)!.id);
+  const blinks = wear(dye(addVariant(plain, 'eyeL', '閉じ', block(3, [20, 20, 20]), 100, 104)), '緑'), hand = addSkin(wear(dye(plain), '緑'), '手作り');
+  const only = (...names: string[]): RigExportJob => ({ ...JOB, allVariants: false, skinIds: hand.skins.filter((s) => names.includes(s.name)).map((s) => s.id) });
+  /** 編集画面と違う絵を出したコマの数と、出た目の絵の名前。 */
+  const compare = (w: RigCharacter, doc: RigDoc, a: RigAnimation, skin?: string): { wrong: number; eyes: string } => {
+    const hero = new RigAsset(doc).create({ auto, ...(skin ? { skin } : {}) }), st = createAuto(1), eyes = new Set<string>(); let wrong = 0;
+    for (let i = 0; i < 1200; i++) {
+      hero.update(1 / 30);
+      const want = solve(w, t, stepAuto(st, w, t, sampleAnimation(a, hero.time()), 1 / 30, auto)).items, got = hero.items();
+      if (want.length !== got.length || want.some((x, k) => x.slot !== got[k].slot || x.attachment.id !== got[k].image.id)) wrong++;
+      eyes.add(got.find((x) => x.slot === 'eyeL')!.image.name);
+    }
+    return { wrong, eyes: [...eyes].sort().join() };
+  };
+  const named = motion('基本'), d1 = docOf(blinks, t, [named], only()), r1 = compare(blinks, d1, named);
+  check('色違いを着たままスキンなしで書き出しても、名指しの「基本」の間は着ている色のまま（閉じ目を塗らない目も、まばたきしない）', r1.wrong === 0 && r1.eyes === '基本 緑,閉じ' && JSON.stringify(d1.slots.find((x) => x.id === 'eyeL')!.alts) === '[]', `${r1.wrong} / 1200 コマ・${r1.eyes}`);
+  const d2 = docOf(hand, t, [named], only('元', '手作り')), r2 = ['手作り', '元'].map((n) => compare(wear(hand, n), d2, named, n));
+  check('塗った絵を着た手作りのスキンだけを書き出しても、名指しの「基本」は着ている色のまま。元のスキンは元の色', r2.every((r) => r.wrong === 0) && r2.map((r) => r.eyes).join('・') === '基本 緑・基本' && JSON.stringify(d2.skins.map((s) => s.alts ?? null)) === '[null,{"eyeL":[],"hairFront":[],"body":[]}]', r2.map((r) => `${r.wrong} / 1200 コマ・${r.eyes}`).join(' ／ '));
+  // 同じスロットの行が 2 本に分かれた動き（絵の行と、透けの行）: 項目ごとに合わせる
+  const parted: RigAnimation = { ...motion(), id: 'user-2', slotTracks: [{ slot: 'body', tags: [{ t: 0, tag: null }, { t: 1, tag: 'open' }] }, { slot: 'body', alpha: [{ t: 0, v: 1, ease: 'linear' }, { t: 2, v: 0.5, ease: 'linear' }] }] }, row = docOf(hand, t, [parted], only('元')).motions[0].slots?.body;
+  check('同じスロットの行が 2 本に分かれていても、絵の替わりと透けの両方が Web に入る', row?.tag?.length === 2 && (row.alpha?.length ?? 0) >= 2, JSON.stringify(row));
+  // 書くのは、色違いを着ていて、名指しの動きがある時だけ
+  const none = [docOf(blinks, t, [motion()], only()), docOf(hand, t, [motion()], only('元', '手作り')), docOf(wear(blinks, '元'), t, [named], only()), docOf(hand, t, [named], only('元'))];
+  check('写しの無い色違いの印（空の alts）は、色違いを着ていない・名指しの動きが無い書き出しには書かない', none.every((d) => !JSON.stringify(d).includes('"alts"')));
 }
 
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------

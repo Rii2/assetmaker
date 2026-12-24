@@ -1,10 +1,11 @@
-// ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。
-import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
+// ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。表情と衣装は ui-faces.ts。
+import { addActor, addImageItem, cameraToItem, clearKeys, leftText, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
 import { ENTRANCES, EXITS, applyEntrance, applyExit } from './layouts.ts';
 import type { LayoutInfo } from './layouts.ts';
 import { castMotions } from './pose-track.ts';
 import { motionName } from './timeline-model.ts';
-import type { ActorItem, Ease, ImageItem, PlaceKey } from './types.ts';
+import type { ActorItem, Ease, ImageItem, PlaceKey, SceneItem } from './types.ts';
+import { createLook } from './ui-faces.ts';
 import { EASE_OPTIONS, Form, deg, h, pct, pickedItem, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
 import { drawOrder, samplePlace } from './view.ts';
@@ -16,16 +17,21 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
   const top = new Form(parts[0]); const f = new Form(parts[1]);
   const p = () => store.project;
   const cut = () => ctx.now().cut;
+  const look = createLook(ctx);
+  /** 選んでいる物（表情の段・着替えを選んでいる時も、その持ち主）。 */
+  const picked = (): SceneItem | null => { const k = store.view.pick; return k.kind === 'face' || k.kind === 'skin' ? cut().items.find((i) => i.id === k.itemId) ?? null : pickedItem(store); };
   const add = (r: { p: typeof store.project; id: string | null }, label: string): void => {
     if (!r.id) { ctx.toast('これ以上は置けません', 'error'); return; }
     ctx.commit(r.p, label);
     store.setView({ pick: { kind: 'item', id: r.id } });
   };
+  const drop = (id: string): void => { const left = leftText(p(), cut().id, id); ctx.commit(removeItem(p(), cut().id, id), '置いた物を消す'); if (left) ctx.toast(left); };
 
   return {
-    status() { const n = cut().items.length; const it = pickedItem(store); return it ? it.name : n ? `${n} 個` : 'なし'; },
+    status() { const n = cut().items.length; const it = picked(); return it ? it.name : n ? `${n} 個` : 'なし'; },
     render() {
-      const c = cut(); const it = pickedItem(store); const v = store.view.pick;
+      look.settle();
+      const c = cut(); const it = picked(); const v = store.view.pick;
       const member = it?.kind === 'actor' ? p().cast.find((m) => m.id === it.castId) : undefined;
       const motion = v.kind === 'motion' && it?.kind === 'actor' ? it.motions.find((m) => m.id === v.id) : undefined;
       const key = v.kind === 'key' && v.who !== null ? v : null;
@@ -51,13 +57,13 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             row.append(sel, eye, top.more(`${x.name} の操作`, () => [
               { label: '1 つ手前へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, 1), '重なりの順') },
               { label: '1 つ奥へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, -1), '重なりの順') },
-              { label: '消す', danger: true, run: () => ctx.commit(removeItem(p(), cut().id, x.id), '置いた物を消す') },
+              { label: '消す', danger: true, run: () => drop(x.id) },
             ]));
             list.append(row);
           }
         }
       });
-      f.build(JSON.stringify([c.id, it?.id, motion?.id, key?.t, member?.id, member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
+      f.build(JSON.stringify([c.id, it?.id, motion?.id, key?.t, member?.id, member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0, look.key(it)]), () => {
         if (!it) return;
 
         const now = () => cut().items.find((i) => i.id === it.id) ?? it;
@@ -85,7 +91,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             f.range('前の動きとのつなぎ', { min: 0, max: 1, step: 0.05, fmt: sec, get: () => mo().blend, set: (x) => ctx.commit(setMotion(p(), cut().id, it.id, motion.id, { blend: x }), 'つなぎ', `mo-${motion.id}-b`) });
             f.row(f.button('この動きを消す', () => ctx.commit(removeMotion(p(), cut().id, it.id, motion.id), '動きを消す')));
           }
-          if (member.character.skins.length) f.select('スキン', [{ id: '', name: '取り込んだときの見た目' }, ...member.character.skins.map((s) => ({ id: s.id, name: s.name }))], () => act().skinId ?? '', (x) => ctx.commit(setItem(p(), cut().id, it.id, { skinId: x || null }), 'スキンを変える'));
+          look.build(f, act(), member);
         }
 
         f.title('場所', '画面の上で引いても動かせます。角で大きさ、上の丸で傾き');
@@ -113,7 +119,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           f.range('縦に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.y ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, img().scroll?.x ?? 0, x), '絵を流す', `sc-${it.id}-y`) });
         }
         if (key) {
-          f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), '動き方'));
+          f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), 'キーの間の動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, it.id, key.t), 'キーを消す')));
         }
         f.fold('奥行き・影・自動の動き', () => {
@@ -123,7 +129,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           f.range('足もとの影', { min: 0, max: 1, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().shadow, set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { shadow: x }), '影', `sh-${it.id}`) });
           for (const [k, name] of [['breath', '呼吸'], ['blink', 'まばたき'], ['sway', '揺れもの']] as const) f.range(name, { min: 0, max: 2, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().auto[k], set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { auto: { ...act().auto, [k]: x } }), name, `au-${it.id}-${k}`) });
         });
-        f.row(f.button('カットから消す', () => ctx.commit(removeItem(p(), cut().id, it.id), '置いた物を消す')));
+        f.row(f.button('カットから消す', () => drop(it.id)));
       });
     },
   };

@@ -38,7 +38,7 @@ export function deformRow(c: RigCharacter, t: RigTemplate, slotId: string | null
   const works = mode === 'rigid' || slotRig(c, t, slotId, att) !== null;
   let note = '';
   if (lead) note = `「${slotLabel(t, lead)}」と一緒に揺れます`;
-  else if (!works) note = mode === 'bend' ? '曲がる関節が無いので、硬いまま動きます' : '絵が小さいので、硬いまま動きます';
+  else if (!works) note = mode === 'bend' ? /^foot[LR]$/.test(def.id) ? 'つま先がつぶれないように、足は硬いまま動きます' : '曲がる関節が無いので、硬いまま動きます' : '絵が小さいので、硬いまま動きます';
   else if (own.mode === undefined) note = `自動では「${MODE_TEXT[mode]}」です`;
   return {
     slotId, choice: own.mode ?? 'auto', mode,

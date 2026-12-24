@@ -1,14 +1,24 @@
 // amrig-player.js の型（形式の正本は docs/assetmaker/game-contract.md）。
 
-/** [時刻（秒）, 値, 次のキーまでの変わり方（省略 = inOut）]。 */
-export type RigKey = [number, number] | [number, number, 'linear' | 'in' | 'out' | 'inOut' | 'step'];
+/** [時刻（秒）, 値, 次のキーまでの変わり方（省略 = inOut）]。配列なら自由な曲線 [x1, y1, x2, y2]（CSS の cubic-bezier と同じ）。 */
+export type RigKey = [number, number] | [number, number, 'linear' | 'in' | 'out' | 'inOut' | 'step' | [number, number, number, number]];
 export type RigTag = 'closed' | 'open';
+export type RigShape = 'a' | 'i' | 'u' | 'e' | 'o' | 'n';
+/**
+ * 絵の差し替えのキー [時刻, 印, 口の形, 開き具合, 名前]（後ろの省略できる物は省く。形・開き具合の null = 決めない）。
+ * 名前: 文字列 = その名前の絵・false = 何も出さない・無し = 決めない。
+ */
+export type RigTagKey = [number, RigTag | null] | [number, RigTag | null, RigShape | null] | [number, RigTag | null, RigShape | null, number | null]
+  | [number, RigTag | null, RigShape | null, number | null, string | false];
 export type RigMat = [number, number, number, number, number, number];
 
 export interface RigDocImage {
   id: string;
   name: string;
   tag: RigTag | null;
+  /** 名前から読んだ口の形と、半分だけ開いた絵の印（要る書き出しにだけ付く）。 */
+  shape?: RigShape;
+  half?: boolean;
   /** pages の番号。 */
   page: number;
   /** ページの中の [x, y, w, h]（画素）。 */
@@ -19,8 +29,8 @@ export interface RigDocImage {
   hull?: number[];
 }
 export interface RigDocBone { id: string; name: string; parent: string | null; x: number; y: number; /** 動いている間いつも足す角度。 */ rot?: number; sway?: { k: number; c: number; inertia: number; max: number } }
-export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null }
-export interface RigDocSkin { id: string; name: string; pick: Record<string, string | null>; alts?: Record<string, string[]> }
+export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null; /** use が、入れていない色違いスキンの写しの時の、同じ色の写しの id（形や名前で絵を指す動きのあるスロットにだけ付く。空 = 塗った絵だけで、対になる写しは無い）。 */ alts?: string[] }
+export interface RigDocSkin { id: string; name: string; pick: Record<string, string | null>; /** スロット → 同じ色の写しの id（空は RigDocSlot.alts と同じ意味）。 */ alts?: Record<string, string[]> }
 export interface RigDocMotion {
   id: string;
   name: string;
@@ -28,7 +38,9 @@ export interface RigDocMotion {
   loop: boolean;
   ground?: boolean;
   bones: Record<string, Partial<Record<'rot' | 'tx' | 'ty' | 'sx' | 'sy', RigKey[]>>>;
-  slots?: Record<string, { alpha?: RigKey[]; tag?: [number, RigTag | null][]; z?: [number, number][] }>;
+  /** 目の骨の sy の内訳（いつもの顔が半目・見開きのキャラクターと、まぶたを動かす動きにだけ付く）: lid = まぶたの分（目の絵だけに掛ける。「閉じ」の絵と、目の骨に付けたほかのパーツには掛けない）・sy = それを除いた分（無ければ 1）。 */
+  lids?: Record<string, { lid: RigKey[]; sy?: RigKey[] }>;
+  slots?: Record<string, { alpha?: RigKey[]; tag?: RigTagKey[]; z?: [number, number][] }>;
   events?: { t: number; name: string }[];
 }
 export interface RigDoc {
@@ -53,7 +65,7 @@ export interface RigDoc {
   images: RigDocImage[];
   skins: RigDocSkin[];
   motions: RigDocMotion[];
-  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
+  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽと、しっぽに付けたパーツ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
   ground?: { skip?: string[]; lift?: { bone: string; slots: string[]; max: number } };
   auto: { breath: number; blink: number; sway: number; eyes: { slot: string; bone: string }[]; brace?: Record<string, number> };
 }

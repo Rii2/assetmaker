@@ -1,6 +1,7 @@
 // ④ 書き出しの純粋な部分（DOM・CSS を読まない。Node で試験する）。
 import { RIG_EXPORT_DEFAULT } from './types.ts';
-import type { AutoMotion, RigAnimation, RigExportJob, RigExportKind, RigExportMeasure } from './types.ts';
+import type { AutoMotion, RigAnimation, RigExportJob, RigExportKind, RigExportMeasure, RigExportSound } from './types.ts';
+import type { RigGuide } from './ui-types.ts';
 
 export type UiKind = Exclude<RigExportKind, 'template-psd'>;
 export const KIND_META: readonly { kind: UiKind; name: string; desc: string; status: string }[] = [
@@ -50,10 +51,15 @@ export interface ExportUi {
   frameNames: 'plain' | 'toonz';
   /** ゲーム向け: 全部の替えの絵とスキンを入れる。 */
   allVariants: boolean;
+  /** シート: コマごとに透明な縁を切って詰める。 */
+  trim: boolean;
+  /** MP4・WebM: 動きに敷いた音を入れる。 */
+  sound: boolean;
 }
 export const EXPORT_UI_DEFAULT: Readonly<ExportUi> = {
   kind: 'sheet', animIds: [], animTouched: false, skinMode: 'current', skinPick: [], fps: RIG_EXPORT_DEFAULT.fps, scale: 1,
   padding: RIG_EXPORT_DEFAULT.padding, bgMode: 'clear', bgColor: '#ffffff', flipX: false, autoOn: true, sheetLayout: 'per-anim', frameNames: 'plain', allVariants: true,
+  trim: false, sound: true,
 };
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -95,17 +101,48 @@ export function buildJob(ui: ExportUi, skinIds: readonly string[], viewAuto: Aut
     sheetLayout: ui.sheetLayout,
     frameNames: ui.kind === 'frames' ? ui.frameNames : 'plain',
     ...(game ? { allVariants: all } : {}),
+    ...(ui.kind === 'sheet' && ui.trim ? { trim: true } : {}),
     maxSheet: RIG_EXPORT_DEFAULT.maxSheet,
   };
 }
 
+// ---- 音・合図・コマ数の知らせ（docs/assetmaker/pro-ui-spec.md §8）----
+
+/** 音を入れられる種類。 */
+export const usesSound = (k: UiKind): boolean => k === 'mp4' || k === 'webm';
+type GetGuide = (motionId: string) => RigGuide | null;
+/** 選んだ動きのうち、音のある物（音量 0 は、無いのと同じ）。 */
+export const soundIds = (animIds: readonly string[], get: GetGuide): string[] => animIds.filter((id) => (get(id)?.volume ?? 0) > 0);
+/** 書き出しに渡す音。種類が動画で、「音を入れる」が入の時だけ。 */
+export function soundsFor(job: Pick<RigExportJob, 'kind' | 'animIds'>, on: boolean, get: GetGuide): RigExportSound[] {
+  if (!on || job.kind === 'template-psd' || !usesSound(job.kind)) return [];
+  return soundIds(job.animIds, get).flatMap((animId) => {
+    const g = get(animId);
+    return g ? [{ animId, channels: [...g.pcm.channels], offset: g.offset, volume: g.volume }] : [];
+  });
+}
+/** 音の無い動きも選んでいる時の 1 行。 */
+export const soundNote = (picked: number, withSound: number): string => (withSound > 0 && withSound < picked ? `音のある動き（${picked} 本のうち ${withSound} 本）だけに入ります` : '');
+
+/** GIF は 1/100 秒きざみなので、50 コマより細かくできない。 */
+export const gifFpsNote = (ui: Pick<ExportUi, 'kind' | 'fps'>): string => (ui.kind === 'gif' && ui.fps > 50 ? 'GIF は 50 コマで作ります' : '');
+
+/** 付けた合図が入る種類の時の 1 行（動きに付けた合図だけを数える）。 */
+export function eventsNote(kind: UiKind, animIds: readonly string[], anims: readonly Pick<RigAnimation, 'id' | 'events'>[]): string {
+  if (kind !== 'sheet' && kind !== 'godot' && kind !== 'web' && kind !== 'dragonbones') return '';
+  const set = new Set(animIds);
+  const n = anims.reduce((sum, a) => sum + (set.has(a.id) ? a.events?.length ?? 0 : 0), 0);
+  return n > 0 ? `合図 ${n} 個も入ります` : '';
+}
+
 export const nf = (n: number): string => Math.round(n).toLocaleString('en-US');
 
-/** 見積もりの 1 行を意味の切れ目ごとに分けた物（折り返しは切れ目だけ）。 */
-export function measureChunks(m: RigExportMeasure): string[] {
+/** 見積もりの 1 行を意味の切れ目ごとに分けた物（折り返しは切れ目だけ）。trim = 余白を詰める（シートの大きさは、詰めるまで分からない）。 */
+export function measureChunks(m: RigExportMeasure, trim = false): string[] {
   // 骨のまま渡す種類（web・dragonbones）は、コマの大きさが無い
   const out = m.cellW > 0 ? [`${nf(m.frames)} コマ`, `1 コマ ${nf(m.cellW)} × ${nf(m.cellH)} px`] : [];
-  if (m.sheets.length === 1) out.push(`シート ${nf(m.sheets[0].w)} × ${nf(m.sheets[0].h)} px`);
+  if (trim) out.push('シートは詰めた大きさ');
+  else if (m.sheets.length === 1) out.push(`シート ${nf(m.sheets[0].w)} × ${nf(m.sheets[0].h)} px`);
   else if (m.sheets.length > 1) {
     const w = Math.max(...m.sheets.map((s) => s.w));
     const h = Math.max(...m.sheets.map((s) => s.h));

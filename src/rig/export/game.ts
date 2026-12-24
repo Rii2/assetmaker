@@ -32,7 +32,7 @@ function pick(job: RigExportJob, anims: readonly RigAnimation[]): RigAnimation[]
 
 export function measureGame(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[]): RigExportMeasure {
   const list = pick(job, anims);
-  const look = collectLook(c, t, job);
+  const look = collectLook(c, t, job, list);
   const base = safeName(c.name);
   try {
     if (job.kind === 'parts') {
@@ -102,7 +102,7 @@ function webReadme(json: string, motions: { id: string; name: string }[], skins:
   ].join('\r\n');
 }
 
-function dbReadme(base: string, pages: number, motions: { id: string; name: string }[], all: boolean): string {
+function dbReadme(base: string, pages: number, motions: { id: string; name: string }[], all: boolean, extras: boolean): string {
   return [
     'DragonBones 5.5 の書き出し（アセットメーカー）', '',
     `  ${base}_ske.json   骨・スキン・動き`,
@@ -112,6 +112,7 @@ function dbReadme(base: string, pages: number, motions: { id: string; name: stri
     '■ 着せ替え',
     '  スキンは factory.replaceSkin で替えます。',
     '  スロットの displayIndex の決まり: 0 = 今の絵・1 = 閉じ・2 = 開き' + (all ? '・3 から = 全部の替えの絵（順番どおり）' : ''),
+    ...(extras ? ['  口の形や名前で絵を選ぶ動きがあるので、その後ろに、選んだ絵の番号を足しています（-1 = 出さない）。'] : []),
     ...(all ? ['  再生コードは play のたびに displayIndex を 0 に戻します。絵を 1 つだけ替えて残すときは、そのスロットの displayController に',
       "  動きに無い名前（'none' など）を入れてから displayIndex を変えてください（そのスロットは、まばたきなどでも替わらなくなります）。"] : []), '',
     '  呼吸・まばたき・髪や服の揺れは、1 秒 30 コマで動きの中に焼いてあります。', '',
@@ -145,7 +146,7 @@ export async function runGame(job: RigExportJob, c: RigCharacter, t: RigTemplate
   // なめらかな変形（Phase 11）は、まだ形式に入れていない（game-contract.md §2.5）。黙って硬い動きにしない
   if ((c as { deform?: { enabled?: boolean } }).deform?.enabled) hooks?.onNote?.('なめらかな変形は入らず、硬いパーツの動きで書き出しました');
   const list = pick(job, anims);
-  const look = collectLook(c, t, job);
+  const look = collectLook(c, t, job, list);
   const base = safeName(c.name);
   let done = 0;
   const ticker = (total: number, label: string) => async (): Promise<void> => {
@@ -180,7 +181,7 @@ export async function runGame(job: RigExportJob, c: RigCharacter, t: RigTemplate
     return [
       { name: `${base}_ske.json`, data: text(d.ske) },
       ...pages.flatMap((data, i) => [{ name: names[i].replace(/\.png$/, '.json'), data: text(d.tex[i]) }, { name: names[i], data }]),
-      { name: 'README.txt', data: text('\ufeff' + dbReadme(base, pages.length, ids.map((x, i) => ({ id: x.name, name: list[i].name })), job.allVariants === true)) },
+      { name: 'README.txt', data: text('\ufeff' + dbReadme(base, pages.length, ids.map((x, i) => ({ id: x.name, name: list[i].name })), job.allVariants === true, d.extras)) },
     ];
   }
 

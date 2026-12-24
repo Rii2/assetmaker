@@ -5,6 +5,7 @@ import { REST_BONE } from '../types.ts';
 import type { BonePose, FramePose } from '../types.ts';
 import { LIE, SIT, quad } from './quad.ts';
 import { AIM, READY, SEAT, man } from './side-more.ts';
+import { Z_FRONT, handSlots } from './dsl.ts';
 import type { PoseSpec } from './dsl.ts';
 
 /** bone → rot の対応から姿勢を作る（書かない骨は基準のまま）。 */
@@ -60,8 +61,10 @@ function fromSpec(s: PoseSpec): FramePose {
   }
   return pose(rots, move.tx || move.ty ? { root: move } : {});
 }
-/** 正面の姿勢のうち、斜めでもそのまま使える物。 */
-const QUARTER: readonly PoseLibraryItem[] = BASIC.filter((p) => p.views.includes('front')).map((p) => ({ ...p, id: `${p.id}-quarter`, views: ['quarter'] }));
+/** 斜めの「両手を上げる」。斜めの腕は頭の奥に描かれるので、正面と同じ角度だと、頭の大きいキャラで手が頭の後ろへ隠れる。顔の両わきへ開いて、前腕と手をいちばん手前に描く（喜ぶ・ジャンプなどの斜めの形と同じ）。 */
+const HANDS_UP_QUARTER: FramePose = { ...pose({ armUpperL: 118, armUpperR: -100, armLowerL: 20, armLowerR: -24, chest: 0 }), slots: Object.fromEntries(handSlots('LR').map((s) => [s, { z: Z_FRONT }])) };
+/** 正面の姿勢のうち、斜めでも使える物（「両手を上げる」のほかは、そのまま）。 */
+const QUARTER: readonly PoseLibraryItem[] = BASIC.filter((p) => p.views.includes('front')).map((p) => ({ ...p, id: `${p.id}-quarter`, views: ['quarter'], ...(p.id === 'pose-hands-up' ? { pose: HANDS_UP_QUARTER } : {}) }));
 const SIDE_ITEMS: readonly PoseLibraryItem[] = [
   { id: 'pose-ready-side', name: '構える', views: ['side'], pose: fromSpec(man(READY)) },
   { id: 'pose-point-side', name: '指さす', views: ['side'], pose: fromSpec(man({ hand: [1.11, -0.04], chest: 5, head: -4, x: 0.05, y: 0.01 })) },

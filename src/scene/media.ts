@@ -11,13 +11,16 @@ export const MAX_SOUND_BYTES = 200 * 1024 * 1024;
 export const MAX_IMAGE_SIDE = 4096;
 
 const baseName = (n: string): string => n.replace(/\.[^.]+$/, '');
-export function mediaKind(f: { name: string; type: string }): 'image' | 'sound' | 'amscene' | 'amchar' | null {
+export function mediaKind(f: { name: string; type: string }): 'image' | 'sound' | 'amscene' | 'amchar' | 'ammotion' | null {
   if (/\.amscene$/i.test(f.name)) return 'amscene';
   if (/\.amchar$/i.test(f.name)) return 'amchar';
+  if (/\.ammotion$/i.test(f.name)) return 'ammotion';
   if (/^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name)) return 'image';
   if (/^(audio\/|video\/webm$)/.test(f.type) || /\.(wav|mp3|m4a|aac|ogg|opus|flac|webm)$/i.test(f.name)) return 'sound';
   return null;
 }
+/** 一緒に入れたファイルを扱う順: 動き（.ammotion）は、同じ束のキャラ（.amchar）に足せるように最後。ほかは渡された順のまま。 */
+export const takeOrder = <T extends { k: ReturnType<typeof mediaKind> }>(files: readonly T[]): T[] => [...files].sort((a, b) => Number(a.k === 'ammotion') - Number(b.k === 'ammotion'));
 const mimeOf = (f: File, dflt: string): string => {
   if (f.type) return f.type;
   const e = /\.([^.]+)$/.exec(f.name)?.[1].toLowerCase() ?? '';

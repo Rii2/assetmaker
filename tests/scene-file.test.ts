@@ -255,5 +255,36 @@ check('（試験の道具）元の作品は約束どおり', broken(FULL).length
   check('開いた作品の長さは、全体の上限を越えない', e.ok && layoutOf(e.p).seconds <= SCENE_MAX_SECONDS, e.ok ? `${layoutOf(e.p).seconds} 秒・知らせ ${e.notes.length}` : e.code);
 }
 
+// ---- 自分の動きが多すぎて入りきらない時（pro-contract.md §13.3）----
+{
+  const one = FULL.cuts.flatMap((c) => c.items).find((i): i is ActorItem => i.kind === 'actor')!;
+  const own = (i: number, name: string) => ({ ...newMotion('front', { name: '動き', duration: 1, loop: false, id: `user-many${String(i).padStart(4, '0')}` }), name });
+  /** 出演者の自分の動きを 6 つにして、最後の動きをカットで使う。 */
+  const withOwn = (name: string): SceneProject => {
+    const motions = Array.from({ length: 6 }, (_, i) => own(i, name));
+    return { ...FULL, cast: FULL.cast.map((m) => (m.id === one.castId ? { ...m, motions } : m)), cuts: FULL.cuts.map((c) => ({ ...c, items: c.items.map((i) => (i.id === one.id && i.kind === 'actor' ? { ...i, motions: i.motions.map((m) => ({ ...m, motionId: 'user-many0005' })) } : i)) })) };
+  };
+  const idsOf = async (p: SceneProject): Promise<{ ids: string; notes: string }> => {
+    let notes = '';
+    const r = await unpackScene(await packScene(p, png, undefined, (n) => { notes = n.join('。'); }), png);
+    return { ids: r.project.cast.find((m) => m.id === one.castId)!.motions.map((m) => m.id.slice(-1)).join(''), notes };
+  };
+  const fits = await idsOf(withOwn('動き'));
+  check('どれも入る時は、使っている動きが後ろに在っても並びを変えない・知らせない', fits.ids === '012345' && fits.notes === '', JSON.stringify(fits));
+  const over = await idsOf(withOwn('x'.repeat(5 * 1024 * 1024)));
+  check('入りきらない時は、カットで使っている動きを先に入れて、入らなかった数を .amchar と同じ文で返す', over.ids === '5012' && over.notes === '自分の動きのうち 2 個は大きすぎて入りませんでした', JSON.stringify(over));
+}
+
+// ---- 保存の worker は、入らなかった物の知らせを返す（pro-contract.md §13.3）----
+{
+  let hear: (e: { data: unknown }) => void = () => {}; const waiting = new Map<number, (m: { type: string; notes?: string[]; data?: Uint8Array }) => void>();
+  (globalThis as { self?: unknown }).self = { addEventListener: (_: string, cb: typeof hear) => { hear = cb; }, postMessage: (m: { id: number; type: string; notes?: string[]; data?: Uint8Array }) => { if (m.type !== 'progress') waiting.get(m.id)?.(m); } };
+  await import('../src/scene/scene-worker.ts');
+  const packed = (id: number, project: SceneProject) => new Promise<{ type: string; notes?: string[]; data?: Uint8Array }>((res) => { waiting.set(id, res); hear({ data: { id, type: 'pack', project } }); });
+  const cast = FULL.cast.map((m, k) => (k ? m : { ...m, motions: Array.from({ length: 6 }, (_, i) => ({ ...newMotion('front', { name: '動き', duration: 1, loop: false, id: `user-many000${i}` }), name: 'x'.repeat(5 * 1024 * 1024) })) }));
+  const all = await packed(1, FULL), over = await packed(2, { ...FULL, cast });
+  check('保存の worker: 入らなかった動きの数を知らせに入れて返す・全部入れば何も言わない', all.type === 'file' && all.notes?.length === 0 && over.type === 'file' && over.notes?.join() === '自分の動きのうち 2 個は大きすぎて入りませんでした', JSON.stringify([all.notes, over.type, over.notes]));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures) process.exit(1);

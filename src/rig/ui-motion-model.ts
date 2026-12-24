@@ -2,9 +2,9 @@
 import { motionFits, slotLabel, slotsBackToFront } from './family.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import { AMMOTION_MAX_BYTES } from './motion-edit.ts';
-import { MOTION_GROUP_TITLE, RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
+import { MOTION_GROUP_TITLE, RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX, RigError } from './types.ts';
 import { REST_BONE } from './types.ts';
-import type { AutoMotion, MotionGroup, RigAnimation, FramePose, RigCharacter, RigFamily, RigTemplate, RigView, Skin } from './types.ts';
+import type { AutoMotion, Key, MotionGroup, RigAnimation, FramePose, RigCharacter, RigFamily, RigTemplate, RigView, Skin } from './types.ts';
 
 export const AUTO_ROWS: readonly { key: keyof AutoMotion; label: string }[] = [
   { key: 'breath', label: '呼吸' },
@@ -118,7 +118,11 @@ export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プ�
 /** 自分の動きを足せるか（全部の向きの合計が上限未満）。 */
 export const canAddMotion = (total: number): boolean => total < RIG_MAX_MOTIONS;
 export const MOTION_LIMIT_TEXT = `自分の動きは ${RIG_MAX_MOTIONS} 個までです`;
-export const MOTION_READ_ERROR = '動きのファイルとして読めませんでした';
+/** 「動きを読み込む…」で読めなかった時の 1 行（どのファイルが・なぜ・次にする事）。理由の文に次にする事まで在れば、そのまま使う。 */
+export function motionReadError(fileName: string, e: unknown): string {
+  const why = e instanceof RigError ? e.message : 'ファイルが動いたか、書き換わっています。もう一度選んでください';
+  return `「${fileName}」を読めませんでした。${why}${/ください$/.test(why) ? '' : '。アセットメーカーで書き出した .ammotion を選んでください'}`;
+}
 export const MOTION_TOO_BIG_ERROR = '大きすぎて読めません（1MB まで）';
 /** .ammotion として読まずに断る大きさか（AMMOTION_MAX_BYTES = 1MB を超える）。 */
 export const motionFileTooBig = (size: number): boolean => size > AMMOTION_MAX_BYTES;
@@ -168,24 +172,44 @@ export function stepStatus(studio: boolean, animName: string | null, skinCount: 
 }
 export const ammotionFileName = (name: string): string => `${name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'motion'}.ammotion`;
 
+// ---- 欄の畳み（pro-ui-spec.md §6.1）----
+export const FOLD_IDS = ['auto', 'deform', 'skin', 'var'] as const;
+export type FoldId = (typeof FOLD_IDS)[number];
+/** 覚えた開け閉めを読む（読めない・無い欄は、初めの形 = スキンだけ開く）。 */
+export function foldsFromText(text: string | null): Record<FoldId, boolean> {
+  let raw: unknown = null;
+  try { raw = text ? JSON.parse(text) : null; } catch { /* 壊れている */ }
+  const o = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {};
+  const at = (id: FoldId): boolean => (typeof o[id] === 'boolean' ? o[id] : id === 'skin');
+  return { auto: at('auto'), deform: at('deform'), skin: at('skin'), var: at('var') };
+}
+
+/** 絵の名前を変えた後、その名前を使っている動きの知らせ（n = 本数）。 */
+export const renameNoteText = (n: number): string => `この名前を使っている動きが ${n} 本あります`;
+export const RENAME_FIX_LABEL = '動きも直す';
+
 // ---- ④ の見積もりの目印 ----
-// 自分の動きの軽い指紋（長さ・loop・トラックとキーの数・値の和）。store は変えた動きを新しい物に差し替えるので、参照ごとに 1 回だけ作る。
+// 自分の動きの軽い指紋（長さ・loop・トラックとキーの数・値の和・変わり方と曲線・絵の指し方・合図）。store は変えた動きを新しい物に差し替えるので、参照ごとに 1 回だけ作る。
 const fpCache = new WeakMap<object, string>();
+/** キーの変わり方の目印（ease の頭文字・あれば曲線の数）。 */
+const easeMark = (k: Key): string => (k.ease ? k.ease[0] + (k.ease === 'inOut' ? 'O' : '') : '-') + (k.curve ? `(${k.curve.join()})` : '');
 function animFingerprint(a: RigAnimation): string {
   const hit = fpCache.get(a);
   if (hit !== undefined) return hit;
   let keys = 0;
   let acc = 0;
   let ease = '';
-  for (const tr of a.tracks) for (const k of tr.keys) { keys++; acc += k.t * 7 + k.v; ease += k.ease ? k.ease[0] + (k.ease === 'inOut' ? 'O' : '') : '-'; }
+  for (const tr of a.tracks) for (const k of tr.keys) { keys++; acc += k.t * 7 + k.v; ease += easeMark(k); }
   let slots = '';
   for (const st of a.slotTracks ?? []) {
     keys += (st.alpha?.length ?? 0) + (st.tags?.length ?? 0) + (st.z?.length ?? 0);
-    for (const k of st.alpha ?? []) { acc += k.t * 5 + k.v * 3; ease += k.ease ? k.ease[0] + (k.ease === 'inOut' ? 'O' : '') : '-'; }
+    slots += JSON.stringify(st.slot);
+    for (const k of st.alpha ?? []) { acc += k.t * 5 + k.v * 3; ease += easeMark(k); }
     for (const k of st.z ?? []) acc += k.t * 11 + k.z * 13;
-    for (const k of st.tags ?? []) slots += `${k.t}${k.tag === null ? '_' : JSON.stringify(k.tag)}`;
+    for (const k of st.tags ?? []) slots += `${k.t}${JSON.stringify([k.tag, k.shape ?? 0, k.level ?? '', k.pick === undefined ? 0 : k.pick])}`; // pick: 無し = 0・null = 何も出さない
   }
-  const fp = `${a.duration}/${a.loop ? 1 : 0}/${a.ground ?? ''}/${ease}/${slots}/${a.tracks.length}/${a.slotTracks?.length ?? 0}/${keys}/${acc.toFixed(5)}`;
+  const cues = a.events ? JSON.stringify(a.events.map((e) => [e.t, e.name])) : ''; // 空の列（合図は無い）と、列が無い（自動）は別の物
+  const fp = `${a.duration}/${a.loop ? 1 : 0}/${a.ground ?? ''}/${ease}/${slots}/${cues}/${a.tracks.length}/${a.slotTracks?.length ?? 0}/${keys}/${acc.toFixed(5)}`;
   fpCache.set(a, fp);
   return fp;
 }

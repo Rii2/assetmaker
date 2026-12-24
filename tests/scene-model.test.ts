@@ -13,8 +13,10 @@ import {
   CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES, SCENE_MAX_SECONDS,
   SCENE_NAME_MAX, SCENE_TEXT_MAX, TRANSITIONS,
 } from '../src/scene/types.ts';
-import type { ActorItem, Background, CameraKey, Cut, SceneProject, Shake, SoundAsset } from '../src/scene/types.ts';
+import type { ActorItem, Background, CameraKey, Cut, Line, SceneProject, Shake, SoundAsset } from '../src/scene/types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, parallax, sampleCamera, samplePlace, sampleShake, viewMat } from '../src/scene/view.ts';
+import { mouthFromText } from '../src/voice/index.ts';
+import type { MouthOptions } from '../src/voice/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -332,6 +334,23 @@ const unique = (p: SceneProject): boolean => { const x = idsOf(p); return new Se
   r = must(E.addLine(E.newProject(), 'c1', 0)); check('文なしのセリフも置ける（口は閉じたまま）', r.p.cuts[0].lines[0].duration >= 1 && r.p.cuts[0].lines[0].mouth.every((k) => k.tag === 'closed'));
 }
 {
+  // 作品の「口の動かし方」（lips）は、文から作る口にも効く
+  const lips: MouthOptions = { fps: 12, hold: 3, lead: 0, lips: false, shapes: false }; const text = 'まみむめも、おはよう！'; const json = JSON.stringify;
+  const lineOf = (p: SceneProject, id: string): Line => p.cuts[1].lines.find((l) => l.id === id)!;
+  const edits = (base: SceneProject): { id: string; hand: SceneProject; voiced: SceneProject; made: [string, Line][] } => {
+    const { p, id } = must(E.addLine(base, c2, 1, { text, actorId: b2 })); const mouth = [{ t: 0, tag: 'open' as const }, { t: 0.4, tag: 'closed' as const }];
+    const voiced = E.setLineVoice(p, c2, id, { mime: 'audio/wav', bytes: new Uint8Array(9), duration: 2, voice: { text: 'x', speaker: 1, speed: 1 }, mouth });
+    const after: [string, SceneProject][] = [['足す', p], ['文を直す', E.setLine(p, c2, id, { text: `${text}またね` })], ['長さを直す', E.setLine(p, c2, id, { duration: 1.2 })], ['声を外す', E.setLine(voiced, c2, id, { soundId: null })]];
+    return { id, hand: E.setLine(p, c2, id, { mouth, mouthByHand: true }), voiced, made: after.map(([n, q]) => [n, lineOf(q, id)]) };
+  };
+  const set = edits(E.setProject(S, { lips })); const plain = edits(S);
+  const bad = set.made.filter(([, l]) => json(l.mouth) !== json(mouthFromText(l.text, l.duration, lips)) || json(l.mouth) === json(mouthFromText(l.text, l.duration))).map(([n]) => n);
+  check(`文から作る口は、作品の「口の動かし方」で作る（${set.made.map(([n]) => n).join('・')}）`, bad.length === 0, bad.join());
+  check('文から作る口: 設定の無い作品（前の版の物も）は、標準の作り方のまま', plain.made.every(([, l]) => l.mouth.length > 2 && json(l.mouth) === json(guessMouth(l.text, l.duration))));
+  const kept = (p: SceneProject, patch: Partial<Line>): boolean => { const l = lineOf(E.setLine(p, c2, set.id, patch), set.id); return l.text === '別の文' && json(l.mouth) === json(lineOf(p, set.id).mouth); };
+  check('文から作る口: 設定があっても、手で直した口（長さが同じ間）と、声のある口は作り直さない', kept(set.hand, { text: '別の文', duration: lineOf(set.hand, set.id).duration }) && kept(set.voiced, { text: '別の文' }));
+}
+{
   const hal = S.cuts[1].lines[1]; const aki = S.cuts[1].lines[0];
   const p = E.moveLineToCut(S, c2, hal.id, c3, 0.5);
   const m = p.cuts[2].lines.find((l) => l.id === hal.id)!;
@@ -503,11 +522,14 @@ const TAIL_NG = new Set('「『（(【');
   for (const t of texts) for (const d of [0.2, 0.5, 1, 3.3, 20]) {
     const k = guessMouth(t, d);
     if (k[0]?.t !== 0 || k.some((x, i) => x.t < 0 || x.t >= d || (i > 0 && x.t <= k[i - 1].t))) ok = false;
-    if (k.some((x, i) => i > 0 && x.tag === k[i - 1].tag)) alt = false;
+    // 形が付いたので、あ → い のように開いたまま口が変わる。同じ口（印・形・開き具合）が 2 つ続く無駄が無い事を見る
+    if (k.some((x, i) => i > 0 && x.tag === k[i - 1].tag && x.shape === k[i - 1].shape && x.level === k[i - 1].level)) alt = false;
+    if (k.some((x) => (x.shape === 'n') !== (x.tag === 'closed'))) alt = false;
     if (d >= 0.5 && k.at(-1)!.tag !== 'closed') closed = false;
   }
   check('口の動き: 時刻は 0〜長さの中で増えていく', ok);
-  check('口の動き: 開く・閉じるが交互', alt);
+  check('口の動き: 同じ口が続かない・閉じた印だけが n', alt);
+  check('口の動き: かなは読めるとおりの母音・句読点で閉じる', guessMouth('あい、う。', 2).map((x) => x.shape).join('') === 'ainun', guessMouth('あい、う。', 2).map((x) => x.shape).join(''));
   check('口の動き: 最後は閉じる', closed);
   check('口の動き: 文字の無い文・記号だけの文では開かない', guessMouth('', 2).length === 1 && guessMouth('！？…', 2).length === 1);
   check('読む長さ: 1〜20 秒・長い文ほど長い', readSeconds('') === 1 && readSeconds('あ'.repeat(999)) === 20 && readSeconds('こんにちは') < readSeconds('こんにちは、今日はいい天気ですね。'));

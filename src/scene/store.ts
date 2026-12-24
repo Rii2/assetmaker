@@ -1,7 +1,7 @@
 // 画面の状態と履歴（DOM なし・Node で試験できる）。作品は書き換えないので、履歴は作品の並びを持つだけ。
 import { isLight } from './lights.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
-import type { SceneProject } from './types.ts';
+import type { Cut, SceneProject } from './types.ts';
 
 /** 選んでいる物。cutId は今のカット（いつも 1 つ選ばれている）。 */
 export type Pick =
@@ -18,6 +18,14 @@ export type Pick =
   | { kind: 'effect'; id: string }
   | { kind: 'light'; id: string }
   | { kind: 'key'; who: string | null; t: number }
+  /** 表情の段（ActorItem.faces の id）。 */
+  | { kind: 'face'; itemId: string; id: string }
+  /** 衣装の切り替え（ActorItem.skinKeys の時刻）。 */
+  | { kind: 'skin'; itemId: string; t: number }
+  /** セリフの口の印（i = Line.mouth の番号）。 */
+  | { kind: 'mouth'; lineId: string; i: number }
+  /** 目印（全体の時刻）。 */
+  | { kind: 'marker'; id: string }
   | { kind: 'camera' };
 
 export interface SceneView {
@@ -30,6 +38,8 @@ export interface SceneView {
   autoKey: boolean;
   /** 右の欄で開いている段。 */
   step: 1 | 2 | 3 | 4 | 5 | 6;
+  /** 再生範囲（全体のコマ・[始め, 終わり)）。null = 全部。覚えない。全体が短くなったら、はみ出した終わりは詰める（始めも外なら null）。 */
+  range: readonly [number, number] | null;
 }
 export type SceneEvent = 'project' | 'view' | 'load';
 
@@ -60,7 +70,21 @@ export interface SceneStore {
 }
 
 interface Entry { p: SceneProject; label: string; cutId: string }
+
+/** 消えた物を選んでいた時の行き先: 持ち主（置いた物・セリフ）が残っていればそれ・無ければ何も選ばない。 */
+function parentPick(c: Cut, pick: Pick): Pick {
+  if ((pick.kind === 'motion' || pick.kind === 'face' || pick.kind === 'skin') && c.items.some((i) => i.id === pick.itemId)) return { kind: 'item', id: pick.itemId };
+  if (pick.kind === 'mouth' && c.lines.some((x) => x.id === pick.lineId)) return { kind: 'line', id: pick.lineId };
+  return { kind: 'none' };
+}
 const MERGE_MS = 1200;
+
+/** 全体の長さに収めた再生範囲。始めが外なら無し。 */
+function fitRange(r: SceneView['range'], frames: number): SceneView['range'] {
+  if (!r || r[0] >= frames) return null;
+  return r[1] > frames ? [r[0], frames] : r;
+}
+const sameRange = (a: SceneView['range'], b: SceneView['range']): boolean => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
 
 export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; now?: () => number } = {}): SceneStore {
   const maxSteps = o.maxSteps ?? 100;
@@ -71,7 +95,15 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
   let saved: SceneProject | null = initial;
   let mergeKey: string | null = null;
   let mergeAt = 0;
-  let view: SceneView = { frame: 0, playing: false, cutId: initial.cuts[0].id, pick: { kind: 'none' }, autoKey: false, step: 1 };
+  let view: SceneView = { frame: 0, playing: false, cutId: initial.cuts[0].id, pick: { kind: 'none' }, autoKey: false, step: 1, range: null };
+  /** 頼まれた再生範囲。引いている途中に範囲が全体の外へ出ても、引き戻す・取り消すと戻るように、決まるまで覚えておく。 */
+  let asked: SceneView['range'] = null;
+  /** 今の長さに収めた再生範囲（中身が同じなら、今の配列のまま）。 */
+  const rangeIn = (frames: number): SceneView['range'] => {
+    const r = fitRange(asked, frames);
+    if (!live) asked = r;
+    return sameRange(r, view.range) ? view.range : r;
+  };
   const subs = new Set<(w: SceneEvent) => void>();
   const emit = (w: SceneEvent): void => { for (const cb of [...subs]) cb(w); };
   const cur = (): SceneProject => live ?? stack[at].p;
@@ -100,15 +132,20 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         case 'light': { const id = pick.id; return isLight(c, id); }
         case 'effect': { const id = pick.id; return c.effects.some((x) => x.id === id); }
         case 'key': { const k = pick; const ks = k.who === null ? c.camera : (c.items.find((i) => i.id === k.who) ?? c.lighting?.lights.find((l) => l.id === k.who))?.keys; return !!ks && ks.length > 1 && ks.some((x) => Math.abs(x.t - k.t) < 1e-4); }
+        case 'face': { const k = pick; return c.items.some((i) => i.id === k.itemId && i.kind === 'actor' && !!i.faces?.some((f) => f.id === k.id)); }
+        case 'skin': { const k = pick; return c.items.some((i) => i.id === k.itemId && i.kind === 'actor' && !!i.skinKeys?.some((x) => Math.abs(x.t - k.t) < 1e-4)); }
+        case 'mouth': { const k = pick; return c.lines.some((x) => x.id === k.lineId && Number.isInteger(k.i) && k.i >= 0 && k.i < x.mouth.length); }
+        case 'marker': { const id = pick.id; return !!p.markers?.some((x) => x.id === id); }
         default: return true;
       }
     })();
-    if (!ok) pick = pick.kind === 'motion' && c.items.some((i) => i.id === (pick as { itemId: string }).itemId) ? { kind: 'item', id: (pick as { itemId: string }).itemId } : { kind: 'none' };
+    if (!ok) pick = parentPick(c, pick);
+    const range = rangeIn(l.frames);
     const s = spanOfCut(l, cutId)!;
     if (cutId === view.cutId) frame = s.start + Math.min(s.frames - 1, local);
-    if (cutId === view.cutId && pick === view.pick && frame === view.frame) return false;
+    if (cutId === view.cutId && pick === view.pick && frame === view.frame && range === view.range) return false;
     const gone = cutId !== view.cutId;
-    view = { ...view, cutId, pick, frame };
+    view = { ...view, cutId, pick, frame, range };
     if (gone) mark();
     return true;
   };
@@ -134,7 +171,7 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
     get previewing() { return live !== null; },
     load(p, isSaved = true) {
       stack = [{ p, label: '', cutId: p.cuts[0].id }]; at = 0; live = null; mergeKey = null; saved = isSaved ? p : null;
-      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'none' } }; local = 0;
+      view = { ...view, frame: 0, playing: false, cutId: p.cuts[0].id, pick: { kind: 'none' }, range: null }; local = 0; asked = null;
       emit('load'); emit('project'); emit('view');
     },
     commit(next, label, merge) {
@@ -170,8 +207,9 @@ export function createSceneStore(initial: SceneProject, o: { maxSteps?: number; 
         next.frame = f;
         // 再生位置のカットが今のカット
         const s = l.spans.reduce((a, x) => (x.start <= f ? x : a), l.spans[0]);
-        if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music') next.pick = { kind: 'none' }; }
+        if (s.cut.id !== view.cutId && patch.cutId === undefined) { next.cutId = s.cut.id; if (patch.pick === undefined && view.pick.kind !== 'music' && view.pick.kind !== 'marker') next.pick = { kind: 'none' }; }
       }
+      if (patch.range !== undefined) { asked = patch.range; next.range = rangeIn(l.frames); }
       if ((Object.keys(next) as (keyof SceneView)[]).every((k) => next[k] === before[k])) return;
       view = next; mark(); settle(); emit('view');
     },

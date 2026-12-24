@@ -7,14 +7,18 @@ import { fillHidden, planFill } from './fill.ts';
 import { characterPalette, makeColorSkins } from './recolor.ts';
 import { fitJoints } from './fit.ts';
 import { addVariants, buildCharacter, isIgnoredName } from './assign.ts';
-import { guideImage } from './mannequin.ts';
-import { packCharacter, unpackCharacter } from './package.ts';
-import { buildRigPsd } from './psd-out.ts';
+import { droppedNotes, packCharacter, unpackCharacter } from './package.ts';
+import { hiddenNote } from './panel-model.ts';
+import { splitPair } from './pair-split.ts';
+import { buildRigPsd, buildTemplatePsd } from './psd-out.ts';
+import { psdSteps } from './psd-read.ts';
+import { replaceArt } from './replace-art.ts';
 import { bakeFrames } from './auto.ts';
 import { itemsBounds, renderFrame } from './raster.ts';
 import { solve } from './skeleton.ts';
-import { limitSource, sourceFromPsd } from './source.ts';
+import { limitSource } from './source.ts';
 import { splitLimbs } from './split.ts';
+import { pickTemplate } from './suggest.ts';
 import { measureExport, runExport } from './export/run.ts';
 import type { ExportEngine } from './export/run.ts';
 import type { VideoFactory } from './export/video.ts';
@@ -46,7 +50,11 @@ export interface RigHandler {
 const ENGINE: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };
 const RUN_KINDS = ['sheet', 'frames', 'gif', 'apng', 'mp4', 'webm', 'godot'];
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+/** 長い読み込みの間に、中止の知らせを受けるために手放す間隔（ms）。 */
+const REST_MS = 30;
 const safe = (s: string) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || '_');
+/** 組み立ての知らせ。残ったのが隠してあった絵だけなら、そう言う（③ で開く。panel-model.ts の stepAfterLoad）。 */
+const builtNotes = (r: ReturnType<typeof buildCharacter>): string[] => (r.hidden > 0 ? [...r.notes, hiddenNote(r.hidden)] : r.notes);
 const cancelledErr = () => new RigError('cancelled', '中止しました');
 
 /** 返事に含まれる大きな ArrayBuffer（重複なし）。 */
@@ -77,8 +85,9 @@ export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly 
   const background: [number, number, number] | null = Array.isArray(bg) && bg.length === 3 && bg.every((v) => typeof v === 'number' && Number.isFinite(v))
     ? [Math.round(num(bg[0], 0, 255, 0)), Math.round(num(bg[1], 0, 255, 0)), Math.round(num(bg[2], 0, 255, 0))] : null;
   const a = (job.auto ?? {}) as Partial<RigExportJob['auto']>;
+  const { trim, psdSide, ...rest } = job;
   return {
-    ...job, animIds, skinIds, background,
+    ...rest, animIds, skinIds, background,
     fps: RIG_FPS_CHOICES.includes(job.fps) ? job.fps : 12,
     scale: num(job.scale, 0.25, 2, 1),
     padding: Math.round(num(job.padding, 0, 16, 2)),
@@ -88,6 +97,9 @@ export function sanitizeJob(job: RigExportJob, c: RigCharacter, anims: readonly 
     frameNames: job.frameNames === 'toonz' ? 'toonz' : 'plain',
     allVariants: job.allVariants === true,
     auto: { breath: num(a.breath, 0, 2, 1), blink: num(a.blink, 0, 2, 1), sway: num(a.sway, 0, 2, 1) },
+    // 省ける項目は、効く値の時だけ残す（無い時は、今までと同じ物を返す）
+    ...(trim === true ? { trim } : {}),
+    ...(typeof psdSide === 'number' && Number.isFinite(psdSide) ? { psdSide: Math.round(num(psdSide, 512, RIG_MAX_SIDE, 512)) } : {}),
   };
 }
 
@@ -100,6 +112,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     const set = new Set<ArrayBuffer>();
     if (r.type === 'files') for (const f of r.files) addBuf(set, f.data);
     else if (r.type === 'character' || r.type === 'unpacked' || r.type === 'fill-plan') buffersOfCharacter(r.character, set);
+    if (r.type === 'unpacked') for (const s of r.sounds ?? []) for (const c of s.channels) addBuf(set, c);
     else if (r.type === 'source') buffersOfSource(r.source, set);
     else if (r.type === 'image') addBuf(set, r.image.data);
     deps.post(r, [...set]);
@@ -113,23 +126,40 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
   };
 
   async function exportFiles(job: RigExportJob, req: Extract<RigRequest, { type: 'export' }>, sig: AbortSignal,
-    progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
+    progress: (d: number, t: number, l: string) => void, onDropped?: (motions: number, sounds: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
     const { character: c, template: t } = req;
     const base = safe(c.name);
     const game = isGameKind(job.kind);
     if (game || RUN_KINDS.includes(job.kind)) {
       if (game && !deps.gameFiles) throw new RigError('unsupported', 'この環境ではゲーム向けに書き出せません');
       const files = game ? await runGame(job, c, t, req.animations, deps.png, deps.gameFiles!, { onProgress: progress, signal: sig, onNote })
-        : await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote });
+        : await runExport(job, c, t, req.animations, ENGINE, deps.png, { onProgress: progress, signal: sig, video: deps.video, onNote, sounds: req.sounds });
       return files.length >= 2 && !req.loose ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
-    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped) }];
+    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped, req.guides) }];
     if (job.kind === 'psd') return [{ name: `${base}.psd`, data: buildRigPsd(c, t) }];
-    if (job.kind === 'template-psd') {
-      return [{ name: `${safe(t.name)}-素体.psd`, data: buildRigPsd(c, t, { guide: guideImage(t), empty: true }) }];
-    }
+    if (job.kind === 'template-psd') return [{ name: `${safe(t.name)}-素体.psd`, data: buildTemplatePsd(c, t, job.psdSide) }];
     throw new RigError('unsupported', `この種類（${job.kind}）は書き出せません`);
+  }
+
+  /** PSD を 1 枚ずつ読む。間で手放すので、大きな PSD でも途中で止められる。 */
+  async function readLayers(bytes: Uint8Array, name: string, progress: (d: number, t: number, l: string) => void, guard: () => void): Promise<RigSource> {
+    try {
+      const steps = psdSteps(bytes, name);
+      for (let rested = now(); ;) {
+        const r = steps.next();
+        if (r.done) return limitSource(r.value);
+        progress(r.value.done, r.value.total, `絵を読んでいます ${r.value.done} / ${r.value.total}`);
+        if (now() - rested < REST_MS) continue;
+        await tick(); guard();
+        rested = now();
+      }
+    } catch (e) {
+      // 形の壊れた PSD は psdSteps が bad_file にしている。ここまで来る RangeError は、配列を確保できなかった時
+      if (e instanceof RangeError) throw new RigError('too_large', 'メモリが足りず、PSD を読めませんでした。PSD を小さくしてから開いてください');
+      throw e;
+    }
   }
 
   async function run(req: Exclude<RigRequest, { type: 'cancel' }>, sig: AbortSignal): Promise<void> {
@@ -149,7 +179,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     switch (req.type) {
       case 'psd': {
         progress(0, 1, 'PSD を読んでいます');
-        const source = limitSource(sourceFromPsd(req.bytes, req.name));
+        const source = await readLayers(req.bytes, req.name, progress, guard);
         guard();
         return send({ id, type: 'source', source });
       }
@@ -158,10 +188,20 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         const src = limitSource(req.source);
         if (!src.layers.some((l) => !isIgnoredName(l.name) && !l.path.some(isIgnoredName))) throw new RigError('empty', '取り込める絵のレイヤーがありません（空の素体のままかもしれません）');
         await tick(); guard();
+        if (req.pick) {
+          // 絵に合う素体を選んでから組む（pro-contract.md §6.9）。素体を 1 つ比べるたびに手放して、中止を見る
+          const p = await pickTemplate(src, req.template, req.pick, req.options, async (done, total) => { progress(done, total + 1, '合う素体を探しています'); await tick(); guard(); });
+          deps.post({ id, type: 'progress', done: p.ranks.length, total: p.ranks.length + 1, label: 'パーツを組んでいます' }); // 組む間の文が「探しています」のまま残らないように、間引かずに出す
+          await tick(); guard();
+          const made = buildCharacter(src, p.template, req.options);
+          guard();
+          progress(2, 2, '完了');
+          return send({ id, type: 'character', character: made.character, notes: [...p.notes, ...builtNotes(made)], ranks: p.ranks });
+        }
         const r = buildCharacter(src, req.template, req.options);
         guard();
         progress(2, 2, '完了');
-        return send({ id, type: 'character', character: r.character, notes: r.notes });
+        return send({ id, type: 'character', character: r.character, notes: builtNotes(r) });
       }
       case 'add-variants': {
         progress(0, 1, 'バリエーションを足しています');
@@ -170,6 +210,22 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         const head = r.added > 0 ? `${r.added} 枚を足しました` : '同じ名前のパーツがありませんでした';
         progress(1, 1, '完了');
         return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes.filter((n) => !n.includes('バリエーションに足しました'))] });
+      }
+      case 'replace-art': {
+        progress(0, 1, '絵を差し替えています');
+        const r = replaceArt(req.character, req.template, limitSource(req.source));
+        guard();
+        progress(1, 1, '完了');
+        const head = r.replaced === 0 ? (r.added > 0 ? `${r.added} 枚を足しました` : '差し替えられる絵がありませんでした')
+          : r.added > 0 ? `${r.replaced} 枚を差し替え、${r.added} 枚を足しました` : `${r.replaced} 枚を差し替えました`;
+        return send({ id, type: 'character', character: r.character, notes: [head, ...r.notes] });
+      }
+      case 'split-pair': {
+        const r = splitPair(req.character, req.template, req.slotId);
+        guard();
+        // 分けられない時は、理由だけを返す（絵は変えない。画面は pairProblem で先に押せなくしておく）
+        if (typeof r === 'string') return send({ id, type: 'character', character: req.character, notes: [r] });
+        return send({ id, type: 'character', character: r.character, notes: [`${r.count} 枚を左右に分けました`] });
       }
       case 'fit': {
         const character = setJoints(req.character, fitJoints(req.character, req.template));
@@ -219,12 +275,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         return send({ id, type: 'measure', measure });
       }
       case 'export': {
-        let dropped = 0;
+        let dropped: string[] = [];
         const extra: string[] = [];
-        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n) => { dropped = n; },
+        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n, sounds) => { dropped = droppedNotes(n, sounds); },
           (t) => { if (!extra.includes(t)) extra.push(t); });
         guard();
-        const notes = [...(dropped > 0 ? [`自分の動きのうち ${dropped} 個は大きすぎて入りませんでした`] : []), ...extra];
+        const notes = [...dropped, ...extra];
         return send(notes.length > 0 ? { id, type: 'files', files, notes } : { id, type: 'files', files });
       }
       case 'decode-png': {
@@ -251,7 +307,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         try {
           const r = await unpackCharacter(req.bytes, deps.png);
           guard();
-          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: r.motions });
+          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: r.motions, ...(r.sounds.length ? { sounds: r.sounds } : {}) });
         } catch (e) {
           if (e instanceof RigError) throw e;
           console.error('[rig-worker]', e);

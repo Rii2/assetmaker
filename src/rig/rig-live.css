@@ -1,0 +1,122 @@
+/* 「演じる」欄（src/rig/ui-live*.ts）。クラスは lv- で始める。色・角丸・影は style.css の変数だけ。仕様は docs/assetmaker/pro-ui-spec.md §5 */
+.lv, .lv-panel { min-width: 0; }
+.lv { scroll-margin-top: 8px; }
+.lv-panel { display: flex; flex-direction: column; gap: 12px; }
+.lv-panel .field + .field { margin-top: 0; }
+.lv-panel .label { margin-bottom: 6px; }
+.lv-panel .field > .rm-note { margin-top: 6px; }
+.lv-panel .seg button { min-width: 0; padding: 0 6px; }
+.lv-panel .seg button:disabled { opacity: .45; cursor: not-allowed; }
+.lv-panel .rm-bar { margin-top: 0; }
+.lv-panel > :has(~ .lv-dock) :is(button, select, input, summary, [tabindex]), .lv-panel > .lv-box { scroll-margin-bottom: 128px; } /* 下に残る「録る」の帯に、選んだ物が隠れないように */
+.lv-lock { min-width: 0; margin: 0; padding: 0; border: 0; }
+.lv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lv-title { margin: 0; font-size: 14px; font-weight: 650; }
+.lv-note:not(.lv-bad) { color: var(--text-2); }
+.lv-bad { color: var(--warn); }
+.lv-nb { white-space: nowrap; }
+
+/* 使う物: 押し込んだ物 = 使っている */
+.lv-use { flex: 1 1 0; min-width: 76px; }
+.lv-use[aria-pressed="true"], .lv-use[aria-pressed="true"]:hover, .lv-key[aria-pressed="true"], .lv-key[aria-pressed="true"]:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.lv-use[aria-busy="true"] { opacity: .7; }
+
+.lv-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.lv-pad-row { display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.lv-side { flex: 1 1 104px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; min-width: 0; }
+.lv-side .btn { padding: 0 8px; }
+.lv-state { font-variant-numeric: tabular-nums; }
+.lv-box .rm-note:not(.lv-bad) { color: var(--text-2); } /* 枠の中は地の色が濃いので、字も 1 段濃く */
+
+/* カメラ: 鏡のように映す */
+.lv-screen { position: relative; flex: none; width: 160px; height: 120px; overflow: hidden; border-radius: var(--radius-sm); background: var(--surface-3); }
+.lv-screen video { display: block; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.lv-num { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; background: var(--surface); color: var(--text); font-size: 28px; font-weight: 700; box-shadow: var(--shadow-md); }
+
+/* 手で: 盤と、押している間だけ効くボタン */
+.lv-pad {
+  position: relative; flex: none; width: 160px; height: 120px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background-color: var(--surface); cursor: crosshair; touch-action: none; user-select: none;
+  background-image: linear-gradient(var(--border), var(--border)), linear-gradient(var(--border), var(--border)); background-size: 1px 100%, 100% 1px; background-position: center; background-repeat: no-repeat;
+}
+.lv-pad:focus-visible { border-color: var(--accent); }
+.lv-pad-hint { position: absolute; left: 4px; right: 4px; bottom: 6px; text-align: center; color: var(--text-2); pointer-events: none; }
+.lv-pad-text { flex: 1 1 96px; min-width: 0; }
+.lv-dot { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); pointer-events: none; }
+.lv-shut .lv-dot { height: 6px; margin-top: -3px; border-radius: 3px; }
+.lv-keys { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.lv-keys-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); }
+.lv-key { gap: 5px; padding: 0 4px; touch-action: none; user-select: none; }
+.lv-key kbd { padding: 0 4px; }
+
+/* マイク: 計器と、今の口の字 */
+.lv-meter { flex: 1 1 80px; min-width: 60px; height: 8px; overflow: hidden; border-radius: 4px; background: var(--surface-3); }
+.lv-meter i { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; }
+.lv-kana { flex: none; width: 44px; font-size: 15px; font-weight: 700; line-height: 20px; height: 20px; text-align: center; color: var(--accent-text); }
+.lv-voice { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.lv-learn { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); text-align: center; scroll-margin-bottom: 128px; }
+.lv-learn .lv-meter { flex: none; width: 100%; }
+.lv-letter { margin: 0; font-size: 56px; font-weight: 700; line-height: 72px; color: var(--muted); }
+.lv-letter.lv-small { font-size: 34px; }
+.lv-now .lv-letter { color: var(--accent-text); }
+.lv-steps { display: flex; gap: 6px; }
+.lv-steps i { width: 8px; height: 8px; border-radius: 50%; background: var(--surface-3); }
+.lv-steps .lv-done { background: var(--ok); }
+.lv-steps .lv-here { background: var(--accent); }
+.lv-marks { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 600; }
+.lv-marks span { padding: 2px 8px; border-radius: var(--radius-sm); }
+.lv-good { background: var(--ok-soft); color: var(--ok); }
+.lv-poor { background: var(--warn-soft); color: var(--warn); }
+
+/* 選ぶ物 1 行・動かす所と強さ */
+.lv-pick { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.lv-pick > span { flex: none; white-space: nowrap; }
+.lv-pick select { flex: 1; min-width: 0; height: 28px; padding: 0 26px 0 8px; background-position: right 6px center; color: var(--text); font-size: 12.5px; text-overflow: ellipsis; }
+.lv-fold > .section-body > .lv-lock { display: flex; flex-direction: column; gap: 10px; }
+.lv-fold .switch { min-height: 24px; margin: 0; }
+.lv-part { display: grid; grid-template-columns: 92px minmax(0, 1fr) 40px; align-items: center; gap: 8px; min-height: 24px; }
+.lv-part output { font-size: 12px; text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.lv-part input:disabled { opacity: .4; cursor: not-allowed; }
+
+/* 録る: 欄が長くても、いつも下に残す（中身が下に透けないように、欄の下の余白は無くす） */
+.lv-dock { position: sticky; bottom: 0; z-index: 3; display: flex; flex-direction: column; gap: 8px; margin: 0 -4px; padding: 10px 4px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--surface); }
+.inspector-scroll:has(.lv-dock) { padding-bottom: 0; }
+.lv-dock .lv-row { gap: 6px 12px; }
+.lv-dock .lv-row .lv-row { gap: 6px; }
+.lv-dock .lv-pick select { flex: none; width: 84px; }
+.lv-rec { min-width: 104px; }
+.lv-rec::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.lv-rec kbd { border-color: color-mix(in srgb, var(--on-accent) 45%, transparent); background: transparent; color: inherit; }
+[data-state="rec"] .lv-rec { background: var(--danger); }
+[data-state="rec"] .lv-rec::before { border-radius: 2px; }
+[data-state="wait"] .lv-rec::before, [data-state="count"] .lv-rec::before { display: none; }
+.lv-time { font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+[data-state="rec"] .lv-time { color: var(--text); }
+
+.lv-panel:not([data-state="idle"]) .help-pop { display: none; } /* 「もう一度録る」を押すと、マウスの下に「?」が来る。数えている間・録っている間は、吹き出しを盤にかぶせない（Esc も、録るのをやめる方へ） */
+
+/* ステージの上: 数える字・録っている間の赤い枠 */
+.lv-cover { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.lv-cover[data-state="rec"] { border: 3px solid var(--danger); }
+.lv-cover b { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--text); font-size: 64px; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: var(--shadow-lg); }
+.lv-cover b:empty, .lv-cover span:empty { display: none; }
+.lv-cover span { position: absolute; left: 50%; top: 0; transform: translateX(-50%); padding: 3px 12px 5px; border-radius: 0 0 var(--radius-sm) var(--radius-sm); background: var(--danger); color: var(--on-accent); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 録り終えた後の知らせ */
+.lv-made { scroll-margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--ok-soft); }
+.lv-made:focus { outline: none; box-shadow: none; } /* 読み上げのために持つだけのフォーカス */
+.lv-made .rm-note { color: var(--text); font-size: 12.5px; }
+.lv-made .btn { justify-self: start; }
+.lv-made .lv-x { width: 28px; height: 28px; margin: -4px -4px 0 0; }
+
+@media (hover: none) { .lv-panel kbd { display: none; } }
+/* 縦に積む幅: 演じている間と、録った物を見せている間は、ステージを上に残す（盤を動かしても、絵が画面の外で変わったと分からない）。「録る」は、下の「次にすること」の上に残す */
+@media (max-width: 760px) {
+  .lv-dock { bottom: var(--next-h, 0px); }
+  .app[data-ws="rig"]:has(.lv-panel, .lv-made) .workspace { position: sticky; top: 0; z-index: 4; height: 40vh; }
+  html:has(.lv-panel, .lv-made) { scroll-padding: 40vh 0 var(--next-h, 0px); }
+}
+/* 横向きのスマホ: 上も下も残すと、欄の見える所が無くなる。「止める」が要る間だけ、1 行で残す */
+@media (max-width: 760px) and (max-height: 520px) {
+  .lv-panel:is([data-state="idle"], [data-state="wait"], [data-state="making"]) .lv-dock { position: static; }
+  .lv-panel:is([data-state="count"], [data-state="rec"]) .lv-dock .lv-lock { display: none; }
+}

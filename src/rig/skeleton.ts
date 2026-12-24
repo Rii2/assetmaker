@@ -5,10 +5,10 @@ import { meshBounds } from './deform/mesh.ts';
 import { faceItems } from './face/warp.ts';
 import { faceAt, LID_SHUT } from './face/params.ts';
 import { IDENTITY, mul, normDeg, rotate, scale, translate } from './math.ts';
-import { activeAttachment, wornAlts, boneDir, boneOrder, slotDef, slotsBackToFront, slotZ, unitOf } from './family.ts';
+import { pickAttachment, wornAlts, boneDir, boneOrder, slotDef, slotPoseOf, slotsBackToFront, slotZ, unitOf } from './family.ts';
 import { REST_BONE } from './types.ts';
 import type { RGBAImage } from '../core/types.ts';
-import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SolvedPose, Vec2 } from './types.ts';
+import type { DrawItem, FramePose, Mat, RigCharacter, RigTemplate, SlotWant, SolvedPose, Vec2 } from './types.ts';
 
 /** 骨ごとの寄せの角度。δ_b = テンプレートの向き − キャラクターの向き（aim の無い骨は親の δ を継ぐ）。 */
 function alignAngles(c: RigCharacter, t: RigTemplate, match: number): Record<string, number> {
@@ -66,26 +66,32 @@ export function solveBones(c: RigCharacter, t: RigTemplate, pose: FramePose | nu
   return bones;
 }
 
+const SHUT: SlotWant = { tag: 'closed' };
+
 export function solve(c: RigCharacter, t: RigTemplate, pose: FramePose | null, opt?: { match?: number }): SolvedPose {
   const bones = solveBones(c, t, pose, opt);
   const items: DrawItem[] = [];
   const face = pose ? faceAt(c, pose) : null;
+  let lift: Map<string, number> | null = null; // 描く順の足し分（スロット → z。在るコマだけ）
   for (const def of slotsBackToFront(c, t)) {
     const content = c.slots[def.id];
     if (!content) continue;
-    const sp = pose?.slots[def.id];
+    const sp = slotPoseOf(pose, def);
     const alpha = sp?.alpha ?? 1;
     if (alpha <= 0) continue;
-    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す
-    const tag = sp?.tag ?? (face && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT)) ? 'closed' : null);
-    const att = activeAttachment(content, tag, tag ? wornAlts(c.skins, def.id, content) : undefined);
+    // ほとんど閉じたまぶたは、閉じた目の絵があればそれを出す（印や、名前で選んだ絵が先）
+    const shut = !!face && !sp?.tag && ((def.id === 'eyeL' && face.lidL >= LID_SHUT) || (def.id === 'eyeR' && face.lidR >= LID_SHUT));
+    const want = !shut ? sp : sp ? { ...sp, ...SHUT } : SHUT;
+    const att = pickAttachment(def.id, content, want, want && (want.tag || want.shape || want.pick) ? wornAlts(c.skins, def.id, content) : undefined);
     if (!att) continue;
     if (!slotDef(c, def.id)) continue;
     items.push({ slot: def.id, attachment: att, m: bones[def.bone] ?? IDENTITY, alpha: Math.min(1, alpha) });
+    if (sp?.z) (lift ??= new Map()).set(def.id, sp.z);
   }
   // 動きの中の描く順の切り替え（z の足し分があるコマだけ・安定な並べ直しを 1 回）
-  if (pose && items.some((it) => pose.slots[it.slot]?.z)) {
-    const key = (it: DrawItem): number => slotZ(c, t, it.slot) + (pose.slots[it.slot]?.z ?? 0);
+  if (lift) {
+    const up = lift;
+    const key = (it: DrawItem): number => slotZ(c, t, it.slot) + (up.get(it.slot) ?? 0);
     const idx = new Map(items.map((it, i) => [it, i] as const));
     items.sort((a, b) => key(a) - key(b) || idx.get(a)! - idx.get(b)!);
   }
@@ -147,6 +153,24 @@ const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
   return false;
 }).map((b) => b.id));
 
+type GroundPart = 'body' | 'head' | 'all';
+/**
+ * 基準の姿勢の低い点の覚え。基準の姿勢は行列が全部そのままなので、絵（slots・customSlots）と骨格の型だけで決まる（関節・寄せ・スキンは効かない）。
+ * 接地は毎コマ呼ばれるので、キャラクターと素体の組で 1 度だけ測る。中身を差し替えた時は、測り直す。
+ */
+interface RestLows { t: RigTemplate; slots: RigCharacter['slots']; customSlots: RigCharacter['customSlots']; family: RigCharacter['family']; low: Map<GroundPart, number | null> }
+const restCache = new WeakMap<RigCharacter, RestLows>();
+function restLow(c: RigCharacter, t: RigTemplate, part: GroundPart, measure: () => number | null): number | null {
+  let e = restCache.get(c);
+  if (!e || e.t !== t || e.slots !== c.slots || e.customSlots !== c.customSlots || e.family !== c.family) {
+    e = { t, slots: c.slots, customSlots: c.customSlots, family: c.family, low: new Map() };
+    restCache.set(c, e);
+  }
+  let v = e.low.get(part);
+  if (v === undefined) e.low.set(part, v = measure());
+  return v;
+}
+
 /**
  * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
  * 四足は頭を除いて測り、頭が地面より下へ出るとき（頭の大きい素体で、下を向く動き）はその分だけ首を起こす。
@@ -155,10 +179,11 @@ const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
 export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
   const quad = c.family === 'quadruped';
   const ofHead = (it: DrawItem): boolean => NECK_UP.has(slotDef(c, it.slot)?.bone ?? '');
-  const low = (p: FramePose | null, part: 'body' | 'head' | 'all'): number | null => lowestPoint(solve(c, t, p).items
+  const low = (p: FramePose | null, part: GroundPart): number | null => lowestPoint(solve(c, t, p).items
     .filter((it) => !NO_GROUND.has(slotDef(c, it.slot)?.bone ?? '') && (part === 'all' || ofHead(it) === (part === 'head'))));
-  const split = quad && low(null, 'body') !== null;
-  const rest = low(null, split ? 'body' : 'all');
+  const still = (part: GroundPart): number | null => restLow(c, t, part, () => low(null, part));
+  const split = quad && still('body') !== null;
+  const rest = still(split ? 'body' : 'all');
   const now = low(pose, split ? 'body' : 'all');
   if (rest === null || now === null) return pose;
   const dy = rest - now;
@@ -170,7 +195,7 @@ export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): F
   if (!split) return out;
   // 首から先の絵だけを、起こす角度を変えながら測る（二分探索）。届かないほど大きい頭は、あきらめて一番起こした所にする
   // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す
-  const floor = Math.max(rest, low(null, 'head') ?? -Infinity) + 0.5;
+  const floor = Math.max(rest, still('head') ?? -Infinity) + 0.5;
   const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > floor;
   if (!over(out)) return out;
   const raised = (a: number): FramePose => { const nb = out.bones.neck ?? REST_BONE; return { ...out, bones: { ...out.bones, neck: { ...nb, rot: nb.rot - a } } }; };

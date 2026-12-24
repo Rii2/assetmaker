@@ -38,7 +38,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -258,7 +258,7 @@ async function main() {
     check('時刻を動かすと、盤もその時の値になる', Math.abs(parseFloat(await ev(`document.querySelector('.rf-pad[data-pad="gazeX"]').getAttribute('aria-valuenow')`))) < 60, await ev(`document.querySelector('.rf-pad[data-pad="gazeX"]').getAttribute('aria-valuetext')`));
     await shot('3-studio');
     await rigX('d.store.undo()');
-    check('引いた分は 1 手で戻る', (await m()).tracks.find((t) => t.bone === 'gaze' && t.prop === 'tx').keys.every((k) => k.v > 0));
+    check('引いた分は 1 手で戻る', (await m()).tracks.find((t) => t.bone === 'gaze' && t.prop === 'tx').keys.map((k) => `${k.t}:${k.v}`).join(' ') === '0:0 0.5:1 2:0');
     await rigX(`d.store.setView({ studio: false })`);
   });
 

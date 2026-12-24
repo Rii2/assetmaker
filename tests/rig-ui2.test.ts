@@ -11,12 +11,12 @@ import {
 } from '../src/rig/ui-export-model.ts';
 import type { ExportUi } from '../src/rig/ui-export-model.ts';
 import {
-  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionStatus, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, poseDiffBones,
+  addedLine, addedMotionText, ammotionFileName, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkMotionName, checkNewMotion, isSameLook, motionFileTooBig, duplicateMotionText, motionReadError, motionStatus, MOTION_TOO_BIG_ERROR, poseDiffBones,
   nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, openImageReason, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionSig, ownMotionsFor, psdBaseName, shouldRebuildOwn, skinIsCurrent, stepStatus, studioStatus, switchOn,
   totalVariants, variantRows, withAuto,
 } from '../src/rig/ui-motion-model.ts';
 import { AMMOTION_MAX_BYTES, duplicateMotion, motionFromJson, newMotion, setKeysAt } from '../src/rig/motion-edit.ts';
-import { RIG_MAX_MOTIONS, RIG_NAME_MAX } from '../src/rig/types.ts';
+import { RIG_MAX_MOTIONS, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -265,7 +265,7 @@ check('重複の toast は名前つき', duplicateMotionText('歩き') === '同�
   check('左右の写し・貼り付け: sy だけ違う骨も選ぶ', eq(poseDiffBones(L, Z), ['handR']) && poseDiffBones(Z, Z).length === 0);
   const m = setKeysAt(newMotion('front', { name: 'x', duration: 1, loop: false }), 0.5, L, poseDiffBones(Z, L), { props: ['rot', 'tx', 'ty', 'sx', 'sy'] as const });
   check('sy だけ違う姿勢を写すと、その骨の sy のキーが打たれる', m.tracks.some((tr) => tr.bone === 'handR' && tr.prop === 'sy'));
-  check('大きすぎる知らせは読めない知らせと別の文', MOTION_TOO_BIG_ERROR.includes('大きすぎ') && MOTION_TOO_BIG_ERROR.includes('1MB') && (MOTION_TOO_BIG_ERROR as string) !== MOTION_READ_ERROR);
+  check('大きすぎる知らせは読めない知らせと別の文', MOTION_TOO_BIG_ERROR.includes('大きすぎ') && MOTION_TOO_BIG_ERROR.includes('1MB') && motionReadError('x.ammotion', new RigError('bad_file', 'x')) !== (MOTION_TOO_BIG_ERROR as string) && !motionReadError('x.ammotion', new RigError('bad_file', 'x')).includes('大きすぎ'));
 }
 console.log('--- .ammotion の大きさの上限（1MB） ---');
 {

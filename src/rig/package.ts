@@ -1,18 +1,20 @@
 // .amchar（キャラクターの包み）とテンプレートの読み書き（契約 §3）。
-// 包み = ZIP（無圧縮）: character.json・template.json・parts/<id>.png。DOM なし（PNG は PngCodec に任せる）。
+// 包み = ZIP（無圧縮）: character.json・template.json・motions.json・parts/<id>.png・sounds.json・sounds/<番号>.wav。DOM なし（PNG は PngCodec に任せる）。
 import { deformFromUnknown } from './deform/plan.ts';
 import { faceFromUnknown } from './face/params.ts';
 import type { RGBAImage } from '../core/types.ts';
+import { AUDIO_RATE } from '../scene/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
 import { zipStore } from '../util/zip.ts';
 import { cleanName } from './character.ts';
 import { allSlots, boneOrder, completeJoints } from './family.ts';
+import { GUIDE_MAX_LENGTH, readRecord } from './guide-store.ts';
 import { motionFromUnknown } from './motion-edit.ts';
 import {
   RIG_MAX_MOTIONS, RIG_MAX_SIDE, RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS, RigError, SLOT_GROUP_TITLE,
 } from './types.ts';
 import type {
-  Attachment, PngCodec, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
+  Attachment, MotionSound, PngCodec, RigAnimation, RigCharacter, RigFamily, RigTemplate, RigView, Skin, SlotContent, SlotDef, SlotGroup, Vec2,
 } from './types.ts';
 
 const bad = (msg: string): RigError => new RigError('bad_file', msg);
@@ -180,29 +182,137 @@ export function templateFromCharacter(c: RigCharacter, name: string, base?: RigT
 
 // ---- 包み ----------------------------------------------------------------------------------
 
-/** motions.json の大きさの上限（バイト）。超える時は書く側は入るだけ入れ、読む側は motions を空にしてキャラクターは開く。 */
-export const MOTIONS_JSON_MAX = 2 * 1024 * 1024;
+/** motions.json の大きさの上限（バイト）。RIG_MAX_MOTIONS 本 × 20 秒の細かい録り（70 KB）が入る。超える時は書く側は入るだけ入れ、読む側は motions を空にしてキャラクターは開く。 */
+export const MOTIONS_JSON_MAX = 24 * 1024 * 1024;
 
 /** 自分の動き（builtin でない物）を motions.json の上限に収まるだけ前から入れる。入らなかった数も返す。 */
-export function fitMotionsJson(motions: readonly RigAnimation[]): { bytes: Uint8Array | null; kept: number; dropped: number } {
+export function fitMotionsJson(motions: readonly RigAnimation[]): { bytes: Uint8Array | null; ids: string[]; kept: number; dropped: number } {
   const own = motions.filter((m) => m.builtin === false).slice(0, RIG_MAX_MOTIONS);
   const enc = new TextEncoder();
   const parts: string[] = [];
+  const ids: string[] = [];
   let size = 2; // [ ]
   for (const m of own) {
     const j = JSON.stringify(m);
     const add = enc.encode(j).length + (parts.length ? 1 : 0);
     if (size + add > MOTIONS_JSON_MAX) continue; // 入らない物は飛ばし、後ろの小さい物は入れる
     parts.push(j);
+    ids.push(m.id);
     size += add;
   }
-  return { bytes: parts.length ? enc.encode('[' + parts.join(',') + ']') : null, kept: parts.length, dropped: own.length - parts.length };
+  return { bytes: parts.length ? enc.encode('[' + parts.join(',') + ']') : null, ids, kept: parts.length, dropped: own.length - parts.length };
+}
+
+// ---- 動きに敷いた音（pro-contract.md §13.1）----
+
+/** 音の合計と、包みの合計の上限（バイト）。超える分の音は入れない（包みは 512 MB まで開けるので、保存した物は必ず開ける）。 */
+export const SOUNDS_MAX = 256 * 1024 * 1024;
+export const PACKAGE_MAX = 480 * 1024 * 1024;
+const ZIP_ENTRIES_MAX = 4096; // unzip の上限
+const WAV_HEAD = 44;
+/** 読む WAV 1 本の上限（60 秒・2 本と、頭の分）。 */
+const WAV_MAX = GUIDE_MAX_LENGTH * 4 + 64 * 1024;
+
+/** Int16 のまま WAV（48 kHz・16 bit）にする。mix.ts の encodeWav は Float32 の 2 本だけなので、標本を変えずに 1 本でも書けるように分けてある。 */
+export function wavFromInt16(channels: readonly Int16Array[]): Uint8Array {
+  const n = channels[0].length, ch = channels.length, size = n * ch * 2;
+  const out = new Uint8Array(WAV_HEAD + size);
+  const dv = new DataView(out.buffer);
+  const str = (o: number, s: string): void => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  str(0, 'RIFF'); dv.setUint32(4, 36 + size, true); str(8, 'WAVEfmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, ch, true);
+  dv.setUint32(24, AUDIO_RATE, true); dv.setUint32(28, AUDIO_RATE * ch * 2, true); dv.setUint16(32, ch * 2, true); dv.setUint16(34, 16, true);
+  str(36, 'data'); dv.setUint32(40, size, true);
+  for (let k = 0; k < ch; k++) for (let i = 0, o = WAV_HEAD + k * 2, c = channels[k]; i < n; i++, o += ch * 2) dv.setInt16(o, c[i], true);
+  return out;
+}
+
+/** WAV（48 kHz・16 bit・1〜2 本）を Int16 のまま読む（60 秒まで）。形が違う・途中で切れている・空は null。 */
+export function int16FromWav(b: Uint8Array): Int16Array[] | null {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const tag = (o: number): string => String.fromCharCode(...b.subarray(o, o + 4));
+  if (b.length < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+  let ch = 0;
+  for (let o = 12; o + 8 <= b.length;) {
+    const id = tag(o), size = dv.getUint32(o + 4, true), at = o + 8;
+    if (at + size > b.length) return null;
+    if (id === 'fmt ') {
+      if (size < 16 || dv.getUint16(at, true) !== 1 || dv.getUint32(at + 4, true) !== AUDIO_RATE || dv.getUint16(at + 14, true) !== 16) return null;
+      ch = dv.getUint16(at + 2, true);
+      if (ch !== 1 && ch !== 2) return null;
+    } else if (id === 'data') {
+      const n = ch ? Math.min(GUIDE_MAX_LENGTH, Math.floor(size / (ch * 2))) : 0;
+      if (n === 0) return null;
+      return Array.from({ length: ch }, (_, k) => { const c = new Int16Array(n); for (let i = 0, p = at + k * 2; i < n; i++, p += ch * 2) c[i] = dv.getInt16(p, true); return c; });
+    }
+    o = at + size + (size & 1);
+  }
+  return null;
+}
+
+/** motions.json に入った動きの音を、入るだけ（room = 使ってよいバイト・files = 使ってよい項目数）。同じ音は WAV を 1 つだけ。dropped = 入らなかった音の数。 */
+function packSounds(sounds: readonly MotionSound[], motionIds: readonly string[], room: number, files: number): { files: { name: string; data: Uint8Array }[]; dropped: number } {
+  const wavs: { channels: readonly Int16Array[]; name: string; data: Uint8Array }[] = [];
+  const list: Record<string, unknown>[] = [];
+  let used = 0, dropped = 0;
+  for (const s of sounds) {
+    if (!motionIds.includes(s.motion) || !s.channels[0]?.length || list.some((x) => x.motion === s.motion)) continue;
+    let w = wavs.find((x) => x.channels.length === s.channels.length && x.channels.every((c, k) => c === s.channels[k]));
+    if (!w) {
+      const size = WAV_HEAD + s.channels.length * s.channels[0].length * 2;
+      if (used + size > room || wavs.length + 2 > files) { dropped++; continue; } // 入らない物は飛ばし、後ろの小さい物は入れる
+      wavs.push(w = { channels: s.channels, name: `sounds/${wavs.length + 1}.wav`, data: wavFromInt16(s.channels) });
+      used += size;
+    }
+    list.push({ motion: s.motion, file: w.name, name: s.name, offset: s.offset, volume: s.volume, ...(s.text !== undefined ? { text: s.text } : {}) });
+  }
+  if (!list.length) return { files: [], dropped };
+  return { files: [{ name: 'sounds.json', data: new TextEncoder().encode(JSON.stringify(list)) }, ...wavs.map(({ name, data }) => ({ name, data }))], dropped };
+}
+
+/** 音を読む。1 本ずつ別に開くので、壊れている・大きすぎる・形が違う・知らない動きの物だけを落とす。 */
+async function unpackSounds(bytes: Uint8Array, motions: readonly RigAnimation[]): Promise<MotionSound[]> {
+  /** 1 項目だけ開く。無い・壊れている・大きすぎる時は null。 */
+  const entry = async (name: string, max: number): Promise<Uint8Array | null> => {
+    try { return (await unzip(bytes, { filter: (n) => n === name, maxEntry: max, maxTotal: max }))[0]?.data ?? null; } catch { return null; }
+  };
+  const json = await entry('sounds.json', 16 * 1024 * 1024);
+  if (!json) return [];
+  let raw: unknown;
+  try { raw = JSON.parse(new TextDecoder('utf-8').decode(json)); } catch { return []; }
+  const out: MotionSound[] = [];
+  const wavs = new Map<string, Int16Array[] | null>();
+  let used = 0;
+  for (const o of Array.isArray(raw) ? raw.filter(isObj) : []) {
+    const { motion, file } = o;
+    if (!motions.some((m) => m.id === motion) || out.some((s) => s.motion === motion) || typeof file !== 'string' || !/^sounds\/\d{1,6}\.wav$/.test(file)) continue;
+    if (!wavs.has(file)) {
+      const d = await entry(file, Math.min(WAV_MAX, SOUNDS_MAX - used));
+      used += d?.length ?? 0;
+      wavs.set(file, d && int16FromWav(d));
+    }
+    const r = readRecord({ ...o, id: motion, rate: AUDIO_RATE, channels: wavs.get(file), at: 0 });
+    if (r) out.push({ motion: r.id, name: r.name, channels: r.channels, offset: r.offset, volume: r.volume, ...(r.text !== undefined ? { text: r.text } : {}) });
+  }
+  return out;
+}
+
+/** 入らなかった物の知らせ（motions = 自分の動きの数・sounds = 敷いた音の数）。 */
+export function droppedNotes(motions: number, sounds = 0): string[] {
+  return [
+    ...(motions > 0 ? [`自分の動きのうち ${motions} 個は大きすぎて入りませんでした`] : []),
+    ...(sounds > 0 ? [`音 ${sounds} 本は大きすぎて入りませんでした`] : []),
+  ];
 }
 
 const partPath = (id: string): string => `parts/${id}.png`;
 
-/** motions = 自分の動き（builtin === false の物だけ入る）。1 つ以上あれば motions.json（配列）を足す。 */
-export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec, motions: readonly RigAnimation[] = [], onDropped?: (n: number) => void): Promise<Uint8Array> {
+/**
+ * motions = 自分の動き（builtin === false の物だけ入る）。1 つ以上あれば motions.json（配列）を足す。
+ * sounds = 動きに敷いた音。motions.json に入った動きの物だけを足す（1 つも無ければ、中身は音を渡さない時と同じ）。
+ * onDropped = 大きすぎて入らなかった、動きの数と音の数（どちらも 0 なら呼ばない）。
+ */
+export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCodec, motions: readonly RigAnimation[] = [], onDropped?: (motions: number, sounds: number) => void, sounds: readonly MotionSound[] = []): Promise<Uint8Array> {
   const files: { name: string; data: Uint8Array }[] = [];
   const written = new Map<RGBAImage, string>();
   const enc = new TextEncoder();
@@ -233,13 +343,17 @@ export async function packCharacter(c: RigCharacter, t: RigTemplate, png: PngCod
     ...(c.face ? { face: c.face } : {}),
   };
   const fit = fitMotionsJson(motions);
-  if (fit.dropped > 0) onDropped?.(fit.dropped);
-  return zipStore([
+  const main = [
     { name: 'character.json', data: enc.encode(JSON.stringify(doc)) },
     { name: 'template.json', data: enc.encode(serializeTemplate(t)) },
     ...(fit.bytes ? [{ name: 'motions.json', data: fit.bytes }] : []),
     ...files,
-  ]);
+  ];
+  // 項目ごとの見出し（名前の 2 回分も）を多めに見て引く
+  const room = PACKAGE_MAX - main.reduce((n, f) => n + f.data.length + 1024, 0);
+  const extra = packSounds(sounds, fit.ids, Math.min(SOUNDS_MAX, room), ZIP_ENTRIES_MAX - main.length);
+  if (fit.dropped + extra.dropped > 0) onDropped?.(fit.dropped, extra.dropped);
+  return zipStore([...main, ...extra.files]);
 }
 
 /**
@@ -267,8 +381,8 @@ async function unzipFor(bytes: Uint8Array, filter: (name: string) => boolean, ma
   }
 }
 
-export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }> {
-  // 1 回目: JSON の 3 つだけ（motions.json は無くてもよい）。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）
+export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise<{ character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[]; sounds: MotionSound[] }> {
+  // 1 回目: JSON の 3 つだけ（motions.json は無くてもよい）。2 回目: character.json が指す PNG だけ（指されていない項目は展開しない）。音は最後に、別に開く
   const byName = new Map<string, Uint8Array>();
   for (const e of await unzipFor(bytes, (n) => n === 'character.json' || n === 'template.json', 16 * 1024 * 1024)) byName.set(e.name, e.data);
   // motions.json は別に開く: 大きすぎる・壊れている時は motions を空にして、キャラクターは開く
@@ -437,5 +551,5 @@ export async function unpackCharacter(bytes: Uint8Array, png: PngCodec): Promise
       }
     }
   }
-  return { character, template, motions };
+  return { character, template, motions, sounds: await unpackSounds(bytes, motions) };
 }
