@@ -13,9 +13,9 @@ import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import type { RigGuide } from '../rig/ui-types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
-import { carryInto, hasSound, placedText, swappedText, usesMotion } from './carry.ts';
+import { canRevoice, carryInto, hasSound, placedText, swappedText, syncSpoken, syncedText, usesMotion } from './carry.ts';
 import type { Carry } from './carry.ts';
-import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
+import { addCastMotion, knownCast, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
 import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
@@ -50,6 +50,7 @@ import { setSoftLit } from '../light/gl-lit.ts';
 import { setDeform } from '../rig/deform/plan.ts';
 import { openReliefEditor, readImageFile } from '../light/editor.ts';
 import { RELIEF_DEFAULT } from '../light/types.ts';
+import { outOfView } from '../shell/in-view.ts';
 import { typingIn } from '../shell/typing.ts';
 import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
 import { mountLight } from './ui-light.ts';
@@ -175,7 +176,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (busyStep !== null) { host.toast('処理中です'); return null; }
     busyStep = step;
     const ac = new AbortController(); abort = ac;
-    let label = text;
+    let label = text; let failed = '';
     for (const n of STEPS) secs[n].err.hidden = true;
     setBusy({ text });
     renderPanel();
@@ -187,29 +188,31 @@ export function createScenePanel(host: SceneHost): ScenePanel {
         const msg = e instanceof SceneError || e instanceof RigError ? e.message : '途中で失敗しました';
         if (!(e instanceof SceneError) && !(e instanceof RigError)) console.error(e);
         secs[step].err.textContent = msg; secs[step].err.hidden = false;
-        if (!secs[step].details.open || !active) host.toast(msg, 'error');
+        if (!secs[step].details.open || !active) host.toast(msg, 'error'); else failed = msg;
       }
       return null;
     } finally {
       busyStep = null; abort = null;
       setBusy(null);
       renderPanel();
+      // 段は開いているのに、欄を送っていて文が見えていない時（描き直して、場所が決まってから見る）
+      if (failed && outOfView(secs[step].err, host.root)) host.toast(failed, 'error', 6000);
     }
   }
 
-  async function confirm(message: string, okText: string): Promise<boolean> { return (await ask(message, okText, 'やめる')) === true; }
-  /** 2 つから選んでもらう窓。選ばずに閉じたら null。 */
-  function ask(message: string, yesText: string, noText: string): Promise<boolean | null> {
+  async function confirm(message: string, okText: string): Promise<boolean> { return (await ask(message, ['やめる', okText])) === 1; }
+  /** 選んでもらう窓（最後の物がおすすめ）。選んだ番号。選ばずに閉じたら null。 */
+  function ask(message: string, choices: readonly string[]): Promise<number | null> {
     return new Promise((resolve) => {
       const d = document.createElement('dialog'); d.className = 'dialog rig-confirm'; d.setAttribute('aria-label', '確認');
       const head = h('div', 'dialog-head'); head.append(h('h2', undefined, '確認'));
       const body = h('div', 'dialog-body'); body.append(h('p', undefined, message));
       const foot = h('div', 'dialog-foot');
-      const no = h('button', 'btn btn-ghost', noText); const yes = h('button', 'btn btn-primary', yesText); no.type = yes.type = 'button';
-      let answer: boolean | null = null;
-      no.addEventListener('click', () => { answer = false; d.close(); }); yes.addEventListener('click', () => { answer = true; d.close(); });
+      if (choices.length > 2) foot.style.flexWrap = 'wrap';
+      let answer: number | null = null;
+      const buttons = choices.map((text, i) => { const b = h('button', `btn ${i === choices.length - 1 ? 'btn-primary' : 'btn-ghost'}`, text); b.type = 'button'; b.addEventListener('click', () => { answer = i; d.close(); }); return b; });
       d.addEventListener('close', () => { d.remove(); resolve(answer); });
-      foot.append(no, yes); d.append(head, body, foot); document.body.append(d); d.showModal(); no.focus();
+      foot.append(...buttons); d.append(head, body, foot); document.body.append(d); d.showModal(); buttons[0].focus();
     });
   }
   function pickFiles(accept: string, many: boolean): Promise<File[]> {
@@ -413,33 +416,48 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
   /**
    * アニメのキャラを、見ている動きと音ごと、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。
-   * その時、見ているのがまだ動画で使っていない自分の動きか、敷いた音がまだ動画に無い（後から声を付けた・録り直した）自分の動きなら、新しいカットに置くかを聞く。
+   * その時、見ているのがまだ動画で使っていない自分の動きか、敷いた音がまだ動画に無い（後から声を付けた・録り直した）自分の動きなら、新しいカットに置くか（前に入れたセリフが在れば、その声を入れ替えるか）を聞く。
    */
   async function takeFromRig(): Promise<void> {
     const r = rigOrToast();
     if (!r) return;
-    const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
+    const known = knownCast(store.project, r);
+    if (known && !known.sure) {
+      const answer = await ask(`前に入れた「${store.project.cast.find((c) => c.id === known.id)!.name}」を、今の姿に入れ替えますか`, ['新しい人として足す', '入れ替える']);
+      if (answer === null) return;
+      if (answer === 0) { putCast(r); return; }
+    }
+    const old = store.project.cast.find((c) => c.id === known?.id);
     if (!old) { putCast(r); return; }
     const own = r.motions.find((m) => m.id === r.showing?.motionId);
-    if (!own || (usesMotion(store.project, old.id, own.id) && hasSound(store.project, carryOf(r.showing!).sound))) { swapCast(old.id, r); return; }
-    const fresh = await ask(`「${own.name}」を、新しいカットにしますか`, '新しいカットにする', sameCast(old, r) ? 'やめる' : '姿だけ新しくする');
+    if (!own || (usesMotion(store.project, old.id, own.id) && hasSound(store.project, old.id, carryOf(r.showing!).sound))) { swapCast(old.id, r); return; }
+    const carry = carryOf(r.showing!); const answer = await ask(`「${own.name}」を、新しいカットにしますか`, [sameCast(old, r) ? 'やめる' : '姿だけ新しくする', '新しいカットにする', ...(canRevoice(store.project, old.id, carry) ? ['今のセリフの声を入れ替える'] : [])]);
     // 聞いている間に、裏の仕事（声を作るなど）が作品を直している事があるので、今の作品で考え直す
     const now = store.project.cast.find((c) => c.id === old.id); const same = !!now && sameCast(now, r);
-    if (fresh === null || !now) return;
-    if (!fresh) { if (!same) swapCast(now.id, r); return; }
-    const x = same ? null : replaceCastReport(store.project, now.id, r);
-    const c = addCut(x?.p ?? store.project, store.view.cutId);
+    if (answer === null || !now) return;
+    if (answer === 0) { if (!same) swapCast(now.id, r); return; }
+    if (answer === 2) { swapCast(now.id, r, true); return; }
+    const x = same ? null : replaceCastReport(store.project, now.id, r); const y = syncSpoken(store.project, x?.p ?? store.project, now.id, carry)!;
+    const c = addCut(y.p, store.view.cutId);
     if (!c.id) { host.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
-    putShowing(c.p, c.id, now.id, r.showing!, 'カットを足す', x ? swappedText(now.name, x) : '');
+    putShowing(c.p, c.id, now.id, r.showing!, 'カットを足す', syncedText(now.name, x ? swappedText(now.name, x) : '', y));
   }
-  /** 出演者を、アニメの今の姿に入れ替える。使っていた動き・口の絵・衣装が無くなっていたら、その名前を言う。 */
-  function swapCast(id: string, r: RigSnapshot): void {
+  /**
+   * 出演者を、アニメの今の姿に入れ替えて、前に入れたセリフの口・始まり・音量も、今の動きに合わせる（同じ 1 手）。使っていた動き・口の絵・衣装が無くなっていたら、その名前を言う。
+   * revoice = セリフの声も、今の声に入れ替える。
+   */
+  function swapCast(id: string, r: RigSnapshot, revoice = false): void {
     const old = store.project.cast.find((c) => c.id === id);
     if (!old) return;
-    if (sameCast(old, r)) { host.toast(`動画の「${old.name}」は、もうアニメの今の姿です。変わっていません`); return; }
-    const x = replaceCastReport(store.project, id, r);
-    store.commit(x.p, 'キャラを入れ替える');
-    host.toast(swappedText(old.name, x), 'info', x.lost.length + x.faces.length + x.skins.length ? 7000 : undefined);
+    const x = sameCast(old, r) ? null : replaceCastReport(store.project, id, r);
+    const y = syncSpoken(store.project, x?.p ?? store.project, id, r.showing ? carryOf(r.showing) : null, revoice);
+    if (!y) { host.toast(TOO_MANY_SOUNDS, 'error', 7000); return; }
+    const said = syncedText(old.name, x ? swappedText(old.name, x) : '', y);
+    if (!said) { host.toast(`動画の「${old.name}」は、もうアニメの今の姿です。変わっていません`); return; }
+    if (y.voice) pause();
+    store.commit(y.p, 'キャラを入れ替える');
+    if (y.voice) void media.ensure(store.project);
+    host.toast(said, 'info', (x && x.lost.length + x.faces.length + x.skins.length) || y.hand ? 7000 : undefined);
   }
   function rigOrToast(): RigSnapshot | null {
     const r = host.getRigCharacter();

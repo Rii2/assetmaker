@@ -4,10 +4,11 @@ import { mouthName, pickAttachment, pickHolds, variantTag, wornAlts } from '../r
 import { MOUTH_SLOT } from '../rig/lipsync.ts';
 import type { RigAnimation, RigCharacter, SwapKey } from '../rig/types.ts';
 import { mouthFromText } from '../voice/index.ts';
-import { addActor, addClip, addLine, addSound, cutOf, putMotion, setClip, setCutDuration, setLine, setLineMouth, setLineVoice } from './edit.ts';
+import { addActor, addClip, addLine, addSound, cutOf, putMotion, removeSound, setClip, setCutDuration, setLine, setLineMouth, setLineVoice, setMotion } from './edit.ts';
 import { castMotions } from './pose-track.ts';
 import { SCENE_MAX_CLIPS, SCENE_MAX_LINES, SCENE_MAX_SOUNDS } from './types.ts';
-import type { MouthKey, SceneProject } from './types.ts';
+import type { ActorItem, Line, MotionClip, MouthKey, SceneProject } from './types.ts';
+import { growCut, lineOf, putVoice } from './ui-voices-kit.ts';
 
 /** アニメから持って来る物。 */
 export interface Carry {
@@ -82,27 +83,144 @@ export function carryInto(p: SceneProject, cutId: string, castId: string, c: Car
   }
   const line = addLine(q, cutId, sound.offset, { text, actorId: itemId }); const lineId = line.id!;
   q = setLineVoice(line.p, cutId, lineId, { ...file, mouth: mouthFromText(text, sound.seconds, p.lips) });
-  const seconds = cutOf(q, cutId)!.lines.find((l) => l.id === lineId)!.duration;
+  const seconds = lineOf(q, cutId, lineId)!.duration;
   const mouth = motion && mouthOf(motion, sound.offset, seconds, member.character);
-  if (mouth) q = setLineMouth(q, cutId, lineId, mouth, false);
-  return { p: setLine(q, cutId, lineId, { volume: sound.volume }), itemId, lineId, left };
+  q = setLine(q, cutId, lineId, { volume: sound.volume });
+  if (!mouth) return { p: q, itemId, lineId, left };
+  // 口はセリフの側へ写した。動きの側の口は、もう使わない（セリフをずらす・消すと、元の場所の口は動かない）
+  q = setLineMouth(q, cutId, lineId, mouth, false);
+  const clip = cutOf(q, cutId)!.items.find((i) => i.id === itemId); const spoken = { from: sound.offset, to: sound.offset + seconds, volume: lineOf(q, cutId, lineId)!.volume };
+  return { p: clip?.kind === 'actor' ? setMotion(q, cutId, itemId, clip.motions[0].id, { spoken }) : q, itemId, lineId, left };
 }
 /** この動きを、作品のどこかで使っているか。 */
 export function usesMotion(p: SceneProject, castId: string, motionId: string): boolean {
   return p.cuts.some((c) => c.items.some((i) => i.kind === 'actor' && i.castId === castId && i.motions.some((m) => m.motionId === motionId)));
 }
-/** 敷いた音と同じ中身（長さとバイト列）の音が、作品に在るか。音の無い動きなら、いつも在る（足りない物は無い）。 */
-export function hasSound(p: SceneProject, s: Carry['sound']): boolean {
-  return !s || p.sounds.some((x) => x.bytes.length === s.bytes.length && x.bytes.every((b, i) => b === s.bytes[i]));
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+/** 敷いた音と同じ中身（長さとバイト列）の音を、その出演者のセリフか、その人の居るカットの効果音が使っているか。音の無い動きなら、いつも在る（足りない物は無い）。 */
+export function hasSound(p: SceneProject, castId: string, s: Carry['sound']): boolean {
+  if (!s) return true;
+  const ids = new Set(p.sounds.filter((x) => sameBytes(x.bytes, s.bytes)).map((x) => x.id));
+  return ids.size > 0 && p.cuts.some((c) => {
+    const who = new Set(c.items.filter((i) => i.kind === 'actor' && i.castId === castId).map((i) => i.id));
+    return who.size > 0 && (c.sounds.some((x) => ids.has(x.soundId)) || c.lines.some((l) => !!l.soundId && ids.has(l.soundId) && !!l.actorId && who.has(l.actorId)));
+  });
 }
+
+// ---- アニメで直した物を、もう一度入れる（契約 §12.2） ---------------------------------------------
+
+/** 口をセリフへ写した動き 1 つ（印 = spoken の在る物）。 */
+interface Told { cutId: string; item: ActorItem; clip: MotionClip & { spoken: NonNullable<MotionClip['spoken']> } }
+function toldBy(p: SceneProject, castId: string): Told[] {
+  return p.cuts.flatMap((c) => c.items.flatMap((item) => (item.kind === 'actor' && item.castId === castId ? item.motions.flatMap((clip) => (clip.spoken ? [{ cutId: c.id, item, clip: { ...clip, spoken: clip.spoken } }] : [])) : [])));
+}
+/** セリフの始まりが、入れた時のままか（動きの始まり + ずれ ÷ 速さ）。 */
+const unmoved = (p: SceneProject, l: Line, { clip }: Told): boolean => Math.abs(l.start - (clip.start + clip.spoken.from / clip.speed)) <= 0.5 / p.fps + 1e-6;
+/** その人が話す、声つきのセリフ。 */
+function voiced(p: SceneProject, t: Told): { l: Line; seconds: number; made: boolean; bytes: Uint8Array }[] {
+  return cutOf(p, t.cutId)!.lines.flatMap((l) => { const s = l.actorId === t.item.id && l.soundId ? p.sounds.find((x) => x.id === l.soundId) : null; return s ? [{ l, seconds: s.duration, made: !!s.voice, bytes: s.bytes }] : []; });
+}
+/** その動きと一緒に入れたセリフ。動画で後から足したセリフ・声を付け替えたセリフの口は変えないように、声の長さが印と合う物だけ（字幕の余りの分 = tail まで同じ）。 */
+function toldLines(p: SceneProject, t: Told, sound: Carry['sound']): Line[] {
+  const { from, to } = t.clip.spoken;
+  return voiced(p, t).filter((x) => (sound && sameBytes(x.bytes, sound.bytes)) || (!x.made && Math.abs(x.seconds + TAIL - (to - from)) <= 1.5 / p.fps)).map((x) => x.l);
+}
+/** 声を入れ替える相手（前の声のままのセリフ）。声を付け替えてあっても、入れた時の所に在ればその 1 つ。動かしてあっても、その人の声つきのセリフが 1 つだけなら、それ（録り直した後に「姿だけ新しくする」を選ぶと、印の長さでは見分けられない）。 */
+function oldVoices(p: SceneProject, t: Told, sound: NonNullable<Carry['sound']>): Line[] {
+  const lines = toldLines(p, t, null); const all = voiced(p, t).map((x) => x.l); const still = all.find((l) => unmoved(p, l, t));
+  const at = lines.length ? lines : still ? [still] : all.length === 1 ? all : [];
+  return at.filter((l) => !sameBytes(p.sounds.find((s) => s.id === l.soundId)!.bytes, sound.bytes));
+}
+/** セリフの長さは、声の長さ + これ（edit.ts の setLineVoice と同じ・秒）。 */
+const TAIL = 0.25;
+
+/** 見ている動きの声が前と変わっていて、前に入れたセリフの声を入れ替えられるか。 */
+export function canRevoice(p: SceneProject, castId: string, c: Carry): boolean {
+  const s = c.sound;
+  return !!s?.text.trim() && !hasSound(p, castId, s) && toldBy(p, castId).some((t) => t.clip.motionId === c.motionId && oldVoices(p, t, s).length > 0);
+}
+
+/** 合わせた数（セリフの数）。hand = 口が変わったのに、手で直してあるので残した物。 */
+export interface Synced { p: SceneProject; mouth: number; start: number; volume: number; voice: number; hand: number }
+/**
+ * 前に入れた声のセリフを、今の動きに合わせる: 口・始まり・音量（始まりと音量は、入れた時のままの物だけ）。印も新しい値にする。
+ * before = 姿を入れ替える前の作品・p = 入れ替えた後（同じ姿なら before）・c = 見ている動きと音（ほかの動きは、口だけ）。
+ * revoice = 声が変わっていたら、セリフの声・文・長さ・口も新しい物にする（音がいっぱいで入らなければ null）。false なら、前の声のセリフは、そのまま残す。
+ */
+export function syncSpoken(before: SceneProject, p: SceneProject, castId: string, c: Carry | null, revoice = false): Synced | null {
+  const was = before.cast.find((m) => m.id === castId); const now = p.cast.find((m) => m.id === castId);
+  const n: Synced = { p, mouth: 0, start: 0, volume: 0, voice: 0, hand: 0 };
+  if (!was || !now) return n;
+  const wasMoves = castMotions(was); const moves = castMotions(now); const text = c?.sound?.text.trim() ?? ''; const done = new Set<string>(); let fresh: string | null = null;
+  for (const t of toldBy(p, castId)) {
+    const { cutId, clip } = t; const { spoken } = clip; const motion = moves.find((a) => a.id === clip.motionId); const old = wasMoves.find((a) => a.id === clip.motionId);
+    if (!motion || !old) continue;
+    const sound = c && clip.motionId === c.motionId ? c.sound : null; const seconds = spoken.to - spoken.from;
+    const swap = revoice && sound && text ? oldVoices(n.p, t, sound).map((l) => l.id) : [];
+    let mark = spoken;
+    for (const { id } of [...toldLines(n.p, t, sound), ...swap.map((k) => lineOf(n.p, cutId, k)!)]) {
+      if (done.has(id)) continue;
+      done.add(id);
+      const l = lineOf(n.p, cutId, id)!; const mine = !!sound && sameBytes(n.p.sounds.find((s) => s.id === l.soundId)!.bytes, sound.bytes); const swapping = !mine && swap.includes(id);
+      // 声が変わったのに入れ替えないセリフ: 前の声に、新しい声の口や始まりを付けない
+      if (sound && text && !mine && !swapping) continue;
+      const from = mine || swapping ? sound!.offset : spoken.from; const volume = mine || swapping ? Math.min(2, Math.max(0, sound!.volume)) : spoken.volume;
+      const start = from !== spoken.from && unmoved(n.p, l, t) ? clip.start + from / clip.speed : l.start; const heard = swapping ? sound!.seconds : seconds - TAIL;
+      const cut = cutOf(n.p, cutId)!; let q = n.p;
+      // 始まりが後ろへ動いて声がカットからはみ出すなら、カットを伸ばす（前からはみ出していた物は、分けたカットなので伸ばさない）
+      if (start > l.start && l.start + seconds - TAIL <= cut.duration + 1e-6 && start + heard > cut.duration + 1e-6) q = setCutDuration(q, cutId, Math.ceil((start + heard) * p.fps - 1e-6) / p.fps);
+      q = setLine(q, cutId, id, { start, ...(l.volume === spoken.volume ? { volume } : {}) });
+      if (swapping) {
+        q = setLine(q, cutId, id, { text });
+        if (fresh === null) {
+          const r = putVoice(q, cutId, id, { mime: 'audio/wav', bytes: sound!.bytes, duration: sound!.seconds, mouth: mouthFromText(text, sound!.seconds, p.lips) });
+          if (r === q) return null;
+          q = r; fresh = lineOf(q, cutId, id)!.soundId;
+        } else {
+          // 同じ声を入れたセリフが幾つも在る時は、音は 1 つだけ
+          q = setLine(q, cutId, id, { soundId: fresh, duration: sound!.seconds + TAIL, mouth: mouthFromText(text, sound!.seconds, p.lips), mouthByHand: false });
+          if (l.soundId && !uses(q, l.soundId)) q = removeSound(q, l.soundId);
+          q = growCut(q, cutId, id);
+        }
+        const mouth = mouthOf(motion, from, lineOf(q, cutId, id)!.duration, now.character);
+        n.p = mouth ? setLineMouth(q, cutId, id, mouth, false) : q; n.voice++;
+        mark = { from, to: from + lineOf(q, cutId, id)!.duration, volume };
+        continue;
+      }
+      const mouth = mouthOf(motion, from, seconds, now.character);
+      if (mouth && JSON.stringify(mouth) !== JSON.stringify(mouthOf(old, spoken.from, seconds, was.character))) { if (l.mouthByHand) n.hand++; else q = setLineMouth(q, cutId, id, mouth, false); }
+      const x = lineOf(q, cutId, id)!; n.p = q;
+      if (x.mouth !== l.mouth) n.mouth++;
+      if (x.start !== l.start) n.start++;
+      if (x.volume !== l.volume) n.volume++;
+      mark = { from, to: from + seconds, volume };
+    }
+    // 前の声を残した所と、セリフの無い所（消した・分けた続き）でも、動きの口は今の声の物なので、使わない区間を今の声に合わせる
+    if (sound && text && mark === spoken) {
+      const to = sound.offset + (sameLength(sound.seconds + TAIL, seconds, p.fps) ? seconds : sound.seconds + TAIL);
+      mark = oldVoices(n.p, t, sound).length ? { ...spoken, from: Math.min(spoken.from, sound.offset), to: Math.max(spoken.to, to) } : { from: sound.offset, to, volume: Math.min(2, Math.max(0, sound.volume)) };
+    }
+    if (mark.from !== spoken.from || mark.to !== spoken.to || mark.volume !== spoken.volume) n.p = setMotion(n.p, cutId, t.item.id, clip.id, { spoken: mark });
+  }
+  return n;
+}
+const uses = (p: SceneProject, soundId: string): boolean => p.music.some((m) => m.soundId === soundId) || p.cuts.some((c) => [...c.lines, ...c.sounds].some((x) => x.soundId === soundId));
+const sameLength = (a: number, b: number, fps: number): boolean => Math.abs(a - b) <= 1.5 / fps;
 
 // ---- 知らせ ----------------------------------------------------------------------------------
 
 /** 名前を 3 つまで。 */
-const few = (names: readonly string[]): string => `${names.slice(0, 3).join('・')}${names.length > 3 ? ` ほか ${names.length - 3} つ` : ''}`;
+const few = (names: readonly string[]): string => `${names.slice(0, 3).join('・')}${names.length > 3 ? ` ほか ${names.length - 3} 個` : ''}`;
 /** 今の姿に入れ替えた。使っていたのに無くなった動き・口の絵・衣装（replaceCastReport）があれば、その名前も言う。 */
 export function swappedText(name: string, x: { lost: readonly string[]; faces: readonly string[]; skins: readonly string[] }): string {
   return `動画の「${name}」を、今の姿に入れ替えました${x.lost.length ? `。無くなった動き（${few(x.lost)}）の所は「待機」にしました` : ''}${x.faces.length ? `。無くなった口の絵（${few(x.faces)}）の所は、ふつうの口にしました` : ''}${x.skins.length ? `。無くなった衣装（${few(x.skins)}）の所は、今の見た目にしました` : ''}`;
+}
+/** 前に入れたセリフを、今の動きに合わせた（syncSpoken）。said = 姿の入れ替えの知らせ（姿が同じなら空）。何も変わっていなければ said のまま。 */
+export function syncedText(name: string, said: string, x: Synced): string {
+  const what = [x.mouth ? '口' : '', x.start ? '声の始まり' : '', x.volume ? '声の音量' : ''].filter(Boolean).join('・');
+  const parts = [x.voice ? 'セリフの声を、今の声に入れ替えました' : '', what ? `${what}を、今の動きに合わせました` : ''].filter(Boolean);
+  if (!said && parts.length) parts[0] = `動画の「${name}」の${parts[0]}`;
+  return [said, ...parts, x.hand && (said || parts.length) ? `手で直した口 ${x.hand} 個は、そのままです` : ''].filter(Boolean).join('。');
 }
 /** 見ている動きで置いた。before = 置く前の作品・fresh = 新しいカットに置いた。 */
 export function placedText(before: SceneProject, x: Carried, cutId: string, fresh: boolean): string {

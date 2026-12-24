@@ -1,6 +1,6 @@
 // カットの中のキャラ 1 体の姿勢を、コマの番号から決める（同じ引数なら必ず同じ = プレビューと書き出しが一致する）。
 // 揺れ（髪・しっぽ）は前のコマに依るので、頭から順に計算して覚える。骨の計算は rig の solve・stepAuto をそのまま使う。
-// 口の決まり: セリフの口（形と開き具合）→ 表情の段の口の絵 → 動きの口。衣装は、そのコマで着ている物で解く。
+// 口の決まり: セリフの口（形と開き具合）→ 表情の段の口の絵 → 動きの口（セリフへ写した区間 = MotionClip.spoken では、いつもの口）。衣装は、そのコマで着ている物で解く。
 import { sampleAnimation } from '../rig/anim.ts';
 import { createAuto, stepAuto } from '../rig/auto.ts';
 import type { AutoState } from '../rig/auto.ts';
@@ -73,18 +73,38 @@ export function clipIndexAt(clips: readonly MotionClip[], t: number): number {
   return at;
 }
 
+/** 口パクの動きが、口の絵のほかに動かす物: stretch = 口の骨を伸ばして話す（「開き」の絵が無い）・jaw = 下あごを動かす向き。 */
+export interface MouthParts { readonly stretch: boolean; readonly jaw: 'rot' | 'ty' }
+const FRONT: MouthParts = { stretch: false, jaw: 'ty' };
+/** 動きの時刻 time（始まりからの秒 × 速さ）が、口をセリフへ写した区間 s の中か。繰り返す動きは、折り返した後の時刻で見る（区間が 1 周より長ければ、いつも）。 */
+function handedOver(s: MotionClip['spoken'], a: RigAnimation, time: number): boolean {
+  if (!s) return false;
+  const d = a.duration; const x = time - s.from + 1e-9;
+  return a.loop && d > 0 ? ((x % d) + d) % d < s.to - s.from : x >= 0 && x < s.to - s.from;
+}
+/** 動きの側の口を外す（いつもの口になる）。口の透け具合・重なり・回転・位置は、動きのまま。 */
+function hushed(p: FramePose, parts: MouthParts): FramePose {
+  const bones = { ...p.bones }; const slots = { ...p.slots };
+  if (slots[MOUTH_SLOT]) { const { tag: _t, shape: _s, level: _l, pick: _p, ...rest } = slots[MOUTH_SLOT]; slots[MOUTH_SLOT] = rest; }
+  if (parts.stretch && bones.mouth) bones.mouth = { ...bones.mouth, sx: 1, sy: 1 };
+  if (bones.jaw) bones.jaw = { ...bones.jaw, [parts.jaw]: 0 };
+  return { ...p, bones, slots };
+}
+
 const REST: FramePose = { bones: {}, slots: {} };
-function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) => RigAnimation | null): FramePose {
+function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) => RigAnimation | null, parts: MouthParts): FramePose {
   const a = clip?.motionId ? find(clip.motionId) : null;
-  return a && clip ? sampleAnimation(a, (t - clip.start) * clip.speed) : REST;
+  if (!a || !clip) return REST;
+  const time = (t - clip.start) * clip.speed; const p = sampleAnimation(a, time);
+  return handedOver(clip.spoken, a, time) ? hushed(p, parts) : p;
 }
 /** 動きだけの姿勢（自動の動きと口を掛ける前）。 */
-export function motionPose(clips: readonly MotionClip[], t: number, find: (id: string) => RigAnimation | null): FramePose {
+export function motionPose(clips: readonly MotionClip[], t: number, find: (id: string) => RigAnimation | null, parts: MouthParts = FRONT): FramePose {
   const at = (i: number): FramePose => {
     // 頭より前（揺れの助走）は、最初の動きの頭から続いていた物として扱う
-    if (i < 0) return t < 0 && clips[0]?.start <= 0 ? clipPose(clips[0], t, find) : REST;
+    if (i < 0) return t < 0 && clips[0]?.start <= 0 ? clipPose(clips[0], t, find, parts) : REST;
     const c = clips[i];
-    const cur = clipPose(c, t, find);
+    const cur = clipPose(c, t, find, parts);
     const u = c.blend > 0 && (i > 0 || c.start > 0) ? (t - c.start) / c.blend : 1;
     // 前の動きもまだ移っている途中なら、その途中の姿勢から移る
     return u < 1 ? blendPose(at(i - 1), cur, smooth(Math.max(0, u))) : cur;
@@ -128,6 +148,8 @@ function yielded(s: SlotPose | undefined): SlotPose | undefined {
   return rest;
 }
 
+const sameSpoken = (a: MotionClip['spoken'], b: MotionClip['spoken']): boolean => a === b || (!!a && !!b && a.from === b.from && a.to === b.to);
+
 export class PoseTrack {
   /** 初めの見た目のキャラ。コマごとの衣装は characterAt（骨と大きさは、どの衣装でも同じ）。 */
   readonly character: RigCharacter;
@@ -138,6 +160,7 @@ export class PoseTrack {
   private readonly find: (id: string) => RigAnimation | null;
   /** 口に「開き」の絵が無いとき、口の骨を伸ばして話しているように見せる。 */
   private readonly stretchMouth: boolean;
+  private readonly parts: MouthParts;
   /** セリフ → 口の動き（10 アニメの口パクと同じ物。口のバリエーションや下あごの動かし方は lipsync.ts が決める）。 */
   private readonly lips: readonly LipPart[];
   /** 途中の状態の控え（2 秒ごと）。後ろだけ直したときに、そこから計算し直す。 */
@@ -155,6 +178,7 @@ export class PoseTrack {
     const list = castMotions(inp.member);
     this.find = (id) => list.find((a) => a.id === id) ?? null;
     this.stretchMouth = mouthReadiness(this.character) === 'no-open';
+    this.parts = { stretch: this.stretchMouth, jaw: this.character.view === 'side' ? 'rot' : 'ty' };
     const lips: LipPart[] = [];
     for (const l of inp.lines) {
       if (!l.mouth.length) continue;
@@ -195,7 +219,7 @@ export class PoseTrack {
     const x = a.item.motions; const y = o.item.motions;
     for (let i = 0; i < Math.max(x.length, y.length); i++) {
       const m = x[i]; const n = y[i];
-      if (m === n || (m && n && m.motionId === n.motionId && m.start === n.start && m.speed === n.speed && m.blend === n.blend)) continue;
+      if (m === n || (m && n && m.motionId === n.motionId && m.start === n.start && m.speed === n.speed && m.blend === n.blend && sameSpoken(m.spoken, n.spoken))) continue;
       t = Math.min(t, m?.start ?? Infinity, n?.start ?? Infinity);
       break;
     }
@@ -222,7 +246,7 @@ export class PoseTrack {
   }
 
   private base(t: number, c: RigCharacter): FramePose {
-    let p = motionPose(this.inp.item.motions, t, this.find);
+    let p = motionPose(this.inp.item.motions, t, this.find, this.parts);
     const f = faceAtTime(this.inp.item.faces, Math.max(0, t));
     if (f) p = poseWithFace(p, f.face, browRise(c, headShape(c, this.inp.member.template).ry));
     const l = this.lipAt(t);
