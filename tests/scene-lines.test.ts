@@ -89,6 +89,21 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   check('自分のキャラを当てても、セリフの名前は台本に書いた名前・ナレーションは空', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join() === 'ユイ:人,ユイ:人,:-,ケン:-' && own.items[0].name === 'アキ', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join());
 }
 
+// 話す人にしない見出し（§12.6 の最後）
+{
+  const read = (src: string, cast: string[] = []): string => { const s = parseScript(src, cast); return `${s.people.join('・')}/${s.notes}/${s.scenes.flatMap((x) => x.lines.map((l) => `${l.who}:${l.text}`)).join('|')}`; };
+  const bad = (xs: readonly (readonly [string, string, string[]?])[]): string => xs.filter(([src, want, cast]) => read(src, cast) !== want).map(([src, , cast]) => `${src.replace(/\n/g, '⏎')} → ${read(src, cast)}`).join(' ／ ');
+  const na = bad(['NA', 'Ｎａ', 'ＮＡ', 'na'].flatMap((n) => [[`${n}：ある日。`, '/0/:ある日。'], [`${n}: ある日。`, '/0/:ある日。'], [`${n}「ある日。」`, '/0/:ある日。'], [`${n}（静かに）：「ある日。」`, '/0/:ある日。'], [`${n}：彼は「はい」と言った。`, '/0/:彼は「はい」と言った。']] as const));
+  check('NA はナレーション（全角・小文字・かぎかっこ・文の中のかぎかっこ）', na === '', na);
+  const cue = bad(['SE', 'ＳＥ', 'se', 'BGM', 'ＢＧＭ', '効果音', '音', '音楽'].flatMap((n) => [`${n}：ドアの音`, `${n}: ドアの音`, `${n}「ドアの音」`, `${n}：「ドアの\n音」`, `${n}（遠くで）：ドアの音`, `${n}：チャイム「キンコン」`, `${n}：7:30 の時報`, `${n}：`].map((x) => [`アキ「やあ」\n${x}\nハル：うん`, 'アキ・ハル/1/アキ:やあ|ハル:うん'] as const)));
+  check('SE・BGM・効果音・音・音楽は、話す人にせず、ト書きと同じに数える', cue === '', cue);
+  const own = bad([['SE「やあ」\nBGM：どうも', 'SE・BGM/0/SE:やあ|BGM:どうも', ['SE', 'BGM']], ['音：やあ\nNA「はい」', '音・NA/0/音:やあ|NA:はい', ['音', 'NA']], ['SE：ドアの音\nアキ：うん', 'アキ/1/アキ:うん', ['アキ']]]);
+  check('出演者にその名前の人が居る時は、その人のセリフ', own === '', own);
+  const kept = bad([['音羽「やあ」\nオト：はい\nセナ「うん」\nナ：え\n効果音係「どうぞ」\nBGM係：はい\n音楽家：ええ', '音羽・オト・セナ・ナ・効果音係・BGM係・音楽家/0/音羽:やあ|オト:はい|セナ:うん|ナ:え|効果音係:どうぞ|BGM係:はい|音楽家:ええ'], ['10:30 に着く', '/0/:10:30 に着く'], ['https://example.com/', '/0/:https://example.com/'], ['音がした。', '/0/:音がした。'], ['（ト書き）\nナレーション：え', '/1/:え']]);
+  check('言葉の一部が同じ名前・時刻・URL・ふつうの文は、今までどおり', kept === '', kept);
+  const b = buildFromScript(freeze(E.newProject()), parseScript('NA：朝。\nSE：ドアの音\nBGM：曲'), { unit: 'line', cast: {}, look: 'subtitle', vertical: true, shots: true, replace: false }, 'c1'); check('カットになるのは、NA だけ', b.made === 1 && b.p.cuts.length === 1 && b.p.cuts[0].lines[0].speaker === '' && b.p.cuts[0].items.length === 0);
+}
+
 // ---- 3. 声の重なり（§12.7） ----
 {
   /** [始まり, 声の長さ（0 = 声なし・文の長さは 1 秒）] のセリフだけのカット c1（長さ sec）。 */

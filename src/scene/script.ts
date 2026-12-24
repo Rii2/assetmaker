@@ -23,6 +23,8 @@ export function splitLong(text: string, max = 60): string[] {
   return out.flatMap((s) => { const cs = letters(s.trim()); return cs.length <= max ? [cs.join('')] : Array.from({ length: Math.ceil(cs.length / max) }, (_, i) => cs.slice(i * max, (i + 1) * max).join('')); }).filter(Boolean);
 }
 const toneOf = (t: string): ScriptLine['tone'] => (/^[（(].*[）)]$/su.test(t) ? 'think' : /(！！|!!|！？|!\?|ッ！|っ！|ー！)[」』]?$/u.test(t) ? 'shout' : 'say');
+/** 話す人にしない見出し: 地の文（NA）と、音の指示。全角・小文字でも同じ。 */
+const cueOf = (name: string): 'na' | 'sound' | null => { const k = name.length <= 16 ? name.normalize('NFKC').toUpperCase() : ''; return k === 'NA' ? 'na' : /^(SE|BGM|効果音|音|音楽)$/u.test(k) ? 'sound' : null; };
 const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slice(1, -1).trim() : t);
 
 /**
@@ -30,20 +32,22 @@ const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slic
  *  場面の区切り  `# 題`・`【題】`・`○題`・`---`（題なし）・`第1話 …`・`シーン1 …`
  *  セリフ        `名前「…」`（次の行に続いてもよい）・`名前：…`・`名前: …`
  *  心の声        `名前（…）`（ほかの行に出てくる名前・出演者の名前・カタカナだけの名前）・`名前「（…）」`
- *  ト書き        行全体が（…）の物・`名前（小声で）「…」` のかっこ → 使わない
- *  その他の文    ナレーション
+ *  ト書き        行全体が（…）の物・`名前（小声で）「…」` のかっこ・`SE：…`・`BGM：…`・`効果音：…`・`音：…`・`音楽：…`（出演者にその名前の人が居れば、その人のセリフ） → 使わない
+ *  その他の文    ナレーション（`NA：…` も）
  */
 export function parseScript(src: string, cast: readonly string[] = []): Script {
   // 名前（…）は、ほかの行か出演者にその名前があるときだけ心の声と読む。後ろの行で初めて名前が出ることもあるので、2 回読む（1 回目は名前だけを集める）
   const first = readScript(src, cast, true);
   return readScript(src, [...cast, ...first.people]);
 }
+/** かっこの中を除いた名前。 */
+const plain = (s: string): string => s.replace(/[（(][^）)]*[）)]/gu, '').trim();
 function readScript(src: string, known: readonly string[], namesOnly = false): Script {
-  const names = new Set(known);
+  const names = new Set(known); const cue = (name: string): 'na' | 'sound' | null => (names.has(name) ? null : cueOf(name));
   const scenes: ScriptScene[] = []; let cur: ScriptScene | null = null; const people: string[] = []; let notes = 0;
   const scene = (title: string): void => { if (cur && !cur.lines.length && !cur.title) cur.title = title; else { cur = { title, lines: [] }; scenes.push(cur); } };
   const push = (name: string, raw: string): void => {
-    const text = raw.trim(); const who = /^(ナレ(ーション|ーター)?|語り手?|N|Ｎ)$/u.test(name) ? '' : name;
+    const text = raw.trim(); const who = /^(ナレ(ーション|ーター)?|語り手?|N|Ｎ)$/u.test(name) || cue(name) === 'na' ? '' : name;
     if (!text) return;
     if (!cur) scene('');
     if (who && !people.includes(who)) people.push(who);
@@ -59,6 +63,9 @@ function readScript(src: string, known: readonly string[], namesOnly = false): S
     const h = /^[#＃]+[\s　]*(.*)$/u.exec(s) ?? /^【(.+)】$/u.exec(s) ?? /^[○◯〇●■□◆◇][\s　]*(.+)$/u.exec(s) ?? /^((?:第[\d０-９一二三四五六七八九十百]+[話章場幕]|シーン[\s　]*[\d０-９]+|場面[\s　]*[\d０-９]+).{0,30})$/u.exec(s);
     if (h && (/^[#＃]/u.test(s) || /^第[\d０-９一二三四五六七八九十百]+[話章場幕]/u.test(s) || !/[「『]/u.test(s))) { scene(h[1].trim()); continue; }
     if (/^[（(].*[）)]$/u.test(s)) { notes++; continue; }
+    // NA：…・SE：…（後ろの文にかぎかっこが在っても、1 行まるごと）
+    const label = /^([^：:「『]{1,24})[：:][\s　]*(?![\s　「『])/u.exec(s); const kind = label && cue(plain(label[1]));
+    if (kind) { if (kind === 'sound') notes++; else push('', s.slice(label[0].length)); continue; }
     // 名前「セリフ」（閉じるまで次の行も読む）
     const q = [...s].findIndex((c) => OPEN.includes(c));
     if (q >= 0) {
@@ -69,13 +76,14 @@ function readScript(src: string, known: readonly string[], namesOnly = false): S
         let deep = depth(1, body);
         if (deep > 0) for (let j = i + 1; j < Math.min(rows.length, i + 12) && rows[j].trim(); j++) { deep = depth(deep, rows[j]); if (deep <= 0) { body = [body, ...rows.slice(i + 1, j + 1).map((r) => r.trim())].join('\n'); i = j; break; } }
         const at = body.lastIndexOf(close); const rest = at < 0 ? '' : body.slice(at + 1).replace(/^[。、\s　]+/u, '').trim();
+        if (cue(name) === 'sound') { notes++; continue; }
         // 「〜」と言った。のような地の文は、丸ごとナレーション
         if (name !== '' || !rest) { push(name, at < 0 ? body : body.slice(0, at)); if (rest && !/^[（(].*[）)]$/u.test(rest)) push('', rest); continue; }
         if (i > i0) { push('', rows.slice(i0, i + 1).map((r) => r.trim()).join('\n')); continue; }
       }
     }
     const c = /^[^：:]*\d[：:]\d/u.test(s) ? null : /^([^：:]{1,24})[：:][\s　]*(.+)$/u.exec(s);
-    if (c) { const raw = c[1].replace(/[（(][^）)]*[）)]/gu, '').trim(); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
+    if (c) { const raw = plain(c[1]); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
       if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) { push(name, c[2]); continue; } }
     const th = /^([^（(]{1,16})[（(](.+)[）)]$/u.exec(s);
     if (th && (names.has(th[1].trim()) || /^[ァ-ヶー・]{2,10}$/u.test(th[1].trim()))) { push(th[1].trim(), `（${th[2]}）`); continue; }
