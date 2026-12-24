@@ -66,17 +66,17 @@ function cleanAuto(v: unknown): AutoMotion | null {
   return breath === null || blink === null || sway === null ? null : { breath, blink, sway };
 }
 
-/** 2 つの一覧の違い。after = その動きが、足した側の一覧で並んでいたすぐ前の id（先頭なら null）。 */
-export interface MotionDiff {
-  readonly add: readonly { readonly m: RigAnimation; readonly after: string | null }[];
-  readonly put: ReadonlyMap<string, RigAnimation>;
+/** 2 つの一覧の違い（自分の動きと、自分の素体で使う）。after = その物が、足した側の一覧で並んでいたすぐ前の id（先頭なら null）。 */
+export interface MotionDiff<T extends { id: string } = RigAnimation> {
+  readonly add: readonly { readonly m: T; readonly after: string | null }[];
+  readonly put: ReadonlyMap<string, T>;
   readonly drop: ReadonlySet<string>;
 }
 /** before → after で、足した・直した・消した動き（並びだけの違いは見ない）。 */
-export function diffMotions(before: readonly RigAnimation[], after: readonly RigAnimation[]): MotionDiff {
+export function diffMotions<T extends { id: string } = RigAnimation>(before: readonly T[], after: readonly T[]): MotionDiff<T> {
   const old = new Map(before.map((m) => [m.id, m]));
-  const add: { m: RigAnimation; after: string | null }[] = [];
-  const put = new Map<string, RigAnimation>();
+  const add: { m: T; after: string | null }[] = [];
+  const put = new Map<string, T>();
   after.forEach((m, i) => {
     const o = old.get(m.id);
     if (!o) add.push({ m, after: i > 0 ? after[i - 1].id : null });
@@ -86,7 +86,7 @@ export function diffMotions(before: readonly RigAnimation[], after: readonly Rig
   return { add, put, drop: new Set(before.filter((m) => !left.has(m.id)).map((m) => m.id)) };
 }
 /** 違いを、別の一覧に当てる。keep の id（こちらでも直した物）は、直し・消しを当てない。変わらなければ同じ配列を返す。 */
-export function patchMotions(list: readonly RigAnimation[], d: MotionDiff, keep: ReadonlySet<string> = new Set()): readonly RigAnimation[] {
+export function patchMotions<T extends { id: string } = RigAnimation>(list: readonly T[], d: MotionDiff<T>, keep: ReadonlySet<string> = new Set()): readonly T[] {
   const out = list.filter((m) => keep.has(m.id) || !d.drop.has(m.id)).map((m) => (keep.has(m.id) ? m : d.put.get(m.id) ?? m));
   for (const { m, after } of d.add) {
     if (out.some((x) => x.id === m.id)) continue;
@@ -110,6 +110,20 @@ export function parseMotions(raw: string | null): { list: RigAnimation[]; whole:
   }
   return { list, whole: list.length === v.length };
 }
+/** 覚えてある自分の素体の一覧を読む（組み込みと同じ id の物・壊れた物は飛ばす）。返す物は parseMotions と同じ。 */
+function parseTemplates(raw: string | null, builtin: readonly RigTemplate[]): { list: RigTemplate[]; whole: boolean } | null {
+  let v: unknown;
+  try { v = raw ? JSON.parse(raw) : null; } catch { return null; }
+  if (!Array.isArray(v)) return null;
+  const list: RigTemplate[] = [];
+  for (const x of v) {
+    try {
+      const t = templateFromUnknown(x);
+      if (!builtin.some((b) => b.id === t.id) && !list.some((u) => u.id === t.id)) list.push({ ...t, builtin: false });
+    } catch { /* 壊れた物は無視 */ }
+  }
+  return { list, whole: list.length === v.length };
+}
 
 export function createRigStore(opt: {
   templates: readonly RigTemplate[];
@@ -125,7 +139,12 @@ export function createRigStore(opt: {
   if (opt.templates.length === 0) throw new Error('テンプレートが 1 つも渡されていません');
 
   const builtin: RigTemplate[] = opt.templates.map((t) => t);
-  let user: RigTemplate[] = [];
+  let user: readonly RigTemplate[] = [];
+  /** 最後に書けた・読んだ自分の素体と、その時のブラウザの中身（motionsRaw と同じ）。 */
+  let savedUser: readonly RigTemplate[] = user;
+  let templatesRaw: string | null = null;
+  /** ほかの窓で消された素体。その素体で作ったキャラを開いている間は、そのまま使う（一覧には出さない）。 */
+  const gone = new Map<string, RigTemplate>();
   let chosenId = builtin[0].id;
   let view: RigViewState = { ...RIG_VIEW_DEFAULT, auto: { ...AUTO_DEFAULT } };
   const noMotions: readonly RigAnimation[] = [];
@@ -166,23 +185,15 @@ export function createRigStore(opt: {
     try { storage.setItem(key, JSON.stringify(v)); return true; } catch { return false; }
   };
 
-  /** ブラウザに覚えてある自分の動き（読めなければ、前に見た物のまま = ほかの窓は書いていない）。 */
-  function motionsNow(): string | null {
-    try { return storage ? storage.getItem(MOTIONS_KEY) : motionsRaw; } catch { return motionsRaw; }
+  /** ブラウザに覚えてある一覧（読めなければ、前に見た物 last のまま = ほかの窓は書いていない）。 */
+  function rawNow(key: string, last: string | null): string | null {
+    try { return storage ? storage.getItem(key) : last; } catch { return last; }
   }
 
   // ---- 保存の読み戻し ----
   {
-    const raw = read(TEMPLATES_KEY);
-    if (Array.isArray(raw)) {
-      for (const v of raw) {
-        try {
-          const t = templateFromUnknown(v);
-          if (builtin.some((b) => b.id === t.id) || user.some((u) => u.id === t.id)) continue;
-          user.push({ ...t, builtin: false });
-        } catch { /* 壊れた物は無視 */ }
-      }
-    }
+    templatesRaw = rawNow(TEMPLATES_KEY, null);
+    savedUser = user = parseTemplates(templatesRaw, builtin)?.list ?? [];
     const v = read(VIEW_KEY);
     if (typeof v === 'object' && v !== null) {
       const o = v as Record<string, unknown>;
@@ -199,7 +210,7 @@ export function createRigStore(opt: {
         ...(typeof o.bg === 'string' && (BGS as readonly string[]).includes(o.bg) ? { bg: o.bg as RigStageBg } : {}),
       };
     }
-    motionsRaw = motionsNow();
+    motionsRaw = rawNow(MOTIONS_KEY, null);
     const list = parseMotions(motionsRaw)?.list;
     if (list) {
       motions = list;
@@ -216,6 +227,8 @@ export function createRigStore(opt: {
     if (c) {
       const own = list.find((t) => t.id === c.templateId);
       if (own) return own;
+      const held = gone.get(c.templateId);
+      if (held) return held;
       // 素体が消されていたら、骨格の型と向きの同じ物で代わりをする（四足が人の素体になると立ち上がってしまう）。獣人は獣人を先に
       const animal = hasAnimalParts(c);
       const same = list.filter((t) => t.view === c.view && t.family === c.family).sort((a, b) => Number(b.builtin) - Number(a.builtin));
@@ -236,7 +249,25 @@ export function createRigStore(opt: {
     const t = resolveTemplate();
     if (t !== lastTemplate) { lastTemplate = t; emit('template'); }
   };
-  const persistTemplates = (): void => { write(TEMPLATES_KEY, user); };
+  /** ほかの窓が自分の素体を書いていたら、足した・直した・消した分を当てる（決まりは takeOthers と同じ）。一覧が変わったら true。 */
+  const takeTemplates = (): boolean => {
+    const raw = rawNow(TEMPLATES_KEY, templatesRaw);
+    if (raw === templatesRaw) return false;
+    const now = parseTemplates(raw, builtin);
+    if (!now) return false;
+    const d = diffMotions(parseTemplates(templatesRaw, builtin)?.list ?? [], now.list);
+    const was = user;
+    user = patchMotions(was, now.whole ? d : { ...d, drop: new Set<string>() }, new Set(diffMotions(savedUser, was).put.keys()));
+    for (const t of was) if (!user.some((u) => u.id === t.id)) gone.set(t.id, t);
+    for (const t of user) gone.delete(t.id);
+    templatesRaw = raw;
+    savedUser = now.list;
+    return user !== was;
+  };
+  const persistTemplates = (): void => {
+    takeTemplates();
+    if (storage) try { const text = JSON.stringify(user); storage.setItem(TEMPLATES_KEY, text); templatesRaw = text; savedUser = user; } catch { /* 書けなくても、この窓では使える */ }
+  };
   const persistView = (): void => { write(VIEW_KEY, {
     speed: view.speed, auto: view.auto, bg: view.bg, showBones: view.showBones, pins: view.pins, limitsOn: view.limitsOn, onion: view.onion,
   }); };
@@ -245,7 +276,7 @@ export function createRigStore(opt: {
    * この窓で直してまだ書いていない動きは、後で書くこちらを残す。消された・壊れた中身は、ほかの窓の直しとは見ない。
    */
   const takeOthers = (): void => {
-    const raw = motionsNow();
+    const raw = rawNow(MOTIONS_KEY, motionsRaw);
     if (raw === motionsRaw) return;
     const now = parseMotions(raw);
     if (!now) return;
@@ -268,7 +299,9 @@ export function createRigStore(opt: {
     if (othersWaiting) return;
     const was = motions;
     takeOthers();
+    const swapped = takeTemplates();
     if (was !== motions) emitMotions();
+    if (swapped) { lastTemplate = resolveTemplate(); emit('template'); }
   };
   /** 自分の動きが前に書いた物から変わっていれば覚える（preview 中の差し替えは覚えない）。 */
   const persistMotions = (): void => {
@@ -431,6 +464,7 @@ export function createRigStore(opt: {
     removeTemplate(id) {
       if (!user.some((u) => u.id === id)) return;
       user = user.filter((u) => u.id !== id);
+      gone.delete(id);
       if (chosenId === id) chosenId = builtin[0].id;
       persistTemplates();
       lastTemplate = resolveTemplate();
@@ -524,6 +558,6 @@ export function createRigStore(opt: {
       return () => { subs.delete(cb); };
     },
   };
-  opt.onStorage?.((key) => { if (key === MOTIONS_KEY) hearOthers(); });
+  opt.onStorage?.((key) => { if (key === MOTIONS_KEY || key === TEMPLATES_KEY) hearOthers(); });
   return store;
 }
