@@ -137,6 +137,9 @@ console.log('--- 絵だけ差し替える ---');
   // 縦横の比が同じでも、全周を広げた紙は前の絵に合わせる。わずかなずれ（長辺の 2% まで）は、描き直した所として動かさない
   const spread = replaceArt(c, QUARTER, sheet(Math.round(W * 1.4), Math.round(H * 1.4), (l) => onto(l, 1, Math.round(W * 0.2), Math.round(H * 0.2))));
   check('比は同じで全周を広げた PSD: 紙が同じ PSD で差し替えた時と、1 画素も違わない・知らせる', facts(spread.character) === want && spread.replaced === 29 && spread.added === 0 && has(spread.notes, PAPER_MOVED) && !has(spread.notes, PAPER_FIT), spread.notes.join(' / '));
+  const body = (k: RigCharacter): string => facts(['body', 'head', 'armUpperL', 'handR', 'footL'].map((s) => shown(k, s)));
+  const curly = replaceArt(c, QUARTER, sheet(Math.round(W * 1.4), Math.round(H * 1.4), (l) => (/髪|もみあげ/.test(l.name) ? onto(l, 1.3, Math.round(W * 0.2) - 160, Math.round(H * 0.2) - 80) : onto(l, 1, Math.round(W * 0.2), Math.round(H * 0.2)))));
+  check('全周を広げた上に、髪だけ大きく描き直した PSD: ほかの絵は、前の所から動かない', body(curly.character) === body(replaceArt(c, QUARTER, stay).character) && has(curly.notes, PAPER_MOVED));
   // 一部を動かして描き直した絵・一部だけの PSD は、描いた所に置く（紙の幅で合わせるだけ）
   const headish = (n: string): boolean => /顔|髪|もみあげ|耳|目|眉|まゆ|口|鼻|頭|首/.test(n), low = Math.round(H * 0.06);
   const asDrawn = (s: RigSource, base = c): boolean => { const r = replaceArt(base, QUARTER, s); const main = s.layers.filter((l) => ['顔', '髪', '左腕', '左手', '右腕'].includes(l.name)); return main.length >= 2 && !has(r.notes, PAPER_MOVED) && main.every((l) => attachments(r.character).some(({ a }) => a.x === l.x && a.y === l.y && a.image.width === l.image.width)); };
@@ -149,7 +152,7 @@ console.log('--- 絵だけ差し替える ---');
   const wide = replaceArt(plain, QUARTER, sheet(W * 2 + 900, H * 2 + 60, (l) => onto(l, 2, 700, 30))), off = attachments(wide.character).filter(({ a }) => { const o = attachments(stayed).find((e) => e.a.id === a.id)!.a; return Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y), Math.abs(o.image.width - a.image.width), Math.abs(o.image.height - a.image.height)) > 3; });
   check('2 倍で描いて紙も広げた PSD: 前の絵の大きさと場所に入る', wide.replaced === 29 && wide.added === 0 && off.length === 0 && has(wide.notes, PAPER_FIT), off.map((e) => e.slot).join());
   // 髪だけ大きく描き直した絵でも、体は前の所
-  const hairy = replaceArt(plain, QUARTER, sheet(W + 400, H, (l) => (/髪|もみあげ/.test(l.name) ? onto(l, 1.15, 150, -30) : onto(l, 1, 200, 0)))), body = (k: RigCharacter): string => facts(['body', 'head', 'armUpperL', 'handR', 'footL'].map((s) => shown(k, s)));
+  const hairy = replaceArt(plain, QUARTER, sheet(W + 400, H, (l) => (/髪|もみあげ/.test(l.name) ? onto(l, 1.15, 150, -30) : onto(l, 1, 200, 0))));
   check('何枚か大きさを変えて描き直した PSD: ほかの絵は、前の所から動かない', body(hairy.character) === body(stayed) && has(hairy.notes, PAPER_FIT));
   // 合わせられない物は、今までどおり紙の幅で合わせて、注意を出す
   const apart = sheet(W + 400, H, (l, i) => onto(l, 1, 200 + (i % 2 ? 120 : -120), i % 3 ? 90 : -90)), k = W / (W + 400), head = sheet(W + 400, H, (l) => (l.name === '顔' ? onto(l, 1, 200, 0) : null)), one1 = replaceArt(plain, QUARTER, head).character, lone = attachments(one1).find(({ a }) => !attachments(plain).some((e) => e.a.image === a.image))!.a, face = head.layers[0];
@@ -211,6 +214,12 @@ console.log('--- 描き直した絵の相手 ---');
   const alike = buildCharacter(source(W, H, [raw('Layer 1', box(10, 380, 60, 10, BLUE)), raw('layer 1', box(360, 10, 12, 50, [30, 90, 30])), ...base]), FRONT, GUESS).character, sent = sourceFromPsd(buildRigPsd(alike, FRONT, {}), 'x');
   const both = replaceArt(alike, FRONT, { ...sent, layers: sent.layers.map(next) }), own = alike.customSlots.map((v) => sameImage(shown(both.character, v.id)!.image, next({ image: shown(alike, v.id)!.image } as RigSourceLayer).image));
   check('「Layer 1」と「layer 1」の 2 つのパーツも、取り違えない', own.join() === 'true,true' && both.added === 0, `${parts(alike)}・${own}`);
+  // 替え絵の名前が、自分のパーツの名前と同じ（手の替え絵「剣」と、パーツ「剣」）
+  for (const part of ['剣', '剣の飾り']) {
+    const hold = addVariant(c, 'handR', '剣', box(0, 0, 60, 60, RED).image, 40, 200), seat = addCustomSlot({ ...hold, slots: { ...hold.slots, handR: { ...hold.slots.handR, active: hold.slots.handR.variants.length - 1 } } }, part, 'handR'), two = addVariant(seat.character, seat.slotId, '基本', box(0, 0, 20, 110, BLUE).image, 90, 120);
+    const file = sourceFromPsd(buildRigPsd(two, FRONT, {}), 'x'), r = replaceArt(two, FRONT, { ...file, layers: file.layers.map(next) }), stale = attachments(two).filter(({ a }) => !sameImage(attachments(r.character).find((e) => e.a.id === a.id)!.a.image, next({ image: a.image } as RigSourceLayer).image));
+    check(`手の替え絵「剣」とパーツ「${part}」: 描き直した絵が、それぞれの所へ入る`, r.added === 0 && stale.length === 0 && frame(r.character) === frame(two), stale.map((e) => `${e.slot}/${e.a.name}`).join());
+  }
   const again = buildCharacter(saved, QUARTER, GUESS).character, gap = diffRate(restOnWhite(again, QUARTER), restOnWhite(plain, QUARTER));
   check('書き出した PSD を開き直しても、パーツと見た目が同じ', parts(again) === parts(plain) && gap <= 0.1, `${parts(again)}・差 ${gap.toFixed(4)}%`);
   const made = addCustomSlot(c, '画像', 'head'), mine = addVariant(made.character, made.slotId, '基本', box(0, 0, 40, 40, BLUE).image, 120, 100), count = (k: RigCharacter, id: string): number => k.slots[id]?.variants.length ?? 0;

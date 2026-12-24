@@ -296,6 +296,9 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
   check('色違いを着たままスキンなしで書き出しても、名指しの「基本」の間は着ている色のまま（閉じ目を塗らない目も、まばたきしない）', r1.wrong === 0 && r1.eyes === '基本 緑,閉じ' && JSON.stringify(d1.slots.find((x) => x.id === 'eyeL')!.alts) === '[]', `${r1.wrong} / 1200 コマ・${r1.eyes}`);
   const d2 = docOf(hand, t, [named], only('元', '手作り')), r2 = ['手作り', '元'].map((n) => compare(wear(hand, n), d2, named, n));
   check('塗った絵を着た手作りのスキンだけを書き出しても、名指しの「基本」は着ている色のまま。元のスキンは元の色', r2.every((r) => r.wrong === 0) && r2.map((r) => r.eyes).join('・') === '基本 緑・基本' && JSON.stringify(d2.skins.map((s) => s.alts ?? null)) === '[null,{"eyeL":[],"hairFront":[],"body":[]}]', r2.map((r) => `${r.wrong} / 1200 コマ・${r.eyes}`).join(' ／ '));
+  // 同じスロットの行が 2 本に分かれた動き（絵の行と、透けの行）: 項目ごとに合わせる
+  const parted: RigAnimation = { ...motion(), id: 'user-2', slotTracks: [{ slot: 'body', tags: [{ t: 0, tag: null }, { t: 1, tag: 'open' }] }, { slot: 'body', alpha: [{ t: 0, v: 1, ease: 'linear' }, { t: 2, v: 0.5, ease: 'linear' }] }] }, row = docOf(hand, t, [parted], only('元')).motions[0].slots?.body;
+  check('同じスロットの行が 2 本に分かれていても、絵の替わりと透けの両方が Web に入る', row?.tag?.length === 2 && (row.alpha?.length ?? 0) >= 2, JSON.stringify(row));
   // 書くのは、色違いを着ていて、名指しの動きがある時だけ
   const none = [docOf(blinks, t, [motion()], only()), docOf(hand, t, [motion()], only('元', '手作り')), docOf(wear(blinks, '元'), t, [named], only()), docOf(hand, t, [named], only('元'))];
   check('写しの無い色違いの印（空の alts）は、色違いを着ていない・名指しの動きが無い書き出しには書かない', none.every((d) => !JSON.stringify(d).includes('"alts"')));

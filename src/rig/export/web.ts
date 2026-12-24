@@ -152,7 +152,7 @@ function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, src: RigAni
     if (alpha) o.alpha = alpha;
     if (s.tags?.length) o.tag = [...s.tags].sort((x, y) => x.t - y.t).map(tagKeyOf);
     if (s.z?.length) o.z = [...s.z].sort((x, y) => x.t - y.t).map((g) => [rnd(g.t, 5), g.z]);
-    if (Object.keys(o).length) for (const k of to) slots[k] = o;
+    if (Object.keys(o).length) for (const k of to) slots[k] = { ...slots[k], ...o }; // 同じスロットの行が 2 本に分かれていても、項目ごとに合わせる（sampleAnimation と同じ）
   }
   const events = motionEvents(c, t, a);
   return {

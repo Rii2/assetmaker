@@ -5,7 +5,7 @@ import { OWN_ROOM, arranged, blendNote, blocked, cutAtJoint, fitCanvas, knownPar
 import { boneGroup, boundsOf, drawn, isIgnoredLayer, readSource, unwrapped } from './assign-read.ts';
 import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
-import { allSlots, slotDef } from './family.ts';
+import { allSlots, slotDef, slotLabel } from './family.ts';
 import { givenName, isGuessTarget, isPlainName } from './guess.ts';
 import { splitPairs } from './pair-split.ts';
 import { PAPER_FIT, PAPER_MOVED, PAPER_OFF } from './panel-model.ts';
@@ -294,6 +294,12 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   // 意味の無い名前・同じ名前が何枚もある物は、名前では決めず、場所と形で合わせる
   const names = source.layers.map((l) => normalizeName(l.name)), known = new Map([...custom].filter(([n]) => names.indexOf(n) === names.lastIndexOf(n)));
   for (const n of [...custom.keys()]) if (isPlainName(n) || names.filter((m) => m === n).length > 1) custom.delete(n);
+  // 「手（右） ＞ 剣」のように、スロットの名前のグループに、今そこに在る替え絵の名前で入っている絵は、同じ名前の自分のパーツ「剣」の物ではない
+  const label = new Map(allSlots(c).filter((d) => !d.custom).map((d) => [normalizeName(slotLabel(t, d)), d.id]));
+  for (const l of source.layers) {
+    const n = normalizeName(l.name);
+    if (custom.has(n) && l.path.length === 1 && c.slots[label.get(normalizeName(l.path[0])) ?? '']?.variants.some((v) => keyOf(v.name) === keyOf(l.name))) { custom.delete(n); known.delete(n); }
+  }
   // 「パーツの名前 ＞ バリエーションの名前」のグループは、書き出した PSD の物。絵の名前が 1 つも合わなければ、たまたま同じ名前のグループ。そろえると同じになる名前のパーツ（「Layer 1」と「layer 1」）も、場所と形で合わせる
   const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
   for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
@@ -345,8 +351,10 @@ function squeeze(c: RigCharacter, source: RigSource, plan: Plan): void {
 
 /** 前の絵に合わせるのに要る、名前で合った絵の数と、合わせた後に残ってよいずれ（今のキャンバスの長辺に対して）。 */
 const FIT_LEAST = 3, FIT_OFF = 0.02;
-/** 比が同じ紙を合わせ直すのに要る割合（今出している絵のスロットに対して）: 見えている新しい絵の枚数／名前で合ったスロット。と、合わせた後に前の所へ重なる絵の割合。 */
-const WHOLE_LEAST = 0.8, NAMED_LEAST = 0.5, AGREE_LEAST = 0.9;
+/** 比が同じ紙を合わせ直すのに要る割合（今出している絵のスロットに対して）: 見えている新しい絵の枚数／名前で合ったスロット。。
+ * STILL_MOST = 合わせなくても元の所に在る（ずれが長辺の 0.5% 以下）絵がこれだけ在れば、紙は動いていない。AGREE_LEAST = 合わせた後に前の所へ重なる（1% 以下）絵の割合（何枚か描き直した物は外れてよい）。
+ */
+const WHOLE_LEAST = 0.8, NAMED_LEAST = 0.5, STILL_MOST = 0.2, AGREE_LEAST = 0.7;
 const middle = (list: readonly number[]): number => [...list].sort((a, b) => a - b)[list.length >> 1];
 type Pair = [now: number, was: number];
 /** covers = その絵が受け持つスロット（1 枚で描いた腕・脚は先まで）。main = そのスロットで今出している絵。 */
@@ -385,7 +393,10 @@ function paperFit(c: RigCharacter, t: RigTemplate, source: RigSource, plain?: nu
   const boxes = votes.map((n) => n.box).slice(0, 200);
   if (boxes.length < FIT_LEAST) return null;
   const long = Math.max(c.width, c.height) * FIT_OFF;
-  if (whole && middle(boxes.map((b) => Math.max(...b.map(([now, was]) => Math.abs(was - now * plain))))) <= long) return null;
+  if (whole) {
+    const slip = boxes.map((b) => Math.max(...b.map(([now, was]) => Math.abs(was - now * plain))));
+    if (middle(slip) <= long || slip.filter((v) => v <= long / 4).length >= STILL_MOST * slip.length) return null;
+  }
   // 倍率: 角と角の間の長さの比。遠い組ほど確かなので、長さで重みを付けた真ん中
   const corners = boxes.flatMap(([l, u, r, d]) => [[l, u], [r, d]]), rates: { v: number; w: number }[] = [];
   corners.forEach(([x, y], i) => { for (const [p, q] of corners.slice(i + 1)) { const w = Math.hypot(x[0] - p[0], y[0] - q[0]); if (w > 0) rates.push({ v: Math.hypot(x[1] - p[1], y[1] - q[1]) / w, w }); } });
@@ -396,7 +407,7 @@ function paperFit(c: RigCharacter, t: RigTemplate, source: RigSource, plain?: nu
   const off = ([now, was]: Pair): number => was - now * f;
   const dx = middle(boxes.flatMap(([l, , r]) => [off(l), off(r)])), dy = middle(boxes.flatMap(([, u, , d]) => [off(u), off(d)]));
   const left = boxes.map(([l, u, r, d]) => Math.max(Math.abs(off(l) - dx), Math.abs(off(r) - dx), Math.abs(off(u) - dy), Math.abs(off(d) - dy)));
-  return (whole ? left.filter((v) => v <= long).length >= AGREE_LEAST * left.length : middle(left) <= long) ? { f, dx, dy } : null;
+  return (whole ? left.filter((v) => v <= long / 2).length >= AGREE_LEAST * left.length : middle(left) <= long) ? { f, dx, dy } : null;
 }
 
 // ---- 入れ替える ----------------------------------------------------------------------------------
