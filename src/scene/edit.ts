@@ -135,7 +135,7 @@ export function replaceCastReport(p: SceneProject, id: string, m: { character: R
   const fix = (it: SceneItem): SceneItem => {
     if (it.kind !== 'actor' || it.castId !== id) return it;
     const skinId = worn(it.skinId);
-    const motions = it.motions.some(gone) ? it.motions.map((c) => (gone(c) ? { ...c, motionId: idle } : c)) : it.motions;
+    const motions = it.motions.some(gone) ? it.motions.map((c) => (gone(c) ? otherMotion(c, idle) : c)) : it.motions;
     for (const c of it.motions) { const a = gone(c) && c.motionId !== wasIdle && had.find((x) => x.id === c.motionId); if (a) lost.add(a.name); }
     const skinKeys = it.skinKeys?.some((k) => worn(k.skinId) !== k.skinId) ? it.skinKeys.map((k) => ({ ...k, skinId: worn(k.skinId) })) : it.skinKeys;
     for (const s of [it.skinId, ...(it.skinKeys ?? []).map((k) => k.skinId)]) { const x = worn(s) !== s && old.character.skins.find((k) => k.id === s); if (x) off.add(x.name); }
@@ -564,6 +564,13 @@ export const removeEffect = (p: SceneProject, cutId: string, id: string): SceneP
 
 // ---- 動き ----------------------------------------------------------------------------------
 
+/** 動きを別の物に替える。口をセリフへ写した印（spoken）は、前の動きの物なので外す。 */
+function otherMotion(m: MotionClip, motionId: string | null): MotionClip {
+  if (m.motionId === motionId) return m;
+  const { spoken: _s, ...rest } = m;
+  return { ...rest, motionId };
+}
+
 function editMotions(p: SceneProject, cutId: string, itemId: string, f: (ms: readonly MotionClip[]) => readonly MotionClip[]): SceneProject {
   return editItem(p, cutId, itemId, (it) => {
     if (it.kind !== 'actor') return it;
@@ -578,7 +585,7 @@ export function putMotion(p: SceneProject, cutId: string, itemId: string, t: num
   const at = snapSec(Math.max(0, t), p.fps);
   // 頭では、前のカットから続いている（負の時刻の）動きもまとめて置き換える
   const same = it.motions.filter((m) => Math.abs(m.start - at) < EPS || (at === 0 && m.start < 0)).at(-1);
-  if (same) return { p: editMotions(p, cutId, itemId, (ms) => ms.filter((m) => m === same || at > 0 || m.start >= 0).map((m) => (m === same ? { ...m, motionId, start: at } : m))), id: same.id };
+  if (same) return { p: editMotions(p, cutId, itemId, (ms) => ms.filter((m) => m === same || at > 0 || m.start >= 0).map((m) => (m === same ? { ...otherMotion(m, motionId), start: at } : m))), id: same.id };
   if (it.motions.length >= SCENE_MAX_CLIPS) return { p, id: null };
   const a = take(p, 'v');
   return { p: editMotions(a.p, cutId, itemId, (ms) => [...ms, { id: a.id, motionId, start: at, speed: 1, blend: 0.2 }]), id: a.id };
@@ -594,7 +601,7 @@ export function setMotion(p: SceneProject, cutId: string, itemId: string, id: st
       start = snapSec(clamp(patch.start, 0, Math.max(0, c.duration - 1 / p.fps)), p.fps);
       if (ms.some((m) => m.id !== id && Math.abs(m.start - start) < EPS)) start = cur.start; // 重ねない
     }
-    return ms.map((m) => (m.id === id ? { ...m, ...patch, start, speed: clamp(patch.speed ?? m.speed, 0.1, 5), blend: clamp(patch.blend ?? m.blend, 0, 2) } : m));
+    return ms.map((m) => (m.id === id ? { ...(patch.motionId === undefined ? m : otherMotion(m, patch.motionId)), ...patch, start, speed: clamp(patch.speed ?? m.speed, 0.1, 5), blend: clamp(patch.blend ?? m.blend, 0, 2) } : m));
   });
 }
 export const removeMotion = (p: SceneProject, cutId: string, itemId: string, id: string): SceneProject => editMotions(p, cutId, itemId, (ms) => (ms.some((m) => m.id === id) ? ms.filter((m) => m.id !== id) : ms));

@@ -171,10 +171,12 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
     const m = cast.find((c) => c.id === o.castId);
     if (o.kind !== 'actor' || !m) return null;
     const a = isObj(o.auto) ? o.auto : {};
+    /** 口をセリフへ写した区間。数でない・空の区間は、印の無い動きと同じ。 */
+    const spoken = (v: unknown): Pick<MotionClip, 'spoken'> => (isObj(v) && typeof v.from === 'number' && typeof v.to === 'number' && v.to > v.from ? { spoken: { from: num(v.from, 0, CUT_MAX, 0), to: num(v.to, 0, CUT_MAX, 0), volume: num(v.volume, 0, 2, 1) } } : {});
     const motions = byStart(some(o.motions, SCENE_MAX_CLIPS, (x): MotionClip | null => {
       const mid = own(x.id);
       // 知らない動きの id もそのまま持つ（描くときは基準の姿勢）
-      return mid ? { id: mid, motionId: typeof x.motionId === 'string' ? x.motionId.slice(0, 80) : null, start: num(x.start, -SCENE_MAX_SECONDS, CUT_MAX, 0), speed: num(x.speed, 0.1, 5, 1), blend: num(x.blend, 0, 2, 0.2) } : null;
+      return mid ? { id: mid, motionId: typeof x.motionId === 'string' ? x.motionId.slice(0, 80) : null, start: num(x.start, -SCENE_MAX_SECONDS, CUT_MAX, 0), speed: num(x.speed, 0.1, 5, 1), blend: num(x.blend, 0, 2, 0.2), ...spoken(x.spoken) } : null;
     }));
     const skin = (v: unknown): string | null => (m.character.skins.some((s) => s.id === v) ? (v as string) : null);
     const faces = byStart(some(o.faces, SCENE_MAX_FACES, (x): FaceClip | null => {
@@ -218,6 +220,7 @@ export async function unpackScene(bytes: Uint8Array, png: PngCodec, onProgress?:
       return {
         id: lid, text: str(o.text, SCENE_TEXT_MAX), actorId: items.some((x) => x.id === o.actorId && x.kind === 'actor') ? (o.actorId as string) : null, speaker: str(o.speaker), start: num(o.start, 0, CUT_MAX, 0), duration: dur,
         soundId: soundId(o.soundId), volume: num(o.volume, 0, 2, 1), mouth: cleanMouth(o.mouth, CUT_MAX), subtitle: bool(o.subtitle, true), position: oneOf(o.position, ['bottom', 'top', 'center'] as const, 'bottom'), ...bubble(o.bubble), ...(o.mouthByHand === true ? { mouthByHand: true } : {}),
+        ...(!items.some((x) => x.id === o.actorId && x.kind === 'actor') && cast.some((m) => m.id === o.away) ? { away: o.away as string } : {}),
       };
     }));
     cuts.push({

@@ -41,6 +41,7 @@ import { openDraftBox } from '../project/drafts.ts';
 import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
 import type { WorkPart } from '../project/part.ts';
+import { outOfView } from '../shell/in-view.ts';
 import type { RigSettled } from './types.ts';
 import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
 
@@ -233,10 +234,6 @@ export function createRigPanel(host: RigHost): RigPanel {
     secs[step].status.title = text;
   }
   /** 失敗の 1 行は段のいちばん下。長い段（札が 11 の ①・③）では、欄の見えている所の外に出る。 */
-  function outOfView(e: HTMLElement): boolean {
-    const r = e.getBoundingClientRect(), box = (host.root.closest('.inspector-scroll') ?? host.root).getBoundingClientRect();
-    return r.height > 0 && (r.top < Math.max(0, box.top) || r.bottom > Math.min(innerHeight, box.bottom));
-  }
   function showErrorAt(step: Step, err: unknown, context?: ErrorContext): void {
     const s = secs[step];
     if (err === null || err === undefined) { s.err.hidden = true; s.err.textContent = ''; return; }
@@ -246,7 +243,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     s.err.textContent = msg;
     s.err.hidden = false;
     if (!s.details.open) host.toast(msg, 'error');
-    else if (outOfView(s.err)) host.toast(msg, 'error', 6000); // 何も起きていないように見えないよう、見える所でも言う
+    else if (outOfView(s.err, host.root)) host.toast(msg, 'error', 6000); // 何も起きていないように見えないよう、見える所でも言う
     if (code === 'internal' && err instanceof Error && !(err instanceof RigError)) console.error(err); // worker が返した失敗は画面に出している。想定外の例外だけ残す
   }
   const anyBusy = (): boolean => STEPS.some((k) => jobs[k] !== null);

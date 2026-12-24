@@ -50,6 +50,7 @@ import { setSoftLit } from '../light/gl-lit.ts';
 import { setDeform } from '../rig/deform/plan.ts';
 import { openReliefEditor, readImageFile } from '../light/editor.ts';
 import { RELIEF_DEFAULT } from '../light/types.ts';
+import { typingIn } from '../shell/typing.ts';
 import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
 import { mountLight } from './ui-light.ts';
 import { createSceneStage } from './ui-stage.ts';
@@ -639,20 +640,19 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     store.commit(n, label);
   }
   const isSelect = (t: EventTarget | null): boolean => t instanceof HTMLSelectElement;
-  const typing = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input:not([type="range"]):not([type="checkbox"]):not([type="color"]), select, textarea, [contenteditable]') !== null;
   function onKey(e: KeyboardEvent): void {
     if (!active || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], .ra-menu')) return;
     const mod = e.ctrlKey || e.metaKey; const key = e.key.toLowerCase();
     if (mod && !e.altKey) {
       if (key === 's' && !e.shiftKey) { e.preventDefault(); timeline.closePop(); void saveProject(); return; } // 小窓に書きかけの名前・数も、決めてから保存する
       if (key === 'o') { e.preventDefault(); void openPicker(); return; }
-      if (typing(e.target) && !isSelect(e.target)) return;
+      if (typingIn(e.target) && !isSelect(e.target)) return;
       if (key === 'z') { e.preventDefault(); history(e.shiftKey ? 1 : -1); return; }
       if (key === 'y') { e.preventDefault(); history(1); return; }
       if (key === 'd') { e.preventDefault(); const r = duplicateCut(store.project, store.view.cutId); if (r.id) { store.commit(r.p, 'カットを複製'); store.setView({ cutId: r.id, pick: { kind: 'cut' } }); } return; }
       return;
     }
-    if (typing(e.target) || e.altKey) return;
+    if (typingIn(e.target) || e.altKey) return;
     const onRange = e.target instanceof HTMLInputElement && e.target.type === 'range';
     if (e.target instanceof HTMLInputElement && !onRange && (e.key === ' ' || e.key.startsWith('Arrow'))) return; // 切り替え・色は、その部品のキー
     const onButton = e.target instanceof Element && e.target.closest('button, summary') !== null && e.target.matches(':focus-visible'); // マウスで押した後の Space は再生に使う
@@ -709,7 +709,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     });
   }
   function onPaste(e: ClipboardEvent): void {
-    if (!active || typing(e.target) || document.querySelector('dialog[open]')) return; // 画面を覆う窓が開いている間は、後ろの作品に入れない（窓が受ける物は、窓の側が先に取る）
+    if (!active || typingIn(e.target) || document.querySelector('dialog[open]')) return; // 画面を覆う窓が開いている間は、後ろの作品に入れない（窓が受ける物は、窓の側が先に取る）
     const fs = [...(e.clipboardData?.files ?? [])];
     if (fs.length) { e.preventDefault(); void addFiles(fs, { slot: 'place' }); }
   }

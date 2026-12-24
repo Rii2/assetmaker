@@ -138,6 +138,11 @@ export interface MotionClip {
   readonly speed: number;
   /** 前の動きからなめらかに移る秒。 */
   readonly blend: number;
+  /**
+   * アニメから声つきで入れた動きだけに付く印（carry.ts）: 動きの口を、セリフの側へ写した区間（**動きの時刻**・秒・from ≤ t < to）と、その時の音量。
+   * この区間では、動きの側の口（出す絵と、口の骨の開け閉めの伸び）を使わない = 口を動かすのはセリフだけ。区間の外と、印の無い動きは今までどおり。動きを別の物に替えたら外れる。
+   */
+  readonly spoken?: { readonly from: number; readonly to: number; readonly volume: number };
 }
 
 interface ItemBase {
@@ -301,6 +306,8 @@ export interface Line {
   readonly text: string;
   /** 話すキャラ（SceneItem.id）。null = ナレーション・見出し。 */
   readonly actorId: string | null;
+  /** 話していた出演者（CastMember.id）。その人の居ないカットへ移した間だけ在る（actorId は null）。その人の居るカットへ移すか、その人をカットに足すと、話す人に戻って消える。 */
+  readonly away?: string;
   /** 字幕に出す名前（空 = 出さない）。 */
   readonly speaker: string;
   readonly start: number;
