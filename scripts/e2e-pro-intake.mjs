@@ -49,6 +49,10 @@ if (what === 'make') {
   const red = (l) => { const d = new Uint8ClampedArray(l.imageData.data); for (let i = 0; i < d.length; i += 4) { d[i] = 255 - d[i]; d[i + 1] >>= 1; } return { ...l, left: l.left + 3, top: l.top + 2, imageData: { ...l.imageData, data: d } }; };
   const again = f.layers.map((l) => each(l, red)).map((l) => (l.name === '口' ? { ...l, children: [...l.children, { ...lay('笑顔', box(520, 440, 30, 12, [200, 40, 60])), hidden: true }] } : l));
   put('描き直し.psd', psd(f.width, f.height, again));
+  // 紙を広げて（左右に 200・下に 200）描き直した絵と、そのうちの 1 枚だけの絵（合わせられない）
+  const wider = again.filter((l) => l.name !== '背景').map((l) => each(l, (q) => ({ ...q, left: q.left + 200 })));
+  put('紙を広げた描き直し.psd', psd(f.width + 400, f.height + 200, wider));
+  put('紙を広げた前髪.psd', psd(f.width + 400, f.height + 200, wider.filter((l) => l.name === '前髪')));
   put('下書き入り.psd', psd(f.width, f.height, [{ ...lay('下書き', box(300, 200, 400, 500, [90, 90, 90])), hidden: true }, ...f.layers]));
   // 両目を 1 枚に描いて、片方の名前を付けた PSD（取り込みでは分かれない）
   const eyes = f.expect.find((e) => e.slots.join() === 'eyeL,eyeR').art;
@@ -752,6 +756,30 @@ async function main() {
     await drop(psdFile('途中で切れた'), mid); await waitFor(`!!document.querySelector('${DOOR}')?.checkVisibility() && document.getElementById('dz-loading').hidden`, 60000, '開けない知らせ');
     check('1 枚の絵としても開けない PSD: 日本語の理由と、アニメで開くボタン', !/[a-z]{4,}/.test((await toast()).replace('途中で切れた.psd', '')), await toast());
     await shot('O-3-broken');
+  });
+
+  await step('P', '紙を広げて描き直した PSD で、絵だけ差し替える: 前の絵に合わせて置く・知らせの 1 件目で言う', async () => {
+    const spots = () => store(`JSON.stringify(Object.values(c.slots).flatMap((v) => v.variants.filter((a) => a.name !== '笑顔').map((a) => [a.id, a.x, a.y, a.image.width])))`), swap = async (name) => { await mark(); await press('.rig-more'); await choose(psdFile(name), '=絵だけ差し替える…'); await changed(); };
+    const seen = async (name) => {
+      for (const w of [375, 1440]) {
+        await setSize(w, 900); await frames(4);
+        const r = await ev(`(() => { const e = document.getElementById('toast'), t = e.getBoundingClientRect(); return { left: t.left, right: innerWidth - t.right, bottom: innerHeight - t.bottom, cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 }; })()`);
+        check(`${w}px: 知らせが画面に収まり、切れない（${name}）`, !!(await toast()) && r.left >= 0 && r.right >= 0 && r.bottom >= 0 && !r.cut, JSON.stringify(r));
+        await shot(`P-${name}-${w}`);
+      }
+      await setSize(1280, 900); await frames(4);
+    };
+    await fresh(); await press('.ra-cards button[data-t="quarter-sd"]'); await openPsd('斜めの子');
+    const was = { spots: await spots(), joints: await joints(), coat: await colorCount([60, 96, 168]) };
+    await swap('紙を広げた描き直し');
+    check('絵は替わり、どの絵も前の所・前の大きさ（腕が外れない）・関節も同じ', (await spots()) === was.spots && (await joints()) === was.joints && (await colorCount([60, 96, 168])) < was.coat * 0.05);
+    check('知らせの 1 件目で、合わせて置いた事を言う', /^紙の大きさが違うので、前の絵に合わせて置きました。\d+ 枚を差し替え/.test(await toast()), await toast());
+    await seen('fit');
+    await undo();
+    check('元に戻すは 1 回', (await spots()) === was.spots && (await store('s.undoLabel')) !== '絵を差し替える' && (await colorCount([60, 96, 168])) > was.coat * 0.8);
+    await swap('紙を広げた前髪');
+    check('合わせられない時は、注意を 1 件目で言う', /^PSD の縦横の比が、今のキャラクターと違います。絵の位置がずれていたら/.test(await toast()), await toast());
+    await seen('off');
   });
 
   await step('M', 'コンソールのエラー 0', async () => {

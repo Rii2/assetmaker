@@ -8,6 +8,7 @@ import { addCustomSlot, cleanName } from './character.ts';
 import { allSlots, slotDef } from './family.ts';
 import { givenName, isGuessTarget, isPlainName } from './guess.ts';
 import { splitPairs } from './pair-split.ts';
+import { PAPER_FIT, PAPER_OFF } from './panel-model.ts';
 import type { PairHalves } from './pair-split.ts';
 import { isLimbName, nameStem, normalizeName } from './slot-names.ts';
 import { RIG_MAX_SLOTS, RIG_MAX_VARIANTS } from './types.ts';
@@ -289,7 +290,7 @@ function nearBone(c: RigCharacter, p: Pic, f: number): { bone: string; group: Ow
  * 描き直した所だけの PSD なら今の絵の在り処を見ないと決まらない。
  */
 function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number): Plan {
-  const { custom, groups, split } = knownParts(c, t, source);
+  const { custom, groups, split } = knownParts(c, t, f === c.width / source.width ? source : { ...source, width: c.width / f }); // 前の絵に合わせて置いた時は、紙の幅の比ではない
   // 意味の無い名前・同じ名前が何枚もある物は、名前では決めず、場所と形で合わせる
   const names = source.layers.map((l) => normalizeName(l.name)), known = new Map([...custom].filter(([n]) => names.indexOf(n) === names.lastIndexOf(n)));
   for (const n of [...custom.keys()]) if (isPlainName(n) || names.filter((m) => m === n).length > 1) custom.delete(n);
@@ -340,6 +341,50 @@ function squeeze(c: RigCharacter, source: RigSource, plan: Plan): void {
   });
 }
 
+// ---- 紙の大きさが違う PSD -------------------------------------------------------------------------
+
+/** 前の絵に合わせるのに要る、名前で合った絵の数と、合わせた後に残ってよいずれ（今のキャンバスの長辺に対して）。 */
+const FIT_LEAST = 3, FIT_OFF = 0.02;
+const middle = (list: readonly number[]): number => [...list].sort((a, b) => a - b)[list.length >> 1];
+type Pair = [now: number, was: number];
+
+/** スロットとバリエーションの名前で合った絵の、[新しい絵, 今の絵] の外接（左・上・右・下）。 */
+function namedBoxes(c: RigCharacter, t: RigTemplate, source: RigSource): Pair[][] {
+  const { custom } = knownParts(c, t, source);
+  for (const n of [...custom.keys()]) if (isPlainName(n) || source.layers.filter((l) => normalizeName(l.name) === n).length > 1) custom.delete(n);
+  const { placed } = readSource(unwrapped(source, t), t, { custom, occupied: new Set(), guess: true, shapes: false });
+  return [...placed].flatMap(([slot, units]) => {
+    // 腕・脚を 1 枚で描いた絵は、今の絵がひじ・手首で分かれていれば、先まで合わせた外接と比べる
+    const row = LIMBS.find((l) => l.includes(slot)), tail: Old[] = [];
+    for (const s of row?.slice(row.indexOf(slot) + 1) ?? []) { const v = c.slots[s]?.variants[Math.max(0, c.slots[s].active)]; if (!v || placed.has(s)) break; tail.push({ a: v, slot: s }); }
+    return labeled(units.flatMap((u) => u.layers)).flatMap(({ p: { layer: { x, y, image } }, name }): Pair[][] => {
+      const a = c.slots[slot]?.variants.find((v) => keyOf(v.name) === keyOf(name));
+      if (!a) return [];
+      const was = boxOf([{ a, slot }, ...tail]);
+      return [[[x, was.l], [y, was.u], [x + image.width, was.r], [y + image.height, was.d]]];
+    });
+  });
+}
+/**
+ * 紙を広げた・切った PSD を、今の絵に重なる所へ置く倍率 f と、ずれ (dx, dy)（f 倍した後に足す）。名前で合った絵が足りないか、合わせてもずれる絵（別の構図など）なら null。
+ * 描き直した絵は何枚か大きさが変わっているので、平均ではなく真ん中の値を取る。
+ */
+function paperFit(c: RigCharacter, t: RigTemplate, source: RigSource): { f: number; dx: number; dy: number } | null {
+  const boxes = namedBoxes(c, t, source).slice(0, 200);
+  if (boxes.length < FIT_LEAST) return null;
+  // 倍率: 角と角の間の長さの比。遠い組ほど確かなので、長さで重みを付けた真ん中
+  const corners = boxes.flatMap(([l, u, r, d]) => [[l, u], [r, d]]), rates: { v: number; w: number }[] = [];
+  corners.forEach(([x, y], i) => { for (const [p, q] of corners.slice(i + 1)) { const w = Math.hypot(x[0] - p[0], y[0] - q[0]); if (w > 0) rates.push({ v: Math.hypot(x[1] - p[1], y[1] - q[1]) / w, w }); } });
+  let half = rates.reduce((n, r) => n + r.w, 0) / 2;
+  const raw = rates.sort((a, b) => a.v - b.v).find((r) => (half -= r.w) <= 0)?.v ?? 0;
+  if (!(raw > 0)) return null;
+  const f = Math.abs(raw - 1) <= 0.005 ? 1 : raw; // 紙だけを替えた絵は、拡大・縮小でぼかさない
+  const off = ([now, was]: Pair): number => was - now * f;
+  const dx = middle(boxes.flatMap(([l, , r]) => [off(l), off(r)])), dy = middle(boxes.flatMap(([, u, , d]) => [off(u), off(d)]));
+  const left = middle(boxes.map(([l, u, r, d]) => Math.max(Math.abs(off(l) - dx), Math.abs(off(r) - dx), Math.abs(off(u) - dy), Math.abs(off(d) - dy))));
+  return left <= Math.max(c.width, c.height) * FIT_OFF ? { f, dx, dy } : null;
+}
+
 // ---- 入れ替える ----------------------------------------------------------------------------------
 
 /** 新しい絵を、入れ替える今の絵の枚数に分ける（腕・脚を 1 枚で描いた絵は、今の関節で切る。左右 1 組の絵は、間のすき間で切る）。絵の id → 新しい絵。 */
@@ -364,14 +409,17 @@ function piecesOf(c: RigCharacter, t: RigTemplate, pic: Pic, to: readonly Old[])
  * replaced・added = 差し替えに使った・足した PSD のレイヤーの数。1 枚も合わない PSD（別の絵）なら、何も変えない。
  */
 export function replaceArt(c: RigCharacter, t: RigTemplate, given: RigSource): { character: RigCharacter; replaced: number; added: number; notes: string[] } {
-  const { source, notes: before } = arranged(given, t);
-  const f = source.width > 0 ? c.width / source.width : 1;
+  const { source: sheet, notes: before } = arranged(given, t);
+  // 縦横の比が違う紙: 紙の幅で合わせると絵が関節から外れるので、前の絵に合わせて置く
+  const odd = Math.abs((sheet.width / sheet.height) / (c.width / c.height) - 1) > 0.01, fit = odd ? paperFit(c, t, sheet) : null;
+  const f = fit?.f ?? (sheet.width > 0 ? c.width / sheet.width : 1);
+  const source = fit ? { ...sheet, layers: sheet.layers.map((l) => ({ ...l, x: l.x + Math.round(fit.dx / f), y: l.y + Math.round(fit.dy / f) })) } : sheet;
   const plan = bestPlan(c, t, source, f);
   squeeze(c, source, plan);
   const notes: string[] = [...(given.notes ?? []), ...before];
   const tail = (): string[] => [...(plan.ignored + source.skipped > 0 ? [`${plan.ignored + source.skipped} 枚を読み飛ばしました`] : []), ...blendNote(source)];
   if (plan.swaps.length + plan.adds.length === 0) return { character: c, replaced: 0, added: 0, notes: [...notes, ...tail()] };
-  if (Math.abs((source.width / source.height) / (c.width / c.height) - 1) > 0.01) notes.push('PSD の縦横の比が、今のキャラクターと違います。絵の位置がずれていたら、前と同じ大きさのキャンバスで書き出してください');
+  if (odd) notes.push(fit ? PAPER_FIT : PAPER_OFF);
 
   const fresh = new Map<string, Pic>(); // 今の絵の id → 新しい絵
   const used = new Set<number>(), more = new Set<number>(); // 差し替えた・足した PSD のレイヤーの番号

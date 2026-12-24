@@ -14,7 +14,7 @@ import { ART_NONE, NO_INTAKE, templateChoices, templateNotice } from '../src/rig
 import type { IntakeRecord } from '../src/rig/intake-model.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
-import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText, stepAfterLoad } from '../src/rig/panel-model.ts';
+import { PAPER_FIT, PAPER_OFF, PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText, stepAfterLoad } from '../src/rig/panel-model.ts';
 import type { ErrorContext, ImportPrefs } from '../src/rig/panel-model.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { sourceFromPsd } from '../src/rig/psd-read.ts';
@@ -222,6 +222,15 @@ console.log('--- 絵だけ差し替える ---');
   check('絵だけが替わる: 関節・骨組み・自分の動きはそのまま・1 手', after !== before && joints(after) === joints(before) && joints(after).includes('"handL":{"x":111,"y":222}') && store.undoLabel === '絵を差し替える' && store.motions.length === 1 && after.slots.head.variants[0].image.data[4 * (after.slots.head.variants[0].image.width * 40 + 60)] !== before.slots.head.variants[0].image.data[4 * (before.slots.head.variants[0].image.width * 40 + 60)]);
   check('知らせ: 何枚を差し替えたかが下に出て、取り込みの記録にも入る・素体の知らせは出さない', /^\d+ 枚を差し替え/.test(r.toasts.at(-1) ?? '') && /^\d+ 枚を差し替え/.test(intake.record.notes[0]) && notice(r) === null, `${r.toasts.at(-1)} / ${intake.record.notes.join(' / ')}`);
   check('同じ名前の PSD は、次から取り込みの元になる（前のファイルはもう読めない）', intake.record.src?.kind === 'psd' && intake.record.src.file.size === red.length);
+  store.undo();
+  // 紙を広げて描き直した PSD
+  const on = (l: Layer, dx: number): Layer => (l.children ? { ...l, children: l.children.map((k) => on(k, dx)) } : { ...l, left: l.left! + dx });
+  await intake.replaceArt(file('子.psd', psd(fig.width + 400, fig.height, fig.layers.filter((l) => l.name !== '背景').map((l) => on(repaint(l), 200)))));
+  const said = (): string => (r.toasts.at(-1) ?? '').replace(/\u00a0/g, ' ').replace(/\u2060/g, ''); // 折らない印は、文ではない
+  const spots = (c: RigCharacter): string => JSON.stringify(Object.values(c.slots).flatMap((s) => s.variants.map((v) => [v.id, v.x, v.y])));
+  check('紙の大きさが違う PSD: 前の所に入り、合わせた事を、下の知らせの 1 件目で言う・1 手で戻る', spots(store.character!) === spots(before) && said() === `${PAPER_FIT}。29 枚を差し替えました` && /^29 枚/.test(intake.record.notes[0]) && (store.undo(), store.character === before), r.toasts.at(-1));
+  await intake.replaceArt(file('顔だけ.psd', psd(fig.width + 400, fig.height, fig.layers.filter((l) => l.name === '顔').map((l) => on(l, 200)))));
+  check('合わせられなかった時も、注意を 1 件目で言う', said() === `${PAPER_OFF}。1 枚を差し替えました。ほかの知らせは「素体」の段にあります`, r.toasts.at(-1));
   store.undo();
   check('元に戻すと、前の絵・前の知らせ・前の元', store.character === before && intake.record.notes[0].startsWith('素体は') && notice(r) !== null);
 
