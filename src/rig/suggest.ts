@@ -192,23 +192,25 @@ function spans(slot: string, have: ReadonlySet<string>): string[][] {
   return out;
 }
 
-/** 顔の部品（eye = 両目・eyeL・eyeR・mouth）→ 頭の重心からどれだけ右にあるか（頭の幅で割った数）。頭が無ければ空。 */
+/** 顔の部品（eye = 両目・eyeL・eyeR・mouth）→ 頭の重心からどれだけ右にあるか（頭の幅で割った数）。頭が無い時と、両目が頭の幅の 3/4 より離れている時（名前の無い絵で、両腕を目に取り違えている）は空。 */
 type Face = ReadonlyMap<string, number>;
 function faceOf(parts: readonly Part[]): Face {
   const get = (id: string): Shape | undefined => parts.find((p) => p.slot === id)?.shape, head = get('head'), pair = get('eye?'), out = new Map<string, number>();
   const put = (id: string, ...given: (Shape | undefined)[]): void => { const l = given.flatMap((s) => s ?? []); if (head && l.length === given.length) out.set(id, ((Math.min(...l.map((p) => p.x)) + Math.max(...l.map((p) => p.x + p.w))) / 2 - head.cx) / head.w); };
   if (pair) put('eye', pair); else { put('eye', get('eyeL'), get('eyeR')); put('eyeL', get('eyeL')); put('eyeR', get('eyeR')); }
   put('mouth', get('mouth'));
-  return out;
+  return Math.abs((out.get('eyeR') ?? 0) - (out.get('eyeL') ?? 0)) > 0.75 ? new Map() : out;
 }
-/** 顔の向きの合い方（0.7〜1）。正面の素体は、横を向いた分だけ（わずかな向きは正面のうち）・斜めと横の素体（右を向く）は、人形ほど右を向いていない分だけ引く。手足の重なりだけでは、正面の SD の絵が斜めの SD に、左を向いた絵が右を向く素体に替わる。 */
+/** 顔がどれだけそろって読めたか（0〜3）: 両目 2・片目 1、口 1。 */
+const seen = (f: Face): number => (f.has('eye') ? 2 : f.has('eyeL') || f.has('eyeR') ? 1 : 0) + (f.has('mouth') ? 1 : 0);
+/** 顔の向きの合い方（0.7〜1）。正面の素体は、横を向いた分だけ（わずかな向きは正面のうち）引く。斜めと横の素体（右を向く）は、人形の向きの 4 割まで右を向いていれば引かず、そこから正面までの間で少しずつ引く（人形より浅い斜めの絵も、斜めのうち）。手足の重なりだけでは、正面の SD の絵が斜めの SD に、左を向いた絵が右を向く素体に替わる。 */
 function facing(face: Face, d: Doll): number {
   const q = d.face.get('eye') ?? d.face.get('eyeR') ?? d.face.get('eyeL'); // 人形の向き（正面 = 0）。横向きの人形は、目が 1 つ
   const off = (face.has('eye') ? ['eye', 'mouth'] : ['eyeL', 'eyeR', 'mouth']).flatMap((id) => { const a = face.get(id), b = id === 'eye' ? q : d.face.get(id); return a === undefined || b === undefined ? [] : [a - b]; });
   if (q === undefined || off.length === 0) return 1;
   const p = q + off.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)); // 絵の向き。目と口で違えば、この素体に近い方
-  const miss = Math.abs(q) < 0.03 ? Math.abs(p) - 0.06 : Math.abs(q) - p * Math.sign(q);
-  return 1 - Math.min(0.3, Math.max(0, miss * 4));
+  const miss = Math.abs(q) < 0.03 ? (Math.abs(p) - 0.06) * 4 : (0.4 - p / q) * 0.75;
+  return 1 - Math.min(0.3, Math.max(0, miss));
 }
 /** 体つき（人か獣人か）の合い方（0.4〜1）。獣人の素体は 4 頭身ほどなので、重なりだけでは 3.5〜5 頭身の人の絵が獣人に替わる。絵に在る目印（マズルとしっぽ。「耳」は人の耳にも付く名前なので軽い）の分だけ点を残す。人の素体は、マズルのある絵だけ引く（猫耳としっぽだけの子は人の体）。四足は、名前で絞ってあるので引かない。 */
 function kin({ t }: Doll, have: ReadonlySet<string>): number {
@@ -261,8 +263,8 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
     const slot = matchSlotName(name, 'front')?.slot, kind = slot ? slotKind(slot) : '', text = name.normalize('NFKC').toLowerCase();
     if (/^tail/.test(kind)) quad.add('tail');
     else if (kind === 'muzzle' || kind === 'jaw') quad.add('muzzle');
-    // 腕の字が在れば、スロットに読めない書き方（「前の腕」「front arm」）でも人の腕。前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「腕（手前）」の「前」・「forearm」は前足ではない）
-    else if (/腕|(?<![a-z])(arm|hand)s?(?![a-z])/.test(text)) arm = true;
+    // 腕か手の字が在れば、スロットに読めない書き方（「前の腕」「前手」「front arm」「FrontArm」）でも人の腕（「手前」は手ではない）。前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「腕（手前）」の「前」・「forearm」は前足ではない）
+    else if (/腕|手(?!前)|(arm|hand)s?(?![a-z])/.test(text)) arm = true;
     else if (/^(arm|hand)/.test(kind)) { if (/(?<!手)前|front|fore(?!arm)/.test(text)) quad.add('front'); else arm = true; }
     else if (/^(leg|foot)/.test(kind) && /後|hind|back|rear/.test(text)) quad.add('hind');
   }
@@ -284,7 +286,7 @@ function* rankSteps(source: RigSource, templates: readonly RigTemplate[], o: Bui
     rows.push({ id: t.id, fit: d ? scoreOf(parts, d) : 0, d, face: faceOf(parts) });
   }
   // 絵の向きは 1 つなので、顔がいちばんよく読めた所の物を全部の素体に使う（名前の無い絵は、合わない素体では目や口を取り違える）
-  const { face } = rows.reduce((a, b) => (b.face.size > a.face.size || (b.face.size === a.face.size && b.fit > a.fit) ? b : a));
+  const { face } = rows.reduce((a, b) => (seen(b.face) > seen(a.face) || (seen(b.face) === seen(a.face) && b.fit > a.fit) ? b : a));
   return rows.map(({ id, fit, d }): TemplateRank => ({ id, score: Math.round((d ? fit * facing(face, d) : 0) * 1e4) / 1e4 })).sort((a, b) => b.score - a.score);
 }
 
