@@ -113,11 +113,16 @@ function seekShape(list, shapes, small, owned) {
   for (const s of shapes) { const hit = seek(list, null, s, small, owned) || seek(list, null, s, !small, owned); if (hit) return hit; }
   return null;
 }
-/** スキンの pick の絵が、色違いを作った時の写しか（family.ts の dyedBy と同じ。id は足した順の番号）。 */
-function dyedBy(s, slotId) {
-  const slots = Object.keys(s.pick), at = slots.findIndex((k) => s.alts[k] && s.alts[k].length);
+/** 名前の最後の番号（「緑 2」の「 2」）を外した物。 */
+const unnumbered = (name) => name.replace(/(?: \d+)+$/, '');
+/** スキンの pick の絵 v が、色違いを作った時の写しか（family.ts の dyedBy と同じ。名前の最後 = 色の名前で見て、分からなければ id = 足した順の番号で見る）。 */
+function dyedBy(s, slotId, v, list) {
+  const name = unnumbered(v.name);
+  if (v.name.endsWith(' ' + s.name) || name.endsWith(' ' + unnumbered(s.name)) || name.endsWith(' 色違い')) return true;
+  if (list.some((o) => o !== v && v.name.startsWith(o.name) && /^ \d+$/.test(v.name.slice(o.name.length)))) return false;
+  const alts = s.alts || {}, slots = Object.keys(s.pick), at = slots.findIndex((k) => alts[k] && alts[k].length), i = slots.indexOf(slotId);
   const born = (k) => parseInt(String(s.pick[k]).slice(1), 10);
-  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - slots.indexOf(slotId));
+  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - i) && (i >= at || born(slotId) < born(slots[at]));
 }
 /** 着ている色の写し v は、名前が name の絵（base。無ければ null）を塗った物か（family.ts の copyOf と同じ）。 */
 const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
@@ -666,14 +671,14 @@ class RigCharacter {
   _owned(slotId) {
     const id = this._look[slotId];
     if (id === null || id === undefined) return undefined;
+    const sd = this.asset._slot.get(slotId);
     let worn;
     for (const s of this.asset.skins) {
-      if (!s.alts || s.pick[slotId] !== id) continue;
-      const alts = s.alts[slotId];
+      if (s.pick[slotId] !== id) continue;
+      const alts = s.alts && s.alts[slotId];
       if (alts && alts.length) return alts;
-      if (dyedBy(s, slotId)) worn = [];
+      if (!worn && sd && dyedBy(s, slotId, this.asset.image(id), sd.images.map((k) => this.asset.image(k)))) worn = [];
     }
-    const sd = this.asset._slot.get(slotId);
     return sd && sd.alts && sd.use === id ? sd.alts : worn;
   }
   /** スロットに今出す絵。want（姿勢の tag・shape・level・pick）があれば、それに合う絵を選ぶ（pickImage）。 */

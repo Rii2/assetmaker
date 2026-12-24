@@ -64,7 +64,7 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
   for (const tag of [undefined, null, 'open', 'closed'] as const) for (const shape of [undefined, 'a', 'i', 'u', 'e', 'o', 'n'] as const) for (const level of [undefined, 0.2, 0.5, 1]) for (const pick of picks) {
     wants.push({ ...(tag !== undefined ? { tag } : {}), ...(shape ? { shape } : {}), ...(level !== undefined ? { level } : {}), ...(pick !== undefined ? { pick } : {}) });
   }
-  let cases = 0, wrong = '', picked = 0, owned = 0, dyed = 0, cut = 0;
+  let cases = 0, wrong = '', picked = 0, owned = 0, dyed = 0, bare = 0, cut = 0;
   for (let n = 0; n < 400; n++) {
     const slot = n % 4 === 0 ? 'eyeL' : 'mouth';
     const base = NAMES.filter(() => R() < (n % 3 === 0 ? 0.12 : 0.35));
@@ -73,10 +73,10 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
     const list: Attachment[] = names.map((name, i) => ({ id: `v${i}`, name, image: solid(1, 1, 0), x: R() < 0.15 ? 1 : 0, y: 0 }));
     const active = R() < 0.05 ? -1 : I(list.length);
     const alts = list.filter(() => R() < 0.4).map((v) => v.id);
-    // 色違いのスキン: 写しの一覧がこのスロットに在る（目・口）か、ほかのスロットにだけ在る（髪など。塗った絵かどうかは id の続き番号で決まる）
+    // 色違いのスキン: 写しの一覧がこのスロットに在る（目・口）か、ほかのスロットにだけ在る（髪など。塗った絵かどうかは id の続き番号でも決まる）か、どこにも無い（色の名前 = スキンの名前だけで決まる）
     const kind = active < 0 ? 1 : R(), far = `v${I(list.length + 6)}`, now = active >= 0 ? list[active].id : '';
     const skins: Skin[] = kind < 0.4 ? [{ id: 's', name: 's', pick: { [slot]: now }, alts: { [slot]: alts } }]
-      : kind < 0.7 ? [{ id: 't', name: 't', pick: { [slot]: now } }, { id: 's', name: 's', pick: R() < 0.5 ? { [slot]: now, body: 'v3', eyeR: far } : { eyeR: far, [slot]: now }, alts: { eyeR: ['v99'] } }] : [];
+      : kind < 0.7 ? [{ id: 't', name: 't', pick: { [slot]: now } }, { id: 's', name: 's', pick: R() < 0.5 ? { [slot]: now, body: 'v3', eyeR: far } : { eyeR: far, [slot]: now }, alts: { eyeR: ['v99'] } }] : kind < 0.85 ? [{ id: 's', name: ['緑', '緑 2', '赤'][I(3)], pick: { [slot]: now } }] : [];
     const doc = {
       format: 'assetmaker-rig', version: 1, unit: 1, origin: { x: 0, y: 0 }, pages: [], motions: [], auto: {}, skins,
       bones: [{ id: 'root', name: 'r', parent: null, x: 0, y: 0 }],
@@ -94,12 +94,12 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
       cases++;
       if (a && active >= 0 && a.id !== list[active].id) picked++;
       if (a && worn?.includes(a.id) && want) owned++;
-      if (a && worn && want?.pick && a.name !== want.pick && a === list[active] && !worn.includes(a.id) && list.some((v) => v.name === want.pick)) dyed++;
+      if (a && worn && want?.pick && a.name !== want.pick && a === list[active] && !worn.includes(a.id) && list.some((v) => v.name === want.pick)) { dyed++; if (!skins.some((s) => s.alts)) bare++; }
       if (a && want?.pick === LONG && a.name !== LONG && LONG.startsWith(a.name.slice(0, 30))) cut++;
       if ((a?.id ?? null) !== (b?.id ?? null)) wrong ||= `${slot} [${names.join(',')}] active ${active} alts ${alts.join()} ${JSON.stringify(want)} → 本体 ${a?.name} / player ${asset.image(b?.id ?? '')?.name}`;
     }
   }
-  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000 && dyed > 400 && cut > 50, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}・着ている色の今の絵 ${dyed}・名前の側を詰めた写し ${cut}）`);
+  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000 && dyed > 400 && bare > 50 && cut > 50, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}・着ている色の今の絵 ${dyed}、うち一覧の無いスキン ${bare}・名前の側を詰めた写し ${cut}）`);
 }
 
 // ---- 2. 自由な曲線: player = bezierEase ------------------------------------------------------

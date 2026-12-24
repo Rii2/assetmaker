@@ -145,9 +145,7 @@ function sameShape(a: Attachment, b: Attachment): boolean {
 function dyedCopies(c: RigCharacter, slotId: string, me: Attachment): Attachment[] {
   const list = c.slots[slotId].variants;
   const sure = (v: Attachment): boolean => c.skins.some((s) => s.alts?.[slotId]?.includes(v.id));
-  // alts の無いスキン（印や口の形の絵が無いキャラクターの色違い）は、名前の最後が色の名前（スキンの名前）か「色違い」の物
-  const worn = (v: Attachment): boolean => c.skins.some((s) => s.pick[slotId] === v.id
-    && (s.alts ? dyedBy(s, slotId) : v.name.endsWith(` ${s.name}`) || / 色違い(?: \d+)?$/.test(v.name)));
+  const worn = (v: Attachment): boolean => c.skins.some((s) => s.pick[slotId] === v.id && dyedBy(s, slotId, v, list));
   /** from の中の、v の元の絵: 同じ形の物を先に、名前の長い物（「基本 2 緑」は「基本」でなく「基本 2」の写し）。 */
   const source = (v: Attachment, from: readonly Attachment[]): Attachment | null => {
     let best: Attachment | null = null; let most = 0;

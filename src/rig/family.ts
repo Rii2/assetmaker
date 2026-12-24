@@ -210,14 +210,21 @@ const shapeOfName = remember((name: string): MouthName => {
   return Object.freeze({ shape, half: words.some((w) => HALF_WORDS.has(w)) });
 });
 
+/** 名前の最後の番号（「緑 2」の「 2」）を外した物。 */
+const unnumbered = (name: string): string => name.replace(/(?: \d+)+$/, '');
 /**
- * スキンの pick の絵が、色違いを作った時の写しか（変わる色の無かったスロットの pick は、元の絵のまま）。alts のあるスロットの pick は必ず写しなので、そこから数える:
- * 絵の id（a12）は足した順の番号で、写しはスロットの並びの順に続き番号で入る（recolor.ts の makeColorSkins）。
+ * スキン s の pick の絵 v が、色違いを作った時の写しか（変わる色の無かったスロットの pick は、元の絵のまま）。list = そのスロットの絵。
+ * 写しの名前の最後は、色の名前（スキンの名前にもなる）か「色違い」（recolor.ts の copyName）。重なった時に付く番号は見ない。alts の無いスキン（印や形の絵が無いキャラクターの色違い）は、これだけで決める。
+ * スキンの名前を後で変えた時などは、絵の id で見る。id（a12）は足した順の番号で、写しはスロットの並びの順に続き番号で入る（makeColorSkins）。alts のあるスロットの pick は必ず写しなので、
+ * そこから数える。「前髪 2」のように、同じスロットの絵に番号が付いただけの名前は、続き番号でも別の絵。
  */
-export function dyedBy(s: Skin, slotId: string): boolean {
-  const slots = Object.keys(s.pick); const at = slots.findIndex((k) => (s.alts?.[k]?.length ?? 0) > 0);
+export function dyedBy(s: Skin, slotId: string, v: Attachment, list: readonly Attachment[]): boolean {
+  const name = unnumbered(v.name);
+  if (v.name.endsWith(` ${s.name}`) || name.endsWith(` ${unnumbered(s.name)}`) || name.endsWith(' 色違い')) return true;
+  if (list.some((o) => o !== v && v.name.startsWith(o.name) && /^ \d+$/.test(v.name.slice(o.name.length)))) return false;
+  const slots = Object.keys(s.pick); const at = slots.findIndex((k) => (s.alts?.[k]?.length ?? 0) > 0); const i = slots.indexOf(slotId);
   const born = (k: string): number => parseInt(String(s.pick[k]).slice(1), 10);
-  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - slots.indexOf(slotId));
+  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - i) && (i >= at || born(slotId) < born(slots[at]));
 }
 const NO_COPIES: readonly string[] = Object.freeze([]);
 /**
@@ -230,10 +237,10 @@ export function wornAlts(skins: readonly Skin[], slotId: string, content: SlotCo
   if (!cur) return undefined;
   let worn: readonly string[] | undefined;
   for (const s of skins) {
-    if (!s.alts || s.pick[slotId] !== cur.id) continue;
-    const alts = s.alts[slotId];
+    if (s.pick[slotId] !== cur.id) continue;
+    const alts = s.alts?.[slotId];
     if (alts && alts.length > 0) return alts;
-    if (dyedBy(s, slotId)) worn = NO_COPIES;
+    if (!worn && dyedBy(s, slotId, cur, content!.variants)) worn = NO_COPIES;
   }
   return worn;
 }
