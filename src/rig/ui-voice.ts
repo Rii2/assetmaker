@@ -10,8 +10,9 @@ import type { MouthKey, Phone } from '../voice/types.ts';
 import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
 import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
-import type { RigAnimation, RigFamily, RigView } from './types.ts';
+import type { RigAnimation, RigFamily, RigView, RigViewState } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
+import { isTaking } from './ui-live-session.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
 import { mountMouthOptions } from './ui-mouth-options.ts';
@@ -190,12 +191,14 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     return true;
   }
   const soundOf = (t: VoiceTake, pcm: Pcm) => ({ name: soundName(t.title), pcm, offset: 0, volume: 1, ...(t.text ? { text: t.text } : {}) });
+  /** できた動きを見せる。演じる欄で録っている間は、選びもスタジオも替えない（知らせだけ）。 */
+  const show = (p: Partial<RigViewState>): void => { if (!isTaking()) store.setView(p); };
   /** 動きにして、その id を返す。だめなら null（知らせは済み）。 */
   function put(t: VoiceTake, mouth: MouthKey[], cur: RigAnimation | null): string | null {
     if (!cur) {
       const m = lipOf(t, mouth, d.family());
       if (!addNew(m, 'セリフの口パク', t)) return null;
-      store.setView({ animId: m.id, studio: true });
+      show({ animId: m.id, studio: true });
       ctx.toast(`「${m.name}」を作りました${lengthText(null, m, t.duration)}`);
       return m.id;
     }
@@ -203,7 +206,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     if (cur.builtin) {
       const m = putMouth(keepHits(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), readEvents(store)), lip);
       if (!addNew(m, '今の動きの口にする', t)) return null;
-      store.setView({ animId: m.id, playing: true });
+      show({ animId: m.id, playing: true });
       ctx.toast(`「${m.name}」を作りました${lengthText(cur, m, t.duration)}`);
       return m.id;
     }
@@ -212,7 +215,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     const next = putMouth(keepHits(base, readEvents(store)), lip);
     store.commitMotion(next, '今の動きの口にする');
     if (t.pcm) sounds.swap(base, next, soundOf(t, t.pcm));
-    store.setView({ animId: base.id, playing: true });
+    show({ animId: base.id, playing: true });
     ctx.toast(`「${base.name}」に口を付けました${lengthText(base, next, t.duration)}`);
     return base.id;
   }
@@ -277,7 +280,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       if (!base) return;
       const next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
       store.commitMotion(next, '口を作り直す');
-      store.setView({ animId: base.id });
+      show({ animId: base.id });
       last = { ...l, how: r.how, sig: made };
       ctx.toast(`「${base.name}」の口を作り直しました${base.loop && !next.loop ? `。${LOOP_CUT_TEXT}` : ''}`);
     });
