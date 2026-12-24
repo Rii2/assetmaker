@@ -11,6 +11,7 @@ import { buildWebDoc, motionEvents, webJson } from '../src/rig/export/web.ts';
 import { measureExport, runExport } from '../src/rig/export/run.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { runGame } from '../src/rig/export/game.ts';
+import { planParts } from '../src/rig/export/partsheet.ts';
 import type { GameFiles } from '../src/rig/export/game.ts';
 import { motionSound } from '../src/rig/export/sound.ts';
 import { webCodecsVideo } from '../src/rig/export/video.ts';
@@ -470,6 +471,9 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   const t1 = talk.slotTracks!.find((s) => s.tags)!.tags!.find((k) => { const i = Math.round(k.t * 30); const f = frameTime(talk, 30, i); return f < k.t && k.t - f < 1e-9; })!.t; const at = Math.round(t1 * 30);
   const hop = motion({ duration: talk.duration, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0, ease: 'step' }, { t: t1, v: 10, ease: 'linear' }, { t: talk.duration, v: 0 }] }] }); const [a, b] = [readAhead(hop, 30), hop].map((m) => bakeFrames(doll, front, m, 30, calm).map((p) => p.bones.head.rot));
   check('step のキーも遅れない・ほかのコマの骨は少しも動かない', a[at] === 10 && b[at] === 0 && a.every((v, i) => i === at || v === b[i]), `${a[at]}・${b[at]}`);
+  // パーツ別のシートも同じコマで替わる（重なり順の入れ替わりで見る）
+  const flip = motion({ duration: talk.duration, slotTracks: [{ slot: 'mouth', z: [{ t: 0, z: 0 }, { t: t1, z: -100 }] }] }); const pj: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'parts', animIds: [flip.id], fps: 30, scale: 0.25, auto: calm };
+  const order = planParts({ job: pj, character: doll, template: front, anims: [flip], look: collectLook(doll, front, pj, [flip]), dir: 'x' }).doc.order; check('パーツ別のシートの重なり順も、遅れずに替わる', order.length === 1 && order[0].from === at, JSON.stringify(order.map((x) => [x.from, x.to])));
   const walk = preset('walk'); check('替わりの無い動きは、同じ物を返す', readAhead(walk, 24) === walk && readAhead(talk, 24) !== undefined && talk.slotTracks!.some((s) => s.tags?.some((k) => k.t === t1)));
 }
 
