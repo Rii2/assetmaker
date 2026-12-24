@@ -16,7 +16,7 @@ export interface KeyDeps {
 /** 字を打つ所。選ぶ箱（select）は入れない: 細かさや機械を選んだすぐ後の R や A が、黙って箱に吸われないように（箱を開いている間は、ブラウザが字を渡してこない）。 */
 const TYPING = 'input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"]), textarea, [contenteditable="true"], [contenteditable=""]';
 /** 開いている間、Esc を先に渡す物（「?」の吹き出し・メニュー・確かめの窓・このアプリについて）。 */
-const POPUPS = '.help-wrap.open, [role="menu"]:not([hidden]), dialog[open], #about-pop:not([hidden])';
+const POPUPS = '.help-wrap.open .help-pop, [role="menu"]:not([hidden]), dialog[open], #about-pop:not([hidden])';
 const popup = (doc: Document): boolean => [...doc.querySelectorAll(POPUPS)].some((x) => x.getClientRects().length > 0); // ほかの作業画面に隠れている物は数えない
 
 /** win（主の窓か、配信用の窓）のキーを受ける。 */

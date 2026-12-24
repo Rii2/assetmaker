@@ -46,7 +46,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const link = faceLink(); const holds = createHolds();
 
   let phase: Phase = 'idle'; let quit: AbortController | null = null; let countFrom = 0; let ownMouth = false; let recMic: MicLive | null = null; let speedWas: number | null = null;
-  let over = again?.over ?? false; let dest: Dest = again?.dest ?? 'new'; let wasBusy = false;
+  let over = again?.over ?? false; let dest: Dest = again?.dest ?? 'new'; let wasHeld = 0;
   const baseNow = (): RigAnimation | null => { const id = store.view.animId; return id === null ? null : ctx.animations().find((a) => a.id === id) ?? null; };
   const names = (): string[] => store.motions.map((m) => m.name);
 
@@ -94,11 +94,12 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   document.querySelector('#rig-stage .rg-view')?.append(cover);
 
   // ---- 状態を画面へ ----
-  const busy = (): boolean => uses.some((u) => u.part.busy);
+  const busy = (): boolean => uses.some((u) => u.part.busy); const opening = (u: Use): boolean => u.on && (!u.ready || u.part.opening);
   const noRoom = (): boolean => (dest === 'new' || baseNow()?.builtin !== false) && !canAddMotion(store.motions.length);
   const LIMIT = `${MOTION_LIMIT_TEXT}。|「自分の動き」から、|要らない物を|消してください`;
   function whyNot(): string | null {
-    if (!uses.some((u) => u.ready)) return uses.some((u) => u.on) ? '用意ができると、|録れます' : '「使う物」から、|1 つ選んでください';
+    if (!uses.some((u) => u.on)) return '「使う物」から、|1 つ選んでください';
+    if (uses.some(opening)) return '用意ができると、|録れます'; // 1 つでも途中なら待つ（マイクを押したのに、黙って音の無い録りにしない）
     if (busy()) return '覚え終わると、|録れます';
     return noRoom() ? LIMIT : null;
   }
@@ -109,7 +110,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
     const idle = phase === 'idle'; const base = baseNow(); if (!base) { over = false; dest = 'new'; }
     el.dataset.state = phase; cover.dataset.state = phase; cover.hidden = phase !== 'count' && phase !== 'rec';
     for (const f of el.querySelectorAll<HTMLFieldSetElement>('.lv-lock')) f.disabled = !idle;
-    for (const u of uses) { u.btn.setAttribute('aria-pressed', String(u.on)); u.btn.setAttribute('aria-busy', String(u.on && !u.ready)); }
+    for (const u of uses) { u.btn.setAttribute('aria-pressed', String(u.on)); u.btn.setAttribute('aria-busy', String(opening(u))); }
     for (const s of [ground, place]) s.el.querySelector<HTMLButtonElement>('button:last-child')!.disabled = !base;
     noBase.hidden = base !== null;
     ground.set(over ? 'motion' : 'rest'); place.set(dest); say(placeText, destText(dest === 'over', base));
@@ -121,14 +122,14 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
     if (signal.aborted) return;
     for (const u of uses) if (u.on) u.part.paint();
     win.paint(); say(mouth, mouthText(rig.mouthFrom, rig.mouth, prefs.options.parts.mouth, hand.on));
-    if (busy() !== wasBusy) { wasBusy = !wasBusy; sync(); }
+    const held = Number(busy()) + 2 * Number(uses.some(opening)); if (held !== wasHeld) { wasHeld = held; sync(); }
     if (phase === 'count') {
       const n = countAt(clock() - countFrom);
       if (n === 0) startTake(); else if (coverNum.textContent !== String(n)) { coverNum.textContent = String(n); time.textContent = `あと ${n}`; }
     }
     if (phase !== 'rec') return;
     if (rig.mouthFrom !== 'mic' && isOpen(rig.mouth)) ownMouth = true;
-    time.textContent = timeText(rig.seconds); coverTime.textContent = `${rig.seconds.toFixed(1)} 秒`;
+    const at = timeText(rig.seconds); time.textContent = at; coverTime.textContent = `${at.split(' ')[0]} 秒`; // 2 か所の時間を、同じ数に
     if (!rig.recording) void finish(); // 20 秒になった
   }
 
@@ -169,6 +170,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   /** やめる（録った物は捨てる）。 */
   function drop(): void {
     quit?.abort(); quit = null; rig.stopRecord(); recMic?.stopRecord(); recMic = null; endOver();
+    for (const x of el.querySelectorAll('.help-wrap.open')) x.classList.remove('open'); // マウスの下に来て隠してあった「?」を、やめた時に急に出さない（次の Esc が、その吹き出しに取られる）
     phase = 'idle'; tell.say('やめました'); sync();
   }
   async function finish(): Promise<void> {

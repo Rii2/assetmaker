@@ -83,7 +83,10 @@ const calibOf = (yaw: number): FaceCalib => ({ version: 1, yaw, pitch: 0, roll: 
 // ---- 文 ----------------------------------------------------------------------------------------
 {
   check('計器: -60 dB で 0・-10 dB で 1・その間は、大きいほど長い', meterOf(0) === 0 && meterOf(0.0009) === 0 && near(meterOf(0.01), 0.4, 1e-9) && meterOf(0.33) === 1 && meterOf(1) === 1 && meterOf(NaN) === 0);
-  check('カメラの様子: 返事を待つ・見ている・1 秒見えない', plain(faceText({ waiting: true, since: null, rate: 0 })).includes('起こしています') && plain(faceText({ waiting: false, since: 0.2, rate: 28 })) === '28 枚/秒・顔を見ています' && plain(faceText({ waiting: false, since: 0, rate: 0 })) === '顔を見ています' && plain(faceText({ waiting: false, since: 1, rate: 3 })) === '顔が見えません' && plain(faceText({ waiting: false, since: null, rate: 0 })) === '顔が見えません');
+  const cam = (o: Partial<Parameters<typeof faceText>[0]>): string => plain(faceText({ heard: 0.03, gone: null, met: true, rate: 28, ...o }));
+  check('カメラの様子: 返事を待つ・見ている・1 秒見えない', cam({ heard: null, met: false, rate: 0 }).includes('起こしています') && cam({}) === '28 枚/秒・顔を見ています' && cam({ rate: 0 }) === '顔を見ています' && cam({ gone: 1, rate: 3 }) === '顔が見えません' && cam({ gone: 1, met: false, rate: 0 }) === '顔が見えません');
+  check('カメラの様子: 顔の無い返事が 1 秒続くまでは「見えません」と言わない（初めの返事が「無い」でも）', cam({ gone: 0.9 }) === '28 枚/秒・顔を見ています' && [0, 0.9].every((gone) => cam({ gone, met: false, rate: 0 }).includes('起こしています')));
+  check('カメラの様子: 返事が遅いだけなら「見ています」・3 秒途切れたら、「見えません」ではなく、待っている事', cam({ heard: 2.9, rate: 0 }) === '顔を見ています' && [cam({ heard: 3, rate: 0 }), cam({ heard: 5, gone: 4, rate: 0 }), cam({ heard: 9, met: false, gone: 0, rate: 0 })].every((s) => s === '顔を読む係の返事を待っています…'), cam({ heard: 3 }));
   const shut = { shape: 'n', level: 0 } as const;
   check('口の出どころ: 何が、どの字で動かしているか', plain(mouthText('mic', { shape: 'o', level: 0.5 }, true, true)) === '口は、マイクで動いています「お」' && plain(mouthText('manual', { shape: 'a', level: 1 }, true, true)).includes('キー') && plain(mouthText('camera', shut, true, false)) === '口は、カメラで動いています');
   check('口の出どころ: 動かす物が無い時は、動かし方か、無い事', plain(mouthText(null, shut, true, true)).includes('A I U E O') && plain(mouthText(null, shut, true, false)).includes('ありません') && mouthText('mic', { shape: 'a', level: 1 }, false, true).includes('切って'));
@@ -238,6 +241,10 @@ const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.string
   check('音を合わせる: 後で音を外したなら、やり直しても敷き直さない', walkBack(gone) === 'なし なし なし なし なし');
   const softer = laid(null); softer.guide.set(softer.id, { ...softer.guide.get(softer.id)!, volume: 0.4 }); softer.store.undo(); const none = softer.name(); softer.store.redo();
   check('音を合わせる: 後で変えた音量は、やり直した時も残る', none === 'なし' && softer.guide.get(softer.id)?.volume === 0.4);
+  const twice = laid(null); const mid = twice.store.motions[0]; const top = layTake(mid, acted(2), 'x')!; const second = { before: mid, after: top, was: twice.guide.get(twice.id), now: sound('2 回目の声', 0.25) };
+  twice.store.commitMotion(top, '演じて重ねる'); twice.guide.set(twice.id, second.now); followSound(twice.store, twice.guide, second);
+  const trail = (['undo', 'undo', 'redo', 'redo', 'undo', 'undo'] as const).map((k) => { twice.store[k](); return twice.name(); });
+  check('音を合わせる: 2 回続けて重ねたら、2 回戻すと音の無い初めの形に・2 回やり直すと後の音に', trail.join('・') === '録った声・なし・録った声・2 回目の声・録った声・なし', trail.join('・'));
   const cut = laid(null); cut.off(); cut.store.undo();
   check('音を合わせる: 外した後は、何もしない', cut.name() === '録った声');
 }

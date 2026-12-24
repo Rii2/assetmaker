@@ -26,6 +26,8 @@ export interface LiveUse {
   stop(): void;
   /** 正面や声を覚えている途中か（その間は録れない）。 */
   readonly busy: boolean;
+  /** 機械を開いている途中か（許しを待っている・別の機械につなぎ替えている）。その間に録ると、その物の音や顔が抜ける。 */
+  readonly opening: boolean;
   /** 覚えている途中なら、やめて true。 */
   cancel(): boolean;
   /** ステージの 1 コマごと（計器と字を描き直す）。 */

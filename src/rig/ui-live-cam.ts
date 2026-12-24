@@ -34,19 +34,19 @@ export function mountCamera(hub: LiveHub, link: FaceLink, lost: (text: string) =
   el.append(top, tell.el, lockable(picker.el), line(FACE_PRIVACY));
 
   let quit: AbortController | null = null; let cam: CameraLive | null = null; let calib: FaceCalib | null = null; let asked = false;
-  let replied = false; let seenAt: number | null = null; let trouble = false; let rate = 0; let ratedAt = 0;
+  let heardAt: number | null = null; let goneAt: number | null = null; let met = false; let trouble = false; let rate = 0; let ratedAt = 0; // heardAt = 最後の返事・goneAt = 顔の無い返事が続き始めた時（どちらも、届いた時刻）
   let learning: AbortController | null = null; let faces: FaceRaw[] | null = null;
 
   function onFace(raw: FaceRaw | null, at: number): void {
-    replied = true;
+    heardAt = clock();
     if (trouble) { trouble = false; tell.say(calib ? null : FRONT_FIRST); }
-    if (raw) { seenAt = at; faces?.push(raw); }
+    if (raw) { met = true; goneAt = null; faces?.push(raw); } else goneAt ??= heardAt;
     hub.rig.setFace(raw && faceToLive(raw, calib, hub.prefs.options), at);
   }
   /** カメラだけを開く（読む係は、もう確かめてある）。 */
   async function connect(): Promise<void> {
     const ac = quit = inner(hub.signal);
-    replied = false; seenAt = null; trouble = false; rate = 0; ratedAt = clock(); tell.say(null); say(state, 'カメラを|開いています…|聞かれたら|「許可」を|押してください');
+    front.disabled = true; heardAt = goneAt = null; met = trouble = false; rate = 0; ratedAt = clock(); tell.say(null); say(state, 'カメラを|開いています…|聞かれたら|「許可」を|押してください');
     const opened = await openCamera({
       deviceId: hub.prefs.camera || undefined, link, signal: ac.signal, onFace,
       onError(text) {
@@ -58,7 +58,7 @@ export function mountCamera(hub: LiveHub, link: FaceLink, lost: (text: string) =
     if (ac.signal.aborted) { opened.stop(); throw cancelled(); }
     cam = opened; screen.prepend(opened.video); picker.show(opened.deviceId);
     if (opened.deviceId) hub.save({ camera: opened.deviceId });
-    calib = readCalibs()[opened.deviceId] ?? null; if (!calib) tell.say(FRONT_FIRST);
+    calib = readCalibs()[opened.deviceId] ?? null; if (!calib) tell.say(FRONT_FIRST); front.disabled = false;
   }
   function disconnect(): void {
     learning?.abort(); quit?.abort(); quit = null;
@@ -97,14 +97,14 @@ export function mountCamera(hub: LiveHub, link: FaceLink, lost: (text: string) =
       const ac = quit = inner(hub.signal);
       await checkFace(link);
       if (ac.signal.aborted) throw cancelled();
-      asked = true; await connect(); front.disabled = false;
+      asked = true; await connect();
     },
-    get busy() { return learning !== null; },
+    get busy() { return learning !== null; }, get opening() { return quit !== null && !cam; },
     cancel() { if (!learning) return false; learning.abort(); return true; },
     paint() {
       if (!cam) return;
       const now = clock(); if (now - ratedAt >= 0.5) { ratedAt = now; rate = cam.rate; } // 毎コマ書き換えると、字がちらつく
-      say(state, trouble ? '顔を|読めていません' : faceText({ waiting: !replied, since: seenAt === null ? null : now - seenAt, rate }));
+      say(state, trouble ? '顔を|読めていません' : faceText({ heard: heardAt === null ? null : now - heardAt, gone: heardAt === null || goneAt === null ? null : heardAt - goneAt, met, rate }));
     },
   };
 }

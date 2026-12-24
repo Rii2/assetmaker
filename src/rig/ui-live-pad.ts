@@ -67,7 +67,7 @@ export function mountPad(hub: LiveHub, holds: Holds): PadUse {
   const aim = (): { x: number; y: number } => ({ x: unit(spot.x + stick.x), y: unit(spot.y + stick.y) });
   const stop = (): void => { on = false; el.hidden = true; arrows.clear(); rest(); stick = { x: 0, y: 0 }; hub.rig.setManual(null); };
   return {
-    el, busy: false, cancel: () => false, stop,
+    el, busy: false, opening: false, cancel: () => false, stop,
     async start() { on = true; used = false; el.hidden = false; },
     step(dt) {
       if (!on) return;

@@ -157,10 +157,16 @@ export function mouthText(from: MouthFrom | null, m: LiveMouth, on: boolean, han
 /** 大きさ（RMS・0〜1）→ 計器の長さ（0〜1）。-60 dB で 0・-10 dB で 1。 */
 export const meterOf = (rms: number): number => (rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 60) / 50)) : 0);
 
-/** カメラの様子。since = 最後に顔が見えてからの秒（まだ 1 度も見えていなければ null）・waiting = 顔を読む係の返事がまだ 1 つも無い。 */
-export function faceText(s: { waiting: boolean; since: number | null; rate: number }): string {
-  if (s.waiting) return '顔を読む係を|起こしています…';
-  if (s.since === null || s.since >= 1) return '顔が|見えません';
+/** 顔を読む係の返事がこれより長く来なければ、顔の有る無しは言わず、待っている事を出す（秒）。 */
+const LATE = 3;
+/**
+ * カメラの様子。秒は、写した時刻ではなく、返事の届いた時刻で数える（1 枚を読むのに 1 秒かかる PC で、顔が在るのに「見えない」と出さない）。
+ * heard = 最後の返事から（まだ 1 つも無ければ null）・gone = 顔の無い返事が続いた長さ（顔の在る返事が来れば null）・met = 1 度でも顔が写ったか。
+ */
+export function faceText(s: { heard: number | null; gone: number | null; met: boolean; rate: number }): string {
+  if (s.heard !== null && s.heard >= LATE) return '顔を読む係の|返事を|待っています…';
+  if (s.gone !== null && s.gone >= 1) return '顔が|見えません';
+  if (s.heard === null || !s.met) return '顔を読む係を|起こしています…';
   return `${s.rate ? `${s.rate} 枚/秒|・` : ''}顔を|見ています`; // 開いてすぐは、まだ数えていない
 }
 export const FACE_PRIVACY = '映像は、|この PC の外へ出ません。|保存もしません';
