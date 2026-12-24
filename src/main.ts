@@ -1121,7 +1121,7 @@ shell.onChange((id) => { if (id === 'import') workSession.refresh(); });
 // 作品ファイルは、どの画面に落としても作品として開く（10・11・09 の受け口より先に見る）
 window.addEventListener('drop', (e) => {
   const f = [...(e.dataTransfer?.files ?? [])].find(isWorkFile);
-  if (!f) return;
+  if (!f || document.querySelector('dialog[open]')) return; // 窓が開いている間は、後ろの作品を替えない（下の受け口が止める）
   e.preventDefault();
   e.stopImmediatePropagation();
   dragDepth = 0;
@@ -1871,7 +1871,7 @@ let dragDepth = 0;
 const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
 const inBatch = () => shell.current === 'batch'; // 画像が無くても同じ（一覧が自分で受ける）
 const inRigArea = (e: Event) => e.target instanceof Element && e.target.closest('#rig-stage, #rig-panel, #scene-stage, #scene-panel') !== null; // 10 アニメ・11 動画の画面の上へのドロップは、その画面が受ける
-window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch() && !inRigArea(e)) { dragDepth++; $('drop-text').textContent = dropText(shell.current, source !== null); overlay.classList.add('show'); } });
+window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !inBatch() && !inRigArea(e) && !document.querySelector('dialog[open]')) { dragDepth++; $('drop-text').textContent = dropText(shell.current, source !== null); overlay.classList.add('show'); } });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.classList.remove('show'); } });
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', (e) => {

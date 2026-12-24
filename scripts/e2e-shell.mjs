@@ -634,7 +634,9 @@ async function main() {
     await click('#btn-sample');
     await waitFor(loaded, 20000, 'サンプル');
     await gotoWs('vector');
-    const drop = async (x, y) => { const data = { items: [], files: [join(FIX, 'dropped.png')], dragOperationsMask: 1 }; for (const type of ['dragEnter', 'dragOver', 'drop']) await send('Input.dispatchDragEvent', { type, x, y, data }); await sleep(900); };
+    const veil = () => ev(`document.getElementById('drop-overlay').classList.contains('show')`);
+    let veiled = false; // 落とす手前で、「ここに落とすと…」の重ねが出ていたか
+    const drop = async (x, y, name = 'dropped.png') => { const data = { items: [], files: [join(FIX, name)], dragOperationsMask: 1 }; for (const type of ['dragEnter', 'dragOver', 'drop']) { if (type === 'drop') veiled = await veil(); await send('Input.dispatchDragEvent', { type, x, y, data }); } await sleep(900); };
     const paste = async () => { await ev(`(() => { const png = Uint8Array.from(atob(${JSON.stringify(readFileSync(join(FIX, 'pasted.png')).toString('base64'))}), (c) => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([png], 'pasted.png', { type: 'image/png' })); (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`); await sleep(900); };
     const nameNow = () => text('.file-name');
     await pressQuestion();
@@ -646,12 +648,16 @@ async function main() {
     check('窓の上へ落とす: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
     await drop(4, 4);
     check('窓の外側へ落とす: 絵は替わらない・ページも移らない・重ねは残らない', (await nameNow()) === 'sample.png' && (await ev(`location.href`)) === href && !(await ev(`document.getElementById('drop-overlay').classList.contains('show')`)), await nameNow());
+    check('窓が開いている間は、「ここに落とすと…」の重ねも出ない', !veiled);
+    writeFileSync(join(FIX, 'work.amproj'), 'x');
+    await drop(4, 4, 'work.amproj');
+    check('窓が開いている間に作品ファイル（.amproj）を落とす: 読みに行かない（絵も知らせも変わらない）', (await nameNow()) === 'sample.png' && !(await ev(`!document.getElementById('toast').hidden && /作品/.test(document.getElementById('toast').textContent)`)), await text('#toast'));
     await paste();
     check('窓が開いている間に貼る: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
     await drop(mid.x, mid.y);
-    check('閉じた後は、落とすと開く', (await nameNow()) === 'dropped.png', await nameNow());
+    check('閉じた後は、落とすと開く（重ねも出る）', (await nameNow()) === 'dropped.png' && veiled, await nameNow());
     await paste();
     check('閉じた後は、貼ると開く', (await nameNow()) === 'pasted.png', await nameNow());
   });
