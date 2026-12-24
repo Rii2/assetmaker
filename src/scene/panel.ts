@@ -24,10 +24,12 @@ import {
 } from './edit.ts';
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
+import { removeFace, removeSkinKey } from './faces.ts';
 import { safeName } from '../rig/export/names.ts';
 import { createMedia, mediaKind, takeOrder } from './media.ts';
 import type { Pcm } from './mix.ts';
 import { createPlayer } from './player.ts';
+import { removeMarker } from './markers.ts';
 import { addMannequin, sampleProject } from './sample.ts';
 import { createSceneStore } from './store.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
@@ -505,9 +507,12 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   const stage = createSceneStage({
     root: host.stage, store, media, player, seek, toggle,
     empty: { sample: () => { void replaceWith(() => sampleProject(store.project)); }, cast: () => { const r = rigOrToast(); if (r) putCast(r); }, open: () => { void openPicker(); } },
-    zoom: (k) => timeline.zoomBy(k), zoomFit: () => timeline.fit(), thumbsReady: () => timeline.render(),
+    zoom: (k) => timeline.zoomBy(k), zoomFit: () => timeline.fit(), thumbsReady: () => timeline.render(), loopChanged: () => timeline.render(),
   });
-  const timeline = mountSceneTimeline({ root: stage.timelineHost, store, seek, pcm: bank, thumb: (id, hgt) => stage.thumb(id, hgt) });
+  const timeline = mountSceneTimeline({
+    root: stage.timelineHost, store, seek, pcm: bank, thumb: (id, hgt) => stage.thumb(id, hgt),
+    remove: removePicked, ranged: () => stage.useRange(), cutLoop: () => stage.cutLoop, say: (m, k) => host.toast(m, k),
+  });
 
   const ctx: SceneCtx = {
     store, media, player, stage, toast: host.toast, confirm, pickFiles, seek, now, run,
@@ -517,7 +522,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
     replaceWithRig: (id) => { const r = rigOrToast(); if (r) swapCast(id, r); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
-    settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, editMouth: (id) => timeline.focusLine(id), saveProject,
+    settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, editMouth: (id) => { pause(); timeline.focusLine(id); }, saveProject,
   };
   const sections: Record<Step, Section> = {
     1: mountAssets(secs[1].root, ctx), 2: mountCut(secs[2].root, ctx), 3: mountItem(secs[3].root, ctx), 4: mountAudio(secs[4].root, ctx), 5: mountExport(secs[5].root, ctx), 6: mountLight(secs[6].root, ctx),
@@ -546,7 +551,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       const a = lastView; const b = store.view; lastView = b;
       stage.draw();
       // 再生中は、線と時刻だけ動かす（右の欄は止まってから）
-      if (b.playing && a.playing && a.cutId === b.cutId && a.pick === b.pick && a.step === b.step) { timeline.renderHead(); stage.sync(); return; }
+      if (b.playing && a.playing && a.cutId === b.cutId && a.pick === b.pick && a.step === b.step && a.range === b.range) { timeline.renderHead(); stage.sync(); return; }
       later();
       return;
     }
@@ -568,6 +573,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
   function removePicked(): void {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
+    if (timeline.removeMulti()) return;
     const v = store.view; const p = store.project; const k = v.pick; const c = v.cutId;
     let n = p; let label = '消す';
     switch (k.kind) {
@@ -580,6 +586,10 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       case 'light': n = removeLight(p, c, k.id); label = '照明を消す'; break;
       case 'shake': n = removeShake(p, c, k.id); label = '揺れを消す'; break;
       case 'key': n = removeKey(p, c, k.who, k.t); label = 'キーを消す'; break;
+      case 'face': n = removeFace(p, c, k.itemId, k.id); label = '表情を消す'; break;
+      case 'skin': n = removeSkinKey(p, c, k.itemId, k.t); label = '着替えを消す'; break;
+      case 'mouth': timeline.dropMouth(); return;
+      case 'marker': n = removeMarker(p, k.id); label = '目印を消す'; break;
       case 'cut': n = removeCut(p, c); label = 'カットを消す'; if (n === p) host.toast('最後の 1 つは消せません'); break;
       default: return;
     }
@@ -618,16 +628,23 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       }
       case 'Home': if (!onRange) go(0); return;
       case 'End': if (!onRange) go(layoutOf(p).frames - 1); return;
+      case ',': go(f - 1); return;
+      case '.': go(f + 1); return;
+      case '<': case '>': e.preventDefault(); timeline.jump(e.key === '<' ? -1 : 1); return;
+      // 選んでいる目印の名前・口の形（ボタンや折りたたみの上では、その部品の Enter）
+      case 'Enter': if (!(e.target instanceof Element && e.target.closest('button, summary, a, input')) && timeline.openPicked()) e.preventDefault(); return;
       case 'Delete': case 'Backspace': e.preventDefault(); if (!e.repeat) removePicked(); return; // 押しっぱなしで次々消さない
       case 'Escape':
-        if (timeline.cancel() || stage.cancel()) { e.preventDefault(); return; }
+        if (timeline.cancel() || stage.cancel() || timeline.closePop()) { e.preventDefault(); return; }
         if (stage.cameraMode) stage.setCameraMode(false); else store.setView({ pick: { kind: 'none' } });
         return;
       default:
     }
-    if (key === 's') split();
+    if (key === 's') { if (!timeline.splitMouth()) split(); }
     else if (key === 'k') { const n = now(); const it = pickedItem(store); const lid = pickedLight(store); if (lid) store.commit(placeLight(p, n.cut.id, lid, n.t, {}, true), '照明のキー'); else store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
     else if (key === 'c') stage.setCameraMode(!stage.cameraMode);
+    else if (key === 'm') { if (!e.repeat) timeline.mark(); }
+    else if (key === 'i' || key === 'o') timeline.rangeEdge(key === 'i' ? 'in' : 'out');
     else return;
     e.preventDefault();
   }
@@ -663,7 +680,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   return {
     setActive(on) {
       active = on;
-      if (!on) { pause(); if (one) { try { one.stop(); } catch { /* 済み */ } one = null; } }
+      if (!on) { pause(); timeline.closePop(); if (one) { try { one.stop(); } catch { /* 済み */ } one = null; } }
       stage.setActive(on);
       if (on) { renderPanel(); timeline.render(); stage.sync(); }
     },
