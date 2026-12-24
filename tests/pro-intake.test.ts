@@ -1,6 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pro-intake.test.ts
 // PSD・「パーツ」からの取り込みの流れ（src/rig/intake.ts）: 素体の自動えらび・取り込み直し・絵だけの差し替え・元に戻す（docs/assetmaker/pro-ui-spec.md §9）。
 // worker の受け口（handler.ts）は本物・store も本物。窓（素体を選ぶ・確かめ）だけ、ここで返事をする。絵は psd-import-figure.ts がその場で描く。
+import { readFileSync } from 'node:fs';
 import type { Layer } from 'ag-psd';
 import sharp from 'sharp';
 import { buildCharacter } from '../src/rig/assign.ts';
@@ -9,7 +10,7 @@ import { setFace } from '../src/rig/face/params.ts';
 import { createRigHandler } from '../src/rig/handler.ts';
 import { createIntake } from '../src/rig/intake.ts';
 import type { Intake } from '../src/rig/intake.ts';
-import { ART_NONE, NO_INTAKE, templateNotice } from '../src/rig/intake-model.ts';
+import { ART_NONE, NO_INTAKE, templateChoices, templateNotice } from '../src/rig/intake-model.ts';
 import type { IntakeRecord } from '../src/rig/intake-model.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
@@ -254,6 +255,18 @@ for (const id of ['front-standard', 'quarter-sd', 'beast-side', 'quad-sd']) {
   await r.intake.openPsd(file('子.psd', art));
   const c = r.store.character!;
   check(`${t.name}: 絵に合わせて選ばせても、素体・割り当て・関節・重なり・知らせが同じ`, facts({ ...c, deform: null }) === facts({ ...old.character, deform: null }) && r.intake.record.notes.join() === old.notes.join() && notice(r) === null && r.toasts.length === 0 && r.errors.length === 0, r.intake.record.notes.join(' / '));
+}
+{
+  // 実物（絵を色ごとに分けた 26 枚。部位には分かれていない）
+  const art = new Uint8Array(readFileSync(new URL('./fixtures/layers/lea-layers.psd', import.meta.url))), old = buildCharacter(sourceFromPsd(art, '子'), BUILTIN_TEMPLATES.find((t) => t.id === 'front-standard')!, { splitLimbs: true, fillHidden: false, joints: 'auto' });
+  const r = rig();
+  r.store.setTemplate('front-standard');
+  await r.intake.openPsd(file('子.psd', art));
+  const c = r.store.character!;
+  check('部位に分かれていない実物の PSD: 前と同じく全部が未割り当て・知らせも同じ・素体は替えない', c.loose.length === 25 && facts({ ...c, deform: null }) === facts({ ...old.character, deform: null }) && r.intake.record.notes.join() === old.notes.join() && notice(r) === null && r.toasts.length === 0 && r.errors.length === 0, r.intake.record.notes.join('・'));
+  await r.intake.retake();
+  const { ranks, templates, now } = r.asked[0], { top } = templateChoices(ranks, templates, now);
+  check('部位に分かれていない実物の PSD: どの素体にも当たらない（0 点）ので、選び直す窓で「いちばん合う」と言わない', top.length === 3 && top.every((e) => !e.best) && ranks.every((e) => e.score === 0), ranks.map((e) => e.score).join());
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

@@ -49,10 +49,10 @@ export function templateNotice(r: IntakeRecord, now: string, templates: readonly
 }
 
 export interface TemplateChoice { readonly template: RigTemplate; /** いちばん合う */ readonly best: boolean; /** 今の素体 */ readonly now: boolean }
-/** 「ほかの素体で取り込み直す」の窓に並べる物: 点の高い順に 3 つと、残り全部（点の無い物は、素体の並びのまま後ろ）。 */
+/** 「ほかの素体で取り込み直す」の窓に並べる物: 点の高い順に 3 つと、残り全部（点の無い物は、素体の並びのまま後ろ）。どの素体にも当たらない絵（いちばん上も 0 点）には、「いちばん合う」の印を付けない。 */
 export function templateChoices(ranks: readonly TemplateRank[], templates: readonly RigTemplate[], now: string): { top: TemplateChoice[]; rest: TemplateChoice[] } {
-  const ranked = ranks.flatMap((r) => templates.find((t) => t.id === r.id) ?? []);
-  const list = [...ranked, ...templates.filter((t) => !ranked.includes(t))].map((template, i): TemplateChoice => ({ template, best: i === 0 && ranked.length > 0, now: template.id === now }));
+  const ranked = ranks.flatMap((r) => templates.find((t) => t.id === r.id) ?? []), fits = ranks.some((r) => r.id === ranked[0]?.id && r.score > 0);
+  const list = [...ranked, ...templates.filter((t) => !ranked.includes(t))].map((template, i): TemplateChoice => ({ template, best: i === 0 && fits, now: template.id === now }));
   return { top: list.slice(0, 3), rest: list.slice(3) };
 }
 
