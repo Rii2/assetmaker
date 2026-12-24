@@ -1,13 +1,13 @@
 // 10 アニメで見ている動きと、それに敷いた音を、11 動画のカットに置く計算。契約は docs/assetmaker/pro-contract.md §11。DOM・乱数・時計なし・Node で試験できる。
 // 音は WAV にした物を受け取る（途中から始まる音の頭を切るのも、WAV にするのも、画面の側 = panel.ts）。
 import { mouthName } from '../rig/family.ts';
-import { MOUTH_SLOT, mouthReadiness } from '../rig/lipsync.ts';
+import { MOUTH_SLOT } from '../rig/lipsync.ts';
 import type { RigAnimation, SwapKey } from '../rig/types.ts';
 import { mouthFromText } from '../voice/index.ts';
 import { addActor, addClip, addLine, addSound, cutOf, putMotion, setClip, setCutDuration, setLine, setLineMouth, setLineVoice } from './edit.ts';
 import { castMotions } from './pose-track.ts';
 import { SCENE_MAX_CLIPS, SCENE_MAX_LINES, SCENE_MAX_SOUNDS } from './types.ts';
-import type { CastMember, MouthKey, SceneProject } from './types.ts';
+import type { MouthKey, SceneProject } from './types.ts';
 
 /** アニメから持って来る物。 */
 export interface Carry {
@@ -47,11 +47,6 @@ function mouthOf(a: RigAnimation, from: number, seconds: number): MouthKey[] | n
   const now = keys.filter((k) => k.t <= 0).at(-1)!;
   return [{ ...now, t: 0 }, ...keys.filter((k) => k.t > 0 && k.t < seconds)];
 }
-/**
- * 動きが自分で、口の骨を伸ばして話すか（口の絵が 1 枚だけのキャラの口パク。lipsync.ts）。セリフにも口を入れると、pose-track.ts が
- * 両方の伸びを掛け合わせて、口が 10 で見た大きさの 2 倍近くになる（1.9 倍 → 3.61 倍）。その時は、セリフの口を空にして、動きの口のまま動かす。
- */
-const stretches = (m: CastMember, a: RigAnimation): boolean => mouthReadiness(m.character) === 'no-open' && a.tracks.some((t) => t.bone === 'mouth' && (t.prop === 'sx' || t.prop === 'sy'));
 
 /**
  * 出演者を、見ている動きと音ごとカットに置く。
@@ -83,7 +78,7 @@ export function carryInto(p: SceneProject, cutId: string, castId: string, c: Car
   const line = addLine(q, cutId, sound.offset, { text, actorId: itemId }); const lineId = line.id!;
   q = setLineVoice(line.p, cutId, lineId, { ...file, mouth: mouthFromText(text, sound.seconds, p.lips) });
   const seconds = cutOf(q, cutId)!.lines.find((l) => l.id === lineId)!.duration;
-  const mouth = motion && (stretches(member, motion) ? [] : mouthOf(motion, sound.offset, seconds));
+  const mouth = motion && mouthOf(motion, sound.offset, seconds);
   if (mouth) q = setLineMouth(q, cutId, lineId, mouth, false);
   return { p: setLine(q, cutId, lineId, { volume: sound.volume }), itemId, lineId, left };
 }
