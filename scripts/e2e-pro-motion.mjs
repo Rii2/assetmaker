@@ -1146,6 +1146,7 @@ async function main() {
     await tap('.rm-compose button', '閉じる');
     await more('歩き', '直す');
     await waitStudio(true);
+    await sleep(300); // 入った直後は、下の帯の高さがまだ決まっていない（押す間にボタンが 24px 上へ動いて、押し損ねる）
     const menu = () => ev(`(() => { const m = document.querySelector('.ra-menu'), r = m.getBoundingClientRect(); return { w: Math.round(r.width), in: r.left >= 0 && r.right <= document.documentElement.clientWidth, side: m.scrollWidth - m.clientWidth, items: [...m.querySelectorAll('.ra-mi')].map((b) => ({ t: b.textContent, title: b.title, cut: b.scrollWidth > b.clientWidth, h: b.offsetHeight })) }; })()`);
     const openLib = async () => { await tap('.tl-top button[aria-label="ポーズ集"]'); await waitFor(`!!document.querySelector('.ra-menu')`, 3000, 'ポーズ集'); };
     const keep = async (name) => { await openLib(); await tap('.ra-menu [role="menuitem"]', '今の姿勢を覚える…'); await waitFor(`document.activeElement?.tagName === 'INPUT'`, 3000, '名前の入力'); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: name }); await enter(); await frames(); };
