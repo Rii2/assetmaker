@@ -13,7 +13,12 @@ import type { WorkPart } from './part.ts';
 import { WORK_MAX, WorkError } from './work.ts';
 import type { Work } from './work.ts';
 
-interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; }
+/** 10 アニメ・11 動画の口に、作品の側でまとめて言う知らせを足した物。 */
+export interface PartWork extends WorkPart {
+  /** notes = 大きすぎて入らなかった物の知らせ（「保存しました」の後に、まとめて言う）。 */
+  pack(): Promise<{ name: string; bytes: Uint8Array; done(): void; notes?: readonly string[] } | null>;
+}
+interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: PartWork; }
 export interface SessionHost {
   shell: Shell;
   client: ProjectClient;
@@ -159,6 +164,8 @@ export function createSession(h: SessionHost): Session {
       rig?.done(); scene?.done();
       const inside = [w.source && '絵', w.parts && 'パーツ', rig && 'アニメ', scene && '動画'].filter(Boolean).join('・');
       h.toast(`${file} を保存しました（${inside}）`, 'info', 5000);
+      const left = [...new Set([...(rig?.notes ?? []), ...(scene?.notes ?? [])])];
+      if (left.length) setTimeout(() => h.toast(left.join('。'), 'error', 6000)); // 「保存しました」の次に出す
     });
   }
   async function openFile(file: File): Promise<void> {

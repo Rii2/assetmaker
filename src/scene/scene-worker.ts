@@ -47,9 +47,10 @@ async function handle(req: Exclude<SceneRequest, { type: 'cancel' }>, signal: Ab
     scope.postMessage({ id, type: 'progress', done, total, label });
   };
   if (req.type === 'pack') {
-    const data = await packScene(req.project, browserPng, (d, t) => progress(d, t, '保存しています'));
+    let notes: string[] = [];
+    const data = await packScene(req.project, browserPng, (d, t) => progress(d, t, '保存しています'), (n) => { notes = n; });
     if (signal.aborted) throw new SceneError('cancelled', '中止しました');
-    scope.postMessage({ id, type: 'file', name: '', mime: 'application/octet-stream', data, notes: [] }, [data.buffer as ArrayBuffer]);
+    scope.postMessage({ id, type: 'file', name: '', mime: 'application/octet-stream', data, notes }, [data.buffer as ArrayBuffer]);
     return;
   }
   if (req.type === 'unpack') {

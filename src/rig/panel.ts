@@ -40,7 +40,7 @@ import type { DraftLook } from '../project/draft-rows.ts';
 import { openDraftBox } from '../project/drafts.ts';
 import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
-import type { WorkPart } from '../project/part.ts';
+import type { PartWork } from '../project/session.ts';
 import { outOfView } from '../shell/in-view.ts';
 import { typingIn } from '../shell/typing.ts';
 import type { RigSettled } from './types.ts';
@@ -89,7 +89,7 @@ export interface RigPanel {
   /** 札に出す、小さい絵とどこまで進んだか。 */
   look(): Promise<DraftLook>;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
-  readonly work: WorkPart;
+  readonly work: PartWork;
   /** タイムラインを外す（ステージは枠と一緒に残る）。 */
   dispose(): void;
   /** 通しの試験用（`?e2e=1` のときだけ RigDebug。それ以外は null）。 */
@@ -545,7 +545,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     });
     sync();
   }
-  const work: WorkPart = {
+  const work: PartWork = {
     dirty: isDirty,
     busy: anyBusy,
     async pack() {
@@ -555,7 +555,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       const c = at.c;
       let notes: string[] = [];
       const bytes = await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions(), sounds: motionSounds() }, (n) => { notes = n; });
-      return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); if (notes.length) setTimeout(() => host.toast(notes.join('。'), 'error', 6000)); } }; // 「保存しました」は done のすぐ後に出る。その次に出す
+      return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); }, notes };
     },
     open: (bytes) => openAmchar(bytes),
     clear: () => { if (store.character) emptyOut(); },
