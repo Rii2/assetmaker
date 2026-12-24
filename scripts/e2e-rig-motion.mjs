@@ -218,6 +218,23 @@ function unzip(buf) {
   return out;
 }
 const decodeInPage = (buf, type) => ev(`(async () => { const b = Uint8Array.from(atob(${JSON.stringify(buf.toString('base64'))}), (c) => c.charCodeAt(0)); const dec = new ImageDecoder({ data: b, type: ${JSON.stringify(type)} }); await dec.tracks.ready; const t = dec.tracks.selectedTrack; const f = await dec.decode({ frameIndex: 0 }); const r = { frames: t.frameCount, w: f.image.displayWidth, h: f.image.displayHeight }; f.image.close(); dec.close(); return r; })()`);
+/**
+ * 書き出した動画を、同じ Edge の video で最後まで再生する。長さや ended だけでは絵の止まりに気づけないので、復号したコマの数（decoded）を見る。
+ * hard = この PC は、この大きさの VP9 を画像の回路で復号できるか（できない PC では、色の決まりが無くても止まらない）。
+ */
+const playBack = (buf, type) => ev(`(async () => {
+  const b = Uint8Array.from(atob(${JSON.stringify(buf.toString('base64'))}), (c) => c.charCodeAt(0));
+  const v = document.createElement('video'); v.muted = true; v.style.cssText = 'position:fixed;left:0;top:0;width:160px;z-index:99999'; v.src = URL.createObjectURL(new Blob([b], { type: '${type}' })); document.body.append(v);
+  const within = (name, ms) => new Promise((r) => { v.addEventListener(name, () => r(true), { once: true }); setTimeout(() => r(false), ms); });
+  try {
+    if (v.readyState < 2 && !(await within('loadeddata', 15000))) return { err: v.error?.message ?? '開けない' };
+    const hard = typeof VideoDecoder !== 'undefined' && !!(await VideoDecoder.isConfigSupported({ codec: 'vp09.00.10.08', codedWidth: v.videoWidth, codedHeight: v.videoHeight, hardwareAcceleration: 'prefer-hardware' }).catch(() => null))?.supported;
+    const end = within('ended', v.duration * 1000 + 15000); await v.play(); const ended = await end;
+    const decoded = v.getVideoPlaybackQuality().totalVideoFrames;
+    const back = within('seeked', 8000); v.currentTime = v.duration / 2; const sought = await back;
+    return { ended, decoded, sought, hard, sec: v.duration, w: v.videoWidth, h: v.videoHeight };
+  } finally { URL.revokeObjectURL(v.src); v.remove(); }
+})()`);
 const measureNums = async () => {
   const t = await text('.re-measure');
   const num = (s) => Number(s.replace(/,/g, ''));
@@ -982,6 +999,29 @@ async function main() {
     await hit('.track');
     const wrong = await ev(`[...document.querySelectorAll('.re-set label.switch')].filter((l) => l.control !== l.querySelector('input')).map((l) => l.querySelector('.switch-text').firstChild.textContent)`);
     check('④ の入切は、どれも名前の相手が自分の入切', wrong.length === 0, wrong.join(' / '));
+  });
+
+  await step('18', '動画: 書き出した WebM・MP4 を video で最後まで再生 → 全部のコマが復号される・頭出しが返る', async () => {
+    await sample('front-standard');
+    await openStep(3);
+    await clickText('.rm-anims button', '歩き');
+    await openStep(4);
+    await setAnims(['walk']);
+    await pickKind('gif');
+    await seg('コマ数', '12');
+    await sleep(100);
+    await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり');
+    const { frames } = await measureNums(); // 動画は見積もりにコマ数が出ないので、同じ設定の GIF で数える
+    await pickKind('webm');
+    const webm = await exportNow();
+    check('WebM: 入れ物に色の決まり（Colour）が在る', /\.webm$/.test(webm.name) && webm.buf.subarray(0, webm.buf.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]))).includes(Buffer.from([0x55, 0xb0])), `${webm.name} ${webm.buf.length} バイト`);
+    const p = await playBack(webm.buf, 'video/webm');
+    if (p.err || p.hard) check('WebM: 最後まで再生して、全部のコマが復号される・頭出しが返る', p.ended && p.decoded === frames && p.sought, `${JSON.stringify(p)} / ${frames} コマ`);
+    else console.log(`      この PC は画像の回路で VP9 を復号できないので、再生の止まりは見ていない（色の決まりが在る事だけを見た）: ${JSON.stringify(p)}`);
+    await pickKind('mp4');
+    const mp4 = await exportNow();
+    const q = await playBack(mp4.buf, 'video/mp4');
+    check('MP4: 最後まで再生して、全部のコマが復号される・頭出しが返る', q.ended && q.decoded === frames && q.sought, `${mp4.name} ${JSON.stringify(q)} / ${frames} コマ`);
   });
 
   await step('11', 'コンソールのエラー 0', async () => {

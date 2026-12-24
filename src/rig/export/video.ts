@@ -3,7 +3,7 @@
 // - コマは 1 枚ずつ add する（全部を持ち続けない）。大きさは偶数にそろえる（右と下に 1 画素を足す）。
 // - MP4 は透明が使えないので、背景色の上に重ねる。WebM は透明を頼まれたら alpha: 'keep' を試し、使えなければ背景色に重ねて notes で知らせる。
 import type { RGBAImage } from '../../core/types.ts';
-import { muxMp4, type Mp4Audio, type VideoChunk } from './mp4.ts';
+import { colorOf, muxMp4, type Mp4Audio, type VideoChunk, type VideoColor } from './mp4.ts';
 import { openAudio } from './audio.ts';
 import { muxWebm, type WebmChunk } from './webm.ts';
 
@@ -114,6 +114,8 @@ export const webCodecsVideo: VideoFactory = async (o) => {
   const audio = o.audio ? await encodeSound(o.format, o.audio, notes) : null;
   const chunks: (VideoChunk & { alpha?: Uint8Array })[] = [];
   let avcC: Uint8Array | null = null;
+  // 色の決まり。WebM に書かないと、画像の回路で復号する PC の Edge と Chrome で 2 コマ目から絵が止まる（MP4 は書かなくても動くので、前のまま）
+  let color: VideoColor | null = null;
   let failure: Error | null = null;
   const enc = new VideoEncoder({
     output: (chunk, meta) => {
@@ -121,6 +123,7 @@ export const webCodecsVideo: VideoFactory = async (o) => {
       chunk.copyTo(data);
       const desc = meta?.decoderConfig?.description;
       if (desc && !avcC) avcC = desc instanceof ArrayBuffer ? new Uint8Array(desc.slice(0)) : bytesOf(desc as ArrayBufferView);
+      if (!color) color = colorOf(meta?.decoderConfig?.colorSpace);
       const side = (meta as { alphaSideData?: BufferSource } | undefined)?.alphaSideData;
       const alpha = side ? (side instanceof ArrayBuffer ? new Uint8Array(side.slice(0)) : bytesOf(side as ArrayBufferView)) : undefined;
       chunks.push({ data, key: chunk.type === 'key', alpha });
@@ -157,7 +160,7 @@ export const webCodecsVideo: VideoFactory = async (o) => {
       }
       const webmChunks: WebmChunk[] = chunks;
       const wa = audio && audio.codec === 'opus' ? { ...audio, codec: 'opus' as const } : null;
-      return { data: muxWebm({ width: w, height: h, fps: o.fps, codec: chosen.webmId!, alpha: chosen.alpha, chunks: webmChunks, audio: wa }), notes };
+      return { data: muxWebm({ width: w, height: h, fps: o.fps, codec: chosen.webmId!, alpha: chosen.alpha, chunks: webmChunks, audio: wa, color }), notes };
     },
     close() { if (enc.state !== 'closed') enc.close(); },
   };

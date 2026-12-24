@@ -311,13 +311,14 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   const g = globalThis as unknown as Record<string, unknown>;
   const fed: number[] = [];
   let mode: 'ok' | 'broken' | 'none' = 'ok';
+  let space: VideoColorSpaceInit | undefined;
   class FakeVideoFrame { close() {} }
   class FakeVideoEncoder {
     static async isConfigSupported() { return { supported: true }; }
     state = 'configured'; encodeQueueSize = 0; private out: (c: unknown, m: unknown) => void;
     constructor(init: { output(c: unknown, m: unknown): void }) { this.out = init.output; }
     configure() {}
-    encode(_f: unknown, o: { keyFrame: boolean }) { this.out({ byteLength: 3, copyTo: (d: Uint8Array) => d.set([1, 2, 3]), type: o.keyFrame ? 'key' : 'delta' }, { decoderConfig: { description: new Uint8Array([1, 100, 0, 30, 0xff]) } }); }
+    encode(_f: unknown, o: { keyFrame: boolean }) { this.out({ byteLength: 3, copyTo: (d: Uint8Array) => d.set([1, 2, 3]), type: o.keyFrame ? 'key' : 'delta' }, { decoderConfig: { description: new Uint8Array([1, 100, 0, 30, 0xff]), colorSpace: space } }); }
     async flush() {}
     close() { this.state = 'closed'; }
   }
@@ -350,6 +351,16 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   check('音つき WebM: Opus のトラックが入る', has(webm.data, 'A_OPUS') && webm.notes.length === 0);
   const silent = await make('mp4');
   check('音を渡さなければ映像だけ', !has(silent.data, 'soun') && fed.length === 0);
+  // 色の決まり: 書かないと、画像の回路で復号する Edge と Chrome で WebM の絵が 2 コマ目から止まる
+  const plain = await make('webm');
+  const colour = Buffer.from([0x55, 0xb0, 0x90, 0x55, 0xb1, 0x81, 6, 0x55, 0xb9, 0x81, 1, 0x55, 0xba, 0x81, 13, 0x55, 0xbb, 0x81, 1]); // 行列 6・狭い幅・伝達 13・原色 1
+  space = { primaries: 'bt709', transfer: 'iec61966-2-1', matrix: 'smpte170m', fullRange: false };
+  const tinted = await make('webm'), tinted4 = await make('mp4');
+  check('WebM: 符号化器の色の決まりを入れ物に書く', Buffer.from(tinted.data).includes(colour) && tinted.data.length > plain.data.length, `${plain.data.length} → ${tinted.data.length} バイト`);
+  check('MP4: 色の決まりが在っても、バイトは変わらない', Buffer.from(tinted4.data).equals(silent.data));
+  space = { primaries: 'bt709', transfer: 'iec61966-2-1', matrix: null };
+  check('WebM: 色の決まりを拾えない時は書かない', !Buffer.from(plain.data).includes(colour.subarray(0, 2)) && Buffer.from((await make('webm')).data).equals(plain.data));
+  space = undefined;
   mode = 'none';
   const none = await make('mp4', { l, r: l });
   check('音を入れられない環境: 音なしで作って注記', !has(none.data, 'soun') && none.notes.some((n) => /音なしで作りました/.test(n)) && !none.notes.some((n) => /WAV/.test(n)), none.notes.join());
