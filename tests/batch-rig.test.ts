@@ -13,7 +13,7 @@ import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { applySkin } from '../src/rig/character.ts';
 import { motionFits } from '../src/rig/family.ts';
-import type { PngCodec, RigAnimation, RigTemplate } from '../src/rig/types.ts';
+import type { MotionSound, PngCodec, RigAnimation, RigReply, RigRequest, RigTemplate } from '../src/rig/types.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import type { BatchItem, LogLine } from '../src/batch/types.ts';
 import { BatchError } from '../src/batch/types.ts';
@@ -24,7 +24,10 @@ import type { RigBatchSettings, RigUnitState } from '../src/batch/rig-model.ts';
 import { createUnitFolder, createUnitZip, MARK_NAME } from '../src/batch/rig-sink.ts';
 import { runRigBatch } from '../src/batch/rig-runner.ts';
 import type { RigPort } from '../src/batch/rig-runner.ts';
-import { templateOf } from '../src/batch/rig-port.ts';
+import { createRigPort, templateOf } from '../src/batch/rig-port.ts';
+import { createRigHandler } from '../src/rig/handler.ts';
+import { buildTemplatePsd } from '../src/rig/psd-out.ts';
+import { errorText } from '../src/rig/panel-model.ts';
 import { unzip } from '../src/util/unzip.ts';
 
 let passes = 0, fails = 0;
@@ -212,6 +215,37 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
     files++; if (!got || !Buffer.from(got).equals(Buffer.from(f.data))) wrong.push(at.join('/'));
   }
   check('斜め: 一括の「手を振る」「肩をすくめる」は、画面から書き出した物と同じ（Web・DragonBones・パーツ別）', r.sum.done === 3 && anims.length === 2 && files > 10 && wrong.length === 0, wrong.length ? `違う ${wrong.join(', ')}` : `${files} ファイル`);
+}
+
+// ---- 本物の口（rig-port）: worker の代わりに、同じ中身をその場で動かす ---------------------------
+{
+  /** 本物の worker と同じに、渡した物は写しになる。 */
+  const fakeWorker = (): Worker => {
+    const subs = new Set<(e: { data: RigReply }) => void>();
+    const h = createRigHandler({ png, gameFiles: GAME, post: (r) => { const data = structuredClone(r); for (const cb of subs) cb({ data }); } });
+    return { postMessage: (m: RigRequest) => { void h.handle(structuredClone(m)); }, addEventListener: (t: string, cb: never) => { if (t === 'message') subs.add(cb); }, terminate: () => {} } as unknown as Worker;
+  };
+  const real = createRigPort(fakeWorker);
+  const go = async (it: BatchItem, s: RigBatchSettings): Promise<{ root: MemDir; states: Map<string, RigUnitState> }> => {
+    const root = memDir('out');
+    const r = await runRigBatch(planUnits([it], s), s, real, createUnitFolder(root), { signal: new AbortController().signal, which: 'all', onState: () => {}, onProgress: () => {}, onLog: () => {} });
+    return { root, states: r.states };
+  };
+  const written = (root: MemDir, dir: string): Uint8Array => root.dirs.get(dir)!.dirs.get('amchar')!.files.get('あかり.amchar')!;
+  const mine: RigAnimation = { ...own, id: 'user-0000abcd' }; // user- で始まらない id は、開くたびに付け直される
+  const voice: MotionSound = { motion: mine.id, name: 'こんにちは', channels: [Int16Array.from({ length: 4800 }, (_, i) => Math.round(9000 * Math.sin(i / 7)))], offset: 0.25, volume: 0.6, text: 'こんにちは' };
+  const chara = { ...buildMannequin(front), name: 'あかり' };
+  const loud = await packCharacter(chara, front, png, [mine], undefined, [voice]), quiet = await packCharacter(chara, front, png, [mine]);
+  const { root } = await go(item('v', 'voice.amchar', loud), S({ kinds: ['web', 'package'] }));
+  const got = (await unpackCharacter(written(root, 'voice'), png)).sounds;
+  check('.amchar を開いて書き直しても、動きに敷いた声が残る（ずれ・音量・文も）', got.length === 1 && got[0].motion === mine.id && got[0].offset === 0.25 && got[0].volume === 0.6 && got[0].text === 'こんにちは' && eq([...got[0].channels[0]], [...voice.channels[0]]), `${got.length} 本`);
+  const plain = await go(item('p', 'plain.amchar', quiet), S({ kinds: ['package'] }));
+  const re = await unpackCharacter(quiet, png), want = await packCharacter(re.character, templateOf(re.character, re.template), png, re.motions);
+  check('音の無い .amchar の結果は、今までと 1 バイトも違わない', Buffer.from(written(plain.root, 'plain')).equals(Buffer.from(want)));
+  const blank = await go(item('b', 'blank.psd', buildTemplatePsd(chara, front)), S({ kinds: ['web'] })), wrong = await go(item('w', 'wrong.psd', new Uint8Array([1, 2, 3])), S({ kinds: ['web'] }));
+  const said = (r: { states: Map<string, RigUnitState> }): string => [...r.states.values()][0].message;
+  check('描いていない素体の PSD は、どこに描けばよいかを言う・読めない PSD の文は今までどおり', said(blank) === errorText('empty', 'psd-build') && said(wrong) === errorText('bad_file', 'psd'), `${said(blank)} ／ ${said(wrong)}`);
+  real.dispose();
 }
 
 // ---- 3. ZIP -------------------------------------------------------------------------------------
