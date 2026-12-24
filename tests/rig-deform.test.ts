@@ -363,5 +363,47 @@ for (const T of BUILTIN_TEMPLATES) {
   check('同じキャラクターでは、網を 1 度だけ作る', slotRig(c, SS, s, att) === slotRig(c, SS, s, att) && slotRig({ ...c }, SS, s, att) === slotRig(c, SS, s, att));
 }
 
+// ---- 10. 足首（つま先の形を保つ・継ぎ目を割らない）-------------------------------------------------------
+{
+  const SIDE = BUILTIN_TEMPLATES.find((t) => t.id === 'side-standard')!;
+  const via = (m: readonly number[], x: number, y: number): Vec2 => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+  const apart = (a: Vec2 | null, b: Vec2 | null): number => (a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 999);
+  /** 絵の不透明な点（3 画素おき）。 */
+  const dots = (a: { image: RGBAImage; x: number; y: number }): P[] => { const o: P[] = []; for (let y = 1; y < a.image.height; y += 3) for (let x = 1; x < a.image.width; x += 3) if (a.image.data[(y * a.image.width + x) * 4 + 3] > 200) o.push([a.x + x, a.y + y]); return o; };
+  const BENDS = [-60, -40, -20, 20, 40];
+  /** 足首を曲げて、点（足の骨 or すねの骨に付くはずの所）がいちばんずれた幅。 */
+  const drift = (c: RigCharacter, T: typeof SIDE, slot: string, bone: string, pts: readonly P[]): number => Math.max(...BENDS.map((deg) => { const s = solve(c, T, posed({ legLowerR: -deg, footR: deg })); const it = item(s.items, slot); return Math.max(...pts.map(([x, y]) => apart(moved(it, x, y), via(s.bones[bone], x, y)))); }));
+
+  const bad: string[] = []; let worst = 0;
+  for (const T of BUILTIN_TEMPLATES) {
+    const c = setDeform(buildMannequin(T), { enabled: true }); const j = c.joints.footR; const all = dots(c.slots.footR.variants[0]); const far = Math.max(...all.map(([x]) => x - j.x));
+    const d = drift(c, T, 'footR', 'footR', all.filter(([x]) => x - j.x > far * 0.65)); worst = Math.max(worst, d); if (d > 0.6) bad.push(`${T.name} ${d.toFixed(1)}`);
+  }
+  check('素体の全部で、足首を -60〜40 度曲げてもつま先の形が変わらない', bad.length === 0, bad.join('・') || `ずれ 最大 ${worst.toFixed(2)} 画素`);
+  const base = setDeform(buildMannequin(SIDE), { enabled: true }); const j = base.joints.footR; const k = base.joints.legLowerR;
+  check('靴（筒の無い足）は曲げずに足の骨に付き、すねはまっすぐのまま', item(solve(base, SIDE, posed({ footR: -50 })).items, 'footR').mesh === undefined && item(solve(base, SIDE, posed({ footR: -50 })).items, 'legLowerR').mesh === undefined);
+  const plan = (c: RigCharacter, id: string): string => { const g = slotRig(c, SIDE, id, c.slots[id].variants[0]); return g?.kind === 'bend' ? g.plan.joints.filter((x) => !/^foot/.test(x.bone)).map((x) => `${x.bone} ${x.b0.toFixed(1)}/${x.reach.toFixed(1)}`).join() : ''; };
+  const WANT = [['legUpperR', 'legLowerR 20.0/33.0'], ['legLowerR', 'legLowerR 20.0/33.0'], ['armLowerR', 'armLowerR 15.0/25.0,handR 11.0/18.6'], ['handR', 'handR 11.0/18.6']] as const;
+  check('ひざ・手首の曲がる幅は、足首の測り方で変わらない', WANT.every(([id, want]) => plan(base, id) === want), WANT.map(([id]) => plan(base, id)).join('｜'));
+
+  // 自分で描いた足: 長ぐつ（すねの途中まで筒）・平らに切り分けたはだし・すねと足が 1 枚
+  const put = (c: RigCharacter, id: string, a: Art | null): RigCharacter => ({ ...c, slots: { ...c.slots, [id]: { variants: a ? [{ ...base.slots[id].variants[0], ...a }] : [], active: 0 } } });
+  const g = SIDE.joints.root.y; const toe: P[] = [[j.x + 40, g - 8], [j.x + 55, g - 12], [j.x + 60, g - 6]];
+  const over = (...a: Art[]): Art => { const x = Math.min(...a.map((q) => q.x)); const y = Math.min(...a.map((q) => q.y)); const width = Math.max(...a.map((q) => q.x + q.image.width)) - x; const height = Math.max(...a.map((q) => q.y + q.image.height)) - y; const data = new Uint8ClampedArray(width * height * 4); for (const q of a) for (let v = 0; v < q.image.height; v++) for (let u = 0; u < q.image.width; u++) { const i = (v * q.image.width + u) * 4; const o = ((v + q.y - y) * width + u + q.x - x) * 4; if (q.image.data[i + 3] > data[o + 3]) data.set(q.image.data.subarray(i, i + 4), o); } return { image: { data, width, height }, x, y }; };
+  const SKIN = [255, 224, 200]; const sole = tube([[j.x, g - 13], [j.x + 62, g - 10]], [13, 9], SKIN); const instep = tube([[j.x, j.y], [j.x + 38, g - 12]], [14, 9], SKIN); const shin = tube([[k.x, k.y], [j.x, j.y]], [21, 14], SKIN);
+  const mid: P = [k.x + (j.x - k.x) * 0.5, k.y + (j.y - k.y) * 0.5];
+  const boot = put(base, 'footR', over(tube([mid, [j.x, j.y]], [22, 17], SKIN), instep, sole));
+  const cuff: P[] = [[mid[0] - 12, mid[1]], [mid[0] + 12, mid[1]], [mid[0], mid[1] + 25]];
+  check('長ぐつ: つま先は足に、筒の上はすねに付いて行く', drift(boot, SIDE, 'footR', 'footR', toe) < 0.6 && drift(boot, SIDE, 'footR', 'legLowerR', cuff) < 0.6, `${drift(boot, SIDE, 'footR', 'footR', toe).toFixed(2)}・${drift(boot, SIDE, 'footR', 'legLowerR', cuff).toFixed(2)} 画素`);
+  /** y で切り分ける（above = 上の側を残す）。 */
+  const cut = (a: Art, y: number, above: boolean): Art => { const data = a.image.data.slice(); for (let v = 0; v < a.image.height; v++) if ((v + a.y < y) !== above) data.fill(0, v * a.image.width * 4, (v + 1) * a.image.width * 4); return { ...a, image: { ...a.image, data } }; };
+  const whole = over(shin, instep, sole); const line = Math.round(j.y) - 4;
+  const bare = put(put(base, 'legLowerR', cut(whole, line, true)), 'footR', cut(whole, line, false)); let gap = 0;
+  for (const deg of BENDS) { const s = solve(bare, SIDE, posed({ legLowerR: -deg, footR: deg })).items; for (let x = -12; x <= 12; x += 3) gap = Math.max(gap, apart(moved(item(s, 'legLowerR'), j.x + x, line), moved(item(s, 'footR'), j.x + x, line))); }
+  check('平らに切り分けたはだし: かかとの継ぎ目が割れず、つま先は変わらない', gap < 1.2 && drift(bare, SIDE, 'footR', 'footR', toe) < 0.6, `継ぎ目 ${gap.toFixed(2)}・つま先 ${drift(bare, SIDE, 'footR', 'footR', toe).toFixed(2)} 画素`);
+  const one = put(put(base, 'legLowerR', whole), 'footR', null);
+  check('すねと足が 1 枚の絵でも、つま先の形が変わらない', drift(one, SIDE, 'legLowerR', 'footR', toe) < 0.6, `${drift(one, SIDE, 'legLowerR', 'footR', toe).toFixed(2)} 画素`);
+}
+
 console.log(`\n${passes} 件成功・${failures} 件失敗`);
 process.exit(failures ? 1 : 0);
