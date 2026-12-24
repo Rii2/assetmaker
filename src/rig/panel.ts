@@ -102,6 +102,8 @@ const STEP_NAMES: Record<Step, string> = { 1: '素体', 2: 'パーツと骨', 3:
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron" /></svg>';
 const UNDO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset" /></svg>';
 const NO_CHARACTER = 'キャラクターなし';
+/** 色ごとに分かれた PSD を開いた時の知らせ。 */
+const IN_COLORS_TEXT = '色ごとに分かれた PSD なので、骨には当てていません。頭・胴・腕などの部位ごとにレイヤーを分けてから、もう一度開いてください';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -329,9 +331,23 @@ export function createRigPanel(host: RigHost): RigPanel {
       setBusy(step, null);
     }
   }
+  /** 取り込みの依頼。色ごとに分かれた PSD とみなして（assign-read.ts の flat）、どの骨にも当てなかった時は、その訳と次にする事を知らせに足す。 */
+  const intakeRequest = ((req, p) => {
+    const call = request(req, p);
+    if (req.type !== 'build' || req.options.guess !== true) return call;
+    return { cancel: () => call.cancel(), promise: call.promise.then(async (r) => {
+      if (r.type !== 'character' || Object.keys(r.character.slots).length > 0) return r;
+      const { name, width, height, loose } = r.character, layers = loose.map((a) => ({ name: a.name, path: [], image: a.image, x: a.x, y: a.y, hidden: false }));
+      const read = await import('./assign-read.ts').catch(() => null); // ふだんは要らないので、この時だけ読む
+      const flat = read?.readSource({ name, width, height, layers, scale: 1, skipped: 0 }, req.template, { custom: new Map(), occupied: new Set(), guess: true, shapes: false }).flat;
+      if (!flat) return r;
+      host.toast(IN_COLORS_TEXT, 'error', 8000); // 取り込むと次の段が開いて ① の知らせは見えないので、下にも 1 度（intake.ts の素体の知らせと同じ）
+      return { ...r, notes: [IN_COLORS_TEXT, ...r.notes] };
+    }) };
+  }) as RigRequestFn;
   /** PSD・「パーツ」からの取り込み（素体を選ぶ・取り込み直す・絵だけ差し替える）。段より先に store を見る。 */
   const intake = createIntake({
-    store, request, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
+    store, request: intakeRequest, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
     prefs: () => prefs, setPrefs: (patch) => ctxSetPrefs(patch), parts: () => host.getPartsSource(), load: loadCharacter, toast: (msg, kind, ms) => host.toast(msg, kind, ms),
   });
   /** say = 足した物の文の出し方（作品ファイルの中の物は、作品を開いた知らせにまとめる）。 */
