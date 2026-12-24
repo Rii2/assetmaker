@@ -553,7 +553,7 @@ async function main() {
     await tap('.rm-voice-watch');
     await waitFor(`${D}.stage.time() > 0.15 && ${D}.stage.canvas.dataset.audio === '1'`, 5000, '頭から動き、声が鳴る').then(() => check('押すと、動きが頭から声と一緒に動く', true), (e) => check('押すと、動きが頭から声と一緒に動く', false, e.message));
     /** ブラウザの再生の道具の、左端の再生のボタン。 */
-    const listenOnly = async () => { const p = await at('.rm-voice-audio'); await clickAt(p.left + 20, p.y); await waitFor(`!document.querySelector('.rm-voice-audio').paused`, 5000, '音だけの再生'); };
+    const listenOnly = async () => { const p = await at('.rm-voice-audio'); await clickAt(p.left + 20, p.y); await waitFor(`!document.querySelector('.rm-voice-audio').paused`, 5000, '音だけの再生'); await frames(6); }; // 「再生した」の合図は、印が変わってから十数ミリ秒後に来る
     await listenOnly();
     check('音だけを聞く間、ステージは止まる（声が 2 つ重ならない）', !(await view()).playing);
     await tap('.rm-voice-watch');
@@ -647,6 +647,7 @@ async function main() {
   await step('4b', '声と、動きの長さ: 輪より長い声', async () => {
     const id = await makeOwn('待機', '12 秒の輪'); await stretchOwn(id, 12);
     await openVoice('声のファイル'); await chooseFile('.rm-voice-pick', undefined, LONGER_WAV); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める');
+    if (await exists('.rm-voice-text')) await type('.rm-voice-text', ''); // 前の手順の文が残っていたら、口がその文の割り振りになる
     await aim('今の動きの口にする');
     const before = await settled(); await make('口が付く');
     const m = (await motions())[0], fit = matching(await mouthOf(id), LONGER.phones);
