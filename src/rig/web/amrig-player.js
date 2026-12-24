@@ -722,6 +722,8 @@ class RigCharacter {
       const at = this._items(emptyPose(), still), lift = (this.asset.doc.ground || {}).lift;
       const part = lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
       const rest = this._lowest(at, part), amount = pose.ground;
+      // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す（編集画面の applyGround と同じ）
+      const floor = Math.max(rest, this._lowest(at, 'head')) + 0.5;
       const dy = (rest - this._lowest(items, part)) * amount;
       if (isFinite(dy) && dy !== 0) {
         const root = this.asset.bones[0].id, p = pose.bones[root] || REST;
@@ -729,7 +731,7 @@ class RigCharacter {
         mats = this._solve(pose);
         items = this._items(pose, mats);
       }
-      if (part && isFinite(rest) && amount >= 1 && this._lowest(items, 'head') > rest + 0.5) {
+      if (part && isFinite(rest) && amount >= 1 && this._lowest(items, 'head') > floor) {
         // 四足: 頭が地面より下へ出る分だけ、首を起こす（編集画面の applyGround と同じ探し方）
         const base = pose, p = base.bones[lift.bone] || REST;
         const raise = (a) => {
@@ -738,7 +740,7 @@ class RigCharacter {
           items = this._items(pose, mats);
         };
         let lo = 0, hi = lift.max;
-        for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; raise(m); if (this._lowest(items, 'head') > rest + 0.5) lo = m; else hi = m; }
+        for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; raise(m); if (this._lowest(items, 'head') > floor) lo = m; else hi = m; }
         raise(hi);
       }
     }

@@ -243,9 +243,9 @@ export function buildWebDoc(o: {
     // 四足の呼吸: 前脚は胸の伸び縮みを打ち消す（auto.ts）
     for (const id of ['armUpperL', 'armUpperR']) if (used.has(id)) brace[id] = rnd((joint(id).y - joint('chest').y) / unitOf(c.joints), 6);
   }
-  // 接地の測り方（skeleton.ts の applyGround と同じ）。しっぽを数えないのは、しっぽの骨が 3 つに分かれた版から・頭を分けるのは四足だけ
-  const ground: NonNullable<RigDoc['ground']> = {};
-  if (order.some((b) => b.id === 'tailMid')) ground.skip = ['tail', 'tailMid', 'tailTip'].filter((id) => slotIds.has(id));
+  // 接地の測り方（skeleton.ts の applyGround と同じ）。しっぽ（しっぽに付けた自由なパーツも）を数えないのは、しっぽの骨が 3 つに分かれた版から・頭を分けるのは四足だけ
+  const ground: NonNullable<RigDoc['ground']> = {}, tails = ['tail', 'tailMid', 'tailTip'];
+  if (order.some((b) => b.id === 'tailMid')) ground.skip = [...new Set([...tails.filter((id) => slotIds.has(id)), ...slots.filter((x) => tails.includes(x.def.bone)).map((x) => x.def.id)])];
   if ((t.family as string) === 'quadruped') {
     const neck = new Set(['neck']);
     for (const b of order) if (b.parent && neck.has(b.parent)) neck.add(b.id);

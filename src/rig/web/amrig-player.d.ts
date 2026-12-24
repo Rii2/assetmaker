@@ -63,7 +63,7 @@ export interface RigDoc {
   images: RigDocImage[];
   skins: RigDocSkin[];
   motions: RigDocMotion[];
-  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
+  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽと、しっぽに付けたパーツ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
   ground?: { skip?: string[]; lift?: { bone: string; slots: string[]; max: number } };
   auto: { breath: number; blink: number; sway: number; eyes: { slot: string; bone: string }[]; brace?: Record<string, number> };
 }

@@ -18,7 +18,7 @@ import { PartsAsset } from '../src/rig/web/amparts-player.js';
 import { addCustomSlot, addSkin, addVariant, applySkin, setActive, setJoints, setPoseMatch } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { sampleAnimation } from '../src/rig/anim.ts';
-import { solve } from '../src/rig/skeleton.ts';
+import { lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -141,6 +141,27 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
     });
   }
   check('でたらめなキャラクターと動きでも、編集画面と同じ絵になる', !wrong && worst < 0.5, `${frames} コマ・最大のずれ ${worst.toFixed(3)} px ${wrong}`);
+}
+// ---- 1c. 接地: 足の裏より下まで垂れる物（たてがみ・手綱）と、しっぽに付けた物があっても同じ ---------------------
+{
+  let worst = 0, at = '', frames = 0, over = 0;
+  for (const [id, bone, below, ids] of [['quad-standard', 'neck', 60, ['quad-idle', 'quad-eat']], ['quad-sd', 'head', 40, ['quad-walk', 'quad-eat']], ['quad-standard', 'tailTip', 60, ['quad-lie', 'quad-sit']], ['beast-side', 'tailTip', 60, ['side-down']]] as const) {
+    const t = BUILTIN_TEMPLATES.find((x) => x.id === id)!, own = addCustomSlot(buildMannequin(t), '垂れる物', bone), j = t.joints[bone];
+    const floor = lowestPoint(solve(own.character, t, null).items.filter((x) => !x.slot.startsWith('tail')))!, h = Math.round(floor - j.y) + below;
+    const c = addVariant(own.character, own.slotId, '基本', { width: 12, height: h, data: new Uint8ClampedArray(12 * h * 4).fill(255) }, j.x, j.y);
+    const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t) && a.ground === 'lock' && (ids as readonly string[]).includes(a.id)), asset = new RigAsset(docOf(c, t, anims));
+    for (const a of anims) {
+      const hero = asset.create({ play: a.id }), auto = createAuto(1);
+      for (let i = 0; i < Math.max(a.duration, 1) * 14; i++) {
+        hero.update(0.07);
+        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, hero.time()), 0.07, JOB.auto)), g = gap(hero.items(), s);
+        frames++;
+        if (lowestPoint(s.items.filter((x) => x.slot === own.slotId))! > floor + 1) over++;
+        if (g > worst) { worst = g; at = `${id}/${a.id} ${bone} ${hero.time().toFixed(2)} 秒`; }
+      }
+    }
+  }
+  check('接地: 足の裏より下まで垂れる物・しっぽに付けた物があっても、編集画面と同じ絵になる（首を起こしすぎない・体を持ち上げない）', worst < 0.15 && frames > 150 && over > 100, `${frames} コマ（垂れる物が地面より下 ${over}）・最大のずれ ${worst.toFixed(3)} px（${at}）`);
 }
 
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------
