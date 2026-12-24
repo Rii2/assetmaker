@@ -4,7 +4,7 @@
 import { setDeform } from './deform/plan.ts';
 import { ART_NONE, NO_INTAKE, artIsSource, artLeft, partsMark, templateNotice } from './intake-model.ts';
 import type { IntakeRecord, IntakeSource } from './intake-model.ts';
-import { PAPER_FIT, PAPER_OFF, TOO_LARGE_FILE_TEXT, UNSUPPORTED_ART_TEXT, baseName, buildOptions, fileKind, idleIdFor, psdOptions, tooLargeFile } from './panel-model.ts';
+import { PAPER_FIT, PAPER_MOVED, PAPER_OFF, TOO_LARGE_FILE_TEXT, UNSUPPORTED_ART_TEXT, baseName, buildOptions, fileKind, idleIdFor, psdOptions, tooLargeFile } from './panel-model.ts';
 import type { ErrorContext, ImportPrefs } from './panel-model.ts';
 import { RigError } from './types.ts';
 import type { BuildOptions, RigCharacter, RigSource, RigStore, RigTemplate, RigViewState, TemplatePick } from './types.ts';
@@ -126,7 +126,7 @@ export function createIntake(deps: IntakeDeps): Intake {
         begin(r.character, { ...cur, src: same ? { kind: 'psd', file } : cur.src, notes: r.notes, mode: null, edited: cur.edited || !same || artLeft(r.notes), sample: false });
         store.commit(r.character, '絵を差し替える');
         // 紙の大きさが違う時は、絵がずれているかもしれないので、枚数より先に言う
-        const paper = rest.find((n) => n === PAPER_FIT || n === PAPER_OFF), said = paper ? `${paper}。${head}` : head, more = rest.length > (paper ? 1 : 0);
+        const paper = rest.find((n) => n === PAPER_FIT || n === PAPER_MOVED || n === PAPER_OFF), said = paper ? `${paper}。${head}` : head, more = rest.length > (paper ? 1 : 0);
         const line = more ? `${said}。ほかの知らせは「素体」の段にあります` : said;
         // 長い知らせは 375 で 4〜5 行になる。「1 / 枚」「「素体」 / の段」と折れないようにする
         deps.toast(paper ? line.replace(/(\d) /g, '$1\u00a0').replace('」の', '」\u2060の') : line, 'info', paper ? 9000 : more ? 6000 : undefined);

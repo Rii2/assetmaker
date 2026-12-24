@@ -135,6 +135,8 @@ export function stepAfterLoad(c: RigCharacter, notes: readonly string[] = []): 2
 
 /** 前の絵に合わせて置いた時。 */
 export const PAPER_FIT = '紙の大きさが違うので、前の絵に合わせて置きました';
+/** 縦横の比は同じでも、紙を広げた・絵を動かした PSD を、前の絵に合わせて置いた時。 */
+export const PAPER_MOVED = '絵の位置が前とずれていたので、前の絵に合わせて置きました';
 /** 合わせられなかった時。 */
 export const PAPER_OFF = 'PSD の縦横の比が、今のキャラクターと違います。絵の位置がずれていたら、前と同じ大きさのキャンバスで書き出してください';
 
