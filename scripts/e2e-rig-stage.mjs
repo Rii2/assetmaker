@@ -854,18 +854,18 @@ async function main() {
     await sleep(200);
     const mkk = await getM();
     const kh = keysOf(mkk, 'head');
-    check('K: 今の時刻（0.5）に選んだ骨（head）のキーが打たれる・aria-live に 1 行', kh.length === 1 && Math.abs(kh[0].t - 0.5) < 1e-9 && /キー/.test(await live()), `${JSON.stringify(kh)} / ${await live()}`);
+    check('K: 今の時刻（0.5）に選んだ骨（head）のキーが打たれる（初めてなので 0 秒にも元の値）・aria-live に 1 行', kh.length === 2 && kh[0].t === 0 && kh[0].v === 0 && Math.abs(kh[1].t - 0.5) < 1e-9 && /キー/.test(await live()), `${JSON.stringify(kh)} / ${await live()}`);
     check('K: 打つのは選んだ骨だけ（胸にはキーが付かない）', keysOf(mkk, 'chest').length === 0);
     await keyTap('k', 'KeyK', 75, 0, 'k');
     await sleep(150);
     check('K をもう一度: すでにあると知らせて、動きは変わらない', /すでに/.test(await live()) && JSON.stringify(await getM()) === JSON.stringify(mkk));
-    const v0 = kh[0].v;
+    const v0 = kh[1].v;
     await keyTap('ArrowRight', 'ArrowRight', 39);
     await sleep(100);
-    check('→: 選んだ骨が +1 度回ってキーになる', Math.abs(keysOf(await getM(), 'head')[0].v - (v0 + 1)) < 1e-9, JSON.stringify(keysOf(await getM(), 'head')));
+    check('→: 選んだ骨が +1 度回ってキーになる', Math.abs(keysOf(await getM(), 'head')[1].v - (v0 + 1)) < 1e-9, JSON.stringify(keysOf(await getM(), 'head')));
     await keyTap('ArrowLeft', 'ArrowLeft', 37, SHIFT);
     await sleep(100);
-    check('Shift+←: -5 度（合わせて -4 度）', Math.abs(keysOf(await getM(), 'head')[0].v - (v0 - 4)) < 1e-9);
+    check('Shift+←: -5 度（合わせて -4 度）', Math.abs(keysOf(await getM(), 'head')[1].v - (v0 - 4)) < 1e-9);
     await sleep(900);
     const mr = JSON.stringify(await getM());
     await keyTap('z', 'KeyZ', 90, CTRL);
@@ -889,7 +889,7 @@ async function main() {
     await sleep(250);
     const mh1 = await getM();
     const ru = keysOf(mh1, 'armUpperR');
-    check('回す取っ手: ドラッグでその骨だけ約 +30 度回ってキーになる', ru.length >= 1 && Math.abs(ru[0].v - (keysOf(mh0, 'armUpperR')[0]?.v ?? 0) - 30) < 2 && keysOf(mh1, 'armLowerR').length === keysOf(mh0, 'armLowerR').length, JSON.stringify(ru));
+    check('回す取っ手: ドラッグでその骨だけ約 +30 度回ってキーになる', ru.length >= 1 && Math.abs(ru.at(-1).v - (keysOf(mh0, 'armUpperR').at(-1)?.v ?? 0) - 30) < 2 && keysOf(mh1, 'armLowerR').length === keysOf(mh0, 'armLowerR').length, JSON.stringify(ru));
     check('回す取っ手: 取っ手のない root・目・眉・口は選んでも取っ手が出ない', await (async () => { await setView({ selectedBone: 'root' }); await sleep(150); return (await data('handle')) === ''; })());
 
     // ---- 可動域の弧 ----

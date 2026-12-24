@@ -260,7 +260,7 @@ async function main() {
     check('時刻を動かすと、盤もその時の値になる', Math.abs(parseFloat(await ev(`document.querySelector('.rf-pad[data-pad="gazeX"]').getAttribute('aria-valuenow')`))) < 60, await ev(`document.querySelector('.rf-pad[data-pad="gazeX"]').getAttribute('aria-valuetext')`));
     await shot('3-studio');
     await rigX('d.store.undo()');
-    check('引いた分は 1 手で戻る', (await m()).tracks.find((t) => t.bone === 'gaze' && t.prop === 'tx').keys.every((k) => k.v > 0));
+    check('引いた分は 1 手で戻る', (await m()).tracks.find((t) => t.bone === 'gaze' && t.prop === 'tx').keys.map((k) => `${k.t}:${k.v}`).join(' ') === '0:0 0.5:1 2:0');
     await rigX(`d.store.setView({ studio: false })`);
   });
 
