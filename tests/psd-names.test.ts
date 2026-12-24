@@ -204,6 +204,11 @@ console.log('--- 全体を包むグループの名前（人の名前・「体」
   check('合う素体えらびも、包まない時と同じ点', other.length === 0, other.join());
   const swap = ['mayu', '頭'].map((w) => replaceArt(make(inside(blank(), w)), FRONT, page(inside(blank().map((l, i) => ({ ...l, image: tint({ ...l }, -20 - i).image })), w))));
   check('差し替えも同じ読み方: 25 枚とも、自分の描き直しに入れ替わる', swap.every((r) => r.replaced === doll.ids.length && r.added === 0 && !has(r.notes, '前の絵のまま')), swap.map((r) => `${r.replaced}+${r.added}`).join());
+  // 描き直した所だけの PSD: 広く描いてあるのは全身だけなので、グループの名前は部品の名前。中の絵が、どれも別の今の絵とそっくりなら、その絵へ
+  const all = make(base()), part = (name: string, list: [string, Art][]) => { const r = replaceArt(all, FRONT, page(inside(list.map(([n, a]) => raw(n, a)), name))); return `${r.replaced}+${r.added} ${Object.keys(r.character.slots).filter((id) => r.character.slots[id].variants.some((v, i) => v.image !== all.slots[id]?.variants[i]?.image)).sort()}`; };
+  const again = (id: string, d = 20): Art => tint(doll.art(id), d), lip = (w: number): Art => round(J.mouth.x, J.mouth.y, w, 5, RED);
+  const redrawn = [part('前髪', [['レイヤー 1', again('hairFront')], ['レイヤー 2', again('hairFront', 10)]]), part('口', [['あ', lip(12)], ['い', lip(16)]]), part('髪', ['hairFront', 'hairSideL', 'hairSideR', 'hairBack'].map((id, i) => ['レイヤー ' + i, again(id)]))];
+  check('描き直した所だけの PSD: 「前髪」の中の 2 枚は前髪へ（頭の絵を、髪の絵に替えない）・「口」の「あ」「い」は口へ・「髪」の中の 4 枚はそれぞれの髪へ', redrawn.join(' ') === '2+0 hairFront 0+2 mouth 4+0 hairBack,hairFront,hairSideL,hairSideR', redrawn.join(' '));
   // グループの名前が、部品の名前の物
   const FACE = doll.ids.filter((id) => /^(head|hair|eye|brow|mouth)/.test(id)), only = make(inside(blank(FACE), '頭')), arm = ['handL', 'armLowerL', 'armUpperL'];
   check('頭だけの PSD の「頭」・左右の決まった「左腕」・1 枚だけ・2 つに分かれたグループの名前は、今までどおり部品の名前', Object.keys(only.slots).join() === 'head' && Object.keys(make(inside(blank(arm), '左腕')).slots).join() === 'armUpperL' && Object.keys(make(inside(blank(['body']), '腰')).slots).join() === 'hips'

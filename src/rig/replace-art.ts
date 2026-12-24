@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/pro-contract.md §6.6。PSD の読み方は取り込み（assign-read.ts）と同じ。DOM は触らない。引数は書き換えない。
 //   ① スロットと、バリエーションの名前で合わせる ② 名前に意味の無い絵と、名前を読めない絵は、今の絵といちばん場所と形の似た物に合わせる ③ 残りは足す。
 import { OWN_ROOM, arranged, blendNote, blocked, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName, unreadLabel } from './assign.ts';
-import { boneGroup, readSource, unwrapped } from './assign-read.ts';
+import { boneGroup, boundsOf, drawn, readSource, unwrapped } from './assign-read.ts';
 import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
 import { allSlots, slotDef } from './family.ts';
@@ -20,7 +20,8 @@ interface Old { a: Attachment; slot: string | null }
 interface Named { p: Placed; name: string; limb?: boolean }
 /** 入れ替えの組。腕・脚は、関節でつながった 2〜3 枚（付け根から先の順）・両目などは左と右の 2 枚のこともある。 */
 interface Swap { p: Placed; to: Old[]; limb?: boolean }
-interface Plan { swaps: Swap[]; adds: (Named & { slot: string })[]; own: OwnPart[]; loose: Placed[]; ignored: number; score: number; sure: boolean }
+/** sure = 残らず合った（ほかの読み方は試さなくてよい）・exact = 新しい絵が、どれもよく似た今の絵に合った。 */
+interface Plan { swaps: Swap[]; adds: (Named & { slot: string })[]; own: OwnPart[]; loose: Placed[]; ignored: number; score: number; sure: boolean; exact: boolean }
 
 // ---- 見比べる ------------------------------------------------------------------------------------
 
@@ -112,7 +113,7 @@ function once(calc: Compare): Compare {
 /** 1 通りの読み方で、新しい絵の行き先を全部決める。 */
 function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: Omit<ReadOptions, 'shapes'>, shared: Shared): Plan {
   const r = readSource(source, t, { ...o, shapes: false });
-  const plan: Plan = { swaps: [], adds: [], own: [], loose: [], ignored: r.ignored, score: 0, sure: false };
+  const plan: Plan = { swaps: [], adds: [], own: [], loose: [], ignored: r.ignored, score: 0, sure: false, exact: false };
   /** まだ新しい絵の決まっていない、今の絵。 */
   const free = new Set<Old>([...Object.entries(c.slots).flatMap(([slot, s]) => s.variants.map((a): Old => ({ a, slot }))), ...c.loose.map((a): Old => ({ a, slot: null }))]);
   const inSlot = (slot: string): Old[] => [...free].filter((e) => e.slot === slot);
@@ -253,7 +254,16 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   const miss = plan.adds.length + plan.own.length + plan.loose.filter((p) => !p.layer.hidden).length;
   plan.score = scores.reduce((n, v) => n + 1 + v, 0) - miss * 0.5;
   plan.sure = miss === 0 && free.size === 0 && scores.every((v) => v >= 0.5); // 相手の決まっていない今の絵が残ったら、別の読み方の方が合うかもしれない
+  plan.exact = miss === 0 && scores.every((v) => v >= SAME);
   return plan;
+}
+
+/** 全身の PSD か（見えている絵が、今の絵の出ている広さの 7 割より広い）。描き直した所だけの PSD（「前髪」のグループだけ）と見分ける。 */
+function isWhole(c: RigCharacter, source: RigSource, f: number): boolean {
+  const now = Object.values(c.slots).flatMap((s): Old[] => (s.variants[s.active] ? [{ a: s.variants[s.active], slot: null }] : [])), art = boundsOf(drawn(source));
+  if (now.length === 0 || !art) return true;
+  const { l, u, r, d } = boxOf(now);
+  return art.w * art.h * f * f > (r - l) * (d - u) * 0.7;
 }
 
 /** 新しい絵がいちばん重なっている今の絵の骨（重なりが無ければ、いちばん近い絵の骨）。 */
@@ -287,7 +297,8 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
   for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
-  const bare = unwrapped(source, t); // 取り込みと同じ読み方。描き直した所だけの PSD（「左腕」のグループだけ）では、グループの名前も要るので、そのままの読み方も試す
+  // 取り込みと同じ読み方。描き直した所だけの PSD（「前髪」のグループだけ）では、グループの名前が部品の名前なので、どの絵もよく合った時だけ使い、そのままの読み方も試す
+  const bare = unwrapped(source, t), whole = bare === source || isWhole(c, source, f);
   let best: Plan | null = null, packed: Pack[] | undefined;
   const near = new Map<RigSourceLayer, ReturnType<typeof nearBone>>();
   const shared: Shared = {
@@ -307,6 +318,7 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   const reads = [...(bare === source ? [] : [{ from: bare, guess: true }]), { from: source, guess: true }, { from: source, guess: false }];
   for (const { from, guess } of reads) for (const occupied of [new Set<string>(), filled]) {
     const p = planFor(c, t, from, f, { custom, groups, split, occupied, guess }, shared);
+    if (from === bare && !whole && !p.exact) continue;
     if (!best || p.score > best.score + 1e-6) best = p;
     if (best.sure) return best;
   }

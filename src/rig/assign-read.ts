@@ -469,6 +469,8 @@ function dressUp(wears: readonly Unit[], ctx: PlaceCtx): Worn[] {
 
 // ---- 全体を包むグループ ---------------------------------------------------------------------------
 
+/** 見えている絵（ガイドと背景を除く）。 */
+export const drawn = (source: RigSource): RigSourceLayer[] => source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName));
 /** 顔だけの PSD と見分けるのに数える、胴と脚のスロット。 */
 const LOWER = /^(body|hips|leg|foot)/;
 /**
@@ -477,7 +479,7 @@ const LOWER = /^(body|hips|leg|foot)/;
  * 「頭」「顔」は、顔だけを描いた PSD が在り得るので、外して読むと胴と脚に 3 つ以上入る時だけ外す。「左腕」のように左右の決まった名前は、その部品だけの PSD なので外さない。形から当てる時だけ使う。
  */
 export function unwrapped(source: RigSource, t: RigTemplate): RigSource {
-  const seen = source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName));
+  const seen = drawn(source);
   if (seen.length < 2) return source; // 1 枚だけなら、グループの名前がその絵の名前
   const first = seen[0].path, split = first.findIndex((n, d) => seen.some((l) => l.path[d] !== n)), outer = split < 0 ? first : first.slice(0, split);
   const slotOf = (n: string): string => (matchSlotName(readable(n), t.view) ?? wearOf(readable(n), t.view))?.slot ?? '';
