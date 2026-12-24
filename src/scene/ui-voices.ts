@@ -42,7 +42,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
   const head = h('div', 'dialog-head sv-bulk-head'); head.append(title, x);
   const input = h('input'); input.type = 'file'; input.multiple = true; input.accept = SOUND_ACCEPT; input.hidden = true;
   input.addEventListener('change', () => { const list = [...(input.files ?? [])]; input.value = ''; void addFiles(list); });
-  const intro = h('p', 'sv-intro', '音のファイルを何本でも、または 1 本の長い録音を選びます。ここへ落としても入ります。ファイルの名前にセリフの文か番号があれば、合うセリフに当てます');
+  const intro = h('p', 'sv-intro', '音のファイルを何本でも、または 1\u00a0本の長い録音を選びます。ここへ落としても入ります。ファイルの名前にセリフの文か番号があれば、合うセリフに当てます');
   const pick = btn('ファイルを選ぶ…', 'btn-primary btn-sm', () => input.click()); const clear = btn('全部外す', 'btn-ghost btn-sm', () => { ears.stop(); files.length = 0; edits.files = edits.split = NO_EDITS; splitAsked = false; fresh(); render(); });
   const count = h('span', 'se-sub'); const src = h('div', 'sv-src'); src.append(pick, clear, count);
   const only = switchEl('声の無いセリフだけ', (on) => { onlyMissing = on; render(); });

@@ -104,7 +104,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
           size.number('幅', () => p().width, (v) => ctx.commit(setProject(p(), { width: v }), '大きさを変える'), { min: FRAME_MIN, max: FRAME_MAX, step: 2, digits: 0 }),
           size.number('高さ', () => p().height, (v) => ctx.commit(setProject(p(), { height: v }), '大きさを変える'), { min: FRAME_MIN, max: FRAME_MAX, step: 2, digits: 0 }),
         );
-        size.seg('1 秒のコマ数', SCENE_FPS.map((n) => ({ id: String(n), name: String(n) })), () => String(p().fps), (v) => ctx.commit(setProject(p(), { fps: Number(v) }), 'コマ数を変える'), '12 は手描きアニメ風、30 は普通の動画、60 はなめらか');
+        size.seg('1 秒のコマ数', SCENE_FPS.map((n) => ({ id: String(n), name: String(n) })), () => String(p().fps), (v) => ctx.commit(setProject(p(), { fps: Number(v) }), 'コマ数を変える'), '12 は手描きアニメ風、30 は普通の動画、60\u00a0はなめらか');
         size.seg('終わり方', [{ id: 'none', name: 'そのまま' }, { id: 'black', name: '暗く' }, { id: 'white', name: '白く' }], () => p().ending.kind, (v) => ctx.commit(setProject(p(), { ending: { ...p().ending, kind: v as Ending['kind'] } }), '終わり方'));
       });
       sf.build('script', () => {
@@ -143,7 +143,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
       });
       const key = JSON.stringify([renaming, q.cast.map((c) => [c.id, c.name, objId(c.character)]), q.images.map((a) => [a.id, a.name, !!ctx.media.image(a)]), shown.map((a) => [a.id, a.name]), ctx.media.broken]);
       f.build(key, () => {
-        f.title('キャラ', '「アニメ」のキャラの写しです。直した後は「アニメの今のキャラに入れ替える」で新しくできます');
+        f.title('キャラ', '「アニメ」のキャラの写しです。直した後は「アニメの今のキャラに入れ替える」\u2060で新しくできます');
         for (const m of q.cast) {
           const row = h('div', 'se-asset');
           if (renaming === m.id) {
