@@ -18,7 +18,7 @@ import { effectLevel, paintEffect } from './effects.ts';
 import { frameLighting, flickerAt, lightPoint, sampleLightKey } from './lights.ts';
 import { PoseTrack } from './pose-track.ts';
 import { FONT_STACK, FONT_WEIGHT, letters, typedCount, wrapText } from './text.ts';
-import { layoutOf, planFrame } from './timeline.ts';
+import { layoutOf, planFrame, spillLines } from './timeline.ts';
 import type { CutFrame } from './timeline.ts';
 import type { ActorItem, CastMember, Cut, Effect, ImageAsset, ImageItem, Line, SceneItem, SceneLight, SceneProject, SubtitleStyle } from './types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, isActor, samplePlace, viewMat } from './view.ts';
@@ -266,7 +266,10 @@ export class ScenePainter {
 
   trackOf(p: SceneProject, cut: Cut, it: ActorItem, member: CastMember): PoseTrack {
     const key = `${cut.id}/${it.id}`;
-    const inp = { member, item: it, lines: cut.lines.filter((l) => l.actorId === it.id && l.start < cut.duration), fps: p.fps };
+    const own = cut.lines.filter((l) => l.actorId === it.id && l.start < cut.duration);
+    // 前のカットからはみ出している声は、同じ出演者の 1 人目が話す
+    const spill = cut.items.find((i) => isActor(i) && i.castId === it.castId)?.id === it.id ? spillLines(p, cut.id, it.castId) : [];
+    const inp = { member, item: it, lines: spill.length ? [...spill, ...own] : own, fps: p.fps };
     let tr = this.tracks.get(key);
     if (!tr || !tr.matches(inp)) { tr = new PoseTrack(inp, tr); this.tracks.set(key, tr); }
     return tr;

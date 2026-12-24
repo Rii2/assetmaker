@@ -1,7 +1,7 @@
 // 時刻の計算（カットの並び・コマの番号・切り替え）。DOM なし・Node で試験できる。
 // 元はコマの番号（整数）。音も絵もここから決めるので、プレビューと書き出しがずれない。
 import { SCENE_FPS } from './types.ts';
-import type { Cut, SceneProject, TransitionKind } from './types.ts';
+import type { Cut, Line, SceneProject, TransitionKind } from './types.ts';
 
 export interface CutSpan { readonly cut: Cut; readonly index: number; /** 全体の中の最初のコマ。 */ readonly start: number; readonly frames: number }
 export interface SceneLayout { readonly fps: number; readonly spans: readonly CutSpan[]; readonly frames: number; readonly seconds: number }
@@ -37,6 +37,26 @@ export function spanAt(l: SceneLayout, frame: number): CutSpan {
 /** 秒 → コマ（0〜最後のコマ）。 */
 export const frameOf = (l: SceneLayout, sec: number): number => Math.max(0, Math.min(l.frames - 1, Math.floor(sec * l.fps + 1e-6)));
 export const spanOfCut = (l: SceneLayout, cutId: string): CutSpan | null => l.spans.find((s) => s.cut.id === cutId) ?? null;
+
+/**
+ * 前のカットからはみ出して、このカットの上でも鳴っている声のセリフ（出演者 castId の物・早い順）。始まりは、このカットの頭からの秒（負）。
+ * 口の計算にだけ使う: 声はカットを越えて終わりまで鳴るので、口も付いていく。字幕は前のカットの終わりで消える。鳴らないセリフ（声が無い・短くしたカットの終わりより後ろに残っている）は入れない = mixPlan と同じ決まり。
+ */
+export function spillLines(p: Pick<SceneProject, 'cuts' | 'fps' | 'sounds'>, cutId: string, castId: string): Line[] {
+  const l = layoutOf(p); const here = spanOfCut(l, cutId); const out: Line[] = [];
+  if (!here) return out;
+  for (let i = 0; i < here.index; i++) {
+    const { cut, start } = l.spans[i]; const gap = (here.start - start) / p.fps;
+    for (const x of cut.lines) {
+      if (!x.soundId || x.start >= cut.duration || x.start + x.duration <= gap + 1e-6) continue;
+      const who = cut.items.find((k) => k.id === x.actorId);
+      if (who?.kind !== 'actor' || who.castId !== castId) continue;
+      // 声がカットの中で終わっているなら、はみ出しているのは字幕の余りだけ
+      if (x.start + (p.sounds.find((s) => s.id === x.soundId)?.duration ?? 0) > gap + 1e-6) out.push({ ...x, start: x.start - gap });
+    }
+  }
+  return out;
+}
 
 /** 描く 1 層: どのカットの何コマ目か（前のカットは切り替えの間だけ長さを越えて動き続ける）。 */
 export interface CutFrame { readonly index: number; readonly local: number }
