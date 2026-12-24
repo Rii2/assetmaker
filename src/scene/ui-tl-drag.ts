@@ -9,7 +9,7 @@ import { pickOfPoint, snapBlock, snapHit, snapTo } from './timeline-model.ts';
 import type { TlBlock, TlPoint } from './timeline-model.ts';
 import type { SceneProject } from './types.ts';
 import { moveEdge } from './ui-tl-mouth.ts';
-import { moveFace, moveRefs } from './ui-tl-model.ts';
+import { moveFace, moveRefs, refStart } from './ui-tl-model.ts';
 import type { TlRef } from './ui-tl-model.ts';
 
 export interface Dragged {
@@ -21,13 +21,17 @@ export interface Dragged {
   pick?: Pick;
   /** 一緒に動かす再生位置（全体のコマ）。 */
   frame?: number;
+  /** ほかの目印・表情と同じ時刻で、置けなかった（next は元のまま。引いている間は、置けた所のまま待つ）。 */
+  stuck?: boolean;
 }
 const headOf = (p: SceneProject, cutId: string): number => (spanOfCut(layoutOf(p), cutId)?.start ?? 0) / p.fps;
+/** r が、頼んだ時刻 want（入れ物の頭からの秒。0〜hi に収めて見る）に来ていない。 */
+const missed = (p: SceneProject, r: TlRef, want: number, hi: number): boolean => Math.abs((refStart(p, r) ?? want) - clamp(want, 0, Math.max(0, hi))) > 0.5 / p.fps + 1e-6;
 
 /** 目印の旗か、衣装の ◆ を動かす。 */
 export function dragPoint(p: SceneProject, x: TlPoint, dt: number, targets: readonly number[], tol: number): Dragged {
   const at = snapTo(x.at + dt, targets, tol); const snap = snapHit(targets, at);
-  if (x.kind === 'marker') return { next: moveMarker(p, x.id, at), label: '目印を動かす', snap, pick: pickOfPoint(x) };
+  if (x.kind === 'marker') { const next = moveMarker(p, x.id, at); return { next, label: '目印を動かす', snap, pick: pickOfPoint(x), stuck: missed(next, { kind: 'marker', cutId: null, id: x.id }, at, layoutOf(p).seconds) }; }
   const cut = cutOf(p, x.cutId!)!; const next = moveSkinKey(p, cut.id, x.itemId!, x.t, at - headOf(p, cut.id));
   const t = next === p ? x.t : snapSec(clamp(at - headOf(p, cut.id), 0, Math.max(0, cut.duration - 1 / p.fps)), p.fps);
   return { next, label: '着替えの時刻', snap, pick: { kind: 'skin', itemId: x.itemId!, t } };
@@ -38,7 +42,9 @@ export function dragFace(p: SceneProject, b: TlBlock, dt: number, targets: reado
   const base = headOf(p, b.cutId!); const start = Math.max(base, snapBlock(b.start + dt, b.end - b.start, targets, tol));
   // 元の所に戻したら、何もしない（前のカットから続いている段を、頭から始まる段に変えてしまわない）
   const next = Math.abs(start - b.start) < 0.5 / p.fps ? p : moveFace(p, b.cutId!, b.itemId!, b.id, start - base);
-  return { next, label: '表情の時刻', snap: snapHit(targets, start, start + b.end - b.start) };
+  // 前のカットから続いている段は、断られると長さだけが縮んで消えてしまうので、元の作品を返す
+  const stuck = missed(next, { kind: 'face', cutId: b.cutId, itemId: b.itemId, id: b.id }, start - base, (cutOf(p, b.cutId!)?.duration ?? 0) - 1 / p.fps);
+  return { next: stuck ? p : next, label: '表情の時刻', snap: snapHit(targets, start, start + b.end - b.start), stuck };
 }
 /** 表情の塊の右の端を引く。終わりを決めていない段は、次の段かカットの終わりまで戻したら、また「決めない」。 */
 export function resizeFace(p: SceneProject, b: TlBlock, dt: number, targets: readonly number[], tol: number): Dragged {

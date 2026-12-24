@@ -51,6 +51,7 @@ import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } fr
 import { mountLight } from './ui-light.ts';
 import { createSceneStage } from './ui-stage.ts';
 import { mountSceneTimeline } from './ui-timeline.ts';
+import { repick } from './ui-tl-acts.ts';
 
 export interface RigSnapshot { character: RigCharacter; template: RigTemplate; motions: RigAnimation[] }
 export interface SceneHost {
@@ -570,7 +571,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
   function history(d: -1 | 1): void {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
-    pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
+    pause(); const was = { project: store.project, view: store.view }; if (d < 0) store.undo(); else store.redo(); repick(store, was); void media.ensure(store.project); }
   function removePicked(): void {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
     if (timeline.removeMulti()) return;
@@ -601,7 +602,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (!active || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], .ra-menu')) return;
     const mod = e.ctrlKey || e.metaKey; const key = e.key.toLowerCase();
     if (mod && !e.altKey) {
-      if (key === 's' && !e.shiftKey) { e.preventDefault(); void saveProject(); return; }
+      if (key === 's' && !e.shiftKey) { e.preventDefault(); timeline.closePop(); void saveProject(); return; } // 小窓に書きかけの名前・数も、決めてから保存する
       if (key === 'o') { e.preventDefault(); void openPicker(); return; }
       if (typing(e.target) && !isSelect(e.target)) return;
       if (key === 'z') { e.preventDefault(); history(e.shiftKey ? 1 : -1); return; }
@@ -643,7 +644,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (key === 's') { if (!timeline.splitMouth()) split(); }
     else if (key === 'k') { const n = now(); const it = pickedItem(store); const lid = pickedLight(store); if (lid) store.commit(placeLight(p, n.cut.id, lid, n.t, {}, true), '照明のキー'); else store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
     else if (key === 'c') stage.setCameraMode(!stage.cameraMode);
-    else if (key === 'm') { if (!e.repeat) timeline.mark(); }
+    else if (key === 'm') { if (!e.repeat && !timeline.dragging && !stage.dragging) timeline.mark(); } // 引いている途中に打った物は、離した時に消えてしまう
     else if (key === 'i' || key === 'o') timeline.rangeEdge(key === 'i' ? 'in' : 'out');
     else return;
     e.preventDefault();
