@@ -317,8 +317,20 @@ try {
     await press('Tab', 'Tab', 9);
     const onLoop = await ev(`document.activeElement === ${LOOP}`);
     await space();
-    check('Tab で来たボタンの Space は、そのボタンの物（再生しない）', onLoop && (await loop()) !== l0 && !(await playing()), JSON.stringify([onLoop, l0, await loop(), await playing()]));
-    await tapAt(LOOP); // 繰り返しを元へ
+    check('Tab で来たボタンの Space は、そのボタンの物（再生しない。繰り返しも元へ戻る）', onLoop && (await loop()) !== l0 && !(await playing()), JSON.stringify([onLoop, l0, await loop(), await playing()]));
+    // マウスで押したボタンから離れて、同じボタンへ Tab で戻る
+    const CAM = `document.querySelector('.sg-bar [aria-label^="カメラを動かす"]')`;
+    const cam = () => ev(`${S}.stage.cameraMode`);
+    await tapAt(CAM);
+    const g0 = await cam();
+    await tapAt(`document.querySelector('.sg-bar .sg-time')`);
+    const off = await ev(`document.activeElement !== ${CAM}`);
+    await press('Tab', 'Tab', 9);
+    const onCam = await ev(`document.activeElement === ${CAM}`);
+    await space();
+    check('マウスで押した後に空いた所を押し、Tab で同じボタンへ戻った時の Space も、そのボタンの物', g0 === true && off && onCam && (await cam()) === false && !(await playing()), JSON.stringify([g0, off, onCam, await cam(), await playing()]));
+    if (await playing()) await space();
+    if (await cam()) await tapAt(CAM);
     const SUM = `[...document.querySelectorAll('#scene-panel summary')].find((x) => x.getClientRects().length)`;
     await tapAt(SUM);
     const o0 = await ev(`${SUM}.parentElement.open`);
@@ -335,6 +347,33 @@ try {
     check('切り替えをマウスで押した後の Space も再生（切り替えは変わらない）', has && (await playing()) && (await ev(`${CHK}.checked`)) === c0, JSON.stringify([has, c0, await playing()]));
     await space();
     if (has) await tapAt(CHK); // 切り替えを元へ
+    await openStep(1);
+    // 欄が作り直されてフォーカスを戻した後も、マウスで来たまま（次のカットへ入った時・元に戻した時）
+    await openStep(2);
+    const DUP = `[...document.querySelectorAll('[data-step="2"] button')].find((x) => x.textContent.trim() === '複製')`;
+    const cuts = () => sx(`p.cuts.length`);
+    const onDup = () => ev(`document.activeElement === ${DUP}`);
+    const n0 = await cuts();
+    await tapAt(DUP);
+    const u0 = [await onDup(), await cuts()];
+    await pressUndo(); await sleep(250);
+    const u1 = [await onDup(), await cuts()];
+    await space();
+    const u2 = [await playing(), await cuts()];
+    await space();
+    check('マウスで「複製」→ Ctrl+Z → Space: 再生と停止だけ（複製は押し直されない）', u0[0] && u0[1] === n0 + 1 && u1[0] && u1[1] === n0 && u2[0] && u2[1] === n0 && !(await playing()) && (await cuts()) === n0, JSON.stringify([n0, u0, u1, u2, await playing(), await cuts()]));
+    if (await playing()) await space();
+    while ((await cuts()) > n0) { await pressUndo(); await sleep(200); }
+    await tapAt(DUP);
+    const at0 = await sx(`(() => { const i = p.cuts.findIndex((c) => c.id === st.view.cutId); const f = p.cuts.slice(0, i + 1).reduce((n, c) => n + Math.round(c.duration * p.fps), 0); if (i < 0 || i === p.cuts.length - 1) throw new Error('次のカットが無い'); st.setView({ frame: f - 8 }); return st.view.cutId; })()`);
+    await space();
+    await waitFor(`${S}.store.view.cutId !== ${JSON.stringify(at0)}`, 5000, '次のカットへ入る');
+    await sleep(200);
+    const q0 = [await onDup(), await playing(), await cuts()];
+    await space();
+    check('再生が次のカットへ入って欄が作り直された後の Space: 止めるだけ', q0[0] && q0[1] && q0[2] === n0 + 1 && !(await playing()) && (await cuts()) === n0 + 1, JSON.stringify([q0, await playing(), await cuts()]));
+    if (await playing()) await space();
+    while ((await cuts()) > n0) { await pressUndo(); await sleep(200); }
     await openStep(1);
   });
 
