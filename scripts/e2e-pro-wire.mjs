@@ -228,15 +228,16 @@ async function main() {
     await addMotion(p, 'user-wireaaaa');
     await put(p, 'user-wireaaaa', 1);
     await until(p, 's.length === 1');
-    await addMotion(older, 'user-wirebbbb'); // 一覧は後から書いた窓が勝つ（今までどおり）
+    await addMotion(older, 'user-wirebbbb'); // 一覧は、両方の窓で足した分が残る（契約 §13.5）
     await put(older, 'user-wirebbbb', 1);
-    await until(p, 's.length === 2');
+    await put(older, 'user-wirecccc', 1); // 一覧には無い動きの音
+    await until(p, 's.length === 3');
     const written = await list(p);
     const third = await openPage();
     await third.go();
     await third.into('rig');
     await sleep(500);
-    check('一覧に無くても、ほかの窓が開いている間は捨てない', same(written, ['user-wirebbbb']) && (await ids(p)).length === 2, `一覧 ${written.join()}・音 ${(await ids(p)).join()}`);
+    check('一覧に無くても、ほかの窓が開いている間は捨てない', same(written, ['user-wireaaaa', 'user-wirebbbb']) && (await ids(p)).length === 3, `一覧 ${written.join()}・音 ${(await ids(p)).join()}`);
     await p.ev(`D.store.commitMotion({ ...D.store.motions.find((m) => m.id === 'user-wireaaaa'), name: '直した' }, '名前を変える'), true`);
     await third.close();
     await older.close();
@@ -255,7 +256,7 @@ async function main() {
     await other.close();
     await p.waitFor(`navigator.locks.query().then((q) => q.held.filter((l) => l.name === 'assetmaker.rig.guide').length === 1)`, 60000, '閉じた窓の印が外れる'); // PC が混んでいると、ブラウザが窓を片付け終わるまで何秒も掛かる（空のページでも 1〜20 秒）
     await p.again();
-    check('窓が 1 つになったら、一覧に無い動きの音は捨てる', await until(p, `s.length === 1 && s[0].id === 'user-wireaaaa'`), (await ids(p)).join());
+    check('窓が 1 つになったら、一覧に無い動きの音は捨てる', await until(p, `s.length === 2 && ['user-wireaaaa', 'user-wirebbbb'].every((v) => s.some((x) => x.id === v))`), (await ids(p)).join());
   });
 
   await step('F', '保存できない時', async () => {
