@@ -391,7 +391,7 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
 // 動画の ⑥ の種類の説明: 数と単位の間・英字と助詞の間は、折らない空白（\u00a0）
 {
   const note = (id: string) => EXPORT_KINDS.find((k) => k.id === id)!.note;
-  check('⑥ の説明は、単位と助詞の前で折れない', note('frames').startsWith('1\u00a0コマ 1\u00a0枚の PNG\u00a0と音の WAV') && note('wav').includes('BGM\u00a0を'), note('frames'));
+  check('⑥ の説明は、単位と助詞の前で折れない', note('frames').startsWith('1\u00a0コマ 1\u00a0枚の PNG\u00a0と音の WAV') && note('wav').includes('BGM\u00a0を') && note('webm').includes('」\u2060なら') && note('srt').includes('YouTube\u00a0などに'), note('frames'));
 }
 
 console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件${failures ? `・失敗 ${failures} 件` : ''}`);

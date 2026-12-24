@@ -1129,6 +1129,9 @@ async function main() {
     check('複製は、元に戻す 1 回で消える', (await motions()).length === 1);
     for (let i = 0; i < 7; i++) await more('歩き', '複製');
     await frames(3);
+    await setSize(768, 1024); await frames(4);
+    check('幅 768 の札でも、「（コピー）」は 1 行に収まる', await ev(`(() => { const n = [...document.querySelectorAll('.rm-own-text')].at(-1).lastChild, g = document.createRange(); g.selectNodeContents(n); return n.textContent === '（コピー）' && g.getClientRects().length === 1; })()`));
+    await setSize(1280, 900); await frames(4);
     check('8 本目の札も、選ばれて見えている所に出る', await ev(`(() => { const g = document.querySelector('.rm-own'), c = g.querySelector('.rm-own-main[aria-checked="true"]'), all = [...g.querySelectorAll('.rm-own-main')]; if (!c || all.at(-1) !== c) return false; const a = g.getBoundingClientRect(), b = c.getBoundingClientRect(); return g.scrollHeight > g.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1; })()`));
     await setSize(1440, 900);
     await more('歩き', '直す');
