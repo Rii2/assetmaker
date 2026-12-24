@@ -277,7 +277,7 @@ export function createEdit(ctx: TlCtx, win: TlWin, pointer: TlPointer, rows: TlR
       for (const r of refs) for (const k of (lists.get(rowId(r))?.keys ?? []) as readonly Key[]) if (Math.abs(k.t - r.t) < 1e-6) found.add(k.curve ? 'curve' : k.ease ?? 'inOut');
       const cur = found.size === 1 ? [...found][0] : null;
       return [
-        ...EASE_CHOICES.map((x): MenuItem => ({ label: (cur === x.id ? '✓ ' : '') + x.label, run() { const now = ctx.anim(); if (now) ctx.commit(setEaseRefs(now, refs, x.id), '補間を変える'); } })),
+        ...EASE_CHOICES.map((x): MenuItem => ({ label: (cur === x.id ? '✓ ' : '') + x.label, run() { const now = ctx.anim(); if (now) ctx.commit(setEaseRefs(now, refs, x.id), 'キーの間の動き方を変える'); } })),
         { label: (cur === 'curve' ? '✓ ' : '') + '曲線…', run: o.curve },
       ];
     },

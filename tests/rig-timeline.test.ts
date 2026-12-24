@@ -1,5 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-timeline.test.ts
 // TIMELINE: タイムラインの純粋な計算（timeline-model.ts・timeline-axis.ts・timeline-select.ts・timeline-lanes.ts）の試験。
+import { readFileSync } from 'node:fs';
 import { boneOrder, boneDef } from '../src/rig/family.ts';
 import { listRefs, moveRefs, scaleRefs } from '../src/rig/key-ops.ts';
 import { newMotion, setDuration, setKeysAt } from '../src/rig/motion-edit.ts';
@@ -458,6 +459,12 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   check('決めた高さ: 絵に 160 px を残す・畳んだ時より低くしない', fitHeight(400, 700) === 400 && fitHeight(900, 700) === 700 - BAND_H - KEEP_STAGE_H && fitHeight(10, 700) === CLOSED_H && fitHeight(300, 200) === CLOSED_H);
   check('決めた高さ: 数でない値でも壊れない', fitHeight(NaN, 700) === OPEN_MAX_H);
   check('長さを変えても、窓は中に収まる（音に合わせて伸ばした後など）', isFull(clampWin(fullWin(1), setDuration(base(1), 1, 'trim').duration, 600), 1));
+}
+
+// 呼び名は 1 つ（pro-ui-spec §0）: 1 手の名前と欄の名前は「キーの間の動き方」
+{
+  const src = ['rig/ui-graph.ts', 'rig/ui-timeline-edit.ts', 'rig/ui-ease.ts', 'scene/ui-light.ts', 'scene/ui-item.ts', 'scene/ui-cut.ts'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')).join('\n');
+  check('呼び名: 1 手と欄の名前に「補間を変える」「変わり方」「動き方」だけの物が無い', !/'[^'\n]*(補間|変わり方)[^'\n]*'/.test(src) && !/'動き方'/.test(src) && src.includes("'キーの間の動き方を変える'"));
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

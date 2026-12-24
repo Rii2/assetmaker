@@ -76,7 +76,7 @@ export function mountLight(root: HTMLElement, ctx: SceneCtx): Section {
         f.row(f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(placeLight(p(), n.cut.id, cur.id, n.t, {}, true), '照明のキー'); }, { tip: '2 か所にキーを打つと、光が動きます' }),
           f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, cur.id, n.t), 'キーを消す'); }, { show: () => s().keys.length > 1 }));
         if (key) {
-          f.select('このキーから次まで', EASE_OPTIONS, () => s().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, cur.id, key.t, x as Ease), '動き方'));
+          f.select('このキーから次まで', EASE_OPTIONS, () => s().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, cur.id, key.t, x as Ease), 'キーの間の動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, cur.id, key.t), 'キーを消す')));
         }
       });

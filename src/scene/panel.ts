@@ -52,7 +52,7 @@ import { setDeform } from '../rig/deform/plan.ts';
 import { openReliefEditor, readImageFile } from '../light/editor.ts';
 import { RELIEF_DEFAULT } from '../light/types.ts';
 import { outOfView } from '../shell/in-view.ts';
-import { typingIn } from '../shell/typing.ts';
+import { ownsSpace, typingIn } from '../shell/typing.ts';
 import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
 import { mountLight } from './ui-light.ts';
 import { createSceneStage } from './ui-stage.ts';
@@ -677,13 +677,12 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     }
     if (typingIn(e.target) || e.altKey) return;
     const onRange = e.target instanceof HTMLInputElement && e.target.type === 'range';
-    if (e.target instanceof HTMLInputElement && !onRange && (e.key === ' ' || e.key.startsWith('Arrow'))) return; // 切り替え・色は、その部品のキー
-    const onButton = e.target instanceof Element && e.target.closest('button, summary') !== null && e.target.matches(':focus-visible'); // マウスで押した後の Space は再生に使う
+    if (e.target instanceof HTMLInputElement && !onRange && e.key.startsWith('Arrow')) return; // 切り替え・色の矢印は、その部品のキー
     const inStage = document.activeElement?.classList.contains('sg-canvas') ?? false;
     const p = store.project; const f = store.view.frame;
     const go = (to: number): void => { e.preventDefault(); seek(Math.max(0, Math.min(layoutOf(p).frames - 1, to))); };
     switch (e.key) {
-      case ' ': if (onButton) return; e.preventDefault(); toggle(); return;
+      case ' ': if (ownsSpace(e.target)) return; e.preventDefault(); toggle(); return; // マウスで押した後の Space は再生に使う
       case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
         if (onRange) return;
         const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0; const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
