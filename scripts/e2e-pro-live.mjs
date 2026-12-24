@@ -649,7 +649,8 @@ async function main() {
     const ask = await text('.rig-confirm p'); await shot('H-ask'); const was = await guide(m.id);
     await press('.rig-confirm [data-v="no"]'); await made();
     check('もう音が敷いてある時は、入れ替えるか聞く・「今の音のまま」なら音は変わらない', ask.includes('もう音が敷いてあります') && JSON.stringify(await guide(m.id)) === JSON.stringify(was) && !(await noteText()).includes('音つき'), ask);
-    const three = (await motion(m.id)).tracks;
+    const three = (await motion(m.id)).tracks; const lips = [m2, await motion(m.id)].map((x) => JSON.stringify(x.slotTracks));
+    check('「今の音のまま」なら、口もその音のまま（敷かない声の口を重ねない）・顔の向きは重なる', lips[0] === lips[1] && shapesOf(m2).length > 0 && JSON.stringify(three) !== JSON.stringify(m2.tracks), shapesOf(await motion(m.id)).join('・'));
     await press('=もう一度録る'); await inPhase('rec', 9000).catch(() => {});
     check('重ねた物の「もう一度録る」は、重ねる前に戻してから録る', JSON.stringify((await motion(m.id)).tracks) !== JSON.stringify(three) && JSON.stringify((await motion(m.id)).tracks) === JSON.stringify(m2.tracks));
     await key('Escape'); await key('Escape');

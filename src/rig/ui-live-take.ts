@@ -44,7 +44,8 @@ export interface TakeParts {
   ownMouth: boolean;
   options: MouthOptions; profile: VowelProfile | null; signal?: AbortSignal;
 }
-export interface Take { readonly motion: RigAnimation; readonly guide: RigGuide | null }
+/** still = 声から作った口だけを除いた動き（録った音を敷かない時に使う）。声の口が無ければ、motion と同じ物。 */
+export interface Take { readonly motion: RigAnimation; readonly still: RigAnimation; readonly guide: RigGuide | null }
 
 /** 口（と下あご）だけを、mouth の物に入れ替える。mouth が空なら、口は動かさない（描いたまま）。 */
 function putMouth(a: RigAnimation, mouth: readonly MouthKey[], i: TakeParts): RigAnimation {
@@ -57,15 +58,15 @@ function putMouth(a: RigAnimation, mouth: readonly MouthKey[], i: TakeParts): Ri
 /** 録った動きと音 → 仕上げた動きと、敷く音。口は、声が聞こえれば、録った音から作り直す。動きも声も無ければ null。中止の時だけ投げる。 */
 export async function finishTake(i: TakeParts): Promise<Take | null> {
   const duration = i.motion?.duration ?? Math.min(MOTION_MAX_SECONDS, Math.max(MOTION_MIN_SECONDS, Math.ceil(i.seconds / KEY_SNAP - 1e-3) * KEY_SNAP));
-  let motion = i.motion ?? newMotion(i.character.view, { name: i.name, duration, loop: false, family: i.family });
+  let motion = i.motion ?? newMotion(i.character.view, { name: i.name, duration, loop: false, family: i.family }); let still = motion;
   const sound = i.sound && cutSound(i.sound, duration);
   if (sound && i.talk) {
     const { mouth } = await mouthForVoice({ pcm: toMono(sound.channels), rate: AUDIO_RATE }, { options: i.options, profile: i.profile, signal: i.signal });
     const heard = mouth.some((k) => k.tag === 'open');
-    if (heard || !i.ownMouth) motion = putMouth(motion, heard ? mouth : [], i); // 声が無いのに開いた口は、雑音で動いた物
+    if (heard || !i.ownMouth) { still = putMouth(motion, [], i); motion = heard ? putMouth(motion, mouth, i) : still; } // 声が無いのに開いた口は、雑音で動いた物
   }
   if (!motion.tracks.length && !motion.slotTracks?.length) return null;
-  return { motion, guide: sound && { name: i.soundName, pcm: sound, offset: 0, volume: 1 } };
+  return { motion, still, guide: sound && { name: i.soundName, pcm: sound, offset: 0, volume: 1 } };
 }
 
 /** 録った動きを、今の動きの上に足す（今の動きは、録った長さまで伸ばす）。プリセットは、name の名前で複製してから。何も変わらなければ null。 */

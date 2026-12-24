@@ -14,7 +14,7 @@ import {
 import type { Grain, MadeNote } from './ui-live-model.ts';
 import { mountPad } from './ui-live-pad.ts';
 import { finishTake, layTake } from './ui-live-take.ts';
-import type { Laid } from './ui-live-take.ts';
+import type { Laid, Take } from './ui-live-take.ts';
 import { mountTune } from './ui-live-tune.ts';
 import { mountVideo, readVideo } from './ui-live-video.ts';
 import type { Front, VideoParts } from './ui-live-video.ts';
@@ -22,7 +22,7 @@ import { mountWindow } from './ui-live-window.ts';
 import { fieldEl, h, help, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
 import type { RigAnimation } from './types.ts';
-import type { RigGuide, RigSectionCtx } from './ui-types.ts';
+import type { RigSectionCtx } from './ui-types.ts';
 import { readMouthOptions, readVoiceProfile } from './voice-prefs.ts';
 
 export type UseId = 'camera' | 'mic' | 'hand';
@@ -198,7 +198,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
         ...p, name: takeName(names()), character, family: store.template.family, talk: prefs.options.parts.mouth, options: readMouthOptions(), profile: readVoiceProfile(), signal: q.signal,
       });
       if (q.signal.aborted) throw cancelled(); // 声の無い録りは、途中で中止を見る所を通らない
-      const made = take && await deliver(take.motion, take.guide);
+      const made = take && await deliver(take);
       if (signal.aborted) return;
       if (made) { close(made); return; }
       tell.say(nothing, true);
@@ -206,14 +206,15 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
     quit = null; phase = 'idle'; sync(); tell.el.scrollIntoView({ block: 'nearest' });
   }
   /** 自分の動きに入れる（どれも 1 手）。何も変わらなければ null。 */
-  async function deliver(motion: RigAnimation, guide: RigGuide | null): Promise<Made | null> {
+  async function deliver({ motion, still, guide }: Take): Promise<Made | null> {
     const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId; const seconds = motion.duration;
     const setup = { uses: uses.filter((u) => u.ready).map((u) => u.id), over, dest };
     if (base && !base.builtin) {
-      const next = layTake(base, motion, base.name); if (!next) return null;
+      const full = layTake(base, motion, base.name); if (!full) return null;
       const was = ctx.guide?.get(base.id) ?? null;
       const now = guide && (!was || await ctx.confirm(`「${base.name}」には、もう音が敷いてあります。今回録った音に入れ替えますか？`, '入れ替える', '今の音のまま')) ? guide : null;
       if (signal.aborted) return null;
+      const next = guide && !now ? layTake(base, still, base.name) : full; if (!next) return null; // 今の音のままなら、口もその音のまま（敷かない声で作った口を重ねない）
       store.commitMotion(next, '演じて重ねる'); if (now) ctx.guide?.set(base.id, now);
       return {
         id: base.id, note: { name: base.name, seconds, sound: now !== null, over: base.name }, ...(now ? { sound: { before: base, after: next, was, now } } : {}),
