@@ -68,7 +68,8 @@ async function openPage(inject = '') {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   ws.onclose = () => { for (const p of pending.values()) p.rej(new Error('窓が閉じました')); pending.clear(); };
-  for (const d of ['Page', 'Runtime', 'DOM']) await send(`${d}.enable`);
+  for (const d of ['Page', 'Runtime', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['http://127.0.0.1:5181/*', 'http://localhost:5181/*'] }); // 本番の AI サーバへは、何があっても送らない
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(DEAD_AI)}); } catch {} ${inject}` });
   const ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
@@ -128,7 +129,7 @@ const ids = async (p) => (await stored(p)).map((x) => x.id);
 /** 保存が落ち着いて、cond（置き場の中身 s の式）が成り立つまで待つ。 */
 const until = (p, cond, ms = 10000) => p.waitFor(`(async () => { const s = await ${STORED}; return ${cond}; })()`, ms, `置き場: ${cond}`).then(() => true, () => false);
 const list = (p) => p.ev(`JSON.parse(localStorage.getItem('assetmaker.rig.motions') ?? '[]').map((m) => m.id)`);
-const addMotion = (p, id) => p.ev(`D.store.addMotion({ version: 1, id: ${js(id)}, name: ${js(id)}, family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [], builtin: false }, '足す'), true`);
+const addMotion = (p, id, tracks = []) => p.ev(`D.store.addMotion({ version: 1, id: ${js(id)}, name: ${js(id)}, family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: ${js(tracks)}, builtin: false }, '足す'), true`);
 /** 音（決まった形の波・sec 秒）。式のまま返す。 */
 const sound = (sec, o = {}) => `({ name: ${js(o.name ?? '声')}, pcm: { channels: Array.from({ length: ${o.channels ?? 1} }, (_, c) => Float32Array.from({ length: ${Math.round(sec * 48000)} }, (_, i) => Math.sin(i * 0.01 + c) * 0.5)), length: ${Math.round(sec * 48000)} }, offset: ${o.offset ?? 0}, volume: ${o.volume ?? 1}${o.text ? `, text: ${js(o.text)}` : ''} })`;
 const put = (p, id, sec, o) => p.ev(`D.guide.set(${js(id)}, ${sound(sec, o)}), true`);
@@ -139,7 +140,8 @@ const FAILED = '動きに敷いた音をブラウザに保存できませんで�
 async function fresh(p) {
   await p.go('about:blank');
   await p.go();
-  await p.ev(`(async () => { localStorage.clear(); for (const n of ['work', 'rig', 'scene', 'rig.guide']) await new Promise((r) => { const q = indexedDB.deleteDatabase('assetmaker.' + n); q.onsuccess = q.onerror = q.onblocked = r; }); return true; })()`);
+  // 消したら、AI サーバの行き先をすぐに入れ直す（次に開くまでの間に、この画面が初めの行き先 = 本番へ聞きに行かないように）
+  await p.ev(`(async () => { localStorage.clear(); localStorage.setItem('assetmaker.aiUrl', ${js(DEAD_AI)}); for (const n of ['work', 'rig', 'scene', 'rig.guide']) await new Promise((r) => { const q = indexedDB.deleteDatabase('assetmaker.' + n); q.onsuccess = q.onerror = q.onblocked = r; }); return true; })()`);
   await p.again();
 }
 
@@ -310,7 +312,8 @@ async function main() {
     await fresh(p);
     await p.ev(`D.actions.loadSample().then(() => true)`);
     await p.waitFor(`!!D.store.character`, 20000, 'サンプルが入る');
-    for (const id of ['user-wire0007', 'user-wire0008']) await addMotion(p, id);
+    // 選ぶキーは、本当に在る物（無いキーの選びは、動きを直した時にタイムラインが外す）
+    for (const id of ['user-wire0007', 'user-wire0008']) await addMotion(p, id, [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 10 }] }]);
     await p.ev(`D.store.setView({ step: 3, animId: 'user-wire0007', studio: true }), true`);
     const r = await p.ev(`(() => {
       const k = D.keys; const st = D.store; const ref = (t) => ({ kind: 'bone', bone: 'head', prop: 'rot', t }); const out = {}; let n = 0; k.subscribe(() => { n++; });

@@ -9,7 +9,7 @@ import type { TakeParts } from '../src/rig/ui-live-take.ts';
 import { LEARN, learnVoice, profilesFor, voicedSeconds, vowelMarks } from '../src/rig/ui-live-learn.ts';
 import type { LearnStep } from '../src/rig/ui-live-learn.ts';
 import {
-  calibsFromUnknown, cleanPrefs, countAt, COUNT_SECONDS, createHolds, destText, faceSetupText, faceText, isEscape, isHoldKey, lastCalib, letterOf, madeText, meterOf, mouthText, overName, takeName, thinOf, timeText, withCalib,
+  calibsFromUnknown, cleanPrefs, countAt, COUNT_SECONDS, createHolds, destText, faceSetupText, faceText, frontMore, frontText, isEscape, isHoldKey, lastCalib, letterOf, madeText, meterOf, mouthText, overName, takeName, thinOf, timeText, withCalib,
 } from '../src/rig/ui-live-model.ts';
 import { cancelled } from '../src/rig/live/device.ts';
 import { toAudioRate } from '../src/rig/live/pcm.ts';
@@ -87,6 +87,10 @@ const calibOf = (yaw: number): FaceCalib => ({ version: 1, yaw, pitch: 0, roll: 
   check('カメラの様子: 返事を待つ・見ている・1 秒見えない', cam({ heard: null, met: false, rate: 0 }).includes('起こしています') && cam({}) === '28 枚/秒・顔を見ています' && cam({ rate: 0 }) === '顔を見ています' && cam({ gone: 1, rate: 3 }) === '顔が見えません' && cam({ gone: 1, met: false, rate: 0 }) === '顔が見えません');
   check('カメラの様子: 顔の無い返事が 1 秒続くまでは「見えません」と言わない（初めの返事が「無い」でも）', cam({ gone: 0.9 }) === '28 枚/秒・顔を見ています' && [0, 0.9].every((gone) => cam({ gone, met: false, rate: 0 }).includes('起こしています')));
   check('カメラの様子: 返事が遅いだけなら「見ています」・3 秒途切れたら、「見えません」ではなく、待っている事', cam({ heard: 2.9, rate: 0 }) === '顔を見ています' && [cam({ heard: 3, rate: 0 }), cam({ heard: 5, gone: 4, rate: 0 }), cam({ heard: 9, met: false, gone: 0, rate: 0 })].every((s) => s === '顔を読む係の返事を待っています…'), cam({ heard: 3 }));
+  const more = (seconds: number, faces: number, gone: number | null = null): boolean => frontMore({ seconds, faces, gone });
+  check('正面を覚える: 1 秒は集める・15 枚に届くまでは、何秒でも続ける（読むのが遅い PC でも、必ず覚えられる）', more(0, 0) && more(0.9, 30) && !more(1, 15) && more(1, 14) && more(60, 14) && !more(60, 15));
+  check('正面を覚える: 返事がまだ無いうちは待つ・顔の見えない返事が 5 秒続いたら、あきらめる（始める前から見えなくても、1 秒は見る）', more(20, 0) && more(8, 3, 4.9) && !more(8, 3, 5) && more(0.5, 0, 9) && !more(1, 0, 9));
+  check('正面を覚える: 1 秒で足りなければ、あと何枚かを出す', frontText(0.5, 3) === 'そのまま…' && plain(frontText(3, 4)) === 'そのまま…あと 11 枚');
   const shut = { shape: 'n', level: 0 } as const;
   check('口の出どころ: 何が、どの字で動かしているか', plain(mouthText('mic', { shape: 'o', level: 0.5 }, true, true)) === '口は、マイクで動いています「お」' && plain(mouthText('manual', { shape: 'a', level: 1 }, true, true)).includes('キー') && plain(mouthText('camera', shut, true, false)) === '口は、カメラで動いています');
   check('口の出どころ: 動かす物が無い時は、動かし方か、無い事', plain(mouthText(null, shut, true, true)).includes('A I U E O') && plain(mouthText(null, shut, true, false)).includes('ありません') && mouthText('mic', { shape: 'a', level: 1 }, false, true).includes('切って'));

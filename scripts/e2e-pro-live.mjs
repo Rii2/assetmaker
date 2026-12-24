@@ -518,6 +518,18 @@ async function main() {
     face.held = []; const cutoff = new Set(); for (const from = Date.now(); Date.now() - from < 5000; await sleep(40)) cutoff.add(await text('.lv-state')); await shot('E-wait'); answer();
     await waitFor(`document.querySelector('.lv-state').textContent.includes('枚/秒')`, 8000, 'また読める');
     check('返事が途切れたら、「見えません」ではなく、返事を待っている事を出す・来れば戻る', [...cutoff].at(-1) === '顔を読む係の返事を待っています…' && ![...cutoff].includes('顔が見えません'), [...cutoff].join(' / '));
+    // 正面を覚える: 1 秒に 2 枚くらいしか読めない・顔が見えないまま・途中で AI サーバが落ちる
+    const over = (what) => waitFor(`!!${Q('=正面を覚える')}`, 40000, what); const kept = () => ev(`Object.keys(JSON.parse(localStorage.getItem('assetmaker.live.calib') ?? '{}')).length`);
+    await ev(`localStorage.removeItem('assetmaker.live.calib'); true`); face.delay = 400;
+    await press('=正面を覚える'); await waitFor(`[...document.querySelectorAll('.lv .lv-note')].some((e) => /あと \\d+ 枚/.test(e.textContent))`, 15000, 'あと何枚か'); const left = await notes(); await shot('E-learn');
+    await over('覚え終わる'); const late = await notes();
+    check('読むのが遅い PC でも、15 枚に届くまで続けて、正面を覚えられる（あと何枚かを出す）', late.some((s) => s === '正面を覚えました') && (await kept()) === 1, `${left.join(' / ')} → ${late.join(' / ')}`);
+    answer(); face.look = null; await press('=正面を覚える'); await over('あきらめる'); const none = await notes(); front();
+    check('顔が見えないままなら、待ち続けずに、わけを出す（前に覚えた正面は残る）', none.some((s) => s.startsWith('!') && s.includes('顔の見えたコマが足りませんでした（0 枚）')) && (await kept()) === 1, none.join(' / '));
+    await waitFor(`document.querySelector('.lv-state').textContent.includes('顔を見ています')`, 8000, 'また見ている');
+    await press('=正面を覚える'); await sleep(800); face.down = true; await over('やめる'); const cut = await notes(); face.down = false;
+    check('覚えている途中で AI サーバが落ちたら、「コマが足りない」ではなく、その理由を出す', cut.some((s) => s.startsWith('!') && s.includes('AI サーバに接続できません')) && cut.every((s) => !s.includes('コマが足りません')), cut.join(' / '));
+    await waitFor(`document.querySelector('.lv-state').textContent.includes('顔を見ています')`, 8000, 'また読める');
     await sleep(500);
     await startRec(); await sleep(500); face.look = () => ({ yaw: 22 }); await sleep(900); face.look = () => ({ yaw: -22 }); await sleep(900);
     await key('r'); await made();
