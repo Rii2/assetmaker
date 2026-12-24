@@ -21,6 +21,7 @@ import { sourceFromPsd } from '../src/rig/psd-read.ts';
 import { buildRigPsd, buildTemplatePsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { openErrorText } from '../src/layers/open-error.ts';
 import { RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigReply, RigRequest, RigSource, RigStore } from '../src/rig/types.ts';
 import type { RigRequestFn } from '../src/rig/ui-types.ts';
@@ -163,6 +164,12 @@ console.log('--- PSD で隠してあった絵だけが、未割り当てに残�
   check('見えていた絵が 1 枚でも残れば、今までどおり ②（知らせも足さない）', [seen, off].every((r) => r.store.view.step === 2 && !r.intake.record.notes.some((n) => n.startsWith('隠して'))) && names(seen).includes('レイヤー 99'), `${names(seen)} ｜ ${names(off)}`);
   const none = await load([memo(true), lay('レイヤー 1', box(400, 300, 80, 80, [200, 60, 60]), { hidden: true })]);
   check('全部隠した PSD（絵が 1 枚も入っていないキャラクター）は、② のまま', none.store.view.step === 2 && Object.keys(none.store.character!.slots).length === 0 && none.intake.record.notes.join() === '未割り当て 2', none.intake.record.notes.join(' / '));
+}
+
+console.log('--- レイヤーの画面で開けない PSD の、理由の文 ---');
+{
+  const BIG = 'この PSD はレイヤーが大きすぎて、レイヤーの画面では開けません', big = [new Error('Exceeded memory limit'), new RangeError('Array buffer allocation failed'), new RangeError('Invalid typed array length: 4294967296'), Object.assign(new Error('x'), { code: 'too_large' })];
+  check('大きすぎた時は、そう言う・ほかの理由（英語）は出さない', big.every((e) => openErrorText(e) === BIG) && [new Error('Invalid signature'), 'x', null].every((e) => openErrorText(e) === 'この PSD は、レイヤーのままでは開けませんでした'));
 }
 
 console.log('--- 自分で選ぶ・元の無いキャラクター・パーツから ---');
