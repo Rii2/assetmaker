@@ -105,13 +105,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
   // ---- 11 動画 ----
   { group: '動画', keys: ['Space'], label: '再生／停止' },
   { group: '動画', keys: ['←', '→'], label: '1 コマ戻る・進む（Shift で 1 秒）' },
+  { group: '動画', keys: ['↑', '↓'], label: '選んだ物を上下に動かす（← → で左右・Shift で大きく・絵にフォーカス中）' },
   { group: '動画', keys: ['Home', 'End'], label: '最初・最後へ' },
   { group: '動画', keys: ['Ctrl+S'], label: '作品を保存する' },
   { group: '動画', keys: ['Ctrl+Z'], label: '元に戻す' },
   { group: '動画', keys: ['Ctrl+Y', 'Ctrl+Shift+Z'], label: 'やり直す' },
   { group: '動画', keys: ['Delete', 'Backspace'], label: '選んだ物を消す' },
   { group: '動画', keys: ['Ctrl+D'], label: '今のカットを複製する' },
-  { group: '動画', keys: ['S'], label: '今の時刻でカットを分ける' },
+  { group: '動画', keys: ['S'], label: '今の時刻でカットを分ける（口の形を選んでいる間は、口の形を分ける）' },
   { group: '動画', keys: ['K'], label: '今の時刻に、選んだ物かカメラのキーを打つ' },
   { group: '動画', keys: ['C'], label: 'カメラを動かすモードの入／切' },
   { group: '動画', keys: ['Alt'], label: 'タイムライン: 押している間は吸い付かない' },
@@ -119,6 +120,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { group: '動画', keys: [',', '.'], label: '1 コマ戻る・進む' },
   { group: '動画', keys: ['<', '>'], label: '前・次の目印かカットの頭へ' },
   { group: '動画', keys: ['M'], label: '今の時刻に目印を打つ' },
+  { group: '動画', keys: ['Enter'], label: 'タイムライン: 選んだ目印・着替え・口の形の小さな窓を開く' },
   { group: '動画', keys: ['I', 'O'], label: '今の時刻を再生範囲の頭・終わりにする' },
 ];
 
