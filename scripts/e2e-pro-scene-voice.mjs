@@ -1022,6 +1022,10 @@ async function main() {
     }
     await pickHaru(); await push('カットから消す'); await sleep(200); await openStep(4); await hit(`${card(1)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(250); const box = await nameOfBox(); const shown = await ev(`(${voiceBox}).value`); await shot('AC-voice');
     check('外れたセリフの声の欄は、控えた人の声', box.includes('ハル の声') && shown === '1', `${box.slice(0, 20)}・${shown}`);
+    // ナレーションの声で読ませたい時は、話す人でナレーションを選ぶ（本物のキーで。選べる物が 1 つも変わらないと、選んでも何も起きない）
+    const whoBox = `${card(1)}.querySelector('select')`; const whoNow = () => ev(`${whoBox}.selectedOptions[0]?.textContent ?? ''`); const lost = await mark(); const gone1 = await whoNow(); await ev(`${whoBox}.focus(); true`); await press('Home', 'Home', 36); await sleep(250); const nar = await nameOfBox();
+    check('外れたセリフの話す人は、控えた人の名前・ナレーションを選ぶと、ナレーションの声になる', gone1 === 'ハル（このカットに居ない）' && (await whoNow()) === 'ナレーション' && nar.includes('ナレーションの声') && (await gone()) === 'アキ/0', `${gone1} → ${await whoNow()}・${nar.slice(0, 20)}・${await gone()}`);
+    await ev(`document.querySelector('.sg-canvas').focus(); true`); await KEY.undo(); await sleep(200); check('ナレーションを選んだ後も、元に戻す 1 回', (await mark()) === lost && (await whoNow()) === gone1, await whoNow());
     await push('声を作る', '#scene-panel .se-line.on button'); await voiced(1); const v = (await line(1)).sound.voice; check('外れたセリフの声は、控えた人の声で作る', v.speaker === 1, J(v));
     // 初めからナレーションのセリフは、ナレーションの声
     await push('＋ ナレーション'); await sleep(200); await send('Input.insertText', { text: 'はじめての動画' }); await sleep(200); await push('声を作る', '#scene-panel .se-line.on button'); await voiced(3); check('ナレーションのセリフは、ナレーションの声', (await line(3)).sound.voice.speaker === 0, J((await line(3)).sound.voice));

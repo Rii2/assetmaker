@@ -267,6 +267,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           const card = list.add(h('div', 'se-line'));
           const who = h('select', 'ra-input'); who.setAttribute('aria-label', '話す人');
           for (const o of [{ id: '', name: 'ナレーション' }, ...actors]) { const e = h('option', undefined, o.name); e.value = o.id; who.append(e); }
+          const lost = h('option'); lost.value = 'away'; // 外れたセリフの間だけ、控えた人を出す（ナレーションを選べば、控えが消えてナレーションの声になる）
           who.addEventListener('change', () => ctx.commit(setLine(p(), cut().id, l.id, { actorId: who.value || null }), '話す人'));
           const when = h('button', 'se-when'); when.type = 'button'; when.dataset.tip = 'このセリフへ移る'; when.addEventListener('click', () => pickLine(get()));
           const text = h('textarea', 'ra-input se-text'); text.rows = 2; text.maxLength = SCENE_TEXT_MAX; text.placeholder = 'セリフ'; text.setAttribute('aria-label', 'セリフ'); text.dataset.fid = `line-${l.id}`;
@@ -291,7 +292,8 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           list.on(() => {
             const n = get();
             card.classList.toggle('on', pickedLine(store.view.pick) === l.id);
-            who.value = n.actorId ?? ''; when.textContent = `${n.start.toFixed(1)}〜${(n.start + n.duration).toFixed(1)} 秒`;
+            const gone = n.actorId ? undefined : speakerOf(n); if (gone) { lost.textContent = `${gone.name}（このカットに居ない）`; if (!lost.parentElement) who.append(lost); } else lost.remove();
+            who.value = gone ? lost.value : n.actorId ?? ''; when.textContent = `${n.start.toFixed(1)}〜${(n.start + n.duration).toFixed(1)} 秒`;
             if (document.activeElement !== text) text.value = n.text;
             const need = needsVoice(p(), n);
             make.textContent = n.soundId ? (need ? '声を作り直す' : '声あり') : '声を作る';
