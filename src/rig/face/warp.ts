@@ -200,12 +200,13 @@ export function rigidFace(c: RigCharacter, t: RigTemplate, pose: FramePose): Fra
       const lid = id === 'eyeL' ? f.lidL : f.lidR; const a = shown(c, id);
       const w = a ? a.image.width : 0;
       b.tx += (f.gazeX * w * 0.05) / u; b.ty += (f.gazeY * w * 0.04) / u;
-      // 名前で選んだ絵（「笑い目」など）が出ている間は、まぶたで絵を替えない（skeleton.ts の solve と同じ）。その絵が「閉じ」でなければ、まぶたの分だけつぶす（faceItems と同じ）
+      // 名前で選んだ絵（「笑い目」など）が出ている間は、まぶたで絵を替えない（skeleton.ts の solve と同じ）
       const content = c.slots[id]; const owned = wornAlts(c.skins, id, content);
-      const named = pickHolds(content, tags[id], owned) ? pickAttachment(id, content, tags[id], owned) : undefined;
-      const shut = named === undefined && lid >= LID_SHUT && content?.variants.some((v) => variantTag(v.name) === 'closed');
+      const shut = lid >= LID_SHUT && !pickHolds(content, tags[id], owned) && content?.variants.some((v) => variantTag(v.name) === 'closed');
       if (shut && !tags[id]?.tag) tags[id] = { ...tags[id], tag: 'closed' };
-      if (named ? variantTag(named.name) !== 'closed' : tags[id]?.tag !== 'closed') b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
+      // つぶすかは、印ではなく、出ている絵で決める（faceItems と同じ）: 今の絵そのものが「閉じ」ならつぶさず、「閉じ」の絵の無い目は印があってもつぶす。何も出ていない時だけ、印で決める
+      const art = pickAttachment(id, content, tags[id], owned);
+      if (art ? variantTag(art.name) !== 'closed' : tags[id]?.tag !== 'closed') b.sy *= lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
     }
     if (id === 'browL' || id === 'browR') {
       b.ty -= ((id === 'browL' ? f.browL : f.browR) * BROW_RISE * g.ry) / u;

@@ -234,6 +234,15 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
   // 目に自分の伸び縮みがあって印で閉じる動き（まぶたは動いていない）は、つないだまま
   const [own] = build(c, [motion({ tracks: [{ bone: 'eyeL', prop: 'sy', keys: [{ t: 0, v: 1 }, { t: 1, v: 1.3 }, { t: 2, v: 1 }] }, ...lids([{ t: 0, v: 0 }, { t: 1, v: 1 }], ['lidR'])], slotTracks: [{ slot: 'eyeL', tags: [{ t: 0.51, tag: 'closed' }, { t: 1.4, tag: null }] }] })]);
   check('DragonBones のまぶたの境目: まぶたの動いていない目は、印で閉じても、前のまま直線でつなぐ', cuts(own.an).every((x) => x.startsWith('eyeR.scaleFrame@')) && cuts(own.an).length === 1 && own.an.bone.find((b) => b.name === 'eyeL')!.scaleFrame!.length > 5, cuts(own.an).join());
+  // つぶすかは、出ている絵で決まる（rig-face.test.ts の rigidFace と同じ決まりが、両方の書き出しに出る）: 半目 0.6 で、閉じの印が付いて外れる動き
+  const shutAt = c.slots.eyeL!.variants.findIndex((v) => variantTag(v.name) === 'closed'), only = (keep: number): RigCharacter => ({ ...c, slots: { ...c.slots, eyeL: { variants: [c.slots.eyeL!.variants[keep]], active: 0 } } });
+  const marks = motion({ slotTracks: [{ slot: 'eyeL', tags: [{ t: 0.5, tag: 'closed' }, { t: 1.2, tag: null }] }] });
+  for (const [label, who, want] of [['今の絵が「閉じ」の目はつぶれない', setActive(c, 'eyeL', shutAt), 1], ['「閉じ」の絵しか無い目もつぶれない', only(shutAt), 1], ['「閉じ」の絵の無い目は、印が付いてもつぶれたまま', only(0), 0.472]] as [string, RigCharacter, number][]) {
+    const w = setFace(who, { lidL: 0.6 }), hero = new RigAsset(docOf(w, [marks])).create({ auto: still }), db = build(w, [marks])[0].eye('eyeL').map((x) => x.sy);
+    const web = db.map((_, i) => { hero.seek(i / 240); hero.update(0); const m = hero.items().find((x) => x.slot === 'eyeL')!.matrix; return Math.hypot(m[2], m[3]); });
+    const far = (list: number[]): number => list.reduce((n, v) => (Math.abs(v - want) > Math.abs(n - want) ? v : n), want);
+    check(`半分閉じたまぶた: ${label}（Web・DragonBones とも、どの時刻も）`, db.length === 480 && Math.abs(far(web) - want) < 1e-3 && Math.abs(far(db) - want) < 1e-3, `欲しい値 ${want}・一番遠い値 Web ${far(web).toFixed(3)} / DragonBones ${far(db).toFixed(3)}`);
+  }
 }
 
 // ---- 2. 名前の読みの語: player = 正本（types.ts の VARIANT_TAG_WORDS）-----------------------------
