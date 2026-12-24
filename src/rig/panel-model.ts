@@ -126,8 +126,17 @@ export function psdOptions(p: BuildOptions): BuildOptions { return { ...buildOpt
 export function idleIdFor(view: RigView, family: RigFamily = 'humanoid'): string {
   return family === 'quadruped' ? 'quad-idle' : view === 'side' ? 'side-idle' : 'idle';
 }
-/** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。 */
-export function stepAfterLoad(c: RigCharacter): 2 | 3 { return c.loose.length > 0 ? 2 : 3; }
+/** 未割り当てが、PSD で隠してあった絵だけの時の、取り込みの知らせ（handler.ts の build が足す）。 */
+export const hiddenNote = (n: number): string => `隠してあった絵 ${n} 枚は、② の未割り当てに在ります`;
+/** 取り込んだ・開いた直後に開く段: 未割り当てがあれば ②、無ければ ③。隠してあった絵だけなら、見た目はそろっているので ③。notes = 取り込みの知らせ。 */
+export function stepAfterLoad(c: RigCharacter, notes: readonly string[] = []): 2 | 3 { return c.loose.length > 0 && !notes.includes(hiddenNote(c.loose.length)) ? 2 : 3; }
+
+// ---- 絵だけ差し替える（紙の縦横の比が違う PSD）の知らせ。replace-art.ts が足し、intake.ts が下の知らせの 1 件目に出す ----
+
+/** 前の絵に合わせて置いた時。 */
+export const PAPER_FIT = '紙の大きさが違うので、前の絵に合わせて置きました';
+/** 合わせられなかった時。 */
+export const PAPER_OFF = 'PSD の縦横の比が、今のキャラクターと違います。絵の位置がずれていたら、前と同じ大きさのキャンバスで書き出してください';
 
 // ---- 元に戻す・やり直す --------------------------------------------------------------------------
 

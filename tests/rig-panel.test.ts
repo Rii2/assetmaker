@@ -6,7 +6,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import {
   CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, addPngVariant, alphaBounds, amcharFileName, baseName, buildOptions, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
   MAX_PACKAGE_BYTES, MAX_PNG_BYTES, REPLACE_CLEAN_MESSAGE, REPLACE_MESSAGE, TOO_LARGE_FILE_TEXT, tooLargeFile, tooLargeImage,
-  TO_LAYERS_MESSAGE, fitToCanvas, menuDisabled, historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
+  TO_LAYERS_MESSAGE, fitToCanvas, menuDisabled, hiddenNote, historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
 } from '../src/rig/panel-model.ts';
 import { RigError } from '../src/rig/types.ts';
 import type { RigCharacter } from '../src/rig/types.ts';
@@ -60,6 +60,7 @@ check('psdOptions: PSD のときは fillHidden が false・ほかはそのまま
 check('idleIdFor: 正面 = idle・横向き = side-idle', idleIdFor('front') === 'idle' && idleIdFor('side') === 'side-idle');
 const ch = (loose: number) => ({ loose: Array.from({ length: loose }, () => ({})) }) as unknown as RigCharacter;
 check('stepAfterLoad: 未割り当てがあれば 2・無ければ 3', stepAfterLoad(ch(2)) === 2 && stepAfterLoad(ch(0)) === 3);
+check('stepAfterLoad: 未割り当てが全部、隠してあった絵（取り込みの知らせで分かる）なら 3・ほかの知らせだけなら 2', stepAfterLoad(ch(2), ['5 枚を割り当て', hiddenNote(2)]) === 3 && stepAfterLoad(ch(2), ['5 枚を割り当て', '未割り当て 2']) === 2);
 
 // ---- 元に戻す ----
 check('undoTip / redoTip', undoTip('関節を動かす') === '元に戻す: 関節を動かす（Ctrl+Z）' && undoTip(null) === '元に戻す（Ctrl+Z）' && redoTip() === 'やり直す（Ctrl+Shift+Z）');

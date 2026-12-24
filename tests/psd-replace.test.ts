@@ -12,10 +12,11 @@ import { addVariants, buildCharacter } from '../src/rig/assign.ts';
 import { addCustomSlot, addSkin, addVariant, moveVariant, setActive, setJoint, shiftZ } from '../src/rig/character.ts';
 import type { VideoFactory, VideoOptions } from '../src/rig/export/video.ts';
 import { createRigHandler, sanitizeJob } from '../src/rig/handler.ts';
-import { alphaBox } from '../src/rig/layer-image.ts';
+import { alphaBox, scaleLayerImage } from '../src/rig/layer-image.ts';
 import { buildMannequin, guideImage } from '../src/rig/mannequin.ts';
 import { ellipse, type Rgb } from '../src/rig/mannequin-shapes.ts';
 import { pairProblem, splitPair } from '../src/rig/pair-split.ts';
+import { PAPER_FIT, PAPER_OFF } from '../src/rig/panel-model.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { makeColorSkins } from '../src/rig/recolor.ts';
@@ -124,7 +125,28 @@ console.log('--- 絵だけ差し替える ---');
   const big = figure(3), dbl = replaceArt(plain, QUARTER, read(big.layers, big));
   const far = attachments(dbl.character).filter(({ a }) => { const o = attachments(plain).find((e) => e.a.id === a.id)!.a; return Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y), Math.abs(o.image.width - a.image.width), Math.abs(o.image.height - a.image.height)) > 3; });
   check('2 倍の大きさで描いた PSD は、今のキャンバスの大きさに縮めて入る', dbl.replaced === 29 && dbl.added === 0 && far.length === 0 && dbl.character.width === plain.width, far.map((e) => e.slot).join());
-  check('縦横の比が違う PSD は知らせる', has(replaceArt(plain, QUARTER, { ...figSource, height: fig.height + 200 }).notes, '縦横の比が、今のキャラクターと違います') && !has(dbl.notes, '縦横の比'));
+  // 紙の縦横の比が違う PSD: 前の絵に合わせて置く
+  const onto = (l: RigSourceLayer, k: number, dx: number, dy: number): RigSourceLayer => { const s = scaleLayerImage(l.image, l.x, l.y, k); return { ...l, image: s.image, x: s.x + dx, y: s.y + dy }; };
+  const sheet = (w: number, h: number, put: (l: RigSourceLayer, i: number) => RigSourceLayer | null, from = stay): RigSource => ({ ...from, width: w, height: h, layers: from.layers.flatMap((l, i) => put(l, i) ?? []) });
+  // （描き直しは、色だけを変えて動かさない。全部が同じだけ動いた絵は、紙のずれと見分けられず、前の所に戻る）
+  const W = fig.width, H = fig.height, stay = read(redraw(fig.layers, 0, 0)), want = facts(replaceArt(c, QUARTER, stay).character), stayed = replaceArt(plain, QUARTER, stay).character;
+  for (const [name, w, h, dx, dy] of [['広げた', W + 400, H + 200, 200, 100], ['下にだけ足した', W, H + 200, 0, 0], ['切った', W - 90, H, -45, 0]] as const) {
+    const r = replaceArt(c, QUARTER, sheet(w, h, (l) => onto(l, 1, dx, dy)));
+    check(`紙を${name} PSD: 紙が同じ PSD で差し替えた時と、1 画素も違わない・知らせる`, facts(r.character) === want && r.replaced === 29 && r.added === 0 && has(r.notes, PAPER_FIT) && !has(r.notes, '縦横の比'), r.notes.join(' / '));
+  }
+  const wide = replaceArt(plain, QUARTER, sheet(W * 2 + 900, H * 2 + 60, (l) => onto(l, 2, 700, 30))), off = attachments(wide.character).filter(({ a }) => { const o = attachments(stayed).find((e) => e.a.id === a.id)!.a; return Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y), Math.abs(o.image.width - a.image.width), Math.abs(o.image.height - a.image.height)) > 3; });
+  check('2 倍で描いて紙も広げた PSD: 前の絵の大きさと場所に入る', wide.replaced === 29 && wide.added === 0 && off.length === 0 && has(wide.notes, PAPER_FIT), off.map((e) => e.slot).join());
+  // 髪だけ大きく描き直した絵でも、体は前の所
+  const hairy = replaceArt(plain, QUARTER, sheet(W + 400, H, (l) => (/髪|もみあげ/.test(l.name) ? onto(l, 1.15, 150, -30) : onto(l, 1, 200, 0)))), body = (k: RigCharacter): string => facts(['body', 'head', 'armUpperL', 'handR', 'footL'].map((s) => shown(k, s)));
+  check('何枚か大きさを変えて描き直した PSD: ほかの絵は、前の所から動かない', body(hairy.character) === body(stayed) && has(hairy.notes, PAPER_FIT));
+  // 合わせられない物は、今までどおり紙の幅で合わせて、注意を出す
+  const apart = sheet(W + 400, H, (l, i) => onto(l, 1, 200 + (i % 2 ? 120 : -120), i % 3 ? 90 : -90)), k = W / (W + 400), head = sheet(W + 400, H, (l) => (l.name === '顔' ? onto(l, 1, 200, 0) : null)), one1 = replaceArt(plain, QUARTER, head).character, lone = attachments(one1).find(({ a }) => !attachments(plain).some((e) => e.a.image === a.image))!.a, face = head.layers[0];
+  check('ばらばらに置いた別の絵・1 枚だけの PSD: 紙の幅で合わせて、縦横の比の注意を出す', [apart, head].every((s) => { const n = replaceArt(plain, QUARTER, s).notes; return has(n, PAPER_OFF) && !has(n, PAPER_FIT); }) && lone.x === Math.round(face.x * k) && lone.y === Math.round(face.y * k));
+  check('縦横の比が同じなら、大きさが違っても何も言わない', !has(dbl.notes, '縦横の比') && !has(dbl.notes, PAPER_FIT));
+  // 脚を 1 枚ずつで描いた簡単な PSD（取り込みで、ひざで分かれている）
+  const doll = [raw('頭', round(300, 160, 100, 95)), raw('胴体', box(250, 250, 100, 130, RED)), raw('左腕', box(352, 255, 34, 150, BLUE)), raw('右腕', box(214, 255, 34, 150, BLUE)), raw('左脚', box(304, 380, 40, 170, BLUE)), raw('右脚', box(256, 380, 40, 170, BLUE))];
+  const six = buildCharacter(source(600, 600, doll), FRONT, { ...GUESS, splitLimbs: true }).character, moved6 = replaceArt(six, FRONT, source(1000, 640, doll.map((l) => onto(l, 1, 300, 20))));
+  check('脚を 1 枚で描いた 6 枚の PSD でも合う（ひざの先も、前の所）', !!six.slots.legLowerL && has(moved6.notes, PAPER_FIT) && moved6.replaced === 6 && diffRate(restOnWhite(moved6.character, FRONT), restOnWhite(six, FRONT)) === 0, moved6.notes.join(' / '));
   for (const [what, s] of [['関係の無い絵', source(fig.width, fig.height, [raw('レイヤー 1', box(4, 4, 12, 9, RED))])], ['絵の無い PSD', source(fig.width, fig.height, [])], ['全部メモ', source(fig.width, fig.height, [raw('#メモ', box(400, 300, 99, 99, RED))])]] as const) {
     const r = replaceArt(plain, QUARTER, s);
     check(`${what}では、キャラクターに触らない`, r.character === plain && r.replaced === 0 && r.added === 0, r.notes.join());

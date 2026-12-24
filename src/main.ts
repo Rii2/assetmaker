@@ -41,6 +41,8 @@ import { Viewer, bindCursorInfo, type ViewMode } from './viewer.ts';
 import type { JobMessage, PsdExportJob, PsdUpscaleJob, VectorizeJob } from './worker.ts';
 import { countNodes } from './core/optimize.ts';
 import { createSeq, optionsKey, type VecoptSettings } from './vecopt/model.ts';
+import { readFlat } from './layers/flat.ts';
+import { openErrorText } from './layers/open-error.ts';
 import { createVecoptPanel, type VecoptView } from './vecopt/panel.ts';
 import { createOptimizeRunner } from './vecopt/runner.ts';
 import type { OptimizeDiff, OptimizeReport } from './vecopt/types.ts';
@@ -1490,7 +1492,18 @@ async function isPsdFile(file: File): Promise<boolean> {
 }
 
 /** 読み込みの番号。遅い読み込み（HEIC・大きな PSD）が、後から選ばれた画像を上書きしないように、最後の 1 つだけを採る。 */
-const loadSeq = createSeq();
+const loads = createSeq();
+const loadSeq = { ...loads, next: () => { closeRigDoor(); flatRead?.stop(); flatRead = null; return loads.next(); } };
+/** レイヤーの画面で開けなかった PSD を、1 枚の絵として読んでいる途中の物。 */
+let flatRead: ReturnType<typeof readFlat> | null = null;
+
+/** レイヤーの画面で開けなかった PSD の知らせに付けるボタン。最初の画面の「キャラを動かす」と同じ入口へ渡し、1 枚の絵としての読み込みはやめる。 */
+const rigDoor = (file: File, live: () => boolean) => ({ label: 'アニメで開く', run: () => { if (live()) { loadSeq.next(); openInRig(file); } } });
+/** その知らせが消えるまで（ms）。1 枚の絵として読む間（大きな PSD で数十秒）は出しておき、開いたら 6 秒で消す。 */
+const RIG_DOOR_MS = 60000;
+const rigDoorShown = () => !$('toast').hidden && $('toast').querySelector('.toast-action')?.textContent === 'アニメで開く';
+/** 出ていれば消す。ほかの物を開き始めた後に、前の PSD のボタンを残さない。 */
+function closeRigDoor(): void { if (rigDoorShown()) $('toast').hidden = true; }
 
 /** PSD を doc worker で開いて Source にする。開けなかったら理由を toast して false（呼び出し側が従来の読み込みへ）。live = まだ最後に選ばれたファイルか。 */
 async function loadPsd(file: File, live: () => boolean, how: Opening = {}): Promise<boolean> {
@@ -1506,30 +1519,35 @@ async function loadPsd(file: File, live: () => boolean, how: Opening = {}): Prom
     return true;
   } catch (e) {
     if (!live()) return true;
-    toast(`PSD をレイヤー付きで開けませんでした（${e instanceof Error ? e.message : e}）。通常の画像として読み込みます。`, 'error', 6000);
+    console.info('[psd]', e); // 元の理由（英語）は、画面には出さない
+    toast(`${openErrorText(e)}。通常の画像として読み込みます。`, 'error', RIG_DOOR_MS, rigDoor(file, live));
     return false;
   }
 }
 
 async function loadFile(file: File, how: Opening = {}) {
+  closeRigDoor();
   if (isWorkFile(file)) { await workSession.openFile(file); return; } // [P12] 作品
   if (/\.amchar$/i.test(file.name)) { openInRig(file); return; }
   const my = loadSeq.next();
   const live = () => loadSeq.isCurrent(my);
   const tell = (text: string) => { if (source && shell.current !== 'import') showProgress(text, 0.05); else setHeroLoading(text); };
   tell('画像を読み込み中…');
+  let psd = false;
   try {
-    const psd = await isPsdFile(file);
+    psd = await isPsdFile(file);
     if (!live()) return;
     if (psd && how.rig) { openInRig(file); return; } // レイヤーのまま、アニメがパーツとして取り込む
     if (psd) {
       tell('PSD を読み込み中…');
       if (await loadPsd(file, live, how)) { if (live()) how.then?.(); return; }
     }
-    const decoded = await decodeFile(file, (msg) => { if (live()) tell(statusJa(msg)); });
+    const onStatus = (msg: string) => { if (live()) tell(statusJa(msg)); };
+    const decoded = await (psd ? (flatRead = readFlat(file, onStatus)).promise : decodeFile(file, onStatus));
     const blob = await encodePng(decoded.image);
     const dpi = await dpiOfFile(new Uint8Array(await file.arrayBuffer()));
     if (!live()) return;
+    const door = rigDoorShown();
     setSource({
       image: decoded.image,
       name: file.name || 'pasted-image.png',
@@ -1538,12 +1556,16 @@ async function loadFile(file: File, how: Opening = {}) {
       originalSize: decoded.originalSize,
       dpi,
     }, false, how.to);
+    // 開いた後も、ボタンは 6 秒残す（「縮小しました」に替わっていれば、その知らせに付ける）。触れている間は消さない
+    if (door && !rigDoorShown()) toast($('toast').textContent!, 'info', 6000, rigDoor(file, live));
+    else if (door && !$('toast').matches(':hover, :focus-within')) armToast(6000);
     if (how.rig) splitParts();
     how.then?.();
   } catch (e) {
     if (!live()) return;
     hideProgress();
-    toast(e instanceof Error ? errorJa(e.message) : 'このファイルを読み込めませんでした。', 'error', 6000);
+    const text = e instanceof Error ? errorJa(e.message) : 'このファイルを読み込めませんでした。';
+    if (psd) toast(text, 'error', 12000, rigDoor(file, live)); else toast(text, 'error', 6000); // 1 枚の絵としても開けない PSD でも、アニメで開く道は残す
   } finally {
     if (live()) setHeroLoading(null);
   }
