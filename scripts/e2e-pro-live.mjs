@@ -229,6 +229,7 @@ const mouse = (type, x, y, o = {}) => send('Input.dispatchMouseEvent', { type, x
 async function clickAt(x, y) { await mouse('mouseMoved', x, y); await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y); await frames(3); }
 /** 押す所を見える所へ送ってから（下に残る「録る」の帯の下なら、真ん中まで）、真ん中を押す。ほかの物が上に載っていて押せない時は失敗。 */
 async function press(s) {
+  await frames(2); // 直前の操作で変わった並びは、次のコマで描き直される（スタジオを開くと、③ のボタンは 47px 下がる）
   const c = await ev(`(() => { const e = ${Q(s)}; if (!e) return null; let c; for (const block of ['nearest', 'center']) { e.scrollIntoView({ block }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); c = { x, y, ok: !!hit && (e.contains(hit) || (hit.contains(e) && !!hit.closest('label'))), on: hit?.className ?? '', off: e.disabled === true || !!e.closest('fieldset:disabled') }; if (c.ok) break; } return c; })()`);
   if (!c) throw new Error(`押す物がありません: ${s}`);
   if (c.off) throw new Error(`押せない状態です: ${s}`);
