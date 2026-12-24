@@ -56,7 +56,7 @@ export function mountVoiceSynth(changed: () => void): SynthSource {
   const paint = (): void => {
     voiceSel.disabled = state !== 'ready';
     retry.hidden = other.hidden = what.hidden = state !== 'failed';
-    if (state === 'failed') what.textContent = problem;
+    if (state === 'failed') what.replaceChildren(...nb(problem)); // 「ai-server を」の間で折らない
     changed();
   };
   function fill(): void {

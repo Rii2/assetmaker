@@ -984,6 +984,7 @@ async function main() {
     await openVoice('声を作る');
     await waitFor(`!!${pick('.rm-voice-retry')}`, 10000, '見つからない案内');
     check('何が起きたか・次に何をするかを言う', /AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください/.test(await text('.rm-voice-lost')) && (await disabled('.rm-voice-make')) && await ev(`(() => { const b = ${pick('.rm-voice-lost')}.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`), `${await text('.rm-voice-lost')} ／ ${await text('.rm-voice-why')}`);
+    check('失敗の文も、閉じかっこと助詞の間で折らない', await ev(`[...document.querySelectorAll('.rm-voice-lost .lv-nb')].some((e) => e.textContent === '「声をもう一度読む」を')`), await ev(`document.querySelector('.rm-voice-lost').innerHTML`));
     check('ほかの 2 つは使えると言う', (await text('.rm-voice-src')).includes('「声のファイル」と「文字だけ」は使えます'));
     check('閉じかっこと助詞の間で折らない', await ev(`[...document.querySelectorAll('.rm-voice-src .rm-note .lv-nb')].some((e) => e.textContent === '「文字だけ」は' && getComputedStyle(e).whiteSpace === 'nowrap')`));
     await shot('10b-none');
