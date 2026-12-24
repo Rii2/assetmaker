@@ -921,6 +921,23 @@ async function main() {
     p = await dots('rot');
     await drag(p[1].x, p[1].y, p[1].x, p[1].y - 150);
     check('可動域で止まり、右上の字で分かる', (await keysOf('head', 'rot'))[1].v === 35 && /35\.0°（可動域の端）/.test(await readText()), `${at(await keysOf('head', 'rot'))} ${await readText()}`);
+    // 可動域の外の姿（組み込みの斜めの「しゃがみ」のすねなど）のキーは、数値の欄と同じだけ広げた範囲で直せる
+    await setMotion({ duration: 2, tracks: [track('legLowerL', 'rot', [[0, 0], [1, 20], [2, 0]])] });
+    await setView({ selectedBone: 'legLowerL' });
+    await frames(3);
+    p = await dots('rot');
+    await clickAt(p[1].x, p[1].y);
+    const top = await ev(`Number(document.querySelector('${RI} .nf-range[data-kind="rot"]').max)`), said = await readText();
+    p = await dots('rot');
+    await drag(p[1].x, p[1].y, p[1].x, p[1].y - 30);
+    const some = (await keysOf('legLowerL', 'rot'))[1].v;
+    p = await dots('rot');
+    await drag(p[1].x, p[1].y, p[1].x, p[1].y - 400, {}, async () => { mid = await readText(); });
+    check('可動域の外のキー: 「可動域の端」と出ず、数値の欄と同じ所まで引ける', said === '1.00 秒・回す 20.0°' && top > 60 && some > 21 && (await keysOf('legLowerL', 'rot'))[1].v === top && /可動域の端/.test(mid), `${said}・欄の端 ${top}・${some} → ${at(await keysOf('legLowerL', 'rot'))}・${mid}`);
+    await ev(`${D}.keys.set([]); true`);
+    p = await dots('rot');
+    await drag(p[0].x, p[0].y, p[0].x, p[0].y - 150);
+    check('可動域の中のキーは、いつもの端で止まる', (await keysOf('legLowerL', 'rot'))[0].v === 5 && /5\.0°（可動域の端）/.test(await readText()), `${at(await keysOf('legLowerL', 'rot'))} ${await readText()}`);
     // 顔のつまみ（ずらすだけ）
     await setMotion({ tracks: [track('gaze', 'tx', [[0, -0.5], [1, 0.5]]), track('gaze', 'ty', [[0, 0], [1, 0.4]])] });
     await setView({ selectedBone: 'gaze' });
