@@ -382,7 +382,7 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   check('音: 初めは入', EXPORT_UI_DEFAULT.sound === true && EXPORT_UI_DEFAULT.trim === false);
   check('GIF で 60 コマ: 50 コマで作る 1 行', gifFpsNote({ kind: 'gif', fps: 60 }) === 'GIF は 50 コマで作ります' && gifFpsNote({ kind: 'gif', fps: 30 }) === '' && gifFpsNote({ kind: 'mp4', fps: 60 }) === '');
   const anims = [{ id: 'a', events: [{ t: 0, name: 'step' }, { t: 0.5, name: 'step' }] }, { id: 'b', events: [{ t: 0, name: 'hit' }] }, { id: 'c' }];
-  check('合図: シート・Godot・Web・DragonBones だけ・選んだ動きの分を数える', (['sheet', 'godot', 'web', 'dragonbones'] as const).every((k) => eventsNote(k, ['a', 'b', 'c'], anims) === '合図 3 つも入ります') && eventsNote('sheet', ['b'], anims) === '合図 1 つも入ります'
+  check('合図: シート・Godot・Web・DragonBones だけ・選んだ動きの分を数える', (['sheet', 'godot', 'web', 'dragonbones'] as const).every((k) => eventsNote(k, ['a', 'b', 'c'], anims) === '合図 3 個も入ります') && eventsNote('sheet', ['b'], anims) === '合図 1 個も入ります'
     && eventsNote('sheet', ['c'], anims) === '' && (['gif', 'mp4', 'frames', 'parts'] as const).every((k) => eventsNote(k, ['a'], anims) === ''));
   const m = { frames: 12, cellW: 100, cellH: 200, sheets: [{ name: 'walk', w: 400, h: 600 }], files: 2, tooBig: false };
   check('見積もり: 詰める時は、シートの大きさを言い切らない', measureChunks(m).includes('シート 400 × 600 px') && measureChunks(m, true).join('・') === '12 コマ・1 コマ 100 × 200 px・シートは詰めた大きさ・2 ファイル', measureChunks(m, true).join('・'));
