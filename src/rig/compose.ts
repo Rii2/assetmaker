@@ -182,6 +182,18 @@ export function stretchMotion(a: RigAnimation, seconds: number): RigAnimation {
   for (const [id, { at, keys }] of rows) rows.set(id, { at, keys: cutRow(at, repeated(at, keys, cycles, len, tidyTime(n * len)), want) });
   return { ...closeRows(a, rows, want), loop: false };
 }
+/** 口の行か（口・下あごの骨と、そこに付く絵の行の全部）。 */
+export const isMouthRow = (r: { readonly bone: string } | { readonly slot: string } | { readonly kind: 'event' }, f: RigFamily): boolean => ('bone' in r ? maskBones('mouth', f).has(r.bone) : 'slot' in r && maskSlots('mouth').has(r.slot));
+
+/** 音の在る動きの長さを変える: 体は伸び縮みさせて、口は元の時刻のまま（音の時刻は変わらないので。短くする時だけ、端で切る）。 */
+export function resizeUnderSound(a: RigAnimation, seconds: number): RigAnimation {
+  const body = setDuration(a, seconds, 'scale'), held = setDuration(a, seconds, 'trim');
+  return {
+    ...body, tracks: body.tracks.map((tr) => (isMouthRow(tr, a.family) ? held.tracks.find((x) => x.bone === tr.bone && x.prop === tr.prop) ?? tr : tr)),
+    ...(body.slotTracks ? { slotTracks: body.slotTracks.map((st, i) => (isMouthRow(st, a.family) ? held.slotTracks![i] : st)) } : {}),
+  };
+}
+
 /** 1 行を、時刻 to までで切る（補間する行は、切り口まで元の形のまま）。 */
 function cutRow(at: RowAt, keys: readonly Timed[], to: number): readonly Timed[] {
   if (at.kind === 'event') return keys.filter((k) => k.t <= to + EPS_T).slice(0, EVENT_MAX).map((k) => (k.t > to ? { ...k, t: to } : k));

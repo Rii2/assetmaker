@@ -1,11 +1,11 @@
 // Run with: node --experimental-strip-types --no-warnings tests/voice-length.test.ts
-// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文・口を作り直す時の音。
+// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文・口を作り直す時の音・音の在る動きの長さ。
 import { sampleAnimation } from '../src/rig/anim.ts';
-import { extendMotion, stretchMotion } from '../src/rig/compose.ts';
+import { extendMotion, isMouthRow, resizeUnderSound, stretchMotion } from '../src/rig/compose.ts';
 import { EVENT_MAX } from '../src/rig/event-keys.ts';
 import { createGuideStore, GUIDE_MAX_LENGTH, packGuide, unpackGuide } from '../src/rig/guide-store.ts';
 import { lipSyncMotion } from '../src/rig/lipsync.ts';
-import { duplicateMotion, MOTION_MAX_KEYS, newMotion, setDuration } from '../src/rig/motion-edit.ts';
+import { closeLoop, duplicateMotion, MOTION_MAX_KEYS, newMotion, setDuration } from '../src/rig/motion-edit.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import type { Key, RigAnimation } from '../src/rig/types.ts';
 import { layTake } from '../src/rig/ui-live-take.ts';
@@ -78,6 +78,25 @@ const phase = (a: RigAnimation, t: number) => sampleAnimation(a, t % a.duration)
   check('同じ音か: 60 秒より長い声は、置き場が切った所までで比べる', guide.get('user-00000001')!.pcm.length === GUIDE_MAX_LENGTH && samePcm(long, guide.get('user-00000001')!.pcm));
   const m = talk(3), show = (l: readonly MouthKey[]): string => l.map((k) => `${+k.t.toFixed(3)}${k.shape}`).join(' ');
   check('ずらす: 0 秒なら同じ・後ろへは全部・前へは、頭で効いている 1 つが 0 秒に残る', JSON.stringify(shiftMouth(m, 0)) === JSON.stringify(m) && show(shiftMouth(m, 0.51)) === '0.51a 1.01n 1.51a 2.01n 2.51a 3.01n' && show(shiftMouth(m, -1.2)) === '0a 0.3n 0.8a 1.3n' && show(shiftMouth(m, -9)) === '0n' && shiftMouth([], 1).length === 0, show(shiftMouth(m, -1.2)));
+}
+
+// ---- 音の在る動きの長さを変える ----------------------------------------------------------------------
+{
+  const base = putMouth(own('idle', 2.4), lip(4.2)), src = JSON.stringify(base), D = base.duration;
+  const jaw = (a: RigAnimation): Key[] => a.tracks.find((t) => t.bone === 'jaw')!.keys;
+  let bad = '';
+  for (const s of [7.3, 3, 1.25]) {
+    const r = resizeUnderSound(base, s), plain = setDuration(base, s, 'scale');
+    const kept = (l: readonly { t: number }[]): string => JSON.stringify(l.filter((k) => k.t < s - 1e-6));
+    if (!near(r.duration, s) || !valid(r) || !valid(closeLoop(r))) bad ||= `${s} ${problems(r)}`;
+    if (kept(mouthOf(r)) !== kept(mouthOf(base)) || kept(jaw(r)) !== kept(jaw(base)) || JSON.stringify(mouthOf(closeLoop(r))) !== JSON.stringify(mouthOf(r))) bad ||= `${s} 口の時刻が変わった`;
+    for (const t of times(base, 30)) { const x = (t * s) / D, a = sampleAnimation(r, x).bones, b = sampleAnimation(plain, x).bones; if (Object.keys(b).some((k) => k !== 'jaw' && JSON.stringify(a[k]) !== JSON.stringify(b[k]))) bad ||= `${s} 体が、今までの伸び縮みと違う`; }
+  }
+  check('長さ（音の在る動き）: 口と下あごは元の時刻のまま・短くする時だけ端で切る・体は今までと同じ伸び縮み', !bad && opens(base) === '0,1,2,3' && JSON.stringify(base) === src, bad);
+  const two: RigAnimation = { ...newMotion('front', { name: 'x', duration: 2, loop: false, id: 'user-00000001' }), tracks: [{ bone: 'mouth', prop: 'sx', keys: [{ t: 1, v: 1.2 }, { t: 2, v: 1 }] }, { bone: 'head', prop: 'rot', keys: [{ t: 1, v: 5 }] }], slotTracks: [{ slot: 'mouth', alpha: [{ t: 1, v: 0.5 }], z: [{ t: 1, z: 3 }] }, { slot: 'eyeL', tags: [{ t: 1, tag: 'closed' }] }, { slot: 'mouth', tags: [{ t: 1.5, tag: 'open' }] }], events: [{ t: 1, name: 'hit' }] };
+  const long = resizeUnderSound(two, 4);
+  check('長さ（音の在る動き）: 口の骨・透明度・描く順も元の時刻・ほかの絵と合図は伸びる（同じスロットの行が 2 本でも）', JSON.stringify([long.tracks[0].keys, long.slotTracks![0], long.slotTracks![2]]) === JSON.stringify([two.tracks[0].keys, two.slotTracks![0], two.slotTracks![2]]) && long.tracks[1].keys[0].t === 2 && long.slotTracks![1].tags![0].t === 2 && long.events![0].t === 2, JSON.stringify(long));
+  check('口の行: 口と下あごだけ（骨も絵も）', isMouthRow({ bone: 'jaw' }, 'quadruped') && isMouthRow({ bone: 'mouth' }, 'humanoid') && isMouthRow({ slot: 'mouth' }, 'humanoid') && !isMouthRow({ bone: 'head' }, 'humanoid') && !isMouthRow({ slot: 'eyeL' }, 'humanoid') && !isMouthRow({ kind: 'event' }, 'humanoid'));
 }
 
 done();

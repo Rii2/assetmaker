@@ -655,6 +655,18 @@ async function main() {
     await tap('.rm-own-field .label'); await undo();
     check('元に戻す 1 回で、12 秒の輪に戻る', (await settled()) === before && (await motions())[0].loop);
 
+    // 音の在る動きの「長さ」: 口は音に合ったまま。音の無い動きは、今までどおり口も伸びる
+    const setLength = async (v) => { await type('.tl-num', String(v)); await enter(); await sleep(250); };
+    await aim('新しい動きにする'); await chooseFile('.rm-voice-pick', undefined, VOICE); await waitFor(`(${pick('.rm-voice-got')}?.textContent ?? '').startsWith('こえ')`, 10000, '音が読める'); await make('声の動きができる');
+    const spoke = (await motions()).at(-1).id, lips0 = await mouthOf(spoke), all0 = await settled();
+    await setLength(4); const wide = await mouthOf(spoke), len4 = (await motions()).at(-1).duration;
+    await undo(); const back = (await settled()) === all0;
+    await setLength(1); const cut = await mouthOf(spoke), len1 = (await motions()).at(-1).duration;
+    check('音の在る動きの長さを変えても、口は元の時刻のまま（短くする時だけ端で切る）・元に戻す 1 回', len4 === 4 && J(wide) === J(lips0) && back && len1 === 1 && J(cut.filter((k) => k.t < 1)) === J(lips0.filter((k) => k.t < 1)) && cut.every((k) => k.t <= 1), `${len4} 秒・${len1} 秒・${J(cut.at(-1))}`);
+    await undo(); await ev(`(${D}.guide.set(${J(spoke)}, null), true)`); await setLength(lips0.at(-1).t * 2);
+    const free = await mouthOf(spoke), k2 = (await motions()).at(-1).duration / JSON.parse(all0).at(-1).duration;
+    check('音の無い動きは、今までどおり口も一緒に伸びる', k2 > 1.5 && free.every((k, i) => Math.abs(k.t - lips0[i].t * k2) < 1e-6), `${k2.toFixed(3)} 倍`);
+
     // 音を替えて・ずらして → 口を作り直す（声のエンジンの音素つきで作った動き）
     await openVoice('声を作る'); await waitFor(`!!document.querySelector('.rm-voice-style')?.options.length && !document.querySelector('.rm-voice-style').disabled`, 8000, '話者');
     await type('.rm-voice-text', 'あいうえお'); await aim('新しい動きにする'); await make('声の動きができる');

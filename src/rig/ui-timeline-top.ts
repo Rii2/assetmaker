@@ -1,4 +1,5 @@
 // タイムラインの上の行（名前・長さ・入切・コピーなど・終わる）と、入り切らない物の小窓 `…`。並べる数は timeline-model.ts の planTopRow。
+import { isMouthRow, resizeUnderSound } from './compose.ts';
 import { closeLoop, setDuration } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import { placePop, planTopRow, pruneSelection, refId, TOP_H, TOP_ITEMS } from './timeline-model.ts';
@@ -75,9 +76,9 @@ export function createTop(ctx: TlCtx, act: TopActs, state: () => TopState): TlTo
     const d = Math.round(Math.min(MOTION_MAX_SECONDS, Math.max(MOTION_MIN_SECONDS, v)) * 100) / 100;
     box.value = String(d);
     if (Math.abs(d - a.duration) < 1e-6) return;
-    const resized = setDuration(a, d, 'scale'), next = resized.loop ? closeLoop(resized) : resized, k = d / a.duration;
-    // キーは時刻で指すので、選びも同じ割合でずらす（そのままだと、元の時刻へ来た別のキーを指す）
-    const refs = ctx.keys.refs.map((r) => ({ ...r, t: Math.min(d, r.t * k) }));
+    const sound = !!ctx.guide?.get(a.id), resized = sound ? resizeUnderSound(a, d) : setDuration(a, d, 'scale'), next = resized.loop ? closeLoop(resized) : resized, k = d / a.duration;
+    // キーは時刻で指すので、選びも同じ割合でずらす（そのままだと、元の時刻へ来た別のキーを指す）。音に合わせてある口のキーは動いていない
+    const refs = ctx.keys.refs.map((r) => ({ ...r, t: Math.min(d, sound && isMouthRow(r, a.family) ? r.t : r.t * k) }));
     ctx.commit(next, '長さを変える', [...pruneSelection(next, new Map(refs.map((r) => [refId(r), r]))).values()]);
   }
   box.addEventListener('change', commitDuration);
