@@ -397,6 +397,8 @@ for (const T of BUILTIN_TEMPLATES) {
   check('長ぐつ: つま先は足に、筒の上はすねに付いて行く', drift(boot, SIDE, 'footR', 'footR', toe) < 0.6 && drift(boot, SIDE, 'footR', 'legLowerR', cuff) < 0.6, `${drift(boot, SIDE, 'footR', 'footR', toe).toFixed(2)}・${drift(boot, SIDE, 'footR', 'legLowerR', cuff).toFixed(2)} 画素`);
   const wide = [22, 24, 28].map((r) => { const b = put(base, 'footR', over(tube([mid, [j.x, j.y]], [r, r], SKIN), instep, sole)); return Math.max(drift(b, SIDE, 'footR', 'footR', toe), drift(b, SIDE, 'footR', 'legLowerR', cuff)); });
   check('すねより太い長ぐつ: 筒はすねに付いて行き（すねが横から抜けない）、つま先は足に付く', wide.every((v) => v < 0.6), `${wide.map((v) => v.toFixed(2)).join('・')} 画素`);
+  const note = (c: RigCharacter, id: string): string => { const r = deformRow(c, SIDE, id)!; return `${r.knobs}:${r.note}`; }; const HARD = 'none:つま先がつぶれないように、足は硬いまま動きます';
+  check('欄: 靴の足は、硬いまま動く本当の訳を言う（手で「曲がる」にしても）・長ぐつと、ほかの部位は今までどおり', note(base, 'footR') === HARD && note(setSlotDeform(base, 'footR', { mode: 'bend' }), 'footR') === HARD && note(boot, 'footR') === 'bend:自動では「曲がる」です' && note(setSlotDeform(base, 'head', { mode: 'bend' }), 'head') === 'none:曲がる関節が無いので、硬いまま動きます', `${note(base, 'footR')}・${note(boot, 'footR')}`);
   /** y で切り分ける（above = 上の側を残す）。 */
   const cut = (a: Art, y: number, above: boolean): Art => { const data = a.image.data.slice(); for (let v = 0; v < a.image.height; v++) if ((v + a.y < y) !== above) data.fill(0, v * a.image.width * 4, (v + 1) * a.image.width * 4); return { ...a, image: { ...a.image, data } }; };
   const whole = over(shin, instep, sole); const line = Math.round(j.y) - 4;
