@@ -4,6 +4,7 @@
 //
 // 動きに敷く音の置き場を、本物の IndexedDB で確かめる（開き直し・続けて入れる・消す／元に戻す・読み込みの途中・ほかの窓・控え・使えない時・触った直後の読み直し）。
 // 選んでいるキーが空になる所と、動画の選び（表情・衣装・口・目印）と再生範囲も、本物の画面で見る。
+// 敷いた音が .amchar と .amproj に入って、何も無いブラウザで開くと戻る所も見る（pro-contract.md §13.1）。
 // 画面の部品は押さず、__am の debug から置き場を動かす（部品の通しは、それぞれの担当の物）。AI サーバには繋がない。
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -375,6 +376,105 @@ async function main() {
     check('ずれと音量は、最後の値が残る', same(moved, ['声', 960000, -1.5, 0.4]), js(moved));
     const swapped = await last(`turn({ offset: 2 }); D.guide.set('user-wire0009', next);`, `const next = ${sound(60, { name: '差し替え', channels: 2, offset: -3 })};`);
     check('差し替えた音が残る', same(swapped, ['差し替え', 2880000, -3, 1]), js(swapped));
+  });
+
+  /** 名前つきの動きを 1 つ足して、id を返す。 */
+  const named = (q, id, name) => q.ev(`D.store.addMotion({ version: 1, id: ${js(id)}, name: ${js(name)}, family: 'humanoid', views: ['front'], duration: 2, loop: true, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 1, v: 12 }, { t: 2, v: 0 }] }], builtin: false }, '足す'), true`);
+  /** 札の「…」から item を押す。 */
+  const ownMenu = async (q, id, item) => {
+    await q.ev(`[...document.querySelectorAll('.rm-own-card')].find((c) => c.querySelector('.rm-own-main').dataset.motion === ${js(id)}).querySelector('.rm-own-more').click(), true`);
+    await sleep(150);
+    await q.ev(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.getClientRects().length && b.textContent.trim() === ${js(item)}).click(), true`);
+    await sleep(200);
+  };
+  /** 動きに敷いた音の写し（名前の順・標本は Int16 に直して足した値と、鳴らし方）。 */
+  const SOUNDS = `D.store.motions.filter((m) => D.guide.get(m.id)).map((m) => { const g = D.guide.get(m.id); return { m: m.name, name: g.name, text: g.text ?? null, offset: g.offset, volume: g.volume, n: g.pcm.length, sum: g.pcm.channels.map((c) => c.reduce((h, v) => (Math.imul(h, 31) + Math.round(v * 32767)) | 0, 7)) }; }).sort((a, b) => (a.m < b.m ? -1 : 1))`;
+  /** Ctrl+S を押して、保存した物を受け取る。 */
+  const keep = async (q) => {
+    await q.ev(`(() => { window.__dl = null; document.getElementById('toast').hidden = true; if (window.__dlOn) return true; window.__dlOn = true; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (!this.download) return oc.call(this); const name = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); window.__dl = { name, b64: btoa(s) }; }); }; return true; })()`);
+    for (const type of ['rawKeyDown', 'keyUp']) await q.send('Input.dispatchKeyEvent', { type, key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 });
+    await q.waitFor(`window.__dl !== null`, 60000, '保存');
+    await sleep(300);
+    return { ...(await q.ev('window.__dl')), told: await toast(q) };
+  };
+  const fileOf = (d) => `new File([Uint8Array.from(atob(${js(d.b64)}), (c) => c.charCodeAt(0))], ${js(d.name)})`;
+
+  await step('L', '声つきの動きを保存して、何も無いブラウザで開く', async () => {
+    await fresh(p);
+    await p.ev(`D.actions.loadSample().then(() => true)`);
+    await p.waitFor(`!!D.store.character`, 20000, 'サンプルが入る');
+    await named(p, 'user-wire00a1', 'あいさつ'); await named(p, 'user-wire00a2', '曲つき'); await named(p, 'user-wire00a4', '音なし');
+    await put(p, 'user-wire00a1', 1.5, { name: 'こんにちは', offset: 0.25, volume: 0.8, text: 'こんにちは、元気？' });
+    await put(p, 'user-wire00a2', 2, { name: '曲', channels: 2, offset: -0.5, volume: 0.3 });
+    await p.ev(`D.store.setView({ step: 3, animId: 'user-wire00a1' }), true`);
+    await sleep(300);
+    await ownMenu(p, 'user-wire00a1', '複製');
+    const want = await p.ev(SOUNDS);
+    check('声つきの動きが 3 つ（1 つは複製）', want.length === 3, want.map((x) => x.m).join());
+    const am = await keep(p);
+    check('.amchar を保存した知らせは前と同じ', /\.amchar を保存しました$/.test(am.told), am.told);
+    const parts = Buffer.from(am.b64, 'base64').toString('latin1').match(/sounds\/\d+\.wavRIFF/g) ?? [];
+    check('音は WAV で入る・複製した音は 1 つだけ', parts.length === 2, parts.join());
+    // 同じブラウザで開き直す: 同じ動きは増えず、今の音を上書きしない・消した音だけが戻る
+    await p.ev(`(D.guide.set('user-wire00a1', { ...D.guide.get('user-wire00a1'), offset: 1 }), D.guide.set('user-wire00a2', null), true)`);
+    await p.ev(`D.actions.openFile(${fileOf(am)}).then(() => true)`);
+    const again = await p.ev(`[D.store.motions.length, D.guide.get('user-wire00a1').offset, D.guide.get('user-wire00a2')?.offset ?? null]`);
+    check('同じ物を開き直すと: 動きは増えない・直したずれはそのまま・無くなっていた音は戻る', same(again, [4, 1, -0.5]), `${js(again)} ${await toast(p)}`);
+    await p.ev(`(D.guide.set('user-wire00a1', { ...D.guide.get('user-wire00a1'), offset: 0.25 }), true)`);
+
+    // まっさらなブラウザで .amchar を開く
+    await fresh(p);
+    await p.ev(`D.actions.openFile(${fileOf(am)}).then(() => true)`);
+    await p.waitFor(`!!D.store.character`, 20000, '開く');
+    await sleep(200);
+    const told = await toast(p);
+    check('音・ずれ・音量・文が同じ', same(await p.ev(SOUNDS), want), js(await p.ev(SOUNDS)));
+    check('知らせに、声・音つきの数が出る', told === '自分の動きを 4 個足しました（声・音つき 3 個）', told);
+    await p.ev(`D.store.setView({ step: 3, animId: 'user-wire00a1', playing: false }), true`);
+    await sleep(300);
+    await p.shot('L-opened');
+    check('一覧に音の印が出る', (await p.ev(`document.querySelectorAll('.rm-own-card.has-sound').length`)) === 3);
+    check('開いた直後の「元に戻す」は、押せないまま', !(await p.ev(`D.store.canUndo`)));
+    // 鳴る: 再生を押すと、その長さの音がステージの音の口から出る
+    await p.ev(`(() => { window.__played = []; const st = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { if (this.buffer) window.__played.push([this.buffer.length, this.buffer.sampleRate, Math.max(...this.buffer.getChannelData(0).subarray(0, 48000))]); return st.apply(this, a); }; return true; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: 640, y: 20, button: 'left', clickCount: 1 });
+    await p.ev(`D.store.setView({ playing: true }), true`);
+    check('再生すると鳴る', await p.waitFor(`window.__played.some(([n, r, peak]) => Math.abs(n / r - 1.5) < 0.01 && peak > 0.4)`, 10000, '鳴る').then(() => true, () => false), js(await p.ev(`window.__played.slice(0, 3)`)));
+    await p.ev(`D.store.setView({ playing: false }), true`);
+    await until(p, 's.length === 3');
+    await p.again();
+    check('読み直しても残る', same(await p.ev(SOUNDS), want));
+    await p.ev(`D.actions.openFile(${fileOf(am)}).then(() => true)`);
+    await p.waitFor(`!!D.store.character`, 20000, '開く');
+    await p.ev(`D.store.setView({ step: 3, animId: 'user-wire00a1', playing: false }), true`);
+    await sleep(300);
+    await ownMenu(p, 'user-wire00a1', '書き出す');
+    check('.ammotion に書き出すと、声・音は入らない事を言う', /あいさつ\.ammotion を保存しました。声・音は入りません。「…」の「音を WAV で保存」で残せます/.test(await toast(p)), await toast(p));
+
+    // .amproj（最初の画面で Ctrl+S）→ まっさらなブラウザで開く
+    await p.ev(navTo('import'));
+    await sleep(400);
+    const work = await keep(p);
+    check('.amproj を保存する', /\.amproj$/.test(work.name) && /\.amproj を保存しました/.test(work.told), `${work.name} ${work.told}`);
+    await fresh(p);
+    await p.ev(navTo('import'));
+    await p.ev(`(() => { const i = document.getElementById('work-input'); const d = new DataTransfer(); d.items.add(${fileOf(work)}); i.files = d.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await p.waitFor(`!!D.store.character`, 30000, '作品が開く');
+    await sleep(300);
+    check('.amproj でも、音・ずれ・音量・文が同じ', same(await p.ev(SOUNDS), want), js(await p.ev(SOUNDS)));
+  });
+
+  await step('M', '敷ける音の量を超えた時は、どの動きの声が消えたかを言う', async () => {
+    await fresh(p);
+    for (let i = 0; i < 42; i++) await named(p, `user-wire1${String(i).padStart(3, '0')}`, `声${i}`);
+    // 複製は数えない: 同じ音を 41 個の動きに敷いても残る
+    await put(p, 'user-wire1000', 1);
+    await p.ev(`(() => { for (let i = 1; i < 41; i++) D.guide.copy('user-wire1000', 'user-wire1' + String(i).padStart(3, '0')); return true; })()`);
+    check('複製で 41 個にしても、どの声も残る', (await p.ev(SOUNDS)).length === 41);
+    await p.ev(`(D.store.motions.forEach((m) => D.guide.set(m.id, null)), true)`);
+    // 60 秒・2 本の違う音を 41 本（標本は同じ配列を見るだけ。置き場には書かせない）
+    const many = await p.ev(`(async () => { const told = []; const see = new MutationObserver(() => told.push(document.getElementById('toast').textContent)); see.observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true }); const real = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function () { throw new Error('書かない'); }; const c = new Float32Array(2880000); for (let i = 0; i < 41; i++) D.guide.set('user-wire1' + String(i).padStart(3, '0'), { name: '長い声', pcm: { channels: [c, c], length: 2880000 }, offset: 0, volume: 1 }); await new Promise((r) => setTimeout(r, 50)); see.disconnect(); IDBObjectStore.prototype.put = real; return { told, left: D.store.motions.filter((m) => D.guide.get(m.id)).length }; })()`);
+    check('量を超えたら、古い声を捨てて名前を言う', many.left === 40 && many.told.filter((t) => /の声を/.test(t)).join() === '「声0」の声を、いっぱいになったので消しました。要る声は WAV で保存してください', js(many));
   });
 
   await step('J', 'コンソールのエラー 0', async () => {

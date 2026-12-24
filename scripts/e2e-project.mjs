@@ -272,6 +272,10 @@ async function main() {
     await sample();
     await editRig('作品の子');
     await rigX(`(d.store.addMotion({ version: 1, id: 'user-00000001', name: '自分の動き', family: 'humanoid', views: ['front'], duration: 1.5, loop: true, builtin: false, tracks: [{ bone: 'armUpperL', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.5, v: 33.25 }, { t: 1.5, v: 0 }] }] }, '足す'), 0)`);
+    // 動きに声を敷く（pro-contract.md §13.1）
+    const VOICE = `(() => { const g = d.guide.get('user-00000001'); return g && [g.name, g.offset, g.volume, g.text, g.pcm.length, g.pcm.channels[0].reduce((h, v) => (Math.imul(h, 31) + Math.round(v * 32767)) | 0, 7)].join(); })()`;
+    await rigX(`(d.guide.set('user-00000001', { name: 'やあ', pcm: { channels: [Float32Array.from({ length: 24000 }, (_, i) => Math.round(Math.sin(i / 20) * 16000) / 32767)], length: 24000 }, offset: 0.5, volume: 0.7, text: 'やあ' }), 0)`);
+    const voice = await rigX(VOICE);
     await intoScene();
     await clickText('.sg-empty button', 'サンプルで試す');
     await waitFor(`${S}.store.project.cuts.length === 3`, 15000, '動画のサンプル');
@@ -297,6 +301,7 @@ async function main() {
     check('絵の画素が同じ（透けた所も）', got.img === want.img, `${want.img} → ${got.img}`);
     check('パーツの範囲と名前が同じ', got.parts === want.parts && got.parts !== null);
     check('キャラクターの絵・骨・動きが同じ', got.rig === want.rig && got.motions === 1, `${want.rig} → ${got.rig}`);
+    check('動きに敷いた声が同じ（標本・ずれ・音量・文）', voice !== null && (await rigX(VOICE)) === voice, voice);
     check('動画が同じ', got.scene === want.scene, `${want.scene} → ${got.scene}`);
     check('保存した画面（08）に戻る・PSD ではない知らせは出ない', !/ありました|できませんでした/.test(await toastText()), await toastText());
     await shot('d-reopened');
