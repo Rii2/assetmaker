@@ -231,6 +231,8 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
     const alone = same.length === 1 && [...rest].filter((q) => nameStem(q.layer.name) === stem && q.layer.hidden === p.layer.hidden).length === 1;
     return alone ? same[0] : closest(p, same, isPlainName(p.layer.name) ? ALIKE : 0);
   };
+  /** 色ごとに分けた PSD は、取り込みと同じに、合わない絵を未割り当てに残す（今のキャラクターも、どこにも入っていない時だけ。描き直した所だけの PSD も、広い絵ばかりになるので）。 */
+  const flat = r.flat && Object.keys(c.slots).length === 0;
   // 名前の在る絵は、まず同じ名前の物へ（よく似た組から 1 つずつ）
   const twinsBy = [...rest].filter((p) => !isPlainName(p.layer.name)).flatMap((p) => sameName(p).map((e) => ({ p, e, v: like(p, [e]) })));
   for (const { p, e } of twinsBy.sort((a, b) => b.v - a.v)) if (rest.has(p) && free.has(e)) { take(p, [e]); rest.delete(p); }
@@ -244,7 +246,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   }
   for (const p of rest) {
     const e = namesake(p);
-    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && isGuessTarget(p.layer, canvas)) plan.own.push({ name: givenName(p.layer), ...shared.near(p.layer), layers: [p], guessed: true }); else plan.loose.push(p);
+    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && !flat && isGuessTarget(p.layer, canvas)) plan.own.push({ name: givenName(p.layer), ...shared.near(p.layer), layers: [p], guessed: true }); else plan.loose.push(p);
   }
 
   const scores = plan.swaps.filter((s) => s.to[0].slot !== null).map((s) => like(s.p, s.to));

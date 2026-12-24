@@ -212,6 +212,42 @@ console.log('--- 全体を包むグループの名前（人の名前・「体」
   check('「PSD から足す」と、形から当てない取り込みでは、グループの名前のまま', bangs.added === 2 && bangs.character.slots.hairFront.variants.length === 3 && Object.keys(make(inside(blank(), 'くび'), PLAIN).slots).join() === 'neck', `${bangs.added}`);
 }
 
+console.log('--- 色ごとに分けた PSD と、大まかに分けた PSD ---');
+{
+  const FACE = /^(head|hair|eye|brow|mouth|muzzle|jaw|animalEar)/, limb = (kind: string, side = ''): RegExp => new RegExp(`^(${kind}).*${side}$`), ARM = 'arm|hand', LEG = 'leg|foot', TRUNK = /^(body|hips|neck)/;
+  /** 部位の分け方: 3 枚（頭・胴と腕・脚）から 8 枚（髪の前後・頭・胴・手足 4 本）まで。 */
+  const CUTS: readonly RegExp[][] = [[FACE, new RegExp(`^(body|hips|neck|${ARM})`), limb(LEG)], [FACE, TRUNK, limb(ARM), limb(LEG)], [FACE, TRUNK, limb(ARM, 'L'), limb(ARM, 'R'), limb(LEG, 'L'), limb(LEG, 'R')], [/^hair(Front|Side)/, /^(head|eye|brow|mouth|muzzle|jaw|animalEar)/, /^hairBack/, TRUNK, limb(ARM, 'L'), limb(ARM, 'R'), limb(LEG, 'L'), limb(LEG, 'R')]];
+  /** 絵を k 色に寄せて、色ごとの 1 枚に分ける。 */
+  const inks = (im: Art['image'], k: number): RigSourceLayer[] => {
+    const key = (i: number): number => ((im.data[i] >> 4) << 8) | ((im.data[i + 1] >> 4) << 4) | (im.data[i + 2] >> 4), n = new Map<number, number>();
+    for (let i = 0; i < im.data.length; i += 4) if (key(i) !== 0xfff) n.set(key(i), (n.get(key(i)) ?? 0) + 1);
+    const top = [...n].sort((a, b) => b[1] - a[1]).slice(0, k).map(([c]) => c), far = (a: number, b: number): number => Math.abs((a >> 8) - (b >> 8)) + Math.abs(((a >> 4) & 15) - ((b >> 4) & 15)) + Math.abs((a & 15) - (b & 15)), out = top.map(() => new Uint8ClampedArray(im.data.length));
+    for (let i = 0; i < im.data.length; i += 4) if (key(i) !== 0xfff) out[top.reduce((b, c, m) => (far(key(i), c) < far(key(i), top[b]) ? m : b), 0)].set([im.data[i], im.data[i + 1], im.data[i + 2], 255], i);
+    return out.map((data, i) => raw(i === 0 ? '線画' : `色 ${i}`, trim({ image: { data, width: im.width, height: im.height }, x: 0, y: 0 })));
+  };
+  const split: string[] = [], whole: string[] = [], ranked: string[] = [];
+  for (const t of BUILTIN_TEMPLATES) {
+    const d = dollOf(t);
+    CUTS.forEach((cut) => {
+      const list = cut.map((re) => d.ids.filter((id) => re.test(id))).filter((ids) => ids.length > 0).map((ids, i) => raw(`レイヤー ${i + 1}`, d.art(...ids)));
+      if (buildCharacter(page(list, t), t, GUESS).character.loose.length > 0) split.push(`${t.id} ${list.length} 枚`);
+    });
+    const im = stackOnWhite(page(d.ids.map((id) => raw(id, d.art(id))), t));
+    for (const k of [3, 5, 8]) {
+      const list = inks(im, k), got = [page(list, t), page(list.map((l) => ({ ...l, path: ['mayu'] })), t), page(list.map((l, i) => ({ ...l, name: `レイヤー ${i + 1}` })), t)].map((q) => buildCharacter(q, t, GUESS));
+      if (got.some(({ character: c, notes }) => c.loose.length !== list.length || Object.keys(c.slots).length > 0 || notes.join() !== `未割り当て ${list.length}`)) whole.push(`${t.id} ${k} 色`);
+    }
+    if (rankTemplates(page(inks(im, 5), t), [t], GUESS).some((e) => e.score > 0)) ranked.push(t.id);
+  }
+  check('名前の無い PSD が 3〜8 枚の大まかな部位でも、素体 11 種とも、どの絵も骨に付く', split.length === 0, split.join());
+  check('色ごとに分けた PSD（線画と 2〜7 色・グループに包んだ物・「レイヤー 1」の名前）は、素体 11 種とも、全部が未割り当て（骨に付けて、ちぎらない）', whole.length === 0, whole.join());
+  check('色ごとに分けた PSD は、どの素体にも当たらない（0 点）', ranked.length === 0, ranked.join());
+  const c = buildCharacter(page(base()), FRONT, GUESS).character, wide = replaceArt(c, FRONT, page([raw('tops_new', tint(doll.art('body'), 20)), ...['羽衣 1', '羽衣 2'].map((n, i) => raw(n, round(J.chest.x, J.chest.y, 200 - i * 10, 260 - i * 10, GREEN)))]));
+  check('組み立てたキャラクターへの差し替えでは、広い絵ばかりの PSD でも、読めない名前の絵を消さない', wide.character.loose.length === 0 && wide.replaced === 1 && wide.added === 2, `${wide.replaced}+${wide.added}・未割り当て ${wide.character.loose.length}`);
+  const named = buildCharacter(page([...inks(stackOnWhite(page(base())), 5), ...base()]), FRONT, GUESS).character;
+  check('名前で読めた絵が在れば、今までどおり（読めない絵も見える所に出す）', named.loose.length === 0 && named.slots.head?.active >= 0, loose(named));
+}
+
 console.log('--- 番号・コピー・替え絵の名前 ---');
 {
   const ink = (w: number, h: number): Art => round(J.mouth.x, J.mouth.y, w, h, RED), mouth = (list: [string, boolean][]) => buildCharacter(page([...list.map(([n, hidden], i) => raw(n, ink(10 + i, 4 + i), { hidden })), ...base(['mouth'])]), FRONT, GUESS).character;

@@ -54,6 +54,8 @@ export interface ReadResult {
   unread: string[];
   /** 手首・足首の先まで 1 枚の絵（前腕・すねのスロット → 先のスロットと、切る所）。 */
   tips: Map<string, Tip>;
+  /** 部位に分かれていない絵（色ごとのレイヤーなど）とみなして、形からも当てなかったか（inColors）。 */
+  flat: boolean;
 }
 
 export const boxOf = (l: RigSourceLayer): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
@@ -497,6 +499,19 @@ export function unwrapped(source: RigSource, t: RigTemplate): RigSource {
 const FOLLOW = /^(arm|hand|leg|foot|hair|tail|animalEar)/;
 export const boneGroup = (bone: string): SlotGroup => (/^(arm|hand)/.test(bone) ? 'arm' : /^(leg|foot)/.test(bone) ? 'leg' : bone === 'head' ? 'head' : 'other');
 
+/**
+ * 部位ではなく、色ごとに分けたレイヤー（線画・色 1・色 2…）か。色の面は体じゅうに散っているので、1 枚の外接が広く、ほかの絵の真ん中の半分より多くを囲む。
+ * 広さ（全部の外接に対する割合の、真ん中の値）は、部位ごとの絵で 0.01〜0.05・色ごとで 0.3 より上。3〜6 枚だけの大まかな部位は 0.37 まで広いが、どれも体の別の所に在るので、ほかの絵の真ん中を囲むのは半分まで。
+ */
+function inColors(layers: readonly RigSourceLayer[]): boolean {
+  const all = boundsOf(layers);
+  if (!all || layers.length < 3) return false;
+  const middle = (list: number[]): number => list.sort((a, b) => a - b)[(list.length - 1) >> 1];
+  const holds = (a: RigSourceLayer, b: RigSourceLayer): boolean => { const x = midX(b), y = b.y + b.image.height / 2; return a !== b && x > a.x && x < a.x + a.image.width && y > a.y && y < a.y + a.image.height; };
+  return middle(layers.map((l) => (l.image.width * l.image.height) / (all.w * all.h))) >= 0.15
+    && middle(layers.map((a) => layers.filter((b) => holds(a, b)).length / (layers.length - 1))) > 0.5;
+}
+
 /** 取り込んだレイヤーを読み分ける。source は書き換えない。 */
 export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): ReadResult {
   const c = collect(source, t, o);
@@ -531,6 +546,8 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   }
   for (const u of c.units) if (u.layers.length === 0) for (const p of u.extras ?? []) c.own.push({ name: p.layer.name, ...p.word!, layers: [p] });
 
+  // 名前で読めた絵が 1 枚も無い時だけ見る
+  const flat = o.guess && placed.size === 0 && c.own.length === 0 && wears.length === 0 && inColors(use.filter((l) => !l.hidden));
   const tips: ReadResult['tips'] = new Map();
   const unread: string[] = [];
   let guessed = 0;
@@ -553,7 +570,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     if (skin && fullness(skin.layer) >= 0.45) { placed.delete('face'); placed.set('head', face!); }
 
     const canvas: Rect = { x: 0, y: 0, w: source.width, h: source.height };
-    const nameless = new Map(o.shapes === false ? [] : c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
+    const nameless = new Map(o.shapes === false || flat ? [] : c.loose.filter((p) => isGuessTarget(p.layer, canvas)).map((p) => [p.index, p]));
     const meant = (p: Placed): boolean => !isPlainName(givenName(p.layer)); // 名前は在るが、読めなかった絵
     // 手足の着る物の行き先は、脚・腕 1 枚の絵を当てた後で決める。ここでは、人形を合わせる目印にだけ使う
     const known = new Map([...wears.filter((w) => w.u.wear!.seat > 0).reverse().map((w): [string, Unit[]] => [w.slot, [w.u]]), ...placed].flatMap(([slot, list]): [string, RigSourceLayer][] => { const p = list.flatMap((u) => u.layers).find(shown); return p ? [[slot, p.layer]] : []; }));
@@ -575,5 +592,5 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     dress(wears.filter((w) => !isWideWear(w.slot)));
   }
   c.own.sort((a, b) => a.layers[0].index - b.layers[0].index);
-  return { placed, own: c.own, loose: c.loose, ignored: c.ignored, guessed, unread, tips };
+  return { placed, own: c.own, loose: c.loose, ignored: c.ignored, guessed, unread, tips, flat };
 }

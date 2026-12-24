@@ -165,7 +165,7 @@ function readParts(given: RigSource, d: Doll, guess: boolean, shape: (l: RigSour
   });
   if (d.t.view !== 'side' && mirrored(named, d)) named = named.map((p) => ({ ...p, slot: p.slot.replace(/(?<=[a-z])[LR]$/, (s) => (s === 'L' ? 'R' : 'L')) }));
   const canvas: Rect = { x: 0, y: 0, w: source.width, h: source.height };
-  const nameless = new Map((guess ? r.loose : []).filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => { const s = shape(p.layer); return s ? [[p.index, s] as const] : []; }));
+  const nameless = new Map((guess && !r.flat ? r.loose : []).filter((p) => isGuessTarget(p.layer, canvas)).flatMap((p) => { const s = shape(p.layer); return s ? [[p.index, s] as const] : []; }));
   if (nameless.size === 0) return named;
 
   // 人形を置く所: 名前で分かった絵の重心から。足りなければ、全部の絵を重ねた形の上下の端と、左右の重心から。
