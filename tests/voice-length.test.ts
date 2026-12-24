@@ -1,14 +1,15 @@
 // Run with: node --experimental-strip-types --no-warnings tests/voice-length.test.ts
-// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文。
+// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文・口を作り直す時の音。
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { extendMotion, stretchMotion } from '../src/rig/compose.ts';
 import { EVENT_MAX } from '../src/rig/event-keys.ts';
+import { createGuideStore, GUIDE_MAX_LENGTH, packGuide, unpackGuide } from '../src/rig/guide-store.ts';
 import { lipSyncMotion } from '../src/rig/lipsync.ts';
 import { duplicateMotion, MOTION_MAX_KEYS, newMotion, setDuration } from '../src/rig/motion-edit.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import type { Key, RigAnimation } from '../src/rig/types.ts';
 import { layTake } from '../src/rig/ui-live-take.ts';
-import { lengthText, putMouth } from '../src/rig/ui-voice-model.ts';
+import { lengthText, putMouth, samePcm, shiftMouth } from '../src/rig/ui-voice-model.ts';
 import type { MouthKey } from '../src/voice/types.ts';
 import { createKit, dice, far, problems, randomMotion, row, times, valid } from './key-kit.ts';
 
@@ -62,6 +63,21 @@ const phase = (a: RigAnimation, t: number) => sampleAnimation(a, t % a.duration)
   check('知らせ: できた動きの長さ・切った時だけ「繰り返しを切りました」・20 秒を超えた時だけ「20 秒より後は入りません」',
     lengthText(on, made, 14.4) === '（14.4 秒）。繰り返しを切りました' && lengthText(on, { loop: true, duration: 4.8 }, 2.6) === '（4.8 秒）' && lengthText({ loop: false }, made, 14.4) === '（14.4 秒）' && lengthText(null, made, 14.4) === '（14.4 秒）'
     && lengthText(on, { loop: false, duration: 20 }, 31) === '（20.0 秒）。繰り返しを切りました。20 秒より後は入りません', lengthText(on, { loop: false, duration: 20 }, 31));
+}
+
+// ---- 口を作り直す時の音 ----------------------------------------------------------------------------
+{
+  const wave = (n: number, f: (i: number) => number): Float32Array => Float32Array.from({ length: n }, (_, i) => f(i));
+  const a = wave(4800, (i) => 1.2 * Math.sin(i / 7)), pcm = { channels: [a, a.map((v) => v / 3)], length: a.length }; // ±1 を超える所も在る
+  const stored = unpackGuide(structuredClone(packGuide('user-00000001', { name: 'x', pcm, offset: 0, volume: 1 }, 1)))!.guide.pcm;
+  check('同じ音か: 同じ物・置き場を通って別の配列になった物（Int16 の丸め・±1 の端）は、同じ音', samePcm(pcm, pcm) && stored !== pcm && stored.channels[0] !== a && samePcm(pcm, stored));
+  const off = { channels: [a.map((v, i) => (i === 4000 ? v * 0.99 + 0.001 : v)), pcm.channels[1]], length: a.length };
+  check('同じ音か: 1 か所でも違う・長さが違う・本数が違う物は、違う音', !samePcm(pcm, off) && !samePcm(pcm, { channels: pcm.channels.map((c) => c.slice(0, 4799)), length: 4799 }) && !samePcm(pcm, { channels: [a], length: a.length }));
+  const long = { channels: [wave(GUIDE_MAX_LENGTH + 480, (i) => Math.sin(i / 50) / 2)], length: GUIDE_MAX_LENGTH + 480 }, guide = createGuideStore({ backend: null });
+  guide.set('user-00000001', { name: 'x', pcm: long, offset: 0, volume: 1 });
+  check('同じ音か: 60 秒より長い声は、置き場が切った所までで比べる', guide.get('user-00000001')!.pcm.length === GUIDE_MAX_LENGTH && samePcm(long, guide.get('user-00000001')!.pcm));
+  const m = talk(3), show = (l: readonly MouthKey[]): string => l.map((k) => `${+k.t.toFixed(3)}${k.shape}`).join(' ');
+  check('ずらす: 0 秒なら同じ・後ろへは全部・前へは、頭で効いている 1 つが 0 秒に残る', JSON.stringify(shiftMouth(m, 0)) === JSON.stringify(m) && show(shiftMouth(m, 0.51)) === '0.51a 1.01n 1.51a 2.01n 2.51a 3.01n' && show(shiftMouth(m, -1.2)) === '0a 0.3n 0.8a 1.3n' && show(shiftMouth(m, -9)) === '0n' && shiftMouth([], 1).length === 0, show(shiftMouth(m, -1.2)));
 }
 
 done();

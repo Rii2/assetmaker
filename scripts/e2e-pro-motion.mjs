@@ -45,6 +45,10 @@ const LONG = join(FIX, '長い声.wav');
 writeFileSync(LONG, wavOf(Float32Array.from({ length: 48000 * 23 }, (_, i) => spoken.pcm[i % spoken.pcm.length])));
 /** 14 秒あまりの声（0.4 秒の「あ」と、0.4 秒の間の繰り返し）。 */
 const LONGER = say(Array.from({ length: 18 }, () => [['a', 0.4], ['pau', 0.4]]).flat(), SPEAKERS[1], { rate: 48000 });
+/** 後から替える、別の声。 */
+const OTHER = say([['pau', 0.6], ['o', 0.4], ['pau', 0.4], ['a', 0.5], ['pau', 0.4]], SPEAKERS[0], { rate: 48000 });
+const OTHER_WAV = join(FIX, '別の声.wav');
+writeFileSync(OTHER_WAV, wavOf(OTHER.pcm));
 const LONGER_WAV = join(FIX, '輪より長い声.wav');
 writeFileSync(LONGER_WAV, wavOf(LONGER.pcm));
 const BROKEN = join(FIX, 'こわれた.wav');
@@ -650,6 +654,23 @@ async function main() {
     check('知らせに、できた動きの長さと「繰り返しを切りました」', (await toast()) === `「12 秒の輪」に口を付けました（${m.duration.toFixed(1)} 秒）。繰り返しを切りました`, await toast());
     await tap('.rm-own-field .label'); await undo();
     check('元に戻す 1 回で、12 秒の輪に戻る', (await settled()) === before && (await motions())[0].loop);
+
+    // 音を替えて・ずらして → 口を作り直す（声のエンジンの音素つきで作った動き）
+    await openVoice('声を作る'); await waitFor(`!!document.querySelector('.rm-voice-style')?.options.length && !document.querySelector('.rm-voice-style').disabled`, 8000, '話者');
+    await type('.rm-voice-text', 'あいうえお'); await aim('新しい動きにする'); await make('声の動きができる');
+    const made = (await motions()).at(-1).id, first = await mouthOf(made);
+    const fps = async (v) => { if (!(await exists('.rm-voice-box .rm-details[open]'))) await tap('.rm-voice-box .rm-details > summary'); await tap(`.rm-voice-box .seg[aria-label="切り替えの細かさ"] button[data-v="${v}"]`); };
+    const again = (what) => make(what, () => tap('.rm-voice-result .btn', '口を作り直す'));
+    await fps(12); await again('同じ音で作り直す');
+    check('音を替えていなければ、声のエンジンの読みどおりに作り直す', (await text('.rm-voice-how')) === '声のエンジンの読みどおり' && J(await mouthOf(made)) !== J(first), await text('.rm-voice-how'));
+    await ev(`(() => { const s = ${D}.guide, g = s.get(${J(made)}); s.set(${J(made)}, { name: g.name, pcm: g.pcm, volume: g.volume, offset: 0.5 }); return true; })()`);
+    await fps(24); await again('ずらした音で作り直す');
+    const opens = async () => (await mouthOf(made)).filter((k) => k.tag === 'open'), moved = await opens(), was = first.filter((k) => k.tag === 'open'), long = (await motions()).at(-1).duration;
+    check('音を 0.5 秒ずらして作り直すと、口も 0.5 秒後ろ・動きは声の終わりまで', was.length > 3 && moved.length === was.length && moved.every((k, i) => Math.abs(k.t - was[i].t - 0.5) < 1e-6) && Math.abs(long - spoken.duration - 0.5) < 0.05, `${was[0]?.t} → ${moved[0]?.t}・${long} 秒`);
+    await tap('.tl-snd-more'); await chooseFile('.tl-card-btns .btn', '別の音に替える…', OTHER_WAV); await waitFor(`${D}.guide.get(${J(made)}).name === '別の声'`, 10000, '音が替わる');
+    await fps(12); await again('替えた音で作り直す');
+    const swapped = matching(await mouthOf(made), OTHER.phones);
+    check('音を替えて作り直すと、今の音に合う口になる（前の声の文と音素は使わない）', swapped.ok && (await text('.rm-voice-how')) === '声の音だけから作りました', `${J(swapped)} ${await text('.rm-voice-how')}`);
   });
 
   await step('5', '音つきの動画: 箱を読んで、音の道が在る', async () => {

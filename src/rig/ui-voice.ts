@@ -9,6 +9,7 @@ import { mouthFromText, toMono } from '../voice/index.ts';
 import type { MouthKey, Phone } from '../voice/types.ts';
 import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
 import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
+import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { RigAnimation, RigFamily, RigView } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
@@ -18,7 +19,7 @@ import { composeName, keepHits, readEvents } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
-import { aimText, lengthText, LOOP_CUT_TEXT, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
+import { aimText, cutPcm, lengthText, LOOP_CUT_TEXT, mouthGapText, NO_AIM_TEXT, putMouth, samePcm, shiftMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
 import { mountVoiceSynth, voiceErrorText } from './ui-voice-synth.ts';
 import { mountVoiceText } from './ui-voice-text.ts';
@@ -253,6 +254,14 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
     });
   }
+  /** 口を作り直す元の声: 今その動きに敷いてある音と、その頭の時刻。作った時の声と違う音なら、文と音素は使わない。音が無ければ、作った時の物。 */
+  function soundNow(l: { take: VoiceTake; id: string }): { take: VoiceTake; from: number } {
+    const g = guide?.get(l.id);
+    if (!g) return { take: l.take, from: 0 };
+    if (l.take.pcm && samePcm(l.take.pcm, g.pcm)) return { take: l.take, from: g.offset };
+    const pcm = cutPcm(g.pcm, MOTION_MAX_SECONDS - Math.min(0, g.offset)); // 動きに入る所まで
+    return { take: { text: '', title: g.name, duration: pcm.length / AUDIO_RATE, pcm }, from: g.offset };
+  }
   function rebuild(): void {
     const l = last;
     if (!l) return;
@@ -260,12 +269,13 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       await painted();
       signal.throwIfAborted();
       const made = sig();
-      const r = await mouthOf(l.take, signal);
+      const { take, from } = soundNow(l);
+      const r = await mouthOf(take, signal);
       if (!alive) return;
       d.leave();
       const base = store.settled.motions.find((m) => m.id === l.id);
       if (!base) return;
-      const next = putMouth(base, lipOf(l.take, r.mouth, base.family));
+      const next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
       store.commitMotion(next, '口を作り直す');
       store.setView({ animId: base.id });
       last = { ...l, how: r.how, sig: made };

@@ -1,8 +1,10 @@
 // ③「セリフから口パクを作る」の純粋な部分（DOM・CSS を読まない。Node で試験する）。docs/assetmaker/pro-ui-spec.md §7。
 import { AUDIO_RATE } from '../scene/types.ts';
 import type { Pcm } from '../scene/mix.ts';
+import type { MouthKey } from '../voice/types.ts';
 import { composeMotion, stretchMotion } from './compose.ts';
 import { mouthName, pickAttachment } from './family.ts';
+import { GUIDE_MAX_LENGTH } from './guide-store.ts';
 import { MOUTH_READINESS_TEXT, MOUTH_SLOT, mouthReadiness, mouthShapes } from './lipsync.ts';
 import { setDuration } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
@@ -42,6 +44,24 @@ export const LONG_VOICE_TEXT = `長いので、初めの ${MOTION_MAX_SECONDS} �
 export function cutPcm(p: Pcm, max: number): Pcm {
   const n = Math.round(max * AUDIO_RATE);
   return p.length <= n ? p : { channels: p.channels.map((c) => c.slice(0, n)), length: n };
+}
+
+/**
+ * 作った声 a が、動きに敷いてある音 b と同じ音か。音の置き場は、読み直し・包み・ほかの窓を通ると Int16 で書いた別の配列になるので、中身で比べる
+ * （±1 に収めて、差が 1/32767 まで。置き場は 60 秒・2 本までなので、長い声はそこまで）。
+ */
+export function samePcm(a: Pcm, b: Pcm): boolean {
+  if (a === b) return true;
+  if (b.length !== Math.min(a.length, GUIDE_MAX_LENGTH) || b.channels.length !== Math.min(2, a.channels.length)) return false;
+  const near = 1 / 32767 + 1e-6, cut = (v: number): number => Math.min(1, Math.max(-1, v));
+  return b.channels.every((c, n) => { const o = a.channels[n]; for (let i = 0; i < b.length; i++) if (Math.abs(cut(o[i]) - cut(c[i])) > near) return false; return true; });
+}
+
+/** 口の印を by 秒ずらす（音を置いた時刻に合わせる）。動きの頭より前へ出た分は、頭で効いている 1 つだけを残す。 */
+export function shiftMouth(mouth: readonly MouthKey[], by: number): MouthKey[] {
+  if (by === 0) return [...mouth];
+  const moved = mouth.map((k) => ({ ...k, t: k.t + by })), first = moved.findLastIndex((k) => k.t <= 0);
+  return first < 0 ? moved : [{ ...moved[first], t: 0 }, ...moved.slice(first + 1)];
 }
 
 // ---- 今の動きに口を付ける ----------------------------------------------------------------------
