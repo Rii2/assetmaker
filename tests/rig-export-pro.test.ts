@@ -8,7 +8,7 @@ import { mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/fami
 import { bezierEase } from '../src/rig/curve.ts';
 import { collectLook, planAtlas, shownFor, swapKeys } from '../src/rig/export/look.ts';
 import { buildWebDoc, motionEvents, webJson } from '../src/rig/export/web.ts';
-import { runExport } from '../src/rig/export/run.ts';
+import { measureExport, runExport } from '../src/rig/export/run.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { runGame } from '../src/rig/export/game.ts';
 import type { GameFiles } from '../src/rig/export/game.ts';
@@ -17,7 +17,8 @@ import { webCodecsVideo } from '../src/rig/export/video.ts';
 import type { VideoFactory, VideoOptions } from '../src/rig/export/video.ts';
 import { decodePng, encodePng, streamDeflate, streamInflate } from '../src/rig/png-browser.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
-import { sampleAnimation } from '../src/rig/anim.ts';
+import { frameTime, readAhead, sampleAnimation } from '../src/rig/anim.ts';
+import { DEFORM_DEFAULT } from '../src/rig/deform/plan.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { rigidFace } from '../src/rig/face/warp.ts';
@@ -438,6 +439,38 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   check('一括: 60 コマの設定を覚える', parseRigSettings('{"fps":60}', BUILTIN_TEMPLATES).fps === 60 && parseRigSettings('{"fps":61}', BUILTIN_TEMPLATES).fps === RIG_BATCH_DEFAULT.fps);
   check('一括: 取り込みは guess: true・order: auto（画面の設定にも掛ける）・版は 3', RIG_BATCH_DEFAULT.build.guess === true && RIG_BATCH_DEFAULT.build.order === 'auto' && parseRigSettings(null, BUILTIN_TEMPLATES).build.order === 'auto'
     && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit', guess: false }).guess === true && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit' }).joints === 'fit' && RIG_BATCH_VERSION === 3);
+}
+
+// ---- コマの絵を読む時刻（契約 §13.7）: コマの頭ちょうどの絵の替わりが、割り算の端数で 1 コマ遅れない ----
+{
+  const calm = { breath: 0, blink: 0, sway: 0 }; const doll = buildMannequin(front); const soft: RigCharacter = { ...doll, deform: { ...DEFORM_DEFAULT } }; const FPS = [8, 12, 15, 24, 30, 60];
+  const word = (p: { slots: Record<string, SlotWant & { z?: number }> }): string => JSON.stringify(Object.keys(p.slots).sort().map((k) => { const s = p.slots[k]; return [k, s.tag ?? null, s.shape, s.level, s.pick, s.z]; }));
+  // ステージでその時刻のキーへ止めた時の絵の選び方（ステージはキーの時刻そのものへ止まる）
+  const still = (a: RigAnimation, fps: number, i: number): number => { const t = frameTime(a, fps, i); return Math.max(t, ...(a.slotTracks ?? []).flatMap((s) => [...(s.tags ?? []), ...(s.z ?? [])]).map((k) => k.t).filter((k) => Math.abs(k - t) < 1e-9)); };
+  const via = (kind: RigExportJob['kind'], c: RigCharacter, a: RigAnimation, fps: number) => { const got: ReturnType<typeof bakeFrames> = []; const e: ExportEngine = { ...ENGINE, bake: (...x) => { const p = bakeFrames(...x); got.push(...p); return p; }, itemsBounds: () => ({ x: 0, y: 0, w: 8, h: 8 }) }; measureExport({ ...RIG_EXPORT_DEFAULT, kind, animIds: [a.id], fps, auto: calm }, c, front, [a], e); return got; };
+  const mine = PRESET_ANIMATIONS.filter((a) => a.views.includes('front')); const late: string[] = []; const was: string[] = [];
+  for (const c of [doll, soft]) for (const a of mine) for (const fps of FPS) {
+    const want = (i: number): string => word(sampleAnimation(a, still(a, fps, i)));
+    via('frames', c, a, fps).forEach((p, i) => { if (word(p) !== want(i)) late.push(`${a.name}@${fps} ${i} ${word(p)} ${want(i)}`); });
+    if (c === doll) bakeFrames(c, front, a, fps, calm).forEach((p, i) => { if (word(p) !== want(i)) was.push(`${a.name}@${fps} ${i}`); });
+  }
+  check('書き出しのコマの口・目・重なり順が、ステージでその時刻に止めた絵と同じ（組み込みの全部 × 6 つの速さ × 変形の有無）', late.length === 0 && was.includes('話す@30 45') && was.includes('話す@30 63'), `遅れ ${late.length} ${late[0] ?? ''}・足さなければ ${was.length}（${was.slice(0, 4).join('・')}…）`);
+  const talk = preset('talk'); const mouthAt = (kind: RigExportJob['kind'], i: number): string => word(via(kind, doll, talk, 30)[i]);
+  const right = [45, 63].map((i) => word(sampleAnimation(talk, still(talk, 30, i))));
+  check('画像・シート・GIF・APNG・MP4・WebM のどれも同じ・Godot は今までどおり', (['frames', 'sheet', 'gif', 'apng', 'mp4', 'webm'] as const).every((k) => mouthAt(k, 45) === right[0] && mouthAt(k, 63) === right[1])
+    && mouthAt('godot', 45) === word(bakeFrames(doll, front, talk, 30, calm)[45]) && mouthAt('godot', 45) !== right[0]);
+  // 絵: 端数で遅れていたコマだけが替わり、ほかのコマは 1 バイトも変わらない（自動の動きも付けて）
+  const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'frames', animIds: ['talk'], fps: 30, scale: 0.25 }; const raw: ExportEngine = { ...ENGINE, bake: (c, t, _a, fps, m) => bakeFrames(c, t, talk, fps, m) };
+  const [now, old] = [await runExport(job, doll, front, [talk], ENGINE, png), await runExport(job, doll, front, [talk], raw, png)];
+  const shots = (f: readonly RigExportFile[]): RigExportFile[] => f.filter((x) => x.name.endsWith('.png')); const diff = shots(now).flatMap((f, i) => (Buffer.compare(Buffer.from(f.data), Buffer.from(shots(old)[i].data)) ? [i] : []));
+  check('絵が替わるのは、遅れていた 45・63 コマ目だけ（ほかは 1 バイトも同じ）', shots(now).length === Math.round(talk.duration * 30) && diff.join() === '45,63', diff.join());
+  const stage = async (i: number): Promise<string> => { const j = { ...job, auto: calm }; const at = still(talk, 30, i); const one = async (e: ExportEngine) => Buffer.from(shots(await runExport(j, doll, front, [talk], e, png))[i].data).toString('base64'); return (await one(ENGINE)) === (await one({ ...ENGINE, bake: (...x) => bakeFrames(...x).map((p, k) => (k === i ? sampleAnimation(talk, at) : p)) })) ? 'o' : 'x'; };
+  check('45・63 コマ目の絵が、ステージの静止画と 1 バイトも違わない', (await stage(45)) + (await stage(63)) === 'oo');
+  // step のキー（骨・透け）も同じ。次のなめらかな動きは変えない。替わりが無ければ、渡した物をそのまま返す
+  const t1 = talk.slotTracks!.find((s) => s.tags)!.tags!.find((k) => { const i = Math.round(k.t * 30); const f = frameTime(talk, 30, i); return f < k.t && k.t - f < 1e-9; })!.t; const at = Math.round(t1 * 30);
+  const hop = motion({ duration: talk.duration, tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0, ease: 'step' }, { t: t1, v: 10, ease: 'linear' }, { t: talk.duration, v: 0 }] }] }); const [a, b] = [readAhead(hop, 30), hop].map((m) => bakeFrames(doll, front, m, 30, calm).map((p) => p.bones.head.rot));
+  check('step のキーも遅れない・ほかのコマの骨は少しも動かない', a[at] === 10 && b[at] === 0 && a.every((v, i) => i === at || v === b[i]), `${a[at]}・${b[at]}`);
+  const walk = preset('walk'); check('替わりの無い動きは、同じ物を返す', readAhead(walk, 24) === walk && readAhead(talk, 24) !== undefined && talk.slotTracks!.some((s) => s.tags?.some((k) => k.t === t1)));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
