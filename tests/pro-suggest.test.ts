@@ -211,6 +211,10 @@ console.log('--- 人形に頼らない、人の絵 ---');
   settles('右ななめを向いた 6.5 頭身は、斜めの標準', ['front-standard', 'quarter-standard'], [25, 35].flatMap((yaw) => both.map((named) => [`${yaw} 度${tag(named)}`, person(6.5, yaw, { named }), ['quarter-standard']] as const)));
   settles('右を向いた人は、横向き', ['front-standard', 'side-standard'], [3, 5, 6.5].flatMap((N) => both.map((named) => [`${N} 頭身${tag(named)}`, person(N, 90, { named }), ['side-standard']] as const)));
   settles('左を向いた人は、右を向く素体（斜め・横）に替えない', FRONT, [2.6, 4.5, 6.5].flatMap((N) => [-35, -90].map((yaw) => [`${N} 頭身・${yaw} 度`, person(N, yaw), FRONT] as const)));
+  // 名前の無い絵は、どの絵が目かも形から当てるので、向きを読み違えることがある。読み違えて替わった絵を、そのまま並べる
+  const blind = (list: readonly (readonly [N: number, yaw: number, o?: Look])[], ok: readonly string[]) => list.map(([N, yaw, o]) => [`${N} 頭身・${yaw} 度${o ? ' ' + JSON.stringify(o) : ''}`, person(N, yaw, { ...o, named: false }), ok] as const);
+  const left: [number, number, Look?][] = [[2.4, -25], [3, -35, { arm: 45 }], [3.5, -35], [4, -35], [4, -35, { tilt: 12 }], [5, -35, { arm: 45 }], [6.5, -35, { arm: 45 }], [2.4, -50, { arm: 30 }], [3.3, -50], [7, -50, { tilt: -10 }]];
+  for (const now of FRONT) settles(`名前が無くても、左ななめを向いた人を、右を向く素体に替えない（今が${of(now).name}）`, [now], blind(left.filter(([N]) => suits(N).includes(now)), FRONT));
   settles('マズル・しっぽ・動物の耳のある子は、獣人', ['front-standard', 'beast-front'], [3.6, 4.3, 5].map((N) => [`${N} 頭身`, person(N, 0, { beast: true }), ['beast-front']]));
 }
 

@@ -138,8 +138,8 @@ function overlap(a: Shape, d: Shape, { s, ox, oy }: Place, box: boolean): number
 
 // ---- 絵の読み分け --------------------------------------------------------------------------------
 
-/** スロットに入る、見えている 1 枚。slot は左右 1 組の形（`eye?`）のこともある。 */
-interface Part { slot: string; shape: Shape }
+/** スロットに入る、見えている 1 枚。slot は左右 1 組の形（`eye?`）のこともある。guessed = 名前ではなく、形から当てた物。 */
+interface Part { slot: string; shape: Shape; guessed?: boolean }
 const CHAINS = [['armUpper', 'armLower', 'hand'], ['legUpper', 'legLower', 'foot']] as const;
 const LIMBS: readonly string[] = CHAINS.flat();
 /** 点に数えるスロット（髪・服・飾り・自分のパーツは、絵ごとに大きさが違うので数えない）。 */
@@ -177,7 +177,7 @@ function readParts(source: RigSource, d: Doll, guess: boolean, shape: (l: RigSou
   const e = templateBox(d.t), box: Rect = { x: at.ox + e.x * at.s, y: at.oy + e.y * at.s, w: e.w * at.s, h: e.h * at.s };
   // 当てる時は粗い格子で比べるので、人形も小さくてよい（速さのため）
   const hits = guessSlots(source.layers, scaled(d.t, 0.6), new Set(named.map((p) => p.slot)), box, new Map(named.map((p) => [p.slot, p.layer])));
-  return [...named, ...hits.flatMap((h): Part[] => { const s = nameless.get(h.index); return s && h.slot ? [{ slot: h.slot, shape: s }] : []; })];
+  return [...named, ...hits.flatMap((h): Part[] => { const s = nameless.get(h.index); return s && h.slot ? [{ slot: h.slot, shape: s, guessed: true }] : []; })];
 }
 
 /** 1 枚の絵が受け持てるスロットの組（短い順）。腕 1 枚・髪も描いてある頭のように、先の絵が無ければ、そこまで入っているかもしれない。 */
@@ -192,24 +192,25 @@ function spans(slot: string, have: ReadonlySet<string>): string[][] {
   return out;
 }
 
-/** 顔の部品（eye = 両目・eyeL・eyeR・mouth）→ 頭の重心からどれだけ右にあるか（頭の幅で割った数）。頭が無い時と、両目が頭の幅の 3/4 より離れている時（名前の無い絵で、両腕を目に取り違えている）は空。 */
+/** 顔の部品（eye = 両目・eyeL・eyeR・mouth）→ 頭の重心からどれだけ右にあるか（頭の幅で割った数）。向きの分からない読み方は空: 頭が無い・両目が頭の幅の 3/4 より離れている（名前の無い絵で、両腕を目に取り違えている）・形から当てた片目だけが、頭の真ん中（幅の 1/10 まで）に在る（右を向いた人の左目も、左を向いた人の右目も、そこに来る）。 */
 type Face = ReadonlyMap<string, number>;
 function faceOf(parts: readonly Part[]): Face {
   const get = (id: string): Shape | undefined => parts.find((p) => p.slot === id)?.shape, head = get('head'), pair = get('eye?'), out = new Map<string, number>();
   const put = (id: string, ...given: (Shape | undefined)[]): void => { const l = given.flatMap((s) => s ?? []); if (head && l.length === given.length) out.set(id, ((Math.min(...l.map((p) => p.x)) + Math.max(...l.map((p) => p.x + p.w))) / 2 - head.cx) / head.w); };
   if (pair) put('eye', pair); else { put('eye', get('eyeL'), get('eyeR')); put('eyeL', get('eyeL')); put('eyeR', get('eyeR')); }
   put('mouth', get('mouth'));
-  return Math.abs((out.get('eyeR') ?? 0) - (out.get('eyeL') ?? 0)) > 0.75 ? new Map() : out;
+  const lone = out.size === 1 ? parts.find((p) => p.guessed && /^eye[LR]$/.test(p.slot)) : undefined;
+  return Math.abs((out.get('eyeR') ?? 0) - (out.get('eyeL') ?? 0)) > 0.75 || (lone && Math.abs(out.get(lone.slot)!) < 0.1) ? new Map() : out;
 }
 /** 顔がどれだけそろって読めたか（0〜3）: 両目 2・片目 1、口 1。 */
 const seen = (f: Face): number => (f.has('eye') ? 2 : f.has('eyeL') || f.has('eyeR') ? 1 : 0) + (f.has('mouth') ? 1 : 0);
-/** 顔の向きの合い方（0.7〜1）。正面の素体は、横を向いた分だけ（わずかな向きは正面のうち）引く。斜めと横の素体（右を向く）は、人形の向きの 4 割まで右を向いていれば引かず、そこから正面までの間で少しずつ引く（人形より浅い斜めの絵も、斜めのうち）。手足の重なりだけでは、正面の SD の絵が斜めの SD に、左を向いた絵が右を向く素体に替わる。 */
+/** 顔の向きの合い方（0.7〜1）。正面の素体は、横を向いた分だけ（わずかな向きは正面のうち）引く。斜めと横の素体（右を向く）は、人形より浅い分だけ引く。ただし両目が読めた絵は、人形の向きの 4 割まで右を向いていれば引かず、そこから正面までの間で少しずつ引く（人形より浅い斜めの絵も、斜めのうち。片目だけでは、左を向いた人の右目を取り違えていても、浅い斜めに見える）。手足の重なりだけでは、正面の SD の絵が斜めの SD に、左を向いた絵が右を向く素体に替わる。 */
 function facing(face: Face, d: Doll): number {
   const q = d.face.get('eye') ?? d.face.get('eyeR') ?? d.face.get('eyeL'); // 人形の向き（正面 = 0）。横向きの人形は、目が 1 つ
   const off = (face.has('eye') ? ['eye', 'mouth'] : ['eyeL', 'eyeR', 'mouth']).flatMap((id) => { const a = face.get(id), b = id === 'eye' ? q : d.face.get(id); return a === undefined || b === undefined ? [] : [a - b]; });
   if (q === undefined || off.length === 0) return 1;
   const p = q + off.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)); // 絵の向き。目と口で違えば、この素体に近い方
-  const miss = Math.abs(q) < 0.03 ? (Math.abs(p) - 0.06) * 4 : (0.4 - p / q) * 0.75;
+  const miss = Math.abs(q) < 0.03 ? (Math.abs(p) - 0.06) * 4 : face.has('eye') ? (0.4 - p / q) * 0.75 : (Math.abs(q) - p * Math.sign(q)) * 4;
   return 1 - Math.min(0.3, Math.max(0, miss));
 }
 /** 体つき（人か獣人か）の合い方（0.4〜1）。獣人の素体は 4 頭身ほどなので、重なりだけでは 3.5〜5 頭身の人の絵が獣人に替わる。絵に在る目印（マズルとしっぽ。「耳」は人の耳にも付く名前なので軽い）の分だけ点を残す。人の素体は、マズルのある絵だけ引く（猫耳としっぽだけの子は人の体）。四足は、名前で絞ってあるので引かない。 */
