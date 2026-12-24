@@ -727,7 +727,8 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     isBusy: () => busyStep !== null,
     openExport() { store.setView({ step: 5 }); },
     openLight() { store.setView({ step: 6 }); },
-    takeFromRig,
+    // 10 で見ている間だけの見本（重ねる・始まりをずらす）は、10 の欄が隠れた次のコマで外れる（rig/ui-trial.ts）。決めていない動きを入れないように、外れてから受け取る
+    takeFromRig() { requestAnimationFrame(() => requestAnimationFrame(() => { void takeFromRig(); })); },
     current: () => (blank(store.project) ? null : { name: store.project.name, thumb: look(store.project).thumb }),
     slot: () => (blank(store.project) ? null : mySlot),
     resume: (slot) => draftsRead.then(() => openDraft(slot)),

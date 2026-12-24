@@ -15,7 +15,7 @@ import * as E from '../src/scene/edit.ts';
 import { packScene, unpackScene } from '../src/scene/package.ts';
 import { PoseTrack, castMotions } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
-import { AUDIO_RATE, SCENE_FPS, SCENE_MAX_ITEMS, SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX } from '../src/scene/types.ts';
+import { AUDIO_RATE, SCENE_FPS, SCENE_MAX_CLIPS, SCENE_MAX_ITEMS, SCENE_MAX_LINES, SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX } from '../src/scene/types.ts';
 import type { ActorItem, SceneProject } from '../src/scene/types.ts';
 import { slicePcm, wavOf } from '../src/scene/ui-voices-kit.ts';
 import { mouthFromText } from '../src/voice/index.ts';
@@ -133,8 +133,15 @@ const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) 
   const m = lip(); const many = (n: number): SceneProject => ({ ...E.newProject(), sounds: Array.from({ length: n }, (_, i) => ({ id: `s${100000 + i}`, name: `音 ${i}`, mime: 'audio/wav', bytes: new Uint8Array(1), duration: 1 })) });
   const tight = go([m], m.id, sound({ text: 'あいう', seconds: 9 }), { base: many(SCENE_MAX_SOUNDS) }); check('音がいっぱい: 動きだけ置く（長さも動きの分）・入らなかったと返す', tight.left === 'sound' && clips(tight.p) === 'user-lip@0x1' && tight.lineId === null && !tight.p.cuts[0].lines.length && tight.p.sounds.length === SCENE_MAX_SOUNDS && Math.abs(tight.p.cuts[0].duration - 2.1) < 1e-9, `${tight.left} ${tight.p.cuts[0].duration}`);
   check('音がいっぱいでも、音の無い動きなら、入らなかった物は無い・あと 1 つなら入る', go([m], m.id, null, { base: many(SCENE_MAX_SOUNDS) }).left === null && go([m], m.id, sound({ text: 'あいう' }), { base: many(SCENE_MAX_SOUNDS - 1) }).left === null && go([m], m.id, sound(), { base: many(SCENE_MAX_SOUNDS) }).left === 'sound');
+  // カットのセリフ・効果音がいっぱい（音の数には、まだ空きが在る）
+  const a = stageOf([m]); const snd = must(E.addSound(a.p, { name: '音', mime: 'audio/wav', bytes: new Uint8Array(1), duration: 0.1 })); let talk = snd.p; let noisy = snd.p;
+  for (let i = 0; i < SCENE_MAX_LINES; i++) talk = must(E.addLine(talk, 'c1', 0, { text: 'ねえ' })).p;
+  for (let i = 0; i < SCENE_MAX_CLIPS; i++) noisy = must(E.addClip(noisy, 'c1', snd.id, 0)).p;
+  const put = (p: SceneProject, text: string): string => { const x = carryInto(p, 'c1', a.id, { motionId: m.id, sound: sound({ text }) }); const c = x.p.cuts[0]; return `${x.left} ${clips(x.p)} ${c.lines.length - p.cuts[0].lines.length} ${c.sounds.length - p.cuts[0].sounds.length} ${x.p.sounds.length - p.sounds.length}`; };
+  check('カットのセリフがいっぱい（効果音がいっぱい）: 動きだけ置く・入らなかったと返す・使わない音を作品に残さない', put(talk, 'あいう') === 'sound user-lip@0x1 0 0 0' && put(noisy, '') === 'sound user-lip@0x1 0 0 0', `${put(talk, 'あいう')} / ${put(noisy, '')}`);
+  check('いっぱいなのが別の方なら、ふつうに入る', put(talk, '') === 'null user-lip@0x1 0 1 1' && put(noisy, 'あいう') === 'null user-lip@0x1 1 0 1', `${put(talk, '')} / ${put(noisy, 'あいう')}`);
   // 全部で 10 分まで: 最後のカットには、あと 5 秒しか無い
-  const a = stageOf([m]); let p = E.setCutDuration(a.p, 'c1', 120); for (const d of [120, 120, 120, 115, 3]) { const c = must(E.addCut(p, null)); p = E.setCutDuration(c.p, c.id, d); }
+  let p = E.setCutDuration(a.p, 'c1', 120); for (const d of [120, 120, 120, 115, 3]) { const c = must(E.addCut(p, null)); p = E.setCutDuration(c.p, c.id, d); }
   const last = p.cuts[5].id; const room = (s: Carry['sound']): ReturnType<typeof carryInto> => carryInto(p, last, a.id, { motionId: m.id, sound: s }); const total = (q: SceneProject): number => q.cuts.reduce((n, c) => n + c.duration, 0);
   const over = room(sound({ seconds: 8, offset: 1 })); check('全部の長さがいっぱい: 伸ばせる所まで伸ばして、音は置く・収まらない所があると返す', over.left === 'time' && over.p.cuts[5].duration === 5 && total(over.p) === SCENE_MAX_SECONDS && over.p.cuts[5].sounds[0].start === 1, `${over.left} ${over.p.cuts[5].duration}`);
   const late = room(sound({ seconds: 8, offset: 6, text: 'あいう' })); check('カットの終わりより後に始まる音は、違う時刻に置かない', late.left === 'time' && !late.p.cuts[5].lines.length && !late.p.sounds.length && late.itemId !== null);

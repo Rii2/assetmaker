@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-pro-carry.mjs --url http://127.0.0.1:5199/ --out-dir C:\tmp\e2e-pro-carry [--steps A,B]
 //
-// A〜D は続き物（前の手順の作品を使うので、B〜D だけを流す時は A から）。E〜J は 1 つずつ別。
+// A〜D は続き物（前の手順の作品を使うので、B〜D だけを流す時は A から）。E〜K は 1 つずつ別。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声は tests/voice-synth.ts で作る。AI サーバは中の偽物（読みだけを返す）。本物の声・マイク・AI サーバ・この PC の貼り付けの中身は使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -370,6 +370,22 @@ async function main() {
     await sx(`(() => { const c = p.cuts[1], items = Array.from({ length: 24 }, (_, i) => ({ ...c.items[i % 2], id: 'n9' + i })); st.commit({ ...p, cuts: p.cuts.map((x) => (x === c ? { ...x, items } : x)) }, '用意'); st.setView({ cutId: c.id }); return 1; })()`);
     const full = await mark(); await rig(); await toVideo(); check('人と絵が 24 個のカット: 作品は変えない・訳と、次にする事を言う', (await mark()) === full && (await note()) === 'このカットには、これ以上置けません。ほかのカットを選んで、もう一度入れてください', await note());
     await sx(`(st.setView({ cutId: p.cuts[2].id }), 1)`); await rig(); await toVideo(); const s = await now(), who = s.items.at(-1), l = s.lines.find((x) => x.actorId === who.id); check('ほかのカットを選んで入れ直すと、動きも声も入る・前からあるセリフはそのまま', s.at === 2 && s.cast.length === 3 && who.motions[0].id === mid && l?.text === 'あいうえお' && s.sounds.some((x) => x.id === l.soundId && x.heard) && s.lines.length === 2 && s.lines[1].start === 0.5, `${s.at + 1} つ目のカット・${J(s.lines.map((x) => [x.start, x.text]))}・${await note()}`);
+  });
+
+  await step('K', 'アニメで「重ねる」「始まりをずらす」を見ている間に入れても、まだ決めていない見本は渡らない', async () => {
+    const menu = async (item) => { await tap('.rm-own-more[aria-label="わたしの歩き の操作"]'); await tap('.ra-menu [role="menuitem"]', item); };
+    /** 見本（積んである動きとは違う物）が、ステージに出るまで待つ。 */
+    const trying = (sel) => waitFor(`!!${pick(sel)} && ${D}.store.previewing`, 5000, '見本が出る');
+    /** 11 に渡った自分の動きが、10 で積んである物と同じか。 */
+    const settled = () => ev(`JSON.stringify(${S}.store.project.cast[0].motions) === JSON.stringify(${D}.store.settled.motions)`);
+    // 11 を先に一度開いておく（初めて開く時は読み込みに時間がかかり、その間に見本が外れてしまう）
+    await open(); await scene(); await sample(); const mid = await own('歩き', 'わたしの歩き'); await sleep(200);
+    await menu('別の動きを重ねる…'); await trying('.rm-compose'); await toVideo(); let s = await now();
+    check('自分の動きに「重ねる」: 渡るのは、積んである動き', s.items[0]?.motions[0].id === mid && (await settled()) && (await note()) === '「わたしの歩き」で置きました', `${await note()}・積んである物と同じ ${await settled()}`);
+    const placed = await mark(); await rig(); await menu('始まりをずらす…'); await tap('.rm-shift input'); await trying('.rm-shift'); await toVideo();
+    check('「始まりをずらす」: 決めていないので、何も変わらない', (await mark()) === placed && /もうアニメの今の姿です。変わっていません$/.test(await note()), await note());
+    await open(); await scene(); await sample(); await tap('.rm-anims button', '走り'); await tap('.rm-stack'); await trying('.rm-compose'); await toVideo(); s = await now();
+    check('プリセットに「重ねる」: 渡るのは、そのプリセット（見本のための写しは、出演者に残らない）', s.items[0]?.motions[0].id === 'run' && s.cast[0].motions.length === 0 && (await note()) === '「走り」で置きました', `${J(s.items[0]?.motions)}・${J(s.cast[0]?.motions)}・${await note()}`);
   });
 
   await step('Z', 'コンソールのエラー 0・外への通信 0', async () => {
