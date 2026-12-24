@@ -984,6 +984,9 @@ async function main() {
   const shotsNow = () => sx(`p.cuts.flatMap((c) => c.lines.map((l) => { const k = c.camera.filter((x) => x.t <= l.start + 0.1).at(-1) ?? c.camera[0]; const near = c.items.find((i) => k.zoom > 1.2 && Math.abs(i.keys[0].x - k.x) < 0.02); return { who: l.speaker, cam: near ? near.name : '引き', t: k.t, start: l.start }; }))`);
   await step('AA', 'NA・SE・BGM を混ぜた台本 → 作る → 声 → 後ろへずらす → カメラが話す人に合う', async () => {
     await open(); await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300);
+    const read = async () => [await ev(`[...document.querySelectorAll('.se-castrow')].map((x) => x.querySelector('.se-ell').textContent).join()`), await ev(`[...document.querySelectorAll('#scene-panel .se-note')].map((x) => x.textContent).find((t) => t.startsWith('場面 '))`)].join('・');
+    await putScript(['アキ：彼は「はい」と言った。', 'SE（ドアの音）', 'SE ドアの音', 'SE1：足音', 'ナレーション：彼女は「いいえ」と言った。', '音がする。'].join('\n')); const mixed = await read();
+    check('「アキ：彼は「はい」と…」はアキのセリフ・かっこ、空白、番号の付いた SE はト書き', mixed === 'アキ・場面 1・セリフ 3・使わないト書き 3', mixed); await shot('AA-colon');
     await putScript(['NA：ある日の朝。', TALK[0], 'SE：ドアの音', TALK[1], 'BGM：明るい曲', TALK[2], 'ＳＥ「足音」'].join('\n'));
     const cast = await ev(`[...document.querySelectorAll('.se-castrow')].map((x) => x.querySelector('.se-ell').textContent).join()`); const tally = await ev(`[...document.querySelectorAll('#scene-panel .se-note')].map((x) => x.textContent).find((t) => t.startsWith('場面 '))`);
     check('NA・SE・BGM は、話す人に出ない・SE と BGM はト書きの数に入る', cast === 'アキ,ハル' && tally === '場面 1・セリフ 4・使わないト書き 3', `${cast}・${tally}`); await shot('AA-script');
