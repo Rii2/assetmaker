@@ -296,7 +296,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           list.button('収録した声をまとめて…', () => { store.setView({ playing: false }); ctx.player.stop(); openBulkVoices(ctx, hasEngine); }, { disabled: () => ctx.busy || !p().cuts.some((x) => x.lines.some((l) => l.text.trim())), hint: '録音したファイルを何本でも、または 1 本の長い録音を、合うセリフにまとめて付けます' }));
       });
       mic?.check();
-      detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
+      detail.build(JSON.stringify([c.id, line?.id, line && [memberOf(line)?.id, memberOf(line)?.name], line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
           const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => { const q = setLine(p(), cut().id, line.id, patch); ctx.commit(patch.duration === undefined ? q : tuned(q, cut().id, line.id), label, m && `ln-${line.id}-${m}`); };

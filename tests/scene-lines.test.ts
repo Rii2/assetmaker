@@ -86,5 +86,20 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   check('自分のキャラを当てても、セリフの名前は台本に書いた名前・ナレーションは空', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join() === 'ユイ:人,ユイ:人,:-,ケン:-' && own.items[0].name === 'アキ', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join());
 }
 
+// ---- 4. 名前を変える（§12.8） ----
+{
+  let p = E.moveLineToCut(S, c2, l1.id, c1, 0.5); // アキのセリフを 1 つ、アキの居ないカットに（控え）
+  const a = must(E.addLine(p, c2, 0, { text: 'アキの 2 つ目', actorId: aki })); const hand = must(E.addLine(a.p, c2, 1, { text: '手で書いた名前', actorId: aki })); const bare = must(E.addLine(hand.p, c2, 2, { text: '名前なし', actorId: aki })); const nar = must(E.addLine(bare.p, c2, 3, { text: '地の文' }));
+  p = E.setLine(E.setLine(E.setLine(nar.p, c2, hand.id, { speaker: 'アキ（回想）' }), c2, bare.id, { speaker: '' }), c2, nar.id, { speaker: 'アキ' });
+  const twin = must(E.addActor(p, c2, akiCast)); p = freeze(E.setItem(twin.p, c2, twin.id, { name: 'アキの影' }));
+  const q = E.renameCast(p, akiCast, 'ユイ'); const said = (id: string): string => lineOf(q, id).speaker; const item = (id: string): string => q.cuts[1].items.find((i) => i.id === id)!.name;
+  check('出演者の名前を変えると、置いた人と、その人のセリフの名前も変わる（居ないカットへ移したセリフも）', q.cast[0].name === 'ユイ' && item(aki) === 'ユイ' && said(a.id) === 'ユイ' && said(l1.id) === 'ユイ', `${item(aki)}・${said(a.id)}・${said(l1.id)}`);
+  check('手で書き替えた名前・空の名前・ナレーション・ほかの人は、そのまま', item(twin.id) === 'アキの影' && said(hand.id) === 'アキ（回想）' && said(bare.id) === '' && said(nar.id) === 'アキ' && item(haru) === 'ハル' && said(l2.id) === 'ハル');
+  check('名前のほかは変わらない・関係の無いカットは同じ物', J({ ...q, cast: 0, cuts: q.cuts.map((c) => ({ ...c, items: c.items.map((i) => ({ ...i, name: '' })), lines: c.lines.map((l) => ({ ...l, speaker: '' })) })) }) === J({ ...p, cast: 0, cuts: p.cuts.map((c) => ({ ...c, items: c.items.map((i) => ({ ...i, name: '' })), lines: c.lines.map((l) => ({ ...l, speaker: '' })) })) }) && q.cuts[2] === p.cuts[2]);
+  check('同じ名前・空の名前・居ない人なら、同じ作品のまま', E.renameCast(p, akiCast, 'アキ') === p && E.renameCast(p, akiCast, ' ') === p && E.renameCast(p, 'zz', 'x') === p);
+  // 台本の名前のまま話している人は、キャラの名前を変えても、台本の名前
+  const own = buildFromScript(S, parseScript('先輩「やあ」'), { unit: 'line', cast: { 先輩: akiCast }, look: 'subtitle', vertical: true, shots: true, replace: true }, c1).p; const r = E.renameCast(own, akiCast, 'ユイ').cuts[0]; check('台本に書いた名前は、キャラの名前を変えても残る', r.lines[0].speaker === '先輩' && r.items[0].name === 'ユイ', `${r.lines[0].speaker}・${r.items[0].name}`);
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

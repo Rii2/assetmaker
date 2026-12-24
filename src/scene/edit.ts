@@ -147,9 +147,16 @@ export function replaceCastReport(p: SceneProject, id: string, m: { character: R
 export function setCastVoice(p: SceneProject, id: string, voice: CastMember['voice']): SceneProject {
   return p.cast.some((c) => c.id === id) ? { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, voice } : c)) } : p;
 }
+/** 出演者の名前を変える。前の名前のままの、置いた人の名前と、その人のセリフの名前も変わる（手で書き替えた名前・空の名前は残す）。 */
 export function renameCast(p: SceneProject, id: string, name: string): SceneProject {
   const old = p.cast.find((c) => c.id === id); const next = old ? cleanName(name, old.name) : '';
-  return !old || next === old.name ? p : { ...p, cast: p.cast.map((c) => (c === old ? { ...c, name: next } : c)) };
+  if (!old || next === old.name) return p;
+  const cuts = p.cuts.map((c) => {
+    const own = new Set(c.items.filter((i) => i.kind === 'actor' && i.castId === id).map((i) => i.id));
+    const its = (l: Line): boolean => l.speaker === old.name && (l.actorId ? own.has(l.actorId) : l.away === id);
+    return !own.size && !c.lines.some(its) ? c : { ...c, items: c.items.map((i) => (own.has(i.id) && i.name === old.name ? { ...i, name: next } : i)), lines: c.lines.map((l) => (its(l) ? { ...l, speaker: next } : l)) };
+  });
+  return { ...p, cast: p.cast.map((c) => (c === old ? { ...c, name: next } : c)), cuts };
 }
 /** 出演者を消す（どのカットからも居なくなる。セリフは残り、話し手だけ外れる。もう戻って来ないので、控えも消す）。 */
 export function removeCast(p: SceneProject, id: string): SceneProject {
