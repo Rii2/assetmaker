@@ -293,9 +293,9 @@ async function main() {
     check('離して 1 手（元に戻す = キーを動かす）', (await rigX(`d.store.undoLabel`)) === 'キーを動かす', String(await rigX(`d.store.undoLabel`)));
     await ev(`document.querySelector('.tl-easebtn').click(); true`);
     await sleep(150);
-    // 「曲線…」（③ の曲線の欄へ）が増えた（pro-ui-spec.md §3.4）
-    check('補間のメニューは 5 種 + 曲線… + キーを消す', (await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((e) => e.textContent).join()`)).replace('✓ ', '') === 'なめらか,等速,ゆっくり始まる,ゆっくり終わる,切り替え,曲線…,キーを消す');
-    await clickText('.ra-menu .ra-mi', 'ゆっくり始まる');
+    // 「曲線…」（③ の曲線の欄へ）が増えた（pro-ui-spec.md §3.4）。名前は、数値の欄の札と同じ物（§4.1）
+    check('補間のメニューは 5 種 + 曲線… + キーを消す', (await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].map((e) => e.textContent).join()`)).replace('✓ ', '') === 'なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す');
+    await clickText('.ra-menu .ra-mi', 'だんだん速く');
     await sleep(150);
     m = await mot();
     const eases = m.tracks.flatMap((t) => t.keys.filter((q) => near(q.t, 18 / 24, 1e-4)).map((q) => q.ease));
@@ -306,7 +306,7 @@ async function main() {
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: ks[0].x, y: ks[0].y, button: 'right', buttons: 0, clickCount: 1 });
     await sleep(200);
     check('右クリックで補間のメニュー', (await count('.ra-menu')) === 1);
-    await clickText('.ra-menu .ra-mi', '切り替え');
+    await clickText('.ra-menu .ra-mi', '止めて切り替え');
     await sleep(150);
     m = await mot();
     check('0 秒のキーが step に', m.tracks.flatMap((t) => t.keys.filter((q) => near(q.t, 0)).map((q) => q.ease)).every((e) => e === 'step'));

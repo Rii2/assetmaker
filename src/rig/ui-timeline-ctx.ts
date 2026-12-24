@@ -2,13 +2,9 @@
 import { TRACK_PAD } from './timeline-model.ts';
 import type { Mark } from './timeline-model.ts';
 import type { AnyRef } from './pose-types.ts';
-import type { Ease, RigAnimation, RigFamily, RigStore, RigView } from './types.ts';
+import type { RigAnimation, RigFamily, RigStore, RigView } from './types.ts';
 import { h } from './ui-motion-dom.ts';
 import type { RigActions, RigGuideStore, RigKeySelection, RigStage } from './ui-types.ts';
-
-export const EASES: readonly { id: Ease; label: string }[] = [
-  { id: 'inOut', label: 'なめらか' }, { id: 'linear', label: '等速' }, { id: 'in', label: 'ゆっくり始まる' }, { id: 'out', label: 'ゆっくり終わる' }, { id: 'step', label: '切り替え' },
-];
 
 /** 部品に渡す物。組み立てるのは ui-timeline.ts。 */
 export interface TlCtx {

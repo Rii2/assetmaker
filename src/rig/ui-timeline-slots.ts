@@ -15,6 +15,7 @@ import type { RigAnimation, SlotDef, SlotWant } from './types.ts';
 import { showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import { fieldEl, h, rangeEl, segEl } from './ui-motion-dom.ts';
+import { slider } from './ui-num-field.ts';
 import { secText } from './ui-timeline-ctx.ts';
 import type { TlCtx } from './ui-timeline-ctx.ts';
 import { openCard } from './ui-timeline-pop.ts';
@@ -130,22 +131,37 @@ export function createSlots(ctx: TlCtx, show: (rowId: string) => void): TlSlots 
       showMenu(from, [...items, { label: '', run() { /* 区切り */ }, sep: true }, { label: '消す', danger: true, run() { remove(); back(); } }], mouth ? '口の形' : `「${nameOf(r.slot)}」に出す絵`);
       return;
     }
-    const card = openCard(from, `「${nameOf(r.slot)}」の${SLOT_KIND_LABEL[r.kind]}`, back, () => { if (store.previewing) settle(); });
+    // 窓を開いたまま元に戻す・やり直すと、字とつまみも今の値に合わせる。キーが無くなったら閉じる
+    const off = store.subscribe((what) => {
+      const x = what === 'motions' && !store.previewing ? ctx.anim() : null;
+      if (!x) return;
+      if (slotKeys<{ t: number }>(x, r.kind, r.slot).some((k) => Math.abs(k.t - r.t) < 1e-6)) sync(x); else { card.close(false); ctx.focus(); }
+    });
+    const card = openCard(from, `「${nameOf(r.slot)}」の${SLOT_KIND_LABEL[r.kind]}`, back, () => { off(); settle(); });
     const settled = (): RigAnimation | undefined => store.settled.motions.find((m) => m.id === store.view.animId);
-    const settle = (): void => { const s = settled(); if (s) store.commitMotion(s, ''); };
+    const settle = (): void => { const s = store.previewing ? settled() : undefined; if (s) store.commitMotion(s, ''); };
+    let sync: (x: RigAnimation) => void;
     if (r.kind === 'alpha') {
       const put = (x: RigAnimation, v: number): RigAnimation => list.reduce((y, k) => setAlpha(y, r.slot, k.t, v), x);
-      const range = rangeEl('透明度', 0, 1, 0.01, pct, (v) => { const s = settled(); if (s) store.previewMotion(put(s, v)); });
-      range.set(alphaAt(a, r.slot, r.t));
-      const box = range.el.querySelector('input')!;
-      // 引いている間は preview なので、積んだ物から作り直して 1 手にする
-      box.addEventListener('change', () => { const s = settled(), v = Number(box.value); settle(); if (s) apply('透明度を変える', (x) => put(x, v)); });
-      card.body.append(range.el);
+      const row = h('div', 'tl-card-row'), f = fieldEl('透明度', row), out = h('output');
+      // つまみの中は %。引いている間・矢印を押している間は preview。離した時に、積んだ物から作り直して 1 手（押しっぱなしの 1 刻みずつを積むと、履歴が全部流れる）
+      const range = slider({
+        label: '透明度', step: 1, text: (v) => pct(v / 100),
+        preview(v) { const s = settled(), to = Math.min(100, Math.max(0, v)); if (s) store.previewMotion(put(s, to / 100)); out.textContent = pct(to / 100); return to; },
+        commit(v) { settle(); apply('透明度を変える', (x) => put(x, v / 100)); },
+        cancel: settle,
+        history: (k) => { if (k === 'undo') store.undo(); else store.redo(); },
+      });
+      sync = (x) => { const v = alphaAt(x, r.slot, r.t); range.set(v * 100, 0, 100); out.textContent = pct(v); };
+      f.head.append(out);
+      row.append(range.el);
+      card.body.append(f.el);
     } else {
-      const d = depthEl(() => { const x = ctx.anim(); return x && { a: x, t: r.t }; }, r.slot, (z) => { apply('描く順を変える', (x) => list.reduce((y, k) => setZ(y, r.slot, k.t, z), x)); d.sync(); });
-      d.sync();
+      const d = depthEl(() => { const x = ctx.anim(); return x && { a: x, t: r.t }; }, r.slot, (z) => { apply('描く順を変える', (x) => list.reduce((y, k) => setZ(y, r.slot, k.t, z), x)); });
+      sync = () => d.sync();
       card.body.append(d.el);
     }
+    sync(a);
     const del = h('button', 'btn btn-secondary btn-sm tl-danger', 'このキーを消す');
     del.type = 'button';
     del.addEventListener('click', () => { card.close(false); remove(); ctx.focus(); });

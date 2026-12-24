@@ -242,7 +242,7 @@ const track = (bone, list, prop = 'rot') => ({ bone, prop, keys: list.map(([t, v
 const blank = (over = {}) => ({ version: 1, id: ID, name: '試し', family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [], builtin: false, ...over });
 /** 人形を開いて、渡した動きだけを置き、スタジオに入る。1 つ目の動きを開く。 */
 async function stand(...list) {
-  await rigX(`(d.stage.setPlaying(false), d.store.setView({ range: null, onion: false, finish: false, trail: false }), 0)`).catch(() => {});
+  await rigX(`(d.store.setView({ playing: false, range: null, onion: false, finish: false, trail: false }), 0)`);
   if (!(await rigX(`!!d.store.character`))) {
     await rigX(`(d.store.setTemplate('front-standard'), d.actions.loadSample())`);
     await waitFor(`!!window.__am.rig.debug.store.character`, 20000, 'サンプルが入る');
@@ -515,9 +515,36 @@ async function main() {
     await drag(r.x + r.w * 0.4, r.cy, r.r - 2, r.cy);
     check('離すと 1 手（透明度を変える）', near((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[0].v, 1, 0.02) && (await undoLabel()) === '透明度を変える', await undoLabel());
     await shot('D-edit');
+    // 窓を開いたまま: 矢印の押しっぱなし・つまみに居る間の Ctrl+Z
+    const alphaV = async () => Math.round((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[0].v * 100), said = () => ev(`[...document.querySelectorAll('.tl-card input[type="range"], .tl-card output')].map((x) => parseInt(x.value ?? x.textContent, 10)).join()`), a0 = await alphaV();
+    await rigX(`(() => { let s = d.store.settled; window.__steps = 0; d.store.subscribe(() => { if (d.store.settled !== s) { s = d.store.settled; window.__steps++; } }); return 0; })()`);
+    for (let i = 0; i < 60; i++) await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: VK.ArrowLeft, ...(i ? { autoRepeat: true } : {}) });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: VK.ArrowLeft });
+    await sleep(120);
+    check('つまみの ← を 60 回ぶん押しっぱなし = 60% 下がって、離した時に 1 手だけ（前の直しを履歴から押し出さない）', (await alphaV()) === a0 - 60 && (await said()) === `${a0 - 60},${a0 - 60}` && (await ev(`window.__steps`)) === 1, JSON.stringify([a0, await alphaV(), await said(), await ev(`window.__steps`)]));
+    await press('z', { ctrl: true });
+    check('つまみに居たままの Ctrl+Z で戻る（窓は開いたまま・字とつまみも戻る）', (await alphaV()) === a0 && (await said()) === `${a0},${a0}` && (await shown('.tl-card')), JSON.stringify([a0, await alphaV(), await said()]));
+    r = await rect('.tl-card input[type="range"]');
+    const s1 = await settled();
+    await drag(r.r - 4, r.cy, r.x + r.w * 0.3, r.cy, { up: false });
+    const mid = await alphaV();
+    await press('Escape');
+    await mouse('mouseReleased', r.x + r.w * 0.3, r.cy);
+    check('つまみを引いている途中の Esc = 元のまま（窓は開いたまま）', mid < 60 && (await settled()) === s1 && (await said()) === `${a0},${a0}` && (await shown('.tl-card')), JSON.stringify([mid, await said()]));
     await press('Escape');
     check('Esc で閉じて、フォーカスは印へ', !(await shown('.tl-card')) && /tl-key/.test(await focusAt()), await focusAt());
-    await undo(3);
+    const kz = (await marks('s:body|z'))[0], note = () => text('.tl-card .tl-card-note');
+    await clickAt(kz.x, kz.y);
+    await clickAt(kz.x, kz.y);
+    await sleep(150);
+    const n0 = await note();
+    await tap(byText('.tl-card .btn', '奥へ'));
+    const n1 = await note();
+    await press('z', { ctrl: true });
+    check('描く順の窓を開いたまま元に戻すと、今どこに居るかの字も戻る', n0 !== n1 && (await note()) === n0, `${n0} → ${n1} → ${await note()}`);
+    await undo(2);
+    check('直しているキーが無くなったら、窓も閉じる（無いキーを直させない）', !(await shown('.tl-card')) && (await ev(`!!document.activeElement.closest('.tl')`)), await focusAt());
+    await undo();
     check('元に戻す 3 回で、絵のキーは無くなり、行も消える', ((await mot()).slotTracks ?? []).length === 0 && !(await shown('.tl-row[data-row="g:slots"]')), JSON.stringify((await mot()).slotTracks));
     await closeRows();
   });
@@ -812,10 +839,35 @@ async function main() {
     await pickMenu('今の姿勢を覚える…');
     await sleep(120);
     await ev(`(document.querySelector('.tl-card-x').focus(), true)`);
-    for (const k of ['m', 'g', 'i']) await press(k);
-    check('小さな窓のボタンに居る間も効かない', (await settled()) === s0 && (await shown('.tl-rows')) && (await view()).range == null);
+    // ステージ（コマ送り・補助）とタイムラインのキーを 1 つずつ押して、時刻・見た目・動き・選び・横の見え方のどれかが変わった物を返す
+    const all = async () => JSON.stringify([await stageTime(), await view(), await settled(), await refs(), await shown('.tl-rows'), await seen()]);
+    const TIME = [',', '.', '<', '>', 'f', 't', 'm', 'g', 'i', 'o', 'Home', 'End', '+', '-', 'Delete'], POSE = ['b', 'k', 'p', '[', ']', 'ArrowLeft', 'ArrowRight'];
+    const leaks = async (list = [...TIME, ...POSE]) => { const hit = []; for (const k of list) { const was = await all(); await press(k); if ((await all()) !== was) hit.push(k); } return hit.join(' '); };
+    const leak0 = await leaks();
+    check('小さな窓のボタンに居る間も効かない', leak0 === '' && (await settled()) === s0 && (await shown('.tl-rows')) && (await view()).range == null, `効いたキー: ${leak0 || 'なし'}`);
     await press('Escape');
     check('Esc = 窓が閉じて、フォーカスは開いたボタンへ', !(await shown('.tl-card')) && (await ev(`document.activeElement.textContent`)) === 'ポーズ集 ▾', await focusAt());
+    // 押すと押せなくなるボタン: フォーカスが窓の外へ落ちると、窓の裏のキーが効いてしまう
+    await rigX(`(d.guide.set(${JSON.stringify(ID)}, { name: '声', pcm: { channels: [new Float32Array(48000).map((_, i) => Math.sin(i / 20) * 0.5)], length: 48000 }, offset: 0.4, volume: 1 }), 0)`);
+    await sleep(200);
+    const sn = await rect('.tl-snd-track');
+    await dblAt(sn.x + 200, sn.cy);
+    await ev(`(${byText('.tl-card .btn', '頭をそろえる')}.focus(), true)`);
+    await press('Enter');
+    await sleep(100);
+    const off = await ev(`${byText('.tl-card .btn', '頭をそろえる')}.disabled`), at1 = await focusAt(), leak1 = await leaks();
+    check('押したボタンが押せなくなっても、フォーカスは窓に残り、窓の裏のキーは効かない', off && /tl-card/.test(at1) && leak1 === '', `フォーカス ${at1}・効いたキー: ${leak1 || 'なし'}`);
+    await press('Tab');
+    check('そのまま Tab で、窓の中の次のボタンへ', await ev(`document.activeElement.matches('.tl-card button')`), await focusAt());
+    await ev(`(document.activeElement.blur(), true)`);
+    const leak2 = await leaks(TIME);
+    check('フォーカスがどこにも無い時も、窓が開いている間は、時刻・見た目・タイムラインのキーは効かない', (await ev(`document.activeElement === document.body`)) && (await shown('.tl-card')) && leak2 === '', `効いたキー: ${leak2 || 'なし'}`);
+    await tap(q('.tl-card-x'), '×');
+    const t9 = await stageTime();
+    await press('.');
+    check('窓を閉じると、また効く（. = 1 コマ後ろ）', (await stageTime()) > t9, JSON.stringify([t9, await stageTime()]));
+    await rigX(`(d.guide.set(${JSON.stringify(ID)}, null), 0)`);
+    await sleep(150);
     // … の小窓
     await tap(q('.tl-more'), '…');
     check('… が開く', !(await ev(`document.querySelector('.tl-pop').hidden`)));
@@ -985,18 +1037,42 @@ async function main() {
     let k = (await marks('g:armL'))[1];
     await rightAt(k.x, k.y);
     let items = await menuItems();
-    check('印の右クリック = 選んで、キーの操作（コピー・貼り付け・左右・補間 5 種と曲線…・消す・合図）', names(await refs()) === 'armUpperL@0.5' && items.join() === 'コピー,貼り付け（コピーがまだ）,左右を入れ替えて貼り付け,✓ なめらか,等速,ゆっくり始まる,ゆっくり終わる,切り替え,曲線…,キーを消す,ここに合図を打つ', items.join());
+    check('印の右クリック = 選んで、キーの操作（コピー・貼り付け・左右・補間 5 種と曲線…・消す・合図）', names(await refs()) === 'armUpperL@0.5' && items.join() === 'コピー,貼り付け（コピーがまだ）,左右を入れ替えて貼り付け,✓ なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す,ここに合図を打つ', items.join());
+    const chips = await ev(`[...document.querySelectorAll('.ri-eases button')].map((b) => b.textContent.trim()).join()`);
+    check('補間の 5 つの名前は、③ の数値の欄の札と同じ', chips !== '' && items.slice(3, 8).join().replace('✓ ', '') === chips, chips);
     check('まだコピーしていないので、貼り付けは押せない（理由が字に出る）', await ev(`[...document.querySelectorAll('.ra-menu .ra-mi')].filter((b) => /貼り付け/.test(b.textContent)).every((b) => b.disabled)`));
     const mr = await rect('.ra-menu');
     check('小窓は、押した所のそばに出る（画面の中）', mr.x <= k.x + 4 && mr.r >= k.x - 4 && mr.x >= 0 && mr.r <= 1280 && mr.y >= 0 && mr.b <= 800, JSON.stringify([k, mr]));
     await shot('M-key');
-    await pickMenu('等速');
+    await pickMenu('一定');
     let m = await mot();
     check('補間が変わる（1 手）', m.tracks[0].keys[1].ease === 'linear' && (await undoLabel()) === '補間を変える', JSON.stringify(m.tracks[0].keys[1]));
     await undo();
+    // 「曲線…」: ③ の数値の欄の曲線へ。用意: 骨の欄が全部出ていて、曲線の箱が巻物の外
+    await rigX(`(d.store.setView({ selectedBone: 'armUpperL' }), 0)`);
+    await sleep(150);
+    const away = () => ev(`(() => { const e = document.querySelector('.ri-ease'), s = e.closest('.inspector-scroll'); s.scrollTop = s.scrollHeight; return e.getBoundingClientRect().bottom < s.getBoundingClientRect().top; })()`);
+    const here = () => ev(`(() => { const e = document.activeElement, box = e.closest('[data-focus="curve"]'); if (!box) return null; const r = e.getBoundingClientRect(), s = box.closest('.inspector-scroll').getBoundingClientRect(), top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return { seen: r.top >= s.top && r.bottom <= s.bottom && !!top && (e === top || e.contains(top)), knob: e.classList.contains('cb-knob'), text: e.textContent.trim() }; })()`);
+    check('用意: 曲線の欄が、③ の巻物の外に在る', await away());
     await rightAt(k.x, k.y);
     await pickMenu('曲線…');
-    check('「曲線…」= どこで直せるかへ案内する（欄があれば、そこへフォーカス）', /曲線は、右の ③/.test(await toastText()) || (await ev(`!!document.activeElement.closest('[data-rig-curve]')`)), await toastText());
+    let to = await here();
+    check('「曲線…」= ③ の欄が見える所まで動き、曲線の箱の取っ手にフォーカスが移る', to?.seen === true && to.knob, JSON.stringify([to, await focusAt(), await toastText()]));
+    await shot('M-curve');
+    await press('ArrowUp');
+    m = await mot();
+    check('そのまま矢印で、選んだキーの曲線が変わる', !!m.tracks[0].keys[1].curve && !m.tracks[0].keys[0].curve, JSON.stringify(m.tracks[0].keys));
+    await undo();
+    await rightAt(k.x, k.y);
+    await pickMenu('止めて切り替え');
+    await away();
+    await rightAt(k.x, k.y);
+    await pickMenu('曲線…');
+    to = await here();
+    check('曲線の無い「止めて切り替え」の時は、同じ欄の、変わり方の札へ', to?.seen === true && to.text === 'なめらか', JSON.stringify([to, await focusAt()]));
+    await ev(`(document.querySelector('.tl').focus(), true)`);
+    await undo();
+    await rigX(`(d.store.setView({ selectedBone: null }), 0)`);
     await rightAt(k.x, k.y);
     await pickMenu('コピー');
     // 空いた所
@@ -1035,7 +1111,7 @@ async function main() {
     k = (await marks('g:armL'))[1];
     await clickAt(k.x, k.y);
     await tap(q('.tl-easebtn'), '補間 ▾');
-    check('補間 ▾ の中身', (await menuItems()).join() === '✓ なめらか,等速,ゆっくり始まる,ゆっくり終わる,切り替え,曲線…,キーを消す', (await menuItems()).join());
+    check('補間 ▾ の中身', (await menuItems()).join() === '✓ なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す', (await menuItems()).join());
     await press('Escape');
     // 画面の端でも、はみ出さない
     await rightAt((await rect('.tl-ruler-track')).r - 3, k.y);
@@ -1165,7 +1241,7 @@ async function main() {
     await undo();
     await clickAt(await xOf(1), y);
     await tap(q('.tl-easebtn'), '補間 ▾');
-    await pickMenu('等速');
+    await pickMenu('一定');
     await clickAt(await xOf(1.5), y);
     await undo();
     check('時刻の動かない手（補間）を元に戻しても、今の選びはそのまま', (await mot()).tracks[0].keys[2].ease !== 'linear' && (await picked()) === 'armUpperL@1.5', await picked());

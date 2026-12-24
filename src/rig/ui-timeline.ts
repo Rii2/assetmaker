@@ -162,11 +162,12 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   function addEvent(t: number, ask = true): void {
     events.add(t, ask ? () => { const v = rows.views().find((x) => x.kind === 'flags'), m = v?.marks.find((x) => markSelected(x, keys.ids)); return v && m ? rows.elOf(v, m) : tl; } : undefined);
   }
-  /** 「曲線…」: 値と曲線を直す欄（③ の「選んだ骨」）へ。目印 [data-rig-curve] の見えている物へフォーカスする。 */
+  /** 「曲線…」: ③ の数値の欄の、変わり方と曲線の所（ui-ease.ts の [data-focus="curve"]）へ。見える所まで送ってフォーカスを渡すと、欄が曲線の箱（無ければ変わり方の札）へ移す。 */
   function focusCurve(): void {
-    document.dispatchEvent(new Event('am:rig-curve'));
-    const at = [...document.querySelectorAll<HTMLElement>('[data-rig-curve]')].find((x) => x.offsetParent !== null);
-    if (at) at.focus(); else actions.toast('曲線は、右の ③ の「選んだ骨」の欄で直せます');
+    const at = [...document.querySelectorAll<HTMLElement>('[data-focus="curve"]')].find((x) => x.offsetParent !== null);
+    if (!at) { actions.toast('曲線は、右の ③ の「選んだ骨」の欄で直せます'); return; }
+    at.scrollIntoView({ block: 'nearest' });
+    at.focus({ preventScroll: true });
   }
 
   // ---- グラフ ----

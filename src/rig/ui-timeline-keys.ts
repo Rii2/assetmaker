@@ -1,6 +1,7 @@
 // タイムラインのキー。フォーカスがタイムラインの中か、ステージの中（と、ステージを押した後の body）にある時だけ受ける。
 // 文字を打つ所・小窓・ダイアログの中では受けない。演じる欄など、先に受けて止めた物（defaultPrevented）には手を出さない。
 import { typingIn } from './ui-timeline-ctx.ts';
+import { cardOpen } from './ui-timeline-pop.ts';
 
 export interface KeyActs {
   /** キーか関節を引いている・四角で選んでいる最中か（目盛りを引いている間は入らない。引きながら M で合図を打てる）。 */
@@ -81,7 +82,7 @@ export function bindKeys(tl: HTMLElement, act: KeyActs, ready: () => boolean): (
     if (e.defaultPrevented || e.isComposing || typingIn(t) || !ready()) return;
     const inside = !!t && tl.contains(t), body = t === document.body || t === document.documentElement;
     if (!inside && !(body ? near : !!t && root.contains(t))) return;
-    if (document.querySelector('dialog[open]') || t?.closest('[role="dialog"], [role="menu"]')) return;
+    if (document.querySelector('dialog[open]') || cardOpen() || t?.closest('[role="dialog"], [role="menu"]')) return;
     if (run(e, inside)) { e.preventDefault(); if (inside) e.stopPropagation(); }
   }
   tl.addEventListener('keydown', onKey);

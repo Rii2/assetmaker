@@ -5,6 +5,7 @@ import { ICON, iconBtn } from './ui-timeline-ctx.ts';
 export interface Card { readonly el: HTMLElement; readonly body: HTMLElement; close(refocus?: boolean): void; /** 中身の高さが変わった後に、場所を取り直す。 */ place(): void }
 let open: Card | null = null;
 export const closeCard = (refocus = false): void => open?.close(refocus);
+export const cardOpen = (): boolean => open !== null;
 
 /**
  * 小さな窓を anchor のそばに開く（下に入らなければ上・画面からはみ出さない）。Esc・× ・外を押す = 閉じる。Tab は中で回る。
@@ -56,6 +57,8 @@ export function openCard(anchor: HTMLElement | DOMRect, title: string, back: () 
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation(); // 中で打った字を、画面全体のキーにしない
   });
+  // 押すと押せなくなるボタン（頭をそろえる・もとの順）がある。そのままだとフォーカスが窓の外（body）へ落ちて、Esc と Tab が窓に届かなくなる
+  el.addEventListener('click', () => { const at = document.activeElement; if (open?.el === el && (at === document.body || (at instanceof HTMLButtonElement && at.disabled))) el.focus({ preventScroll: true }); });
   open = { el, body, close, place };
   // 中身は呼んだ側が、すぐ後に入れる。次のコマまでに場所を決めて、初めの部品へ
   queueMicrotask(() => { if (open?.el !== el) return; place(); (body.querySelector<HTMLElement>('[data-first], input, select, button') ?? el).focus({ preventScroll: true }); });
