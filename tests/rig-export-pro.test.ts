@@ -425,8 +425,8 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   const s = { ...RIG_BATCH_DEFAULT, motions: null };
   check('一括: 正面で作った自分の動きは、斜めでも入る（motionFits）', pickMotions(s, { view: 'quarter' }, quarter, [own]).anims.some((a) => a.id === 'user-own') && !pickMotions(s, { view: 'side' }, quarter, [own]).anims.some((a) => a.id === 'user-own'));
   check('一括: 60 コマの設定を覚える', parseRigSettings('{"fps":60}', BUILTIN_TEMPLATES).fps === 60 && parseRigSettings('{"fps":61}', BUILTIN_TEMPLATES).fps === RIG_BATCH_DEFAULT.fps);
-  check('一括: 取り込みは guess: true・order: auto（画面の設定にも掛ける）・版は 2', RIG_BATCH_DEFAULT.build.guess === true && RIG_BATCH_DEFAULT.build.order === 'auto' && parseRigSettings(null, BUILTIN_TEMPLATES).build.order === 'auto'
-    && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit', guess: false }).guess === true && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit' }).joints === 'fit' && RIG_BATCH_VERSION === 2);
+  check('一括: 取り込みは guess: true・order: auto（画面の設定にも掛ける）・版は 3', RIG_BATCH_DEFAULT.build.guess === true && RIG_BATCH_DEFAULT.build.order === 'auto' && parseRigSettings(null, BUILTIN_TEMPLATES).build.order === 'auto'
+    && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit', guess: false }).guess === true && batchBuild({ splitLimbs: false, fillHidden: false, joints: 'fit' }).joints === 'fit' && RIG_BATCH_VERSION === 3);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
