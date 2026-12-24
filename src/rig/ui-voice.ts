@@ -15,7 +15,7 @@ import type { RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
 import { mountMouthOptions } from './ui-mouth-options.ts';
-import { composeName } from './ui-own-model.ts';
+import { composeName, keepHits, readEvents } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
@@ -202,7 +202,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     }
     const lip = lipOf(t, mouth, cur.family);
     if (cur.builtin) {
-      const m = putMouth(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), lip);
+      const m = putMouth(keepHits(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), readEvents(store)), lip);
       if (!addNew(m, '今の動きの口にする', t)) return null;
       store.setView({ animId: m.id, playing: true });
       ctx.toast(`「${m.name}」を作りました${sec}`);
@@ -210,7 +210,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     }
     const base = store.settled.motions.find((m) => m.id === cur.id);
     if (!base) { ctx.toast('作っている間に動きが無くなったので、付けませんでした', 'error'); return null; }
-    const next = putMouth(base, lip);
+    const next = putMouth(keepHits(base, readEvents(store)), lip);
     store.commitMotion(next, '今の動きの口にする');
     if (t.pcm) sounds.swap(base, next, soundOf(t, t.pcm));
     store.setView({ animId: base.id, playing: true });

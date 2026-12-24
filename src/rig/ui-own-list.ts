@@ -3,7 +3,6 @@
 import { AUDIO_RATE } from '../scene/types.ts';
 import { SOUND_ACCEPT } from '../scene/media.ts';
 import { findContacts, pinContacts } from './contact.ts';
-import { mirrorMotion } from './key-ops.ts';
 import { voiceFileName } from './lipsync.ts';
 import { duplicateMotion, motionToJson } from './motion-edit.ts';
 import type { RigAnimation, RigFamily, RigView } from './types.ts';
@@ -12,7 +11,7 @@ import type { MenuItem } from './ui-a-kit.ts';
 import { mountCompose } from './ui-compose.ts';
 import { fieldEl, h, inlineInput } from './ui-motion-dom.ts';
 import { addedMotionText, ammotionFileName, canAddMotion, checkMotionName, MOTION_LIMIT_TEXT, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn } from './ui-motion-model.ts';
-import { fitQuestion, fitToSound, mirrorName, ownMenu, PIN_NONE_TEXT, PIN_SAME_TEXT, pinnedText } from './ui-own-model.ts';
+import { fitQuestion, fitToSound, keepHits, mirrorIn, mirrorName, ownMenu, PIN_NONE_TEXT, PIN_SAME_TEXT, pinnedText, readEvents } from './ui-own-model.ts';
 import type { OwnAct } from './ui-own-model.ts';
 import { mountShift } from './ui-shift.ts';
 import { readSoundFile, wavBlob } from './ui-sound-file.ts';
@@ -97,7 +96,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     let s: SoundFile;
     ctx.setBusy({ text: '音を読んでいます' });
     try { s = await readSoundFile(f); } catch (e) { ctx.toast(e instanceof Error ? e.message : String(e), 'error'); return; } finally { ctx.setBusy(null); }
-    const fitted = (): RigAnimation | null => { const m = kept(id); return m && fitToSound(m, s.pcm.length / AUDIO_RATE); };
+    const fitted = (): RigAnimation | null => { const m = kept(id); return m && fitToSound(keepHits(m, readEvents(store)), s.pcm.length / AUDIO_RATE); };
     const now = kept(id), long = fitted();
     if (now && long && (await ctx.confirm(fitQuestion(now.duration, long.duration), '合わせる', 'そのまま'))) {
       const next = fitted(); // 尋ねている間に変わった分も入れる
@@ -116,7 +115,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     copy: (m) => { add(duplicateMotion(m), '動きを複製', m.id); },
     export: (m) => ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name)),
     mirror: (m) => {
-      const c = duplicateMotion(mirrorMotion(m), { name: mirrorName(m.name) });
+      const c = duplicateMotion(mirrorIn(m, d.view()), { name: mirrorName(m.name) });
       if (!add(c, '左右を入れ替えた動きを作る', m.id)) return;
       store.setView({ animId: c.id, playing: true });
       ctx.toast(addedMotionText(c.name));

@@ -7,7 +7,7 @@ import type { RigAnimation } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { h, nextId, rangeEl, segEl, switchEl } from './ui-motion-dom.ts';
 import { addedMotionText, canAddMotion, MOTION_LIMIT_TEXT, presetGroups } from './ui-motion-model.ts';
-import { composeName, composeSameText, fitCompose, lapsText, maskFor } from './ui-own-model.ts';
+import { composeKeeping, composeName, composeSameText, fitCompose, lapsText, maskFor, readEvents } from './ui-own-model.ts';
 import { createTrial } from './ui-trial.ts';
 
 const LABEL = '動きを重ねる';
@@ -119,6 +119,8 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     for (const x of [makeNew, fixThis]) x.disabled = same;
     return same || !copy || !over ? out : { ...out, name: composeName(baseName, over.name) };
   };
+  /** 決める時の動き。形は見本と同じで、2 つの動きの合図を失わない（骨を何度も解くので、つまみを引く間はしない）。 */
+  const kept = (b: RigAnimation, over: RigAnimation): RigAnimation => composeKeeping(b, over, opts, readEvents(store));
   const trial = createTrial(store, { el, make, ended });
   const later = (): void => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; trial.refresh(); }); };
 
@@ -186,10 +188,9 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
   makeNew.addEventListener('click', () => {
     const b = trial.base(), over = overOf(overSel.value);
     if (!b || !over) return;
-    const next = make(b);
-    if (next === b) return;
+    if (make(b) === b) return;
     if (!copy && !canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    const m = duplicateMotion(next, { name: composeName(baseName, over.name) });
+    const m = duplicateMotion(kept(b, over), { name: composeName(baseName, over.name) });
     trial.stop('done');
     if (!store.addMotion(m, LABEL)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
     ctx.guide?.copy(b.id, m.id);
@@ -200,8 +201,8 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
   fixThis.addEventListener('click', () => {
     const b = trial.base(), over = overOf(overSel.value);
     if (!b || !over || copy) return;
-    const next = make(b);
-    if (next === b) return;
+    if (make(b) === b) return;
+    const next = kept(b, over);
     trial.stop('done');
     store.commitMotion(next, LABEL);
     if (studio) store.setView({ studio: true });

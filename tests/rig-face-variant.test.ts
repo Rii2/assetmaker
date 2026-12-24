@@ -1,9 +1,10 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-face-variant.test.ts
 // 目と口の差分（絵の AI の返事 → パーツ）と、ComfyUI の状態の読み方。docs/assetmaker/face-contract.md §9。
 import { faceAiStatus, isPairWorkflow } from '../src/ai/comfy-client.ts';
-import { setActive } from '../src/rig/character.ts';
+import { addVariant, setActive } from '../src/rig/character.ts';
 import { variantTag } from '../src/rig/family.ts';
 import { setFace } from '../src/rig/face/params.ts';
+import { addedNames } from '../src/rig/face/ui-variant-model.ts';
 import { MASK_SIZE, VARIANT_KINDS, addParts, aiSize, cutVariant, defaultMask, maskEmpty, maskImage, paintMask, planImage, planVariant } from '../src/rig/face/variant.ts';
 import type { VariantKind, VariantPlan } from '../src/rig/face/variant.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
@@ -135,6 +136,11 @@ for (const id of ['eyesClosed', 'mouthOpen'] as const) {
   check('後から足した「閉じ」が先に選ばれる・出している絵は変わらない', two.slots.eyeL.variants.findIndex((v) => variantTag(v.name) === 'closed') < tags.lastIndexOf('closed')
     && two.slots.eyeL.variants.find((v) => variantTag(v.name) === 'closed')!.id !== one.slots.eyeL.variants.find((v) => variantTag(v.name) === 'closed')!.id
     && two.slots.eyeL.variants[two.slots.eyeL.active].id === c.slots.eyeL.variants[c.slots.eyeL.active].id, JSON.stringify(two.slots.eyeL.variants.map((v) => v.name)));
+  // 足した知らせは、付いた後の名前（番号が付く事がある）
+  const again = cutVariant(p, fakeAi(p, m), m); const twice = addParts(one, p, again);
+  check('足した名前: 初めは「閉じ（AI）」・もう 1 度足すと「閉じ（AI） 2」（両目で同じなら 1 つ）', addedNames(one, parts) === '「閉じ（AI）」' && addedNames(twice, again) === '「閉じ（AI） 2」', `${addedNames(one, parts)} ${addedNames(twice, again)}`);
+  const lone = addVariant(c, 'eyeL', p.kind.variant, c.slots.eyeL.variants[0].image, 0, 0);
+  check('足した名前: 片目だけに同じ名前が在れば、2 つとも書く', addedNames(addParts(lone, p, again), again) === '「閉じ（AI） 2」「閉じ（AI）」', addedNames(addParts(lone, p, again), again));
   let full = c; for (let i = 0; i < 60; i++) full = addParts(full, p, parts);
   check('数の上限で止まる（片目だけ増えない）', addParts(full, p, parts) === full && full.slots.eyeL.variants.length === full.slots.eyeR.variants.length, String(full.slots.eyeL.variants.length));
 }
