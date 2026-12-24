@@ -298,7 +298,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (!(await okToReplace())) return;
     const d = await autosaver.take(slot); // 一覧ではなく、置き場の今の中身を読む
     if (!d) { host.toast(DRAFT_GONE, 'error', 6000); return; }
-    if (await openBytes(d.bytes, false)) autosaver.adopt(slot, store.project);
+    if (await openBytes(d.bytes, false)) autosaver.adopt(slot, store.project); else autosaver.giveUp(slot);
   }
   function showDrafts(list: readonly DraftInfo[]): void {
     draftBox.hidden = list.length === 0;

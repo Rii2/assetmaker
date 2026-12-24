@@ -520,7 +520,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!(await confirmReplace())) return;
     const d = await autosaver.take(slot);
     if (!d) { host.toast(DRAFT_GONE, 'error', 6000); return; }
-    if (!(await openAmchar(d.bytes))) return;
+    if (!(await openAmchar(d.bytes))) { autosaver.giveUp(slot); return; }
     resumed = true; cleanRef = null; clean = null;
     autosaver.adopt(slot, store.settled);
     const m = (d.meta ?? {}) as { step?: unknown; animId?: unknown };

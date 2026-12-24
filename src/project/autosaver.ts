@@ -36,9 +36,11 @@ export interface Autosaver {
   settle(ref?: object): void;
   /** 別の作品に移る。今の控えは「前回の続き」として残し、次からは別の所へ書く。 */
   leave(): void;
-  /** 前回の控えの中身を読んで、このタブの物にする（続きはここへ書く）。開けたら adopt を呼ぶ。 */
+  /** 前回の控えの中身を読んで、このタブの物にする（続きはここへ書く）。開けたら adopt・開けなかったら giveUp を呼ぶ。 */
   take(slot: DraftSlot): Promise<{ name: string; bytes: Uint8Array; meta?: unknown } | null>;
   adopt(slot: DraftSlot, ref: object): void;
+  /** take した控えを開けなかった（読めない・中止）。控えは残したまま、このタブの物ではなくす。 */
+  giveUp(slot: DraftSlot): void;
   discard(slot: DraftSlot): Promise<void>;
   dispose(): void;
 }
@@ -169,6 +171,7 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
       if (old && old !== slot) void h.box.clear(old).catch(() => {}).then(() => { if (mine !== old) h.box.release(old); });
       drafts = drafts.filter((d) => d.slot !== slot); publish();
     },
+    giveUp(slot) { if (mine !== slot) h.box.release(slot); },
     async discard(slot) {
       drafts = drafts.filter((d) => d.slot !== slot); publish();
       if (!(await h.box.claim(slot))) return;

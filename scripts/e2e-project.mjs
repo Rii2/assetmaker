@@ -437,6 +437,11 @@ async function main() {
     await ev(nameScene('つぎの動画')); await waitDraft('scene', 2);
     check('次の作品は別の所へ書き、前の作品も残る', (await slots('scene')) === 'a:わたしの動画,b:つぎの動画', await slots('scene'));
     await gotoWs('import'); await sleep(500);
+    await ev(`new Promise((res) => { const r = indexedDB.open('assetmaker.scene'); r.onsuccess = () => { const s = r.result.transaction('draft', 'readwrite').objectStore('draft'); const g = s.get('a'); g.onsuccess = () => { s.put({ ...g.result, bytes: new Uint8Array(20) }, 'a'); }; s.transaction.oncomplete = () => { r.result.close(); res(true); }; }; })`);
+    await clickText('#hero-drafts .pj-draft button', '開く'); await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 5000, '確かめ'); await clickText('dialog.rig-confirm button', '閉じる');
+    await waitFor(`!${S}.ctx.busy && [...document.querySelectorAll('#scene-panel .rig-err')].some((e) => !e.hidden && e.textContent)`, 8000, '読めない知らせ');
+    await gotoWs('import'); await sleep(500);
+    check('開けなかった控えの札は、最初の画面に残る', (await ev(`document.querySelectorAll('#hero-drafts .pj-draft').length`)) === 1 && (await ev(`${S}.store.project.name`)) === 'つぎの動画');
     await ev(`new Promise((res) => { const r = indexedDB.open('assetmaker.scene'); r.onsuccess = () => { const x = r.result.transaction('draft', 'readwrite'); x.objectStore('draft').delete('a'); x.objectStore('draft').delete('a:info'); x.oncomplete = () => { r.result.close(); res(true); }; }; })`);
     await clickText('#hero-drafts .pj-draft button', '開く'); if (await exists('dialog.rig-confirm[open]')) await clickText('dialog.rig-confirm button', '閉じる');
     await waitFor(`/開けませんでした/.test(document.getElementById('toast')?.textContent ?? '')`, 8000, 'もう無い控えの知らせ');

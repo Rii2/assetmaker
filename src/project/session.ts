@@ -113,7 +113,7 @@ export function createSession(h: SessionHost): Session {
     const d = await saver.take(slot);
     if (!d) { h.toast(DRAFT_GONE, 'error', 6000); return; }
     await busyWith('前回の続きを開いています', async (progress) => {
-      const { work, notes } = await h.client.unpackWork(d.bytes, progress);
+      const { work, notes } = await h.client.unpackWork(d.bytes, progress).catch((e: unknown) => { saver.giveUp(slot); throw e; });
       const lost = await load(work);
       title = ''; filed = null; resumed = work.source !== null;
       saver.adopt(slot, rev);
