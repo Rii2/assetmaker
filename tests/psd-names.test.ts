@@ -216,6 +216,10 @@ console.log('--- 名前を読めない絵の知らせ ---');
   const three = odd(['なぞの飾り', 'もよう', 'うで装備']), five = odd(['なぞの飾り', 'もよう', 'うで装備', 'XX', '光る玉']);
   check('読めない名前の絵は、重なりのいちばん大きい骨のパーツ（名前はそのまま・見た目も PSD のまま）', own(three.c) === 'なぞの飾り→head もよう→chest うで装備→armLowerL' && three.d === 0 && three.c.loose.length === 0, own(three.c));
   check('知らせに名前を 3 つまで書く', has(three.notes, '名前を読めないレイヤー 3 枚（なぞの飾り・もよう・うで装備）は、近い骨に付けた自分のパーツにしました') && has(five.notes, '名前を読めないレイヤー 5 枚（なぞの飾り・もよう・うで装備・ほか 2 枚）は、近い骨に付けた自分のパーツにしました'), five.notes.join(' / '));
+  // 何の影か書いていない「影」や「ハイライト」: グループの中で 1 枚に重ねる決まり（§6.1）に当たらない物も、消さない
+  const roles = page([raw('ハイライト', round(J.head.x + 44, J.head.y - 100, 9, 7, RED)), raw('線画', round(J.handL.x, J.handL.y, 9, 7, RED)), raw('shadow 2', round(J.chest.x, J.chest.y, 9, 7, RED)), ...base(), raw('影', round(J.hip.x, J.footL.y + 14, 120, 12, BLUE))]), role = buildCharacter(roles, FRONT, GUESS).character;
+  const reopened = buildCharacter(sourceFromPsd(buildRigPsd(role, FRONT, {}), '子'), FRONT, GUESS).character;
+  check('グループに入っていない「影」「ハイライト」「線画」も見えたまま（書き出して開き直しても同じ名前）', role.customSlots.map((s) => s.name).sort().join() === 'shadow 2,ハイライト,影,線画' && role.loose.length === 0 && off(role, roles) === 0 && sorted(own(reopened)) === sorted(own(role)), `${own(role)}・未割り当て ${loose(role) || 'なし'}・差 ${off(role, roles).toFixed(3)}% ⇒ ${own(reopened)}`);
   const shape = buildCharacter(page([raw('tops_new', doll.art('body')), ...base(['body'])]), FRONT, GUESS);
   check('形のよく似た「tops_new」は胴に入れて、別に知らせる', shape.character.slots.body?.variants[0].image === doll.art('body').image && has(shape.notes, '名前を読めないレイヤー 1 枚（tops_new）を、形と場所から当てました'), shape.notes.join(' / '));
 }

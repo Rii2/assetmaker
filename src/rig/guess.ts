@@ -15,8 +15,11 @@ const PLAIN: ReadonlySet<string> = new Set(['', 'レイヤー', 'レイヤ', '�
   'layer', 'newlayer', 'rasterlayer', 'pixellayer', 'pastedlayer', 'group', 'newgroup', 'folder', 'image', 'insertedimage', 'fromselection', 'selection', 'untitled', 'shape', 'rectangle', 'ellipse', 'path', 'smartobject', 'vectorsmartobject']);
 /** 名前に意味が無いか: 「レイヤー 12」「Layer 3 copy」「選択部分から」「挿入されたイメージ」「グループ 1」、数字だけ、空。 */
 export function isPlainName(name: string): boolean { return PLAIN.has(nameStem(name).replace(/ /g, '')); }
-/** 意味が有るかを見る名前。この道具が書き出した PSD の「レイヤー 2 ＞ 基本」（自分のパーツ ＞ 替え絵）と、役割だけの名前（「うで装備 ＞ 影」）は、グループの名前で見る。 */
-export const givenName = (l: Pick<RigSourceLayer, 'name' | 'path'>): string => [l.name, ...[...l.path].reverse()].find((s) => !/^(基本|絵 \d+)$/.test(s) && !isRoleName(s)) ?? l.name;
+/** 意味が有るかを見る名前。この道具が書き出した PSD の「レイヤー 2 ＞ 基本」（自分のパーツ ＞ 替え絵）と、役割だけの名前（「うで装備 ＞ 影」）は、グループの名前で見る。役割の名前しか無ければ、その名前（足もとの「影」）。 */
+export function givenName(l: Pick<RigSourceLayer, 'name' | 'path'>): string {
+  const names = [l.name, ...[...l.path].reverse()].filter((s) => !/^(基本|絵 \d+)$/.test(s));
+  return names.find((s) => !isRoleName(s)) ?? names[0] ?? l.name;
+}
 
 // ---- 形くらべ ------------------------------------------------------------------------------------
 
@@ -110,11 +113,11 @@ function holds(group: string): boolean {
   const n = readable(group), w = wearOf(n, 'front');
   return matchSlotName(n, 'front') !== null || attachOf(n) !== null || (w !== null && !isWideWear(w.slot));
 }
-/** 当てる相手か: 見えていて、名前に意味が無いか、名前は在っても何の名前か分からず、入っているグループの名前からも読めない絵。box をほとんど覆う絵（背景など）は当てない。 */
+/** 当てる相手か: 見えていて、名前に意味が無いか、名前は在っても何の名前か分からず（何の影か書いていない「影」も）、入っているグループの名前からも読めない絵。box をほとんど覆う絵（背景など）は当てない。 */
 export function isGuessTarget(l: RigSourceLayer, box: Rect): boolean {
   const name = givenName(l);
   if (l.hidden || l.attach || l.kind) return false;
-  if (!isPlainName(name) && (isIgnoredName(name) || isRoleName(name) || isKnownName(readable(name), 'front') || [name, ...l.path].some(isPaperName))) return false;
+  if (!isPlainName(name) && (isIgnoredName(name) || isKnownName(readable(name), 'front') || [name, ...l.path].some(isPaperName))) return false;
   if (l.path.some((p) => isIgnoredName(p) || holds(p))) return false;
   return !(l.image.width >= box.w * 0.9 && l.image.height >= box.h * 0.9 && fullness(l) > 0.9);
 }
