@@ -157,12 +157,29 @@ export function mouthText(from: MouthFrom | null, m: LiveMouth, on: boolean, han
 /** 大きさ（RMS・0〜1）→ 計器の長さ（0〜1）。-60 dB で 0・-10 dB で 1。 */
 export const meterOf = (rms: number): number => (rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 60) / 50)) : 0);
 
-/** カメラの様子。since = 最後に顔が見えてからの秒（まだ 1 度も見えていなければ null）・waiting = 顔を読む係の返事がまだ 1 つも無い。 */
-export function faceText(s: { waiting: boolean; since: number | null; rate: number }): string {
-  if (s.waiting) return '顔を読む係を|起こしています…';
-  if (s.since === null || s.since >= 1) return '顔が|見えません';
+/** 顔を読む係の返事がこれより長く来なければ、顔の有る無しは言わず、待っている事を出す（秒）。 */
+const LATE = 3;
+/**
+ * カメラの様子。秒は、写した時刻ではなく、返事の届いた時刻で数える（1 枚を読むのに 1 秒かかる PC で、顔が在るのに「見えない」と出さない）。
+ * heard = 最後の返事から（まだ 1 つも無ければ null）・gone = 顔の無い返事が続いた長さ（顔の在る返事が来れば null）・met = 1 度でも顔が写ったか。
+ */
+export function faceText(s: { heard: number | null; gone: number | null; met: boolean; rate: number }): string {
+  if (s.heard !== null && s.heard >= LATE) return '顔を読む係の|返事を|待っています…';
+  if (s.gone !== null && s.gone >= 1) return '顔が|見えません';
+  if (s.heard === null || !s.met) return '顔を読む係を|起こしています…';
   return `${s.rate ? `${s.rate} 枚/秒|・` : ''}顔を|見ています`; // 開いてすぐは、まだ数えていない
 }
+/** 正面を覚えるのに要る、顔の見えたコマの数（calibrate と同じ）・集める長さと、顔の見えないままを待つ長さ（秒）。 */
+const FRONT_FACES = 15; const FRONT_SECONDS = 1; const FRONT_GONE = 5;
+/**
+ * 正面を覚える時に、まだ集めるか。枚数に届くまでは、何秒でも続ける（1 枚を読むのに 1 秒かかる PC でも覚えられるように）。顔の見えないままなら、あきらめて理由を出す。
+ * seconds = 集め始めてから・faces = 顔の見えたコマの数・gone = 顔の無い返事が続いた長さ（見えているか、返事がまだなら null）。
+ */
+export const frontMore = (s: { seconds: number; faces: number; gone: number | null }): boolean =>
+  s.seconds < FRONT_SECONDS || (s.faces < FRONT_FACES && (s.gone === null || s.gone < FRONT_GONE));
+/** 覚えている間の文。1 秒で足りなければ、あと何枚かを出す（止まって見えないように）。 */
+export const frontText = (seconds: number, faces: number): string => (seconds < FRONT_SECONDS ? 'そのまま…' : `そのまま…|あと ${Math.max(0, FRONT_FACES - faces)} 枚`);
+
 export const FACE_PRIVACY = '映像は、|この PC の外へ出ません。|保存もしません';
 export const SOUND_PRIVACY = '音は、「録る」を押した時だけ、|手元に残ります';
 export const FRONT_FIRST = '正面を向いて、|力を抜いて押してください';

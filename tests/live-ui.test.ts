@@ -4,12 +4,12 @@
 import { readFileSync } from 'node:fs';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { createGuideStore } from '../src/rig/guide-store.ts';
-import { finishTake, cutSound, followSound, frontOf, layTake, recordFaces } from '../src/rig/ui-live-take.ts';
+import { finishTake, cutSound, followSound, frontOf, keepSound, layTake, recordFaces } from '../src/rig/ui-live-take.ts';
 import type { TakeParts } from '../src/rig/ui-live-take.ts';
 import { LEARN, learnVoice, profilesFor, voicedSeconds, vowelMarks } from '../src/rig/ui-live-learn.ts';
 import type { LearnStep } from '../src/rig/ui-live-learn.ts';
 import {
-  calibsFromUnknown, cleanPrefs, countAt, COUNT_SECONDS, createHolds, destText, faceSetupText, faceText, isEscape, isHoldKey, lastCalib, letterOf, madeText, meterOf, mouthText, overName, takeName, thinOf, timeText, withCalib,
+  calibsFromUnknown, cleanPrefs, countAt, COUNT_SECONDS, createHolds, destText, faceSetupText, faceText, frontMore, frontText, isEscape, isHoldKey, lastCalib, letterOf, madeText, meterOf, mouthText, overName, takeName, thinOf, timeText, withCalib,
 } from '../src/rig/ui-live-model.ts';
 import { cancelled } from '../src/rig/live/device.ts';
 import { toAudioRate } from '../src/rig/live/pcm.ts';
@@ -83,7 +83,14 @@ const calibOf = (yaw: number): FaceCalib => ({ version: 1, yaw, pitch: 0, roll: 
 // ---- 文 ----------------------------------------------------------------------------------------
 {
   check('計器: -60 dB で 0・-10 dB で 1・その間は、大きいほど長い', meterOf(0) === 0 && meterOf(0.0009) === 0 && near(meterOf(0.01), 0.4, 1e-9) && meterOf(0.33) === 1 && meterOf(1) === 1 && meterOf(NaN) === 0);
-  check('カメラの様子: 返事を待つ・見ている・1 秒見えない', plain(faceText({ waiting: true, since: null, rate: 0 })).includes('起こしています') && plain(faceText({ waiting: false, since: 0.2, rate: 28 })) === '28 枚/秒・顔を見ています' && plain(faceText({ waiting: false, since: 0, rate: 0 })) === '顔を見ています' && plain(faceText({ waiting: false, since: 1, rate: 3 })) === '顔が見えません' && plain(faceText({ waiting: false, since: null, rate: 0 })) === '顔が見えません');
+  const cam = (o: Partial<Parameters<typeof faceText>[0]>): string => plain(faceText({ heard: 0.03, gone: null, met: true, rate: 28, ...o }));
+  check('カメラの様子: 返事を待つ・見ている・1 秒見えない', cam({ heard: null, met: false, rate: 0 }).includes('起こしています') && cam({}) === '28 枚/秒・顔を見ています' && cam({ rate: 0 }) === '顔を見ています' && cam({ gone: 1, rate: 3 }) === '顔が見えません' && cam({ gone: 1, met: false, rate: 0 }) === '顔が見えません');
+  check('カメラの様子: 顔の無い返事が 1 秒続くまでは「見えません」と言わない（初めの返事が「無い」でも）', cam({ gone: 0.9 }) === '28 枚/秒・顔を見ています' && [0, 0.9].every((gone) => cam({ gone, met: false, rate: 0 }).includes('起こしています')));
+  check('カメラの様子: 返事が遅いだけなら「見ています」・3 秒途切れたら、「見えません」ではなく、待っている事', cam({ heard: 2.9, rate: 0 }) === '顔を見ています' && [cam({ heard: 3, rate: 0 }), cam({ heard: 5, gone: 4, rate: 0 }), cam({ heard: 9, met: false, gone: 0, rate: 0 })].every((s) => s === '顔を読む係の返事を待っています…'), cam({ heard: 3 }));
+  const more = (seconds: number, faces: number, gone: number | null = null): boolean => frontMore({ seconds, faces, gone });
+  check('正面を覚える: 1 秒は集める・15 枚に届くまでは、何秒でも続ける（読むのが遅い PC でも、必ず覚えられる）', more(0, 0) && more(0.9, 30) && !more(1, 15) && more(1, 14) && more(60, 14) && !more(60, 15));
+  check('正面を覚える: 返事がまだ無いうちは待つ・顔の見えない返事が 5 秒続いたら、あきらめる（始める前から見えなくても、1 秒は見る）', more(20, 0) && more(8, 3, 4.9) && !more(8, 3, 5) && more(0.5, 0, 9) && !more(1, 0, 9));
+  check('正面を覚える: 1 秒で足りなければ、あと何枚かを出す', frontText(0.5, 3) === 'そのまま…' && plain(frontText(3, 4)) === 'そのまま…あと 11 枚');
   const shut = { shape: 'n', level: 0 } as const;
   check('口の出どころ: 何が、どの字で動かしているか', plain(mouthText('mic', { shape: 'o', level: 0.5 }, true, true)) === '口は、マイクで動いています「お」' && plain(mouthText('manual', { shape: 'a', level: 1 }, true, true)).includes('キー') && plain(mouthText('camera', shut, true, false)) === '口は、カメラで動いています');
   check('口の出どころ: 動かす物が無い時は、動かし方か、無い事', plain(mouthText(null, shut, true, true)).includes('A I U E O') && plain(mouthText(null, shut, true, false)).includes('ありません') && mouthText('mic', { shape: 'a', level: 1 }, false, true).includes('切って'));
@@ -155,7 +162,7 @@ const spoken = say([['a', 0.3], ['i', 0.3], ['pau', 0.25], ['u', 0.3], ['e', 0.3
 const voice = toAudioRate(spoken.pcm, spoken.rate);
 const pcm = (...channels: Float32Array[]): { channels: Float32Array[]; length: number } => ({ channels, length: channels[0].length });
 const parts = (o: Partial<TakeParts> = {}): TakeParts => ({
-  name: '演じた動き 1', motion: acted(3), seconds: 3, sound: null, soundName: '録った声', character, family: 'humanoid', talk: true, ownMouth: false, options: { ...MOUTH_OPTIONS }, profile: null, ...o,
+  name: '演じた動き 1', motion: acted(3), seconds: 3, sound: null, soundName: '録った声', character, family: 'humanoid', talk: true, gain: 1, ownMouth: false, options: { ...MOUTH_OPTIONS }, profile: null, ...o,
 });
 const shapesOf = (a: RigAnimation | undefined): string[] => [...new Set((a?.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).flatMap((g) => (g.tag === 'open' ? [g.shape ?? '?'] : [])))];
 const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.stringify(a.tracks.find((t) => t.bone === bone && t.prop === prop) ?? null);
@@ -184,9 +191,18 @@ const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.string
   check('まとめ: 声もキーも無いのに開いた口（雑音）は、消す', shapesOf(noisy.motion).length === 0 && !noisy.motion.slotTracks?.length && row(noisy.motion, 'head') === row(typed, 'head'));
   const off = (await finishTake(parts({ motion, sound: pcm(voice), talk: false })))!;
   check('まとめ: 口を切っていれば、音を敷くだけ', off.motion === motion && off.guide !== null);
+  const [soft, loud, none] = await Promise.all([0.4, 2, 0].map(async (gain) => (await finishTake(parts({ motion, sound: pcm(voice), gain })))!));
+  const mouthOf = (a: RigAnimation) => a.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []; const same = (a: RigAnimation): boolean => JSON.stringify(mouthOf(a).map((g) => [g.t, g.tag, g.shape])) === JSON.stringify(tags.map((g) => [g.t, g.tag, g.shape]));
+  const times = (a: RigAnimation, k: number): boolean => mouthOf(a).every((g, n) => near(g.level ?? 0, Math.min(1, (tags[n].level ?? 0) * k), 0.006));
+  check('まとめ: 声から作る口にも「口」の強さが効く（40% は 4 割の開き・200% は 1 まで・0% は口を動かさず、音は敷く）。形と時刻はそのまま', same(soft.motion) && times(soft.motion, 0.4) && same(loud.motion) && times(loud.motion, 2) && !none.motion.slotTracks?.length && none.guide !== null, [soft, loud, none].map((x) => mouthOf(x.motion).map((g) => g.level).join()).join(' / '));
   const mute = (await finishTake(parts({ motion, sound: pcm(new Float32Array(3 * RATE)) })))!;
   check('まとめ: 音が何も入っていなければ、敷かない', mute.motion === motion && mute.guide === null);
+  check('まとめ: 音を敷かない時の動き（still）は、声で作った口だけが無い。声の口でなければ、同じ物', !t.still.slotTracks?.length && row(t.still, 'head') === row(motion, 'head') && kept.still === kept.motion && noisy.still === noisy.motion && off.still === off.motion);
+  const other = say([['o', 1.2], ['pau', 0.3], ['o', 1.2]], SPEAKERS[0], { rate: 24000, lead: 0.1 }); const second = (await finishTake(parts({ sound: pcm(toAudioRate(other.pcm, other.rate)) })))!; const mouthRow = (a: RigAnimation): string => JSON.stringify(a.slotTracks);
+  const both = layTake(t.motion, second.motion, 'x')!; const mine = layTake(t.motion, keepSound(t.motion, second), 'x')!;
+  check('まとめ: 今の音のまま重ねる時は、口も前の声のまま・頭だけ重なる', mouthRow(both) !== mouthRow(t.motion) && mouthRow(mine) === mouthRow(t.motion) && row(mine, 'head') === row(both, 'head') && row(mine, 'head') !== row(t.motion, 'head'), `${shapesOf(both).join()} / ${shapesOf(mine).join()}`);
   const only = await finishTake(parts({ motion: null, seconds: 2.01, sound: pcm(voice) }));
+  check('まとめ: 曲だけを敷いた（口の無い）動きに、今の音のまま重ねる時は、演じた口も入る（声だけで演じても）', keepSound(motion, second) === second.motion && shapesOf(layTake(motion, keepSound(motion, only!), 'x')!).length >= 4);
   check('まとめ: 動きが無くても、声があれば口だけの動きになる（長さは録った長さ）', !!only && shapesOf(only.motion).length >= 4 && only.motion.tracks.length === 0 && near(only.motion.duration, 2.0417, 1e-3), `${only?.motion.duration}`);
   check('まとめ: 動きも声も無ければ null', await finishTake(parts({ motion: null, sound: pcm(hush(2)) })) === null && await finishTake(parts({ motion: null })) === null);
   const ac = new AbortController(); ac.abort(); let threw = false; try { await finishTake(parts({ sound: pcm(voice), signal: ac.signal })); } catch { threw = true; }
@@ -238,6 +254,10 @@ const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.string
   check('音を合わせる: 後で音を外したなら、やり直しても敷き直さない', walkBack(gone) === 'なし なし なし なし なし');
   const softer = laid(null); softer.guide.set(softer.id, { ...softer.guide.get(softer.id)!, volume: 0.4 }); softer.store.undo(); const none = softer.name(); softer.store.redo();
   check('音を合わせる: 後で変えた音量は、やり直した時も残る', none === 'なし' && softer.guide.get(softer.id)?.volume === 0.4);
+  const twice = laid(null); const mid = twice.store.motions[0]; const top = layTake(mid, acted(2), 'x')!; const second = { before: mid, after: top, was: twice.guide.get(twice.id), now: sound('2 回目の声', 0.25) };
+  twice.store.commitMotion(top, '演じて重ねる'); twice.guide.set(twice.id, second.now); followSound(twice.store, twice.guide, second);
+  const trail = (['undo', 'undo', 'redo', 'redo', 'undo', 'undo'] as const).map((k) => { twice.store[k](); return twice.name(); });
+  check('音を合わせる: 2 回続けて重ねたら、2 回戻すと音の無い初めの形に・2 回やり直すと後の音に', trail.join('・') === '録った声・なし・録った声・2 回目の声・録った声・なし', trail.join('・'));
   const cut = laid(null); cut.off(); cut.store.undo();
   check('音を合わせる: 外した後は、何もしない', cut.name() === '録った声');
 }

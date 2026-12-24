@@ -32,7 +32,7 @@ export function mountMic(hub: LiveHub, lost: (text: string) => void): MicUse {
   let loud = 0; let shown = 0; let paintedAt = 0; let heardAt = 0; let kana = '';
 
   async function connect(): Promise<void> {
-    const ac = quit = inner(hub.signal); tell.say('マイクを|開いています…|聞かれたら、|「許可」を押してください');
+    const ac = quit = inner(hub.signal); learn.show(false); tell.say('マイクを|開いています…|聞かれたら、|「許可」を押してください');
     const opened = await openMic({
       deviceId: hub.prefs.mic || undefined, profiles: profilesFor(readVoiceProfile()), signal: ac.signal,
       onFrame(f, loudness) {
@@ -44,7 +44,7 @@ export function mountMic(hub: LiveHub, lost: (text: string) => void): MicUse {
     });
     if (ac.signal.aborted) { opened.stop(); throw cancelled(); }
     mic = opened; heardAt = paintedAt = clock(); shown = loud = 0; tell.say(null); picker.show(opened.deviceId);
-    if (opened.deviceId) hub.save({ mic: opened.deviceId });
+    if (opened.deviceId) hub.save({ mic: opened.deviceId }); learn.show(true);
   }
   function disconnect(): void {
     learn.cancel(); quit?.abort(); quit = null;
@@ -58,9 +58,9 @@ export function mountMic(hub: LiveHub, lost: (text: string) => void): MicUse {
 
   return {
     el, stop, cancel: () => learn.cancel(),
-    get live() { return mic; }, get busy() { return learn.busy; },
+    get live() { return mic; }, get busy() { return learn.busy; }, get opening() { return quit !== null && !mic; },
     async start() {
-      el.hidden = false; learn.show(false); await connect(); learn.show(true);
+      el.hidden = false; await connect();
       offProfile = onVoiceProfile(() => { mic?.setProfiles(profilesFor(readVoiceProfile())); learn.show(true); }); // ほかの欄（口の動かし方）で戻した時も
     },
     paint() {

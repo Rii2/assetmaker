@@ -92,6 +92,8 @@
 .lv-time { font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 [data-state="rec"] .lv-time { color: var(--text); }
 
+.lv-panel:not([data-state="idle"]) .help-pop { display: none; } /* 「もう一度録る」を押すと、マウスの下に「?」が来る。数えている間・録っている間は、吹き出しを盤にかぶせない（Esc も、録るのをやめる方へ） */
+
 /* ステージの上: 数える字・録っている間の赤い枠 */
 .lv-cover { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .lv-cover[data-state="rec"] { border: 3px solid var(--danger); }

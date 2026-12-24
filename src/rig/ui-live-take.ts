@@ -6,7 +6,7 @@ import { AUDIO_RATE } from '../scene/types.ts';
 import { toMono } from '../voice/index.ts';
 import type { MouthKey, MouthOptions, VowelProfile } from '../voice/index.ts';
 import { composeMotion, extendMotion, maskBones } from './compose.ts';
-import { lipSyncMotion } from './lipsync.ts';
+import { lipSyncMotion, MOUTH_SLOT } from './lipsync.ts';
 import { calibrate, faceToLive } from './live/map.ts';
 import { createLiveSource } from './live/source.ts';
 import type { FaceCalib, FaceRaw, LiveOptions, RecordOptions } from './live/types.ts';
@@ -40,11 +40,14 @@ export interface TakeParts {
   character: RigCharacter; family: RigFamily;
   /** 口を動かす（切ってあれば、音は敷くだけ）。 */
   talk: boolean;
+  /** 口の強さ（「動かす所と強さ」の 0〜2）。声から作る口にも掛ける。 */
+  gain: number;
   /** 録った動きの口に、声のほかの物（キー・カメラ）で動かした所がある。声が聞こえなければ、その口を残す。 */
   ownMouth: boolean;
   options: MouthOptions; profile: VowelProfile | null; signal?: AbortSignal;
 }
-export interface Take { readonly motion: RigAnimation; readonly guide: RigGuide | null }
+/** still = 声から作った口だけを除いた動き（keepSound で使う）。声の口が無ければ、motion と同じ物。 */
+export interface Take { readonly motion: RigAnimation; readonly still: RigAnimation; readonly guide: RigGuide | null }
 
 /** 口（と下あご）だけを、mouth の物に入れ替える。mouth が空なら、口は動かさない（描いたまま）。 */
 function putMouth(a: RigAnimation, mouth: readonly MouthKey[], i: TakeParts): RigAnimation {
@@ -57,15 +60,16 @@ function putMouth(a: RigAnimation, mouth: readonly MouthKey[], i: TakeParts): Ri
 /** 録った動きと音 → 仕上げた動きと、敷く音。口は、声が聞こえれば、録った音から作り直す。動きも声も無ければ null。中止の時だけ投げる。 */
 export async function finishTake(i: TakeParts): Promise<Take | null> {
   const duration = i.motion?.duration ?? Math.min(MOTION_MAX_SECONDS, Math.max(MOTION_MIN_SECONDS, Math.ceil(i.seconds / KEY_SNAP - 1e-3) * KEY_SNAP));
-  let motion = i.motion ?? newMotion(i.character.view, { name: i.name, duration, loop: false, family: i.family });
+  let motion = i.motion ?? newMotion(i.character.view, { name: i.name, duration, loop: false, family: i.family }); let still = motion;
   const sound = i.sound && cutSound(i.sound, duration);
   if (sound && i.talk) {
-    const { mouth } = await mouthForVoice({ pcm: toMono(sound.channels), rate: AUDIO_RATE }, { options: i.options, profile: i.profile, signal: i.signal });
-    const heard = mouth.some((k) => k.tag === 'open');
-    if (heard || !i.ownMouth) motion = putMouth(motion, heard ? mouth : [], i); // 声が無いのに開いた口は、雑音で動いた物
+    const { mouth: said } = await mouthForVoice({ pcm: toMono(sound.channels), rate: AUDIO_RATE }, { options: i.options, profile: i.profile, signal: i.signal });
+    const mouth = said.map((k) => (k.level ? { ...k, level: Math.round(Math.min(1, k.level * i.gain) * 100) / 100 } : k)); // 演じている間と同じ開きに（live/pose.ts と同じ: 1 まで・0 なら動かさない）
+    const heard = i.gain > 0 && mouth.some((k) => k.tag === 'open');
+    if (heard || !i.ownMouth) { still = putMouth(motion, [], i); motion = heard ? putMouth(motion, mouth, i) : still; } // 声が無いのに開いた口は、雑音で動いた物
   }
   if (!motion.tracks.length && !motion.slotTracks?.length) return null;
-  return { motion, guide: sound && { name: i.soundName, pcm: sound, offset: 0, volume: 1 } };
+  return { motion, still, guide: sound && { name: i.soundName, pcm: sound, offset: 0, volume: 1 } };
 }
 
 /** 録った動きを、今の動きの上に足す（今の動きは、録った長さまで伸ばす）。プリセットは、name の名前で複製してから。何も変わらなければ null。 */
@@ -75,6 +79,9 @@ export function layTake(base: RigAnimation, take: RigAnimation, name: string): R
   const out = composeMotion(long, take, { mask, mode: 'add', start: 0, amount: 1, fade: BLEND, repeat: false });
   return out === long ? null : out;
 }
+
+/** 今の音のままにする（録った音を敷かない）時に、base へ重ねる物: base に口が在れば、その音に合っている口を残す。無ければ（曲や効果音だけの動き）、演じた口も入れる。 */
+export const keepSound = (base: RigAnimation, t: Take): RigAnimation => (base.slotTracks?.some((s) => s.slot === MOUTH_SLOT && s.tags?.length) ? t.still : t.motion);
 
 /** 自分の動きに重ねて、音も替えた 1 回: 重ねる前と後の動きと、その時に敷いてあった音。 */
 export interface Laid { readonly before: RigAnimation; readonly after: RigAnimation; readonly was: RigGuide | null; readonly now: RigGuide }
