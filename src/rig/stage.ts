@@ -960,14 +960,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   range.addEventListener('pointercancel', endScrub);
   range.addEventListener('blur', endScrub);
   window.addEventListener('pointerup', endScrub);
-  const onHold = (e: PointerEvent): void => { pointerHeld = e.type === 'pointerdown'; if (pointerHeld) byMouse = lastMouse = true; };
-  /**
-   * 今のフォーカスが、マウスや指で押した後に残っているだけの物か。:focus-visible だけでは分からない（Chromium は、マウスで押したボタンでも、次のキーを押した瞬間に :focus-visible にする）。
-   * 押すと true・キーでフォーカスが別の部品へ移ると false。窓を替えて戻っただけでは変えない。
-   */
-  let byMouse = false, lastMouse = false, focusedLast: EventTarget | null = null;
-  const onFocusIn = (e: FocusEvent): void => { if (e.target !== focusedLast) byMouse = lastMouse; focusedLast = e.target; };
-  document.addEventListener('focusin', onFocusIn, true);
+  const onHold = (e: PointerEvent): void => { pointerHeld = e.type === 'pointerdown'; };
   for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.addEventListener(type, onHold, true);
   const onScrubInput = (): void => {
     if (frozen() || acting.on) return;
@@ -1120,7 +1113,6 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
-    lastMouse = false;
     if (!active || disposed) return;
     // Ctrl+Z などは枠が受ける。その前に、溜めた矢印の動きを 1 手として積んでおく
     if (e.ctrlKey || e.metaKey) { flushNudge(); return; }
@@ -1155,7 +1147,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     }
     if (e.key === ' ' || e.code === 'Space') {
       const t = e.target;
-      if ((ownsSpace(t) && !byMouse) || (t instanceof Element && t.closest('.ra-menu, [role="menu"]'))) return;
+      if (ownsSpace(t) || (t instanceof Element && t.closest('.ra-menu, [role="menu"]'))) return;
       e.preventDefault();
       if (!e.repeat) { spaceHeld = true; spaceUsed = false; canvas.classList.add('rg-space'); }
       return;
@@ -1355,7 +1347,6 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       document.removeEventListener('visibilitychange', restIfHidden);
       for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.removeEventListener(type, onHold, true);
       document.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('pointerdown', onDocPointerDown, true);
       document.removeEventListener('input', onDocPointerDown, true);

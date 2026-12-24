@@ -123,6 +123,7 @@ check('載せたキーの裏取り: 色（Delete・Backspace・Esc・Ctrl+Z/Y）
 check('載せたキーの裏取り: 切り抜きの筆（X・[・]）・パーツ（X・Enter・Delete・Alt・F2）・仕切り線（← → Home End）・加工の Enter', /'x' \|\| e\.key === 'X'/.test(src.brush) && src.brush.includes("e.key === '['") && src.brush.includes("e.key === ']'") && /k === 'x' \|\| k === 'X'/.test(src.parts) && src.parts.includes("k === 'Enter'") && src.parts.includes("k === 'Delete'") && src.parts.includes("e.key === 'Alt'") && src.parts.includes("'F2'") && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].every((k) => src.viewer.includes(`e.key === '${k}'`)) && src.lpanel.includes("e.key !== 'Enter'"));
 // 字を打つ所の見分けは 1 つだけ（画面ごとに書くと、つまみの後だけ Ctrl+Z が効かないような違いが出る）
 check('アニメの枠・タイムライン・この一覧は、字を打つ所の見分けを shell/typing.ts の物にする', ['rig/panel.ts', 'rig/ui-timeline-keys.ts', 'shell/shortcuts.ts'].every((f) => /import \{ typingIn \} from '[^']*typing\.ts'/.test(read(f)) && !/const typing(In)? =/.test(read(f))));
+check('アニメのステージと動画は、Space を受ける部品の見分けを shell/typing.ts の ownsSpace にする（マウスで押した後の Space は再生）', ['rig/stage.ts', 'scene/panel.ts'].every((f) => /import \{ ownsSpace, typingIn \} from '[^']*typing\.ts'/.test(read(f)) && /ownsSpace\((t|e\.target)\)/.test(read(f)) && !read(f).includes("matches(':focus-visible')")) && /matches\(':focus-visible'\) && !byMouse/.test(read('shell/typing.ts')));
 // アニメのタイムラインと時刻のキー（pro-ui-spec.md §2.6・§3.9）。演じる（§5.4）と動画（§10.6）の新しいキーは、それぞれの画面の試験が見る
 const tlKeys = read('rig/ui-timeline-keys.ts'), rigStage = read('rig/stage.ts');
 const animeKeys = new Set(SHORTCUTS.filter((x) => x.group === 'アニメ').flatMap((x) => x.keys));
