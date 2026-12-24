@@ -13,6 +13,18 @@ export function sameCast(old: CastMember, r: Pick<CastMember, 'character' | 'tem
   return old.character === r.character && same(old.template, r.template) && old.motions.length === r.motions.length && old.motions.every((m, i) => same(m, r.motions[i]));
 }
 
+/**
+ * アニメのキャラ r が、もう居る出演者のどれか（素体が同じ物だけ・契約 §12.4）: 出演者の名前が同じ人 → 入れた時のキャラの名前が同じ人（動画で名前を変えていても見つかる。何人も居たら決められない）。
+ * 名前では分からなくても、見ている自分の動きを持つ人が居れば sure = false（聞いてから入れ替える）。
+ */
+export function knownCast(p: SceneProject, r: Pick<CastMember, 'character' | 'template' | 'motions'> & { showing?: { motionId: string } | null }): { id: string; sure: boolean } | null {
+  const all = p.cast.filter((c) => c.template.id === r.template.id); const named = all.filter((c) => c.character.name === r.character.name);
+  const it = all.find((c) => c.name === r.character.name) ?? (named.length === 1 ? named[0] : undefined);
+  if (it) return { id: it.id, sure: true };
+  const own = r.motions.find((m) => m.id === r.showing?.motionId); const had = own && all.find((c) => c.motions.some((m) => m.id === own.id));
+  return had ? { id: had.id, sure: false } : null;
+}
+
 /** 今選んでいる物の出演者（置いた人・その動き・キー・表情・衣装）。ほかの物を選んでいれば null。 */
 export function pickedCast(p: SceneProject, cutId: string, pick: Picked): string | null {
   const id = pick.kind === 'item' ? pick.id : pick.kind === 'motion' || pick.kind === 'face' || pick.kind === 'skin' ? pick.itemId : pick.kind === 'key' ? pick.who : null;

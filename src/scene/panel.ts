@@ -15,7 +15,7 @@ import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
 import { canRevoice, carryInto, hasSound, placedText, swappedText, syncSpoken, syncedText, usesMotion } from './carry.ts';
 import type { Carry } from './carry.ts';
-import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
+import { addCastMotion, knownCast, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
 import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
@@ -418,7 +418,13 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   async function takeFromRig(): Promise<void> {
     const r = rigOrToast();
     if (!r) return;
-    const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
+    const known = knownCast(store.project, r);
+    if (known && !known.sure) {
+      const answer = await ask(`前に入れた「${store.project.cast.find((c) => c.id === known.id)!.name}」を、今の姿に入れ替えますか`, ['新しい人として足す', '入れ替える']);
+      if (answer === null) return;
+      if (answer === 0) { putCast(r); return; }
+    }
+    const old = store.project.cast.find((c) => c.id === known?.id);
     if (!old) { putCast(r); return; }
     const own = r.motions.find((m) => m.id === r.showing?.motionId);
     if (!own || (usesMotion(store.project, old.id, own.id) && hasSound(store.project, old.id, carryOf(r.showing!).sound))) { swapCast(old.id, r); return; }

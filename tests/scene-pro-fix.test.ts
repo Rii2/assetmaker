@@ -1,6 +1,8 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-pro-fix.test.ts
 // 11 動画の不具合の直し（docs/assetmaker/pro-contract.md §7.1）の試験: 斜めのキャラの自分の動き・アニメの今の姿・.ammotion の受け取り・入れ替えで無くなった動き・重なったセリフの口。
+import { buildMannequin } from '../src/rig/mannequin.ts';
 import { AMMOTION_MAX_BYTES, motionFromJson, motionToJson, newMotion } from '../src/rig/motion-edit.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { Attachment, RigAnimation, RigCharacter, RigFamily, RigView, Skin } from '../src/rig/types.ts';
 import * as M from '../src/scene/cast-motion.ts';
@@ -156,6 +158,19 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('重なったセリフ: 長いセリフの区切り（15 秒）をまたいでも同じ', b === 'occcoo', `${b}（正しくは occcoo）`);
   const c = mouths([[1, 1, one('open')], [2, 1, one('closed')], [3, 1, one('open')]], [1, 1.9, 2, 2.9, 3, 3.9, 4]);
   check('続くセリフ（重ならない）は、今までどおり', c === 'ooccooc', c);
+}
+
+// ---- もう居る人の見分け（契約 §12.4） ----
+{
+  const t = BUILTIN_TEMPLATES.find((x) => x.view === 'front')!; const doll = (name: string): RigCharacter => ({ ...buildMannequin(t), name });
+  const own = newMotion('front', { name: '自分の', duration: 1, loop: true, id: 'user-own' }); const cast = (p: SceneProject, name: string, inside: string, motions: RigAnimation[] = []): SceneProject => E.addCast(p, { character: doll(inside), template: t, motions, name }).p;
+  const r = (name: string, motionId = 'user-own'): Parameters<typeof M.knownCast>[1] => ({ character: doll(name), template: t, motions: [own], showing: { motionId } }); const who = (p: SceneProject, x = r('ユイ')): string => { const k = M.knownCast(p, x); return k ? `${p.cast.find((c) => c.id === k.id)!.name}${k.sure ? '' : '？'}` : '-'; };
+  const none = E.newProject(); const renamed = cast(none, 'アキ', 'ユイ');
+  check('もう居る人: 名前が同じ人・動画で名前を変えた人（入れた時の名前で）', who(cast(none, 'ユイ', 'ユイ')) === 'ユイ' && who(renamed) === 'アキ');
+  check('もう居る人: 出演者の名前が同じ人を先に', who(cast(renamed, 'ユイ', 'べつ')) === 'ユイ');
+  check('もう居る人: 違うキャラ・素体の違うキャラは、別の人（足す）', who(cast(none, 'ハル', 'ハル')) === '-' && who(none) === '-' && M.knownCast(renamed, { ...r('ユイ'), template: { ...t, id: 'べつの素体' } }) === null);
+  check('もう居る人: 入れた時の名前が同じ人が何人も居たら、決めない（サンプルの 2 人の人形）', who(cast(renamed, 'ハル', 'ユイ')) === '-' && who(sampleProject(), r('人形')) === '-');
+  check('もう居る人: 名前では分からず、見ている自分の動きを持つ人が居れば、聞く。組み込みの動き・見ている動きが無い時は聞かない', who(cast(none, 'アキ', 'べつ', [own])) === 'アキ？' && who(cast(none, 'アキ', 'べつ', [own]), r('ユイ', 'walk')) === '-' && M.knownCast(cast(none, 'アキ', 'べつ', [own]), { ...r('ユイ'), showing: null }) === null);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
