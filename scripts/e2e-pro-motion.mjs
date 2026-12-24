@@ -565,6 +565,27 @@ async function main() {
     check('20 秒の動きになる・音も 20 秒', long.duration === 20 && Math.abs((await guide(long.id)).seconds - 20) < 0.01, J(long));
     await type('.rm-voice-text', 'あいうえお');
     check('文を入れると、名前に使う', await ev(`${pick('.rm-voice-text')}.value === 'あいうえお'`));
+
+    // できた口を、ほかの動きに重ねる
+    const walk = await makeOwn('歩き', '歩き');
+    const lay = async (button) => {
+      await more('歩き', '別の動きを重ねる…');
+      await waitFor(`!!${pick('.rm-compose')}`, 3000, '重ねる欄');
+      await choose('.rm-compose select', 'セリフ: こえ');
+      await slide('.rm-compose .rm-form-knobs .field:nth-child(1) input', 0.5);
+      await frames(4);
+      const start = parseFloat(await text('.rm-compose .rm-form-knobs .field:nth-child(1) output'));
+      await tap('.rm-compose .btn', button);
+      await frames(4);
+      return start;
+    };
+    const from = await lay('新しい動きにする'), both = (await motions()).at(-1), sound = await guide(both.id);
+    check('声のある口を重ねると、できた動きにも、口と同じ所から声が付く', from > 0.2 && both.name === '歩き＋セリフ: こえ' && shapes(await mouthOf(both.id)).length >= 3 && sound?.name === 'こえ' && Math.abs(sound.offset - from) < 1e-6 && (await guide(walk)) === null, `${from} 秒から ${J(sound)}`);
+    const h = await settled(), again = await lay('この動きを直す'), put = await guide(walk);
+    check('「この動きを直す」でも付く', Math.abs((put?.offset ?? -1) - again) < 1e-6, J(put));
+    await tap('.rm-own-field .label');
+    await undo();
+    check('元に戻す 1 回で、口も声も戻る', (await settled()) === h && (await guide(walk)) === null, `${await undoLabel()} ${J(await guide(walk))}`);
   });
 
   await step('4', '今の動きの口にする: 長さ・音・1 手・元に戻す・口を作り直す', async () => {

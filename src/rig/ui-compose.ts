@@ -4,10 +4,11 @@ import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
 import { COMPOSE_DEFAULT, COMPOSE_MASKS } from './pose-types.ts';
 import type { ComposeMask, ComposeOptions } from './pose-types.ts';
 import type { RigAnimation } from './types.ts';
-import type { RigSectionCtx } from './ui-types.ts';
+import type { RigGuide, RigSectionCtx } from './ui-types.ts';
 import { h, nextId, rangeEl, segEl, switchEl } from './ui-motion-dom.ts';
 import { addedMotionText, canAddMotion, MOTION_LIMIT_TEXT, presetGroups } from './ui-motion-model.ts';
-import { composeKeeping, composeName, composeSameText, fitCompose, lapsText, maskFor, readEvents } from './ui-own-model.ts';
+import { composeKeeping, composeName, composeSameText, fitCompose, lapsText, maskFor, readEvents, voiceStart } from './ui-own-model.ts';
+import { createSoundUndo } from './ui-sound-undo.ts';
 import { createTrial } from './ui-trial.ts';
 
 const LABEL = '動きを重ねる';
@@ -121,6 +122,12 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
   };
   /** 決める時の動き。形は見本と同じで、2 つの動きの合図を失わない（骨を何度も解くので、つまみを引く間はしない）。 */
   const kept = (b: RigAnimation, over: RigAnimation): RigAnimation => composeKeeping(b, over, opts, readEvents(store));
+  const sounds = createSoundUndo(store, ctx.guide);
+  /** 重ねた口の声（できた動きに敷く）。元の動きに音が在れば、そちらを残すので null。 */
+  const voiceOf = (b: RigAnimation, over: RigAnimation): RigGuide | null => {
+    const g = ctx.guide?.get(b.id) ? null : ctx.guide?.get(over.id), at = g ? voiceStart(b, over, opts) : null;
+    return g && at !== null ? { ...g, offset: g.offset + at } : null;
+  };
   const trial = createTrial(store, { el, make, ended });
   const later = (): void => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; trial.refresh(); }); };
 
@@ -190,10 +197,10 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     if (!b || !over) return;
     if (make(b) === b) return;
     if (!copy && !canAddMotion(store.motions.length)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    const m = duplicateMotion(kept(b, over), { name: composeName(baseName, over.name) });
+    const m = duplicateMotion(kept(b, over), { name: composeName(baseName, over.name) }), voice = voiceOf(b, over);
     trial.stop('done');
     if (!store.addMotion(m, LABEL)) { ctx.toast(MOTION_LIMIT_TEXT, 'error'); return; }
-    ctx.guide?.copy(b.id, m.id);
+    if (voice) ctx.guide?.set(m.id, voice); else ctx.guide?.copy(b.id, m.id);
     store.setView({ animId: m.id, playing: true, studio: false });
     ctx.toast(addedMotionText(m.name));
     made?.();
@@ -202,9 +209,10 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     const b = trial.base(), over = overOf(overSel.value);
     if (!b || !over || copy) return;
     if (make(b) === b) return;
-    const next = kept(b, over);
+    const next = kept(b, over), voice = voiceOf(b, over);
     trial.stop('done');
     store.commitMotion(next, LABEL);
+    if (voice) sounds.swap(b, next, voice);
     if (studio) store.setView({ studio: true });
     ctx.toast(`「${b.name}」に「${over.name}」を重ねました`);
     made?.();
@@ -214,6 +222,6 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
     el, open,
     presetOf: (id) => (copy && copy.id === id ? copy.preset : null),
     leave() { trial.stop('leave'); },
-    dispose() { trial.stop('leave'); cancelAnimationFrame(raf); offStore?.(); },
+    dispose() { trial.stop('leave'); cancelAnimationFrame(raf); offStore?.(); sounds.dispose(); },
   };
 }

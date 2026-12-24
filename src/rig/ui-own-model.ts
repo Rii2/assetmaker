@@ -4,6 +4,7 @@ import { EVENT_MAX, ownEvents } from './event-keys.ts';
 import { motionEvents } from './export/web.ts';
 import { mirrorMotion } from './key-ops.ts';
 import { EPS_T, mergeEvents } from './key-rows.ts';
+import { MOUTH_SLOT } from './lipsync.ts';
 import { setDuration } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { ComposeMask, ComposeOptions } from './pose-types.ts';
@@ -114,6 +115,11 @@ export function fitCompose(base: RigAnimation, over: RigAnimation, o: Pick<Compo
   if (!whole) return { base: long, over, laps: got };
   const { m, off } = timesIn(long.duration, q), len = long.duration / m;
   return { base: long, over: off <= STRETCH_MAX && Math.abs(len - q) > 1e-6 ? setDuration(over, len, 'scale') : over, laps: got };
+}
+/** 重ねた口の声を、できた動きの何秒から鳴らすか（重ね始めの時刻）。口を替えない時と、速さを変えて重ねる時（声と口がずれる）は null。 */
+export function voiceStart(base: RigAnimation, over: RigAnimation, o: ComposeOptions): number | null {
+  const lips = o.amount >= 0.5 && maskSlots(o.mask).has(MOUTH_SLOT) && !!over.slotTracks?.some((t) => t.slot === MOUTH_SLOT);
+  return lips && fitCompose(base, over, o).over === over ? o.start : null;
 }
 /** 並べて長くした時の 1 行。 */
 export const lapsText = (name: string, laps: number, duration: number): string => `「${name}」を ${laps} 周ぶん並べて、${seconds(duration)} 秒の動きになります`;

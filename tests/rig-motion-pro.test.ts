@@ -16,7 +16,7 @@ import { RigError } from '../src/rig/types.ts';
 import type { RigAnimation, RigCharacter, RigExportJob } from '../src/rig/types.ts';
 import { buildJob, eventsNote, EXPORT_UI_DEFAULT, gifFpsNote, measureChunks, soundIds, soundNote, soundsFor, usesSound } from '../src/rig/ui-export-model.ts';
 import { FOLD_IDS, foldsFromText, motionReadError, presetGroups, renameNoteText } from '../src/rig/ui-motion-model.ts';
-import { composeKeeping, composeName, composeSameText, fitCompose, fitQuestion, fitToSound, keepHits, lapsText, maskFor, mirrorIn, mirrorName, ownMenu, pinnedText, readEvents, seconds } from '../src/rig/ui-own-model.ts';
+import { composeKeeping, composeName, composeSameText, fitCompose, fitQuestion, fitToSound, keepHits, lapsText, maskFor, mirrorIn, mirrorName, ownMenu, pinnedText, readEvents, seconds, voiceStart } from '../src/rig/ui-own-model.ts';
 import { createSoundUndo } from '../src/rig/ui-sound-undo.ts';
 import { createTrial } from '../src/rig/ui-trial.ts';
 import type { RigGuide, RigGuideStore } from '../src/rig/ui-types.ts';
@@ -87,6 +87,10 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   check('長くなる時の 1 行', lapsText('歩き', 4, 3.6) === '「歩き」を 4 周ぶん並べて、3.6 秒の動きになります');
   const once = fitCompose(walk, preset('うなずく'), { start: 0.5, repeat: false });
   check('途中から 1 回だけ重ねる: 終わりまで入る周まで並べる・速さは変えない', once.laps === Math.ceil((0.5 + preset('うなずく').duration) / 0.9) && once.over === preset('うなずく'), `${once.laps} 周`);
+  const lip = lipSyncMotion('front', { name: 'x', duration: 1.7, mouth: [{ t: 0.2, tag: 'open', shape: 'a' }] }), V = { mask: 'mouth', mode: 'replace', start: 0, amount: 1, fade: 0.15, repeat: false } as const;
+  check('重ねた口の声: 口を替えた時だけ、重ね始めの時刻から', voiceStart(walk, lip, V) === 0 && voiceStart(walk, lip, { ...V, mask: 'all', start: 0.4 }) === 0.4
+    && [voiceStart(walk, lip, { ...V, mask: 'arms' }), voiceStart(walk, lip, { ...V, amount: 0.4 }), voiceStart(walk, wave, { ...V, mask: 'all' })].every((x) => x === null));
+  check('重ねた口の声: 速さを変えて重ねる時は、口と合わないので敷かない', fitCompose(walk, { ...lip, loop: true }, { start: 0, repeat: true }).over.duration > 1.75 && voiceStart(walk, { ...lip, loop: true }, { ...V, repeat: true }) === null);
 }
 
 // ---- 4b. 合図（足音・着地・当たり）を失わない ----
