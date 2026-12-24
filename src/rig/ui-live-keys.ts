@@ -13,7 +13,7 @@ export interface KeyDeps {
   pad(e: KeyboardEvent, down: boolean): boolean;
 }
 
-/** 字を打つ所（選ぶ箱は、字で項目を探せるので含める）。 */
+/** 字を打つ所。選ぶ箱（select）は入れない: 細かさや機械を選んだすぐ後の R や A が、黙って箱に吸われないように（箱を開いている間は、ブラウザが字を渡してこない）。 */
 const TYPING = 'input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"]), textarea, [contenteditable="true"], [contenteditable=""]';
 /** 開いている間、Esc を先に渡す物（「?」の吹き出し・メニュー・確かめの窓・このアプリについて）。 */
 const POPUPS = '.help-wrap.open, [role="menu"]:not([hidden]), dialog[open], #about-pop:not([hidden])';
@@ -34,7 +34,7 @@ export function listenKeys(win: Window, d: KeyDeps): void {
       take(e); if (!e.repeat) d.escape();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey || doc.querySelector('dialog[open]') || target?.closest('select, [role="menu"]')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || doc.querySelector('dialog[open]') || target?.closest('[role="menu"]')) return;
     if (d.pad(e, true)) { take(e); return; }
     const k = letterOf(e);
     if (isHoldKey(k)) { take(e); if (!e.repeat) d.holds.press(e.code, k); } else if (k === 'r') { take(e); if (!e.repeat) d.record(); }

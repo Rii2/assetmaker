@@ -44,12 +44,13 @@ const SLOW = [...['a', 'i', 'u', 'e', 'o'].map((v) => [v, 2.5]), ['pau', 2.5]];
 /**
  * list = [音素, 秒] の並び・who = 声の人（0 男・1 女・2 高い声）。Edge は、この WAV を繰り返し鳴らす。
  * 大きさを、人の声のように少し揺らす（1 秒に 5 回・±8%）。まったく揺れない音は、聞き取りの側が笛やうなりとみなして、声に数えない（voice/analyze.ts の gateOf）。
+ * loud = 0 で、本当の無音（消音のマイク）。say は、いちばん大きい所を必ずそろえるので、'pau' だけを頼むと、床の雑音が大きな音になる。
  */
-function voice(list, who = 1) {
+function voice(list, who = 1, loud = 1) {
   const code = `import { say, SPEAKERS } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tests', 'voice-synth.ts')).href)}; import { writeFileSync } from 'node:fs';
 const { pcm } = say(${JSON.stringify(list)}, SPEAKERS[${who}], { rate: 48000, lead: 0 }); const n = pcm.length * 2, b = Buffer.alloc(44 + n);
 b.write('RIFF', 0); b.writeUInt32LE(36 + n, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n, 40);
-for (let i = 0; i < pcm.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, pcm[i] * (1 + 0.08 * Math.sin((i / 48000) * 31.4)))) * 32767), 44 + i * 2);
+for (let i = 0; i < pcm.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, pcm[i] * ${loud} * (1 + 0.08 * Math.sin((i / 48000) * 31.4)))) * 32767), 44 + i * 2);
 writeFileSync(${JSON.stringify(WAV)}, b);`;
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`偽の声を作れません: ${r.stderr.slice(0, 400)}`);
@@ -65,10 +66,11 @@ function matrixOf(yaw, pitch, roll) {
 }
 const REST = { eyeBlinkLeft: 0.06, eyeBlinkRight: 0.06, jawOpen: 0.02, mouthPucker: 0.1, browInnerUp: 0.03 };
 /** look = null（顔が写っていない）か、返す顔の向きを決める関数（n = 受け取った枚数）。 */
-const face = { available: true, reason: '', look: () => ({}), frames: 0, jpeg: 0, stops: 0, status: 0, other: [] };
+const face = { available: true, reason: '', down: false, look: () => ({}), frames: 0, jpeg: 0, stops: 0, status: 0, other: [] }; // down = 途中で落ちたふり
 const front = () => { face.look = () => ({}); };
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Private-Network': 'true' };
 const ai = createHttp((req, res) => {
+  if (face.down) { req.socket.destroy(); return; }
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   const json = (o, status = 200) => { res.writeHead(status, { ...cors, 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   const parts = [];
@@ -108,10 +110,11 @@ const waiters = [];
 let chooserFile = null;
 const send = (method, params = {}) => new Promise((res, rej) => { const n = ++id; pending.set(n, { res, rej }); ws.send(JSON.stringify({ id: n, method, params })); });
 const once = (method) => new Promise((res) => waiters.push({ method, res }));
-/** 許しを求めた回数・開いた機械・マイクをつないだ AudioContext・開いた窓を控える。wait = 許しが返るまでを遅らせる（ミリ秒）・fail = わざと失敗させる名前・block = 窓を開かせない。 */
-const SPY = `window.__e = { gum: [], tracks: [], mic: [], opened: [], wait: 0, fail: '', block: false };
+/** 許しを求めた回数・開いた機械・マイクをつないだ AudioContext・開いた窓・機械の一覧が届くまでの時間を控える。wait = 許しが返るまでを遅らせる（ミリ秒）・slow = 一覧を遅らせる・fail = わざと失敗させる名前・block = 窓を開かせない。 */
+const SPY = `window.__e = { gum: [], tracks: [], mic: [], opened: [], lists: [], wait: 0, slow: 0, fail: '', block: false };
 { const e = window.__e, md = navigator.mediaDevices, g = md && md.getUserMedia.bind(md);
   if (md) md.getUserMedia = async (c) => { e.gum.push(c.video ? 'camera' : 'mic'); if (e.fail) throw new DOMException('Requested device not found', e.fail); const s = await g(c); if (e.wait) await new Promise((r) => setTimeout(r, e.wait)); e.tracks.push(...s.getTracks()); return s; };
+  const all = md && md.enumerateDevices.bind(md); if (md) md.enumerateDevices = async () => { const t = performance.now(); const l = await all(); e.lists.push(Math.round(performance.now() - t)); if (e.slow) await new Promise((r) => setTimeout(r, e.slow)); return l; };
   const P = AudioContext.prototype, m = P.createMediaStreamSource; P.createMediaStreamSource = function (...a) { e.mic.push(this); return m.apply(this, a); };
   const o = window.open; window.open = (...a) => { const w = e.block ? null : o.apply(window, a); if (w) e.opened.push(w); return w; };
   e.alive = () => ({ tracks: e.tracks.filter((t) => t.readyState === 'live').length, audio: e.mic.filter((c) => c.state !== 'closed').length, windows: e.opened.filter((w) => !w.closed).length, got: e.tracks.length });
@@ -213,6 +216,8 @@ const motions = () => ev(`${D}.store.motions.map((m) => ({ id: m.id, name: m.nam
 const motion = (id2) => ev(`JSON.parse(JSON.stringify(${D}.store.motions.find((m) => m.id === ${JSON.stringify(id2)}) ?? null))`);
 const guide = (id2) => ev(`(() => { const g = ${D}.guide.get(${JSON.stringify(id2)}); if (!g) return null; let top = 0; for (const v of g.pcm.channels[0]) top = Math.max(top, Math.abs(v)); return { name: g.name, seconds: g.pcm.length / 48000, top: +top.toFixed(3), offset: g.offset }; })()`);
 const alive = () => ev(`window.__e.alive()`);
+/** 使っている機械が抜けたふり（ブラウザが track に出す知らせ）。 */
+const unplug = (kind) => ev(`(() => { const t = window.__e.tracks.find((x) => x.kind === '${kind}' && x.readyState === 'live'); t.dispatchEvent(new Event('ended')); return true; })()`);
 /** ステージの絵を控える・2 つの違い（はっきり違う画素の数）。 */
 const grab = (name) => ev(`(() => { const c = ${CV}; (window.__img ??= {})['${name}'] = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; return true; })()`);
 const diff = (a, b) => ev(`(() => { const x = window.__img['${a}'], y = window.__img['${b}']; if (x.length !== y.length) return -1; let n = 0; for (let i = 0; i < x.length; i += 4) if (Math.max(Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]), Math.abs(x[i + 3] - y[i + 3])) > 24) n++; return n; })()`);
@@ -233,7 +238,7 @@ async function aim(x, y, type = 'mouseMoved', o = {}) {
   await mouse(type, r.l + (r.w * (x * 0.94 + 1)) / 2, r.t + (r.h * (y * 0.94 + 1)) / 2, o);
 }
 const away = () => mouse('mouseMoved', 4, 4);
-const KEYS = { ' ': ['Space', 32], Escape: ['Escape', 27], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], Tab: ['Tab', 9], Enter: ['Enter', 13] };
+const KEYS = { ' ': ['Space', 32], Escape: ['Escape', 27], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], Enter: ['Enter', 13] };
 const keyOf = (k) => KEYS[k] ?? [`Key${k.toUpperCase()}`, k.toUpperCase().charCodeAt(0)];
 /** キーを押す・離す。ime = 日本語入力が受け取った打鍵（key が Process・番号 229）。 */
 const down = (k, o = {}) => { const [code, vk] = keyOf(k); return send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: o.ime ? 'Process' : k, code, windowsVirtualKeyCode: o.ime ? 229 : vk, modifiers: o.mod ?? 0, autoRepeat: !!o.repeat }); };
@@ -256,11 +261,11 @@ const trackOf = (m, bone, prop) => m.tracks.find((x) => x.bone === bone && x.pro
 /** どの手順も、③・サンプルのキャラクター・動き無し・自動の動きなし・許しあり・カメラの前に正面の顔、から始める。 */
 async function reset() {
   await setSize(1280, 900);
-  await ev(`(() => { document.querySelector('.lv-head .btn')?.click(); document.querySelector('.lv-x')?.click(); for (const w of window.__e.opened) w.close(); Object.assign(window.__e, { gum: [], tracks: [], mic: [], opened: [], wait: 0, fail: '', block: false }); localStorage.removeItem('assetmaker.live.prefs'); localStorage.removeItem('assetmaker.live.calib'); localStorage.setItem('assetmaker.aiUrl', '${AI}'); return true; })()`);
+  await ev(`(() => { document.querySelector('.lv-head .btn')?.click(); document.querySelector('.lv-x')?.click(); for (const w of window.__e.opened) w.close(); Object.assign(window.__e, { gum: [], tracks: [], mic: [], opened: [], lists: [], wait: 0, slow: 0, fail: '', block: false }); localStorage.removeItem('assetmaker.live.prefs'); localStorage.removeItem('assetmaker.live.calib'); localStorage.setItem('assetmaker.aiUrl', '${AI}'); return true; })()`);
   if (!(await ev(`!!${D}.store.character`))) { await ev(`${D}.actions.loadSample().then(() => true)`); await waitFor(`!!${D}.store.character`, 20000, 'サンプルが入る'); }
   await ev(`(() => { const s = ${D}.store; for (const m of [...s.motions]) s.removeMotion(m.id, ''); return true; })()`);
   await setView({ step: 3, animId: null, studio: false, playing: false, speed: 1, auto: { breath: 0, blink: 0, sway: 0 }, showBones: false, selectedSlot: null, selectedBone: null, bg: 'light', range: null, finish: false, trail: false, onion: false });
-  Object.assign(face, { available: true, reason: '', frames: 0, jpeg: 0, stops: 0, status: 0 }); front();
+  Object.assign(face, { available: true, reason: '', down: false, frames: 0, jpeg: 0, stops: 0, status: 0 }); front();
   await allow('granted');
   await away();
   await ev(`document.activeElement?.blur?.(); true`);
@@ -376,12 +381,16 @@ async function main() {
 
   await step('C', '偽のマイク: 計器・口の字・録った動きの口と音', async () => {
     voice(FAST);
-    await openPanel();
-    await use('mic');
+    const PICK = `document.querySelector('.lv [role="group"][aria-label="マイク"] .lv-pick select')`; const names = () => ev(`[...${PICK}.options].map((o) => o.textContent)`);
+    await openPanel(); await ev(`window.__e.slow = 1500; true`);
+    await use('mic'); const early = await names(); await ev(`window.__e.slow = 0; true`);
     check('押した時に、マイクだけを 1 回求める', (await ev(`window.__e.gum.join()`)) === 'mic' && (await alive()).tracks === 1);
     const heard = await ev(`new Promise((res) => { const kana = new Set(), level = []; const t0 = performance.now(); const f = () => { const k = document.querySelector('.lv-kana').textContent; if (k) kana.add(k); level.push(+document.querySelector('.lv .lv-meter[role="meter"]').getAttribute('aria-valuenow')); if (performance.now() - t0 < 4500) requestAnimationFrame(f); else res({ kana: [...kana].join(''), lo: Math.min(...level), hi: Math.max(...level) }); }; requestAnimationFrame(f); })`);
     check('計器が上下して、口の字が変わる', heard.hi > 50 && heard.hi - heard.lo > 25 && heard.kana.replace(/[「」]/g, '').length >= 4, JSON.stringify(heard));
-    check('どれが口を動かしているか・音の断り・機械の名前', (await text('.lv-mouth')).startsWith('口は、マイクで動いています') && (await ev(`document.querySelector('.lv').innerText.replace(/\\s/g, '')`)).includes('音は、「録る」を押した時だけ、手元に残ります') && (await ev(`document.querySelector('.lv select option')?.textContent`)).includes('Fake'), await text('.lv-mouth'));
+    const said = [await text('.lv-mouth'), await ev(`document.querySelector('.lv').innerText.replace(/\\s/g, '').includes('音は、「録る」を押した時だけ、手元に残ります')`)];
+    check('どれが口を動かしているか・音の断り', said[0].startsWith('口は、マイクで動いています') && said[1], JSON.stringify(said));
+    await waitFor(`[...${PICK}.options].some((o) => o.textContent.includes('Fake'))`, 20000, '機械の一覧'); const listed = await names();
+    check('機械の名前が並ぶ。一覧が届くまでも、空の箱にしない', early.join() === '調べています…' && listed.length >= 2 && listed.every((s) => s.includes('Fake')) && (await ev(`${PICK}.value === window.__e.tracks.at(-1).getSettings().deviceId`)), `${early.join()} → ${listed.join('・')}（ブラウザが一覧を返すまで ${(await ev(`window.__e.lists.join('・')`))} ミリ秒）`);
     await shot('C-mic');
     await startRec();
     for (let i = 0; i < 8; i++) { await aim(i % 2 ? 0.7 : -0.7, 0); await sleep(500); }
@@ -407,6 +416,24 @@ async function main() {
     const m2 = await motion((await motions()).at(-1).id);
     check('口を切って録ると、口のキーは入らず、音だけが敷かれる', shapesOf(m2).length === 0 && (await guide(m2.id)) !== null, `${shapesOf(m2).length}`);
     await setView({ playing: false });
+
+    // 機械を替える・途中で外れる・消音
+    await openPanel(); await use('mic');
+    const device = () => ev(`(() => { const t = window.__e.tracks.filter((x) => x.readyState === 'live'); return { n: t.length, id: t.at(-1)?.getSettings().deviceId ?? '', kept: JSON.parse(localStorage.getItem('assetmaker.live.prefs')).mic, shown: ${PICK}.value }; })()`);
+    await waitFor(`${PICK}.options.length > 1`, 20000, '機械の一覧'); const one = await device(); await ev(`${PICK}.focus(); true`); await key('ArrowDown'); await waitFor(`window.__e.tracks.at(-1).readyState === 'live' && window.__e.tracks.at(-1).getSettings().deviceId !== '${one.id}'`, 8000, '別のマイク'); await sleep(400);
+    const two = await device();
+    check('マイクを替えると、前の物を放して、つなぎ直す・覚える', one.n === 1 && two.n === 1 && two.id !== one.id && two.kept === two.id && two.shown === two.id && (await useOn('mic')) && (await alive()).audio === 1, `生きている機械 ${one.n} → ${two.n}`);
+    const at = await ev(`document.activeElement.tagName`); await key('r'); await sleep(100);
+    check('機械を選んだすぐ後（選ぶ箱にフォーカスが残っている）でも、R で録れる', at === 'SELECT' && (await phase()) === 'rec' && (await device()).id === two.id, `${at}・${await phase()}`);
+    await aim(0.8, 0); await sleep(700); await unplug('audio'); await sleep(300);
+    check('録っている途中でマイクが抜けたら、理由を出してマイクだけを切る（録りは続く）', (await phase()) === 'rec' && !(await useOn('mic')) && (await useOn('hand')) && (await notes()).some((s) => s.startsWith('!') && s.includes('マイク')) && (await alive()).tracks === 0 && (await alive()).audio === 0, (await notes()).join(' / '));
+    await sleep(500); await key('r'); await made();
+    const m3 = await motion((await motions()).at(-1).id);
+    check('抜けるまでの声は、録れている', (await guide(m3.id))?.seconds > 0.4 && (await guide(m3.id)).seconds < m3.duration, `${JSON.stringify(await guide(m3.id))}・動き ${m3.duration.toFixed(2)} 秒`);
+    await setView({ playing: false });
+    voice([['pau', 3]], 1, 0); await openPanel(); await use('mic'); await waitFor(`[...document.querySelectorAll('.lv .lv-bad')].some((e) => e.textContent.includes('音が入っていません'))`, 8000, '消音の知らせ');
+    check('音が入ってこなければ、3 秒で知らせる（次の手つき・録るのは止めない）', (await notes()).some((s) => s.includes('消音（ミュート）を切るか')) && (await ev(`!document.querySelector('.lv-rec').disabled`)), (await notes()).join(' / '));
+    voice(FAST); await press('=閉じる');
   });
 
   await step('D', '自分の声を覚える', async () => {
@@ -466,6 +493,10 @@ async function main() {
     check('顔を向けた方・かしげ・まばたき・口が、絵に出る', Object.values(d).every((n) => n > 15) && (await diff('right', 'left')) > 60 && from.startsWith('口は、カメラで動いています'), `${JSON.stringify(d)}・${from}`);
     face.look = null; await waitFor(`document.querySelector('.lv-state').textContent === '顔が見えません'`, 4000, '「顔が見えません」');
     front(); await sleep(800);
+    face.down = true; await waitFor(`document.querySelector('.lv-state').textContent === '顔を読めていません'`, 8000, '読めない知らせ'); const broke = await notes(); await shot('E-down');
+    face.down = false; await waitFor(`document.querySelector('.lv-state').textContent.includes('顔を見ています')`, 8000, 'また読める');
+    check('途中で AI サーバが落ちたら、理由を出す。カメラは開いたまま、直れば自分で戻る', broke.some((s) => s.startsWith('!') && s.includes('AI サーバ')) && (await useOn('camera')) && (await alive()).tracks === 1 && (await notes()).every((s) => s[0] !== '!'), broke.join(' / '));
+    await sleep(500);
     await startRec(); await sleep(500); face.look = () => ({ yaw: 22 }); await sleep(900); face.look = () => ({ yaw: -22 }); await sleep(900);
     await key('r'); await made();
     const m = await motion((await motions())[0].id); const tx = trackOf(m, 'faceTurn', 'tx').map((k) => k.v);
@@ -475,7 +506,10 @@ async function main() {
     face.available = false; face.reason = '顔を読む部品（mediapipe）が入っていません';
     await press('=もう一度録る'); await inPhase('idle'); await sleep(300);
     check('「もう一度録る」で、前のカメラが使えなければ、数え始めずに理由を出す（前の物は残る）', (await phase()) === 'idle' && (await notes()).some((s) => s.startsWith('!') && s.includes('mediapipe')) && (await useOn('hand')) && !(await useOn('camera')) && (await motions()).length === 1, (await notes()).join(' / '));
-    face.available = true; await press('=閉じる');
+    face.available = true; await use('camera'); await waitFor(`document.querySelector('.lv-state').textContent.includes('枚/秒')`, 8000, '顔を見ている'); const before = face.stops;
+    await unplug('video'); await sleep(400); const sent = face.frames; await sleep(400);
+    check('カメラが抜けたら、理由を出してカメラだけを切る（読む係も止める・もう送らない）', !(await useOn('camera')) && (await useOn('hand')) && (await notes()).some((s) => s.startsWith('!') && s.includes('カメラ')) && (await alive()).tracks === 0 && face.stops > before && face.frames === sent, (await notes()).join(' / '));
+    await press('=閉じる');
     await setView({ playing: false });
   });
 
@@ -603,6 +637,9 @@ async function main() {
     await aim(0.9, 0.3); await sleep(700);
     const d2 = await drawn();
     check('演じると、窓の絵も動く', d2.h !== d1.h);
+    const inWindow = (type) => ev(`${W}.dispatchEvent(new (${W}.KeyboardEvent)('${type}', { code: 'KeyA', key: 'a', bubbles: true })); true`);
+    await inWindow('keydown'); await sleep(100); const held = await pressed('a'); await inWindow('keyup'); await sleep(100);
+    check('小窓を前に出していても、同じキーが効く', held && !(await pressed('a')));
     writeFileSync(join(opt.out, 'I-window.png'), Buffer.from((await ev(`${WC}.toDataURL('image/png')`)).split(',')[1], 'base64'));
     await press('=青'); await sleep(300); const blue = await px(0.02, 0.02);
     await press('=白'); await sleep(300); const white = await px(0.02, 0.02);

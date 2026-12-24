@@ -2,6 +2,7 @@
 import { cancelled, listDevices } from './live/device.ts';
 import type { LiveKind } from './live/device.ts';
 import type { LiveRig } from './live/source.ts';
+import type { LiveDevice } from './live/types.ts';
 import { CHEV } from './ui-a-kit.ts';
 import type { LivePrefs } from './ui-live-model.ts';
 import { h } from './ui-motion-dom.ts';
@@ -34,11 +35,12 @@ export interface LiveUse {
 /** 秒。LiveRig・カメラと同じ時計。 */
 export const clock = (): number => performance.now() / 1000;
 
-/** 文を入れる。| は、行を折ってよい所。 */
+/** 文を入れる。| は、行を折ってよい所。「PC の」「ai-server を」のような空白では折らない（行の頭を、助詞にしない）。 */
 export function say(el: HTMLElement, text: string): void {
   if (el.dataset.said === text) return;
   el.dataset.said = text;
-  el.replaceChildren(...text.split('|').flatMap((t, i) => (i ? [document.createElement('wbr'), t] : [t])));
+  const whole = (t: string): (Node | string)[] => t.split(/([\w./-]+ [ぁ-ん])/).map((x, i) => (i % 2 ? h('span', 'lv-nb', x) : x));
+  el.replaceChildren(...text.split('|').flatMap((t, i) => (i ? [document.createElement('wbr'), ...whole(t)] : whole(t))));
 }
 /** 1 行の知らせ（空なら場所を取らない）。bad = 失敗の色。 */
 export interface Note { readonly el: HTMLElement; say(text: string | null, bad?: boolean): void }
@@ -77,17 +79,22 @@ export function pickRow(name: string, select: HTMLSelectElement): HTMLElement {
   return l;
 }
 
-/** 機械（カメラ・マイク）を選ぶ 1 行。つなぎ替えたら、並べ直す。 */
+/**
+ * 機械（カメラ・マイク）を選ぶ 1 行。つなぎ替えたら、並べ直す。
+ * 一覧は、初めての時に数秒遅れて届くことがある（ブラウザが、カメラもマイクも全部調べる）。その間も、取れなかった時も、空の箱にはしない。
+ */
 export function devicePicker(kind: LiveKind, name: string, change: (id: string) => void): { readonly el: HTMLElement; show(current: string): void; hide(): void } {
   const select = h('select'); const el = pickRow(name, select); let current = ''; let on = false; let turn = 0;
   const media = navigator.mediaDevices as MediaDevices | undefined;
-  const fill = async (): Promise<void> => {
-    const mine = ++turn; const list = await listDevices(kind);
-    if (mine !== turn || !on) return;
-    select.replaceChildren(...list.map((d) => { const o = h('option', undefined, d.name); o.value = d.id; return o; }));
-    select.value = list.some((d) => d.id === current) ? current : list[0]?.id ?? '';
+  const pick = (): void => { if ([...select.options].some((o) => o.value === current)) select.value = current; };
+  const fill = (list: readonly LiveDevice[]): void => { select.replaceChildren(...list.map((d) => { const o = h('option', undefined, d.name); o.value = d.id; return o; })); pick(); };
+  const load = async (): Promise<void> => {
+    const mine = ++turn;
+    if (select.options.length) pick(); else fill([{ id: current, name: '調べています…' }]);
+    const list = await listDevices(kind);
+    if (mine === turn && on) fill(list.length ? list : [{ id: current, name: `今の${name}` }]);
   };
-  const again = (): void => { void fill(); };
+  const again = (): void => { void load(); };
   select.addEventListener('change', () => { current = select.value; change(current); });
   return {
     el,
