@@ -392,6 +392,7 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
 {
   const note = (id: string) => EXPORT_KINDS.find((k) => k.id === id)!.note;
   check('⑥ の説明は、単位と助詞の前で折れない', note('frames').startsWith('1\u00a0コマ 1\u00a0枚の PNG\u00a0と音の WAV') && note('wav').includes('BGM\u00a0を') && note('webm').includes('」\u2060なら') && note('srt').includes('YouTube\u00a0などに'), note('frames'));
+  check('⑥ の説明: 折らない所を付けた長いかたまりに、折ってよい所がある（狭い札で「付けられ／る」と切れない）', note('srt').includes('などに\u200b付けられる') && note('webm').includes('なら\u200b透明のまま\u200b重ねられる'));
 }
 
 console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件${failures ? `・失敗 ${failures} 件` : ''}`);
