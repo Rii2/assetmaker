@@ -6,7 +6,7 @@ import { TAIL_BONES, fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
 import { boundsOf, fuse, isIgnoredLayer, readSource } from './assign-read.ts';
 import type { OwnPart, Placed, ReadResult } from './assign-read.ts';
-import { isPlainName } from './guess.ts';
+import { givenName, isPlainName } from './guess.ts';
 import { zFromOrder } from './keep-order.ts';
 import { cropOversize, scaleLayerImage } from './layer-image.ts';
 import { normalizeName } from './slot-names.ts';
@@ -52,16 +52,19 @@ export function ownVariants(w: Pick<OwnPart, 'layers'>, size: RigSource): Placed
 
 /** 標準のスロットのほかに足せる、自分のパーツの数。 */
 export const OWN_ROOM = RIG_MAX_SLOTS - allSlots(null).length;
+/** 名前は在るが読めない絵か（形から当てた物の知らせと、重ねる順に使う）。 */
+const meant = (p: Placed): boolean => !isPlainName(givenName(p.layer));
 /**
- * 自分のパーツが OWN_ROOM 個に入りきらない時は、形から当てた物どうしを、同じ骨の並びの隣（足りなければ、離れた物も）から 1 つに重ねる。
- * 名前の無いレイヤーが何十枚も在る PSD で、残りを未割り当てにすると、絵が欠ける。
+ * 自分のパーツが OWN_ROOM 個に入りきらない時は、同じ骨の物どうしを、並びの隣（足りなければ、離れた物も）から 1 つに重ねる。
+ * 名前に意味の無い物 → 名前を読めない物も → （all = 形から当てる時）名前で骨の決まった見えている物も、の順。レイヤーが何十枚も在る PSD で、残りを未割り当てにすると、絵が欠ける。
  */
-export function packOwn(own: readonly OwnPart[]): OwnPart[] {
-  const out = [...own];
-  for (const next of [true, false]) for (let i = out.length - 1; i > 0 && out.length > OWN_ROOM; i--) {
+export function packOwn(own: readonly OwnPart[], all = false): OwnPart[] {
+  const out = [...own], steps: ((w: OwnPart) => boolean)[] = [(w) => w.guessed === true && !w.layers.some(meant), (w) => w.guessed === true];
+  if (all) steps.push((w) => !w.given && w.layers.some((p) => !p.layer.hidden));
+  for (const ok of steps) for (const next of [true, false]) for (let i = out.length - 1; i > 0 && out.length > OWN_ROOM; i--) {
     let j = i - 1;
-    while (!next && j >= 0 && !(out[j].guessed && out[j].bone === out[i].bone)) j--;
-    if (j < 0 || !out[i].guessed || !out[j].guessed || out[j].bone !== out[i].bone) continue;
+    while (!next && j >= 0 && !(ok(out[j]) && out[j].bone === out[i].bone)) j--;
+    if (j < 0 || !ok(out[i]) || !ok(out[j]) || out[j].bone !== out[i].bone) continue;
     out[j] = { ...out[j], layers: [...out[j].layers, ...out[i].layers] };
     out.splice(i, 1);
   }
@@ -170,10 +173,21 @@ function withNeck(c: RigCharacter): RigCharacter {
 
 // ---- buildCharacter ---------------------------------------------------------------------------
 
-/** 当てた物の知らせ。weak = 自分のパーツにした枚数。 */
-function guessNotes(r: ReadResult, weak: number): string[] {
-  if (r.guessed === 0) return weak > 0 ? [`名前の無いレイヤー ${weak} 枚を、近い骨に付けた自分のパーツにしました`] : [];
-  return [`名前の無いレイヤー ${r.guessed} 枚を、形と場所から当てました`, ...(weak > 0 ? [`${weak} 枚は、近い骨に付けた自分のパーツにしました`] : [])];
+/** 「名前を読めないレイヤー 5 枚（服・胸・うで装備・ほか 2 枚）」。names = 1 枚ずつの名前。 */
+export function unreadLabel(names: readonly string[]): string {
+  const show = [...new Set(names)].slice(0, 3), rest = names.filter((n) => !show.includes(n)).length;
+  return `名前を読めないレイヤー ${names.length} 枚（${show.join('・')}${rest > 0 ? `・ほか ${rest} 枚` : ''}）`;
+}
+/** 当てた物の知らせ。weak = 自分のパーツにした絵。名前に意味の無い物と、名前を読めない物は、別々に数える。 */
+function guessNotes(r: ReadResult, weak: readonly Placed[]): string[] {
+  const names = weak.filter(meant).sort((a, b) => a.index - b.index).map((p) => cleanName(givenName(p.layer)) || '無題'), unread = r.unread.map((n) => cleanName(n) || '無題');
+  const sure = r.guessed - unread.length, rest = weak.length - names.length;
+  return [
+    ...(sure > 0 ? [`名前の無いレイヤー ${sure} 枚を、形と場所から当てました`] : []),
+    ...(rest > 0 ? [sure > 0 ? `${rest} 枚は、近い骨に付けた自分のパーツにしました` : `名前の無いレイヤー ${rest} 枚を、近い骨に付けた自分のパーツにしました`] : []),
+    ...(unread.length > 0 ? [`${unreadLabel(unread)}を、形と場所から当てました`] : []),
+    ...(names.length > 0 ? [`${unreadLabel(names)}は、近い骨に付けた自分のパーツにしました`] : []),
+  ];
 }
 
 export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
@@ -241,8 +255,8 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   };
   const own = new Set<string>(); // 名前と形から足した自分のパーツ（関節を絵に合わせる時に数えない）
   const names = new Set<string>();
-  let weak = 0;
-  for (const w of packOwn(r.own)) {
+  const weak: Placed[] = [];
+  for (const w of packOwn(r.own, guess)) {
     const list = ownVariants(w, source);
     const n = cleanName(w.name) || '無題', name = w.given ? n : uniqueName(n, names);
     const added = Object.keys(c.slots).length < RIG_MAX_SLOTS ? addCustomSlot(c, name, w.bone) : { character: c, slotId: '' };
@@ -253,7 +267,7 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
     c = { ...added.character, customSlots, loose: [...added.character.loose, ...rest], slots: { ...added.character.slots, [added.slotId]: { variants, active: list[0].layer.hidden ? -1 : 0 } } };
     orderOf.set(added.slotId, list[0].index);
     if (!w.given) own.add(added.slotId);
-    if (w.guessed) weak += w.layers.length;
+    if (w.guessed) weak.push(...w.layers);
     take.forEach(count);
   }
   c = { ...c, nextId: next };
