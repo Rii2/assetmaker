@@ -249,7 +249,7 @@ console.log('--- 名前の読み方 ---');
 {
   const want: [string, string | null][] = [
     ['肩', 'armUpper?'], ['左肩', 'armUpperL'], ['髪', 'hairFront'], ['頭の髪', 'hairFront'], ['ひたいあて', 'headAcc'], ['額当て', 'headAcc'], ['鉢巻', 'headAcc'], ['はちまき', 'headAcc'], ['バンダナ', 'headAcc'], ['カチューシャ', 'headAcc'],
-    ['ズボン', 'hips'], ['パンツ', 'hips'], ['ボトムス', 'hips'], ['両目', 'eye?'], ['左目', 'eyeL'], ['右目', 'eyeR'], ['左右の目', 'eye?'], ['両眉', 'brow?'], ['左眉', 'browL'], ['右まゆ', null], ['口', 'mouth'], ['レイヤー 3', null], ['選択部分から', null],
+    ['ズボン', 'hips'], ['パンツ', 'hips'], ['ボトムス', 'hips'], ['両目', 'eye?'], ['左目', 'eyeL'], ['右目', 'eyeR'], ['左右の目', 'eye?'], ['両眉', 'brow?'], ['左眉', 'browL'], ['右まゆ', 'browR'], ['右うで装備', null], ['口', 'mouth'], ['レイヤー 3', null], ['選択部分から', null],
   ];
   const bad = want.filter(([n, s]) => (matchSlotName(n, 'front')?.slot ?? null) !== s).map(([n]) => `${n}=${matchSlotName(n, 'front')?.slot}`);
   check('足した名前と、両目・左目・右目・両眉', bad.length === 0, bad.join(' '));
