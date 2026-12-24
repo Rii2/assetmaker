@@ -328,7 +328,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     const ok = takeOrder(kinds.filter((x) => x.k !== null));
     if (ok.length < kinds.length) host.toast('絵（PNG・JPEG・WebP）・音・.amchar・.ammotion・.amscene を入れられます', 'error');
     if (!ok.length) return;
-    const cutId = store.view.cutId; const failed: string[] = [];
+    const cutId = store.view.cutId; const failed: string[] = []; let next = '';
     await run<void>(store.view.step, '読み込んでいます', async (progress, signal) => {
       for (const [i, { f, k }] of ok.entries()) {
         if (signal.aborted) throw new SceneError('cancelled', '中止しました');
@@ -363,12 +363,14 @@ export function createScenePanel(host: SceneHost): ScenePanel {
             putCast({ character: u.character, template: u.template, motions: u.motions });
           }
         } catch (e) {
-          if (e instanceof SceneError || e instanceof RigError) failed.push(e.message.includes(f.name) ? e.message : `${f.name}（${e.message}）`); else throw e;
+          if (!(e instanceof SceneError || e instanceof RigError)) throw e;
+          failed.push(e.message.includes(f.name) ? e.message : `${f.name}（${e.message}）`);
+          if (k === 'ammotion' && !/ください$/.test(e.message)) next = '。「アニメ」で書き出した .ammotion を選んでください'; // 訳だけでは、次に何をするかが分からない物（知らない版など）
         }
       }
       await media.ensure(store.project);
     });
-    if (failed.length) host.toast(`入れられなかった物: ${failed.slice(0, 3).join('・')}`, 'error', 6000);
+    if (failed.length) host.toast(`入れられなかった物: ${failed.slice(0, 3).join('・')}${next}`, 'error', 6000);
   }
   /** 出演者を足して、今のカットに置く。showing（アニメで見ている動きと音）があれば、それも。 */
   function putCast(m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[]; name?: string; showing?: RigSnapshot['showing'] }): void {
