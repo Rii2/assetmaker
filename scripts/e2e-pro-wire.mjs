@@ -472,6 +472,9 @@ async function main() {
     await p.waitFor(`!!D.store.character`, 30000, '作品が開く');
     await sleep(300);
     check('.amproj でも、音・ずれ・音量・文が同じ', same(await p.ev(SOUNDS), want), js(await p.ev(SOUNDS)));
+    await p.waitFor(`/を開きました/.test(document.getElementById('toast').textContent)`, 20000, '開いた知らせ');
+    const opened = await toast(p);
+    check('作品を開いた知らせに、足した動きと声の数も入る', opened === `${work.name} を開きました。自分の動きを 4 個足しました（声・音つき 3 個）`, opened);
   });
 
   await step('M', '敷ける音の量を超えた時は、どの動きの声が消えたかを言う', async () => {

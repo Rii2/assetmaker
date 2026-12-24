@@ -334,7 +334,8 @@ export function createRigPanel(host: RigHost): RigPanel {
     store, request, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
     prefs: () => prefs, setPrefs: (patch) => ctxSetPrefs(patch), parts: () => host.getPartsSource(), load: loadCharacter, toast: (msg, kind, ms) => host.toast(msg, kind, ms),
   });
-  async function openAmchar(bytes: Uint8Array): Promise<boolean> {
+  /** say = 足した物の文の出し方（作品ファイルの中の物は、作品を開いた知らせにまとめる）。 */
+  async function openAmchar(bytes: Uint8Array, say = (text: string): void => host.toast(text)): Promise<boolean> {
     const step = stepOfAction();
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
     if (!r) return false;
@@ -349,8 +350,8 @@ export function createRigPanel(host: RigHost): RigPanel {
     guide.lay(laid);
     loadCharacter(r.character, NO_INTAKE, true);
     const voiced = laid.filter((s) => !had.has(s.motion)).length;
-    if (added > 0) host.toast(`自分の動きを ${added} 個足しました${voiced ? `（声・音つき ${voiced} 個）` : ''}`);
-    else if (laid.length) host.toast(`自分の動き ${laid.length} 個に、声・音を敷きました`);
+    if (added > 0) say(`自分の動きを ${added} 個足しました${voiced ? `（声・音つき ${voiced} 個）` : ''}`);
+    else if (laid.length) say(`自分の動き ${laid.length} 個に、声・音を敷きました`);
     return true;
   }
 
@@ -557,7 +558,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       const bytes = await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions(), sounds: motionSounds() }, (n) => { notes = n; });
       return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); }, notes };
     },
-    open: (bytes) => openAmchar(bytes),
+    open: (bytes, said) => openAmchar(bytes, said),
     clear: () => { if (store.character) emptyOut(); },
   };
 
