@@ -174,6 +174,8 @@ console.log('--- 人形を、大きさ・位置・線の太さを変えて絵に
     const t = of(id), r = rankTemplates(doll(t, { k: 1.2 }, dollArt(t).map((p) => ({ ...p, name: flip(p.name) }))), T, GUESS);
     check(`${t.name}: 左右を逆の向きで付けた名前でも 1 位`, r[0].id === id && r[0].score >= 0.85, show(r));
   }
+  const side = rankTemplates(doll(of('side-standard'), { k: 1.2, line: 2, named: false }), T, GUESS);
+  check('名前の無い横向きの絵でも、目と口がそろって読めた顔で向きを見る（口を左目に取り違えた読みで、点が下がらない）', side[0].id === 'side-standard' && side[0].score >= 0.8, show(side));
   const t = of('quarter-sd'), corner = rankTemplates(doll(t, { k: 0.5, dx: 3600, dy: 3700, W: 4096, H: 4096, named: false }), T, GUESS);
   check('広い画面の隅の小さな絵でも 1 位', corner[0].id === t.id && corner[0].score >= 0.6, show(corner));
   // ドット絵の大きさ（高さ 32 画素）。1 つのスロットが数画素しか無くても、点は 0〜1 に収まり、順は変わらない
@@ -215,6 +217,7 @@ console.log('--- 人形に頼らない、人の絵 ---');
   const blind = (list: readonly (readonly [N: number, yaw: number, o?: Look])[], ok: readonly string[]) => list.map(([N, yaw, o]) => [`${N} 頭身・${yaw} 度${o ? ' ' + JSON.stringify(o) : ''}`, person(N, yaw, { ...o, named: false }), ok] as const);
   const left: [number, number, Look?][] = [[2.4, -25], [3, -35, { arm: 45 }], [3.5, -35], [4, -35], [4, -35, { tilt: 12 }], [5, -35, { arm: 45 }], [6.5, -35, { arm: 45 }], [2.4, -50, { arm: 30 }], [3.3, -50], [7, -50, { tilt: -10 }]];
   for (const now of FRONT) settles(`名前が無くても、左ななめを向いた人を、右を向く素体に替えない（今が${of(now).name}）`, [now], blind(left.filter(([N]) => suits(N).includes(now)), FRONT));
+  settles('名前が無くても、右ななめを向いた 4 頭身は、斜めのまま（両腕を目に取り違えた読みを、正面の顔とみなさない）', ['quarter-sd', 'quarter-standard'], blind([[4, 20], [4, 20, { thick: 1.4 }], [3.8, 35, { tilt: -10 }]], ['quarter-sd', 'quarter-standard']));
   settles('マズル・しっぽ・動物の耳のある子は、獣人', ['front-standard', 'beast-front'], [3.6, 4.3, 5].map((N) => [`${N} 頭身`, person(N, 0, { beast: true }), ['beast-front']]));
 }
 
@@ -247,6 +250,9 @@ console.log('--- 比べる相手（四足・自分の素体）---');
     ['読み飛ばす名前（# 始まり）は数えない', ['頭', '体', '#前足', '#後ろ足'], '人型 9・四足 0'],
     ['人の脚を「前足・後ろ足」と付けても、腕の名前が在れば人型も残す', ['頭', '体', '前の腕', '後ろの腕', '前足', '後ろ足'], '人型 9・四足 2'],
     ['英語でも同じ', ['head', 'body', 'front arm', 'back arm', 'front leg', 'back leg'], '人型 9・四足 2'],
+    ['つなげて書いた英語でも同じ', ['Head', 'Body', 'FrontArm', 'BackArm', 'FrontLeg', 'BackLeg'], '人型 9・四足 2'],
+    ['「前手・後ろ手」でも同じ', ['頭', '体', '前手', '後ろ手', '前足', '後ろ足'], '人型 9・四足 2'],
+    ['「手前」の手は、人の手ではない', ['頭', '体', '手前の前足', '奥の前足', '手前の後ろ足', '奥の後ろ足'], '人型 0・四足 2'],
   ];
   for (const [name, names, want] of cases) { const got = ids(...names); check(name, got === want, got); }
 
