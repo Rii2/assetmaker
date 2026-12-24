@@ -190,7 +190,7 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
   if (!(W > 0) || !(H > 0)) throw new RigError('bad_file', 'PSD の大きさが読めませんでした');
   const leaves = leavesOf(psd.children);
   const total = leaves.length;
-  if (total > PSD_MAX_LAYERS) throw new RigError('too_large', `レイヤーが多すぎます（${total} 枚・上限 ${PSD_MAX_LAYERS} 枚）`);
+  if (total > PSD_MAX_LAYERS) throw new RigError('too_large', `レイヤーが多すぎます（${total} 枚・上限 ${PSD_MAX_LAYERS} 枚）。結合して減らしてから開いてください`);
   const dec = opt.decoder ?? DECODER;
   const maxSide = opt.maxSide !== undefined && opt.maxSide >= 1 ? opt.maxSide : RIG_MAX_SIDE;
   const f = Math.max(W, H) > maxSide ? maxSide / Math.max(W, H) : 1;
@@ -208,7 +208,7 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
   const decode = (l: Layer): Art | null => {
     done++;
     const w = Math.max(0, (l.right ?? 0) - (l.left ?? 0)), h = Math.max(0, (l.bottom ?? 0) - (l.top ?? 0));
-    if (w * h > PSD_MAX_LAYER_PIXELS) throw new RigError('too_large', `レイヤー「${nameOf(l)}」が大きすぎます（${w}×${h}・1 枚の上限は 2.7 億画素）`);
+    if (w * h > PSD_MAX_LAYER_PIXELS) throw new RigError('too_large', `レイヤー「${nameOf(l)}」が大きすぎます（${w}×${h}・1 枚の上限は 2.7 億画素）。PSD を小さくしてから開いてください`);
     if (l.adjustment) return null;
     let art: Art | null = null;
     try {
@@ -296,7 +296,7 @@ export function* psdSteps(bytes: Uint8Array, name: string, opt: PsdReadOptions =
   const hold = (a: Art, l: Layer, ctx: Ctx, hidden: boolean): RigSourceLayer => {
     const s = f === 1 ? a : shrink(a, f);
     held += s.image.width * s.image.height;
-    if (held > PSD_MAX_PIXELS) throw new RigError('too_large', 'レイヤーの画素の合計が大きすぎます（上限 4 億画素）');
+    if (held > PSD_MAX_PIXELS) throw new RigError('too_large', 'レイヤーの画素の合計が大きすぎます（上限 4 億画素）。PSD を小さくしてから開いてください');
     return { name: nameOf(l), path: ctx.path, image: s.image, x: s.x, y: s.y, hidden };
   };
   /** グループ g の中へ入る時に受け継がせる物。merge = g にクリッピングした絵。 */

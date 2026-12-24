@@ -31,6 +31,7 @@ check('fileKind: 名前に点が多くても最後の拡張子', fileKind('my.ch
 // ---- 失敗の文 ----
 check('errorText: 仕様 §3 の 5 つ', errorText('bad_file') === 'この PSD は開けませんでした' && errorText('too_large') === '大きすぎます' && errorText('empty') === '絵のあるレイヤーがありません' && errorText('unsupported') === '新しい版で作られたファイルです' && errorText('internal') === '失敗しました。もう一度試してください');
 check('errorText: cancelled・.amchar・png の言い換え', errorText('cancelled') === '中止しました' && errorText('bad_file', 'amchar') === 'この .amchar は開けませんでした' && errorText('bad_file', 'png') === 'この PNG は開けませんでした' && errorText('empty', 'png') === '絵のある部分がありません');
+check('errorText: 開けない PSD と、絵の無い PSD は、次にすることも言う', errorText('bad_file', 'psd', 'x') === 'この PSD は開けませんでした。描いたソフトで、PSD に書き出し直してください' && errorText('empty', 'psd') === '絵のあるレイヤーがありません。レイヤーに分けた PSD を選んでください');
 check('errorCodeOf: RigError は code・ふつうの Error や文字列は internal', errorCodeOf(new RigError('too_large', 'x')) === 'too_large' && errorCodeOf(new Error('x')) === 'internal' && errorCodeOf('x') === 'internal' && errorCodeOf(null) === 'internal' && errorCodeOf({ code: 'nope' }) === 'internal');
 
 // ---- 名前・ファイル名 ----

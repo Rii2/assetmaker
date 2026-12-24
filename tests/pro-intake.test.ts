@@ -209,7 +209,7 @@ console.log('--- 絵だけ差し替える ---');
   await intake.replaceArt(file('絵.png'));
   check('PSD でない物は、読まずに断る', r.sent.length === sent && r.toasts.at(-1) === UNSUPPORTED_ART_TEXT);
   await intake.replaceArt(file('壊れた.psd', new Uint8Array([1, 2, 3, 4])));
-  check('壊れた PSD: 段の 1 行に出る・キャラクターはそのまま', store.character === before && r.errors.at(-1) === 'この PSD は開けませんでした', r.errors.at(-1));
+  check('壊れた PSD: 段の 1 行に出る・キャラクターはそのまま', store.character === before && r.errors.at(-1) === 'この PSD は開けませんでした。描いたソフトで、PSD に書き出し直してください', r.errors.at(-1));
   r.onReply = () => { if (r.sent.at(-1)!.type === 'replace-art') { r.onReply = null; store.commit(setJoint(before, 'handR', { x: 1, y: 1 }), '関節を動かす'); } };
   await intake.replaceArt(file('子.psd', red));
   check('待つ間に別の操作が入ったら、反映しない', r.toasts.at(-1) === '途中で変わったので、反映しませんでした' && store.undoLabel === '関節を動かす');

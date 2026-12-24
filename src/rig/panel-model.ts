@@ -45,6 +45,8 @@ export type ErrorContext = 'psd' | 'amchar' | 'png' | 'save' | 'export' | 'templ
 export function errorText(code: RigErrorCode, context?: ErrorContext, message?: string): string {
   if ((context === 'export' || context === 'template') && message && code !== 'internal' && code !== 'cancelled') return message;
   if (code === 'too_large' && context === 'psd' && message) return message;
+  if (code === 'bad_file' && context === 'psd') return `${ERROR_TEXT.bad_file}。描いたソフトで、PSD に書き出し直してください`;
+  if (code === 'empty' && context === 'psd') return `${ERROR_TEXT.empty}。レイヤーに分けた PSD を選んでください`;
   if (code === 'too_large' && context === 'png') return '大きすぎます（長辺 4096px まで）';
   if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
   if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
