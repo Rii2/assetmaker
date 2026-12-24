@@ -6,11 +6,12 @@ import {
   applyPoseAt, clampMoveDt, closeLoop, deleteKeys, duplicateMotion, keyTimes, lastGridOf, motionFromJson, motionFromUnknown, motionToJson, moveKeys, newMotion, setDuration, setEase, setKeysAt, snapMotionTime,
   MOTION_MAX_KEYS, SIMPLIFY_TOL, simplifyMotion,
 } from '../src/rig/motion-edit.ts';
+import { mirrorPose } from '../src/rig/pose-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from '../src/rig/pose-types.ts';
 import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { HUMANOID_BONES, HUMANOID_SLOTS, REST_BONE, RIG_NAME_MAX, RigError } from '../src/rig/types.ts';
-import type { FramePose, Key, RigAnimation } from '../src/rig/types.ts';
+import type { BoneProp, FramePose, Key, RigAnimation } from '../src/rig/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -337,6 +338,24 @@ check('setDuration: slotTracks も一緒に伸び縮み・trim', (() => {
   check('setKeysAt props: 今の値と同じなら書かない（キーが増えない）', track(pr2, 'hip', 'tx')!.keys.length === 1);
   const lp = setKeysAt(L0, 0.5, { bones: { hip: { rot: 0, tx: 0.2, ty: 0, sx: 1, sy: 1 } }, slots: {} }, ['hip'], { props: ['tx'] });
   check('setKeysAt props: loop でも有効（新しいトラックの 1 キーはそのまま）', valid(lp) && vals(lp, 'hip', 'tx') === '0.5:0.2', vals(lp, 'hip', 'tx') + ' ' + detail(lp));
+
+  // 行き過ぎる曲線の倍率は、画面では 0.01 で止まる（契約 §1.2）。打つ側が止めない値と比べると、触っていない倍率に 0.01 のキーが入って、前後の大きさまで変わる
+  {
+    const ALL = ['rot', 'tx', 'ty', 'sx', 'sy'] as const, frames = Array.from({ length: 23 }, (_, i) => (i + 1) / 24);
+    const bent = (prop: BoneProp, from: number, to: number): RigAnimation => ({ ...newMotion('front', { name: '倍率', duration: 1, loop: false }), tracks: [
+      { bone: 'head', prop: 'rot', keys: [{ t: 0, v: 10 }, { t: 1, v: 10 }] }, { bone: 'head', prop, keys: [{ t: 0, v: from, curve: [0.34, 1.56, 0.64, 1] }, { t: 1, v: to }] }] });
+    /** 1 コマごとに、その時刻の姿勢（turn で変えた物）を打って、prop の行にキーが増えたコマの数。 */
+    const grown = (prop: BoneProp, from: number, to: number, turn: (p: FramePose) => FramePose): number => {
+      const a = bent(prop, from, to);
+      return frames.filter((t) => { const out = setKeysAt(a, t, turn(sampleAnimation(a, t)), ['head'], { props: ALL }); return track(out, 'head', 'rot')!.keys.length !== 3 || track(out, 'head', prop)!.keys.length !== 2; }).length;
+    };
+    const flat = frames.filter((t) => sampleAnimation(bent('sx', 1, 0.05), t).bones.head.sx === 0.01).length;
+    const flip = (p: FramePose): FramePose => mirrorPose(p, 'front'), same = (p: FramePose): FramePose => p;
+    check(`setKeysAt props: 倍率が行き過ぎて止まっている間（${flat} コマ）に左右を写しても、傾きのキーだけが入る`, flat > 5 && grown('sx', 1, 0.05, flip) === 0 && grown('sy', 1, 0.05, flip) === 0, `${grown('sx', 1, 0.05, flip)}・${grown('sy', 1, 0.05, flip)} コマで増えた`);
+    check('setKeysAt props: 行き過ぎた位置（tx・ty）と、端が 0 以下の倍率は、止めずに比べる（増えない）', grown('tx', 0.2, 0.01, same) === 0 && grown('ty', 0.2, 0.01, same) === 0 && grown('sx', 1, -0.4, same) === 0);
+    const posed = setKeysAt(bent('sx', 1, 0.05), 0.5, { bones: { head: { ...REST_BONE, sx: 0.4 } }, slots: {} }, ['head'], { props: ALL });
+    check('setKeysAt props: 止まっている間でも、違う倍率は入る', vals(posed, 'head', 'sx') === '0:1,0.5:0.4,1:0.05' && valid(posed), vals(posed, 'head', 'sx'));
+  }
 
   // deleteKeys loop 端 3 通り
   const Lk: RigAnimation = { ...newMotion('front', { name: 'l', duration: 1, loop: true }), tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 0.25, v: 10 }, { t: 0.5, v: 20 }, { t: 0.75, v: 5 }, { t: 1, v: 0 }] }] };
