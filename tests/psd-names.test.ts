@@ -13,6 +13,7 @@ import { stroke, type Rgb } from '../src/rig/mannequin-shapes.ts';
 import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { replaceArt } from '../src/rig/replace-art.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
+import { rankTemplates } from '../src/rig/suggest.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import type { BuildOptions, RigCharacter, RigSource, RigSourceLayer, RigTemplate } from '../src/rig/types.ts';
 import { box, diffRate, draw, group, lay, psd, raw, restOnWhite, round, sameArt, shown, source, stackOnWhite, trim, type Art } from './psd-import-figure.ts';
@@ -171,6 +172,30 @@ console.log('--- 作法ごとの全身の PSD ---');
   const face = [lay('前髪', doll.art('hairFront')), lay('左目', doll.art('eyeL')), lay('右目', doll.art('eyeR')), lay('口もと', doll.art('mouth')), lay('まゆ', doll.art('browL', 'browR')), lay('顔', HEAD)], sleeves = both((k, s) => ({ ['armUpper' + s]: k + '袖' })), up = (s: string) => ['legUpper' + s, 'legLower' + s, 'foot' + s];
   whole('服だけの立ち絵（服・袖・ズボン・ブーツ）', read([...face, lay('左手', doll.art('handL')), lay('右手', doll.art('handR')), ...(['L', 'R'] as const).map((s) => lay(sleeves['armUpper' + s], doll.art('armLower' + s, 'armUpper' + s))), lay('服', doll.art('body')), lay('ズボン', doll.art('hips', 'legUpperL', 'legUpperR')), lay('ブーツ', doll.art('footL', 'footR', 'legLowerL', 'legLowerR')), lay('後ろ髪', doll.art('hairBack'))]), [...FACE, ...TRUNK, 'armUpperL', 'armUpperR', 'handL', 'handR', 'footL', 'footR'], '');
   whole('体に服を重ねた立ち絵（服は胸の骨のパーツ）', read([...face, lay('服', tint(doll.art('body'), -60)), lay('左腕', doll.art('handL', 'armLowerL', 'armUpperL')), lay('右腕', doll.art('handR', 'armLowerR', 'armUpperR')), lay('左脚', doll.art(...up('L'))), lay('右脚', doll.art(...up('R'))), lay('体', doll.art('body', 'hips', 'neck')), lay('後ろ髪', doll.art('hairBack'))]), [...FACE, 'body', 'hairFront', 'hairBack', 'armUpperL', 'armUpperR', 'legUpperL', 'legUpperR'], '服→chest');
+}
+
+console.log('--- 全体を包むグループの名前（人の名前・「体」など）---');
+{
+  const inside = (list: RigSourceLayer[], ...path: string[]): RigSourceLayer[] => list.map((l) => ({ ...l, path: [...path, ...l.path] })), blank = (ids = doll.ids): RigSourceLayer[] => ids.map((id) => raw('レイヤー 1', doll.art(id)));
+  /** 入った所と、出している絵。 */
+  const seats = (c: RigCharacter): string => Object.keys(c.slots).map((id) => `${c.customSlots.find((k) => k.id === id)?.name ?? id}=${doll.ids.find((v) => sameArt(shown(c, id), doll.art(v))) ?? '?'}`).sort().join(' ');
+  const make = (list: RigSourceLayer[], o = GUESS): RigCharacter => buildCharacter(page(list), FRONT, o).character, plain = make(blank()), want = seats(plain);
+  const WORDS = ['mayu', 'マユ', 'くび', 'うで', '帯', '体', '頭', '顔', 'かお', '腕', '剣', '瞳', '髪', '首 2', 'キャラ'];
+  const guide = raw('ガイド', round(80, 80, 30, 30, GREEN)), paper = raw('背景の絵', round(90, 90, 40, 40, GREEN), { path: ['背景'] });
+  const bad = WORDS.filter((w) => [inside(blank(), w), inside(blank(), 'キャラ', w), inside(blank(), w, w), [guide, ...inside(blank(), w)]].some((list) => seats(make(list)) !== want) || !seats(make([...inside(blank(), w), paper])).includes('armUpperL=armUpperL'));
+  check(`中の名前の無い PSD を包むグループの名前は、部品の名前と読まない（${WORDS.length} 個）`, bad.length === 0 && Object.keys(plain.slots).length === doll.ids.length, bad.join() || want.slice(0, 60));
+  const labeled = seats(make(base())), named = WORDS.filter((w) => seats(make(inside(base(), w))) !== labeled);
+  check('中に名前が在る PSD は、包んでも包まなくても同じ', named.length === 0, named.join());
+  const ranks = JSON.stringify(rankTemplates(page(blank()), BUILTIN_TEMPLATES, GUESS)), other = ['mayu', '体', '剣'].filter((w) => JSON.stringify(rankTemplates(page(inside(blank(), w)), BUILTIN_TEMPLATES, GUESS)) !== ranks);
+  check('合う素体えらびも、包まない時と同じ点', other.length === 0, other.join());
+  const swap = ['mayu', '頭'].map((w) => replaceArt(make(inside(blank(), w)), FRONT, page(inside(blank().map((l, i) => ({ ...l, image: tint({ ...l }, -20 - i).image })), w))));
+  check('差し替えも同じ読み方: 25 枚とも、自分の描き直しに入れ替わる', swap.every((r) => r.replaced === doll.ids.length && r.added === 0 && !has(r.notes, '前の絵のまま')), swap.map((r) => `${r.replaced}+${r.added}`).join());
+  // グループの名前が、部品の名前の物
+  const FACE = doll.ids.filter((id) => /^(head|hair|eye|brow|mouth)/.test(id)), only = make(inside(blank(FACE), '頭')), arm = ['handL', 'armLowerL', 'armUpperL'];
+  check('頭だけの PSD の「頭」・左右の決まった「左腕」・1 枚だけ・2 つに分かれたグループの名前は、今までどおり部品の名前', Object.keys(only.slots).join() === 'head' && Object.keys(make(inside(blank(arm), '左腕')).slots).join() === 'armUpperL' && Object.keys(make(inside(blank(['body']), '腰')).slots).join() === 'hips'
+    && Object.keys(make([...inside(blank(FACE), '頭'), ...inside(blank(doll.ids.filter((id) => !FACE.includes(id))), '体')]).slots).sort().join() === 'body,head', Object.keys(only.slots).join());
+  const bangs = addVariants(plain, FRONT, page(inside([raw('レイヤー 1', doll.art('hairFront')), raw('レイヤー 2', tint(doll.art('hairFront'), 20))], '前髪')), '別の髪');
+  check('「PSD から足す」と、形から当てない取り込みでは、グループの名前のまま', bangs.added === 2 && bangs.character.slots.hairFront.variants.length === 3 && Object.keys(make(inside(blank(), 'くび'), PLAIN).slots).join() === 'neck', `${bangs.added}`);
 }
 
 console.log('--- 番号・コピー・替え絵の名前 ---');

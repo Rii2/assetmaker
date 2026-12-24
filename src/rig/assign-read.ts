@@ -2,11 +2,11 @@
 // 契約: docs/assetmaker/p9-contract.md §3・pro-contract.md §6.2〜6.4。名前の辞書は slot-names.ts・左右の分けは pair-split.ts・名前の無い物は guess.ts。
 import { flatten } from '../see-through/pixels.ts';
 import { isAnimal, labelFor, slotDef, variantTag } from './family.ts';
-import { fullness, givenName, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
+import { fullness, givenName, guessSlots, isGuessTarget, isPlainName, readable } from './guess.ts';
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
-import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isIgnoredName, isLaterName, isLimbName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
+import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
 import type { AttachTo, SoftName, WearName } from './slot-names.ts';
 import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS } from './types.ts';
 import type { Rect, RigSource, RigSourceLayer, RigTemplate, RigView, SlotGroup, Vec2 } from './types.ts';
@@ -463,6 +463,32 @@ function dressUp(wears: readonly Unit[], ctx: PlaceCtx): Worn[] {
     const at = placeUnits(wears.filter((u) => u.wear!.word === word), { ...ctx, occupied: new Set() });
     return [...at].flatMap(([slot, list]) => list.map((u) => ({ slot, u, name: at.size > 1 && u.key.endsWith('?') ? u.label + labelFor(ctx.view, slot.endsWith('L') ? '（左）' : '（右）') : u.label })));
   }).sort((a, b) => b.u.wear!.seat - a.u.wear!.seat || b.u.box.w * b.u.box.h - a.u.box.w * a.u.box.h);
+}
+
+// ---- 全体を包むグループ ---------------------------------------------------------------------------
+
+/** 顔だけの PSD と見分けるのに数える、胴と脚のスロット。 */
+const LOWER = /^(body|hips|leg|foot)/;
+/**
+ * 見えている絵（ガイドと背景を除く）が全部入っているグループの名前は、部品の名前ではなく、描いた人や人物の名前（「まゆ」「くび」）か、「体」「キャラ」のような全体の名前。
+ * 部品の名前として読むと、中の名前の無い絵が全部 1 つのスロットに重なるので、道筋から外した写しを返す。外す物が無ければ、渡した物のまま。
+ * 「頭」「顔」は、顔だけを描いた PSD が在り得るので、外して読むと胴と脚に 3 つ以上入る時だけ外す。「左腕」のように左右の決まった名前は、その部品だけの PSD なので外さない。形から当てる時だけ使う。
+ */
+export function unwrapped(source: RigSource, t: RigTemplate): RigSource {
+  const seen = source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName));
+  if (seen.length < 2) return source; // 1 枚だけなら、グループの名前がその絵の名前
+  const first = seen[0].path, split = first.findIndex((n, d) => seen.some((l) => l.path[d] !== n)), outer = split < 0 ? first : first.slice(0, split);
+  const slotOf = (n: string): string => (matchSlotName(readable(n), t.view) ?? wearOf(readable(n), t.view))?.slot ?? '';
+  const gone = outer.map((n) => isKnownName(readable(n), t.view) && sideOf(slotOf(n)) === null && !/^[LR]$/.test(eyePartSide(readable(n), t.view) ?? ''));
+  if (!gone.includes(true)) return source;
+  const strip = (drop: readonly boolean[]): RigSource => ({ ...source, layers: source.layers.map((l) => {
+    const off = l.path.findIndex((n, d) => n !== outer[d]), same = off < 0 ? l.path.length : off;
+    return drop.slice(0, same).includes(true) ? { ...l, path: l.path.filter((_, d) => d >= same || !drop[d]) } : l;
+  }) });
+  const heads = outer.map((n, d) => gone[d] && /^(head|face)$/.test(slotOf(n))), all = strip(gone);
+  if (!heads.includes(true)) return all;
+  const lower = [...readSource(all, t, { custom: new Map(), occupied: new Set(), guess: true }).placed].filter(([slot, list]) => LOWER.test(slot) && list.some((u) => u.layers.some(shown))).length;
+  return lower >= 3 ? all : heads.every((h, d) => h === gone[d]) ? source : strip(gone.map((g, d) => g && !heads[d]));
 }
 
 // ---- まとめ ---------------------------------------------------------------------------------------

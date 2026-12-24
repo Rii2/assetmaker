@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/pro-contract.md §6.9。DOM は触らない。引数は書き換えない。
 import type { RGBAImage } from '../core/types.ts';
 import { arranged } from './assign.ts';
-import { boundsOf, isIgnoredLayer, readSource } from './assign-read.ts';
+import { boundsOf, isIgnoredLayer, readSource, unwrapped } from './assign-read.ts';
 import { isAnimal } from './family.ts';
 import { templateBox } from './fit.ts';
 import { guessSlots, isGuessTarget } from './guess.ts';
@@ -156,7 +156,8 @@ function mirrored(parts: readonly Part[], d: Doll): boolean {
 }
 
 /** 名前と形で、絵を人形のスロットへ振り分ける。 */
-function readParts(source: RigSource, d: Doll, guess: boolean, shape: (l: RigSourceLayer) => Shape | null): Part[] {
+function readParts(given: RigSource, d: Doll, guess: boolean, shape: (l: RigSourceLayer) => Shape | null): Part[] {
+  const source = guess ? unwrapped(given, d.t) : given;
   const r = readSource(source, d.t, { custom: new Map(), occupied: new Set(), guess, shapes: false });
   let named = [...r.placed].flatMap(([slot, list]) => {
     const layer = list.flatMap((u) => u.layers).find((p) => !p.layer.hidden)?.layer, s = layer && shape(layer);
@@ -277,8 +278,8 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
 function* rankSteps(source: RigSource, templates: readonly RigTemplate[], o: BuildOptions): Generator<{ done: number; total: number }, TemplateRank[]> {
   const list = rivals(source, templates), rows: { id: string; fit: number; d: Doll | null; face: Face }[] = [];
   if (list.length === 0) return [];
-  const small = shrink(source), views = new Map<RigView, RigSource>(), shapes = new WeakMap<RigSourceLayer, { s: Shape | null }>();
-  const shape = (l: RigSourceLayer): Shape | null => { let e = shapes.get(l); if (!e) { e = { s: imageShape(l.image, l.x, l.y) }; shapes.set(l, e); } return e.s; };
+  const small = shrink(source), views = new Map<RigView, RigSource>(), shapes = new WeakMap<RGBAImage, { s: Shape | null }>();
+  const shape = (l: RigSourceLayer): Shape | null => { let e = shapes.get(l.image); if (!e) { e = { s: imageShape(l.image, l.x, l.y) }; shapes.set(l.image, e); } return e.s; };
   for (const t of list) {
     yield { done: rows.length, total: list.length };
     let s = views.get(t.view); // See-through の PSD の組み替えは、向きだけで決まる

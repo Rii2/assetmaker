@@ -4,7 +4,7 @@ import { allSlots, completeJoints, isAnimal, slotDef, slotZ } from './family.ts'
 import { addCustomSlot, cleanName } from './character.ts';
 import { TAIL_BONES, fitGlobal, fitJoints } from './fit.ts';
 import { fillHidden } from './fill.ts';
-import { boundsOf, fuse, isIgnoredLayer, readSource } from './assign-read.ts';
+import { boundsOf, fuse, isIgnoredLayer, readSource, unwrapped } from './assign-read.ts';
 import type { OwnPart, Placed, ReadResult } from './assign-read.ts';
 import { givenName, isPlainName } from './guess.ts';
 import { zFromOrder } from './keep-order.ts';
@@ -209,8 +209,7 @@ function guessNotes(r: ReadResult, weak: readonly Placed[]): string[] {
 }
 
 export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions): { character: RigCharacter; notes: string[] } {
-  const { source, notes: before } = arranged(given, t);
-  const guess = o.guess === true;
+  const guess = o.guess === true, { source: whole, notes: before } = arranged(given, t), source = guess ? unwrapped(whole, t) : whole;
   const r = readSource(source, t, { custom: new Map(), occupied: new Set(), guess });
   const active = source.layers.filter((l) => !isIgnoredLayer(l));
 

@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/pro-contract.md §6.6。PSD の読み方は取り込み（assign-read.ts）と同じ。DOM は触らない。引数は書き換えない。
 //   ① スロットと、バリエーションの名前で合わせる ② 名前に意味の無い絵と、名前を読めない絵は、今の絵といちばん場所と形の似た物に合わせる ③ 残りは足す。
 import { OWN_ROOM, arranged, blendNote, blocked, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName, unreadLabel } from './assign.ts';
-import { boneGroup, readSource } from './assign-read.ts';
+import { boneGroup, readSource, unwrapped } from './assign-read.ts';
 import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
 import { allSlots, slotDef } from './family.ts';
@@ -285,6 +285,7 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
   for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
+  const bare = unwrapped(source, t); // 取り込みと同じ読み方。描き直した所だけの PSD（「左腕」のグループだけ）では、グループの名前も要るので、そのままの読み方も試す
   let best: Plan | null = null, packed: Pack[] | undefined;
   const near = new Map<RigSourceLayer, ReturnType<typeof nearBone>>();
   const shared: Shared = {
@@ -293,7 +294,7 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
       // 1 枚ずつ未割り当てに在る絵（形から当てずに取り込んだ物）は、重ねない。今のキャラクターに在る名前のパーツは、重ねる先にする（1 枚足した・消した PSD でも、組が変わらないように）
       const aside = c.loose.map((a) => ({ key: keyOf(a.name), old: { a, slot: null } }));
       const alone = ({ layers: [p, ...more] }: OwnPart): boolean => more.length === 0 && aside.some((e) => e.key === keyOf(cleanName(p.layer.name) || '無題') && shared.like(p.layer, [e.old]) >= SAME);
-      const own = readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own.filter((w) => !alone(w));
+      const own = readSource(bare, t, { custom: new Map(), occupied: new Set(), guess: true }).own.filter((w) => !alone(w));
       const seat = (w: OwnPart): string | undefined => known.get(normalizeName(w.name));
       return (packed = packOwn(own, source, true, (w) => seat(w) !== undefined).filter((w) => !own.includes(w)).map((w) => ({ w, list: labeled(ownVariants(w, source)), seat: seat(w) })).sort((a, b) => Number(!a.seat) - Number(!b.seat)));
     },
@@ -301,8 +302,9 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
     like: once((p, to) => likeness(p, f, to)),
     loose: once((p, to) => looseLikeness(p, f, to)),
   };
-  for (const guess of [true, false]) for (const occupied of [new Set<string>(), filled]) {
-    const p = planFor(c, t, source, f, { custom, groups, split, occupied, guess }, shared);
+  const reads = [...(bare === source ? [] : [{ from: bare, guess: true }]), { from: source, guess: true }, { from: source, guess: false }];
+  for (const { from, guess } of reads) for (const occupied of [new Set<string>(), filled]) {
+    const p = planFor(c, t, from, f, { custom, groups, split, occupied, guess }, shared);
     if (!best || p.score > best.score + 1e-6) best = p;
     if (best.sure) return best;
   }
