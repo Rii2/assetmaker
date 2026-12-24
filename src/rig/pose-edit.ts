@@ -8,6 +8,7 @@
 import { applyMat, dist, invert, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { boneDef, boneOrder, unitOf } from './family.ts';
 import { bendsIn, limbOf, nearestIn, sameSlope } from './leg-solve.ts';
+import { limitsFor } from './limits.ts';
 import { localMotions, solveBones } from './skeleton.ts';
 import { FACE_CONTROLS, HUMANOID_BONES, REST_BONE } from './types.ts';
 import type {
@@ -241,7 +242,9 @@ function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): nu
  * 可動域の広い側＝ひじ・ひざの自然な側を先に選ぶ。
  */
 function easySide(ctx: Ctx, now: Solved, upper: string, lower: string, tip: string): number {
-  const l = ctx.limits?.[lower];
+  const given = ctx.limits?.[lower]; const own = limitsFor(ctx.t)[lower];
+  // 広げた可動域（widenLimits）なら、広げる前の物で見る。逆へ曲がったひざは逆の側の方が広くなっているので、そのまま比べると不自然な側へ曲がる
+  const l = given && own && given[0] <= own[0] && given[1] >= own[1] ? own : given;
   const lean = l ? Math.abs(l[1]) - Math.abs(l[0]) : 0;
   if (Math.abs(lean) <= EVEN_LIMITS) return 0;
   return Math.abs(bendOf(now, upper, lower, tip)) < NEAR_STRAIGHT ? Math.sign(lean) : 0;
