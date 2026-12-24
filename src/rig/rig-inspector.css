@@ -25,6 +25,14 @@ input[type="range"].nf-range { flex: 1 1 0; width: 0; min-width: 0; height: 24px
 .ri-steps { flex: none; margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .ri-steps .ra-ibtn svg { fill: none; stroke: currentColor; }
 .ri-steps .ra-ibtn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+/* どの時刻の値か ＋ 選んだキーの時刻へ（出入りしても高さは変えない） */
+.ri-when { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 24px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ri-to {
+  flex: none; min-height: 24px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+  font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+}
+.ri-to:hover { background: var(--surface-3); }
+.ri-to:focus-visible { outline: none; box-shadow: var(--ring); }
 .ri-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ri-lab { flex: none; min-width: 26px; font-size: 12.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .ri-row > .nf { flex: 1 1 0; }

@@ -185,6 +185,17 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   steps.append(prev, boneDot.el, next);
   head.append(h('span', 'ri-cap', '選んだ骨'), name, help(HELP, '数値の欄'), steps);
 
+  // ---- 今の時刻（どの時刻の値を直すのか）----
+  const when = h('div', 'ri-when'), whenText = h('span'), toPick = h('button', 'ri-to');
+  toPick.type = 'button';
+  toPick.addEventListener('click', () => { const t = pickedTime(); if (t !== null) ctx.seek?.(t); });
+  when.append(whenText, toPick);
+  /** 選んでいるキーが 1 つの時刻だけなら、その時刻。 */
+  function pickedTime(): number | null {
+    const refs = ctx.keys?.refs ?? [];
+    return refs.length && refs.every((r) => Math.abs(r.t - refs[0].t) <= EPS_T) ? refs[0].t : null;
+  }
+
   // ---- 値の行 ----
   const rotRow = row('回す', field('rot'), dot('rot'), range('rot'));
   const move = fold('ずらす・大きさ');
@@ -227,7 +238,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   art.body.append(partRow, row('絵', swapSel, swapDot.el), row('透明度', field('alpha'), range('alpha'), dot('alpha')), row('描く順', order.el, zDot.el));
 
   const values = h('div', 'ri-values');
-  values.append(head, rotRow, move.el, art.el);
+  values.append(head, when, rotRow, move.el, art.el);
   const ease = easeSection(g, history);
   el.append(none, values, ease.el);
 
@@ -270,6 +281,10 @@ export const mountInspector: RigInspectorMount = (ctx) => {
       b.setAttribute('aria-disabled', String(!can));
       b.dataset.tip = can ? `${text}のキーへ` : !times.length ? 'この骨には、まだキーがありません' : dir < 0 ? 'これより前にキーはありません' : 'これより後ろにキーはありません';
     }
+    const picked = pickedTime();
+    whenText.textContent = `${t.toFixed(2)} 秒の値`;
+    toPick.hidden = picked === null || Math.abs(picked - t) <= EPS_T;
+    if (picked !== null) toPick.textContent = `選んだキー（${picked.toFixed(2)} 秒）へ`;
     boneDot.set(props.some((k) => keyed(rows, boneRow(bone, k), t)));
     // 値
     const base = REST_BONE;
