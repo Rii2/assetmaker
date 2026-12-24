@@ -67,5 +67,3 @@ export function iconBtn(cls: string, icon: string, label: string): HTMLButtonEle
   return b;
 }
 export function press(b: HTMLElement, on: boolean): void { b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); }
-/** 文字を打つ所か（キーを取らない）。つまみ（再生の帯の時刻）は字を打たないので、数えない。 */
-export const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input:not([type="range"]), select, textarea, [contenteditable]') !== null;
