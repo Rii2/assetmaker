@@ -43,7 +43,7 @@ import { createAutosaver } from '../project/autosaver.ts';
 import type { WorkPart } from '../project/part.ts';
 import { outOfView } from '../shell/in-view.ts';
 import type { RigSettled } from './types.ts';
-import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
+import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigRequestFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
 
 export type { DistributiveOmit } from './ui-types.ts';
 
@@ -710,7 +710,8 @@ export function createRigPanel(host: RigHost): RigPanel {
       root: secs[n].root,
       store,
       animations,
-      request,
+      // ④ の「キャラクター」も .amchar。上の保存と同じに、敷いた音を入れる
+      request: ((req, p) => request(req.type === 'export' && req.job.kind === 'package' ? { ...req, guides: motionSounds() } : req, p)) as RigRequestFn,
       save: (blob, name) => host.save(blob, name),
       png,
       setBusy: (job) => setBusy(n, job),

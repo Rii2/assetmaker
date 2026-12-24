@@ -415,6 +415,15 @@ async function main() {
     check('.amchar を保存した知らせは前と同じ', /\.amchar を保存しました$/.test(am.told), am.told);
     const parts = Buffer.from(am.b64, 'base64').toString('latin1').match(/sounds\/\d+\.wavRIFF/g) ?? [];
     check('音は WAV で入る・複製した音は 1 つだけ', parts.length === 2, parts.join());
+    // ④ 書き出しの「キャラクター」も、同じ .amchar
+    await p.ev(`(window.__dl = null, D.store.setView({ step: 4 }), true)`);
+    await sleep(300);
+    await p.ev(`(document.querySelector('.re-kinds button[data-kind="package"]').click(), true)`);
+    await sleep(100);
+    await p.ev(`([...document.querySelectorAll('.rs-go')].find((b) => b.getClientRects().length && b.textContent === '書き出す').click(), true)`);
+    await p.waitFor(`window.__dl !== null`, 60000, '④ の書き出し');
+    check('④ 書き出しの「キャラクター」にも、同じ音が入る', (await p.ev('window.__dl.b64')) === am.b64, (Buffer.from(await p.ev('window.__dl.b64'), 'base64').toString('latin1').match(/sounds\/\d+\.wavRIFF/g) ?? []).join());
+    await p.ev(`D.store.setView({ step: 3, animId: 'user-wire00a1' }), true`);
     // 同じブラウザで開き直す: 同じ動きは増えず、今の音を上書きしない・消した音だけが戻る
     await p.ev(`(D.guide.set('user-wire00a1', { ...D.guide.get('user-wire00a1'), offset: 1 }), D.guide.set('user-wire00a2', null), true)`);
     await p.ev(`D.actions.openFile(${fileOf(am)}).then(() => true)`);
