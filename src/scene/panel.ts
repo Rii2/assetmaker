@@ -11,15 +11,16 @@ import { browserPng } from '../rig/png-browser.ts';
 import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import type { RigGuide } from '../rig/ui-types.ts';
-import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
-import type { Draft, DraftSlot } from './autosave.ts';
+import { loadDrafts, sceneBox } from './autosave.ts';
+import type { DraftSlot } from './autosave.ts';
 import { carryInto, hasSound, placedText, swappedText, usesMotion } from './carry.ts';
 import type { Carry } from './carry.ts';
 import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
-import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
+import { createAutosaver } from '../project/autosaver.ts';
+import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
-import { isFull } from '../project/drafts.ts';
+import type { DraftInfo } from '../project/drafts.ts';
 import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
 import {
@@ -83,8 +84,6 @@ export interface ScenePanel {
   takeFromRig(): void;
   /** 開いている作品（空なら null）。最初の画面の行に出す。 */
   current(): { name: string; thumb?: string } | null;
-  /** この画面が今書いている控えの所（最初の画面の「続きから」に、開いている物を並べないため）。 */
-  slot(): DraftSlot | null;
   /** 作品ファイル（.amproj）に入れる・戻す口。 */
   readonly work: WorkPart;
 }
@@ -108,9 +107,6 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   });
   let active = false;
   let busyStep: Step | null = null;
-  /** まだ開くか捨てるか決めていない、前回の控え。 */
-  let drafts: { slot: DraftSlot; draft: Draft }[] = [];
-  let disposed = false;
 
   // ---- 枠 ----
   host.root.replaceChildren();
@@ -229,6 +225,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
   function load(p: SceneProject, saved: boolean): void {
     pause();
+    autosaver.leave(); // 今の作品の控えは「前回の続き」に残す。次の作品は別の所へ書く
     store.load(p, saved);
     void media.ensure(store.project);
   }
@@ -261,8 +258,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   /** p はファイルに入った。続きを直していなければ、控えを消す。 */
   function filed(p: SceneProject): void {
     if (store.project !== p) return;
-    store.markSaved(); clearTimeout(autoT); autoRef = p;
-    const s0 = mySlot; if (s0) void clearDraft(s0).catch(() => {});
+    store.markSaved(); autosaver.settle(p);
   }
   async function pack(p: SceneProject, signal?: AbortSignal, onProgress?: (d: number, t: number) => void): Promise<Uint8Array> {
     const r = await client.request({ type: 'pack', project: p }, { signal, onProgress });
@@ -271,44 +267,52 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
 
   // ---- 作りかけの控え ----
-  let autoFailed = false;
-  let autoT = 0; let autoRef: SceneProject | null = null; let mySlot: DraftSlot | null = null;
-  function autosave(ms = AUTOSAVE_MS): void {
-    clearTimeout(autoT);
-    if (disposed) return;
-    autoT = window.setTimeout(() => {
+  /** 札に出す物。中身の印（作品）ごとに 1 つで、絵は書く時に 1 回だけ作る。 */
+  let meta: { ref: SceneProject | null; of: DraftLook } = { ref: null, of: {} };
+  const autosaver = createAutosaver({
+    box: sceneBox,
+    delay: AUTOSAVE_MS,
+    current: () => {
       const p = store.project;
-      if (blank(p) || p === autoRef || !store.dirty) return;
-      if (busyStep !== null || store.previewing || player.playing) { autosave(); return; }
-      // 前回の控えが残っている間は、空いている所へ書く（全部ふさがっていたら、いちばん古い物の所）
-      const slot = mySlot ??= SLOTS.find((x) => !drafts.some((d) => d.slot === x)) ?? drafts[drafts.length - 1].slot;
-      pack(p).then((bytes) => saveDraft(slot, { name: p.name, at: Date.now(), bytes, meta: look(p) })).then(() => { autoRef = p; autoFailed = false; if (store.project === p && !store.dirty) void clearDraft(slot).catch(() => {}); /* 書いている間にファイルへ保存した */ }, (e) => { if (!autoFailed) { autoFailed = true; host.toast(isFull(e) ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000); } });
-    }, ms);
-  }
+      if (blank(p) || !store.dirty) return null;
+      if (meta.ref !== p) meta = { ref: p, of: {} };
+      return { ref: p, name: p.name, meta: meta.of };
+    },
+    async pack(ref) {
+      const p = ref as SceneProject; const { of } = meta;
+      const bytes = await pack(p);
+      Object.assign(of, look(p));
+      return bytes;
+    },
+    ready: () => busyStep === null && !store.previewing && !player.playing,
+    onFail: (full) => host.toast(full ? DRAFT_FULL : DRAFT_FAIL, 'error', 9000),
+    onList: (list) => showDrafts(list),
+  });
   /** 「続きから」の札に出す、最初のカットの絵。 */
   function look(p: SceneProject): DraftLook {
     const c = stage.thumb(p.cuts[0].id, 112);
     return { stage: '動画の途中', ...(c ? { thumb: c.toDataURL('image/png') } : {}) };
   }
-  function openDraft(slot: DraftSlot): Promise<void> {
-    const d = drafts.find((x) => x.slot === slot)?.draft;
-    if (!d) return Promise.resolve();
-    return okToReplace().then((ok) => (ok ? openBytes(d.bytes, false) : false)).then((ok) => { if (ok) { mySlot = slot; drafts = drafts.filter((v) => v.slot !== slot); showDrafts(); } });
+  async function openDraft(slot: DraftSlot): Promise<void> {
+    if (busyStep !== null) { host.toast('処理中です'); return; }
+    if (!(await okToReplace())) return;
+    const d = await autosaver.take(slot); // 一覧ではなく、置き場の今の中身を読む
+    if (!d) { host.toast(DRAFT_GONE, 'error', 6000); return; }
+    if (await openBytes(d.bytes, false)) autosaver.adopt(slot, store.project);
   }
-  function showDrafts(): void {
-    draftBox.hidden = drafts.length === 0;
-    draftBox.replaceChildren(...drafts.map(({ slot, draft: d }) => {
+  function showDrafts(list: readonly DraftInfo[]): void {
+    draftBox.hidden = list.length === 0;
+    draftBox.replaceChildren(...list.map((d) => {
       const at = new Date(d.at);
       const row = h('div', 'se-draft-row');
       const o = h('button', 'btn btn-secondary btn-sm', '開く'); const x = h('button', 'btn btn-ghost btn-sm', '捨てる'); o.type = x.type = 'button';
-      const gone = (): void => { drafts = drafts.filter((v) => v.slot !== slot); showDrafts(); };
-      o.addEventListener('click', () => { void openDraft(slot); });
-      x.addEventListener('click', () => { gone(); void clearDraft(slot).catch(() => {}); });
+      o.addEventListener('click', () => { void openDraft(d.slot); });
+      x.addEventListener('click', () => { void autosaver.discard(d.slot); });
       row.append(h('span', undefined, `前回の続き「${d.name}」（${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}）`), o, x);
       return row;
     }));
   }
-  const draftsRead = loadDrafts().then((d) => { drafts = d.filter((x) => x.slot !== mySlot); showDrafts(); });
+  void autosaver.init();
 
   // ---- 素材を入れる ----
   const now: SceneCtx['now'] = () => {
@@ -599,7 +603,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       later();
       return;
     }
-    if (what === 'project') { player.changed(); if (!store.previewing) autosave(); }
+    if (what === 'project') { player.changed(); if (!store.previewing) autosaver.touch(); }
     stage.draw(); later();
   });
   media.onChange(later);
@@ -714,9 +718,9 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (fs.length) { e.preventDefault(); void addFiles(fs, { slot: 'place' }); }
   }
   document.addEventListener('paste', onPaste);
-  const onLeave = (e: BeforeUnloadEvent): void => { if (store.dirty && !blank(store.project) && autoRef !== store.project) e.preventDefault(); };
+  const onLeave = (e: BeforeUnloadEvent): void => { if (!autosaver.covered()) e.preventDefault(); }; // 控えに入っていれば、続きから開けるので聞かない
   window.addEventListener('beforeunload', onLeave);
-  const onHide = (): void => { if (document.visibilityState === 'hidden' && store.dirty) autosave(0); };
+  const onHide = (): void => { if (document.visibilityState === 'hidden') void autosaver.flush(); };
   document.addEventListener('visibilitychange', onHide);
 
   renderPanel();
@@ -733,8 +737,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     // 10 で見ている間だけの見本（重ねる・始まりをずらす）は、10 の欄が隠れた次のコマで外れる（rig/ui-trial.ts）。決めていない動きを入れないように、外れてから受け取る
     takeFromRig() { requestAnimationFrame(() => requestAnimationFrame(() => { void takeFromRig(); })); },
     current: () => (blank(store.project) ? null : { name: store.project.name, thumb: look(store.project).thumb }),
-    slot: () => (blank(store.project) ? null : mySlot),
-    resume: (slot) => draftsRead.then(() => openDraft(slot)),
+    resume: openDraft,
     work: {
       dirty: () => store.dirty && !blank(store.project),
       busy: () => busyStep !== null,
@@ -743,7 +746,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       clear: () => load(newProject(), true),
     },
     dispose() {
-      disposed = true; clearTimeout(autoT); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
+      autosaver.dispose(); player.dispose(); timeline.dispose(); stage.dispose(); client.dispose(); void ac?.close();
       document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); window.removeEventListener('beforeunload', onLeave); document.removeEventListener('visibilitychange', onHide);
     },
     debug: new URLSearchParams(location.search).get('e2e') === '1' ? { store, media, player, stage, timeline, ctx, client, sampleProject, loadDrafts, setSoftLit, setDeform, lightPoint, cutView } : null,
