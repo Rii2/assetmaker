@@ -562,6 +562,72 @@ async function main() {
     await undoesTo(m0, 'つまみの矢印');
   });
 
+  await step('N', 'つまみ・札・切り替えの直後の Space は再生（本物のキー）', async () => {
+    await setMotion({ ...FOUR, loop: false });
+    await setView({ selectedBone: 'armUpperL', finish: false });
+    await seek(0.5);
+    const playing = () => ev(`${D}.store.view.playing`), onion = () => ev(`${D}.store.view.onion`);
+    const down = () => send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
+    /** Space を押して離す → 再生しているか。止めてから返す。動きと元に戻す物が変わっていれば、そのわけ。 */
+    const space = async () => { const m = await motion(), u = await undoLabel(), o = await onion(); await down(); await sleep(60); await keyUp(' '); await sleep(120); const on = await playing(); await setView({ playing: false }); await frames(2); return (await motion()) !== m || (await undoLabel()) !== u || (await onion()) !== o ? '押し直した' : on; };
+    await clickOn(chip('in'));
+    check('変わり方の札を押した直後: 再生する・離しても札は押し直されない', (await space()) === true && (await chips()) === 'だんだん速く', await chips());
+    await clickOn(`${RI} .cb-pre[data-preset="overshoot"]`);
+    const bent = await space();
+    await tap(byText('.tl .tl-ctl', 'オニオン'), 'オニオン');
+    const on = await onion(), after = await space();
+    check('見本・「オニオン」を押した直後も同じ', bent === true && on && after === true && (await onion()), `${bent} ${after}`);
+    const fold = `document.querySelector('${RI} .ri-fold').open`;
+    await clickOn(`${RI} .ri-fold summary`);
+    const opened = await ev(fold), folded = await space();
+    check('見出しを押して開いた直後も同じ（閉じない）', opened && folded === true && (await ev(fold)), `${opened} ${folded}`);
+    await seek(0.5);
+    const R = `${RI} .nf-range[data-kind="rot"]`, r = await box(R);
+    await clickAt(r.x, r.y);
+    check('「回す」のつまみの直後', (await active()).startsWith('INPUT') && (await space()) === true, await active());
+    await seek(0.5);
+    const v = Number(await value('rot'));
+    await ev(`document.querySelector('${R}').focus(); true`);
+    await key('ArrowRight');
+    check('つまみの矢印は、つまみの物（1 度だけ動く）', Number(await value('rot')) === v + 1, `${v} → ${await value('rot')}`);
+    const S = '#rig-stage .rg-scrub', s = await box(S);
+    await clickAt(s.x, s.y);
+    await sleep(400); // つまみを離してから 0.3 秒は、時刻を進めない
+    check('時刻のつまみの直後', (await active()).includes('rg-scrub') && (await space()) === true, await active());
+    await clickAt(s.x, s.y);
+    const m0 = await motion(), t0 = await time();
+    await key('ArrowRight');
+    check('時刻のつまみの矢印は、時刻だけを動かす（選んだ骨は回さない）', near(await time() - t0, 1 / 24, 1e-3) && (await motion()) === m0 && !(await previewing()), `${t0} → ${await time()}`);
+    await setView({ step: 2 });
+    await frames(4);
+    const j0 = await ev(`JSON.stringify(${D}.store.character.joints)`);
+    await ev(`(() => { const e = document.querySelector('${S}'); e.disabled = false; e.focus(); return true; })()`);
+    await key('ArrowRight');
+    await sleep(700);
+    check('② で、つまみに居る時の矢印は、選んだ関節を動かさない', (await active()).includes('rg-scrub') && (await ev(`JSON.stringify(${D}.store.character.joints)`)) === j0);
+    await setView({ step: 3, studio: true });
+    await frames(6);
+    // 字の欄と、Tab で来たボタンは、そのまま
+    await clickOn(num('rot'));
+    check('数の欄に居る時の Space は、再生にしない', (await space()) === false);
+    await key('Escape');
+    await ev(`${byText('.tl .tl-ctl', '仕上がり')}.focus(); true`);
+    for (let i = 0; i < 6 && (await ev(`document.activeElement.textContent.trim()`)) !== 'オニオン'; i++) await key('Tab');
+    const o0 = await onion(), was = await ev(`document.activeElement.textContent.trim()`);
+    await down(); await sleep(60); await keyUp(' '); await sleep(120);
+    check('Tab で来たボタンの Space は、そのボタンの物', was === 'オニオン' && (await onion()) === !o0 && !(await playing()), `${was} ${o0} → ${await onion()}`);
+    // 押しながら引いて送る
+    await ev(`document.activeElement.blur(); true`);
+    await tap(byText('.tl .tl-ctl', 'オニオン'), 'オニオン');
+    const o1 = await onion(), cv = await box('#rig-stage .rg-canvas'), xf = () => ev(`${CV}.dataset.xf`), x0 = await xf();
+    await down();
+    await drag(cv.x + 40, cv.t + 60, cv.x + 90, cv.t + 80);
+    await keyUp(' ');
+    await sleep(120);
+    check('ボタンを押した後でも、Space を押しながら引くと送れる（再生も、押し直しもしない）', (await xf()) !== x0 && !(await playing()) && (await onion()) === o1, `${x0} → ${await xf()}`);
+    await tap(byText('#rig-stage button', '全体'), '全体');
+  });
+
   await step('E', 'ずらす・大きさ と 絵', async () => {
     await setView({ selectedBone: 'hip' });
     await seek(0.5);
