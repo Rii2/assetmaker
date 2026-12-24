@@ -74,9 +74,11 @@ export function clipIndexAt(clips: readonly MotionClip[], t: number): number {
 }
 
 const REST: FramePose = { bones: {}, slots: {} };
+/** 動きとセリフを読む時刻に足す秒。コマの頭ちょうどに在る絵の替わりが、足し引きの端数で 1 コマ遅れるのを防ぐ（コマの長さより十分に小さい）。 */
+const NUDGE = 1e-6;
 function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) => RigAnimation | null): FramePose {
   const a = clip?.motionId ? find(clip.motionId) : null;
-  return a && clip ? sampleAnimation(a, (t - clip.start) * clip.speed) : REST;
+  return a && clip ? sampleAnimation(a, (t - clip.start) * clip.speed + NUDGE) : REST;
 }
 /** 動きだけの姿勢（自動の動きと口を掛ける前）。 */
 export function motionPose(clips: readonly MotionClip[], t: number, find: (id: string) => RigAnimation | null): FramePose {
@@ -231,7 +233,7 @@ export class PoseTrack {
       const named = f?.mouth && pickHolds(c.slots[MOUTH_SLOT], { pick: f.mouth }, wornAlts(c.skins, MOUTH_SLOT, c.slots[MOUTH_SLOT])) ? { pick: f.mouth } : null;
       return named ? { ...p, slots: { ...p.slots, [MOUTH_SLOT]: { ...p.slots[MOUTH_SLOT], ...named } } } : p;
     }
-    const lip = sampleAnimation(l.anim, t - l.start);
+    const lip = sampleAnimation(l.anim, t - l.start + NUDGE);
     const bones = { ...p.bones, ...lip.bones };
     if (this.stretchMouth) {
       // 動きも口の骨を伸ばして話していたら（口パクの動き）、セリフの口の伸びに置き換える（掛け合わせると 1.9 倍 → 3.61 倍になる）。回転と位置は動きのまま

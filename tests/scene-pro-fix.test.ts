@@ -5,6 +5,7 @@ import { RIG_MAX_MOTIONS, RigError } from '../src/rig/types.ts';
 import type { Attachment, RigAnimation, RigCharacter, RigFamily, RigView, Skin } from '../src/rig/types.ts';
 import * as M from '../src/scene/cast-motion.ts';
 import * as E from '../src/scene/edit.ts';
+import { mouthFromText } from '../src/voice/index.ts';
 import { mediaKind, takeOrder } from '../src/scene/media.ts';
 import { PoseTrack, castMotions } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
@@ -156,6 +157,40 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('重なったセリフ: 長いセリフの区切り（15 秒）をまたいでも同じ', b === 'occcoo', `${b}（正しくは occcoo）`);
   const c = mouths([[1, 1, one('open')], [2, 1, one('closed')], [3, 1, one('open')]], [1, 1.9, 2, 2.9, 3, 3.9, 4]);
   check('続くセリフ（重ならない）は、今までどおり', c === 'ooccooc', c);
+}
+
+// ---- 6. コマの頭に在る絵の替わりは、そのコマで替わる（時刻の足し引きの端数で 1 コマ遅れない・早まらない）----
+{
+  const m = S.cast[0]; const base = S.cuts[1].items[0] as ActorItem; const TAG = ['open', 'closed'] as const;
+  const track = (fps: number, o: { motion?: RigAnimation; speed?: number; start?: number; mouth?: MouthKey[]; len?: number }): PoseTrack => new PoseTrack({
+    member: { ...m, motions: o.motion ? [o.motion] : [] }, fps,
+    item: { ...base, castId: m.id, auto: calm, motions: o.motion ? [{ id: 'k', motionId: o.motion.id, start: o.start ?? 0, speed: o.speed ?? 1, blend: 0 }] : [] },
+    lines: o.mouth ? [{ ...S.cuts[1].lines[0], start: o.start ?? 0, duration: o.len!, mouth: o.mouth }] : [],
+  });
+  /** 始まりから n コマの口が、want と違うコマの数。 */
+  const wrong = (t: PoseTrack, from: number, n: number, want: (f: number) => string | null): number => { let bad = 0; for (let f = 0; f < n; f++) if ((t.pose(from + f).slots.mouth?.tag ?? null) !== want(f)) bad++; return bad; };
+  const got: string[] = []; let total = 0;
+  const count = (name: string, n: number): void => { total += n; if (n) got.push(`${name}: ${n}`); };
+  for (const fps of [24, 30, 60]) for (const start of [0, 1, 2.5]) {
+    const n = fps * 8; const from = Math.round(start * fps); const us = (x: number): number => Math.round(x * 1e6) / 1e6;
+    // セリフ: 口が 1 コマごとに開く・閉じる
+    count(`セリフ ${fps} コマ/秒・始まり ${start}`, wrong(track(fps, { start, len: 8, mouth: Array.from({ length: n }, (_, f) => ({ t: us(f / fps), tag: TAG[f % 2] })) }), from, n, (f) => TAG[f % 2]));
+    // 動き: 同じ並びを 1 回きりで・0.9 秒と 1.1 秒の繰り返しで（つなぎ目 = 頭のキー）・2 倍の速さで
+    for (const [dur, loop, speed] of [[8, false, 1], [0.9, true, 1], [1.1, true, 1], [1.6, true, 2]] as const) {
+      const keys = Math.round((dur * fps) / speed); if (Math.abs(keys - (dur * fps) / speed) > 1e-9) continue; // 24 コマ/秒の 0.9・1.1 秒は、つなぎ目がコマの頭に来ない
+      const at = (f: number): 'open' | 'closed' => TAG[Math.floor(f / 3) % 2]; const tags = Array.from({ length: Math.ceil(keys / 3) }, (_, i) => ({ t: us((i * 3 * speed) / fps), tag: at(i * 3) }));
+      const motion: RigAnimation = { ...mine('tags', 'front'), duration: dur, loop, tracks: [], slotTracks: [{ slot: 'mouth', tags }] };
+      count(`動き ${dur} 秒${loop ? '（繰り返す）' : ''} ×${speed}・${fps} コマ/秒・始まり ${start}`, wrong(track(fps, { motion, speed, start }), from, n - 1, (f) => at(loop ? f % keys : f)));
+    }
+  }
+  check('コマの頭に在る口の替わり: 24・30・60 コマ/秒 × 始まり 0・1・2.5 秒で、遅れも早まりも 0（セリフ・動き・繰り返しのつなぎ目・2 倍の速さ）', total === 0, `${total} コマ ${got.slice(0, 6).join(' ／ ')}`);
+  // 文から作った口（画面の「口を作る」と同じ物）
+  let late = 0; let keys = 0;
+  for (const fps of [24, 30, 60]) for (const start of [0, 1, 2.5]) {
+    const mouth = mouthFromText('きょうは とても いい てんきですね。あしたも はれると いいな', 5, { fps }); const t = track(fps, { start, len: 5, mouth }); const shape = (f: number): string => { const s = t.pose(f).slots.mouth; return JSON.stringify([s?.tag, s?.shape, s?.level]); };
+    for (const k of mouth) { const f = Math.round((start + k.t) * fps); if (k.t <= 0 || Math.abs(f / fps - start - k.t) > 1e-6) continue; keys++; if (shape(f) === shape(f - 1) && shape(f + 1) !== shape(f)) late++; }
+  }
+  check('文から作った口: コマの頭に在るキーが 1 コマ遅れて替わらない', late === 0 && keys > 100, `${keys} 個のうち ${late} 個`);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

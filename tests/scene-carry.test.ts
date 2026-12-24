@@ -126,7 +126,7 @@ const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) 
     const track = new PoseTrack({ member: p.cast[0], item: c.items[0] as ActorItem, lines: c.lines, fps: p.fps });
     for (let f = 0; f < Math.round(c.duration * p.fps); f++) {
       const t = f / p.fps; const early = character === one && t > offset - 1e-9 && moving(m, t);
-      const a = track.pose(f); const b = sampleAnimation(m, t); const s = character.slots.mouth; const u = a.bones.mouth ?? REST_BONE; const v = early ? full(m, t) : b.bones.mouth ?? REST_BONE; sy = Math.max(sy, u.sy); if (early) ahead++;
+      const a = track.pose(f); const b = sampleAnimation(m, t + 1e-6); /* 動画は 1e-6 秒足した時刻で読む（pro-contract.md §13.7） */ const s = character.slots.mouth; const u = a.bones.mouth ?? REST_BONE; const v = early ? full(m, t) : b.bones.mouth ?? REST_BONE; sy = Math.max(sy, u.sy); if (early) ahead++;
       if (pickAttachment('mouth', s, a.slots.mouth) !== pickAttachment('mouth', s, b.slots.mouth) || Math.abs(u.sx - v.sx) > 1e-6 || Math.abs(u.sy - v.sy) > 1e-6) bad.push(f);
     }
     return { bad, ahead, sy, keys: c.lines[0].mouth.length };
