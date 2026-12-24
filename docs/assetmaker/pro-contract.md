@@ -328,7 +328,7 @@ export function chooseTemplate(ranks: readonly TemplateRank[], currentId: string
 1. `castMotions`: `motionFits` を使う（斜めのキャラで、正面で作った自分の動きが使える）。
 2. `takeFromRig`: 絵が同じでも、動きが変わっていれば入れ替える（同じ物なら「変わっていません」と出す）。
 3. `.ammotion` を落とす・開くと、選んでいるキャラ（居なければ、最初に合うキャラ）の動きに足す。合わない・壊れた時は理由。
-4. `replaceCast`: 無くなった動きを待機に替えた時、名前を返す（新 `replaceCastReport(p, id, m): { p: SceneProject; lost: string[] }`。`replaceCast` は中でこれを呼ぶ）。
+4. `replaceCast`: 無くなった動きを待機に替えた時、名前を返す（新 `replaceCastReport(p, id, m): { p: SceneProject; lost: string[]; faces: string[] }`。`replaceCast` は中でこれを呼ぶ）。`faces` = 表情の段が使っていたのに無くなった口の絵の名前。名前だけが変わった絵（id も絵も同じ）は、段の名前を付け替えて `faces` に入れない。
 5. 同じキャラのセリフが重なった時は、後から始まった方の口にする。
 
 ### 7.2 口の形
@@ -356,7 +356,7 @@ export function skinAtTime(item: ActorItem, t: number): string | null;
 ### 7.5 収録の声をまとめて割り当てる（新 `src/scene/voices-bulk.ts`）
 ```ts
 export function matchRecordings(lines: readonly { cutId: string; id: string; text: string; speaker: string }[], files: readonly { name: string; duration: number }[]): { line: number; file: number; why: 'text' | 'number' | 'order' }[];
-export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[]; // 1 本の長い録音を、間で切って順に
+export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls?: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[]; // walls = またいでつながない所（もう決めた区間）。 1 本の長い録音を、間で切って順に
 ```
 - ファイル名に入っているセリフの文（VOICEVOX の `001_名前（スタイル）_文….wav`・途中で切れた文も）→ 番号 → 並びの順に合わせる。1 つのセリフに 1 つだけ。
 
@@ -460,6 +460,7 @@ export function usesMotion(p: SceneProject, castId: string, motionId: string): b
 - まだ居ないキャラ: 足して、今のカットに上の決まりで置く。知らせは「「演じた動き 1」で置きました」、音が在れば「声は「セリフ」に入れました」か「音は「効果音」に入れました」を続ける。
 - もう居るキャラ: 今までどおり姿を入れ替える。見ていた動きが自分の動きで、まだ作品で使っていない時は聞く:「「演じた動き 1」を、新しいカットにしますか」〔新しいカットにする〕〔姿だけ新しくする〕（姿が変わっていなければ〔やめる〕）。新しいカットは今のカットの次（背景は `addCut` の決まりのまま）。
 - どちらも 1 手（元に戻す 1 回で、姿も・カットも・音も前のまま）。置いた後は、その人を選んで頭へ送る。
+- 入れ替えの知らせに `replaceCastReport` の `faces` をつなぐ:「無くなった口の絵（笑い口）の所は、ふつうの口にしました」。
 
 **試験**: 新 `tests/scene-carry.test.ts`（動き・長さ・文の在る音・無い音・負のずれ・いっぱい・古い作品）。通し 新 `scripts/e2e-pro-carry.mjs`: サンプルのキャラで、声のファイル＋文の口パクを作る → 「動画に入れる」→ その動き・セリフ・声・口・カットの長さ → 書き出した MP4 に音の道が在る → アニメへ戻って別の動きを作る → もう一度入れる → 聞かれて新しいカット → 元に戻す 1 回。`e2e-all.mjs` の組（`['pro-scene-tl', 'pro-scene-voice']`）に足す。
 
