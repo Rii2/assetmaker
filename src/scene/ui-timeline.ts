@@ -96,8 +96,8 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
   moreB.addEventListener('click', () => showMenu(moreB, [
     { label: '目印を打つ（M）', run: mark },
     { label: '', sep: true, run() {} },
-    { label: 'ここを範囲の始めに（I）', run: () => rangeEdge('in') },
-    { label: 'ここを範囲の終わりに（O）', run: () => rangeEdge('out') },
+    { label: 'ここを再生範囲の始めに（I）', run: () => rangeEdge('in') },
+    { label: 'ここを再生範囲の終わりに（O）', run: () => rangeEdge('out') },
     { label: '再生範囲を消す', disabled: !store.view.range, run: () => store.setView({ range: null }) },
     { label: '', sep: true, run() {} },
     { label: store.project.beat ? '拍を直す…' : '拍の線を出す…', run: openBeat },

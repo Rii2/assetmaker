@@ -2,6 +2,7 @@
 import './scene-voices.css';
 import { AMMOTION_MAX_BYTES, motionFromJson } from '../rig/motion-edit.ts';
 import { RigError } from '../rig/types.ts';
+import { say } from '../rig/ui-live-dom.ts';
 import { inlineInput } from '../rig/ui-motion-dom.ts';
 import { addCastMotion } from './cast-motion.ts';
 import {
@@ -51,9 +52,9 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
           if (!r.castId) failed.add(r.why); else if (r.p === p()) had.push(a.name); else { ctx.commit(r.p, '動きを足す', `job-motions-${castId}-${objId(files)}`); added.push(a.name); }
         } catch (e) { if (!(e instanceof RigError)) throw e; failed.add(`「${file.name}」を読めませんでした。${e.message}${/ください$/.test(e.message) ? '' : '。「アニメ」で書き出した .ammotion を選んでください'}`); } // 訳が、次にする事まで言っていれば足さない
       }
-      if (failed.size) throw new SceneError('bad_file', `${[...failed].slice(0, 2).join('。')}${failed.size > 2 ? `（ほか ${failed.size - 2} つ）` : ''}`);
+      if (failed.size) throw new SceneError('bad_file', `${[...failed].slice(0, 2).join('。')}${failed.size > 2 ? `（ほか ${failed.size - 2} 個）` : ''}`);
     });
-    const list = (x: readonly string[]): string => `${x.slice(0, 3).map((n) => `「${n}」`).join('')}${x.length > 3 ? ` ほか ${x.length - 3} つ` : ''}`;
+    const list = (x: readonly string[]): string => `${x.slice(0, 3).map((n) => `「${n}」`).join('')}${x.length > 3 ? ` ほか ${x.length - 3} 個` : ''}`;
     if (added.length) ctx.toast(`${list(added)}を「${name()}」に足しました。「キャラと絵」の「動き」から選べます`);
     else if (had.length) ctx.toast(`${list(had)}は、もう「${name()}」の動きに入っています`);
   }
@@ -108,7 +109,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
       });
       sf.build('script', () => {
         sf.fold('台本からカットを作る', () => {
-          sf.note('名前「セリフ」か 名前：セリフ を 1 行ずつ。# 題 か --- で場面を分けます');
+          say(sf.note(''), '名前「セリフ」か 名前：セリフ を 1 行ずつ。|# 題 か --- で場面を分けます');
           const box = sf.add(h('textarea', 'ra-input se-script')); box.rows = 7; box.dataset.fid = 'script'; box.setAttribute('aria-label', '台本'); box.maxLength = 60_000; box.value = script.text;
           box.placeholder = '# 放課後の教室\nアキ「ねえ、もう帰る？」\nハル「うん。いっしょに行こう」\n（夕焼け）\n---\nハル：待ってよ！！';
           const who = sf.add(h('div', 'se-cast')); let shownFor = '';
@@ -135,8 +136,8 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
           const tate = sf.toggle('縦書きにする', () => script.vertical, (x) => { script.vertical = x; this.render(); }); sf.on(() => { tate.hidden = script.look !== 'bubble'; });
           sf.toggle('話す人に寄ったり引いたりする', () => script.shots, (x) => { script.shots = x; this.render(); });
           sf.toggle('今あるカットを全部消して作り直す', () => script.replace, (x) => { script.replace = x; this.render(); }, '入れないと、いちばん後ろに足します。どちらも Ctrl+Z で戻せます');
-          const say = sf.note('');
-          sf.on(() => { const r = script.read; const n = r.scenes.reduce((a, x) => a + x.lines.length, 0); say.textContent = n ? `場面 ${r.scenes.length}・セリフ ${n}${r.notes ? `・使わないト書き ${r.notes}` : ''}` : 'まだセリフがありません'; });
+          const tally = sf.note('');
+          sf.on(() => { const r = script.read; const n = r.scenes.reduce((a, x) => a + x.lines.length, 0); tally.textContent = n ? `場面 ${r.scenes.length}・セリフ ${n}${r.notes ? `・使わないト書き ${r.notes}` : ''}` : 'まだセリフがありません'; });
           sf.row(sf.button('カットを作る', () => build(), { cls: 'btn-primary', disabled: () => !script.read.scenes.some((x) => x.lines.length) }));
         });
       });

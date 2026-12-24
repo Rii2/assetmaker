@@ -1,4 +1,4 @@
-// 「収録した声をまとめて…」の窓（docs/assetmaker/pro-ui-spec.md §11.2）。割り当ての中身は ui-voices-model.ts、声と口は ui-voices-kit.ts。
+// 「録音した声をまとめて…」の窓（docs/assetmaker/pro-ui-spec.md §11.2）。割り当ての中身は ui-voices-model.ts、声と口は ui-voices-kit.ts。
 // 「付ける」まで作品には触らない。付けたら 1 手。閉じた・中止した時は、1 つも変わらない。
 import './scene-voices.css';
 import { I_X, moreButton, showMenu } from '../rig/ui-a-kit.ts';
@@ -37,7 +37,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
 
   // ---- 枠 ----
   const btn = (text: string, cls: string, run: () => void): HTMLButtonElement => { const b = h('button', `btn ${cls}`, text); b.type = 'button'; b.addEventListener('click', run); return b; };
-  const d = h('dialog', 'dialog sv-bulk'); const title = h('h2', undefined, '収録した声をまとめて付ける'); title.id = nextId('sv-t'); d.setAttribute('aria-labelledby', title.id);
+  const d = h('dialog', 'dialog sv-bulk'); const title = h('h2', undefined, '録音した声をまとめて付ける'); title.id = nextId('sv-t'); d.setAttribute('aria-labelledby', title.id);
   const x = h('button', 'ra-ibtn sv-x'); x.type = 'button'; x.innerHTML = I_X; x.setAttribute('aria-label', '閉じる'); x.dataset.tip = '閉じる'; x.addEventListener('click', () => void leave());
   const head = h('div', 'dialog-head sv-bulk-head'); head.append(title, x);
   const input = h('input'); input.type = 'file'; input.multiple = true; input.accept = SOUND_ACCEPT; input.hidden = true;
@@ -169,7 +169,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
       // 1 本だけで、中に間があれば、切り分ける（名前がどれかのセリフの文なら、その 1 つの声）
       if (!splitAsked) split = files.length === 1 && lines.length > 1 && matchRecordings(lines, [{ name: files[0].file.name, duration: files[0].asset.duration }])[0]?.why !== 'text' && spansNow().length > 1;
     });
-    if (bad.length) big.unshift(`音として読めなかった物: ${bad.slice(0, 3).join('・')}${bad.length > 3 ? ` ほか ${bad.length - 3} つ` : ''}。WAV・MP3・M4A・OGG・FLAC を選んでください`);
+    if (bad.length) big.unshift(`音として読めなかった物: ${bad.slice(0, 3).join('・')}${bad.length > 3 ? ` ほか ${bad.length - 3} 個` : ''}。WAV・MP3・M4A・OGG・FLAC を選んでください`);
     if (big.length) fail(big.slice(0, 2).join('。'));
   }
 
@@ -192,7 +192,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
         if (q === n) { left++; continue; }
         n = q; done++; if (silent) mute.push(silent); if (spills(n, l.cutId, l.id)) over++;
       }
-      laps += overlaps(n); ctx.commit(n, '収録した声を付ける');
+      laps += overlaps(n); ctx.commit(n, '録音した声を付ける');
     });
     if (!ok) return;
     d.close();

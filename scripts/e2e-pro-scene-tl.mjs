@@ -279,7 +279,7 @@ try {
 
   await step('4', '拍: 「…」から出す・札・速さを打つ・叩いて決める・ここを 1 拍目に・目印が拍に付く・消す', async () => {
     let b = await must('.st-more'); await click(b.cx, b.cy); await settle(); await shot('4-menu');
-    check('「…」に、目印・範囲・拍がある', await ev(`(() => { const t = document.querySelector('.ra-menu')?.textContent ?? ''; return ['目印を打つ', '範囲の始め', '範囲の終わり', '再生範囲を消す', '拍の線を出す', '全体を幅に合わせる'].every((x) => t.includes(x)); })()`));
+    check('「…」に、目印・範囲・拍がある', await ev(`(() => { const t = document.querySelector('.ra-menu')?.textContent ?? ''; return ['目印を打つ', '再生範囲の始め', '再生範囲の終わり', '再生範囲を消す', '拍の線を出す', '全体を幅に合わせる'].every((x) => t.includes(x)); })()`));
     await press('.ra-menu', '拍の線を出す…');
     check('線と「拍 120」の札が出て、小窓が開く・1 手', (await text('.st-beatchip')) === '拍 120' && (await shown('.st-beatchip')) && (await count('.st-beat.bar')) > 1 && (await count('.st-beat')) > (await count('.st-beat.bar')) && (await count('.st-pop')) === 1 && (await label()) === '拍の線を出す');
     await shot('4-beat');
