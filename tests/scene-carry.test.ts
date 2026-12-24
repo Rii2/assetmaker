@@ -154,6 +154,36 @@ const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) 
   check(`口の絵が 1 枚: 組み込みの動き ${list.length} 本とも、セリフが替えるのは口の印と口の骨の縦横だけ`, list.length > 50 && !off.length, off.map((m) => m.name).join());
 }
 
+// ---- 5b. 口をセリフへ写した印（MotionClip.spoken・契約 §12.1） ----
+{
+  const calm = { breath: 0, blink: 0, sway: 0 }; const spokenOf = (p: SceneProject): string => J(actorOf(p).motions[0].spoken ?? null);
+  const say = sound({ text: 'あいう', offset: 0.5, seconds: 1.5, volume: 0.6 }); const x = go([lip()], 'user-lip', say); const l = x.p.cuts[0].lines[0];
+  check('印: 区間 = ずれ〜ずれ + セリフの長さ（動きの時刻）・その時の音量', spokenOf(x.p) === J({ from: 0.5, to: 0.5 + l.duration, volume: 0.6 }), spokenOf(x.p));
+  check('印: 口の行の無い動き・文の無い音・音の無い動き・一覧に無い動きには付けない', [go([mine('nod')], 'user-nod', say), go([lip()], 'user-lip', sound()), go([lip()], 'user-lip'), go([lip()], 'user-nai', say)].every((r) => spokenOf(r.p) === 'null'));
+  /** 1 人目の、コマごとの [口の印, 形か名前, 口の骨の横・縦, 下あご]。 */
+  const poses = (p: SceneProject, i = 0): string[] => { const c = p.cuts[i]; const it = { ...actorOf(p, i), auto: calm }; const t = new PoseTrack({ member: p.cast[0], item: it, lines: c.lines.filter((k) => k.actorId === it.id), fps: p.fps }); return Array.from({ length: Math.round(c.duration * p.fps) }, (_, f) => { const s = t.pose(f); const b = s.bones.mouth ?? REST_BONE; const m = s.slots.mouth; return J([m?.tag ?? null, m?.pick ?? m?.shape ?? null, +b.sx.toFixed(6), +b.sy.toFixed(6), +(s.bones.jaw?.ty ?? 0).toFixed(6)]); }); };
+  const still = J([null, null, 1, 1, 0]); const wide = (p: SceneProject, sec: number): SceneProject => E.setCutDuration(p, 'c1', sec); const bare = (p: SceneProject): SceneProject => ({ ...p, cuts: p.cuts.map((c) => ({ ...c, items: c.items.map((it) => (it.kind === 'actor' ? { ...it, motions: it.motions.map(({ spoken: _s, ...m }) => m) } : it)) })) });
+  for (const [name, character] of [['「開き」の絵が在るキャラ', two], ['口の絵が 1 枚だけのキャラ（口の骨の伸びも）', one], ['下あごが別の絵のキャラ（下あごの開きも）', { ...two, slots: { ...two.slots, jaw: { variants: [{ ...two.slots.mouth.variants[0], id: 'jaw', name: '下あご' }], active: 0 } } }]] as const) {
+    const p = wide(go([lip(character)], 'user-lip', sound({ text: 'あいう' }), { character }).p, 6); const id = p.cuts[0].lines[0].id; const at0 = poses(p); const late = poses(E.setLine(p, 'c1', id, { start: 3 })); const none = poses(E.removeLine(p, 'c1', id)); const end = Math.round(p.cuts[0].lines[0].duration * p.fps);
+    check(`${name}: セリフをずらすと、元の場所の口は動かず、ずらした先で同じ口が動く・消すと動かない`, late.slice(0, end).every((k) => k === still) && J(late.slice(90, 90 + end)) === J(at0.slice(0, end)) && none.slice(0, end).every((k) => k === still) && at0.slice(0, end).some((k) => k.includes('open')), J(late.slice(0, end).find((k) => k !== still) ?? null));
+    const old = bare(E.setLine(p, 'c1', id, { start: 3 })); check(`${name}: 印の無い動き（前に保存した作品）は、今までどおり動く`, poses(old).slice(0, end).some((k) => k.includes('open')) && J(poses(bare(p))) === J(at0));
+  }
+  // 区間の外の口・速さ・繰り返し
+  const outer = row([{ t: 0, tag: null, pick: '開き' }, { t: 0.55, tag: 'open' }, { t: 1.4, tag: null, pick: '開き' }], { duration: 3 }); const y = go([outer], 'user-row', sound({ text: 'あ', offset: 0.5, seconds: 0.55 })).p; const sp = actorOf(y).motions[0].spoken!; const gone = poses(E.removeLine(y, 'c1', y.cuts[0].lines[0].id));
+  check('区間の外に手で付けた口は、今までどおり', gone[14].includes('開き') && gone[15] === still && gone[Math.ceil(sp.to * 30) - 1] === still && gone[45].includes('開き'), `${sp.from}〜${sp.to} ${gone[14]} ${gone[15]} ${gone[45]}`);
+  const clip = (p: SceneProject, patch: Parameters<typeof E.setMotion>[4]): SceneProject => E.setMotion(p, 'c1', actorOf(p).id, actorOf(p).motions[0].id, patch); const fast = poses(clip(E.removeLine(y, 'c1', y.cuts[0].lines[0].id), { speed: 2 }));
+  check('速さを変えた動き: 区間は動きの時刻で見る', fast[7].includes('開き') && fast[8] === still && fast[Math.ceil(sp.to * 15) - 1] === still && fast[23].includes('開き'), J([fast[7], fast[8], fast[23]]));
+  const loop = (duration: number, seconds: number): string[] => { const p = wide(go([row([{ t: 0, tag: 'open' }], { loop: true, duration })], 'user-row', sound({ text: 'あ', offset: 0.75 * duration, seconds })).p, 6); return poses(E.removeLine(p, 'c1', p.cuts[0].lines[0].id)); };
+  const part = loop(2, 0.75); check('繰り返す動き: どの周でも、折り返した後の時刻で見る（周の終わりをまたぐ区間も）', part[0] === still && part[14] === still && part[15].includes('open') && part[44].includes('open') && part[45] === still && part.slice(60).every((k, i) => k === part[i % 60]), part.map((k) => (k === still ? '-' : 'o')).join(''));
+  check('繰り返す動き: 区間が 1 周より長ければ、いつも', loop(1, 2).every((k) => k === still));
+  // 分けたカット・移る途中・続きからの計算
+  const p = go([lip(), mine('grin', { slotTracks: [{ slot: 'mouth', tags: [{ t: 0, tag: 'open' }] }] })], 'user-lip', sound({ text: 'あいう' })).p; const cut = must(E.splitCut(E.removeLine(p, 'c1', p.cuts[0].lines[0].id), 'c1', 1)).p; check('分けたカット（始まりが負の動き）でも同じ', J(actorOf(cut, 1).motions[0].spoken) === J(actorOf(p).motions[0].spoken) && [...poses(cut, 0), ...poses(cut, 1)].every((k) => k === still));
+  const quiet = wide(E.removeLine(p, 'c1', p.cuts[0].lines[0].id), 4); const mixed = E.setMotion(E.putMotion(quiet, 'c1', actorOf(p).id, 1, 'user-grin').p, 'c1', actorOf(p).id, `v${quiet.nextId}`, { blend: 0.5 }); const mix = poses(mixed); check('前の動きから移る途中でも、印の在る側の口は使わない', mix.slice(0, 37).every((k) => k === still) && mix[45].includes('open'), mix.slice(28, 48).map((k) => (k === still ? '-' : 'o')).join(''));
+  check('動きを別の物に替えたら、印は外れる', spokenOf(clip(p, { motionId: 'user-grin' })) === 'null');
+  const track = (q: SceneProject, old?: PoseTrack): PoseTrack => new PoseTrack({ member: q.cast[0], item: actorOf(q), lines: [], fps: 30 }, old); const long = wide(quiet, 6); const first = track(bare(long)); first.pose(170); const again = track(long, first); const input = { member: long.cast[0], item: actorOf(long), lines: [], fps: 30 };
+  check('印が付いた・外れた時は、覚えた姿勢を使い回さない', !first.matches(input) && again.matches(input) && J(Array.from({ length: 170 }, (_, f) => again.pose(f))) === J(Array.from({ length: 170 }, (_, f) => track(long).pose(f))) && J(first.pose(9)) !== J(again.pose(9)));
+}
+
 // ---- 6. 文の無い音 = 効果音・途中から始まる音 ----
 {
   const m = lip(); const x = go([m], m.id, sound({ offset: 0.4, volume: 0.25, text: '  ' })); const c = x.p.cuts[0]; const e = c.sounds[0];

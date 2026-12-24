@@ -4,7 +4,7 @@ import { mouthName, pickAttachment, pickHolds, variantTag, wornAlts } from '../r
 import { MOUTH_SLOT } from '../rig/lipsync.ts';
 import type { RigAnimation, RigCharacter, SwapKey } from '../rig/types.ts';
 import { mouthFromText } from '../voice/index.ts';
-import { addActor, addClip, addLine, addSound, cutOf, putMotion, setClip, setCutDuration, setLine, setLineMouth, setLineVoice } from './edit.ts';
+import { addActor, addClip, addLine, addSound, cutOf, putMotion, setClip, setCutDuration, setLine, setLineMouth, setLineVoice, setMotion } from './edit.ts';
 import { castMotions } from './pose-track.ts';
 import { SCENE_MAX_CLIPS, SCENE_MAX_LINES, SCENE_MAX_SOUNDS } from './types.ts';
 import type { MouthKey, SceneProject } from './types.ts';
@@ -84,8 +84,12 @@ export function carryInto(p: SceneProject, cutId: string, castId: string, c: Car
   q = setLineVoice(line.p, cutId, lineId, { ...file, mouth: mouthFromText(text, sound.seconds, p.lips) });
   const seconds = cutOf(q, cutId)!.lines.find((l) => l.id === lineId)!.duration;
   const mouth = motion && mouthOf(motion, sound.offset, seconds, member.character);
-  if (mouth) q = setLineMouth(q, cutId, lineId, mouth, false);
-  return { p: setLine(q, cutId, lineId, { volume: sound.volume }), itemId, lineId, left };
+  q = setLine(q, cutId, lineId, { volume: sound.volume });
+  if (!mouth) return { p: q, itemId, lineId, left };
+  // 口はセリフの側へ写した。動きの側の口は、もう使わない（セリフをずらす・消すと、元の場所の口は動かない）
+  q = setLineMouth(q, cutId, lineId, mouth, false);
+  const clip = cutOf(q, cutId)!.items.find((i) => i.id === itemId); const spoken = { from: sound.offset, to: sound.offset + seconds, volume: cutOf(q, cutId)!.lines.find((l) => l.id === lineId)!.volume };
+  return { p: clip?.kind === 'actor' ? setMotion(q, cutId, itemId, clip.motions[0].id, { spoken }) : q, itemId, lineId, left };
 }
 /** この動きを、作品のどこかで使っているか。 */
 export function usesMotion(p: SceneProject, castId: string, motionId: string): boolean {
