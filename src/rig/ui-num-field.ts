@@ -81,10 +81,10 @@ export function numField(o: NumFieldOptions): NumField {
     nudge = null;
     if (v === from) o.cancel(); else o.commit(v);
   };
-  /** 途中の物を決める。出ている字と同じ数を打った時は、Enter なら今の値で決める（動かさずにキーを打てる）・ほかを押しただけなら何もしない（打ち直して戻しただけかもしれない）。 */
+  /** 途中の物を決める。出ている数と同じ数（-20.0 の所に -20 も）を打った時は、Enter なら今の値で決める（動かさずにキーを打てる）・ほかを押しただけなら何もしない（打ち直して戻しただけかもしれない）。 */
   const settle = (enter = false): void => {
     if (nudge) { endNudge(); return; }
-    const v = input.value !== shown ? parseNum(input.value) : enter && typing ? now : null;
+    const typed = typing || input.value !== shown ? parseNum(input.value) : null, v = typed === null || typed !== parseNum(shown) ? typed : enter ? now : null;
     back(); // 空・文字は元へ。数なら、決まった後の値が set で来る
     if (v !== null) o.commit(v);
   };
