@@ -129,7 +129,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     begin, history, cancel: () => { g.cancel(); draw(); },
     preview: (v: number) => change(kind, v, false), commit: (v: number) => { change(kind, v, true); },
   });
-  /** 欄に出す字。入れられる範囲では切らない（行き過ぎる曲線の途中では、幅が 0 より小さくもなる。値は今の時刻の物をそのまま出す）。 */
+  /** 欄に出す字。入れられる範囲では切らない（読み込んだ動きには、幅 2000 % のように範囲の外の値も在る。今の時刻の値をそのまま出す）。 */
   const text = (kind: Smooth) => (v: number): string => fmtNum(v, ...VALUES[kind].digits);
   const field = (kind: Smooth): HTMLElement => {
     const s = VALUES[kind];
@@ -360,7 +360,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   }
   const offs = [
     store.subscribe((what) => { if (what === 'view' && on && (store.view.selectedBone !== on.bone || store.view.animId !== on.anim || !store.view.studio)) flush(); later(); }),
-    ctx.onTime?.((t) => { if (on && !stopping && !g.busy && !store.view.playing && Math.abs(t - on.t) > EPS_T) flush(); later(); }),
+    ctx.onTime?.((t) => { if (!open) return; if (on && !stopping && !g.busy && !store.view.playing && Math.abs(t - on.t) > EPS_T) flush(); later(); }), // スタジオの外（いつもの再生）では何もしない
     ctx.keys?.subscribe(later),
   ];
   art.el.addEventListener('toggle', later);

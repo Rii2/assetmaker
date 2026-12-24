@@ -44,6 +44,11 @@ const NEAR: Zoom = { unit: UNIT, zero: (H + UNIT) / 2 };
 const FAR: Zoom = { unit: (H - PAD * 2) / 3, zero: H - PAD - (H - PAD * 2) / 3 };
 const ROOM = (H - PAD * 2 - UNIT) / 2 / UNIT;
 const zoomFor = (c: EaseCurve): Zoom => (Math.min(c[1], c[3]) < -ROOM || Math.max(c[1], c[3]) > 1 + ROOM ? FAR : NEAR);
+/** 値 v の所をつかんで、指が上へ up 画素動いた時の値。近い見え方でつかめば、その端までは指に付き、外へ出た分は遠い見え方の画素で進む。指の場所だけで決まる（引いて戻せば、元の値に戻る）。 */
+function lift(v: number, up: number, from: Zoom): number {
+  const y = v + up / from.unit, end = from === FAR ? y : Math.min(1 + ROOM, Math.max(-ROOM, y));
+  return end + ((y - end) * NEAR.unit) / FAR.unit;
+}
 const X = (x: number): number => PAD + x * UNIT;
 const Y = (y: number, z: Zoom): number => z.zero - y * z.unit;
 /** 取っ手をつかめる広さ（中心からの画素）。 */
@@ -208,8 +213,8 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
   }
 
   // ---- 引く ----
-  /** x・y = つかんだ所での値、px・py = その時の指の場所（画素）。見え方が変わったら、そこからつかみ直す。 */
-  let drag: { id: number; n: 1 | 2; x: number; y: number; px: number; py: number; moved: boolean } | null = null;
+  /** x・y = つかんだ所での値、px・py = その時の指の場所（画素）、from = その時の見え方。 */
+  let drag: { id: number; n: 1 | 2; x: number; y: number; px: number; py: number; from: Zoom; moved: boolean } | null = null;
   const onEsc = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' || !drag) return;
     e.preventDefault();
@@ -233,7 +238,7 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
     if (far[i] > GRAB) return;
     e.preventDefault();
     knobs[i].focus({ preventScroll: true });
-    drag = { id: e.pointerId, n: i ? 2 : 1, x: cur[i * 2], y: cur[i * 2 + 1], px: e.clientX, py: e.clientY, moved: false };
+    drag = { id: e.pointerId, n: i ? 2 : 1, x: cur[i * 2], y: cur[i * 2 + 1], px: e.clientX, py: e.clientY, from: zoom, moved: false };
     svg.setPointerCapture(e.pointerId);
     el.classList.add('is-drag');
     window.addEventListener('keydown', onEsc, true);
@@ -243,10 +248,10 @@ export function curveBox(o: CurveBoxOptions): CurveBox {
     const k = svg.getBoundingClientRect().width / W || 1;
     if (!drag.moved && Math.hypot(e.clientX - drag.px, e.clientY - drag.py) < 2) return;
     drag.moved = true;
-    const x = drag.x + (e.clientX - drag.px) / k / UNIT, y = drag.y - (e.clientY - drag.py) / k / zoom.unit;
+    const x = drag.x + (e.clientX - drag.px) / k / UNIT, y = lift(drag.y, (drag.py - e.clientY) / k, drag.from);
     const [ax, ay] = drag.n === 1 ? [0, 0] : [1, 1], [sx, sy] = e.shiftKey ? snap45(ax, ay, x, y) : [x, y];
     const next = moveHandle(cur, drag.n, round2(sx), round2(sy));
-    if (zoom === NEAR && zoomFor(next) === FAR) { zoom = FAR; Object.assign(drag, { x, y, px: e.clientX, py: e.clientY }); }
+    if (zoomFor(next) === FAR) zoom = FAR; // 離すまでは、近い見え方へ戻さない（端の前後でちらつかせない）
     if (!sameCurve(next, cur)) live(next);
   });
   svg.addEventListener('pointerup', (e) => {
