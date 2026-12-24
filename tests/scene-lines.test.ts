@@ -1,9 +1,11 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-lines.test.ts
 // 11 動画の話す人とセリフ（docs/assetmaker/pro-contract.md §12.5〜12.8）の試験: 話す人の控え・台本から作り直す・声の重なり・名前を変える。
 import * as E from '../src/scene/edit.ts';
+import { addMarker, setBeat } from '../src/scene/markers.ts';
 import { sampleProject } from '../src/scene/sample.ts';
 import { buildFromScript, parseScript } from '../src/scene/script.ts';
 import type { Built, ScriptOptions } from '../src/scene/script.ts';
+import { CUT_MAX, SCENE_MAX_SECONDS } from '../src/scene/types.ts';
 import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
 
 let passes = 0;
@@ -84,6 +86,54 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   // 出す名前
   const own = buildFromScript(blank, parseScript('ユイ「やあ」\nユイ（ふむ）\nだれかの声。\nケン「おう」'), { ...OPT, unit: 'scene', cast: { ユイ: akiCast, ケン: null } }, 'c1').p.cuts[0];
   check('自分のキャラを当てても、セリフの名前は台本に書いた名前・ナレーションは空', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join() === 'ユイ:人,ユイ:人,:-,ケン:-' && own.items[0].name === 'アキ', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join());
+}
+
+// ---- 3. 声の重なり（§12.7） ----
+{
+  /** [始まり, 声の長さ（0 = 声なし・文の長さは 1 秒）] のセリフだけのカット c1（長さ sec）。 */
+  const talk = (xs: readonly (readonly [number, number])[], sec: number, base = E.newProject()): { p: SceneProject; ids: string[] } => {
+    let p = E.setCutDuration(base, 'c1', CUT_MAX); const ids: string[] = [];
+    for (const [t, d] of xs) {
+      const r = must(E.addLine(p, 'c1', t, { text: `セリフ ${ids.length}` })); ids.push(r.id);
+      p = d ? E.setLineVoice(r.p, 'c1', r.id, { mime: 'audio/wav', bytes: new Uint8Array(4), duration: d, mouth: [{ t: 0, tag: 'closed' }, { t: d / 2, tag: 'open' }] }) : E.setLine(r.p, 'c1', r.id, { duration: 1 });
+    }
+    return { p: freeze(E.setCutDuration(p, 'c1', sec)), ids };
+  };
+  const starts = (p: SceneProject, ids: readonly string[]): string => ids.map((id) => Math.round(lineOf(p, id).start * 1000) / 1000).join();
+  const fits = (p: SceneProject): boolean => p.cuts[0].lines.every((l) => l.start + l.duration <= p.cuts[0].duration + 1e-6);
+
+  // 報告の形: 1 つ目と 2 つ目・3 つ目と 4 つ目が重なる（声の後ろに、字幕の 0.25 秒が付く）
+  const a = talk([[0.4, 5.75], [4.4, 2], [8, 5], [11, 2]], 14); const r = E.pushLines(a.p, 'c1');
+  check('重なりを数える（カットごと・全部）', E.overlaps(a.p, 'c1') === 2 && E.overlaps(a.p) === 2 && E.overlaps(r.p) === 0 && E.overlaps(a.p, 'zz') === 0);
+  check('後ろへずらす: 重なったセリフから後ろを、間 0.15 秒以上空けて・重なっていない頭のセリフは動かない', starts(r.p, a.ids) === '0.4,6.567,10.167,15.567' && r.moved === 3 && r.left === 0, `${starts(r.p, a.ids)}・${r.moved} 個`);
+  check('後ろのセリフとの間は保つ（2 つ目と 3 つ目は 3.6 秒のまま）', Math.abs(lineOf(r.p, a.ids[2]).start - lineOf(r.p, a.ids[1]).start - 3.6) < 1e-6);
+  check('カットが足りなければ伸ばす・足りていれば変えない', fits(r.p) && r.p.cuts[0].duration > 17.8 && r.p.cuts[0].duration < 18.2 && E.pushLines(E.setCutDuration(a.p, 'c1', 40), 'c1').p.cuts[0].duration === 40, `${r.p.cuts[0].duration} 秒`);
+  check('時刻と、カットの長さのほかは変わらない（声・口・長さ・字幕）', J(a.ids.map((id) => ({ ...lineOf(r.p, id), start: 0 }))) === J(a.ids.map((id) => ({ ...lineOf(a.p, id), start: 0 }))) && r.p.sounds === a.p.sounds && J({ ...r.p.cuts[0], duration: 0, lines: 0 }) === J({ ...a.p.cuts[0], duration: 0, lines: 0 }));
+  const early = talk([[0, 2], [1, 20], [22, 1], [22.5, 0.5]], 24); const er = E.pushLines(early.p, 'c1').p; check('伸ばすのは、ずらしたセリフが入る所まで（伸ばしすぎない）', fits(er) && er.cuts[0].duration < Math.max(...er.cuts[0].lines.map((l) => l.start + l.duration)) + 0.3, `${starts(er, early.ids)}・${er.cuts[0].duration} 秒`);
+  const twice = E.pushLines(r.p, 'c1'); check('もう一度押しても、何も変わらない（同じ作品のまま）', twice.p === r.p && twice.moved === 0 && twice.left === 0);
+  const calm = talk([[0, 1], [1.5, 1], [5, 0]], 7).p; check('重なっていないカット・無いカットなら、同じ作品のまま', E.overlaps(calm) === 0 && E.pushLines(calm, 'c1').p === calm && E.pushLines(a.p, 'zz').p === a.p);
+
+  const quiet = talk([[0, 0], [0.5, 0], [0.8, 2], [1, 0]], 5); const qr = E.pushLines(quiet.p, 'c1'); check('声の無いセリフどうしの重なりは、数えない・ずらさない。声が次の声の無いセリフに重なれば、ずらす', E.overlaps(quiet.p) === 1 && starts(qr.p, quiet.ids) === '0,0.5,0.8,3.2', starts(qr.p, quiet.ids));
+  const nest = talk([[0, 8], [1, 1], [3, 1], [3, 1]], 9); const nr = E.pushLines(nest.p, 'c1'); check('長い声の中に 3 つ入っていても・同じ時刻に始まっていても、順に並ぶ', nr.left === 0 && nr.moved === 3 && E.overlaps(nr.p) === 0 && fits(nr.p), starts(nr.p, nest.ids));
+
+  // 字幕の長さだけを手で変えたセリフ: 声が鳴っている所で見る
+  const long = talk([[0, 1], [2, 1]], 6); const wide = E.setLine(long.p, 'c1', long.ids[0], { duration: 4 }); check('字幕だけを長く出しているセリフは、声の重なりに数えない', E.overlaps(wide) === 0 && E.pushLines(wide, 'c1').p === wide);
+  const over = talk([[0, 3], [2, 1]], 6); const thin = E.setLine(over.p, 'c1', over.ids[0], { duration: 1 }); check('字幕だけを短くしても、声が鳴っていれば重なり', E.overlaps(thin) === 1 && lineOf(E.pushLines(thin, 'c1').p, over.ids[1]).start >= 3.15 - 1e-6);
+
+  // 伸ばせない時
+  const full = talk([[0, 60], [50, 30], [100, 15]], CUT_MAX); const f = E.pushLines(full.p, 'c1');
+  check(`1 つのカットの上限（${CUT_MAX} 秒）: 入る所までずらして、残りを数える`, f.p.cuts[0].duration === CUT_MAX && f.moved === 2 && f.left === 1 && fits(f.p) && lineOf(f.p, full.ids[2]).start + lineOf(f.p, full.ids[2]).duration > CUT_MAX - 0.1 && Math.abs(lineOf(f.p, full.ids[2]).start - lineOf(f.p, full.ids[1]).start - 50) < 1e-6, `${starts(f.p, full.ids)}・残り ${f.left}`);
+  const stuck = E.pushLines(f.p, 'c1'); check('もうずらせない時は、同じ作品のまま・残りの数だけ返す', stuck.p === f.p && stuck.moved === 0 && stuck.left === 1);
+  let long2 = E.newProject(); while (long2.cuts.reduce((n, c) => n + c.duration, 0) < SCENE_MAX_SECONDS - CUT_MAX) { const x = must(E.addCut(long2, null)); long2 = E.setCutDuration(x.p, x.id, CUT_MAX); }
+  const rest = SCENE_MAX_SECONDS - long2.cuts.reduce((n, c) => n + c.duration, 0) + long2.cuts[0].duration; const tight = talk([[0, 5], [2, 1]], 6, { ...long2, cuts: long2.cuts.map((c, i) => (i === 1 ? { ...c, duration: Math.min(CUT_MAX, c.duration) } : c)) });
+  const packed = freeze({ ...tight.p, cuts: [...tight.p.cuts, ...Array.from({ length: Math.ceil(rest / CUT_MAX) }, (_, i) => ({ ...must(E.addCut(E.newProject(), null)).p.cuts[1], id: `z${i}`, duration: Math.min(CUT_MAX, rest - 6 - i * CUT_MAX) }))].filter((c) => c.duration > 0) }); const t = E.pushLines(packed, 'c1');
+  check('全体の長さがいっぱい: カットは伸びず、縮みもせず、入る所まで', Math.abs(packed.cuts.reduce((n, c) => n + c.duration, 0) - SCENE_MAX_SECONDS) < 1e-6 && t.p.cuts[0].duration === 6 && t.left === 1 && fits(t.p) && t.moved === 1, `${starts(t.p, tight.ids)}・${t.p.cuts[0].duration} 秒`);
+
+  // 手で決めた口・拍・目印・ほかのカット
+  const hand = E.setLineMouth(a.p, 'c1', a.ids[1], [{ t: 0, tag: 'closed' }, { t: 0.7, tag: 'open', shape: 'a' }], true); const hr = lineOf(E.pushLines(hand, 'c1').p, a.ids[1]); check('手で決めた口は、そのまま付いて行く（セリフの頭からの時刻）', hr.mouthByHand === true && J(hr.mouth) === J(lineOf(hand, a.ids[1]).mouth) && hr.start > 6);
+  const beat = must(E.addCut(must(addMarker(setBeat(a.p, { bpm: 90, offset: 0.2 }), 5)).p, null)); const br = E.pushLines(beat.p, 'c1').p; check('拍と目印は、全体の時刻のまま・ほかのカットは同じ物', J([br.beat, br.markers]) === J([beat.p.beat, beat.p.markers]) && br.cuts[1] === beat.p.cuts[1] && starts(br, a.ids) === starts(r.p, a.ids));
+  const both = talk([[0, 3], [1, 1]], 5); const two = { ...both.p, cuts: [...both.p.cuts, { ...both.p.cuts[0], id: 'c9', lines: both.p.cuts[0].lines.map((l) => ({ ...l, id: `${l.id}x` })) }] }; check('ずらすのは、言われたカットだけ', E.overlaps(two) === 2 && E.overlaps(E.pushLines(two, 'c1').p) === 1 && E.overlaps(E.pushLines(two, 'c1').p, 'c9') === 1);
+  const bad = [12, 24, 25, 30, 60].filter((fps) => { const x = E.setProject(a.p, { fps }); const y = E.pushLines(x, 'c1'); const ls = y.p.cuts[0].lines; return y.left > 0 || !fits(y.p) || ls.some((l, i) => i > 0 && l.start - ls[i - 1].start - ls[i - 1].duration < 0.1) || E.pushLines(y.p, 'c1').p !== y.p; }); check('どのコマ数でも、重なりが残らない', bad.length === 0, bad.join());
 }
 
 // ---- 4. 名前を変える（§12.8） ----

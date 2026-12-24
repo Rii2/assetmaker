@@ -5,13 +5,14 @@ import { I_X, moreButton, showMenu } from '../rig/ui-a-kit.ts';
 import { nextId, rangeEl, switchEl } from '../rig/ui-motion-dom.ts';
 import { speechSpans, toMono } from '../voice/index.ts';
 import type { SpeechSpan } from '../voice/types.ts';
+import { overlaps } from './edit.ts';
 import { SOUND_ACCEPT, mediaKind } from './media.ts';
 import type { Pcm } from './mix.ts';
 import { AUDIO_RATE, SceneError } from './types.ts';
-import type { SceneProject, SoundAsset } from './types.ts';
+import type { SoundAsset } from './types.ts';
 import { h, sec } from './ui-form.ts';
 import type { SceneCtx } from './ui-form.ts';
-import { TOO_LONG, createListener, losesHand, makeMouth, painted, putVoice, slicePcm, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
+import { TOO_LONG, createListener, lapsText, losesHand, makeMouth, painted, putVoice, slicePcm, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
 import { NO_EDITS, bulkLines, bulkRows, dropPiece, edited, pickPiece, pieceKey, skipLine, sparePieces } from './ui-voices-model.ts';
 import type { BulkEdits, BulkRow, BulkSource, Piece } from './ui-voices-model.ts';
 import { matchRecordings } from './voices-bulk.ts';
@@ -25,8 +26,6 @@ const WHY = { text: '文が合う', number: '番号が合う', order: '並びの
 interface Loaded { file: File; name: string; asset: Omit<SoundAsset, 'id'>; pcm: Pcm }
 interface RowView { el: HTMLElement; set(r: BulkRow): void }
 
-/** 声の付いたセリフが、次のセリフに重なっている所の数。 */
-const overlaps = (p: SceneProject): number => p.cuts.reduce((n, c) => { const l = [...c.lines].sort((a, b) => a.start - b.start); return n + l.filter((x, i) => x.soundId && i + 1 < l.length && x.start + x.duration > l[i + 1].start + 0.05).length; }, 0);
 const clock = (t: number): string => (t < 60 ? t.toFixed(1) : `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`);
 
 export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): void {
@@ -202,7 +201,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
       left ? `音の数がいっぱいで、${left} 個は付けられませんでした。使っていない音を消してから、もう一度付けてください` : '',
       mute.length ? `声の聞こえない音が ${mute.length} 個あり、その口は閉じたままです（${mute.slice(0, 2).join('・')}${mute.length > 2 ? ' ほか' : ''}）` : '',
       over ? `声が長くて、カットに収まらないセリフが ${over} 個あります（${TOO_LONG}）。音を短く分けてください` : '',
-      laps > 0 ? `声が長くて、次のセリフに重なった所が ${laps} つあります。タイムラインでずらせます` : '',
+      lapsText(laps),
     ].filter(Boolean);
     ctx.toast(`${done} 個のセリフに声を付けました。${notes.length ? notes.join('。') : '口も声に合わせました'}`, left ? 'error' : 'info', notes.length ? 8000 : undefined);
   }

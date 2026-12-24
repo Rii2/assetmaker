@@ -694,6 +694,41 @@ export function setLineVoice(p: SceneProject, cutId: string, id: string, v: Omit
 }
 /** 字幕は、声の終わりより少しだけ長く残す（秒）。 */
 const VOICE_TAIL = 0.25;
+/** 声が鳴り終わる時刻（カットの頭からの秒。字幕が残る分は入れる。字幕の長さだけを手で変えても、声の鳴っている所で見る）。 */
+function voiceEnd(p: SceneProject, l: Line): number {
+  const d = p.sounds.find((s) => s.id === l.soundId)?.duration ?? l.duration;
+  return l.start + clamp(l.duration, d, d + VOICE_TAIL);
+}
+const byStart = (c: Cut): Line[] => [...c.lines].sort((a, b) => a.start - b.start);
+/** 声の付いたセリフ l が、次のセリフ next に重なっているか。 */
+const laps = (p: SceneProject, l: Line | undefined, next: Line | undefined): boolean => !!l?.soundId && !!next && voiceEnd(p, l) > next.start + 0.05;
+/** 声の付いたセリフが、次のセリフに重なっている所の数（cutId を省くと、全部のカット）。 */
+export const overlaps = (p: SceneProject, cutId?: string): number => p.cuts.reduce((n, c) => (cutId !== undefined && c.id !== cutId ? n : n + byStart(c).filter((l, i, a) => laps(p, l, a[i + 1])).length), 0);
+/** 重なりを直した時に、声の後ろに空ける間（秒）。 */
+const LAP_GAP = 0.15;
+/**
+ * 声の重なったセリフから後ろを、重なりが無くなるまで後ろへずらす（後ろのセリフどうしの間は保つ）。カットが足りなければ伸ばす。
+ * 伸ばせない時は、入る所まで。moved = 動かしたセリフの数・left = まだ重なっている所の数。
+ */
+export function pushLines(p: SceneProject, cutId: string): { p: SceneProject; moved: number; left: number } {
+  const c = cutOf(p, cutId); const left = overlaps(p, cutId);
+  if (!c || !left) return { p, moved: 0, left };
+  const ls = byStart(c); const room = Math.max(c.duration, cutOf(setCutDuration(p, cutId, CUT_MAX), cutId)!.duration);
+  const endOf = (l: Line): number => Math.max(l.start + l.duration, voiceEnd(p, l));
+  let shift = 0; const to = new Map<string, number>();
+  ls.forEach((l, i) => {
+    if (laps(p, ls[i - 1], l)) {
+      const want = Math.ceil((voiceEnd(p, ls[i - 1]) + LAP_GAP - l.start) * p.fps - 1e-6); const can = Math.floor((room - Math.max(...ls.slice(i).map(endOf)) - shift) * p.fps + 1e-6);
+      shift += Math.max(0, Math.min(want, can)) / p.fps;
+    }
+    if (shift > 0) to.set(l.id, l.start + shift);
+  });
+  if (!to.size) return { p, moved: 0, left };
+  const end = Math.max(...ls.flatMap((l) => { const t = to.get(l.id); return t === undefined ? [] : [endOf(l) - l.start + t]; }));
+  let q = end > c.duration && room > c.duration ? setCutDuration(p, cutId, Math.ceil((end + 0.2) * p.fps) / p.fps) : p;
+  for (const [id, start] of to) q = setLine(q, cutId, id, { start });
+  return { p: q, moved: to.size, left: overlaps(q, cutId) };
+}
 /** 前のセリフの後ろに空いている所（続けて足すとき）。 */
 export function nextLineTime(c: Cut, gap = 0.2): number {
   const end = c.lines.reduce((m, l) => Math.max(m, l.start + l.duration), -gap);

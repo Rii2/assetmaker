@@ -67,4 +67,5 @@
 .sv-cues .se-item-name { padding: 0 6px; }
 .sv-cues .ra-ibtn::before { inset: -2px; }
 .sv-off { opacity: .55; }
+.se-root .lv-nb { white-space: nowrap; } /* 文の中の、折らない所（ui-live-dom.ts の say） */
 .sv-fold > summary { padding: 3px 0; } /* 押せる所 24 px 以上 */
