@@ -213,12 +213,18 @@ export function stagePose(c: RigCharacter, t: RigTemplate, a: RigAnimation | nul
 
 // ---- 1 コマずつ進める（stepAuto）----------------------------------------------------------------
 
-interface LiveChain { sim: ChainSim; nodes: unknown; hz: number; m0: Mat | null; m1: Mat | null }
+type Nodes = Job['geom']['nodes'];
+/** at = 最後に進めた後の SoftLive.time（今の time と違えば、その間は揺らしていない）。 */
+interface LiveChain { sim: ChainSim; nodes: Nodes; hz: number; m0: Mat | null; m1: Mat | null; at: number }
 export interface SoftLive { time: number; chains: Record<string, LiveChain> }
+/** 節の数も座標も全部同じ網か（色違いの写しは、絵が別の物でも網の形は同じ）。 */
+const sameNodes = (a: Nodes, b: Nodes): boolean =>
+  a.length === b.length && a.every((p, q) => p.length === b[q].length && p.every((v, i) => v.x === b[q][i].x && v.y === b[q][i].y));
 
 /**
  * 先の決まっていない動き（動画スタジオの演技など）で、揺れの鎖を step 秒進めて out.soft に入れる。
  * 根もとの行列は、前の 2 コマと今のコマをなめらかにつないで n 回に分けて渡す。返すのは、鎖が受け持つ骨。
+ * 揺れている途中で絵が替わっても、網の形が同じなら（衣装の替え）揺れは続く。形の違う絵・しまっていた間に替えた絵は、揺れの初めから。
  */
 export function stepSoft(s: AutoState, c: RigCharacter, t: RigTemplate, out: FramePose, mats: Record<string, Mat>, step: number, n: number, m: AutoMotion): Set<string> {
   const live = (s.soft ??= { time: 0, chains: {} });
@@ -228,7 +234,8 @@ export function stepSoft(s: AutoState, c: RigCharacter, t: RigTemplate, out: Fra
   for (const j of jobs) {
     const id = j.def.id;
     let e = live.chains[id];
-    if (!e || e.nodes !== j.geom.nodes) { e = { sim: new ChainSim(j.spec, j.geom.nodes, unit), nodes: j.geom.nodes, hz: j.spec.hz, m0: null, m1: null }; live.chains[id] = e; }
+    if (e && e.nodes !== j.geom.nodes && e.at === live.time && sameNodes(e.nodes, j.geom.nodes)) e.nodes = j.geom.nodes; // 中身を比べるのは、替わったコマだけ
+    if (!e || e.nodes !== j.geom.nodes) { e = { sim: new ChainSim(j.spec, j.geom.nodes, unit), nodes: j.geom.nodes, hz: j.spec.hz, m0: null, m1: null, at: 0 }; live.chains[id] = e; }
     if (e.hz !== j.spec.hz) { e.sim.tune(j.spec); e.hz = j.spec.hz; } // かたさを変えたとき
     const m2 = mats[j.def.bone]; const m1 = e.m1 ?? m2; const m0 = e.m0 ?? m1;
     for (let q = 1; q <= n; q++) {
@@ -236,7 +243,7 @@ export function stepSoft(s: AutoState, c: RigCharacter, t: RigTemplate, out: Fra
       const mat = m2.map((v, i) => (2 * u3 - 3 * u2 + 1) * m1[i] + (u3 - 2 * u2 + u) * (m1[i] - m0[i]) + (3 * u2 - 2 * u3) * v + (u3 - u2) * (v - m1[i])) as unknown as Mat;
       e.sim.step(mat, h, c.deform?.wind ?? 0, live.time + q * h, null);
     }
-    e.m0 = m1; e.m1 = m2;
+    e.m0 = m1; e.m1 = m2; e.at = live.time + step;
     const amp = ampOf(c, id);
     out.soft[id] = e.sim.angles.map((v) => limited(v, m.sway, amp, j.spec.max));
   }
