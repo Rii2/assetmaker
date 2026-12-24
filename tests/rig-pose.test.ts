@@ -1077,14 +1077,19 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
 // 端が今の角度ちょうどだと、1 画素引いて少し深く曲げたいだけで、可動域に入る反対側の形へ折れ替わる（斜めのしゃがみの手前のひざが -38 → +33 度・手招きのひじが -161 → +167 度）
 {
   const PINS = ['footL', 'footR'];
-  const poses = (ids: readonly string[], who: RegExp): [RigTemplate, RigCharacter, string, FramePose][] => BUILTIN_TEMPLATES.filter((t) => who.test(t.id)).flatMap((t) => ids.map(anim).filter((a) => a.family === t.family && a.views.includes(t.view)).flatMap((a) => [0.1, 0.35, 0.6, 0.85].map((k): [RigTemplate, RigCharacter, string, FramePose] => [t, puppet(t, 1), `${t.id}/${a.id} ${k}`, sampleAnimation(a, a.duration * k)])));
-  /** grab を 8 方向へ 1 画素ずつ far 画素まで引いて、ひじ・ひざが可動域の外に在る手足の関節が、1 画素で 20 度より大きく動いた所を数える（舞台と同じく、広げるのは掴んだ時の 1 回・前の結果を prev で渡す・両足がピン）。 */
+  const poses = (ids: readonly string[], who: RegExp, at: readonly number[] = [0.1, 0.35, 0.6, 0.85]): [RigTemplate, RigCharacter, string, FramePose][] => BUILTIN_TEMPLATES.filter((t) => who.test(t.id)).flatMap((t) => ids.map(anim).filter((a) => a.family === t.family && a.views.includes(t.view)).flatMap((a) => at.map((k): [RigTemplate, RigCharacter, string, FramePose] => [t, puppet(t, 1), `${t.id}/${a.id} ${k}`, sampleAnimation(a, a.duration * k)])));
+  /** 掴んだ時の曲がり（度）。エンジンと同じく、上の骨の局所の座標で測る（倍率が掛かっていると、画面の上の曲がりとは少し違う）。 */
+  const bentBy = (t: RigTemplate, c: RigCharacter, p: FramePose, tip: string): number => {
+    const D = solveBones(c, t, p, { match: c.poseMatch }); const w = jointWorld(c, t, p, c.poseMatch); const [up, lo] = CHAIN[tip]; const m = invert([D[up][0], D[up][1], D[up][2], D[up][3], 0, 0])!;
+    return normDeg(angleOf(applyMat(m, w[lo]), applyMat(m, w[tip])) - angleOf(applyMat(m, w[up]), applyMat(m, w[lo])));
+  };
+  /** grab を 8 方向へ 1 画素ずつ far 画素まで引いて、ひじ・ひざが可動域の外に在る手足（曲がり 10 度以上）の関節が、1 画素で 20 度より大きく動いた所を数える（舞台と同じく、広げるのは掴んだ時の 1 回・前の結果を prev で渡す・両足がピン）。 */
   const walk = (list: ReturnType<typeof poses>, grabs: readonly string[], far: number): { pulls: number; bad: string[] } => {
     const bad: string[] = []; let pulls = 0;
     for (const [t, c, name, p0] of list) {
       const base = limitsFor(t); const limits = widenLimits(base, p0); const w = jointWorld(c, t, p0, c.poseMatch);
       for (const grab of grabs) {
-        const bones = (grab === 'hip' ? PINS : [grab]).filter((x) => limits[CHAIN[x][1]] !== base[CHAIN[x][1]]).flatMap((x) => [...CHAIN[x], x]);
+        const bones = (grab === 'hip' ? PINS : [grab]).filter((x) => limits[CHAIN[x][1]] !== base[CHAIN[x][1]] && Math.abs(bentBy(t, c, p0, x)) >= 10).flatMap((x) => [...CHAIN[x], x]);
         if (!bones.length) continue;
         for (let d = 0; d < 8; d++) {
           let was = p0;
@@ -1105,6 +1110,22 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   check(`逆へ曲がったひざ: 斜めのしゃがみの途中で、腰・足もとを 1 画素ずつ 6 画素まで引いても、関節が跳ばない（${squat.pulls} 回）`, squat.pulls > 1000 && squat.bad.length === 0, show(squat));
   const legs = walk(poses(['scared', 'punch', 'charge', 'blast'], /quarter/), ['hip', 'footL'], 24);
   check(`逆へ曲がったひざ: 斜めの怖がる・パンチ・ためる・放つの途中で、腰・足もとを 1 画素ずつ 24 画素まで引いても、関節が跳ばない（${legs.pulls} 回）`, legs.pulls > 5000 && legs.bad.length === 0, show(legs));
+  // ほぼ真っすぐ（曲がり 10 度未満）なひざは、可動域の端を少し越えていても、端の中に在る時と同じ。逆の側を先まで広げると「広い側」が入れ替わって、腰を下げるほど逆へ折れていった（怖がる・パンチ・放つで、40 画素下げて +59 → -63 度）
+  const soft: string[] = []; let softs = 0;
+  for (const [t, c, name, p0] of poses(['scared', 'punch', 'blast'], /quarter/, Array.from({ length: 20 }, (_, i) => i / 20))) {
+    const limits = widenLimits(limitsFor(t), p0); if (limits.legLowerL === limitsFor(t).legLowerL || Math.abs(bentBy(t, c, p0, 'footL')) >= 10) continue;
+    const w = jointWorld(c, t, p0, c.poseMatch);
+    for (const [grab, dir] of [['hip', 1], ['footL', -1]] as const) {
+      let was: FramePose | undefined;
+      for (let s = 1; s <= 40; s++) {
+        const out = dragJoint(c, t, p0, grab, { x: w[grab].x, y: w[grab].y + dir * s }, { limits, pins: PINS, match: c.poseMatch, ...(was ? { prev: was } : {}) }); softs++;
+        const knee = bp(out, 'legLowerL').rot; const from = was && bp(was, 'legLowerL').rot;
+        if (knee < 5 || (from !== undefined && Math.abs(knee - from) > 20)) soft.push(`${name} ${grab} ${s}px: ${bp(p0, 'legLowerL').rot.toFixed(0)} から ${from === undefined ? '' : `${from.toFixed(0)}→`}${knee.toFixed(0)}`);
+        was = out;
+      }
+    }
+  }
+  check(`逆へ曲がったひざ: ほぼ真っすぐ（曲がり 10 度未満）なら、可動域の外でも、腰を下げる・足もとを上げると自然な側へ曲がっていく（${softs} 回）`, softs > 500 && soft.length === 0, show({ bad: soft }));
   const arms = walk(poses(['talk', 'talk-big', 'shrug', 'surprise', 'beckon', 'taunt', 'quarter-run'], /./), ['handL', 'handR'], 16);
   check(`逆へ曲がったひじ: お手上げ・手招き・驚きなどの途中で、手を 1 画素ずつ 16 画素まで引いても、関節が跳ばない（${arms.pulls} 回）`, arms.pulls > 5000 && arms.bad.length === 0, show(arms));
   const claps = walk(poses(['clap'], /^(front-standard|quarter-)/), ['handL', 'handR'], 1);
