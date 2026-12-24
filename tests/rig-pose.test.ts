@@ -1009,8 +1009,8 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   /** rot のほか（大きさ・位置・ほかの骨・差し替え）が変わっていない。 */
   const onlyRots = (a: FramePose, b: FramePose, bones: readonly string[]): boolean => JSON.stringify(a.slots) === JSON.stringify(b.slots)
     && [...new Set([...Object.keys(a.bones), ...Object.keys(b.bones)])].every((id) => { const p = bp(a, id); const q = bp(b, id); return p.sx === q.sx && p.sy === q.sy && p.tx === q.tx && p.ty === q.ty && (p.rot === q.rot || bones.includes(id)); });
-  const miss: string[] = []; const other: string[] = []; const pinned: string[] = []; const back: string[] = [];
-  let pulls = 0; let worst = 0; let hips = 0; let slips = 0; let turns = 0; const used = new Set<string>();
+  const miss: string[] = []; const other: string[] = []; const pinned: string[] = []; const back: string[] = []; const away: string[] = []; const jumped: string[] = [];
+  let pulls = 0; let worst = 0; let hips = 0; let slips = 0; let turns = 0; let tops = 0; let walked = 0; const used = new Set<string>();
   for (const t of BUILTIN_TEMPLATES) for (const a of PRESET_ANIMATIONS) {
     if (a.family !== t.family || !a.views.includes(t.view) || !a.tracks.some((x) => x.prop === 'sx' || x.prop === 'sy')) continue;
     const c = puppet(t); const p0 = sampleAnimation(a, a.duration * 0.4); const lim = widenLimits(limitsFor(t), p0); const w0 = jointWorld(c, t, p0, 0); const name = `${t.id}/${a.id}`;
@@ -1028,9 +1028,28 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
           if (!onlyRots(p0, out, [up, lo, ...(/^foot/.test(tip) ? [tip] : [])]) || (limits && inLimits(out, limits).length)) other.push(`${name}.${tip} ${how}`);
         }
       }
+      const far = (k: number): Vec2 => ({ x: w0[up].x + (w0[tip].x - w0[up].x) * k, y: w0[up].y + (w0[tip].y - w0[up].y) * k });
+      const pull = (g: Vec2, limits: JointLimits | null, prev?: FramePose): FramePose => dragJoint(c, t, p0, tip, g, { limits, pins: [], match: 0, ...(prev ? { prev } : {}) });
+      const long = dist(w0[up], w0[lo]) + dist(w0[lo], w0[tip]); const full = long / Math.max(dist(w0[up], w0[tip]), 0.05 * long); // far(full) = 真っすぐ伸ばした長さの所
+      // 可動域あり: 伸び切るまで引いてから少し戻すと、下の骨は、掴んだ時の角度の方へ回り始める（その間に届く形があるのに反対へ回ると、可動域の端で行き止まりになって、後で跳ぶ）
+      const top = pull(far(1.6 * full), lim, pull(far(1.2 * full), lim)); const r0 = bp(p0, lo).rot; const r1 = bp(top, lo).rot;
+      if (Math.abs(r0 - r1) > 15) {
+        const g = far(dist(jointWorld(c, t, top, 0)[tip], w0[up]) / dist(w0[tip], w0[up]) - 0.03 * full); const r2 = bp(pull(g, lim, top), lo).rot; tops++;
+        if ((r2 - r1) * (r0 - r1) < 0 && closest(c, t, p0, tip, g, { [up]: lim[up], [lo]: [Math.min(r0, r1), Math.max(r0, r1)] }) < 0.3) away.push(`${name}.${tip} ${r1.toFixed(0)}→${r2.toFixed(0)}（掴んだ時 ${r0.toFixed(0)}）`);
+      }
+      // 伸ばし切った所から、少しずつ内側へ引く: 直前の形のすぐ近く（2 本とも 12 度以内）に届く形があるのに、25 度より大きく跳ばない（頭身の低い素体は、いちばん伸びる所が真っすぐな所から大きくずれるので、途中で真っすぐを通り抜ける）
+      if (/-sd$/.test(t.id)) for (const limits of [lim, null]) {
+        let was = pull(far(1.3 * full), limits); let ok = false;
+        for (let q = 1.44; q > 0.35; q -= 0.02) {
+          const g = far(q * full); const now = pull(g, limits, was); const hit = dist(jointWorld(c, t, now, 0)[tip], g) < 0.5; walked++;
+          const near = (b: string): [number, number] => { const r = bp(was, b).rot; const l = limits?.[b] ?? [-Infinity, Infinity]; return [Math.max(l[0], r - 12), Math.min(l[1], r + 12)]; };
+          if (ok && hit && [up, lo].some((b) => Math.abs(bp(now, b).rot - bp(was, b).rot) > 25) && closest(c, t, was, tip, g, { [up]: near(up), [lo]: near(lo) }) < 0.3) jumped.push(`${name}.${tip} ${bp(was, lo).rot.toFixed(0)}→${bp(now, lo).rot.toFixed(0)}`);
+          was = now; ok = hit;
+        }
+      }
       // 届かない所まで引いてから、元の所へ戻す: 掴んだ時の形に戻る（同じ側に、同じ長さになる曲がりが 2 つある）。真っすぐに近い手足（自然な側へ移る）・4 倍でもまだ届く手足（折りたたんである）・途中で反対の側の方が長く届いて入れ替わった物は除く
       if (Math.abs(bendOf(w0, tip)) < 10) continue;
-      const far = (k: number): Vec2 => ({ x: w0[up].x + (w0[tip].x - w0[up].x) * k, y: w0[up].y + (w0[tip].y - w0[up].y) * k }); let last: FramePose | undefined; let stayed = true;
+      let last: FramePose | undefined; let stayed = true;
       for (const k of [1.05, 1.2, 1.6, 2.4, 4, 2.4, 1.6, 1.2, 1.05, 1.02, 1]) { last = dragJoint(c, t, p0, tip, far(k), { limits: null, pins: [], match: 0, ...(last ? { prev: last } : {}) }); const w = jointWorld(c, t, last, 0); if (bendOf(w, tip) * bendOf(w0, tip) < 0 || (k === 4 && dist(w[tip], far(k)) < 1)) stayed = false; }
       if (!stayed) continue;
       turns++; if (Math.abs(bp(last!, lo).rot - bp(p0, lo).rot) > 0.5 || Math.abs(bp(last!, up).rot - bp(p0, up).rot) > 0.5) back.push(`${name}.${tip} 下 ${bp(p0, lo).rot.toFixed(1)}→${bp(last!, lo).rot.toFixed(1)}`);
@@ -1048,6 +1067,8 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   check(`倍率のある姿勢: 届く所へ引くと、手足の先が 0.5px 以内（組み込みの動き ${used.size} 本の途中・手足 4 本・${pulls} 回・最悪 ${worst.toFixed(3)}px・外れ ${miss.length} 回）`, used.size >= 35 && pulls > 10000 && miss.length === 0, miss.slice(0, 4).join(' | '));
   check('倍率のある姿勢: 変わるのは引いた手足の rot だけ（大きさ・位置・ほかの骨はそのまま）・可動域から出ない', other.length === 0, other.slice(0, 4).join(' | '));
   check(`倍率のある姿勢: 届かない所まで引いてから戻すと、掴んだ時の形に戻る（${turns} 回・戻らない ${back.length} 回）`, turns > 300 && back.length === 0, back.slice(0, 4).join(' | '));
+  check(`倍率のある姿勢: 可動域ありで、伸び切るまで引いてから戻すと、掴んだ時の形の方へ曲がり始める（${tops} 通り・反対へ ${away.length} 通り）`, tops > 250 && away.length === 0, away.slice(0, 4).join(' | '));
+  check(`倍率のある姿勢: 少しずつ引いて真っすぐを通り抜けても、続きの形があるのに跳ばない（${walked} 歩・跳んだ ${jumped.length} 回）`, walked > 30000 && jumped.length === 0, jumped.slice(0, 4).join(' | '));
   check(`倍率のある姿勢: 腰を動かしても、届くピンの足・手はずれない（${hips} 回。可動域の中では届かない物 ${slips - pinned.length} 回）`, hips > 2000 && pinned.length === 0, pinned.slice(0, 4).join(' | '));
 }
 

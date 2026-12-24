@@ -7,7 +7,7 @@
 // 縦横で違う倍率の掛かった腕・脚だけは、骨の画面の長さが回すたびに変わって余弦定理が合わないので、長さの式（leg-solve.ts の limbOf）を直接解く。
 import { applyMat, dist, invert, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { boneDef, boneOrder, unitOf } from './family.ts';
-import { bendsIn, limbOf, nearestIn } from './leg-solve.ts';
+import { bendsIn, limbOf, nearestIn, sameSlope } from './leg-solve.ts';
 import { localMotions, solveBones } from './skeleton.ts';
 import { FACE_CONTROLS, HUMANOID_BONES, REST_BONE } from './types.ts';
 import type {
@@ -281,6 +281,7 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   if (stretched) side ||= Math.sign(bendOf(now, upper, lower, tip));
   // 曲がりが残っている間は、その側のまま。rot の近さだけで選ぶと、浅い曲がりから速く引いた時（1 回の動きが大きい時）に、反対側の解の方が近くなって入れ替わる
   else if (cont) side = Math.sign(held);
+  const free = !ctx.limits?.[lower];
   const cands: Cand[] = [];
   const finish = (solved: FramePose, inRange: boolean): void => {
     let p = solved;
@@ -290,8 +291,12 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
     const from = atTop ? null : cont; // いちばん伸びた所から戻す時は、続きでなく、掴んだ時の形に近い方を採る（同じ側に、同じ長さの曲がりが 2 つある）
     const turned = from ? boneOf(p, lower).rot - boneOf(from, lower).rot : 0;
     // 伸び切った解（曲がり 0）は、どちらの側でもない。曲げを深める向きに回って、折りたたんだ所（180 度）を越えた解も、入れ替わりではない（可動域が無い時に、手が肩を通り抜ける動き）
-    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01) && turned * side <= 0;
-    const far = from ? Math.abs(turned) + Math.abs(boneOf(p, upper).rot - boneOf(from, upper).rot) : Math.abs(atTop ? normDeg(boneOf(p, lower).rot - cur) : boneOf(p, lower).rot - cur);
+    // 倍率が掛かっていて、いちばん伸びる所が真っすぐな所からずれていると、続けて引くだけで真っすぐを通り抜ける。可動域が無ければ、長さの山も谷も越えずに続く解は（1 度手前から見る）、これも入れ替わりではない
+    // （可動域がある時は、逆の側はすぐ端で行き止まりになって、もっと大きく跳ぶので、今の側のまま）
+    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01) && turned * side <= 0
+      && !(free && from && limb && sameSlope(limb.gap, last - Math.sign(turned) * STRETCHED, boneOf(p, lower).rot));
+    // いちばん伸びた所からの近さ: 可動域が無ければ回り込めるので、回り込んだ近さ。可動域があれば、その中を回る近さ（回り込みで比べると、端で行き止まりになる方へ戻って、後で跳ぶ）
+    const far = from ? Math.abs(turned) + Math.abs(boneOf(p, upper).rot - boneOf(from, upper).rot) : Math.abs(atTop && free ? normDeg(boneOf(p, lower).rot - cur) : boneOf(p, lower).rot - cur);
     cands.push({ pose: p, valid: inRange, dRot: far + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
   };
   if (limb) {
