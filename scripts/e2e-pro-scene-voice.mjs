@@ -132,6 +132,7 @@ async function connect() {
     for (const w of [...waiters]) if (w.method === m.method) { waiters.splice(waiters.indexOf(w), 1); w.res(m.params); }
   };
   for (const d of ['Page', 'Runtime', 'Log', 'DOM', 'Network']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'deny' }); // 利用者のダウンロードの置き場に、物を出さない
   await send('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
   await send('Page.setInterceptFileChooserDialog', { enabled: true }); await allow('granted');
   // 接続先は偽のサーバ。ダウンロード（a.click）を拾う。開いたマイクを覚える（放したかを見る）

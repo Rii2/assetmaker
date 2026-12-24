@@ -69,6 +69,7 @@ async function openPage(inject = '') {
   };
   ws.onclose = () => { for (const p of pending.values()) p.rej(new Error('窓が閉じました')); pending.clear(); };
   for (const d of ['Page', 'Runtime', 'DOM']) await send(`${d}.enable`);
+  await send('Browser.setDownloadBehavior', { behavior: 'deny' }); // 利用者のダウンロードの置き場に、物を出さない
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('assetmaker.aiUrl', ${JSON.stringify(DEAD_AI)}); } catch {} ${inject}` });
   const ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
