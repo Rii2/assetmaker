@@ -171,6 +171,36 @@ export function extendMotion(a: RigAnimation, duration: number): RigAnimation {
   return closeRows(a, rows, total);
 }
 
+/**
+ * 声や演技を付ける時の伸ばし方: 動きを、必ず seconds（20 秒まで）以上の長さにする。輪のまま並べて足りる時は extendMotion と同じ。
+ * 輪が 20 秒（か、キー・合図の上限）に収まらず足りない時は、最後の 1 周を seconds で切って、繰り返しを切る。
+ */
+export function stretchMotion(a: RigAnimation, seconds: number): RigAnimation {
+  const long = extendMotion(a, seconds), want = tidyTime(Math.min(MOTION_MAX_SECONDS, seconds)), len = a.duration;
+  if (!(len > EPS_T) || !(want > long.duration + EPS_T)) return long;
+  const n = Math.ceil(want / len - 1e-9), cycles = Array.from({ length: n }, (_, i) => i * len), rows = openRows(a);
+  for (const [id, { at, keys }] of rows) rows.set(id, { at, keys: cutRow(at, repeated(at, keys, cycles, len, tidyTime(n * len)), want) });
+  return { ...closeRows(a, rows, want), loop: false };
+}
+/** 口の行か（口・下あごの骨と、そこに付く絵の行の全部）。 */
+export const isMouthRow = (r: { readonly bone: string } | { readonly slot: string } | { readonly kind: 'event' }, f: RigFamily): boolean => ('bone' in r ? maskBones('mouth', f).has(r.bone) : 'slot' in r && maskSlots('mouth').has(r.slot));
+
+/** 音の在る動きの長さを変える: 体は伸び縮みさせて、口は元の時刻のまま（音の時刻は変わらないので。短くする時だけ、端で切る）。 */
+export function resizeUnderSound(a: RigAnimation, seconds: number): RigAnimation {
+  const body = setDuration(a, seconds, 'scale'), held = setDuration(a, seconds, 'trim');
+  return {
+    ...body, tracks: body.tracks.map((tr) => (isMouthRow(tr, a.family) ? held.tracks.find((x) => x.bone === tr.bone && x.prop === tr.prop) ?? tr : tr)),
+    ...(body.slotTracks ? { slotTracks: body.slotTracks.map((st, i) => (isMouthRow(st, a.family) ? held.slotTracks![i] : st)) } : {}),
+  };
+}
+
+/** 1 行を、時刻 to までで切る（補間する行は、切り口まで元の形のまま）。 */
+function cutRow(at: RowAt, keys: readonly Timed[], to: number): readonly Timed[] {
+  if (at.kind === 'event') return keys.filter((k) => k.t <= to + EPS_T).slice(0, EVENT_MAX).map((k) => (k.t > to ? { ...k, t: to } : k));
+  if (isSmooth(at)) return keys.length < 2 ? keys : fixKeys(at, capKeys(dropHolds(sliceKeys(keys as readonly Key[], 0, to), keys), to));
+  return capped(keys.filter((k) => k.t < to - EPS_T));
+}
+
 function repeated(at: RowAt, keys: readonly Timed[], cycles: readonly number[], len: number, total: number): readonly Timed[] {
   if (at.kind === 'event') return tidyEvents(cycles.flatMap((from) => shiftKeys((keys as readonly EventKey[]).map((k) => (isEnd(k.t, len) ? { ...k, t: 0 } : k)), from, total)));
   if (isSmooth(at)) {

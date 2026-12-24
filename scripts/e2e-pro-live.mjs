@@ -69,6 +69,8 @@ const REST = { eyeBlinkLeft: 0.06, eyeBlinkRight: 0.06, jawOpen: 0.02, mouthPuck
 const face = { available: true, reason: '', down: false, look: () => ({}), frames: 0, jpeg: 0, stops: 0, status: 0, other: [], delay: 12, held: null }; // down = 途中で落ちたふり・delay = 1 枚を読むのにかかるミリ秒・held = 配列なら、返事をせずに溜める
 /** 溜めた分も返事をして、いつもの速さに戻す。 */
 const answer = () => { const l = face.held ?? []; Object.assign(face, { delay: 12, held: null }); for (const f of l) f(); };
+/** 声のエンジンのふり（H3 だけで使う）。頼まれた声は、返さずに溜める。 */
+const engine = { on: false, held: [] };
 const front = () => { face.look = () => ({}); };
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Private-Network': 'true' };
 const ai = createHttp((req, res) => {
@@ -84,7 +86,8 @@ const ai = createHttp((req, res) => {
       const l = face.look?.(face.frames++) ?? null;
       const reply = () => json({ face: l && { shapes: { ...REST, ...l.shapes }, matrix: matrixOf(l.yaw ?? 0, l.pitch ?? 0, l.roll ?? 0), box: [0.35, 0.3, 0.3, 0.4] } });
       if (face.held) face.held.push(reply); else setTimeout(reply, face.delay);
-    } else { face.other.push(path); json({ error: { code: 'not_found', message: 'この口はありません' } }, 404); }
+    } else if (engine.on && path === '/api/voice/speakers') json({ speakers: [{ name: 'ためしの声', styles: [{ id: 7, name: 'ノーマル' }] }] });
+    else if (engine.on && path === '/api/voice') { const wav = readFileSync(WAV); engine.held.push(() => json({ duration: (wav.length - 44) / 96000, mouth: [], wav: wav.toString('base64') })); } else { face.other.push(path); json({ error: { code: 'not_found', message: 'この口はありません' } }, 404); }
   });
 });
 await new Promise((r) => ai.listen(0, '127.0.0.1', r));
@@ -259,6 +262,18 @@ async function use(u, ms = 15000) { await press(`.lv [data-use="${u}"]`); await 
 async function startRec() { await key('r'); await inPhase('rec', 8000); }
 const noteText = () => text('.lv-made .rm-note');
 const made = (ms = 20000) => waitFor(`!!document.querySelector('.lv-made')`, ms, '録り終えた知らせ');
+/** 録画した webm の音の塊の時刻だけを、ms 遅らせた写し（撮り始めの後から音が始まる動画）。 */
+function lateSound(src, ms) {
+  const b = Buffer.from(src), IN = new Set([0x18538067, 0x1549a966, 0x1654ae6b, 0xae, 0x1f43b675, 0xa0]), wide = (p) => Math.clz32(b[p]) - 23; let num = 0, sound = 0, n = 0;
+  for (let p = 0; p < b.length;) {
+    const i = wide(p), id = b.readUIntBE(p, i), q = p + i, w = wide(q); let size = b[q] - 2 ** (8 - w); for (let k = 1; k < w; k++) size = size * 256 + b[q + k];
+    p = q + w; if (IN.has(id)) continue;
+    if (id === 0xd7) num = b[p]; else if (id === 0x83 && b[p] === 2) sound = num; else if ((id === 0xa3 || id === 0xa1) && b[p] === (0x80 | sound)) { b.writeInt16BE(b.readInt16BE(p + 1) + ms, p + 1); n++; }
+    p += size;
+  }
+  if (!n) throw new Error('音の塊が見つからない');
+  return b;
+}
 /** 動きの口の形（開いている間だけ・続いた同じ形は 1 つに）。 */
 const shapesOf = (m) => (m.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).filter((k) => k.tag === 'open' && k.shape && k.shape !== 'n').map((k) => k.shape).filter((s, i, l) => i === 0 || s !== l[i - 1]);
 const trackOf = (m, bone, prop) => m.tracks.find((x) => x.bone === bone && x.prop === prop)?.keys ?? [];
@@ -608,6 +623,18 @@ async function main() {
       check(`${name}: 生きている機械 0・音の部品 0・裏の係 0・窓 0・読む係を止めた・もう送らない`, a.tracks === 0 && a.audio === 0 && a.clocks === 0 && a.windows === 0 && a.got === 2 && face.stops >= 1 && face.frames === n && (!leave || (live === '0' && (await ev(`!document.querySelector('.lv-panel, .lv-cover')`)))), `${JSON.stringify(a)}・止めた ${face.stops} 回`);
       if (!leave) { await altKey('Digit0'); await waitFor(`document.getElementById('app').dataset.ws === 'rig' && !!window.__am?.rig?.debug`, 15000, '10 の読み込み'); }
     }
+    // 録っている途中で離れた時だけ、録った物が残らない事を知らせる
+    const LOST = '録っている途中で画面を移ったので、録った物は残っていません', told = () => ev(`[...document.querySelectorAll('#toast')].filter((x) => !x.hidden && x.textContent.includes(${JSON.stringify(LOST)})).length`);
+    const during = [...ways.slice(2, 5).map(([name, leave]) => [name, leave, 1]), ['セリフの欄を開く', () => press('.rm-voice-open'), 1], ['Esc（捨てる）', () => key('Escape'), 0], ['［閉じる］', () => press('=閉じる'), 0]];
+    for (const [name, leave, say] of during) {
+      await reset(); await ev(`document.getElementById('toast').hidden = true`); await openPanel(); await use('mic'); const had = (await motions()).length; await startRec(); await sleep(400);
+      await leave(); await sleep(400); const a = await alive(), n = await told();
+      if (name.startsWith('ほかの作業')) { await altKey('Digit0'); await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, 'Alt+0'); await sleep(300); }
+      const now = await ev(`${D}.store.character ? ${D}.store.motions.length : -1`);
+      check(`録っている途中に ${name}: ${say ? '機械をすぐ放して、残っていない事を知らせる' : '今までどおり、知らせは出さない'}`, n === say && (now === had || name.startsWith('キャラ')) && (name.startsWith('Esc') || (a.tracks === 0 && a.audio === 0)), `${n} 回・動き ${had} → ${now}・${JSON.stringify(a)}`);
+    }
+    await reset(); await ev(`document.getElementById('toast').hidden = true`); await openPanel(); await press('.rig-sec[data-step="4"] > summary'); await sleep(300);
+    check('録っていない時に段を移っても、知らせは出さない', (await told()) === 0 && await ev(`!document.querySelector('.lv-panel')`));
     await reset(); await openPanel();
     await ev(`window.__e.wait = 1200; true`);
     await press('.lv [data-use="mic"]'); await sleep(300);
@@ -674,6 +701,44 @@ async function main() {
     const bowed = await motion(await ev(`${D}.store.view.animId`));
     check('1 回きりの動きの上で長く録る: 録っている間も、録った物と同じに、終わりの姿勢で止まる', held.every((t) => Math.abs(t - bow) < 1e-6) && bowed.duration > bow + 0.4 && !bowed.loop, `${held.map((t) => t.toFixed(2)).join('・')} / ${bow} 秒・録った物 ${bowed.duration.toFixed(2)} 秒`);
     await setView({ playing: false });
+  });
+
+  await step('H2', '輪より長く演じる: 終わりまで残る', async () => {
+    voice(FAST);
+    const id = await ev(`(() => { const d = ${D}, src = d.animations().find((a) => a.name === '待機'), k = 10.5 / src.duration, m = { ...structuredClone(src), id: 'user-e2e0h002', name: '長い輪', builtin: false, baseId: src.id, duration: 10.5 }; for (const t of m.tracks) for (const x of t.keys) x.t *= k; d.store.addMotion(m, '用意'); d.store.setView({ animId: m.id, playing: true }); return m.id; })()`);
+    await openPanel(); await use('mic'); await press('=今の動きの上に');
+    await startRec(); await sleep(11000); await aim(0.9, 0); await sleep(1500); await key('r'); await made(); await setView({ playing: false });
+    const m = await motion(id), g = await guide(id), last = m.slotTracks.find((s) => s.slot === 'mouth').tags.filter((k) => k.tag === 'open').at(-1).t;
+    check('10.5 秒の輪に 12 秒あまり演じる: 録った分の終わりまで、口も顔の向きも音も残る・繰り返しは切れる', m.duration > 12 && !m.loop && g.seconds <= m.duration + 1e-6 && last > m.duration - 1 && Math.abs(trackOf(m, 'faceTurn', 'tx').findLast((k) => k.t < m.duration - 0.3).v) > 0.3, `${m.duration.toFixed(2)} 秒・音 ${g.seconds.toFixed(2)} 秒・終わりの口 ${last.toFixed(2)} 秒`);
+    check('知らせに、できた動きの長さと「繰り返しを切りました」', (await noteText()) === `「長い輪」に重ねました（${m.duration.toFixed(1)} 秒・音つき）。繰り返しを切りました`, await noteText());
+  });
+
+  await step('H3', '録る先: 録り始めた時の動きのまま（選びが替わっても・消えても・ほかで声ができても）', async () => {
+    voice(FAST);
+    const add = (id2, name) => ev(`(() => { const d = ${D}, src = d.animations().find((a) => a.name === '待機'); d.store.addMotion({ ...structuredClone(src), id: '${id2}', name: '${name}', builtin: false, baseId: src.id }, '用意'); return true; })()`);
+    const place = () => ev(`[...document.querySelectorAll('.lv-panel p')].map((e) => e.textContent).find((s) => /重ねます|足します/.test(s)) ?? ''`);
+    const headOf = (m) => JSON.stringify(trackOf(m, 'faceTurn', 'tx'));
+    await add('user-e2e0a001', 'わたしの A'); await add('user-e2e0a002', 'わたしの B'); await setView({ animId: 'user-e2e0a001', playing: true });
+    const b0 = JSON.stringify(await motion('user-e2e0a002')), a0 = headOf(await motion('user-e2e0a001'));
+    await openPanel(); await press('=今の動きの上に'); await startRec(); await aim(0.9, 0); await sleep(500);
+    await setView({ animId: 'user-e2e0a002' }); await sleep(300); const said = await place(); await aim(-0.9, 0); await sleep(500); await key('r'); await made(); await setView({ playing: false });
+    check('録っている間に別の動きを選んでも、録り始めた時の動きに重ねる', said.includes('わたしの A') && headOf(await motion('user-e2e0a001')) !== a0 && JSON.stringify(await motion('user-e2e0a002')) === b0 && (await motions()).length === 2 && (await noteText()).startsWith('「わたしの A」に重ねました'), `${said} / ${await noteText()}`);
+
+    await setView({ animId: 'user-e2e0a002', playing: true });
+    await openPanel(); await press('=今の動きの上に'); await startRec(); await aim(0.9, 0); await sleep(600);
+    await ev(`${D}.store.removeMotion('user-e2e0a002', ''); true`); await sleep(300); await aim(-0.9, 0); await sleep(400); const still = await phase(); await key('r'); await made(); await setView({ playing: false });
+    const l = await motions(), left = await motion(l.at(-1).id);
+    check('録っている間に、重ねる動きが消えても、録った物は新しい動きとして残る・知らせる', still === 'rec' && l.length === 2 && left.name === '演じた動き 1' && trackOf(left, 'faceTurn', 'tx').some((k) => Math.abs(k.v) > 0.5) && (await noteText()).includes('重ねる動きが無くなったので、新しい動きにしました'), `${still}・${l.map((m) => m.name).join('・')}・${await noteText()}`);
+
+    // 頼んであった声が、録っている間にできる
+    engine.on = true; await setView({ animId: 'user-e2e0a001', playing: true }); await press('.rm-voice-open'); await waitFor(`document.querySelector('.rm-voice-style')?.disabled === false`, 8000, '話者');
+    await press('.rm-voice-text'); await send('Input.insertText', { text: 'あいうえお' }); await press('.rm-voice-make'); for (let i = 0; i < 50 && !engine.held.length; i++) await sleep(60);
+    await openPanel(); await press('=今の動きの上に'); await startRec(); await aim(0.9, 0); await sleep(400);
+    for (const f of engine.held.splice(0)) f(); await waitFor(`${D}.store.motions.some((m) => m.name === 'セリフ: あいうえお')`, 8000, 'セリフの動き'); await sleep(200); engine.on = false;
+    const v = await view(), at = await phase(), toast = await ev(`document.getElementById('toast').textContent`);
+    check('録っている間に声ができても、動きが増えて知らせが出るだけ（選び・スタジオ・録りは替わらない）', v.animId === 'user-e2e0a001' && !v.studio && v.playing && at === 'rec' && toast.startsWith('「セリフ: あいうえお」を作りました') && (await place()).includes('わたしの A'), `${v.animId}・スタジオ ${v.studio}・${at}・${toast}`);
+    const talk = JSON.stringify(await motion((await motions()).find((m) => m.name === 'セリフ: あいうえお').id)); await key('r'); await made(); await setView({ playing: false });
+    check('録った物は、できたセリフの動きに入らない', JSON.stringify(await motion((await motions()).find((m) => m.name === 'セリフ: あいうえお').id)) === talk && (await noteText()).startsWith('「わたしの A」に重ねました'), await noteText());
   });
 
   await step('I', '配信用の窓', async () => {
@@ -757,6 +822,12 @@ async function main() {
     check('口は動画の音から・音も敷かれる（名前はファイルの名前）', new Set(shapesOf(m)).size >= 2 && g?.name === '自撮り' && g.top > 0.05, `${shapesOf(m).join('・')}・${JSON.stringify(g)}`);
     check('読み終わると、読む係を止める・帯が消える', face.stops >= 1 && (await ev(`document.querySelector('.rig-sec[data-step="3"] .rig-busy').hidden`)));
     await setView({ playing: false });
+    // 音が 0.6 秒遅れて始まる動画
+    const loudAt = (x) => ev(`(() => { const g = ${D}.guide.get('${x}'), c = g.pcm.channels[0]; let top = 0; for (const v of c) top = Math.max(top, Math.abs(v)); return c.findIndex((v) => Math.abs(v) > top * 0.2) / 48000 + g.offset; })()`), openAt = (x) => x.slotTracks.find((q) => q.slot === 'mouth').tags.find((k) => k.tag === 'open').t;
+    const lateFile = join(opt.out, '音の遅れた自撮り.webm'); writeFileSync(lateFile, lateSound(readFileSync(file), 600));
+    await openPanel(); await ev(`${sum}.click(); true`); await frames(3); chooserFile = lateFile; await press('=動画を選ぶ…'); await made(120000); await setView({ playing: false });
+    const m2 = await motion((await motions()).at(-1).id), by = [await loudAt(m2.id) - await loudAt(m.id), openAt(m2) - openAt(m)];
+    check('音が 0.6 秒遅れて始まる動画: 声も口も 0.6 秒後ろに入る', Math.abs(by[0] - 0.6) < 0.03 && Math.abs(by[1] - 0.6) < 0.06, by.map((x) => x.toFixed(3)).join('・'));
     // 顔の写っていない・読めない動画
     face.look = null; const bad = join(opt.out, '壊れた.mp4'); writeFileSync(bad, 'これは動画ではありません');
     await openPanel(); await ev(`${sum}.click(); true`); await frames(3);

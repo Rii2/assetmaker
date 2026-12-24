@@ -29,13 +29,18 @@ export type UseId = 'camera' | 'mic' | 'hand';
 type Dest = 'new' | 'over';
 /** もう一度録る時に、同じ支度にするための物。 */
 export interface Again { readonly uses: readonly UseId[]; readonly over: boolean; readonly dest: Dest; /** 先に、前の 1 回を片付ける（重ねた 1 手を戻す・元の動きを選び直す）。 */ before(): void }
-/** 録れた物。sound = 自分の動きに重ねて音を替えた時の、前と後（元に戻す時に、音も合わせるため）。 */
-export interface Made { readonly id: string; readonly note: MadeNote; readonly again: Again; readonly sound?: Laid }
-export interface LiveSession { readonly el: HTMLElement; focus(): void; dispose(): void }
+/** 録れた物。note.seconds = できた動きの長さ。sound = 自分の動きに重ねて音を替えた時の、前と後（元に戻す時に、音も合わせるため）。 */
+export interface Made { readonly id: string; readonly note: MadeNote; /** 重ねる時に起きた事（知らせの後ろに足す文。無ければ空）。 */ readonly more: string; readonly again: Again; readonly sound?: Laid }
+export interface LiveSession { readonly el: HTMLElement; /** 録っている途中か、録った物をまとめている途中か（今閉じると、録った物が残らない）。 */ readonly unsaved: boolean; focus(): void; dispose(): void }
 
 /** idle = 待っている・wait = 使う物の用意・count = 数えている・rec = 録っている・making = まとめている。 */
 type Phase = 'idle' | 'wait' | 'count' | 'rec' | 'making';
 interface Use { readonly id: UseId; readonly btn: HTMLButtonElement; readonly part: LiveUse; readonly tell: Note; on: boolean; ready: boolean; turn: number }
+
+/** 録りの途中（用意・数え・録り・まとめ）の欄。無ければ null。 */
+let taking: (() => boolean) | null = null;
+/** 演じる欄が、録りの途中か。この間は、ほかの欄で物ができても、選びとスタジオを替えない。 */
+export const isTaking = (): boolean => taking?.() ?? false;
 
 /** 欄を開く。close = 閉じてほしい時に呼ぶ（made = 録れた物）。 */
 export function openSession(ctx: RigSectionCtx, again: Again | null, close: (made?: Made) => void): LiveSession {
@@ -45,9 +50,12 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const hub: LiveHub = { ctx, rig, signal, get prefs() { return prefs; }, save(p) { prefs = { ...prefs, ...p }; savePrefs(prefs); } };
   const link = faceLink(); const holds = createHolds();
 
-  let phase: Phase = 'idle'; let quit: AbortController | null = null; let countFrom = 0; let ownMouth = false; let recMic: MicLive | null = null; let speedWas: number | null = null;
+  let phase: Phase = 'idle'; let packing = false; let quit: AbortController | null = null; let countFrom = 0; let ownMouth = false; let recMic: MicLive | null = null; let speedWas: number | null = null;
   let over = again?.over ?? false; let dest: Dest = again?.dest ?? 'new'; let wasHeld = 0;
-  const baseNow = (): RigAnimation | null => { const id = store.view.animId; return id === null ? null : ctx.animations().find((a) => a.id === id) ?? null; };
+  /** 録り始めた（作り始めた）時に選んでいた動き。録り終えるまで、これに重ねる（待つ間に選びが替わっても変えない）。undefined = 録っていない。 */
+  let goal: string | null | undefined;
+  const busyNow = (): boolean => phase !== 'idle'; taking = busyNow;
+  const baseNow = (): RigAnimation | null => { const id = goal === undefined ? store.view.animId : goal; return id === null ? null : ctx.animations().find((a) => a.id === id) ?? null; };
   const names = (): string[] => store.motions.map((m) => m.name);
 
   // ---- 欄 ----
@@ -107,7 +115,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const SPOKEN: Readonly<Record<Phase, string>> = { idle: '', wait: '用意しています', count: '3 つ数えてから録ります', rec: '録っています', making: 'まとめています' };
   function sync(): void {
     if (signal.aborted) return;
-    const idle = phase === 'idle'; const base = baseNow(); if (!base) { over = false; dest = 'new'; }
+    const idle = phase === 'idle'; const base = baseNow(); if (idle && !base) { over = false; dest = 'new'; }
     el.dataset.state = phase; cover.dataset.state = phase; cover.hidden = phase !== 'count' && phase !== 'rec';
     for (const f of el.querySelectorAll<HTMLFieldSetElement>('.lv-lock')) f.disabled = !idle;
     for (const u of uses) { u.btn.setAttribute('aria-pressed', String(u.on)); u.btn.setAttribute('aria-busy', String(opening(u))); }
@@ -157,7 +165,8 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
     if (phase === 'rec') void finish(); else if (phase === 'count' || phase === 'wait') drop(); else if (phase === 'idle') begin();
   }
   function begin(): void {
-    if (whyNot() !== null) { sync(); return; }
+    if (whyNot() !== null) { goal = undefined; sync(); return; }
+    if (goal === undefined) goal = store.view.animId;
     tell.say(null); coverNum.textContent = ''; coverTime.textContent = ''; if (hand.ready) pad.el.scrollIntoView({ block: 'nearest' }); // 下の方の設定を見ていても、盤をすぐ使えるように
     if (!prefs.count) { startTake(); return; }
     phase = 'count'; countFrom = clock(); lineUp(COUNT_SECONDS); sync();
@@ -171,17 +180,17 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   function drop(): void {
     quit?.abort(); quit = null; rig.stopRecord(); recMic?.stopRecord(); recMic = null; endOver();
     for (const x of el.querySelectorAll('.help-wrap.open')) x.classList.remove('open'); // マウスの下に来て隠してあった「?」を、やめた時に急に出さない（次の Esc が、その吹き出しに取られる）
-    phase = 'idle'; tell.say('やめました'); sync();
+    phase = 'idle'; goal = undefined; tell.say('やめました'); sync();
   }
   async function finish(): Promise<void> {
     if (phase !== 'rec') return;
-    const seconds = rig.seconds; const motion = rig.stopRecord(readMouthOptions()); const voice = recMic?.stopRecord() ?? null; recMic = null; endOver();
+    const seconds = rig.seconds; const motion = rig.stopRecord(readMouthOptions()); const voice = recMic?.stopRecord() ?? null; recMic = null; endOver(); packing = true;
     await make('まとめています…', NOTHING_TAKEN, async () => ({ motion, seconds, sound: voice?.length ? { channels: [voice], length: voice.length } : null, soundName: '録った声', ownMouth }));
   }
   async function fromVideo(file: File, front: Front): Promise<void> {
     if (phase !== 'idle') return;
     if (noRoom()) { tell.say(LIMIT, true); return; }
-    void turn(camera, false); // 顔を読む係は、1 度に 1 つしか読めない
+    goal = store.view.animId; void turn(camera, false); // 顔を読む係は、1 度に 1 つしか読めない
     await make('動画を読んでいます…', NOTHING_IN_VIDEO, (q) => {
       const reading = readVideo(file, front, { hub, link, name: takeName(names()), quit: q });
       el.closest('.rig-sec')?.querySelector('.rig-busy')?.scrollIntoView({ block: 'center' }); // 進みと「中止」は、押したボタンの下（③ の終わり）に出る
@@ -203,28 +212,33 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
       if (made) { close(made); return; }
       tell.say(nothing, true);
     } catch (e) { tell.say(isCancel(e) ? 'やめました' : textOf(e), !isCancel(e)); }
-    quit = null; phase = 'idle'; sync(); tell.el.scrollIntoView({ block: 'nearest' });
+    quit = null; phase = 'idle'; packing = false; goal = undefined; sync(); tell.el.scrollIntoView({ block: 'nearest' });
   }
   /** 自分の動きに入れる（どれも 1 手）。何も変わらなければ null。 */
   async function deliver(take: Take): Promise<Made | null> {
-    const { motion, guide } = take; const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId; const seconds = motion.duration;
-    const setup = { uses: uses.filter((u) => u.ready).map((u) => u.id), over, dest };
+    const { motion, guide } = take; const under = (): RigAnimation | null => (dest === 'over' ? baseNow() : null); let base = under(); let keep = false;
     if (base && !base.builtin) {
-      const full = layTake(base, motion, base.name); if (!full) return null;
-      const was = ctx.guide?.get(base.id) ?? null;
-      const now = guide && (!was || await ctx.confirm(`「${base.name}」には、もう音が敷いてあります。今回録った音に入れ替えますか？`, '入れ替える', '今の音のまま')) ? guide : null;
+      if (!layTake(base, motion, base.name)) return null;
+      keep = !!guide && !!ctx.guide?.get(base.id) && !await ctx.confirm(`「${base.name}」には、もう音が敷いてあります。今回録った音に入れ替えますか？`, '入れ替える', '今の音のまま');
       if (signal.aborted) return null;
-      const next = guide && !now ? layTake(base, keepSound(base, take), base.name) : full; if (!next) return null;
+      base = under(); // 聞いている間に、声の口が付いた・消えたかもしれない
+    }
+    const gone = dest === 'over' && !base; const picked = goal != null && !baseNow() ? store.view.animId : goal ?? null;
+    const cut = (next: RigAnimation): string => (base?.loop && !next.loop ? '|繰り返しを|切りました' : '');
+    const setup = { uses: uses.filter((u) => u.ready).map((u) => u.id), over: over && !gone, dest: gone ? 'new' as const : dest };
+    if (base && !base.builtin) {
+      const was = ctx.guide?.get(base.id) ?? null; const now = keep ? null : guide;
+      const next = layTake(base, keep ? keepSound(base, take) : motion, base.name); if (!next) return null;
       store.commitMotion(next, '演じて重ねる'); if (now) ctx.guide?.set(base.id, now);
       return {
-        id: base.id, note: { name: base.name, seconds, sound: now !== null, over: base.name }, ...(now ? { sound: { before: base, after: next, was, now } } : {}),
+        id: base.id, note: { name: base.name, seconds: next.duration, sound: now !== null, over: base.name }, more: cut(next), ...(now ? { sound: { before: base, after: next, was, now } } : {}),
         again: { ...setup, before: () => { if (store.motions.some((m) => m === next)) store.undo(); } },
       };
     }
     const next = base ? layTake(base, motion, overName(base.name, names())) : motion; if (!next) return null;
     if (!store.addMotion(next, base ? '演じて重ねる' : '演じて動きを作る')) throw new Error(LIMIT);
     if (guide) ctx.guide?.set(next.id, guide);
-    return { id: next.id, note: { name: next.name, seconds, sound: guide !== null, ...(base ? { over: base.name } : {}) }, again: { ...setup, before: () => store.setView({ animId: picked }) } };
+    return { id: next.id, note: { name: next.name, seconds: next.duration, sound: guide !== null, ...(base ? { over: base.name } : {}) }, more: gone ? '|重ねる動きが|無くなったので、|新しい動きに|しました' : cut(next), again: { ...setup, before: () => store.setView({ animId: picked }) } };
   }
 
   // ---- キー・つなぐ・片付け ----
@@ -238,18 +252,19 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   ctx.setLive?.({ pose(dt) { pad.step(dt); const p = rig.pose(dt); queueMicrotask(tick); return p; }, blink: () => rig.blink(), over: () => (over && store.view.animId !== null ? 'motion' : 'rest'), once: () => phase === 'rec' });
   sync();
   if (again) {
-    const want = uses.filter((u) => again.uses.includes(u.id)); phase = 'wait'; sync();
+    const want = uses.filter((u) => again.uses.includes(u.id)); phase = 'wait'; goal = store.view.animId; sync();
     void Promise.all(want.map((u) => turn(u, true))).then(() => {
       if (signal.aborted || phase !== 'wait') return;
-      phase = 'idle'; if (want.every((u) => u.ready)) begin(); else sync(); // 前と同じ支度ができなければ、数え始めない（理由は、その物の下に出ている）
+      phase = 'idle'; if (want.every((u) => u.ready)) begin(); else { goal = undefined; sync(); } // 前と同じ支度ができなければ、数え始めない（理由は、その物の下に出ている）
     });
   } else void turn(hand, true);
 
   return {
-    el,
+    el, get unsaved() { return phase === 'rec' || packing; },
     focus() { if (hand.on) pad.focus(); else recBtn.focus({ preventScroll: true }); },
     dispose() {
       if (signal.aborted) return;
+      if (taking === busyNow) taking = null;
       life.abort(); // 耳・待ち・許しの待ちは、これで片付く
       const steps = [...uses.map((u) => () => u.part.stop()), win.close, () => ctx.setLive?.(null), offStore, endOver, () => cover.remove(), () => el.remove()];
       for (const f of steps) try { f(); } catch (e) { console.error('演じる欄の片付けでつまずきました', e); } // 1 つつまずいても、残りは必ず放す

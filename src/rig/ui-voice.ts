@@ -10,8 +10,9 @@ import type { MouthKey, Phone } from '../voice/types.ts';
 import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
 import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
-import type { RigAnimation, RigFamily, RigView } from './types.ts';
+import type { RigAnimation, RigFamily, RigView, RigViewState } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
+import { isTaking } from './ui-live-session.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
 import { mountMouthOptions } from './ui-mouth-options.ts';
@@ -19,7 +20,7 @@ import { composeName, keepHits, readEvents } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
-import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
+import { aimText, cutPcm, lengthText, LOOP_CUT_TEXT, mouthGapText, NO_AIM_TEXT, putMouth, samePcm, shiftMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
 import { mountVoiceSynth, voiceErrorText } from './ui-voice-synth.ts';
 import { mountVoiceText } from './ui-voice-text.ts';
@@ -190,22 +191,23 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     return true;
   }
   const soundOf = (t: VoiceTake, pcm: Pcm) => ({ name: soundName(t.title), pcm, offset: 0, volume: 1, ...(t.text ? { text: t.text } : {}) });
+  /** できた動きを見せる。演じる欄で録っている間は、選びもスタジオも替えない（知らせだけ）。 */
+  const show = (p: Partial<RigViewState>): void => { if (!isTaking()) store.setView(p); };
   /** 動きにして、その id を返す。だめなら null（知らせは済み）。 */
   function put(t: VoiceTake, mouth: MouthKey[], cur: RigAnimation | null): string | null {
-    const sec = `（${Math.min(MOTION_MAX_SECONDS, t.duration).toFixed(1)} 秒）`;
     if (!cur) {
       const m = lipOf(t, mouth, d.family());
       if (!addNew(m, 'セリフの口パク', t)) return null;
-      store.setView({ animId: m.id, studio: true });
-      ctx.toast(`「${m.name}」を作りました${sec}`);
+      show({ animId: m.id, studio: true });
+      ctx.toast(`「${m.name}」を作りました${lengthText(null, m, t.duration)}`);
       return m.id;
     }
     const lip = lipOf(t, mouth, cur.family);
     if (cur.builtin) {
       const m = putMouth(keepHits(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), readEvents(store)), lip);
       if (!addNew(m, '今の動きの口にする', t)) return null;
-      store.setView({ animId: m.id, playing: true });
-      ctx.toast(`「${m.name}」を作りました${sec}`);
+      show({ animId: m.id, playing: true });
+      ctx.toast(`「${m.name}」を作りました${lengthText(cur, m, t.duration)}`);
       return m.id;
     }
     const base = store.settled.motions.find((m) => m.id === cur.id);
@@ -213,8 +215,8 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     const next = putMouth(keepHits(base, readEvents(store)), lip);
     store.commitMotion(next, '今の動きの口にする');
     if (t.pcm) sounds.swap(base, next, soundOf(t, t.pcm));
-    store.setView({ animId: base.id, playing: true });
-    ctx.toast(`「${base.name}」に口を付けました${sec}`);
+    show({ animId: base.id, playing: true });
+    ctx.toast(`「${base.name}」に口を付けました${lengthText(base, next, t.duration)}`);
     return base.id;
   }
 
@@ -253,8 +255,15 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       audioUrl = take.pcm ? URL.createObjectURL(take.wav ?? wavBlob(take.pcm)) : null;
       if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
-      if (take.duration > MOTION_MAX_SECONDS) ctx.toast(`声が ${MOTION_MAX_SECONDS} 秒より長いので、動きは初めの ${MOTION_MAX_SECONDS} 秒です`);
     });
+  }
+  /** 口を作り直す元の声: 今その動きに敷いてある音と、その頭の時刻。作った時の声と違う音なら、文と音素は使わない。音が無ければ、作った時の物。 */
+  function soundNow(l: { take: VoiceTake; id: string }): { take: VoiceTake; from: number } {
+    const g = guide?.get(l.id);
+    if (!g) return { take: l.take, from: 0 };
+    if (l.take.pcm && samePcm(l.take.pcm, g.pcm)) return { take: l.take, from: g.offset };
+    const pcm = cutPcm(g.pcm, MOTION_MAX_SECONDS - Math.min(0, g.offset)); // 動きに入る所まで
+    return { take: { text: '', title: g.name, duration: pcm.length / AUDIO_RATE, pcm }, from: g.offset };
   }
   function rebuild(): void {
     const l = last;
@@ -263,15 +272,17 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       await painted();
       signal.throwIfAborted();
       const made = sig();
-      const r = await mouthOf(l.take, signal);
+      const { take, from } = soundNow(l);
+      const r = await mouthOf(take, signal);
       if (!alive) return;
       d.leave();
       const base = store.settled.motions.find((m) => m.id === l.id);
       if (!base) return;
-      store.commitMotion(putMouth(base, lipOf(l.take, r.mouth, base.family)), '口を作り直す');
-      store.setView({ animId: base.id });
+      const next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
+      store.commitMotion(next, '口を作り直す');
+      show({ animId: base.id });
       last = { ...l, how: r.how, sig: made };
-      ctx.toast(`「${base.name}」の口を作り直しました`);
+      ctx.toast(`「${base.name}」の口を作り直しました${base.loop && !next.loop ? `。${LOOP_CUT_TEXT}` : ''}`);
     });
   }
 

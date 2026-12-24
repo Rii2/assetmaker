@@ -43,6 +43,14 @@ const VOICE = join(FIX, 'こえ.wav');
 writeFileSync(VOICE, wavOf(spoken.pcm));
 const LONG = join(FIX, '長い声.wav');
 writeFileSync(LONG, wavOf(Float32Array.from({ length: 48000 * 23 }, (_, i) => spoken.pcm[i % spoken.pcm.length])));
+/** 14 秒あまりの声（0.4 秒の「あ」と、0.4 秒の間の繰り返し）。 */
+const LONGER = say(Array.from({ length: 18 }, () => [['a', 0.4], ['pau', 0.4]]).flat(), SPEAKERS[1], { rate: 48000 });
+/** 後から替える、別の声。 */
+const OTHER = say([['pau', 0.6], ['o', 0.4], ['pau', 0.4], ['a', 0.5], ['pau', 0.4]], SPEAKERS[0], { rate: 48000 });
+const OTHER_WAV = join(FIX, '別の声.wav');
+writeFileSync(OTHER_WAV, wavOf(OTHER.pcm));
+const LONGER_WAV = join(FIX, '輪より長い声.wav');
+writeFileSync(LONGER_WAV, wavOf(LONGER.pcm));
 const BROKEN = join(FIX, 'こわれた.wav');
 writeFileSync(BROKEN, 'これは音ではありません');
 const ENGINE_WAV = wavOf(say(VOWELS, SPEAKERS[0], { rate: 48000 }).pcm);
@@ -326,6 +334,10 @@ async function make(what, how = () => tap('.rm-voice-make')) {
   await sleep(150);
 }
 const aim = (t) => tap('.rm-voice-box .seg button', t);
+/** 自分の動きを、seconds 秒に伸び縮みさせた物にする（用意）。 */
+const stretchOwn = (id, seconds) => ev(`(() => { const s = ${S}, m = structuredClone(s.motions.find((x) => x.id === ${J(id)})), k = ${seconds} / m.duration; for (const t of m.tracks) for (const x of t.keys) x.t *= k; for (const t of m.slotTracks ?? []) for (const l of [t.tags, t.alpha, t.z]) for (const x of l ?? []) x.t *= k; for (const x of m.events ?? []) x.t *= k; s.commitMotion({ ...m, duration: ${seconds} }, '用意'); return true; })()`);
+/** 口と音の並びの、合っている数（母音の真ん中で開き・間の真ん中で閉じる）。shift = 音の頭の時刻。 */
+const matching = (tags, phones, shift = 0) => { const hit = phones.filter((x) => { const t = x.t + x.d / 2 + shift, k = tags.filter((q) => q.t <= t + 1e-6).at(-1); return ((k?.tag ?? 'closed') === 'open') === (x.p !== 'pau'); }).length; return { hit, all: phones.length, ok: hit === phones.length }; };
 
 /** 送らなくても、右の欄の見えている所に丸ごと在るか（上に別の物が載っていない事も）。 */
 const inSight = (sel, t) => ev(`(() => { const e = ${pick(sel, t)}; if (!e) return false; const r = e.getBoundingClientRect(), p = e.closest('.inspector-scroll').getBoundingClientRect(), on = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return r.top >= p.top - 1 && r.bottom <= p.bottom + 1 && !!on && (on === e || e.contains(on)); })()`);
@@ -541,7 +553,7 @@ async function main() {
     await tap('.rm-voice-watch');
     await waitFor(`${D}.stage.time() > 0.15 && ${D}.stage.canvas.dataset.audio === '1'`, 5000, '頭から動き、声が鳴る').then(() => check('押すと、動きが頭から声と一緒に動く', true), (e) => check('押すと、動きが頭から声と一緒に動く', false, e.message));
     /** ブラウザの再生の道具の、左端の再生のボタン。 */
-    const listenOnly = async () => { const p = await at('.rm-voice-audio'); await clickAt(p.left + 20, p.y); await waitFor(`!document.querySelector('.rm-voice-audio').paused`, 5000, '音だけの再生'); };
+    const listenOnly = async () => { const p = await at('.rm-voice-audio'); await clickAt(p.left + 20, p.y); await waitFor(`!document.querySelector('.rm-voice-audio').paused`, 5000, '音だけの再生'); await frames(6); }; // 「再生した」の合図は、印が変わってから十数ミリ秒後に来る
     await listenOnly();
     check('音だけを聞く間、ステージは止まる（声が 2 つ重ならない）', !(await view()).playing);
     await tap('.rm-voice-watch');
@@ -630,6 +642,62 @@ async function main() {
     check('「走り＋セリフ」が増える・音も付く', run.name === '走り＋セリフ' && !!(await guide(run.id)) && shapes(await mouthOf(run.id)).length >= 3, J(run));
     await tap('.rm-anims button', 'なし');
     check('動きを選んでいなければ、押せない訳を言う', (await disabled('.rm-voice-make')) && (await text('.rm-voice-why')).includes('動きを選ぶと使えます'), await text('.rm-voice-why'));
+  });
+
+  await step('4b', '声と、動きの長さ: 輪より長い声', async () => {
+    const id = await makeOwn('待機', '12 秒の輪'); await stretchOwn(id, 12);
+    await openVoice('声のファイル'); await chooseFile('.rm-voice-pick', undefined, LONGER_WAV); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める');
+    if (await exists('.rm-voice-text')) await type('.rm-voice-text', ''); // 前の手順の文が残っていたら、口がその文の割り振りになる
+    await aim('今の動きの口にする');
+    const before = await settled(); await make('口が付く');
+    const m = (await motions())[0], fit = matching(await mouthOf(id), LONGER.phones);
+    check('12 秒の輪に 14 秒あまりの声: 動きが声の終わりまで伸びて、口も終わりまで合う・繰り返しは切れる', Math.abs(m.duration - LONGER.duration) < 0.01 && !m.loop && fit.ok, `${J(m)} ${J(fit)}`);
+    check('知らせに、できた動きの長さと「繰り返しを切りました」', (await toast()) === `「12 秒の輪」に口を付けました（${m.duration.toFixed(1)} 秒）。繰り返しを切りました`, await toast());
+    await tap('.rm-own-field .label'); await undo();
+    check('元に戻す 1 回で、12 秒の輪に戻る', (await settled()) === before && (await motions())[0].loop);
+
+    // 音の在る動きの「長さ」: 口は音に合ったまま。音の無い動きは、今までどおり口も伸びる
+    const setLength = async (v) => { await type('.tl-num', String(v)); await enter(); await sleep(250); };
+    await aim('新しい動きにする'); await chooseFile('.rm-voice-pick', undefined, VOICE); await waitFor(`(${pick('.rm-voice-got')}?.textContent ?? '').startsWith('こえ')`, 10000, '音が読める'); await make('声の動きができる');
+    const spoke = (await motions()).at(-1).id, lips0 = await mouthOf(spoke), all0 = await settled();
+    await setLength(4); const wide = await mouthOf(spoke), len4 = (await motions()).at(-1).duration;
+    await undo(); const back = (await settled()) === all0;
+    await setLength(1); const cut = await mouthOf(spoke), len1 = (await motions()).at(-1).duration;
+    check('音の在る動きの長さを変えても、口は元の時刻のまま（短くする時だけ端で切る）・元に戻す 1 回', len4 === 4 && J(wide) === J(lips0) && back && len1 === 1 && J(cut.filter((k) => k.t < 1)) === J(lips0.filter((k) => k.t < 1)) && cut.every((k) => k.t <= 1), `${len4} 秒・${len1} 秒・${J(cut.at(-1))}`);
+    await undo(); await ev(`(${D}.guide.set(${J(spoke)}, null), true)`); await setLength(lips0.at(-1).t * 2);
+    const free = await mouthOf(spoke), k2 = (await motions()).at(-1).duration / JSON.parse(all0).at(-1).duration;
+    check('音の無い動きは、今までどおり口も一緒に伸びる', k2 > 1.5 && free.every((k, i) => Math.abs(k.t - lips0[i].t * k2) < 1e-6), `${k2.toFixed(3)} 倍`);
+
+    // 音を替えて・ずらして → 口を作り直す（声のエンジンの音素つきで作った動き）
+    await openVoice('声を作る'); await waitFor(`!!document.querySelector('.rm-voice-style')?.options.length && !document.querySelector('.rm-voice-style').disabled`, 8000, '話者');
+    await type('.rm-voice-text', 'あいうえお'); await aim('新しい動きにする'); await make('声の動きができる');
+    const made = (await motions()).at(-1).id, first = await mouthOf(made);
+    const fps = async (v) => { if (!(await exists('.rm-voice-box .rm-details[open]'))) await tap('.rm-voice-box .rm-details > summary'); await tap(`.rm-voice-box .seg[aria-label="切り替えの細かさ"] button[data-v="${v}"]`); };
+    const again = (what) => make(what, () => tap('.rm-voice-result .btn', '口を作り直す'));
+    await fps(12); await again('同じ音で作り直す');
+    check('音を替えていなければ、声のエンジンの読みどおりに作り直す', (await text('.rm-voice-how')) === '声のエンジンの読みどおり' && J(await mouthOf(made)) !== J(first), await text('.rm-voice-how'));
+    await ev(`(() => { const s = ${D}.guide, g = s.get(${J(made)}); s.set(${J(made)}, { name: g.name, pcm: g.pcm, volume: g.volume, offset: 0.5 }); return true; })()`);
+    await fps(24); await again('ずらした音で作り直す');
+    const opens = async () => (await mouthOf(made)).filter((k) => k.tag === 'open'), moved = await opens(), was = first.filter((k) => k.tag === 'open'), long = (await motions()).at(-1).duration;
+    check('音を 0.5 秒ずらして作り直すと、口も 0.5 秒後ろ・動きは声の終わりまで', was.length > 3 && moved.length === was.length && moved.every((k, i) => Math.abs(k.t - was[i].t - 0.5) < 1e-6) && Math.abs(long - spoken.duration - 0.5) < 0.05, `${was[0]?.t} → ${moved[0]?.t}・${long} 秒`);
+    await tap('.tl-snd-more'); await chooseFile('.tl-card-btns .btn', '別の音に替える…', OTHER_WAV); await waitFor(`${D}.guide.get(${J(made)}).name === '別の声'`, 10000, '音が替わる');
+    await fps(12); await again('替えた音で作り直す');
+    const swapped = matching(await mouthOf(made), OTHER.phones);
+    check('音を替えて作り直すと、今の音に合う口になる（前の声の文と音素は使わない）', swapped.ok && (await text('.rm-voice-how')) === '声の音だけから作りました', `${J(swapped)} ${await text('.rm-voice-how')}`);
+  });
+
+  await step('4c', '口の絵が 1 枚のキャラ: 「あいうえおの形を使う」を切っても、口が動く', async () => {
+    const one = await ev(`(() => { const s = ${S}, c = s.character, m = c.slots.mouth; s.commit({ ...c, slots: { ...c.slots, mouth: { variants: [m.variants[0]], active: 0 } } }, '用意'); return s.character.slots.mouth.variants.length; })()`);
+    await openVoice('声のファイル'); await chooseFile('.rm-voice-pick', undefined, VOICE); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める'); await aim('新しい動きにする');
+    if (!(await ev(`document.querySelector('.rm-voice-box .rm-details').open`))) await tap('.rm-voice-box .rm-details > summary');
+    const SW = '.rm-voice-box .rm-details .switch:has(.help)', used = () => ev(`document.querySelector('${SW} input').checked`);
+    if (await used()) await tap(`${SW} .track`);
+    const off = await used(); await make('口が動く'); await ev(`(${S}.setView({ playing: false }), true)`);
+    const id = (await motions()).at(-1).id, tags = await mouthOf(id), t = tags.find((k) => k.tag === 'open').t;
+    const pics = [await hash(0.001), await hash(t + 0.06)], sy = await ev(`(${S}.motions.at(-1).tracks.find((x) => x.bone === 'mouth' && x.prop === 'sy')?.keys ?? []).map((k) => k.v)`);
+    check('開いた口のコマは、閉じた口のコマと違う絵になる（伸び縮み 1.7 倍）・画面の文は変わらない', one === 1 && off === false && tags.every((k) => k.shape === undefined) && Math.max(...sy) === 1.7 && pics[0] !== pics[1] && (await text('.rm-voice-warn')) === '口の絵が 1 枚なので、口の形は伸び縮みで表します', `${pics.join('・')} ${await text('.rm-voice-warn')}`);
+    if (!(await ev(`document.querySelector('.rm-voice-box .rm-details').open`))) await tap('.rm-voice-box .rm-details > summary');
+    await tap(`${SW} .track`);
   });
 
   await step('5', '音つきの動画: 箱を読んで、音の道が在る', async () => {
