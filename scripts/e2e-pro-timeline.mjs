@@ -494,7 +494,7 @@ async function main() {
     await tap(byText('.tl-card .btn', '1 秒に打つ'));
     let m = await mot();
     const alpha = m.slotTracks?.find((x) => x.slot === 'body')?.alpha;
-    check('「1 秒に打つ」= 透明度のキーが 1 つ（1 手 = 絵のキーを足す）', alpha?.length === 1 && near(alpha[0].t, 1) && alpha[0].v > 0.2 && alpha[0].v < 0.6 && (await undoLabel()) === '絵のキーを足す', JSON.stringify(m.slotTracks));
+    check('「1 秒に打つ」= 透明度のキー（途中で初めて打つので、0 秒に元の 100% も残る。1 手 = 絵のキーを足す）', alpha?.length === 2 && near(alpha[0].t, 0) && alpha[0].v === 1 && near(alpha[1].t, 1) && alpha[1].v > 0.2 && alpha[1].v < 0.6 && (await undoLabel()) === '絵のキーを足す', JSON.stringify(m.slotTracks));
     check('「絵」の区分が開き、胴体・透明度 の行が見える', (await shown('.tl-row[data-row="g:slots"]')) && (await shown('.tl-row[data-row="s:body|alpha"]')) && (await text('.tl-row[data-row="s:body|alpha"] .tl-lab-2')) === '胴体透明度', await text('.tl-row[data-row="s:body|alpha"] .tl-lab-2'));
     await tap(q('.tl-row[data-row="g:slots"] .tl-add'), '絵の ＋');
     await sleep(150);
@@ -507,17 +507,17 @@ async function main() {
     await tap(byText('.tl-card .btn', '1 秒に打つ'));
     m = await mot();
     check('描く順のキーが入る', m.slotTracks?.find((x) => x.slot === 'body')?.z?.length === 1 && (await shown('.tl-row[data-row="s:body|z"]')), JSON.stringify(m.slotTracks));
-    const k = (await marks('s:body|alpha'))[0];
+    const k = (await marks('s:body|alpha'))[1];
     await clickAt(k.x, k.y);
     await clickAt(k.x, k.y);
     await sleep(150);
     check('透明度の印をもう一度押す → 値を直す窓', (await text('.tl-card .tl-card-t')) === '「胴体」の透明度', await text('.tl-card .tl-card-t'));
     r = await rect('.tl-card input[type="range"]');
     await drag(r.x + r.w * 0.4, r.cy, r.r - 2, r.cy);
-    check('離すと 1 手（透明度を変える）', near((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[0].v, 1, 0.02) && (await undoLabel()) === '透明度を変える', await undoLabel());
+    check('離すと 1 手（透明度を変える）', near((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[1].v, 1, 0.02) && (await undoLabel()) === '透明度を変える', await undoLabel());
     await shot('D-edit');
     // 窓を開いたまま: 矢印の押しっぱなし・つまみに居る間の Ctrl+Z
-    const alphaV = async () => Math.round((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[0].v * 100), said = () => ev(`[...document.querySelectorAll('.tl-card input[type="range"], .tl-card output')].map((x) => parseInt(x.value ?? x.textContent, 10)).join()`), a0 = await alphaV();
+    const alphaV = async () => Math.round((await mot()).slotTracks.find((x) => x.slot === 'body').alpha[1].v * 100), said = () => ev(`[...document.querySelectorAll('.tl-card input[type="range"], .tl-card output')].map((x) => parseInt(x.value ?? x.textContent, 10)).join()`), a0 = await alphaV();
     await rigX(`(() => { let s = d.store.settled; window.__steps = 0; d.store.subscribe(() => { if (d.store.settled !== s) { s = d.store.settled; window.__steps++; } }); return 0; })()`);
     for (let i = 0; i < 60; i++) await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: VK.ArrowLeft, ...(i ? { autoRepeat: true } : {}) });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: VK.ArrowLeft });

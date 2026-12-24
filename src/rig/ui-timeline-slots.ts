@@ -4,7 +4,7 @@ import { sampleAnimation } from './anim.ts';
 import { allSlots, slotKey, slotLabel, slotPoseOf, slotsBackToFront, slotZ } from './family.ts';
 import { deleteRefs, refId } from './key-ops.ts';
 import { sameWant } from './key-split.ts';
-import { snapMotionTime } from './motion-edit.ts';
+import { keepStart, snapMotionTime } from './motion-edit.ts';
 import type { AnyRef, SlotRowKind } from './pose-types.ts';
 import { heldTime, setAlpha, setSwap, setZ, slotKeys, swapAt, swapLabel } from './slot-keys.ts';
 import { SLOT_KIND_LABEL, zStep } from './timeline-lanes.ts';
@@ -181,7 +181,7 @@ export function createSlots(ctx: TlCtx, show: (rowId: string) => void): TlSlots 
     let mine = false;
 
     const settled = (): RigAnimation | null => store.settled.motions.find((m) => m.id === a0.id) ?? null;
-    const made = (x: RigAnimation): RigAnimation => (kind === 'swap' ? setSwap(x, slot, t, choices(slot)[want]?.want ?? {}) : kind === 'alpha' ? setAlpha(x, slot, t, alpha) : setZ(x, slot, t, z));
+    const made = (x: RigAnimation): RigAnimation => (kind === 'swap' ? setSwap(x, slot, t, choices(slot)[want]?.want ?? {}) : kind === 'alpha' ? keepStart(x, setAlpha(x, slot, t, alpha)) : setZ(x, slot, t, z)); // 透明度を途中で初めて打つ時は、直す前の値を 0 秒に残す
     /** 選んでいる物を、ステージの絵に出す（積まない）。 */
     const preview = (): void => { const s = settled(); if (s) { mine = true; try { store.previewMotion(made(s)); } finally { mine = false; } } };
     const drop = (): void => { const s = settled(); if (s && store.previewing) store.commitMotion(s, ''); };
