@@ -52,7 +52,7 @@ function world(o: { pre?: Partial<Record<DraftSlot, string>>; taken?: DraftSlot[
     }
     t = Math.max(t, end); await settle();
   };
-  return { saver, st, data, held, elsewhere, pass, edit(name = 'A') { st.cur = { ref: {}, name }; saver.touch(); }, setFail(e: unknown) { fail = e; }, hold() { let open!: () => void; gate = new Promise<void>((r) => { open = r; }); return () => { gate = null; open(); }; } };
+  return { saver, st, data, box, held, elsewhere, pass, edit(name = 'A') { st.cur = { ref: {}, name }; saver.touch(); }, setFail(e: unknown) { fail = e; }, hold() { let open!: () => void; gate = new Promise<void>((r) => { open = r; }); return () => { gate = null; open(); }; } };
 }
 
 {
@@ -157,6 +157,42 @@ function world(o: { pre?: Partial<Record<DraftSlot, string>>; taken?: DraftSlot[
   check('一覧を読む前でも、前回の控えに上書きしない', w.data.get('a')!.name === 'x'); await p;
   w.elsewhere.add('b');
   check('別のタブの控えは開けない', (await w.saver.take('b')) === null && (await w.saver.take('c')) === null);
+}
+{ // いくつも窓を開いている時（画面を開いた後に、ほかの窓の控えが出たり消えたりする）
+  const w = world({ taken: ['a'] }); await w.saver.init();
+  w.data.set('a', { name: '閉じた窓', at: 5, bytes: new Uint8Array([9]) }); w.elsewhere.delete('a'); // 開いた後に、ほかの窓が控えを残して閉じた
+  w.edit('この窓'); await w.pass(200);
+  check('書く所を決める前に読み直す: 後から閉じた窓の控えに上書きしない', w.data.get('a')!.name === '閉じた窓' && w.data.get('b')?.name === 'この窓', [...w.data].map(([s, d]) => `${s}:${d.name}`).join());
+  check('読み直した一覧は、画面にも出る', w.st.list.length === 1 && w.st.list[0].name === '閉じた窓');
+  w.data.set('c', { name: '3 つ目', at: 1, bytes: new Uint8Array([9]) }); w.edit('この窓 2'); await w.pass(200);
+  check('自分の控えは、今の所へ書き続ける', w.data.get('b')!.name === 'この窓 2' && w.data.size === 3);
+  const x = world({ taken: ['a'], pre: { a: '使っている窓' } }); await x.saver.init();
+  const claim = x.box.claim; x.box.claim = async (s) => { if (s === 'a') x.elsewhere.delete('a'); return claim(s); }; // 一覧を読んだ後、取る直前に閉じた
+  x.edit('この窓'); await x.pass(200);
+  check('読み直した直後に閉じた窓の控えにも、上書きしない', x.data.get('a')!.name === '使っている窓' && x.data.get('b')?.name === 'この窓' && !x.held.has('a'), [...x.data].map(([s, d]) => `${s}:${d.name}`).join());
+  const y = world({ pre: { a: '古い', b: '中' }, taken: ['c'] }); y.data.set('c', { name: '使用中', at: 1, bytes: new Uint8Array([9]) }); await y.saver.init();
+  y.edit('今'); await y.pass(200);
+  check('3 つとも在る時だけ、いちばん古い所を使う（使っている窓の所は取らない）', y.data.get('a')!.name === '今' && y.data.get('b')!.name === '中' && y.data.get('c')!.name === '使用中');
+}
+{ // 別の作品へ移った後の知らせ（移った先は、まだ変更が無い）
+  const w = world(); await w.saver.init(); w.edit('前の作品'); await w.pass(200);
+  w.saver.leave(); w.st.cur = null; w.saver.touch(); await w.pass(200);
+  check('手放した後に「変わった」と来ても、前の作品の控えは残る', w.data.size === 1 && w.saver.drafts.length === 1);
+  const x = world(); await x.saver.init(); x.edit('途中'); const open = x.hold(); await x.pass(150);
+  x.saver.leave(); x.st.cur = null; x.saver.touch(); open(); await settle();
+  check('書いている途中で移り、移った先に変更が無くても、前の作品の控えは残る', x.data.size === 1 && x.saver.drafts[0]?.name === '途中' && x.held.size === 0);
+  x.edit('次'); await x.pass(200); const open2 = x.hold(); x.edit('次 2'); await x.pass(150); x.st.cur = null; x.saver.touch(); open2(); await settle();
+  check('その後で、書いている途中に変更が無くなった時は、控えを消す', [...x.data.values()].map((d) => d.name).join() === '途中', [...x.data.values()].map((d) => d.name).join());
+}
+{ // 前回の控えを読んだが、開けなかった
+  const w = world({ pre: { a: '前回' } }); await w.saver.init(); w.edit('今'); await w.pass(200); await w.saver.take('a');
+  w.saver.giveUp('a'); w.saver.giveUp('b');
+  check('開けなかった控えは手放し、残す・自分の控えは手放さない', [...w.held].join() === 'b' && w.data.get('a')?.name === '前回' && w.saver.drafts.length === 1);
+}
+{ // 書いている途中で、前回の控えを開いた（動画は、今の控えを残してから開いた所へ移る）
+  const w = world({ pre: { b: '前回' } }); await w.saver.init(); w.edit('今'); await w.pass(200); w.edit('今 2'); const open = w.hold(); await w.pass(5000);
+  await w.saver.take('b'); w.saver.leave(); w.st.cur = { ref: {}, name: '前回' }; w.saver.adopt('b', w.st.cur.ref); open(); await settle();
+  check('書いている途中で前回の控えを開いても、残した控えは消えない', w.data.get('a')?.name === '今 2' && w.data.get('b')?.name === '前回' && [...w.held].join() === 'b' && w.saver.drafts.map((d) => d.slot).join() === 'a', [...w.data].map(([s, d]) => `${s}:${d.name}`).join());
 }
 check('isFull', isFull({ name: 'QuotaExceededError' }) && !isFull(new Error('x')) && !isFull(null));
 

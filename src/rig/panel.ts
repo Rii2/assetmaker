@@ -116,7 +116,7 @@ interface BusyJob { text: string; ratio?: number; cancel?(): void }
 interface SecParts { details: HTMLDetailsElement; summary: HTMLElement; status: HTMLElement; root: HTMLElement; err: HTMLElement; busy: HTMLElement; barFill: HTMLElement; busyText: HTMLElement; cancelBtn: HTMLButtonElement }
 
 export function createRigPanel(host: RigHost): RigPanel {
-  const store = createRigStore({ templates: BUILTIN_TEMPLATES, storage: localStorage });
+  const store = createRigStore({ templates: BUILTIN_TEMPLATES, storage: localStorage, onStorage: (cb) => window.addEventListener('storage', (e) => { if (e.storageArea === localStorage) cb(e.key); }) });
   const png = browserPng;
   const requester = createRequester();
   const request = requester.request;
@@ -535,7 +535,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (!(await confirmReplace())) return;
     const d = await autosaver.take(slot);
     if (!d) { host.toast(DRAFT_GONE, 'error', 6000); return; }
-    if (!(await openAmchar(d.bytes))) return;
+    if (!(await openAmchar(d.bytes))) { autosaver.giveUp(slot); return; }
     resumed = true; cleanRef = null; clean = null;
     autosaver.adopt(slot, store.settled);
     const m = (d.meta ?? {}) as { step?: unknown; animId?: unknown };

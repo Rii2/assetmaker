@@ -36,9 +36,11 @@ export interface Autosaver {
   settle(ref?: object): void;
   /** 別の作品に移る。今の控えは「前回の続き」として残し、次からは別の所へ書く。 */
   leave(): void;
-  /** 前回の控えの中身を読んで、このタブの物にする（続きはここへ書く）。開けたら adopt を呼ぶ。 */
+  /** 前回の控えの中身を読んで、このタブの物にする（続きはここへ書く）。開けたら adopt・開けなかったら giveUp を呼ぶ。 */
   take(slot: DraftSlot): Promise<{ name: string; bytes: Uint8Array; meta?: unknown } | null>;
   adopt(slot: DraftSlot, ref: object): void;
+  /** take した控えを開けなかった（読めない・中止）。控えは残したまま、このタブの物ではなくす。 */
+  giveUp(slot: DraftSlot): void;
   discard(slot: DraftSlot): Promise<void>;
   dispose(): void;
 }
@@ -65,14 +67,22 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
 
   const publish = (): void => h.onList?.(drafts);
   const arm = (ms: number): void => { clearTimer(timer); if (!disposed) timer = setTimer(() => { void tick(); }, ms); };
-  async function slotToUse(): Promise<DraftSlot | null> {
+  /** 書く所。初めて決める時は、置き場を読み直してから（画面を開いた後に、ほかの窓が控えを残して閉じている事がある）。 */
+  async function slotToUse(g: number): Promise<DraftSlot | null> {
     if (mine) return mine;
-    const free = SLOTS.filter((s) => !drafts.some((d) => d.slot === s));
-    for (const s of [...free, ...drafts.map((d) => d.slot).reverse()]) { // 全部ふさがっていたら、いちばん古い控えの所
+    const taken = (s: DraftSlot): boolean => drafts.some((d) => d.slot === s);
+    const own = (s: DraftSlot): DraftSlot => { if (g === gen) mine = s; return s; };
+    await relist();
+    for (const s of SLOTS.filter((x) => !taken(x))) {
       if (!(await h.box.claim(s))) continue;
-      mine = s;
-      if (drafts.some((d) => d.slot === s)) { drafts = drafts.filter((d) => d.slot !== s); publish(); }
-      return s;
+      await relist(); // ほかの窓が使っている所は一覧に出ない。取れた時は、空いていたのか、残して閉じたのかを見分ける
+      if (!taken(s)) return own(s);
+      h.box.release(s);
+    }
+    for (const s of drafts.map((d) => d.slot).reverse()) { // 全部ふさがっていたら、いちばん古い控えの所
+      if (!(await h.box.claim(s))) continue;
+      drafts = drafts.filter((d) => d.slot !== s); publish();
+      return own(s);
     }
     return null;
   }
@@ -80,12 +90,12 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
     await listed;
     const c = h.current();
     if (!c || c.ref === stored || disposed) return;
-    const g = gen; const t0 = now();
+    const g = gen; const t0 = now(); left = false;
     try {
       const bytes = await h.pack(c.ref);
       if (!bytes) { arm(h.delay); return; }
       if (g !== gen || h.current() === null) return; // 書く前に、保存した・別の作品へ移った
-      const slot = await slotToUse();
+      const slot = await slotToUse(g);
       if (!slot) return; // 3 つとも別のタブが使っている
       await h.box.save(slot, { name: c.name, at: now(), bytes, ...(c.meta !== undefined ? { meta: c.meta } : {}) });
       if (g !== gen) { // 書いている間に、保存した（残さない）・別の作品へ移った（「前回の続き」として残す）
@@ -112,7 +122,11 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
     working = write().finally(() => { working = null; });
     return working;
   }
-  const relist = (): Promise<void> => h.box.list().then((l) => { drafts = l.filter((d) => d.slot !== mine); publish(); });
+  const relist = (): Promise<void> => h.box.list().then((l) => {
+    const was = drafts;
+    drafts = l.filter((d) => d.slot !== mine);
+    if (drafts.length !== was.length || drafts.some((d, i) => d.slot !== was[i].slot || d.at !== was[i].at)) publish();
+  });
   const forget = (): void => {
     gen++; left = false; clearTimer(timer); rest = 0;
     const s = mine; mine = null; stored = null;
@@ -127,7 +141,7 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
     },
     touch() {
       if (disposed) return;
-      if (!h.current()) { clearTimer(timer); if (mine || working) forget(); return; } // 元の中身に戻した・閉じた: 控えは要らない
+      if (!h.current()) { clearTimer(timer); if (mine || (working && !left)) forget(); return; } // 元の中身に戻した・閉じた: 控えは要らない（書いている途中の物が、手放した前の作品なら残す）
       arm(Math.max(h.delay, rest));
     },
     flush() { clearTimer(timer); return tick(); },
@@ -152,11 +166,12 @@ export function createAutosaver(h: AutosaverHost): Autosaver {
     },
     adopt(slot, ref) {
       const old = mine;
-      gen++; left = false; clearTimer(timer);
+      gen++; clearTimer(timer); // left はそのまま: 先に手放した（leave）前の作品を書いている途中なら、書き終えた物を残す
       mine = slot; stored = ref;
       if (old && old !== slot) void h.box.clear(old).catch(() => {}).then(() => { if (mine !== old) h.box.release(old); });
       drafts = drafts.filter((d) => d.slot !== slot); publish();
     },
+    giveUp(slot) { if (mine !== slot) h.box.release(slot); },
     async discard(slot) {
       drafts = drafts.filter((d) => d.slot !== slot); publish();
       if (!(await h.box.claim(slot))) return;

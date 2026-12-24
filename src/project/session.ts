@@ -13,7 +13,7 @@ import type { WorkPart } from './part.ts';
 import { WORK_MAX, WorkError } from './work.ts';
 import type { Work } from './work.ts';
 
-interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; /** 今開いている物の控え（「続きから」には並べない）。 */ slot?(): DraftSlot | null }
+interface PartScreen { resume(slot: DraftSlot): Promise<void>; readonly work: WorkPart; }
 export interface SessionHost {
   shell: Shell;
   client: ProjectClient;
@@ -104,7 +104,7 @@ export function createSession(h: SessionHost): Session {
   async function readOthers(): Promise<void> {
     const row = (where: string, screen: WorkspaceId, load: () => Promise<PartScreen | null>) => (info: DraftInfo): DraftRow => ({ info, where, open: () => { h.shell.set(screen); void load().then((p) => p?.resume(info.slot)); } });
     const [rig, scene] = await Promise.all([openDraftBox('assetmaker.rig').list(), openDraftBox('assetmaker.scene').list()]);
-    others = [...rig.map(row('アニメ', 'rig', h.loadRig)), ...scene.filter((d) => d.slot !== h.scene()?.slot?.()).map(row('動画', 'scene', h.loadScene))];
+    others = [...rig.map(row('アニメ', 'rig', h.loadRig)), ...scene.map(row('動画', 'scene', h.loadScene))];
     renderRows();
   }
   async function resume(slot: DraftSlot): Promise<void> {
@@ -113,7 +113,7 @@ export function createSession(h: SessionHost): Session {
     const d = await saver.take(slot);
     if (!d) { h.toast(DRAFT_GONE, 'error', 6000); return; }
     await busyWith('前回の続きを開いています', async (progress) => {
-      const { work, notes } = await h.client.unpackWork(d.bytes, progress);
+      const { work, notes } = await h.client.unpackWork(d.bytes, progress).catch((e: unknown) => { saver.giveUp(slot); throw e; });
       const lost = await load(work);
       title = ''; filed = null; resumed = work.source !== null;
       saver.adopt(slot, rev);
@@ -163,6 +163,7 @@ export function createSession(h: SessionHost): Session {
   }
   async function openFile(file: File): Promise<void> {
     if (working) { h.toast('処理中です'); return; }
+    if (h.rig()?.work.busy() || h.scene()?.work.busy()) { h.toast('書き出しが終わるか、中止してから開いてください', 'error', 6000); return; } // 片方だけが替わらないように、何も替えない
     if (file.size > WORK_MAX) { h.toast('ファイルが大きすぎます', 'error'); return; }
     if ((unsaved() || h.rig()?.work.dirty() || h.scene()?.work.dirty()) && !(await askDialog('今の作業を閉じて、作品を開きますか。保存していない変更は消えます', '開く'))) return;
     await busyWith('作品を開いています', async (progress) => {
