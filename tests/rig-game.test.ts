@@ -1,5 +1,6 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-game.test.ts
 // ゲーム向けの書き出し（web・dragonbones・parts）の試験。契約は docs/assetmaker/game-contract.md。依存なしで走る。
+import { setFace } from '../src/rig/face/params.ts';
 import { rigidFaceMotion } from '../src/rig/face/warp.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -193,6 +194,49 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
     }
   }
   check('接地: 基準の低い点は着せ替えたときだけ測り直し、出る姿勢は毎コマ測り直したときと 1 ビットも違わない', !wrong && measured > 4 && measured <= looks, wrong || `${frames} コマ・測ったのは ${measured} 回（着せ替えは ${looks} 回）`);
+}
+// ---- 1e. いつもの顔が半目・見開きでも、「閉じ」の絵はつぶれない・伸びない（自動のまばたき・混ぜ・重ね・着せ替え）---------
+{
+  let seed = 9;
+  const R = (): number => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, one = <T>(a: readonly T[]): T => a[Math.floor(R() * a.length)];
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === 'front-sd')!, c0 = buildMannequin(t), idle = PRESET_ANIMATIONS.find((a) => a.id === 'idle' && fits(a, t))!;
+  const anims = PRESET_ANIMATIONS.filter((a) => fits(a, t) && ['idle', 'walk', 'hit', 'joy', 'surprise'].includes(a.id)), tall = (m: readonly number[]): number => Math.hypot(m[2], m[3]);
+  const eye = (items: readonly RigItem[], slot: string): RigItem => items.find((x) => x.slot === slot)!;
+  const plain = docOf(c0, t, anims);
+  let off = 0, at = '', shut = 0, blinks = 0, editor = 0, kept = true, before = 0;
+  for (const [lidL, lidR] of [[0.45, 0.7], [-1, 0.2]]) {
+    const c = setFace(c0, { lidL, lidR }), doc = docOf(c, t, anims), lid = { eyeL: lidL, eyeR: lidR };
+    const scale = (v: number): number => (v > 0 ? 1 - 0.88 * v : 1 - 0.14 * v);
+    // 足した項目は lids だけ: 骨の sy は、まぶたの分こみのまま（前の版の再生プログラムは、今までと同じ絵を出す）
+    const bare = JSON.parse(JSON.stringify(doc)) as RigDoc;
+    for (const m of bare.motions) delete m.lids;
+    kept &&= doc.motions.every((m) => m.lids) && Math.abs((bare.motions[0].bones.eyeL.sy ?? [[0, 1]])[0][1] - scale(lidL)) < 1e-4;
+    // ふつうの顔のキャラクターと同じ操作をして、目の縦の長さを比べる
+    const [a, b, old] = [plain, doc, bare].map((d) => new RigAsset(d).create({ seed: 1 }));
+    for (let i = 0; i < 900; i++) {
+      const r = R(), m = one(plain.motions).id, fade = one([0, 0.15, 0.4]), layer = one([0, 0, 1]), im = one(plain.slots.find((x) => x.id === 'eyeL')!.images), back = one([true, true, false]);
+      for (const h of [a, b, old]) { if (r < 0.05) h.play(m, layer ? { fade, layer, bones: ['eyeL', 'eyeR', 'armUpperL'] } : { fade }); else if (r < 0.06) h.setSlot('eyeL', im); else if (r < 0.09 && back) h.setLook(new RigAsset(plain).create({ play: null }).look()); h.update(1 / 30); }
+      for (const slot of ['eyeL', 'eyeR'] as const) {
+        const p = eye(a.items(), slot), q = eye(b.items(), slot), closed = q.image.tag === 'closed';
+        const d = p.image.id === q.image.id ? Math.abs(tall(q.matrix) / tall(p.matrix) - (closed ? 1 : scale(lid[slot]))) : Infinity;
+        if (closed) shut++;
+        if (d > off) { off = d; at = `${b.playing()} ${slot} ${q.image.name} ${i}`; }
+      }
+    }
+    // 待機のまばたき: 編集画面の「閉じ」の絵と同じ高さ。lids の無い前の JSON は、今までどおり動く（閉じた絵がつぶれるのも同じ）
+    const h = new RigAsset(doc).create({ play: 'idle' }), prev = new RigAsset(bare).create({ play: 'idle' }), st = createAuto(1);
+    for (let i = 0; i < 360; i++) {
+      h.update(1 / 30); prev.update(1 / 30);
+      const s = solve(c, t, stepAuto(st, c, t, sampleAnimation(idle, h.time()), 1 / 30, JOB.auto)), g = eye(h.items(), 'eyeL'), w = s.items.find((x) => x.slot === 'eyeL')!;
+      if (g.image.id !== w.attachment.id) editor = Infinity;
+      if (g.image.tag !== 'closed') continue;
+      blinks++; editor = Math.max(editor, Math.abs(tall(g.matrix) - tall(w.m)));
+      before = Math.max(before, Math.abs(tall(eye(prev.items(), 'eyeL').matrix) / tall(g.matrix) - scale(lidL)));
+    }
+  }
+  check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
+  check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
+  check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && !JSON.stringify(docOf(setFace(c0, { gazeX: 0.5, browL: 0.4 }), t, [idle])).includes('"lids"'));
 }
 
 // ---- 2. 書き出し一式（本物の handler と同じ道）---------------------------------------------------

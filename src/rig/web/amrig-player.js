@@ -219,6 +219,11 @@ function samplePose(motion, time) {
     for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time, prop === 'sx' || prop === 'sy' ? SCALE_LOW : undefined);
     bones[id] = p;
   }
+  // 半目・見開きの顔の目: 骨の sy はまぶたの分こみなので、除いた分に替えて、まぶたの分（lid）は出す絵が決まってから掛ける（_applyAuto）
+  for (const id in motion.lids || {}) {
+    const l = motion.lids[id];
+    bones[id] = Object.assign({}, bones[id] || REST, { sy: l.sy ? sampleKeys(l.sy, time, SCALE_LOW) : 1, lid: sampleKeys(l.lid, time) });
+  }
   for (const id in ms) {
     const s = {};
     if (ms[id].alpha) s.alpha = Math.min(1, Math.max(0, sampleKeys(ms[id].alpha, time)));
@@ -248,6 +253,7 @@ function blendPose(a, b, w, only) {
     const p = a.bones[id] || REST, q = b.bones[id] || REST;
     const o = {};
     for (const k of PROPS) o[k] = p[k] + (q[k] - p[k]) * w;
+    if (p.lid !== undefined || q.lid !== undefined) { const from = p.lid === undefined ? 1 : p.lid; o.lid = from + ((q.lid === undefined ? 1 : q.lid) - from) * w; }
     return o;
   };
   for (const id in a.bones) bones[id] = only && !only.bones.has(id) ? a.bones[id] : mix(id);
@@ -616,6 +622,13 @@ class RigCharacter {
           if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
         } else bone(e.bone).sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
       }
+    }
+    // まぶたの分は、「閉じ」の絵には掛けない（編集画面の faceItems と同じ）
+    for (const e of def.eyes || []) {
+      const lid = bones[e.bone] && bones[e.bone].lid, sd = this.asset._slot.get(e.slot);
+      if (lid === undefined) continue;
+      const image = sd && this._imageOf(sd, slots[e.slot]);
+      if (!image || image.tag !== 'closed') bone(e.bone).sy *= lid;
     }
     if (m.sway > 0 && !(step > 0)) {
       // 時間を進めずに計算し直すとき（止めている間・着せ替えた直後）も、今の揺れのまま
