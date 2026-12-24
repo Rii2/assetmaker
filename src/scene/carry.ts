@@ -209,7 +209,7 @@ const sameLength = (a: number, b: number, fps: number): boolean => Math.abs(a - 
 // ---- 知らせ ----------------------------------------------------------------------------------
 
 /** 名前を 3 つまで。 */
-const few = (names: readonly string[]): string => `${names.slice(0, 3).join('・')}${names.length > 3 ? ` ほか ${names.length - 3} つ` : ''}`;
+const few = (names: readonly string[]): string => `${names.slice(0, 3).join('・')}${names.length > 3 ? ` ほか ${names.length - 3} 個` : ''}`;
 /** 今の姿に入れ替えた。使っていたのに無くなった動き・口の絵・衣装（replaceCastReport）があれば、その名前も言う。 */
 export function swappedText(name: string, x: { lost: readonly string[]; faces: readonly string[]; skins: readonly string[] }): string {
   return `動画の「${name}」を、今の姿に入れ替えました${x.lost.length ? `。無くなった動き（${few(x.lost)}）の所は「待機」にしました` : ''}${x.faces.length ? `。無くなった口の絵（${few(x.faces)}）の所は、ふつうの口にしました` : ''}${x.skins.length ? `。無くなった衣装（${few(x.skins)}）の所は、今の見た目にしました` : ''}`;
