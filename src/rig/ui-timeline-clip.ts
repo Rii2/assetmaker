@@ -2,7 +2,7 @@
 import { sampleAnimation } from './anim.ts';
 import { copyRefs, deleteRefs, listRefs, pasteClip } from './key-ops.ts';
 import { mirrorBone } from './motion-turn.ts';
-import { setKeysAt, snapMotionTime } from './motion-edit.ts';
+import { keepStart, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { mirrorPose } from './pose-edit.ts';
 import { KEY_SNAP, MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { KeyClip } from './pose-types.ts';
@@ -45,7 +45,7 @@ export function createClip(ctx: TlCtx, onChange: () => void): TlClip {
   function keyChanged(a: RigAnimation, t: number, to: FramePose, label: string, none: string): void {
     const bones = poseDiffBones(sampleAnimation(a, t), to);
     if (!bones.length) { actions.toast(none); return; }
-    ctx.commit(setKeysAt(a, t, to, bones, { props: PROPS }), label); // hip などの tx・ty・sx・sy も写す
+    ctx.commit(keepStart(a, setKeysAt(a, t, to, bones, { props: PROPS })), label); // hip などの tx・ty・sx・sy も写す
   }
   /** 選んだキーの控え。合図を選んでいて、まだ自分の合図が無ければ、写してから。 */
   function take(): { clip: KeyClip; n: number } | null {

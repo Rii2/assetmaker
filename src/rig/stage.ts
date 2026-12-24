@@ -14,7 +14,7 @@ import type { AutoState } from './auto.ts';
 import { setJoint } from './character.ts';
 import { boneDef, boneOrder, childrenOf, boneLabel, slotDef, usedBones } from './family.ts';
 import { limitsFor, widenLimits } from './limits.ts';
-import { keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
+import { keepStart, keyTimes, setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { changedBones, dragJoint, grabKind, jointWorld, rotateBone } from './pose-edit.ts';
 import type { JointLimits } from './pose-types.ts';
 import { solve, solveStill } from './skeleton.ts';
@@ -843,7 +843,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         pose = rotateBone(d.p0, d.id, d.acc, d.limits);
         bones = changedBones(d.p0, pose).length ? [d.id] : [];
       }
-      d.a1 = bones.length ? setKeysAt(d.a0, d.t, pose, bones) : d.a0;
+      d.a1 = bones.length ? keepStart(d.a0, setKeysAt(d.a0, d.t, pose, bones)) : d.a0;
       emitMotion(() => store.previewMotion(d.a1));
       limitMarks = limitHits(pose, d.limits, bones);
       drawDirty = true;
@@ -1052,7 +1052,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     if (!rotNudge) { const v = store.view; rotNudge = { id: m.id, a0: m, timer: 0, animId: v.animId, step: v.step, studio: v.studio, tpl: store.template.id }; }
     window.clearTimeout(rotNudge.timer);
     rotNudge.timer = window.setTimeout(flushRot, NUDGE_COMMIT_MS);
-    const a1 = setKeysAt(m, clock.t, pose, [sel]);
+    const a1 = keepStart(m, setKeysAt(m, clock.t, pose, [sel]));
     emitMotion(() => store.previewMotion(a1));
     kick();
   }
@@ -1068,7 +1068,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     flushRot();
     const cur = curMotion();
     if (!cur) return;
-    const a1 = setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]);
+    const a1 = keepStart(cur, setKeysAt(cur, clock.t, sampleAnimation(cur, clock.t), [sel]));
     const def = boneDef(sel);
     const name = def ? boneLabel(c, sel) : sel;
     if (JSON.stringify(a1.tracks) === JSON.stringify(cur.tracks)) { live.textContent = `${name}のキーは ${clock.t.toFixed(2)} 秒にすでにあります`; return; }

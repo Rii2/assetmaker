@@ -11,7 +11,7 @@ import type { RowAt, Rows, ZKey } from './key-rows.ts';
 import { sameWant, stateAt } from './key-split.ts';
 import { limitsFor, widenLimits } from './limits.ts';
 import { motionGesture } from './motion-gesture.ts';
-import { snapMotionTime } from './motion-edit.ts';
+import { keepStart, snapMotionTime } from './motion-edit.ts';
 import type { AnyRef } from './pose-types.ts';
 import { heldTime, setSwap, setZ, slotKeys, swapAt, Z_LIMIT } from './slot-keys.ts';
 import { stepKeyTime } from './timeline-model.ts';
@@ -95,7 +95,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   const change = (kind: Smooth, shown: number, done: boolean): number => {
     const row = at(kind);
     if (!on || !row) return shown;
-    const v = inner(kind, shown), { t } = on, make = (a: RigAnimation): RigAnimation => putValue(a, row, t, v);
+    const v = inner(kind, shown), { t } = on, make = (a: RigAnimation): RigAnimation => keepStart(a, putValue(a, row, t, v));
     if (!done) { g.preview(make); return shownOf(kind, v); }
     begin();
     g.commit('キーを打つ', make);
@@ -143,7 +143,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
       const row = at(kind);
       if (!row) return;
       if (was) erase((a, t) => (keyed(openRows(a), row, t) ? [refOf(row, t)!] : []));
-      else edit('キーを打つ', (a, t) => putValue(a, row, t, valueOf(kind, a, t)));
+      else edit('キーを打つ', (a, t) => keepStart(a, putValue(a, row, t, valueOf(kind, a, t))));
     });
     dots[kind] = d;
     d.el.dataset.kind = kind;
@@ -179,7 +179,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     if (!on) return;
     const { bone } = on;
     if (was) erase((a, t) => boneRefsAt(a, bone, t));
-    else edit('キーを打つ', (a, t) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keyBone(a, bone, t, (k) => p[k]); });
+    else edit('キーを打つ', (a, t) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keepStart(a, keyBone(a, bone, t, (k) => p[k])); });
   });
   const steps = h('div', 'ri-steps');
   steps.append(prev, boneDot.el, next);

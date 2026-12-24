@@ -1,7 +1,7 @@
 // ポーズ集: 組み込みのポーズ（presets/poses.ts）と、自分で覚えたポーズ（pose-store.ts）を、今の時刻に当てる・覚える・整理する。
 import { sampleAnimation } from './anim.ts';
 import { motionFits } from './family.ts';
-import { applyPoseAt } from './motion-edit.ts';
+import { applyPoseAt, keepStart } from './motion-edit.ts';
 import { createPoseStore } from './pose-store.ts';
 import type { PoseStore } from './pose-store.ts';
 import { POSE_MAX } from './pose-types.ts';
@@ -40,8 +40,8 @@ export function createPoses(ctx: TlCtx, poses: PoseStore = createPoseStore()): T
   function use(pose: FramePose): void {
     const a = ctx.anim(), next = a && applyAll(a, ctx.now(a), pose);
     if (!a) return;
-    if (!next) { actions.toast('キーを打つ骨がありません'); return; }
-    ctx.commit(next, 'ポーズを当てる');
+    if (!next) { actions.toast(Object.keys(pose.bones).length + Object.keys(pose.slots).length ? 'キーを打つ骨がありません' : 'もう「立つ」の姿です。ほかの時刻でポーズを付けると、ここは「立つ」のまま残ります'); return; }
+    ctx.commit(keepStart(a, next), 'ポーズを当てる');
   }
 
   // ---- 覚える ----
