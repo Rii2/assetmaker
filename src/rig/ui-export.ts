@@ -115,11 +115,10 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
 
   const measureLine = h('p', 're-measure');
   measureLine.setAttribute('aria-live', 'polite');
-  /** 直前の書き出しの知らせ（音を入れられなかった・背景を塗った など）。画面の下の知らせは 1 つずつしか出ず、すぐ消えるので、次に何か変えるまで残す。 */
+  /** 直前の書き出しの注意（音を入れられなかった・背景を塗った・入らなかった動きの数 など）。次に何か変えるまで残す。画面の下の知らせに出すと、1 つしか出ないので「保存しました」を消し、失敗したように見える。 */
   const notesBox = h('div', 're-notes');
   notesBox.setAttribute('role', 'status');
   const showNotes = (notes: readonly string[]): void => { notesBox.replaceChildren(...notes.map((n) => h('p', 'rm-note', n))); notesBox.hidden = notes.length === 0; };
-  showNotes([]);
   animBody.append(animField.el, allSw.el, skinField.el, fpsField.el, scaleField.el, soundBox, details, measureLine);
   aimSwitches(animBody);
 
@@ -127,11 +126,12 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
   const dock = h('div', 'rs-dock re-dock');
   const go = h('button', 'btn btn-primary btn-block rs-go', '書き出す');
   go.type = 'button';
-  dock.append(go);
+  dock.append(notesBox, go); // 押したボタンのすぐ上（設定の続きに置くと、下に隠れて見えない）
+  showNotes([]);
 
   const empty = h('p', 'rm-note rm-empty', '絵を入れると使えます');
   const body = h('div', 'rm-body');
-  body.append(fieldEl('種類', kinds).el, desc, animBody, notesBox);
+  body.append(fieldEl('種類', kinds).el, desc, animBody);
   wrap.append(empty, body, dock);
 
   // ---- 状態 → 画面 ----
@@ -149,6 +149,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     const sig = anims.map((a) => a.id).join('|');
     if (animList.dataset.sig !== sig) {
       animList.dataset.sig = sig;
+      shownAnims = '';
       animList.replaceChildren(...anims.map((a) => checkRow(a.id, a.name, (on) => {
         ui.animTouched = true;
         const set = new Set(ui.animIds);
@@ -173,6 +174,21 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     for (const i of animList.querySelectorAll<HTMLInputElement>('input')) i.checked = ui.animIds.includes(i.dataset.id ?? '');
     for (const i of skinList.querySelectorAll<HTMLInputElement>('input')) i.checked = ui.skinPick.includes(i.dataset.id ?? '');
     skinList.hidden = ui.skinMode !== 'pick';
+  }
+
+  /** 直前に見せた「選ばれている動き」。 */
+  let shownAnims = '';
+  /** 選ばれている動きを、一覧の見えている所へ出す（自分の動きは一覧の終わりに在るので、何が書き出されるのか分からない）。自分で選んでいる間は動かさない。 */
+  function showPicked(): void {
+    const key = ui.animIds.join('|');
+    if (store.view.step !== 4 || ui.animTouched || key === shownAnims) return;
+    requestAnimationFrame(() => { // 段が開くのを待つ
+      const row = animList.querySelector('input:checked')?.closest('label');
+      if (!alive || !row || !animList.clientHeight) return;
+      shownAnims = key;
+      const a = animList.getBoundingClientRect(), b = row.getBoundingClientRect();
+      if (b.top < a.top || b.bottom > a.bottom) animList.scrollTop += (b.top + b.bottom - a.top - a.bottom) / 2;
+    });
   }
 
   function paintMeasure(reason: string | null): void {
@@ -225,6 +241,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     trimSw.el.hidden = ui.kind !== 'sheet';
     trimSw.set(ui.trim);
     renderLists();
+    showPicked();
     const job = currentJob();
     const withSound = soundIds(job.animIds, guideOf).length;
     soundBox.hidden = !usesSound(ui.kind) || withSound === 0;
@@ -302,7 +319,6 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
       for (const f of files) ctx.save(new Blob([f.data as BlobPart], { type: mimeOf(f.name) }), f.name);
       showNotes(notes);
       if (files.length) ctx.toast(savedText(files[0].name));
-      if (notes.length) ctx.toast(notes.join('。'), 'error'); // 入らなかった動きの数など（注意の色）
     } catch (e) {
       ctx.showError(e, 'export');
     } finally {

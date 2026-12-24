@@ -28,14 +28,17 @@ export function mountShift(ctx: RigSectionCtx): ShiftPanel {
   let from = 0;
   let raf = 0;
   let studio = false;
+  let opener: HTMLElement | null = null;
   const trial = createTrial(store, {
     el,
     make: (b) => (from > 0 ? shiftMotion(b, -from) : b),
     ended(why) {
       cancelAnimationFrame(raf);
       raf = 0;
+      const inside = el.contains(document.activeElement);
       el.hidden = true;
       if (why === 'cancel' && studio) store.setView({ studio: true });
+      if (why === 'cancel' && inside && opener?.isConnected) opener.focus();
     },
   });
   const paint = (): void => {
@@ -65,6 +68,7 @@ export function mountShift(ctx: RigSectionCtx): ShiftPanel {
       const m = store.settled.motions.find((x) => x.id === id);
       if (!m) return;
       trial.stop('leave');
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       from = 0;
       studio = store.view.studio && store.view.animId === id;
       title.textContent = `「${m.name}」の始まりをずらす`;

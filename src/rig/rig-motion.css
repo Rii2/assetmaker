@@ -34,14 +34,15 @@
 .rm-own-main:hover { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); }
 .rm-own-main[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .rm-own-main:focus-visible, .rm-own-more:focus-visible { outline: none; box-shadow: var(--ring); }
-.rm-own-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 名前は 3 行まで折る（「歩き＋手を振る」と「歩き＋手を振る（左右）」が、同じ字で切れて見分けられなくならないように） */
+.rm-own-text { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.1; }
 /* `…` は 32 × 32 px（札の右端・上下の中央） */
 .rm-own-more { position: absolute; top: 6px; right: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 12px; line-height: 1; }
 .rm-own-more:hover { background: var(--surface-3); color: var(--text); }
-/* 音の印（左の上の角。名前の字とは重ならない高さ） */
-.rm-own-sound { position: absolute; top: 3px; left: 4px; width: 11px; height: 11px; color: var(--muted); pointer-events: none; }
+/* 音の印（名前の頭） */
+.rm-own-sound { display: inline-block; width: 11px; height: 11px; margin-right: 2px; vertical-align: -1px; color: var(--muted); }
 .rm-own-sound svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; }
-.rm-own-main[aria-checked="true"] ~ .rm-own-sound { color: var(--accent-text); }
+.rm-own-main[aria-checked="true"] .rm-own-sound { color: inherit; }
 :is(.rm-newform, .rm-form) { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
 :is(.rm-newform, .rm-form) .field { margin: 0; }
 :is(.rm-newform, .rm-form) .seg { max-width: 100%; }

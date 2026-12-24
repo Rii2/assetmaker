@@ -17,6 +17,8 @@ export type VoiceAim = 'new' | 'current';
 export const VOICE_AIMS: readonly { v: VoiceAim; t: string }[] = [{ v: 'new', t: '新しい動きにする' }, { v: 'current', t: '今の動きの口にする' }];
 
 export const TEXT_HOW = '文字だけから作りました（音は入りません）';
+/** できた動きを、頭から見せるボタン。 */
+export const watchText = (sound: boolean): string => (sound ? '口と一緒に聞く' : '動かして見る');
 export const SOUND_IN_VIDEO = 'MP4 と WebM には、この声も入ります';
 export const NO_AIM_TEXT = '「今の動きの口にする」は、動きを選ぶと使えます';
 /** 「今の動きの口にする」の時に、何がどうなるかの 1 行。 */
