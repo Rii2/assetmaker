@@ -375,7 +375,7 @@ async function main() {
     await ev(`${D}.actions.openFile(new File([new Uint8Array(64)], 'broken.psd')).then(() => true)`);
     await waitFor(`!document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-err').hidden`, 8000, '失敗の行');
     const e1 = await text('#rig-panel .rig-sec[data-step="1"] .rig-err');
-    workerCheck('壊れた PSD → 段の中に 1 行「この PSD は開けませんでした」', e1 === 'この PSD は開けませんでした', e1);
+    workerCheck('壊れた PSD → 段の中に 1 行。次にする事も言う', e1 === 'この PSD は開けませんでした。描いたソフトで、PSD に書き出し直してください', e1);
     check('壊れた PSD → 失敗の行が出る（--warn の色）', !!e1 && (await ev(`getComputedStyle(document.querySelector('#rig-panel .rig-sec[data-step="1"] .rig-err')).color`)) !== (await ev(`getComputedStyle(document.querySelector('.rig-name')).color`)));
     check('失敗しても何も入らない・busy は残らない', !(await chr('1')) && (await ev(`!window.__am.rig.isBusy()`)));
     await ev(`${D}.actions.openFile(new File([new Uint8Array(64)], 'broken.amchar')).then(() => true)`);
