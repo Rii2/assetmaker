@@ -12,7 +12,7 @@ import type { Cut, SceneProject } from './types.ts';
 import { dropPickedMouth, markHere, rangeHere, removeMany, splitPickedMouth } from './ui-tl-acts.ts';
 import { createGestures } from './ui-tl-gestures.ts';
 import type { Gesture } from './ui-tl-gestures.ts';
-import { stopFrame } from './ui-tl-model.ts';
+import { idleLabels, stopFrame } from './ui-tl-model.ts';
 import { canMoveEdge } from './ui-tl-mouth.ts';
 import { beatPop, closePop, markerPop, mouthMenu, popName, skinMenu } from './ui-tl-pop.ts';
 import { backEls, hintEl, mouthEls, pointEl, rangeEls } from './ui-tl-rows.ts';
@@ -188,7 +188,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     back.classList.toggle('idle', host.cutLoop());
     beatB.hidden = !p.beat;
     if (p.beat) { const t = `拍 ${Math.round(p.beat.bpm * 10) / 10}`; beatB.textContent = t; beatB.setAttribute('aria-label', `${t} を直す`); }
-    const out: HTMLElement[] = [];
+    const out: HTMLElement[] = []; const idle = idleLabels(p, v.cutId);
     for (const [ri, r] of rows.entries()) {
       const row = h('div', `st-row st-${r.kind}`);
       row.dataset.row = String(ri);
@@ -203,7 +203,7 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
         b.type = 'button'; b.dataset.camera = '1'; b.dataset.fk = 'lab:camera';
         b.setAttribute('aria-pressed', String(v.pick.kind === 'camera'));
         lab.append(b);
-      } else lab.textContent = r.kind === 'item' ? '' : r.label;
+      } else { lab.textContent = r.kind === 'item' ? idle[r.index] ?? '' : r.label; if (r.kind === 'item') lab.title = lab.textContent; }
       const track = h('div', 'st-track');
       if (r.kind === 'mouth') { const keys = p.cuts.find((c) => c.id === v.cutId)?.lines.find((x) => x.id === r.blocks[0]?.id)?.mouth ?? []; track.append(...mouthEls(r, look, (b) => isPicked(v.pick, b), (i) => canMoveEdge(keys, i))); }
       const hint = hintEl(r, (spanOfCut(l, v.cutId)?.start ?? 0) / p.fps, look);

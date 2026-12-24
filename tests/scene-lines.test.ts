@@ -2,11 +2,13 @@
 // 11 動画の話す人とセリフ（docs/assetmaker/pro-contract.md §12.5〜12.8）の試験: 話す人の控え・台本から作り直す・声の重なり・名前を変える。
 import * as E from '../src/scene/edit.ts';
 import { addMarker, setBeat } from '../src/scene/markers.ts';
-import { sampleProject } from '../src/scene/sample.ts';
-import { buildFromScript, parseScript } from '../src/scene/script.ts';
+import { addMannequin, sampleProject } from '../src/scene/sample.ts';
+import { buildFromScript, dollLook, parseScript } from '../src/scene/script.ts';
 import type { Built, ScriptOptions } from '../src/scene/script.ts';
 import { CUT_MAX, SCENE_MAX_SECONDS } from '../src/scene/types.ts';
 import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
+import { idleLabels } from '../src/scene/ui-tl-model.ts';
+import { sampleCamera } from '../src/scene/view.ts';
 
 let passes = 0;
 let failures = 0;
@@ -55,6 +57,11 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
 
   // ほかの、話す人が外れる道
   const cut = E.removeItem(S, c2, aki); const again = must(E.addActor(cut, c2, akiCast)); check('カットから人を消して、置き直した時も、話す人に戻る', who(cut) === `-/${akiCast}/アキ` && who(again.p) === `${again.id}/-/アキ` && lineOf(again.p, l2.id).actorId === haru, `${who(cut)}・${who(again.p)}`);
+  check('人を消した時の知らせ: 話すセリフの数と、戻し方', E.leftText(S, c2, aki) === '「アキ」のセリフ 1 個は残ります。「アキ」を置くと、また話します' && E.leftText(must(E.addLine(S, c2, 1, { text: 'もう 1 つ', actorId: aki })).p, c2, aki).includes('セリフ 2 個'), E.leftText(S, c2, aki));
+  const pic = must(E.addImage(S, { name: '木', mime: 'image/png', bytes: new Uint8Array(4), width: 10, height: 10 })); const tree = must(E.addImageItem(pic.p, c2, pic.id)); check('話すセリフの無い人・絵・無い物を消した時は、何も言わない', E.leftText(must(E.addActor(S, c1, akiCast)).p, c1, must(E.addActor(S, c1, akiCast)).id) === '' && E.leftText(tree.p, c2, tree.id) === '' && E.leftText(S, c2, 'zz') === '');
+  // 人の居ないカットの、タイムラインの行の見出し
+  const lone = must(E.addImageItem(pic.p, c1, pic.id)).p; check('人の居ないカットを開いている間は、行の見出しに、ほかのカットの名前を借りる', idleLabels(S, c1).join() === 'アキ,ハル' && idleLabels(lone, c1).join() === 'アキ,ハル', `${idleLabels(S, c1).join()} / ${idleLabels(lone, c1).join()}`);
+  check('人の居るカットでは借りない・どこにも何も無い作品では「キャラと絵」', idleLabels(S, c2).length === 0 && idleLabels(S, c3).length === 0 && idleLabels(E.newProject(), 'c1').join() === 'キャラと絵');
   const dup = must(E.duplicateCut(out, c1)); const copy = E.cutOf(dup.p, dup.id)!.lines.find((l) => l.text === l1.text)!; check('控えの在るカットを複製しても、控えは付いて行く', copy.away === akiCast && copy.actorId === null);
   const split = must(E.splitCut(out, c1, 0.4)); const later = E.cutOf(split.p, split.id)!.lines.find((l) => l.text === l1.text)!; check('分けたカットの後ろへ移ったセリフにも、控えは付いて行く', later.away === akiCast);
 }
@@ -73,6 +80,19 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const lost = { ...first.p, cast: first.p.cast.map((m) => (m.id === haruCast ? { ...m, character: { ...m.character, skins: [] } } : m)) }; check('無くなった衣装なら、今の見た目', worn(again({ replace: true }, lost).p.cuts) === 'アキ=今,ハル=今');
   check('skins で渡した衣装が勝つ', worn(again({ replace: true, skins: { ハル: null } }).p.cuts) === 'アキ=今,ハル=今');
 
+  // 後から足した人形
+  const join = (p: SceneProject, w: string): SceneProject => { const r = must(addMannequin(p, w)); return freeze(buildFromScript(r.p, parseScript(`${w}「やあ」`), { ...OPT, cast: { [w]: r.id }, skins: { [w]: dollLook(r.p, r.id) } }, r.p.cuts[0].id).p); };
+  const one = join(E.newProject(), 'イ'); const two = join(one, 'ロ'); const four = join(join(two, 'ハ'), 'ニ'); const alt = four.cast[0].character.skins.at(-1)!.id; const last = (p: SceneProject): string => worn(p.cuts.slice(-1));
+  check('人形を 1 人ずつ後から足しても、1 人おきに色違い', worn(four.cuts) === `イ=今,ロ=${alt},ハ=今,ニ=${alt}`, worn(four.cuts));
+  check('残った 1 人が色違いなら、足した人は取り込んだ見た目', last(join(E.removeCast(two, two.cast[0].id), 'ハ')) === 'ハ=今' && last(join(E.removeCast(two, two.cast[1].id), 'ハ')) === `ハ=${alt}`);
+  const mine = freeze({ ...one, cast: one.cast.map((m) => ({ ...m, character: { ...m.character, name: '自分のキャラ' } })) }); check('自分のキャラクターは、数に入れない', last(join(mine, 'ロ')) === 'ロ=今', last(join(mine, 'ロ')));
+  let many = E.newProject(); const given = new Map<string, string | null>(); for (const w of ['イ', 'ロ', 'ハ']) { const r = must(addMannequin(many, w)); given.set(r.id, dollLook(r.p, r.id, given)); many = r.p; } check('一度に 3 人足した時は、今までどおり 2 人目だけ色違い', J([...given.values()]) === J([null, alt, null]));
+
+  // 作り直したカットの名前
+  const names = (b: Built): string => b.p.cuts.map((c) => c.name).join(); const mixed = parseScript('アキ「いち」\n# 夜の道\nハル「に」\n---\nアキ「さん」');
+  check('作り直したカットの名前は「カット 1」から・題の在る場面は題', names(all) === 'カット 1,カット 2' && names(buildFromScript(S, mixed, { ...OPT, unit: 'scene', replace: true }, c1)) === 'カット 1,夜の道,カット 3', `${names(all)} / ${names(buildFromScript(S, mixed, { ...OPT, unit: 'scene', replace: true }, c1))}`);
+  check('後ろに足す時の番号は、続きから', names(more) === 'カット 1,カット 2,カット 3,カット 4', names(more));
+
   // 頭の空のカット
   check('まっさらな作品なら、空の「カット 1」を残さない', first.p.cuts.length === 2 && first.p.cuts[0].lines[0]?.text === 'おはよう' && first.first === first.p.cuts[0].id && first.made === 2, first.p.cuts.map((c) => `${c.name}(${c.lines.length})`).join());
   check('置き換えても、背景の色は引き継ぐ', J(buildFromScript(E.setCut(blank, 'c1', { bg: { color: '#123456' } }), s, OPT, 'c1').p.cuts[0].bg) === J({ ...blank.cuts[0].bg, color: '#123456' }));
@@ -87,6 +107,21 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   // 出す名前
   const own = buildFromScript(blank, parseScript('ユイ「やあ」\nユイ（ふむ）\nだれかの声。\nケン「おう」'), { ...OPT, unit: 'scene', cast: { ユイ: akiCast, ケン: null } }, 'c1').p.cuts[0];
   check('自分のキャラを当てても、セリフの名前は台本に書いた名前・ナレーションは空', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join() === 'ユイ:人,ユイ:人,:-,ケン:-' && own.items[0].name === 'アキ', own.lines.map((l) => `${l.speaker}:${l.actorId ? '人' : '-'}`).join());
+}
+
+// 話す人にしない見出し（§12.6 の最後）
+{
+  const read = (src: string, cast: string[] = []): string => { const s = parseScript(src, cast); return `${s.people.join('・')}/${s.notes}/${s.scenes.flatMap((x) => x.lines.map((l) => `${l.who}:${l.text}`)).join('|')}`; };
+  const bad = (xs: readonly (readonly [string, string, string[]?])[]): string => xs.filter(([src, want, cast]) => read(src, cast) !== want).map(([src, , cast]) => `${src.replace(/\n/g, '⏎')} → ${read(src, cast)}`).join(' ／ ');
+  const na = bad(['NA', 'Ｎａ', 'ＮＡ', 'na'].flatMap((n) => [[`${n}：ある日。`, '/0/:ある日。'], [`${n}: ある日。`, '/0/:ある日。'], [`${n}「ある日。」`, '/0/:ある日。'], [`${n}（静かに）：「ある日。」`, '/0/:ある日。'], [`${n}：彼は「はい」と言った。`, '/0/:彼は「はい」と言った。']] as const));
+  check('NA はナレーション（全角・小文字・かぎかっこ・文の中のかぎかっこ）', na === '', na);
+  const cue = bad(['SE', 'ＳＥ', 'se', 'BGM', 'ＢＧＭ', '効果音', '音', '音楽'].flatMap((n) => [`${n}：ドアの音`, `${n}: ドアの音`, `${n}「ドアの音」`, `${n}：「ドアの\n音」`, `${n}（遠くで）：ドアの音`, `${n}：チャイム「キンコン」`, `${n}：7:30 の時報`, `${n}：`].map((x) => [`アキ「やあ」\n${x}\nハル：うん`, 'アキ・ハル/1/アキ:やあ|ハル:うん'] as const)));
+  check('SE・BGM・効果音・音・音楽は、話す人にせず、ト書きと同じに数える', cue === '', cue);
+  const own = bad([['SE「やあ」\nBGM：どうも', 'SE・BGM/0/SE:やあ|BGM:どうも', ['SE', 'BGM']], ['音：やあ\nNA「はい」', '音・NA/0/音:やあ|NA:はい', ['音', 'NA']], ['SE：ドアの音\nアキ：うん', 'アキ/1/アキ:うん', ['アキ']]]);
+  check('出演者にその名前の人が居る時は、その人のセリフ', own === '', own);
+  const kept = bad([['音羽「やあ」\nオト：はい\nセナ「うん」\nナ：え\n効果音係「どうぞ」\nBGM係：はい\n音楽家：ええ', '音羽・オト・セナ・ナ・効果音係・BGM係・音楽家/0/音羽:やあ|オト:はい|セナ:うん|ナ:え|効果音係:どうぞ|BGM係:はい|音楽家:ええ'], ['10:30 に着く', '/0/:10:30 に着く'], ['https://example.com/', '/0/:https://example.com/'], ['音がした。', '/0/:音がした。'], ['（ト書き）\nナレーション：え', '/1/:え']]);
+  check('言葉の一部が同じ名前・時刻・URL・ふつうの文は、今までどおり', kept === '', kept);
+  const b = buildFromScript(freeze(E.newProject()), parseScript('NA：朝。\nSE：ドアの音\nBGM：曲'), { unit: 'line', cast: {}, look: 'subtitle', vertical: true, shots: true, replace: false }, 'c1'); check('カットになるのは、NA だけ', b.made === 1 && b.p.cuts.length === 1 && b.p.cuts[0].lines[0].speaker === '' && b.p.cuts[0].items.length === 0);
 }
 
 // ---- 3. 声の重なり（§12.7） ----
@@ -131,6 +166,22 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const rest = SCENE_MAX_SECONDS - long2.cuts.reduce((n, c) => n + c.duration, 0) + long2.cuts[0].duration; const tight = talk([[0, 5], [2, 1]], 6, { ...long2, cuts: long2.cuts.map((c, i) => (i === 1 ? { ...c, duration: Math.min(CUT_MAX, c.duration) } : c)) });
   const packed = freeze({ ...tight.p, cuts: [...tight.p.cuts, ...Array.from({ length: Math.ceil(rest / CUT_MAX) }, (_, i) => ({ ...must(E.addCut(E.newProject(), null)).p.cuts[1], id: `z${i}`, duration: Math.min(CUT_MAX, rest - 6 - i * CUT_MAX) }))].filter((c) => c.duration > 0) }); const t = E.pushLines(packed, 'c1');
   check('全体の長さがいっぱい: カットは伸びず、縮みもせず、入る所まで', Math.abs(packed.cuts.reduce((n, c) => n + c.duration, 0) - SCENE_MAX_SECONDS) < 1e-6 && t.p.cuts[0].duration === 6 && t.left === 1 && fits(t.p) && t.moved === 1, `${starts(t.p, tight.ids)}・${t.p.cuts[0].duration} 秒`);
+
+  // 「話す人に寄ったり引いたりする」のカメラ
+  const script = parseScript('アキ「いち」\nハル「に」\nアキ「さん」\nハル「よん」\nハル「ご」\nアキ「ろく」'); const film = (fps: number, secs: readonly number[]): SceneProject => {
+    let q = buildFromScript(E.setProject({ ...E.newProject(), cast: S.cast, nextId: 100 }, { fps }), script, { unit: 'scene', cast: { アキ: akiCast, ハル: haruCast }, look: 'subtitle', vertical: true, shots: true, replace: false }, 'c1').p; const id = q.cuts[0].id;
+    q.cuts[0].lines.forEach((l, i) => { if (secs[i]) q = E.setLineVoice(q, id, l.id, { mime: 'audio/wav', bytes: new Uint8Array(4), duration: secs[i], mouth: [] }); }); return freeze(q);
+  };
+  /** セリフの間（頭・真ん中・次のセリフの寄りの前）に映っている構図。 */
+  const views = (p: SceneProject): string => { const c = p.cuts[0]; const ls = [...c.lines].sort((x, y) => x.start - y.start); return ls.map((l, i) => { const end = Math.min(l.start + l.duration, i + 1 < ls.length ? ls[i + 1].start - 0.2 : Infinity); return [...new Set([l.start, (l.start + end) / 2, end].map((t) => { const v = sampleCamera(c.camera, t); return `${v.x.toFixed(2)}×${v.zoom}`; }))].join('→'); }).join(); };
+  const off = [12, 24, 30, 60].filter((fps) => { const m = film(fps, [3, 4, 0, 3, 5]); const n = E.pushLines(m, m.cuts[0].id); return n.moved < 3 || n.left > 0 || views(n.p) !== views(film(fps, [])) || new Set(views(n.p).split(',')).size < 3 || n.p.cuts[0].camera.length !== m.cuts[0].camera.length || n.p.cuts[0].camera.some((k, i) => k.t !== E.snapSec(k.t, n.p.fps) || k.ease !== m.cuts[0].camera[i].ease); });
+  check('ずらした後も、カメラは話している人に合う（どのコマ数でも・キーの数と動き方は同じ）', off.length === 0, off.join() || views(film(30, [])));
+  const m0 = film(30, [3, 4, 0, 3, 5]); const cid = m0.cuts[0].id; const keysOf = (p: SceneProject): string => p.cuts[0].camera.map((k) => `${Math.round(k.t * 30)}${k.zoom === 2 ? '*' : ''}`).join(); const l3 = m0.cuts[0].lines[2];
+  const byHand = freeze([0.8, l3.start + 0.3, l3.start - 0.3].reduce((p, t) => E.camera(p, cid, t, { zoom: 2 }, true), m0)); const hp = E.pushLines(byHand, cid).p; const hands = (p: SceneProject): string => p.cuts[0].camera.filter((k) => k.zoom === 2).map((k) => k.t).join();
+  check('手で別の時刻に置いたカメラのキーは動かない・頭のキーも', hands(hp) === hands(byHand) && hands(hp).split(',').length === 3 && hp.cuts[0].camera[0] === byHand.cuts[0].camera[0], `${keysOf(byHand)} → ${keysOf(hp)}`);
+  const starts3 = E.camera(m0, cid, l3.start, { zoom: 2 }, true); const sp = E.pushLines(starts3, cid).p; check('話し始めと同じコマに置いたキーは、セリフと一緒に動く', hands(sp) === String(lineOf(sp, l3.id).start) && lineOf(sp, l3.id).start > l3.start, hands(sp));
+  const land = lineOf(hp, l3.id).start - 0.1; const met = E.camera(m0, cid, land, { zoom: 2 }, true); const mp = E.pushLines(met, cid).p; check('動かした先に手のキーが在れば、手のキーが残る（同じ時刻に 2 つ置かない）', hands(mp) === hands(met) && new Set(mp.cuts[0].camera.map((k) => k.t)).size === mp.cuts[0].camera.length, keysOf(mp));
+  check('カメラのほかは、キーの無いカットと同じにずれる', J(E.pushLines(m0, cid).p.cuts[0].lines) === J(E.pushLines({ ...m0, cuts: [{ ...m0.cuts[0], camera: [m0.cuts[0].camera[0]] }] }, cid).p.cuts[0].lines));
 
   // 手で決めた口・拍・目印・ほかのカット
   const hand = E.setLineMouth(a.p, 'c1', a.ids[1], [{ t: 0, tag: 'closed' }, { t: 0.7, tag: 'open', shape: 'a' }], true); const hr = lineOf(E.pushLines(hand, 'c1').p, a.ids[1]); check('手で決めた口は、そのまま付いて行く（セリフの頭からの時刻）', hr.mouthByHand === true && J(hr.mouth) === J(lineOf(hand, a.ids[1]).mouth) && hr.start > 6);

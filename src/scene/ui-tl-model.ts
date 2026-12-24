@@ -8,6 +8,17 @@ import type { TlBlock, TlPoint, TlRow } from './timeline-model.ts';
 import { layoutOf } from './timeline.ts';
 import type { FaceClip, SceneProject } from './types.ts';
 
+/**
+ * 人の居ないカットを開いている間の、キャラと絵の行の見出し（行の番号順）。行には、ほかのカットの物が並ぶので、いちばん多く置いたカット（同じ数なら近い方）の名前を借りる。
+ * どのカットにも何も無ければ、右の欄の段と同じ「キャラと絵」。人の居るカットでは空。
+ */
+export function idleLabels(p: SceneProject, cutId: string): string[] {
+  const at = p.cuts.findIndex((c) => c.id === cutId);
+  if (at < 0 || p.cuts[at].items.some((i) => i.kind === 'actor')) return [];
+  const best = p.cuts.reduce((a, c, i) => (c.items.length > p.cuts[a].items.length || (c.items.length === p.cuts[a].items.length && Math.abs(i - at) < Math.abs(a - at)) ? i : a), 0);
+  return p.cuts[best].items.length ? p.cuts[best].items.map((i) => i.name) : ['キャラと絵'];
+}
+
 // ---- 複数選び --------------------------------------------------------------------------------
 
 /** 一緒に選べる物: セリフ・効果音・表情・目印（目印は cutId = null）。 */

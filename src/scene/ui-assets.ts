@@ -10,7 +10,7 @@ import {
 } from './edit.ts';
 import { IMAGE_ACCEPT, SOUND_ACCEPT } from './media.ts';
 import { addMannequin } from './sample.ts';
-import { buildFromScript, parseScript } from './script.ts';
+import { buildFromScript, dollLook, parseScript } from './script.ts';
 import type { Script } from './script.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import { FRAME_MAX, FRAME_MIN, FRAME_SIZES, SCENE_FPS, SceneError } from './types.ts';
@@ -73,13 +73,13 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
   }
   function build(): void {
     const s = parseScript(script.text, p().cast.map((m) => m.name)); const roles = rolesOf(s.people);
-    let q = p(); const cast = Object.create(null) as Record<string, string | null>; const skins = Object.create(null) as Record<string, string | null>; const made: [string, string][] = []; let n = 0;
+    let q = p(); const cast = Object.create(null) as Record<string, string | null>; const skins = Object.create(null) as Record<string, string | null>; const made: [string, string][] = []; const worn = new Map<string, string | null>();
     for (const w of s.people) {
       if (roles[w] !== 'new') { cast[w] = roles[w] || null; continue; }
-      const r = addMannequin(q, w); q = r.p; cast[w] = r.id; if (r.id) made.push([w, r.id]);
-      // 同じ人形が並ばないように、1 人おきに色違いにする
-      const look = r.id ? q.cast.find((m) => m.id === r.id)!.character.skins : [];
-      if (n++ % 2 && look.length) skins[w] = look[look.length - 1].id;
+      const r = addMannequin(q, w); q = r.p; cast[w] = r.id; if (!r.id) continue;
+      made.push([w, r.id]);
+      // 同じ人形が並ばないように、もう居る人形の分から数えて、1 人おきに色違いにする
+      skins[w] = dollLook(q, r.id, worn); worn.set(r.id, skins[w]);
     }
     const b = buildFromScript(q, s, { unit: script.unit, cast, skins, look: script.look, vertical: script.vertical, shots: script.shots, replace: script.replace }, store.view.cutId);
     if (!b.first) { ctx.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
