@@ -125,9 +125,10 @@ function toldLines(p: SceneProject, t: Told, sound: Carry['sound']): Line[] {
   const { from, to } = t.clip.spoken;
   return voiced(p, t).filter((x) => (sound && sameBytes(x.bytes, sound.bytes)) || (!x.made && Math.abs(x.seconds + TAIL - (to - from)) <= 1.5 / p.fps)).map((x) => x.l);
 }
-/** 声を入れ替える相手（前の声のままのセリフ）。声を付け替えてあっても、入れた時の所に在ればその 1 つ。 */
+/** 声を入れ替える相手（前の声のままのセリフ）。声を付け替えてあっても、入れた時の所に在ればその 1 つ。動かしてあっても、その人の声つきのセリフが 1 つだけなら、それ（録り直した後に「姿だけ新しくする」を選ぶと、印の長さでは見分けられない）。 */
 function oldVoices(p: SceneProject, t: Told, sound: NonNullable<Carry['sound']>): Line[] {
-  const lines = toldLines(p, t, null); const at = lines.length ? lines : voiced(p, t).map((x) => x.l).filter((l) => unmoved(p, l, t)).slice(0, 1);
+  const lines = toldLines(p, t, null); const all = voiced(p, t).map((x) => x.l); const still = all.find((l) => unmoved(p, l, t));
+  const at = lines.length ? lines : still ? [still] : all.length === 1 ? all : [];
   return at.filter((l) => !sameBytes(p.sounds.find((s) => s.id === l.soundId)!.bytes, sound.bytes));
 }
 /** セリフの長さは、声の長さ + これ（edit.ts の setLineVoice と同じ・秒）。 */
