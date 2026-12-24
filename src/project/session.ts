@@ -163,6 +163,7 @@ export function createSession(h: SessionHost): Session {
   }
   async function openFile(file: File): Promise<void> {
     if (working) { h.toast('処理中です'); return; }
+    if (h.rig()?.work.busy() || h.scene()?.work.busy()) { h.toast('書き出しが終わるか、中止してから開いてください', 'error', 6000); return; } // 片方だけが替わらないように、何も替えない
     if (file.size > WORK_MAX) { h.toast('ファイルが大きすぎます', 'error'); return; }
     if ((unsaved() || h.rig()?.work.dirty() || h.scene()?.work.dirty()) && !(await askDialog('今の作業を閉じて、作品を開きますか。保存していない変更は消えます', '開く'))) return;
     await busyWith('作品を開いています', async (progress) => {
