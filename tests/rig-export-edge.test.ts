@@ -3,7 +3,8 @@
 // 色違いを着たままの書き出し・動きの終わりちょうどの合図のコマ・パーツ別の選ぶ絵の一覧・自分で足したパーツの行（@名前）。
 import { RigAsset } from '../src/rig/web/amrig-player.js';
 import type { RigDoc } from '../src/rig/web/amrig-player.js';
-import { mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
+import { PartsAsset } from '../src/rig/web/amparts-player.js';
+import { motionFits, mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
 import { collectLook, planAtlas } from '../src/rig/export/look.ts';
 import { buildWebDoc, webJson } from '../src/rig/export/web.ts';
 import { frameEvents } from '../src/rig/export/events.ts';
@@ -13,15 +14,17 @@ import { measureExport, runExport } from '../src/rig/export/run.ts';
 import type { ExportEngine } from '../src/rig/export/run.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
-import { frameCount, frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
+import { frameCount, frameTime, sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { rigidFace, rigidFaceMotion } from '../src/rig/face/warp.ts';
+import { setFace } from '../src/rig/face/params.ts';
 import { addCustomSlot, addVariant, applySkin, removeAttachment, setActive } from '../src/rig/character.ts';
 import { characterPalette, hueRecipes, makeColorSkins } from '../src/rig/recolor.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
+import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RIG_EXPORT_DEFAULT, RIG_FPS_CHOICES, VARIANT_TAG_WORDS } from '../src/rig/types.ts';
-import type { Attachment, PngCodec, RigAnimation, RigCharacter, RigExportJob, Skin, SlotWant, SwapKey } from '../src/rig/types.ts';
+import type { Attachment, BoneTrack, Key, PngCodec, RigAnimation, RigCharacter, RigExportJob, Skin, SlotWant, SwapKey } from '../src/rig/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
 
 let passes = 0;
@@ -102,6 +105,82 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
   const pose = { bones: { lidL: { rot: 0, tx: 0, ty: 1, sx: 1, sy: 1 } }, slots: { eyeL: { tag: null, pick: '笑い目' } } };
   const r = rigidFace(c, front, pose);
   check('rigidFace: 名指しの効いている目は、印を付けずにまぶたの分だけつぶす', r.slots.eyeL.tag === null && r.slots.eyeL.pick === '笑い目' && Math.abs(r.bones.eyeL.sy - 0.12) < 1e-9 && rigidFace(c, front, { ...pose, slots: { eyeL: { tag: null, pick: '閉じ目' } } }).bones.eyeL.sy === 1 && rigidFace(c, front, { ...pose, slots: { eyeL: { pick: '無い名前' } } }).slots.eyeL.tag === 'closed', JSON.stringify(r.slots.eyeL));
+}
+
+// ---- 1b. まぶたで閉じる動き: 「閉じ」の絵との境目で、目のつぶれをつながない（閉じる手前で目が開かない・閉じた絵がつぶれない）------
+{
+  const c = cast();
+  const lids = (keys: Key[]): BoneTrack[] => ['lidL', 'lidR'].map((bone) => ({ bone, prop: 'ty', keys }));
+  const line = (flat: RigAnimation): Key[] => flat.tracks.find((x) => x.bone === 'eyeL' && x.prop === 'sy')?.keys ?? [];
+  /** player で 1/240 秒ごとに見た、左目の絵と縦の倍率（何も出していない時刻は飛ばす）。 */
+  const watch = (who: RigCharacter, a: RigAnimation): { t: number; shut: boolean; sy: number }[] => {
+    const hero = new RigAsset(docOf(who, [a])).create({ auto: still });
+    return Array.from({ length: Math.round(a.duration * 240) }, (_, i) => {
+      const t = i / 240; hero.seek(t); hero.update(0);
+      const it = hero.items().find((x) => x.slot === 'eyeL');
+      return it ? [{ t, shut: variantTag(it.image.name) === 'closed', sy: Math.hypot(it.matrix[2], it.matrix[3]) }] : [];
+    }).flat();
+  };
+  const blink = lids([{ t: 0, v: 0 }, { t: 0.4, v: 1 }, { t: 0.6, v: 1 }, { t: 1, v: 0 }]);
+  for (const loop of [false, true]) {
+    const label = loop ? '繰り返し' : '1 回', a = motion({ duration: 1, loop, tracks: blink }), rows = watch(c, a);
+    const from = rows.findIndex((r) => r.shut), to = rows.map((r) => r.shut).lastIndexOf(true), down = rows.slice(0, from), up = rows.slice(to + 1);
+    const back = down.find((r, i) => i > 0 && r.sy > down[i - 1].sy + 1e-6) ?? up.find((r, i) => i > 0 && r.sy < up[i - 1].sy - 1e-6);
+    check(`まぶたの境目（${label}）: 閉じるまで目が開き直さず、開き始めてから閉じ直さない`, from > 0 && up.length > 0 && !back && down[down.length - 1].sy < 0.4 && up[0].sy < 0.4, back ? `${back.t.toFixed(3)} 秒で ${back.sy.toFixed(3)}` : `閉じる直前 ${down[down.length - 1].sy.toFixed(3)}・開いた直後 ${up[0].sy.toFixed(3)}`);
+    const flat2 = rows.slice(from, to + 1).find((r) => !r.shut || Math.abs(r.sy - 1) > 1e-6);
+    check(`まぶたの境目（${label}）: 閉じた絵は、出ている間ずっとつぶれない`, from > 0 && !flat2, flat2 ? `${flat2.t.toFixed(3)} 秒で ${flat2.sy.toFixed(3)}` : `${to + 1 - from} 時刻`);
+    // 格子（1/15 秒）の上の値は、コマごとに直した値のまま。止めるのは、絵が替わる直前のキーだけ（印と同じ時刻で替わる）
+    const flat = rigidFaceMotion(c, front, a), keys = line(flat), turns = flat.slotTracks!.find((s) => s.slot === 'eyeL')!.tags!.filter((g) => g.t > 0).map((g) => g.t);
+    const moved = keys.find((k) => Math.abs(k.v - (rigidFace(c, front, sampleAnimation(a, k.t)).bones.eyeL?.sy ?? 1)) > 1e-5);
+    check(`まぶたの境目（${label}）: 格子の値は変えず、絵が替わる直前のキーだけを止める`, keys.length === 16 && !moved && turns.length === 2 && keys.every((k, i) => k.ease === (turns.includes(keys[i + 1]?.t) ? 'step' : 'linear')) && validateAnimation(flat).length === 0, keys.map((k) => `${k.v}${k.ease === 'step' ? '|' : ''}`).join(' '));
+  }
+  // いつもの顔が半目で、動きの印や名指しで閉じる: 替わる時刻が格子の外でも、印と同じ時刻で替わる（半目 = 1 - 0.88 × 0.5 = 0.56・閉じた絵 = 1）
+  const half = setFace(c, { lidL: 0.5, lidR: 0.5 });
+  const swaps: [string, SwapKey[]][] = [
+    ['格子の外で閉じて開く', [{ t: 0.38, tag: 'closed' }, { t: 1.25, tag: null }]],
+    ['1 つの格子の中で閉じて開く', [{ t: 0.41, tag: 'closed' }, { t: 0.45, tag: null }]],
+    ['閉じたまま終わる', [{ t: 1.51, tag: 'closed' }]],
+    ['閉じて始まる', [{ t: 0, tag: 'closed' }, { t: 0.47, tag: null }]],
+    ['名指し', [{ t: 0.33, tag: null, pick: '閉じ目' }, { t: 0.71, tag: null, pick: '笑い目' }, { t: 1.12, tag: 'closed', pick: null }, { t: 1.62, tag: 'open' }]],
+  ];
+  for (const loop of [false, true]) {
+    let wrong = '', shut = 0, open = 0;
+    for (const [label, tags] of swaps) for (const r of watch(half, motion({ loop, slotTracks: [{ slot: 'eyeL', tags }] }))) {
+      if (r.shut) shut++; else open++;
+      if (Math.abs(r.sy - (r.shut ? 1 : 0.56)) > 1e-4) wrong ||= `${label}: ${r.t.toFixed(3)} 秒の${r.shut ? '閉じた絵' : '半目'}が ${r.sy.toFixed(3)}`;
+    }
+    check(`まぶたの境目（${loop ? '繰り返し' : '1 回'}）: いつもの顔が半目でも、替わる所で半目と閉じ目が混ざらない`, !wrong && shut > 400 && open > 1000, wrong || `閉じ目 ${shut}・半目 ${open} 時刻`);
+  }
+  // 元の「閉じ」の印が格子の外で終わり、その時まぶたがまだ深い所: 開いた絵は、まぶたの分だけつぶれて出る
+  const deep = watch(c, motion({ duration: 1, tracks: lids([{ t: 0, v: 0.9, ease: 'linear' }, { t: 0.56, v: 0.9, ease: 'linear' }, { t: 0.6, v: 0.5, ease: 'linear' }, { t: 1, v: 0.5 }]), slotTracks: [{ slot: 'eyeL', tags: [{ t: 0, tag: 'closed' }, { t: 0.56, tag: null }] }] }));
+  const odd = deep.find((r) => (r.shut ? Math.abs(r.sy - 1) > 1e-6 : r.sy < 0.2 || r.sy > 0.561));
+  check('まぶたの境目: 印が格子の外で終わっても、閉じた絵はつぶれず、開いた絵は大きく開かない', !odd && deep.some((r) => r.shut) && deep.some((r) => !r.shut && r.sy < 0.25), odd ? `${odd.t.toFixed(3)} 秒 ${odd.sy.toFixed(3)}` : `${deep.length} 時刻`);
+  // 組み込みの動き: いつもの顔のまぶたは動かないので、開いた絵は決まった値・閉じた絵は 1
+  let eyes = 0, spots = 0, mixed = '';
+  for (const id of ['front-sd', 'quad-standard']) for (const lid of [0.45, 0.7]) {
+    const t = BUILTIN_TEMPLATES.find((x) => x.id === id)!, who = setFace(buildMannequin(t), { lidL: lid, lidR: lid });
+    for (const a of PRESET_ANIMATIONS) {
+      if (!motionFits(a, t.view, t.family) || a.tracks.some((x) => /^(lid|eye)[LR]$/.test(x.bone) && x.prop !== 'tx') || !a.slotTracks?.some((s) => /^eye[LR]$/.test(s.slot) && s.tags)) continue;
+      const flat = rigidFaceMotion(who, t, a);
+      for (const s of ['eyeL', 'eyeR']) {
+        if (!who.slots[s]?.variants.some((v) => variantTag(v.name) === 'closed')) continue;
+        const keys = flat.tracks.find((x) => x.bone === s && x.prop === 'sy')?.keys ?? [{ t: 0, v: 1 }], only = { ...flat, tracks: [] };
+        eyes++;
+        for (let i = 0; i < a.duration * 120; i++) {
+          const at = i / 120, shut = variantTag(pickAttachment(s, who.slots[s], sampleAnimation(only, at).slots[s])?.name ?? '') === 'closed', v = sampleKeys(keys, at);
+          spots++;
+          if (Math.abs(v - (shut ? 1 : 1 - 0.88 * lid)) > 1e-4) mixed ||= `${id}/${a.id} ${s} まぶた ${lid}: ${at.toFixed(3)} 秒の${shut ? '閉じた絵' : '開いた絵'}が ${v.toFixed(3)}`;
+        }
+      }
+    }
+  }
+  check('まぶたの境目: 組み込みの動きの全部で、いつもの顔のまぶたと閉じ目が混ざらない', !mixed && eyes > 50, mixed || `目 ${eyes}・${spots} 時刻`);
+  // 変えない物: 「閉じ」の絵の無い目・まぶたの動いていない動き（目に自分の伸び縮みがあって、印で閉じる物）は、格子のキーを直線でつないだまま
+  const bare: RigCharacter = { ...c, slots: { ...c.slots, eyeL: { variants: c.slots.eyeL!.variants.filter((v) => variantTag(v.name) !== 'closed'), active: 0 } } };
+  const tags: SwapKey[] = [{ t: 0.51, tag: 'closed' }, { t: 1.4, tag: null }], stretch: BoneTrack = { bone: 'eyeL', prop: 'sy', keys: [{ t: 0, v: 1 }, { t: 1, v: 1.3 }, { t: 2, v: 1 }] };
+  const kept = ([[bare, lids([{ t: 0, v: 0 }, { t: 0.7, v: 1 }, { t: 2, v: 0 }]), 'まぶた'], [setFace(bare, { lidL: 0.5 }), [], 'いつもの顔'], [c, [{ bone: 'faceTurn', prop: 'tx', keys: [{ t: 0, v: 0.3 }] }, stretch], '自分の伸び縮み']] as [RigCharacter, BoneTrack[], string][])
+    .filter(([who, tracks]) => { const a = motion({ tracks, slotTracks: [{ slot: 'eyeL', tags }] }), keys = line(rigidFaceMotion(who, front, a)); return keys.length !== 31 || keys.some((k) => k.ease !== 'linear' || Math.abs(k.v - (rigidFace(who, front, sampleAnimation(a, k.t)).bones.eyeL?.sy ?? 1)) > 1e-5); });
+  check('まぶたの境目: 「閉じ」の絵の無い目と、まぶたの動いていない動きのキーは、前のまま', kept.length === 0, kept.map(([, , label]) => label).join());
 }
 
 // ---- 2. 名前の読みの語: player = 正本（types.ts の VARIANT_TAG_WORDS）-----------------------------
@@ -221,6 +300,21 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
     }
   }
   check('合図のコマ番号は、いちばん近い時刻のコマ・終わりちょうどは最後のコマ', !wrong && ends > 300, wrong || `${cases} 件（終わりちょうど ${ends}）`);
+  // パーツ別シートも、同じ数え方。再生プログラムでも、そのコマで届く
+  const lone: RigCharacter = { ...c, slots: { head: c.slots.head } };
+  let marks = 0, lasts = 0, off = '';
+  for (const loop of [false, true]) for (const fps of RIG_FPS_CHOICES) for (const duration of [0.92, 1.04, 0.9, 0.62, 0.5]) {
+    const a = motion({ loop, duration, events: [{ t: 0, name: 'a' }, { t: duration / 2, name: 'b' }, { t: duration, name: 'c' }] });
+    const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'parts', fps, scale: 0.1, auto: still };
+    const { doc } = planParts({ job, character: lone, template: front, anims: [a], look: collectLook(lone, front, job, [a]), dir: 'x' });
+    const got = doc.motions[0].events!.map((e) => e.frame), want = frameEvents(c, front, a, doc.frames, fps).map((e) => e.frame);
+    const hero = new PartsAsset(doc).create(), heard: number[] = [];
+    hero.on('event', () => { heard.push(hero.frame()); });
+    for (let i = 0; i < doc.frames * 4 + 4 && heard.length < 3; i++) hero.update(1 / (fps * 4));
+    marks += got.length; if (got[2] === doc.frames - 1) lasts++;
+    if (got.join() !== want.join() || heard.join() !== got.join()) off ||= `${loop ? '繰り返し' : '1 回'} 長さ ${duration}・${fps} コマ/秒・${doc.frames} コマ: シートの数え方 ${want} / パーツ別 ${got} / 届いたコマ ${heard}`;
+  }
+  check('合図（パーツ別）: コマ番号はシートと同じ・終わりちょうどは最後のコマ・再生プログラムもそのコマで知らせる', !off && lasts === marks / 3, off || `${marks} 件`);
 }
 
 // ---- 6. パーツ別: 動きの中で勝手に替わる絵は、選ぶ絵の一覧に並べない ----------------------------------------
@@ -304,6 +398,7 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
     const job: RigExportJob = { ...base, kind: 'parts' };
     const p = planParts({ job, character: c, template: front, anims: [a], look: collectLook(c, front, job, [a]), dir: 'x' });
     const sh = p.sheets.find((x) => p.doc.slots[x.slot].id === extra.slotId)!, img = await drawPartSheet(p, sh, async () => {});
+    check('合図（パーツ別）: 動きの終わりちょうどの合図は、最後のコマに付く', p.doc.motions[0].events?.[0].frame === m.frames - 1, `${p.doc.motions[0].events?.[0].frame} / ${m.frames} コマ`);
     got['パーツ別'] = sh.items.map((_, i) => flag(img, (i % sh.cols) * sh.w, Math.floor(i / sh.cols) * sh.h, sh.w, sh.h)).join('');
   }
   {
