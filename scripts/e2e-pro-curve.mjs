@@ -452,10 +452,10 @@ async function main() {
     const faded = await hash();
     check('透明度 40 % で薄くなる', near((await slotOf('mouth')).alpha[0].v, 0.4) && faded !== h1);
     check('◆ が点く・押すと消える', (await lit(dot('alpha'))) && (await clickOn(dot('alpha')), !(await slotOf('mouth')).alpha));
-    // 描く順
+    // 描く順（端は slot-keys.ts の Z_LIMIT）
     const face = (await choose(part, '口')) === '口';
     await clickOn(`${RI} .ri-order button[data-v="-1"]`);
-    check('描く順「奥へ」: 口が顔の後ろへ回って見えなくなる', face && (await slotOf('mouth')).z?.[0].z === -200 && (await hash()) !== h1, JSON.stringify(await slotOf('mouth')));
+    check('描く順「奥へ」: 口が顔の後ろへ回って見えなくなる', face && (await slotOf('mouth')).z?.[0].z === -400 && (await hash()) !== h1, JSON.stringify(await slotOf('mouth')));
     await clickOn(`${RI} .ri-order button[data-v="0"]`);
     check('「そのまま」で戻る', (await slotOf('mouth')).z?.[0].z === 0 && (await hash()) === h1);
     // 同じ絵の ◆

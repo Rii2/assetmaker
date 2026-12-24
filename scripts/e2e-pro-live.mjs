@@ -283,7 +283,7 @@ async function main() {
 
   await step('A', '開く・手で動かすと、絵が変わる', async () => {
     await openPanel();
-    check('欄が開き、③ のほかの欄は畳まれる', (await ev(`document.querySelector('.rm-body').getClientRects().length`)) === 0 && (await text('.lv-title')) === '演じる');
+    check('欄が開き、③ のほかの欄は「ほかの設定」1 つに畳まれる（顔の動きは残る）', (await ev(`(() => { const o = document.querySelector('.rm-others'); return !!o && !o.open && o.querySelector('.rm-others-body').childElementCount >= 4 && ![...o.querySelector('.rm-others-body').children].some((x) => x.checkVisibility()); })()`)) && (await text('.lv-title')) === '演じる');
     check('初めは「手で」だけ・カメラもマイクも求めない', (await useOn('hand')) && !(await useOn('camera')) && !(await useOn('mic')) && (await ev(`window.__e.gum.length`)) === 0);
     check('ステージは演じている・盤にフォーカス', (await data('live')) === '1' && (await ev(`document.activeElement === ${Q(PAD)}`)));
     await sleep(300);
