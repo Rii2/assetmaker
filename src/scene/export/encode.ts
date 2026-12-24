@@ -2,7 +2,7 @@
 // - 絵: canvas をそのまま VideoFrame にする。時刻はコマの番号から（1 秒 = fps コマ）。
 // - 音: MP4 は AAC（使えなければ Opus）・WebM は Opus。符号化で頭に付く余り（delay）は入れ物に書いて、絵とのずれを無くす。
 import { chooseVideo } from '../../rig/export/video.ts';
-import { muxMp4 } from '../../rig/export/mp4.ts';
+import { colorOf, muxMp4 } from '../../rig/export/mp4.ts';
 import type { Mp4Audio, VideoColor } from '../../rig/export/mp4.ts';
 import { copy, openAudio, sleep } from '../../rig/export/audio.ts';
 import { muxWebm } from '../../rig/export/webm.ts';
@@ -21,17 +21,8 @@ export interface AvSink {
 }
 export type AvFactory = (o: AvOptions) => Promise<AvSink>;
 
-const PRIM: Record<string, number> = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020: 9, smpte432: 12 };
-const TRC: Record<string, number> = { bt709: 1, smpte170m: 6, linear: 8, 'iec61966-2-1': 13, pq: 16, hlg: 18 };
-const MTX: Record<string, number> = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, 'bt2020-ncl': 9 };
 export { AAC_CONFIG, AAC_DELAY, defaultOpusHead, lagOf } from '../../rig/export/audio.ts';
-
-/** 符号化器が使った色の決まり → 入れ物に書く番号（分からなければ書かない）。 */
-export function colorOf(c: VideoColorSpaceInit | null | undefined): VideoColor | null {
-  if (!c || !c.primaries || !c.transfer || !c.matrix) return null;
-  const primaries = PRIM[c.primaries]; const transfer = TRC[c.transfer]; const matrix = MTX[c.matrix];
-  return primaries === undefined || transfer === undefined || matrix === undefined ? null : { primaries, transfer, matrix, fullRange: c.fullRange === true };
-}
+export { colorOf };
 
 /** WebCodecs の版。使えない環境では SceneError('unsupported')。 */
 export const webCodecsAv: AvFactory = async (o) => {

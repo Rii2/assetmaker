@@ -1,6 +1,7 @@
 // Run with: node --experimental-strip-types --no-warnings tests/scene-pro.test.ts
 // 11 動画の強化（docs/assetmaker/pro-contract.md §7）の試験 1: 新しい項目（表情の段・衣装の切り替え・口の形・目印・拍）の無い作品が、今までと同じ事。
 // 目印（sha256 の頭 12 字）は、変える前のコード（abe2f46）で取った値。素体の人形・組み込みの動き・サンプルの作品・描き方をわざと変えた時は、FAIL の行の後ろに出る新しい値へ書き換える。
+// 姿勢と描く命令の目印は、動きとセリフを読む時刻に 1e-6 秒を足した時（§13.7）に取り直した値。絵の替わるコマはどれも前と同じで、絵の位置の差は最大 0.01 画素。
 // 声の無いセリフの口は、形が付く前の作り方（scene-old-mouth.ts）で入れる: 今の guessMouth は形（新しい項目）を付けるため。目印の値は変えていない。
 // ほかの試験: scene-pro-fix（直した不具合・動きの受け取り）・scene-pro-face（表情の段・衣装・口の形）・scene-pro-file（保存と、項目の漏れ）・scene-pro-bulk（目印・拍・収録の声）。
 import { createHash } from 'node:crypto';
@@ -109,13 +110,13 @@ const FULL = ((): SceneProject => {
 })();
 
 // ---- 姿勢と絵の並び ----
-same('同じ: サンプルの姿勢と絵の並び（2 カット 3 人）', `${poses(S, 1)} ${poses(S, 2)}`, '53d1003b0ff1 d08cfeb40210');
-same('同じ: 口の絵が 2 枚のキャラ', poses(talker, 1), '02d22990c756');
-same('同じ: 口の絵が 1 枚のキャラ（口の骨を伸ばす）', poses(plain, 1), 'f417f206f323');
-same('同じ: 24 秒のセリフ（15 秒の区切りをまたぐ）', poses(long, 1), 'badd606eb890');
+same('同じ: サンプルの姿勢と絵の並び（2 カット 3 人）', `${poses(S, 1)} ${poses(S, 2)}`, '355f7db36b01 a2355c27426d');
+same('同じ: 口の絵が 2 枚のキャラ', poses(talker, 1), 'ec4d40d06aa3');
+same('同じ: 口の絵が 1 枚のキャラ（口の骨を伸ばす）', poses(plain, 1), '9555d5846938');
+same('同じ: 24 秒のセリフ（15 秒の区切りをまたぐ）', poses(long, 1), '27eafe73c97c');
 // quarter-standard だけは、中で使う「ジャンプ」に斜めの形（手が頭の両わき）を足した時に取り直した値
-for (const [i, [id, p]] of crowd.entries()) same(`同じ: ${id}（着せ替え・動きの混ぜ・セリフ 2 つ）`, poses(p, 0), ['2b47277949d1', '4132e23f7725', 'faf4c6c9f5ae', '7ca77bf85213'][i]);
-same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}`, '43eca9fd93e7 1586a37b586d');
+for (const [i, [id, p]] of crowd.entries()) same(`同じ: ${id}（着せ替え・動きの混ぜ・セリフ 2 つ）`, poses(p, 0), ['710ac641d44e', 'c8361807568b', '11bbe30aaa28', '518236e4a09f'][i]);
+same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}`, '4bd7ae138e55 9ff9db56eea7');
 
 // ---- 描く命令 ----
 {
@@ -123,7 +124,7 @@ same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}
   const env: PaintEnv = { createCanvas: () => ({ ctx: recorder(ops), source: {} as CanvasImageSource }), image: () => ({}) as CanvasImageSource };
   const painter = new ScenePainter(env); const ctx = recorder(ops); let n = 0;
   for (let f = 0; f < 24 * 14; f += 7) { painter.paintFrame(ctx, 270, 480, FULL, f); n++; }
-  same(`同じ: 描く命令（${n} コマ）`, near(ops), 'a02bbd0c9b89');
+  same(`同じ: 描く命令（${n} コマ）`, near(ops), '338300786110');
   check('描く命令が取れている', ops.length > 3000, `${ops.length} 個`);
 }
 

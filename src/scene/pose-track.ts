@@ -79,7 +79,7 @@ const FRONT: MouthParts = { stretch: false, jaw: 'ty' };
 /** 動きの時刻 time（始まりからの秒 × 速さ）が、口をセリフへ写した区間 s の中か。繰り返す動きは、折り返した後の時刻で見る（区間が 1 周より長ければ、いつも）。 */
 function handedOver(s: MotionClip['spoken'], a: RigAnimation, time: number): boolean {
   if (!s) return false;
-  const d = a.duration; const x = time - s.from + 1e-9;
+  const d = a.duration; const x = time - s.from;
   return a.loop && d > 0 ? ((x % d) + d) % d < s.to - s.from : x >= 0 && x < s.to - s.from;
 }
 /** 動きの側の口を外す（いつもの口になる）。口の透け具合・重なり・回転・位置は、動きのまま。 */
@@ -92,10 +92,12 @@ function hushed(p: FramePose, parts: MouthParts): FramePose {
 }
 
 const REST: FramePose = { bones: {}, slots: {} };
+/** 動きとセリフを読む時刻に足す秒。コマの頭ちょうどに在る絵の替わりが、足し引きの端数で 1 コマ遅れるのを防ぐ（コマの長さより十分に小さい）。 */
+const NUDGE = 1e-6;
 function clipPose(clip: MotionClip | undefined, t: number, find: (id: string) => RigAnimation | null, parts: MouthParts): FramePose {
   const a = clip?.motionId ? find(clip.motionId) : null;
   if (!a || !clip) return REST;
-  const time = (t - clip.start) * clip.speed; const p = sampleAnimation(a, time);
+  const time = (t - clip.start) * clip.speed + NUDGE; const p = sampleAnimation(a, time);
   return handedOver(clip.spoken, a, time) ? hushed(p, parts) : p;
 }
 /** 動きだけの姿勢（自動の動きと口を掛ける前）。 */
@@ -255,7 +257,7 @@ export class PoseTrack {
       const named = f?.mouth && pickHolds(c.slots[MOUTH_SLOT], { pick: f.mouth }, wornAlts(c.skins, MOUTH_SLOT, c.slots[MOUTH_SLOT])) ? { pick: f.mouth } : null;
       return named ? { ...p, slots: { ...p.slots, [MOUTH_SLOT]: { ...p.slots[MOUTH_SLOT], ...named } } } : p;
     }
-    const lip = sampleAnimation(l.anim, t - l.start);
+    const lip = sampleAnimation(l.anim, t - l.start + NUDGE);
     const bones = { ...p.bones, ...lip.bones };
     if (this.stretchMouth) {
       // 動きも口の骨を伸ばして話していたら（口パクの動き）、セリフの口の伸びに置き換える（掛け合わせると 1.9 倍 → 3.61 倍になる）。回転と位置は動きのまま
