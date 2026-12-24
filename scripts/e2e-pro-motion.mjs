@@ -733,6 +733,7 @@ async function main() {
     check('開いただけで、重ねた結果がステージで動く', on !== pix && plays);
     check('長さが合わない時は、何周並べるかを言う', /「歩き」を 4 周ぶん並べて、3\.6 秒の動きになります/.test(await text('.rm-compose .rm-note')), await text('.rm-compose .rm-note'));
     await shot('7-compose');
+    check('周の数と秒は、数と単位の間で折らない', J(await ev(`[...document.querySelectorAll('.rm-compose .rm-note .lv-nb')].map((e) => [e.textContent, e.getClientRects().length])`)) === J([['「歩き」を', 1], ['4 周', 1], ['3.6 秒', 1]]), J(await ev(`[...document.querySelectorAll('.rm-compose .rm-note .lv-nb')].map((e) => e.textContent)`)));
     // つまみ・札で変わる
     await tap('.rm-compose .seg button', '足す');
     await frames(4);
@@ -984,6 +985,7 @@ async function main() {
     await waitFor(`!!${pick('.rm-voice-retry')}`, 10000, '見つからない案内');
     check('何が起きたか・次に何をするかを言う', /AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください/.test(await text('.rm-voice-lost')) && (await disabled('.rm-voice-make')) && await ev(`(() => { const b = ${pick('.rm-voice-lost')}.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`), `${await text('.rm-voice-lost')} ／ ${await text('.rm-voice-why')}`);
     check('ほかの 2 つは使えると言う', (await text('.rm-voice-src')).includes('「声のファイル」と「文字だけ」は使えます'));
+    check('閉じかっこと助詞の間で折らない', await ev(`[...document.querySelectorAll('.rm-voice-src .rm-note .lv-nb')].some((e) => e.textContent === '「文字だけ」は' && getComputedStyle(e).whiteSpace === 'nowrap')`));
     await shot('10b-none');
     await tap('.rm-voice-box .seg button', '文字だけ');
     await type('.rm-voice-text', 'こんにちは');
@@ -1122,6 +1124,7 @@ async function main() {
     await more('歩き', '複製');
     const first = (await motions()).at(-1);
     check('複製すると、新しい動きを選んで知らせる', (await view()).animId === first.id && first.id !== id && (await toast()).includes(`「${first.name}」を足しました`), `${await toast()} ${(await view()).animId}`);
+    check('複製の札の名前は「（」の前で折る（「）」の前で切らない）', await ev(`(() => { const t = [...document.querySelectorAll('.rm-own-text')].at(-1); return t.querySelector('wbr')?.nextSibling?.textContent === '（コピー）'; })()`), await ev(`[...document.querySelectorAll('.rm-own-text')].map((e) => e.innerHTML).join(' | ')`));
     await undo();
     check('複製は、元に戻す 1 回で消える', (await motions()).length === 1);
     for (let i = 0; i < 7; i++) await more('歩き', '複製');

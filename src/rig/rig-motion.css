@@ -22,6 +22,7 @@
 
 /* 1b. 自分の動き（札はプリセットと同じ作り・3 列・高さ 44 px。2 行（94 px）を超えたらその場でスクロール） */
 .rm-note, .rm-own-note { word-break: keep-all; overflow-wrap: anywhere; line-break: strict; }
+.rm-note .lv-nb { white-space: nowrap; }
 .rm-own-field > .rm-bar { margin-top: 8px; }
 .rm-own { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 2px -2px 0; padding: 2px; max-height: 98px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: thin; }
 .rm-own-card { position: relative; min-width: 0; }

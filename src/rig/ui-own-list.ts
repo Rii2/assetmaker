@@ -162,7 +162,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     main.dataset.motion = m.id;
     main.setAttribute('role', 'radio');
     const name = h('span', 'rm-own-text');
-    m.name.split(/(?<=＋)/).forEach((t, i) => name.append(...(i ? [h('wbr'), t] : [t]))); // 「歩き＋手を振る」は「＋」の後で折る
+    m.name.split(/(?<=＋)|(?=（)/).forEach((t, i) => name.append(...(i ? [h('wbr'), t] : [t]))); // 「歩き＋手を振る」は「＋」の後で折る。「（コピー）」は「（」の前で折る（「）」の前で切らない）
     main.append(name);
     main.addEventListener('click', () => { store.setView({ animId: m.id, playing: true }); });
     const more = h('button', 'rm-own-more', '…');

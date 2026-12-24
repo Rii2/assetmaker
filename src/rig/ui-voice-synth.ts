@@ -4,6 +4,7 @@ import type { VoiceSpeaker } from '../ai/voice-client.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { decodeSound } from '../scene/media.ts';
 import type { Reading } from '../voice/types.ts';
+import { nb } from './ui-live-dom.ts';
 import { h } from './ui-motion-dom.ts';
 import type { VoiceSource } from './ui-voice.ts';
 
@@ -38,7 +39,8 @@ export function mountVoiceSynth(changed: () => void): SynthSource {
   const what = h('p', 'rm-note rm-voice-warn rm-voice-lost');
   what.setAttribute('role', 'status');
   what.hidden = true;
-  const other = h('p', 'rm-note', '声のエンジンが無くても、「声のファイル」と「文字だけ」は使えます');
+  const other = h('p', 'rm-note');
+  other.append(...nb('声のエンジンが無くても、「声のファイル」と「文字だけ」は使えます')); // 「」と助詞の間では折らない
   other.hidden = true;
   const retry = h('button', 'btn btn-secondary btn-sm rm-voice-retry', '声をもう一度読む');
   retry.type = 'button';

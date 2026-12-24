@@ -37,12 +37,13 @@ export interface LiveUse {
 /** 秒。LiveRig・カメラと同じ時計。 */
 export const clock = (): number => performance.now() / 1000;
 
+/** 文を、折らない所（数と単位の間・空白や閉じかっこと助詞の間）を囲んで返す。 */
+export const nb = (t: string): (Node | string)[] => t.split(/([\w./-]+ [ぁ-ん秒周個枚本コ]|「[^「」|]{1,12}」[ぁ-ん])/).map((x, i) => (i % 2 ? h('span', 'lv-nb', x) : x));
 /** 文を入れる。| は、行を折ってよい所。「PC の」「ai-server を」のような空白では折らない（行の頭を、助詞にしない）。 */
 export function say(el: HTMLElement, text: string): void {
   if (el.dataset.said === text) return;
   el.dataset.said = text;
-  const whole = (t: string): (Node | string)[] => t.split(/([\w./-]+ [ぁ-ん])/).map((x, i) => (i % 2 ? h('span', 'lv-nb', x) : x));
-  el.replaceChildren(...text.split('|').flatMap((t, i) => (i ? [document.createElement('wbr'), ...whole(t)] : whole(t))));
+  el.replaceChildren(...text.split('|').flatMap((t, i) => (i ? [document.createElement('wbr'), ...nb(t)] : nb(t))));
 }
 /** 1 行の知らせ（空なら場所を取らない）。bad = 失敗の色。 */
 export interface Note { readonly el: HTMLElement; say(text: string | null, bad?: boolean): void }

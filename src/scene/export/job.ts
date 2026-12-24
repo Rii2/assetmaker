@@ -23,8 +23,8 @@ export const EXPORT_DEFAULT: SceneExportJob = { kind: 'mp4', scale: 1, quality: 
 export const EXPORT_KINDS: readonly { id: SceneExportKind; name: string; note: string }[] = [
   { id: 'mp4', name: 'MP4', note: '音つきの動画。SNS・YouTube・編集ソフト用' },
   { id: 'webm', name: 'WebM', note: '音つきの動画。背景「なし」なら透明のまま重ねられる' },
-  { id: 'frames', name: '連番 PNG', note: '1 コマ 1 枚の PNG と音の WAV（ZIP）。編集ソフト用' },
-  { id: 'wav', name: '音だけ', note: '声・効果音・BGM を混ぜた WAV' },
+  { id: 'frames', name: '連番 PNG', note: '1\u00a0コマ 1\u00a0枚の PNG\u00a0と音の WAV（ZIP）。編集ソフト用' }, // \u00a0 = 折らない空白
+  { id: 'wav', name: '音だけ', note: '声・効果音・BGM\u00a0を混ぜた WAV' },
   { id: 'srt', name: '字幕', note: '字幕の文と時刻（SRT）。YouTube などに付けられる' },
   { id: 'still', name: '静止画', note: '今のコマの PNG。サムネイル用' },
 ];

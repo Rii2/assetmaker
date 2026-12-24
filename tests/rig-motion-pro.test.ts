@@ -17,6 +17,7 @@ import type { RigAnimation, RigCharacter, RigExportJob } from '../src/rig/types.
 import { buildJob, eventsNote, EXPORT_UI_DEFAULT, gifFpsNote, measureChunks, soundIds, soundNote, soundsFor, usesSound } from '../src/rig/ui-export-model.ts';
 import { FOLD_IDS, foldsFromText, motionReadError, presetGroups, renameNoteText } from '../src/rig/ui-motion-model.ts';
 import { composeKeeping, composeName, composeSameText, fitCompose, fitQuestion, fitToSound, keepHits, lapsText, maskFor, mirrorIn, mirrorName, ownMenu, pinnedText, readEvents, seconds, voiceStart } from '../src/rig/ui-own-model.ts';
+import { EXPORT_KINDS } from '../src/scene/export/job.ts';
 import { createSoundUndo } from '../src/rig/ui-sound-undo.ts';
 import { createTrial } from '../src/rig/ui-trial.ts';
 import type { RigGuide, RigGuideStore } from '../src/rig/ui-types.ts';
@@ -385,6 +386,12 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
     && eventsNote('sheet', ['c'], anims) === '' && (['gif', 'mp4', 'frames', 'parts'] as const).every((k) => eventsNote(k, ['a'], anims) === ''));
   const m = { frames: 12, cellW: 100, cellH: 200, sheets: [{ name: 'walk', w: 400, h: 600 }], files: 2, tooBig: false };
   check('見積もり: 詰める時は、シートの大きさを言い切らない', measureChunks(m).includes('シート 400 × 600 px') && measureChunks(m, true).join('・') === '12 コマ・1 コマ 100 × 200 px・シートは詰めた大きさ・2 ファイル', measureChunks(m, true).join('・'));
+}
+
+// 動画の ⑥ の種類の説明: 数と単位の間・英字と助詞の間は、折らない空白（\u00a0）
+{
+  const note = (id: string) => EXPORT_KINDS.find((k) => k.id === id)!.note;
+  check('⑥ の説明は、単位と助詞の前で折れない', note('frames').startsWith('1\u00a0コマ 1\u00a0枚の PNG\u00a0と音の WAV') && note('wav').includes('BGM\u00a0を'), note('frames'));
 }
 
 console.log(`\n${failures ? 'FAIL' : 'ALL PASS'}  ${passes} 件${failures ? `・失敗 ${failures} 件` : ''}`);
