@@ -2,20 +2,26 @@
 // PSD・「パーツ」からの取り込みの流れ（src/rig/intake.ts）: 素体の自動えらび・取り込み直し・絵だけの差し替え・元に戻す（docs/assetmaker/pro-ui-spec.md §9）。
 // worker の受け口（handler.ts）は本物・store も本物。窓（素体を選ぶ・確かめ）だけ、ここで返事をする。絵は psd-import-figure.ts がその場で描く。
 import type { Layer } from 'ag-psd';
-import { setJoint } from '../src/rig/character.ts';
+import sharp from 'sharp';
+import { buildCharacter } from '../src/rig/assign.ts';
+import { addSkin, setActive, setJoint } from '../src/rig/character.ts';
+import { setFace } from '../src/rig/face/params.ts';
 import { createRigHandler } from '../src/rig/handler.ts';
 import { createIntake } from '../src/rig/intake.ts';
 import type { Intake } from '../src/rig/intake.ts';
 import { ART_NONE, NO_INTAKE, templateNotice } from '../src/rig/intake-model.ts';
 import type { IntakeRecord } from '../src/rig/intake-model.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
+import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText } from '../src/rig/panel-model.ts';
 import type { ErrorContext, ImportPrefs } from '../src/rig/panel-model.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
+import { sourceFromPsd } from '../src/rig/psd-read.ts';
+import { buildRigPsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RigError } from '../src/rig/types.ts';
-import type { RigAnimation, RigCharacter, RigReply, RigRequest, RigSource, RigStore } from '../src/rig/types.ts';
+import type { PngCodec, RigAnimation, RigCharacter, RigReply, RigRequest, RigSource, RigStore } from '../src/rig/types.ts';
 import type { RigRequestFn } from '../src/rig/ui-types.ts';
 import { box, figure, lay, psd } from './psd-import-figure.ts';
 
@@ -64,6 +70,13 @@ function rig(): Rig {
 }
 const notice = (r: Rig): string | null => templateNotice(r.intake.record, r.store.template.id, r.store.templates);
 const joints = (c: RigCharacter | null): string => JSON.stringify(c?.joints);
+/** キャラクターの全部（絵は、大きさと画素の要約）。項目の並びには依らない。 */
+const facts = (c: unknown): string => JSON.stringify(c, (_k, v) => (v?.data instanceof Uint8ClampedArray ? `${v.width}x${v.height}:${v.data.reduce((n: number, x: number) => (n * 31 + x) | 0, 7)}`
+  : v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+const png: PngCodec = {
+  encode: async (im) => new Uint8Array(await sharp(Buffer.from(im.data.buffer, im.data.byteOffset, im.data.byteLength), { raw: { width: im.width, height: im.height, channels: 4 } }).png().toBuffer()),
+  decode: async (b) => { const { data, info } = await sharp(b).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); return { data: new Uint8ClampedArray(data), width: info.width, height: info.height }; },
+};
 
 const fig = figure(1), bytes = psd(fig.width, fig.height, fig.layers);
 const file = (name: string, data: Uint8Array = bytes): File => new File([data as unknown as BlobPart], name);
@@ -199,6 +212,48 @@ console.log('--- 絵だけ差し替える ---');
   r.onReply = () => { if (r.sent.at(-1)!.type === 'replace-art') { r.onReply = null; store.commit(setJoint(before, 'handR', { x: 1, y: 1 }), '関節を動かす'); } };
   await intake.replaceArt(file('子.psd', red));
   check('待つ間に別の操作が入ったら、反映しない', r.toasts.at(-1) === '途中で変わったので、反映しませんでした' && store.undoLabel === '関節を動かす');
+}
+
+console.log('--- 絵だけ差し替えた後の、いつもの顔・スキン・動き・保存・元に戻す・取り込み直し ---');
+{
+  const r = rig(), { store, intake } = r;
+  await intake.openPsd(file('子.psd'));
+  store.commit(setFace(store.character!, { turnX: 0.4, gazeY: -0.2, lidL: 0.3 }), 'いつもの顔');
+  store.commit(addSkin(setActive(store.character!, 'mouth', 2), '口を開けた子'), 'スキンを足す');
+  store.addMotion({ version: 1, id: 'user-00000001', name: '口の動き', family: 'humanoid', views: ['quarter'], duration: 1, loop: true, tracks: [], slotTracks: [{ slot: 'mouth', tags: [{ t: 0, tag: null, pick: 'I' }, { t: 0.5, tag: 'open' }] }], builtin: false }, '');
+  const before = store.character!, moves = store.motions, red = psd(fig.width, fig.height, fig.layers.map(repaint));
+  await intake.replaceArt(file('子.psd', red));
+  const after = store.character!;
+  /** 絵の画素と置き場所のほかの全部（絵は id と名前）。 */
+  const frame = (c: RigCharacter): string => facts({ ...c, slots: Object.fromEntries(Object.entries(c.slots).map(([k, s]) => [k, [s.active, s.variants.map((v) => [v.id, v.name])]])), loose: c.loose.map((v) => [v.id, v.name]) });
+  check('いつもの顔・スキン・重なり順・変形の設定・出している絵が残る。動きは指した名前の絵のまま', facts(after) !== facts(before) && frame(after) === frame(before) && after.face?.turnX === 0.4 && after.skins[0].pick.mouth === after.slots.mouth.variants[2].id && store.motions === moves && after.slots.mouth.variants.some((v) => v.name === 'I'), JSON.stringify(after.face));
+  const back = await unpackCharacter(await packCharacter(after, store.template, png, store.motions), png);
+  check('保存して開き直しても、差し替えた後と同じ（絵・関節・いつもの顔・スキン・自分の動き）', facts(back.character) === facts(after) && facts(back.motions) === facts(moves));
+  store.undo();
+  check('元に戻す・やり直す: いつもの顔・スキンごと、前の物・差し替えた物になる', store.character === before && store.motions === moves && (store.redo(), store.character === after) && /^\d+ 枚を差し替え/.test(intake.record.notes[0]));
+
+  // 描き直した所だけの PSD: 前の絵のまま残ったパーツは、取り込み直すと消える
+  for (const [name, src] of [['子.psd', '子.psd'], ['口だけ.psd', '子.psd']]) {
+    const p = rig();
+    await p.intake.openPsd(file('子.psd'));
+    const whole = p.store.character!;
+    await p.intake.replaceArt(file(name, psd(fig.width, fig.height, fig.layers.filter((l) => l.name === '口').map(repaint))));
+    const part = p.store.character!;
+    p.reply.template = 'front-sd'; p.reply.ok = false;
+    await p.intake.retake();
+    check(`描き直した所だけの PSD（${name}）の後に取り込み直す: 残っている前の絵が消えるので、確かめる`, Object.keys(part.slots).length === Object.keys(whole.slots).length && p.intake.record.notes.some((n) => n.startsWith('PSD に無かった')) && (p.intake.record.src as { file: File }).file.name === src && p.confirms.length === 1 && p.store.character === part, `${p.confirms.length} 回`);
+  }
+}
+
+console.log('--- 名前の整った PSD は、今までと同じ ---');
+for (const id of ['front-standard', 'quarter-sd', 'beast-side', 'quad-sd']) {
+  // 前の版の設定（形から当てない・素体の順・素体は選んだ物）で取り込んだ時と比べる
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === id)!, art = buildRigPsd(buildMannequin(t), t), old = buildCharacter(sourceFromPsd(art, '子'), t, { splitLimbs: true, fillHidden: false, joints: 'auto' });
+  const r = rig();
+  r.store.setTemplate(id);
+  await r.intake.openPsd(file('子.psd', art));
+  const c = r.store.character!;
+  check(`${t.name}: 絵に合わせて選ばせても、素体・割り当て・関節・重なり・知らせが同じ`, facts({ ...c, deform: null }) === facts({ ...old.character, deform: null }) && r.intake.record.notes.join() === old.notes.join() && notice(r) === null && r.toasts.length === 0 && r.errors.length === 0, r.intake.record.notes.join(' / '));
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

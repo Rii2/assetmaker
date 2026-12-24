@@ -21,9 +21,15 @@ export function templateThumb(t: RigTemplate): HTMLElement {
   if (!e) { e = thumbEl(guideImage(t), CARD_THUMB, 'ra-card-img'); thumbs.set(t, e); }
   return e.cloneNode(true) as HTMLElement;
 }
+/** 空白（「斜めの SD」「2 か所」）では折り返さない文。 */
+export const unbroken = (s: string): string => s.replace(/ /g, '\u00a0');
 
 // ---- 窓 --------------------------------------------------------------------------------------------
 
+/** 窓が開いている間に落とした物を、後ろの画面（絵を開く所）へ渡さない。窓に答えるまで、何も開かない。 */
+export function noDrop(d: HTMLDialogElement): void {
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop'] as const) d.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; });
+}
 /** 窓を開いて、押したボタンの data-v を待つ。Esc は null。 */
 function ask(o: { cls: string; title: string; body: readonly HTMLElement[]; foot: readonly HTMLElement[]; focus(d: HTMLElement): HTMLElement | null }): Promise<string | null> {
   return new Promise((resolve) => {
@@ -36,6 +42,7 @@ function ask(o: { cls: string; title: string; body: readonly HTMLElement[]; foot
     let got: string | null = null;
     d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLButtonElement>('button[data-v]'); if (b && !b.disabled) { got = b.dataset.v!; d.close(); } });
     d.addEventListener('close', () => { d.remove(); resolve(got); });
+    noDrop(d);
     document.body.append(d);
     d.showModal();
     o.focus(d)?.focus();
@@ -65,11 +72,12 @@ export async function askTemplate(o: { ranks: readonly TemplateRank[]; templates
   const grid = (list: readonly TemplateChoice[]): { el: HTMLElement; fill(): void } => {
     const el = h('div', 'presets ra-cards'), slots: [HTMLElement, RigTemplate][] = [];
     for (const c of list) {
-      const b = button('', '', c.template.id), slot = h('span', 'ra-card-slot'), marks = h('span', 'ra-marks');
+      const b = button('', '', c.template.id), slot = h('span', 'ra-card-slot'), name = h('span', 'ra-card-name'), marks = h('span', 'ra-marks');
+      cardName(c.template).split(/(?<=・)/).forEach((s, i) => name.append(...(i > 0 ? [h('wbr')] : []), unbroken(s)));
       b.disabled = c.now;
       if (c.best) marks.append(h('span', 'ra-mark is-best', 'いちばん合う'));
       if (c.now) marks.append(h('span', 'ra-mark', '今の素体'));
-      b.append(slot, h('span', 'ra-card-name', cardName(c.template)), ...(marks.childElementCount > 0 ? [marks] : []));
+      b.append(slot, name, ...(marks.childElementCount > 0 ? [marks] : []));
       slots.push([slot, c.template]);
       el.append(b);
     }

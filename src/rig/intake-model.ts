@@ -40,11 +40,11 @@ export function betterTemplate(ranks: readonly TemplateRank[], now: string): str
 }
 
 const SWAPPED = '素体は、絵の形から';
-/** 素体の知らせ（取り込みの知らせの先頭。右に「ほかの素体で取り込み直す…」が付く）。now = 今の素体の id。無ければ null。 */
+/** 素体の知らせ（取り込みの知らせの先頭。右に「ほかの素体で取り込み直す…」が付く）。now = 今の素体の id。無ければ null。後から消した自分の素体のことは、名前が無いので言わない。 */
 export function templateNotice(r: IntakeRecord, now: string, templates: readonly RigTemplate[]): string | null {
-  const name = (id: string): string => templates.find((t) => t.id === id)?.name ?? id;
-  if (r.mode === 'auto' && r.asked !== now) return `${SWAPPED}「${name(now)}」にしました`;
-  const better = r.mode === 'hint' ? betterTemplate(r.ranks, now) : null;
+  const name = (id: string): string | undefined => templates.find((t) => t.id === id)?.name;
+  if (r.mode === 'auto' && r.asked !== now) return name(now) === undefined ? null : `${SWAPPED}「${name(now)}」にしました`;
+  const better = r.mode === 'hint' ? betterTemplate(r.ranks.filter((x) => x.id === now || name(x.id) !== undefined), now) : null;
   return better ? `「${name(better)}」の方が合いそうです` : null;
 }
 
@@ -70,11 +70,13 @@ export function noteRows(notes: readonly string[]): { rows: string[]; title: str
 
 /** 1 枚も合わなかった時の、worker の知らせの先頭（handler.ts の replace-art）。 */
 export const ART_NONE = '差し替えられる絵がありませんでした';
+/** 差し替えた PSD に無くて、前の絵のまま残ったパーツがあるか（worker の知らせ。replace-art.ts）。取り込み直すと、その絵は消える。 */
+export const artLeft = (notes: readonly string[]): boolean => notes.some((s) => s.startsWith('PSD に無かった'));
 /**
  * 差し替えた PSD を、次から「取り込みの元」とみなすか。同じ名前のファイル（描き直して上書きした物。前の File はもう読めない）か、
  * 今の絵が全部替わった PSD なら、そう。描き直した所だけの PSD なら、元のまま。
  */
 export function artIsSource(src: IntakeSource | null, file: File, notes: readonly string[]): boolean {
   if (src === null) return false;
-  return (src.kind === 'psd' && src.file.name === file.name) || !notes.some((s) => s.startsWith('PSD に無かった'));
+  return (src.kind === 'psd' && src.file.name === file.name) || !artLeft(notes);
 }
