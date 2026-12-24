@@ -69,13 +69,13 @@ export function createIntake(deps: IntakeDeps): Intake {
     const r = await deps.run(step, 'PSD を読んでいます', (p) => deps.request<'source'>({ type: 'psd', bytes, name: baseName(file.name) }, p), 'psd');
     return r?.source ?? null;
   }
-  const build = (step: Step, source: RigSource, template: RigTemplate, options: BuildOptions, pick?: TemplatePick) =>
-    deps.run(step, 'キャラクターを作っています', (p) => deps.request<'character'>({ type: 'build', source, template, options, ...(pick ? { pick } : {}) }, p));
+  const build = (step: Step, source: RigSource, src: IntakeSource, template: RigTemplate, pick?: TemplatePick) =>
+    deps.run(step, 'キャラクターを作っています', (p) => deps.request<'character'>({ type: 'build', source, template, options: optionsFor(src), ...(pick ? { pick } : {}) }, p), src.kind === 'psd' ? 'psd-build' : undefined);
   const optionsFor = (src: IntakeSource): BuildOptions => (src.kind === 'psd' ? psdOptions : buildOptions)(deps.prefs());
 
   async function take(source: RigSource, src: IntakeSource, step: Step): Promise<void> {
     const asked = store.template, mode = deps.prefs().autoTemplate ? 'auto' : 'hint';
-    const r = await build(step, source, asked, optionsFor(src), { templates: [...store.templates], mode });
+    const r = await build(step, source, src, asked, { templates: [...store.templates], mode });
     if (!r) return;
     const rec: IntakeRecord = { ...NO_INTAKE, src, notes: r.notes, ranks: r.ranks ?? [], mode, asked: asked.id };
     deps.load(setDeform(r.character, { enabled: true }), rec);
@@ -138,7 +138,7 @@ export function createIntake(deps: IntakeDeps): Intake {
         if (!t || (edited && !(await deps.confirm(`「${t.name}」で取り込み直しますか。直した所は消えます（元に戻せます）`, '取り込み直す')))) return;
         deps.showError(step, null);
         const source = await again(src, step);
-        const r = source && await build(step, source, t, optionsFor(src));
+        const r = source && await build(step, source, src, t);
         if (!r) return;
         if (store.character !== c) { deps.toast(MOVED, 'error'); return; }
         const next = setDeform(r.character, { enabled: true });

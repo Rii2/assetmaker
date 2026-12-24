@@ -18,13 +18,13 @@ import { PREFS_DEFAULT, UNSUPPORTED_ART_TEXT, cleanPrefs, errorCodeOf, errorText
 import type { ErrorContext, ImportPrefs } from '../src/rig/panel-model.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { sourceFromPsd } from '../src/rig/psd-read.ts';
-import { buildRigPsd } from '../src/rig/psd-out.ts';
+import { buildRigPsd, buildTemplatePsd } from '../src/rig/psd-out.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RigError } from '../src/rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigReply, RigRequest, RigSource, RigStore } from '../src/rig/types.ts';
 import type { RigRequestFn } from '../src/rig/ui-types.ts';
-import { box, figure, lay, psd } from './psd-import-figure.ts';
+import { box, figure, group, lay, psd } from './psd-import-figure.ts';
 
 let passes = 0;
 let failures = 0;
@@ -244,6 +244,22 @@ console.log('--- 絵だけ差し替えた後の、いつもの顔・スキン・
     await p.intake.retake();
     check(`描き直した所だけの PSD（${name}）の後に取り込み直す: 残っている前の絵が消えるので、確かめる`, Object.keys(part.slots).length === Object.keys(whole.slots).length && p.intake.record.notes.some((n) => n.startsWith('PSD に無かった')) && (p.intake.record.src as { file: File }).file.name === src && p.confirms.length === 1 && p.store.character === part, `${p.confirms.length} 回`);
   }
+}
+
+console.log('--- 書き出した素体の PSD を、描かずに開く・「ガイド」に描いて開く ---');
+{
+  const NEXT = '絵のあるレイヤーがありません。名前の付いたレイヤー（「頭」「胴体」など）に描いてから、開いてください。「ガイド」に描いた絵は入りません', art = box(200, 200, 80, 80, [200, 60, 60]);
+  const t = BUILTIN_TEMPLATES[0], blank = buildTemplatePsd(buildMannequin(t), t), r = rig(), names = sourceFromPsd(buildRigPsd(buildMannequin(t), t), '子').layers.map((l) => l.path[0]);
+  await r.intake.openPsd(file('素体.psd', blank));
+  await r.intake.openPsd(file('素体.psd', psd(t.width, t.height, [group('頭', []), lay('ガイド', art)])));
+  check('次にする事まで言う（キャラクターは入らない・文に書いた名前のレイヤーが、素体の PSD に在る）', r.errors.length === 2 && r.errors.every((e) => e === NEXT) && r.store.character === null && ['頭', '胴体'].every((n) => names.includes(n)), `${r.errors.join(' ｜ ')}`);
+  await r.intake.openPsd(file('子.psd'));
+  const before = r.store.character;
+  await r.intake.openPsd(file('素体.psd', blank));
+  check('キャラクターが居る時も同じ文・今のキャラクターはそのまま', r.errors.length === 3 && r.errors[2] === NEXT && r.store.character === before);
+  const a = box(100, 20, 60, 60, [200, 60, 60]);
+  await r.intake.openParts({ name: '絵 1', width: 300, height: 300, scale: 1, skipped: 0, layers: [{ name: 'メモ', path: [], image: a.image, x: a.x, y: a.y, hidden: false }] });
+  check('「分けたパーツから」では、PSD の描き方を言わない', r.errors.length === 4 && r.errors[3] === '絵のあるレイヤーがありません', r.errors[3]);
 }
 
 console.log('--- 名前の整った PSD は、今までと同じ ---');

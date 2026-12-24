@@ -246,7 +246,7 @@ try {
     await waitFor(`!document.querySelector('${S1} .rig-err').hidden || !!${DBG}.store.character`, 20000, '結果');
     const e = await text(`${S1} .rig-err`);
     const got = await ch();
-    check('「絵のあるレイヤーがありません」', /絵のあるレイヤー/.test(e), `err=「${e}」 char=${got ? JSON.stringify({ slots: got.slots, loose: got.loose }) : 'なし'}`);
+    check('「絵のあるレイヤーがありません」と、次にする事', /絵のあるレイヤーがありません。名前の付いたレイヤー.*に描いてから、開いてください。「ガイド」に描いた絵は入りません/.test(e), `err=「${e}」 char=${got ? JSON.stringify({ slots: got.slots, loose: got.loose }) : 'なし'}`);
     check('キャラクターは入らない', got === null);
     await shot('b-empty');
   });

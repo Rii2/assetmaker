@@ -37,7 +37,8 @@ export function errorCodeOf(err: unknown): RigErrorCode {
   }
   return 'internal';
 }
-export type ErrorContext = 'psd' | 'amchar' | 'png' | 'save' | 'export' | 'template';
+/** psd-build = 読めた PSD から組み立てる時。 */
+export type ErrorContext = 'psd' | 'psd-build' | 'amchar' | 'png' | 'save' | 'export' | 'template';
 /**
  * 段の中に出す 1 行。.amchar を開くときの bad_file は「PSD」と言わない。大きすぎる PSD は、読む側が何がどこまでかを書いて投げるので、その文のまま。
  * 書き出し（export）と素体の読み込み（template）は、投げた側の文（message）が理由そのもの（「このブラウザは動画を作れません」など）なのでそのまま出す。
@@ -47,6 +48,8 @@ export function errorText(code: RigErrorCode, context?: ErrorContext, message?: 
   if (code === 'too_large' && context === 'psd' && message) return message;
   if (code === 'bad_file' && context === 'psd') return `${ERROR_TEXT.bad_file}。描いたソフトで、PSD に書き出し直してください`;
   if (code === 'empty' && context === 'psd') return `${ERROR_TEXT.empty}。レイヤーに分けた PSD を選んでください`;
+  // 書き出した素体の PSD を描かずに開いたか、「ガイド」に描いた時
+  if (code === 'empty' && context === 'psd-build') return `${ERROR_TEXT.empty}。名前の付いたレイヤー（「頭」「胴体」など）に描いてから、開いてください。「ガイド」に描いた絵は入りません`;
   if (code === 'too_large' && context === 'png') return '大きすぎます（長辺 4096px まで）';
   if (code === 'bad_file' && context === 'amchar') return 'この .amchar は開けませんでした';
   if (code === 'bad_file' && context === 'png') return 'この PNG は開けませんでした';
