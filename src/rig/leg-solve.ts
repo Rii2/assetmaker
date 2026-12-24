@@ -130,6 +130,13 @@ export function nearestIn(off: (b: number) => number, lo: number, hi: number): n
   for (let i = 1; i <= n; i++) { const v = off(x(i)); if (v < best) { best = v; at = i; } }
   return leastIn(off, x(Math.max(0, at - 1)), x(Math.min(n, at + 1)));
 }
+/** 下の骨の角度を a から b まで回す間、長さが一方へ変わるだけか（長さの山も谷も越えない）。 */
+export function sameSlope(gap: (b: number) => number, a: number, b: number): boolean {
+  const { n, x } = steps(Math.min(a, b), Math.max(a, b));
+  let way = 0;
+  for (let i = 1; i <= n; i++) way += Math.abs(gap(x(i)) - gap(x(i - 1)));
+  return way - Math.abs(gap(b) - gap(a)) < 1e-3;
+}
 
 /**
  * 姿勢 view の脚 leg を、goal に合わせる 3 本の角度。倍率・ずらしが入っていても、届く所ならぴったり合う。
