@@ -8,7 +8,7 @@ import type { FaceLink } from './live/types.ts';
 import { button, folder, line, lockable, row } from './ui-live-dom.ts';
 import type { LiveHub } from './ui-live-dom.ts';
 import { FACE_PRIVACY, lastCalib, LIVE_FPS, readCalibs, thinOf } from './ui-live-model.ts';
-import { frontOf, recordFaces } from './ui-live-take.ts';
+import { frontOf, padSound, recordFaces, soundDelay } from './ui-live-take.ts';
 import type { TakeParts } from './ui-live-take.ts';
 import { fieldEl, segEl } from './ui-motion-dom.ts';
 import { readMouthOptions } from './voice-prefs.ts';
@@ -38,7 +38,7 @@ export async function readVideo(file: File, front: Front, d: { hub: LiveHub; lin
     const frames = await readVideoFaces(file, d.link, { fps: LIVE_FPS, signal, onProgress: (p) => show(`顔を読んでいます ${Math.round(p * 100)}%`, p) }).catch((e: unknown) => { throw faceFail(e); });
     show('音を読んでいます');
     let sound: Pcm | null = null; // 音の無い動画・読めない音は、動きだけにする
-    if (file.size <= MAX_SOUND_BYTES) { try { sound = await decodeSound(new Uint8Array(await file.arrayBuffer())); } catch { /* 音なし */ } }
+    if (file.size <= MAX_SOUND_BYTES) { try { const bytes = new Uint8Array(await file.arrayBuffer()); sound = padSound(await decodeSound(bytes), soundDelay(bytes)); } catch { /* 音なし */ } }
     if (signal.aborted) throw cancelled();
     const calib = front === 'kept' ? lastCalib(readCalibs()) : frontOf(frames);
     if (!calib && frames.some((f) => f.raw)) ctx.toast('初めの 1 秒に正面の顔が見つからないので、カメラの方を正面とみなしました', 'info', 6000);

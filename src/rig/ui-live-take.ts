@@ -1,4 +1,4 @@
-// 録った後のまとめ（画面の無い関数）: 口を、録った音から作り直す・音を敷く・今の動きに重ねる・撮った動画の顔を動きにする。
+// 録った後のまとめ（画面の無い関数）: 口を、録った音から作り直す・音を敷く・今の動きに重ねる・撮った動画の顔を動きにする・動画の音の始まりを読む。
 // 仕様は docs/assetmaker/pro-ui-spec.md §5.3・§5.6。計算は live/*・src/voice・src/ai/mouth.ts・compose.ts の物を使い、ここは順番だけを決める。
 import { mouthForVoice } from '../ai/mouth.ts';
 import type { Pcm } from '../scene/mix.ts';
@@ -96,6 +96,63 @@ export function followSound(store: Pick<RigStore, 'motions' | 'subscribe'>, guid
 }
 
 // ---- 撮った動画 ----------------------------------------------------------------------------------
+
+/** これより短い音の遅れ（秒）は、足さない。 */
+const DELAY_MIN = 0.02;
+/** 動画の音の道が、動画の頭から何秒遅れて始まるか（復号した音は、いつも 0 秒から始まるため）。mp4・mov は空の編集・webm は初めの音の塊の時刻から。音が無い・読めない時は 0。 */
+export function soundDelay(bytes: Uint8Array): number {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try { const s = v.getUint32(0) === 0x1a45dfa3 ? webmDelay(v) : mp4Delay(v); return Number.isFinite(s) && s >= DELAY_MIN ? s : 0; } catch { return 0; } // 途中で切れている・形が違う
+}
+/** 音の頭に、seconds 秒の無音を足す（動きに入る 20 秒まで）。 */
+export function padSound(p: Pcm, seconds: number): Pcm {
+  const n = Math.round(Math.min(MOTION_MAX_SECONDS, seconds) * AUDIO_RATE); if (!(n > 0)) return p;
+  return { channels: p.channels.map((c) => { const out = new Float32Array(n + c.length); out.set(c, n); return out; }), length: n + p.length };
+}
+
+interface Box { readonly type: string; readonly at: number; readonly end: number }
+/** mp4 の箱の並び（at = 中身の始まり）。大きさのおかしい箱で止める。 */
+function boxes(v: DataView, from: number, to: number): Box[] {
+  const out: Box[] = [];
+  for (let p = from; p + 8 <= to;) {
+    const n = v.getUint32(p), head = n === 1 ? 16 : 8, size = n === 1 ? v.getUint32(p + 8) * 2 ** 32 + v.getUint32(p + 12) : n || to - p;
+    if (size < head || p + size > to) break;
+    out.push({ type: String.fromCharCode(v.getUint8(p + 4), v.getUint8(p + 5), v.getUint8(p + 6), v.getUint8(p + 7)), at: p + head, end: p + size }); p += size;
+  }
+  return out;
+}
+function mp4Delay(v: DataView): number {
+  const into = (b: Box | undefined, type: string): Box | undefined => b && boxes(v, b.at, b.end).find((x) => x.type === type);
+  const moov = boxes(v, 0, v.byteLength).find((b) => b.type === 'moov'), mvhd = into(moov, 'mvhd'); if (!moov || !mvhd) return 0;
+  const isSound = (t: Box): boolean => { const hdlr = into(into(t, 'mdia'), 'hdlr'); return !!hdlr && v.getUint32(hdlr.at + 8) === 0x736f756e; }; // 'soun'
+  const elst = into(into(boxes(v, moov.at, moov.end).find((t) => t.type === 'trak' && isSound(t)), 'edts'), 'elst'); if (!elst) return 0;
+  const wide = v.getUint8(elst.at) === 1, n = v.getUint32(elst.at + 4); let empty = 0;
+  for (let i = 0; i < n; i++) { // 頭に並ぶ「何も流さない間」（media_time = -1）の長さの合計
+    const p = elst.at + 8 + i * (wide ? 20 : 12), idle = wide ? v.getInt32(p + 8) === -1 && v.getInt32(p + 12) === -1 : v.getInt32(p + 4) === -1; if (!idle) break;
+    empty += wide ? v.getUint32(p) * 2 ** 32 + v.getUint32(p + 4) : v.getUint32(p);
+  }
+  return empty / v.getUint32(mvhd.at + (v.getUint8(mvhd.at) === 1 ? 20 : 12));
+}
+
+/** 中へ入る webm の親（Segment・Info・Tracks・TrackEntry・Cluster・BlockGroup）。長さの書いていない親も在るので、入れ子にせず、並びとして歩く。 */
+const WEBM_IN = new Set([0x18538067, 0x1549a966, 0x1654ae6b, 0xae, 0x1f43b675, 0xa0]);
+function webmDelay(v: DataView): number {
+  const uint = (p: number, n: number): number => { let x = 0; for (let i = 0; i < n; i++) x = x * 256 + v.getUint8(p + i); return x; };
+  const widthOf = (p: number): number => Math.clz32(v.getUint8(p)) - 23; // 頭の 0 の数 + 1 が、数の幅
+  const vint = (p: number, n: number): number => (v.getUint8(p) - 2 ** (8 - n)) * 256 ** (n - 1) + uint(p + 1, n - 1); // 幅の印を除いた数
+  let scale = 1e6, track = 0, kind = 0, sound = 0, cluster = 0;
+  for (let p = 0; p < v.byteLength;) {
+    const wide = widthOf(p), id = uint(p, wide), q = p + wide, w = widthOf(q), size = vint(q, w), at = q + w;
+    if (wide > 4 || w > 8) return 0;
+    if (id === 0xae) track = kind = 0; else if (id === 0x1f43b675 && !sound) return 0; // 音の道が無い
+    if (WEBM_IN.has(id)) { p = at; continue; }
+    if (id === 0x2ad7b1) scale = uint(at, size); else if (id === 0xe7) cluster = uint(at, size); else if (id === 0xd7) track = uint(at, size); else if (id === 0x83) kind = uint(at, size);
+    if (kind === 2 && track) sound ||= track;
+    if (id === 0xa3 || id === 0xa1) { const k = widthOf(at); if (vint(at, k) === sound) return ((cluster + v.getInt16(at + k)) * scale) / 1e9; }
+    p = at + size;
+  }
+  return 0;
+}
 
 /** 動画から読んだ顔（readVideoFaces の結果）。raw = null は、顔が写っていないコマ。 */
 export type FaceFrames = readonly { readonly t: number; readonly raw: FaceRaw | null }[];

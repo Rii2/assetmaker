@@ -1,5 +1,5 @@
 // Run with: node --experimental-strip-types --no-warnings tests/voice-length.test.ts
-// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文・口を作り直す時の音・音の在る動きの長さ。
+// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文・口を作り直す時の音・音の在る動きの長さ・撮った動画の、音の始まり。
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { extendMotion, isMouthRow, resizeUnderSound, stretchMotion } from '../src/rig/compose.ts';
 import { EVENT_MAX } from '../src/rig/event-keys.ts';
@@ -8,7 +8,7 @@ import { lipSyncMotion } from '../src/rig/lipsync.ts';
 import { closeLoop, duplicateMotion, MOTION_MAX_KEYS, newMotion, setDuration } from '../src/rig/motion-edit.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import type { Key, RigAnimation } from '../src/rig/types.ts';
-import { layTake } from '../src/rig/ui-live-take.ts';
+import { layTake, padSound, soundDelay } from '../src/rig/ui-live-take.ts';
 import { lengthText, putMouth, samePcm, shiftMouth } from '../src/rig/ui-voice-model.ts';
 import type { MouthKey } from '../src/voice/types.ts';
 import { createKit, dice, far, problems, randomMotion, row, times, valid } from './key-kit.ts';
@@ -97,6 +97,44 @@ const phase = (a: RigAnimation, t: number) => sampleAnimation(a, t % a.duration)
   const long = resizeUnderSound(two, 4);
   check('長さ（音の在る動き）: 口の骨・透明度・描く順も元の時刻・ほかの絵と合図は伸びる（同じスロットの行が 2 本でも）', JSON.stringify([long.tracks[0].keys, long.slotTracks![0], long.slotTracks![2]]) === JSON.stringify([two.tracks[0].keys, two.slotTracks![0], two.slotTracks![2]]) && long.tracks[1].keys[0].t === 2 && long.slotTracks![1].tags![0].t === 2 && long.events![0].t === 2, JSON.stringify(long));
   check('口の行: 口と下あごだけ（骨も絵も）', isMouthRow({ bone: 'jaw' }, 'quadruped') && isMouthRow({ bone: 'mouth' }, 'humanoid') && isMouthRow({ slot: 'mouth' }, 'humanoid') && !isMouthRow({ bone: 'head' }, 'humanoid') && !isMouthRow({ slot: 'eyeL' }, 'humanoid') && !isMouthRow({ kind: 'event' }, 'humanoid'));
+}
+
+// ---- 撮った動画の、音の始まり ------------------------------------------------------------------------
+{
+  const be = (n: number, w: number): number[] => Array.from({ length: w }, (_, i) => Math.floor(n / 256 ** (w - 1 - i)) % 256);
+  const bytes = (...l: number[][]): Uint8Array => Uint8Array.from(l.flat());
+  // mp4: 大きさ 4 バイト・名前 4 字・中身
+  const box = (type: string, ...body: number[][]): number[] => { const b = body.flat(); return [...be(b.length + 8, 4), ...[...type].map((c) => c.charCodeAt(0)), ...b]; };
+  const word = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
+  const mvhd = (scale: number, wide = false): number[] => box('mvhd', [wide ? 1 : 0, 0, 0, 0], be(0, wide ? 16 : 8), be(scale, 4), be(0, wide ? 8 : 4));
+  const elst = (list: [number, number][], wide = false): number[] => box('edts', box('elst', [wide ? 1 : 0, 0, 0, 0], be(list.length, 4), ...list.map(([d, m]) => [...be(d, wide ? 8 : 4), ...(m < 0 ? Array<number>(wide ? 8 : 4).fill(255) : be(m, wide ? 8 : 4)), ...be(65536, 4)])));
+  const trak = (kind: string, edit: number[] = []): number[] => box('trak', box('tkhd', be(0, 8)), edit, box('mdia', box('mdhd', be(0, 8)), box('hdlr', be(0, 8), word(kind), be(0, 12))));
+  const mp4 = (...moov: number[][]): Uint8Array => bytes(box('ftyp', word('isom')), box('mdat', be(7, 40)), box('moov', ...moov));
+  const late = mp4(mvhd(600), trak('vide', elst([[60, -1], [999, 0]])), trak('soun', elst([[240, -1], [60, -1], [1200, 1024], [90, -1]])));
+  check('音の始まり（mp4）: 音の道の頭に並ぶ空の編集の合計（映像の道の物・途中の物は足さない）', near(soundDelay(late), 0.5), String(soundDelay(late)));
+  check('音の始まり（mp4）: 64 ビットの表・大きい箱の書き方・初めの箱より前に置いた配列でも読む', near(soundDelay(mp4(mvhd(90000, true), trak('soun', elst([[45000, -1], [90000, 0]], true)))), 0.5) && near(soundDelay(bytes(be(1, 4), word('mdat'), be(24, 8), be(0, 8), [...late])), 0.5) && near(soundDelay(bytes([1, 2, 3], [...late]).subarray(3)), 0.5));
+  check('音の始まり（mp4）: 遅れの無い動画・音の無い動画・0.02 秒より短い遅れは 0', soundDelay(mp4(mvhd(600), trak('vide'), trak('soun'))) === 0 && soundDelay(mp4(mvhd(600), trak('soun', elst([[1200, 1024]])))) === 0 && soundDelay(mp4(mvhd(600), trak('vide', elst([[300, -1]])))) === 0 && soundDelay(mp4(mvhd(1000), trak('soun', elst([[19, -1], [900, 0]])))) === 0 && soundDelay(mp4(mvhd(0), trak('soun', elst([[19, -1]])))) === 0);
+
+  // webm: id・大きさ（1 バイトか 8 バイト、-1 = 書いていない）・中身
+  const el = (id: number[], body: number[], size: 'short' | 'long' | 'none' = 'short'): number[] => [...id, ...(size === 'none' ? [1, ...Array<number>(7).fill(255)] : size === 'long' ? [1, ...be(body.length, 7)] : body.length < 127 ? [0x80 | body.length] : [0x40 | (body.length >> 8), body.length & 255]), ...body];
+  const HEAD = el([0x1a, 0x45, 0xdf, 0xa3], el([0x42, 0x82], word('webm')));
+  const entry = (n: number, type: number, flip = false): number[] => { const l = [el([0xd7], [n]), el([0x83], [type])]; return el([0xae], [...(flip ? l.reverse() : l), el([0xe1], el([0x9f], [2]))].flat()); };
+  const block = (n: number, rel: number, id = 0xa3): number[] => el([id], [0x80 | n, ...be((rel + 65536) % 65536, 2), 0x80, 1, 2, 3]);
+  const cluster = (t: number, body: number[], size: 'long' | 'none' = 'long'): number[] => el([0x1f, 0x43, 0xb6, 0x75], [...el([0xe7], be(t, 2)), ...body], size);
+  const webm = (tracks: number[], clusters: number[], size: 'long' | 'none' = 'long', scale: number[] = []): Uint8Array => bytes(HEAD, el([0x18, 0x53, 0x80, 0x67], [...el([0x11, 0x4d, 0x9b, 0x74], be(0, 30)), ...el([0x15, 0x49, 0xa9, 0x66], scale), ...el([0x16, 0x54, 0xae, 0x6b], tracks), ...clusters], size));
+  const both = [...entry(1, 1), ...entry(2, 2)], video = [...block(1, 0), ...block(1, 42)];
+  check('音の始まり（webm）: 初めの音の塊の時刻（塊の組の時刻 + ずれ）', near(soundDelay(webm(both, [...cluster(0, video), ...cluster(600, [...block(1, 0), ...block(2, -42), ...block(2, -20)])])), 0.558));
+  check('音の始まり（webm）: 長さの書いていない録画・組に入った塊・目盛りの違う物・番号より先に種別を書いた物', near(soundDelay(webm(both, [...cluster(0, video, 'none'), ...cluster(500, el([0xa0], block(2, 58, 0xa1)), 'none')], 'none')), 0.558) && near(soundDelay(webm(both, cluster(100, block(2, 0)), 'long', el([0x2a, 0xd7, 0xb1], be(2e6, 3)))), 0.2) && near(soundDelay(webm([...entry(1, 1, true), ...entry(2, 2, true)], cluster(0, [...video, ...block(2, 300)]))), 0.3));
+  check('音の始まり（webm）: 頭から在る音・音の無い動画・0 より前の時刻は 0', soundDelay(webm(both, cluster(0, [...block(2, 0), ...video]))) === 0 && soundDelay(webm(entry(1, 1), cluster(900, video))) === 0 && soundDelay(webm(both, cluster(0, video))) === 0 && soundDelay(webm(both, cluster(0, block(2, -500)))) === 0);
+  let threw = '';
+  const d = dice(5), whole = [late, webm(both, [...cluster(0, video), ...cluster(600, block(2, 0))]), webm(both, cluster(600, block(2, 0), 'none'), 'none')];
+  for (const f of whole) {
+    for (let n = 0; n <= f.length; n++) try { const s = soundDelay(f.slice(0, n)); if (!(s >= 0)) threw ||= `${n}: ${s}`; } catch (e) { threw ||= `${n}: ${(e as Error).message}`; }
+    for (let i = 0; i < 3000; i++) { const x = f.slice(); for (let k = 0; k < 3; k++) x[d.int(0, x.length - 1)] = d.int(0, 255); try { const s = soundDelay(x); if (!(s >= 0)) threw ||= `壊した ${i}: ${s}`; } catch (e) { threw ||= `壊した ${i}: ${(e as Error).message}`; } }
+  }
+  check('音の始まり: 途中で切れた物・壊した物・空・ほかのファイルでも、投げない・終わる・0 以上', !threw && soundDelay(new Uint8Array(0)) === 0 && soundDelay(Uint8Array.from(word('RIFF....WAVEfmt '))) === 0 && soundDelay(whole[0].slice(0, 60)) === 0, threw);
+  const pcm = { channels: [Float32Array.from([1, 2, 3]), Float32Array.from([4, 5, 6])], length: 3 }, pad = padSound(pcm, 0.5);
+  check('音の始まり: 遅れの分の無音を、どのチャンネルの頭にも足す・0 秒なら同じ物・20 秒より多くは足さない', pad.length === 24003 && pad.channels.every((c, i) => c.length === 24003 && c.subarray(0, 24000).every((x) => x === 0) && c[24000] === [1, 4][i] && c[24002] === [3, 6][i]) && padSound(pcm, 0) === pcm && padSound(pcm, 1e9).length === 20 * 48000 + 3);
 }
 
 done();

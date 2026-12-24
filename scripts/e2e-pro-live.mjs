@@ -262,6 +262,18 @@ async function use(u, ms = 15000) { await press(`.lv [data-use="${u}"]`); await 
 async function startRec() { await key('r'); await inPhase('rec', 8000); }
 const noteText = () => text('.lv-made .rm-note');
 const made = (ms = 20000) => waitFor(`!!document.querySelector('.lv-made')`, ms, '録り終えた知らせ');
+/** 録画した webm の音の塊の時刻だけを、ms 遅らせた写し（撮り始めの後から音が始まる動画）。 */
+function lateSound(src, ms) {
+  const b = Buffer.from(src), IN = new Set([0x18538067, 0x1549a966, 0x1654ae6b, 0xae, 0x1f43b675, 0xa0]), wide = (p) => Math.clz32(b[p]) - 23; let num = 0, sound = 0, n = 0;
+  for (let p = 0; p < b.length;) {
+    const i = wide(p), id = b.readUIntBE(p, i), q = p + i, w = wide(q); let size = b[q] - 2 ** (8 - w); for (let k = 1; k < w; k++) size = size * 256 + b[q + k];
+    p = q + w; if (IN.has(id)) continue;
+    if (id === 0xd7) num = b[p]; else if (id === 0x83 && b[p] === 2) sound = num; else if ((id === 0xa3 || id === 0xa1) && b[p] === (0x80 | sound)) { b.writeInt16BE(b.readInt16BE(p + 1) + ms, p + 1); n++; }
+    p += size;
+  }
+  if (!n) throw new Error('音の塊が見つからない');
+  return b;
+}
 /** 動きの口の形（開いている間だけ・続いた同じ形は 1 つに）。 */
 const shapesOf = (m) => (m.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).filter((k) => k.tag === 'open' && k.shape && k.shape !== 'n').map((k) => k.shape).filter((s, i, l) => i === 0 || s !== l[i - 1]);
 const trackOf = (m, bone, prop) => m.tracks.find((x) => x.bone === bone && x.prop === prop)?.keys ?? [];
@@ -798,6 +810,12 @@ async function main() {
     check('口は動画の音から・音も敷かれる（名前はファイルの名前）', new Set(shapesOf(m)).size >= 2 && g?.name === '自撮り' && g.top > 0.05, `${shapesOf(m).join('・')}・${JSON.stringify(g)}`);
     check('読み終わると、読む係を止める・帯が消える', face.stops >= 1 && (await ev(`document.querySelector('.rig-sec[data-step="3"] .rig-busy').hidden`)));
     await setView({ playing: false });
+    // 音が 0.6 秒遅れて始まる動画
+    const loudAt = (x) => ev(`(() => { const g = ${D}.guide.get('${x}'), c = g.pcm.channels[0]; let top = 0; for (const v of c) top = Math.max(top, Math.abs(v)); return c.findIndex((v) => Math.abs(v) > top * 0.2) / 48000 + g.offset; })()`), openAt = (x) => x.slotTracks.find((q) => q.slot === 'mouth').tags.find((k) => k.tag === 'open').t;
+    const lateFile = join(opt.out, '音の遅れた自撮り.webm'); writeFileSync(lateFile, lateSound(readFileSync(file), 600));
+    await openPanel(); await ev(`${sum}.click(); true`); await frames(3); chooserFile = lateFile; await press('=動画を選ぶ…'); await made(120000); await setView({ playing: false });
+    const m2 = await motion((await motions()).at(-1).id), by = [await loudAt(m2.id) - await loudAt(m.id), openAt(m2) - openAt(m)];
+    check('音が 0.6 秒遅れて始まる動画: 声も口も 0.6 秒後ろに入る', Math.abs(by[0] - 0.6) < 0.03 && Math.abs(by[1] - 0.6) < 0.06, by.map((x) => x.toFixed(3)).join('・'));
     // 顔の写っていない・読めない動画
     face.look = null; const bad = join(opt.out, '壊れた.mp4'); writeFileSync(bad, 'これは動画ではありません');
     await openPanel(); await ev(`${sum}.click(); true`); await frames(3);
