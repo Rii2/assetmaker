@@ -44,7 +44,7 @@ export function mountWindow(hub: LiveHub, opened: (win: Window) => void): LiveWi
     const c = doc.createElement('canvas'); c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block'; c.setAttribute('aria-label', '演じているキャラクター'); c.setAttribute('role', 'img');
     doc.body.append(c);
     win = w; canvas = c; toggle.textContent = '窓を閉じる'; tell.say(null); paste(); opened(w);
-    w.addEventListener('pagehide', () => { if (win === w) gone(); });
+    w.addEventListener('pagehide', () => { if (win === w) close(); }); // 小窓を読み直した時（F5）も来る。中身は消えているので、白い窓を残さず閉じる
   }
   toggle.addEventListener('click', () => { if (win && !win.closed) close(); else { gone(); open(); } });
   return { el, close, paint() { if (win?.closed) gone(); } };

@@ -690,7 +690,9 @@ async function main() {
     check('背景: 青・白・透明（本当に透明）', blue === '0,0,255,255' && white === '255,255,255,255' && clear === '0,0,0,0', `${blue} / ${white} / ${clear}`);
     await ev(`${W}.close(); true`); await sleep(500);
     check('小窓の側で閉じると、ボタンが「窓を開く」に戻る', (await text('=窓を開く')) !== '' && (await data('mirrors')) === '0', await data('mirrors'));
-    await press('=窓を開く'); await sleep(500);
+    await press('=窓を開く'); await waitFor(`${WC}?.width > 100`, 5000, '窓に絵'); await ev(`${W}.location.reload(); true`); await sleep(1000);
+    check('小窓を読み直すと（F5）、白い窓を残さずに閉じ、ボタンも戻る', (await alive()).windows === 0 && (await text('=窓を開く')) !== '' && (await data('mirrors')) === '0', JSON.stringify(await alive()));
+    await press('=窓を開く'); await waitFor(`${WC}?.width > 100`, 5000, 'もう一度開いた窓に絵');
     await press('=閉じる'); await sleep(300);
     check('演じるのを止めると、小窓も閉じる', (await alive()).windows === 0 && (await data('mirrors')) === '0');
     await openPanel(); await ev(`(() => { [...document.querySelectorAll('.lv-fold')].find((x) => x.textContent.includes('配信用')).open = true; window.__e.block = true; return true; })()`);
