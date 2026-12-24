@@ -1,18 +1,19 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-deform.test.ts
 // なめらかな変形（関節の曲げ・揺れの鎖・保存・再生と書き出しの一致）の試験。docs/assetmaker/p11-contract.md。
-import { addCustomSlot, addVariant, emptyCharacter, moveSlot, removeCustomSlot, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addVariant, applySkin, emptyCharacter, moveSlot, removeCustomSlot, setActive } from '../src/rig/character.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { frameCount, frameTime, sampleAnimation } from '../src/rig/anim.ts';
-import { slotRig } from '../src/rig/deform/items.ts';
+import { slotGeom, slotRig } from '../src/rig/deform/items.ts';
 import { softItems } from '../src/rig/deform/gl-draw.ts';
 import { meshBounds, meshRestPoint } from '../src/rig/deform/mesh.ts';
 import { deformFromUnknown, setDeform, setSlotDeform } from '../src/rig/deform/plan.ts';
 import { createTimeline, stagePose } from '../src/rig/deform/timeline.ts';
-import { usedBones } from '../src/rig/family.ts';
+import { slotDef, usedBones } from '../src/rig/family.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { alphaBounds, itemsBounds, renderFrame } from '../src/rig/raster.ts';
+import { makeColorSkins } from '../src/rig/recolor.ts';
 import { lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { hitSlot, itemBox } from '../src/rig/stage-model.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -212,6 +213,37 @@ function moved(it: DrawItem, x: number, y: number): Vec2 | null {
   }
   check('1 コマずつ進めても、髪が鎖で揺れる（なめらかに）', prev !== null && jump < 5, `1 コマの最大 ${jump.toFixed(1)} 度`);
   check('1 コマずつ進めた揺れは、繰り返しの揺れに落ち着く', far < 2.5, `差の最大 ${far.toFixed(1)} 度`);
+}
+{
+  // 走りの途中で絵が替わる: 色違いの写し（絵は別の物・網の形は同じ）なら揺れは続き、形の違う絵なら初めから
+  const run = preset('run'); const made = makeColorSkins(setDeform(ONE, { wind: 0.5 }), [{ name: '緑', sources: [[196, 120, 70], [215, 90, 110]], targets: [[60, 200, 90], [80, 90, 210]] }]).character; const green = applySkin(made, made.skins[0].id);
+  /** i コマ目に who(i) を出して進める。cut = 後ろ髪の揺れだけを、わざと初めからにするコマ。 */
+  const play = (who: (i: number) => RigCharacter, cut = -1): { soft: string[]; hair: string[]; move: number[]; live: ReturnType<typeof createAuto> } => {
+    const live = createAuto(1); const soft: string[] = []; const hair: string[] = []; const move: number[] = []; let prev: Float32Array | null = null;
+    for (let i = 0; i < 120; i++) {
+      if (i === cut) delete live.soft!.chains.hairBack;
+      const c = who(i); const f = stepAuto(live, c, FS, sampleAnimation(run, i / 60), i ? 1 / 60 : 0, AUTO_DEFAULT); const xy = item(solve(c, FS, f).items, 'hairBack')?.mesh?.xy;
+      soft.push(JSON.stringify(Object.entries(f.soft ?? {}).map(([k, v]) => [k, ...v]))); hair.push(JSON.stringify([...(f.soft?.hairBack ?? [])]));
+      let far = 0; if (xy && prev?.length === xy.length) for (let k = 0; k < xy.length; k += 2) far = Math.max(far, Math.hypot(xy[k] - prev[k], xy[k + 1] - prev[k + 1]));
+      move.push(far); prev = xy ? new Float32Array(xy) : prev;
+    }
+    return { soft, hair, move, live };
+  };
+  const equal = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+  const plain = play(() => made); const swaps = [31, 44, 58, 73].map((at) => ({ at, r: play((i) => (i < at ? made : green)) })); const most = Math.max(...plain.move.slice(30)); const pop = Math.max(...swaps.map(({ at, r }) => r.move[at]));
+  const softs = Object.keys(plain.live.soft!.chains);
+  check('着替え: 色違いのスキンに替えたコマでも、髪・しっぽ・スカートの揺れは替えない時とぴったり同じ', softs.length >= 3 && softs.every((k) => green.slots[k].variants[green.slots[k].active].name === '基本 緑') && swaps.every(({ r }) => equal(r.soft, plain.soft)) && pop <= most, `${softs.join()}・後ろ髪の 1 コマの動き ${pop.toFixed(1)} 画素（替えない時の最大 ${most.toFixed(1)}）`);
+  check('着替え: 1 コマごとに替えても・元の見た目に戻しても同じ', equal(play((i) => (i > 40 && i % 2 ? green : made)).soft, plain.soft));
+  const now = green.slots.hairBack.variants[green.slots.hairBack.active];
+  check('着替え: 形を比べるのは替わったコマだけ（その後は、新しい絵の網を持つ）', swaps[0].r.live.soft!.chains.hairBack.nodes === slotGeom(green, FS, slotDef(green, 'hairBack')!, now).geom!.nodes && plain.live.soft!.chains.hairBack.nodes !== swaps[0].r.live.soft!.chains.hairBack.nodes);
+  // 形の違う絵: 長さだけが違う（節の数は同じ）・ずっと短い
+  const cut = 50; const other = (h: number): RigCharacter => { const a = box(J.head.x - 60, 60, 120, h, [196, 120, 70]); const c = addVariant(made, 'hairBack', '別の形', a.image, a.x, a.y); return setActive(c, 'hairBack', c.slots.hairBack.variants.length - 1); };
+  const nodes = (c: RigCharacter): string => { const g = slotGeom(c, FS, slotDef(c, 'hairBack')!, c.slots.hairBack.variants[c.slots.hairBack.active]).geom!; return `${g.cols}×${g.n}`; };
+  const shapes = [372, 200].map(other); const began = shapes.map((c) => { const who = (i: number): RigCharacter => (i < cut ? made : c); const r = play(who); return equal(r.hair, play(who, cut).hair) && r.hair[cut] !== plain.hair[cut]; });
+  check('形の違う絵に替えた時は、今までどおり揺れの初めから', nodes(shapes[0]) === nodes(made) && nodes(shapes[1]) !== nodes(made) && began.every(Boolean), `列×節 ${nodes(made)} → ${shapes.map(nodes).join()}`);
+  // しまっている間に着替えた髪（形は同じ）は、しまう前の揺れの続きにしない
+  const off = [1, 25].map((n) => { const who = (i: number): RigCharacter => (i < cut ? made : i < cut + n ? setActive(green, 'hairBack', -1) : green); return equal(play(who).hair, play(who, cut + n).hair); });
+  check('しまっている間に着替えて戻した絵は、今までどおり揺れの初めから', off.every(Boolean));
 }
 
 // ---- 5. 飾り・替えの絵 ---------------------------------------------------------------------------

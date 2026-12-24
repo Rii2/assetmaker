@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { readPsd, type Layer, type Psd } from 'ag-psd';
 import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
-import { buildCharacter } from '../src/rig/assign.ts';
-import { addSkin, addVariant, moveVariant, setActive, setJoint, shiftZ } from '../src/rig/character.ts';
+import { addVariants, buildCharacter } from '../src/rig/assign.ts';
+import { addCustomSlot, addSkin, addVariant, moveVariant, setActive, setJoint, shiftZ } from '../src/rig/character.ts';
 import type { VideoFactory, VideoOptions } from '../src/rig/export/video.ts';
 import { createRigHandler, sanitizeJob } from '../src/rig/handler.ts';
 import { alphaBox } from '../src/rig/layer-image.ts';
@@ -23,7 +23,7 @@ import { replaceArt } from '../src/rig/replace-art.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS } from '../src/rig/types.ts';
-import type { BuildOptions, PngCodec, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource } from '../src/rig/types.ts';
+import type { BuildOptions, PngCodec, RigCharacter, RigExportJob, RigReply, RigRequest, RigSource, RigSourceLayer } from '../src/rig/types.ts';
 import { box, diffRate, draw, figure, group, lay, psd, raw, restOnWhite, round, sameArt, sameImage, shown, source, stackOnWhite, type Art } from './psd-import-figure.ts';
 
 let passes = 0;
@@ -143,6 +143,46 @@ function stackArt(list: Art[]): Art {
     if (a.image.data[s + 3] >= data[d + 3]) data.set(a.image.data.subarray(s, s + 4), d);
   }
   return { image: { data, width: w, height: h }, x: x0, y: y0 };
+}
+
+console.log('--- 描き直した絵の相手 ---');
+{
+  // どの絵も 1 色の四角。描き直し = 同じ場所の別の色
+  const W = 400, H = 400, base = [raw('頭', box(100, 60, 200, 180, [250, 220, 200])), raw('胴体', box(150, 250, 100, 70, RED))];
+  const next = (l: RigSourceLayer): RigSourceLayer => ({ ...l, image: { ...l.image, data: l.image.data.map((v, i, d) => (d[i | 3] === 0 || i % 4 > 1 ? v : i % 4 === 0 ? 255 - v : v >> 1)) } });
+  /** 同じ並びで描き直した PSD で差し替えた時、番号・名前・設定がそのままで、どの絵も自分の描き直しに入れ替わったか。だめなら、その絵の名前。 */
+  const odd = (layers: RigSourceLayer[], options: BuildOptions): string => {
+    const all = [...layers, ...base], c = buildCharacter(source(W, H, all), FRONT, options).character, r = replaceArt(c, FRONT, source(W, H, all.map(next)));
+    const old = attachments(c).filter(({ a }) => { const n = attachments(r.character).find((e) => e.a.id === a.id)?.a; return !n || n.x !== a.x || n.y !== a.y || !sameImage(n.image, next({ image: a.image } as RigSourceLayer).image); });
+    return [...(frame(r.character) === frame(c) ? [] : ['番号か設定']), ...(r.added > 0 ? [`足した ${r.added}`] : []), ...old.map((e) => `${e.slot}/${e.a.name}`)].join('・');
+  };
+  const PLAIN: BuildOptions = { splitLimbs: false, fillHidden: false, joints: 'auto' };
+  const two = (g: string, a: string, b: string, more: Partial<RigSourceLayer> = {}): RigSourceLayer[] => [raw(a, box(120, 100, 60, 30, BLUE), { path: [g] }), raw(b, box(130, 115, 70, 25, [30, 90, 30]), { path: [g], ...more })];
+  // 今までの取り込み方（guess 無し）で作ったキャラクターは、見えている 2 枚を別々の替え絵として持つ。重ねて読んだ 1 枚で片方だけを替えてはいけない
+  const plainly = ['目', '眉', '顔', '耳'].map((g) => [g, odd(two(g, 'レイヤー 2', '選択部分から'), PLAIN)]).filter(([, v]) => v);
+  check('今までの取り込み方で作った、意味の無い名前の 2 枚のグループ: 1 枚ずつ、自分の描き直しと入れ替わる', plainly.length === 0, plainly.map((v) => v.join(': ')).join(' ｜ '));
+  const glasses = [PLAIN, GUESS].map((o) => odd(two('眼鏡', '基本', '閉じ'), o)).filter(Boolean);
+  check('重ねて 1 枚にした自分のパーツ（「眼鏡」の 基本 と 閉じ）: 描き直しも重ねて入れ替わり、増えない', glasses.length === 0, glasses.join(' ｜ '));
+  const hair = odd([...two('髪', '挿入されたイメージ', 'レイヤー 2', { hidden: true }), raw('前髪', box(110, 60, 180, 40, [90, 40, 140]))], GUESS);
+  check('番号の名前になった替え絵（「髪」の 絵 2）も、増えずに入れ替わる', hair === '', hair);
+  // 小さな足先を、すねと 1 枚に描き直した PSD。足先は面積の 5% に満たないので、すねだけに合わせても点はほとんど変わらない
+  const shin = box(170, 330, 24, 50, BLUE), toe = box(170, 380, 12, 5, [30, 90, 30]), c = buildCharacter(source(W, H, [raw('足先（左）', toe), raw('すね（左）', shin), ...base]), FRONT, PLAIN).character;
+  const joined = source(W, H, [next(raw('すね（左）', stackArt([toe, shin]))), ...base]), step = replaceArt(c, FRONT, joined).character;
+  check('すねと 1 枚に描き直した小さな足先も、前の絵のまま残らない', changed(c, step) === 'footL,legLowerL' && diffRate(restOnWhite(step, FRONT), stackOnWhite(joined)) === 0, changed(c, step));
+
+  // この道具の「PSD に書き出す」では、自分のパーツは「挿入されたイメージ ＞ 基本」のようなグループになる（パーツの名前 ＞ 替え絵の名前）
+  const saved = sourceFromPsd(buildRigPsd(plain, QUARTER, {}), '子'), parts = (k: RigCharacter): string => k.customSlots.map((v) => v.name).sort().join();
+  const swap = replaceArt(plain, QUARTER, { ...saved, layers: saved.layers.map(next) }), left = attachments(plain).filter(({ a }) => !sameImage(attachments(swap.character).find((e) => e.a.id === a.id)!.a.image, next({ image: a.image } as RigSourceLayer).image));
+  check('書き出した PSD を描き直して差し替え: 意味の無い名前のパーツも、残らず・増えずに入れ替わる', parts(plain).includes('挿入されたイメージ') && frame(swap.character) === frame(plain) && swap.added === 0 && left.length === 0, `足した ${swap.added}・前のまま ${left.map((e) => `${e.slot}/${e.a.name}`).join()}`);
+  const alike = buildCharacter(source(W, H, [raw('Layer 1', box(10, 380, 60, 10, BLUE)), raw('layer 1', box(360, 10, 12, 50, [30, 90, 30])), ...base]), FRONT, GUESS).character, sent = sourceFromPsd(buildRigPsd(alike, FRONT, {}), 'x');
+  const both = replaceArt(alike, FRONT, { ...sent, layers: sent.layers.map(next) }), own = alike.customSlots.map((v) => sameImage(shown(both.character, v.id)!.image, next({ image: shown(alike, v.id)!.image } as RigSourceLayer).image));
+  check('「Layer 1」と「layer 1」の 2 つのパーツも、取り違えない', own.join() === 'true,true' && both.added === 0, `${parts(alike)}・${own}`);
+  const again = buildCharacter(saved, QUARTER, GUESS).character, gap = diffRate(restOnWhite(again, QUARTER), restOnWhite(plain, QUARTER));
+  check('書き出した PSD を開き直しても、パーツと見た目が同じ', parts(again) === parts(plain) && gap <= 0.1, `${parts(again)}・差 ${gap.toFixed(4)}%`);
+  const made = addCustomSlot(c, '画像', 'head'), mine = addVariant(made.character, made.slotId, '基本', box(0, 0, 40, 40, BLUE).image, 120, 100), count = (k: RigCharacter, id: string): number => k.slots[id]?.variants.length ?? 0;
+  const more = addVariants(mine, FRONT, sourceFromPsd(buildRigPsd(mine, FRONT, {}), 'x'), '夏服'), inHead = addVariants(mine, FRONT, source(W, H, [raw('画像', box(120, 100, 40, 40, RED), { path: ['頭'] })]), '夏服');
+  check('「画像」という名前の自分のパーツにも、書き出した PSD から、今までどおり足せる', count(more.character, made.slotId) === 2 && more.added === 5 && !has(more.notes, '名前が合いません'), more.notes.join(' / '));
+  check('「頭」のグループの中の「画像」は、同じ名前のパーツが在っても、頭の替え絵', count(inHead.character, 'head') === 2 && count(inHead.character, made.slotId) === 1, inHead.notes.join(' / '));
 }
 
 console.log('--- 左右に分ける（編集）---');

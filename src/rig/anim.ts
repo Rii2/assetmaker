@@ -18,8 +18,14 @@ function easeU(u: number, e: Ease): number {
   }
 }
 
-/** keys（時刻の昇順）の time での値。端の外は端の値。 */
-export function sampleKeys(keys: readonly Key[], time: number): number {
+/** 倍率（sx・sy）を、曲線の行き過ぎで下げてよい所。0 を越えて負になると、その間だけ絵が裏返る。 */
+const SCALE_LOW = 0.01;
+
+/**
+ * keys（時刻の昇順）の time での値。端の外は端の値。
+ * low を渡すと、両端の値がどちらも 0 より大きい区間では、曲線が行き過ぎても low（端の値がそれより小さければ端の値）より下げない。
+ */
+export function sampleKeys(keys: readonly Key[], time: number, low = -Infinity): number {
   const n = keys.length;
   if (n === 0) return 0;
   if (time <= keys[0].t) return keys[0].v;
@@ -30,7 +36,10 @@ export function sampleKeys(keys: readonly Key[], time: number): number {
   const b = keys[i + 1];
   const span = b.t - a.t;
   if (!(span > 0)) return b.v;
-  if (a.curve) return a.v + (b.v - a.v) * bezierEase(a.curve, (time - a.t) / span);
+  if (a.curve) {
+    const v = a.v + (b.v - a.v) * bezierEase(a.curve, (time - a.t) / span);
+    return v < low && a.v > 0 && b.v > 0 ? Math.max(v, Math.min(low, a.v, b.v)) : v;
+  }
   const e = a.ease ?? 'inOut';
   if (e === 'step') return a.v;
   return a.v + (b.v - a.v) * easeU((time - a.t) / span, e);
@@ -60,7 +69,7 @@ export function sampleAnimation(a: RigAnimation, t: number): FramePose {
   for (const tr of a.tracks) {
     if (!tr.keys.length) continue;
     const bp = bones[tr.bone] ?? (bones[tr.bone] = { ...REST_BONE });
-    bp[tr.prop] = sampleKeys(tr.keys, time);
+    bp[tr.prop] = sampleKeys(tr.keys, time, tr.prop === 'sx' || tr.prop === 'sy' ? SCALE_LOW : undefined);
   }
   const slots: Record<string, SlotPose> = {};
   for (const st of a.slotTracks ?? []) {

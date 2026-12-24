@@ -30,7 +30,7 @@ from .config import Config
 from .engines import CREATE_NO_WINDOW
 from .errors import ApiError, too_large
 from .face_runner import no_crash_report
-from .winjob import KillJob
+from .winjob import CREATE_SUSPENDED, KillJob, resume
 
 RUNNER = Path(__file__).with_name("face_runner.py")
 MAX_JPEG_BYTES = 2 * 1024 * 1024
@@ -121,10 +121,12 @@ class _Dead(Exception):
 
 class _Child:
     def __init__(self, cmd: list[str]):
-        self.job = KillJob()                 # 先に作っておく（起こしてから入れるまでを短くする）
+        self.job = KillJob()                 # 先に作っておく（止めたまま起こし、箱に入れてから動かす）
         self.proc = subprocess.Popen(cmd, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
-        if not self.job.add(self.proc) and sys.platform == "win32" and self.proc.poll() is None:
+                                     stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        boxed = self.job.add(self.proc)
+        resume(self.proc)
+        if not boxed and sys.platform == "win32" and self.proc.poll() is None:
             print("顔を読む係をジョブに入れられません（止める時は起動役だけを止めます）", file=sys.stderr, flush=True)
         self.stopped = False                 # こちらから止めた（落ちた数に入れない）
         self.late = False                    # 時間切れで止めた（終了コードは止めた印なので、理由にしない）

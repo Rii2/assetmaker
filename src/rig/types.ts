@@ -437,7 +437,7 @@ export interface RigAnimation {
   group?: MotionGroup;
   /** 自分の動き（builtin = false）を複製して作ったときの元の id（表示用）。 */
   baseId?: string;
-  /** ゲームへ渡す合図（当たり・効果音など）。Web ゲームと DragonBones の書き出しに入る（docs/assetmaker/game-contract.md §2.4）。 */
+  /** ゲームへ渡す合図（当たり・効果音など）。ゲームの書き出し（Web・DragonBones・シート・パーツ別・Godot）に入る（docs/assetmaker/game-contract.md §2.4）。 */
   events?: { t: number; name: string }[];
 }
 

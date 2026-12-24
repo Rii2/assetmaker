@@ -153,6 +153,24 @@ const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
   return false;
 }).map((b) => b.id));
 
+type GroundPart = 'body' | 'head' | 'all';
+/**
+ * 基準の姿勢の低い点の覚え。基準の姿勢は行列が全部そのままなので、絵（slots・customSlots）と骨格の型だけで決まる（関節・寄せ・スキンは効かない）。
+ * 接地は毎コマ呼ばれるので、キャラクターと素体の組で 1 度だけ測る。中身を差し替えた時は、測り直す。
+ */
+interface RestLows { t: RigTemplate; slots: RigCharacter['slots']; customSlots: RigCharacter['customSlots']; family: RigCharacter['family']; low: Map<GroundPart, number | null> }
+const restCache = new WeakMap<RigCharacter, RestLows>();
+function restLow(c: RigCharacter, t: RigTemplate, part: GroundPart, measure: () => number | null): number | null {
+  let e = restCache.get(c);
+  if (!e || e.t !== t || e.slots !== c.slots || e.customSlots !== c.customSlots || e.family !== c.family) {
+    e = { t, slots: c.slots, customSlots: c.customSlots, family: c.family, low: new Map() };
+    restCache.set(c, e);
+  }
+  let v = e.low.get(part);
+  if (v === undefined) e.low.set(part, v = measure());
+  return v;
+}
+
 /**
  * 接地（ground: 'lock'）: 一番低い点が基準の姿勢の一番低い点と同じ高さになるよう、足もとの骨 root を縦にずらす。
  * 四足は頭を除いて測り、頭が地面より下へ出るとき（頭の大きい素体で、下を向く動き）はその分だけ首を起こす。
@@ -161,10 +179,11 @@ const NECK_UP: ReadonlySet<string> = new Set(boneOrder().filter((b) => {
 export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): FramePose {
   const quad = c.family === 'quadruped';
   const ofHead = (it: DrawItem): boolean => NECK_UP.has(slotDef(c, it.slot)?.bone ?? '');
-  const low = (p: FramePose | null, part: 'body' | 'head' | 'all'): number | null => lowestPoint(solve(c, t, p).items
+  const low = (p: FramePose | null, part: GroundPart): number | null => lowestPoint(solve(c, t, p).items
     .filter((it) => !NO_GROUND.has(slotDef(c, it.slot)?.bone ?? '') && (part === 'all' || ofHead(it) === (part === 'head'))));
-  const split = quad && low(null, 'body') !== null;
-  const rest = low(null, split ? 'body' : 'all');
+  const still = (part: GroundPart): number | null => restLow(c, t, part, () => low(null, part));
+  const split = quad && still('body') !== null;
+  const rest = still(split ? 'body' : 'all');
   const now = low(pose, split ? 'body' : 'all');
   if (rest === null || now === null) return pose;
   const dy = rest - now;
@@ -176,7 +195,7 @@ export function applyGround(c: RigCharacter, t: RigTemplate, pose: FramePose): F
   if (!split) return out;
   // 首から先の絵だけを、起こす角度を変えながら測る（二分探索）。届かないほど大きい頭は、あきらめて一番起こした所にする
   // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す
-  const floor = Math.max(rest, low(null, 'head') ?? -Infinity) + 0.5;
+  const floor = Math.max(rest, still('head') ?? -Infinity) + 0.5;
   const over = (p: FramePose): boolean => (low(p, 'head') ?? -Infinity) > floor;
   if (!over(out)) return out;
   const raised = (a: number): FramePose => { const nb = out.bones.neck ?? REST_BONE; return { ...out, bones: { ...out.bones, neck: { ...nb, rot: nb.rot - a } } }; };

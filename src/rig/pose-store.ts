@@ -5,7 +5,6 @@ import { cleanName } from './character.ts';
 import { boneDef, isSlotKey } from './family.ts';
 import { POSE_MAX } from './pose-types.ts';
 import type { SavedPose } from './pose-types.ts';
-import { Z_LIMIT } from './slot-keys.ts';
 import { MOUTH_SHAPES, RIG_FAMILIES, RIG_NAME_MAX, RIG_VIEWS } from './types.ts';
 import type { BonePose, FramePose, SlotPose } from './types.ts';
 
@@ -30,7 +29,7 @@ function cleanSlot(id: string, s: Obj): SlotPose {
     ...(isNum(s.level) ? { level: within(s.level, 0, 1) } : {}),
     ...(s.pick === null || (typeof s.pick === 'string' && s.pick !== '' && s.pick.length <= RIG_NAME_MAX) ? { pick: s.pick } : {}),
     ...(isNum(s.alpha) ? { alpha: within(s.alpha, 0, 1) } : {}),
-    ...(isNum(s.z) ? { z: within(s.z, -Z_LIMIT, Z_LIMIT) } : {}),
+    ...(isNum(s.z) ? { z: s.z } : {}), // setZ の ±200 に丸めない（組み込みの動きは、手を顔の前へ出すのに 400 を使う）
   };
 }
 /** 姿勢の、使える所だけの写し（知らない骨とスロット・数でない値は落とす）。接地の印と揺れの途中の値は、その動きの物なので覚えない。 */

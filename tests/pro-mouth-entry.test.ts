@@ -167,13 +167,18 @@ check('素材: 3 つの道の結果が違う（見分けが付く）', !same(byP
 
   // 計算は途中で手放さないので、その間に押された中止は、作り終えてから届く。それでも中止した口は返さない
   const ways: [string, Partial<Parameters<typeof mouthForVoice>[0]>][] = [['phones', { phones: timedPhones, timed: true }], ['reading', { phones: bare }], ['文の reading', { text: 'x' }], ['sound', {}]];
+  const press = (c: AbortController): void => { setTimeout(() => c.abort(), 1); const until = performance.now() + 3; while (performance.now() < until); }; // 時計はもう過ぎている。知らせは、手放すまで届かない
   for (const [name, v] of ways) {
-    const c = new AbortController(); setTimeout(() => c.abort(), 1);
-    const until = performance.now() + 3; while (performance.now() < until); // 時計はもう過ぎている。知らせは、手放すまで届かない
-    check(`計算の間に中止 → 投げる（${name}）`, !c.signal.aborted && (await stopped(mouthForVoice({ pcm, rate, ...v }, { options, read, signal: c.signal }))) === 'AbortError');
+    const c = new AbortController(); let early = true;
+    const how = { get options() { press(c); early = c.signal.aborted; return options; }, read, signal: c.signal }; // 設定を読む時 = 計算に入る所で押す（呼ぶ前に押すと、作り始める前に手放した所で届く）
+    check(`計算の間に中止 → 投げる（${name}）`, (await stopped(mouthForVoice({ pcm, rate, ...v }, how))) === 'AbortError' && !early);
     const go = await mouthForVoice({ pcm, rate, ...v }, { options, read, signal: new AbortController().signal });
     check(`中止しなければ、signal があっても同じ口（${name}）`, same(go, await mouthForVoice({ pcm, rate, ...v }, { options, read })));
   }
+  // 時計の番の中で計算すると、手放した番の方が、押された知らせより先に来る（1 回手放すだけでは足りない）
+  const soon = new AbortController();
+  const arrive = (): Promise<Reading> => new Promise((r) => setTimeout(() => { press(soon); r(order); }, 1));
+  check('読みが届いてからの計算の間に中止 → 投げる', (await stopped(mouthForVoice({ pcm, rate, text: 'x' }, { options, read: arrive, signal: soon.signal }))) === 'AbortError');
 }
 
 // ---- 声が無い・壊れた入力 ----------------------------------------------------------------------
@@ -198,6 +203,10 @@ check('素材: 3 つの道の結果が違う（見分けが付く）', !same(byP
 {
   const flat = await mouthForVoice({ pcm, rate, phones: timedPhones, timed: true }, { options: { ...options, shapes: false } });
   check('設定を渡す（母音の形を使わない）', shaped(flat, false));
+  for (const [how, v] of [['reading', { phones: bare }], ['sound', {}]] as const) {
+    const m = await mouthForVoice({ pcm, rate, ...v }, { options: { ...options, shapes: false } });
+    check(`設定を渡す（${how}）`, m.how === how && shaped(m, false));
+  }
   // 標準の見本から遠い低い声の人の「自分の声の見本」。見本の有り無しで口が変わる声でないと、渡し忘れても通る（はじめの見本は選ばれず、無い時と同じ口だった）
   const low: Speaker = { ...SPEAKERS[0], name: '低い声', f0: 95, scale: 0.85 }; const how = { seed: 7, drift: 0.08 };
   const take = (p: string): Float32Array => say([[p, 1]], low, how).pcm;

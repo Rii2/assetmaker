@@ -50,6 +50,24 @@ export function ownVariants(w: Pick<OwnPart, 'layers'>, size: RigSource): Placed
   return w.layers.some((p) => !p.layer.hidden) ? [base, ...w.layers.filter((p) => p.layer.hidden)] : [base];
 }
 
+/** 標準のスロットのほかに足せる、自分のパーツの数。 */
+export const OWN_ROOM = RIG_MAX_SLOTS - allSlots(null).length;
+/**
+ * 自分のパーツが OWN_ROOM 個に入りきらない時は、形から当てた物どうしを、同じ骨の並びの隣（足りなければ、離れた物も）から 1 つに重ねる。
+ * 名前の無いレイヤーが何十枚も在る PSD で、残りを未割り当てにすると、絵が欠ける。
+ */
+export function packOwn(own: readonly OwnPart[]): OwnPart[] {
+  const out = [...own];
+  for (const next of [true, false]) for (let i = out.length - 1; i > 0 && out.length > OWN_ROOM; i--) {
+    let j = i - 1;
+    while (!next && j >= 0 && !(out[j].guessed && out[j].bone === out[i].bone)) j--;
+    if (j < 0 || !out[i].guessed || !out[j].guessed || out[j].bone !== out[i].bone) continue;
+    out[j] = { ...out[j], layers: [...out[j].layers, ...out[i].layers] };
+    out.splice(i, 1);
+  }
+  return out;
+}
+
 // ---- 足首・手首で分ける ---------------------------------------------------------------------------
 
 /** 足先（手先）まで 1 枚の絵の、足首（手首）の位置。付け根の関節 a から先の端までを at で分け、そこでの絵の幅の真ん中に置く。 */
@@ -152,9 +170,8 @@ function withNeck(c: RigCharacter): RigCharacter {
 
 // ---- buildCharacter ---------------------------------------------------------------------------
 
-/** 当てた物の知らせ。 */
-function guessNotes(r: ReadResult): string[] {
-  const weak = r.own.filter((w) => w.guessed).length;
+/** 当てた物の知らせ。weak = 自分のパーツにした枚数。 */
+function guessNotes(r: ReadResult, weak: number): string[] {
   if (r.guessed === 0) return weak > 0 ? [`名前の無いレイヤー ${weak} 枚を、近い骨に付けた自分のパーツにしました`] : [];
   return [`名前の無いレイヤー ${r.guessed} 枚を、形と場所から当てました`, ...(weak > 0 ? [`${weak} 枚は、近い骨に付けた自分のパーツにしました`] : [])];
 }
@@ -197,7 +214,7 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
     }
     if (variants.length === 0) continue;
     const firstVisible = placed.findIndex((p) => !p.layer.hidden);
-    slots[slotId] = { variants, active: firstVisible >= 0 ? firstVisible : 0 };
+    slots[slotId] = { variants, active: firstVisible >= 0 ? firstVisible : guess ? -1 : 0 }; // 形から当てる時は、PSD で隠してある物は隠したまま（元の絵と同じ見た目）
     orderOf.set(slotId, Math.min(...(firstVisible >= 0 ? list.flatMap((u) => u.layers).filter((p) => !p.layer.hidden) : placed).map((p) => p.index)));
   }
   loose.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
@@ -224,17 +241,20 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   };
   const own = new Set<string>(); // 名前と形から足した自分のパーツ（関節を絵に合わせる時に数えない）
   const names = new Set<string>();
-  for (const w of r.own) {
+  let weak = 0;
+  for (const w of packOwn(r.own)) {
     const list = ownVariants(w, source);
     const n = cleanName(w.name) || '無題', name = w.given ? n : uniqueName(n, names);
     const added = Object.keys(c.slots).length < RIG_MAX_SLOTS ? addCustomSlot(c, name, w.bone) : { character: c, slotId: '' };
     if (!added.slotId) { c = { ...c, loose: [...c.loose, ...list.map((p) => att(p, p.variant === '基本' ? name : nameOf(p)))] }; continue; }
     const customSlots = added.character.customSlots.map((s) => (s.id === added.slotId ? { ...s, group: w.group } : s));
-    const used = new Set<string>();
-    c = { ...added.character, customSlots, slots: { ...added.character.slots, [added.slotId]: { variants: list.slice(0, RIG_MAX_VARIANTS).map((p) => att(p, uniqueName(p.variant ?? nameOf(p), used))), active: list[0].layer.hidden ? -1 : 0 } } };
+    const used = new Set<string>(), take = list.slice(0, RIG_MAX_VARIANTS);
+    const variants = take.map((p) => att(p, uniqueName(p.variant ?? nameOf(p), used))), rest = list.slice(RIG_MAX_VARIANTS).map((p) => att(p, nameOf(p))); // 入りきらない替え絵は未割り当てへ
+    c = { ...added.character, customSlots, loose: [...added.character.loose, ...rest], slots: { ...added.character.slots, [added.slotId]: { variants, active: list[0].layer.hidden ? -1 : 0 } } };
     orderOf.set(added.slotId, list[0].index);
     if (!w.given) own.add(added.slotId);
-    list.forEach(count);
+    if (w.guessed) weak += w.layers.length;
+    take.forEach(count);
   }
   c = { ...c, nextId: next };
 
@@ -265,7 +285,7 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
   const notes: string[] = [...(given.notes ?? []), ...before];
   if (assigned.size > 0) notes.push(`${assigned.size} 枚を割り当て`);
   if (c.loose.length > 0) notes.push(`未割り当て ${c.loose.length}`);
-  notes.push(...guessNotes(r));
+  notes.push(...guessNotes(r, weak));
   if (cuts > 0) notes.push(`足先・手先まで 1 枚の絵を、足首・手首の ${cuts} か所で分けました`);
   if (o.splitLimbs) {
     const s = splitLimbs(c, t);
@@ -296,17 +316,18 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
 // ---- addVariants ------------------------------------------------------------------------------
 
 /** 今のキャラクターに足す・差し替える時の読み方: 自分のパーツの名前と、四足の前後の境。 */
-export function knownParts(c: RigCharacter, t: RigTemplate, source: RigSource): { custom: Map<string, string>; split?: number } {
-  const custom = new Map<string, string>();
+export function knownParts(c: RigCharacter, t: RigTemplate, source: RigSource): { custom: Map<string, string>; groups: Map<string, string>; split?: number } {
+  const custom = new Map<string, string>(), groups = new Map<string, string>();
   for (const s of c.customSlots) {
-    // 形から足したパーツ（「選択部分から」など）は、同じ名前のレイヤーが 1 枚だけの時に、同じ物とみなす
+    // 形から足したパーツ（「選択部分から」など）は、その名前のグループ（書き出した PSD）か、同じ名前のレイヤーが 1 枚だけの時に、同じ物とみなす
     const n = normalizeName(s.name);
+    groups.set(n, s.id);
     if (!isPlainName(s.name) || source.layers.filter((l) => normalizeName(l.name) === n).length === 1) custom.set(n, s.id);
   }
   // 四足の前後の境は、今のキャラクターの前脚と後ろ脚の付け根の真ん中（取り込む PSD の大きさに直す）
   const J = c.joints, legs = [J.armUpperL, J.armUpperR, J.legUpperL, J.legUpperR];
   const split = t.family === 'quadruped' && legs.every(Boolean) && c.width > 0 ? (legs.reduce((n, p) => n + p.x, 0) / 4) * (source.width / c.width) : undefined;
-  return { custom, split };
+  return { custom, groups, split };
 }
 /** 絵を今のキャラクターのキャンバスの大きさに合わせる。拡大で長辺 4096 を超えることがあるので切る。残らなければ null。 */
 export function fitCanvas(p: Placed, f: number, c: Pick<RigCharacter, 'width' | 'height'>): Pick<Attachment, 'image' | 'x' | 'y'> | null {

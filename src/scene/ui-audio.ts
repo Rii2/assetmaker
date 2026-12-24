@@ -1,18 +1,25 @@
-// ④ セリフと音: セリフ（声・口パク・字幕）・効果音・BGM・字幕の見た目。
+// ④ セリフと音: セリフ（声・口パク・字幕）・効果音・BGM・字幕の見た目。声と口の共通の所は ui-voices-kit.ts。
+import './scene-voices.css';
 import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voice-client.ts';
 import type { VoiceSpeaker } from '../ai/voice-client.ts';
 import { noteAi } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
-import { MOUTH_READINESS_TEXT, mouthReadiness } from '../rig/lipsync.ts';
-import { addClip, addLine, nextLineTime, removeClip, removeLine, setCastVoice, setClip, setLine, setLineVoice, setProject, cutOf, setCutDuration } from './edit.ts';
+import { MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from '../rig/lipsync.ts';
+import { nextId } from '../rig/ui-motion-dom.ts';
+import { mountMouthOptions } from '../rig/ui-mouth-options.ts';
+import { addClip, addLine, nextLineTime, removeClip, removeLine, setCastVoice, setClip, setLine, setLineMouth, setProject, cutOf, setCutDuration } from './edit.ts';
 import { BUBBLES, BUBBLE_DEFAULT } from './bubble.ts';
-import { mouthFromPcm } from './lips.ts';
 import { SOUND_ACCEPT } from './media.ts';
+import type { Pick } from './store.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import { SCENE_TEXT_MAX, SceneError } from './types.ts';
-import type { ActorItem, Bubble, BubbleKind, CastMember, Line, LinePosition, SceneProject, SoundClip, SubtitleStyle, VoiceChoice } from './types.ts';
+import type { ActorItem, Bubble, BubbleKind, CastMember, Line, LinePosition, SceneProject, SoundAsset, SoundClip, SubtitleStyle, VoiceChoice } from './types.ts';
 import { Form, h, pct, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
+import { TOO_LONG, TOO_MANY_SOUNDS, howText, isWav, lineOf, losesHand, makeMouth, mouthOfText, mouthOptionsOf, putVoice, rememberHow, saveFile, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
+import { openMicBox } from './ui-voices-mic.ts';
+import type { MicBox } from './ui-voices-mic.ts';
+import { openBulkVoices } from './ui-voices.ts';
 
 const LAST = 'assetmaker.scene.narrator';
 
@@ -22,6 +29,9 @@ export function needsVoice(p: SceneProject, l: Line): boolean {
   const s = l.soundId ? p.sounds.find((x) => x.id === l.soundId) : null;
   return !s || (!!s.voice && s.voice.text !== l.text);
 }
+
+/** 選んでいるセリフ（口の印を選んでいる時も、その持ち主）。 */
+const pickedLine = (k: Pick): string | null => (k.kind === 'line' ? k.id : k.kind === 'mouth' ? k.lineId : null);
 
 export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
   const { store } = ctx;
@@ -57,6 +67,15 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     self.render();
     return speakers.length > 0;
   }
+  /** 文の読みを聞ける声のエンジンがいるか。まだ探していなければ、短く 1 回だけ探す（録音の口も、文の読みに合わせるため）。 */
+  let peeked = false;
+  async function hasEngine(): Promise<boolean> {
+    if (!asked && !peeked) {
+      peeked = true;
+      try { speakers = await listSpeakers({ baseUrl: aiBaseUrl(), timeoutMs: 3000 }); asked = speakers.length > 0; } catch { /* いなければ、声の音だけから作る */ }
+    }
+    return speakers.length > 0;
+  }
 
   /** セリフ（カットの id とセリフの id）の声を順に作る。 */
   let jobN = 0;
@@ -64,7 +83,9 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     if (!todo.length) { ctx.toast('新しく作る声はありません'); return; }
     if (!speakers.length && !(await loadSpeakers())) { ctx.toast(voiceNote || '声のエンジンが見つかりません', 'error'); return; }
     const long = todo.filter((x) => [...(cutOf(p(), x.cutId)?.lines.find((l) => l.id === x.id)?.text ?? '')].length > VOICE_TEXT_MAX);
-    let done = 0; const job = ++jobN;
+    const hand = new Set(todo.filter((x) => { const l = lineOf(p(), x.cutId, x.id); return l?.mouthByHand && l.text.trim() && !long.includes(x); }).map((x) => x.id));
+    if (hand.size && !(await ctx.confirm(`手で直した口${todo.length > 1 ? `が ${hand.size} 個あります。` : 'は、'}声の長さが変わると消えます。声を作りますか`, '声を作る'))) return;
+    let done = 0; let left = 0; const job = ++jobN;
     await ctx.run(4, '声を作っています', async (progress, signal) => {
       for (const x of todo) {
         if (signal.aborted) throw new SceneError('cancelled', '中止しました');
@@ -77,12 +98,15 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           if (e instanceof VoiceError) throw new SceneError(e.code === 'cancelled' ? 'cancelled' : 'unsupported', e.message);
           throw e;
         }
+        const a = await ctx.media.readSound(new File([r.wav], '作った声.wav', { type: 'audio/wav' })); const pcm = ctx.media.pcm({ ...a, id: '' })!;
+        progress(done / todo.length, `口を合わせています（${done + 1} / ${todo.length}）`);
+        const { mouth } = await makeMouth(p(), { pcm, text: l.text, phones: r.phones, timed: r.timed }, { signal, engine: true });
         await ctx.settled();
         const q = p();
-        if (!cutOf(q, x.cutId)?.lines.some((y) => y.id === x.id)) continue;
-        const bytes = new Uint8Array(await r.wav.arrayBuffer());
-        let n = setLineVoice(q, x.cutId, x.id, { mime: 'audio/wav', bytes, duration: r.duration, voice: { text: l.text, speaker: v.speaker, speed: v.speed }, mouth: r.mouth });
-        n = grow(n, x.cutId, x.id);
+        if (!lineOf(q, x.cutId, x.id)) continue;
+        if (!hand.has(x.id) && losesHand(q, x.cutId, x.id, r.duration)) { left++; continue; } // 作っている間に手で直した口は、消さない
+        const n = putVoice(q, x.cutId, x.id, { mime: 'audio/wav', bytes: a.bytes, duration: r.duration, voice: { text: l.text, speaker: v.speaker, speed: v.speed }, mouth });
+        if (n === q) throw new SceneError('too_large', TOO_MANY_SOUNDS);
         store.commit(n, '声を作る', todo.length > 1 ? `job-voices-${job}` : undefined);
         done++;
         const who = speakers.find((s) => s.styles.some((t) => t.id === v.speaker));
@@ -91,27 +115,98 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
       await ctx.media.ensure(p());
     });
     if (long.length) ctx.toast(`${VOICE_TEXT_MAX} 文字より長いセリフ ${long.length} 個は、声を作れませんでした。分けてください`, 'error');
-    else if (done > 0) ctx.toast(`声を ${done} 個作りました`);
+    else if (done + left > 0) ctx.toast(`声を ${done} 個作りました${left ? `。途中で口を手で直した ${left} 個には、付けていません` : ''}`);
   }
-  /** 声がカットの終わりをはみ出すなら、カットを伸ばす。 */
-  function grow(q: SceneProject, cutId: string, id: string): SceneProject {
-    const c = cutOf(q, cutId)!; const l = c.lines.find((x) => x.id === id);
-    if (!l) return q;
-    const end = l.start + l.duration;
-    return end > c.duration ? setCutDuration(q, cutId, Math.ceil((end + 0.2) * q.fps) / q.fps) : q;
-  }
+  /** 録った音・録音のファイルを、セリフの声にする。口は、セリフの文を渡して作る。said = 付いた時の知らせ。 */
+  const attach = (cutId: string, id: string, file: File, label: string, said = ''): Promise<boolean | null> => ctx.run(4, '声を読んでいます', async (progress, signal) => {
+    const a = await ctx.media.readSound(file).catch((e: unknown) => { throw e instanceof SceneError ? new SceneError(e.code, soundTrouble(e)) : e; }); const pcm = ctx.media.pcm({ ...a, id: '' })!;
+    progress(undefined, '声に口を合わせています');
+    const { mouth, quiet } = await makeMouth(p(), { pcm, text: lineOf(p(), cutId, id)?.text ?? '' }, { signal, engine: await hasEngine() });
+    await ctx.settled();
+    if (losesHand(p(), cutId, id, a.duration) && !(await ctx.confirm('声の長さが違うので、手で直した口は消えます。この声を付けますか', '付ける'))) return false;
+    const q = p();
+    if (!lineOf(q, cutId, id)) return false;
+    const n = putVoice(q, cutId, id, { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth });
+    if (n === q) throw new SceneError('too_large', TOO_MANY_SOUNDS);
+    ctx.commit(n, label);
+    const notes = [quiet ? '声が聞こえなかったので、口は閉じたままです。▶ で音を確かめてください' : '', spills(n, cutId, id) ? `声が長くて、カットに収まりません（${TOO_LONG}）。短く分けて付け直してください` : ''].filter(Boolean);
+    if (said || notes.length) ctx.toast(notes.join('。') || said, 'info', notes.length ? 8000 : undefined);
+    return true;
+  });
   async function fileVoice(l: Line): Promise<void> {
-    const [file] = await ctx.pickFiles(SOUND_ACCEPT, false);
-    if (!file) return;
-    const id = cut().id;
-    await ctx.run(4, '声を読んでいます', async () => {
-      const a = await ctx.media.readSound(file);
-      const pcm = ctx.media.pcm({ ...a, id: '' });
-      await ctx.settled();
-      const n = setLineVoice(p(), id, l.id, { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth: pcm ? mouthFromPcm(pcm) : [] });
-      ctx.commit(grow(n, id, l.id), '声を付ける');
-    });
+    const id = cut().id; const [file] = await ctx.pickFiles(SOUND_ACCEPT, false);
+    if (file) await attach(id, l.id, file, '声を付ける');
   }
+  const soundOf = (l: Line): SoundAsset | undefined => (l.soundId ? p().sounds.find((s) => s.id === l.soundId) : undefined);
+  async function saveVoice(l: Line): Promise<void> {
+    const s = soundOf(l);
+    if (!s) return;
+    let bytes: Uint8Array | null = isWav(s) ? s.bytes : null;
+    if (!bytes) { await ctx.media.ensure(p()); const x = ctx.media.pcm(s); bytes = x && wavOf(x); }
+    if (bytes) saveFile(new Blob([bytes as BlobPart], { type: 'audio/wav' }), voiceFileName(l.text)); else ctx.toast('この声を読めませんでした。声を付け直してください', 'error');
+  }
+  /** 口を、今の作り方で作り直す。何個でも 1 手。 */
+  async function remakeMouths(todo: { cutId: string; id: string }[]): Promise<void> {
+    const first = new Map(todo.map((x) => [x.id, lineOf(p(), x.cutId, x.id)])); // 始めた時のセリフ
+    const r = await ctx.run(4, '口を作っています', async (progress, signal) => {
+      await ctx.media.ensure(p());
+      const engine = todo.some((x) => lineOf(p(), x.cutId, x.id)?.soundId) && await hasEngine();
+      const made: { cutId: string; id: string; mouth: Line['mouth']; how: Parameters<typeof rememberHow>[1] | null }[] = [];
+      for (const [i, x] of todo.entries()) {
+        const l = lineOf(p(), x.cutId, x.id); const s = l && soundOf(l);
+        if (!l) continue;
+        progress(i / todo.length, todo.length > 1 ? `口を作っています（${i + 1} / ${todo.length}）` : undefined);
+        const pcm = s && ctx.media.pcm(s);
+        if (s && !pcm) throw new SceneError('bad_file', `「${[...l.text].slice(0, 12).join('')}」の声を読めませんでした。声を付け直してください`);
+        made.push({ ...x, ...(pcm ? await makeMouth(p(), { pcm, text: l.text }, { signal, engine }) : { mouth: mouthOfText(p(), l), how: null }) });
+      }
+      await ctx.settled();
+      // 作っている間に口を手で直した・声を替えたセリフは、そのまま残す
+      let q = p(); const put = made.filter((x) => { const l = lineOf(q, x.cutId, x.id); const was = first.get(x.id); return !!l && l.mouth === was?.mouth && l.soundId === was.soundId && l.mouthByHand === was.mouthByHand; });
+      for (const x of put) q = setLineMouth(q, x.cutId, x.id, x.mouth, false);
+      ctx.commit(q, '口を作り直す');
+      for (const x of put) if (x.how) rememberHow(lineOf(p(), x.cutId, x.id), x.how);
+      return { n: put.length, left: made.length - put.length };
+    });
+    self.render();
+    if (r && r.n + r.left) ctx.toast(`${r.n > 1 ? `${r.n} 個のセリフの口を作り直しました` : r.n ? '口を作り直しました' : '口は作り直していません'}${r.left ? `。途中で直した ${r.left} 個は、そのまま残しました` : ''}`);
+  }
+  async function remake(l: Line): Promise<void> {
+    const cutId = cut().id;
+    if (l.mouthByHand && !(await ctx.confirm('手で直した口は消えます。口を作り直しますか', '作り直す'))) return;
+    await remakeMouths([{ cutId, id: l.id }]);
+  }
+
+  // ---- マイクで録る欄（1 つだけ開く） ----
+  let mic: MicBox | null = null; const cards = new Map<string, HTMLElement>();
+  async function openMic(l: Line): Promise<void> {
+    if (mic?.lineId === l.id) { mic.focus(); return; }
+    const cutId = cut().id; pickLine(l); mic?.check(); // 録っている途中なら、そこまでの声を残して止まる
+    if (mic?.pending && !(await ctx.confirm('ほかのセリフで録った声を、まだ使っていません。捨てて、こちらを録りますか', '捨てて録る'))) return;
+    mic?.close(); ctx.player.stop(); store.setView({ playing: false }); // 鳴っている動画の音が、録音に入らないように
+    mic = openMicBox(l.id, {
+      exists: () => !!lineOf(p(), cutId, l.id), picked: () => store.view.cutId === cutId && pickedLine(store.view.pick) === l.id,
+      use: async (x) => await attach(cutId, l.id, new File([wavOf(x) as BlobPart], 'マイク.wav', { type: 'audio/wav' }), '録った声を付ける', '録った声を付けました。▶ で聞けます') === true,
+      closed: () => { mic = null; },
+    });
+    cards.get(l.id)?.append(mic.el); mic.focus();
+  }
+  store.subscribe((what) => { if (what === 'load') mic?.close(); });
+
+  // ---- 口の動かし方（作品の設定） ----
+  const lips = mountMouthOptions(() => mouthOptionsOf(p()), (o) => ctx.commit(setProject(p(), { lips: o }), '口の動かし方', 'lips'));
+  // 「?」の付いた切り替えは、名前やつまみを押すと「?」の方が反応する（label の相手が、先に在るボタンになる）。相手を決めておく
+  for (const s of lips.el.querySelectorAll<HTMLLabelElement>('label.switch')) { const i = s.querySelector('input')!; i.id ||= nextId('sv-sw'); s.htmlFor = i.id; }
+  const byAuto = (): { cutId: string; id: string }[] => p().cuts.flatMap((c) => c.lines.filter((l) => l.actorId && !l.mouthByHand).map((l) => ({ cutId: c.id, id: l.id })));
+  const lipsAll = h('button', 'btn btn-secondary btn-sm', '全部のセリフの口を作り直す'); lipsAll.type = 'button'; lipsAll.addEventListener('click', () => void remakeMouths(byAuto()));
+  lips.el.querySelector('.section-body')!.append(h('p', 'se-note', '変えた後に作り直すと、今ある口にも効きます。手で直した口は残します'), lipsAll);
+
+  /** 声の無いセリフの文・長さを直した後の口を、作品の「口の動かし方」で作る（edit.ts は、いつも標準の作り方で作る）。何も変わっていなければ触らない。手で直した口が消えたら、そう知らせる。 */
+  const tuned = (q: SceneProject, cutId: string, id: string): SceneProject => {
+    const l = lineOf(q, cutId, id);
+    if (l && !l.mouthByHand && lineOf(p(), cutId, id)?.mouthByHand) ctx.toast('長さが変わったので、手で直した口は、文に合わせた口に替わりました。元に戻すと戻ります', 'info', 6000);
+    return q === p() || !q.lips || !l || l.soundId || l.mouthByHand ? q : setLineMouth(q, cutId, id, mouthOfText(q, l), false);
+  };
   const newLine = (actorId: string | null): void => {
     const c = cut(); const t = Math.min(nextLineTime(c), Math.max(0, c.duration - 0.1));
     // 前のセリフが吹き出しなら、続きも吹き出しに
@@ -121,7 +216,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     let q = r.p; const l = cutOf(q, c.id)!.lines.find((x) => x.id === r.id)!;
     // 前のセリフの後ろに入りきらないときは、カットを伸ばす
     if (c.lines.length) q = setLine(setCutDuration(q, c.id, Math.max(c.duration, nextLineTime(c) + l.duration + 0.2)), c.id, r.id, { start: nextLineTime(c) });
-    ctx.commit(q, 'セリフを足す');
+    ctx.commit(tuned(q, c.id, r.id), 'セリフを足す');
     store.setView({ pick: { kind: 'line', id: r.id }, frame: spanOfCut(layoutOf(p()), c.id)!.start + Math.round((cutOf(p(), c.id)!.lines.find((x) => x.id === r.id)!.start) * p().fps) });
     self.render();
     list.root.querySelector<HTMLElement>(`[data-fid="line-${r.id}"]`)?.focus();
@@ -147,12 +242,14 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     render() {
       const q = p(); const c = cut(); const pick = store.view.pick;
       const actors = c.items.filter((i): i is ActorItem => i.kind === 'actor');
-      const line = pick.kind === 'line' ? c.lines.find((l) => l.id === pick.id) : undefined;
+      const line = c.lines.find((l) => l.id === pickedLine(pick));
       const se = pick.kind === 'sound' ? c.sounds.find((x) => x.id === pick.id) : undefined;
       const bgm = pick.kind === 'music' ? q.music.find((x) => x.id === pick.id) : undefined;
-      const files = q.sounds.filter((s) => !s.voice);
+      const said = new Set(q.cuts.flatMap((x) => x.lines.map((l) => l.soundId)));
+      const files = q.sounds.filter((s) => !s.voice && !said.has(s.id)); // セリフに付けた録音は、効果音の札に並べない
       list.build(JSON.stringify([c.id, c.lines.map((l) => l.id), actors.map((a) => [a.id, a.name])]), () => {
         list.title('セリフ', '話すキャラを選ぶと、口が声に合わせて動きます。声が無いセリフも、読む長さに合わせて口が動きます');
+        cards.clear();
         for (const l of c.lines) {
           const get = () => cut().lines.find((x) => x.id === l.id) ?? l;
           const card = list.add(h('div', 'se-line'));
@@ -161,22 +258,27 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           who.addEventListener('change', () => ctx.commit(setLine(p(), cut().id, l.id, { actorId: who.value || null }), '話す人'));
           const when = h('button', 'se-when'); when.type = 'button'; when.dataset.tip = 'このセリフへ移る'; when.addEventListener('click', () => pickLine(get()));
           const text = h('textarea', 'ra-input se-text'); text.rows = 2; text.maxLength = SCENE_TEXT_MAX; text.placeholder = 'セリフ'; text.setAttribute('aria-label', 'セリフ'); text.dataset.fid = `line-${l.id}`;
-          text.addEventListener('focus', () => { if (store.view.pick.kind !== 'line' || store.view.pick.id !== l.id) pickLine(get()); });
-          text.addEventListener('input', () => ctx.commit(setLine(p(), cut().id, l.id, { text: text.value }), 'セリフを直す', `line-${l.id}`));
+          text.addEventListener('focus', () => { if (pickedLine(store.view.pick) !== l.id) pickLine(get()); });
+          text.addEventListener('input', () => ctx.commit(tuned(setLine(p(), cut().id, l.id, { text: text.value }), cut().id, l.id), 'セリフを直す', `line-${l.id}`));
           const make = list.button('声を作る', () => { void makeVoices([{ cutId: cut().id, id: l.id }]); });
           const play = list.button('▶', () => { const s = get().soundId; if (s) ctx.audition(s); }, { cls: 'btn-ghost' });
           play.setAttribute('aria-label', '声を聞く');
           const head = h('div', 'se-row'); head.append(who, when);
           const foot = h('div', 'se-row'); foot.append(make, play, list.more('セリフの操作', () => [
-            { label: '録音した声を付ける…', run: () => { void fileVoice(get()); } },
-            { label: '声を外す', disabled: !get().soundId, run: () => ctx.commit(setLine(p(), cut().id, l.id, { soundId: null }), '声を外す') },
+            { label: '録音した声を付ける…', disabled: ctx.busy, run: () => { void fileVoice(get()); } },
+            { label: 'マイクで録る…', disabled: ctx.busy, run: () => { void openMic(get()); } },
+            { label: '声を WAV で保存', disabled: !get().soundId, run: () => { void saveVoice(get()); } },
+            { label: '声を外す', disabled: !get().soundId, run: () => ctx.commit(tuned(setLine(p(), cut().id, l.id, { soundId: null }), cut().id, l.id), '声を外す') },
+            { sep: true, label: '', run: () => {} },
+            { label: '口を作り直す', disabled: ctx.busy || !get().actorId, run: () => { void remake(get()); } },
             { sep: true, label: '', run: () => {} },
             { label: 'セリフを消す', danger: true, run: () => ctx.commit(removeLine(p(), cut().id, l.id), 'セリフを消す') },
           ]));
-          card.append(head, text, foot);
+          card.append(head, text, foot); cards.set(l.id, card);
+          if (mic?.lineId === l.id) card.append(mic.el);
           list.on(() => {
-            const n = get(); const pk = store.view.pick;
-            card.classList.toggle('on', pk.kind === 'line' && pk.id === l.id);
+            const n = get();
+            card.classList.toggle('on', pickedLine(store.view.pick) === l.id);
             who.value = n.actorId ?? ''; when.textContent = `${n.start.toFixed(1)}〜${(n.start + n.duration).toFixed(1)} 秒`;
             if (document.activeElement !== text) text.value = n.text;
             const need = needsVoice(p(), n);
@@ -190,13 +292,14 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
         addRow.append(list.button(actors.length ? '＋ ナレーション' : '＋ セリフ・見出し', () => newLine(null)));
 
         const all = (one: boolean): { cutId: string; id: string }[] => p().cuts.filter((x) => !one || x.id === cut().id).flatMap((x) => x.lines.filter((l) => needsVoice(p(), l)).map((l) => ({ cutId: x.id, id: l.id })));
-        list.row(list.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }));
-
+        list.row(list.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }),
+          list.button('収録した声をまとめて…', () => { store.setView({ playing: false }); ctx.player.stop(); openBulkVoices(ctx, hasEngine); }, { disabled: () => ctx.busy || !p().cuts.some((x) => x.lines.some((l) => l.text.trim())), hint: '録音したファイルを何本でも、または 1 本の長い録音を、合うセリフにまとめて付けます' }));
       });
+      mic?.check();
       detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
-          const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => ctx.commit(setLine(p(), cut().id, line.id, patch), label, m && `ln-${line.id}-${m}`);
+          const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => { const q = setLine(p(), cut().id, line.id, patch); ctx.commit(patch.duration === undefined ? q : tuned(q, cut().id, line.id), label, m && `ln-${line.id}-${m}`); };
           const m = memberOf(line);
           if (m) { const r = mouthReadiness(m.character); if (r !== 'ok') detail.note(MOUTH_READINESS_TEXT[r]); }
           detail.title('選んでいるセリフ');
@@ -215,6 +318,12 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           }
           detail.range('声の大きさ', { min: 0, max: 2, step: 0.01, fmt: pct, get: () => get().volume, set: (x) => set({ volume: x }, '声の大きさ', 'v') });
           detail.row(detail.number('始まり', () => get().start, (x) => set({ start: x }, 'セリフの時刻'), { min: 0, max: 120, step: 0.1, unit: '秒' }), detail.number('長さ', () => get().duration, (x) => set({ duration: x }, 'セリフの長さ'), { min: 0.1, max: 120, step: 0.1, unit: '秒' }));
+          if (m) {
+            detail.title('口', '声と文から自動で作ります。「口を直す」を押すと、下のタイムラインに、このセリフの口の並びが出ます');
+            const say = detail.note(''); detail.on(() => { say.textContent = howText(p(), get()); });
+            detail.row(detail.button('口を直す', () => ctx.editMouth(line.id)), detail.button('口を作り直す', () => { void remake(get()); }, { disabled: () => ctx.busy }));
+            detail.add(lips.el); detail.on(() => { lips.render(); lipsAll.disabled = ctx.busy || !byAuto().length; });
+          }
           const how = (l: Line): string => (!l.subtitle ? 'none' : l.bubble ? 'bubble' : 'sub');
           detail.seg('文字の出し方', [{ id: 'sub', name: '字幕' }, { id: 'bubble', name: '吹き出し' }, { id: 'none', name: '出さない' }], () => how(get()),
             (x) => set(x === 'none' ? { subtitle: false } : { subtitle: true, bubble: x === 'bubble' ? get().bubble ?? { ...BUBBLE_DEFAULT, kind: get().actorId ? 'round' : 'box' } : null }, '文字の出し方'));

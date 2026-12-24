@@ -39,18 +39,22 @@ def emptied(job: winjob.KillJob, seconds: float = 10) -> bool:
     return True
 
 
-def start(code: str) -> tuple[winjob.KillJob, subprocess.Popen]:
+def start(code: str, late: float = 0) -> tuple[winjob.KillJob, subprocess.Popen]:
+    """止めたまま起こし、late 秒たってから箱に入れて、動かす。"""
     job = winjob.KillJob()
-    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW | winjob.CREATE_SUSPENDED)
+    time.sleep(late)
     assert job.add(proc)
+    winjob.resume(proc)
     assert proc.stdout.readline().strip() == b"1"          # いちばん奥のプロセスが動き出した
     return job, proc
 
 
 @windows
-def test_kill_takes_grandchildren():
-    """venv の起動役は、実体の子を自分のジョブから外す。それでも、この箱からは出られない。"""
-    job, proc = start(f"import subprocess, sys; subprocess.run([sys.executable, '-c', {SLEEP!r}])")
+@pytest.mark.parametrize("late", [0, 0.3])
+def test_kill_takes_grandchildren(late):
+    """venv の起動役は、実体の子を自分のジョブから外す。それでも、この箱からは出られない（忙しいサーバで、入れるのが遅れても）。"""
+    job, proc = start(f"import subprocess, sys; subprocess.run([sys.executable, '-c', {SLEEP!r}])", late)
     try:
         assert inside(job) >= 3
         job.kill()
@@ -81,9 +85,11 @@ def test_ended_process_is_refused():
     job = winjob.KillJob()
     assert job.add(proc) is False
     job.kill()
+    winjob.resume(proc)                                    # もう居ない物に呼んでも害は無い
+    assert proc.returncode == 0
 
 
 def test_without_windows_it_does_nothing(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     job = winjob.KillJob()
-    assert job.add(None) is False and job.kill() is None
+    assert job.add(None) is False and job.kill() is None and winjob.resume(None) is None

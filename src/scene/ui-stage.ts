@@ -38,6 +38,8 @@ export interface StageHost {
   zoomFit(): void;
   /** 描き残したカットの小さな絵を、もう一度求めてほしい。 */
   thumbsReady(): void;
+  /** 「このカットを繰り返す」を切り替えた（再生範囲の出し方が変わる）。 */
+  loopChanged(): void;
 }
 export interface SceneStage {
   readonly timelineHost: HTMLElement;
@@ -45,6 +47,10 @@ export interface SceneStage {
   readonly dragging: boolean;
   /** カメラを動かすモード。 */
   readonly cameraMode: boolean;
+  /** 「このカットを繰り返す」。再生範囲とは、後から選んだ方が効く。 */
+  readonly cutLoop: boolean;
+  /** 再生範囲を選んだ: 「このカットを繰り返す」をやめて、範囲を繰り返す。 */
+  useRange(): void;
   setCameraMode(on: boolean): void;
   draw(): void;
   sync(): void;
@@ -95,7 +101,7 @@ export function createSceneStage(host: StageHost): SceneStage {
   const prevB = btn('', ICON.prev, '前のカット', () => cutStep(-1));
   const playB = btn('sg-play', ICON.play, '再生（Space）', () => host.toggle());
   const nextB = btn('', ICON.next, '次のカット', () => cutStep(1));
-  const loopB = btn('sg-opt', ICON.loop, '今のカットを繰り返す', () => { loopOn = !loopOn; sync(); });
+  const loopB = btn('sg-opt', ICON.loop, '今のカットを繰り返す', () => { loopOn = !loopOn; sync(); host.loopChanged(); });
   const muteB = btn('sg-opt', ICON.sound, '音を消す', () => { player.muted = !player.muted; sync(); });
   const time = h('span', 'sg-time');
   const keyB = btn('', ICON.key, '動かしたらキーを打つ', () => store.setView({ autoKey: !store.view.autoKey }));
@@ -128,7 +134,7 @@ export function createSceneStage(host: StageHost): SceneStage {
     const f = Math.max(0, Math.min(s.frames - 1, store.view.frame - s.start));
     return { cutId: s.cut.id, t: f / store.project.fps, frame: f, start: s.start };
   };
-  const pickedId = (): string | null => { const v = store.view.pick; return v.kind === 'item' ? v.id : v.kind === 'motion' ? v.itemId : v.kind === 'key' ? v.who : null; };
+  const pickedId = (): string | null => { const v = store.view.pick; return v.kind === 'item' ? v.id : v.kind === 'motion' || v.kind === 'face' || v.kind === 'skin' ? v.itemId : v.kind === 'key' ? v.who : null; };
 
   function resize(): void {
     const p = store.project;
@@ -209,8 +215,8 @@ export function createSceneStage(host: StageHost): SceneStage {
       octx.stroke(); octx.restore();
     }
   }
-  /** 選んでいる吹き出し（出ていれば）。 */
-  const pickedBubble = (): ReturnType<typeof bubbles>[number] | undefined => { const v = store.view.pick; return v.kind === 'line' ? bubbles().find((b) => b.l.id === v.id) : undefined; };
+  /** 選んでいる吹き出し（出ていれば）。口を選んでいる時は、そのセリフの物。 */
+  const pickedBubble = (): ReturnType<typeof bubbles>[number] | undefined => { const v = store.view.pick; const id = v.kind === 'line' ? v.id : v.kind === 'mouth' ? v.lineId : null; return id === null ? undefined : bubbles().find((b) => b.l.id === id); };
   function overlay(): void {
     octx.clearRect(0, 0, view.clientWidth, view.clientHeight);
     if (player.playing) return;
@@ -264,18 +270,21 @@ export function createSceneStage(host: StageHost): SceneStage {
   }
   function draw(): void { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
 
+  /** ボタンの絵。同じ絵なら作り直さない（再生中はコマごとに呼ばれる。押している間に的が消えると、click が来ない = 止められない）。 */
+  const icons = new Map<HTMLElement, string>();
+  const setIcon = (b: HTMLElement, icon: string): void => { if (icons.get(b) !== icon) { icons.set(b, icon); b.innerHTML = icon; } };
   function sync(): void {
     const p = store.project; const v = store.view; const l = layoutOf(p);
     const s = spanOfCut(l, v.cutId) ?? l.spans[0];
-    player.loop = loopOn ? { from: s.start, to: s.start + s.frames } : null;
+    player.loop = loopOn ? { from: s.start, to: s.start + s.frames } : v.range ? { from: v.range[0], to: v.range[1] } : null;
     info.textContent = `${p.width}×${p.height}・${p.fps} fps・カット ${s.index + 1} / ${p.cuts.length}`;
     time.textContent = `${clockText(v.frame / p.fps)} / ${clockText(l.seconds)}`;
     canvas.setAttribute('aria-label', `プレビュー: ${s.cut.name}`);
-    playB.innerHTML = v.playing ? ICON.pause : ICON.play;
+    setIcon(playB, v.playing ? ICON.pause : ICON.play);
     const pt = v.playing ? '止める（Space）' : '再生（Space）';
     playB.dataset.tip = pt; playB.setAttribute('aria-label', pt);
     loopB.setAttribute('aria-pressed', String(loopOn));
-    muteB.innerHTML = player.muted ? ICON.mute : ICON.sound;
+    setIcon(muteB, player.muted ? ICON.mute : ICON.sound);
     const mt = player.muted ? '音を出す' : '音を消す';
     muteB.dataset.tip = mt; muteB.setAttribute('aria-label', mt);
     keyB.setAttribute('aria-pressed', String(v.autoKey));
@@ -469,6 +478,8 @@ export function createSceneStage(host: StageHost): SceneStage {
     timelineHost, painter,
     get dragging() { return drag !== null; },
     get cameraMode() { return cameraMode; },
+    get cutLoop() { return loopOn; },
+    useRange() { loopOn = false; sync(); },
     setCameraMode, draw, sync, thumb,
     nudge(dx, dy) {
       const lo = local(); const p = store.project; const auto = store.view.autoKey;

@@ -59,7 +59,7 @@ const edge = spawn(
     '--headless=new',
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
-    '--no-first-run',
+    '--no-first-run', '--disable-component-update', '--disable-background-networking',
     '--no-default-browser-check',
     '--disable-extensions',
     '--disable-gpu',

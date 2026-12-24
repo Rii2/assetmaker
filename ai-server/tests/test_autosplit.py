@@ -21,6 +21,8 @@ from assetmaker_ai.jobs import SPLIT_PLAN, JobManager
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fake_gpu_apps import FakeApps  # noqa: E402
+from test_engines import stopping, tree_command  # noqa: E402
+from test_winjob import windows  # noqa: E402
 
 FAKE_REPO = Path(__file__).parent / "fake_see_through"
 AI_ROOT = Path(__file__).resolve().parent.parent
@@ -239,6 +241,25 @@ def test_cancel_stops_child_and_restores(make, monkeypatch):
     r.finish(j)
     assert not pid_alive(pid)
     assert_back(a)
+
+
+@windows
+@pytest.mark.parametrize("how", ["cancel", "timeout"])
+@pytest.mark.parametrize("boxed", [True, False], ids=["box", "taskkill"])
+def test_stop_takes_the_whole_tree(tmp_path, monkeypatch, how, boxed):
+    cmd, files = tree_command(tmp_path)
+    with stopping(monkeypatch, split_mod, files, how, boxed) as cancel:
+        res = split_mod.run_split(cmd, str(tmp_path), dict(os.environ), 8, 600, lambda _v, _t: None, cancel)
+    assert (res.canceled, res.timed_out) == (how == "cancel", how == "timeout")
+    assert res.returncode == 1 and res.tail == ""
+
+
+@windows
+def test_grandchild_of_an_ended_engine(tmp_path, monkeypatch):
+    cmd, files = tree_command(tmp_path, stay=0)
+    with stopping(monkeypatch, split_mod, files, "end", True) as cancel:
+        res = split_mod.run_split(cmd, str(tmp_path), dict(os.environ), 8, 600, lambda _v, _t: None, cancel)
+    assert (res.returncode, res.canceled, res.timed_out) == (0, False, False)
 
 
 def test_timeout_is_only_for_this_job(make, monkeypatch):

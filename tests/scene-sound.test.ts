@@ -16,6 +16,7 @@ import { layoutOf } from '../src/scene/timeline.ts';
 import { AUDIO_RATE, SceneError } from '../src/scene/types.ts';
 import type { MouthKey, SceneProject, SoundClip } from '../src/scene/types.ts';
 import { unzip } from '../src/util/unzip.ts';
+import { SPEAKERS, say } from './voice-synth.ts';
 
 let passes = 0;
 let failures = 0;
@@ -168,6 +169,12 @@ for (const fps of [24, 30, 60]) {
 }
 
 // ---- lips ----
+// 口は src/voice が作る（形と開き具合つき・24 コマ・音より 1 コマ早く動く）。前は 0.05 秒ごとの大きさだけを見て、声が続くと 0.15 秒ごとに閉じていた。
+// 直した固定値が正しい訳（測った差。負 = 音より早い）:
+//   この下の、0.5〜1.1 秒と 1.7〜2.1 秒だけ鳴る音: 開く 0.458・1.667 秒（音の始まりの 42・33 ms 前 = 先に動かす 1 コマと、コマの頭にそろえた分）、閉じる 1.083・2.083 秒（終わりの 17 ms 前）。
+//   先に動かさない（lead 0）なら 開く 0・+8 ms、閉じる +25 ms・+25 ms で、どれも 1 コマ（42 ms）の中。
+//   作った声 3 人 × 3 文（声の区切り 21 個）: 始まりとの差の中央 17 ms・終わり 8 ms（lead 0）。前の計算は 50 ms・20 ms で、いちばん外れた所は始まり +300 ms・終わり −250 ms。
+const LEAD = 1 / 24;
 {
   const tone = (i: number): number => Math.sin((i * 2 * Math.PI * 220) / AUDIO_RATE) * 0.5;
   // 0.5 秒 無音・0.6 秒 声・0.6 秒 無音・0.4 秒 声・0.5 秒 無音
@@ -175,16 +182,47 @@ for (const fps of [24, 30, 60]) {
   const k = mouthFromPcm(make(S(2.6), (i) => (on(i / AUDIO_RATE) ? tone(i) : 0)));
   const state = (keys: readonly MouthKey[], t: number): string => { let s = 'closed'; for (const x of keys) if (x.t <= t + 1e-9) s = x.tag; return s; };
   const opens = (a: number, b: number): number => { let n = 0; for (let t = a; t < b; t += 0.01) if (state(k, t) === 'open') n++; return n / ((b - a) / 0.01); };
-  check('口: 無音の間は閉じたまま', opens(0, 0.5) === 0 && opens(1.1, 1.7) === 0 && opens(2.1, 2.6) === 0);
-  check('口: 声が始まってすぐ開き、声の間はほとんど開いている', state(k, 0.55) === 'open' && state(k, 1.75) === 'open' && opens(0.5, 1.1) > 0.6 && opens(1.7, 2.1) > 0.6);
-  check('口: 長い声の間は、ときどき閉じてパクパクする', opens(0.5, 1.1) < 1);
+  check('口: 無音の間は閉じたまま（開くのは、音の 1 コマ前から）', opens(0, 0.5 - LEAD - 1e-6) === 0 && opens(1.1, 1.7 - LEAD - 1e-6) === 0 && opens(2.1, 2.6) === 0);
+  check('口: 声が始まってすぐ開き、声の間はほとんど開いている', state(k, 0.5) === 'open' && state(k, 1.7) === 'open' && opens(0.5, 1.1) > 0.9 && opens(1.7, 2.1) > 0.9, `${opens(0.5, 1.1).toFixed(2)}・${opens(1.7, 2.1).toFixed(2)}`);
+  check('口: 開け閉めは、音の始まりと終わりから 1 コマの中', k.length === 5 && [0.5, 1.1, 1.7, 2.1].every((t, i) => k[i + 1].t <= t + 1e-9 && k[i + 1].t >= t - LEAD - 1e-6), k.map((x) => x.t.toFixed(3)).join());
+  // 前の「声の間は、ときどき閉じてパクパクする」は、伸ばしている音でも閉じる間違いだった
+  check('口: 伸ばしている音の途中では閉じない', !k.some((x) => x.tag === 'closed' && ((x.t > 0.5 && x.t < 1.1 - LEAD) || (x.t > 1.7 && x.t < 2.1 - LEAD))));
   const order = (x: readonly MouthKey[]): boolean => x.every((v, i) => i === 0 || (v.t > x[i - 1].t && v.tag !== x[i - 1].tag));
-  check('口: 時刻の順・開くと閉じるが交互・最後は閉じる', order(k) && k[0].t === 0 && k.at(-1)!.tag === 'closed');
-  const all = mouthFromPcm(make(S(1), tone));
+  check('口: 時刻の順・開くと閉じるが交互（母音が 1 つの音）・最後は閉じる', order(k) && k[0].t === 0 && k.at(-1)!.tag === 'closed');
+  check('口: どの印にも形と開き具合が付く（閉じ = n）', k.every((x) => (x.shape === 'n') === (x.tag === 'closed') && x.shape !== undefined && typeof x.level === 'number'));
+  // 声は必ず揺れる。大きさがまったく変わらない音は、笛やうなりとして声に数えない（voice/analyze.ts の gateOf）
+  const sung = make(S(1), (i) => tone(i) * (0.8 + 0.2 * Math.sin((i * 2 * Math.PI * 5.3) / AUDIO_RATE))); const all = mouthFromPcm(sung);
   check('口: 頭から終わりまで声でも、0 秒のキーは 1 つ・終わりで閉じる', all[0].t === 0 && all[0].tag === 'open' && order(all) && all.at(-1)!.tag === 'closed' && all.at(-1)!.t <= 1 + 1e-9);
+  check('口: 大きさがまったく揺れない音（笛・うなり）では開かない', mouthFromPcm(make(S(1), tone)).every((v) => v.tag === 'closed'));
   check('口: 無音・とても小さい雑音・空の音では開かない', [flat(1, 0), make(S(1), (i) => tone(i) * 0.002), flat(0, 0), { channels: [], length: 0 }].every((x) => mouthFromPcm(x).every((v) => v.tag === 'closed')));
   const small = mouthFromPcm(make(S(2.6), (i) => (on(i / AUDIO_RATE) ? tone(i) * 0.1 : 0)));
   check('口: 声の大きさが違っても、同じ動き', JSON.stringify(small) === JSON.stringify(k));
+}
+{
+  // 作った声（tests/voice-synth.ts）。答えの時刻が分かっているので、口との差を測れる
+  const list = (s: string): [string, number][] => s.split(' ').map((x) => { const [p, d] = x.split(':'); return [p, Number(d)]; });
+  const LINES = [
+    'k:.05 o:.09 N:.08 n:.04 i:.1 ch:.07 i:.09 w:.05 a:.16 pau:.35 g:.05 e:.09 N:.09 k:.05 i:.09 d:.04 a:.1 y:.05 o:.2',
+    'a:.9 pau:.4 i:.6 pau:.3 o:.7',
+    's:.09 u:.07 g:.05 o:.1 i:.18 pau:.45 m:.06 o:.16 u:.12 g:.05 o:.1 i:.09 t:.06 e:.09 r:.03 u:.08 n:.05 e:.2',
+  ];
+  const start: number[] = []; const end: number[] = []; let shut = 0; let shapes = Infinity; let missed = 0;
+  for (const who of SPEAKERS) LINES.forEach((text, i) => {
+    const s = say(list(text), who, { rate: AUDIO_RATE, seed: 7 + i, lead: 0.3 }); const k = mouthFromPcm({ channels: [s.pcm], length: s.pcm.length });
+    const runs: { from: number; to: number }[] = [];
+    for (const x of s.phones) { const last = runs.at(-1); if (x.p === 'pau') continue; if (last && x.t - last.to < 0.01) last.to = x.t + x.d; else runs.push({ from: x.t, to: x.t + x.d }); }
+    runs.forEach((r, j) => {
+      const lo = j ? (runs[j - 1].to + r.from) / 2 : 0; const hi = runs[j + 1] ? (r.to + runs[j + 1].from) / 2 : Infinity;
+      const a = k.find((x) => x.tag === 'open' && x.t >= lo && x.t < hi); const b = k.filter((x) => x.tag === 'closed' && x.t > lo && x.t < hi).at(-1);
+      if (a && b && b.t > a.t) { start.push(a.t - r.from); end.push(b.t - r.to); } else missed++;
+    });
+    for (const x of s.phones) if (x.d >= 0.5) shut += k.filter((y) => y.tag === 'closed' && y.t > x.t + 0.08 && y.t < x.t + x.d - 0.08).length;
+    shapes = Math.min(shapes, new Set(k.map((x) => x.shape)).size);
+  });
+  const span = (v: readonly number[]): string => `${Math.round(Math.min(...v) * 1000)}〜${Math.round(Math.max(...v) * 1000)} ms`;
+  check('口（作った声）: 声の区切りごとに、始まりの 60 ms 前〜40 ms 後に開く', missed === 0 && start.length === 21 && start.every((x) => x > -0.06 && x < 0.04), span(start));
+  check('口（作った声）: 終わりの 45 ms 前〜終わりまでに閉じる', end.every((x) => x > -0.045 && x <= 0), span(end));
+  check('口（作った声）: 伸ばした母音の途中で閉じない・閉じを入れて 3 種類以上の形が出る', shut === 0 && shapes >= 3, `途中の閉じ ${shut} 回・形 ${shapes} 種類から`);
 }
 
 // ---- job ----

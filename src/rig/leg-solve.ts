@@ -1,11 +1,10 @@
 // 2 本の骨（太もも・すね／上腕・前腕）で、先の関節（足首・手首）を決めた位置に置く角度を、1 つの姿勢ぶん求める。足の固定（contact.ts）が使う。
 // DOM を触らない・引数を書き換えない。
-// pose-edit.ts の dragJoint と同じ 2 本の骨の逆算だが、あちらは脚に倍率（sy）の入った姿勢（組み込みの歩き・しゃがむ など 39 本）だと、届く所でも最大 12 画素外れる。
-// 足の固定は 0.75 画素に収める約束なので、「下の骨の角度 → 付け根から先までの長さ」の式を直接解く。曲がる側の決まりと可動域は、pose-edit.ts と同じ。
+// 足の固定は 0.75 画素に収める約束なので、「下の骨の角度 → 付け根から先までの長さ」の式（limbOf）を直接解く。脚に倍率（sy）の入った姿勢（組み込みの歩き・しゃがむ など 39 本）でも合う。
+// 引いて直す逆算（pose-edit.ts の dragJoint）も、縦横で違う倍率の入った腕・脚は、同じ式で解く。曲がる側の決まりと可動域は、pose-edit.ts と同じ。
 import { boneDef } from './family.ts';
 import { widenLimits } from './limits.ts';
 import { angleOf, applyMat, invert, normDeg } from './math.ts';
-import { rotateBone } from './pose-edit.ts';
 import type { ContactRange, JointLimits } from './pose-types.ts';
 import { solveBones } from './skeleton.ts';
 import { REST_BONE } from './types.ts';
@@ -72,43 +71,95 @@ function leastIn(f: (x: number) => number, lo: number, hi: number): number {
 }
 
 /**
- * 姿勢 view の脚 leg を、goal に合わせる 3 本の角度。倍率・ずらしが入っていても、届く所ならぴったり合う。
- * 届かない時は、いちばん近い長さ（伸び切る所・曲げ切る所）で目標の方を向く。可動域（view の角度まで広げた物）の外へは曲げない。
+ * 2 本の骨の式。長さと向きは、上の骨の親の座標で測る（親が縦横で違う倍率を持つと、画面の角度と骨の角度がずれるため）。
+ * そこでは上の骨を回しても形が変わらないので、付け根から先までの長さは、下の骨の角度だけで決まる。
  */
-export function solveLeg(c: RigCharacter, t: RigTemplate, view: FramePose, leg: Leg, goal: LegGoal, limits: JointLimits): Rots {
-  const [upper, lower, tip] = leg, lim = widenLimits(limits, view), at = solveBones(c, t, view);
-  const [a0, b0, c0] = rotsOf(view, leg), root = placeIn(c, t, at, upper).p, P = at[boneDef(upper)!.parent!];
-  // 長さと向きは、上の骨の親の座標で測る（親が縦横で違う倍率を持つと、画面の角度と骨の角度がずれるため）
+export interface Limb {
+  /** 真っすぐな時の、下の骨の角度（度）。 */
+  readonly straight: number;
+  /** 下の骨の角度が b の時の、付け根から先までの長さと、付け根から目標までの長さの差。 */
+  gap(b: number): number;
+  /** 下の骨の角度が b の時に、先を目標の方へ向けるのに足す、上の骨の角度（度）。 */
+  turn(b: number): number;
+  /** 下の骨の角度を b にして、上の骨に d 度を足した時に、先に残る外れ（上の骨の親の座標）。 */
+  miss(b: number, d: number): Vec2;
+}
+/** at = 今の姿勢の行列（上の骨の親と、上・下・先の骨）・b0 = 今の下の骨の角度・goal = 先を置く所。 */
+export function limbOf(c: RigCharacter, t: RigTemplate, at: Readonly<Record<string, Mat>>, leg: Leg, b0: number, goal: Vec2): Limb {
+  const root = placeIn(c, t, at, leg[0]).p, P = at[boneDef(leg[0])!.parent!], U = at[leg[0]];
   const back = invert([P[0], P[1], P[2], P[3], 0, 0]), local = (p: Vec2): Vec2 => applyMat(back, { x: p.x - root.x, y: p.y - root.y });
-  const want = local(goal.p), far = len(want);
+  const want = local(goal), far = len(want);
   const [u, k, f] = inUpper(c, t, at, leg), arm = { x: f.x - k.x, y: f.y - k.y };
   /** 下の骨の角度を b にした時の、付け根から先まで（上の骨は回さないまま）。 */
   const reach = (b: number): Vec2 => {
     const r = ((b - b0) * Math.PI) / 180, co = Math.cos(r), si = Math.sin(r);
-    return local(applyMat(at[upper], { x: k.x + arm.x * co - arm.y * si, y: k.y + arm.x * si + arm.y * co }));
+    return local(applyMat(U, { x: k.x + arm.x * co - arm.y * si, y: k.y + arm.x * si + arm.y * co }));
   };
-  const gap = (b: number): number => len(reach(b)) - far;
-  // 使える角度: 曲げる側の、真っすぐから可動域の端まで
-  const straight = b0 - bendIn([u, k, f]), [min, max] = lim[lower] ?? [-Infinity, Infinity];
-  let lo = Math.max(min, goal.side < 0 ? straight - 180 : straight), hi = Math.min(max, goal.side < 0 ? straight : straight + 180);
-  if (hi < lo) lo = hi = Math.min(max, Math.max(min, straight));
-  const n = Math.max(1, Math.ceil((hi - lo) / SCAN)), x = (i: number): number => lo + ((hi - lo) * i) / n;
-  let b = Number.NaN, least = 0, leastGap = Infinity, prev = 0;
+  return {
+    straight: b0 - bendIn([u, k, f]),
+    gap: (b) => len(reach(b)) - far,
+    turn: (b) => { const got = reach(b); return len(got) > 1e-9 && far > 1e-9 ? normDeg(angleOf(ZERO, want) - angleOf(ZERO, got)) : 0; },
+    miss: (b, d) => {
+      const got = reach(b), r = (d * Math.PI) / 180, co = Math.cos(r), si = Math.sin(r);
+      return { x: got.x * co - got.y * si - want.x, y: got.x * si + got.y * co - want.y };
+    },
+  };
+}
+
+/** lo〜hi を SCAN 度ずつに分けた角度（0〜n 番）。 */
+function steps(lo: number, hi: number): { n: number; x: (i: number) => number } {
+  const n = Math.max(1, Math.ceil((hi - lo) / SCAN));
+  return { n, x: (i) => lo + ((hi - lo) * i) / n };
+}
+/** 下の骨の角度 lo〜hi のうち、長さが目標に合う所を全部（倍率が入っていると、同じ側に 2 つある事がある）。無ければ、いちばん近い 1 つ。 */
+export function bendsIn(gap: (b: number) => number, lo: number, hi: number): number[] {
+  const { n, x } = steps(lo, hi), hits: number[] = [];
+  let least = 0, leastGap = Infinity, prev = 0;
   for (let i = 0; i <= n; i++) {
     const g = gap(x(i));
     if (Math.abs(g) < leastGap) { leastGap = Math.abs(g); least = i; }
-    if (i > 0 && prev > 0 !== g > 0) { const r = rootIn(gap, x(i - 1), x(i)); if (!(Math.abs(r - goal.near) >= Math.abs(b - goal.near))) b = r; }
+    if (i > 0 && prev > 0 !== g > 0) hits.push(rootIn(gap, x(i - 1), x(i)));
     prev = g;
   }
-  if (Number.isNaN(b)) b = leastIn(gap, x(Math.max(0, least - 1)), x(Math.min(n, least + 1)));
-  const got = reach(b), swing = len(got) > 1e-9 && far > 1e-9 ? normDeg(angleOf(ZERO, want) - angleOf(ZERO, got)) : 0;
+  return hits.length ? hits : [leastIn(gap, x(Math.max(0, least - 1)), x(Math.min(n, least + 1)))];
+}
+/** 下の骨の角度 lo〜hi のうち、外れ off（0 以上）がいちばん小さい所。 */
+export function nearestIn(off: (b: number) => number, lo: number, hi: number): number {
+  const { n, x } = steps(lo, hi);
+  let at = 0, best = off(x(0));
+  for (let i = 1; i <= n; i++) { const v = off(x(i)); if (v < best) { best = v; at = i; } }
+  return leastIn(off, x(Math.max(0, at - 1)), x(Math.min(n, at + 1)));
+}
+
+/**
+ * 姿勢 view の脚 leg を、goal に合わせる 3 本の角度。倍率・ずらしが入っていても、届く所ならぴったり合う。
+ * 届かない時は、いちばん近い長さ（伸び切る所・曲げ切る所）で目標の方を向く。可動域（view の角度まで広げた物）の外へは曲げず、上の骨が端に当たる時は、その角度でいちばん近づく所まで。
+ */
+export function solveLeg(c: RigCharacter, t: RigTemplate, view: FramePose, leg: Leg, goal: LegGoal, limits: JointLimits): Rots {
+  const [upper, lower, tip] = leg, lim = widenLimits(limits, view);
+  const [a0, b0, c0] = rotsOf(view, leg), limb = limbOf(c, t, solveBones(c, t, view), leg, b0, goal.p), { straight } = limb;
+  // 使える角度: 曲げる側の、真っすぐから可動域の端まで
+  const [min, max] = lim[lower] ?? [-Infinity, Infinity];
+  let lo = Math.max(min, goal.side < 0 ? straight - 180 : straight), hi = Math.min(max, goal.side < 0 ? straight : straight + 180);
+  if (hi < lo) lo = hi = Math.min(max, Math.max(min, straight));
+  let b = Number.NaN;
+  for (const r of bendsIn(limb.gap, lo, hi)) if (!(Math.abs(r - goal.near) >= Math.abs(b - goal.near))) b = r;
   const [amin, amax] = lim[upper] ?? [-Infinity, Infinity];
-  let pose = withRots(view, leg, [Math.min(amax, Math.max(amin, a0 + swing)), b, c0]);
-  // 先の骨の向き（縦横で違う倍率が掛かっていると、骨の角度の差と画面の角度の差が違うので、何回か詰める）
-  for (let i = 0; i < 5; i++) {
+  /** 下の骨の角度が y の時に、先を目標へ向ける上の骨の角度（可動域の中）と、残る外れ。 */
+  const aim = (y: number): { a: number; off: number } => {
+    const a = Math.min(amax, Math.max(amin, a0 + limb.turn(y)));
+    return { a, off: len(limb.miss(y, a - a0)) };
+  };
+  // 上の骨が端に当たって、目標の方を向き切れない。長さだけを合わせると大きく外れるので、外れそのものがいちばん小さい所を探す
+  if (aim(b).off > Math.abs(limb.gap(b)) + 0.01) b = nearestIn((y) => aim(y).off, lo, hi);
+  const a = aim(b).a, [cmin, cmax] = lim[tip] ?? [-Infinity, Infinity];
+  let pose = withRots(view, leg, [a, b, c0]);
+  // 先の骨の向き（縦横で違う倍率が掛かっていると、骨の角度の差と画面の角度の差が違うので、合うか、可動域の端で進まなくなるまで詰める）
+  for (let i = 0, last = Infinity; i < 24; i++) {
     const off = normDeg(goal.turn - placeOf(c, t, pose, tip).turn);
-    if (Math.abs(off) < 1e-3) break;
-    pose = rotateBone(pose, tip, off, lim);
+    if (Math.abs(off) < 1e-3 || Math.abs(off) > last - 1e-6) break;
+    pose = withRots(pose, leg, [a, b, Math.min(cmax, Math.max(cmin, rotsOf(pose, leg)[2] + off))]);
+    last = Math.abs(off);
   }
   return rotsOf(pose, leg);
 }

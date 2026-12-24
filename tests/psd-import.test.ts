@@ -139,6 +139,18 @@ console.log('--- 1 枚ずつ読む ---');
   check('縮めた知らせ（元の大きさ → 今）', has(long.notes, '絵が大きいので、6000×3000 から 4096×2048 に縮めました'), String(long.notes));
   check('4,096 までの PSD には知らせが付かない', sourceFromPsd(psd(300, 200, [lay('絵', box(10, 10, 20, 20, RED))]), '小').notes === undefined);
   check('レイヤーが多すぎる PSD は断る', codeOf(() => sourceFromPsd(psd(8, 8, Array.from({ length: PSD_MAX_LAYERS + 1 }, () => lay('点', box(1, 1, 1, 1, RED)))), '多')) === 'too_large');
+  // 1 枚の枠だけを 30,000×9,100 に書き換える（画素はそのまま）。枠を見ただけで断るので、展開はしない
+  const wideOne = psd(64, 64, [lay('絵', box(0, 0, 10, 10, RED))]), dv = new DataView(wideOne.buffer, wideOne.byteOffset, wideOne.byteLength);
+  let rec = 26;
+  for (let i = 0; i < 2; i++) rec += 4 + dv.getUint32(rec); // 色の表・付属の情報を飛ばす
+  rec += 4 + 4 + 2; // 節の長さ・レイヤー情報の長さ・枚数
+  dv.setInt32(rec + 8, 30000); dv.setInt32(rec + 12, 9100);
+  let looked = 0;
+  check('1 枚の枠が 2.7 億画素を超える PSD は、展開せずに断る', codeOf(() => sourceFromPsd(wideOne, '枠', { decoder: { image: () => { looked++; return undefined; }, mask: () => undefined } })) === 'too_large' && looked === 0);
+  // 画面いっぱいに中身の在る絵が 24 枚（持つ画素が 4 億を超える）。画素は 1 つを使い回す
+  const solid = { data: new Uint8ClampedArray(S * S * 4).fill(255), width: S, height: S };
+  let given = 0;
+  check('持つ画素の合計が 4 億を超えたら断る', codeOf(() => sourceFromPsd(psd(S, S, Array.from({ length: 30 }, (_, i) => lay(`絵 ${i}`, box(0, 0, 4, 4, RED)))), '満杯', { decoder: { image: () => { given++; return solid; }, mask: () => undefined } })) === 'too_large' && given === Math.floor(400e6 / (S * S)) + 1, `${given} 枚目`);
   const huge: Layer = { name: '巨大', left: 0, top: 0, imageData: { data: new Uint8ClampedArray(4), width: 1, height: 1 } };
   const broken = psdSteps(psd(64, 64, [huge, lay('絵', box(1, 1, 5, 5, RED))]), '壊', { decoder: { image: (l) => { if (l.name === '巨大') throw new Error('壊れた画素'); return getLayerImageData(l); }, mask: () => undefined } });
   let b = broken.next(); while (!b.done) b = broken.next();

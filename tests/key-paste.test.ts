@@ -2,6 +2,7 @@
 // KEYS: キーのコピーと貼り付け（key-paste.ts）・左右の入れ替えと始まりの回し（motion-turn.ts）。組み込みの動きは全部で確かめる。
 import { sampleAnimation } from '../src/rig/anim.ts';
 import { EVENT_MAX } from '../src/rig/event-keys.ts';
+import { familyOf } from '../src/rig/family.ts';
 import { copyRefs, listRefs, mirrorMotion, pasteClip, refExists, refId, shiftMotion } from '../src/rig/key-ops.ts';
 import { duplicateMotion, MOTION_MAX_KEYS, motionFromJson, motionToJson, newMotion } from '../src/rig/motion-edit.ts';
 import { mirrorPose } from '../src/rig/pose-edit.ts';
@@ -106,6 +107,32 @@ const at = (a: RigAnimation, t: number): FramePose => sampleAnimation(a, t);
   const full: RigAnimation = { ...one(false, 20), tracks: [{ bone: 'head', prop: 'rot', keys: keysOf(...many) }], events: Array.from({ length: EVENT_MAX - 1 }, (_, i) => ({ t: i / 11, name: 'step' })) };
   const over = paste(full, { ...base, span: 0.5, bones: [{ bone: 'head', prop: 'rot', keys: keysOf([0, 1], [0.25, 2], [0.5, 3]) }], events: [{ t: 0, name: 'a' }, { t: 0.1, name: 'b' }, { t: 0.2, name: 'c' }] }, 19.25);
   check(`pasteClip: 1 行 ${MOTION_MAX_KEYS} 個・合図 ${EVENT_MAX} 個を超える分は入れず、数を返す`, row(over.anim, 'head')!.length === MOTION_MAX_KEYS && over.anim.events!.length === EVENT_MAX && over.dropped === 4 && valid(over.anim), `${row(over.anim, 'head')!.length} ${over.anim.events!.length} 落ちた ${over.dropped}`);
+}
+
+// ---- 左右の表（全部の骨の 5 項目・全部のスロット × 3 つの向き）----
+{
+  const defs = [familyOf('humanoid'), familyOf('quadruped')], ids = (l: readonly { id: string }[]): string[] => [...new Set(l.map((x) => x.id))];
+  const bones = [...ids(defs.flatMap((f) => f.bones)), 'faceTurn', 'gaze', 'lidL', 'lidR'], slots = ids(defs.flatMap((f) => f.slots)), swap = (id: string): string => id.replace(/([LR])$/, (s) => (s === 'L' ? 'R' : 'L'));
+  let bad = '';
+  for (const view of ['front', 'quarter', 'side'] as const) {
+    const a: RigAnimation = { ...one(false), views: [view], tracks: bones.flatMap((bone) => (['rot', 'tx', 'ty', 'sx', 'sy'] as const).map((prop) => ({ bone, prop, keys: keysOf([0, 1.5]) }))), slotTracks: slots.map((slot, i) => ({ slot, z: [{ t: 0, z: i + 1 }] })) }, m = mirrorMotion(a);
+    if (!valid(a) || !valid(m) || JSON.stringify(mirrorMotion(m)) !== JSON.stringify(a)) bad ||= `${view} ${problems(m)} 2 回で元に戻らない`;
+    // 角度と横の位置だけ向きが変わる。斜めの脚と、横向きの全部は、手前と奥が入れ替わるだけ（mirrorPose と同じ決まり）
+    a.tracks.forEach(({ bone, prop }, i) => {
+      const turns = (prop === 'rot' || prop === 'tx') && view !== 'side' && !(view === 'quarter' && /^(leg|foot)/.test(bone));
+      if (m.tracks[i].bone !== swap(bone) || m.tracks[i].keys[0].v !== (turns ? -1.5 : 1.5)) bad ||= `${view} ${bone}.${prop} → ${m.tracks[i].bone} ${m.tracks[i].keys[0].v}`;
+    });
+    slots.forEach((slot, i) => { if (m.slotTracks![i].slot !== swap(slot)) bad ||= `${view} ${slot} → ${m.slotTracks![i].slot}`; });
+  }
+  check(`mirrorMotion: 骨 ${bones.length} 本 × 5 項目とスロット ${slots.length} 個（獣の耳・四足の物も）で、L と R が全部入れ替わる・向きの変わる物は決まりどおり・2 回で元に戻る`, !bad && bones.includes('earL') && slots.length > 20, bad);
+}
+
+// ---- 上限いっぱいの行の継ぎ目へ貼る ----
+{
+  // 0 のキーはあって長さのキーが無い 2,000 個の行。0 に貼ると、長さに打つ相方で上限を超えて、保存した動きが開けなくなっていた
+  const brim: RigAnimation = { ...one(true, 20), tracks: [{ bone: 'head', prop: 'rot', keys: Array.from({ length: MOTION_MAX_KEYS }, (_, i): Key => ({ t: (i * 19) / (MOTION_MAX_KEYS - 1), v: i % (MOTION_MAX_KEYS - 1) ? i % 7 : 3 })) }] };
+  const r = paste(brim, copyRefs({ ...one(false), tracks: [{ bone: 'head', prop: 'rot', keys: keysOf([0, 5]) }] }, [{ kind: 'bone', bone: 'head', prop: 'rot', t: 0 }]), 0), line = row(r.anim, 'head')!;
+  check('pasteClip: 上限いっぱいの行の継ぎ目に貼っても、上限を超えない（両端の値がそろうだけ・保存して開ける）', line.length === MOTION_MAX_KEYS && line[0].v === 5 && line[line.length - 1].v === 5 && r.refs.length === 1 && r.dropped === 0 && valid(r.anim) && motionFromJson(motionToJson(r.anim)).tracks[0].keys.length === MOTION_MAX_KEYS, `${line.length} 個 ${problems(r.anim)}`);
 }
 
 // ---- 左右・回し（でたらめな動き）----

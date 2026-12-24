@@ -195,6 +195,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const trail = createTrail();
   /** 今出している通り道の点（出していなければ空）。 */
   let trailNow: readonly TrailPoint[] = [];
+  /** 終わりの 2 回の押しが、通り道の点を押した物だったか。1 回目で時刻が移ると関節が指の下に来るので、二度押しをピン・全体に渡さない。 */
+  let trailPress: [boolean, boolean] = [false, false];
   /** 主の窓のコマが最後に来た時刻（写し先の窓が、代わりに進めるかを決める）。 */
   let mainAt = 0;
   /** 指かマウスのボタンを押している間（目盛りを引いている間だけ、その 1 コマの音を鳴らす）。 */
@@ -204,6 +206,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     cache,
     drive,
     running: () => active && !disposed,
+    changed: restIfHidden,
   });
 
   const anims = (): RigAnimation[] => deps.animations();
@@ -222,14 +225,16 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   };
   /** スタジオの間か（仕上がりの見た目・演じている間も含む）。 */
   const studioOn = (): boolean => !!store.character && store.view.studio && store.view.step === 3 && curMotion() !== null;
-  /** 今の状態（表は stage-live.ts の先頭）。 */
-  const mode = (): StageMode => stageMode({ live: acting.on, step: store.view.step, studio: studioOn(), finish: store.view.finish });
+  /** 今の状態（表は stage-live.ts の先頭）。live = false なら、演じる姿勢を外すと戻る所。 */
+  const mode = (live = acting.on): StageMode => stageMode({ live, step: store.view.step, studio: studioOn(), finish: store.view.finish });
   const frozen = (): boolean => mode() === 'frozen';
   /** ポーズ操作（関節をつかむ・印を出す）ができるか。 */
   const posing = (): boolean => mode() === 'pose';
   /** 演じている姿勢の下に、今の動きを敷いているか。 */
   const overMotion = (): boolean => acting.on && acting.over && curAnim() !== null;
   const canPlay = (): boolean => !frozen() && (!acting.on || overMotion());
+  /** 音を鳴らす動きの id。動きが消えた（消した・元に戻した）後も、選びの id と敷いた音は残っているので、在る時だけ返す。 */
+  const soundId = (): string | null => (curAnim() ? store.view.animId : null);
   /** 見せている時刻（演じている間は、下に敷いた動きの時刻）。 */
   const nowT = (): number => (overMotion() ? acting.time : clock.t);
   const bonesShown = (): boolean => !!store.character && (frozen() || posing() || (store.view.showBones && mode() !== 'finish'));
@@ -489,7 +494,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     labelWrap(range, stop || act ? lock : '時刻');
     labelWrap(speed, stop || act ? lock : '速さ');
     speed.value = String(v.speed);
-    sound?.show(v.animId, act);
+    sound?.show(soundId(), act);
     timelineHost.hidden = !studio;
     const shown = stop || md === 'pose' || (v.showBones && md !== 'finish');
     bBones.setAttribute('aria-pressed', String(shown));
@@ -556,8 +561,8 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       }
     }
     prev.studio = stNow;
-    // 仕上がり: 入った時と、絵の元（動き・キャラクター・自動の動き）が変わった時は、頭から進め直す
-    const md = mode();
+    // 仕上がり: 入った時と、絵の元（動き・キャラクター・自動の動き）が変わった時は、頭から進め直す。演じている間に変わった物も数える（外すと仕上がりへ戻る）
+    const md = mode(false);
     if (md === 'finish' && (prev.mode !== md || what !== 'view' || prev.auto !== v.auto)) lastPose = null;
     prev.mode = md;
     prev.auto = v.auto;
@@ -589,7 +594,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         sound.rest(); // 1 回きりの終わり: 音を切って、いつもの「少し止まって頭へ」に渡す
         return { t: dur, hold: HOLD_SECONDS };
       }
-    }
+    } else sound?.rest(); // 終わりで止まっている間と、再生中に動きが無くなった時（消した・元に戻した）
     return span ? advanceInRange(clock, step, span) : advanceClock(clock, step, dur, a?.loop ?? true);
   }
 
@@ -616,7 +621,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       const before = clock;
       const span = studioOn() ? rangeIn(v.range, curAnim()?.duration ?? 0) : null;
       clock = nextClock(step, span);
-      if (span && clock.t < before.t) lastPose = null; // 範囲の頭へ戻った: 仕上がりの揺れを、頭から進め直した形にする
+      if (span && (clock.t < before.t || enterSpan(before, span) !== before)) lastPose = null; // 範囲の頭へ戻った・外から入った: 仕上がりの揺れを、頭から進め直した形にする
       computePose(step);
       poseDirty = false;
       drawDirty = true;
@@ -654,9 +659,14 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     syncUi();
     kick();
   }
-  /** 主の窓が隠れて、進める窓が無くなったら、音も止める（戻ったら今の時刻から鳴り直す）。 */
-  const onVisibility = (): void => { if (document.hidden && !mirrors.outside) { sound?.rest(); drawDirty = true; } };
-  document.addEventListener('visibilitychange', onVisibility);
+  /** 主の窓が隠れて、進める窓が無くなったら（写し先の窓も隠れた・閉じた・外した）、音も止める（戻ったら今の時刻から鳴り直す）。 */
+  function restIfHidden(): void {
+    if (disposed || !document.hidden || mirrors.outside) return;
+    sound?.rest();
+    canvas.dataset.audio = '0';
+    drawDirty = true;
+  }
+  document.addEventListener('visibilitychange', restIfHidden);
 
   // ---- 座標 -----------------------------------------------------------------------------------
   function localPoint(e: { clientX: number; clientY: number }): Vec2 {
@@ -697,6 +707,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   }
   canvas.addEventListener('dblclick', (e) => {
     e.preventDefault();
+    if (trailPress[0] || trailPress[1]) return;
     if (posing()) {
       // スタジオ: 手先・足先の関節 = ピンの切り替え・ほかの関節 = 何もしない・空いた所 = 全体
       const p = localPoint(e);
@@ -740,6 +751,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
 
   canvas.addEventListener('pointerdown', (e) => {
     if (drag && e.pointerId !== dragPointer) return; // 引いている間の 2 本目の指は無視
+    trailPress = [trailPress[1], false];
     canvas.focus({ preventScroll: true });
     const c = store.character;
     if (!c) return;
@@ -785,7 +797,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
         }
         // 通り道の点: その時刻へ移る
         const at = hitTrail(trailNow, xf, p.x, p.y, clock.t);
-        if (at) { stage.seek(at.t); e.preventDefault(); return; }
+        if (at) { trailPress[1] = true; stage.seek(at.t); e.preventDefault(); return; }
       }
     }
     if (!wantPan && e.button === 0 && frozen()) {
@@ -1288,7 +1300,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       const was = clock.t;
       const dur = curAnim()?.duration ?? 0;
       if (studioOn()) placeStudio(time); else stage.renderAt(dur > 0 ? Math.min(time, dur) : time);
-      if (pointerHeld && clock.t !== was) sound?.scrub(store.view.animId, clock.t); // 目盛りを引いている間
+      if (pointerHeld && clock.t !== was) sound?.scrub(soundId(), clock.t); // 目盛りを引いている間
     },
     onTime(cb: (t: number) => void): () => void { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
     timelineHost,
@@ -1327,7 +1339,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
       sound?.dispose();
       unsub();
       ro.disconnect();
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('visibilitychange', restIfHidden);
       for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) document.removeEventListener(type, onHold, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
