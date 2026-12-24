@@ -18,7 +18,7 @@ import { frameCount, frameTime, sampleAnimation, sampleKeys, validateAnimation }
 import { solve } from '../src/rig/skeleton.ts';
 import { rigidFace, rigidFaceMotion } from '../src/rig/face/warp.ts';
 import { setFace } from '../src/rig/face/params.ts';
-import { addCustomSlot, addVariant, applySkin, removeAttachment, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addVariant, applySkin, emptyCharacter, removeAttachment, setActive } from '../src/rig/character.ts';
 import { characterPalette, hueRecipes, makeColorSkins } from '../src/rig/recolor.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -272,11 +272,14 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
 }
 
 // ---- 4a. 色違いを着て「基本」を名指し: スキンの今の絵（Skin.alts には無い）も、着ている色のまま。印の絵の無い髪や体も -------------
-{
-  const { c, skin } = dyed(cast());
-  const slots = ['eyeL', 'mouth', 'hairFront', 'body'];
+/** 「基本」だけのキャラクター（印や口の形の絵が 1 枚も無いので、色違いのスキンに alts が付かない）。 */
+const plain = (): RigCharacter => { const m = buildMannequin(front); return add(Object.values(m.slots).flatMap((v) => v.variants.slice(1)).reduce((x, v) => removeAttachment(x, v.id), m), 'eyeR', ['笑い目']); };
+for (const [nth, twice, alone] of [['', false, false], ['・着たまま作った 2 つ目の色', true, false], ['・印や形の絵が無い', false, true]] as const) {
+  const first = dyed(alone ? plain() : cast()), { c, skin } = twice ? dyed(first.c) : first;
+  const slots = twice ? ['eyeL', 'hairFront', 'body'] : ['eyeL', 'mouth', 'hairFront', 'body']; // 2 つ目の口の写しは、上限（24 枚）に入らない
+  const own = (s: string): string => c.slots[s]!.variants.find((v) => v.id === skin.pick[s])!.name;
   const a = motion({ loop: true, slotTracks: [...slots.map((slot) => ({ slot, tags: [{ t: 0.5, tag: null, pick: '基本' }, { t: 1.5, tag: null }] })), { slot: 'eyeR', tags: [{ t: 0.5, tag: null, pick: '笑い目' }] }] });
-  check('名指しの基本: スキンの一覧（alts）に髪と体は無い・今の絵は一覧に入れない', slots.filter((s) => skin.alts?.[s]).join() === 'eyeL,mouth' && slots.every((s) => !skin.alts?.[s]?.includes(skin.pick[s]!)));
+  check(`名指しの基本${nth}: スキンの一覧（alts）に髪と体は無い・今の絵は一覧に入れない`, slots.filter((s) => skin.alts?.[s]).join() === (alone ? '' : twice ? 'eyeL' : 'eyeL,mouth') && !!skin.alts === !alone && slots.every((s) => !skin.alts?.[s]?.includes(skin.pick[s]!)));
   for (const [label, over, wear] of [['スキンを選ぶ', { skinIds: [skin.id] }, true], ['全部のスキンを選ぶ', { skinIds: c.skins.map((s) => s.id) }, true], ['着たまま（スキンを選ばない）', {}, true], ['全部の絵', { allVariants: true }, true], ['全部の絵・元のスキン', { allVariants: true }, false]] as [string, Partial<RigExportJob>, boolean][]) {
     const w = wear ? c : applySkin(c, c.skins[0].id), doc = docOf(c, [a], over);
     const hero = new RigAsset(doc).create({ auto: still, ...(doc.skins.length ? { skin: wear ? skin.id : c.skins[0].id } : {}) });
@@ -284,11 +287,30 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
     for (let i = 0; i < 40; i++) {
       hero.seek(i * 0.05); hero.update(0);
       const want = solve(w, front, sampleAnimation(a, i * 0.05)).items;
-      for (const s of slots) { if (nameIn(want, s) !== nameIn(hero.items(), s)) wrong ||= `${i} ${s} 本体 ${nameIn(want, s)} / player ${nameIn(hero.items(), s)}`; if (/^基本 赤/.test(nameIn(want, s) ?? '')) copies++; }
+      for (const s of slots) { if (nameIn(want, s) !== nameIn(hero.items(), s)) wrong ||= `${i} ${s} 本体 ${nameIn(want, s)} / player ${nameIn(hero.items(), s)}`; if (/^基本 赤/.test(own(s)) && nameIn(want, s) === own(s)) copies++; }
       if (i >= 10 && nameIn(want, 'eyeR') !== '笑い目') wrong ||= `写しを作っていない絵: ${nameIn(want, 'eyeR')}`;
     }
-    check(`名指しの基本（${label}）: どの時刻も${wear ? '着ている色' : '元の色'}・player も同じ`, !wrong && copies === (wear ? 160 : 0), wrong || `色の写し ${copies} / 160`);
+    check(`名指しの基本（${label}${nth}）: どの時刻も${wear ? '着ている色' : '元の色'}・player も同じ`, !wrong && copies === (wear ? slots.length * 40 : 0), wrong || `色の写し ${copies} / ${slots.length * 40}`);
   }
+}
+{
+  // 番号が付いただけの別の絵（色違いを作る直前に足した、変わる色の無い「前髪 2」）は、着ていても写しに数えない（id は写しの続き番号に見える）
+  const grey = solid(12, 8, 0); for (let i = 0; i < grey.data.length; i += 4) grey.data.set([90, 90, 90], i);
+  const arts: [string, string, RGBAImage][] = [['hairBack', '前髪', solid(12, 8, 180)], ['eyeL', '基本', solid(6, 6, 180)], ['eyeL', '閉じ', solid(6, 3, 180)], ['hairBack', '前髪', grey]];
+  const { c, skin } = dyed(setActive(arts.reduce((x, [slot, name, image]) => addVariant(x, slot, name, image, 280, 100), emptyCharacter(front, 'x', front.width, front.height)), 'hairBack', 1));
+  const a = motion({ slotTracks: [{ slot: 'hairBack', tags: [{ t: 0.5, tag: null, pick: '前髪' }, { t: 1.5, tag: null }] }] });
+  const got = [{ skinIds: [skin.id] }, {}, { allVariants: true }].map((over) => {
+    const doc = docOf(c, [a], over), hero = new RigAsset(doc).create({ auto: still, ...(doc.skins.length ? { skin: skin.id } : {}) });
+    return [0.2, 1, 1.8].map((t) => { hero.seek(t); hero.update(0); return `${nameIn(solve(c, front, sampleAnimation(a, t)).items, 'hairBack')}=${nameIn(hero.items(), 'hairBack')}`; }).join();
+  });
+  check('名指しの基本: 番号が付いただけの塗っていない絵を着ている時は、名指しの絵（元の絵）・player も同じ', !!skin.alts?.eyeL && c.slots.hairBack!.variants.length === 2 && got.every((x) => x === '前髪 2=前髪 2,前髪=前髪,前髪 2=前髪 2'), got.join(' / '));
+  // スキンの指す絵が一覧に無いデータ（手で直した JSON など）でも、player は止まらない（そのスロットだけ、何も出さない）
+  const doc = docOf(c, [a], { skinIds: [skin.id] }); let lost = '';
+  try {
+    const hero = new RigAsset({ ...doc, skins: doc.skins.map((s) => ({ ...s, pick: { ...s.pick, hairBack: 'a999' } })) }).create({ auto: still, skin: skin.id });
+    lost = [0.2, 1].map((t) => { hero.seek(t); hero.update(0); return `${nameIn(hero.items(), 'hairBack')}・${nameIn(hero.items(), 'eyeL')}`; }).join();
+  } catch (e) { lost = String(e); }
+  check('player: スキンの指す絵が一覧に無くても、名指しの所で止まらない', /^null・基本 赤 1,null・基本 赤 1$/.test(lost), lost);
 }
 
 // ---- 4b. 口の形の印（shape・half）は、要る書き出しにだけ付く（新しい指し方の無いデータは、書き出しのバイトが前と同じ。契約書 §0）------

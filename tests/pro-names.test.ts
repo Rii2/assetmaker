@@ -3,7 +3,7 @@
 // 絵の名前の付け方（rig/character.ts）: 同じスロットに同じ名前を作らない・元の絵の名前を変えたら色違いの写しの名前も変える。
 import type { RGBAImage } from '../src/core/types.ts';
 import { validateAnimation } from '../src/rig/anim.ts';
-import { addCustomSlot, addSkin, addVariant, applySkin, assignLoose, emptyCharacter, moveSlot, moveVariant, renameVariant, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, assignLoose, emptyCharacter, moveSlot, moveVariant, removeAttachment, renameSkin, renameVariant, setActive, updateSkin } from '../src/rig/character.ts';
 import { addParts, kindOf } from '../src/rig/face/variant.ts';
 import type { VariantPlan } from '../src/rig/face/variant.ts';
 import { mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
@@ -230,6 +230,20 @@ check(`乱数 300 通り・${label}: 直す形が十分に出ている・除い�
   const hair = wear(dye(paint(blank, 'hairBack', '基本'), '緑'));
   const own = addSkin(setActive(['夏', '夏 夜'].reduce((x, n, i) => addVariant(x, 'body', n, block(4, 4, i ? BLUE : RED), 5, 5), blank), 'body', 1), '手作り');
   check('alts の無いスキンでも。手で作ったスキンの、同じ形の別の絵は変えない', !hair.skins[0].alts && listed(rename(hair, 'hairBack', '基本', '髪'), 'hairBack') === '髪,髪 緑' && listed(rename(own, 'body', '夏', '冬'), 'body') === '冬,夏 夜', `${listed(rename(hair, 'hairBack', '基本', '髪'), 'hairBack')} / ${listed(rename(own, 'body', '夏', '冬'), 'body')}`);
+  // 名指しで出る絵も、同じ見分け方（family.ts の dyedBy）。alts の無いスキン・写しを消した後・スロットを移した後・スキンの名前を変えた後も、着ている色
+  const now = (x: RigCharacter, slot: string): string => x.slots[slot].variants[x.slots[slot].active].name;
+  const bare = paint(paint(blank, 'hairBack', '基本'), 'body', '基本'); const eyes = wear(dye(paint(bare, 'eyeL', '基本', '閉じ'), '緑'));
+  const looks: Readonly<Record<string, RigCharacter>> = {
+    '印の絵が無い': wear(dye(bare, '緑')), '番号の付いた色': wear(dye(bare, '色違い 1 2')), '同じ色の名前で 2 回': wear(dye(dye(bare, '緑'), '緑', RED, BLUE)), '印に読める色': wear(dye(bare, 'とじ色')), '着たまま作った 2 つ目': wear(dye(wear(dye(bare, '緑')), '青', GREEN, BLUE)),
+    '色違い 1 のスキンの名前を変えた': renameSkin(wear(dye(bare, '色違い 1')), 'skin1', '夏服'), '緑のスキンの名前を変えた（印の絵あり）': renameSkin(eyes, 'skin1', '夏服'), '印の写しを消した': removeAttachment(eyes, eyes.skins[0].alts!.eyeL[0]), '髪を移した': moveSlot(eyes, 'hairBack', 'hairFront'), '目を移した': moveSlot(eyes, 'eyeL', 'eyeR'),
+  };
+  const pale = Object.entries(looks).flatMap(([k, x]) => Object.keys(x.slots).filter((slot) => now(x, slot) === '基本' || drawn(x, slot, '基本') !== now(x, slot) || drawn({ ...x, slots: { ...x.slots, [slot]: { ...x.slots[slot], active: 0 } } }, slot, '基本') !== '基本').map((slot) => `${k} ${slot} ${drawn(x, slot, '基本')}`));
+  check(`名指しで、着ている色の絵（着ていなければ元の絵）: ${Object.keys(looks).join('・')}`, pale.length === 0, pale.join(' / '));
+  // 場所も大きさも同じで、名前の頭が同じ別の絵: 色違いを作る直前に足した物（id が写しと続き番号）も、後から足してスキンを上書きした物も、写しに数えない
+  const hairs = (x: RigCharacter, name: string): RigCharacter => { const y = addVariant(x, 'hairBack', name, block(4, 4, BLUE), 5, 5); return setActive(y, 'hairBack', y.slots.hairBack.variants.length - 1); };
+  const face = paint(hairs(blank, '前髪'), 'eyeL', '基本', '閉じ'); const just = wear(dye(hairs(face, '前髪'), '緑')); const late = hairs(wear(dye(face, '緑')), '前髪 汚れ'); const kept = updateSkin(late, 'skin1');
+  check('塗っていない別の絵は、着ていても写しに数えない（名指しも、名前を変えた時も）', [just, kept].every((x) => x.skins[0].alts?.eyeL && x.skins[0].pick.hairBack === x.slots.hairBack.variants[1].id && drawn(x, 'hairBack', '前髪') === '前髪') && listed(rename(just, 'hairBack', '前髪', '髪'), 'hairBack') === '髪,前髪 2' && listed(rename(kept, 'hairBack', '前髪', '髪'), 'hairBack') === '髪,前髪 汚れ',
+    [just, kept].map((x) => `${drawn(x, 'hairBack', '前髪')}・${listed(rename(x, 'hairBack', '前髪', '髪'), 'hairBack')}`).join(' / '));
   // 重なり
   const taken = rename(paint(green, 'mouth', 'いー 緑'), 'mouth', 'い', 'いー');
   check('写しの新しい名前も、在る名前と重ならない', listed(taken, 'mouth').endsWith('いー 緑 2,いー 緑') && drawn(taken, 'mouth', 'いー') === 'いー 緑 2', listed(taken, 'mouth'));
