@@ -1,13 +1,15 @@
 // ポーズ集: 組み込みのポーズ（presets/poses.ts）と、自分で覚えたポーズ（pose-store.ts）を、今の時刻に当てる・覚える・整理する。
 import { sampleAnimation } from './anim.ts';
 import { motionFits } from './family.ts';
+import type { ZKey } from './key-rows.ts';
+import { stateAt } from './key-split.ts';
 import { applyPoseAt, keepStart } from './motion-edit.ts';
 import { createPoseStore } from './pose-store.ts';
 import type { PoseStore } from './pose-store.ts';
 import { POSE_MAX } from './pose-types.ts';
 import type { SavedPose } from './pose-types.ts';
 import { POSE_LIBRARY } from './presets/poses.ts';
-import { setAlpha, setSwap, setZ } from './slot-keys.ts';
+import { heldTime, setAlpha, setSwap, setZ, slotKeys } from './slot-keys.ts';
 import type { FramePose, RigAnimation } from './types.ts';
 import { showMenu } from './ui-a-kit.ts';
 import type { MenuItem } from './ui-a-kit.ts';
@@ -22,14 +24,17 @@ export interface TlPoses {
   open(from: HTMLElement): void;
 }
 
+/** 描く順までポーズの内の絵（斜めの「両手を上げる」が、腕と手を手前に出す）。描く順を決めていないポーズを後に当てたら、元へ戻す。ほかの絵の描く順は、使う人が決めた物なので触らない。 */
+const POSE_Z = ['armLowerL', 'armLowerR', 'handL', 'handR'] as const;
 /** 姿勢を時刻 t に当てる（骨と、姿勢に入っている絵の差し替え・透明度・描く順）。打つ物が無ければ null。 */
-function applyAll(a: RigAnimation, t: number, pose: FramePose): RigAnimation | null {
+export function applyAll(a: RigAnimation, t: number, pose: FramePose): RigAnimation | null {
   let out = applyPoseAt(a, t, pose) ?? a;
   for (const [slot, s] of Object.entries(pose.slots)) {
     if (s.tag !== undefined || s.shape !== undefined || s.pick !== undefined) out = setSwap(out, slot, t, s);
     if (s.alpha !== undefined) out = setAlpha(out, slot, t, s.alpha);
     if (s.z !== undefined) out = setZ(out, slot, t, s.z);
   }
+  for (const slot of POSE_Z) if (pose.slots[slot]?.z === undefined && stateAt(slotKeys<ZKey>(out, 'z', slot), heldTime(out, t))?.z) out = setZ(out, slot, t, 0);
   return out === a ? null : out;
 }
 

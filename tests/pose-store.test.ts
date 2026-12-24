@@ -1,12 +1,15 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pose-store.test.ts
 // KEYS: 自分のポーズ集の置き場（pose-store.ts）。ブラウザの代わりに、Map の置き場を渡して確かめる。
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
-import { applyPoseAt } from '../src/rig/motion-edit.ts';
+import { applyPoseAt, newMotion } from '../src/rig/motion-edit.ts';
 import { createPoseStore, POSES_KEY } from '../src/rig/pose-store.ts';
 import { POSE_MAX } from '../src/rig/pose-types.ts';
 import type { SavedPose } from '../src/rig/pose-types.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
-import type { FramePose } from '../src/rig/types.ts';
+import { POSE_LIBRARY } from '../src/rig/presets/poses.ts';
+import { setZ } from '../src/rig/slot-keys.ts';
+import type { FramePose, RigAnimation } from '../src/rig/types.ts';
+import { applyAll } from '../src/rig/ui-timeline-poses.ts';
 import { createKit, far } from './key-kit.ts';
 
 const { check, done } = createKit();
@@ -151,6 +154,21 @@ const names = (l: readonly SavedPose[]): string => l.map((p) => p.name).join();
     if (wrong.length) bad ||= `${a.id}: ${wrong[0]}`;
   }
   check('組み込みの動き（正面）の 1 コマを覚えると、元の姿勢と同じ・別の動きへ当てても検査が空', n > 30 && worst < 1e-12 && !bad, `${n} 件・最大の差 ${worst} ${bad}`);
+}
+
+// ---- 当てる: ポーズの描く順を、次のポーズに残さない ----
+{
+  const lib = (name: string): FramePose => POSE_LIBRARY.find((p) => p.name === name && p.views.includes('quarter'))!.pose;
+  const zs = (a: RigAnimation, slot: string): string => (a.slotTracks?.find((x) => x.slot === slot)?.z ?? []).map((k) => `${k.t}:${k.z}`).join(' ');
+  const arms = ['armLowerL', 'armLowerR', 'handL', 'handR'], all = (a: RigAnimation): string => [...new Set(arms.map((x) => zs(a, x)))].join('|');
+  const once = newMotion('quarter', { name: 'x', duration: 2, loop: false }), up = applyAll(once, 0, lib('両手を上げる'))!;
+  const point = applyAll(up, 1, lib('指さす'))!, stand = applyAll(up, 1, lib('立つ'))!;
+  check('斜めの「両手を上げる」の後に別のポーズを当てると、腕と手の描く順が戻る', all(up) === '0:400' && all(point) === '0:400 1:0' && all(stand) === '0:400 1:0' && sampleAnimation(point, 1.5).slots.handL?.z === 0 && validateAnimation(point).length === 0, `${all(point)} / ${all(stand)}`);
+  check('もう一度「両手を上げる」なら手前のまま・描く順の無い所には足さない', all(applyAll(point, 2, lib('両手を上げる'))!) === '0:400 1:0 2:400' && !applyAll(once, 1, lib('指さす'))!.slotTracks);
+  const mine = setZ(setZ(up, 'hairFront', 0, 100), 'mouth', 0, -50), next = applyAll(mine, 1, lib('指さす'))!;
+  check('自分で決めたほかの絵の描く順は、そのまま', zs(next, 'hairFront') === '0:100' && zs(next, 'mouth') === '0:-50' && all(next) === '0:400 1:0');
+  const s = createPoseStore(box()), own = (p: FramePose): FramePose => s.add({ name: 'a', family: 'humanoid', view: 'quarter', pose: p })!.pose;
+  check('覚えたポーズ: 描く順の在る物は手前のまま・無い物は戻す', all(applyAll(point, 2, own(sampleAnimation(up, 0)))!) === '0:400 1:0 2:400' && all(applyAll(up, 1, own({ bones: { handL: { rot: 5, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} }))!) === '0:400 1:0');
 }
 
 done();
