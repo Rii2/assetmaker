@@ -162,6 +162,8 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
   };
   const mid = o.split ?? (t.family === 'quadruped' ? quadMidX(source, view, easy) : 0);
   const out: Collected = { units: [], wears: [], own: [], loose: [], eyes: [], ignored: 0 };
+  /** この道具が書き出した PSD か（並んでいる物の半分より多くが、「基本」の入ったグループ）。脚は「太もも」・腕は「上腕」と書くので、グループの名前の「足（左）」「手（左）」は、いつも足先と手先。 */
+  const ours = o.guess && new Set(source.layers.filter((l) => l.path.length === 1 && l.name === '基本').map((l) => l.path[0])).size * 2 > source.layers.filter((l) => l.path.length === 0).length + new Set(source.layers.flatMap((l) => l.path.slice(0, 1))).size;
   /** グループ → 中の見えている絵の数・中に、ひじ・ひざから先の名前の見えている絵が在るグループ。 */
   const count = new Map<string, number>(), bent = new Set<string>();
   for (const l of source.layers) {
@@ -189,7 +191,7 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     // パーツの種類（08）が分かっている絵は、人の素体での動物の部分の名前と、ゆずる名前より種類を信じる
     if (kind && (soft || (!animal && ANIMAL_SLOT_IDS.has(m.slot.replace('?', 'L'))))) return null;
     const slot = animalSlot(m.slot, name, t, midX(layer), mid);
-    return { slot, variant: m.variant, soft, arm: isWholeArmName(word), limb: isLimbName(word), ambig: /^(foot|hand)[LR]$/.test(slot) && isAmbigName(word), folded: FOLDED.has(slotKind(slot)), easy: word !== name, role };
+    return { slot, variant: m.variant, soft, arm: isWholeArmName(word), limb: isLimbName(word), ambig: !(ours && inside !== undefined) && /^(foot|hand)[LR]$/.test(slot) && isAmbigName(word), folded: FOLDED.has(slotKind(slot)), easy: word !== name, role };
   };
   const unitOf = (h: Hit, label: string, p: Placed): Unit => ({ key: h.slot!, label, layers: [p], box: boxOf(p.layer), first: p.index, ambig: h.ambig, soft: h.soft, arm: h.arm, folded: h.folded, limb: h.limb, wear: h.wear, easy: h.easy, role: h.role });
 

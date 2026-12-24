@@ -250,6 +250,14 @@ console.log('--- 書き出しと差し替え ---');
   const s = page([...deco, ...doll.ids.map((id) => raw(names[id] ?? doll.label(id), doll.art(id)))]), c = buildCharacter(s, FRONT, GUESS).character, keys = (k: RigCharacter): string => Object.keys(k.slots).map((id) => k.customSlots.find((v) => v.id === id)?.name ?? id).sort().join();
   const again = buildCharacter(sourceFromPsd(buildRigPsd(c, FRONT, {}), '子'), FRONT, GUESS).character;
   check('書き出した PSD を開き直しても、入る所・パーツ・見た目が同じ', keys(again) === keys(c) && sorted(own(again)) === sorted(own(c)) && diffRate(restOnWhite(again, FRONT), restOnWhite(c, FRONT)) === 0, `${own(c)} ⇒ ${own(again)}`);
+  // 脚の見えないスカートと靴・袖が服に入っていて手だけの絵。書き出した PSD のグループの名前は「足（左）」「手（左）」で、脚・腕 1 枚の名前でもある
+  for (const t of [FRONT, SIDE, QUARTER]) {
+    const d = dollOf(t), tips: Record<string, string> = { footL: '左靴', footR: '右靴', handL: '左手袋', handR: '右手袋' }, few = d.ids.filter((id) => tips[id] || !/^(arm|leg)/.test(id));
+    const k = buildCharacter(page(few.map((id) => raw(tips[id] ?? d.label(id), d.art(id))), t), t, GUESS).character, back = buildCharacter(sourceFromPsd(buildRigPsd(k, t, {}), '子'), t, GUESS).character;
+    check(`足先と手だけのキャラクターを書き出して開き直しても、足先と手のまま（${t.name}）`, keys(back) === keys(k) && Object.keys(tips).every((id) => sameArt(shown(back, id), d.art(id))) && back.loose.length === 0, `${keys(k)} ⇒ ${keys(back)}`);
+  }
+  const human = buildCharacter(read([group('足（左）', [lay('レイヤー 3', doll.art('footL', 'legLowerL', 'legUpperL'))]), group('口', [lay('基本', doll.art('mouth'))]), ...doll.ids.filter((id) => !/^(leg|foot).*L$|^mouth$/.test(id)).map((id) => lay(doll.label(id), doll.art(id)))]), FRONT, GUESS).character;
+  check('人が描いた PSD の「足（左）」のグループは、今までどおり脚 1 枚', !!human.slots.legUpperL && !human.slots.footL, Object.keys(human.slots).join());
   const next = (l: RigSourceLayer): RigSourceLayer => ({ ...l, image: { ...l.image, data: l.image.data.map((v, i) => (i % 4 === 0 ? 255 - v : v)) } }), swap = replaceArt(c, FRONT, { ...s, layers: s.layers.map(next) }), want = stackOnWhite({ ...s, layers: s.layers.map(next) });
   check('描き直した PSD で差し替えると、どの絵も自分の描き直しに入れ替わる（増えない）', swap.replaced === s.layers.length && swap.added === 0 && keys(swap.character) === keys(c) && diffRate(restOnWhite(swap.character, FRONT), want) <= 0.1, `${swap.replaced}/${s.layers.length}・足した ${swap.added}`);
 }
