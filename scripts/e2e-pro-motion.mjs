@@ -904,6 +904,16 @@ async function main() {
     check('GIF は 50 コマ／秒（1 コマ 20 ミリ秒）で 45 コマ', meta.pages === 45 && meta.delay.every((d) => d === 20), `${meta.pages} ${meta.delay?.slice(0, 3)}`);
     await pickKind('sheet');
     await tap('.re-set .seg[aria-label="コマ数"] button', '12');
+    // ③ で名前を変える
+    await openStep(3);
+    await more('歩き', '名前を変える');
+    await waitFor(`document.activeElement?.getAttribute('aria-label') === '動きの名前'`, 3000, '名前の欄');
+    await press('a', 'KeyA', 65, { ctrl: true });
+    await send('Input.insertText', { text: 'さんぽ' });
+    await enter();
+    await openStep(4);
+    const rows = await ev(`[...document.querySelectorAll('.re-list-anim .re-check:has(input[data-id="${id}"])')].map((e) => e.textContent)`);
+    check('③ で名前を変えた動きは、④ の一覧でも新しい名前', J(await cards()) === J(['さんぽ']) && J(rows) === J(['さんぽ']), J(rows));
   });
 
   await step('10', '声を作る（偽の AI サーバ）・声のエンジンが無い時', async () => {
