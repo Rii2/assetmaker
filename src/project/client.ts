@@ -7,7 +7,8 @@ import type { Work } from './work.ts';
 type Progress = (done: number, total: number) => void;
 export interface ProjectClient {
   packWork(owner: string, w: Work, onProgress?: Progress): Promise<Uint8Array>;
-  packCharacter(owner: string, t: CharacterTree): Promise<Uint8Array>;
+  /** onNotes = 大きすぎて入らなかった物の知らせ（在る時だけ呼ぶ）。 */
+  packCharacter(owner: string, t: CharacterTree, onNotes?: (notes: string[]) => void): Promise<Uint8Array>;
   unpackWork(bytes: Uint8Array, onProgress?: Progress): Promise<{ work: Work; notes: string[] }>;
 }
 export interface WorkerLike { postMessage(m: ProjectRequest, transfer: Transferable[]): void; terminate(): void; onmessage: ((e: { data: ProjectReply }) => void) | null; onerror: ((e: unknown) => void) | null }
@@ -46,7 +47,7 @@ export function createProjectClient(make: () => WorkerLike = () => new Worker(ne
       try { ensure().postMessage({ ...body, id } as ProjectRequest, transfer); } catch (e) { waiting.delete(id); rej(e); }
     });
   }
-  async function pack(owner: string, what: 'work' | 'character', value: unknown, onProgress?: Progress): Promise<Uint8Array> {
+  async function pack(owner: string, what: 'work' | 'character', value: unknown, onProgress?: Progress, onNotes?: (notes: string[]) => void): Promise<Uint8Array> {
     ensure(); // 作り直しで known が空になるのは、下で比べる前
     const s = strip(value, idOf);
     const had = known.get(owner) ?? new Set<number>();
@@ -54,12 +55,13 @@ export function createProjectClient(make: () => WorkerLike = () => new Worker(ne
     try {
       const r = await call({ type: 'pack', owner, what, tree: s.tree, put: [...s.payload].filter(([ref]) => !had.has(ref)) }, [], onProgress);
       if (r.type !== 'packed') throw new WorkError('internal', '保存できませんでした');
+      if (r.notes) onNotes?.(r.notes);
       return r.bytes;
     } catch (e) { known.delete(owner); throw e; }
   }
   return {
     packWork: (owner, w, onProgress) => pack(owner, 'work', w, onProgress),
-    packCharacter: (owner, t) => pack(owner, 'character', t),
+    packCharacter: (owner, t, onNotes) => pack(owner, 'character', t, undefined, onNotes),
     async unpackWork(bytes, onProgress) {
       const copy = bytes.slice();
       const r = await call({ type: 'unpack', bytes: copy }, [copy.buffer as ArrayBuffer], onProgress);

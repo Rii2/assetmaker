@@ -1,5 +1,5 @@
 // 「キャラクター」の一括の実行（DOM に依らない）。書き出しの中身は RigPort（rig-worker）、保存先は UnitSink として外から渡る。
-import type { RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigTemplate } from '../rig/types.ts';
+import type { MotionSound, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigTemplate } from '../rig/types.ts';
 import { formatDuration } from './files.ts';
 import { errText } from './fs.ts';
 import { pickMotions, unitJob, unitSettings, waitingUnit } from './rig-model.ts';
@@ -8,7 +8,7 @@ import type { UnitSink } from './rig-sink.ts';
 import { BatchError } from './types.ts';
 import type { LogLine } from './types.ts';
 
-export interface OpenedCharacter { character: RigCharacter; template: RigTemplate; motions: RigAnimation[]; notes: string[] }
+export interface OpenedCharacter { character: RigCharacter; template: RigTemplate; motions: RigAnimation[]; notes: string[]; /** .amchar に入っていた、動きに敷いた音。.amchar に書き直す時に、そのまま渡す。 */ sounds?: MotionSound[] }
 export interface RigPort {
   /** .amchar か PSD を開く。PSD は、設定の素体と取り込みの設定で組む。 */
   open(bytes: Uint8Array, name: string, settings: Pick<RigBatchSettings, 'templateId' | 'build'>, signal: AbortSignal): Promise<OpenedCharacter>;

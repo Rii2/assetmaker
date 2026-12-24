@@ -408,26 +408,31 @@ export function createRigStore(opt: {
       pushEntry(stack[at].c, base.filter((x) => x.id !== id), label);
       emitMotions();
     },
-    importMotions(list, label) {
+    importMotions(list, label, onId) {
       const base = stack[at].motions;
       const next = [...base];
       let n = 0;
+      const ids: [string, string][] = [];
       for (const m of list) {
-        if (next.length >= RIG_MAX_MOTIONS) break;
         const same = next.find((x) => x.id === m.id);
-        if (same && sameJson(same, m)) continue;
+        if (same && sameJson(same, m)) { ids.push([m.id, same.id]); continue; }
         // 一覧の全部の動きと「id を除いた中身（名前は含む）」で比べ、同じ物があれば足さない（前回取り込んだ複製・直した後に元を消した場合も）
-        if (next.some((x) => sameJson(withoutId(x), withoutId(m)))) continue;
+        const twin = next.find((x) => sameJson(withoutId(x), withoutId(m)));
+        if (twin) { ids.push([m.id, twin.id]); continue; }
+        if (next.length >= RIG_MAX_MOTIONS) continue;
         let id = m.id;
         if (same || !id.startsWith('user-')) {
           do { id = newMotionId(); } while (next.some((x) => x.id === id) || list.some((x) => x.id === id));
         }
         next.push({ ...m, id, builtin: false });
+        ids.push([m.id, id]);
         n++;
       }
-      if (n === 0) return 0;
-      pushEntry(stack[at].c, next, label);
-      emitMotions();
+      if (n > 0) {
+        pushEntry(stack[at].c, next, label);
+        emitMotions();
+      }
+      if (onId) for (const [from, to] of ids) onId(from, to); // 一覧に入ってから知らせる
       return n;
     },
     subscribe(cb) {

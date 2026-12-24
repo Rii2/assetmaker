@@ -3,13 +3,16 @@
 // 置き場が無い・壊れている・一杯の時も、画面の中ではそのまま使える（保存だけができない。onFail で知らせる）。
 import type { Pcm } from '../scene/mix.ts';
 import { AUDIO_RATE } from '../scene/types.ts';
+import type { MotionSound } from './types.ts';
 import type { RigGuide, RigGuideStore } from './ui-types.ts';
 
 export interface StoredGuide { id: string; name: string; rate: 48000; channels: Int16Array[]; offset: number; volume: number; text?: string; at: number }
 export interface GuideBackend { all(): Promise<StoredGuide[]>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
-export const GUIDE_MAX = 40;
 export const GUIDE_MAX_SECONDS = 60;
-const MAX_SAMPLES = GUIDE_MAX_SECONDS * AUDIO_RATE;
+/** 1 本の長さの上限（標本・1 チャンネル分）。 */
+export const GUIDE_MAX_LENGTH = GUIDE_MAX_SECONDS * AUDIO_RATE;
+/** 敷いてある、違う音の合計の上限（標本・全部のチャンネル）。60 秒・2 本 × 40。同じ音を指す物は、何個在っても 1 つ。 */
+export const GUIDE_MAX_SAMPLES = GUIDE_MAX_LENGTH * 2 * 40;
 const OFFSET_MIN = -60;
 const OFFSET_MAX = 20;
 /** 同じ音を続けて書く時の間（ms）。 */
@@ -17,10 +20,41 @@ const REST_MS = 300;
 
 const within = (v: number, lo: number, hi: number, fallback: number): number => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 
+/**
+ * 1 つの音。置き場・包みから来た物は Int16 のまま持ち、使う時に Float32 へ戻す（一覧の印のように、有る無しだけを見る所で全部を戻すと、40 本で 900 MB になる）。
+ * 複製・ずらした物は、同じ Sound を指す。
+ */
+interface Sound { raw: Int16Array[] | null; pcm: Pcm | null; readonly samples: number }
+const soundOfGuide = new WeakMap<RigGuide, Sound>();
+const soundOfPcm = new WeakMap<Pcm, Sound>();
+/** 1 本目の Int16 → 音（同じ配列で渡された物を、1 つにまとめる）。 */
+const soundOfRaw = new WeakMap<Int16Array, Sound>();
+function rawSound(raw: Int16Array[]): Sound {
+  const have = soundOfRaw.get(raw[0]);
+  if (have && have.samples === raw.length * raw[0].length) return have;
+  const s: Sound = { raw, pcm: null, samples: raw.length * raw[0].length };
+  soundOfRaw.set(raw[0], s);
+  return s;
+}
+function pcmOf(s: Sound): Pcm {
+  if (!s.pcm) { s.pcm = { channels: s.raw!.map(toFloat32), length: s.raw![0].length }; s.raw = null; soundOfPcm.set(s.pcm, s); }
+  return s.pcm;
+}
+function soundOf(g: RigGuide): Sound {
+  const own = soundOfGuide.get(g);
+  if (own) return own;
+  let s = soundOfPcm.get(g.pcm);
+  if (!s) { s = { raw: null, pcm: g.pcm, samples: g.pcm.channels.length * g.pcm.length }; soundOfPcm.set(g.pcm, s); }
+  return s;
+}
+const int16Of = (s: Sound): Int16Array[] => s.raw ?? s.pcm!.channels.map((c) => toInt16(c, s.pcm!.length));
+
 /** 2 本まで・60 秒まで・offset と volume を範囲に収める。音が無ければ null。 */
 function cleanGuide(g: RigGuide): RigGuide | null {
+  const own = soundOfGuide.get(g);
+  if (own) return guideOf(own, g); // もう収めてある
   const src = g.pcm.channels.slice(0, 2);
-  const length = Math.min(MAX_SAMPLES, g.pcm.length, ...src.map((c) => c.length));
+  const length = Math.min(GUIDE_MAX_LENGTH, g.pcm.length, ...src.map((c) => c.length));
   if (src.length === 0 || !(length > 0)) return null;
   // 切らない時は同じ pcm のまま（pcm ごとに波形や再生の作り置きを持つ側が、ずらすたびに作り直さないで済む）。切る時は写し（subarray だと長い元の音がまるごと残る）
   const whole = src.length === g.pcm.channels.length && g.pcm.length === length && src.every((c) => c.length === length);
@@ -42,13 +76,13 @@ function toFloat32(c: Int16Array): Float32Array {
 export function packGuide(id: string, g: RigGuide, at: number): StoredGuide {
   const c = cleanGuide(g);
   return {
-    id, name: g.name, rate: AUDIO_RATE, channels: c ? c.pcm.channels.map((x) => toInt16(x, c.pcm.length)) : [],
+    id, name: g.name, rate: AUDIO_RATE, channels: c ? int16Of(soundOf(c)) : [],
     offset: c?.offset ?? 0, volume: c?.volume ?? 1, ...(g.text !== undefined ? { text: g.text } : {}), at,
   };
 }
 
-/** 記録の形を確かめて、上限に収める（音はまだ Int16 のまま）。壊れた物は null。 */
-function readRecord(v: unknown): StoredGuide | null {
+/** 記録の形を確かめて、上限に収める（音はまだ Int16 のまま）。壊れた物は null。.amchar の音を読む側（package.ts）も使う。 */
+export function readRecord(v: unknown): StoredGuide | null {
   if (typeof v !== 'object' || v === null) return null;
   const o = v as Record<string, unknown>;
   const { id, name, channels, offset, volume, text, at } = o;
@@ -59,28 +93,31 @@ function readRecord(v: unknown): StoredGuide | null {
   const length = channels[0].length;
   if (length === 0 || channels.some((c) => c.length !== length)) return null;
   return {
-    id, name, rate: AUDIO_RATE, channels: length > MAX_SAMPLES ? channels.map((c) => c.slice(0, MAX_SAMPLES)) : channels,
+    id, name, rate: AUDIO_RATE, channels: length > GUIDE_MAX_LENGTH ? channels.map((c) => c.slice(0, GUIDE_MAX_LENGTH)) : channels,
     offset: within(offset, OFFSET_MIN, OFFSET_MAX, 0), volume: within(volume, 0, 1, 1), ...(typeof text === 'string' ? { text } : {}), at,
   };
 }
 
-/** 記録から作る 1 本。音は、初めて使う時に Float32 へ戻す（一覧の印のように、有る無しだけを見る所で全部を戻すと、40 本で 900 MB になる）。 */
-function guideOf(r: StoredGuide): RigGuide {
-  let raw: Int16Array[] | null = r.channels;
-  let pcm: Pcm | null = null;
-  return {
+/** 音 1 つと、ずれ・音量などから作る 1 本。音は、初めて使う時に Float32 へ戻す。 */
+function guideOf(s: Sound, r: Pick<RigGuide, 'name' | 'offset' | 'volume' | 'text'>): RigGuide {
+  const g: RigGuide = {
     name: r.name,
-    get pcm() {
-      if (raw) { pcm = { channels: raw.map(toFloat32), length: raw[0].length }; raw = null; }
-      return pcm!;
-    },
+    get pcm() { return pcmOf(s); },
     offset: r.offset, volume: r.volume, ...(r.text !== undefined ? { text: r.text } : {}),
   };
+  soundOfGuide.set(g, s);
+  return g;
 }
 
 export function unpackGuide(v: unknown): { id: string; guide: RigGuide; at: number } | null {
   const r = readRecord(v);
-  return r ? { id: r.id, guide: guideOf(r), at: r.at } : null;
+  return r ? { id: r.id, guide: guideOf(rawSound(r.channels), r), at: r.at } : null;
+}
+
+function sameRaw(a: Int16Array[], b: Int16Array[]): boolean {
+  if (a.length !== b.length || a[0].length !== b[0].length) return false;
+  for (let k = 0; k < a.length; k++) for (let i = 0, x = a[k], y = b[k]; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
 }
 
 const DB = 'assetmaker.rig.guide';
@@ -161,7 +198,7 @@ function realPage(): GuidePage | null {
 }
 
 /** 置いてある 1 本（at = 最後に触った時刻）。 */
-interface Entry { at: number; guide: RigGuide }
+interface Entry { at: number; guide: RigGuide; sound: Sound }
 
 export function createGuideStore(o: {
   backend?: GuideBackend | null;
@@ -173,9 +210,18 @@ export function createGuideStore(o: {
   current?(): string | null;
   /** 入れた音を保存できなかった。続けて失敗しても 1 回だけ（次に保存できたら、また知らせる）。 */
   onFail?(): void;
+  /** まだ在る動きの音を、いっぱいになったので捨てた（もう無い動きの音は、黙って捨てる）。 */
+  onDrop?(motionIds: readonly string[]): void;
   /** 省略した時は本物の窓（窓の無い環境では何も聞かない）。 */
   page?: GuidePage | null;
-} = {}): RigGuideStore & { readonly ready: Promise<void>; dispose(): void } {
+} = {}): RigGuideStore & {
+  readonly ready: Promise<void>;
+  /** 動きに敷いた音を、.amchar に入れる形で返す（Int16 のまま・同じ音は同じ配列・音の無い動きは飛ばす）。 */
+  sounds(motionIds: readonly string[]): MotionSound[];
+  /** .amchar に入っていた音を敷く（motion = 敷く先の動き）。上限は、全部を敷いた後に 1 回だけ見る。 */
+  lay(list: readonly MotionSound[]): void;
+  dispose(): void;
+} {
   const backend = o.backend === undefined ? idbBackend() : o.backend;
   const items = new Map<string, Entry>();
   const subs = new Set<(motionId: string) => void>();
@@ -199,14 +245,14 @@ export function createGuideStore(o: {
   let queue: Promise<void> = Promise.resolve();
   const waiting = new Set<string>();
   /** 最後に書いた音と、書き終えた時刻（時計を直しても狂わないように performance.now）。書けなかった時も覚える（一杯の時に、引く間の毎コマ試さない）。 */
-  const wrote = new Map<string, { pcm: Pcm; at: number }>();
+  const wrote = new Map<string, { sound: Sound; at: number }>();
   let failed = false;
   /** 間をあけるために待っている書き込み。 */
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 次の 1 回は、間をあけない。 */
   const urgent = new Set<string>();
   /** 置き場に在ると分かっている音（since = その音を初めて書いた時刻）。 */
-  const stored = new Map<string, { guide: RigGuide; since: number }>();
+  const stored = new Map<string, { guide: RigGuide; sound: Sound; since: number }>();
   /** 今書いている id。 */
   let writing: string | null = null;
   const page = o.page !== undefined ? o.page : realPage();
@@ -215,7 +261,7 @@ export function createGuideStore(o: {
   const restOf = (id: string): number => {
     const e = items.get(id);
     const last = wrote.get(id);
-    return e && last && last.pcm === e.guide.pcm && !urgent.has(id) ? last.at + REST_MS - performance.now() : 0;
+    return e && last && last.sound === e.sound && !urgent.has(id) ? last.at + REST_MS - performance.now() : 0;
   };
   const write = async (id: string): Promise<void> => {
     const e = items.get(id);
@@ -230,12 +276,12 @@ export function createGuideStore(o: {
       await backend.put(packGuide(id, e.guide, e.at));
       failed = false;
       const before = stored.get(id);
-      stored.set(id, { guide: e.guide, since: before && before.guide.pcm === e.guide.pcm ? before.since : e.at });
+      stored.set(id, { guide: e.guide, sound: e.sound, since: before && before.sound === e.sound ? before.since : e.at });
     } catch {
       if (!failed) { failed = true; o.onFail?.(); }
     }
     writing = null;
-    wrote.set(id, { pcm: e.guide.pcm, at: performance.now() });
+    wrote.set(id, { sound: e.sound, at: performance.now() });
   };
   const save = (id: string): void => {
     const timer = timers.get(id);
@@ -252,7 +298,7 @@ export function createGuideStore(o: {
     for (const id of new Set(writing === null ? waiting : [...waiting, writing])) {
       const e = items.get(id);
       const s = stored.get(id);
-      if (!e || !s || s.guide.pcm !== e.guide.pcm || s.guide.name !== e.guide.name || s.guide.text !== e.guide.text) continue;
+      if (!e || !s || s.sound !== e.sound || s.guide.name !== e.guide.name || s.guide.text !== e.guide.text) continue;
       notes[id] = { since: s.since, at: e.at, offset: e.guide.offset, volume: e.guide.volume };
       added = true;
     }
@@ -269,17 +315,36 @@ export function createGuideStore(o: {
   page?.win.addEventListener('pagehide', hurry);
   page?.doc.addEventListener('visibilitychange', onHide);
 
-  /** 40 本を超えたら捨てる。もう無い動きの音（元に戻せるように残していた物）から先に、次に、最後に触ったのが古い物から。今入れた物（now）と開いている動きの物は残す。 */
-  function trim(now?: string): void {
-    if (items.size <= GUIDE_MAX) return;
-    const keep = [now, o.current?.()];
-    const old = [...items].filter(([id]) => !keep.includes(id)).map(([id, e]) => ({ id, at: e.at, alive: o.exists?.(id) ?? true }))
-      .sort((a, b) => Number(a.alive) - Number(b.alive) || a.at - b.at).slice(0, items.size - GUIDE_MAX);
-    for (const { id } of old) {
-      items.delete(id);
-      save(id);
-      emit(id);
+  /**
+   * 違う音の合計が上限を超えたら捨てる。同じ音を敷いた動きは、まとめて 1 つ。もう無い動きの音（元に戻せるように残していた物）から先に、
+   * 次に、最後に触ったのが古い物から。今入れた物（now）と開いている動きの物は残す。
+   */
+  function trim(now: readonly string[] = []): void {
+    let total = 0;
+    for (const s of new Set([...items.values()].map((e) => e.sound))) total += s.samples;
+    if (total <= GUIDE_MAX_SAMPLES) return;
+    const keep = new Set([...now, o.current?.()]);
+    const groups = new Map<Sound, { ids: string[]; alive: string[]; at: number; keep: boolean }>();
+    for (const [id, e] of items) {
+      let g = groups.get(e.sound);
+      if (!g) groups.set(e.sound, g = { ids: [], alive: [], at: 0, keep: false });
+      g.ids.push(id);
+      if (o.exists?.(id) ?? true) g.alive.push(id);
+      g.at = Math.max(g.at, e.at);
+      g.keep ||= keep.has(id);
     }
+    const lost: string[] = [];
+    for (const [sound, g] of [...groups].filter(([, g]) => !g.keep).sort(([, a], [, b]) => Number(a.alive.length > 0) - Number(b.alive.length > 0) || a.at - b.at)) {
+      if (total <= GUIDE_MAX_SAMPLES) break;
+      total -= sound.samples;
+      lost.push(...g.alive);
+      for (const id of g.ids) {
+        items.delete(id);
+        save(id);
+        emit(id);
+      }
+    }
+    if (lost.length) o.onDrop?.(lost);
   }
 
   async function load(): Promise<void> {
@@ -287,6 +352,16 @@ export function createGuideStore(o: {
     const all = await backend.all();
     const hold = await Promise.all([o.hold ?? false, shared]).then((x) => x.some(Boolean), () => true);
     const added: string[] = [];
+    /** 複製した動きの音は、置き場では別の記録になっている。同じ中身なら 1 つにまとめ直す（大きさごとに見る）。 */
+    const met = new Map<number, Sound[]>();
+    const oneSound = (raw: Int16Array[]): Sound => {
+      const s = rawSound(raw);
+      const list = met.get(s.samples) ?? [];
+      met.set(s.samples, list);
+      const same = list.find((x) => x.raw && sameRaw(x.raw, raw));
+      if (!same) list.push(s);
+      return same ?? s;
+    };
     const notes = readNotes(page?.notes);
     try { page?.notes?.removeItem(NOTES); } catch { /* 残っても、古い控えは使わない */ }
     for (const v of all) {
@@ -297,9 +372,10 @@ export function createGuideStore(o: {
       const n = notes[r.id];
       const newer = !!n && n.since <= r.at && r.at < n.at && Number.isFinite(n.offset) && Number.isFinite(n.volume);
       if (newer) r = { ...r, at: n.at, offset: within(n.offset, OFFSET_MIN, OFFSET_MAX, 0), volume: within(n.volume, 0, 1, 1) };
-      const guide = guideOf(r);
-      items.set(r.id, { at: r.at, guide });
-      stored.set(r.id, { guide, since });
+      const sound = oneSound(r.channels);
+      const guide = guideOf(sound, r);
+      items.set(r.id, { at: r.at, guide, sound });
+      stored.set(r.id, { guide, sound, since });
       if (newer) save(r.id); // 置き場にも書き直す
       lastAt = Math.max(lastAt, r.at);
       added.push(r.id);
@@ -319,9 +395,9 @@ export function createGuideStore(o: {
       if (had) emit(id);
       return;
     }
-    items.set(id, { at: stamp(), guide: g });
+    items.set(id, { at: stamp(), guide: g, sound: soundOf(g) });
     save(id);
-    trim(id);
+    trim([id]);
     emit(id);
   }
 
@@ -337,6 +413,28 @@ export function createGuideStore(o: {
       if (disposed) return;
       if (loaded || items.has(from)) copyNow(from, to);
       else void ready.then(() => { if (!disposed && !touched.has(to)) copyNow(from, to); });
+    },
+    sounds(ids) {
+      const made = new Map<Sound, Int16Array[]>();
+      return ids.flatMap((id) => {
+        const e = items.get(id);
+        if (!e) return [];
+        const channels = made.get(e.sound) ?? int16Of(e.sound);
+        made.set(e.sound, channels);
+        const { name, offset, volume, text } = e.guide;
+        return [{ motion: id, name, channels, offset, volume, ...(text !== undefined ? { text } : {}) }];
+      });
+    },
+    lay(list) {
+      if (disposed || list.length === 0) return;
+      for (const m of list) {
+        if (!loaded) touched.add(m.motion);
+        const sound = rawSound(m.channels);
+        items.set(m.motion, { at: stamp(), guide: guideOf(sound, m), sound });
+        save(m.motion);
+      }
+      trim(list.map((m) => m.motion));
+      for (const m of list) emit(m.motion);
     },
     subscribe(cb) { subs.add(cb); return () => { subs.delete(cb); }; },
     dispose() {

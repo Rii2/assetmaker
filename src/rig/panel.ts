@@ -33,7 +33,7 @@ import {
 } from './panel-model.ts';
 import type { ErrorContext, ImportPrefs } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
-import type { RigAnimation, RigCharacter, RigSource } from './types.ts';
+import type { MotionSound, RigAnimation, RigCharacter, RigSource } from './types.ts';
 import { projectClient } from '../project/client.ts';
 import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftRows } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
@@ -44,7 +44,7 @@ import type { WorkPart } from '../project/part.ts';
 import { outOfView } from '../shell/in-view.ts';
 import { typingIn } from '../shell/typing.ts';
 import type { RigSettled } from './types.ts';
-import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
+import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigRequestFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
 
 export type { DistributiveOmit } from './ui-types.ts';
 
@@ -339,10 +339,18 @@ export function createRigPanel(host: RigHost): RigPanel {
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
     if (!r) return false;
     if (r.template && !store.templates.some((t) => t.id === r.template!.id)) store.addTemplate(r.template);
+    if (r.sounds) await soundsRead(); // 今ある音が見えてから敷く
     // 自分の動きは、キャラクターを入れる前に足す（load は動きを残す・開いた直後の「元に戻す」で動きが消えないように）
-    const added = r.motions.length ? store.importMotions(r.motions, '動きを読み込む') : 0;
+    const had = new Set(store.motions.map((m) => m.id));
+    const now = new Map<string, string>(); // 包みの中の id → 一覧での id
+    const added = r.motions.length ? store.importMotions(r.motions, '動きを読み込む', (from, to) => now.set(from, to)) : 0;
+    // 音は、足した動きに敷く。もう在る動きには、音がまだ無い時だけ（今の音を上書きしない）
+    const laid = (r.sounds ?? []).flatMap((s) => { const motion = now.get(s.motion); return motion && !(had.has(motion) && guide.get(motion)) ? [{ ...s, motion }] : []; });
+    guide.lay(laid);
     loadCharacter(r.character, NO_INTAKE, true);
-    if (added > 0) host.toast(`自分の動きを ${added} 個足しました`);
+    const voiced = laid.filter((s) => !had.has(s.motion)).length;
+    if (added > 0) host.toast(`自分の動きを ${added} 個足しました${voiced ? `（声・音つき ${voiced} 個）` : ''}`);
+    else if (laid.length) host.toast(`自分の動き ${laid.length} 個に、声・音を敷きました`);
     return true;
   }
 
@@ -421,13 +429,18 @@ export function createRigPanel(host: RigHost): RigPanel {
   };
 
   // ---- 保存・閉じる ----
+  /** 敷いた音を置き場から読み終わるまで待つ（途中で保存すると、音が抜ける）。置き場の返事が無い時は 5 秒で先へ進む（保存を止めない）。 */
+  const soundsRead = (): Promise<void> => Promise.race([guide.ready, new Promise<void>((r) => setTimeout(r, 5000))]);
+  /** .amchar に入れる、自分の動きに敷いた音。 */
+  const motionSounds = (): MotionSound[] => guide.sounds(ownMotions().map((m) => m.id));
   async function saveCharacter(): Promise<void> {
+    await soundsRead();
     const c = store.character;
     if (!c) return;
     if (anyBusy()) { host.toast('処理中です'); return; }
     const at = store.settled;
     const step = stepOfAction();
-    const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save'); // 自分の動き（builtin でない物）は handler が .amchar に入れる
+    const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions], guides: motionSounds() }, p), 'save'); // 自分の動き（builtin でない物）は handler が .amchar に入れる
     if (!r || r.files.length === 0) return;
     const f = r.files[0];
     const name = /\.amchar$/i.test(f.name) ? f.name : amcharFileName(c.name);
@@ -435,7 +448,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     markFiled(c, at);
     sync();
     host.toast(`${name} を保存しました`);
-    for (const n of r.notes ?? []) host.toast(n, 'error'); // 入らなかった動きの数（注意の色）
+    if (r.notes) host.toast(r.notes.join('。'), 'error'); // 入らなかった動きと音の数（注意の色）
   }
   /** c（履歴の at）はファイルに入った。 */
   function markFiled(c: RigCharacter, at: RigSettled): void {
@@ -469,12 +482,13 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   /** 今のキャラクター（自分の動きも）を .amchar にして、09 の「キャラクター」へ足す。 */
   async function sendToBatch(): Promise<void> {
+    await soundsRead();
     const c = store.character;
     if (!c || anyBusy()) return;
     const from = String(loads);
-    const r = await runJob(stepOfAction(), '一括へ送っています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save');
+    const r = await runJob(stepOfAction(), '一括へ送っています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions], guides: motionSounds() }, p), 'save');
     if (!r?.files[0]) return;
-    for (const n of r.notes ?? []) host.toast(n, 'error', 6000);
+    if (r.notes) host.toast(r.notes.join('。'), 'error', 6000);
     host.sendToBatch(new File([r.files[0].data as BlobPart], amcharFileName(c.name)), from);
   }
   async function openFromMenu(): Promise<void> {
@@ -535,10 +549,13 @@ export function createRigPanel(host: RigHost): RigPanel {
     dirty: isDirty,
     busy: anyBusy,
     async pack() {
+      await soundsRead();
       const at = store.settled;
       if (!at.c) return null;
       const c = at.c;
-      return { name: c.name, bytes: await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions() }), done: () => { markFiled(c, at); sync(); } };
+      let notes: string[] = [];
+      const bytes = await projectClient().packCharacter('rig', { character: c, template: store.template, motions: ownMotions(), sounds: motionSounds() }, (n) => { notes = n; });
+      return { name: c.name, bytes, done: () => { markFiled(c, at); sync(); if (notes.length) setTimeout(() => host.toast(notes.join('。'), 'error', 6000)); } }; // 「保存しました」は done のすぐ後に出る。その次に出す
     },
     open: (bytes) => openAmchar(bytes),
     clear: () => { if (store.character) emptyOut(); },
@@ -663,6 +680,10 @@ export function createRigPanel(host: RigHost): RigPanel {
     exists: (id) => (born?.has(id) ?? false) || store.motions.some((m) => m.id === id),
     hold: autosaver.init().then(() => autosaver.drafts.length > 0, () => true),
     current: () => store.view.animId,
+    onDrop: (ids) => {
+      const names = store.motions.filter((m) => ids.includes(m.id)).map((m) => `「${m.name}」`);
+      if (names.length) setTimeout(() => host.toast(`${names.slice(0, 3).join('')}${names.length > 3 ? `ほか ${names.length - 3} 個` : ''}の声を、いっぱいになったので消しました。要る声は WAV で保存してください`, 'error', 9000)); // 「音を敷きました」の後に出す
+    },
     onFail: () => host.toast('動きに敷いた音をブラウザに保存できませんでした。画面を閉じると消えるので、WAV で保存してください', 'error', 9000),
   });
   void guide.ready.then(() => { born = null; });
@@ -690,7 +711,8 @@ export function createRigPanel(host: RigHost): RigPanel {
       root: secs[n].root,
       store,
       animations,
-      request,
+      // ④ の「キャラクター」も .amchar。上の保存と同じに、敷いた音を入れる
+      request: ((req, p) => request(req.type === 'export' && req.job.kind === 'package' ? { ...req, guides: motionSounds() } : req, p)) as RigRequestFn,
       save: (blob, name) => host.save(blob, name),
       png,
       setBusy: (job) => setBusy(n, job),

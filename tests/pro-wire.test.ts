@@ -3,7 +3,7 @@
 // mouthForVoice（§1.4）の試験は、src/voice の後で src/ai/mouth.ts を作る担当が足す。
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
+import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX_LENGTH, GUIDE_MAX_SAMPLES, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
 import type { GuideBackend, StoredGuide } from '../src/rig/guide-store.ts';
 import { anyRefId, createKeySelection } from '../src/rig/key-selection.ts';
 import { onVoiceProfile, readMouthOptions, readVoiceProfile, saveMouthOptions, saveVoiceProfile } from '../src/rig/voice-prefs.ts';
@@ -189,24 +189,67 @@ const rewritten = () => wait(600);
   check('戻すのは 1 回だけ', again === first && first?.length === 100 && made === 2);
 }
 
-// ---- 40 本 ----
+// ---- 敷ける音の量（違う音の合計・pro-contract.md §13.2）----
 {
-  const back = memory(Array.from({ length: GUIDE_MAX + 3 }, (_, i) => packGuide(`m${i}`, guide(2), 1000 + i)));
-  const s = createGuideStore({ backend: back, current: () => 'm0' });
+  const FULL = GUIDE_MAX_SAMPLES / (GUIDE_MAX_LENGTH * 2); // 60 秒・2 本なら 40
+  // 60 秒・2 本の、違う音。標本は同じ所を少しずつずらして見るだけ（40 本ぶんを本当に作ると 460 MB になる）
+  const base = Int16Array.from({ length: GUIDE_MAX_LENGTH + 64 }, (_, i) => (i * 7919) % 30011);
+  const ints = (i: number) => [base.subarray(i, i + GUIDE_MAX_LENGTH), base.subarray(i + 1, i + 1 + GUIDE_MAX_LENGTH)];
+  const record = (id: string, i: number, at: number): StoredGuide => ({ id, name: id, rate: 48000, channels: ints(i), offset: 0, volume: 1, at });
+  const f32 = new Float32Array(GUIDE_MAX_LENGTH);
+  const long = (name = '声'): RigGuide => ({ name, pcm: { channels: [f32, f32], length: GUIDE_MAX_LENGTH }, offset: 0, volume: 1 });
+  /** 写しを作らない置き場。 */
+  const shelf = (list: StoredGuide[]) => { const map = new Map(list.map((g) => [g.id, g])); const b: GuideBackend = { all: async () => [...map.values()], put: async (g) => { map.set(g.id, g); }, remove: async (id) => { map.delete(id); } }; return { map, b }; };
+  check('上限は 60 秒・2 本 × 40 の標本', GUIDE_MAX_SAMPLES === 230_400_000 && FULL === 40);
+
+  const back = shelf(Array.from({ length: FULL + 3 }, (_, i) => record(`m${i}`, i, 1000 + i)));
+  const lost: string[] = [];
+  const s = createGuideStore({ backend: back.b, current: () => 'm0', onDrop: (ids) => lost.push(ids.join()) });
   await s.ready;
   await settled();
-  check('読み込みで 40 本を超えたら古い順に捨てる（開いている動きは残す）', back.map.size === GUIDE_MAX && s.get('m0') !== null && s.get('m1') === null && s.get('m3') === null && s.get('m4') !== null);
-  s.set('new', guide(2));
+  check('読み込みで量を超えたら古い順に捨てる（開いている動きは残す）・消えた動きを知らせる', back.map.size === FULL && s.get('m0') !== null && s.get('m1') === null && s.get('m3') === null && s.get('m4') !== null && lost.join('/') === 'm1,m2,m3', lost.join('/'));
+  s.set('new', long());
   await settled();
-  check('足して超えたら、次に古い物を捨てる', back.map.size === GUIDE_MAX && s.get('new') !== null && s.get('m4') === null && s.get('m0') !== null);
+  check('足して超えたら、次に古い物を捨てて知らせる', back.map.size === FULL && s.get('new') !== null && s.get('m4') === null && s.get('m0') !== null && lost[1] === 'm4');
 
-  // 消した動きの音は、元に戻せるように残してある。40 本を超えたら、今ある動きの音より先に捨てる
-  const alive = new Set(Array.from({ length: GUIDE_MAX }, (_, i) => `m${i}`));
-  const t = createGuideStore({ backend: null, exists: (id) => alive.has(id) });
-  for (const id of alive) t.set(id, guide(2));
-  alive.delete('m9');
-  t.set('later', guide(2)); // 動きの一覧に入るより先に、音を入れた
-  check('40 本を超えたら、消した動きの音から捨てる（今ある動きと、今入れた物は残す）', t.get('m9') === null && t.get('later') !== null && [...alive].every((id) => t.get(id) !== null));
+  // 数では決めない: 短い声なら 200 個でも・複製なら何個でも
+  const many: string[] = [];
+  const n = createGuideStore({ backend: null, onDrop: (ids) => many.push(...ids) });
+  for (let i = 0; i < 200; i++) n.set(`s${i}`, { ...long(), pcm: { channels: [f32.subarray(0, 20 * RATE)], length: 20 * RATE } });
+  check('20 秒の声を 200 個の動きに付けても、どれも残る', many.length === 0 && Array.from({ length: 200 }, (_, i) => n.get(`s${i}`)).every(Boolean));
+  const c = createGuideStore({ backend: null, onDrop: (ids) => many.push(...ids) });
+  c.set('c0', long());
+  for (let i = 1; i < 200; i++) c.copy('c0', `c${i}`);
+  c.set('c5', { ...c.get('c5')!, offset: 3 });
+  check('複製（同じ音）は、何個在っても 1 つと数える・ずらしても同じ', many.length === 0 && Array.from({ length: 200 }, (_, i) => c.get(`c${i}`)).every(Boolean));
+  // 複製は、置き場では別の記録。開き直しても 1 つにまとまり、量を超えない
+  const twins = shelf(Array.from({ length: 60 }, (_, i) => ({ ...record(`t${i}`, 0, i + 1), channels: ints(0).map((x) => x.subarray(0)) })));
+  const t0 = performance.now();
+  const w = createGuideStore({ backend: twins.b, onDrop: (ids) => many.push(...ids) });
+  await w.ready;
+  const took = performance.now() - t0;
+  await settled();
+  check('開き直した後も、複製した音は 1 つと数える', many.length === 0 && twins.map.size === 60 && new Set(w.sounds(['t0', 't30', 't59']).map((x) => x.channels[0])).size === 1, `60 秒・2 本を 60 個くらべて ${took.toFixed(0)} ms`);
+
+  // 消した動きの音は、元に戻せるように残してある。量を超えたら、今ある動きの音より先に、黙って捨てる
+  const alive = new Set(Array.from({ length: FULL }, (_, i) => `m${i}`));
+  const told: string[] = [];
+  const t = createGuideStore({ backend: null, exists: (id) => alive.has(id), onDrop: (ids) => told.push(...ids) });
+  for (const id of alive) t.set(id, long());
+  t.copy('m9', 'm9b'); alive.add('m9b');
+  alive.delete('m9'); alive.delete('m12');
+  t.set('later', long()); // 動きの一覧に入るより先に、音を入れた
+  check('量を超えたら、消した動きの音から黙って捨てる（今ある動きと、今入れた物は残す・複製が生きている音は捨てない）', t.get('m12') === null && t.get('m9') !== null && t.get('later') !== null && [...alive].every((id) => t.get(id) !== null) && told.length === 0, told.join());
+  alive.add('later');
+  t.set('m13', { ...t.get('m13')!, offset: 1 }); t.copy('m0', 'm0b'); alive.add('m0b'); // m0 の音は、たった今触った
+  t.set('later2', long());
+  check('それでも超えたら、最後に触ったのが古い音から。同じ音を敷いた動きは、まとめて知らせる', t.get('m1') === null && t.get('m0') !== null && t.get('m0b') !== null && told.join() === 'm1', told.join());
+  // いっぺんに敷く（.amchar を開いた）: 入れた物どうしでは捨てず、知らせは 1 回
+  told.length = 0; let calls = 0;
+  const u = createGuideStore({ backend: null, onDrop: (ids) => { calls++; told.push(...ids); } });
+  for (let i = 0; i < FULL - 1; i++) u.set(`o${i}`, long());
+  u.lay([0, 1, 2].map((i) => ({ motion: `n${i}`, name: 'n', channels: ints(i), offset: 0, volume: 1 })));
+  check('いっぺんに敷いて超えた時: 敷いた物は全部残り、古い物から捨てて 1 回で知らせる', calls === 1 && told.join() === 'o0,o1' && [0, 1, 2].every((i) => u.get(`n${i}`) !== null), told.join());
 }
 
 // ---- 読み込みの途中・置き場が壊れている ----
