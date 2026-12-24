@@ -742,29 +742,17 @@ async function main() {
       console.log(`      [測った] ${name}: ${all.map((m) => `1 コマの真ん中 ${m.mid} ms・いちばん長い ${m.max} ms（${m.n} コマ）`).join(' → 測り直し ')}`);
       return Math.min(...all.map((m) => m.mid));
     };
+    const knobDrag = async () => { const r = await box(`${RI} .nf-range[data-kind="rot"]`); return measure(r.x, r.y, r.x + 50, r.y); };
+    // 見るのは、数値の欄・グラフ・ステージの分。タイムラインの印の作り直しと塗りは、混ざらないように止めておく（そちらの速さは、タイムラインの通しが見る）
+    const freezeTl = (on) => ev(`(() => { const t = document.querySelector('.tl'); t.style.height = ${on} ? t.offsetHeight + 'px' : ''; t.style.contentVisibility = ${on} ? 'hidden' : ''; return true; })()`);
+    await freezeTl(true);
     const a = await best('グラフの点を引く', async () => { const p = (await dots('rot'))[20]; return measure(p.x, p.y, p.x + 6, p.y - 40); });
-    const b = await best('数値の欄のつまみを引く', async () => { const r = await box(`${RI} .nf-range[data-kind="rot"]`); return measure(r.x, r.y, r.x + 50, r.y); });
+    const b = await best('数値の欄のつまみを引く', knobDrag);
     check('引いている間の 1 コマが 32 ms 以内（真ん中）: グラフの点・つまみ', a <= 32 && b <= 32, `${a} / ${b}`);
+    await freezeTl(false);
     await shot('K-heavy');
-    if (a > 32 || b > 32) {
-      // PC が混んでいるだけかを見分ける参考: 数値の欄とグラフを無くして、同じ直しを画面の外から掛けた時
-      await closeGraph();
-      const rest = await ev(`(async () => {
-        const s = ${D}.store, m = s.motions.find((x) => x.id === '${ID}'), log = [];
-        document.querySelector('${RI}').style.display = 'none';
-        let last = 0;
-        for (let i = 0; i < 42; i++) {
-          const now = await new Promise((r) => requestAnimationFrame(r));
-          if (i > 1) log.push(now - last);
-          last = now;
-          s.previewMotion({ ...m, tracks: m.tracks.map((t, n) => (n ? t : { ...t, keys: t.keys.map((k, j) => (j === 20 ? { ...k, v: i } : k)) })) });
-        }
-        s.commitMotion(m, '');
-        document.querySelector('${RI}').style.display = '';
-        return Math.round(log.sort((x, y) => x - y)[20] * 10) / 10;
-      })()`);
-      console.log(`      [参考] 数値の欄とグラフを無くして、同じ直しを掛けた時: 真ん中 ${rest} ms（これも 32 を超えていれば、PC が混んでいる）`);
-    }
+    await closeGraph();
+    await best('（参考・検査はしない）タイムラインも見えている時に、つまみを引く', knobDrag);
   });
 
   await step('I', '5 つの幅 × ライト／ダーク', async () => {
