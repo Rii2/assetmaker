@@ -5,16 +5,16 @@ import { I_X, moreButton, showMenu } from '../rig/ui-a-kit.ts';
 import { nextId, rangeEl, switchEl } from '../rig/ui-motion-dom.ts';
 import { speechSpans, toMono } from '../voice/index.ts';
 import type { SpeechSpan } from '../voice/types.ts';
-import { setLineVoice } from './edit.ts';
 import { SOUND_ACCEPT, mediaKind } from './media.ts';
 import type { Pcm } from './mix.ts';
 import { AUDIO_RATE, SceneError } from './types.ts';
 import type { SceneProject, SoundAsset } from './types.ts';
 import { h, sec } from './ui-form.ts';
 import type { SceneCtx } from './ui-form.ts';
-import { createListener, growCut, makeMouth, painted, slicePcm, soundTrouble, wavOf } from './ui-voices-kit.ts';
+import { TOO_LONG, createListener, losesHand, makeMouth, painted, putVoice, slicePcm, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
 import { NO_EDITS, bulkLines, bulkRows, dropPiece, edited, pickPiece, pieceKey, skipLine, sparePieces } from './ui-voices-model.ts';
 import type { BulkEdits, BulkRow, BulkSource, Piece } from './ui-voices-model.ts';
+import { matchRecordings } from './voices-bulk.ts';
 
 /** 切る間の長さ（秒）。 */
 const GAP = { min: 0.2, max: 1.5, step: 0.05, first: 0.35 };
@@ -146,7 +146,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
     const ac = new AbortController(); job = ac; ears.stop(); fail(''); render(); stop.focus();
     let ok = false;
     try { await f(ac.signal); ok = true; } catch (e) { if (!ac.signal.aborted) { if (!(e instanceof SceneError)) console.error(e); fail(e instanceof SceneError ? e.message : '途中で失敗しました。もう一度、同じボタンを押してください'); } } finally { job = null; }
-    if (d.open) { render(); if (!ok || files.length) (go.disabled ? pick : go).focus(); }
+    if (d.open) { render(); (go.disabled ? pick : go).focus(); }
     return ok;
   }
 
@@ -167,37 +167,44 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
       }
       if (signal.aborted) return; // 中止: 1 本も足さない
       files.push(...got); fresh();
-      if (!splitAsked) split = files.length === 1 && lines.length > 1 && spansNow().length > 1;
+      // 1 本だけで、中に間があれば、切り分ける（名前がどれかのセリフの文なら、その 1 つの声）
+      if (!splitAsked) split = files.length === 1 && lines.length > 1 && matchRecordings(lines, [{ name: files[0].file.name, duration: files[0].asset.duration }])[0]?.why !== 'text' && spansNow().length > 1;
     });
     if (bad.length) big.unshift(`音として読めなかった物: ${bad.slice(0, 3).join('・')}${bad.length > 3 ? ` ほか ${bad.length - 3} つ` : ''}。WAV・MP3・M4A・OGG・FLAC を選んでください`);
     if (big.length) fail(big.slice(0, 2).join('。'));
   }
 
   async function attach(): Promise<void> {
-    const todo = rows.filter((r) => r.piece); let done = 0; let left = 0; let laps = 0;
+    const todo = rows.filter((r) => r.piece); let done = 0; let left = 0; let laps = 0; let over = 0; const mute: string[] = [];
+    const hand = todo.filter((r) => losesHand(ctx.store.project, lines[r.line].cutId, lines[r.line].id, r.piece!.to - r.piece!.from)).length;
+    if (hand && !(await ctx.confirm(`声の長さが違うので、手で直した口が ${hand} 個消えます。付けますか`, '付ける'))) return;
     const ok = await run(async (signal) => {
-      progress(0, todo.length, '声に口を合わせています'); const read = await engine(); const ready: { row: BulkRow; voice: Omit<SoundAsset, 'id' | 'name'> & { mouth: Awaited<ReturnType<typeof makeMouth>>['mouth'] } }[] = [];
+      progress(0, todo.length, '声に口を合わせています'); const read = await engine(); const ready: { row: BulkRow; silent: string; voice: Omit<SoundAsset, 'id' | 'name'> & { mouth: Awaited<ReturnType<typeof makeMouth>>['mouth'] } }[] = [];
       for (const [i, r] of todo.entries()) {
         progress(i, todo.length, '声に口を合わせています');
-        const pcm = pcmOf(r.piece!); const { mouth } = await makeMouth(ctx.store.project, { pcm, text: lines[r.line].text }, { signal, engine: read });
-        const a = files[r.piece!.file].asset;
-        ready.push({ row: r, voice: kind() === 'split' ? { mime: 'audio/wav', bytes: wavOf(pcm), duration: pcm.length / AUDIO_RATE, mouth } : { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth } });
+        const pcm = pcmOf(r.piece!); const { mouth, quiet } = await makeMouth(ctx.store.project, { pcm, text: lines[r.line].text }, { signal, engine: read });
+        const { asset: a, file } = files[r.piece!.file];
+        ready.push({ row: r, silent: !quiet ? '' : kind() === 'split' ? nameOf(r.piece!) : file.name, voice: kind() === 'split' ? { mime: 'audio/wav', bytes: wavOf(pcm), duration: pcm.length / AUDIO_RATE, mouth } : { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth } });
       }
       if (signal.aborted) throw new SceneError('cancelled', '中止しました');
       let n = ctx.store.project; laps = -overlaps(n);
-      for (const { row, voice } of ready) {
-        const l = lines[row.line]; const q = setLineVoice(n, l.cutId, l.id, voice);
+      for (const { row, voice, silent } of ready) {
+        const l = lines[row.line]; const q = putVoice(n, l.cutId, l.id, voice);
         if (q === n) { left++; continue; }
-        n = growCut(q, l.cutId, l.id); done++;
+        n = q; done++; if (silent) mute.push(silent); if (spills(n, l.cutId, l.id)) over++;
       }
       laps += overlaps(n); ctx.commit(n, '収録した声を付ける');
     });
     if (!ok) return;
     d.close();
     void ctx.media.ensure(ctx.store.project);
-    if (left) ctx.toast(`${done} 個のセリフに声を付けました。音の数がいっぱいで、${left} 個は付けられませんでした。使っていない音を消してから、もう一度付けてください`, 'error', 8000);
-    else if (laps > 0) ctx.toast(`${done} 個のセリフに声を付けました。声が長くて、次のセリフに重なった所が ${laps} つあります。タイムラインでずらせます`, 'info', 8000);
-    else ctx.toast(`${done} 個のセリフに声を付けました。口も声に合わせました`);
+    const notes = [
+      left ? `音の数がいっぱいで、${left} 個は付けられませんでした。使っていない音を消してから、もう一度付けてください` : '',
+      mute.length ? `声の聞こえない音が ${mute.length} 個あり、その口は閉じたままです（${mute.slice(0, 2).join('・')}${mute.length > 2 ? ' ほか' : ''}）` : '',
+      over ? `声が長くて、カットに収まらないセリフが ${over} 個あります（${TOO_LONG}）。音を短く分けてください` : '',
+      laps > 0 ? `声が長くて、次のセリフに重なった所が ${laps} つあります。タイムラインでずらせます` : '',
+    ].filter(Boolean);
+    ctx.toast(`${done} 個のセリフに声を付けました。${notes.length ? notes.join('。') : '口も声に合わせました'}`, left ? 'error' : 'info', notes.length ? 8000 : undefined);
   }
 
   // ---- 窓 ----
@@ -208,13 +215,19 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
     d.classList.toggle('sv-over', !job && t !== 'drop' && !(t === 'dragleave' && !d.contains(e.relatedTarget as Node | null)));
     if (t === 'drop' && !job) void addFiles([...(e.dataTransfer?.files ?? [])]);
   });
-  /** 閉じる。自分で選び直した割り当てがあれば、確かめる。 */
-  async function leave(): Promise<void> { if (!(edited(edits.files) || edited(edits.split)) || await ctx.confirm('自分で選び直した割り当ては消えます。閉じますか', '閉じる')) d.close(); }
+  // 貼り付けた音も、この窓に入れる（後ろの作品へ、効果音として入ってしまわないように）。確かめの窓が上に出ている間は、下の表を変えない
+  const paste = (e: ClipboardEvent): void => {
+    const list = [...(e.clipboardData?.files ?? [])];
+    if (list.length) { e.preventDefault(); e.stopPropagation(); if (!job && !document.querySelector('dialog.rig-confirm[open]')) void addFiles(list); }
+  };
+  document.addEventListener('paste', paste, true);
+  /** 閉じる。付けている途中なら、まず止める。自分で選び直した割り当てがあれば、確かめる。 */
+  async function leave(): Promise<void> { job?.abort(); if (!(edited(edits.files) || edited(edits.split)) || await ctx.confirm('自分で選び直した割り当ては消えます。閉じますか', '閉じる')) d.close(); }
   d.addEventListener('cancel', (e) => {
     if (e.target !== d) return;
     e.preventDefault();
     if (job) job.abort(); else void leave(); // 途中の Esc は、中止して表に戻る
   });
-  d.addEventListener('close', () => { job?.abort(); clearTimeout(wait); ears.close(); d.remove(); });
+  d.addEventListener('close', () => { job?.abort(); document.removeEventListener('paste', paste, true); clearTimeout(wait); ears.close(); d.remove(); });
   document.body.append(d); render(); d.showModal(); pick.focus();
 }

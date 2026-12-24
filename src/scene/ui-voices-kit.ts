@@ -3,12 +3,12 @@ import { HOW_TEXT, mouthForVoice } from '../ai/mouth.ts';
 import type { MouthMade } from '../ai/mouth.ts';
 import { readText } from '../ai/voice-client.ts';
 import { readVoiceProfile } from '../rig/voice-prefs.ts';
-import { MOUTH_OPTIONS, mouthFromText, toMono } from '../voice/index.ts';
+import { MOUTH_OPTIONS, mouthFromText, speechSpans, toMono } from '../voice/index.ts';
 import type { MouthOptions, Phone } from '../voice/types.ts';
-import { cutOf, setCutDuration } from './edit.ts';
+import { cutOf, removeSound, setCutDuration, setLineVoice } from './edit.ts';
 import { encodeWav } from './mix.ts';
 import type { Pcm } from './mix.ts';
-import { AUDIO_RATE, SceneError } from './types.ts';
+import { AUDIO_RATE, CUT_MAX, SCENE_MAX_SECONDS, SceneError } from './types.ts';
 import type { Line, MouthKey, SceneProject, SoundAsset } from './types.ts';
 
 export const lineOf = (p: SceneProject, cutId: string, id: string): Line | undefined => cutOf(p, cutId)?.lines.find((l) => l.id === id);
@@ -22,15 +22,18 @@ export const painted = (): Promise<void> => new Promise((done) => { requestAnima
 /** その口を、どうやって作ったか（この画面を開いている間だけ覚える。元に戻しても合う）。 */
 const HOW = new WeakMap<readonly MouthKey[], MouthMade['how']>();
 
-/** 声 → 口。文があれば読みに合わせる（engine = 読みを聞ける声のエンジンがいる）。中止は SceneError の cancelled。 */
-export async function makeMouth(p: SceneProject, v: { pcm: Pcm; text: string; phones?: readonly Phone[]; timed?: boolean }, o: { signal: AbortSignal; engine: boolean }): Promise<MouthMade> {
+/**
+ * 声 → 口。文があれば読みに合わせる（engine = 読みを聞ける声のエンジンがいる）。中止は SceneError の cancelled。quiet = 声が聞こえなかった（口は閉じたまま）。
+ * セリフは CUT_MAX 秒までなので、その先の音は聞かない（10 分の録音だと、画面が 5 秒止まる）。
+ */
+export async function makeMouth(p: SceneProject, v: { pcm: Pcm; text: string; phones?: readonly Phone[]; timed?: boolean }, o: { signal: AbortSignal; engine: boolean }): Promise<MouthMade & { quiet: boolean }> {
   await painted();
-  const { signal } = o;
+  const { signal } = o; const pcm = toMono((v.pcm.length > CUT_MAX * AUDIO_RATE ? slicePcm(v.pcm, 0, CUT_MAX) : v.pcm).channels);
   try {
-    const r = await mouthForVoice({ pcm: toMono(v.pcm.channels), rate: AUDIO_RATE, text: v.text, phones: v.phones, timed: v.timed },
+    const r = await mouthForVoice({ pcm, rate: AUDIO_RATE, text: v.text, phones: v.phones, timed: v.timed },
       { options: mouthOptionsOf(p), profile: readVoiceProfile(), signal, ...(o.engine ? { read: (t: string) => readText(t, { signal }) } : {}) });
     HOW.set(r.mouth, r.how);
-    return r;
+    return { ...r, quiet: !r.mouth.some((k) => k.tag === 'open') && !speechSpans(pcm, AUDIO_RATE).length };
   } catch (e) {
     if (signal.aborted) throw new SceneError('cancelled', '中止しました');
     throw e;
@@ -58,6 +61,25 @@ export function growCut(q: SceneProject, cutId: string, id: string): SceneProjec
   const end = l.start + l.duration;
   return end > c.duration ? setCutDuration(q, cutId, Math.ceil((end + 0.2) * q.fps) / q.fps) : q;
 }
+/**
+ * 声をセリフに付けて、要ればカットを伸ばす。音がいっぱいで付けられなければ p のまま。
+ * 入れ替えた前の録音は、ほかで使っていなければ外す（残すと、録り直すたびに同じ名前の音が溜まる。元に戻せば戻る）。
+ */
+export function putVoice(p: SceneProject, cutId: string, id: string, v: Parameters<typeof setLineVoice>[3]): SceneProject {
+  const old = lineOf(p, cutId, id)?.soundId; const q = setLineVoice(p, cutId, id, v);
+  if (q === p) return p;
+  const used = !old || q.music.some((m) => m.soundId === old) || q.cuts.some((c) => [...c.lines, ...c.sounds].some((x) => x.soundId === old));
+  return growCut(used ? q : removeSound(q, old), cutId, id);
+}
+/** この長さ（秒）の声を付けると、手で直した口が消えるか（残すかどうかの決まりは setLineVoice の物）。 */
+export const losesHand = (p: SceneProject, cutId: string, id: string, seconds: number): boolean =>
+  lineOf(p, cutId, id)?.mouthByHand === true && lineOf(setLineVoice(p, cutId, id, { mime: 'audio/wav', bytes: new Uint8Array(0), duration: seconds, mouth: [] }), cutId, id)?.mouthByHand !== true;
+/** 声がカットの終わりに収まっていない（カットは、もう伸ばせない長さ）。はみ出した分は、次のカットの上でも鳴る。 */
+export const spills = (p: SceneProject, cutId: string, id: string): boolean => {
+  const c = cutOf(p, cutId); const l = lineOf(p, cutId, id); const s = l?.soundId ? p.sounds.find((x) => x.id === l.soundId) : null;
+  return !!c && !!l && !!s && l.start + s.duration > c.duration + 0.05;
+};
+export const TOO_LONG = `1 つのカットは ${CUT_MAX} 秒・全部で ${SCENE_MAX_SECONDS / 60} 分まで`;
 /** 読めなかった音のファイルの訳と、次に何をするか。 */
 export const soundTrouble = (e: SceneError): string => `${e.message}。${e.code === 'too_large' ? '短く分けてから、もう一度選んでください' : 'WAV・MP3・M4A・OGG・FLAC を選んでください'}`;
 export const TOO_MANY_SOUNDS = '音はこれ以上入りません。「作品と素材」の「音」で、使っていない音を消してください';

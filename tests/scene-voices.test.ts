@@ -1,9 +1,14 @@
 // 収録した声の割り当て表（src/scene/ui-voices-model.ts）: 自動の割り当ての上に、手で直した所を重ねる。
+// 声をセリフに付ける所（src/scene/ui-voices-kit.ts）: 前の録音・手で直した口・無音・長すぎる声。
 //   node --experimental-strip-types --no-warnings tests/scene-voices.test.ts
-import { addCut, addLine, newProject, setLineVoice } from '../src/scene/edit.ts';
+import { addClip, addCut, addLine, cutOf, duplicateCut, newProject, setCutDuration, setLineMouth, setLineVoice } from '../src/scene/edit.ts';
+import { AUDIO_RATE, CUT_MAX } from '../src/scene/types.ts';
+import type { SceneProject } from '../src/scene/types.ts';
+import { lineOf, losesHand, makeMouth, putVoice, spills } from '../src/scene/ui-voices-kit.ts';
 import { matchRecordings, matchSpans } from '../src/scene/voices-bulk.ts';
 import { NO_EDITS, bulkLines, bulkRows, dropPiece, edited, pickPiece, samePiece, skipLine, sparePieces } from '../src/scene/ui-voices-model.ts';
 import type { BulkEdits, BulkLine, BulkRow, BulkSource, Piece } from '../src/scene/ui-voices-model.ts';
+import { SPEAKERS, say } from './voice-synth.ts';
 
 let pass = 0; let fail = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -89,6 +94,15 @@ const five = ['おはよう', 'いい天気だね', 'どこへ行く？', '海�
   check('声のあるセリフは表に出さず、その文の名前の音をほかへ回さない', r.length === 4 && r[0].piece?.file === 1 && r.slice(1).every((x) => !x.piece) && sparePieces(r, src, NO_EDITS)[0]?.file === 0, JSON.stringify(r));
   check('行の番号は、全部のセリフの中の番号のまま', r.map((x) => x.line).join() === '0,2,3,4');
 }
+{
+  // 声の無いセリフだけ・同じ文が 2 回出る（1 つ目には、もう声がある）
+  const put = (some: readonly BulkLine[], ...names: string[]): string => bulkRows(some, (i) => !some[i].voiced, { kind: 'files', files: names.map((name) => ({ name, duration: 1 })) }, NO_EDITS).map((r) => (r.piece ? `${names[r.piece.file]}` : '-')).join();
+  const twice = [line('おはよう', true), line('いい天気だね'), line('おはよう')];
+  check('もう声のあるセリフと同じ文が表に空いていれば、そちらへ当てる', put(twice, 'おはよう.wav') === '-,おはよう.wav', put(twice, 'おはよう.wav'));
+  check('2 回ぶんのファイルがあれば、2 本目が空いている方へ（1 本目は、もう声のある方の物）', put(twice, 'おはよう_1.wav', 'おはよう_2.wav') === '-,おはよう_2.wav', put(twice, 'おはよう_1.wav', 'おはよう_2.wav'));
+  const two = [line('はい', true, 'アキ'), line('はい', false, 'ハル')];
+  check('話す人の名前で、声のあるセリフの物だと分かる音は、回さない', put(two, 'アキ_はい.wav') === '-' && put(two, 'ハル_はい.wav') === 'ハル_はい.wav' && put(two, 'はい.wav') === 'はい.wav', [put(two, 'アキ_はい.wav'), put(two, 'ハル_はい.wav'), put(two, 'はい.wav')].join(' / '));
+}
 
 // ---- 1 本の録音を切り分ける ----
 {
@@ -143,6 +157,56 @@ const five = ['おはよう', 'いい天気だね', 'どこへ行く？', '海�
     }
   }
   check('でたらめに直しても、同じ音を 2 つの行に付けない・選んだ行はそのとおり・ほかの行は動かない', !bad, bad);
+}
+
+// ---- 声をセリフに付ける ----
+/** 1 つ目のカット（4 秒）にセリフ 1 つ。 */
+const one = (): { p: SceneProject; c: string; id: string } => { const p = newProject(); const c = p.cuts[0].id; const r = addLine(p, c, 0.5, { text: 'おはよう' }); return { p: r.p, c, id: r.id! }; };
+const take = (n: number, duration: number): Parameters<typeof putVoice>[3] => ({ mime: 'audio/wav', bytes: new Uint8Array([n]), duration, mouth: [{ t: 0, tag: 'closed', shape: 'n', level: 0 }, { t: 0.1, tag: 'open', shape: 'a', level: 1 }] });
+const names = (p: SceneProject): string => p.sounds.map((x) => x.bytes[0]).join('');
+{
+  const { p, c, id } = one(); let q = p;
+  for (const n of [1, 2, 3, 4]) q = putVoice(q, c, id, take(n, 1));
+  check('録音を付け直すと、前の録音は残らない', names(q) === '4' && lineOf(q, c, id)!.soundId === q.sounds[0].id, names(q));
+  check('付ける前の作品は、そのまま', names(p) === '' && !lineOf(p, c, id)!.soundId);
+  const a = putVoice(p, c, id, take(1, 1)); const first = a.sounds[0].id;
+  check('写したカットのセリフが使っている録音は、残す', names(putVoice(duplicateCut(a, c).p, c, id, take(2, 1))) === '12');
+  check('効果音・BGM に使っている録音は、残す', names(putVoice(addClip(a, c, first, 0).p, c, id, take(2, 1))) === '12' && names(putVoice(addClip(a, null, first, 0).p, c, id, take(2, 1))) === '12');
+  const made = { ...take(1, 1), voice: { text: 'おはよう', speaker: 1, speed: 1 } };
+  check('作った声から録音へ・録音から作った声へ替えても、1 つだけ', names(putVoice(putVoice(p, c, id, made), c, id, take(2, 1))) === '2' && names(putVoice(a, c, id, { ...made, bytes: new Uint8Array([3]) })) === '3');
+  let full = a; for (let i = 0; full.sounds.length < 400; i++) full = { ...full, sounds: [...full.sounds, { ...full.sounds[0], id: `x${i}` }] };
+  check('音がいっぱいで付けられなければ、作品はそのまま（同じ物が返る）', putVoice(full, c, id, take(2, 1)) === full);
+  check('カットに収まらなければ伸びる・前のセリフや後ろのカットの中は動かない', (() => { const two = addCut(p, null); const z = addLine(two.p, two.id!, 1, { text: 'またね' }); const g = putVoice(z.p, c, id, take(1, 6)); return cutOf(g, c)!.duration >= 0.5 + 6.25 && cutOf(g, two.id!) === cutOf(z.p, two.id!) && lineOf(g, c, id)!.start === lineOf(p, c, id)!.start; })());
+}
+{
+  const { p, c, id } = one(); const hand = setLineMouth(putVoice(p, c, id, take(1, 1)), c, id, [{ t: 0, tag: 'closed' }, { t: 0.4, tag: 'open', shape: 'o', level: 1 }], true);
+  check('手で直した口: 長さが 0.05 秒より変わる声だけが、口を消す', !losesHand(hand, c, id, 1) && !losesHand(hand, c, id, 1.05) && losesHand(hand, c, id, 1.06) && losesHand(hand, c, id, 0.9));
+  check('見立てが、付けた後の本当の結果と合う', [0.5, 0.94, 0.95, 1, 1.05, 1.06, 3].every((t) => losesHand(hand, c, id, t) === !lineOf(putVoice(hand, c, id, take(2, t)), c, id)!.mouthByHand));
+  check('手で直していない口・無いセリフは、聞かない', !losesHand(p, c, id, 9) && !losesHand(putVoice(p, c, id, take(1, 1)), c, id, 9) && !losesHand(p, c, 'なし', 9));
+  const bare = setLineMouth(p, c, id, [{ t: 0, tag: 'closed' }, { t: 0.4, tag: 'open' }], true); const d = lineOf(p, c, id)!.duration;
+  check('声の無いセリフの、手で直した口も見る', losesHand(bare, c, id, d + 1) && !losesHand(bare, c, id, d - 0.25));
+}
+{
+  const { p, c, id } = one(); const add = (q: SceneProject, seconds: number): SceneProject => putVoice(q, c, id, take(1, seconds));
+  check('カットに収まる声は、何も言わない', !spills(add(p, 3), c, id) && !spills(add(p, 100), c, id) && !spills(p, c, id) && Math.abs(cutOf(add(p, 100), c)!.duration - 100.95) < 0.06, String(cutOf(add(p, 100), c)!.duration));
+  check('1 つのカットの上限（120 秒）を越える声は、収まらないと分かる', spills(add(p, 130), c, id) && cutOf(add(p, 130), c)!.duration === CUT_MAX);
+  let q = p; for (let i = 0; i < 5; i++) { const r = addCut(q, null); q = setCutDuration(r.p, r.id!, i < 4 ? CUT_MAX : 110); }
+  check('全部で 10 分の上限で伸ばせない時も分かる', spills(add(q, 30), c, id) && !spills(add(q, 5), c, id), `${q.cuts.map((x) => x.duration)} → ${cutOf(add(q, 30), c)!.duration}`);
+  check('手で縮めたカットからはみ出している声も分かる', spills(setCutDuration(add(p, 3), c, 2), c, id));
+}
+{
+  // 声 → 口（Node には画面が無いので、描く順番だけ代わりの物を置く）
+  (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame ??= (f: (t: number) => void) => setTimeout(() => f(0), 0);
+  const { p, c, id } = one(); const signal = new AbortController().signal; const mouthOf = (pcm: Float32Array) => makeMouth(p, { pcm: { channels: [pcm], length: pcm.length }, text: lineOf(p, c, id)!.text }, { signal, engine: false });
+  const voice = say([['o', 0.2], ['h', 0.08], ['a', 0.25], ['y', 0.06], ['o', 0.2], ['o', 0.2]], SPEAKERS[1], { rate: AUDIO_RATE, lead: 0.2 }).pcm;
+  const said = await mouthOf(voice); const none = await mouthOf(new Float32Array(AUDIO_RATE * 2));
+  check('声があれば口が開く', !said.quiet && said.mouth.some((k) => k.tag === 'open'), `${said.how}・${said.mouth.length} 個`);
+  check('無音なら、口は閉じたままで、声が無かったと分かる', none.quiet && none.mouth.every((k) => k.tag === 'closed'), JSON.stringify(none.mouth));
+  const long = new Float32Array(AUDIO_RATE * 150); for (let t = 0; t + voice.length < long.length; t += AUDIO_RATE * 10) long.set(voice, t);
+  const far = await mouthOf(long); check('セリフに入る 120 秒より先の口は作らない', far.mouth.at(-1)!.t > 100 && far.mouth.at(-1)!.t <= CUT_MAX, `最後 ${far.mouth.at(-1)!.t.toFixed(2)} 秒・${far.mouth.length} 個`);
+  const ac = new AbortController(); ac.abort();
+  const stop = await makeMouth(p, { pcm: { channels: [voice], length: voice.length }, text: '' }, { signal: ac.signal, engine: false }).then(() => '終わった', (e: { code?: string }) => e.code);
+  check('中止したら、cancelled', stop === 'cancelled', String(stop));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
