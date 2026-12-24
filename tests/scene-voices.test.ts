@@ -135,6 +135,17 @@ const five = ['おはよう', 'いい天気だね', 'どこへ行く？', '海�
     const r = rows(e, mid);
     check('もう決めた区間をまたいでは、つながない（残りは、使っていない音に出る）', timesOf(r) === '0.5 - - - 2' && r[0].piece!.to < 2 && sparePieces(r, mid, e).map((x) => x.from).join() === '3.5', `${timesOf(r)} / ${JSON.stringify(sparePieces(r, mid, e))}`);
   }
+  {
+    // 短いひとこと B を手で決めた後、録り忘れたセリフを飛ばすと、残りの 3 行に A・C・D・E の 4 つが残る。A と C の間が一番短くても、B をまたいではつながない
+    const [A, B, C, D, E] = [span(0, 1), span(1.2, 1.7), span(1.9, 2.9), span(4.2, 5.2), span(6.2, 7.2)]; const talk: BulkSource = { kind: 'split', spans: [A, B, C, D, E] }; const at = (r: BulkRow[]): string => r.map((x) => (x.piece ? `${x.piece.from}〜${x.piece.to}` : '-')).join(' ');
+    const off5 = pickPiece(rows(NO_EDITS, talk), NO_EDITS, 1, null); const on5 = pickPiece(rows(off5, talk), off5, 1, { file: 0, ...B }); const e = skipLine(on5, 4); const r = rows(e, talk);
+    check('（用意）手で決めたのは 2 行目だけ・捨てた区間は無い', on5.hand.size === 1 && samePiece(on5.hand.get(1)!, { file: 0, ...B }) && !on5.drop.length && at(rows(on5, talk)) === '0〜1 1.2〜1.7 1.9〜2.9 4.2〜5.2 6.2〜7.2', at(rows(on5, talk)));
+    check('手で決めた区間をはさむ 2 つではなく、ほかの短い所をつなぐ（後ろの行がずれない・余りも出ない）', at(r) === '0〜1 1.2〜1.7 1.9〜2.9 4.2〜7.2 -' && !sparePieces(r, talk, e).length, `${at(r)} / 余り ${JSON.stringify(sparePieces(r, talk, e))}`);
+    const some = (n: number, x: BulkEdits): BulkRow[] => bulkRows(five.slice(0, n), all, talk, x); const held: BulkEdits = { ...NO_EDITS, hand: new Map([[1, { file: 0, ...B }]]) };
+    check('セリフが 4 つでも、同じ（A・B・C・D＋E）', at(some(4, held)) === '0〜1 1.2〜1.7 1.9〜2.9 4.2〜7.2' && !sparePieces(some(4, held), talk, held).length, at(some(4, held)));
+    check('捨てた区間（言い間違い）も、またいではつながない', at(some(3, { ...NO_EDITS, drop: [{ file: 0, ...B }] })) === '0〜1 1.9〜2.9 4.2〜7.2', at(some(3, { ...NO_EDITS, drop: [{ file: 0, ...B }] })));
+    check('手で 1 つも決めていなければ、今までどおり、間の一番短い所からつなぐ', [1, 2, 3, 4, 5].every((n) => JSON.stringify(some(n, NO_EDITS).map((x) => ({ from: x.piece!.from, to: x.piece!.to }))) === JSON.stringify(matchSpans(n, talk.spans).map((m) => m.span))) && at(some(4, NO_EDITS)) === '0〜1.7 1.9〜2.9 4.2〜5.2 6.2〜7.2', at(some(4, NO_EDITS)));
+  }
   check('区間が 1 つも無ければ、全部空き', rows(NO_EDITS, { kind: 'split', spans: [] }).every((r) => !r.piece));
 }
 {

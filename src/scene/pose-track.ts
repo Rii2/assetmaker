@@ -233,10 +233,10 @@ export class PoseTrack {
     }
     const lip = sampleAnimation(l.anim, t - l.start);
     const bones = { ...p.bones, ...lip.bones };
-    const open = this.stretchMouth ? Object.values(lip.slots).find((x) => x.tag === 'open') : undefined;
-    if (open) {
-      const m = bones.mouth ?? REST_BONE; const k = mouthStretch(open.shape, open.level ?? 1);
-      bones.mouth = { ...m, sy: m.sy * k.sy, sx: m.sx * k.sx };
+    if (this.stretchMouth) {
+      // 動きも口の骨を伸ばして話していたら（口パクの動き）、セリフの口の伸びに置き換える（掛け合わせると 1.9 倍 → 3.61 倍になる）。回転と位置は動きのまま
+      const open = Object.values(lip.slots).find((x) => x.tag === 'open');
+      if (open || bones.mouth) bones.mouth = { ...(bones.mouth ?? REST_BONE), ...(open ? mouthStretch(open.shape, open.level ?? 1) : { sx: 1, sy: 1 }) };
     }
     const slots = { ...p.slots };
     for (const [id, x] of Object.entries(lip.slots)) slots[id] = { ...yielded(slots[id]), ...x };

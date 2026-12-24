@@ -124,6 +124,20 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('入れ替え: ほかのキャラの段は見ない・居ない出演者なら空で作品もそのまま・無くなった動きは別に返す', swap(two, [shut]).say === '|' && swap(two, [shut]).same && other.p === p && other.faces?.length === 0 && moves.lost.join() === '投げる' && moves.faces?.join() === 'ぷく,にこ', `${moves.lost.join()} ／ ${moves.faces?.join()}`);
 }
 
+// ---- 4c. 入れ替えで無くなった衣装 ----
+{
+  const [aki, haru] = S.cast; const skin = (id: string, name: string): Skin => ({ id, name, pick: {} }); const dress = (c: CastMember, skins: readonly Skin[]): CastMember => ({ ...c, character: { ...c.character, skins } });
+  const all = [skin('s1', '夏服'), skin('s2', '色違い'), skin('s3', '使っていない'), skin('s4', '夏服')];
+  /** 2 つ目のカットのアキの衣装（初めの見た目と、着替えのキー）。 */
+  const act = (p: SceneProject, skinId: string | null, keys: readonly (readonly [number, string | null])[], i = 0): SceneProject => E.editItem(p, c2, p.cuts[1].items[i].id, (it) => ({ ...(it as ActorItem), skinId, ...(keys.length ? { skinKeys: keys.map(([t, s]) => ({ t, skinId: s })) } : {}) }));
+  const base = { ...S, cast: [dress(aki, all), dress(haru, all)] }; const swap = (p: SceneProject, skins: readonly Skin[]): ReturnType<typeof E.replaceCastReport> => E.replaceCastReport(p, aki.id, dress(aki, skins));
+  const look = (p: SceneProject, i = 0): string => { const it = p.cuts[1].items[i] as ActorItem; return `${it.skinId ?? '-'}|${(it.skinKeys ?? []).map((k) => `${k.t}:${k.skinId ?? '-'}`).join()}`; };
+  const p = act(base, 's1', [[1, 's2'], [2, null], [3, 's1'], [4, 's9']]); const gone = swap(p, [all[2]]); const half = swap(p, [all[0], all[2]]);
+  check('入れ替え: 使っていて無くなった衣装の名前を、使っている順に 1 回ずつ返す（前から無い物・使っていない物は言わない）・その所は今の見た目に', gone.skins.join() === '夏服,色違い' && look(gone.p) === '-|1:-,2:-,3:-,4:-' && half.skins.join() === '色違い' && look(half.p) === 's1|1:-,2:-,3:s1,4:-', `${gone.skins.join()} ${look(gone.p)} ／ ${half.skins.join()} ${look(half.p)}`);
+  const key = swap(act(base, null, [[1, 's2']]), []); const first = swap(act(base, 's4', []), []); check('入れ替え: 着替えのキーだけ・初めの見た目だけ（カットの頭で着替えた物）でも言う', key.skins.join() === '色違い' && first.skins.join() === '夏服' && look(first.p) === '-|', `${key.skins.join()} ／ ${first.skins.join()}`);
+  const kept = act(base, 's1', [[1, 's2']]); const none = swap(kept, all); const other = swap(act(base, 's1', [], 1), []); check('入れ替え: 衣装が残っていれば空・ほかのキャラの衣装は見ない・居ない出演者なら空・動きと口の絵とは別に返す', !none.skins.length && none.p.cuts[1] === kept.cuts[1] && !other.skins.length && look(other.p, 1) === 's1|' && E.replaceCastReport(p, 'm999', aki).skins.length === 0 && !gone.lost.length && !gone.faces.length);
+}
+
 // ---- 5. 同じキャラのセリフが重なったら、後から始まった方の口 ----
 {
   const art = (c: RigCharacter): RigCharacter => { const v = c.slots.mouth.variants[0]; return { ...c, slots: { ...c.slots, mouth: { ...c.slots.mouth, variants: [{ ...v, id: 'mouth-c', name: '閉じ' }, { ...v, id: 'mouth-o', name: '開き' }] } } }; };

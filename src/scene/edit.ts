@@ -107,15 +107,16 @@ function renamedMouth(before: RigCharacter, after: RigCharacter, name: string): 
  * 入れ替えて、使っていたのに無くなった物の名前も返す（使っている順・同じ名前は 1 回）。
  * lost = 待機に替えた動き（向きの違うキャラの「待機」になっただけの待機は入れない）。
  * faces = 表情の段の口の絵（段はそのまま残る。絵を戻して入れ替え直せば、また出る）。名前だけが変わった絵は、段の名前を付け替えて、入れない。
+ * skins = 今の見た目に替えた衣装（初めの見た目と、着替えのキー）。
  */
-export function replaceCastReport(p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): { p: SceneProject; lost: string[]; faces: string[] } {
+export function replaceCastReport(p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): { p: SceneProject; lost: string[]; faces: string[]; skins: string[] } {
   const old = p.cast.find((c) => c.id === id);
-  if (!old) return { p, lost: [], faces: [] };
+  if (!old) return { p, lost: [], faces: [], skins: [] };
   const next: CastMember = { ...old, character: m.character, template: m.template, motions: m.motions ?? [] };
   const have = new Set(castMotions(next).map((a) => a.id)); const had = castMotions(old); const lost = new Set<string>();
   const idle = idleOf(next); const wasIdle = idleOf(old);
   const gone = (c: MotionClip): boolean => !!c.motionId && !have.has(c.motionId);
-  const worn = (s: string | null): string | null => (s && next.character.skins.some((k) => k.id === s) ? s : null);
+  const worn = (s: string | null): string | null => (s && next.character.skins.some((k) => k.id === s) ? s : null); const off = new Set<string>();
   const noArt = new Set<string>(); const newNames = new Map<string, string | null>(); // 絵の画素まで比べるので、同じ口の絵を使う段が何個あっても、調べるのは名前ごとに 1 回
   const fixMouth = (it: ActorItem, f: FaceClip): FaceClip => {
     const name = f.mouth; const r = name ? faceRange(it.faces!, f.id, Infinity) : null;
@@ -137,10 +138,11 @@ export function replaceCastReport(p: SceneProject, id: string, m: { character: R
     const motions = it.motions.some(gone) ? it.motions.map((c) => (gone(c) ? { ...c, motionId: idle } : c)) : it.motions;
     for (const c of it.motions) { const a = gone(c) && c.motionId !== wasIdle && had.find((x) => x.id === c.motionId); if (a) lost.add(a.name); }
     const skinKeys = it.skinKeys?.some((k) => worn(k.skinId) !== k.skinId) ? it.skinKeys.map((k) => ({ ...k, skinId: worn(k.skinId) })) : it.skinKeys;
+    for (const s of [it.skinId, ...(it.skinKeys ?? []).map((k) => k.skinId)]) { const x = worn(s) !== s && old.character.skins.find((k) => k.id === s); if (x) off.add(x.name); }
     const fixed = it.faces?.map((f) => fixMouth(it, f)); const faces = fixed?.some((f, i) => f !== it.faces![i]) ? fixed : it.faces;
     return skinId === it.skinId && motions === it.motions && skinKeys === it.skinKeys && faces === it.faces ? it : { ...it, skinId, motions, ...(skinKeys ? { skinKeys } : {}), ...(faces ? { faces } : {}) };
   };
-  return { p: { ...p, cast: p.cast.map((c) => (c.id === id ? next : c)), cuts: p.cuts.map((c) => (c.items.some((i) => fix(i) !== i) ? { ...c, items: c.items.map(fix) } : c)) }, lost: [...lost], faces: [...noArt] };
+  return { p: { ...p, cast: p.cast.map((c) => (c.id === id ? next : c)), cuts: p.cuts.map((c) => (c.items.some((i) => fix(i) !== i) ? { ...c, items: c.items.map(fix) } : c)) }, lost: [...lost], faces: [...noArt], skins: [...off] };
 }
 export function setCastVoice(p: SceneProject, id: string, voice: CastMember['voice']): SceneProject {
   return p.cast.some((c) => c.id === id) ? { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, voice } : c)) } : p;

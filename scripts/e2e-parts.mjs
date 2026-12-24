@@ -321,6 +321,21 @@ async function dragImg(pts, mods = 0) {
   const cl = await img2c(...pts[pts.length - 1]);
   await mouse('mouseReleased', cl.x, cl.y, { modifiers: mods });
 }
+/** 入切の名前・つまみ・「?」を本物のマウスで押す。名前とつまみは切り替わり、「?」では切り替わらない。 */
+async function pressSwitch(f) {
+  const on = () => ev(`document.querySelector('${f} input').checked`);
+  const at = (js) => ev(`(() => { const l = document.querySelector('${f}'); l.scrollIntoView({ block: 'center' }); const e = ${js}; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const push = async (js) => { const p = await at(js); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await mouse('mousePressed', p.x, p.y); await mouse('mouseReleased', p.x, p.y); await sleep(250); return on(); };
+  const q = `l.querySelector('.help-wrap button')`;
+  const was = await on();
+  const name = await push(`(() => { const g = document.createRange(); g.selectNodeContents(l.querySelector('.label-text').firstChild); return g; })()`);
+  const knob = await push(`l.querySelector('.track')`);
+  const help = await push(q);
+  await push(q); // 開いた説明の固定を外す
+  await ev(`document.activeElement?.blur()`); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }); await sleep(150); // 説明を閉じる（開いたままだと、次の Esc が説明の方に使われる）
+  return { ok: name === !was && knob === was && help === was && (await on()) === was, detail: JSON.stringify({ was, name, knob, help }) };
+}
+
 async function pressKey(key, mods = 0, code = key) {
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, modifiers: mods, windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : ({ Escape: 27, Enter: 13, Delete: 46 }[key] ?? 0) });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers: mods });
@@ -407,6 +422,8 @@ async function main() {
     await tool('region');
     await chipByName('髪'); await waitFor(`document.querySelectorAll('${P} .pt-row').length === 1`, 5000, '1 行');
     let r = await rows();
+    const sl = await pressSwitch(`${P} [data-f="r-lines"]`);
+    check('「線も含める」は名前とつまみで切り替わる・「?」では切り替わらない', sl.ok, sl.detail);
     check('札で足す: 「髪」が 1 つ・選ばれている・割合は —', r.length === 1 && r[0].name === '髪' && r[0].sel && r[0].share === '—', JSON.stringify(r));
     check('同じ種類の空のパーツがあれば足さずに選ぶ', (await (async () => { await chipByName('髪'); await sleep(300); return (await rows()).length; })()) === 1);
     await clickImg(404, 488); // クマの鼻先の、色が平らな所（画面の大きさで拡大率が変わっても、同じ色に当たる）
@@ -942,6 +959,7 @@ async function main() {
     await waitFor(`document.querySelector('#parts-export-dialog').open`, 3000, 'ダイアログ');
     const sw = await ev(`[...document.querySelectorAll('#parts-export-dialog .switch .label-text')].map((x) => x.firstChild.textContent.trim()).join()`);
     check('スイッチ 5 + 3', sw === 'PNG,SVG,PSD,位置情報（JSON）,一覧（CSV）,余白を切り詰める,重なりを抜く,表示しているパーツだけ', sw);
+    for (const [k, name] of [['x-svg', 'SVG'], ['x-trim', '余白を切り詰める'], ['x-excl', '重なりを抜く']]) { const s = await pressSwitch(`#parts-export-dialog [data-f="${k}"]`); check(`「${name}」は名前とつまみで切り替わる・「?」では切り替わらない`, s.ok, s.detail); }
     check('1 行「3 パーツ・n ファイル」', /^3 パーツ・6 ファイル$/.test(await ev(`document.querySelector('#parts-export-dialog [data-r="x-sum"]').textContent`)), await ev(`document.querySelector('#parts-export-dialog [data-r="x-sum"]').textContent`));
     await shot('j1-export-dialog');
     clearDownloads();

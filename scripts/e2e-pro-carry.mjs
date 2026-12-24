@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-pro-carry.mjs --url http://127.0.0.1:5199/ --out-dir C:\tmp\e2e-pro-carry [--steps A,B]
 //
-// A〜D は続き物（前の手順の作品を使うので、B〜D だけを流す時は A から）。E〜K は 1 つずつ別。
+// A〜D は続き物（前の手順の作品を使うので、B〜D だけを流す時は A から）。E〜O は 1 つずつ別。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声は tests/voice-synth.ts で作る。AI サーバは中の偽物（読みだけを返す）。本物の声・マイク・AI サーバ・この PC の貼り付けの中身は使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -192,16 +192,16 @@ async function sample() {
   await rig(); await tap('.rg-empty button', 'サンプルで試す');
   await waitFor(`!!${D}.store.character`, 20000, 'サンプルのキャラ'); await sleep(300); await rigStep(3);
 }
-/** ③「＋ セリフから口パクを作る…」で、新しい動きを作って、「終わる」を押す。作った動きの id。 */
-async function speak(way, text) {
+/** ③「＋ セリフから口パクを作る…」で、新しい動きを作って（aim で、今の動きに口を付けて）、「終わる」を押す。その動きの id。 */
+async function speak(way, text, aim = '新しい動きにする') {
   await rigStep(3);
   if (!(await exists('.rm-voice-box'))) await tap('.rm-voice-open');
-  await tap('.rm-voice-box .seg button', way); await tap('.rm-voice-box .seg button', '新しい動きにする');
+  await tap('.rm-voice-box .seg button', way); await tap('.rm-voice-box .seg button', aim);
   if (way === '声のファイル') { await giveFile(() => tap('.rm-voice-pick'), VOICE); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める'); }
   await type('.rm-voice-text', text);
   await ev(`document.getElementById('toast').textContent = ''; true`); await tap('.rm-voice-make');
-  await waitFor(`/を作りました（/.test(document.getElementById('toast').textContent)`, 40000, '口パクができる'); await sleep(200);
-  await tap('.tl-done');
+  await waitFor(`/(を作りました|に口を付けました)（/.test(document.getElementById('toast').textContent)`, 40000, '口パクができる'); await sleep(200);
+  if (aim === '新しい動きにする') await tap('.tl-done');
   return ev(`${D}.store.view.animId`);
 }
 const motionOf = (mid) => ev(`(() => { const m = ${D}.animations().find((a) => a.id === ${J(mid)}); return m ? { id: m.id, name: m.name, duration: m.duration, loop: m.loop, mouth: m.slotTracks?.find((t) => t.slot === 'mouth')?.tags ?? null } : null; })()`);
@@ -230,6 +230,8 @@ const now = () => sx(`(() => { const v = st.view, i = p.cuts.findIndex((c) => c.
     items: c.items.map((x) => ({ id: x.id, name: x.name, castId: x.castId, keys: x.keys, motions: x.motions?.map((m) => ({ id: m.motionId, start: m.start, speed: m.speed })) })), lines: c.lines, clips: c.sounds }; })()`);
 const dialog = () => ev(`(() => { const d = document.querySelector('dialog.rig-confirm[open]'); return d ? { text: d.querySelector('.dialog-body').textContent, buttons: [...d.querySelectorAll('.dialog-foot button')].map((b) => b.textContent), focus: document.activeElement?.textContent } : null; })()`);
 const answer = async (t) => { await tap('dialog.rig-confirm button', t); await sleep(300); };
+/** 今のカットで、最後に置いた人の口: コマごとの [絵の名前, 口の骨の縦の伸び]（画面に描く物と同じ計算）。 */
+const mouths = () => sx(`(() => { const c = p.cuts.find((x) => x.id === st.view.cutId), it = c.items.filter((x) => x.kind === 'actor').at(-1), t = d.stage.painter.trackOf(p, c, it, p.cast.find((m) => m.id === it.castId)); return Array.from({ length: Math.round(c.duration * p.fps) }, (_, f) => [t.solve(f).items.find((x) => x.slot === 'mouth')?.attachment.name ?? null, t.pose(f).bones.mouth?.sy ?? 1]); })()`);
 /** その秒数を、コマに切り上げた長さ。 */
 const whole = (sec, fps) => Math.ceil(sec * fps - 1e-6) / fps;
 const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
@@ -387,6 +389,60 @@ async function main() {
     check('「始まりをずらす」: 決めていないので、何も変わらない', (await mark()) === placed && /もうアニメの今の姿です。変わっていません$/.test(await note()), await note());
     await open(); await scene(); await sample(); await tap('.rm-anims button', '走り'); await tap('.rm-stack'); await trying('.rm-compose'); await toVideo(); s = await now();
     check('プリセットに「重ねる」: 渡るのは、そのプリセット（見本のための写しは、出演者に残らない）', s.items[0]?.motions[0].id === 'run' && s.cast[0].motions.length === 0 && (await note()) === '「走り」で置きました', `${J(s.items[0]?.motions)}・${J(s.cast[0]?.motions)}・${await note()}`);
+  });
+
+  await step('L', '一度入れた動きに後から声を付けて入れ直すと、聞かれて、声ごと新しいカットに置く・同じ声がもう在れば聞かない', async () => {
+    await open(); await sample(); const mid = await own('うなずく', '後から話す'); await sleep(200); await toVideo(); let s = await now(); const before = await mark(), name = s.cast[0].name;
+    check('（用意）声の無い動きを入れた', s.cuts === 1 && s.items[0]?.motions[0].id === mid && !s.sounds.length && !s.lines.length, J([s.items[0]?.motions, s.sounds.length, s.lines.length]));
+    await rig(); await speak('声のファイル', 'あいうえお', '今の動きの口にする'); const m = await motionOf(mid), g = await guideOf(mid); check('（用意）その動きに、後から声を付けた（「今の動きの口にする」）', m?.mouth?.length > 5 && g?.text === 'あいうえお', J({ mouth: m?.mouth?.length, guide: g }));
+    await toVideo(); let q = await dialog(); await shot('L-ask');
+    check('もう使っている動きでも、敷いた声が作品のどこにも無ければ聞く・答えるまで作品は変わらない', q?.text === '「後から話す」を、新しいカットにしますか' && J(q.buttons) === J(['姿だけ新しくする', '新しいカットにする']) && (await mark()) === before, `${J(q)}・${await note()}`);
+    if (!q) throw new Error('聞かれないので、続きを見られない');
+    await answer('姿だけ新しくする'); s = await now(); check('「姿だけ新しくする」: カットも声も増えず、姿（口の付いた動き）だけ替わる', s.cuts === 1 && !s.lines.length && !s.sounds.length && (await mark()) !== before && (await note()) === `動画の「${name}」を、今の姿に入れ替えました`, await note());
+    await undo(); check('元に戻す 1 回で、前のまま（姿だけ）', (await mark()) === before);
+    await rig(); await toVideo(); await answer('新しいカットにする'); s = await now(); const told = await note(), put = await mark(); await shot('L-scene');
+    check('「新しいカットにする」: 次のカットに、動きも声も口も入る', s.cuts === 2 && s.at === 1 && s.cast.length === 1 && s.items[0]?.motions[0].id === mid && s.lines.length === 1 && s.lines[0].text === 'あいうえお' && s.lines[0].mouth.some((k) => k.tag === 'open') && s.sounds.length === 1 && s.lines[0].soundId === s.sounds[0].id && s.sounds[0].size === 44 + g.length * 4 && s.sounds[0].heard, J({ cuts: s.cuts, lines: s.lines.length, sounds: s.sounds }));
+    check('知らせに、姿と、置いた動きと、声', told === `動画の「${name}」を、今の姿に入れ替えました。「後から話す」を、新しいカットに置きました。声は「セリフ」に入れました`, told);
+    await undo(); const back = (await mark()) === before; await redo(); check('元に戻す 1 回で、姿も・カットも・声も前のまま・やり直す 1 回で、入れた後', back && (await mark()) === put, `戻った ${back}`);
+    await rig(); await toVideo(); check('同じ声がもう作品に在れば、聞かない（今までどおり）', !(await dialog()) && (await mark()) === put && /もうアニメの今の姿です。変わっていません$/.test(await note()), `${J(await dialog())} ${await note()}`);
+    // 録り直した声（長さは同じで、中身だけが違う）
+    await rig(); await ev(`(() => { const s = ${D}.guide, g = s.get(${J(mid)}); s.set(${J(mid)}, { ...g, pcm: { ...g.pcm, channels: g.pcm.channels.map((c) => c.map((v) => -v)) } }); return true; })()`); await toVideo(); q = await dialog();
+    check('録り直した声（長さは同じで中身が違う）なら、また聞く・姿は変わっていないので、断る方は「やめる」', q?.text === '「後から話す」を、新しいカットにしますか' && J(q.buttons) === J(['やめる', '新しいカットにする']), J(q));
+    if (q) await answer('やめる'); check('「やめる」: 何も変えない', (await mark()) === put);
+  });
+
+  await step('M', '口の行で、いつも出している口の絵を名前で選んだ所は、動画のセリフの間も閉じた口', async () => {
+    await open(); await sample(); const mid = await speak('声のファイル', 'あいうえお');
+    // 口の行を、名前で選んだ絵だけにする（用意）
+    await ev(`(() => { const s = ${D}.store, m = s.settled.motions.find((x) => x.id === ${J(mid)}); s.commitMotion({ ...m, slotTracks: [{ slot: 'mouth', tags: [{ t: 0, tag: null, pick: '開き' }, { t: 0.7, tag: null, pick: '基本' }, { t: 1.3, tag: null, pick: '開き' }] }] }, '用意'); return true; })()`);
+    const usual = await ev(`(() => { const m = ${D}.store.character.slots.mouth; return m.variants[m.active].name; })()`); await toVideo(); const s = await now(), v = await mouths(), at = (t) => v[Math.round(t * s.fps)][0]; await shot('M-scene');
+    check('（用意）いつも出している口の絵は「基本」・セリフに声が付いている', usual === '基本' && s.lines.length === 1 && !!s.lines[0].soundId, `${usual} ${s.lines.length}`);
+    check('「基本」を選んだ所は「基本」のまま・「開き」を選んだ所は「開き」', at(0.3) === '開き' && at(0.9) === '基本' && at(1.2) === '基本' && at(1.6) === '開き', J([0.3, 0.9, 1.2, 1.6].map(at)));
+    check('セリフの口の印も、閉じ', J(s.lines[0].mouth.map((k) => k.tag)) === J(['open', 'closed', 'open']), J(s.lines[0].mouth));
+  });
+
+  await step('N', '口の絵が 1 枚だけのキャラ: 動きの口とセリフの口を掛け合わせない（置いた時も、口を作り直した時も）', async () => {
+    await open(); await sample(); await ev(`(() => { const s = ${D}.store, c = s.character, m = c.slots.mouth; s.commit({ ...c, slots: { ...c.slots, mouth: { active: 0, variants: [m.variants[0]] } } }, '用意'); return true; })()`);
+    const mid = await speak('声のファイル', 'あいうえお'); const seen = await ev(`Math.max(...${D}.animations().find((a) => a.id === ${J(mid)}).tracks.filter((t) => t.bone === 'mouth' && t.prop === 'sy').flatMap((t) => t.keys.map((k) => k.v)))`);
+    await toVideo(); const s = await now(); const top = async () => Math.max(...(await mouths()).map((x) => x[1])); const placed = await top(); await shot('N-scene');
+    check('（用意）アニメでは、口の骨を縦に伸ばして話している', seen > 1.4 && seen <= 1.9, `${seen} 倍`);
+    check('置いた時: セリフにも口が入る・縦の伸びは、アニメで見た大きさまで', s.lines[0]?.mouth.some((k) => k.tag === 'open') && placed > 1.4 && placed <= seen + 1e-6, `いちばん大きい所 ${placed} 倍（アニメ ${seen} 倍）・セリフの口 ${s.lines[0]?.mouth.length} 個`);
+    await sceneStep(4); await tap('#scene-panel .se-when'); await tap('#scene-panel button', '口を作り直す'); await waitFor(`document.getElementById('toast').textContent === '口を作り直しました'`, 40000, '口を作り直す'); const again = await top(); await shot('N-remade');
+    check('「口を作り直す」の後も、1.9 倍まで（掛け合わせた 3.61 倍にならない）', again > 1.4 && again <= 1.9 + 1e-6, `いちばん大きい所 ${again} 倍`);
+  });
+
+  await step('O', '着ていた衣装をアニメで消してから入れ替えると、知らせに出る', async () => {
+    const wear = async (sec, name) => { await sx(`(st.setView({ frame: ${sec} * p.fps }), 1)`); await sleep(150); await tap('#scene-panel [aria-label="ここから着替える"] button', name); };
+    const drop = async (name) => { await rigStep(3); if (!(await ev(`document.querySelector('.rm-fold[data-fold="skin"]').open`))) await tap('.rm-fold[data-fold="skin"] > summary'); await tap(`.rm-chip-more[aria-label="${name} の操作"]`); await tap('.ra-menu [role="menuitem"]', '消す'); await sleep(200); };
+    const worn = () => sx(`p.cuts[0].items.map((x) => [x.skinId, ...(x.skinKeys ?? []).map((k) => k.skinId)])[0]`);
+    await open(); await sample(); await toVideo(); const name = await sx(`p.cast[0].name`), ids = await sx(`Object.fromEntries(p.cast[0].character.skins.map((s) => [s.name, s.id]))`); await sceneStep(3); await wear(1, '色違い'); await wear(2, '基本'); const dressed = await mark();
+    check('（用意）1 秒で「色違い」・2 秒で「基本」に着替える', J(await worn()) === J([null, ids['色違い'], ids['基本']]), J(await worn()));
+    await rig(); await drop('色違い'); await toVideo(); const one = await note(); await shot('O-one');
+    check('着替えのキーが使っていて無くなった衣装の名前を言う・その所は今の見た目に・残っている衣装はそのまま', one === `動画の「${name}」を、今の姿に入れ替えました。無くなった衣装（色違い）の所は、今の見た目にしました` && J(await worn()) === J([null, null, ids['基本']]), `${one} ${J(await worn())}`);
+    await undo(); check('元に戻す 1 回で、衣装も前のまま', (await mark()) === dressed && J(await worn()) === J([null, ids['色違い'], ids['基本']]), J(await worn()));
+    // カットの頭で着替えると、キーではなく、初めの見た目になる
+    await open(); await sample(); await toVideo(); await sceneStep(3); await wear(0, '色違い'); const first = await worn(); await rig(); await drop('色違い'); await toVideo();
+    check('カットの頭で着替えた衣装（初めの見た目）が無くなった時も言う', J(first) === J([ids['色違い']]) && (await note()) === `動画の「${name}」を、今の姿に入れ替えました。無くなった衣装（色違い）の所は、今の見た目にしました` && J(await worn()) === J([null]), `${J(first)} → ${J(await worn())} ${await note()}`);
   });
 
   await step('Z', 'コンソールのエラー 0・外への通信 0', async () => {

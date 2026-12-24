@@ -4,10 +4,11 @@
 //
 // 手順: a 最初の画面（文言・一括への入口・折り返しを行ごとの文字列で検査・1440/1000/375）/ b 履歴の 2 行目と「この段を PNG で保存」（保存した PNG の大きさが段と合う）/
 //       c 12,000×12,000 の PNG を開く（落ちない・30 秒以内に縮めて開く／断る）/ d 下の帯の仕事の札（出入り・2 つまで・ほか N・押すと移る・375）/
-//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）/ h 10 アニメの枠（タブ 10 個・Alt+0・4 つの幅・中央の差し替え・画像なし）
+//       e 実物の一括の札 / f ショートカットの一覧（? と ⓘ・Esc・focus の戻り・入力中は開かない・375）/ h 10 アニメの枠（タブ 10 個・Alt+0・4 つの幅・中央の差し替え・画像なし）/
+//       j 窓が開いている間の落とす・貼る（後ろの絵は替わらない・閉じた後は開く）
 // URL には ?e2e=1 を自動で足す（window.__am.shell を使う）。--ai-off は AI サーバに繋がないことを明示するだけ（この通しは AI を使わない）。
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -624,6 +625,35 @@ async function main() {
     await waitFor(loaded, 20000, '後の画像');
     await sleep(4500);
     check('遅れて終わった前の画像に入れ替わらない', (await text('.file-name')) === 'quick.png', await text('.file-name'));
+  });
+
+  // ---- j: 窓が開いている間の落とす・貼る ----
+  await step('j', '窓が開いている間に絵を落とす・貼る: 後ろの絵は替わらない・閉じた後はふつうに開く', async () => {
+    await open({});
+    for (const [n, c] of [['dropped', '#22aa55'], ['pasted', '#aa22aa']]) await sharp({ create: { width: 64, height: 48, channels: 3, background: c } }).png().toFile(join(FIX, `${n}.png`));
+    await click('#btn-sample');
+    await waitFor(loaded, 20000, 'サンプル');
+    await gotoWs('vector');
+    const drop = async (x, y) => { const data = { items: [], files: [join(FIX, 'dropped.png')], dragOperationsMask: 1 }; for (const type of ['dragEnter', 'dragOver', 'drop']) await send('Input.dispatchDragEvent', { type, x, y, data }); await sleep(900); };
+    const paste = async () => { await ev(`(() => { const png = Uint8Array.from(atob(${JSON.stringify(readFileSync(join(FIX, 'pasted.png')).toString('base64'))}), (c) => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([png], 'pasted.png', { type: 'image/png' })); (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`); await sleep(900); };
+    const nameNow = () => text('.file-name');
+    await pressQuestion();
+    await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '一覧');
+    const href = await ev(`location.href`);
+    const mid = await ev(`(() => { const r = document.getElementById('shortcuts-dialog').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), l: r.left, t: r.top }; })()`);
+    check('（用意）窓の外側の点がある', mid.l > 8 && mid.t > 8, JSON.stringify(mid));
+    await drop(mid.x, mid.y);
+    check('窓の上へ落とす: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
+    await drop(4, 4);
+    check('窓の外側へ落とす: 絵は替わらない・ページも移らない・重ねは残らない', (await nameNow()) === 'sample.png' && (await ev(`location.href`)) === href && !(await ev(`document.getElementById('drop-overlay').classList.contains('show')`)), await nameNow());
+    await paste();
+    check('窓が開いている間に貼る: 絵は替わらない', (await nameNow()) === 'sample.png', await nameNow());
+    await pressEsc();
+    await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
+    await drop(mid.x, mid.y);
+    check('閉じた後は、落とすと開く', (await nameNow()) === 'dropped.png', await nameNow());
+    await paste();
+    check('閉じた後は、貼ると開く', (await nameNow()) === 'pasted.png', await nameNow());
   });
 
   // ---- h: 10 アニメの枠（契約 p9 §5.1） ----

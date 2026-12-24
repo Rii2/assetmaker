@@ -80,7 +80,8 @@ function rangeHtml(id: string, label: string, min: number, max: number, step: nu
   </div>`;
 }
 function switchHtml(id: string, label: string, help?: string): string {
-  return `<label class="switch" data-f="${id}"><span class="switch-text"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span></span><input type="checkbox" role="switch" data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
+  // label の相手は、書かないと中で最初の押せる物 = 先に在る「?」になり、名前やつまみを押しても切り替わらない
+  return `<label class="switch" data-f="${id}"${help ? ` for="ct-sw-${id}"` : ''}><span class="switch-text"><span class="label-text">${esc(label)}${help ? `<span data-help="${esc(help)}" data-hl="${esc(label)}"></span>` : ''}</span></span><input type="checkbox" role="switch"${help ? ` id="ct-sw-${id}"` : ''} data-k="${id}" /><span class="track" aria-hidden="true"></span></label>`;
 }
 function segHtml(id: string, label: string, opts: [string, string][]): string {
   return `<div class="field" data-f="${id}"><div class="label"><span class="label-text">${esc(label)}</span></div><div class="seg" role="radiogroup" aria-label="${esc(label)}" data-seg="${id}">${opts.map(([v, t]) => `<button type="button" role="radio" aria-checked="false" data-v="${v}">${t}</button>`).join('')}</div></div>`;
