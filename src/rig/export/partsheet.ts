@@ -9,11 +9,11 @@ import { itemsBounds, renderFrame } from '../raster.ts';
 import { solve } from '../skeleton.ts';
 import { RigError } from '../types.ts';
 import type { DrawItem, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect } from '../types.ts';
+import { frameEvents } from './events.ts';
 import { blit, tagOf, uniqueName, wearLook } from './look.ts';
 import type { Look } from './look.ts';
 import { motionLabels, safeName } from './names.ts';
 import { layoutSheet } from './sheet.ts';
-import { motionEvents } from './web.ts';
 
 export const PARTS_FORMAT = 'assetmaker-parts';
 export const PARTS_VERSION = 1;
@@ -55,7 +55,7 @@ export function planParts(o: { job: RigExportJob; character: RigCharacter; templ
   const motions: PartsDoc['motions'] = [];
   for (const a of anims) {
     const list = bakeFrames(c, t, a, job.fps, job.auto);
-    const events = motionEvents(c, t, a).map((e) => ({ frame: Math.min(list.length - 1, Math.round(e.t * job.fps)), name: e.name }));
+    const events = frameEvents(c, t, a, list.length, job.fps).map((e) => ({ frame: e.frame, name: e.name }));
     motions.push({ id: labels.get(a.id) ?? a.id, name: a.name, from: poses.length, to: poses.length + list.length - 1, loop: a.loop, ...(events.length ? { events } : {}) });
     poses.push(...list);
   }

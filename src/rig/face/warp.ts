@@ -253,6 +253,45 @@ export function rigidFaceMotion(c: RigCharacter, t: RigTemplate, a: RigAnimation
     const i = slotTracks.findIndex((s) => s.slot === slot);
     if (i >= 0) slotTracks[i] = { ...slotTracks[i], tags }; else slotTracks.push({ slot, tags });
   }
-  return { ...a, tracks, ...(slotTracks.length ? { slotTracks } : {}) };
+  const flat: RigAnimation = { ...a, tracks, ...(slotTracks.length ? { slotTracks } : {}) };
+  for (const slot of ['eyeL', 'eyeR']) holdLid(c, t, a, flat, slot);
+  return flat;
 }
+/**
+ * 「閉じ」の絵に替わる所と戻る所で、まぶたのつぶれ（目の sy）をつながない。閉じた絵はつぶさないので、直線でつなぐと、閉じる手前で目が開いて見え、開く手前で閉じた絵がつぶれる。
+ * 絵が替わる時刻まで前の値で止めて、替わった所から次の値にする（その時刻にキーが無ければ足す）。flat の目の行は rigidFaceMotion が作った物なので、書き換えてよい。
+ */
+function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnimation, slot: string): void {
+  const lid = slot === 'eyeL' ? 'lidL' : 'lidR';
+  if (!c.face?.[lid] && !a.tracks.some((x) => x.bone === lid)) return; // まぶたを使わない目は、元のまま
+  const line = flat.tracks.find((x) => x.bone === slot && x.prop === 'sy'); const content = c.slots[slot];
+  if (!line || !content?.variants.some((v) => variantTag(v.name) === 'closed')) return;
+  const owned = wornAlts(c.skins, slot, content);
+  /** その指し方の間、まぶたの分だけつぶすか（rigidFace と同じ決まり）。 */
+  const soft = (g?: SwapKey): boolean => {
+    const named = pickHolds(content, g, owned) ? pickAttachment(slot, content, g, owned) : undefined;
+    return named ? variantTag(named.name) !== 'closed' : g?.tag !== 'closed';
+  };
+  const own = (at: number): number => sampleAnimation(a, at).bones[slot]?.sy ?? 1;
+  const tags = (flat.slotTracks ?? []).flatMap((s) => (s.slot === slot ? s.tags ?? [] : [])).filter((g) => !a.loop || g.t < a.duration - NEAR).sort((x, y) => x.t - y.t);
+  const first = tags.find((g) => g.t <= 0);
+  const marks: { at: number; g?: SwapKey }[] = tags.map((g) => ({ at: g.t, g }));
+  if (a.loop) marks.push({ at: a.duration, g: first }); // 繰り返しの継ぎ目では、0 秒の絵へ戻る
+  let was = soft(first);
+  for (const { at, g } of marks) {
+    const now = soft(g);
+    if (now === was) continue;
+    was = now;
+    const i = line.keys.findIndex((k) => k.t > at - NEAR); const prev = line.keys[i - 1];
+    if (!prev) continue;
+    // つぶす絵に替わる時は、まぶたが深くても（印の終わりが格子の外で、閉じた絵に替わらない所）つぶした値にする
+    const pose = sampleAnimation(a, at);
+    const v = now ? rigidFace(c, t, { ...pose, slots: { ...pose.slots, [slot]: { tag: 'open' } } }).bones[slot]?.sy ?? 1 : own(at);
+    if ([prev, { t: at, v }, line.keys[i]].every((k) => Math.abs(k.v - own(k.t)) <= 1e-5)) continue; // 前後のどこでも、まぶたでつぶれていない（値は跳ばない）
+    line.keys.splice(i, line.keys[i].t < at + NEAR ? 1 : 0, { t: at, v: Math.round(v * 1e5) / 1e5, ease: 'linear' });
+    prev.ease = 'step';
+  }
+}
+/** 同じ時刻と見る差（秒。書き出しの時刻は 1e-5 きざみ）。 */
+const NEAR = 1e-5;
 const sampleTags = (a: RigAnimation, slot: string) => (t: number): VariantTag | null => sampleAnimation(a, t).slots[slot]?.tag ?? null;
