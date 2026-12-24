@@ -219,7 +219,7 @@ function samplePose(motion, time) {
     for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time, prop === 'sx' || prop === 'sy' ? SCALE_LOW : undefined);
     bones[id] = p;
   }
-  // 半目・見開きの顔の目: 骨の sy はまぶたの分こみなので、除いた分に替えて、まぶたの分（lid）は出す絵が決まってから掛ける（_applyAuto）
+  // 半目・見開きの顔の目: 骨の sy はまぶたの分こみなので、除いた分に替えて、まぶたの分（lid）は出す絵が決まってから掛ける（_items）
   for (const id in motion.lids || {}) {
     const l = motion.lids[id];
     bones[id] = Object.assign({}, bones[id] || REST, { sy: l.sy ? sampleKeys(l.sy, time, SCALE_LOW) : 1, lid: sampleKeys(l.lid, time) });
@@ -623,13 +623,6 @@ class RigCharacter {
         } else bone(e.bone).sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
       }
     }
-    // まぶたの分は、「閉じ」の絵には掛けない（編集画面の faceItems と同じ）
-    for (const e of def.eyes || []) {
-      const lid = bones[e.bone] && bones[e.bone].lid, sd = this.asset._slot.get(e.slot);
-      if (lid === undefined) continue;
-      const image = sd && this._imageOf(sd, slots[e.slot]);
-      if (!image || image.tag !== 'closed') bone(e.bone).sy *= lid;
-    }
     if (m.sway > 0 && !(step > 0)) {
       // 時間を進めずに計算し直すとき（止めている間・着せ替えた直後）も、今の揺れのまま
       for (const id in this._sway) bone(id).rot += this._sway[id].phi * m.sway;
@@ -706,13 +699,18 @@ class RigCharacter {
     return pickImage(slot.id, slot.images.map((k) => this.asset.image(k)), this.asset.image(id), want, owned);
   }
   _items(pose, mats) {
-    const list = [];
+    const list = [], eyes = (this.asset.doc.auto || {}).eyes || [];
     this.asset.slots.forEach((s, i) => {
       const sp = pose.slots[s.id];
       const alpha = sp && sp.alpha !== undefined ? sp.alpha : 1;
       if (alpha <= 0) return;
       const image = this._imageOf(s, sp);
-      if (image) list.push({ slot: s.id, image, matrix: mats[s.bone], alpha: Math.min(1, alpha), z: s.z + ((sp && sp.z) || 0), i });
+      if (!image) return;
+      // まぶたの分は、目の絵だけに掛ける。「閉じ」の絵と、目の骨に付けたほかのパーツ（まつ毛など）には掛けない（編集画面の faceItems と同じ）
+      const lid = (pose.bones[s.bone] || REST).lid;
+      let matrix = mats[s.bone];
+      if (lid !== undefined && image.tag !== 'closed' && eyes.some((e) => e.slot === s.id)) matrix = mul(matrix, [1, 0, 0, lid, 0, this.asset._bone.get(s.bone).y * (1 - lid)]);
+      list.push({ slot: s.id, image, matrix, alpha: Math.min(1, alpha), z: s.z + ((sp && sp.z) || 0), i });
     });
     return list.sort((a, b) => a.z - b.z || a.i - b.i);
   }

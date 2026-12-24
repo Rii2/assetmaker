@@ -38,7 +38,7 @@ export interface RigDocMotion {
   loop: boolean;
   ground?: boolean;
   bones: Record<string, Partial<Record<'rot' | 'tx' | 'ty' | 'sx' | 'sy', RigKey[]>>>;
-  /** 目の骨の sy の内訳（いつもの顔が半目・見開きのキャラクターにだけ付く）: lid = まぶたの分（「閉じ」の絵には掛けない）・sy = それを除いた分（無ければ 1）。 */
+  /** 目の骨の sy の内訳（いつもの顔が半目・見開きのキャラクターと、まぶたを動かす動きにだけ付く）: lid = まぶたの分（目の絵だけに掛ける。「閉じ」の絵と、目の骨に付けたほかのパーツには掛けない）・sy = それを除いた分（無ければ 1）。 */
   lids?: Record<string, { lid: RigKey[]; sy?: RigKey[] }>;
   slots?: Record<string, { alpha?: RigKey[]; tag?: RigTagKey[]; z?: [number, number][] }>;
   events?: { t: number; name: string }[];
