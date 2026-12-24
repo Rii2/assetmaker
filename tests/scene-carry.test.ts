@@ -11,7 +11,7 @@ import { characterPalette, makeColorSkins } from '../src/rig/recolor.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { REST_BONE } from '../src/rig/types.ts';
 import type { MouthKey, PngCodec, RigAnimation, SwapKey } from '../src/rig/types.ts';
-import { carryInto, placedText, swappedText, usesMotion } from '../src/scene/carry.ts';
+import { carryInto, hasSound, placedText, swappedText, usesMotion } from '../src/scene/carry.ts';
 import type { Carry } from '../src/scene/carry.ts';
 import * as E from '../src/scene/edit.ts';
 import { packScene, unpackScene } from '../src/scene/package.ts';
@@ -198,14 +198,17 @@ const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) 
   const flat = (p: SceneProject): string => J([p.cuts, p.sounds, p.cast.map((m) => m.motions)], (_k, v: unknown) => (v instanceof Uint8Array ? [...v] : typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
   check('保存して開いても同じ（カット・音・出演者の動き）', flat(back) === flat(x.p) && back.cuts[1].lines.some((l) => l.text === 'あいう' && l.mouth.length === 6));
   check('使っている動きを見分ける', usesMotion(x.p, who.id, 'user-lip') && !usesMotion(who.p, who.id, 'user-lip') && !usesMotion(x.p, old.cast[0].id, 'user-lip') && !usesMotion(x.p, who.id, 'walk'));
+  check('敷いた音が作品に在るかを、中身（長さとバイト列）で見分ける（名前・ずれ・音量・文は見ない。保存して開いた後も同じ。音の無い動きは、在るのと同じ）', hasSound(x.p, sound({ name: '別の名前', offset: 1, volume: 0.2, text: '別の文' })) && hasSound(back, sound()) && !hasSound(who.p, sound()) && !hasSound(x.p, sound({ bytes: new Uint8Array([1, 2, 4]) })) && !hasSound(x.p, sound({ bytes: new Uint8Array([1, 2]) })) && !hasSound(x.p, sound({ bytes: new Uint8Array([1, 2, 3, 4]) })) && hasSound(who.p, null));
 }
 
 // ---- 9. 知らせの文 ----
 {
-  const none = { lost: [], faces: [] };
+  const none = { lost: [], faces: [], skins: [] };
   check('入れ替えの知らせ: 無くなった物が無い時と、動きだけの時は、今までの文のまま', swappedText('アキ', none) === '動画の「アキ」を、今の姿に入れ替えました' && swappedText('アキ', { ...none, lost: ['投げる', 'ばんざい', '走る', '跳ぶ', '寝る'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる・ばんざい・走る ほか 2 つ）の所は「待機」にしました');
   check('入れ替えの知らせ: 無くなった口の絵の名前も言う（3 つまで）・両方なら 1 つにまとめる', swappedText('アキ', { ...none, faces: ['笑い口'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった口の絵（笑い口）の所は、ふつうの口にしました'
-    && swappedText('アキ', { lost: ['投げる'], faces: ['い', 'ろ', 'は', 'に'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる）の所は「待機」にしました。無くなった口の絵（い・ろ・は ほか 1 つ）の所は、ふつうの口にしました');
+    && swappedText('アキ', { ...none, lost: ['投げる'], faces: ['い', 'ろ', 'は', 'に'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる）の所は「待機」にしました。無くなった口の絵（い・ろ・は ほか 1 つ）の所は、ふつうの口にしました');
+  check('入れ替えの知らせ: 無くなった衣装の名前も言う（3 つまで）・3 つとも在る時も 1 つにまとめる', swappedText('アキ', { ...none, skins: ['色違い'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった衣装（色違い）の所は、今の見た目にしました'
+    && swappedText('アキ', { lost: ['投げる'], faces: ['笑い口'], skins: ['夏', '秋', '冬', '春', '梅雨'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる）の所は「待機」にしました。無くなった口の絵（笑い口）の所は、ふつうの口にしました。無くなった衣装（夏・秋・冬 ほか 2 つ）の所は、今の見た目にしました');
   const a = stageOf([lip()]); const said = (s: Carry['sound'], fresh = false): string => placedText(a.p, carryInto(a.p, 'c1', a.id, { motionId: 'user-lip', sound: s }), 'c1', fresh);
   check('置いた知らせ: 動きの名前・音をどこに入れたか', said(null) === '「セリフ: あいう」で置きました' && said(sound({ text: 'あいう' })) === '「セリフ: あいう」で置きました。声は「セリフ」に入れました' && said(sound()) === '「セリフ: あいう」で置きました。音は「効果音」に入れました' && said(sound({ text: 'あいう' }), true) === '「セリフ: あいう」を、新しいカットに置きました。声は「セリフ」に入れました', said(sound({ text: 'あいう' }), true));
   check('置いた知らせ: 入らなかった音は「入れました」と言わない・使えない動きは「待機」', placedText(a.p, carryInto(a.p, 'c1', a.id, { motionId: 'user-nai', sound: null }), 'c1', false) === '「待機」で置きました');

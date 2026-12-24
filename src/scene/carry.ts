@@ -91,14 +91,18 @@ export function carryInto(p: SceneProject, cutId: string, castId: string, c: Car
 export function usesMotion(p: SceneProject, castId: string, motionId: string): boolean {
   return p.cuts.some((c) => c.items.some((i) => i.kind === 'actor' && i.castId === castId && i.motions.some((m) => m.motionId === motionId)));
 }
+/** 敷いた音と同じ中身（長さとバイト列）の音が、作品に在るか。音の無い動きなら、いつも在る（足りない物は無い）。 */
+export function hasSound(p: SceneProject, s: Carry['sound']): boolean {
+  return !s || p.sounds.some((x) => x.bytes.length === s.bytes.length && x.bytes.every((b, i) => b === s.bytes[i]));
+}
 
 // ---- 知らせ ----------------------------------------------------------------------------------
 
 /** 名前を 3 つまで。 */
 const few = (names: readonly string[]): string => `${names.slice(0, 3).join('・')}${names.length > 3 ? ` ほか ${names.length - 3} つ` : ''}`;
-/** 今の姿に入れ替えた。使っていたのに無くなった動きと口の絵（replaceCastReport）があれば、その名前も言う。 */
-export function swappedText(name: string, x: { lost: readonly string[]; faces: readonly string[] }): string {
-  return `動画の「${name}」を、今の姿に入れ替えました${x.lost.length ? `。無くなった動き（${few(x.lost)}）の所は「待機」にしました` : ''}${x.faces.length ? `。無くなった口の絵（${few(x.faces)}）の所は、ふつうの口にしました` : ''}`;
+/** 今の姿に入れ替えた。使っていたのに無くなった動き・口の絵・衣装（replaceCastReport）があれば、その名前も言う。 */
+export function swappedText(name: string, x: { lost: readonly string[]; faces: readonly string[]; skins: readonly string[] }): string {
+  return `動画の「${name}」を、今の姿に入れ替えました${x.lost.length ? `。無くなった動き（${few(x.lost)}）の所は「待機」にしました` : ''}${x.faces.length ? `。無くなった口の絵（${few(x.faces)}）の所は、ふつうの口にしました` : ''}${x.skins.length ? `。無くなった衣装（${few(x.skins)}）の所は、今の見た目にしました` : ''}`;
 }
 /** 見ている動きで置いた。before = 置く前の作品・fresh = 新しいカットに置いた。 */
 export function placedText(before: SceneProject, x: Carried, cutId: string, fresh: boolean): string {

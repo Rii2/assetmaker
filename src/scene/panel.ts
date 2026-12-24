@@ -13,7 +13,7 @@ import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import type { RigGuide } from '../rig/ui-types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
-import { carryInto, placedText, swappedText, usesMotion } from './carry.ts';
+import { carryInto, hasSound, placedText, swappedText, usesMotion } from './carry.ts';
 import type { Carry } from './carry.ts';
 import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
@@ -410,7 +410,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
   /**
    * アニメのキャラを、見ている動きと音ごと、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。
-   * その時、見ているのがまだ動画で使っていない自分の動きなら、新しいカットに置くかを聞く。
+   * その時、見ているのがまだ動画で使っていない自分の動きか、敷いた音がまだ動画に無い（後から声を付けた・録り直した）自分の動きなら、新しいカットに置くかを聞く。
    */
   async function takeFromRig(): Promise<void> {
     const r = rigOrToast();
@@ -418,7 +418,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
     if (!old) { putCast(r); return; }
     const own = r.motions.find((m) => m.id === r.showing?.motionId);
-    if (!own || usesMotion(store.project, old.id, own.id)) { swapCast(old.id, r); return; }
+    if (!own || (usesMotion(store.project, old.id, own.id) && hasSound(store.project, carryOf(r.showing!).sound))) { swapCast(old.id, r); return; }
     const fresh = await ask(`「${own.name}」を、新しいカットにしますか`, '新しいカットにする', sameCast(old, r) ? 'やめる' : '姿だけ新しくする');
     // 聞いている間に、裏の仕事（声を作るなど）が作品を直している事があるので、今の作品で考え直す
     const now = store.project.cast.find((c) => c.id === old.id); const same = !!now && sameCast(now, r);
@@ -429,14 +429,14 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (!c.id) { host.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
     putShowing(c.p, c.id, now.id, r.showing!, 'カットを足す', x ? swappedText(now.name, x) : '');
   }
-  /** 出演者を、アニメの今の姿に入れ替える。使っていた動きと口の絵が無くなっていたら、その名前を言う。 */
+  /** 出演者を、アニメの今の姿に入れ替える。使っていた動き・口の絵・衣装が無くなっていたら、その名前を言う。 */
   function swapCast(id: string, r: RigSnapshot): void {
     const old = store.project.cast.find((c) => c.id === id);
     if (!old) return;
     if (sameCast(old, r)) { host.toast(`動画の「${old.name}」は、もうアニメの今の姿です。変わっていません`); return; }
     const x = replaceCastReport(store.project, id, r);
     store.commit(x.p, 'キャラを入れ替える');
-    host.toast(swappedText(old.name, x), 'info', x.lost.length + x.faces.length ? 7000 : undefined);
+    host.toast(swappedText(old.name, x), 'info', x.lost.length + x.faces.length + x.skins.length ? 7000 : undefined);
   }
   function rigOrToast(): RigSnapshot | null {
     const r = host.getRigCharacter();
