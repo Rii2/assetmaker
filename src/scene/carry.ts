@@ -1,8 +1,8 @@
 // 10 アニメで見ている動きと、それに敷いた音を、11 動画のカットに置く計算。契約は docs/assetmaker/pro-contract.md §11。DOM・乱数・時計なし・Node で試験できる。
 // 音は WAV にした物を受け取る（途中から始まる音の頭を切るのも、WAV にするのも、画面の側 = panel.ts）。
-import { mouthName } from '../rig/family.ts';
+import { mouthName, pickAttachment, pickHolds, variantTag, wornAlts } from '../rig/family.ts';
 import { MOUTH_SLOT } from '../rig/lipsync.ts';
-import type { RigAnimation, SwapKey } from '../rig/types.ts';
+import type { RigAnimation, RigCharacter, SwapKey } from '../rig/types.ts';
 import { mouthFromText } from '../voice/index.ts';
 import { addActor, addClip, addLine, addSound, cutOf, putMotion, setClip, setCutDuration, setLine, setLineMouth, setLineVoice } from './edit.ts';
 import { castMotions } from './pose-track.ts';
@@ -27,21 +27,26 @@ export interface Carried {
 /** いちばん短いカット（秒）。 */
 const SHORTEST = 0.5;
 
-/** 絵の差し替えのキーを、セリフの口に。名前で指す絵は、名前から形が読めればその形・読めなければ開き。「出さない」と「そのまま」は閉じ。 */
-function mouthKey(k: SwapKey, t: number): MouthKey {
-  const shape = k.pick === null ? 'n' : k.pick ? mouthName(k.pick).shape : k.shape;
+/** 名前 pick が、いつも出している口の絵を指すか（色違いを着ていれば、その元の名前でも）。「開き」と読める絵は、いつも出していても、開いた口。 */
+function usualMouth(c: RigCharacter, pick: string): boolean {
+  const m = c.slots[MOUTH_SLOT]; const own = wornAlts(c.skins, MOUTH_SLOT, m);
+  return variantTag(pick) !== 'open' && pickHolds(m, { pick }, own) && pickAttachment(MOUTH_SLOT, m, { pick }, own) === m.variants[m.active];
+}
+/** 絵の差し替えのキーを、セリフの口に。名前で指す絵は、名前から形が読めればその形・読めなければ、いつも出している絵なら閉じ・違えば開き。「出さない」と「そのまま」は閉じ。 */
+function mouthKey(k: SwapKey, t: number, c: RigCharacter): MouthKey {
+  const shape = k.pick === null ? 'n' : k.pick ? mouthName(k.pick).shape ?? (usualMouth(c, k.pick) ? 'n' : null) : k.shape;
   const tag = shape ? (shape === 'n' ? 'closed' : 'open') : k.pick ? 'open' : k.tag ?? 'closed';
   return { t, tag, ...(shape ? { shape } : {}), ...(k.level !== undefined ? { level: k.level } : {}) };
 }
-/** 動きの口の行の、from 秒から seconds 秒ぶんを、セリフの口に（時刻はセリフの頭から）。口の行が無ければ null。 */
-function mouthOf(a: RigAnimation, from: number, seconds: number): MouthKey[] | null {
+/** 動きの口の行の、from 秒から seconds 秒ぶんを、c が話すセリフの口に（時刻はセリフの頭から）。口の行が無ければ null。 */
+function mouthOf(a: RigAnimation, from: number, seconds: number, c: RigCharacter): MouthKey[] | null {
   const row = a.slotTracks?.find((s) => s.slot === MOUTH_SLOT && s.tags?.length)?.tags;
   if (!row) return null;
   // 最初のキーより前は、いつもの口。繰り返す動きは、セリフの終わりまで周を並べる
   const lap: readonly SwapKey[] = row[0].t > 0 ? [{ t: 0, tag: null }, ...row] : row;
   const keys: MouthKey[] = [];
   for (let at = 0; at < from + seconds; at += a.duration) {
-    for (const k of lap) keys.push(mouthKey(k, at + k.t - from));
+    for (const k of lap) keys.push(mouthKey(k, at + k.t - from, c));
     if (!a.loop || !(a.duration > 0)) break;
   }
   const now = keys.filter((k) => k.t <= 0).at(-1)!;
@@ -78,7 +83,7 @@ export function carryInto(p: SceneProject, cutId: string, castId: string, c: Car
   const line = addLine(q, cutId, sound.offset, { text, actorId: itemId }); const lineId = line.id!;
   q = setLineVoice(line.p, cutId, lineId, { ...file, mouth: mouthFromText(text, sound.seconds, p.lips) });
   const seconds = cutOf(q, cutId)!.lines.find((l) => l.id === lineId)!.duration;
-  const mouth = motion && mouthOf(motion, sound.offset, seconds);
+  const mouth = motion && mouthOf(motion, sound.offset, seconds, member.character);
   if (mouth) q = setLineMouth(q, cutId, lineId, mouth, false);
   return { p: setLine(q, cutId, lineId, { volume: sound.volume }), itemId, lineId, left };
 }

@@ -2,10 +2,12 @@
 // アニメで見ている動きと音を、そのまま動画へ（src/scene/carry.ts・docs/assetmaker/pro-contract.md §11）の試験:
 // 動き・カットの長さ・文の在る音（セリフ）・無い音（効果音）・口の行の直し・途中から始まる音・いっぱい・古い作品・知らせの文。
 import { sampleAnimation } from '../src/rig/anim.ts';
-import { pickAttachment } from '../src/rig/family.ts';
+import { applySkin } from '../src/rig/character.ts';
+import { pickAttachment, wornAlts } from '../src/rig/family.ts';
 import { lipSyncMotion, mouthReadiness, mouthStretch } from '../src/rig/lipsync.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { newMotion } from '../src/rig/motion-edit.ts';
+import { characterPalette, makeColorSkins } from '../src/rig/recolor.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { REST_BONE } from '../src/rig/types.ts';
 import type { MouthKey, PngCodec, RigAnimation, SwapKey } from '../src/rig/types.ts';
@@ -92,6 +94,17 @@ const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) 
   check('声と同じ頭なら、動きの口の行のまま（形・開き具合・声の終わりの閉じも）', mouth(lip()) === '0閉n0 0.21開a1 0.51開i0.3 0.91閉n0 1.21開o0.8 2.08閉n' && tags.length === 6, mouth(lip()));
   check('声が後から始まれば、セリフの頭からの秒に直す（頭には、その時の口）', mouth(lip(), { offset: 0.3, seconds: 1.5 }) === '0開a1 0.21開i0.3 0.61閉n0 0.91開o0.8', mouth(lip(), { offset: 0.3, seconds: 1.5 }));
   check('名前で指す絵: 読める形はその形・読めなければ開き・「出さない」は閉じ・「そのまま」も閉じ', mouth(row([{ t: 0, tag: null, pick: '口_い' }, { t: 0.2, tag: null, pick: '叫び' }, { t: 0.4, tag: null, pick: null }, { t: 0.6, tag: null }, { t: 0.8, tag: null, pick: '閉じ' }, { t: 1, tag: 'closed', shape: 'n', pick: 'あ' }])) === '0開i 0.2開 0.4閉n 0.6閉 0.8閉n 1開a', mouth(row([{ t: 0, tag: null, pick: '口_い' }, { t: 0.2, tag: null, pick: '叫び' }, { t: 0.4, tag: null, pick: null }, { t: 0.6, tag: null }, { t: 0.8, tag: null, pick: '閉じ' }, { t: 1, tag: 'closed', shape: 'n', pick: 'あ' }])));
+  // 名前で指す絵が、いつも出している絵（色違いを着ていれば、その元の名前でも）なら、閉じた口。動画で出る絵は、アニメで見ていた絵と同じ
+  const named = (character: typeof two, names: readonly string[]): string => {
+    const m = row(names.map((pick, i) => ({ t: i * 0.3, tag: null, pick }))); const x = go([m], m.id, sound({ text: 'あいう' }), { character }); const c = x.p.cuts[0]; const own = wornAlts(character.skins, 'mouth', character.slots.mouth);
+    const track = new PoseTrack({ member: x.p.cast[0], item: c.items[0] as ActorItem, lines: c.lines, fps: 30 });
+    return names.map((n, i) => { const f = i * 9 + 4; const was = pickAttachment('mouth', character.slots.mouth, sampleAnimation(m, f / 30).slots.mouth, own)?.name; const now = track.solve(f).items.find((k) => k.slot === 'mouth')?.attachment.name; const k = c.lines[0].mouth[i]; return `${n}:${k.tag === 'open' ? '開' : '閉'}${k.shape ?? ''}${was === now ? '' : `（アニメは ${was}・動画は ${now}）`}`; }).join(' ');
+  };
+  const mouths = (list: readonly string[], active = 0): typeof two => ({ ...two, slots: { ...two.slots, mouth: { variants: list.map((name, i) => ({ ...two.slots.mouth.variants[0], id: `q${i}`, name })), active } } });
+  const src = characterPalette(two).map((x) => x.rgb); const dyed = makeColorSkins(two, [{ name: '緑', sources: src, targets: src.map(([r, g, b]) => [Math.round(r / 3), Math.min(255, 90 + (g >> 1)), Math.round(b / 3)] as [number, number, number]) }]).character; const green = applySkin(dyed, dyed.skins.at(-1)!.id);
+  check('名前で指す絵: いつも出している絵なら閉じ（「基本」など、名前から形が読めない絵）', named(two, ['基本', '開き', '基本']) === '基本:閉n 開き:開 基本:閉n' && named(one, ['基本']) === '基本:閉n' && named(mouths(['笑い', '口', 'あ'], 1), ['口', 'あ']) === '口:閉n あ:開a', `${named(two, ['基本', '開き', '基本'])} ／ ${named(one, ['基本'])} ／ ${named(mouths(['笑い', '口', 'あ'], 1), ['口', 'あ'])}`);
+  check('名前で指す絵: 色違いを着ていれば、元の名前でも写しの名前でも閉じ', green.slots.mouth.variants[green.slots.mouth.active].name === '基本 緑' && named(green, ['基本', '基本 緑', '開き']) === '基本:閉n 基本 緑:閉n 開き:開', named(green, ['基本', '基本 緑', '開き']));
+  check('名前で指す絵: 名前から読める絵は、いつも出していても、読めたとおり（開いた口のまま描いたキャラ）', named(mouths(['開き', '閉じ']), ['開き', '閉じ']) === '開き:開 閉じ:閉n' && named(mouths(['あ', 'ん']), ['あ', 'ん']) === 'あ:開a ん:閉n', `${named(mouths(['開き', '閉じ']), ['開き', '閉じ'])} ／ ${named(mouths(['あ', 'ん']), ['あ', 'ん'])}`);
   check('形の付く前の口の行（開きと閉じだけ）も、そのまま', mouth(row([{ t: 0, tag: 'closed' }, { t: 0.3, tag: 'open' }, { t: 0.6, tag: 'closed' }])) === '0閉 0.3開 0.6閉');
   check('途中から始まる口の行: それまでは閉じ', mouth(row([{ t: 0.4, tag: 'open', shape: 'e' }])) === '0閉 0.4開e', mouth(row([{ t: 0.4, tag: 'open', shape: 'e' }])));
   const loop = row([{ t: 0, tag: 'closed' }, { t: 0.5, tag: 'open' }], { loop: true, duration: 1 }); check('繰り返す動き: セリフの終わりまで、周ごとに並ぶ', mouth(loop, { offset: 0.25, seconds: 2 }) === '0閉 0.25開 0.75閉 1.25開 1.75閉 2.25開', mouth(loop, { offset: 0.25, seconds: 2 }));
