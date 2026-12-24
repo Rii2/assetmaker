@@ -111,7 +111,12 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
   const acts: Record<OwnAct, (m: RigAnimation) => void> = {
     edit: (m) => store.setView({ animId: m.id, studio: true }),
     rename: (m) => { renaming = m.id; render(); },
-    copy: (m) => { add(duplicateMotion(m), '動きを複製', m.id); },
+    copy: (m) => {
+      const c = duplicateMotion(m);
+      if (!add(c, '動きを複製', m.id)) return;
+      store.setView({ animId: c.id, playing: true }); // 選ぶと、下に隠れた札も見える所へ送られる
+      ctx.toast(addedMotionText(c.name));
+    },
     export: (m) => ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name)),
     mirror: (m) => {
       const c = duplicateMotion(mirrorIn(m, d.view()), { name: mirrorName(m.name) });

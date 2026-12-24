@@ -1116,6 +1116,38 @@ async function main() {
     await look('書き出し-シート', R4, '.re-dbody');
   });
 
+  await step('14', '複製の知らせ・長い名前の小窓', async () => {
+    const id = await makeOwn('歩き', '歩き');
+    await ev(`document.getElementById('toast').textContent = ''; true`);
+    await more('歩き', '複製');
+    const first = (await motions()).at(-1);
+    check('複製すると、新しい動きを選んで知らせる', (await view()).animId === first.id && first.id !== id && (await toast()).includes(`「${first.name}」を足しました`), `${await toast()} ${(await view()).animId}`);
+    await undo();
+    check('複製は、元に戻す 1 回で消える', (await motions()).length === 1);
+    for (let i = 0; i < 7; i++) await more('歩き', '複製');
+    await frames(3);
+    check('8 本目の札も、選ばれて見えている所に出る', await ev(`(() => { const g = document.querySelector('.rm-own'), c = g.querySelector('.rm-own-main[aria-checked="true"]'), all = [...g.querySelectorAll('.rm-own-main')]; if (!c || all.at(-1) !== c) return false; const a = g.getBoundingClientRect(), b = c.getBoundingClientRect(); return g.scrollHeight > g.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1; })()`));
+    await setSize(1440, 900);
+    await more('歩き', '直す');
+    await waitStudio(true);
+    const menu = () => ev(`(() => { const m = document.querySelector('.ra-menu'), r = m.getBoundingClientRect(); return { w: Math.round(r.width), in: r.left >= 0 && r.right <= document.documentElement.clientWidth, side: m.scrollWidth - m.clientWidth, items: [...m.querySelectorAll('.ra-mi')].map((b) => ({ t: b.textContent, title: b.title, cut: b.scrollWidth > b.clientWidth, h: b.offsetHeight })) }; })()`);
+    const openLib = async () => { await tap('.tl-top button[aria-label="ポーズ集"]'); await waitFor(`!!document.querySelector('.ra-menu')`, 3000, 'ポーズ集'); };
+    const keep = async (name) => { await openLib(); await tap('.ra-menu [role="menuitem"]', '今の姿勢を覚える…'); await waitFor(`document.activeElement?.tagName === 'INPUT'`, 3000, '名前の入力'); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: name }); await enter(); await frames(); };
+    await openLib();
+    const short = await menu();
+    check('短い項目だけの小窓は、幅 220 のまま', short.w === 220 && short.items.every((i) => !i.title && !i.cut), J(short));
+    await esc();
+    const NAME = 'とても長い名前のポーズ・右手を上げて左を見て少し腰を落とした姿勢';
+    await keep(NAME);
+    await openLib();
+    const long = await menu();
+    const it = long.items.find((i) => i.t.includes(NAME));
+    check('長い名前の小窓: 320 まで広げ、横に送る棒を出さない', long.w === 320 && long.in && long.side <= 0, J(long));
+    check('長い名前は「…」で省き、全部の名前は title で読める・高さはそのまま', !!it && it.title === it.t && it.cut && long.items.every((i) => i.h === it.h), J(it));
+    await shot('14-poses');
+    await esc();
+  });
+
   check('コンソールのエラーが無い', consoleErrors.length === 0, consoleErrors.slice(0, 5).join(' / '));
   check('この通しの画面と偽の AI サーバのほかには、どこにも繋がない', outside.length === 0, outside.slice(0, 3).join(' '));
 }
