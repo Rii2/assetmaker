@@ -15,7 +15,7 @@ import { replaceArt } from '../src/rig/replace-art.ts';
 import { sourceFromPsd } from '../src/rig/source.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import type { BuildOptions, RigCharacter, RigSource, RigSourceLayer, RigTemplate } from '../src/rig/types.ts';
-import { box, diffRate, draw, group, lay, psd, raw, restOnWhite, round, source, stackOnWhite, trim, type Art } from './psd-import-figure.ts';
+import { box, diffRate, draw, group, lay, psd, raw, restOnWhite, round, sameArt, shown, source, stackOnWhite, trim, type Art } from './psd-import-figure.ts';
 
 let passes = 0;
 let failures = 0;
@@ -202,6 +202,12 @@ console.log('--- 着る物と体・別の物の名前の一部 ---');
   check('「ブーツ」（両足で 1 枚）: 足先の絵が在れば、左右の足に付いたパーツ・無ければ足先', own(over.c) === 'ブーツ（左）→footL ブーツ（右）→footR' && over.d <= 0.01 && own(alone.c) === '' && !!alone.c.slots.footL && !!alone.c.slots.footR && alone.d <= 0.01, `${own(over.c)}・差 ${over.d.toFixed(3)}% ／ ${alone.d.toFixed(3)}%`);
   const wear = put([raw('服', tint(doll.art('body'), 40)), raw('左手袋', tint(doll.art('handL'), 40)), raw('左靴下', tint(doll.art('legLowerL'), 40))]);
   check('体の絵が在る時の「服」「手袋」「靴下」は、その骨に付いたパーツ（体の絵は動かない）', own(wear.c) === '服→chest 左手袋→handL 左靴下→legLowerL' && ['body', 'handL', 'legLowerL'].every((s) => wear.c.slots[s].variants[0].image === doll.art(s).image) && wear.d === 0, own(wear.c));
+  // 「左足」「左手」は、脚・腕 1 枚とも足先・手先とも読める。相手の絵を見て決める
+  const LEGS = ['legUpperL', 'legLowerL', 'footL'], legs = (...list: [string, ...string[]][]) => put(list.map(([n, ...ids]) => raw(n, doll.art(...ids))), LEGS), at = (c: RigCharacter): string => LEGS.concat('armUpperL', 'handL').filter((id) => c.slots[id]).map((id) => `${id}=${LEGS.concat('armUpperL', 'handL').filter((v) => sameArt(shown(c, id)!, doll.art(v))).join() || '重ねた絵'}`).join(' ');
+  const shoe = legs(['左靴', 'footL'], ['左足', 'legLowerL', 'legUpperL']), toe = legs(['左足先', 'footL'], ['左足', 'footL', 'legLowerL', 'legUpperL']), three = legs(['左足', 'footL'], ['左すね', 'legLowerL'], ['左もも', 'legUpperL']);
+  check('「左足」と「左靴」（「左足先」）: 左足は脚・靴は足先（脚の絵が、足先の骨に付かない）', [shoe, toe].every(({ c, d }) => c.slots.footL.variants[0].image === doll.art('footL').image && !!c.slots.legUpperL && own(c) === '' && d === 0) && at(three.c) === 'legUpperL=legUpperL legLowerL=legLowerL footL=footL armUpperL=armUpperL handL=handL', `${Object.keys(shoe.c.slots).filter((id) => LEGS.includes(id))} ${own(shoe.c)} ｜ ${Object.keys(toe.c.slots).filter((id) => LEGS.includes(id))} ${own(toe.c)} ｜ ${at(three.c)}`);
+  const ink = legs(['左足_線', ...LEGS]), pairs = put([raw('左足_線', doll.art(...LEGS)), raw('左足_塗り', tint(doll.art(...LEGS), 30))], LEGS), copy = put([raw('左足 2', tint(doll.art(...LEGS), 30)), raw('左足', doll.art(...LEGS))], LEGS);
+  check('「左足_線」と「左足_塗り」は 1 枚の脚・「左足」と「左足 2」は同じ脚の骨（線と塗りが、ももと足先に分かれない）', !!ink.c.slots.legUpperL && !!pairs.c.slots.legUpperL && !pairs.c.slots.footL && own(pairs.c) === '' && pairs.d === 0 && !copy.c.slots.footL && own(copy.c) === '左足 2→legUpperL' && copy.d === 0, `${Object.keys(pairs.c.slots).filter((id) => LEGS.includes(id))} ${own(pairs.c)} ｜ ${Object.keys(copy.c.slots).filter((id) => LEGS.includes(id))} ${own(copy.c)}`);
   // 読める言葉が名前の一部に入っている、別の物
   const spot = (name: string, x: number, y: number, rx = 12, ry = 8): string => { const r = put([raw(name, round(x, y, rx, ry, RED))]); return `${name}=${r.c.loose.length > 0 ? '未割り当て' : own(r.c).replace(/^.*→/, '@') || Object.keys(r.c.slots).filter((id) => !doll.ids.includes(id)).join()}`; };
   const got = [spot('服の影', J.chest.x, J.chest.y, 40, 60), spot('胸当て', J.chest.x, J.chest.y), spot('口ひげ', J.mouth.x, J.mouth.y - 8), spot('目隠し', J.head.x, J.eyeL.y, 60, 10), spot('耳飾り', HEAD.x, J.mouth.y), spot('首飾り', J.neck.x, J.neck.y + 10), spot('前髪の影', J.head.x, J.eyeL.y - 14, 50, 6), spot('靴ひも', J.footL.x, J.footL.y)];

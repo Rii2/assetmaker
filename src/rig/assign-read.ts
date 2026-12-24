@@ -427,12 +427,17 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
   for (const [key, list] of pending) if (key !== 'ashi?' && key !== 'te?') resolveKey(key, list);
   /** 腕・脚が、袖・靴下の絵か（u と離れて在る。重なっていれば、u は袖や靴下を着けた腕・脚 1 枚）。 */
   const dressed = (u: Unit, slots: readonly string[]): boolean => ctx.worn?.some((w) => w.u.wear!.seat > 0 && slots.includes(w.slot) && overlapRatio(w.u.box, u.box) < 0.5) ?? false;
-  // 左右付きの「足」「手」: 同じ側に付け根・先の絵が無ければ脚・腕 1 枚
+  // 左右付きの「足」「手」: 同じ側に付け根・先の絵が無ければ脚・腕 1 枚。
+  // 形から当てる時は、見えている「左足」の足先だけが別に在れば（「左靴」）、脚の方。同じ所に重なって見えている 2 枚（「左足_線」と「左足_塗り」）は、同じ所へ
+  const went = new Map<Unit, string>();
   for (const u of ambig) {
     const side = u.key.slice(-1);
     const isFoot = u.key.startsWith('foot');
     const mates = isFoot ? ['legUpper', 'legLower', 'foot'] : ['armUpper', 'armLower', 'hand'];
-    push(mates.some((m) => taken.has(m + side)) || dressed(u, [mates[0] + side, mates[1] + side]) ? u.key : (isFoot ? 'legUpper' : 'armUpper') + side, u);
+    const seen = ctx.size !== undefined && u.layers.some(shown), twin = seen ? [...went.keys()].find((v) => v.key === u.key && v.layers.some(shown) && overlapRatio(v.box, u.box) >= 0.5) : undefined;
+    const tip = mates.some((m) => taken.has(m + side) && !(seen && m + side === u.key && out.has(u.key))) || dressed(u, [mates[0] + side, mates[1] + side]);
+    went.set(u, twin ? went.get(twin)! : tip ? u.key : (isFoot ? 'legUpper' : 'armUpper') + side);
+    push(went.get(u)!, u);
   }
   const ashi = pending.get('ashi?');
   if (ashi) {
