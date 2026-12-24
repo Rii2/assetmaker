@@ -86,8 +86,8 @@ export function canSplit(c: RigCharacter): boolean {
   return SPLIT_PAIRS.some(([u, l]) => (c.slots[u]?.variants.length ?? 0) > 0 && (c.slots[l]?.variants.length ?? 0) === 0);
 }
 
-/** 押す前に、絵のすき間まで見て確かめる画素の数の上限（これより大きい絵は、押してから worker が理由を返す）。 */
-const PEEK_PIXELS = 2_000_000;
+/** 押す前に、絵のすき間まで見て確かめる画素の数の上限（ここまでは 0.06 秒ほど。これより大きい絵は、押してから worker が理由を返す）。 */
+const PEEK_PIXELS = 8_000_000;
 /** 「左右に分ける」を押せない理由。押せるなら null。 */
 export function splitPairReason(c: RigCharacter, t: RigTemplate, slotId: string): string | null {
   const bad = pairProblem(c, t, slotId);

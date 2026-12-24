@@ -26,6 +26,10 @@ export const unbroken = (s: string): string => s.replace(/ /g, '\u00a0');
 
 // ---- 窓 --------------------------------------------------------------------------------------------
 
+/** 窓が開いている間に落とした物を、後ろの画面（絵を開く所）へ渡さない。窓に答えるまで、何も開かない。 */
+export function noDrop(d: HTMLDialogElement): void {
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop'] as const) d.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; });
+}
 /** 窓を開いて、押したボタンの data-v を待つ。Esc は null。 */
 function ask(o: { cls: string; title: string; body: readonly HTMLElement[]; foot: readonly HTMLElement[]; focus(d: HTMLElement): HTMLElement | null }): Promise<string | null> {
   return new Promise((resolve) => {
@@ -38,6 +42,7 @@ function ask(o: { cls: string; title: string; body: readonly HTMLElement[]; foot
     let got: string | null = null;
     d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLButtonElement>('button[data-v]'); if (b && !b.disabled) { got = b.dataset.v!; d.close(); } });
     d.addEventListener('close', () => { d.remove(); resolve(got); });
+    noDrop(d);
     document.body.append(d);
     d.showModal();
     o.focus(d)?.focus();

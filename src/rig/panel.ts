@@ -18,7 +18,7 @@ import { createRigStage } from './stage.ts';
 import { createIntake } from './intake.ts';
 import { NO_INTAKE } from './intake-model.ts';
 import type { IntakeRecord } from './intake-model.ts';
-import { askReplace, askTemplate } from './ui-intake.ts';
+import { askReplace, askTemplate, noDrop } from './ui-intake.ts';
 import { mountGraph } from './ui-graph.ts';
 import { mountTimeline } from './ui-timeline.ts';
 import { mountSetup } from './ui-setup.ts';
@@ -266,6 +266,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       let result = false;
       d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
       d.addEventListener('close', () => { d.remove(); resolve(result); });
+      noDrop(d);
       document.body.append(d);
       d.showModal();
       d.querySelector<HTMLElement>('[data-v="no"]')?.focus();

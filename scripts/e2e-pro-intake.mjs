@@ -208,10 +208,21 @@ async function openStep(n) { if (!(await ev(`document.querySelector('#rig-panel 
 async function openPsd(name) { await openStep(1); await mark(); await choose(psdFile(name), '.ra-imports [data-a="psd"]'); await changed(); }
 /** 進みの帯と「中止」が、今の画面に見えていて、押せるか（送らずに見る）。 */
 const busySeen = () => ev(`(() => { const b = [...document.querySelectorAll('#rig-panel .rig-busy')].find((x) => !x.hidden && x.checkVisibility()); if (!b) return { ok: false }; const r = b.getBoundingClientRect(), stop = b.querySelector('button').getBoundingClientRect(), hit = document.elementFromPoint(stop.left + stop.width / 2, stop.top + stop.height / 2); return { ok: r.top >= 0 && r.bottom <= innerHeight && !!hit && b.contains(hit), step: b.closest('.rig-sec').dataset.step, top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, on: hit?.className ?? '' }; })()`);
-/** ステージへファイルを落とす（本物の落とす操作）。 */
-async function drop(path) {
-  const r = await ev(`(() => { const b = document.getElementById('rig-stage').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+/** ステージ（か、at の所）へファイルを落とす（本物の落とす操作）。 */
+async function drop(path, at = null) {
+  const r = at ?? await ev(`(() => { const b = document.getElementById('rig-stage').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
   for (const type of ['dragEnter', 'dragOver', 'drop']) { await send('Input.dispatchDragEvent', { type, x: r.x, y: r.y, data: { items: [], files: [path], dragOperationsMask: 1 } }); await sleep(80); }
+}
+/** 開いている窓の上と外側に、もう 1 つ PSD を落とし、外側も押す。窓も、後ろの画面（整える側の絵・キャラクター）も、そのままか。 */
+async function holds(sel) {
+  const state = () => ev(`JSON.stringify({ windows: document.querySelectorAll('dialog[open]').length, asked: !!document.querySelector('${sel}[open]'), art: document.getElementById('app').dataset.state, overlay: document.getElementById('drop-overlay').classList.contains('show'), busy: window.__am.rig.isBusy(), same: ${S}.character === window.__was })`);
+  await mark();
+  const was = await state(), b = await ev(`(() => { const r = document.querySelector('${sel}[open]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, side: r.left / 2 }; })()`);
+  for (const at of [{ x: b.x, y: b.y }, { x: b.side, y: b.y }]) await drop(psdFile('両目が一枚'), at);
+  for (const type of ['mousePressed', 'mouseReleased']) await mouse(type, b.side, b.y);
+  await sleep(2000); // 後ろで読み始めていれば、絵が替わる
+  const now = await state();
+  return { ok: now === was, was, now };
 }
 const downloaded = async (ms = 60000) => { await waitFor(`window.__dl !== null`, ms, '保存'); const d = await ev(`window.__dl`); await ev(`window.__dl = null; true`); return { name: d.name, buf: Buffer.from(d.b64, 'base64') }; };
 /** 押せないボタンに乗せて、理由の吹き出しが読めるか（ボタンと一緒に薄くならず、隣の下に隠れない）。 */
@@ -376,10 +387,10 @@ async function main() {
     await openPsd('斜めの子');
     // 用意: 関節を直す・スキンを足す・自分の動きを足す・口の絵を選び直す
     await ev(`(async () => { const s = ${S}; let c = s.character; c = { ...c, joints: { ...c.joints, handL: { x: c.joints.handL.x - 14, y: c.joints.handL.y + 9 } } }; s.commit(c, '関節を動かす');
-      const v = c.slots.mouth.variants[1].id; s.commit({ ...s.character, skins: [...s.character.skins, { id: 'skin-e2e', name: '試し', pick: { mouth: v } }], slots: { ...s.character.slots, mouth: { ...s.character.slots.mouth, active: 1 } } }, 'スキン');
+      const v = c.slots.mouth.variants[1].id; s.commit({ ...s.character, face: { turnX: 0.3, lidL: 0.4 }, skins: [...s.character.skins, { id: 'skin-e2e', name: '試し', pick: { mouth: v } }], slots: { ...s.character.slots, mouth: { ...s.character.slots.mouth, active: 1 } } }, 'スキン');
       s.addMotion({ version: 1, id: 'user-e2e00001', name: '自分の動き', family: 'humanoid', views: ['quarter'], duration: 1, loop: true, tracks: [], builtin: false }, ''); return true; })()`);
     await frames(6); await shot('C-1-before');
-    const was = { joints: await joints(), face: await store('c.slots.mouth.active'), skins: await store('JSON.stringify(c.skins)'), motions: await store('s.motions.map((m) => m.name).join()'), coat: await colorCount([60, 96, 168]), ids: await store('Object.values(c.slots).flatMap((v) => v.variants.map((a) => a.id)).join()') };
+    const was = { joints: await joints(), usual: await store('JSON.stringify(c.face)'), face: await store('c.slots.mouth.active'), skins: await store('JSON.stringify(c.skins)'), motions: await store('s.motions.map((m) => m.name).join()'), coat: await colorCount([60, 96, 168]), ids: await store('Object.values(c.slots).flatMap((v) => v.variants.map((a) => a.id)).join()') };
     await mark();
     await press('.rig-more');
     const menu = await ev(`[...document.querySelectorAll('.rig-menu button')].map((b) => b.textContent).join()`);
@@ -387,9 +398,9 @@ async function main() {
     await shot('C-2-menu');
     await choose(psdFile('描き直し'), '=絵だけ差し替える…');
     await changed();
-    const now = { joints: await joints(), face: await store('c.slots.mouth.active'), skins: await store('JSON.stringify(c.skins)'), motions: await store('s.motions.map((m) => m.name).join()'), coat: await colorCount([60, 96, 168]), ids: await store('Object.values(c.slots).flatMap((v) => v.variants.map((a) => a.id)).join()') };
+    const now = { joints: await joints(), usual: await store('JSON.stringify(c.face)'), face: await store('c.slots.mouth.active'), skins: await store('JSON.stringify(c.skins)'), motions: await store('s.motions.map((m) => m.name).join()'), coat: await colorCount([60, 96, 168]), ids: await store('Object.values(c.slots).flatMap((v) => v.variants.map((a) => a.id)).join()') };
     check('関節の値が、差し替えの前後で同じ（直した左手も）', now.joints === was.joints);
-    check('スキン・選んである口の絵・自分の動きも残る', now.skins === was.skins && now.face === was.face && now.motions === was.motions && now.motions === '自分の動き', `${now.skins}・${now.face}`);
+    check('スキン・いつもの顔・選んである口の絵・自分の動きも残る', now.skins === was.skins && now.usual === was.usual && now.usual === '{"turnX":0.3,"lidL":0.4}' && now.face === was.face && now.motions === was.motions && now.motions === '自分の動き', `${now.skins}・${now.usual}・${now.face}`);
     check('絵は替わっている（服の青が消える）', was.coat > 5000 && now.coat < was.coat * 0.05, `${was.coat} → ${now.coat} 画素`);
     check('1 手（絵を差し替える）・何枚を差し替え・足したかを知らせる', (await store('s.undoLabel')) === '絵を差し替える' && /^\d+ 枚を差し替え、1 枚を足しました/.test(await toast()) && (await store(`c.slots.mouth.variants.some((v) => v.name === '笑顔')`)), await toast());
     await frames(6); await shot('C-3-after');
@@ -452,6 +463,8 @@ async function main() {
     check('落とすと 3 択: やめる・新しく取り込む・絵だけ差し替える。初めのフォーカスは「絵だけ差し替える」', btns === 'やめる,新しく取り込む,絵だけ差し替える' && (await focused()) === '絵だけ差し替える', `${btns}・${await focused()}`);
     check('まだ何も直していないので、消える物の注意は出ない・何が残るかは言う', (await text(`${ASK} p`)) === '今のキャラクターを入れ替えますか' && /関節・スキン・動きは今のまま残ります/.test(await text(`${ASK} .ra-ask-note`)), await text(`${ASK} .dialog-body`));
     await shot('E-1-ask');
+    const held = await holds(ASK);
+    check('窓が開いている間は、もう 1 つ落としても・外側を押しても、窓のまま（後ろの「整える」に絵を開かない）', held.ok, held.ok ? '' : `${held.was} → ${held.now}`);
     await key('Escape');
     check('Esc でやめる・何も変わらない', !(await has(ASK)) && (await joints()) === base && (await store('!s.canUndo')));
     // 絵だけ差し替える（Enter = 初めのフォーカス）
@@ -495,10 +508,14 @@ async function main() {
     await waitFor(`!!document.querySelector('${PICK}[open]')`, 5000, '素体を選ぶ窓');
     const cards = await pickCards();
     check('窓: いちばん合う「斜めの SD」が先頭で、フォーカスもそこ', cards[0].id === 'quarter-sd' && cards[0].marks === 'いちばん合う' && cards[0].on, JSON.stringify(cards));
+    const held = [await holds(PICK)];
+    await key('Tab'); // 外側を押すとフォーカスが外れるので、キーで戻る
     await key('Enter');
     await waitFor(`!!document.querySelector('dialog.rig-confirm[open]')`, 5000, '確かめ');
     check('直した所がある時は「直した所は消えます」と確かめる', /直した所は消えます/.test(await text('dialog.rig-confirm p')), await text('dialog.rig-confirm p'));
     await shot('F-2-confirm');
+    held.push(await holds('dialog.rig-confirm'));
+    check('素体を選ぶ窓・確かめの窓が開いている間に PSD を落としても、窓のまま（後ろで開かない）', held.every((h) => h.ok), held.filter((h) => !h.ok).map((h) => `${h.was} → ${h.now}`).join(' / '));
     await press('dialog.rig-confirm [data-v="no"]');
     check('やめると、そのまま', (await tpl()) === 'front-sd' && (await store('c.joints.handL.x')) === 40);
     await press(RETAKE); await key('Enter');
@@ -541,7 +558,11 @@ async function main() {
     await saysToast('/中止しました/', 15000);
     check('読んでいる途中で「中止」が効く・何も入らない', !(await ev(`!!${S}.character`)) && !(await ev(`window.__am.rig.isBusy()`)));
     await watch(); t0 = Date.now();
-    await mark(); await choose(psdFile('大きい子'), '.ra-imports [data-a="psd"]'); await changed(180000);
+    await mark(); await choose(psdFile('大きい子'), '.ra-imports [data-a="psd"]');
+    await waitFor(`window.__said.length > 0`, 60000, '読み始める');
+    await drop(psdFile('斜めの子')); await saysToast('/処理中です/');
+    await changed(180000);
+    check('読んでいる間にもう 1 つ落とすと「処理中です」と断り、先の物を最後まで読む', (await store('c.name')) === '大きい子' && !(await has(ASK)), await store('c.name'));
     const said = await ev(`window.__said`), read = said.filter((t) => /絵を読んでいます/.test(t));
     check('進みの文: 「絵を読んでいます N / 全部」→「合う素体を探しています」→「パーツを組んでいます」', read.length >= 3 && read.every((t) => /絵を読んでいます \d+ \/ \d+/.test(t)) && said.some((t) => /合う素体を探しています/.test(t)) && said.some((t) => /パーツを組んでいます/.test(t)), `${read.length} 回・${said.slice(0, 2).join(' | ')} … ${said.slice(-2).join(' | ')}・${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
     check('4,096 に縮めて入る・素体も合う', (await store('Math.max(c.width, c.height)')) === 4096 && (await tpl()) === 'quarter-sd', await store('`${c.width}×${c.height}`'));
