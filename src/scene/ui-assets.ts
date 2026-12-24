@@ -49,7 +49,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
           await ctx.settled();
           const r = addCastMotion(p(), a, castId);
           if (!r.castId) failed.add(r.why); else if (r.p === p()) had.push(a.name); else { ctx.commit(r.p, '動きを足す', `job-motions-${castId}-${objId(files)}`); added.push(a.name); }
-        } catch (e) { if (!(e instanceof RigError)) throw e; failed.add(`「${file.name}」を読めませんでした。${e.message}`); }
+        } catch (e) { if (!(e instanceof RigError)) throw e; failed.add(`「${file.name}」を読めませんでした。${e.message}${/ください$/.test(e.message) ? '' : '。「アニメ」で書き出した .ammotion を選んでください'}`); } // 訳が、次にする事まで言っていれば足さない
       }
       if (failed.size) throw new SceneError('bad_file', `${[...failed].slice(0, 2).join('。')}${failed.size > 2 ? `（ほか ${failed.size - 2} つ）` : ''}`);
     });

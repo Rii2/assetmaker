@@ -637,6 +637,7 @@ async function main() {
     const two = file('ならぶ.ammotion', motionToJson({ ...motion('ならぶ', ['front']), id: 'cm-e2e2' })); await add([junk, two]); check('読めない物が混ざっていても、読める物は足す・読めない物の名前と、次に何をするか（1 回だけ）を言う', /ならぶ/.test(J(await sx(`p.cast.find((c) => c.name === 'アキ').motions.map((m) => m.name)`))) && (await err()) === '「こわれた.ammotion」を読めませんでした。動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください', await err()); await shot('J-error'); await KEY.undo(); await sleep(150);
     await add([side]); check('合わない向きの動きは、訳を言って断る', (await mark()) === m1 && /横向きのキャラのための動き/.test(await err()), await err());
     await add([junk]); check('壊れたファイルは、訳を言って断る', (await mark()) === m1 && (await err()).length > 4, await err());
+    const newer = file('あたらしい版.ammotion', J({ ...JSON.parse(motionToJson(motion('あたらしい版', ['front']))), version: 2 })); await add([newer]); check('訳だけでは次にする事が分からない物（知らない版）にも、次に何をするかを 1 回だけ足す', (await mark()) === m1 && (await err()) === '「あたらしい版.ammotion」を読めませんでした。知らない版の動きです。「アニメ」で書き出した .ammotion を選んでください', await err());
     await KEY.undo(); await sleep(150); check('元に戻す 1 回', (await mark()) === before); await KEY.redo(); await sleep(150);
     // その動きを使ってから、アニメの今のキャラ（その動きを持っていない人形）に入れ替える: 無くなった動きの名前を言う
     await pickCut(1); await openStep(3); await push('アキ', '#scene-panel .se-item-name'); await push('ばんざい', '#scene-panel .se-motions button'); const m2 = await mark();
