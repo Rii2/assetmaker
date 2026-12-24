@@ -105,6 +105,8 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   check('入れ替え: 段が使っていて無くなった口の絵の名前を、使っている順に 1 回ずつ返す（前から無い物・使っていない物は言わない・段はそのまま）', gone.say === `ぷく,にこ|${was}` && gone.same && seen(p, 1.5) === 'にこ' && seen(gone.p, 1.5) === '閉じ', gone.say);
   const named = swap(p, [shut, pic('a2', 'にっこり', 20), puff]); const faces = (q: SceneProject): ActorItem['faces'] => (q.cuts[1].items[0] as ActorItem).faces;
   check('入れ替え: 名前だけが変わった口の絵は、段の名前を付け替えて、同じ絵を出す（ほかの段はそのまま）', named.say === '|ぷく,にっこり,ぷく,前から無い' && seen(named.p, 1.5) === 'にっこり' && faces(named.p)!.every((f, i) => i === 1 || f === faces(p)![i]), named.say);
+  let looks = 0; const counted: Attachment = { ...grin, image: { ...grin.image, get data() { looks++; return grin.image.data; } } }; const often = act({ ...S, cast: [who(aki, [shut, counted]), haru] }, 0, [0, 1, 2, 3, 4, 5].map((t) => [t / 2, 'にこ'] as const)); looks = 0;
+  const all = swap(often, [shut, pic('a2', 'にっこり', 20)]); check('入れ替え: 同じ口の絵を使う段が何個あっても、絵の画素を比べるのは 1 回', all.say === `|${Array(6).fill('にっこり').join()}` && looks === 1, `${looks} 回・${all.say}`);
   const cases: [string, readonly Attachment[], string][] = [
     ['同じ id でも絵が違う（別のキャラの、関係の無い絵）', [shut, pic('a2', '怒り', 99), puff], `にこ|${was}`], ['新しい名前の絵が先に在って、名前では指せない', [shut, pic('a8', 'にっこり', 50), pic('a2', 'にっこり', 20), puff], `にこ|${was}`],
     ['同じ名前の別の絵が在る', [shut, pic('a9', 'にこ', 99), puff], `|${was}`], ['2 枚の名前を取り替えた', [shut, pic('a2', 'ぷく', 20), pic('a3', 'にこ', 30)], '|にこ,ぷく,にこ,前から無い'], ['何も変わらない', [shut, grin, puff, spare], `|${was}`],
@@ -115,6 +117,8 @@ const calm = { breath: 0, blink: 0, sway: 0 };
   const dye = (more: Partial<ActorItem>, left = [shut, ...dyed]): ReturnType<typeof swap> => swap(act({ ...S, cast: [who(aki, [shut, grin, ...dyed], [green]), haru] }, 0, [[0, 'にこ'], [1, '']], more), left, [green]);
   const worn = [dye({ skinId: 's1' }), dye({ skinId: 's1', skinKeys: [{ t: 1, skinId: null }] }), dye({ skinId: 's1', skinKeys: [{ t: 0.5, skinId: null }] }), dye({ skinId: null })].map((x) => x.say);
   check('入れ替え: 段の間ずっと着ている色違いに写しが残っていれば、無くなった物に数えない（段の途中で脱ぐ・着ていないなら数える）', worn.join(' ') === '|にこ, |にこ, にこ|にこ, にこ|にこ,', worn.join(' '));
+  const [half, both] = [[shut, pic('a2', 'にっこり', 20), ...dyed], [shut, pic('a2', 'にっこり', 20), dyed[0], pic('a7', 'にっこり 緑', 70)]].map((left) => { const r = dye({ skinId: 's1', skinKeys: [{ t: 0.5, skinId: null }] }, left); return `${r.say} ${seen(r.p, 0.2)}→${seen(r.p, 0.8)}`; });
+  check('入れ替え: 段の途中で色違いを脱ぐ時、元の絵だけ名前を変えたら、付け替えずに言う（付け替えると、着ている間の写しが元の色の絵に変わる）・写しの名前も変えてあれば付け替える', half === 'にこ|にこ, にこ 緑→閉じ' && both === '|にっこり, にっこり 緑→にっこり', `${half} ／ ${both}`);
   const plain = dye({ skinId: 's1' }, [shut, grin, dyed[0]]); check('入れ替え: 着ている色違いの写しだけが消えて、元の絵が残っていれば、何も言わず何も変えない', plain.say === '|にこ,' && plain.same, plain.say);
   const two = act(act({ ...S, cast: [who(aki, [shut, grin]), who(haru, [shut, grin])] }, 0, [[0, '']]), 1, [[0, 'にこ']]); const other = E.replaceCastReport(p, 'm999', aki); const moves = E.replaceCastReport(E.putMotion(withMotions(p, 0, [mine('a', 'front', { name: '投げる' })]), c2, p.cuts[1].items[0].id, 1, 'user-a').p, aki.id, who(aki, [shut]));
   check('入れ替え: ほかのキャラの段は見ない・居ない出演者なら空で作品もそのまま・無くなった動きは別に返す', swap(two, [shut]).say === '|' && swap(two, [shut]).same && other.p === p && other.faces?.length === 0 && moves.lost.join() === '投げる' && moves.faces?.join() === 'ぷく,にこ', `${moves.lost.join()} ／ ${moves.faces?.join()}`);

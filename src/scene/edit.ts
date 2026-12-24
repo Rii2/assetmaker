@@ -116,15 +116,18 @@ export function replaceCastReport(p: SceneProject, id: string, m: { character: R
   const idle = idleOf(next); const wasIdle = idleOf(old);
   const gone = (c: MotionClip): boolean => !!c.motionId && !have.has(c.motionId);
   const worn = (s: string | null): string | null => (s && next.character.skins.some((k) => k.id === s) ? s : null);
-  const noArt = new Set<string>();
+  const noArt = new Set<string>(); const newNames = new Map<string, string | null>(); // 絵の画素まで比べるので、同じ口の絵を使う段が何個あっても、調べるのは名前ごとに 1 回
   const fixMouth = (it: ActorItem, f: FaceClip): FaceClip => {
     const name = f.mouth; const r = name ? faceRange(it.faces!, f.id, Infinity) : null;
     if (!name || !r) return f;
     // 段が出ている間に着る衣装ごとに、前に指していた絵と、今指す絵を比べる（色の写しだけが残っていても、着ていれば在る）
-    const art = (c: RigCharacter, s: string | null): Attachment | null => { const w = skinnedCharacter(c, s); return mouthNamed(w, name, wornAlts(w.skins, MOUTH_SLOT, w.slots[MOUTH_SLOT])); };
+    const art = (c: RigCharacter, s: string | null, n = name): Attachment | null => { const w = skinnedCharacter(c, s); return mouthNamed(w, n, wornAlts(w.skins, MOUTH_SLOT, w.slots[MOUTH_SLOT])); };
     const skins = [skinAtTime(it, r.start), ...(it.skinKeys ?? []).filter((k) => k.t > r.start && k.t < r.end).map((k) => k.skinId)];
-    const moved = skins.map((s) => ({ was: art(old.character, s), now: art(next.character, worn(s)) })).filter((x) => x.was && x.was.id !== x.now?.id);
-    const to = moved.length ? renamedMouth(old.character, next.character, name) : null;
+    const seen = skins.map((s) => ({ s: worn(s), was: art(old.character, s), now: art(next.character, worn(s)) })); const moved = seen.filter((x) => x.was && x.was.id !== x.now?.id);
+    if (moved.length && !newNames.has(name)) newNames.set(name, renamedMouth(old.character, next.character, name));
+    const named = moved.length ? newNames.get(name) : null;
+    // 元の絵だけ名前を変えると、色の写しは前の名前でしか当たらない。付け替えて、前と同じ絵の出ている衣装の絵が変わるなら、付け替えない
+    const to = named && seen.every((x) => !x.was || x.was.id !== x.now?.id || art(next.character, x.s, named)?.id === x.was.id) ? named : null;
     if (!to && moved.some((x) => !x.now)) noArt.add(name);
     return to ? { ...f, mouth: to } : f;
   };
