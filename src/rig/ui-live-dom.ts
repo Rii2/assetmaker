@@ -38,7 +38,7 @@ export interface LiveUse {
 export const clock = (): number => performance.now() / 1000;
 
 /** 文を、折らない所（数と単位の間・空白や閉じかっこと助詞の間）を囲んで返す。 */
-export const nb = (t: string): (Node | string)[] => t.split(/([\w./-]+ [ぁ-ん秒周個枚本コ]|「[^「」|]{1,12}」[ぁ-ん])/).map((x, i) => (i % 2 ? h('span', 'lv-nb', x) : x));
+export const nb = (t: string): (Node | string)[] => t.split(/([\w./-]+ [ぁ-ん秒周個枚本コ]|「[^「」|]{1,12}」[ぁ-ん]|[^「」|]」[ぁ-ん])/).map((x, i) => (i % 2 ? h('span', 'lv-nb', x) : x));
 /** 文を入れる。| は、行を折ってよい所。「PC の」「ai-server を」のような空白では折らない（行の頭を、助詞にしない）。 */
 export function say(el: HTMLElement, text: string): void {
   if (el.dataset.said === text) return;

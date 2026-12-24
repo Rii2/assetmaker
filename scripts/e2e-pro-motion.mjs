@@ -1135,6 +1135,15 @@ async function main() {
     await setSize(1280, 900); await frames(4);
     check('8 本目の札も、選ばれて見えている所に出る', await ev(`(() => { const g = document.querySelector('.rm-own'), c = g.querySelector('.rm-own-main[aria-checked="true"]'), all = [...g.querySelectorAll('.rm-own-main')]; if (!c || all.at(-1) !== c) return false; const a = g.getBoundingClientRect(), b = c.getBoundingClientRect(); return g.scrollHeight > g.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1; })()`));
     await setSize(1440, 900);
+    // 12 字を超える名前でも、「」と助詞の間で折らない（行の頭を「を」にしない）
+    const FAR = 'とても長い名前の歩き その2・手を大きく振る（コピー）';
+    await makeOwn('歩き', FAR);
+    await more(FAR, '別の動きを重ねる…');
+    await waitFor(`document.querySelector('.rm-compose .rm-note')?.textContent.includes('周ぶん')`, 5000, '重ねる欄の文');
+    await frames(4);
+    const joint = await ev(`(() => { const n = document.querySelector('.rm-compose .rm-note'), w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT), at = []; for (let t = w.nextNode(); t; t = w.nextNode()) for (let i = 0; i < t.data.length; i++) { const g = document.createRange(); g.setStart(t, i); g.setEnd(t, i + 1); at.push([t.data[i], g.getBoundingClientRect().top]); } const i = at.findIndex((x) => x[0] === '」'); return [at[i + 1][0], Math.abs(at[i][1] - at[i + 1][1]) < 3, at.at(-1)[1] - at[0][1] > 10]; })()`);
+    check('長い名前でも、閉じかっこと「を」の間で折らない（文は 2 行以上）', J(joint) === J(['を', true, true]), J(joint));
+    await tap('.rm-compose button', '閉じる');
     await more('歩き', '直す');
     await waitStudio(true);
     const menu = () => ev(`(() => { const m = document.querySelector('.ra-menu'), r = m.getBoundingClientRect(); return { w: Math.round(r.width), in: r.left >= 0 && r.right <= document.documentElement.clientWidth, side: m.scrollWidth - m.clientWidth, items: [...m.querySelectorAll('.ra-mi')].map((b) => ({ t: b.textContent, title: b.title, cut: b.scrollWidth > b.clientWidth, h: b.offsetHeight })) }; })()`);
