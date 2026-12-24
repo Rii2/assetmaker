@@ -14,6 +14,7 @@
 .lv-title { margin: 0; font-size: 14px; font-weight: 650; }
 .lv-note:not(.lv-bad) { color: var(--text-2); }
 .lv-bad { color: var(--warn); }
+.lv-nb { white-space: nowrap; }
 
 /* 使う物: 押し込んだ物 = 使っている */
 .lv-use { flex: 1 1 0; min-width: 76px; }
