@@ -820,12 +820,13 @@ async function main() {
     await nextFile('bad.ammotion', Buffer.from('{ なにか違う'));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('壊れたファイル → 増えない・「動きのファイルとして読めませんでした」の 1 行', (await motions()).length === 4 && (await text('.rm-make-field > .rm-own-note')) === '動きのファイルとして読めませんでした', await text('.rm-make-field > .rm-own-note'));
+    const why = async (file, reason) => { const t = await text('.rm-make-field > .rm-own-note'); return [t === `「${file}」を読めませんでした。${reason}` && await ev(`document.body.innerText.includes(${JSON.stringify(t)}) && !document.querySelector('.rm-make-field > .rm-own-note').hidden`), t]; };
+    check('壊れたファイル → 増えない・どのファイルが・なぜ・次にする事の 1 行', (await motions()).length === 4 && (await why('bad.ammotion', '動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください'))[0], (await why('bad.ammotion', ''))[1]);
     check('エラーの 1 行が語の途中で折り返さない', (await midWord('.rm-own-note')).length === 0);
     await nextFile('wrong.ammotion', Buffer.from(JSON.stringify({ format: 'x', version: 1 })));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('形の違う JSON も増えない', (await motions()).length === 4);
+    check('形の違う JSON も増えない・理由の文が替わる', (await motions()).length === 4 && (await why('wrong.ammotion', '.ammotion の形式ではありません。アセットメーカーで書き出した .ammotion を選んでください'))[0], (await why('wrong.ammotion', ''))[1]);
     // 消す（確かめ → 消える・元に戻すで戻る）
     await moreOf(2);
     await clickText('.ra-menu .ra-mi', '消す');

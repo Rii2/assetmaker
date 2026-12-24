@@ -565,6 +565,27 @@ async function main() {
     check('20 秒の動きになる・音も 20 秒', long.duration === 20 && Math.abs((await guide(long.id)).seconds - 20) < 0.01, J(long));
     await type('.rm-voice-text', 'あいうえお');
     check('文を入れると、名前に使う', await ev(`${pick('.rm-voice-text')}.value === 'あいうえお'`));
+
+    // できた口を、ほかの動きに重ねる
+    const walk = await makeOwn('歩き', '歩き');
+    const lay = async (button) => {
+      await more('歩き', '別の動きを重ねる…');
+      await waitFor(`!!${pick('.rm-compose')}`, 3000, '重ねる欄');
+      await choose('.rm-compose select', 'セリフ: こえ');
+      await slide('.rm-compose .rm-form-knobs .field:nth-child(1) input', 0.5);
+      await frames(4);
+      const start = parseFloat(await text('.rm-compose .rm-form-knobs .field:nth-child(1) output'));
+      await tap('.rm-compose .btn', button);
+      await frames(4);
+      return start;
+    };
+    const from = await lay('新しい動きにする'), both = (await motions()).at(-1), sound = await guide(both.id);
+    check('声のある口を重ねると、できた動きにも、口と同じ所から声が付く', from > 0.2 && both.name === '歩き＋セリフ: こえ' && shapes(await mouthOf(both.id)).length >= 3 && sound?.name === 'こえ' && Math.abs(sound.offset - from) < 1e-6 && (await guide(walk)) === null, `${from} 秒から ${J(sound)}`);
+    const h = await settled(), again = await lay('この動きを直す'), put = await guide(walk);
+    check('「この動きを直す」でも付く', Math.abs((put?.offset ?? -1) - again) < 1e-6, J(put));
+    await tap('.rm-own-field .label');
+    await undo();
+    check('元に戻す 1 回で、口も声も戻る', (await settled()) === h && (await guide(walk)) === null, `${await undoLabel()} ${J(await guide(walk))}`);
   });
 
   await step('4', '今の動きの口にする: 長さ・音・1 手・元に戻す・口を作り直す', async () => {
@@ -827,6 +848,7 @@ async function main() {
     check('「始まりをずらす…」は、繰り返す動きだけに出る', items.includes('始まりをずらす…') === loops, `${loops} ${items.join('・')}`);
     await esc();
     // 音を敷く
+    const h4 = await settled();
     chooserFile = VOICE;
     await more('歩き', '音を敷く…');
     await waitFor(`!!document.querySelector('dialog.rig-confirm')`, 10000, '長さを合わせるかを尋ねる');
@@ -838,6 +860,11 @@ async function main() {
     check('長さが音以上になり、音が敷かれる・一覧に音の印', m.duration >= spoken.duration - 1e-6 && !!g && g.name === 'こえ' && await ev(`!!document.querySelector('.rm-own-card.has-sound .rm-own-sound svg') && document.querySelector('.rm-own-card.has-sound .rm-own-main').getAttribute('aria-label') === '歩き（音あり）'`), `${J(m)} ${J(g)}`);
     await waitFor(`${D}.stage.canvas.dataset.audio === '1'`, 5000, '音が鳴る').then(() => check('再生に合わせて鳴る', true), (e) => check('再生に合わせて鳴る', false, e.message));
     await shot('8-sound');
+    await tap('.rm-own-field .label');
+    await undo();
+    check('長さを合わせて敷いた音は、元に戻す 1 回で、長さも音も戻る', (await settled()) === h4 && (await guide(id)) === null, `${await undoLabel()} ${J(await guide(id))}`);
+    await redo();
+    check('やり直すと、長さも音も戻る', J((await motions())[0]) === J(m) && J(await guide(id)) === J(g), J(await guide(id)));
     await more('歩き', '複製');
     const copy = (await motions()).at(-1);
     check('複製すると音も写る', !!(await guide(copy.id)), copy.name);
@@ -904,6 +931,16 @@ async function main() {
     check('GIF は 50 コマ／秒（1 コマ 20 ミリ秒）で 45 コマ', meta.pages === 45 && meta.delay.every((d) => d === 20), `${meta.pages} ${meta.delay?.slice(0, 3)}`);
     await pickKind('sheet');
     await tap('.re-set .seg[aria-label="コマ数"] button', '12');
+    // ③ で名前を変える
+    await openStep(3);
+    await more('歩き', '名前を変える');
+    await waitFor(`document.activeElement?.getAttribute('aria-label') === '動きの名前'`, 3000, '名前の欄');
+    await press('a', 'KeyA', 65, { ctrl: true });
+    await send('Input.insertText', { text: 'さんぽ' });
+    await enter();
+    await openStep(4);
+    const rows = await ev(`[...document.querySelectorAll('.re-list-anim .re-check:has(input[data-id="${id}"])')].map((e) => e.textContent)`);
+    check('③ で名前を変えた動きは、④ の一覧でも新しい名前', J(await cards()) === J(['さんぽ']) && J(rows) === J(['さんぽ']), J(rows));
   });
 
   await step('10', '声を作る（偽の AI サーバ）・声のエンジンが無い時', async () => {

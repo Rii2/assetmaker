@@ -1,18 +1,22 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-motion-pro.test.ts
 // MOTION（docs/assetmaker/pro-ui-spec.md §6・§7・§8）: ③ の項目の並びと文・重ねる長さ・見ている間だけの動き・音を一緒に戻す・足りない口の文・④ の音と詰めるシート。
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { validateAnimation } from '../src/rig/anim.ts';
 import { addVariant, emptyCharacter, renameVariant, setActive } from '../src/rig/character.ts';
-import { composeMotion } from '../src/rig/compose.ts';
+import { composeMotion, extendMotion } from '../src/rig/compose.ts';
+import { motionEvents } from '../src/rig/export/web.ts';
+import { mirrorMotion, shiftMotion } from '../src/rig/key-ops.ts';
 import { lipSyncMotion } from '../src/rig/lipsync.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
-import { duplicateMotion, newMotion } from '../src/rig/motion-edit.ts';
+import { duplicateMotion, motionFromJson, motionToJson, newMotion } from '../src/rig/motion-edit.ts';
 import { animationsFor } from '../src/rig/presets/index.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { RigError } from '../src/rig/types.ts';
 import type { RigAnimation, RigCharacter, RigExportJob } from '../src/rig/types.ts';
 import { buildJob, eventsNote, EXPORT_UI_DEFAULT, gifFpsNote, measureChunks, soundIds, soundNote, soundsFor, usesSound } from '../src/rig/ui-export-model.ts';
-import { FOLD_IDS, foldsFromText, renameNoteText } from '../src/rig/ui-motion-model.ts';
-import { composeName, composeSameText, fitCompose, fitQuestion, fitToSound, lapsText, maskFor, mirrorName, ownMenu, pinnedText, seconds } from '../src/rig/ui-own-model.ts';
+import { FOLD_IDS, foldsFromText, motionReadError, presetGroups, renameNoteText } from '../src/rig/ui-motion-model.ts';
+import { composeKeeping, composeName, composeSameText, fitCompose, fitQuestion, fitToSound, keepHits, lapsText, maskFor, mirrorIn, mirrorName, ownMenu, pinnedText, readEvents, seconds, voiceStart } from '../src/rig/ui-own-model.ts';
 import { createSoundUndo } from '../src/rig/ui-sound-undo.ts';
 import { createTrial } from '../src/rig/ui-trial.ts';
 import type { RigGuide, RigGuideStore } from '../src/rig/ui-types.ts';
@@ -83,6 +87,101 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   check('長くなる時の 1 行', lapsText('歩き', 4, 3.6) === '「歩き」を 4 周ぶん並べて、3.6 秒の動きになります');
   const once = fitCompose(walk, preset('うなずく'), { start: 0.5, repeat: false });
   check('途中から 1 回だけ重ねる: 終わりまで入る周まで並べる・速さは変えない', once.laps === Math.ceil((0.5 + preset('うなずく').duration) / 0.9) && once.over === preset('うなずく'), `${once.laps} 周`);
+  const lip = lipSyncMotion('front', { name: 'x', duration: 1.7, mouth: [{ t: 0.2, tag: 'open', shape: 'a' }] }), V = { mask: 'mouth', mode: 'replace', start: 0, amount: 1, fade: 0.15, repeat: false } as const;
+  check('重ねた口の声: 口を替えた時だけ、重ね始めの時刻から', voiceStart(walk, lip, V) === 0 && voiceStart(walk, lip, { ...V, mask: 'all', start: 0.4 }) === 0.4
+    && [voiceStart(walk, lip, { ...V, mask: 'arms' }), voiceStart(walk, lip, { ...V, amount: 0.4 }), voiceStart(walk, wave, { ...V, mask: 'all' })].every((x) => x === null));
+  check('重ねた口の声: 速さを変えて重ねる時は、口と合わないので敷かない', fitCompose(walk, { ...lip, loop: true }, { start: 0, repeat: true }).over.duration > 1.75 && voiceStart(walk, { ...lip, loop: true }, { ...V, repeat: true }) === null);
+}
+
+// ---- 4b. 合図（足音・着地・当たり）を失わない ----
+{
+  const key = (l: readonly { t: number; name: string }[]): string => l.map((e) => `${e.name}@${e.t.toFixed(2)}`).join(' ');
+  /** 名前と時刻（0.06 秒まで・繰り返しは輪の上）が同じ並びか。 */
+  const alike = (a: readonly { t: number; name: string }[], b: readonly { t: number; name: string }[], dur: number, loop: boolean): boolean => {
+    const left = [...b];
+    for (const x of a) {
+      const i = left.findIndex((y) => { const d = Math.abs(x.t - y.t); return x.name === y.name && (loop ? Math.min(d, dur - d) : d) <= 0.06; });
+      if (i < 0) return false;
+      left.splice(i, 1);
+    }
+    return left.length === 0;
+  };
+  const odd: string[] = []; let n = 0;
+  for (const t of BUILTIN_TEMPLATES.filter((x) => /standard/.test(x.id))) {
+    const c = buildMannequin(t), read = (a: RigAnimation) => motionEvents(c, t, a);
+    for (const p of animationsFor(t.view, t.family).filter((a) => a.loop)) {
+      const a = duplicateMotion(p), own = { ...a, events: read(a) }, by = p.duration * 0.4, long = p.duration * 2.5;
+      n += 2;
+      if (!alike(read(shiftMotion(a, -by)), read(shiftMotion(own, -by)), a.duration, true)) odd.push(`${t.id} ${p.name} ずらす`);
+      if (!alike(read(extendMotion(a, long)), read(extendMotion(own, long)), extendMotion(a, long).duration, true)) odd.push(`${t.id} ${p.name} 並べる`);
+    }
+  }
+  check(`合図: ずらす・並べる の後に動きから読み直しても、写してから直した時と同じ（繰り返すプリセットの全部・${n} 通り）`, n > 200 && odd.length === 0, odd.slice(0, 5).join(' / '));
+
+  const c = buildMannequin(T), read = (a: RigAnimation) => motionEvents(c, T, a);
+  const store = createRigStore({ templates: BUILTIN_TEMPLATES });
+  check('合図: キャラクターがいなければ読まない・いれば書き出しと同じ', readEvents(store)(preset('歩き')).length === 0 && (store.load(c), same(readEvents(store)(preset('歩き')), read(preset('歩き')))) && read(preset('歩き')).length === 2);
+  const attack = own('攻撃'), loopAttack = { ...attack, loop: true };
+  check('合図: 繰り返す攻撃を並べると、当たりが周の数だけ残る（ほかの動きは写さない = 同じ物のまま）', read(extendMotion(keepHits(loopAttack, read), attack.duration * 3)).filter((e) => e.name === 'hit').length === 3 && read(extendMotion(loopAttack, attack.duration * 3)).filter((e) => e.name === 'hit').length === 1
+    && [own('歩き'), attack, own('待機'), { ...loopAttack, events: [] }].every((a) => keepHits(a, read) === a));
+
+  const O = { mask: 'arms', mode: 'replace', start: 0, amount: 1, fade: 0.15, repeat: true } as const;
+  const steps = (a: RigAnimation): string => key(read(a).filter((e) => e.name !== 'hit'));
+  const wave = composeKeeping(own('歩き'), preset('手を振る'), O, read);
+  check('重ねる: どちらも自動の合図だけなら写さない（足を直すと、足音も付いて来る）', wave.events === undefined && read(wave).length === 8 && read(wave).every((e) => e.name === 'step'), key(read(wave)));
+  const still = composeKeeping(own('待機'), preset('歩き'), O, read);
+  check('重ねる: 歩きの腕だけを重ねても、動かない足に足音は付かない', read(still).length === 0, key(read(still)));
+  const over = { ...own('手を振る'), events: [{ t: 0.3, name: 'voice' }] };
+  const talk = composeKeeping(own('歩き'), over, { ...O, repeat: false }, read);
+  check('重ねる: 合図を付けた動きを重ねても、元の足音が残る', same(talk.events?.filter((e) => e.name === 'step').map((e) => e.t), read({ ...talk, events: undefined }).map((e) => e.t)) && talk.events!.filter((e) => e.name === 'voice').length === 1 && talk.events!.length === 1 + read({ ...talk, events: undefined }).length, key(talk.events ?? []));
+  check('重ねる: 合図を付けた動きに歩きを重ねると、歩きの足音も入る（足まで重ねた時だけ）', key(composeKeeping({ ...own('待機'), events: [{ t: 1, name: 'effect' }] }, preset('歩き'), { ...O, mask: 'all' }, read).events!.filter((e) => e.name === 'step')) !== ''
+    && same(composeKeeping({ ...own('待機'), events: [{ t: 1, name: 'effect' }] }, preset('歩き'), O, read).events, [{ t: 1, name: 'effect' }]));
+  const strike = composeKeeping(own('歩き'), preset('攻撃'), { ...O, repeat: false }, read), at = read(preset('攻撃')).find((e) => e.name === 'hit')!.t;
+  check('重ねる: 攻撃を重ねると「当たり」が入り、歩きの足音も残る', same(strike.events?.filter((e) => e.name === 'hit').map((e) => e.t), [at]) && steps(strike) === steps(composeMotion(fitCompose(own('歩き'), preset('攻撃'), { ...O, repeat: false }).base, preset('攻撃'), { ...O, repeat: false })), key(strike.events ?? []));
+  const both = composeKeeping({ ...own('歩き'), events: [{ t: 0, name: 'a' }] }, over, { ...O, repeat: false }, read);
+  check('重ねる: どちらも自分の合図を持つ時は、その 2 つだけ（自動の物は足さない）', both.events!.every((e) => e.name === 'a' || e.name === 'voice') && both.events!.some((e) => e.name === 'voice'), key(both.events ?? []));
+  const plain = composeMotion(own('待機'), preset('攻撃'), { ...O, mask: 'all', repeat: false }), kept = composeKeeping(own('待機'), preset('攻撃'), { ...O, mask: 'all', repeat: false }, read);
+  check('重ねる: 形は見本と同じ（変わるのは合図だけ）・正しい動き', same({ ...kept, id: 0, events: 0 }, { ...plain, id: 0, events: 0 }) && validateAnimation(kept).length === 0, validateAnimation(kept).join(' / '));
+  check('重ねる: 変わらない組み合わせは、元と同じ物', (() => { const b = own('歩き'); return composeKeeping(b, preset('攻撃'), { ...O, amount: 0 }, read) === b; })());
+}
+
+// ---- 4c. 左右の入れ替えは、今見ている向きの決まりで ----
+{
+  const every = animationsFor('side').filter((a) => a.views.length > 1).map((a) => duplicateMotion(a));
+  const side = every.map((a) => ({ a, got: mirrorIn(a, 'side') }));
+  const val = (a: RigAnimation): number[] => a.tracks.flatMap((t) => t.keys.map((k) => k.v)).sort((x, y) => x - y);
+  check(`左右: 正面と横の両方で使える動き（${every.map((a) => a.name).join('・')}）を横で入れ替えると、L と R が替わるだけ（角度の向きは替えない）・横向き用になる`, every.length > 0 && side.every(({ a, got }) => same(val(got), val(a)) && same(got.views, ['side']))
+    && side.some(({ a }) => !same(val(mirrorMotion(a)), val(a))));
+  check('左右: 横向き専用の動きと、正面・斜めで見ている時は、今までと同じ', [...animationsFor('front').map((a) => [a, 'front'] as const), ...animationsFor('quarter').map((a) => [a, 'quarter'] as const), ...animationsFor('side').filter((a) => a.views.length === 1).map((a) => [a, 'side'] as const)]
+    .every(([a, v]) => same(mirrorIn(a, v), mirrorMotion(a))));
+}
+
+// ---- 4d. 読めない .ammotion の文 ----
+{
+  const good = JSON.parse(motionToJson(own('歩き'))) as { version: number; animation: Record<string, unknown> };
+  const say = (text: string): string => { try { motionFromJson(text); return '読めた'; } catch (e) { return motionReadError('歩き.ammotion', e); } };
+  const NEXT = 'アセットメーカーで書き出した .ammotion を選んでください';
+  const list: [string, string, string][] = [
+    ['壊れた JSON', '{ なにか違う', `動きのファイルではないか、壊れています。${NEXT}`],
+    ['別の形式', JSON.stringify({ format: 'x', version: 1 }), `.ammotion の形式ではありません。${NEXT}`],
+    ['知らない版', JSON.stringify({ ...good, version: 9 }), `知らない版の動きです。${NEXT}`],
+    ['向きが無い', JSON.stringify({ ...good, animation: { ...good.animation, views: [] } }), `使える向きがありません。${NEXT}`],
+    ['知らない骨格', JSON.stringify({ ...good, animation: { ...good.animation, family: 'bird' } }), '人の形でも四足でもない骨格の動きです。人の形か四足の動きを選んでください'],
+  ];
+  for (const [name, text, why] of list) check(`読み込めない時の文（${name}）: どのファイルが・なぜ・次にする事`, say(text) === `「歩き.ammotion」を読めませんでした。${why}`, say(text));
+  check('読み込めない時の文: ファイルそのものが読めない', motionReadError('a.json', new DOMException('x', 'NotReadableError')) === '「a.json」を読めませんでした。ファイルが動いたか、書き換わっています。もう一度選んでください' && motionReadError('a.json', new RigError('bad_file', 'x')).endsWith(NEXT));
+}
+
+// ---- 4e. 斜めの素体で形が替わる動き ----
+{
+  const q = animationsFor('quarter'), swapped = q.filter((a) => { const f = front.find((x) => x.id === a.id); return !!f && f !== a; });
+  check('斜め: 手を上げる 5 つは、③ の一覧でも、複製・重ねるでも、斜めの形', swapped.map((a) => a.id).sort().join() === 'attack,cast,joy,jump,wave' && swapped.every((a) => presetGroups(q).some((g) => g.items.includes(a)) && same(duplicateMotion(a).tracks, a.tracks) && !same(a.tracks, front.find((x) => x.id === a.id)!.tracks)));
+  // 画面の側は、向きに合わせた一覧（animationsFor）だけを見る。全部の一覧（PRESET_ANIMATIONS）を直に見ると、斜めの形が使われない
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : p.endsWith('.ts') ? [p] : []; });
+  const src = new URL('../src/', import.meta.url), read = (p: string): string => readFileSync(p, 'utf8');
+  const root = decodeURIComponent(src.pathname).replace(/^\/([A-Za-z]:)/, '$1');
+  const seen = [...files(`${root}rig`), ...files(`${root}scene`)].filter((p) => !p.endsWith('/rig/presets/index.ts') && /\bPRESET_ANIMATIONS\b/.test(read(p)));
+  check('斜め: ③・④・ステージ・動画に、全部の一覧を直に見ている所が無い', seen.length === 0, seen.join(' '));
 }
 
 // ---- 5. 音に合わせる ----
@@ -190,6 +289,30 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   guide.set(m0.id, { name: '敷き直した音', pcm: pcm(0.9), offset: 0, volume: 1 });
   store.undo();
   check('音: 自分で敷き直した音は、元に戻すで替えない', name() === '敷き直した音');
+  // 音の無い動きに声を付けてから、その音を外す
+  const s0 = own('走り');
+  store.addMotion(s0, 'x');
+  const s1 = { ...s0, name: '声つき' };
+  store.commitMotion(s1, '声');
+  undo.swap(s0, s1, { name: '声', pcm: pcm(0.3), offset: 0, volume: 1 });
+  const on = (): string => guide.get(s0.id)?.name ?? 'なし', put1 = on();
+  guide.set(s0.id, null);
+  store.addMotion(own('待機'), 'x');
+  const kept = on();
+  store.undo(); store.undo(); store.redo();
+  check('音: 外した音は、ほかの動きを足しても、元に戻す・やり直すでも、戻ってこない', put1 === '声' && kept === 'なし' && on() === 'なし', `${put1} → ${kept} → ${on()}`);
+  // 同じ音のファイルで 2 回作り、間に音量を変える
+  const t0 = own('手を振る'), voice = pcm(0.4), vol = (): string => String(guide.get(t0.id)?.volume ?? 'なし');
+  store.addMotion(t0, 'x');
+  const t1 = { ...t0, name: '1 回目' }, t2 = { ...t0, name: '2 回目' };
+  store.commitMotion(t1, '声');
+  undo.swap(t0, t1, { name: '声', pcm: voice, offset: 0, volume: 1 });
+  guide.set(t0.id, { ...guide.get(t0.id)!, volume: 0.4 });
+  store.commitMotion(t2, '声');
+  undo.swap(t1, t2, { name: '声', pcm: voice, offset: 0, volume: 1 });
+  const vols = [vol()];
+  for (const go of ['undo', 'undo', 'redo', 'redo'] as const) { store[go](); vols.push(vol()); }
+  check('音: 同じ音で作り直しても、音量はその時の値に戻る', same(vols, ['1', '0.4', 'なし', '0.4', '1']), vols.join(' → '));
   undo.dispose();
 }
 

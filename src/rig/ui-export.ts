@@ -144,7 +144,7 @@ export function mountExport(ctx: RigSectionCtx): RigSection {
     const c = store.character;
     const anims = ctx.animations();
     // アニメーション
-    const sig = anims.map((a) => a.id).join('|');
+    const sig = anims.map((a) => `${a.id}:${a.name}`).join('|');
     if (animList.dataset.sig !== sig) {
       animList.dataset.sig = sig;
       shownAnims = '';

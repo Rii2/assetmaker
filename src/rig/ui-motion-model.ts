@@ -2,7 +2,7 @@
 import { motionFits, slotLabel, slotsBackToFront } from './family.ts';
 import { MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
 import { AMMOTION_MAX_BYTES } from './motion-edit.ts';
-import { MOTION_GROUP_TITLE, RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX } from './types.ts';
+import { MOTION_GROUP_TITLE, RIG_MAX_MOTIONS, RIG_MAX_SKINS, RIG_NAME_MAX, RigError } from './types.ts';
 import { REST_BONE } from './types.ts';
 import type { AutoMotion, Key, MotionGroup, RigAnimation, FramePose, RigCharacter, RigFamily, RigTemplate, RigView, Skin } from './types.ts';
 
@@ -118,7 +118,11 @@ export const OWN_EMPTY_TEXT = 'まだありません。新しく作るか、プ�
 /** 自分の動きを足せるか（全部の向きの合計が上限未満）。 */
 export const canAddMotion = (total: number): boolean => total < RIG_MAX_MOTIONS;
 export const MOTION_LIMIT_TEXT = `自分の動きは ${RIG_MAX_MOTIONS} 個までです`;
-export const MOTION_READ_ERROR = '動きのファイルとして読めませんでした';
+/** 「動きを読み込む…」で読めなかった時の 1 行（どのファイルが・なぜ・次にする事）。理由の文に次にする事まで在れば、そのまま使う。 */
+export function motionReadError(fileName: string, e: unknown): string {
+  const why = e instanceof RigError ? e.message : 'ファイルが動いたか、書き換わっています。もう一度選んでください';
+  return `「${fileName}」を読めませんでした。${why}${/ください$/.test(why) ? '' : '。アセットメーカーで書き出した .ammotion を選んでください'}`;
+}
 export const MOTION_TOO_BIG_ERROR = '大きすぎて読めません（1MB まで）';
 /** .ammotion として読まずに断る大きさか（AMMOTION_MAX_BYTES = 1MB を超える）。 */
 export const motionFileTooBig = (size: number): boolean => size > AMMOTION_MAX_BYTES;

@@ -1,10 +1,15 @@
 // ③ 自分の動きの `…`・重ねる・始まりをずらす・音を敷く の純粋な部分（DOM・CSS を読まない。Node で試験する）。docs/assetmaker/pro-ui-spec.md §6.2・§6.3。
-import { extendMotion, maskBones, maskSlots } from './compose.ts';
+import { composeMotion, extendMotion, maskBones, maskSlots } from './compose.ts';
+import { EVENT_MAX, ownEvents } from './event-keys.ts';
+import { motionEvents } from './export/web.ts';
+import { mirrorMotion } from './key-ops.ts';
+import { EPS_T, mergeEvents } from './key-rows.ts';
+import { MOUTH_SLOT } from './lipsync.ts';
 import { setDuration } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { ComposeMask, ComposeOptions } from './pose-types.ts';
 import { RIG_NAME_MAX } from './types.ts';
-import type { RigAnimation } from './types.ts';
+import type { RigAnimation, RigStore, RigView } from './types.ts';
 
 // ---- `…` の項目 ----------------------------------------------------------------------------------
 
@@ -39,6 +44,11 @@ export function mirrorName(name: string): string {
   if (name.endsWith(MIRROR_TAIL) && name.length > MIRROR_TAIL.length) return name.slice(0, -MIRROR_TAIL.length);
   return clip(name, RIG_NAME_MAX - MIRROR_TAIL.length) + MIRROR_TAIL;
 }
+/**
+ * 左右を入れ替える。mirrorMotion は動きの向きから決まり（正面・斜めは角度の向きも替える・横は L と R を入れ替えるだけ）を選ぶので、正面と横の両方で使える動きを
+ * 横向きのキャラクターで入れ替えると、正面の決まりになって崩れる。横から見ている時は、横の動きとして入れ替える（できた動きも、横向き用になる）。
+ */
+export const mirrorIn = (a: RigAnimation, view: RigView): RigAnimation => mirrorMotion(view === 'side' ? { ...a, views: [view] } : a);
 /** 「歩き」と「手を振る」→「歩き＋手を振る」。長ければ、重ねる方の名前を切る（元の名前は半分までは残す）。 */
 export function composeName(base: string, over: string): string {
   const head = clip(base, Math.max(RIG_NAME_MAX - 1 - over.length, RIG_NAME_MAX / 2));
@@ -106,8 +116,47 @@ export function fitCompose(base: RigAnimation, over: RigAnimation, o: Pick<Compo
   const { m, off } = timesIn(long.duration, q), len = long.duration / m;
   return { base: long, over: off <= STRETCH_MAX && Math.abs(len - q) > 1e-6 ? setDuration(over, len, 'scale') : over, laps: got };
 }
+/** 重ねた口の声を、できた動きの何秒から鳴らすか（重ね始めの時刻）。口を替えない時と、速さを変えて重ねる時（声と口がずれる）は null。 */
+export function voiceStart(base: RigAnimation, over: RigAnimation, o: ComposeOptions): number | null {
+  const lips = o.amount >= 0.5 && maskSlots(o.mask).has(MOUTH_SLOT) && !!over.slotTracks?.some((t) => t.slot === MOUTH_SLOT);
+  return lips && fitCompose(base, over, o).over === over ? o.start : null;
+}
 /** 並べて長くした時の 1 行。 */
 export const lapsText = (name: string, laps: number, duration: number): string => `「${name}」を ${laps} 周ぶん並べて、${seconds(duration)} 秒の動きになります`;
+
+// ---- 合図を失わない ------------------------------------------------------------------------------
+// 合図（events）の無い動きは、書き出す時に動きから読む（足音・着地・当たり）。並べる・ずらす・重ねる の後も、足音と着地は読み直しても同じなので写さない
+// （写すと、後で足を直しても付いて来ない）。読み直すと消える物が在る時だけ、自分の合図に写す。
+
+type Events = NonNullable<RigAnimation['events']>;
+/** 動きの合図（付けた合図があれば、それだけ・無ければ動きから読む。書き出しと同じ）。 */
+export type ReadEvents = (a: RigAnimation) => Events;
+export const readEvents = (store: Pick<RigStore, 'character' | 'template'>): ReadEvents => (a) => {
+  try { return store.character ? motionEvents(store.character, store.template, a) : []; } catch { return []; } // 読めない動きは、合図なし（今までと同じ）
+};
+const isHit = (e: { readonly name: string }): boolean => e.name === 'hit';
+
+/** 並べて長くする前に通す。「当たり」は 1 本の動きから 1 つしか読めないので、繰り返す攻撃だけは、先に写して周の数だけ残す。 */
+export function keepHits(a: RigAnimation, read: ReadEvents): RigAnimation {
+  if (a.events || !a.loop) return a;
+  const seed = read(a);
+  return seed.some(isHit) ? ownEvents(a, seed) : a;
+}
+/**
+ * 重ねた動き（決める時）。形は fitCompose → composeMotion のまま。次の時は、消える分を写す:
+ * 重ねた攻撃の「当たり」（出来上がりは攻撃と分からない）／ 片方だけが自分の合図を持つ時の、もう片方の足音など（出来上がりから読む = 実際に足が着く時刻）。重ねても変わらなければ、base をそのまま返す。
+ */
+export function composeKeeping(base: RigAnimation, over: RigAnimation, o: ComposeOptions, read: ReadEvents): RigAnimation {
+  const f = fitCompose(keepHits(base, read), over, o), hits = over.events ? [] : read(f.over).filter(isHit);
+  const made = composeMotion(f.base, hits.length ? { ...f.over, events: hits } : f.over, o);
+  if (made === f.base) return base;
+  const { events, ...bare } = made;
+  if (!events || (f.base.events && over.events)) return made;
+  // 足まで重ねた間の足音は、重ねた動きの物（足す・半分より弱い時は、元の動きの物でもある）。ほかは元の動きの物
+  const end = o.repeat ? Infinity : o.start + f.over.duration, legs = maskBones(o.mask, base.family).has('footL'), both = o.mode === 'add' || o.amount < 0.5;
+  const lost = read(bare).filter((e) => (legs && !isHit(e) && e.t > o.start - EPS_T && e.t < end + EPS_T ? !over.events || (both && !f.base.events) : !f.base.events));
+  return lost.length ? { ...made, events: mergeEvents(events, lost).slice(0, EVENT_MAX) } : made;
+}
 
 // ---- 音を敷く ------------------------------------------------------------------------------------
 

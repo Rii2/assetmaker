@@ -3,7 +3,6 @@
 import { AUDIO_RATE } from '../scene/types.ts';
 import { SOUND_ACCEPT } from '../scene/media.ts';
 import { findContacts, pinContacts } from './contact.ts';
-import { mirrorMotion } from './key-ops.ts';
 import { voiceFileName } from './lipsync.ts';
 import { duplicateMotion, motionToJson } from './motion-edit.ts';
 import type { RigAnimation, RigFamily, RigView } from './types.ts';
@@ -12,11 +11,12 @@ import type { MenuItem } from './ui-a-kit.ts';
 import { mountCompose } from './ui-compose.ts';
 import { fieldEl, h, inlineInput } from './ui-motion-dom.ts';
 import { addedMotionText, ammotionFileName, canAddMotion, checkMotionName, MOTION_LIMIT_TEXT, OWN_EMPTY_TEXT, ownCountText, ownListSig, ownMotionsFor, shouldRebuildOwn } from './ui-motion-model.ts';
-import { fitQuestion, fitToSound, mirrorName, ownMenu, PIN_NONE_TEXT, PIN_SAME_TEXT, pinnedText } from './ui-own-model.ts';
+import { fitQuestion, fitToSound, keepHits, mirrorIn, mirrorName, ownMenu, PIN_NONE_TEXT, PIN_SAME_TEXT, pinnedText, readEvents } from './ui-own-model.ts';
 import type { OwnAct } from './ui-own-model.ts';
 import { mountShift } from './ui-shift.ts';
 import { readSoundFile, wavBlob } from './ui-sound-file.ts';
 import type { SoundFile } from './ui-sound-file.ts';
+import { createSoundUndo } from './ui-sound-undo.ts';
 
 const I_SOUND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="16" r="2.5" /></svg>';
 
@@ -53,6 +53,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
   // 重ねる欄が閉じると下の欄が上がってくるので、できた札の見える所へ送る（スタジオの間は、一覧ごと畳んである）
   const compose = mountCompose(ctx, () => { requestAnimationFrame(() => { if (!store.view.studio) el.scrollIntoView({ block: 'nearest' }); }); });
   const shift = mountShift(ctx);
+  const sounds = createSoundUndo(store, guide);
   const head = fieldEl('自分の動き', null, '自分で作った動きです。スタジオで直せます。プリセットは複製して直します');
   const count = h('span', 'rm-count rm-own-count');
   head.head.append(count);
@@ -97,15 +98,12 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     let s: SoundFile;
     ctx.setBusy({ text: '音を読んでいます' });
     try { s = await readSoundFile(f); } catch (e) { ctx.toast(e instanceof Error ? e.message : String(e), 'error'); return; } finally { ctx.setBusy(null); }
-    const fitted = (): RigAnimation | null => { const m = kept(id); return m && fitToSound(m, s.pcm.length / AUDIO_RATE); };
-    const now = kept(id), long = fitted();
-    if (now && long && (await ctx.confirm(fitQuestion(now.duration, long.duration), '合わせる', 'そのまま'))) {
-      const next = fitted(); // 尋ねている間に変わった分も入れる
-      if (next) store.commitMotion(next, '長さを音に合わせる');
-    }
-    const m = kept(id);
+    const fitted = (): RigAnimation | null => { const m = kept(id); return m && fitToSound(keepHits(m, readEvents(store)), s.pcm.length / AUDIO_RATE); };
+    const now = kept(id), long = fitted(), sound = { name: s.name, pcm: s.pcm, offset: 0, volume: 1 };
+    const fit = !!now && !!long && (await ctx.confirm(fitQuestion(now.duration, long.duration), '合わせる', 'そのまま'));
+    const m = kept(id), next = fit ? fitted() : null; // 尋ねている間に変わった分も入れる
     if (!m) return;
-    guide?.set(id, { name: s.name, pcm: s.pcm, offset: 0, volume: 1 });
+    if (next) { store.commitMotion(next, '長さを音に合わせる'); sounds.swap(m, next, sound); } else guide?.set(id, sound); // 長さと音は、元に戻す 1 回で一緒に戻る
     store.setView({ animId: id, playing: true });
     ctx.toast(`「${m.name}」に音を敷きました`);
   };
@@ -116,7 +114,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     copy: (m) => { add(duplicateMotion(m), '動きを複製', m.id); },
     export: (m) => ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name)),
     mirror: (m) => {
-      const c = duplicateMotion(mirrorMotion(m), { name: mirrorName(m.name) });
+      const c = duplicateMotion(mirrorIn(m, d.view()), { name: mirrorName(m.name) });
       if (!add(c, '左右を入れ替えた動きを作る', m.id)) return;
       store.setView({ animId: c.id, playing: true });
       ctx.toast(addedMotionText(c.name));
@@ -227,6 +225,6 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     compose: openCompose,
     presetOf: (id) => compose.presetOf(id),
     leave() { compose.leave(); shift.leave(); },
-    dispose() { offGuide?.(); compose.dispose(); shift.dispose(); },
+    dispose() { offGuide?.(); sounds.dispose(); compose.dispose(); shift.dispose(); },
   };
 }

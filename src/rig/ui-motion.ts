@@ -22,7 +22,7 @@ import { mountVoice } from './ui-voice.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import {
   addedLine, addedMotionText, AUTO_ROWS, autoPercent, canAddMotion, canAddSkin, canDuplicatePreset, checkNewMotion, durationLabel,
-  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, MOTION_LIMIT_TEXT, MOTION_READ_ERROR, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, presetGroups,
+  importedCountText, duplicateMotionText, isSameLook, motionFileTooBig, motionReadError, MOTION_LIMIT_TEXT, MOTION_TOO_BIG_ERROR, nextSkinName, NEW_MOTION_DEFAULT, NEW_MOTION_DURATIONS, presetGroups,
   psdBaseName, skinIsCurrent, stepStatus, switchOn, totalVariants, variantRows, withAuto,
 } from './ui-motion-model.ts';
 import { openImageReason } from './ui-motion-model.ts';
@@ -230,9 +230,10 @@ export function mountMotion(ctx: RigSectionCtx): RigSection {
       if (n === 1) ctx.toast(addedMotionText(m.name));
       else if (n > 1) ctx.toast(importedCountText(n));
       else ctx.toast(duplicateMotionText(m.name));
-    } catch {
-      say(MOTION_READ_ERROR);
-      ctx.toast(MOTION_READ_ERROR, 'error');
+    } catch (e) {
+      const text = motionReadError(file.name, e);
+      say(text);
+      ctx.toast(text, 'error');
     }
   };
   loadBtn.addEventListener('click', () => { void loadMotion(); });
