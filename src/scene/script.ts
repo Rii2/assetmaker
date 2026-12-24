@@ -30,7 +30,7 @@ const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slic
 /**
  * 読める書き方:
  *  場面の区切り  `# 題`・`【題】`・`○題`・`---`（題なし）・`第1話 …`・`シーン1 …`
- *  セリフ        `名前「…」`（次の行に続いてもよい）・`名前：…`・`名前: …`
+ *  セリフ        `名前「…」`（次の行に続いてもよい）・`名前：…`・`名前: …`（文の中にかぎかっこが在っても、「：」の後ろは全部その人のセリフ）
  *  心の声        `名前（…）`（ほかの行に出てくる名前・出演者の名前・カタカナだけの名前）・`名前「（…）」`
  *  ト書き        行全体が（…）の物・`名前（小声で）「…」` のかっこ・`SE：…`・`BGM：…`・`効果音：…`・`音：…`・`音楽：…`（出演者にその名前の人が居れば、その人のセリフ） → 使わない
  *  その他の文    ナレーション（`NA：…` も）
@@ -42,6 +42,13 @@ export function parseScript(src: string, cast: readonly string[] = []): Script {
 }
 /** かっこの中を除いた名前。 */
 const plain = (s: string): string => s.replace(/[（(][^）)]*[）)]/gu, '').trim();
+/** 「名前：」の後ろが、かぎかっこ 1 つ（前後のト書きと句読点は数えない）だけか。閉じずに次の行へ続く物も。 */
+function quoteOnly(t: string): boolean {
+  const s = t.replace(/^(?:[（(][^）)]*[）)][\s　]*)+/u, ''); const open = s[0]; const close = CLOSE[open]; let n = 0; let end = -1;
+  if (!close) return false;
+  for (let k = 0; k < s.length; k++) if (s[k] === open) n++; else if (s[k] === close && --n === 0 && end < 0) end = k;
+  return n > 0 || /^[。、\s　]*(?:[（(].*[）)])?$/u.test(s.slice(end + 1));
+}
 function readScript(src: string, known: readonly string[], namesOnly = false): Script {
   const names = new Set(known); const cue = (name: string): 'na' | 'sound' | null => (names.has(name) ? null : cueOf(name));
   const scenes: ScriptScene[] = []; let cur: ScriptScene | null = null; const people: string[] = []; let notes = 0;
@@ -66,6 +73,11 @@ function readScript(src: string, known: readonly string[], namesOnly = false): S
     // NA：…・SE：…（後ろの文にかぎかっこが在っても、1 行まるごと）
     const label = /^([^：:「『]{1,24})[：:][\s　]*(?![\s　「『])/u.exec(s); const kind = label && cue(plain(label[1]));
     if (kind) { if (kind === 'sound') notes++; else push('', s.slice(label[0].length)); continue; }
+    const c = /^[^：:]*\d[：:]\d/u.test(s) ? null : /^([^：:]{1,24})[：:][\s　]*(.+)$/u.exec(s); let who = '';
+    if (c) { const raw = plain(c[1]); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
+      if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) who = name; }
+    // 名前：彼は「はい」と言った。（「：」が、初めのかぎかっこより前に在る）
+    if (c && who && cue(who) !== 'sound' && !/[「『]/u.test(c[1]) && !quoteOnly(c[2])) { push(who, c[2]); continue; }
     // 名前「セリフ」（閉じるまで次の行も読む）
     const q = [...s].findIndex((c) => OPEN.includes(c));
     if (q >= 0) {
@@ -82,9 +94,7 @@ function readScript(src: string, known: readonly string[], namesOnly = false): S
         if (i > i0) { push('', rows.slice(i0, i + 1).map((r) => r.trim()).join('\n')); continue; }
       }
     }
-    const c = /^[^：:]*\d[：:]\d/u.test(s) ? null : /^([^：:]{1,24})[：:][\s　]*(.+)$/u.exec(s);
-    if (c) { const raw = plain(c[1]); const name = /^[^\x00-\x7f]{1,6}[\s　][^\x00-\x7f]{1,6}$/u.test(raw) ? raw.replace(/[\s　]/gu, '') : raw; // 「山田 太郎：」は 1 人の名前
-      if (NAME.test(name) && !/^(https?|\d+)$/i.test(name)) { push(name, c[2]); continue; } }
+    if (c && who) { push(who, c[2]); continue; }
     const th = /^([^（(]{1,16})[（(](.+)[）)]$/u.exec(s);
     if (th && (names.has(th[1].trim()) || /^[ァ-ヶー・]{2,10}$/u.test(th[1].trim()))) { push(th[1].trim(), `（${th[2]}）`); continue; }
     push('', s);
