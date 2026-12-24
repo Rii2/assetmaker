@@ -1,5 +1,5 @@
 // ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。表情と衣装は ui-faces.ts。
-import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
+import { addActor, addImageItem, cameraToItem, clearKeys, leftText, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
 import { ENTRANCES, EXITS, applyEntrance, applyExit } from './layouts.ts';
 import type { LayoutInfo } from './layouts.ts';
 import { castMotions } from './pose-track.ts';
@@ -25,6 +25,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
     ctx.commit(r.p, label);
     store.setView({ pick: { kind: 'item', id: r.id } });
   };
+  const drop = (id: string): void => { const left = leftText(p(), cut().id, id); ctx.commit(removeItem(p(), cut().id, id), '置いた物を消す'); if (left) ctx.toast(left); };
 
   return {
     status() { const n = cut().items.length; const it = picked(); return it ? it.name : n ? `${n} 個` : 'なし'; },
@@ -56,7 +57,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             row.append(sel, eye, top.more(`${x.name} の操作`, () => [
               { label: '1 つ手前へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, 1), '重なりの順') },
               { label: '1 つ奥へ', run: () => ctx.commit(shiftItem(p(), cut().id, x.id, -1), '重なりの順') },
-              { label: '消す', danger: true, run: () => ctx.commit(removeItem(p(), cut().id, x.id), '置いた物を消す') },
+              { label: '消す', danger: true, run: () => drop(x.id) },
             ]));
             list.append(row);
           }
@@ -128,7 +129,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           f.range('足もとの影', { min: 0, max: 1, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().shadow, set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { shadow: x }), '影', `sh-${it.id}`) });
           for (const [k, name] of [['breath', '呼吸'], ['blink', 'まばたき'], ['sway', '揺れもの']] as const) f.range(name, { min: 0, max: 2, step: 0.05, fmt: (x) => (x > 0 ? pct(x) : 'なし'), get: () => act().auto[k], set: (x) => ctx.commit(setItem(p(), cut().id, it.id, { auto: { ...act().auto, [k]: x } }), name, `au-${it.id}-${k}`) });
         });
-        f.row(f.button('カットから消す', () => ctx.commit(removeItem(p(), cut().id, it.id), '置いた物を消す')));
+        f.row(f.button('カットから消す', () => drop(it.id)));
       });
     },
   };

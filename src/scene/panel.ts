@@ -23,7 +23,7 @@ import { isFull } from '../project/drafts.ts';
 import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
 import {
-  addActor, addCast, addClip, addCut, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
+  addActor, addCast, addClip, addCut, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, leftText, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
 } from './edit.ts';
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
@@ -638,6 +638,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
       default: return;
     }
     store.commit(n, label);
+    const left = k.kind === 'item' ? leftText(p, c, k.id) : ''; if (left) host.toast(left);
   }
   const isSelect = (t: EventTarget | null): boolean => t instanceof HTMLSelectElement;
   function onKey(e: KeyboardEvent): void {

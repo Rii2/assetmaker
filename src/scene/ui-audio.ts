@@ -52,7 +52,9 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     const it = cutOf(p(), cutId)?.items.find((i): i is ActorItem => i.id === l.actorId && i.kind === 'actor');
     return it ? p().cast.find((m) => m.id === it.castId) : undefined;
   };
-  const voiceOf = (l: Line, cutId?: string): VoiceChoice | undefined => memberOf(l, cutId)?.voice ?? narrator ?? (speakers[0] ? { speaker: speakers[0].styles[0].id, speed: 1 } : undefined);
+  /** 声を決める人: 話す人。このカットに居なければ、控えた人（口は動かないが、声はその人のまま）。 */
+  const speakerOf = (l: Line, cutId?: string): CastMember | undefined => memberOf(l, cutId) ?? (l.away ? p().cast.find((m) => m.id === l.away) : undefined);
+  const voiceOf = (l: Line, cutId?: string): VoiceChoice | undefined => speakerOf(l, cutId)?.voice ?? narrator ?? (speakers[0] ? { speaker: speakers[0].styles[0].id, speed: 1 } : undefined);
 
   async function loadSpeakers(): Promise<boolean> {
     asked = true;
@@ -308,7 +310,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           list.button('録音した声をまとめて…', () => { store.setView({ playing: false }); ctx.player.stop(); openBulkVoices(ctx, hasEngine); }, { disabled: () => ctx.busy || !p().cuts.some((x) => x.lines.some((l) => l.text.trim())), hint: '録音したファイルを何本でも、または 1 本の長い録音を、合うセリフにまとめて付けます' }));
       });
       mic?.check();
-      detail.build(JSON.stringify([c.id, line?.id, line && [memberOf(line)?.id, memberOf(line)?.name], line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
+      detail.build(JSON.stringify([c.id, line?.id, line && [memberOf(line)?.id, speakerOf(line)?.id, speakerOf(line)?.name], line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
           const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => { const q = setLine(p(), cut().id, line.id, patch); ctx.commit(patch.duration === undefined ? q : tuned(q, cut().id, line.id), label, m && `ln-${line.id}-${m}`); };
@@ -320,11 +322,11 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
           if (speakers.length) {
             const opts = speakers.flatMap((s) => s.styles.map((st) => ({ id: String(st.id), name: `${s.name}（${st.name}）` })));
             const setVoice = (patch: Partial<VoiceChoice>): void => {
-              const cur = voiceOf(get()) ?? { speaker: Number(opts[0].id), speed: 1 }; const nv = { ...cur, ...patch }; const mm = memberOf(get());
+              const cur = voiceOf(get()) ?? { speaker: Number(opts[0].id), speed: 1 }; const nv = { ...cur, ...patch }; const mm = speakerOf(get());
               if (mm) ctx.commit(setCastVoice(p(), mm.id, nv), '声を選ぶ', `voice-${mm.id}`);
               else { narrator = nv; try { localStorage.setItem(LAST, JSON.stringify(nv)); } catch { /* 使えない環境 */ } self.render(); }
             };
-            detail.select(m ? `${m.name} の声` : 'ナレーションの声', opts, () => String(voiceOf(get())?.speaker ?? ''), (x) => setVoice({ speaker: Number(x) }), 'キャラごとに覚えます。選んだ後に「声を作り直す」で変わります');
+            const by = speakerOf(line); detail.select(by ? `${by.name} の声` : 'ナレーションの声', opts, () => String(voiceOf(get())?.speaker ?? ''), (x) => setVoice({ speaker: Number(x) }), 'キャラごとに覚えます。選んだ後に「声を作り直す」で変わります');
             detail.range('話す速さ', { min: 0.5, max: 2, step: 0.05, fmt: (x) => `${x.toFixed(2)} 倍`, get: () => voiceOf(get())?.speed ?? 1, set: (x) => setVoice({ speed: x }) });
             detail.row(detail.button('この声で作り直す', () => { void makeVoices([{ cutId: cut().id, id: line.id }]); }, { disabled: () => ctx.busy || !get().text.trim() }));
           }

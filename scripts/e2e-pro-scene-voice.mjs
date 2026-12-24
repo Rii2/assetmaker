@@ -3,7 +3,7 @@
 //   node scripts/e2e-pro-scene-voice.mjs --url http://127.0.0.1:5199/ --out-dir C:\\tmp\\out [--steps A,B]
 //
 // 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。O〜U は境目（1 つずつ別）。
-// V・W・X は、台本からカットを作る所から始まる（声の重なり・話す人・作り直しと名前）。
+// V・W・X・AA・AB・AC は、台本からカットを作る所から始まる（声の重なり・話す人・作り直しと名前・NA と SE とカメラ・後から足す人・人を消す）。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声のエンジンは中の偽のサーバ（声は tests/voice-synth.ts で鳴らす）。マイクは Edge の偽のマイク（用意した WAV を流す）。本物の AI サーバとマイクは使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -976,6 +976,61 @@ async function main() {
     // 自分のキャラを、違う名前の人に当てる
     await putScript('先輩「やあ、ここが新しいスタジオだよ。」'); await ev(`(() => { const s = document.querySelector('.se-castrow select'); s.value = [...s.options].find((o) => o.textContent === 'アキ').value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await push('カットを作る'); await sleep(500);
     check('自分のキャラを当てても、セリフの名前は台本に書いた名前', (await sx(`p.cuts.at(-1).lines[0].speaker + '/' + p.cuts.at(-1).items[0].name`)) === '先輩/アキ', await sx(`p.cuts.at(-1).lines[0].speaker`));
+  });
+
+  /** セリフの欄を開いて、声のエンジンを探す。 */
+  const engine = async () => { await openStep(4); await hit(`${card(0)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(150); if (await ev(`!!(${byText('#scene-panel button', '声のエンジンを探す')})`)) { await push('声のエンジンを探す'); await sleep(500); } };
+  /** 話す人の在るセリフごとに、話している間のカメラ（話し始めて 0.1 秒後）が、その人に寄っているか・引きか・ほかの人か。 */
+  const shotsNow = () => sx(`p.cuts.flatMap((c) => c.lines.map((l) => { const k = c.camera.filter((x) => x.t <= l.start + 0.1).at(-1) ?? c.camera[0]; const near = c.items.find((i) => k.zoom > 1.2 && Math.abs(i.keys[0].x - k.x) < 0.02); return { who: l.speaker, cam: near ? near.name : '引き', t: k.t, start: l.start }; }))`);
+  await step('AA', 'NA・SE・BGM を混ぜた台本 → 作る → 声 → 後ろへずらす → カメラが話す人に合う', async () => {
+    await open(); await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300);
+    await putScript(['NA：ある日の朝。', TALK[0], 'SE：ドアの音', TALK[1], 'BGM：明るい曲', TALK[2], 'ＳＥ「足音」'].join('\n'));
+    const cast = await ev(`[...document.querySelectorAll('.se-castrow')].map((x) => x.querySelector('.se-ell').textContent).join()`); const tally = await ev(`[...document.querySelectorAll('#scene-panel .se-note')].map((x) => x.textContent).find((t) => t.startsWith('場面 '))`);
+    check('NA・SE・BGM は、話す人に出ない・SE と BGM はト書きの数に入る', cast === 'アキ,ハル' && tally === '場面 1・セリフ 4・使わないト書き 3', `${cast}・${tally}`); await shot('AA-script');
+    await push('場面ごと', '#scene-panel .seg button'); await push('カットを作る'); await sleep(500);
+    check('人形は 2 人だけ・NA はナレーション', (await sx(`p.cast.map((m) => m.name).join()`)) === 'アキ,ハル' && (await sx(`p.cuts[0].lines.map((l) => l.speaker + (l.actorId ? '' : '-')).join()`)) === '-,アキ,ハル,アキ', await sx(`p.cuts[0].lines.map((l) => l.speaker + (l.actorId ? '' : '-')).join()`));
+    const made = await shotsNow(); check('（用意）2 つ目と 3 つ目のセリフは、話す人に寄る', made[1].cam === 'アキ' && made[2].cam === 'ハル', J(made));
+    await engine(); await hit(`${card(1)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(150); await ev(`${slider('話す速さ')}.focus(); true`); for (let k = 0; k < 10; k++) await KEY.left(); await sleep(150);
+    // 手で別の時刻に置いたカメラのキー（動かないのを見る）
+    await sx(`(st.commit({ ...p, cuts: p.cuts.map((c) => ({ ...c, camera: [...c.camera, { t: 1, x: 0.5, y: 0.5, zoom: 1.1, rot: 0, ease: 'step' }].sort((a, b) => a.t - b.t) })) }, '手のキー'), 1)`);
+    await push('全部のカットの声を作る'); await waitFor(`${S}.store.project.cuts[0].lines.every((l) => l.soundId)`, 60000, '4 個に声'); await idle(); await sleep(250); check('（用意）声が重なる', (await lap()) !== '', await lap());
+    const before = await mark(); await push('後ろへずらす'); await sleep(250); const after = await shotsNow();
+    check('後ろへずらした後も、話している人にカメラが合う', (await lap()) === '' && after[2].start > made[2].start + 0.5 && J(after.map((x) => x.cam).slice(1)) === J(made.map((x) => x.cam).slice(1)), J(after));
+    check('手で置いたキーは動かない', await sx(`p.cuts[0].camera.some((k) => k.t === 1 && k.zoom === 1.1)`), J(await sx(`p.cuts[0].camera.map((k) => k.t)`)));
+    await sx(`(st.setView({ frame: Math.round((p.cuts[0].lines[2].start + 0.3) * p.fps) }), 1)`); await sleep(500); await shot('AA-pushed');
+    await ev(`document.querySelector('.sg-canvas').focus(); true`); await KEY.undo(); await sleep(150); check('元に戻す 1 回', (await mark()) === before);
+  });
+
+  await step('AB', '1 人で作った後に 2 人目を足す・作り直したカットの名前', async () => {
+    await open(); await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300);
+    await putScript(TALK[0]); await push('カットを作る'); await sleep(500); await putScript(TALK.join('\n')); await flip('今あるカットを全部消して作り直す'); await push('カットを作る'); await sleep(500);
+    check('後から足した 2 人目は、色違い', (await looks()).every((x) => x === 'アキ=今の見た目・ハル=色違い'), J(await looks()));
+    check('作り直したカットの名前は「カット 1」から', (await sx(`p.cuts.map((c) => c.name).join()`)) === 'カット 1,カット 2,カット 3', await sx(`p.cuts.map((c) => c.name).join()`)); await shot('AB-again');
+    await flip('今あるカットを全部消して作り直す'); await push('カットを作る'); await sleep(500); check('後ろに足す時の番号は、続きから', (await sx(`p.cuts.map((c) => c.name).join()`)) === 'カット 1,カット 2,カット 3,カット 4,カット 5,カット 6', await sx(`p.cuts.map((c) => c.name).join()`));
+  });
+
+  await step('AC', '話す人をカットから消す → 知らせ・声・置き直し・人の居ないカットの行の見出し', async () => {
+    await fromScript(); await engine(); await hit(`${card(1)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(200); const voiceBox = `[...document.querySelectorAll('#scene-panel select')].find((x) => x.checkVisibility() && [...x.options].some((o) => o.textContent.includes('高い声')))`;
+    const setVoice = (id) => ev(`(() => { const s = ${voiceBox}; s.value = '${id}'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); const nameOfBox = () => ev(`(${voiceBox}).closest('.field, label')?.textContent ?? ''`);
+    await setVoice(1); await sleep(200); const before = await mark(); const pickHaru = async () => { await sx(`(st.setView({ step: 3, pick: { kind: 'item', id: p.cuts[0].items.find((i) => i.name === 'ハル').id } }), 1)`); await sleep(250); };
+    const gone = () => sx(`p.cuts[0].items.map((i) => i.name).join() + '/' + p.cuts[0].lines.filter((l) => l.away).length`); const quiet = () => ev(`document.getElementById('toast').textContent = ''; true`); const want = '「ハル」のセリフ 1 個は残ります。「ハル」を置くと、また話します';
+    const ways = [['「カットから消す」', () => push('カットから消す')], ['一覧の「消す」', () => menu(`[...document.querySelectorAll('#scene-panel .se-item')].find((x) => x.textContent.includes('ハル')).querySelector('.ra-ibtn')`, '消す', 'ハルの操作')], ['Delete', async () => { await ev(`document.querySelector('.sg-canvas').focus(); true`); await press('Delete', 'Delete', 46); }]];
+    for (const [i, [n, run]] of ways.entries()) {
+      await pickHaru(); await quiet(); await run(); await sleep(250); const said = await note(); check(`${n}で消すと、セリフが残る事と、戻し方を知らせる`, said === want && (await gone()) === 'アキ/1', `${said}・${await gone()}`);
+      if (i === 0) await shot('AC-removed');
+      await ev(`document.querySelector('.sg-canvas').focus(); true`); await KEY.undo(); await sleep(200); check(`${n}: 元に戻す 1 回`, (await mark()) === before);
+    }
+    await pickHaru(); await push('カットから消す'); await sleep(200); await openStep(4); await hit(`${card(1)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(250); const box = await nameOfBox(); const shown = await ev(`(${voiceBox}).value`); await shot('AC-voice');
+    check('外れたセリフの声の欄は、控えた人の声', box.includes('ハル の声') && shown === '1', `${box.slice(0, 20)}・${shown}`);
+    await push('声を作る', '#scene-panel .se-line.on button'); await voiced(1); const v = (await line(1)).sound.voice; check('外れたセリフの声は、控えた人の声で作る', v.speaker === 1, J(v));
+    // 初めからナレーションのセリフは、ナレーションの声
+    await push('＋ ナレーション'); await sleep(200); await send('Input.insertText', { text: 'はじめての動画' }); await sleep(200); await push('声を作る', '#scene-panel .se-line.on button'); await voiced(3); check('ナレーションのセリフは、ナレーションの声', (await line(3)).sound.voice.speaker === 0, J((await line(3)).sound.voice));
+    await quiet(); await openStep(3); await sx(`(st.setView({ pick: { kind: 'item', id: p.cuts[0].items[0].id } }), 1)`); await sleep(200); await push('＋ ハル'); await sleep(250); check('置くと、また話す', await sx(`p.cuts[0].lines[1].actorId === p.cuts[0].items[1].id && !p.cuts[0].lines[1].away`));
+    // 話すセリフの無い人なら、何も言わない
+    await push('＋ ハル'); await sleep(200); await quiet(); await push('カットから消す'); await sleep(200); check('話すセリフの無い人を消した時は、何も言わない', (await note()) === '' && (await sx(`p.cuts[0].items.length`)) === 2, await note());
+    // 人の居ないカット
+    const labels = () => ev(`[...document.querySelectorAll('.st-row.st-item .st-lab')].map((x) => x.textContent).join()`); const was = await labels(); await openStep(2); await push('＋ カット'); await sleep(400); const now = await labels();
+    check('人の居ないカットを開いても、行の見出しは空にならない', was === 'アキ,ハル' && now === 'アキ,ハル' && (await sx(`p.cuts.find((c) => c.id === st.view.cutId).items.length`)) === 0, `${was} → ${now}`); await shot('AC-empty');
   });
 
   await step('Z', 'コンソールのエラー 0', async () => {

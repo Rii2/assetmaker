@@ -421,6 +421,12 @@ export function removeItem(p: SceneProject, cutId: string, itemId: string): Scen
     return { ...c, items: c.items.filter((i) => i !== it), lines: it.kind === 'actor' && c.lines.some((l) => l.actorId === itemId) ? c.lines.map((l) => (l.actorId === itemId ? spokenBy(l, null, it.castId) : l)) : c.lines };
   });
 }
+/** 置いた物を消した時の知らせ（消す前の作品で聞く）。その人の話すセリフが無ければ空。 */
+export function leftText(p: SceneProject, cutId: string, itemId: string): string {
+  const c = cutOf(p, cutId); const it = c?.items.find((i) => i.id === itemId); const n = c?.lines.filter((l) => l.actorId === itemId).length;
+  const name = it?.kind === 'actor' && n && p.cast.find((m) => m.id === it.castId)?.name;
+  return name ? `「${name}」のセリフ ${n} 個は残ります。「${name}」を置くと、また話します` : '';
+}
 export function setItem(p: SceneProject, cutId: string, itemId: string, patch: { name?: string; depth?: number; hidden?: boolean; skinId?: string | null; auto?: ActorItem['auto']; shadow?: number; unlit?: boolean }): SceneProject {
   return editItem(p, cutId, itemId, (it): SceneItem => {
     const base = { name: patch.name !== undefined ? cleanName(patch.name, it.name) : it.name, depth: patch.depth !== undefined ? clamp(patch.depth, -0.5, 1) : it.depth, hidden: patch.hidden ?? it.hidden, ...(patch.unlit !== undefined && patch.unlit !== (it.unlit === true) ? { unlit: patch.unlit } : {}) };

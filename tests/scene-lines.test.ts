@@ -7,6 +7,7 @@ import { buildFromScript, dollLook, parseScript } from '../src/scene/script.ts';
 import type { Built, ScriptOptions } from '../src/scene/script.ts';
 import { CUT_MAX, SCENE_MAX_SECONDS } from '../src/scene/types.ts';
 import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
+import { idleLabels } from '../src/scene/ui-tl-model.ts';
 import { sampleCamera } from '../src/scene/view.ts';
 
 let passes = 0;
@@ -56,6 +57,11 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
 
   // ほかの、話す人が外れる道
   const cut = E.removeItem(S, c2, aki); const again = must(E.addActor(cut, c2, akiCast)); check('カットから人を消して、置き直した時も、話す人に戻る', who(cut) === `-/${akiCast}/アキ` && who(again.p) === `${again.id}/-/アキ` && lineOf(again.p, l2.id).actorId === haru, `${who(cut)}・${who(again.p)}`);
+  check('人を消した時の知らせ: 話すセリフの数と、戻し方', E.leftText(S, c2, aki) === '「アキ」のセリフ 1 個は残ります。「アキ」を置くと、また話します' && E.leftText(must(E.addLine(S, c2, 1, { text: 'もう 1 つ', actorId: aki })).p, c2, aki).includes('セリフ 2 個'), E.leftText(S, c2, aki));
+  const pic = must(E.addImage(S, { name: '木', mime: 'image/png', bytes: new Uint8Array(4), width: 10, height: 10 })); const tree = must(E.addImageItem(pic.p, c2, pic.id)); check('話すセリフの無い人・絵・無い物を消した時は、何も言わない', E.leftText(must(E.addActor(S, c1, akiCast)).p, c1, must(E.addActor(S, c1, akiCast)).id) === '' && E.leftText(tree.p, c2, tree.id) === '' && E.leftText(S, c2, 'zz') === '');
+  // 人の居ないカットの、タイムラインの行の見出し
+  const lone = must(E.addImageItem(pic.p, c1, pic.id)).p; check('人の居ないカットを開いている間は、行の見出しに、ほかのカットの名前を借りる', idleLabels(S, c1).join() === 'アキ,ハル' && idleLabels(lone, c1).join() === 'アキ,ハル', `${idleLabels(S, c1).join()} / ${idleLabels(lone, c1).join()}`);
+  check('人の居るカットでは借りない・どこにも何も無い作品では「キャラと絵」', idleLabels(S, c2).length === 0 && idleLabels(S, c3).length === 0 && idleLabels(E.newProject(), 'c1').join() === 'キャラと絵');
   const dup = must(E.duplicateCut(out, c1)); const copy = E.cutOf(dup.p, dup.id)!.lines.find((l) => l.text === l1.text)!; check('控えの在るカットを複製しても、控えは付いて行く', copy.away === akiCast && copy.actorId === null);
   const split = must(E.splitCut(out, c1, 0.4)); const later = E.cutOf(split.p, split.id)!.lines.find((l) => l.text === l1.text)!; check('分けたカットの後ろへ移ったセリフにも、控えは付いて行く', later.away === akiCast);
 }
