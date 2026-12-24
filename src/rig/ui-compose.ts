@@ -10,6 +10,7 @@ import { addedMotionText, canAddMotion, MOTION_LIMIT_TEXT, presetGroups } from '
 import { composeKeeping, composeName, composeSameText, fitCompose, lapsText, maskFor, readEvents, voiceStart } from './ui-own-model.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { createTrial } from './ui-trial.ts';
+import { nb } from './ui-live-dom.ts';
 
 const LABEL = '動きを重ねる';
 
@@ -115,7 +116,7 @@ export function mountCompose(ctx: RigSectionCtx, made?: () => void): ComposePane
       if (next !== f.base) { out = next; laps = f.laps; }
     }
     same = out === b;
-    note.textContent = same ? composeSameText(opts.amount) : laps > 1 ? lapsText(baseName, laps, out.duration) : '';
+    note.replaceChildren(...nb(same ? composeSameText(opts.amount) : laps > 1 ? lapsText(baseName, laps, out.duration) : ''));
     note.hidden = !note.textContent;
     for (const x of [makeNew, fixThis]) x.disabled = same;
     return same || !copy || !over ? out : { ...out, name: composeName(baseName, over.name) };

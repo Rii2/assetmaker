@@ -733,6 +733,7 @@ async function main() {
     check('開いただけで、重ねた結果がステージで動く', on !== pix && plays);
     check('長さが合わない時は、何周並べるかを言う', /「歩き」を 4 周ぶん並べて、3\.6 秒の動きになります/.test(await text('.rm-compose .rm-note')), await text('.rm-compose .rm-note'));
     await shot('7-compose');
+    check('周の数と秒は、数と単位の間で折らない', J(await ev(`[...document.querySelectorAll('.rm-compose .rm-note .lv-nb')].map((e) => [e.textContent, e.getClientRects().length])`)) === J([['「歩き」を', 1], ['4 周', 1], ['3.6 秒', 1]]), J(await ev(`[...document.querySelectorAll('.rm-compose .rm-note .lv-nb')].map((e) => e.textContent)`)));
     // つまみ・札で変わる
     await tap('.rm-compose .seg button', '足す');
     await frames(4);
@@ -896,7 +897,7 @@ async function main() {
     await tap('.re-set .seg[aria-label="大きさ"] button', '25%');
     const said = {};
     for (const k of ['sheet', 'godot', 'web', 'dragonbones', 'gif', 'mp4']) { await pickKind(k); said[k] = await text('.re-events'); }
-    check('合図のある動き: シート・Godot・Web・DragonBones で「合図 3 つも入ります」', ['sheet', 'godot', 'web', 'dragonbones'].every((k) => said[k] === '合図 3 つも入ります') && said.gif === null && said.mp4 === null, J(said));
+    check('合図のある動き: シート・Godot・Web・DragonBones で「合図 3 個も入ります」', ['sheet', 'godot', 'web', 'dragonbones'].every((k) => said[k] === '合図 3 個も入ります') && said.gif === null && said.mp4 === null, J(said));
     await pickKind('sheet');
     check('コマ数に 60 がある', J(await ev(`[...document.querySelectorAll('.re-set .seg[aria-label="コマ数"] button')].map((b) => b.textContent)`)).includes('"60"'));
     await tap('.re-set .seg[aria-label="コマ数"] button', '60');
@@ -983,7 +984,9 @@ async function main() {
     await openVoice('声を作る');
     await waitFor(`!!${pick('.rm-voice-retry')}`, 10000, '見つからない案内');
     check('何が起きたか・次に何をするかを言う', /AivisSpeech（または VOICEVOX）を起動してから「声をもう一度読む」を押してください/.test(await text('.rm-voice-lost')) && (await disabled('.rm-voice-make')) && await ev(`(() => { const b = ${pick('.rm-voice-lost')}.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`), `${await text('.rm-voice-lost')} ／ ${await text('.rm-voice-why')}`);
+    check('失敗の文も、閉じかっこと助詞の間で折らない', await ev(`[...document.querySelectorAll('.rm-voice-lost .lv-nb')].some((e) => e.textContent === '「声をもう一度読む」を')`), await ev(`document.querySelector('.rm-voice-lost').innerHTML`));
     check('ほかの 2 つは使えると言う', (await text('.rm-voice-src')).includes('「声のファイル」と「文字だけ」は使えます'));
+    check('閉じかっこと助詞の間で折らない', await ev(`[...document.querySelectorAll('.rm-voice-src .rm-note .lv-nb')].some((e) => e.textContent === '「文字だけ」は' && getComputedStyle(e).whiteSpace === 'nowrap')`));
     await shot('10b-none');
     await tap('.rm-voice-box .seg button', '文字だけ');
     await type('.rm-voice-text', 'こんにちは');
@@ -1114,6 +1117,55 @@ async function main() {
     await pickKind('sheet');
     if (!(await ev(`document.querySelector('.re-set .rm-details').open`))) await tap('.re-set .rm-details > summary');
     await look('書き出し-シート', R4, '.re-dbody');
+  });
+
+  await step('14', '複製の知らせ・長い名前の小窓', async () => {
+    const id = await makeOwn('歩き', '歩き');
+    await ev(`document.getElementById('toast').textContent = ''; true`);
+    await more('歩き', '複製');
+    const first = (await motions()).at(-1);
+    check('複製すると、新しい動きを選んで知らせる', (await view()).animId === first.id && first.id !== id && (await toast()).includes(`「${first.name}」を足しました`), `${await toast()} ${(await view()).animId}`);
+    check('複製の札の名前は「（」の前で折る（「）」の前で切らない）', await ev(`(() => { const t = [...document.querySelectorAll('.rm-own-text')].at(-1); return t.querySelector('wbr')?.nextSibling?.textContent === '（コピー）'; })()`), await ev(`[...document.querySelectorAll('.rm-own-text')].map((e) => e.innerHTML).join(' | ')`));
+    await undo();
+    check('複製は、元に戻す 1 回で消える', (await motions()).length === 1);
+    for (let i = 0; i < 7; i++) await more('歩き', '複製');
+    await frames(3);
+    await setSize(768, 1024); await frames(4);
+    check('幅 768 の札でも、「（コピー）」は 1 行に収まる', await ev(`(() => { const n = [...document.querySelectorAll('.rm-own-text')].at(-1).lastChild, g = document.createRange(); g.selectNodeContents(n); return n.textContent === '（コピー）' && g.getClientRects().length === 1; })()`));
+    await setSize(1280, 900); await frames(4);
+    check('8 本目の札も、選ばれて見えている所に出る', await ev(`(() => { const g = document.querySelector('.rm-own'), c = g.querySelector('.rm-own-main[aria-checked="true"]'), all = [...g.querySelectorAll('.rm-own-main')]; if (!c || all.at(-1) !== c) return false; const a = g.getBoundingClientRect(), b = c.getBoundingClientRect(); return g.scrollHeight > g.clientHeight && b.top >= a.top - 1 && b.bottom <= a.bottom + 1; })()`));
+    await setSize(1440, 900);
+    // 12 字を超える名前でも、「」と助詞の間で折らない（行の頭を「を」にしない）
+    const FAR = 'とても長い名前の歩き その2・手を大きく振る（コピー）';
+    await makeOwn('歩き', FAR);
+    await more(FAR, '別の動きを重ねる…');
+    await waitFor(`document.querySelector('.rm-compose .rm-note')?.textContent.includes('周ぶん')`, 5000, '重ねる欄の文');
+    await frames(4);
+    const joint = await ev(`(() => { const n = document.querySelector('.rm-compose .rm-note'), w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT), at = []; for (let t = w.nextNode(); t; t = w.nextNode()) for (let i = 0; i < t.data.length; i++) { const g = document.createRange(); g.setStart(t, i); g.setEnd(t, i + 1); at.push([t.data[i], g.getBoundingClientRect().top]); } const i = at.findIndex((x) => x[0] === '」'); return [at[i + 1][0], Math.abs(at[i][1] - at[i + 1][1]) < 3, at.at(-1)[1] - at[0][1] > 10]; })()`);
+    check('長い名前でも、閉じかっこと「を」の間で折らない（文は 2 行以上）', J(joint) === J(['を', true, true]), J(joint));
+    await tap('.rm-compose button', '閉じる');
+    await more('歩き', '直す');
+    await waitStudio(true);
+    await sleep(300); // 入った直後は、下の帯の高さがまだ決まっていない（押す間にボタンが 24px 上へ動いて、押し損ねる）
+    const menu = () => ev(`(() => { const m = document.querySelector('.ra-menu'), r = m.getBoundingClientRect(); return { w: Math.round(r.width), in: r.left >= 0 && r.right <= document.documentElement.clientWidth, side: m.scrollWidth - m.clientWidth, items: [...m.querySelectorAll('.ra-mi')].map((b) => ({ t: b.textContent, title: b.title, cut: b.scrollWidth > b.clientWidth, h: b.offsetHeight })) }; })()`);
+    const openLib = async () => { await tap('.tl-top button[aria-label="ポーズ集"]'); await waitFor(`!!document.querySelector('.ra-menu')`, 3000, 'ポーズ集'); };
+    const keep = async (name) => { await openLib(); await tap('.ra-menu [role="menuitem"]', '今の姿勢を覚える…'); await waitFor(`document.activeElement?.tagName === 'INPUT'`, 3000, '名前の入力'); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: name }); await enter(); await frames(); };
+    await openLib();
+    const short = await menu();
+    check('短い項目だけの小窓は、幅 220 のまま', short.w === 220 && short.items.every((i) => !i.title && !i.cut), J(short));
+    await esc();
+    const NAME = 'とても長い名前のポーズ・右手を上げて左を見て少し腰を落とした姿勢';
+    await keep(NAME);
+    await openLib();
+    const long = await menu();
+    const it = long.items.find((i) => i.t.includes(NAME));
+    check('長い名前の小窓: 320 まで広げ、横に送る棒を出さない', long.w === 320 && long.in && long.side <= 0, J(long));
+    check('長い名前は「…」で省き、全部の名前は title で読める・高さはそのまま', !!it && it.title === it.t && it.cut && long.items.every((i) => i.h === it.h), J(it));
+    await shot('14-poses');
+    await esc();
+    // 選ぶ欄の下向きの印（.ra-input が背景を丸ごと書くと消える）
+    const fields = await ev(`['select', 'input'].map((tag) => { const e = document.createElement(tag); e.className = 'ra-input'; document.body.append(e); const s = getComputedStyle(e), r = [s.backgroundImage !== 'none', s.paddingRight]; e.remove(); return r; })`);
+    check('選ぶ欄には下向きの印と、その分の右の余白・文字の欄はそのまま', J(fields) === J([[true, '32px'], [false, '8px']]), J(fields));
   });
 
   check('コンソールのエラーが無い', consoleErrors.length === 0, consoleErrors.slice(0, 5).join(' / '));

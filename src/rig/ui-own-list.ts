@@ -111,7 +111,12 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
   const acts: Record<OwnAct, (m: RigAnimation) => void> = {
     edit: (m) => store.setView({ animId: m.id, studio: true }),
     rename: (m) => { renaming = m.id; render(); },
-    copy: (m) => { add(duplicateMotion(m), '動きを複製', m.id); },
+    copy: (m) => {
+      const c = duplicateMotion(m);
+      if (!add(c, '動きを複製', m.id)) return;
+      store.setView({ animId: c.id, playing: true }); // 選ぶと、下に隠れた札も見える所へ送られる
+      ctx.toast(addedMotionText(c.name));
+    },
     export: (m) => {
       ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name));
       if (guide?.get(m.id)) ctx.toast(`${ammotionFileName(m.name)} を保存しました。声・音は入りません。「…」の「音を WAV で保存」で残せます`, 'info', 7000);
@@ -160,7 +165,7 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     main.dataset.motion = m.id;
     main.setAttribute('role', 'radio');
     const name = h('span', 'rm-own-text');
-    m.name.split(/(?<=＋)/).forEach((t, i) => name.append(...(i ? [h('wbr'), t] : [t]))); // 「歩き＋手を振る」は「＋」の後で折る
+    m.name.split(/(?<=＋)|(?=（)/).forEach((t, i) => name.append(...(i ? [h('wbr'), t] : [t]))); // 「歩き＋手を振る」は「＋」の後で折る。「（コピー）」は「（」の前で折る（「）」の前で切らない）
     main.append(name);
     main.addEventListener('click', () => { store.setView({ animId: m.id, playing: true }); });
     const more = h('button', 'rm-own-more', '…');

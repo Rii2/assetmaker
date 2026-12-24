@@ -10,7 +10,7 @@ import type { Ease, RigAnimation } from './types.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 
 const HELP = 'キーから次のキーまでの、動き方です。キーを選んでいる間は、選んだ物の全部に掛かります。選んでいなければ、今の時刻の手前のキーです。形は、丸い取っ手を引いて決めます（Shift で 45 度・矢印キーで 0.01 ずつ）';
-const EASE_LABEL = '補間を変える';
+const EASE_LABEL = 'キーの間の動き方を変える';
 
 export interface EaseSection {
   readonly el: HTMLElement;
@@ -33,7 +33,7 @@ export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => v
   const state = h('output');
   field.head.append(state);
   const note = h('p', 'rm-note');
-  const seg = segEl('変わり方', EASE_CHOICES.map((e) => ({ v: e.id, t: e.label })), (v) => {
+  const seg = segEl('キーの間の動き方', EASE_CHOICES.map((e) => ({ v: e.id, t: e.label })), (v) => {
     const to = refs;
     g.commit(EASE_LABEL, (a) => setEaseRefs(a, to, v as Ease));
   });
@@ -68,7 +68,7 @@ export function easeSection(g: MotionGesture, history: (k: 'undo' | 'redo') => v
       if (now?.shape) box.set(now.shape);
       note.hidden = some;
       if (!some) {
-        note.textContent = to.picked ? '絵と合図のキーには、変わり方はありません'
+        note.textContent = to.picked ? '絵と合図のキーには、キーの間の動き方はありません'
           : a.tracks.some((tr) => tr.bone === bone && tr.keys.length > 1) ? '今の時刻より前に、この骨のキーがありません' : 'キーを 2 つ打つと、間の動き方を選べます';
       }
     },

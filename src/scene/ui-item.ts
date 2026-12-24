@@ -118,7 +118,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           f.range('縦に流す', { min: -1, max: 1, step: 0.01, fmt: flow, get: () => img().scroll?.y ?? 0, set: (x) => ctx.commit(setScroll(p(), cut().id, it.id, img().scroll?.x ?? 0, x), '絵を流す', `sc-${it.id}-y`) });
         }
         if (key) {
-          f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), '動き方'));
+          f.select('このキーから次まで', EASE_OPTIONS, () => now().keys.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, it.id, key.t, x as Ease), 'キーの間の動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, it.id, key.t), 'キーを消す')));
         }
         f.fold('奥行き・影・自動の動き', () => {

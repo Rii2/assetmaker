@@ -838,7 +838,7 @@ async function main() {
     const TWO = 'キーを 2 つ打つと、間の動き方を選べます';
     check('キーが無い・項目ごとに 1 個ずつの時は、もう 1 つ打つ案内', (await why([])) === TWO && (await why([track('armUpperL', 'rot', [[0, 10]]), track('armUpperL', 'tx', [[1, 0.1]])])) === TWO);
     check('今の時刻より後ろにしかキーが無い時の案内', (await why([track('armUpperL', 'rot', [[0.5, 10], [1, 20]])])) === '今の時刻より前に、この骨のキーがありません');
-    check('絵のキーだけを選んだ時の案内', (await why(ARM, [{ kind: 'swap', slot: 'mouth', t: 0.5 }], { slotTracks: [{ slot: 'mouth', tags: [{ t: 0.5, tag: 'closed' }] }] })) === '絵と合図のキーには、変わり方はありません');
+    check('絵のキーだけを選んだ時の案内', (await why(ARM, [{ kind: 'swap', slot: 'mouth', t: 0.5 }], { slotTracks: [{ slot: 'mouth', tags: [{ t: 0.5, tag: 'closed' }] }] })) === '絵と合図のキーには、キーの間の動き方はありません');
   });
 
   await step('H', 'グラフ', async () => {
