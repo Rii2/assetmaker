@@ -6,7 +6,7 @@ import { covers, fullness, givenName, guessSlots, isGuessTarget, isPlainName, re
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
-import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isHindName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
+import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isHindName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, limbStem, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
 import type { AttachTo, SoftName, WearName } from './slot-names.ts';
 import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS } from './types.ts';
 import type { Rect, RigSource, RigSourceLayer, RigTemplate, RigView, SlotGroup, Vec2 } from './types.ts';
@@ -24,6 +24,8 @@ export interface Unit {
   soft?: SoftName; arm?: boolean; group?: boolean; folded?: boolean;
   /** 付け根とも先とも全体とも読める手足の名前（「腕」「足」）・ゆずる言い方（着る物など）・そのままでは読めなかった名前（番号を外した物。同じスロットに、そのまま読めた名前の絵が在れば、そちらが先）・「左腕_線」「左腕_塗り」のような、1 枚の絵の一部。 */
   limb?: boolean; wear?: WearName; easy?: boolean; role?: boolean;
+  /** 左右の印・番号・「コピー」を外した、手足の名前（「足」「腕」「leg」）。番号で分けた手足（settleLimbs）を見つける時に使う。 */
+  stem?: string;
   /** グループの中の、付ける骨が分かる物（頬・ネクタイなど）。 */
   extras?: Placed[];
 }
@@ -119,7 +121,7 @@ function quadMidX(source: RigSource, view: RigView, easy: (name: string, seen: b
 }
 
 /** 名前 1 つを読んだ結果。slot か to（付ける骨）のどちらか。 */
-interface Hit { slot?: string; to?: AttachTo; variant: string | null; soft?: SoftName; arm?: boolean; ambig?: boolean; folded?: boolean; limb?: boolean; wear?: WearName; easy?: boolean; role?: boolean }
+interface Hit { slot?: string; to?: AttachTo; variant: string | null; soft?: SoftName; arm?: boolean; ambig?: boolean; folded?: boolean; limb?: boolean; wear?: WearName; easy?: boolean; role?: boolean; stem?: string }
 /** 中の絵が全部「替え絵」のグループ（子の名前が別のスロットと読めても、そのグループの物）。 */
 const FOLDED: ReadonlySet<string> = new Set(['item', 'headAcc', 'bodyAcc', 'cape']);
 const sideOf = (slot: string | undefined): 'L' | 'R' | null => (slot && /[LR]$/.test(slot) ? (slot.slice(-1) as 'L' | 'R') : null);
@@ -193,9 +195,9 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     // パーツの種類（08）が分かっている絵は、人の素体での動物の部分の名前と、ゆずる名前より種類を信じる
     if (kind && (soft || (!animal && ANIMAL_SLOT_IDS.has(m.slot.replace('?', 'L'))))) return null;
     const slot = animalSlot(m.slot, name, t, midX(layer), mid);
-    return { slot, variant: m.variant, soft, arm: isWholeArmName(word), limb: isLimbName(word), ambig: !(ours && inside !== undefined) && /^(foot|hand)[LR]$/.test(slot) && isAmbigName(word), folded: FOLDED.has(slotKind(slot)), easy: word !== name, role };
+    return { slot, variant: m.variant, soft, arm: isWholeArmName(word), limb: isLimbName(word), ambig: !(ours && inside !== undefined) && /^(foot|hand)[LR]$/.test(slot) && isAmbigName(word), folded: FOLDED.has(slotKind(slot)), easy: word !== name, role, stem: limbStem(word) ?? undefined };
   };
-  const unitOf = (h: Hit, label: string, p: Placed): Unit => ({ key: h.slot!, label, layers: [p], box: boxOf(p.layer), first: p.index, ambig: h.ambig, soft: h.soft, arm: h.arm, folded: h.folded, limb: h.limb, wear: h.wear, easy: h.easy, role: h.role });
+  const unitOf = (h: Hit, label: string, p: Placed): Unit => ({ key: h.slot!, label, layers: [p], box: boxOf(p.layer), first: p.index, ambig: h.ambig, soft: h.soft, arm: h.arm, folded: h.folded, limb: h.limb, wear: h.wear, easy: h.easy, role: h.role, stem: h.stem });
 
   // いま入っているグループの組。グループから出たら閉じる（中に別のスロットの絵がはさまっても、1 つの組のまま）。
   // 形から当てない時は、読み飛ばす絵や別のグループがはさまった所でも閉じる（今までと同じ結果にする）
@@ -459,6 +461,159 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
   return out;
 }
 
+// ---- 番号で分けた手足 -----------------------------------------------------------------------------
+
+/** 手足の絵の形（粗い点の集まり）。step = 点の間・(cx, cy) = 重心・(ux, uy) = 長い方の向き。 */
+interface Shape { layer: RigSourceLayer; pts: readonly Vec2[]; step: number; area: number; cx: number; cy: number; ux: number; uy: number }
+function shapeOf(layer: RigSourceLayer): Shape {
+  const { width: w, height: h, data } = layer.image, step = Math.max(1, Math.ceil(Math.max(w, h) / 24)), pts: Vec2[] = [];
+  for (let y = step >> 1; y < h; y += step) for (let x = step >> 1; x < w; x += step) if (data[(y * w + x) * 4 + 3] >= 64) pts.push({ x: layer.x + x, y: layer.y + y });
+  if (pts.length === 0) pts.push({ x: layer.x + w / 2, y: layer.y + h / 2 }); // 点の間に入った細い線
+  const n = pts.length, cx = pts.reduce((v, p) => v + p.x, 0) / n, cy = pts.reduce((v, p) => v + p.y, 0) / n;
+  let xx = 0, yy = 0, xy = 0;
+  for (const p of pts) { xx += (p.x - cx) ** 2; yy += (p.y - cy) ** 2; xy += (p.x - cx) * (p.y - cy); }
+  const turn = Math.atan2(2 * xy, xx - yy) / 2;
+  return { layer, pts, step, area: n * step * step, cx, cy, ux: Math.cos(turn), uy: Math.sin(turn) };
+}
+/** 組の、見えている絵の形。 */
+const shapeIn = (u: Unit): Shape => shapeOf(u.layers.find(shown)!.layer);
+/** (ux, uy) の向きに測った、形の両端。 */
+function reach(s: Shape, ux: number, uy: number): [number, number] {
+  let lo = Infinity, hi = -Infinity;
+  for (const p of s.pts) { const v = p.x * ux + p.y * uy; if (v < lo) lo = v; if (v > hi) hi = v; }
+  return [lo, hi + s.step];
+}
+/** a の点のうち、b の絵の上に在る割合。 */
+function covered(a: Shape, b: Shape): number {
+  const { image: { width: w, height: h, data }, x: bx, y: by } = b.layer;
+  return a.pts.filter((p) => { const x = Math.floor(p.x - bx), y = Math.floor(p.y - by); return x >= 0 && y >= 0 && x < w && y < h && data[(y * w + x) * 4 + 3] >= 64; }).length / a.pts.length;
+}
+/** 絵どうしの、いちばん近い所の間。 */
+function gapOf(a: Shape, b: Shape): number {
+  let near = Infinity;
+  for (const p of a.pts) for (const q of b.pts) near = Math.min(near, (p.x - q.x) ** 2 + (p.y - q.y) ** 2);
+  return Math.max(0, Math.sqrt(near) - Math.max(a.step, b.step) * 1.5);
+}
+const between = (a: Shape, b: Shape): number => Math.hypot(a.cx - b.cx, a.cy - b.cy);
+const longOf = (s: Shape): number => { const [lo, hi] = reach(s, s.ux, s.uy); return hi - lo; };
+/** 小さい方 b が、a と同じ所の絵か（線と塗り・上に重ねた柄・腕の横に少しはみ出した飾り）。 */
+function samePlace(a: Shape, b: Shape): boolean {
+  const on = Math.max(covered(b, a), covered(a, b)), [a0, a1] = reach(a, a.ux, a.uy), [b0, b1] = reach(b, a.ux, a.uy);
+  return on >= 0.6 || between(a, b) < (a1 - a0) * 0.1 || (on >= 0.5 && b.area < a.area / 4 && Math.min(a1, b1) - Math.max(a0, b0) >= (b1 - b0) * 0.7);
+}
+/** a から b へ、手足の 1 節ずつとして続いているか: 向きに沿って並び（横に並ばない・真ん中が相手の端の先に在る）、離れすぎていない。 */
+function follows(a: Shape, b: Shape): boolean {
+  const d = between(a, b), ux = (b.cx - a.cx) / d, uy = (b.cy - a.cy) / d;
+  if (!(d > 0)) return false;
+  const [a0, a1] = reach(a, ux, uy), [b0, b1] = reach(b, ux, uy), [p0, p1] = reach(a, -uy, ux), [q0, q1] = reach(b, -uy, ux), la = a1 - a0, lb = b1 - b0, ca = a.cx * ux + a.cy * uy, cb = b.cx * ux + b.cy * uy;
+  return Math.max(a1, b1) - Math.min(a0, b0) >= (Math.max(p1, q1) - Math.min(p0, q0)) * 0.8
+    && cb >= a0 + la * 0.75 && ca <= b1 - lb * 0.75 && gapOf(a, b) <= Math.max(la, lb) * 0.4;
+}
+/** 続いている a と b の長さのうち、b が a の先へ伸ばしている割合（足先と手 = 0.2 くらい・すねと前腕 = 0.5 くらい）。 */
+function adds(a: Shape, b: Shape): number {
+  const d = between(a, b), ux = (b.cx - a.cx) / d, uy = (b.cy - a.cy) / d, [a0, a1] = reach(a, ux, uy), [, b1] = reach(b, ux, uy);
+  return (b1 - a1) / (b1 - a0);
+}
+/** 2〜3 枚を、続いている順に並べる（どちらが付け根かは決めない）。続いていなければ null。 */
+function inLine(list: readonly Shape[]): Shape[] | null {
+  let line = [...list];
+  if (line.length === 3) {
+    // 重心がいちばん離れた 2 枚が両端
+    const [a, b, c] = line, ab = between(a, b), bc = between(b, c), ca = between(c, a);
+    line = ab >= bc && ab >= ca ? [a, c, b] : bc >= ca ? [b, a, c] : [a, b, c];
+  }
+  return line.every((s, i) => i === 0 || follows(line[i - 1], s)) ? line : null;
+}
+
+/** 「足」「手」だけの名前の組か（左右の印の無い物も）。 */
+const tipWord = (u: Unit): boolean => u.ambig === true || u.key === 'ashi?' || u.key === 'te?';
+const CHAINS = [['armUpper', 'armLower', 'hand'], ['legUpper', 'legLower', 'foot']] as const;
+/** 手足の付け根に近い、体の所。腕 = 胴の上の端（その腕の側へ寄せる）・脚と四足の脚 = 胴と腰の真ん中。胴が分からなければ、頭の下の端。どちらも無ければ null。 */
+function rootOf(arm: boolean, line: readonly Shape[], placed: ReadonlyMap<string, Unit[]>, ctx: PlaceCtx): Vec2 | null {
+  const box = (...slots: string[]): Rect | null => boundsOf([...slots.flatMap((s) => placed.get(s) ?? []), ...(ctx.worn ?? []).filter((w) => w.u.wear!.seat > 0 && slots.includes(w.slot)).map((w) => w.u)].flatMap((u) => u.layers).filter(shown).map((p) => p.layer));
+  const body = arm ? box('body') : box('body', 'hips'), head = body ? null : box('head', 'face');
+  if (head) return { x: head.x + head.w / 2, y: head.y + head.h };
+  if (!body) return null;
+  const x = body.x + body.w / 2;
+  return arm ? { x: x + (Math.sign(line.reduce((v, s) => v + s.cx - x, 0)) * body.w) / 4, y: body.y } : { x, y: body.y + body.h / 2 };
+}
+/** 並んだ絵の、どちらの端が付け根か（-1 = 並びの終わりの方・1 = 始めの方・0 = 分からない）。体に近い方。体の絵が無ければ、ずっと大きい方か、上の方。 */
+function rootEnd(line: readonly Shape[], root: Vec2 | null): number {
+  const a = line[0], b = line[line.length - 1], long = between(a, b) * 0.4, side = (v: number): number => (Math.abs(v) >= long ? Math.sign(v) : 0);
+  if (root) return side(Math.hypot(b.cx - root.x, b.cy - root.y) - Math.hypot(a.cx - root.x, a.cy - root.y));
+  return Math.min(a.area, b.area) < Math.max(a.area, b.area) * 0.6 ? Math.sign(a.area - b.area) : side(b.cy - a.cy);
+}
+/** 横向きで左右の書いていない絵は、描いた順で手前と奥へ 1 枚ずつ振ってある。1 本の腕・脚を分けた物（もう片方は名前で決まっているか、続いた 3 枚だけ）なら、同じ側へ戻す。 */
+function oneSide(placed: Map<string, Unit[]>): void {
+  for (const chain of CHAINS) {
+    const [L, R] = ['L', 'R'].map((s) => chain.flatMap((id) => placed.get(id + s) ?? []).filter(always)), free = (u: Unit): boolean => u.key.endsWith('?'), far = L.some((u) => !free(u)), near = R.some((u) => !free(u));
+    for (const stem of new Set([...L, ...R].filter(free).flatMap((u) => u.stem ?? []))) {
+      const list = [...L, ...R].filter((u) => free(u) && u.stem === stem), to = near ? 'L' : 'R';
+      if (list.length < 2 || (near && far) || (!near && !far && (list.length !== 3 || !inLine(list.map(shapeIn))))) continue;
+      for (const id of chain) {
+        const from = id + (near ? 'R' : 'L'), move = (placed.get(from) ?? []).filter((u) => list.includes(u)), rest = (placed.get(from) ?? []).filter((u) => !list.includes(u));
+        if (move.length === 0) continue;
+        if (rest.length > 0) placed.set(from, rest); else placed.delete(from);
+        placed.set(id + to, [...placed.get(id + to) ?? [], ...move].sort((a, b) => a.first - b.first));
+      }
+    }
+  }
+}
+/**
+ * 番号などで分けた、同じ側の同じ名前の手足（「左足1・2・3」「arm_L_1〜3」「左脚・左脚 のコピー」）を、番号ではなく場所の順（体に近い方から）で、付け根・中・先のスロットへ入れ直す（契約 §6.10）。
+ * ほかの名前の絵（「左靴」「左すね」）が在れば、それも 1 節に数える。同じ所に重なる絵（線と塗り）は、まとめて 1 節。1 節しか無ければ、何も変えない。
+ * 「太もも」と「靴」の間に在る「足」は、すね。返す物 = 順に並んでいると言えない組（placed から外してある。未割り当てへ出す）。
+ */
+function settleLimbs(placed: Map<string, Unit[]>, ctx: PlaceCtx): Unit[] {
+  const out: Unit[] = [];
+  if (ctx.view === 'side' && !ctx.quad) oneSide(placed);
+  const part = ctx.occupied.size > 0 || !['body', 'hips', 'head', 'face'].some((id) => placed.has(id)); // 差し替え・描き直した所だけの PSD: 決められない絵は、今の絵と合わせる側が決める（未割り当てに出すと、合わせられない）
+  for (const chain of CHAINS) for (const side of ['L', 'R']) {
+    const ids = chain.map((id) => id + side), arm = chain === CHAINS[0], here = (): Unit[] => ids.flatMap((id) => placed.get(id) ?? []).filter(always), worn = (id: string): Unit[] => (ctx.worn ?? []).filter((w) => w.slot === id && w.u.wear!.seat > 0 && w.u.layers.some(shown)).map((w) => w.u);
+    const stems = [...new Set(here().filter((u) => u.stem).sort((a, b) => Number(tipWord(a)) - Number(tipWord(b))).map((u) => u.stem!))]; // 「腕」「脚」を先に決める（「足」「手」は先のことが多い）
+    for (const stem of stems) {
+      const mine = here().filter((u) => u.stem === stem), ambig = tipWord(mine[0]);
+      if (mine.length < 2 && !(ambig && !arm && here().length + worn(ids[2]).length > 2)) continue;
+      let folded = false; // 折り曲げて重なった 2 節か、同じ所の 2 枚か分からない組が在る
+      const nodes: { s: Shape; units: Unit[] }[] = [];
+      for (const { u, s } of mine.map((u) => ({ u, s: shapeIn(u) })).sort((a, b) => b.s.area - a.s.area)) {
+        const on = nodes.filter((n) => samePlace(n.s, s)).sort((a, b) => covered(s, b.s) - covered(s, a.s))[0];
+        if (!on) { nodes.push({ s, units: [u] }); continue; }
+        on.units.push(u);
+        if (!u.role && s.area > on.s.area * 0.4 && between(on.s, s) > longOf(on.s) * 0.2) folded = true;
+      }
+      // ほかの名前で決まっている節（上に重ねてある物は数えない）。着る物は、離れて在る時だけ
+      const apart = (u: Unit): Shape[] => { const s = shapeIn(u); return nodes.some((n) => (n.s.area >= s.area ? samePlace(n.s, s) : samePlace(s, n.s))) ? [] : [s]; };
+      const named = ids.map((id) => (placed.get(id) ?? []).filter((u) => always(u) && u.stem !== stem && !(u.soft && nodes.length > 2))), known = named.map((l) => l.flatMap(apart)[0]);
+      const one = nodes.length === 1;
+      if (one) known[2] ??= worn(ids[2]).flatMap(apart)[0]; // 「太もも・足・ブーツ」
+      if (one && !(ambig && !arm && known[0] && !known[1] && known[2] && !named[0].some((u) => u.limb))) continue;
+      ids.forEach((id, i) => { known[i] ??= worn(id).flatMap(apart)[0]; });
+      if ((one && known[1]) || (ambig && arm && known[0])) continue; // 腕の先の「手」が何枚か = 手のひらと指など
+
+      const others = known.flatMap((s) => s ?? []), all = nodes.length + others.length, row = [...nodes.map((n) => n.s), ...others], line = folded || (all !== 2 && all !== 3) ? null : inLine(row) ?? (part && all === 2 && gapOf(row[0], row[1]) < Math.max(...row.map(longOf)) ? row : null); // 描き直した所だけの PSD は、中の 1 枚が無くて離れていてもよい
+      let seats: number[] | null = null, bit = false, hole = false;
+      if (line) {
+        // 付け根の側: ほかの名前の節が端に在れば、その名前から。無ければ、体に近い方
+        const end = line.length - 1, root = known[0] ? (line[0] === known[0] ? 1 : -1) : known[2] ? (line[end] === known[2] ? 1 : -1) : rootEnd(line, rootOf(arm && !ctx.quad, line, placed, ctx)), sure = root !== 0;
+        if (root < 0) line.reverse();
+        bit = end === 1 && line[0].area < line[1].area * 0.45; // 付け根の側に小さい絵 = 肩のフリルなど、腕や脚 1 枚に付く物
+        hole = end === 1 && gapOf(line[0], line[1]) > longOf(line[0]) * 0.1 && longOf(line[0]) > longOf(line[1]) * 1.3; // すき間が在って先が短い = 中の 1 枚が無い（隠してある・描き直した所だけの PSD）
+        if (sure && end === 1 && !bit && !ctx.occupied.has(ids[1])) seats = !hole && adds(line[0], line[1]) >= (ctx.quad ? 0.4 : 0.25) ? [0, 1] : [0, 2]; // 先の方が短ければ、足先・手
+        else if (sure && end === 2 && known.every((s, i) => !s || line[i] === s) && adds(line[0], line[1]) >= 0.2 && adds(line[1], line[2]) <= 0.6 && line[2].area <= line[0].area * 1.5) seats = [0, 1, 2];
+      }
+      if (!seats && (one || bit || known[1] || (ambig && known[0]) || part)) continue; // ほかの名前で、付け根か中が決まっている（足先が 2 枚など）
+      for (const id of ids) { const rest = (placed.get(id) ?? []).filter((u) => !mine.includes(u)); if (rest.length > 0) placed.set(id, rest); else placed.delete(id); }
+      if (!seats) { out.push(...mine); continue; }
+      for (const { s, units } of nodes) {
+        const seat = seats[line!.indexOf(s)], id = ids[seat];
+        placed.set(id, [...placed.get(id) ?? [], ...units.map((u) => ({ ...u, limb: seat === 0 && !seats!.includes(1) && !hole }))].sort((a, b) => a.first - b.first));
+      }
+    }
+  }
+  return out;
+}
+
 /** ゆずる言い方の組の行き先（席を取る順。同じなら広い物から）。同じ言葉の物どうしで左右を決める（「指輪」と「爪」を、左と右の 1 組とみなさない）。name = 自分のパーツにする時の名前。 */
 function dressUp(wears: readonly Unit[], ctx: PlaceCtx): Worn[] {
   return [...new Set(wears.map((u) => u.wear!.word))].flatMap((word) => {
@@ -528,6 +683,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
 
   const ctx: PlaceCtx = { view: t.view, quad: t.family === 'quadruped', center, occupied: o.occupied, ...(o.guess ? { size: source } : {}) };
   const wears = dressUp(c.wears, ctx), placed = placeUnits(c.units.filter((u) => u.layers.length > 0), { ...ctx, worn: wears });
+  if (o.guess) for (const u of settleLimbs(placed, { ...ctx, worn: wears })) c.loose.push(...[...u.layers, ...u.extras ?? []].map((p) => (p.layer.name === '基本' ? { ...p, layer: { ...p.layer, name: u.label } } : p)));
   /** 組を、スロットの骨に付けた自分のパーツにする。形から当てる時、グループの中の、出している絵のほか（重ねた「基本」に入っている元の絵）は、替え絵に回す。 */
   const attachUnit = (u: Unit, slot: string, name: string): void => {
     const face = u.layers.find(shown), def = slotDef(null, slot)!;

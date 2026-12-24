@@ -204,6 +204,8 @@ export function isWholeArmName(name: string): boolean { return ['腕', 'arm', '�
 const LIMB: ReadonlySet<string> = new Set([...AMBIG, '腕', 'arm', 'うで', 'arms', 'ude', '肩', 'shoulder', '脚', 'leg', 'legs', '前脚', '前あし', 'まえあし', '前肢', 'frontleg', 'foreleg', '後ろ脚', '後脚', '後ろあし', 'うしろあし', '後あし', '後肢', '後ろ肢', 'hindleg', 'backleg', 'rearleg']);
 /** 描き分け方しだいで、付け根とも先とも全体とも読める手足の名前（「腕」「脚」「肩」「手」「足」）か。 */
 export function isLimbName(name: string): boolean { return listed(LIMB, readHead(name, 'front').rest); }
+/** 手足の名前（肩を除く）の、左右の印を外した言葉。手足の名前でなければ null。 */
+export function limbStem(name: string): string | null { const { rest } = readHead(name, 'front'); return isLimbName(name) && softName(name) === null ? hira(rest) : null; }
 
 // ---- 名前の芯（後ろの番号・コピーを外す）----------------------------------------------------------
 
