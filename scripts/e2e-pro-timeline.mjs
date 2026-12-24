@@ -1049,7 +1049,7 @@ async function main() {
     await shot('M-key');
     await pickMenu('一定');
     let m = await mot();
-    check('補間が変わる（1 手）', m.tracks[0].keys[1].ease === 'linear' && (await undoLabel()) === '補間を変える', JSON.stringify(m.tracks[0].keys[1]));
+    check('キーの間の動き方が変わる（1 手）', m.tracks[0].keys[1].ease === 'linear' && (await undoLabel()) === 'キーの間の動き方を変える', JSON.stringify(m.tracks[0].keys[1]));
     await undo();
     // 「曲線…」: ③ の数値の欄の曲線へ。用意: 骨の欄が全部出ていて、曲線の箱が巻物の外
     await rigX(`(d.store.setView({ selectedBone: 'armUpperL' }), 0)`);

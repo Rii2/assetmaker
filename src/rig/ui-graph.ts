@@ -228,7 +228,7 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
       keys.set(p.before);
       if (p.what === 'point' && p.t !== p.pt.t) seek(p.pt.t);
     } else if (p.moved) {
-      if (p.what !== 'rect') g.commit(p.what === 'point' ? 'キーを動かす' : '補間を変える');
+      if (p.what !== 'rect') g.commit(p.what === 'point' ? 'キーを動かす' : 'キーの間の動き方を変える');
     } else if (p.what === 'point') {
       if (p.had) keys.set(p.shift ? p.before.filter((r) => refId(r) !== p.pt.id) : [p.pt.ref]);
     } else if (p.what === 'rect') {
