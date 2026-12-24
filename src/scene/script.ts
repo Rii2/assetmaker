@@ -117,6 +117,17 @@ function lastSkin(p: SceneProject, castId: string): string | null {
   const it = p.cuts.flatMap((c) => c.items).filter((i) => i.kind === 'actor' && i.castId === castId).at(-1); const id = it?.kind === 'actor' ? it.skinId : null;
   return p.cast.find((m) => m.id === castId)?.character.skins.some((s) => s.id === id) ? id : null;
 }
+/**
+ * 足した人形（出演者 id）に着せる衣装。作品に居る同じ人形が、取り込んだ見た目（null）と色違いのどちらを多く着ているかを数えて、少ない方。
+ * worn = まだカットに居ない人の衣装。
+ */
+export function dollLook(p: SceneProject, id: string, worn: ReadonlyMap<string, string | null> = new Map()): string | null {
+  const me = p.cast.find((m) => m.id === id)?.character; const alt = me?.skins.at(-1)?.id;
+  if (!me || !alt) return null;
+  const same = p.cast.filter((m) => m.id !== id && m.character.name === me.name && m.character.templateId === me.templateId);
+  const odd = same.filter((m) => (worn.get(m.id) ?? lastSkin(p, m.id)) === alt).length;
+  return odd < same.length - odd ? alt : null;
+}
 /** まだ何もしていない作品か（カットが 1 つだけで、その中も音楽も空）。 */
 function untouched(p: SceneProject): boolean {
   const [c] = p.cuts;

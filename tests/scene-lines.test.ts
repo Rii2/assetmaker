@@ -2,8 +2,8 @@
 // 11 動画の話す人とセリフ（docs/assetmaker/pro-contract.md §12.5〜12.8）の試験: 話す人の控え・台本から作り直す・声の重なり・名前を変える。
 import * as E from '../src/scene/edit.ts';
 import { addMarker, setBeat } from '../src/scene/markers.ts';
-import { sampleProject } from '../src/scene/sample.ts';
-import { buildFromScript, parseScript } from '../src/scene/script.ts';
+import { addMannequin, sampleProject } from '../src/scene/sample.ts';
+import { buildFromScript, dollLook, parseScript } from '../src/scene/script.ts';
 import type { Built, ScriptOptions } from '../src/scene/script.ts';
 import { CUT_MAX, SCENE_MAX_SECONDS } from '../src/scene/types.ts';
 import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
@@ -73,6 +73,14 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   check('最後に着ていた衣装を使う（手で替えた人も）', worn(again({ replace: true }, dressed).p.cuts) === `アキ=${red},ハル=${red}`, worn(again({ replace: true }, dressed).p.cuts));
   const lost = { ...first.p, cast: first.p.cast.map((m) => (m.id === haruCast ? { ...m, character: { ...m.character, skins: [] } } : m)) }; check('無くなった衣装なら、今の見た目', worn(again({ replace: true }, lost).p.cuts) === 'アキ=今,ハル=今');
   check('skins で渡した衣装が勝つ', worn(again({ replace: true, skins: { ハル: null } }).p.cuts) === 'アキ=今,ハル=今');
+
+  // 後から足した人形
+  const join = (p: SceneProject, w: string): SceneProject => { const r = must(addMannequin(p, w)); return freeze(buildFromScript(r.p, parseScript(`${w}「やあ」`), { ...OPT, cast: { [w]: r.id }, skins: { [w]: dollLook(r.p, r.id) } }, r.p.cuts[0].id).p); };
+  const one = join(E.newProject(), 'イ'); const two = join(one, 'ロ'); const four = join(join(two, 'ハ'), 'ニ'); const alt = four.cast[0].character.skins.at(-1)!.id; const last = (p: SceneProject): string => worn(p.cuts.slice(-1));
+  check('人形を 1 人ずつ後から足しても、1 人おきに色違い', worn(four.cuts) === `イ=今,ロ=${alt},ハ=今,ニ=${alt}`, worn(four.cuts));
+  check('残った 1 人が色違いなら、足した人は取り込んだ見た目', last(join(E.removeCast(two, two.cast[0].id), 'ハ')) === 'ハ=今' && last(join(E.removeCast(two, two.cast[1].id), 'ハ')) === `ハ=${alt}`);
+  const mine = freeze({ ...one, cast: one.cast.map((m) => ({ ...m, character: { ...m.character, name: '自分のキャラ' } })) }); check('自分のキャラクターは、数に入れない', last(join(mine, 'ロ')) === 'ロ=今', last(join(mine, 'ロ')));
+  let many = E.newProject(); const given = new Map<string, string | null>(); for (const w of ['イ', 'ロ', 'ハ']) { const r = must(addMannequin(many, w)); given.set(r.id, dollLook(r.p, r.id, given)); many = r.p; } check('一度に 3 人足した時は、今までどおり 2 人目だけ色違い', J([...given.values()]) === J([null, alt, null]));
 
   // 頭の空のカット
   check('まっさらな作品なら、空の「カット 1」を残さない', first.p.cuts.length === 2 && first.p.cuts[0].lines[0]?.text === 'おはよう' && first.first === first.p.cuts[0].id && first.made === 2, first.p.cuts.map((c) => `${c.name}(${c.lines.length})`).join());
