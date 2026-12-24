@@ -46,11 +46,13 @@
 export interface StoredGuide { id: string; name: string; rate: 48000; channels: Int16Array[]; offset: number; volume: number; text?: string; at: number }
 export interface GuideBackend { all(): Promise<StoredGuide[]>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
 export const GUIDE_MAX = 40; export const GUIDE_MAX_SECONDS = 60;
-export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean; current?(): string | null }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
+export interface GuidePage { win: EventTarget; doc: EventTarget & { readonly visibilityState: string }; notes?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null }
+export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean; hold?: Promise<boolean>; current?(): string | null; onFail?(): void; page?: GuidePage | null }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
 export function packGuide(id: string, g: RigGuide, at: number): StoredGuide; export function unpackGuide(v: unknown): { id: string; guide: RigGuide; at: number } | null; // 壊れた物は null
 ```
-- `set` はすぐ画面に効き（同期）、保存は後から。保存に失敗しても画面では使え続ける。
-- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、最後に触ったのがいちばん古い物から捨てる（`current()` が返す、今開いている動きの音は捨てない）。
+- `set` はすぐ画面に効き（同期）、保存は後から。保存に失敗しても画面では使え続ける（`onFail` で 1 回だけ知らせる）。同じ音のずれ・音量を引いている間は 0.3 秒に 1 回まで、差し替えと消すのはすぐ書く。
+- 画面が隠れる・閉じる時（`page`）は、待っている書き込みをすぐ始め、ずれと音量だけを localStorage `assetmaker.rig.guide.last` に控える（次の読み込みで当てる）。長い音（20 秒〜）を差し替えた瞬間に窓を閉じると、その音は残らない（書き切れない。閉じる前に聞く事はしない）。
+- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。ほかの窓が開いている・`hold` が true の間は捨てない。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、最後に触ったのがいちばん古い物から捨てる（`current()` が返す、今開いている動きの音は捨てない）。
 - 2 本の声（ステレオ）まで。60 秒で切る。`offset` は -60〜20・`volume` は 0〜1 に収める。
 
 ### 1.3 `src/rig/voice-prefs.ts`・`src/rig/ui-mouth-options.ts`
