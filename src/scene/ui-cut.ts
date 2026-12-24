@@ -95,7 +95,7 @@ export function mountCut(root: HTMLElement, ctx: SceneCtx): Section {
         f.row(f.button('◆ 今の時刻にキー', () => { const n = ctx.now(); ctx.commit(camera(p(), n.cut.id, n.t, {}, true), 'カメラのキー'); }),
           f.button('キーを全部消す', () => { const n = ctx.now(); ctx.commit(clearKeys(p(), n.cut.id, null, n.t), 'カメラのキーを消す'); }, { show: () => cut().camera.length > 1 }));
         if (key) {
-          f.select('このキーから次まで', EASE_OPTIONS, () => cut().camera.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, null, key.t, x as Ease), '動き方'));
+          f.select('このキーから次まで', EASE_OPTIONS, () => cut().camera.find((k) => Math.abs(k.t - key.t) < 1e-4)?.ease ?? 'inOut', (x) => ctx.commit(setKeyEase(p(), cut().id, null, key.t, x as Ease), 'キーの間の動き方'));
           f.row(f.button('このキーを消す', () => ctx.commit(removeKey(p(), cut().id, null, key.t), 'キーを消す')));
         }
         f.row(f.button('＋ 揺れ', () => { const n = ctx.now(); const r = addShake(p(), n.cut.id, n.t); if (r.id) { ctx.commit(r.p, '揺れを足す'); store.setView({ pick: { kind: 'shake', id: r.id } }); } }, { tip: '今の時刻から画面を揺らす' }));
