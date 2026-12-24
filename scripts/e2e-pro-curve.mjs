@@ -499,6 +499,47 @@ async function main() {
     await undoesTo(loop0, 'つなぎ目の ◆ を続けて 2 回');
   });
 
+  await step('M', '引くと動く骨・タイムラインの骨の行から選ぶ', async () => {
+    await setMotion({ duration: 2, tracks: [track('armUpperR', 'rot', [[0, 0], [1, -40]]), track('armLowerR', 'rot', [[0, 0], [1, 60]]), track('root', 'tx', [[0, 0], [1, 0.1]])] });
+    const picks = () => ev(`document.querySelector('${RI} .ri-pulled').checkVisibility() ? [...document.querySelectorAll('${RI} .ri-pulls button')].map((b) => b.textContent).join(' / ') : ''`), bone = () => ev(`${D}.store.view.selectedBone`);
+    const see = async (b) => { await setView({ selectedBone: b }); await frames(3); return picks(); };
+    await seek(1);
+    const m0 = await motion(), hand = await see('handR'), hip = await see('hip'), knee = await see('legLowerL'), arm = await see('armUpperR');
+    check('手を選ぶと、本当に回る上腕と前腕の角度が並ぶ', hand === '上腕（右） -40.0° / 前腕（右） 60.0°', hand);
+    check('札の前に「引くと動く骨」と出る', (await ev(`document.querySelector('${RI} .ri-pullcap').textContent`)) === '引くと動く骨');
+    check('腰は全身のずれ・ひざはもも・自分が回る骨には出ない', hip === '足もと 横 10.0%・縦 0.0%' && /^太もも（左） 0.0°$/.test(knee) && arm === '', `${hip}・${knee}・${arm}`);
+    await see('handR');
+    await shot('M-hand');
+    await clickOn(`${RI} .ri-pulls button[data-bone="armLowerR"]`);
+    check('札を押すと、その骨へ移る（時刻も動きも変わらない）', (await bone()) === 'armLowerR' && (await value('rot')) === '60.0' && near(await time(), 1) && (await motion()) === m0, String(await bone()));
+    await setView({ finish: false }); // 関節が見えていないと引けない
+    await see('handR');
+    const p = await ev(`(() => { const c = document.querySelector('#rig-stage canvas[data-joints]'), r = c.getBoundingClientRect(), [z, ox, oy] = c.dataset.xf.split(',').map(Number), q = JSON.parse(c.dataset.joints).handR; return { x: r.x + q[0] * z + ox, y: r.y + q[1] * z + oy }; })()`);
+    let mid = '';
+    await drag(p.x, p.y, p.x - 30, p.y - 40, {}, async () => { mid = await picks(); });
+    check('手を引いている間も、札の角度が付いてくる・離すとその値でキーになる', mid !== hand && mid === (await picks()) && near(Number(/前腕（右） ([\d.-]+)°/.exec(mid)?.[1]), (await keysOf('armLowerR', 'rot')).at(-1).v, 0.006), `${hand} → ${mid}`);
+    await undoesTo(m0, '手を引く');
+    // 行から選ぶ
+    const row = (r, s) => `.tl-row[data-row="${r}"] ${s}`;
+    await clickOn(row('all', '.tl-exp'));
+    await clickOn(row('g:armR', '.tl-exp'));
+    await seek(0.5);
+    await clickOn(row('b:armUpperR', '.tl-lab-text'));
+    check('骨の行の名前を押すと、その骨を選ぶ', (await bone()) === 'armUpperR' && (await value('rot')) === '-20.0' && near(await time(), 0.5), String(await bone()));
+    const k = await markBox('b:armLowerR', 1);
+    await clickAt(k.x, k.y);
+    check('骨の行の印を押すと、キーとその骨を選ぶ（時刻は動かない）', (await bone()) === 'armLowerR' && (await picked()) === 1 && near(await time(), 0.5), `${await bone()}・${await picked()}・${await time()}`);
+    const k2 = await markBox('b:armUpperR', 1);
+    await clickAt(k2.x, k2.y, SHIFT);
+    check('Shift で足す時は、骨は替わらない', (await bone()) === 'armLowerR' && (await picked()) === 2, `${await bone()}・${await picked()}`);
+    const k3 = await markBox('all', 1);
+    await clickAt(k3.x, k3.y);
+    check('「全部」の行の印では、骨は替わらない', (await bone()) === 'armLowerR', String(await bone()));
+    await clickOn(row('g:armR', '.tl-exp'));
+    await clickOn(row('all', '.tl-exp'));
+    check('ここまでで、動きは変わっていない', (await motion()) === m0);
+  });
+
   await step('D', 'つまみ', async () => {
     await setView({ selectedBone: 'armUpperL' });
     await seek(0.5);
@@ -1098,6 +1139,10 @@ async function main() {
       await sleep(150);
       const a = await ev(`${LOOK}(document.querySelector('${RI}'), document.querySelector('.inspector-scroll'))`);
       await shot(`I-${tag}`);
+      await setView({ selectedBone: 'handL' }); // 引くと動く骨が 2 つ
+      await frames(4);
+      const two = await ev(`${LOOK}(document.querySelector('${RI}'), document.querySelector('.inspector-scroll'))`);
+      await shot(`I-${tag}-hand`);
       await setView({ selectedBone: 'head' });
       await frames(4);
       await ev(`document.querySelector('${RI}').scrollIntoView({ block: 'start' }); true`);
@@ -1111,7 +1156,7 @@ async function main() {
       const c = await ev(`${LOOK}(document.querySelector('#gr-host'), null)`), col = await ev(COLORS);
       await shot(`I-${tag}-graph`);
       await closeGraph();
-      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 数値の欄（${a.w}px）に、重なり・はみ出し・切れた字・小さすぎる物なし`, a.bad.length + b.bad.length === 0, [...a.bad, ...b.bad].join(' / '));
+      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 数値の欄（${a.w}px）に、重なり・はみ出し・切れた字・小さすぎる物なし`, a.bad.length + b.bad.length + two.bad.length === 0, [...a.bad, ...b.bad, ...two.bad].join(' / '));
       check(`${w}px ${dark ? 'ダーク' : 'ライト'}: グラフ（${c.w}px）も同じ・線の色は 5 種で 3:1 以上`, c.bad.length === 0 && col.min >= 3 && col.kind === 5 && col.rest >= 3, `${JSON.stringify(col)} ${c.bad.join(' / ')}`);
       // タイムラインの中の物
       GR = REAL;

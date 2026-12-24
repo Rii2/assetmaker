@@ -3,13 +3,14 @@
 // キーを打つ・動かす・変わり方を変えるのは key-ops.ts・key-rows.ts を通す（繰り返しの継ぎ目・補間の引き継ぎは、そちらの決まり）。
 import { sampleKeys } from './anim.ts';
 import { cleanCurve, CURVE_PRESETS, CURVE_Y_MAX, CURVE_Y_MIN, curveOfEase, nearEase, sameCurve } from './curve.ts';
-import { isFaceControl, mouthName, variantTag } from './family.ts';
+import { boneDef, isFaceControl, mouthName, variantTag } from './family.ts';
 import { moveRefs, setEaseRefs } from './key-ops.ts';
 import { closeRows, EPS_T, fixOf, hitsOf, isSmooth, openRows, refOf, restOf, rowId, writeAt } from './key-rows.ts';
 import type { Hit, RowAt } from './key-rows.ts';
 import { sameWant } from './key-split.ts';
 import { MOTION_MAX_KEYS, snapMotionTime } from './motion-edit.ts';
 import { swapLabel, Z_LIMIT } from './slot-keys.ts';
+import { grabKind } from './pose-edit.ts';
 import type { AnyRef } from './pose-types.ts';
 import type { BoneProp, Ease, EaseCurve, Key, RigAnimation, SlotContent, SlotWant } from './types.ts';
 
@@ -99,6 +100,11 @@ export function boneRefsAt(a: RigAnimation, bone: string, t: number): AnyRef[] {
 /** その骨で使う項目。顔のつまみは、ずらすだけ（まぶたは縦だけ・-100〜100 %）。 */
 export function propsOf(bone: string): readonly BoneProp[] {
   return !isFaceControl(bone) ? GRAPH_KINDS : bone === 'lidL' || bone === 'lidR' ? ['ty'] : ['tx', 'ty'];
+}
+/** その関節をステージで引いた時に、代わりに動く骨（根元の側から）。手と足は上の 2 本・ひじ・ひざ・胸・首・頭は 1 つ根元の骨が回る・腰は全身（root）がずれる。引いても自分が動く物・引けない物は空。 */
+export function pulledBones(bone: string): string[] {
+  const kind = grabKind(bone), up = boneDef(bone)?.parent, top = up && boneDef(up)?.parent;
+  return !up || kind === 'none' ? [] : kind === 'ik' && top ? [top, up] : [up];
 }
 /** 骨の今の姿勢を、時刻 t に固める: 動いている項目の全部（1 つも無ければ「回す」・顔のつまみは使う項目）に、今の値のキーを打つ。 */
 export function keyBone(a: RigAnimation, bone: string, t: number, value: (prop: BoneProp) => number): RigAnimation {

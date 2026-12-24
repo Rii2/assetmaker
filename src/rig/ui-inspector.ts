@@ -3,7 +3,7 @@
 import './rig-inspector.css';
 import { sampleAnimation } from './anim.ts';
 import { allSlots, boneDef, boneLabel, isFaceControl, slotKey, slotLabel } from './family.ts';
-import { boneRefsAt, boneRow, fmtNum, innerOf, keyBone, propsOf, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
+import { boneRefsAt, boneRow, fmtNum, innerOf, keyBone, propsOf, pulledBones, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
 import type { SwapChoice, ValueKind } from './graph-model.ts';
 import { deleteRefs } from './key-ops.ts';
 import { EPS_T, indexAt, openRows, rowId } from './key-rows.ts';
@@ -198,6 +198,30 @@ export const mountInspector: RigInspectorMount = (ctx) => {
 
   // ---- 値の行 ----
   const rotRow = row('回す', field('rot'), dot('rot'), range('rot'));
+  // 引くと、選んだ骨ではなく、根元の側の骨が動く関節（手・ひざ・頭 …）。付いた値がどこに在るのかを出し、押すとその骨へ移る
+  const pulled = h('div', 'ri-pulled'), pulledList = h('span', 'ri-pulls');
+  pulled.append(h('span', 'ri-pullcap', '引くと動く骨'), pulledList);
+  let pulls: { bone: string; value: HTMLElement }[] = [], pulledOf = '';
+  function drawPulled(bone: string, bones: Readonly<Record<string, BonePose>>): void {
+    const sig = `${bone} ${store.template.id}`;
+    if (sig !== pulledOf) {
+      pulledOf = sig;
+      pulls = pulledBones(bone).map((id) => ({ bone: id, value: h('b') }));
+      pulledList.replaceChildren(...pulls.map(({ bone: id, value }) => {
+        const b = h('button', 'ri-to', `${boneLabel(store.template, id)} `);
+        b.type = 'button';
+        b.dataset.bone = id;
+        b.append(value);
+        b.addEventListener('click', () => store.setView({ selectedBone: id }));
+        return b;
+      }));
+    }
+    pulled.hidden = pulls.length === 0;
+    for (const { bone: id, value } of pulls) {
+      const p = bones[id] ?? REST_BONE;
+      value.textContent = id === 'root' ? `横 ${withUnit('tx', p.tx)}・縦 ${withUnit('ty', p.ty)}` : withUnit('rot', p.rot);
+    }
+  }
   const move = fold('ずらす・大きさ');
   const cells = Object.fromEntries((['tx', 'ty', 'sx', 'sy'] as const).map((k) => [k, row(VALUES[k].label, field(k), dot(k))])) as Record<Exclude<BoneProp, 'rot'>, HTMLElement>;
   move.body.classList.add('ri-grid');
@@ -238,7 +262,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   art.body.append(partRow, row('絵', swapSel, swapDot.el), row('透明度', field('alpha'), range('alpha'), dot('alpha')), row('描く順', order.el, zDot.el));
 
   const values = h('div', 'ri-values');
-  values.append(head, when, rotRow, move.el, art.el);
+  values.append(head, when, rotRow, pulled, move.el, art.el);
   const ease = easeSection(g, history);
   el.append(none, values, ease.el);
 
@@ -266,7 +290,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
 
   // ---- 描く ----
   function drawBone(a: RigAnimation, c: RigCharacter, bone: string, t: number): void {
-    const p: BonePose = sampleAnimation(a, t).bones[bone] ?? REST_BONE, rows = openRows(a), props = propsOf(bone);
+    const { bones } = sampleAnimation(a, t), p: BonePose = bones[bone] ?? REST_BONE, rows = openRows(a), props = propsOf(bone);
     const parts = partsOf(c, bone);
     if (!g.busy) {
       const lim = store.view.limitsOn ? widenLimits(limitsFor(store.template), sampleAnimation(a, t))[bone] ?? null : null;
@@ -298,6 +322,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     rotRow.hidden = !props.includes('rot');
     for (const k of ['tx', 'ty', 'sx', 'sy'] as const) cells[k].hidden = !props.includes(k);
     props.forEach(show);
+    drawPulled(bone, bones);
     const moved = props.filter((k) => k !== 'rot' && Math.abs(p[k] - base[k]) > 5e-5);
     move.set(moved.length > 1 ? `${moved.length} 項目` : moved.length ? `${VALUES[moved[0]].label} ${withUnit(moved[0], p[moved[0]])}` : '', props.some((k) => k !== 'rot' && keyed(rows, boneRow(bone, k), t)));
     const want = wish.get(group(bone)) ?? group(bone) !== 'move:limb';

@@ -4,13 +4,16 @@ import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.
 import { bezierEase, cleanCurve, CURVE_PRESETS, curveOfEase, sameCurve } from '../src/rig/curve.ts';
 import {
   axisOf, bendRefs, bendTo, boneRefsAt, boneRow, curveSpan, dragKeys, EASE_CHOICES, easeLike, easeStateOf, easeTargets, fitAxis, fmtNum, fmtValue, GRAPH_KINDS, handlesOf, hitPoint,
-  innerOf, keyBone, linePath, moveHandle, parseNum, pointsIn, propsOf, putValue, reach, shownOf, snap45, swapChoices, VALUES, vOf, withUnit, yOf,
+  innerOf, keyBone, linePath, moveHandle, parseNum, pointsIn, propsOf, pulledBones, putValue, reach, shownOf, snap45, swapChoices, VALUES, vOf, withUnit, yOf,
 } from '../src/rig/graph-model.ts';
 import type { GraphPoint, ValueKind } from '../src/rig/graph-model.ts';
 import { deleteRefs, refExists, refId, setEaseRefs } from '../src/rig/key-ops.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
 import { newMotion, setEase } from '../src/rig/motion-edit.ts';
 import { motionGesture } from '../src/rig/motion-gesture.ts';
+import { changedBones, dragJoint, jointWorld } from '../src/rig/pose-edit.ts';
 import { setAlpha, setSwap, Z_LIMIT } from '../src/rig/slot-keys.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import type { AnyRef } from '../src/rig/pose-types.ts';
 import type { Attachment, BoneProp, Ease, EaseCurve, Key, RigAnimation, RigStore, SlotContent } from '../src/rig/types.ts';
 
@@ -325,6 +328,20 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
   const e = make();
   e.s.view.studio = false;
   check('スタジオの外では何もしない', e.g.motion() === null && e.g.preview(put(9)) === null && e.g.commit('x', put(9)) === null && e.log.length === 0);
+}
+
+// ---- 引くと動く骨 ----
+{
+  const say = (b: string): string => pulledBones(b).join('+');
+  check('引くと動く骨: 手と足は上の 2 本・ひじ・ひざ・首・頭・胸は 1 つ根元・腰は全身', ['handR', 'footL', 'armLowerR', 'legLowerL', 'neck', 'head', 'chest', 'hip'].map(say).join() === 'armUpperR+armLowerR,legUpperL+legLowerL,armUpperR,legUpperL,chest,neck,hip,root', ['handR', 'footL', 'armLowerR', 'legLowerL', 'neck', 'head', 'chest', 'hip'].map(say).join());
+  check('引くと動く骨: 自分が動く物・引けない物・知らない骨は空', ['root', 'armUpperL', 'hairFront', 'gaze', 'x'].every((b) => pulledBones(b).length === 0));
+  // 本当に引いて、値の変わった骨と比べる
+  const FRONT = BUILTIN_TEMPLATES.find((t) => t.id === 'front-standard')!, c = buildMannequin(FRONT), still = { bones: {}, slots: {} }, j = jointWorld(c, FRONT, still);
+  const bad = ['handR', 'footL', 'armLowerR', 'legLowerL', 'neck', 'head', 'chest', 'hip'].filter((b) => {
+    const to = dragJoint(c, FRONT, still, b, { x: j[b].x + 12, y: j[b].y - 9 }, { limits: null, pins: [] }), moved = changedBones(still, to).filter((x) => x !== b);
+    return !moved.length || [...moved].sort().join() !== pulledBones(b).sort().join();
+  });
+  check('引くと動く骨: 本当に引いて動いた骨と同じ', bad.length === 0, bad.join());
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

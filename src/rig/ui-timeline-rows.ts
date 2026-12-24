@@ -80,9 +80,11 @@ export function createRows(ctx: TlCtx, win: TlWin, o: { compact(): boolean; grap
 
   /** その行の印の、選ばれている印の集まり（引いている間は、引き始めた時の物）。 */
   const idsOf = (v: RowView): ReadonlySet<string> => (ghost && v.kind !== 'blocks' ? ghost.ids : keys.ids);
+  /** 骨の行の印を選んだら、その骨も選ぶ（ステージの印と右の欄が付いてくる）。選びに足す・外す時は、今の骨のまま。 */
+  const pickBone = (v: RowView, mark: Mark | null, add: boolean): void => { if (mark && !add && v.id.startsWith('b:')) store.setView({ selectedBone: v.id.slice(2) }); };
   const wire = (v: RowView) => (b: HTMLButtonElement, i: number): void => {
     // キーボードの Enter・Space（click の detail が 0）だけここで受ける。マウスは track の pointerdown が受ける
-    b.addEventListener('click', (e) => { if (e.detail === 0) o.on.enter(v, v.marks[i], e.shiftKey); });
+    b.addEventListener('click', (e) => { if (e.detail !== 0) return; const m = v.marks[i]; o.on.enter(v, m, e.shiftKey); pickBone(v, m, e.shiftKey); });
     b.addEventListener('keydown', (e) => {
       if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       const a = ctx.anim();
@@ -112,7 +114,7 @@ export function createRows(ctx: TlCtx, win: TlWin, o: { compact(): boolean; grap
     return v.kind === 'blocks' ? blockAt(v.marks.filter(isBlock), x, win.dur, win.lane())?.block ?? null : hitMark(v.marks, x, win.dur, win.lane());
   }
   function listen(v: RowView): void {
-    v.track.addEventListener('pointerdown', (e) => { if (e.button === 0 && ctx.anim()) o.on.down(v, markAt(v, e), e); });
+    v.track.addEventListener('pointerdown', (e) => { if (e.button !== 0 || !ctx.anim()) return; const m = markAt(v, e); o.on.down(v, m, e); pickBone(v, m, e.shiftKey); });
     v.track.addEventListener('contextmenu', (e) => { if (!ctx.anim()) return; e.preventDefault(); o.on.menu(v, markAt(v, e), e); });
     if (v.kind === 'blocks') v.track.addEventListener('pointermove', (e) => {
       const hit = blockAt(v.marks.filter(isBlock), win.laneX(e.clientX), win.dur, win.lane());
@@ -139,6 +141,7 @@ export function createRows(ctx: TlCtx, win: TlWin, o: { compact(): boolean; grap
       });
       lab.append(x);
     } else if (row.kind === 'bone' || row.kind === 'slot') lab.classList.add('tl-lab-bone');
+    if (row.kind === 'bone') { lab.style.cursor = 'pointer'; lab.addEventListener('click', () => store.setView({ selectedBone: row.bones[0] })); }
     const text = h('span', 'tl-lab-text', row.label);
     if (row.sub) { const two = h('span', 'tl-lab-2'); two.append(text, h('span', 'tl-lab-sub', row.sub)); lab.append(two); } else lab.append(text);
     lab.title = row.sub ? `${row.label}・${row.sub}` : row.label;
