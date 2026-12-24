@@ -1,6 +1,6 @@
 // .amscene（作品の包み）の読み書き。包み = ZIP（無圧縮）: project.json・cast/<id>.amchar・images/<id>・sounds/<id>。
 // 出演者は 10 アニメの .amchar をそのまま入れる（10 でも開ける）。絵と音は元のファイルのまま。DOM なし（PNG は PngCodec に任せる）。
-import { packCharacter, unpackCharacter } from '../rig/package.ts';
+import { droppedNotes, fitMotionsJson, packCharacter, unpackCharacter } from '../rig/package.ts';
 import { AUTO_DEFAULT, RigError } from '../rig/types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { UnzipLimitError, unzip } from '../util/unzip.ts';
@@ -24,13 +24,21 @@ const enc = new TextEncoder();
 
 /** 包みの大きさの上限。 */
 const PACKAGE_MAX = 1536 * 1024 * 1024;
-export async function packScene(project: SceneProject, png: PngCodec, onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
+/** 入りきらない時だけ、カットで使っている動きを先に並べる（どれも入る時は、並びも中身も変えない）。 */
+function usedFirst(p: SceneProject, m: CastMember): readonly RigAnimation[] {
+  if (fitMotionsJson(m.motions).dropped === 0) return m.motions;
+  const used = new Set(p.cuts.flatMap((c) => c.items.flatMap((i) => (i.kind === 'actor' && i.castId === m.id ? i.motions.map((x) => x.motionId) : []))));
+  return [...m.motions.filter((a) => used.has(a.id)), ...m.motions.filter((a) => !used.has(a.id))];
+}
+/** onNotes = 大きすぎて入らなかった物の知らせ（在る時だけ呼ぶ）。 */
+export async function packScene(project: SceneProject, png: PngCodec, onProgress?: (done: number, total: number) => void, onNotes?: (notes: string[]) => void): Promise<Uint8Array> {
   const p = dropUnusedVoices(project);
   const files: { name: string; data: Uint8Array }[] = [];
   const n = p.cast.length + 1;
+  let lost = 0;
   for (const [i, m] of p.cast.entries()) {
     onProgress?.(i, n);
-    files.push({ name: `cast/${m.id}.amchar`, data: await packCharacter(m.character, m.template, png, m.motions) });
+    files.push({ name: `cast/${m.id}.amchar`, data: await packCharacter(m.character, m.template, png, usedFirst(p, m), (k) => { lost += k; }) });
   }
   for (const a of p.images) files.push({ name: `images/${a.id}`, data: a.bytes });
   for (const a of p.sounds) files.push({ name: `sounds/${a.id}`, data: a.bytes });
@@ -44,6 +52,7 @@ export async function packScene(project: SceneProject, png: PngCodec, onProgress
   if (files.reduce((s, x) => s + x.data.length, 0) > PACKAGE_MAX - 16 * 1024 * 1024) throw new SceneError('too_large', '素材の合計が大きすぎて保存できません（1.5 GB まで）。使っていない音や絵を消してください');
   const out = zipStore([{ name: 'project.json', data: enc.encode(JSON.stringify(doc)) }, ...files]);
   onProgress?.(n, n);
+  if (lost) onNotes?.(droppedNotes(lost));
   return out;
 }
 

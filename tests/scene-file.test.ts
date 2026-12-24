@@ -255,5 +255,25 @@ check('（試験の道具）元の作品は約束どおり', broken(FULL).length
   check('開いた作品の長さは、全体の上限を越えない', e.ok && layoutOf(e.p).seconds <= SCENE_MAX_SECONDS, e.ok ? `${layoutOf(e.p).seconds} 秒・知らせ ${e.notes.length}` : e.code);
 }
 
+// ---- 自分の動きが多すぎて入りきらない時（pro-contract.md §13.3）----
+{
+  const one = FULL.cuts.flatMap((c) => c.items).find((i): i is ActorItem => i.kind === 'actor')!;
+  const own = (i: number, name: string) => ({ ...newMotion('front', { name: '動き', duration: 1, loop: false, id: `user-many${String(i).padStart(4, '0')}` }), name });
+  /** 出演者の自分の動きを 6 つにして、最後の動きをカットで使う。 */
+  const withOwn = (name: string): SceneProject => {
+    const motions = Array.from({ length: 6 }, (_, i) => own(i, name));
+    return { ...FULL, cast: FULL.cast.map((m) => (m.id === one.castId ? { ...m, motions } : m)), cuts: FULL.cuts.map((c) => ({ ...c, items: c.items.map((i) => (i.id === one.id && i.kind === 'actor' ? { ...i, motions: i.motions.map((m) => ({ ...m, motionId: 'user-many0005' })) } : i)) })) };
+  };
+  const idsOf = async (p: SceneProject): Promise<{ ids: string; notes: string }> => {
+    let notes = '';
+    const r = await unpackScene(await packScene(p, png, undefined, (n) => { notes = n.join('。'); }), png);
+    return { ids: r.project.cast.find((m) => m.id === one.castId)!.motions.map((m) => m.id.slice(-1)).join(''), notes };
+  };
+  const fits = await idsOf(withOwn('動き'));
+  check('どれも入る時は、使っている動きが後ろに在っても並びを変えない・知らせない', fits.ids === '012345' && fits.notes === '', JSON.stringify(fits));
+  const over = await idsOf(withOwn('x'.repeat(5 * 1024 * 1024)));
+  check('入りきらない時は、カットで使っている動きを先に入れて、入らなかった数を .amchar と同じ文で返す', over.ids === '5012' && over.notes === '自分の動きのうち 2 個は大きすぎて入りませんでした', JSON.stringify(over));
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures) process.exit(1);
