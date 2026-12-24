@@ -452,7 +452,8 @@ async function main() {
     await pressQuestion();
     await waitFor(`document.getElementById('shortcuts-dialog').open`, 3000, '? で開く');
     check('? で開く', true);
-    check('8 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,動画');
+    // 「演じる」はスタジオと同じ字のキー（I・O・Esc）を別の意味で受けるので、組を分けた（pro-ui-spec.md §5.4）
+    check('9 つの組が見出しに並ぶ', (await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group h3')].map((h) => h.textContent).join()`)) === '共通,表示,色・レイヤー,切り抜き,パーツ,一括,アニメ,アニメ（演じる）,動画');
     const rows = await ev(`document.querySelectorAll('#shortcuts-dialog .sc-row').length`);
     check('行がある（表と同じ数）', rows >= 40, String(rows));
     check('「5 ＝ 並べる」と「P ＝ 画素表示」が載っている', await ev(`(() => { const r = [...document.querySelectorAll('#shortcuts-dialog .sc-row')]; return r.some((x) => x.querySelector('kbd').textContent === '5' && /並べる/.test(x.textContent)) && r.some((x) => x.querySelector('kbd').textContent === 'P' && /画素表示/.test(x.textContent)); })()`));
