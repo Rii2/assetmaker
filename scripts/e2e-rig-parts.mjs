@@ -3,7 +3,7 @@
 //   node scripts/e2e-rig-parts.mjs --url http://127.0.0.1:5196/ --out-dir tests/out/e2e-rig-parts [--steps a,b,c]
 //
 // 手順: a ① の部品（札 3・設定 3 が prefs に入る・ボタン・キャラクターが居る間は素体を選べない）/ b 素体の PSD を書き出して開く（絵が空 = empty）/
-//       c 人形の PSD を開く（割り当て数・未割り当て 0・関節が素体どおり）/ d 知らないレイヤー 1 枚（未割り当て 1 → 入れ先 → 0・元に戻す・自由なパーツ）/
+//       c 人形の PSD を開く（割り当て数・未割り当て 0・関節が素体どおり）/ d 知らないレイヤー 1 枚（見えていれば自由なパーツ・隠してあれば未割り当て 1 → 入れ先 → 0・元に戻す・自由なパーツ）/
 //       e 一覧（8 行で止まってスクロール・行を押す・手前へ／奥へ・別のスロットへ・未割り当てへ戻す・消す・元に戻す）/ f 関節を合わせ直す・分ける・埋める（1 手・Ctrl+Z）/
 //       g 姿勢を素体に寄せる・関節の数値 / h 自分の素体（保存 → ① → 開き直しても残る → 書き出し・読み込み・消す）/ i 5 つの幅 × ライト／ダーク / j コンソールのエラー 0
 // URL には ?e2e=1 を自動で足す。ステージの絵（canvas）の検査は含まない（selectedSlot が変わる所まで）。
@@ -273,18 +273,25 @@ try {
   });
 
   await step_('d', '知らないレイヤー 1 枚 → 未割り当て → 入れ先 → 自由なパーツ', async () => {
-    // 人形に「謎の飾り」という名前の自由なパーツを足して PSD に書き出す → 読むと名前が分からないので未割り当てになる。
-    await sample();
-    await ev(`(() => { const s = ${DBG}.store; const c = s.character; const px = new Uint8ClampedArray(20 * 20 * 4); for (let i = 0; i < px.length; i += 4) { px[i] = 255; px[i + 1] = 40; px[i + 2] = 40; px[i + 3] = 255; } const att = { id: 'zz1', name: '謎の飾り', image: { data: px, width: 20, height: 20 }, x: 10, y: 10 }; s.commit({ ...c, customSlots: [{ id: 'custom1', name: '謎の飾り', bone: 'head', group: 'other', z: 999, custom: true }], slots: { ...c.slots, custom1: { variants: [att], active: 0 } } }, 'x'); return true; })()`);
-    const buf = Buffer.from(await exportPsd(), 'base64');
-    writeFileSync(join(opt.out, 'unknown-layer.psd'), buf);
-    await clearChar();
-    await pick('謎.psd', buf);
-    await step(1);
-    await click(`${S1} [data-a="psd"]`);
-    await waitFor(`!!${DBG}.store.character`, 30000, 'PSD の取り込み');
-    await sleep(300);
-    const c = await ch();
+    // 人形に「謎の飾り」という名前の自由なパーツを足して PSD に書き出す → 読むと名前が分からない。見えている絵は、近い骨の自由なパーツになる（見た目から消さない）。隠してある絵は、未割り当てになる。
+    const unknown = async (active) => {
+      await sample();
+      await ev(`(() => { const s = ${DBG}.store; const c = s.character; const px = new Uint8ClampedArray(20 * 20 * 4); for (let i = 0; i < px.length; i += 4) { px[i] = 255; px[i + 1] = 40; px[i + 2] = 40; px[i + 3] = 255; } const att = { id: 'zz1', name: '謎の飾り', image: { data: px, width: 20, height: 20 }, x: 10, y: 10 }; s.commit({ ...c, customSlots: [{ id: 'custom1', name: '謎の飾り', bone: 'head', group: 'other', z: 999, custom: true }], slots: { ...c.slots, custom1: { variants: [att], active: ${active} } } }, 'x'); return true; })()`);
+      const buf = Buffer.from(await exportPsd(), 'base64');
+      writeFileSync(join(opt.out, 'unknown-layer.psd'), buf);
+      await clearChar();
+      await pick('謎.psd', buf);
+      await step(1);
+      await click(`${S1} [data-a="psd"]`);
+      await waitFor(`!!${DBG}.store.character`, 30000, 'PSD の取り込み');
+      await sleep(300);
+      return ch();
+    };
+    const seen = await unknown(0);
+    check('見えている絵は、名前が読めなくても消えない（自由なパーツ 1・未割り当て 0）', seen.custom === 1 && seen.loose === 0, `${seen.custom} ${seen.loose}`);
+    check('その名前のまま、頭の骨に付く', await ev(`(() => { const k = ${DBG}.store.character.customSlots[0]; return k?.name === '謎の飾り' && k.bone === 'head'; })()`), await ev(`JSON.stringify(${DBG}.store.character.customSlots)`));
+    await shot('d-seen');
+    const c = await unknown(-1);
     check('未割り当て 1', c.loose === 1, String(c.loose));
     check('① に「割り当てを直す」が出る', await ev(`!document.querySelector('${S1} [data-a="fix-loose"]').hidden`));
     await click(`${S1} [data-a="fix-loose"]`);
