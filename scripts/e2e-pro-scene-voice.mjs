@@ -92,7 +92,7 @@ const micSaid = say(['a', 'i', 'u', 'e', 'o', 'a', 'i', 'u', 'e', 'o'].map((p) =
 const micWav = file('mic.wav', wav(joined([micSaid], [1.5], 48000).map((v) => v), 48000));
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', '--disable-accelerated-2d-canvas',
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', '--disable-accelerated-2d-canvas',
   '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${micWav}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
