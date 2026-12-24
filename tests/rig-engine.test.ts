@@ -6,7 +6,8 @@ import sharp from 'sharp';
 import { IDENTITY, angleOf, applyMat, mul, normDeg, rotate, scale, translate } from '../src/rig/math.ts';
 import { boneOrder, unitOf } from '../src/rig/family.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { solve } from '../src/rig/skeleton.ts';
+import { applyGround, solve } from '../src/rig/skeleton.ts';
+import { addCustomSlot, addSkin, addVariant, applySkin, setActive } from '../src/rig/character.ts';
 import { frameCount, frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { alphaBounds, itemsBounds, renderFrame } from '../src/rig/raster.ts';
@@ -675,6 +676,53 @@ function overlayBones(img: RGBAImage, c: RigCharacter, t: RigTemplate, pose: Fra
   check('繰り返す動き: 最後のコマ（22/24 秒）のキーが書き出しに出る', fr.length === 12 && fr[10].bones.head.rot === 0 && fr[11].bones.head.rot === 90, fr.map((f) => f.bones.head.rot).join());
   const a = at(12);
   check('繰り返す動き: 長さちょうど・負の時刻も折り返す', sampleAnimation(a, 1).bones.head.rot === 0 && sampleAnimation(a, -0.25).bones.head.rot === 90 && sampleAnimation(a, -1e-17).bones.head.rot === 0);
+}
+
+// ---- 接地: 基準の姿勢の低い点は覚える。差し替えの後に古い値を返さない ----
+for (const id of ['front-standard', 'quad-sd']) {
+  const t = BUILTIN_TEMPLATES.find((x) => x.id === id)!;
+  const c = buildMannequin(t);
+  const down: FramePose = { bones: { neck: { rot: 100, tx: 0, ty: 0, sx: 1, sy: 1 }, legLowerL: { rot: 40, tx: 0, ty: 0, sx: 1, sy: 1 }, legLowerR: { rot: 40, tx: 0, ty: 0, sx: 1, sy: 1 } }, slots: {} };
+  const g = (x: RigCharacter, tt: RigTemplate = t): string => JSON.stringify(applyGround(x, tt, down));
+  /** 同じ中身の新しい物（覚えが無いので、必ず測り直す）。 */
+  const fresh = (x: RigCharacter): string => g({ ...x });
+  const before = g(c);
+  check(`接地の覚え（${id}）: 2 回目も同じ値`, g(c) === before && fresh(c) === before);
+
+  const sole = c.slots.footL.variants[c.slots.footL.active];
+  const tall: RGBAImage = { width: 8, height: sole.image.height + 80, data: new Uint8ClampedArray(8 * (sole.image.height + 80) * 4).fill(255) };
+  const added = addVariant(c, 'footL', '長い靴', tall, sole.x, sole.y);
+  const boot = setActive(added, 'footL', added.slots.footL.variants.length - 1);
+  check(`接地の覚え（${id}）: 絵を差し替えた後は測り直す`, g(boot) !== before && g(boot) === fresh(boot) && g(c) === before);
+
+  const moved: RigCharacter = { ...c, joints: { ...c.joints, neck: { x: c.joints.neck.x, y: c.joints.neck.y - 30 }, legLowerL: { x: c.joints.legLowerL.x, y: c.joints.legLowerL.y - 20 }, legLowerR: { x: c.joints.legLowerR.x, y: c.joints.legLowerR.y - 20 } } };
+  check(`接地の覚え（${id}）: 関節を動かした後も古い値を返さない`, g(moved) !== before && g(moved) === fresh(moved));
+
+  const plain = addSkin(c, '素');
+  const booted = addSkin({ ...boot, skins: plain.skins }, '長い靴');
+  g(booted);
+  const back = applySkin(booted, booted.skins.at(-2)!.id); // 後ろの 2 つが「素」と「長い靴」（人形は初めからスキンを持つ）
+  check(`接地の覚え（${id}）: スキンを替えた後も古い値を返さない`, g(back) === before && g(back) === fresh(back) && g(booted) !== before);
+
+  // 同じ物の中身を書き換えた時（今のコードには無いが、覚えの前提が崩れても古い値を返さない）
+  const same: RigCharacter = { ...c };
+  g(same);
+  (same as { slots: RigCharacter['slots'] }).slots = boot.slots;
+  const swapped = g(same) === g(boot);
+  const extra = addCustomSlot(c, 'おもり', 'footL');
+  const weighted = addVariant(extra.character, extra.slotId, '基本', tall, sole.x, sole.y);
+  const late: RigCharacter = { ...c, slots: weighted.slots };
+  const unseen = g(late);
+  (late as { customSlots: RigCharacter['customSlots'] }).customSlots = weighted.customSlots;
+  check(`接地の覚え（${id}）: 同じ物の slots・customSlots を入れ替えても測り直す`, swapped && g(late) === g(weighted) && g(late) !== unseen);
+
+  // 覚えている事: 2 回目は基準の姿勢を解かないので、絵の位置を読む回数が減る
+  let reads = 0;
+  const foot = { ...sole, get x() { reads++; return sole.x; } };
+  const spy: RigCharacter = { ...c, slots: { ...c.slots, footL: { variants: [foot], active: 0 } } };
+  g(spy); const first = reads; reads = 0;
+  g(spy); const second = reads;
+  check(`接地の覚え（${id}）: 2 回目は基準の姿勢を測り直さない`, second > 0 && second < first, `${first} → ${second}`);
 }
 
 void HUMANOID_SLOTS; void scale;
