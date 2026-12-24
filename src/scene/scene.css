@@ -80,6 +80,57 @@
 .st-head { border-left: 1.5px solid var(--accent); }
 .st-drop { border-left: 3px solid var(--accent); }
 .is-dragging, .is-dragging * { cursor: grabbing !important; }
+/* 目印・表情・衣装・口（部品は ui-tl-rows.ts）。目印の行は、目盛りと一緒に上に付いている */
+.st-marks { position: sticky; top: 20px; z-index: 5; height: 29px; background: var(--surface); } /* 再生範囲の × の押せる所が上の 4px に掛かっても、旗は 24px 押せる */
+.st-faces .st-lab, .st-skins .st-lab, .st-mouth .st-lab { padding-left: 18px; font-weight: 500; color: var(--muted); }
+.st-flag, .st-skin { position: absolute; top: 0; bottom: 0; min-width: 24px; max-width: 180px; padding: 0 4px 0 13px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 11px; font-weight: 600; text-align: left; cursor: grab; }
+.st-flag { border-left: 2px solid var(--text-2); }
+.st-flag::before { content: ""; position: absolute; left: 0; top: 5px; border: solid transparent; border-width: 5px 0 5px 9px; border-left-color: currentColor; }
+.st-flag.on { border-left-color: var(--accent); border-radius: 0 4px 4px 0; background: var(--accent-soft); color: var(--accent-text); }
+.st-skin { margin-left: -8px; padding-left: 18px; }
+.st-skin::before { content: ""; position: absolute; left: 4px; top: 8px; width: 8px; height: 8px; box-sizing: border-box; transform: rotate(45deg); border: 1.5px solid var(--text-2); border-radius: 1px; background: var(--surface); }
+.st-skin.on { color: var(--accent-text); }
+.st-skin.on::before { background: var(--accent); border-color: var(--accent); }
+.st-ptext { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-flag:focus-visible, .st-skin:focus-visible, .st-k-face:focus-visible, .st-k-mouth:focus-visible, .st-beatchip:focus-visible, .st-range-x:focus-visible { z-index: 2; outline: none; box-shadow: var(--ring); }
+.st-k-face, .st-k-mouth { padding: 0; font: inherit; font-size: 11px; line-height: 19px; text-align: left; }
+.st-k-mouth { text-align: center; white-space: nowrap; background: var(--accent-soft); cursor: pointer; }
+.st-k-mouth.shut { background: var(--surface-2); color: var(--muted); }
+.st-medge { position: absolute; z-index: 1; top: 0; bottom: 0; cursor: ew-resize; }
+.st-hint { position: absolute; top: 0; font-size: 11px; line-height: 25px; color: var(--muted); white-space: nowrap; pointer-events: none; user-select: none; }
+/* 拍・再生範囲・四角・付いた相手 */
+.st-back { position: absolute; left: 84px; top: 0; bottom: 0; width: 0; pointer-events: none; }
+.st-back > * { position: absolute; top: 0; bottom: 0; }
+.st-beat { border-left: 1px solid var(--border); }
+.st-beat.bar { border-left-color: var(--border-strong); }
+.st-rband { background: var(--accent-soft); opacity: .5; }
+.st-back.idle .st-rband { opacity: .2; }
+.st-range { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border: solid var(--accent); border-width: 0 2px; background: var(--accent-soft); pointer-events: none; }
+.st-range.idle { opacity: .4; }
+.st-rtrack .st-range-x { position: absolute; top: 0; z-index: 1; display: grid; place-items: center; width: 19px; height: 19px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--accent-text); cursor: pointer; }
+.st-range-x svg { width: 12px; height: 12px; stroke-width: 2.4; }
+.st-range-x:hover { background: var(--surface); }
+.st-range-x::before { content: ""; position: absolute; inset: 0 -3px -5px; }
+.st-rect { position: absolute; z-index: 4; box-sizing: border-box; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none; }
+.st-snap { position: absolute; left: 0; top: 0; bottom: 0; z-index: 3; width: 0; border-left: 1px dashed var(--accent); pointer-events: none; }
+/* 目盛りの左: 拍の札と「…」。小さいので、押せる所は下の行へ少し広げる（目印の行より前に置く） */
+.st-ruler { z-index: 6; }
+.st-ruler .st-lab { gap: 2px; padding: 0 2px 0 4px; overflow: visible; }
+.st-beatchip { position: relative; flex: none; height: 17px; padding: 0 5px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--text-2); font: inherit; font-size: 11px; font-weight: 600; line-height: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st-beatchip::before { content: ""; position: absolute; inset: -2px -1px -6px; }
+.st-beatchip:hover { background: var(--surface-2); color: var(--text); }
+.st-more.ra-ibtn { width: 20px; height: 18px; margin-left: auto; }
+.st-more.ra-ibtn::before { inset: -1px -2px -6px; }
+.st-ruler [data-tip]::after { left: 0; bottom: auto; top: calc(100% + 4px); transform: translate(0, -4px); }
+.st-ruler [data-tip]:hover::after, .st-ruler [data-tip]:focus-visible::after { transform: none; }
+.st-ruler .st-range-x[data-tip]::after { left: auto; right: 0; }
+.st-beatchip[aria-expanded="true"]::after { display: none; }
+/* 小窓（body の直下。見た目は「…」のメニューと同じ） */
+.st-pop { position: fixed; z-index: 60; box-sizing: border-box; width: min(292px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-md); font-size: 13px; color: var(--text); }
+.st-pop-head { display: flex; align-items: center; justify-content: space-between; margin-right: -4px; }
+.st-pop .ra-input { flex: none; }
+.st-pop .st-x svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.st-pop .se-note:empty { display: none; }
 
 /* ---- 右の欄 ---- */
 .se-name { box-sizing: border-box; border: 0; cursor: text; }

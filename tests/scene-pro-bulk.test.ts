@@ -57,7 +57,8 @@ const marks = (p: SceneProject): string => (p.markers ?? []).map((m) => `${m.nam
 // ---- 吸着 ----
 {
   const plain = buildRows(S, c2); let p = must(K.addMarker(S, 1.5)).p; const m = p.markers![0].id; p = must(K.addMarker(p, 4.4)).p; const rows = buildRows(p, c2);
-  check('吸着: 目印も拍も無い作品のタイムラインは、今までと同じ', plain.every((r) => !('marks' in r)) && JSON.stringify(rows.map(({ marks: _m, ...r }) => r)) === JSON.stringify(plain));
+  // 目印を打つと、いちばん上に目印の行が 1 本だけ増える（pro-ui-spec.md §10.1）。ほかの行は、吸い付く時刻（marks）のほかは同じ
+  check('吸着: 目印も拍も無い作品のタイムラインは、今までと同じ', plain.every((r) => !('marks' in r) && r.kind !== 'marks') && rows[0].kind === 'marks' && JSON.stringify(rows.slice(1).map(({ marks: _m, ...r }) => r)) === JSON.stringify(plain));
   const extra = snapTargets(rows, 0, '').filter((t) => !snapTargets(plain, 0, '').includes(t)); check('吸着: 目印に吸い付く', round(extra) === '1.5,4.4' && snapTo(4.43, snapTargets(rows, 0, ''), 0.05) === 4.4, round(extra));
   check('吸着: 動かしている物の、今いる所には吸い付かない', !snapTargets(rows, 0, m, 1.5).includes(1.5) && snapTargets(rows, 0, m, 1.5).includes(p.markers![1].t));
   const b = snapTargets(buildRows(K.setBeat(S, { bpm: 60, offset: 0.35 }), c2), 0, ''); const far = Math.ceil(seconds) + 20.35;

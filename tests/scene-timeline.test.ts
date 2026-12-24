@@ -2,11 +2,13 @@
 // 11 動画のタイムラインの計算（timeline-model）・サンプルの作品（sample）・キャラの姿勢（pose-track）の試験。
 import type { RigCharacter, SolvedPose } from '../src/rig/types.ts';
 import * as E from '../src/scene/edit.ts';
+import { addFace, setSkinKey } from '../src/scene/faces.ts';
+import { addMarker, beatTimes, setBeat } from '../src/scene/markers.ts';
 import { PoseTrack, blendPose, castMotions, clipIndexAt, motionPose, skinnedCharacter } from '../src/scene/pose-track.ts';
 import type { TrackInput } from '../src/scene/pose-track.ts';
 import { addMannequin, sampleProject } from '../src/scene/sample.ts';
 import type { Pick } from '../src/scene/store.ts';
-import { ZOOM_MAX, ZOOM_MIN, buildRows, clampZoom, dropIndex, fitZoom, isPicked, localOf, motionName, pickOf, snapBlock, snapTargets, snapTo, stepFor, tickStep } from '../src/scene/timeline-model.ts';
+import { FOCUS_ZOOM_MAX, ZOOM_MAX, ZOOM_MIN, buildRows, clampZoom, dropIndex, fitZoom, isPicked, isPointPicked, localOf, motionName, pickOf, pickOfPoint, snapBlock, snapHit, snapTargets, snapTo, stepFor, tickStep } from '../src/scene/timeline-model.ts';
 import type { TlBlock, TlRow } from '../src/scene/timeline-model.ts';
 import { layoutOf } from '../src/scene/timeline.ts';
 import { SCENE_MAX_SECONDS } from '../src/scene/types.ts';
@@ -98,6 +100,56 @@ const row = (rs: readonly TlRow[], kind: TlRow['kind'], i = 0): TlRow => rs.filt
   let q = must(E.addClip(FULL, null, FULL.sounds[0].id, 11)).p; for (const c of q.cuts) q = E.setCutDuration(q, c.id, 1);
   const m = row(buildRows(q, c2), 'music').blocks.filter((b) => b.end <= b.start);
   check('全体を短くしても、BGM の塊の長さが負にならない', m.length === 0, m.map((b) => `${b.start.toFixed(2)}→${b.end.toFixed(2)}`).join('・'));
+}
+
+// ---- timeline-model: 目印・表情・衣装・口の行（docs/assetmaker/pro-ui-spec.md §10.1） ----
+/** 1 人目（アキ）にだけ衣装がある作品（人形は、どちらも 2 つ持っている）。 */
+const DRESS: SceneProject = { ...S, cast: S.cast.map((m, i) => ({ ...m, character: { ...m.character, skins: i === 0 ? [{ id: 's1', name: '夏服', pick: {} }, { id: 's2', name: '冬服', pick: {} }] : [] } })) };
+{
+  const b2 = S.cuts[1].items[1] as ActorItem; const l1 = S.cuts[1].lines[0]; const l2 = S.cuts[1].lines[1]; const l0 = S.cuts[0].lines[0];
+  const rowsOf = (p: SceneProject, pick?: Pick, cut = c2): TlRow[] => buildRows(p, cut, layoutOf(p), pick);
+  const kinds = (p: SceneProject, pick?: Pick, cut = c2): string => rowsOf(p, pick, cut).map((r) => r.kind).join();
+  const PLAIN = 'cuts,camera,item,item,lines,sounds,music'; const base = layoutOf(S).spans[1].start / 30; const len = S.cuts[1].duration;
+  check('新しい物を使っていない作品は、行が増えない（カット・カメラ・照明・話す人の居ないセリフを選んでも）', kinds(S) === PLAIN && kinds(S, { kind: 'cut' }) === PLAIN && kinds(S, { kind: 'camera' }) === PLAIN && kinds(S, { kind: 'line', id: l0.id }, c1) === PLAIN && rowsOf(S).every((r) => !r.points && !r.marks && !r.hint), kinds(S));
+
+  const marked = addMarker(addMarker(S, 4, 'サビ').p, 1).p; const mr = rowsOf(marked)[0];
+  check('目印: いちばん上に 1 行・時刻の順・名前（付けなければ番号）・全体の時刻', kinds(marked) === `marks,${PLAIN}` && mr.label === '目印' && mr.points!.map((x) => `${x.label}@${x.at}`).join() === '目印 2@1,サビ@4' && mr.points!.every((x) => x.kind === 'marker' && x.cutId === null && x.t === x.at) && mr.blocks.length === 0);
+
+  check('表情と衣装の行: 選んだ人のすぐ下に、足し方の 1 行つきで出る', kinds(S, { kind: 'item', id: b2.id }) === 'cuts,camera,item,item,faces,skins,lines,sounds,music' && /表情を足せます/.test(row(rowsOf(S, { kind: 'item', id: b2.id }), 'faces').hint ?? ''));
+  const own = (['item', 'motion', 'face', 'skin', 'key'] as const).map((k) => kinds(S, (k === 'item' ? { kind: k, id: a2.id } : k === 'key' ? { kind: k, who: a2.id, t: 0 } : k === 'skin' ? { kind: k, itemId: a2.id, t: 0 } : { kind: k, itemId: a2.id, id: 'x' }) as Pick));
+  check('表情と衣装の行: その人の動き・表情・着替え・キーを選んでいる時も出たまま', own.every((k) => k === 'cuts,camera,item,faces,skins,item,lines,sounds,music'), own.join(' / '));
+  let q = must(addFace(S, c2, a2.id, 1, { name: '笑い', face: { lidL: 0.5 } })).p; q = must(addFace(q, c2, a2.id, 3, { name: '怒り', duration: 1, face: { browTilt: -1 } })).p; q = must(addFace(q, c3, S.cuts[2].items[0].id, 0, { name: '驚き' })).p;
+  const fr = row(rowsOf(q), 'faces');
+  check('表情の塊: 選んでいなくても出る・長さを決めない物は次の表情まで・全体の時刻・長さも場所も引ける', kinds(q) === 'cuts,camera,item,faces,item,lines,sounds,music' && fr.blocks.map((b) => b.label).join() === '笑い,怒り,驚き' && near(fr.blocks[0].start, base + 1) && near(fr.blocks[0].end, base + 3) && near(fr.blocks[1].end, base + 4) && near(fr.blocks[2].end, layoutOf(q).seconds) && fr.blocks.every((b) => b.move && b.resize && b.kind === 'face' && !!b.itemId) && !fr.hint, fr.blocks.map((b) => `${b.label} ${b.start.toFixed(2)}→${b.end.toFixed(2)}`).join('・'));
+  const cutUp = must(E.splitCut(q, c2, 3.5)); const parts = row(rowsOf(cutUp.p), 'faces').blocks.filter((b) => b.label === '怒り'); const joint = base + 3.5;
+  check('分けたカット: 続いている表情は、それぞれのカットの中だけに出る（つなぎ目で切れ目なく並ぶ）', parts.length === 2 && near(parts[0].end, joint) && near(parts[1].start, joint) && near(parts[1].end, base + 4) && parts[0].cutId === c2 && parts[1].cutId === cutUp.id, parts.map((b) => `${b.start.toFixed(2)}→${b.end.toFixed(2)}`).join('・'));
+
+  check('衣装の行: 着替えの無い人を選んでも出ない・在る人なら足し方の 1 行つきで出る', kinds(DRESS, { kind: 'item', id: b2.id }) === 'cuts,camera,item,item,faces,lines,sounds,music' && kinds(DRESS, { kind: 'item', id: a2.id }) === 'cuts,camera,item,faces,skins,item,lines,sounds,music' && /着替えられます/.test(row(rowsOf(DRESS, { kind: 'item', id: a2.id }), 'skins').hint ?? ''));
+  const worn = setSkinKey(setSkinKey(DRESS, c2, a2.id, 2, 's2'), c2, a2.id, 3, null); const sr = row(rowsOf(worn), 'skins');
+  check('衣装の ◆: 選んでいなくても出る・時刻・衣装の名前', kinds(worn) === 'cuts,camera,item,skins,item,lines,sounds,music' && sr.points!.map((x) => x.label).join() === '冬服,取り込んだときの見た目' && near(sr.points![0].at, base + 2) && sr.points![0].t === 2 && sr.points![0].itemId === a2.id && !sr.hint);
+
+  const say: Pick = { kind: 'line', id: l1.id }; const m = row(rowsOf(S, say), 'mouth');
+  check('口の行: 話す人の居るセリフを選ぶと、セリフのすぐ下に出る・口を選んでいる間も出たまま', kinds(S, say) === 'cuts,camera,item,item,lines,mouth,sounds,music' && kinds(S, { kind: 'mouth', lineId: l1.id, i: 0 }) === kinds(S, say) && kinds(S, say, c3) === PLAIN);
+  check('口の塊: セリフの頭から終わりまで、すき間なく並ぶ・番号は口の印の番号', near(m.blocks[0].start, base + l1.start + l1.mouth[0].t) && near(m.blocks.at(-1)!.end, base + l1.start + l1.duration) && m.blocks.every((b, i) => i === 0 || near(b.start, m.blocks[i - 1].end)) && m.blocks.every((b) => b.kind === 'mouth' && b.id === l1.id && l1.mouth[b.i!].t === b.start - base - l1.start || near(l1.mouth[b.i!].t, b.start - base - l1.start, 1e-9)), `${m.blocks.length} 個`);
+  const vowels: MouthKey[] = (['n', 'a', 'i', 'u', 'e', 'o'] as const).map((shape, i) => ({ t: i / 5, tag: shape === 'n' ? 'closed' : 'open', shape })); const named = row(rowsOf(E.setLineMouth(S, c2, l1.id, vowels, false), say), 'mouth').blocks;
+  check('口の塊: 字は形の名前（形の無い口は「開き」）・閉じた口に印', named.map((b) => b.label).join() === '閉じ,あ,い,う,え,お' && named.map((b) => b.shut).join() === 'true,false,false,false,false,false' && m.blocks.every((b) => b.label === (l1.mouth[b.i!].tag === 'closed' ? '閉じ' : '開き')), named.map((b) => b.label).join());
+  const cutLine = E.setCutDuration(S, c2, l1.start + 0.5); const mc = row(buildRows(cutLine, c2, layoutOf(cutLine), say), 'mouth').blocks;
+  check('口の塊: 短くしたカットでは、次のカットの上に出ない', mc.length > 0 && mc.every((b) => b.end <= base + l1.start + 0.5 + 1e-9));
+  const mute = E.setLineMouth(S, c2, l1.id, [], true); check('口の行: 口の動きが無いセリフでは、そう書く', /口の動きがありません/.test(row(rowsOf(mute, say), 'mouth').hint ?? ''));
+
+  // 吸着（目印・拍・カットの端・今の時刻）
+  const t = snapTargets(rowsOf(setBeat(marked, { bpm: 100, offset: 0.1 })), 3.21, ''); const beats = beatTimes({ bpm: 100, offset: 0.1, beats: 4 }, 0, layoutOf(S).seconds);
+  check('吸い付く時刻: 目印・拍・カットの端・今の時刻', [1, 4, 3.21, base, base + len, ...beats].every((x) => t.some((v) => near(v, x))) && t.every((v, i) => i === 0 || v > t[i - 1]));
+  const both = rowsOf(worn, say); const ends = snapTargets(both, 0, ''); check('吸い付く時刻: 表情の端・着替えの時刻には付く・細かい口の印には付かない', ends.some((v) => near(v, base + 2)) && snapTargets(rowsOf(q), 0, '').some((v) => near(v, base + 4)) && !ends.some((v) => near(v, m.blocks[3].start)));
+  check('吸い付く時刻: 一緒に引く仲間には付かない', !snapTargets(rowsOf(q), 0, new Set([fr.blocks[1].key])).some((v) => near(v, base + 4)) && !snapTargets(both, 0, `${a2.id}:2`).some((v) => near(v, base + 2)));
+  check('付いた相手: ぴったり重なった時だけ、その時刻を返す', snapHit([0, 1, 2], 1) === 1 && snapHit([0, 1, 2], 0.5, 2) === 2 && snapHit([0, 1, 2], 1.01) === null && snapHit([], 0) === null);
+
+  // 選び
+  const points = [...mr.points!, ...sr.points!];
+  check('選ぶ: 旗・◆ を選ぶと、それだけが選ばれている', points.every((x) => points.filter((y) => isPointPicked(pickOfPoint(x), y)).length === 1 && isPointPicked(pickOfPoint(x), x)) && !points.some((x) => isPointPicked({ kind: 'none' }, x)));
+  const small = [...fr.blocks, ...m.blocks]; check('選ぶ: 表情・口の塊も、選んだ 1 つだけ', small.every((b) => small.filter((x) => isPicked(pickOf(b), x)).length === 1) && JSON.stringify(pickOf(m.blocks[2])) === JSON.stringify({ kind: 'mouth', lineId: l1.id, i: m.blocks[2].i }) && JSON.stringify(pickOf(fr.blocks[0])) === JSON.stringify({ kind: 'face', itemId: a2.id, id: fr.blocks[0].id }));
+  check('選ぶと、右の欄の合う段が開く（表情・着替え = 3・口 = 4・目印 = 2）', stepFor(pickOf(fr.blocks[0]), q) === 3 && stepFor(pickOfPoint(sr.points![0]), worn) === 3 && stepFor(pickOf(m.blocks[0]), S) === 4 && stepFor(pickOfPoint(mr.points![0]), marked) === 2);
+  check('拡大: ふだんの上限はそのまま・口を直す時だけ、もっと広げられる', clampZoom(1e9) === ZOOM_MAX && clampZoom(1e9, FOCUS_ZOOM_MAX) === FOCUS_ZOOM_MAX && FOCUS_ZOOM_MAX > ZOOM_MAX && clampZoom(0, FOCUS_ZOOM_MAX) === ZOOM_MIN && l2.duration * FOCUS_ZOOM_MAX > 1000);
 }
 
 // ---- sample ----
