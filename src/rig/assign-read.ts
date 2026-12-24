@@ -234,13 +234,23 @@ function tidyGroup(u: Unit, guess: boolean, size: Canvas, loose: Placed[]): void
     drop(parts);
     swap([...use, ...parts], use[0], fuse(use, '基本', size));
   }
-  if (!guess || u.folded) return;
-  // 2 枚以上が同時に見えているグループは、重ねた物がいつもの見た目。意味のある名前の絵は、替え絵としても残す
+  if (!guess || (u.folded && !FOLDED.has(kind))) return; // 自分で足したパーツのグループは、足した時と同じ重ね方（assign.ts の ownVariants）で読む
+  // 2 枚以上が同時に見えているグループ（武器・帽子なども）は、重ねた物がいつもの見た目。意味のある名前の絵は、替え絵としても残す
   const look = u.layers.filter((p) => shown(p) && (vague(p) || (!FACE_KIND.test(kind) && variantTag(p.layer.name) === null)));
   if (look.length > 1) swap(look.filter(vague), look[0], fuse(look, '基本', size));
   const lead = u.layers.find(shown);
   let n = 1;
   for (const p of u.layers) if (p.variant !== '基本' && isPlainName(p.layer.name)) p.variant = p === lead ? '基本' : `絵 ${++n}`;
+}
+
+/** 替え絵ではなく、PSD でいつも見えている絵の組か（グループか、バリエーションの名前の無い 1 枚）。 */
+const always = (u: Unit): boolean => u.layers.some(shown) && (u.group === true || (u.layers.length === 1 && u.layers[0].variant === null));
+/** 同じ名前で同時に見えている組 b を、a の出している絵に重ねる（目の線と塗りなど）。別の物のままだと、まばたきや口の形で片方だけ残る。 */
+function joinUnit(a: Unit, b: Unit, size: Canvas): void {
+  const p = a.layers.find(shown)!, q = b.layers.find(shown)!, one = { ...fuse([p, q], p.layer.name, size), variant: p.variant };
+  a.layers = [...a.layers.map((v) => (v === p ? one : v)), ...b.layers.filter((v) => v !== q)];
+  a.box = unionBox(a.box, b.box); a.first = Math.min(a.first, b.first);
+  if (b.extras) a.extras = [...a.extras ?? [], ...b.extras];
 }
 
 /** 目の部品（白目・黒目・まつ毛など）を、左右ごとに 1 枚の目にする。替えの絵の在る「目」には混ぜず、目の骨に付ける。 */
@@ -297,7 +307,8 @@ function settleSoft(c: Collected, center: Vec2): void {
 
 // ---- 左右を決める ---------------------------------------------------------------------------------
 
-interface PlaceCtx { view: RigView; quad: boolean; center: Vec2; occupied: ReadonlySet<string> }
+/** size = 形から当てる時の、キャンバスの大きさ（同時に見えている同じ名前の絵を、どれも出したままにする）。 */
+interface PlaceCtx { view: RigView; quad: boolean; center: Vec2; occupied: ReadonlySet<string>; size?: Canvas }
 
 /** 左右が決まっていない物を位置で決め、スロット → 単位の並びにする。左右 1 組の 1 枚は、間のすき間で分ける。 */
 function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
@@ -325,11 +336,12 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
   };
   const resolveKey = (key: string, list: Unit[]): void => {
     // 絵が重なる単位は同じ場所の替え絵とみなす
-    const merged: Unit[] = [];
+    const merged: Unit[] = [], limbs = ctx.quad || (ctx.size !== undefined && ctx.view === 'side' && /^(arm|hand|leg|foot)/.test(key));
     for (const u of list) {
-      // 四足の横向きは、手前と奥の脚がほとんど重なる。両方見えている絵なら別の脚とみなす
-      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5 && !(ctx.quad && m.layers.some(shown) && u.layers.some(shown)));
-      if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); if (u.extras) hit.extras = [...hit.extras ?? [], ...u.extras]; }
+      // 四足の横向きは、手前と奥の脚がほとんど重なる。両方見えている絵なら別の脚とみなす（形から当てる時は、人の横向きの腕と脚も）
+      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5 && !(limbs && m.layers.some(shown) && u.layers.some(shown)));
+      if (hit && ctx.size && always(hit) && always(u)) joinUnit(hit, u, ctx.size);
+      else if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); if (u.extras) hit.extras = [...hit.extras ?? [], ...u.extras]; }
       else merged.push({ ...u, layers: [...u.layers] });
     }
     const L = pairId(key, 'L'), R = pairId(key, 'R');
@@ -394,7 +406,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   joinEyes(c, center, source);
   settleSoft(c, center);
 
-  const ctx: PlaceCtx = { view: t.view, quad: t.family === 'quadruped', center, occupied: o.occupied };
+  const ctx: PlaceCtx = { view: t.view, quad: t.family === 'quadruped', center, occupied: o.occupied, ...(o.guess ? { size: source } : {}) };
   const placed = placeUnits(c.units.filter((u) => u.layers.length > 0), ctx);
   for (const [slot, list] of placed) for (const u of list) for (const p of u.extras ?? []) {
     c.own.push({ name: p.layer.name, ...p.word!, ...(FOLLOW.test(slot) ? { bone: slotDef(null, slot)!.bone } : {}), layers: [p] });
@@ -404,12 +416,18 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   const tips: ReadResult['tips'] = new Map();
   let guessed = 0;
   if (o.guess) {
-    // 同じスロットの名前の絵が 2 枚とも見えている時は、2 枚目からを同じ骨に付けた自分のパーツにする（1 つのスロットには 1 枚しか出ない）
+    // 同じスロットの名前の絵（グループも）が 2 つとも見えている時は、2 つ目からを同じ骨に付けた自分のパーツにする（1 つのスロットには 1 枚しか出ない）。
+    // 目・まゆ・口は、表情で入れ替わる物なので 1 枚に重ねる
     for (const [slot, list] of placed) {
       const lead = list.find((u) => u.layers.some(shown)), def = slotDef(null, slot);
-      const extra = def ? list.filter((u) => u !== lead && !u.group && u.layers.length === 1 && shown(u.layers[0]) && u.layers[0].variant === null) : [];
+      const extra = def ? list.filter((u) => u !== lead && always(u)) : [];
       if (extra.length === 0) continue;
-      for (const u of extra) c.own.push({ name: u.label, bone: def!.bone, group: def!.group, layers: u.layers });
+      const face1 = FACE_KIND.test(slotKind(slot)) && always(lead!);
+      for (const u of extra) {
+        if (face1) { joinUnit(lead!, u, source); continue; }
+        const face = u.layers.find(shown); // グループの中の、出している絵。重ねた「基本」に入っている元の絵は、替え絵に回す
+        c.own.push({ name: u.label, bone: def!.bone, group: def!.group, layers: u.layers.map((p) => (p === face || !shown(p) ? p : { ...p, layer: { ...p.layer, hidden: true } })) });
+      }
       placed.set(slot, list.filter((u) => !extra.includes(u)));
     }
     // 「頭」が無く、「顔」が頭の形の 1 枚（ほおの赤みだけの絵でない）なら、それが頭
