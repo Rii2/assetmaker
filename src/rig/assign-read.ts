@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/p9-contract.md §3・pro-contract.md §6.2〜6.4。名前の辞書は slot-names.ts・左右の分けは pair-split.ts・名前の無い物は guess.ts。
 import { flatten } from '../see-through/pixels.ts';
 import { isAnimal, labelFor, slotDef, variantTag } from './family.ts';
-import { fullness, givenName, guessSlots, isGuessTarget, isPlainName, readable } from './guess.ts';
+import { covers, fullness, givenName, guessSlots, isGuessTarget, isPlainName, readable } from './guess.ts';
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
@@ -469,8 +469,8 @@ function dressUp(wears: readonly Unit[], ctx: PlaceCtx): Worn[] {
 
 // ---- 全体を包むグループ ---------------------------------------------------------------------------
 
-/** 見えている絵（ガイドと背景を除く）。 */
-export const drawn = (source: RigSource): RigSourceLayer[] => source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName));
+/** 見えている絵（ガイドと、背景の名前の絵と、「レイヤー 0」のような名前でも画面をほとんど覆う白地などを除く）。 */
+export const drawn = (source: RigSource): RigSourceLayer[] => source.layers.filter((l) => !l.hidden && !isIgnoredLayer(l) && ![l.name, ...l.path].some(isPaperName) && !covers(l, { x: 0, y: 0, w: source.width, h: source.height }));
 /** 顔だけの PSD と見分けるのに数える、胴と脚のスロット。 */
 const LOWER = /^(body|hips|leg|foot)/;
 /**

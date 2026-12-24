@@ -119,8 +119,10 @@ export function isGuessTarget(l: RigSourceLayer, box: Rect): boolean {
   if (l.hidden || l.attach || l.kind) return false;
   if (!isPlainName(name) && (isIgnoredName(name) || isKnownName(readable(name), 'front') || [name, ...l.path].some(isPaperName))) return false;
   if (l.path.some((p) => isIgnoredName(p) || holds(p))) return false;
-  return !(l.image.width >= box.w * 0.9 && l.image.height >= box.h * 0.9 && fullness(l) > 0.9);
+  return !covers(l, box);
 }
+/** box をほとんど覆う絵（名前の無い白地など）か。 */
+export const covers = (l: RigSourceLayer, box: Rect): boolean => l.image.width >= box.w * 0.9 && l.image.height >= box.h * 0.9 && fullness(l) > 0.9;
 /** 絵の外接の中で、不透明な所の割合（粗く見る）。 */
 export function fullness(l: Pick<RigSourceLayer, 'image' | 'x' | 'y'>): number {
   const at = solidAt(l), N = 24;

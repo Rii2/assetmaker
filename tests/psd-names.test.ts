@@ -198,6 +198,8 @@ console.log('--- 全体を包むグループの名前（人の名前・「体」
   const guide = raw('ガイド', round(80, 80, 30, 30, GREEN)), paper = raw('背景の絵', round(90, 90, 40, 40, GREEN), { path: ['背景'] });
   const bad = WORDS.filter((w) => [inside(blank(), w), inside(blank(), 'キャラ', w), inside(blank(), w, w), [guide, ...inside(blank(), w)]].some((list) => seats(make(list)) !== want) || !seats(make([...inside(blank(), w), paper])).includes('armUpperL=armUpperL'));
   check(`中の名前の無い PSD を包むグループの名前は、部品の名前と読まない（${WORDS.length} 個）`, bad.length === 0 && Object.keys(plain.slots).length === doll.ids.length, bad.join() || want.slice(0, 60));
+  const white = ['レイヤー 0', '白背景'].map((n) => make([...inside(blank(), 'mayu'), raw(n, box(0, 0, FRONT.width, FRONT.height, [255, 255, 255]))]));
+  check('グループの外に、画面を覆う白地が在っても同じ（白地は未割り当て）', white.every((c) => seats(c) === want && c.loose.length === 1), white.map((c) => Object.keys(c.slots).length).join());
   const labeled = seats(make(base())), named = WORDS.filter((w) => seats(make(inside(base(), w))) !== labeled);
   check('中に名前が在る PSD は、包んでも包まなくても同じ', named.length === 0, named.join());
   const ranks = JSON.stringify(rankTemplates(page(blank()), BUILTIN_TEMPLATES, GUESS)), other = ['mayu', '体', '剣'].filter((w) => JSON.stringify(rankTemplates(page(inside(blank(), w)), BUILTIN_TEMPLATES, GUESS)) !== ranks);
