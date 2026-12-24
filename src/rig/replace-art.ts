@@ -247,8 +247,9 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   // 意味の無い名前・同じ名前が何枚もある物は、名前では決めず、場所と形で合わせる
   const names = source.layers.map((l) => normalizeName(l.name));
   for (const n of [...custom.keys()]) if (isPlainName(n) || names.filter((m) => m === n).length > 1) custom.delete(n);
-  // 「パーツの名前 ＞ バリエーションの名前」のグループは、書き出した PSD の物。絵の名前が 1 つも合わなければ、たまたま同じ名前のグループ
-  for (const [n, id] of [...groups]) if (!source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
+  // 「パーツの名前 ＞ バリエーションの名前」のグループは、書き出した PSD の物。絵の名前が 1 つも合わなければ、たまたま同じ名前のグループ。そろえると同じになる名前のパーツ（「Layer 1」と「layer 1」）も、場所と形で合わせる
+  const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
+  for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
   let best: Plan | null = null;
   for (const guess of [true, false]) for (const occupied of [new Set<string>(), filled]) {
