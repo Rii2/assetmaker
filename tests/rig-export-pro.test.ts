@@ -458,8 +458,12 @@ const firstAt = (x: Float32Array): number => x.findIndex((v) => v !== 0);
   check('書き出しのコマの口・目・重なり順が、ステージでその時刻に止めた絵と同じ（組み込みの全部 × 6 つの速さ × 変形の有無）', late.length === 0 && was.includes('話す@30 45') && was.includes('話す@30 63'), `遅れ ${late.length} ${late[0] ?? ''}・足さなければ ${was.length}（${was.slice(0, 4).join('・')}…）`);
   const talk = preset('talk'); const mouthAt = (kind: RigExportJob['kind'], i: number): string => word(via(kind, doll, talk, 30)[i]);
   const right = [45, 63].map((i) => word(sampleAnimation(talk, still(talk, 30, i))));
-  check('画像・シート・GIF・APNG・MP4・WebM のどれも同じ・Godot は今までどおり', (['frames', 'sheet', 'gif', 'apng', 'mp4', 'webm'] as const).every((k) => mouthAt(k, 45) === right[0] && mouthAt(k, 63) === right[1])
-    && mouthAt('godot', 45) === word(bakeFrames(doll, front, talk, 30, calm)[45]) && mouthAt('godot', 45) !== right[0]);
+  check('画像・シート・GIF・APNG・MP4・WebM・Godot のどれも同じ', (['frames', 'sheet', 'gif', 'apng', 'mp4', 'webm', 'godot'] as const).every((k) => mouthAt(k, 45) === right[0] && mouthAt(k, 63) === right[1])
+    && word(bakeFrames(doll, front, talk, 30, calm)[45]) !== right[0]);
+  // DragonBones（30 コマ／秒で焼く）: 口の絵の番号が替わるコマ
+  const ske = JSON.parse(dec.decode(find(await runGame({ ...RIG_EXPORT_DEFAULT, kind: 'dragonbones', animIds: ['talk'], scale: 0.25, auto: calm }, doll, front, [talk], png, GAME), /_ske\.json$/).data)) as { armature: { animation: { slot: { name: string; displayFrame?: { duration: number; value: number }[] }[] }[] }[] };
+  const row = ske.armature[0].animation[0].slot.find((s) => s.name === 'mouth')!.displayFrame!, show = row.flatMap((f) => Array<number>(f.duration).fill(f.value)); const tags = Array.from({ length: Math.round(talk.duration * 30) }, (_, i) => sampleAnimation(talk, still(talk, 30, i)).slots.mouth?.tag ?? null);
+  check('DragonBones の口も、同じコマで替わる', tags.every((w, i) => (w === 'open') === ((show[i] ?? row.at(-1)!.value) === 2)) && tags.includes('open'), `${show.join('')} / ${tags.map((w) => (w === 'open' ? 2 : 0)).join('')}`);
   // 絵: 端数で遅れていたコマだけが替わり、ほかのコマは 1 バイトも変わらない（自動の動きも付けて）
   const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'frames', animIds: ['talk'], fps: 30, scale: 0.25 }; const raw: ExportEngine = { ...ENGINE, bake: (c, t, _a, fps, m) => bakeFrames(c, t, talk, fps, m) };
   const [now, old] = [await runExport(job, doll, front, [talk], ENGINE, png), await runExport(job, doll, front, [talk], raw, png)];

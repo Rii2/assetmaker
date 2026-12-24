@@ -59,8 +59,7 @@ function plan(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonl
   }
   if (chosen.length === 0) throw new RigError('empty', '書き出すアニメーションを選んでください');
   const labels = motionLabels(chosen);
-  // Godot は今までどおり（契約 §13.7 が足すのは、画像・GIF・APNG・シート・動画）
-  const read = new Map(chosen.map((a) => [a, job.kind === 'godot' ? a : readAhead(a, fpsOf(job))]));
+  const read = new Map(chosen.map((a) => [a, readAhead(a, fpsOf(job))]));
   const skinSets: { id: string | null; name: string | null }[] = job.skinIds.length === 0
     ? [{ id: null, name: null }]
     : job.skinIds.map((id) => ({ id, name: c.skins.find((s) => s.id === id)?.name ?? id }));

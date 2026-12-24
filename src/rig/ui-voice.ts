@@ -11,7 +11,7 @@ import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
 import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
 import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { RigAnimation, RigFamily, RigView, RigViewState } from './types.ts';
-import type { RigSectionCtx } from './ui-types.ts';
+import type { RigGuide, RigSectionCtx } from './ui-types.ts';
 import { isTaking } from './ui-live-session.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
 import { canAddMotion, MOTION_LIMIT_TEXT } from './ui-motion-model.ts';
@@ -141,11 +141,21 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   resultRow.append(watch, saveWav, remake);
   result.append(how, audio, resultRow, inVideo);
   /** 直前に作った物。sig = 作った時の、口の動かし方。 */
-  let last: { take: VoiceTake; id: string; how: string; sig: string } | null = null;
+  /** 最後に作った物。laid = 口を作った時に、その動きに敷いてあった音。 */
+  let last: { take: VoiceTake; id: string; how: string; sig: string; laid: RigGuide | null } | null = null;
   let audioUrl: string | null = null;
   let profiles = 0;
   const sig = (): string => JSON.stringify([readMouthOptions(), profiles]);
   const sounds = createSoundUndo(store, guide);
+  /** 口を作った後に、敷いた音を替えた・ずらしたか。中身の比べは重いので、同じ音なら前の答えを使う。 */
+  let compared: { a: Pcm; b: Pcm; same: boolean } | null = null;
+  function moved(): boolean {
+    const g = last && guide?.get(last.id), was = last?.laid;
+    if (!g) return false;
+    if (!was || g.offset !== was.offset) return true;
+    if (compared?.a !== was.pcm || compared.b !== g.pcm) compared = { a: was.pcm, b: g.pcm, same: samePcm(was.pcm, g.pcm) };
+    return !compared.same;
+  }
 
   const say = (el: HTMLElement, text: string): void => { if (el.textContent !== text) el.textContent = text; el.hidden = !text; };
   function paint(): void {
@@ -169,7 +179,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     watch.textContent = watchText(!!last.take.pcm);
     watch.disabled = !!busy || gone;
     if (gone) watch.dataset.tip = GONE_TEXT; else delete watch.dataset.tip;
-    const stop = gone ? GONE_TEXT : sig() === last.sig ? '「口の動かし方」を変えると押せます' : null;
+    const stop = gone ? GONE_TEXT : sig() === last.sig && !moved() ? '「口の動かし方」か音を変えると押せます' : null;
     remake.disabled = !!busy || stop !== null;
     if (stop) remake.dataset.tip = stop; else delete remake.dataset.tip;
   }
@@ -251,7 +261,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       const id = put(take, r.mouth, cur);
       if (take.made !== undefined) noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: take.made, scope: 'rig' });
       if (!id) return;
-      last = { take, id, how: r.how, sig: made };
+      last = { take, id, how: r.how, sig: made, laid: guide?.get(id) ?? null };
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       audioUrl = take.pcm ? URL.createObjectURL(take.wav ?? wavBlob(take.pcm)) : null;
       if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
@@ -272,7 +282,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       await painted();
       signal.throwIfAborted();
       const made = sig();
-      const { take, from } = soundNow(l);
+      const laid = guide?.get(l.id) ?? null, { take, from } = soundNow(l);
       const r = await mouthOf(take, signal);
       if (!alive) return;
       d.leave();
@@ -281,7 +291,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       const next = putMouth(base, lipOf({ ...take, duration: from + take.duration }, shiftMouth(r.mouth, from), base.family));
       store.commitMotion(next, '口を作り直す');
       show({ animId: base.id });
-      last = { ...l, how: r.how, sig: made };
+      last = { ...l, how: r.how, sig: made, laid };
       ctx.toast(`「${base.name}」の口を作り直しました${base.loop && !next.loop ? `。${LOOP_CUT_TEXT}` : ''}`);
     });
   }
@@ -317,6 +327,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   });
   audio.addEventListener('play', () => { if (store.view.playing) store.setView({ playing: false }); });
   saveWav.addEventListener('click', () => { if (last?.take.pcm) ctx.save(last.take.wav ?? wavBlob(last.take.pcm), voiceFileName(last.take.title)); });
+  const offGuide = guide?.subscribe((id) => { if (id === last?.id) changed(); });
   const offProfile = onVoiceProfile(() => { profiles++; changed(); });
   paint();
 
@@ -333,6 +344,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       for (const s of Object.values(sources)) s.dispose();
       sounds.dispose();
       offProfile();
+      offGuide?.();
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     },
   };

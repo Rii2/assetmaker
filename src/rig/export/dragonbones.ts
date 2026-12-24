@@ -3,6 +3,7 @@
 import { applySkin } from '../character.ts';
 import { rigidFace } from '../face/warp.ts';
 import { boneOrder, slotPoseOf, unitOf } from '../family.ts';
+import { readAhead } from '../anim.ts';
 import { bakeFrames } from '../auto.ts';
 import { REST_BONE } from '../types.ts';
 import type { Attachment, BonePose, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotWant, Vec2 } from '../types.ts';
@@ -85,7 +86,7 @@ export function buildDragonBones(o: {
   };
   // ---- コマの姿勢（絵の番号を決めるのにも使うので、先に焼く）----
   const baked = anims.map((a) => {
-    const poses = bakeFrames(c, t, a, DB_FPS, job.auto).map((p) => rigidFace(c, t, p)); // 顔の動きは、骨のずれと伸び縮みに直して渡す
+    const poses = bakeFrames(c, t, readAhead(a, DB_FPS), DB_FPS, job.auto).map((p) => rigidFace(c, t, p)); // 顔の動きは、骨のずれと伸び縮みに直して渡す
     if (a.loop) poses.push(poses[0]);
     return poses;
   });
