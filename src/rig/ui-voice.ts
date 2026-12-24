@@ -9,7 +9,6 @@ import { mouthFromText, toMono } from '../voice/index.ts';
 import type { MouthKey, Phone } from '../voice/types.ts';
 import { lipSyncMotion, lipSyncName, voiceFileName } from './lipsync.ts';
 import { duplicateMotion, simplifyMotion } from './motion-edit.ts';
-import { MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { RigAnimation, RigFamily, RigView } from './types.ts';
 import type { RigSectionCtx } from './ui-types.ts';
 import { fieldEl, h, segEl } from './ui-motion-dom.ts';
@@ -19,7 +18,7 @@ import { composeName, keepHits, readEvents } from './ui-own-model.ts';
 import { wavBlob } from './ui-sound-file.ts';
 import { createSoundUndo } from './ui-sound-undo.ts';
 import { mountVoiceFile } from './ui-voice-file.ts';
-import { aimText, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
+import { aimText, lengthText, LOOP_CUT_TEXT, mouthGapText, NO_AIM_TEXT, putMouth, SOUND_IN_VIDEO, soundName, TEXT_HOW, VOICE_AIMS, VOICE_WAYS, watchText } from './ui-voice-model.ts';
 import type { VoiceAim, VoiceWay } from './ui-voice-model.ts';
 import { mountVoiceSynth, voiceErrorText } from './ui-voice-synth.ts';
 import { mountVoiceText } from './ui-voice-text.ts';
@@ -192,12 +191,11 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
   const soundOf = (t: VoiceTake, pcm: Pcm) => ({ name: soundName(t.title), pcm, offset: 0, volume: 1, ...(t.text ? { text: t.text } : {}) });
   /** 動きにして、その id を返す。だめなら null（知らせは済み）。 */
   function put(t: VoiceTake, mouth: MouthKey[], cur: RigAnimation | null): string | null {
-    const sec = `（${Math.min(MOTION_MAX_SECONDS, t.duration).toFixed(1)} 秒）`;
     if (!cur) {
       const m = lipOf(t, mouth, d.family());
       if (!addNew(m, 'セリフの口パク', t)) return null;
       store.setView({ animId: m.id, studio: true });
-      ctx.toast(`「${m.name}」を作りました${sec}`);
+      ctx.toast(`「${m.name}」を作りました${lengthText(null, m, t.duration)}`);
       return m.id;
     }
     const lip = lipOf(t, mouth, cur.family);
@@ -205,7 +203,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       const m = putMouth(keepHits(simplifyMotion(duplicateMotion(cur, { name: composeName(cur.name, 'セリフ') })), readEvents(store)), lip);
       if (!addNew(m, '今の動きの口にする', t)) return null;
       store.setView({ animId: m.id, playing: true });
-      ctx.toast(`「${m.name}」を作りました${sec}`);
+      ctx.toast(`「${m.name}」を作りました${lengthText(cur, m, t.duration)}`);
       return m.id;
     }
     const base = store.settled.motions.find((m) => m.id === cur.id);
@@ -214,7 +212,7 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
     store.commitMotion(next, '今の動きの口にする');
     if (t.pcm) sounds.swap(base, next, soundOf(t, t.pcm));
     store.setView({ animId: base.id, playing: true });
-    ctx.toast(`「${base.name}」に口を付けました${sec}`);
+    ctx.toast(`「${base.name}」に口を付けました${lengthText(base, next, t.duration)}`);
     return base.id;
   }
 
@@ -253,7 +251,6 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       audioUrl = take.pcm ? URL.createObjectURL(take.wav ?? wavBlob(take.pcm)) : null;
       if (audioUrl) audio.src = audioUrl; else audio.removeAttribute('src');
-      if (take.duration > MOTION_MAX_SECONDS) ctx.toast(`声が ${MOTION_MAX_SECONDS} 秒より長いので、動きは初めの ${MOTION_MAX_SECONDS} 秒です`);
     });
   }
   function rebuild(): void {
@@ -268,10 +265,11 @@ export function mountVoice(ctx: RigSectionCtx, d: VoiceDeps): VoicePanel {
       d.leave();
       const base = store.settled.motions.find((m) => m.id === l.id);
       if (!base) return;
-      store.commitMotion(putMouth(base, lipOf(l.take, r.mouth, base.family)), '口を作り直す');
+      const next = putMouth(base, lipOf(l.take, r.mouth, base.family));
+      store.commitMotion(next, '口を作り直す');
       store.setView({ animId: base.id });
       last = { ...l, how: r.how, sig: made };
-      ctx.toast(`「${base.name}」の口を作り直しました`);
+      ctx.toast(`「${base.name}」の口を作り直しました${base.loop && !next.loop ? `。${LOOP_CUT_TEXT}` : ''}`);
     });
   }
 

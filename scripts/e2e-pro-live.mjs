@@ -676,6 +676,16 @@ async function main() {
     await setView({ playing: false });
   });
 
+  await step('H2', '輪より長く演じる: 終わりまで残る', async () => {
+    voice(FAST);
+    const id = await ev(`(() => { const d = ${D}, src = d.animations().find((a) => a.name === '待機'), k = 10.5 / src.duration, m = { ...structuredClone(src), id: 'user-e2e0h002', name: '長い輪', builtin: false, baseId: src.id, duration: 10.5 }; for (const t of m.tracks) for (const x of t.keys) x.t *= k; d.store.addMotion(m, '用意'); d.store.setView({ animId: m.id, playing: true }); return m.id; })()`);
+    await openPanel(); await use('mic'); await press('=今の動きの上に');
+    await startRec(); await sleep(11000); await aim(0.9, 0); await sleep(1500); await key('r'); await made(); await setView({ playing: false });
+    const m = await motion(id), g = await guide(id), last = m.slotTracks.find((s) => s.slot === 'mouth').tags.filter((k) => k.tag === 'open').at(-1).t;
+    check('10.5 秒の輪に 12 秒あまり演じる: 録った分の終わりまで、口も顔の向きも音も残る・繰り返しは切れる', m.duration > 12 && !m.loop && g.seconds <= m.duration + 1e-6 && last > m.duration - 1 && Math.abs(trackOf(m, 'faceTurn', 'tx').findLast((k) => k.t < m.duration - 0.3).v) > 0.3, `${m.duration.toFixed(2)} 秒・音 ${g.seconds.toFixed(2)} 秒・終わりの口 ${last.toFixed(2)} 秒`);
+    check('知らせに、できた動きの長さと「繰り返しを切りました」', (await noteText()) === `「長い輪」に重ねました（${m.duration.toFixed(1)} 秒・音つき）。繰り返しを切りました`, await noteText());
+  });
+
   await step('I', '配信用の窓', async () => {
     await openPanel();
     await ev(`(() => { const f = [...document.querySelectorAll('.lv-fold')].find((x) => x.textContent.includes('配信用')); f.querySelector('summary').scrollIntoView({ block: 'center' }); return true; })()`);

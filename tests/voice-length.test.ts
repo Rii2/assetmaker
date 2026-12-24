@@ -1,0 +1,67 @@
+// Run with: node --experimental-strip-types --no-warnings tests/voice-length.test.ts
+// 声・演技と、動きの長さ（docs/assetmaker/pro-contract.md §13.6）: 声の終わりまで伸ばす・輪を切る・知らせの文。
+import { sampleAnimation } from '../src/rig/anim.ts';
+import { extendMotion, stretchMotion } from '../src/rig/compose.ts';
+import { EVENT_MAX } from '../src/rig/event-keys.ts';
+import { lipSyncMotion } from '../src/rig/lipsync.ts';
+import { duplicateMotion, MOTION_MAX_KEYS, newMotion, setDuration } from '../src/rig/motion-edit.ts';
+import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
+import type { Key, RigAnimation } from '../src/rig/types.ts';
+import { layTake } from '../src/rig/ui-live-take.ts';
+import { lengthText, putMouth } from '../src/rig/ui-voice-model.ts';
+import type { MouthKey } from '../src/voice/types.ts';
+import { createKit, dice, far, problems, randomMotion, row, times, valid } from './key-kit.ts';
+
+const { check, done } = createKit();
+const near = (a: number, b: number, tol = 1e-6): boolean => Math.abs(a - b) <= tol;
+const find = (id: string): RigAnimation => PRESET_ANIMATIONS.find((a) => a.id === id)!;
+/** 組み込みの動きを、seconds 秒の自分の動きにした物。 */
+const own = (id: string, seconds: number): RigAnimation => ({ ...setDuration(duplicateMotion(find(id), { name: id }), seconds, 'scale'), id: 'user-00000001' });
+/** 1 秒ごとに 0.5 秒開く口（seconds 秒の声の分）。 */
+const talk = (seconds: number, from = 0): MouthKey[] => Array.from({ length: Math.floor(seconds - from) }, (_, i): MouthKey[] => [{ t: from + i, tag: 'open', shape: 'a', level: 1 }, { t: from + i + 0.5, tag: 'closed', shape: 'n', level: 0 }]).flat();
+const lip = (seconds: number, from = 0): RigAnimation => lipSyncMotion('front', { name: 'x', duration: seconds, mouth: talk(seconds, from), family: 'humanoid' });
+const mouthOf = (a: RigAnimation) => a.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? [];
+const opens = (a: RigAnimation): string => mouthOf(a).filter((k) => k.tag === 'open').map((k) => +k.t.toFixed(3)).join();
+/** 元の動きの、同じ位相の姿勢。長さちょうどは、跳ぶ継ぎ目をよける。 */
+const phase = (a: RigAnimation, t: number) => sampleAnimation(a, t % a.duration);
+
+// ---- 声の終わりまで伸ばす --------------------------------------------------------------------------
+{
+  let bad = '', worst = 0;
+  for (const a of PRESET_ANIMATIONS) for (const [len, want] of [[12, 15], [7, 19.8], [19, 20], [12, 99]]) {
+    const b = setDuration(a, len, 'scale'), r = stretchMotion(b, want), to = Math.min(20, want);
+    if (!valid(r)) bad ||= `${a.id} ${len}→${want} ${problems(r)}`;
+    if (!near(r.duration, to) || r.loop) bad ||= `${a.id} ${len}→${want}: ${r.duration} 秒 ${r.loop}`;
+    for (const t of times(r, 40)) worst = Math.max(worst, far(sampleAnimation(r, t), a.loop ? phase(b, t) : sampleAnimation(b, Math.min(t, len))));
+  }
+  check('伸ばす（組み込み全部・輪が 20 秒に収まらない時）: 声の終わりちょうどの長さ・繰り返しは切る・切るまでの姿勢は元の同じ位相の物', !bad && worst < 1e-6, bad || `最大の差 ${worst}`);
+  const same = PRESET_ANIMATIONS.every((a) => [0.2, a.duration, a.duration * 2.4, 9.7].every((s) => a.duration * Math.ceil(s / a.duration - 1e-9) > 20 || JSON.stringify(stretchMotion(a, s)) === JSON.stringify(extendMotion(a, s))));
+  check('伸ばす: 輪のまま足りる時・1 回きりの動きは、extendMotion と 1 バイトも同じ（繰り返しのまま）', same && stretchMotion(find('walk'), 0.5) === find('walk') && stretchMotion(find('walk'), 3).loop);
+  const d = dice(11); let odd = '';
+  for (let i = 0; i < 200; i++) {
+    const a = setDuration(randomMotion(d, { loop: true, step: true }), 6 + d() * 13, 'scale'), want = a.duration + d() * (20 - a.duration), src = JSON.stringify(a), r = stretchMotion(a, want);
+    if (JSON.stringify(a) !== src || !valid(r) || r.duration < want - 1e-6) odd ||= `${i} ${want} → ${r.duration} ${problems(r)}`;
+  }
+  check('伸ばす: でたらめな 200 個でも、声の終わりに届く・検査に通る・渡した動きは書き換えない', !odd, odd);
+  const dense: RigAnimation = { ...newMotion('front', { name: 'x', duration: 6, loop: true, id: 'user-00000001' }), tracks: [{ bone: 'head', prop: 'rot', keys: Array.from({ length: 1501 }, (_, i): Key => ({ t: i / 250, v: Math.sin((i * Math.PI) / 750), ease: 'linear' })) }], events: Array.from({ length: 150 }, (_, i) => ({ t: i / 25, name: 'step' })) };
+  dense.tracks[0].keys[1500].v = 0;
+  const long = stretchMotion(dense, 14);
+  check('伸ばす: キーと合図の上限に当たる動きも、声の終わりまで届く（上限は超えない）', near(long.duration, 14) && !long.loop && row(long, 'head')!.length <= MOTION_MAX_KEYS && long.events!.length <= EVENT_MAX && valid(long) && times(long, 50).every((t) => far(sampleAnimation(long, t), phase(dense, t)) < 0.05), `${long.duration} 秒・${row(long, 'head')!.length} 個`);
+}
+{
+  const base = own('idle', 12), r = putMouth(base, lip(14.4));
+  check('声を付ける: 12 秒の輪に 14.4 秒の声 → 14.4 秒・声の終わりまで口が在る・繰り返しは切れる', near(r.duration, 14.4) && !r.loop && opens(r) === opens(lip(14.4)) && valid(r), `${r.duration} ${opens(r)}`);
+  const fit = putMouth(own('idle', 7), lip(13)), short = putMouth(own('idle', 2.4), lip(19.9));
+  check('声を付ける: 輪のまま足りれば繰り返しのまま（7 秒の輪に 13 秒）・2.4 秒の輪に 19.9 秒の声は、19.2 秒で切らずに声の終わりまで', near(fit.duration, 14) && fit.loop && near(short.duration, 19.9) && !short.loop && opens(short) === opens(lip(19.9)), `${fit.duration} ${short.duration}`);
+  const take: RigAnimation = { ...newMotion('front', { name: '演技', duration: 15, loop: false, id: 'user-00000002' }), tracks: [{ bone: 'head', prop: 'rot', keys: [{ t: 0, v: 0 }, { t: 13, v: 0 }, { t: 14, v: 20 }, { t: 15, v: 20 }] }], slotTracks: [{ slot: 'mouth', tags: mouthOf(lip(15)) }] };
+  const laid = layTake(base, take, 'x')!, turn = (a: RigAnimation, t: number): number => sampleAnimation(a, t).bones.head?.rot ?? 0;
+  check('演技を重ねる: 12 秒の輪に 15 秒の演技 → 15 秒・終わりの 3 秒も残る・繰り返しは切れる', near(laid.duration, 15) && !laid.loop && opens(laid) === opens(lip(15)) && near(turn(laid, 14.4) - turn(base, 2.4), 20, 0.5) && valid(laid), `${laid.duration} ${turn(laid, 14.4)}`);
+}
+{
+  const on = { loop: true }, made = { loop: false, duration: 14.4 };
+  check('知らせ: できた動きの長さ・切った時だけ「繰り返しを切りました」・20 秒を超えた時だけ「20 秒より後は入りません」',
+    lengthText(on, made, 14.4) === '（14.4 秒）。繰り返しを切りました' && lengthText(on, { loop: true, duration: 4.8 }, 2.6) === '（4.8 秒）' && lengthText({ loop: false }, made, 14.4) === '（14.4 秒）' && lengthText(null, made, 14.4) === '（14.4 秒）'
+    && lengthText(on, { loop: false, duration: 20 }, 31) === '（20.0 秒）。繰り返しを切りました。20 秒より後は入りません', lengthText(on, { loop: false, duration: 20 }, 31));
+}
+
+done();

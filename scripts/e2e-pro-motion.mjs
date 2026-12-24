@@ -43,6 +43,10 @@ const VOICE = join(FIX, 'こえ.wav');
 writeFileSync(VOICE, wavOf(spoken.pcm));
 const LONG = join(FIX, '長い声.wav');
 writeFileSync(LONG, wavOf(Float32Array.from({ length: 48000 * 23 }, (_, i) => spoken.pcm[i % spoken.pcm.length])));
+/** 14 秒あまりの声（0.4 秒の「あ」と、0.4 秒の間の繰り返し）。 */
+const LONGER = say(Array.from({ length: 18 }, () => [['a', 0.4], ['pau', 0.4]]).flat(), SPEAKERS[1], { rate: 48000 });
+const LONGER_WAV = join(FIX, '輪より長い声.wav');
+writeFileSync(LONGER_WAV, wavOf(LONGER.pcm));
 const BROKEN = join(FIX, 'こわれた.wav');
 writeFileSync(BROKEN, 'これは音ではありません');
 const ENGINE_WAV = wavOf(say(VOWELS, SPEAKERS[0], { rate: 48000 }).pcm);
@@ -326,6 +330,10 @@ async function make(what, how = () => tap('.rm-voice-make')) {
   await sleep(150);
 }
 const aim = (t) => tap('.rm-voice-box .seg button', t);
+/** 自分の動きを、seconds 秒に伸び縮みさせた物にする（用意）。 */
+const stretchOwn = (id, seconds) => ev(`(() => { const s = ${S}, m = structuredClone(s.motions.find((x) => x.id === ${J(id)})), k = ${seconds} / m.duration; for (const t of m.tracks) for (const x of t.keys) x.t *= k; for (const t of m.slotTracks ?? []) for (const l of [t.tags, t.alpha, t.z]) for (const x of l ?? []) x.t *= k; for (const x of m.events ?? []) x.t *= k; s.commitMotion({ ...m, duration: ${seconds} }, '用意'); return true; })()`);
+/** 口と音の並びの、合っている数（母音の真ん中で開き・間の真ん中で閉じる）。shift = 音の頭の時刻。 */
+const matching = (tags, phones, shift = 0) => { const hit = phones.filter((x) => { const t = x.t + x.d / 2 + shift, k = tags.filter((q) => q.t <= t + 1e-6).at(-1); return ((k?.tag ?? 'closed') === 'open') === (x.p !== 'pau'); }).length; return { hit, all: phones.length, ok: hit === phones.length }; };
 
 /** 送らなくても、右の欄の見えている所に丸ごと在るか（上に別の物が載っていない事も）。 */
 const inSight = (sel, t) => ev(`(() => { const e = ${pick(sel, t)}; if (!e) return false; const r = e.getBoundingClientRect(), p = e.closest('.inspector-scroll').getBoundingClientRect(), on = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return r.top >= p.top - 1 && r.bottom <= p.bottom + 1 && !!on && (on === e || e.contains(on)); })()`);
@@ -630,6 +638,18 @@ async function main() {
     check('「走り＋セリフ」が増える・音も付く', run.name === '走り＋セリフ' && !!(await guide(run.id)) && shapes(await mouthOf(run.id)).length >= 3, J(run));
     await tap('.rm-anims button', 'なし');
     check('動きを選んでいなければ、押せない訳を言う', (await disabled('.rm-voice-make')) && (await text('.rm-voice-why')).includes('動きを選ぶと使えます'), await text('.rm-voice-why'));
+  });
+
+  await step('4b', '声と、動きの長さ: 輪より長い声', async () => {
+    const id = await makeOwn('待機', '12 秒の輪'); await stretchOwn(id, 12);
+    await openVoice('声のファイル'); await chooseFile('.rm-voice-pick', undefined, LONGER_WAV); await waitFor(`!!${pick('.rm-voice-got')}`, 10000, '音が読める');
+    await aim('今の動きの口にする');
+    const before = await settled(); await make('口が付く');
+    const m = (await motions())[0], fit = matching(await mouthOf(id), LONGER.phones);
+    check('12 秒の輪に 14 秒あまりの声: 動きが声の終わりまで伸びて、口も終わりまで合う・繰り返しは切れる', Math.abs(m.duration - LONGER.duration) < 0.01 && !m.loop && fit.ok, `${J(m)} ${J(fit)}`);
+    check('知らせに、できた動きの長さと「繰り返しを切りました」', (await toast()) === `「12 秒の輪」に口を付けました（${m.duration.toFixed(1)} 秒）。繰り返しを切りました`, await toast());
+    await tap('.rm-own-field .label'); await undo();
+    check('元に戻す 1 回で、12 秒の輪に戻る', (await settled()) === before && (await motions())[0].loop);
   });
 
   await step('5', '音つきの動画: 箱を読んで、音の道が在る', async () => {

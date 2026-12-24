@@ -29,8 +29,8 @@ export type UseId = 'camera' | 'mic' | 'hand';
 type Dest = 'new' | 'over';
 /** もう一度録る時に、同じ支度にするための物。 */
 export interface Again { readonly uses: readonly UseId[]; readonly over: boolean; readonly dest: Dest; /** 先に、前の 1 回を片付ける（重ねた 1 手を戻す・元の動きを選び直す）。 */ before(): void }
-/** 録れた物。sound = 自分の動きに重ねて音を替えた時の、前と後（元に戻す時に、音も合わせるため）。 */
-export interface Made { readonly id: string; readonly note: MadeNote; readonly again: Again; readonly sound?: Laid }
+/** 録れた物。note.seconds = できた動きの長さ。sound = 自分の動きに重ねて音を替えた時の、前と後（元に戻す時に、音も合わせるため）。 */
+export interface Made { readonly id: string; readonly note: MadeNote; /** 重ねる時に起きた事（知らせの後ろに足す文。無ければ空）。 */ readonly more: string; readonly again: Again; readonly sound?: Laid }
 export interface LiveSession { readonly el: HTMLElement; focus(): void; dispose(): void }
 
 /** idle = 待っている・wait = 使う物の用意・count = 数えている・rec = 録っている・making = まとめている。 */
@@ -207,7 +207,8 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   }
   /** 自分の動きに入れる（どれも 1 手）。何も変わらなければ null。 */
   async function deliver(take: Take): Promise<Made | null> {
-    const { motion, guide } = take; const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId; const seconds = motion.duration;
+    const { motion, guide } = take; const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId;
+    const cut = (next: RigAnimation): string => (base?.loop && !next.loop ? '|繰り返しを|切りました' : '');
     const setup = { uses: uses.filter((u) => u.ready).map((u) => u.id), over, dest };
     if (base && !base.builtin) {
       const full = layTake(base, motion, base.name); if (!full) return null;
@@ -217,14 +218,14 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
       const next = guide && !now ? layTake(base, keepSound(base, take), base.name) : full; if (!next) return null;
       store.commitMotion(next, '演じて重ねる'); if (now) ctx.guide?.set(base.id, now);
       return {
-        id: base.id, note: { name: base.name, seconds, sound: now !== null, over: base.name }, ...(now ? { sound: { before: base, after: next, was, now } } : {}),
+        id: base.id, note: { name: base.name, seconds: next.duration, sound: now !== null, over: base.name }, more: cut(next), ...(now ? { sound: { before: base, after: next, was, now } } : {}),
         again: { ...setup, before: () => { if (store.motions.some((m) => m === next)) store.undo(); } },
       };
     }
     const next = base ? layTake(base, motion, overName(base.name, names())) : motion; if (!next) return null;
     if (!store.addMotion(next, base ? '演じて重ねる' : '演じて動きを作る')) throw new Error(LIMIT);
     if (guide) ctx.guide?.set(next.id, guide);
-    return { id: next.id, note: { name: next.name, seconds, sound: guide !== null, ...(base ? { over: base.name } : {}) }, again: { ...setup, before: () => store.setView({ animId: picked }) } };
+    return { id: next.id, note: { name: next.name, seconds: next.duration, sound: guide !== null, ...(base ? { over: base.name } : {}) }, more: cut(next), again: { ...setup, before: () => store.setView({ animId: picked }) } };
   }
 
   // ---- キー・つなぐ・片付け ----

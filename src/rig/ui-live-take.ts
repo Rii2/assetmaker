@@ -5,7 +5,7 @@ import type { Pcm } from '../scene/mix.ts';
 import { AUDIO_RATE } from '../scene/types.ts';
 import { toMono } from '../voice/index.ts';
 import type { MouthKey, MouthOptions, VowelProfile } from '../voice/index.ts';
-import { composeMotion, extendMotion, maskBones } from './compose.ts';
+import { composeMotion, maskBones, stretchMotion } from './compose.ts';
 import { lipSyncMotion, MOUTH_SLOT } from './lipsync.ts';
 import { calibrate, faceToLive } from './live/map.ts';
 import { createLiveSource } from './live/source.ts';
@@ -72,9 +72,9 @@ export async function finishTake(i: TakeParts): Promise<Take | null> {
   return { motion, still, guide: sound && { name: i.soundName, pcm: sound, offset: 0, volume: 1 } };
 }
 
-/** 録った動きを、今の動きの上に足す（今の動きは、録った長さまで伸ばす）。プリセットは、name の名前で複製してから。何も変わらなければ null。 */
+/** 録った動きを、今の動きの上に足す（今の動きは、録った長さまで伸ばす。輪が 20 秒に収まらなければ、途中で切って繰り返しを切る）。プリセットは、name の名前で複製してから。何も変わらなければ null。 */
 export function layTake(base: RigAnimation, take: RigAnimation, name: string): RigAnimation | null {
-  const long = extendMotion(base.builtin ? duplicateMotion(base, { name }) : base, take.duration);
+  const long = stretchMotion(base.builtin ? duplicateMotion(base, { name }) : base, take.duration);
   const head = maskBones('head', base.family); const mask = take.tracks.every((x) => head.has(x.bone)) ? 'head' : 'all'; // 体も動かしていれば、全部
   const out = composeMotion(long, take, { mask, mode: 'add', start: 0, amount: 1, fade: BLEND, repeat: false });
   return out === long ? null : out;

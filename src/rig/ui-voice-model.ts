@@ -1,7 +1,7 @@
 // ③「セリフから口パクを作る」の純粋な部分（DOM・CSS を読まない。Node で試験する）。docs/assetmaker/pro-ui-spec.md §7。
 import { AUDIO_RATE } from '../scene/types.ts';
 import type { Pcm } from '../scene/mix.ts';
-import { composeMotion, extendMotion } from './compose.ts';
+import { composeMotion, stretchMotion } from './compose.ts';
 import { mouthName, pickAttachment } from './family.ts';
 import { MOUTH_READINESS_TEXT, MOUTH_SLOT, mouthReadiness, mouthShapes } from './lipsync.ts';
 import { setDuration } from './motion-edit.ts';
@@ -46,14 +46,20 @@ export function cutPcm(p: Pcm, max: number): Pcm {
 
 // ---- 今の動きに口を付ける ----------------------------------------------------------------------
 
+export const LOOP_CUT_TEXT = '繰り返しを切りました';
+
 /**
- * 動きの口と下あごだけを、口パクの動き lip の物に替える。声より短い動きは、先に声の長さ以上に伸ばす（繰り返す動きは周を並べる・1 回きりは終わりの姿勢のまま）。
+ * 動きの口と下あごだけを、口パクの動き lip の物に替える。声より短い動きは、先に声の終わりまで伸ばす（繰り返す動きは周を並べる・1 回きりは終わりの姿勢のまま。輪が 20 秒に収まらなければ、最後の周を途中で切って、繰り返しを切る）。
  * 声の後は、口を閉じたままにする（前のセリフの口や、今の見た目の口が、終わりだけ覗かない）。
  */
 export function putMouth(base: RigAnimation, lip: RigAnimation): RigAnimation {
-  const long = extendMotion(base, lip.duration);
+  const long = stretchMotion(base, lip.duration);
   const whole = long.duration > lip.duration ? setDuration(lip, long.duration, 'trim') : lip;
   return composeMotion(long, whole, { mask: 'mouth', mode: 'replace', start: 0, amount: 1, fade: 0, repeat: false });
+}
+/** できた動きの長さと、伸ばす時に起きた事。base = 付ける前の動き（新しい動きなら null）・voice = 声の長さ（秒）。 */
+export function lengthText(base: Pick<RigAnimation, 'loop'> | null, made: Pick<RigAnimation, 'loop' | 'duration'>, voice: number): string {
+  return `（${made.duration.toFixed(1)} 秒）${base?.loop && !made.loop ? `。${LOOP_CUT_TEXT}` : ''}${voice > MOTION_MAX_SECONDS ? `。${MOTION_MAX_SECONDS} 秒より後は入りません` : ''}`;
 }
 
 // ---- 足りない口の絵 ------------------------------------------------------------------------------

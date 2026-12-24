@@ -25,7 +25,7 @@ export const mountLive: RigLiveMount = (ctx) => {
   function clearNote(): void { if (noted) { noted = null; el.replaceChildren(); el.hidden = true; } }
   function showNote(made: Made): void {
     const box = h('div', 'lv-made'); const again = button('もう一度録る'); const x = h('button', 'icon-btn lv-x'); x.type = 'button'; x.setAttribute('aria-label', 'この知らせを閉じる'); x.dataset.tip = '閉じる'; x.innerHTML = I_X;
-    const said = madeText(made.note); box.tabIndex = -1; box.setAttribute('role', 'group'); box.setAttribute('aria-label', said.replaceAll('|', ''));
+    const said = made.more ? `${madeText(made.note)}。${made.more}` : madeText(made.note); box.tabIndex = -1; box.setAttribute('role', 'group'); box.setAttribute('aria-label', said.replaceAll('|', ''));
     again.addEventListener('click', () => { const { again: a } = made; clearNote(); a.before(); open(a); });
     x.addEventListener('click', clearNote);
     box.append(line(said), x, again); el.replaceChildren(box); el.hidden = false; noted = { id: made.id, settled: store.settled };
