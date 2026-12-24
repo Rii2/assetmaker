@@ -2,7 +2,7 @@
 // ここは、何を出すかと、引く・押す・キーの操作。描くのは ui-graph-draw.ts・計算は graph-model.ts・見せて決めるのは motion-gesture.ts（引いている間は見せるだけ・離したら 1 手）。
 // 横はタイムラインの軸（deps.axis）。今の時刻の線は、タイムラインが上に重ねる（ここは時刻を知らない）。
 import { isFaceControl } from './family.ts';
-import { axisOf, bendRefs, bendTo, dragKeys, fitAxis, hitPoint, moveHandle, pointsIn, propsOf, snap45, VALUES, withUnit } from './graph-model.ts';
+import { axisOf, bendRefs, bendTo, dragKeys, fitAxis, hitPoint, moveHandle, pointsIn, propsOf, reach, snap45, VALUES, withUnit } from './graph-model.ts';
 import type { GraphPoint, ValueAxis } from './graph-model.ts';
 import { deleteRefs, refExists, refId } from './key-ops.ts';
 import { EPS_T } from './key-rows.ts';
@@ -25,11 +25,11 @@ const shown = { bone: new Set<BoneProp>(['rot']), face: new Set<BoneProp>(['tx',
 let main: BoneProp = 'rot';
 
 interface Pull { id: number; x0: number; y0: number; x: number; y: number; shift: boolean; moved: boolean; before: readonly AnyRef[] }
-/** 一緒に動く、この骨のキー（refs）と、そのままの物（others）。lo・hi = 値を動かす物の下と上・lim = 動かせる範囲。 */
-interface Group { refs: readonly AnyRef[]; others: readonly AnyRef[]; kind: BoneProp; lo: number; hi: number; lim: readonly [number, number] | null }
-/** 点を引く（yb と dv0 = 縦の基準。幅を広げたら取り直す・t = つかんだ点の今の時刻）。 */
-interface PointPull extends Pull { what: 'point'; pt: GraphPoint; had: boolean; group: Group; yb: number; dv0: number; t: number }
-interface KnobPull extends Pull { what: 'knob'; knob: GraphKnob; ref: AnyRef; yb: number; v0: number }
+/** 一緒に動く、この骨のキー（refs）と、そのままの物（others）。lo・hi = 値を動かす物の下と上・see = そのうち見えている物の下と上・lim = 動かせる範囲。 */
+interface Group { refs: readonly AnyRef[]; others: readonly AnyRef[]; kind: BoneProp; lo: number; hi: number; see: readonly [number, number]; lim: readonly [number, number] }
+/** 点を引く（t = つかんだ点の今の時刻）。 */
+interface PointPull extends Pull { what: 'point'; pt: GraphPoint; had: boolean; group: Group; t: number }
+interface KnobPull extends Pull { what: 'knob'; knob: GraphKnob; ref: AnyRef }
 interface RectPull extends Pull { what: 'rect' }
 
 export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, snap, seek }) => {
@@ -48,16 +48,16 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
   // ---- 何を出すか ----
   let active = false, raf = 0, X: RigTimeAxis = { x: (t) => t, t: (x) => x, from: 0, to: 0, label: 0 }; // 描くたびに取り直す
   let lines: GraphLine[] = [], points: GraphPoint[] = [], knobs: GraphKnob[] = [];
-  /** 引いている間・矢印の途中の、縦の幅（動かすたびに縮尺が変わらないように、止めておく）。 */
-  let frozen = new Map<BoneProp, ValueAxis>();
+  /** 引いている間・矢印の途中の、縦の幅（動かすたびに縮尺が変わらないように、止めておく）。base = 始めた時の幅・frozen = 描く幅（base を、動かしている物が入るだけ広げた物）。 */
+  let base = new Map<BoneProp, ValueAxis>(), frozen = base;
   /** なぜ動かないか、などの知らせ。次に触ると消える。 */
   let hint = '';
   const later = (): void => { if (active && !raf) raf = requestAnimationFrame(draw); };
   const bone = (): string | null => store.view.selectedBone;
   const shownFor = (): Set<BoneProp> => { const b = bone(); return b !== null && isFaceControl(b) ? shown.face : shown.bone; };
   const refAt = (kind: BoneProp, t: number): AnyRef => ({ kind: 'bone', bone: bone()!, prop: kind, t });
-  const axOf = (kind: BoneProp): ValueAxis => frozen.get(kind) ?? lines.find((l) => l.kind === kind)?.ax ?? fitAxis(kind, []);
-  const freeze = (): void => { frozen = new Map(lines.map((l) => [l.kind, l.ax])); };
+  const baseOf = (kind: BoneProp): ValueAxis => base.get(kind) ?? fitAxis(kind, []);
+  const freeze = (): void => { base = new Map(lines.map((l) => [l.kind, l.ax])); frozen = new Map(base); };
 
   function draw(): void {
     cancelAnimationFrame(raf);
@@ -80,18 +80,17 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
     const mine = split(keys.refs).mine, n = mine.length, p = pull;
     const one = p?.what === 'point' ? points.find((q) => q.kind === p.pt.kind && Math.abs(q.t - p.t) <= EPS_T) : n === 1 ? points.find((q) => q.id === refId(mine[0])) : undefined;
     if (one) {
-      const lim = one.kind === 'rot' ? limitOf('rot', []) : null;
+      const lim = one.kind === 'rot' ? limitOf('rot') : null;
       return `${one.t.toFixed(2)} 秒・${VALUES[one.kind].label} ${withUnit(one.kind, one.v)}${lim && (one.v <= lim[0] || one.v >= lim[1]) ? '（可動域の端）' : ''}${n > 1 ? `・${n} 個` : ''}`;
     }
     return n ? `${n} 個を選んでいます` : '';
   }
 
   // ---- 直す相手 ----
-  /** 値を動かせる範囲: 可動域（今のキーが外なら、そこまで広げる）・顔のつまみは -100〜100 %。 */
-  function limitOf(kind: BoneProp, vs: readonly number[]): readonly [number, number] | null {
+  /** 可動域（顔のつまみは -100〜100 %）。無ければ null。 */
+  function limitOf(kind: BoneProp): readonly [number, number] | null {
     const b = bone();
-    const lim = !b ? null : isFaceControl(b) ? ([-1, 1] as const) : kind === 'rot' && store.view.limitsOn ? limitsFor(store.template)[b] ?? null : null;
-    return lim && [Math.min(lim[0], ...vs), Math.max(lim[1], ...vs)];
+    return !b ? null : isFaceControl(b) ? [-1, 1] : kind === 'rot' && store.view.limitsOn ? limitsFor(store.template)[b] ?? null : null;
   }
   /** 選んでいるキーを、この骨の物と、ほかの物に分ける。 */
   function split(refs: readonly AnyRef[]): { mine: AnyRef[]; others: AnyRef[] } {
@@ -101,17 +100,23 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
   function groupOf(kind: BoneProp): Group {
     const { mine, others } = split(keys.refs), ids = new Set(mine.map(refId));
     const vs = (lines.find((l) => l.kind === kind)?.keys ?? []).filter((k) => ids.has(refId(refAt(kind, k.t)))).map((k) => k.v);
-    return { refs: mine, others, kind, lo: Math.min(...vs), hi: Math.max(...vs), lim: limitOf(kind, vs) };
+    // 拡大していて見えていない物は、縦の幅に入れない（引き始めた途端に、その値まで幅が広がって、つかんだ点が指の所から飛ばないように）
+    const seen = points.filter((q) => q.kind === kind && ids.has(q.id)).map((q) => q.v);
+    // 可動域が無い物も、入れられる数の端（幅と高さは 1 %）で止める。値だけが止まって、縦の幅が下へ広がり続けないように。今のキーが外なら、そこまでは許す
+    const { min, max, scale } = VALUES[kind], lim = limitOf(kind) ?? [min / scale, max / scale];
+    return { refs: mine, others, kind, lo: Math.min(...vs), hi: Math.max(...vs), see: [Math.min(...seen), Math.max(...seen)], lim: [Math.min(lim[0], ...vs), Math.max(lim[1], ...vs)] };
   }
-  /** 縦の幅を、lo〜hi が入るまで広げる。広げたら true（呼ぶ側が基準を取り直す）。 */
-  function widen(kind: BoneProp, lo: number, hi: number): boolean {
-    const ax = axOf(kind);
-    if (lo >= ax.lo && hi <= ax.hi) return false;
-    frozen.set(kind, axisOf(kind, Math.min(ax.lo, lo), Math.max(ax.hi, hi)));
-    return true;
+  /** 引いている物が dv だけ動いた姿が入るように、縦の幅を決める（端で止まる分は除く）。 */
+  const follow = ({ kind, lim, see }: Group, dv: number): void => widen(kind, Math.max(lim[0], see[0] + dv), Math.min(lim[1], see[1] + dv));
+  /** 描く縦の幅を、始めた時の幅から、lo〜hi が入る所まで広げた物にする（戻れば、始めた時の幅に戻る）。 */
+  function widen(kind: BoneProp, lo: number, hi: number): void {
+    const ax = baseOf(kind);
+    frozen.set(kind, lo >= ax.lo && hi <= ax.hi ? ax : axisOf(kind, Math.min(ax.lo, lo), Math.max(ax.hi, hi), hi > ax.hi ? 'hi' : 'lo'));
   }
+  /** 指が縦に dy 画素動いた分の値。lo〜hi = つかんだ時の、引いている物の下と上。 */
+  const pulled = (kind: BoneProp, lo: number, hi: number, dy: number): number => { const ax = baseOf(kind); return reach(ax, lo, hi, -dy * view.perPx(ax)); };
   /** 範囲の中に収めた、値の足し分。 */
-  const within = ({ lim, lo, hi }: Group, dv: number): number => (lim ? Math.min(lim[1] - lo, Math.max(lim[0] - hi, dv)) : dv);
+  const within = ({ lim, lo, hi }: Group, dv: number): number => Math.min(lim[1] - lo, Math.max(lim[0] - hi, dv));
   const seamAt = (a: RigAnimation | null, t: number): boolean => !!a?.loop && (t <= EPS_T || t >= a.duration - EPS_T);
   /** group を dt 秒・dv だけ動かした姿を見せて、選びも付いて行かせる。本当に動いた秒を返す。 */
   function shift(group: Group, dt: number, dv: number, t: number): number {
@@ -149,12 +154,12 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
     if (!on) pull = { ...at, what: 'rect' };
     else if ('which' in on) {
       main = on.kind;
-      pull = { ...at, what: 'knob', knob: on, ref: refAt(on.kind, on.k0.t), yb: p.y, v0: on.v };
+      pull = { ...at, what: 'knob', knob: on, ref: refAt(on.kind, on.k0.t) };
     } else {
       main = on.kind;
       const had = keys.ids.has(on.id);
       if (!had) keys.set(e.shiftKey ? [...before, on.ref] : [on.ref]);
-      pull = { ...at, what: 'point', pt: on, had, group: groupOf(on.kind), yb: p.y, dv0: 0, t: on.t };
+      pull = { ...at, what: 'point', pt: on, had, group: groupOf(on.kind), t: on.t };
       if (!e.shiftKey) seek(on.t); // その時刻の姿を見ながら直せるように
     }
     svg.setPointerCapture(e.pointerId);
@@ -180,23 +185,25 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
       view.rect(p.x0, p.y0, p.x, p.y);
       const inside = pointsIn(points, p.x0, p.y0, p.x, p.y), ids = new Set(p.before.map(refId));
       keys.set(p.shift ? [...p.before, ...inside.filter((q) => !ids.has(q.id)).map((q) => q.ref)] : inside.map((q) => q.ref));
-    } else if (p.what === 'point') movePoint(p, dx, dy); else moveKnob(p, dx);
+    } else if (p.what === 'point') movePoint(p, dx, dy); else moveKnob(p, dx, dy);
     later();
   }
+  /** 指の所 raw（秒）で立つ時刻。つかんだ時の時刻 t の方が近ければ t（組み込みの動きを複製した物には、1/24 秒の外のキーが多い。引いている間の動きには、もう t のキーが無いので、snap だけでは元の時刻へ戻れない）。 */
+  const stand = (raw: number, t: number): number => { const to = snap(raw); return Math.abs(raw - t) <= Math.abs(raw - to) ? t : to; };
   function movePoint(p: PointPull, dx: number, dy: number): void {
     const { kind, t } = p.pt, wide = Math.abs(dx) >= Math.abs(dy);
-    const dt = p.shift && !wide ? 0 : snap(X.t(X.x(t) + dx)) - t;
-    const dv = p.shift && wide ? 0 : within(p.group, p.dv0 + (p.yb - p.y) * view.perPx(axOf(kind)));
-    if (widen(kind, p.group.lo + dv, p.group.hi + dv)) { p.dv0 = dv; p.yb = p.y; }
+    const dt = p.shift && !wide ? 0 : stand(X.t(X.x(t) + dx), t) - t;
+    const dv = p.shift && wide ? 0 : within(p.group, pulled(kind, ...p.group.see, dy));
+    follow(p.group, dv);
     const now = t + shift(p.group, dt, dv, t);
     if (now !== p.t) { p.t = now; seek(now); }
   }
-  function moveKnob(p: KnobPull, dx: number): void {
-    const { kind, k0, k1, c, which } = p.knob, v = p.v0 + (p.yb - p.y) * view.perPx(axOf(kind)), j = which === 1 ? 0 : 2;
-    let next = bendTo(k0, k1, c, which, X.t(X.x(p.knob.t) + dx), v);
+  function moveKnob(p: KnobPull, dx: number, dy: number): void {
+    const { kind, k0, k1, c, which, t, v } = p.knob, j = which === 1 ? 0 : 2;
+    let next = bendTo(k0, k1, c, which, X.t(X.x(t) + dx), v + pulled(kind, v, v, dy));
     if (p.shift) next = moveHandle(c, which, ...snap45(j / 2, j / 2, next[j], next[j + 1]));
     const at = k0.v + (k1.v - k0.v) * next[j + 1];
-    if (widen(kind, at, at)) { p.v0 = v; p.yb = p.y; }
+    widen(kind, at, at);
     g.preview((a) => bendRefs(a, [p.ref], next));
   }
   /** 引くのを終える。drop = やめて元へ戻す。 */
@@ -239,13 +246,13 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
   function push(frames: number, value: number): void {
     if (!nudge) {
       const group = groupOf(main), own = points.find((q) => q.kind === main && keys.ids.has(q.id)), first = group.refs[0];
-      if (!first || (value && !Number.isFinite(group.lo))) return;
+      if (!first || (value && !Number.isFinite(group.lo))) { hint = first ? `「${VALUES[main].label}」の点を選ぶと、上下の矢印で動かせます` : '点を選ぶと、矢印キーで動かせます'; return; }
       nudge = { group, before: keys.refs, dt: 0, dv: 0, t0: own?.t ?? first.t };
       freeze();
     }
     const n = nudge;
     if (frames) n.dt = snap(n.t0 + n.dt + frames * KEY_SNAP) - n.t0;
-    if (value) { n.dv = within(n.group, n.dv + value); widen(main, n.group.lo + n.dv, n.group.hi + n.dv); }
+    if (value) { n.dv = within(n.group, n.dv + value); follow(n.group, n.dv); }
     n.dt = shift(n.group, n.dt, n.dv, n.t0);
     if (frames) seek(n.t0 + n.dt);
   }

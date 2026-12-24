@@ -50,7 +50,8 @@ export function motionGesture(store: RigStore): MotionGesture {
     commit(label, make) {
       const from = start(), next = from && (make ? make(from) : last);
       clear();
-      if (next) store.commitMotion(next, label); // 直し始めた時の物そのものなら、store は積まずに preview を解くだけ
+      // 直し始めた時の物そのものなら、store は積まずに preview を解くだけ。計算が中身の同じ新しい物を返した時（つなぎ目のキーを、続けて 2 回消そうとした）も、そのものとして渡す
+      if (next) store.commitMotion(JSON.stringify(next) === JSON.stringify(from) ? from! : next, label);
       return next;
     },
     cancel,

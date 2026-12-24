@@ -4,10 +4,10 @@ import { sampleAnimation, sampleKeys, validateAnimation } from '../src/rig/anim.
 import { bezierEase, cleanCurve, CURVE_PRESETS, curveOfEase, sameCurve } from '../src/rig/curve.ts';
 import {
   axisOf, bendRefs, bendTo, boneRefsAt, boneRow, curveSpan, dragKeys, EASE_CHOICES, easeLike, easeStateOf, easeTargets, fitAxis, fmtNum, fmtValue, GRAPH_KINDS, handlesOf, hitPoint,
-  innerOf, keyBone, linePath, moveHandle, parseNum, pointsIn, propsOf, putValue, shownOf, snap45, swapChoices, VALUES, vOf, withUnit, yOf,
+  innerOf, keyBone, linePath, moveHandle, parseNum, pointsIn, propsOf, putValue, reach, shownOf, snap45, swapChoices, VALUES, vOf, withUnit, yOf,
 } from '../src/rig/graph-model.ts';
 import type { GraphPoint, ValueKind } from '../src/rig/graph-model.ts';
-import { deleteRefs, refExists, refId } from '../src/rig/key-ops.ts';
+import { deleteRefs, refExists, refId, setEaseRefs } from '../src/rig/key-ops.ts';
 import { newMotion, setEase } from '../src/rig/motion-edit.ts';
 import { motionGesture } from '../src/rig/motion-gesture.ts';
 import { setAlpha, setSwap, Z_LIMIT } from '../src/rig/slot-keys.ts';
@@ -94,6 +94,25 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
   check('キーの無い大きさは 100 % のまわり', none.lo < 1 && none.hi > 1 && none.ticks.some((x) => x.label === '100%' && x.rest));
   const ax = axisOf('rot', -30, 60);
   check('値 → 高さ → 値の往復・上が大きい', near(vOf(ax, yOf(ax, 12.3, 168), 168), 12.3, 1e-9) && yOf(ax, 60, 168) < yOf(ax, -30, 168) && near(yOf(ax, ax.hi, 168), 0) && near(yOf(ax, ax.lo, 168), 168));
+  // 引いている間の幅（端を止めて広げる）と、幅の外へ引いた分
+  let held = '';
+  for (let i = 0; i < 6000 && !held; i++) {
+    const kind = GRAPH_KINDS[i % 5], k = VALUES[kind].scale, lo = between(-400, 400) / k, hi = lo + 10 ** between(-2, 3) / k;
+    for (const keep of ['lo', 'hi'] as const) {
+      const w = axisOf(kind, lo, hi, keep);
+      if (!near(w[keep], keep === 'lo' ? lo : hi) || w.lo > lo + 1e-9 || w.hi < hi - 1e-9 || w.ticks.length < 3 || w.ticks.length > 5) held = `${kind} ${lo}〜${hi} の ${keep} → ${w.lo}〜${w.hi}・目盛り ${w.ticks.length} 本`;
+    }
+  }
+  check('端を止めて広げる: その端は動かない・元の幅が入る・目盛りは 3〜5 本（6,000 組）', held === '', held);
+  let odd = '';
+  for (let i = 0; i < 4000 && !odd; i++) {
+    const w = axisOf(GRAPH_KINDS[i % 5], between(-90, 0), between(1, 90)), a = between(w.lo, w.hi), b = between(a, w.hi), dv = between(0, 3) * (w.hi - w.lo), room = w.hi - b, up = reach(w, a, b, dv), more = reach(w, a, b, dv + 0.01);
+    const flip = { ...w, lo: -w.hi, hi: -w.lo };
+    if (dv <= room ? up !== dv : up <= dv || !near(reach(w, a, b, room + 1e-7), room, 1e-6)) odd = `幅 ${w.lo}〜${w.hi} の ${a}〜${b} を ${dv} → ${up}`;
+    if (more <= up || !near(reach(flip, -b, -a, -dv), -up, 1e-9 * Math.max(1, up))) odd = `向き・上下 ${dv} → ${up}・${more}`;
+  }
+  check('縦に引いた分: 幅の中はそのまま・外は続きから速くなる・戻る所が無い・上と下で同じ（4,000 組）', odd === '', odd);
+  check('値を動かす物が無い時は、そのまま', reach(ax, Infinity, -Infinity, 500) === 500 && reach(ax, 0, 10, 0) === 0);
   let span = '';
   for (let i = 0; i < 2000 && !span; i++) {
     const c = randomCurve(), [lo, hi] = curveSpan(c);
@@ -226,6 +245,7 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
   check('曲線が 3 個のキーに一度に掛かり、途中の姿勢が変わる', at(b).every((v, i) => near(v, want[i], 1e-6)) && !at(b).every((v, i) => near(v, at(a)[i], 0.1)) && good(b), `${at(b).join()} / ${want.join()}`);
   const st = easeStateOf(b, three)!;
   check('掛けた後は「自由な曲線」・見本の曲線なら見本の名前', st.label === '自由な曲線' && sameCurve(st.curve, curve) && easeStateOf(bendRefs(a, three, CURVE_PRESETS[3].curve), three)?.label === '行き過ぎて戻る');
+  check('同じ形をもう一度掛けても、動きは同じ物のまま（空の 1 手を積まない）', bendRefs(b, three, curve) === b && EASE_CHOICES.every((e) => { const x = setEaseRefs(a, three, e.id); return setEaseRefs(x, three, e.id) === x; }));
   check('曲線を知らない古い読み手のための ease が付く・元の動きは書き換えない', keysOf(b, 'head', 'rot')[0].ease === 'out' && keysOf(a, 'head', 'rot')[0].curve === undefined);
   check('前からの変わり方と同じ形は、曲線を持たせない', EASE_CHOICES.every((e) => { const c = curveOfEase(e.id); return !c || (easeLike(cleanCurve(c)!) === e.id && keysOf(bendRefs(b, three, cleanCurve(c)!), 'head', 'rot')[0].curve === undefined); }) && easeLike([0.3, 0, 0.7, 1]) === null);
   check('5 つの札の文と並び', EASE_CHOICES.map((e) => e.label).join() === 'なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え');
@@ -300,6 +320,8 @@ const good = (a: RigAnimation): boolean => validateAnimation(a).length === 0;
   const d = make();
   d.g.commit('同じ', (x) => x);
   check('何も変わらない直しは積まない', d.past.length === 0 && d.s.motions[0] === first);
+  d.g.commit('同じ中身', (x) => structuredClone(x));
+  check('中身の同じ新しい物でも積まない', d.past.length === 0 && d.s.motions[0] === first);
   const e = make();
   e.s.view.studio = false;
   check('スタジオの外では何もしない', e.g.motion() === null && e.g.preview(put(9)) === null && e.g.commit('x', put(9)) === null && e.log.length === 0);

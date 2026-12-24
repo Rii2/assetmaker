@@ -218,14 +218,17 @@ export interface ValueAxis {
   /** 3〜5 本。rest = 基準の値（回す・ずれは 0・大きさは 100 %）の線。 */
   readonly ticks: readonly { readonly v: number; readonly label: string; readonly rest: boolean }[];
 }
-/** 中の値 lo〜hi が入る縦の幅と、画面の数で切りのよい目盛り（目盛りが必ず 3〜5 本になるように、少し広げることがある）。 */
-export function axisOf(kind: BoneProp, lo: number, hi: number): ValueAxis {
+/**
+ * 中の値 lo〜hi が入る縦の幅と、画面の数で切りのよい目盛り（目盛りが必ず 3〜5 本になるように、少し広げることがある）。
+ * 広げる分は上下に半分ずつ。keep を渡すと、その端は動かさずに反対の側へ広げる（端で引いている点が、指の所から離れないように）。
+ */
+export function axisOf(kind: BoneProp, lo: number, hi: number, keep: 'lo' | 'hi' | null = null): ValueAxis {
   const k = VALUES[kind].scale, mid = ((lo + hi) / 2) * k;
   let span = Math.max((hi - lo) * k, LEAST[kind]);
   const e = 10 ** Math.floor(Math.log10(span) + 1e-9), m = span / e;
   const step = (m < 2.5 - 1e-6 ? 0.5 : m < 5 - 1e-6 ? 1 : 2) * e;
   span = Math.max(span, step * 3);
-  const from = mid - span / 2, to = mid + span / 2, few = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  const from = keep === 'lo' ? lo * k : keep === 'hi' ? hi * k - span : mid - span / 2, to = from + span, few = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const ticks: { v: number; label: string; rest: boolean }[] = [], rest = restOf(boneRow('hip', kind)) * k;
   for (let n = Math.ceil(from / step - 1e-7); n * step <= to + step * 1e-7; n++) {
     const shown = Math.round(n * step * 1e6) / 1e6 || 0;
@@ -254,6 +257,14 @@ export function fitAxis(kind: BoneProp, keys: readonly Key[], from = -Infinity, 
 }
 export const yOf = (ax: ValueAxis, v: number, h: number): number => ((ax.hi - v) / (ax.hi - ax.lo)) * h;
 export const vOf = (ax: ValueAxis, y: number, h: number): number => ax.hi - (y / h) * (ax.hi - ax.lo);
+/**
+ * 縦に引いた分の値 dv（幅 ax の縮尺で読んだ物）→ 足す値。lo〜hi（引いている物の、引き始めの下と上）が幅の外へ出た分は、だんだん速くする（外は画面が狭く、そのままの縮尺では遠い値に届かない）。
+ * 指の場所だけで決まり、途中の道すじに寄らない。行き過ぎても、指を戻せば元の値に戻る。
+ */
+export function reach(ax: ValueAxis, lo: number, hi: number, dv: number): number {
+  const span = ax.hi - ax.lo, room = Math.max(0, dv > 0 ? ax.hi - hi : lo - ax.lo), over = Math.abs(dv) - room;
+  return over > 0 ? Math.sign(dv) * (room + span * Math.expm1(over / span)) : dv;
+}
 
 // ---- 線と点 --------------------------------------------------------------------------------------
 

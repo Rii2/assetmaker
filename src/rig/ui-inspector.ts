@@ -3,7 +3,7 @@
 import './rig-inspector.css';
 import { sampleAnimation } from './anim.ts';
 import { allSlots, boneDef, boneLabel, isFaceControl, slotKey, slotLabel } from './family.ts';
-import { boneRefsAt, boneRow, fmtValue, innerOf, keyBone, propsOf, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
+import { boneRefsAt, boneRow, fmtNum, innerOf, keyBone, propsOf, putValue, shownOf, swapChoices, VALUES, withUnit } from './graph-model.ts';
 import type { SwapChoice, ValueKind } from './graph-model.ts';
 import { deleteRefs } from './key-ops.ts';
 import { EPS_T, indexAt, openRows, rowId } from './key-rows.ts';
@@ -81,12 +81,16 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     const v = innerOf(kind, shown), lim = kind === 'rot' ? on?.limits : kind !== 'alpha' && on && isFaceControl(on.bone) ? ([-1, 1] as const) : null;
     return lim ? Math.min(lim[1], Math.max(lim[0], v)) : v;
   };
+  /** 再生を止めている途中。止まる拍子に、別の時刻の知らせが先に来ることがある（それで打ちかけの字を決めない）。 */
+  let stopping = false;
   /** 触り始めたら再生を止める（どの時刻に打つのかが、動いていかないように）。 */
   const begin = (): void => {
     const a = g.motion();
     if (!a || !on) return;
     on.t = snapMotionTime(a, on.t);
-    if (store.view.playing) ctx.seek?.(on.t);
+    if (!store.view.playing) return;
+    stopping = true;
+    try { ctx.seek?.(on.t); } finally { stopping = false; }
   };
   const change = (kind: Smooth, shown: number, done: boolean): number => {
     const row = at(kind);
@@ -99,16 +103,17 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     draw();
     return shownOf(kind, v);
   };
-  /** 1 手で直して、すぐ描く。 */
-  const edit = (label: string, make: (a: RigAnimation) => RigAnimation): RigAnimation | null => {
+  /** 1 手で直して、すぐ描く。t = 打つ時刻（再生中に押した時は、止めて格子に合わせた後の時刻。押した瞬間の値を、ずれた時刻に打たない）。 */
+  const edit = (label: string, make: (a: RigAnimation, t: number) => RigAnimation): RigAnimation | null => {
     begin();
-    const next = g.commit(label, make);
+    const t = on?.t ?? 0, next = g.commit(label, (a) => make(a, t));
     draw();
     return next;
   };
-  const erase = (refs: (a: RigAnimation) => AnyRef[]): void => {
-    const next = edit('キーを消す', (a) => deleteRefs(a, refs(a)));
-    if (next && refs(next).length) ctx.toast(SEAM_TEXT); // 継ぎ目の値で打ち直された
+  const erase = (refs: (a: RigAnimation, t: number) => AnyRef[]): void => {
+    let at = 0;
+    const next = edit('キーを消す', (a, t) => { at = t; return deleteRefs(a, refs(a, t)); });
+    if (next && refs(next, at).length) ctx.toast(SEAM_TEXT); // 継ぎ目の値で打ち直された
   };
   const refOf = (row: RowAt, t: number): AnyRef | null => (row.kind === 'event' ? null : { ...row, t });
   /** 今の時刻に、その行のキーがあるか。 */
@@ -124,26 +129,28 @@ export const mountInspector: RigInspectorMount = (ctx) => {
     begin, history, cancel: () => { g.cancel(); draw(); },
     preview: (v: number) => change(kind, v, false), commit: (v: number) => { change(kind, v, true); },
   });
+  /** 欄に出す字。入れられる範囲では切らない（読み込んだ動きには、幅 2000 % のように範囲の外の値も在る。今の時刻の値をそのまま出す）。 */
+  const text = (kind: Smooth) => (v: number): string => fmtNum(v, ...VALUES[kind].digits);
   const field = (kind: Smooth): HTMLElement => {
     const s = VALUES[kind];
-    const f = numField({ label: s.label, unit: s.unit, step: 1, format: (v) => fmtValue(kind, innerOf(kind, v)), ...events(kind) });
+    const f = numField({ label: s.label, unit: s.unit, step: 1, format: text(kind), ...events(kind) });
     fields[kind] = f;
     f.el.dataset.kind = kind;
     return f.el;
   };
   const dot = (kind: Smooth): HTMLElement => {
     const d = keyDot(VALUES[kind].label, (was) => {
-      const row = at(kind), t = on?.t ?? 0;
+      const row = at(kind);
       if (!row) return;
-      if (was) erase((a) => (keyed(openRows(a), row, t) ? [refOf(row, t)!] : []));
-      else edit('キーを打つ', (a) => putValue(a, row, t, valueOf(kind, a, t)));
+      if (was) erase((a, t) => (keyed(openRows(a), row, t) ? [refOf(row, t)!] : []));
+      else edit('キーを打つ', (a, t) => putValue(a, row, t, valueOf(kind, a, t)));
     });
     dots[kind] = d;
     d.el.dataset.kind = kind;
     return d.el;
   };
   const range = (kind: Smooth): HTMLElement => {
-    const s = slider({ label: `${VALUES[kind].label}のつまみ`, step: 1, text: (v) => fmtValue(kind, innerOf(kind, v)) + VALUES[kind].unit, ...events(kind) });
+    const s = slider({ label: `${VALUES[kind].label}のつまみ`, step: 1, text: (v) => text(kind)(v) + VALUES[kind].unit, ...events(kind) });
     ranges[kind] = s;
     s.el.dataset.kind = kind;
     return s.el;
@@ -170,9 +177,9 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   const prev = step(-1, '前のキーへ', 'M15 6l-6 6 6 6'), next = step(1, '次のキーへ', 'M9 6l6 6-6 6');
   const boneDot = keyDot('この骨', (was) => {
     if (!on) return;
-    const { bone, t } = on;
-    if (was) erase((a) => boneRefsAt(a, bone, t));
-    else edit('キーを打つ', (a) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keyBone(a, bone, t, (k) => p[k]); });
+    const { bone } = on;
+    if (was) erase((a, t) => boneRefsAt(a, bone, t));
+    else edit('キーを打つ', (a, t) => { const p = sampleAnimation(a, t).bones[bone] ?? REST_BONE; return keyBone(a, bone, t, (k) => p[k]); });
   });
   const steps = h('div', 'ri-steps');
   steps.append(prev, boneDot.el, next);
@@ -186,7 +193,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   move.body.append(...Object.values(cells));
 
   // ---- 絵 ----
-  const art = fold('絵', ART_HELP);
+  const art = fold('絵（この骨のパーツ）', ART_HELP);
   const partSel = h('select', 'ri-sel'), swapSel = h('select', 'ri-sel');
   partSel.setAttribute('aria-label', '直すパーツ');
   swapSel.setAttribute('aria-label', '出す絵');
@@ -195,27 +202,27 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   partSel.addEventListener('change', () => { if (on) { flush(); partOf.set(on.bone, partSel.value); draw(); } });
   swapSel.addEventListener('change', () => {
     const pick = choices[Number(swapSel.value)];
-    if (pick && on?.part) { const { t, part } = on; edit('絵を切り替える', (a) => setSwap(a, slotKey(part), t, pick.want)); }
+    if (pick && on?.part) { const slot = slotKey(on.part); edit('絵を切り替える', (a, t) => setSwap(a, slot, t, pick.want)); }
   });
   const swapDot = keyDot('絵', (was) => {
     if (!on?.part) return;
-    const { t } = on, slot = slotKey(on.part);
-    if (was) { erase((a) => { const x = heldTime(a, t); return indexAt(slotKeys(a, 'swap', slot), x) < 0 ? [] : [{ kind: 'swap', slot, t: x }]; }); return; }
-    const before = g.motion();
-    if (before && edit('絵を切り替える', (a) => setSwap(a, slot, t, swapAt(a, slot, t) ?? { tag: null })) === before) ctx.toast('ここは前のキーと同じ絵です。違う絵を選ぶと、ここから切り替わります');
+    const slot = slotKey(on.part);
+    if (was) { erase((a, t) => { const x = heldTime(a, t); return indexAt(slotKeys(a, 'swap', slot), x) < 0 ? [] : [{ kind: 'swap', slot, t: x }]; }); return; }
+    const before = g.motion(), after = edit('絵を切り替える', (a, t) => setSwap(a, slot, t, swapAt(a, slot, t) ?? { tag: null }));
+    if (after && after === before && indexAt(slotKeys(after, 'swap', slot), heldTime(after, on.t)) < 0) ctx.toast('ここは前のキーと同じ絵です。違う絵を選ぶと、ここから切り替わります');
   });
   let zNow = '0';
   const order = segEl('描く順', [{ v: '-1', t: '奥へ' }, { v: '0', t: 'そのまま' }, { v: '1', t: '手前へ' }], (v) => {
     if (!on?.part || v === zNow) return;
-    const { t } = on, slot = slotKey(on.part);
-    edit('描く順を変える', (a) => setZ(a, slot, t, Number(v) * Z_LIMIT));
+    const slot = slotKey(on.part);
+    edit('描く順を変える', (a, t) => setZ(a, slot, t, Number(v) * Z_LIMIT));
   });
   order.el.classList.add('ri-order');
   const zDot = keyDot('描く順', (was) => {
     if (!on?.part) return;
-    const { t } = on, slot = slotKey(on.part);
-    if (was) erase((a) => { const x = heldTime(a, t); return indexAt(slotKeys(a, 'z', slot), x) < 0 ? [] : [{ kind: 'z', slot, t: x }]; });
-    else edit('描く順を変える', (a) => setZ(a, slot, t, stateAt(slotKeys<ZKey>(a, 'z', slot), heldTime(a, t))?.z ?? 0));
+    const slot = slotKey(on.part);
+    if (was) erase((a, t) => { const x = heldTime(a, t); return indexAt(slotKeys(a, 'z', slot), x) < 0 ? [] : [{ kind: 'z', slot, t: x }]; });
+    else edit('描く順を変える', (a, t) => setZ(a, slot, t, stateAt(slotKeys<ZKey>(a, 'z', slot), heldTime(a, t))?.z ?? 0));
   });
   art.body.append(partRow, row('絵', swapSel, swapDot.el), row('透明度', field('alpha'), range('alpha'), dot('alpha')), row('描く順', order.el, zDot.el));
 
@@ -353,7 +360,7 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   }
   const offs = [
     store.subscribe((what) => { if (what === 'view' && on && (store.view.selectedBone !== on.bone || store.view.animId !== on.anim || !store.view.studio)) flush(); later(); }),
-    ctx.onTime?.((t) => { if (on && !g.busy && !store.view.playing && Math.abs(t - on.t) > EPS_T) flush(); later(); }),
+    ctx.onTime?.((t) => { if (!open) return; if (on && !stopping && !g.busy && !store.view.playing && Math.abs(t - on.t) > EPS_T) flush(); later(); }), // スタジオの外（いつもの再生）では何もしない
     ctx.keys?.subscribe(later),
   ];
   art.el.addEventListener('toggle', later);

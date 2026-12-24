@@ -4,9 +4,10 @@
 //
 // 手順: A 出る時・出ない時 / B 数を入れる（全角・空・Esc・矢印・可動域） / C ◆ と ◀ ▶ / D つまみ / E ずらす・大きさ と 絵
 //       F 3 個のキーに一度に（四角で選ぶ → 札・見本・取っ手） / G 曲線の箱（引く・Shift・キー・数・コピー） / H グラフ（点・取っ手・四角・キー）
-//       K 重い動き（600 キー）で引いている間の速さ / I 5 つの幅 × ライト／ダーク / J コンソールのエラー
+//       L タイムラインの「グラフ」（本物の置き場）と「曲線…」 / K 重い動き（600 キー）で引いている間の速さ / I 5 つの幅 × ライト／ダーク / J コンソールのエラー
 // 狙いの操作は、本物のマウスとキー（CDP の Input.*）で行う。window.__am は、用意（人形・動き・時刻・骨の選び）と、結果を読むのにだけ使う。
-// グラフは、タイムラインの「グラフ」とは別に、window.__am.rig.debug.mountGraph で画面の中に自分で置いて確かめる（時間の軸はタイムラインと同じ式）。
+// グラフの中の操作は、window.__am.rig.debug.mountGraph で画面の中に自分で置いて確かめる（時間の軸はタイムラインと同じ式）。
+// タイムラインの「グラフ」を押して開いた時の、横の軸・拡大と送り・今の時刻の線・高さ・開け閉めは、L と I で見る。
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -144,6 +145,8 @@ const slotOf = async (slot) => JSON.parse(await motion()).slotTracks?.find((t) =
 const at = (keys) => keys.map((k) => `${+k.t.toFixed(4)}:${+k.v.toFixed(4)}`).join(' ');
 const previewing = () => ev(`${D}.store.previewing`);
 const picked = () => ev(`${D}.keys.refs.length`);
+/** 元に戻すボタンが、次に戻す物の名前（空の 1 手が積まれていないかを見る）。 */
+const undoLabel = () => ev(`${D}.store.undoLabel`);
 const toast = () => ev(`[...document.querySelectorAll('.toast')].map((e) => e.textContent).join('|')`);
 const active = () => ev(`(() => { const e = document.activeElement; return e ? e.tagName + '.' + (e.getAttribute('class') ?? '') : ''; })()`);
 
@@ -160,6 +163,22 @@ async function drag(x0, y0, x1, y1, o = {}, hold = null) {
   await mouse('mouseReleased', x1, y1, o);
   await frames(3);
 }
+/** 押したまま、始めの所から縦に dys の所へ順に動かし、それぞれで read() した物を返す。最後に、その所で離す。 */
+async function pullAt(x, y, dys, read) {
+  const out = [];
+  await mouse('mouseMoved', x, y);
+  await mouse('mousePressed', x, y);
+  for (const dy of dys) { await mouse('mouseMoved', x, y + dy, { buttons: 1 }); await frames(3); out.push(await read(y + dy)); }
+  await mouse('mouseReleased', x, y + dys.at(-1));
+  await frames(3);
+  return out;
+}
+/** run の間に、sel の中が書き換わった回数。 */
+async function writes(sel, run) {
+  await ev(`(() => { window.__mut = 0; window.__mo = new MutationObserver((l) => { window.__mut += l.length; }); window.__mo.observe(document.querySelector('${sel}'), { subtree: true, childList: true, attributes: true, characterData: true }); return true; })()`);
+  await run();
+  return ev(`(() => { window.__mut += window.__mo.takeRecords().length; window.__mo.disconnect(); return window.__mut; })()`);
+}
 const box = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('無い: ' + ${JSON.stringify(sel)}); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, t: r.top, w: r.width, h: r.height }; })()`);
 const clickOn = async (sel, o = {}) => { const c = await box(sel); await clickAt(c.x, c.y, o); };
 const VK = { ' ': 32, 5: 53, Escape: 27, Enter: 13, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, z: 90, y: 89, a: 65 };
@@ -169,6 +188,8 @@ const keyDown = (k, mods = []) => send('Input.dispatchKeyEvent', { type: 'rawKey
 const keyUp = (k, mods = []) => send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: codeOf(k), windowsVirtualKeyCode: VK[k], modifiers: mods.reduce((s, m) => s | MOD[m], 0) });
 async function key(k, ...mods) { await keyDown(k, mods); if (/^\d$/.test(k)) await send('Input.dispatchKeyEvent', { type: 'char', text: k, key: k }); await keyUp(k, mods); await frames(3); }
 const type = async (text) => { await send('Input.insertText', { text }); await frames(2); };
+/** ボタンや一覧を、キーの Enter で押す（key('Enter') は字を送らないので、ボタンは押されない）。 */
+const press = async () => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await keyUp('Enter'); await frames(4); };
 const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: '${code}', key: '${code.replace('Digit', '')}', altKey: true, bubbles: true })); true`);
 /** 1 つの操作 = 元に戻す 1 回: 本物の Ctrl+Z を 1 回押すと、操作の前の動きに戻る。 */
 async function undoesTo(before, name) {
@@ -208,18 +229,57 @@ const openGraph = async (o = {}) => {
   await frames(3);
 };
 const closeGraph = () => ev(`(() => { window.__graph?.dispose(); window.__graph = null; document.getElementById('gr-host')?.remove(); return true; })()`);
+/** 下の道具が読むグラフ: 自分で置いた物。L と I では、タイムラインの中の物（REAL）に替える。 */
+const REAL = '.tl-graph';
+let GR = '#gr-host';
 /** 画面に出ている点（x の順）。on = 選んでいる。 */
-const dots = (kind) => ev(`(() => { const r = document.querySelector('#gr-host .gr-svg').getBoundingClientRect(); const read = (e, on) => [...(e?.getAttribute('d') ?? '').matchAll(/M([\\d.-]+) ([\\d.-]+)/g)].map((m) => ({ x: r.left + +m[1] + 5, y: r.top + +m[2], on })); const g = document.querySelector('#gr-host .gr-k[data-kind="${kind}"]'); return g ? [...read(g.querySelector('.gr-pts:not(.is-on)'), false), ...read(g.querySelector('.gr-pts.is-on'), true)].sort((a, b) => a.x - b.x) : []; })()`);
-const tips = () => ev(`(() => { const r = document.querySelector('#gr-host .gr-svg').getBoundingClientRect(); return [...document.querySelector('#gr-host .gr-tip').getAttribute('d').matchAll(/M([\\d.-]+) ([\\d.-]+)/g)].map((m) => ({ x: r.left + +m[1] + 4, y: r.top + +m[2] })); })()`);
-const tickText = () => ev(`[...document.querySelectorAll('#gr-host .gr-ticks text')].map((t) => t.textContent).join(' ')`);
-const readText = () => ev(`(() => { const e = document.querySelector('#gr-host .gr-read'); return e.hidden ? '' : e.textContent; })()`);
-const noteText = () => ev(`(() => { const e = document.querySelector('#gr-host .gr-note'); return e.hidden ? '' : e.textContent; })()`);
+const dots = (kind) => ev(`(() => { const r = document.querySelector('${GR} .gr-svg').getBoundingClientRect(); const read = (e, on) => [...(e?.getAttribute('d') ?? '').matchAll(/M([\\d.-]+) ([\\d.-]+)/g)].map((m) => ({ x: r.left + +m[1] + 5, y: r.top + +m[2], on })); const g = document.querySelector('${GR} .gr-k[data-kind="${kind}"]'); return g ? [...read(g.querySelector('.gr-pts:not(.is-on)'), false), ...read(g.querySelector('.gr-pts.is-on'), true)].sort((a, b) => a.x - b.x) : []; })()`);
+const tips = () => ev(`(() => { const r = document.querySelector('${GR} .gr-svg').getBoundingClientRect(); return [...document.querySelector('${GR} .gr-tip').getAttribute('d').matchAll(/M([\\d.-]+) ([\\d.-]+)/g)].map((m) => ({ x: r.left + +m[1] + 4, y: r.top + +m[2] })); })()`);
+const tickText = () => ev(`[...document.querySelectorAll('${GR} .gr-ticks text')].map((t) => t.textContent).join(' ')`);
+const readText = () => ev(`(() => { const e = document.querySelector('${GR} .gr-read'); return e.hidden ? '' : e.textContent; })()`);
+const noteText = () => ev(`(() => { const e = document.querySelector('${GR} .gr-note'); return e.hidden ? '' : e.textContent; })()`);
+
+// タイムライン（本物のグラフ・「曲線…」）
+const byText = (sel, t) => `[...document.querySelectorAll('${sel}')].find((x) => x.checkVisibility() && x.textContent.replace(/\\s+/g, ' ').trim() === '${t}')`;
+/** 本物のマウスで押す。expr = 要素を返す式。真ん中に在るのが本当にその要素か（ほかの物が重なっていないか）も見る。 */
+async function tap(expr, what) {
+  const p = await ev(`(() => { const e = ${expr}; if (!e || !e.checkVisibility()) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return { x, y, on: e.contains(document.elementFromPoint(x, y)) }; })()`);
+  if (!p?.on) throw new Error(`${p ? 'ほかの物が重なっている' : '見えていない'}: ${what}`);
+  await clickAt(p.x, p.y);
+}
+const graphOn = () => visible(`${REAL} .gr`);
+/** タイムラインの「グラフ」を押す（狭い幅では … の中）。 */
+async function toggleGraph() {
+  const tog = byText('.tl .tl-ctl', 'グラフ'), was = await graphOn();
+  if (!(await ev(`!!${tog}`))) await tap(`document.querySelector('.tl-more')`, '…');
+  await tap(tog, 'グラフ');
+  if ((await graphOn()) === was) throw new Error('「グラフ」を押しても、変わらない');
+}
+const wheel = async (x, y, deltaY, modifiers) => { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY, modifiers }); await frames(4); };
+/** 時刻 → 画面の x（目盛りの線の真ん中）を返す関数。数字のある線は間引かれている（0・1・2 だけの幅もある）ので、数字のある端の 2 本から比例で出す。 */
+async function ruler() {
+  const all = await ev(`[...document.querySelectorAll('.tl-tick-n')].map((n) => { const r = [...document.querySelectorAll('.tl-tick')].find((e) => e.style.left === n.style.left).getBoundingClientRect(); return [Number(n.textContent), r.left + r.width / 2]; })`), a = all[0], b = all.at(-1);
+  if (!(b?.[0] > a?.[0])) throw new Error(`目盛りの数字が 2 つ無い: ${JSON.stringify(all)}`);
+  return (t) => a[1] + ((b[1] - a[1]) * (t - a[0])) / (b[0] - a[0]);
+}
+/** 画面を撮り、グラフの中に、時刻の線の色で上から下まで通った縦の列があれば、その真ん中の x（無ければ null）。 */
+async function lineSeen() {
+  const png = (await send('Page.captureScreenshot', { format: 'png' })).data;
+  return ev(`(async () => {
+    const img = new Image(); img.src = 'data:image/png;base64,${png}'; await img.decode();
+    const k = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), g = document.querySelector('${REAL} .gr-svg').getBoundingClientRect(), w = img.width; k.canvas.width = w; k.canvas.height = img.height; k.drawImage(img, 0, 0);
+    const c = getComputedStyle(document.querySelector('.tl-ph-line')).backgroundColor.match(/[\\d.]+/g).map(Number), y0 = Math.ceil(g.top) + 1, tall = Math.floor(Math.min(g.bottom, innerHeight)) - 1 - y0, d = k.getImageData(0, y0, w, tall).data, xs = [];
+    for (let x = Math.ceil(g.left); x < Math.min(w, g.right); x++) { let n = 0; for (let y = 0; y < tall; y++) { const i = (y * w + x) * 4; if (Math.abs(d[i] - c[0]) + Math.abs(d[i + 1] - c[1]) + Math.abs(d[i + 2] - c[2]) < 40) n++; } if (n >= tall * 0.98) xs.push(x + 0.5); }
+    return xs.length ? xs.reduce((p, q) => p + q) / xs.length : null;
+  })()`);
+}
 
 const ARM = [track('armUpperL', 'rot', [[0, 0], [0.5, -40], [1, 0]])];
 /** 4 つのキー（最後の 1 つの手前まで 3 個が「次」を持つ）。 */
 const FOUR = { duration: 2, tracks: [track('armUpperL', 'rot', [[0, 0], [0.5, -40], [1, 10], [1.5, -30]]), track('head', 'rot', [[0, 0], [1, 20]])] };
 /** どの手順も、スタジオ・時刻 0・自動の動きなし・何も選んでいない、から始める。 */
 async function reset() {
+  GR = '#gr-host';
   await closeGraph();
   await setMotion({ tracks: ARM });
   await ev(`${D}.keys.set([]); true`);
@@ -227,6 +287,7 @@ async function reset() {
   await mouse('mouseMoved', 2, 2);
   await ev(`document.activeElement?.blur?.(); document.querySelector('.inspector-scroll').scrollTop = 0; true`);
   await seek(0);
+  if (await graphOn()) await toggleGraph(); // 前の手順が、開いたまま止まった時
 }
 
 async function main() {
@@ -254,6 +315,8 @@ async function main() {
     await setView({ studio: false });
     await frames(3);
     check('スタジオの外では出ない', !(await visible(RI)));
+    const idle = await writes(RI, async () => { await setView({ playing: true }); await sleep(600); await setView({ playing: false }); await frames(2); });
+    check('外で再生している間、隠れた欄を触り続けない', idle <= 4, `0.6 秒で ${idle} 回`);
     // 「新しい動き…」は ③ の下の方にある。そこから入っても、数で直せる事が目に入る
     await ev(`document.querySelector('.inspector-scroll').scrollTop = 1e5; true`);
     await frames(3);
@@ -347,6 +410,18 @@ async function main() {
     await enter('rot', '-20');
     const t = await time();
     check('再生中に数を打つと、止まって、その時刻に入る', !(await ev(`${D}.store.view.playing`)) && (await keysOf('head', 'rot')).some((k) => k.v === -20 && near(k.t, t, 1e-4)), `${t} ${at(await keysOf('head', 'rot'))}`);
+    // 今の値と同じ数
+    await setMotion({ tracks: ARM });
+    await setView({ selectedBone: 'armUpperL' });
+    await seek(0.25);
+    const m2 = await motion();
+    await enter('rot', '-20', null);
+    await clickOn(`${RI} .ri-name`);
+    check('今の値と同じ数を打って、ほかを押しただけなら、キーは増えない', (await motion()) === m2 && (await value('rot')) === '-20.0', at(await keysOf('armUpperL', 'rot')));
+    await enter('rot', '-20');
+    check('Enter で決めれば、同じ数でもキーになる', at(await keysOf('armUpperL', 'rot')) === '0:0 0.25:-20 0.5:-40 1:0' && (await lit(dot('rot'))), at(await keysOf('armUpperL', 'rot')));
+    await enter('rot', '-20');
+    await undoesTo(m2, '同じ数で打ったキー（キーの上でもう一度入れても、空の 1 手は積まない）');
   });
 
   await step('C', '◆ と ◀ ▶', async () => {
@@ -382,12 +457,26 @@ async function main() {
     check('▶ で次のキーへ・最後では動かず、わけが出る', near(a, 0.5) && near(b, 1) && near(await time(), 1) && /これより後ろにキーはありません/.test(await toast()) && (await ev(`document.querySelector('${RI} [data-step="1"]').getAttribute('aria-disabled')`)) === 'true', `${a} ${b} ${await toast()}`);
     await clickOn(`${RI} [data-step="-1"]`);
     check('◀ で前のキーへ', near(await time(), 0.5));
+    // 再生中: 止まって格子に合わせた時刻に、その時刻の値で打つ（押した瞬間の値を、ずれた時刻に打たない）
+    await setMotion({ tracks: ARM });
+    await seek(0);
+    await setView({ playing: true, speed: 0.25 });
+    await waitFor(`${D}.stage.time() > 0.06`, 8000, '再生が進む');
+    await clickOn(dot('rot'));
+    const stop = await time(), four = await keysOf('armUpperL', 'rot'), hitKey = four.find((k) => near(k.t, stop, 1e-6)), still = !(await ev(`${D}.store.view.playing`));
+    await key('z', 'ctrl');
+    const want = Number(await value('rot'));
+    check('再生中に ◆ を押すと、止まって、その時刻の値でキーになる（線は変わらない）', still && four.length === 4 && near(stop * 24, Math.round(stop * 24), 1e-6) && !!hitKey && near(hitKey.v, want, 0.006), `時刻 ${stop}・${at(four)}・元の値 ${want}`);
+    await setView({ speed: 1 });
     // 繰り返しの継ぎ目
     await setMotion({ loop: true, tracks: [track('head', 'rot', [[0, 5], [0.5, 20], [1, 5]])] });
     await setView({ selectedBone: 'head' });
     await seek(0);
+    const loop0 = await motion();
     await clickOn(dot('rot'));
     check('繰り返す動きの頭のキーは、間のキーがある間は消えない・わけが出る', (await lit(dot('rot'))) && /つなぎ目/.test(await toast()), await toast());
+    await clickOn(dot('rot')); // 2 回目は、中身が何も変わらない
+    await undoesTo(loop0, 'つなぎ目の ◆ を続けて 2 回');
   });
 
   await step('D', 'つまみ', async () => {
@@ -505,6 +594,9 @@ async function main() {
     await drag(p[0].x - 8, g.t + 4, p[2].x + 12, g.t + g.h - 4);
     check('種類がばらばら: どの札も押されていない見た目で「いろいろ」', (await chips()) === '' && (await easeHead()) === 'このキーから次まで（3 個） いろいろ', `${await chips()} ${await easeHead()}`);
     await shot('F-mixed');
+    const mix = await motion(), mk = await box(knob(1));
+    await pullAt(mk.x, mk.y, [-40, 0], () => null);
+    check('いろいろの時に、取っ手を引いて元の所へ戻しても、同じ形にそろえない', (await motion()) === mix && !(await previewing()), await easeHead());
     await clickOn(chip('step'));
     check('「止めて切り替え」にすると、曲線の箱は出ない', (await chips()) === '止めて切り替え' && !(await visible(`${RI} .cb`)));
     await clickOn(chip('inOut'));
@@ -539,6 +631,9 @@ async function main() {
     let mid = null;
     await drag(k1.x, k1.y, k1.x + 40, k1.y - 40, {}, async () => { mid = await motion(); await key('Escape'); });
     check('途中で Esc: 元の形へ戻り、1 手も積まない', mid !== m0 && (await motion()) === m0 && !(await previewing()) && (await curveNums()) === '0.33 0.00 0.67 1.00');
+    // 箱の外まで引いて戻す（途中で見え方が「遠い」方に替わっても、値は指の場所だけで決まる）
+    const u0 = await undoLabel(), trail = await pullAt(k1.x, k1.y, [-60, -150, -400, -150, -60, 0], async () => (await curveNums()).split(' ')[1]);
+    check('箱の外まで引いて戻すと、同じ所では同じ値・元の所で離せば何も変わらない', trail[2] === '2.00' && trail[1] === trail[3] && trail[0] === trail[4] && Number(trail[1]) > Number(trail[0]) && trail[5] === '0.00' && (await motion()) === m0 && (await undoLabel()) === u0, trail.join(' '));
     // キー
     await clickAt(k1.x, k1.y);
     check('取っ手を押すと、フォーカスが移る（動かさなければ何も変わらない）', /cb-knob/.test(await active()) && (await motion()) === m0, await active());
@@ -548,6 +643,10 @@ async function main() {
     check('矢印で 0.01・Shift で 0.1', (await curveNums()) === '0.43 0.02 0.67 1.00', await curveNums());
     await key('z', 'ctrl');
     await undoesTo(m0, '矢印（2 手目まで）');
+    await key('ArrowUp'); await key('ArrowDown');
+    check('↑ で動かして ↓ で戻すと、「なめらか」に戻る（横は変えない）', (await chips()) === 'なめらか' && !(await c0()), `${await chips()} ${await c0()}`);
+    await key('z', 'ctrl');
+    await undoesTo(m0, '行って戻った矢印（2 手目まで）');
     // 数
     await clickOn(`${RI} .cb-nums .nf:nth-child(2) input`);
     await type('−０．５');
@@ -567,6 +666,29 @@ async function main() {
     const xs = [];
     for (let i = 0; i < 8; i++) { xs.push(await ball()); await sleep(110); }
     check('その曲線で動く点が往復する', Math.max(...xs) - Math.min(...xs) > 20, xs.map((x) => Math.round(x)).join(' '));
+    const rides = [], ride = async () => { await sleep(250); rides.push(await ev(`document.querySelector('${RI} .cb-run i').getAnimations().map((a) => a.playState).join()`)); };
+    await setSize(1280, 560);
+    await ev(`document.querySelector('.inspector-scroll').scrollTop = 0; true`);
+    await ride();
+    await ev(`document.querySelector('${RI} .cb-run').scrollIntoView({ block: 'center' }); true`);
+    await ride();
+    await setView({ studio: false });
+    await ride();
+    await setView({ studio: true });
+    await setSize(1280, 800);
+    check('見えていない間は止まる（下に隠れている・スタジオの外）・見えれば動く', rides.join() === 'paused,running,paused', rides.join());
+    // 再生しながら
+    await setMotion(FOUR);
+    await seek(0);
+    await setView({ playing: true, speed: 0.25 });
+    await clickOn(`${RI} .cb-nums .nf:nth-child(1) input`);
+    await type('0.2');
+    const from = await time();
+    await waitFor(`${D}.stage.time() > 0.55`, 12000, '次のキーを過ぎる');
+    await key('Enter');
+    const played = await keysOf('armUpperL', 'rot');
+    check('再生しながら曲線の数を打つと、打ち始めた時のキーに入る（次のキーを過ぎてから決めても）', from < 0.5 && played[0].curve?.[0] === 0.2 && !played[1].curve, `打ち始め ${from}・${played.map((k) => k.curve?.join() ?? '-').join(' / ')}`);
+    await setView({ playing: false, speed: 1 });
     await setSize(1280, 800, false, true);
     await sleep(200);
     const still = [await ball(), (await sleep(300), await ball())];
@@ -617,6 +739,13 @@ async function main() {
     p = await dots('rot');
     await drag(p[2].x, p[2].y, p[2].x + 40, p[2].y + 40, {}, () => key('Escape'));
     check('途中で Esc: 元へ戻る', (await motion()) === m0 && !(await previewing()));
+    // 縦の外まで引いて戻す
+    await setView({ limitsOn: false });
+    p = await dots('rot');
+    const u0 = await undoLabel(), pulls = await pullAt(p[2].x, p[2].y, [-30, -200, -330, -200, -30, 0], async () => ({ v: (await keysOf('armUpperL', 'rot'))[2].v, y: (await dots('rot')).find((q) => q.on).y - g.t, n: (await tickText()).split(' ').length })), say = pulls.map((q) => `${q.v}（点 ${Math.round(q.y)}・目盛り ${q.n}）`).join(' ');
+    check('縦の外まで引くと、値は先へ進み、点は上の端に留まる（目盛りは 3〜5 本）', pulls[1].v > pulls[0].v + 30 && pulls[2].v > pulls[1].v + 60 && pulls[1].y < 14 && pulls[2].y < 14 && pulls.every((q) => q.y > 0 && q.n >= 3 && q.n <= 5), say);
+    check('指を戻すと、同じ所では同じ値・元の所で離せば何も変わらない', pulls[1].v === pulls[3].v && pulls[0].v === pulls[4].v && pulls[5].v === 10 && (await motion()) === m0 && (await undoLabel()) === u0, say);
+    await setView({ limitsOn: true });
     // 押す
     await clickAt(p[1].x, p[1].y);
     check('点を押す: 選んで、その時刻へ', (await picked()) === 1 && near(await time(), 0.5) && (await readText()) === '0.50 秒・回す -40.0°', await readText());
@@ -663,6 +792,8 @@ async function main() {
     // キーだけで
     await setMotion(FOUR);
     await ev(`${D}.keys.set([]); document.querySelector('#gr-host .gr-svg').focus(); true`);
+    await key('ArrowUp');
+    check('点を選ばずに ↑: 何も動かず、することが分かる', (await motion()) === m0 && (await readText()) === '点を選ぶと、矢印キーで動かせます', await readText());
     await key('ArrowRight'); await key('ArrowRight');
     check('→ で次の点へ（選んで、その時刻へ）', near(await time(), 0.5) && (await readText()) === '0.50 秒・回す -40.0°', await readText());
     await keyDown('ArrowUp'); await keyDown('ArrowUp'); await keyUp('ArrowUp'); await frames(3);
@@ -683,7 +814,33 @@ async function main() {
     await ev(`window.__zoom = { from: 0.3, to: 0.7 }; for (const f of window.__axisSubs) f(); true`);
     await frames(3);
     check('時間を拡大すると、見えている点だけになる', (await dots('rot')).length === 1 && (await noteText()) === '', `${(await dots('rot')).length}`);
+    // 拡大していて見えていないキー（60°・-50°）も一緒に選んで引く
+    await setMotion({ duration: 4, tracks: [track('armUpperL', 'rot', [[0, 0], [1, 2], [1.5, -2], [2, 1], [3, 60], [4, -50]])] });
+    await ev(`document.querySelector('#gr-host .gr-svg').focus(); true`);
+    await frames(3);
+    await key('a', 'ctrl');
+    p = await dots('rot');
+    const seen = p.length, away = await pullAt(p[0].x, p[0].y, [-4, -12, 12], async (y) => Math.round(Math.abs((await dots('rot'))[0].y - y) * 10) / 10);
+    check('見えていないキーも一緒に選んで引く: つかんだ点が、指から離れない（縦の幅が飛ばない）', seen === 2 && (await picked()) === 6 && Math.max(...away) <= 2, `見えている点 ${seen}・選び ${await picked()}・指との差 ${away.join(' ')}`);
     await ev(`window.__zoom = { from: 0, to: 1 }; for (const f of window.__axisSubs) f(); true`);
+    // 1/24 秒の外のキー（組み込みの動きを複製した物に多い）を、右へ引いて、元の所へ戻す
+    await setMotion({ duration: 2, tracks: [track('armUpperL', 'rot', [[0, 0], [0.3, -40], [1, 10]])] });
+    await frames(3);
+    const loose = await motion(), went = [];
+    p = await dots('rot');
+    await mouse('mouseMoved', p[1].x, p[1].y);
+    await mouse('mousePressed', p[1].x, p[1].y);
+    for (const dx of [60, 30, 0]) { await mouse('mouseMoved', p[1].x + dx, p[1].y, { buttons: 1 }); await frames(3); went.push((await keysOf('armUpperL', 'rot'))[1].t); }
+    await mouse('mouseReleased', p[1].x, p[1].y);
+    await frames(3);
+    check('1/24 秒の外のキーも、引いて元の所へ戻せば、元の時刻のまま', went[0] > 0.4 && (await motion()) === loose, `${went.map((t) => t.toFixed(4)).join(' ')} → ${at(await keysOf('armUpperL', 'rot'))}`);
+    // 幅を下へ引き続ける
+    await setMotion({ duration: 2, tracks: [track('armUpperL', 'sx', [[0, 1], [1, 1.2], [2, 1]])] });
+    await clickOn('#gr-host .gr-tab[data-kind="sx"]');
+    p = await dots('sx');
+    const thin = await pullAt(p[1].x, p[1].y, [100, 500, 800], async () => ({ v: (await keysOf('armUpperL', 'sx'))[1].v, y: (await dots('sx')).find((q) => q.on).y - g.t, t: await tickText() }));
+    check('幅は 1 % で止まる（縦の幅も、そこから先へは広がらない）', thin[1].v === 0.01 && thin[2].v === 0.01 && thin[1].t === thin[2].t && thin[2].y < g.h, JSON.stringify(thin));
+    await clickOn('#gr-host .gr-tab[data-kind="sx"]');
     // つなぎ目
     await setMotion({ loop: true, tracks: [track('head', 'rot', [[0, 5], [0.5, 20], [1, 5]])] });
     await setView({ selectedBone: 'head' });
@@ -709,6 +866,126 @@ async function main() {
     await frames(3);
     check('キーの無い骨: 1 行で分かる', (await noteText()) === 'この骨の「回す」には、まだキーがありません。数を入れるか、◆ を押すと打てます', await noteText());
     check('後ろの線が、案内の字に重ならない', await ev(`(() => { const e = document.querySelector('#gr-host .gr-note'); return getComputedStyle(e).backgroundColor === getComputedStyle(e.closest('.gr')).backgroundColor && getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)'; })()`));
+    check('片付けると、要素が残らない', (await ev(`(() => { window.__graph.dispose(); window.__graph = null; return document.querySelector('#gr-host').childElementCount; })()`)) === 0);
+  });
+
+  await step('L', 'タイムラインの「グラフ」（本物の置き場）と「曲線…」', async () => {
+    await setMotion({ ...FOUR, tracks: [...FOUR.tracks, track('armUpperL', 'tx', [[0, 0], [1, 0.3], [2, -0.1]])] });
+    await setView({ selectedBone: 'armUpperL' });
+    await seek(0.25);
+    await waitFor(`document.querySelector('.tl-ruler-track')?.getBoundingClientRect().width > 100`, 8000, 'タイムライン');
+    const m0 = await motion();
+    // 「曲線…」→ ③ の欄
+    const k = await ev(`(() => { const r = [...document.querySelectorAll('.tl-row .tl-key')].find((e) => Number(e.dataset.t) === 0.5).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    /** フォーカスのある所: 1 つ目の取っ手か・隠れていないか・欄の囲みが出ているか・キーの印が出ているか。 */
+    const here = () => ev(`(() => { const e = document.activeElement, r = e.getBoundingClientRect(), cs = getComputedStyle(document.querySelector('${RI} .ri-ease')); return { knob: e.matches('.cb-knob[data-h="1"]'), seen: e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), ring: cs.outlineStyle === 'solid' && parseFloat(cs.outlineWidth) >= 2, keyed: e.matches(':focus-visible') }; })()`);
+    const lost = async () => /③ の「選んだ骨」の欄で/.test(await toast());
+    await mouse('mouseMoved', k.x, k.y);
+    await mouse('mousePressed', k.x, k.y, { button: 'right', buttons: 2 });
+    await mouse('mouseReleased', k.x, k.y, { button: 'right' });
+    await frames(4);
+    await tap(byText('.ra-menu .ra-mi', '曲線…'), '曲線…');
+    await sleep(200);
+    let f = await here();
+    check('キーを右クリック →「曲線…」: ③ の取っ手にフォーカスが入り、欄が囲まれる', f.knob && f.seen && f.ring && !(await lost()) && (await easeHead()) === 'このキーから次まで（1 個）', `${JSON.stringify(f)} ${await toast()}`);
+    await shot('L-curve');
+    await key('ArrowUp');
+    check('そのまま矢印で、そのキーの曲線を直せる', (await keysOf('armUpperL', 'rot'))[1].curve?.[1] === 0.01 && !(await keysOf('armUpperL', 'rot'))[0].curve, JSON.stringify(await keysOf('armUpperL', 'rot')));
+    await undoesTo(m0, '「曲線…」から直す');
+    await key('Tab');
+    check('Tab で次へ移ると、囲みは消える', !(await here()).ring);
+    // 低い窓（欄が下に隠れている）・キーだけで
+    await setSize(1280, 560);
+    await ev(`document.querySelector('.inspector-scroll').scrollTop = 0; document.querySelector('.tl-easebtn').focus(); true`);
+    await sleep(250);
+    await press();
+    for (let i = 0; i < 12 && (await ev(`document.activeElement.textContent.trim()`)) !== '曲線…'; i++) await key('ArrowDown');
+    await press();
+    await sleep(300);
+    f = await here();
+    check('キーだけで「補間 ▾」→「曲線…」: 下に隠れていた欄が見える所へ来て、キーの印も出る', f.knob && f.seen && f.keyed && !(await lost()), JSON.stringify(f));
+    await setSize(1280, 800);
+    await ev(`document.activeElement.blur(); ${D}.keys.set([]); true`);
+    await sleep(250);
+
+    // 「グラフ」
+    GR = REAL;
+    const rows = () => visible('.tl-rows');
+    /** グラフが入れ物に合っているか（4 つの辺のずれ・高さ・札の高さと、札が中に入っているか）。 */
+    const fit = () => ev(`(() => { const at = (s) => document.querySelector(s).getBoundingClientRect(), o = at('${REAL}'), r = at('${REAL} .gr'), t = [...document.querySelectorAll('${REAL} .gr-tab')].map((e) => e.getBoundingClientRect()); return { gap: Math.max(...['top', 'bottom', 'left', 'right'].map((k) => Math.abs(o[k] - r[k]))), h: Math.round(r.height), tab: Math.min(...t.map((b) => b.height)), inside: t.length === 5 && t.every((b) => b.top >= r.top - .5 && b.bottom <= r.bottom + .5) }; })()`);
+    const snug = (a) => a.gap <= 0.5 && a.tab >= 24 && a.inside;
+    /** 点の x と、そのキーの時刻の、目盛りの上の x の、いちばん大きなずれ（画素）。x = 時刻 → 目盛りの上の x。 */
+    const skew = async () => { const x = await ruler(), p = await dots('rot'), ts = (await keysOf('armUpperL', 'rot')).map((k) => k.t); return { n: p.length, off: Math.max(...p.map((q) => Math.min(...ts.map((t) => Math.abs(x(t) - q.x))))), x, p }; };
+    const text = (s) => `点 ${s.n}・ずれ ${s.off.toFixed(2)} px`;
+    await toggleGraph();
+    let s = await skew(), h = await fit();
+    check('押すと、行と入れ替わりにグラフが出る（点は 4 つ）', !(await rows()) && s.n === 4, text(s));
+    check('横の軸がタイムラインの目盛りと合う（1 画素以内）', s.off <= 1, text(s));
+    check('グラフが入れ物いっぱいに出る・札は 5 つとも中', snug(h), JSON.stringify(h));
+    // 今の時刻の線（絵で見る）
+    await seek(0.75);
+    const still = await lineSeen();
+    check('今の時刻の線が、グラフの上から下まで見える', still !== null && Math.abs(still - s.x(0.75)) <= 1, `線 ${still}・目盛り ${s.x(0.75)}`);
+    await shot('L-graph');
+    await seek(0);
+    await setView({ playing: true, speed: 0.25 });
+    await waitFor(`${D}.stage.time() > 0.05`, 8000, '再生が進む');
+    const t0 = await time(), run = await lineSeen(), t1 = await time();
+    check('再生中も見えて、時刻に付いて動く', run !== null && run >= s.x(t0) - 1.5 && run <= s.x(t1) + 1.5 && t1 > t0, `線 ${run}・${s.x(t0).toFixed(1)}〜${s.x(t1).toFixed(1)}`);
+    await shot('L-play');
+    const spin = await writes(REAL, () => sleep(500));
+    check('再生している間、グラフを描き直し続けない', spin === 0 && (await ev(`${D}.store.view.playing`)), `0.5 秒で ${spin} 回`);
+    // 再生中に点を引く
+    let p = await dots('rot');
+    await drag(p[1].x, p[1].y, p[1].x, p[1].y - 20);
+    check('再生中に点を引くと、止まって、その時刻のキーが動く', !(await ev(`${D}.store.view.playing`)) && near(await time(), 0.5) && (await keysOf('armUpperL', 'rot'))[1].v > -40 && (await keysOf('armUpperL', 'rot'))[1].t === 0.5, at(await keysOf('armUpperL', 'rot')));
+    await undoesTo(m0, '本物の置き場で点を引く');
+    await setView({ speed: 1 });
+    // 拡大と送り
+    const gap = (q) => q.p.length > 1 ? q.p[1].x - q.p[0].x : 0, wide0 = gap(s), mid = await box(`${REAL} .gr-svg`);
+    for (let i = 0; i < 3; i++) await wheel(s.x(0.5), mid.y, -200, 2);
+    const near05 = await skew();
+    check('Ctrl＋ホイールの拡大に付いてくる（指した時刻は動かない）', gap(near05) > wide0 * 1.3 && near05.off <= 1 && near05.p.some((q) => Math.abs(q.x - s.x(0.5)) <= 1), `${text(near05)}・点の間 ${wide0.toFixed(0)} → ${gap(near05).toFixed(0)}`);
+    await wheel(mid.x, mid.y, 120, 8);
+    const slid = await skew();
+    check('Shift＋ホイールの送りに付いてくる', slid.off <= 1 && slid.n > 0 && Math.abs(slid.x(1) - near05.x(1)) > 20, `${text(slid)}・1 秒の所 ${near05.x(1).toFixed(0)} → ${slid.x(1).toFixed(0)}`);
+    await shot('L-zoom');
+    const one = slid.p.find((q) => Math.abs(q.x - slid.x(1)) <= 1);
+    await drag(one.x, one.y, slid.x(1.25), one.y + 15);
+    check('拡大したまま、点を 1.25 秒の所まで引くと、1.25 秒になる', near((await keysOf('armUpperL', 'rot'))[2].t, 1.25) && (await keysOf('armUpperL', 'rot'))[2].v < 10, at(await keysOf('armUpperL', 'rot')));
+    await undoesTo(m0, '拡大したまま引く');
+    for (let i = 0; i < 6; i++) await wheel(mid.x, mid.y, 200, 2);
+    s = await skew();
+    check('縮めて全体に戻しても合う', s.n === 4 && s.off <= 1, text(s));
+    // 高さ（上のつまみ）
+    const pullGrip = async (dy) => { const c = await box('.tl-grip'); await drag(c.x, c.y, c.x, c.y + dy); await sleep(150); };
+    await pullGrip(-200);
+    const tall = await fit();
+    await shot('L-tall');
+    await pullGrip(330);
+    const low = await fit();
+    await shot('L-low');
+    check('つまみで高くすると、グラフも高くなる・低くしても札が切れない', snug(tall) && tall.h > h.h + 100 && snug(low) && low.h < h.h, `${h.h} → ${tall.h} → ${low.h}・${JSON.stringify(low)}`);
+    const c = await box('.tl-grip');
+    for (const clickCount of [1, 2]) { await mouse('mousePressed', c.x, c.y, { clickCount }); await mouse('mouseReleased', c.x, c.y, { clickCount }); }
+    await sleep(150);
+    // 開け閉め
+    const graphs = () => ev(`(() => { const all = [...document.querySelectorAll('.gr')]; return [all.length, all.filter((e) => e.checkVisibility()).length].join(); })()`);
+    const seen = [];
+    for (let i = 0; i < 5; i++) { await toggleGraph(); seen.push(`${await rows()}:${await graphs()}`); }
+    check('閉じると行に戻り、グラフは見えない・開け閉めしても増えない', seen.join(' ') === 'true:1,0 false:1,1 true:1,0 false:1,1 true:1,0', seen.join(' '));
+    const shut = await writes(REAL, async () => { await setMotion({ ...FOUR, duration: 1.5 }); await seek(0.5); await frames(3); });
+    check('閉じている間は、動きが変わっても描かない', shut === 0, `${shut} 回`);
+    await toggleGraph();
+    s = await skew();
+    check('開き直すと、今の動きで出る', s.n === 4 && s.off <= 1, text(s));
+    await setView({ studio: false });
+    await frames(4);
+    const outside = await graphs();
+    await setView({ studio: true });
+    await frames(4);
+    check('スタジオの外では見えない・戻ると、また出る', outside === '1,0' && (await graphs()) === '1,1' && (await dots('rot')).length === 4, `${outside} ${await graphs()}`);
+    await toggleGraph();
   });
 
   await step('K', '重い動き（20 秒・600 キー）', async () => {
@@ -813,6 +1090,18 @@ async function main() {
       await closeGraph();
       check(`${w}px ${dark ? 'ダーク' : 'ライト'}: 数値の欄（${a.w}px）に、重なり・はみ出し・切れた字・小さすぎる物なし`, a.bad.length + b.bad.length === 0, [...a.bad, ...b.bad].join(' / '));
       check(`${w}px ${dark ? 'ダーク' : 'ライト'}: グラフ（${c.w}px）も同じ・線の色は 5 種で 3:1 以上`, c.bad.length === 0 && col.min >= 3 && col.kind === 5 && col.rest >= 3, `${JSON.stringify(col)} ${c.bad.join(' / ')}`);
+      // タイムラインの中の物
+      GR = REAL;
+      await toggleGraph();
+      await ev(`document.querySelector('.tl').scrollIntoView({ block: 'end' }); true`);
+      await mouse('mouseMoved', 1, 1);
+      await sleep(150);
+      const e = await ev(`${LOOK}(document.querySelector('${REAL}'), document.querySelector('.tl-scroll'))`), x = await ruler(), p = await dots('rot'), line = await lineSeen();
+      const off = Math.max(...[0, 0.25, 0.5, 1, 1.5].map((t, i) => Math.abs((p[i]?.x ?? Infinity) - x(t))));
+      await shot(`I-${tag}-timeline`);
+      await toggleGraph();
+      GR = '#gr-host';
+      check(`${w}px ${dark ? 'ダーク' : 'ライト'}: タイムラインの「グラフ」（${e.w}px）も同じ・目盛りと合い、今の時刻の線が見える`, e.bad.length === 0 && p.length === 5 && off <= 1 && line !== null && Math.abs(line - p[1].x) <= 1.5, `点 ${p.length}・ずれ ${off.toFixed(2)} px・線 ${line} / 0.25 秒の点 ${p[1]?.x} ${e.bad.join(' / ')}`);
     }
     await setSize(1280, 800);
   });
