@@ -428,13 +428,15 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
   /** 腕・脚が、袖・靴下の絵か（u と離れて在る。重なっていれば、u は袖や靴下を着けた腕・脚 1 枚）。 */
   const dressed = (u: Unit, slots: readonly string[]): boolean => ctx.worn?.some((w) => w.u.wear!.seat > 0 && slots.includes(w.slot) && overlapRatio(w.u.box, u.box) < 0.5) ?? false;
   // 左右付きの「足」「手」: 同じ側に付け根・先の絵が無ければ脚・腕 1 枚。
-  // 形から当てる時は、見えている「左足」の足先だけが別に在れば（「左靴」）、脚の方。同じ所に重なって見えている 2 枚（「左足_線」と「左足_塗り」）は、同じ所へ
-  const went = new Map<Unit, string>();
-  for (const u of ambig) {
+  // 形から当てる時は、見えている大きい絵から決める。「左足」の足先だけが別に在れば（「左靴」）、脚の方。
+  // 同じ所に重なって見えている 2 枚（「左足_線」と「左足_塗り」）は、同じ所へ（体から離れた端の小さい絵は、足先）
+  const went = new Map<Unit, string>(), size = (u: Unit): number => (u.layers.some(shown) ? u.box.w * u.box.h : 0);
+  const away = (u: Unit): number => Math.hypot(u.box.x + u.box.w / 2 - ctx.center.x, u.box.y + u.box.h / 2 - ctx.center.y);
+  for (const u of ctx.size ? ambig.sort((a, b) => size(b) - size(a)) : ambig) {
     const side = u.key.slice(-1);
     const isFoot = u.key.startsWith('foot');
     const mates = isFoot ? ['legUpper', 'legLower', 'foot'] : ['armUpper', 'armLower', 'hand'];
-    const seen = ctx.size !== undefined && u.layers.some(shown), twin = seen ? [...went.keys()].find((v) => v.key === u.key && v.layers.some(shown) && overlapRatio(v.box, u.box) >= 0.5) : undefined;
+    const seen = ctx.size !== undefined && u.layers.some(shown), twin = seen ? [...went.keys()].find((v) => v.key === u.key && size(v) > 0 && overlapRatio(v.box, u.box) >= 0.5 && (u.role || away(u) - away(v) < Math.max(v.box.w, v.box.h) / 4)) : undefined;
     const tip = mates.some((m) => taken.has(m + side) && !(seen && m + side === u.key && out.has(u.key))) || dressed(u, [mates[0] + side, mates[1] + side]);
     went.set(u, twin ? went.get(twin)! : tip ? u.key : (isFoot ? 'legUpper' : 'armUpper') + side);
     push(went.get(u)!, u);
