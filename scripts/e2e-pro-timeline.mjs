@@ -697,7 +697,7 @@ async function main() {
     await press('i');
     await clickRuler(3);
     await press('o');
-    check('I・O = 再生範囲の頭と終わり', JSON.stringify((await view()).range) === '[2,3]' && (await shown('.tl-range')), JSON.stringify((await view()).range));
+    check('I・O = 再生範囲の始めと終わり', JSON.stringify((await view()).range) === '[2,3]' && (await shown('.tl-range')), JSON.stringify((await view()).range));
     await shot('F-range');
     await clickRuler(2.5);
     await press(' ');
@@ -887,8 +887,10 @@ async function main() {
     check('手を止めると、まとめて 1 手', near(JSON.parse(await settled()).tracks[0].keys[1].t, 0.625) && (await undoLabel()) === 'キーを動かす');
     await undo();
     check('元に戻す 1 回で、3 コマぶん戻る', (await settled()) === s0);
-    // 字を選んでいる時のコピー
-    await ev(`(getSelection().selectAllChildren(document.querySelector('.tl-name')), document.querySelector('.tl').focus(), true)`);
+    // 字を選んでいる時のコピー（タイムラインの字は選ばれないので、右の欄の字で。キーを選んでいる時は、キーのコピー = 手順 S）
+    await press('Escape');
+    await ev(`([...document.querySelectorAll('.inspector-scroll .label-text')].find((e) => (getSelection().selectAllChildren(e), getSelection().toString().trim() !== '')), document.querySelector('.tl').focus(), true)`);
+    check('右の欄の字は選べる・キーの選びは無い', (await ev(`getSelection().toString().trim().length`)) > 0 && (await refs()).length === 0, JSON.stringify([await ev(`getSelection().toString()`), names(await refs())]));
     await ev(`(window.__keys.length = 0, window.addEventListener('keydown', (e) => { window.__copy = e.defaultPrevented; }, { capture: true, once: true }), true)`);
     await press('c', { ctrl: true });
     check('字を選んでいる時の Ctrl+C は、字のコピーに任せる', (await last()) === 'c:false', await last());
@@ -1102,17 +1104,17 @@ async function main() {
     // 目盛り
     const rl = await rect('.tl-ruler-track');
     await rightAt(await xOf(0.5), rl.y + 5);
-    check('目盛りの右クリック = 再生範囲と合図', (await menuItems()).join() === 'ここを再生範囲の頭に,ここを再生範囲の終わりに,ここに合図を打つ', (await menuItems()).join());
-    await pickMenu('ここを再生範囲の頭に');
-    check('押した時刻が、再生範囲の頭になる', JSON.stringify((await view()).range) === '[0.5,2]', JSON.stringify((await view()).range));
+    check('目盛りの右クリック = 再生範囲と合図', (await menuItems()).join() === 'ここを再生範囲の始めに,ここを再生範囲の終わりに,ここに合図を打つ', (await menuItems()).join());
+    await pickMenu('ここを再生範囲の始めに');
+    check('押した時刻が、再生範囲の始めになる', JSON.stringify((await view()).range) === '[0.5,2]', JSON.stringify((await view()).range));
     await rightAt(await xOf(1), rl.y + 5);
     await pickMenu('再生範囲を消す');
     check('範囲があれば「再生範囲を消す」も出る', (await view()).range == null);
-    // 補間 ▾
+    // キーの間の動き方 ▾
     k = (await marks('g:armL'))[1];
     await clickAt(k.x, k.y);
-    await tap(q('.tl-easebtn'), '補間 ▾');
-    check('補間 ▾ の中身', (await menuItems()).join() === '✓ なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す', (await menuItems()).join());
+    await tap(q('.tl-easebtn'), 'キーの間の動き方 ▾');
+    check('キーの間の動き方 ▾ の中身', (await menuItems()).join() === '✓ なめらか,一定,だんだん速く,だんだん遅く,止めて切り替え,曲線…,キーを消す', (await menuItems()).join());
     await press('Escape');
     // 画面の端でも、はみ出さない
     await rightAt((await rect('.tl-ruler-track')).r - 3, k.y);
@@ -1241,7 +1243,7 @@ async function main() {
     check('その後の Delete は、選んでいたキーだけを消す', (await arm()) === '0,1.5,2', await arm());
     await undo();
     await clickAt(await xOf(1), y);
-    await tap(q('.tl-easebtn'), '補間 ▾');
+    await tap(q('.tl-easebtn'), 'キーの間の動き方 ▾');
     await pickMenu('一定');
     await clickAt(await xOf(1.5), y);
     await undo();
@@ -1406,6 +1408,123 @@ async function main() {
     await again(); // 正面の人形に戻す
   });
 
+  await step('Q', 'スタジオに入った直後のキー（ステージもタイムラインも押さない）・一覧に載せたキーが全部効く', async () => {
+    // 用意: スタジオの外から、本物のマウスで「歩き」→「この動きを複製して直す」
+    await stand(blank());
+    await rigX(`(d.store.setView({ studio: false, animId: null }), 0)`);
+    await sleep(200);
+    await tap(byText('.rm-anims button', '歩き'), '歩き');
+    await tap(byText('button', 'この動きを複製して直す'), 'この動きを複製して直す');
+    await waitFor(`window.__am.rig.debug.store.view.studio && document.querySelector('.tl-ruler-track')?.getBoundingClientRect().width > 100`, 8000, 'スタジオに入る');
+    await sleep(400);
+    let my = await rigX(`d.store.view.animId`);
+    const zoomed = () => shown('.tl.is-zoomed'), graph = () => shown('.tl-graph'), evs = async () => (await mot(my)).events?.length ?? 0, range = async () => (await view()).range ?? null;
+    const playing = async () => (await view()).playing, bones = async () => (await view()).showBones, finish = async () => (await view()).finish, trail = async () => (await view()).trail, bone = async () => (await view()).selectedBone;
+    /** 押した後に、read の値が変わったか。 */
+    const does = async (k, mod, read) => { const was = JSON.stringify(await read()); await press(k, mod); return JSON.stringify(await read()) !== was; };
+    /** 入切のキー: 2 回とも変わったか。 */
+    const flips = async (k, read) => (await does(k, {}, read)) && (await does(k, {}, read));
+    const allKeys = async () => { await press('a', { ctrl: true }); return (await refs()).length; };
+    const first = {};
+    first['Ctrl+A'] = (await allKeys()) > 20;
+    await press('Escape');
+    first.Esc = (await refs()).length === 0;
+    first.G = await flips('g', graph);
+    first.M = await does('m', {}, evs);
+    await press('End');
+    first.End = near(await stageTime(), (await mot(my)).duration);
+    await press('Home');
+    first.Home = near(await stageTime(), 0);
+    for (let i = 0; i < 5; i++) await press('.');
+    first.I = await does('i', {}, range);
+    for (let i = 0; i < 6; i++) await press('.');
+    first.O = await does('o', {}, range);
+    const dead = Object.keys(first).filter((k) => !first[k]);
+    check('「複製して直す」の直後、何も押さずに Ctrl+A・Esc・G・M・End・Home・I・O が効く', dead.length === 0, `効かなかったキー: ${dead.join(' ') || 'なし'}`);
+    // もう 1 つの入り方
+    const T3 = [track('armUpperL', [[0, 0], [0.5, 40], [1, -20]]), track('head', [[0, 0], [1, 12]])];
+    my = ID;
+    await stand(blank({ duration: 2, tracks: T3 }));
+    await rigX(`(d.store.setView({ studio: false }), 0)`);
+    await sleep(250);
+    await tap(`document.querySelector('.rm-own-main[data-motion="${my}"]').parentElement.querySelector('.rm-own-more')`, '自分の動きの …');
+    await pickMenu('直す');
+    await sleep(400);
+    const again2 = [await flips('g', graph), await does('+', {}, zoomed), await does('-', {}, zoomed), (await allKeys()) === 5];
+    check('「…」→「直す」の直後も、何も押さずに G・＋・−・Ctrl+A が効く', (await view()).studio && again2.every(Boolean), JSON.stringify([again2, await focusAt()]));
+    // 右の欄を自分で触った後の、字のキーは今までどおり受けない
+    await rigX(`(d.store.setView({ selectedBone: 'chest' }), 0)`);
+    await sleep(150);
+    const s0 = await settled(my);
+    await tap(q('.ri-eases button'), '動き方の札');
+    const s1 = await settled(my), took = [await does('g', {}, graph), await does('m', {}, evs), await does('i', {}, range)];
+    check('右の欄の札を押した後は、G・M・I を受けない（今までどおり）', !took.some(Boolean) && (await settled(my)) === s1, JSON.stringify([took, s0 === s1]));
+
+    // 一覧に載せた「アニメ」のキーを、1 つずつ本当に押す
+    const cv = await rect('#rig-stage canvas');
+    const toStage = () => clickAt(cv.x + 30, cv.y + 60), toTl = () => ev(`(document.querySelector('.tl').focus(), true)`), pickBone = (b) => rigX(`(d.store.setView({ selectedBone: ${JSON.stringify(b)} }), 0)`);
+    const keysNow = async () => (await mot()).tracks.flatMap((t) => t.keys.map((k) => `${t.bone}.${t.prop}@${k.t}=${k.v}`));
+    /** 全部を選んでから押し、キーが変わったか。変えた分は戻す。 */
+    const edits = async (k, mod = {}) => { await allKeys(); const ok = await does(k, mod, keysNow); await undo(); return ok; };
+    await stand(blank({ duration: 2, tracks: T3 }));
+    await toStage();
+    const TRY = {
+      'Ctrl+S': async () => { await ev(`(window.__dl = null, true)`); await press('s', { ctrl: true }); await waitFor(`!!window.__dl`, 15000, '保存'); return ev(`/\\.amchar$/.test(window.__dl.name)`); },
+      'Ctrl+O': async () => { const ok = await does('o', { ctrl: true }, () => ev(`window.__picks`)); await sleep(150); return ok; },
+      Space: () => flips(' ', playing),
+      B: () => flips('b', bones),
+      'Ctrl+Z': async () => { await press('m'); const one = await evs(); await press('z', { ctrl: true }); return one === 1 && (await evs()) === 0; },
+      'Ctrl+Y': async () => { await press('y', { ctrl: true }); const ok = (await evs()) === 1; await undo(); return ok; },
+      'Ctrl+Shift+Z': async () => { await press('z', { ctrl: true, shift: true }); const ok = (await evs()) === 1; await undo(); return ok; },
+      ']': () => does(']', {}, bone),
+      '[': () => does('[', {}, bone),
+      '←→': async () => {
+        await toStage(); await pickBone('head');
+        const turned = await does('ArrowRight', {}, keysNow);
+        await sleep(750); await undo();
+        await seek(0); await toTl(); await press('ArrowRight');
+        const next = await stageTime();
+        await press('ArrowLeft');
+        return turned && near(next, 0.5) && near(await stageTime(), 0);
+      },
+      ',.': async () => (await does('.', {}, stageTime)) && (await does(',', {}, stageTime)),
+      '<>': async () => (await does('>', {}, stageTime)) && (await does('<', {}, stageTime)),
+      F: () => flips('f', finish),
+      T: () => flips('t', trail),
+      P: async () => { await toStage(); await pickBone('handL'); return flips('p', () => ev(`document.querySelector('#rig-stage canvas[data-joints]').dataset.pins ?? JSON.stringify(window.__am.rig.debug.store.view)`)); },
+      K: async () => { await toStage(); await pickBone('chest'); const ok = await does('k', {}, keysNow); await undo(); return ok; },
+      Esc: async () => { const n = await allKeys(); await press('Escape'); return n > 0 && (await refs()).length === 0; },
+      HomeEnd: async () => { await press('End'); const end = await stageTime(); await press('Home'); return near(end, 2) && near(await stageTime(), 0); },
+      'Ctrl+A': async () => (await allKeys()) === 5,
+      'Ctrl+C': async () => { await allKeys(); await press('c', { ctrl: true }); return /キーを 5 個コピーしました/.test(await toastText()); },
+      'Ctrl+X': () => edits('x', { ctrl: true }),
+      'Ctrl+V': async () => { await seek(1.25); const ok = await does('v', { ctrl: true }, keysNow); await undo(); return ok; },
+      'Ctrl+Shift+V': async () => { const ok = (await does('v', { ctrl: true, shift: true }, keysNow)) && (await mot()).tracks.some((t) => t.bone === 'armUpperR'); await undo(); return ok; },
+      'Ctrl+D': () => edits('d', { ctrl: true }),
+      DeleteBackspace: async () => (await edits('Delete')) && (await edits('Backspace')),
+      'Shift+←Shift+→': async () => { await clickAt(await xOf(0.5), await rowY('all')); const ok = (await does('ArrowRight', { shift: true }, keysNow)) && (await does('ArrowLeft', { shift: true }, keysNow)); await sleep(650); return ok; },
+      IO: async () => { await seek(0.5); const a = await does('i', {}, range); await seek(1.5); return a && does('o', {}, range); },
+      M: async () => { const ok = await does('m', {}, evs); await undo(); return ok; },
+      G: () => flips('g', graph),
+      '+-': async () => (await does('+', {}, zoomed)) && (await does('-', {}, zoomed)),
+      Enter: async () => { await stand(blank({ duration: 2, tracks: T3, events: [{ t: 1, name: 'step' }] })); const f = (await marks('!'))[0]; await clickAt(f.x, f.y); await press('Enter'); const ok = await menuOpen(); await press('Escape'); return ok; },
+    };
+    // ここで押さない物: 引く = rig-studio・↑ ↓（骨を直している間の関節）= rig-stage・Shift+F10 = 手順 M
+    const ELSEWHERE = ['ドラッグ', '↑↓', 'Shift+F10'], PARTS = { 'Ctrl+YCtrl+Shift+Z': ['Ctrl+Y', 'Ctrl+Shift+Z'], ダブルクリックP: ['P'] };
+    const listed = await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group[aria-label="アニメ"] .sc-keys')].map((d) => [...d.children].filter((k) => !k.matches('.sc-or')).map((k) => k.textContent).join(''))`);
+    const bad = [], unknown = [];
+    for (const row of listed.filter((r) => !ELSEWHERE.includes(r))) {
+      for (const k of PARTS[row] ?? [row]) {
+        if (!TRY[k]) { unknown.push(k); continue; }
+        try { if (!(await TRY[k]())) bad.push(k); } catch (e) { bad.push(`${k}（${e.message}）`); }
+      }
+    }
+    check(`一覧の「アニメ」のキー ${listed.length} 行が、全部効く`, listed.length >= 28 && bad.length === 0 && unknown.length === 0, `効かない: ${bad.join(' ') || 'なし'}・確かめ方の無い行: ${unknown.join(' ') || 'なし'}`);
+    const says = await ev(`[...document.querySelectorAll('#shortcuts-dialog .sc-group[aria-label="アニメ"] .sc-row')].map((r) => r.textContent.replace(/\\s/g, ' '))`);
+    check('一覧に、タイムラインの中の ← →（前・次のキーの時刻へ）が在る', says.some((x) => /←.*→/.test(x) && /タイムラインの中.*前・次のキーの時刻へ/.test(x)));
+    await rigX(`(d.store.setView({ range: null }), 0)`);
+  });
+
   await step('R', '再生範囲と選びの帯: 重なっていても、範囲の端と ×・帯の端と真ん中を、全部つかめる', async () => {
     await stand(blank({ duration: 2, tracks: ARMS }));
     const range = async () => JSON.stringify((await view()).range ?? null), setRange = async (r) => { await rigX(`(d.store.setView({ range: ${JSON.stringify(r)} }), 0)`); await sleep(80); };
@@ -1469,6 +1588,156 @@ async function main() {
     check('帯の真ん中を引く = キーだけが動く（範囲はそのまま）', (await range()) === '[0.5,1]' && timesOf(await mot(), 'armUpperL').join() === '0,0.75,1.25', JSON.stringify([await range(), timesOf(await mot(), 'armUpperL')]));
     await undo();
     await setRange(null);
+  });
+
+  await step('S', 'キーを選んで右の欄を触った後・字が選ばれている時・Shift+→ のすぐ後のキー・口と合図の Enter', async () => {
+    const CH = [track('chest', [[0, 0], [0.5, 12], [1, 30], [2, 0]])];
+    const start = async (over = {}) => { await ev(`(getSelection().removeAllRanges(), true)`); await stand(blank({ duration: 2, tracks: CH, ...over })); await rigX(`(d.store.setView({ selectedBone: 'chest' }), 0)`); await sleep(150); };
+    const pick = async (t) => clickAt(await xOf(t), await rowY('all')), chip = (name) => tap(byText('.ri-eases button', name), `札「${name}」`);
+    const picked = () => ev(`(() => { const s = getSelection(); return s.isCollapsed ? '' : s.toString().trim(); })()`);
+    /** 0.5 秒（12）を写しておいてから、1 秒（30）を選び、touch の後に写して、1.75 秒へ貼る。貼られた値を返す。 */
+    const copyAfter = async (touch) => {
+      await start();
+      await pick(0.5);
+      await press('c', { ctrl: true });
+      await pick(1);
+      await touch();
+      await press('c', { ctrl: true });
+      await clickRuler(1.75);
+      await press('v', { ctrl: true });
+      return valueOf(await mot(), 'chest', 1.75);
+    };
+    let v = await copyAfter(() => chip('だんだん遅く'));
+    check('キーを選ぶ → 右の欄の札 → Ctrl+C で、選んだキー（30）が写る（前に写した 12 ではない）', v === 30, String(v));
+    await shot('S-chip');
+    const grown = {};
+    v = await copyAfter(async () => { const r = await rect('.ri-root .nf-range'); await ev(`(document.querySelector('.ri-root .nf-range').focus(), true)`); grown.w = r.w; });
+    check('「回す」のつまみに居ても、選んだキーが写る', v === 30 && grown.w > 0, String(v));
+    // 行の名前と時刻の字
+    v = await copyAfter(async () => { const r = await rect('.tl-row[data-row="all"] .tl-lab-text'); await dblAt(r.x + 8, r.cy); await pick(1); });
+    check('行の名前を 2 度押した後でも、選んだキーが写る', v === 30, String(v));
+    const lab = await rect('.tl-row[data-row="all"] .tl-lab-text'), tm = await rect('.rg-time');
+    await dblAt(lab.x + 8, lab.cy);
+    const p1 = await picked();
+    await dblAt(tm.r - 10, tm.cy);
+    check('タイムラインとステージの字は、2 度押しても選ばれない', p1 === '' && (await picked()) === '', JSON.stringify([p1, await picked()]));
+    // 右の欄の説明の字
+    await start();
+    const at = await ev(`(() => { const w = document.createTreeWalker(document.querySelector('.inspector-scroll'), NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) { if (n.data.trim().length < 4 || n.parentElement.closest('button, label, input, select, summary')) continue; const g = document.createRange(); g.selectNodeContents(n); const r = g.getClientRects()[0], top = r && r.width > 30 && document.elementFromPoint(r.left + 2, r.top + r.height / 2); if (top && n.parentElement.contains(top)) return { x: r.left + 1, r: r.right - 1, y: r.top + r.height / 2, s: n.data.trim() }; } return null; })()`);
+    if (!at) throw new Error('右の欄に、選べる字が見えない');
+    await drag(at.x, at.y, at.r, at.y);
+    const text0 = await picked();
+    await ev(`(window.__c = null, window.addEventListener('keydown', (e) => { if (e.key === 'c') setTimeout(() => { window.__c = e.defaultPrevented; }); }, true), true)`);
+    await press('c', { ctrl: true });
+    check('右の欄の説明の字は、今までどおり引いて選べて、Ctrl+C は字のコピーに任せる', text0 !== '' && (await ev(`window.__c`)) === false && (await refs()).length === 0, JSON.stringify([at.s, text0, await ev(`window.__c`)]));
+    await pick(1);
+    await press('c', { ctrl: true });
+    check('その後にキーを押すと、Ctrl+C はキーを写す', (await ev(`window.__c`)) === true && /1 個コピーしました/.test(await toastText()), JSON.stringify([await picked(), await toastText()]));
+    // 札の後の、ほかのキー
+    const res = {};
+    for (const [k, mod] of [['Delete', {}], ['Backspace', {}], ['x', { ctrl: true }], ['d', { ctrl: true }]]) {
+      await start();
+      await pick(1);
+      await chip('一定');
+      const was = await settled();
+      await press(k, mod);
+      res[k] = (await settled()) !== was;
+    }
+    await start();
+    await pick(1);
+    await chip('一定');
+    await press('a', { ctrl: true });
+    res.a = (await refs()).length === 4 && (await picked()) === '';
+    check('札の後の Delete・Backspace・Ctrl+X・Ctrl+D・Ctrl+A も効く（画面の字は選ばれない）', Object.values(res).every(Boolean), JSON.stringify(res));
+    // 数の欄の中は、その欄の物
+    await start();
+    await pick(1);
+    const s2 = await settled();
+    await tap(q('.ri-root .nf-in'), '数の欄');
+    await press('a', { ctrl: true });
+    await press('c', { ctrl: true });
+    await press('Delete');
+    check('数の欄の中の Ctrl+A・Ctrl+C・Delete は、欄の物（キーは消えず、選びも変わらない）', (await refs()).length === 1 && (await settled()) === s2, JSON.stringify([(await refs()).length, await ev(`document.activeElement.value ?? null`)]));
+    await press('Escape');
+    // 小窓（右クリックの一覧）の中でも、キーは効かない
+    await start();
+    await pick(1);
+    await tap(q('.tl-easebtn'), 'キーの間の動き方 ▾');
+    await press('Delete');
+    await press('d', { ctrl: true });
+    await press('a', { ctrl: true });
+    check('一覧が開いている間の Delete・Ctrl+D・Ctrl+A は、キーに効かない', (await menuOpen()) && (await settled()) === s2 && (await refs()).length === 1, JSON.stringify([await menuOpen(), (await refs()).length]));
+    await press('Escape');
+    // つまみ・一覧・切り替えの後の Ctrl+Z
+    await start();
+    const mark = async () => { await clickRuler(0.25); await press('m'); if ((await mot()).events?.length !== 1) throw new Error('合図が打てない'); }, back = async () => { await press('z', { ctrl: true }); return !(await mot()).events; };
+    const undoes = {};
+    await mark();
+    const sc = await rect('.rg-scrub');
+    await clickAt(sc.x + sc.w * 0.6, sc.cy);
+    undoes['時刻のつまみ'] = await back();
+    if (!undoes['時刻のつまみ']) await rigX(`(d.store.undo(), 0)`);
+    await mark();
+    await ev(`(document.querySelector('.rg-speed').focus(), true)`);
+    undoes['速さの一覧'] = await back();
+    if (!undoes['速さの一覧']) await rigX(`(d.store.undo(), 0)`);
+    await mark();
+    await ev(`([...document.querySelectorAll('.inspector-scroll input[type="checkbox"]')].find((e) => (e.focus(), document.activeElement === e)), true)`);
+    const boxAt = await ev(`document.activeElement.type`);
+    undoes['切り替え'] = await back();
+    if (!undoes['切り替え']) await rigX(`(d.store.undo(), 0)`);
+    check('つまみ・一覧・切り替えに居たままの Ctrl+Z で、1 手戻る', boxAt === 'checkbox' && Object.values(undoes).every(Boolean), JSON.stringify([boxAt, undoes]));
+    await mark();
+    await tap(q('.tl-num'), '長さの欄');
+    check('長さの欄の中の Ctrl+Z は、動きを戻さない（今までどおり）', !(await back()));
+    await press('Escape');
+    // キーボードだけ: Shift+→ のすぐ後のキー
+    const LATE = 1 + 1 / 24, after = {};
+    for (const [k, mod, ok] of [
+      ['Delete', {}, async () => timesOf(await mot(), 'chest').join() === '0,0.5,2'], ['a', { ctrl: true }, async () => (await refs()).length === 4], ['c', { ctrl: true }, async () => /1 個コピーしました/.test(await toastText())],
+      ['m', {}, async () => (await mot()).events?.length === 1], ['g', {}, () => shown('.tl-graph')], ['End', {}, async () => near(await stageTime(), 2)],
+    ]) {
+      await start();
+      await ev(`(document.querySelector('.tl-row[data-row="all"] .tl-key[data-t="1.0000"]').focus(), true)`);
+      await press('Enter');
+      await press('ArrowRight', { shift: true });
+      await press(k, mod);
+      after[k] = (await ok()) && (k === 'Delete' || timesOf(JSON.parse(await settled()), 'chest').some((t) => near(t, LATE, 1e-3)));
+      if (await shown('.tl-graph')) await press('g');
+    }
+    check('Shift+→ でずらした直後（0.5 秒以内）のキーも、1 回で効く', Object.values(after).every(Boolean), JSON.stringify(after));
+    // 口の塊・合図の Enter
+    await start({ events: [{ t: 0.5, name: 'step' }], slotTracks: [{ slot: 'mouth', tags: [{ t: 0, shape: 'a' }, { t: 1, shape: 'n' }] }] });
+    const b = (await marks('mouth'))[1], f = (await marks('!'))[0];
+    await clickAt(b.x, b.y);
+    await press('Enter');
+    check('口の塊を押して選び、Enter = 形の一覧が開く', (await menuItems()).includes('✓ 閉じ'), (await menuItems()).join());
+    await shot('S-enter');
+    await press('Escape');
+    await clickAt(f.x, f.y);
+    await press('Enter');
+    check('合図も同じ（名前の一覧）', (await menuItems()).includes('✓ 足音'), (await menuItems()).join());
+    await press('Escape');
+    await pick(1);
+    await clickAt(b.x, b.y);
+    await clickAt(f.x, f.y, { modifiers: SHIFT });
+    await press('Enter');
+    check('2 つ選んでいる時は、Enter で開かない', (await refs()).length === 2 && !(await menuOpen()), names(await refs()));
+    await press('Escape');
+    await clickAt(await xOf(1), await rowY('all'));
+    await press('Enter');
+    const btn = {};
+    for (const w of [1440, 1280, 1024, 768, 375]) {
+      await setSize(w, 800);
+      await sleep(400);
+      btn[w] = await ev(`(() => { const b = document.querySelector('.tl-easebtn'), r = b.getBoundingClientRect(), p = b.parentElement.getBoundingClientRect(); return { t: b.innerText.trim(), ok: r.width > 0 && r.left >= p.left - 0.5 && r.right <= p.right + 0.5, w: Math.round(r.width) }; })()`);
+      await shot(`S-btn-${w}`);
+    }
+    await setSize(1280, 800);
+    await sleep(400);
+    check('上の行のボタンは「キーの間の動き方 ▾」（375 px では「動き方 ▾」）で、見出しの幅からはみ出さない', Object.values(btn).every((b) => b.ok) && [1440, 1280, 1024, 768].every((w) => btn[w].t === 'キーの間の動き方 ▾') && btn[375].t === '動き方 ▾' && (await ev(`document.querySelector('.tl-easebtn').getAttribute('aria-label')`)) === '選んだキーの間の動き方', JSON.stringify(btn));
+    check('骨のキーでは、Enter で何も開かない', (await refs()).every((r) => r.kind === 'bone' || r.kind === 'swap') && !(await menuOpen()), names(await refs()));
+    await press('Escape');
   });
 
   await step('N', 'コンソールのエラー 0', async () => {

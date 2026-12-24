@@ -27,7 +27,7 @@ export interface TlRuler {
   range(): void;
   /** 今の時刻。 */
   time(t: number): void;
-  /** 再生範囲の頭・終わりを時刻 t（吸着した物）に決める。 */
+  /** 再生範囲の始め・終わりを時刻 t（吸着した物）に決める。 */
   setRange(side: Side, t: number): void;
   clearRange(): void;
 }
@@ -38,7 +38,7 @@ const SIDES: readonly Side[] = ['from', 'to'];
 const END_W = 7, X_W = 14, X_GAP = 10, GRIP_W = 9, REACH = 5;
 type Px = readonly [left: number, right: number];
 export interface RangeParts {
-  /** × の置き場所: 終わりの外側・頭の外側・中。 */
+  /** × の置き場所: 終わりの外側・始めの外側・中。 */
   readonly x: 'right' | 'left' | 'in';
   /** 始め・終わり・× を、いつもの所からずらす px。 */
   readonly shift: readonly [number, number, number];
@@ -50,7 +50,7 @@ export interface RangeParts {
  * 範囲は選びの帯より手前なので、帯の端の取っ手と同じ所に来る時は、いちばん近い空いた所へずらして、両方つかめるようにする。帯が無ければ、いつもの所。
  */
 export function rangeParts([a, b]: Px, w: number, span: Px | null): RangeParts {
-  const x = b + 26 <= w ? 'right' : a >= 26 ? 'left' : 'in'; // × は終わりの外側。右に入らなければ、頭の外側・そこにも入らなければ中
+  const x = b + 26 <= w ? 'right' : a >= 26 ? 'left' : 'in'; // × は終わりの外側。右に入らなければ、始めの外側・そこにも入らなければ中
   const homes: readonly Px[] = [[a - END_W, a], [b, b + END_W], x === 'right' ? [b + X_GAP, b + X_GAP + X_W] : x === 'left' ? [a - X_GAP - X_W, a - X_GAP] : [b - 6 - X_W, b - 6]];
   if (!span) return { x, shift: [0, 0, 0], reach: [[REACH, REACH], [REACH, REACH], [REACH, REACH]] };
   const taken: Px[] = [[span[0] - GRIP_W, span[0]], [span[1], span[1] + GRIP_W]];
@@ -157,7 +157,7 @@ export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: Tl
     const b = h('button', 'tl-range-h');
     b.type = 'button';
     b.dataset.side = side;
-    b.title = `引く = 再生範囲の${side === 'from' ? '頭' : '終わり'}を動かす`;
+    b.title = `引く = 再生範囲の${side === 'from' ? '始め' : '終わり'}を動かす`;
     b.addEventListener('pointerdown', (e) => {
       const a = ctx.anim(), r0 = current();
       if (e.button !== 0 || pointer.busy || !a || !r0) return;
@@ -192,7 +192,7 @@ export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: Tl
     band.style.left = leftAt(r[0], a.duration);
     band.style.width = widthAt(r[0], r[1], a.duration);
     place();
-    SIDES.forEach((side, i) => ends[i].setAttribute('aria-label', `再生範囲の${side === 'from' ? '頭' : '終わり'}・${fmtSec(r[i])} 秒。← → で動かす`));
+    SIDES.forEach((side, i) => ends[i].setAttribute('aria-label', `再生範囲の${side === 'from' ? '始め' : '終わり'}・${fmtSec(r[i])} 秒。← → で動かす`));
   }
 
   /** 範囲の端と × を、選びの帯の取っ手と重ならない所へ。 */
@@ -234,7 +234,7 @@ export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: Tl
       const a = ctx.anim();
       if (!a) return;
       const r = rangeWith(current(), side, t, a.duration);
-      if (!r && !current()) { actions.toast(side === 'from' ? 'ここを頭にすると、全体と同じです。頭にする時刻へ動かしてから I を押してください' : 'ここを終わりにすると、全体と同じです。終わりにする時刻へ動かしてから O を押してください'); return; }
+      if (!r && !current()) { actions.toast(side === 'from' ? 'ここを始めにすると、全体と同じです。始めにする時刻へ動かしてから I を押してください' : 'ここを終わりにすると、全体と同じです。終わりにする時刻へ動かしてから O を押してください'); return; }
       store.setView({ range: r });
       ctx.say(r ? `再生範囲 ${fmtSec(r[0])}〜${fmtSec(r[1])} 秒` : '再生範囲を消しました');
     },

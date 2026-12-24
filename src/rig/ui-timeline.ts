@@ -59,11 +59,12 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   grip.setAttribute('aria-label', 'タイムラインの高さ');
   grip.title = '引く = 高さを変える・ダブルクリック = 中身に合わせる';
   const scroll = h('div', 'tl-scroll'), inner = h('div', 'tl-inner');
-  const rulerEl = h('div', 'tl-ruler'), rulerLab = h('div', 'tl-lab tl-ruler-lab'), easeBtn = h('button', 'tl-easebtn', '補間 ▾');
+  const rulerEl = h('div', 'tl-ruler'), rulerLab = h('div', 'tl-lab tl-ruler-lab'), easeBtn = h('button', 'tl-easebtn');
   easeBtn.type = 'button';
   easeBtn.hidden = true;
   easeBtn.setAttribute('aria-haspopup', 'menu');
-  easeBtn.setAttribute('aria-label', '選んだキーの補間');
+  easeBtn.setAttribute('aria-label', '選んだキーの間の動き方');
+  easeBtn.append(h('span', 'tl-ease-w', 'キーの間の'), '動き方 ▾'); // 狭い幅では、前半を畳む
   rulerLab.append(easeBtn);
   const axisEl = h('div', 'tl-track tl-ruler-track');
   axisEl.tabIndex = 0;

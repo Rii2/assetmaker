@@ -238,5 +238,6 @@
 
 /* 狭い幅（375 px）: 全部の 1 行だけ・上の行は名前と終わると … */
 .tl.is-compact { --tl-lab: 84px; }
+.tl.is-compact .tl-ease-w { display: none; }
 
 @media (prefers-reduced-motion: reduce) { .tl *, .tl-card * { transition: none !important; } }
