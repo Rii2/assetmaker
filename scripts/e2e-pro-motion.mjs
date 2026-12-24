@@ -827,6 +827,7 @@ async function main() {
     check('「始まりをずらす…」は、繰り返す動きだけに出る', items.includes('始まりをずらす…') === loops, `${loops} ${items.join('・')}`);
     await esc();
     // 音を敷く
+    const h4 = await settled();
     chooserFile = VOICE;
     await more('歩き', '音を敷く…');
     await waitFor(`!!document.querySelector('dialog.rig-confirm')`, 10000, '長さを合わせるかを尋ねる');
@@ -838,6 +839,11 @@ async function main() {
     check('長さが音以上になり、音が敷かれる・一覧に音の印', m.duration >= spoken.duration - 1e-6 && !!g && g.name === 'こえ' && await ev(`!!document.querySelector('.rm-own-card.has-sound .rm-own-sound svg') && document.querySelector('.rm-own-card.has-sound .rm-own-main').getAttribute('aria-label') === '歩き（音あり）'`), `${J(m)} ${J(g)}`);
     await waitFor(`${D}.stage.canvas.dataset.audio === '1'`, 5000, '音が鳴る').then(() => check('再生に合わせて鳴る', true), (e) => check('再生に合わせて鳴る', false, e.message));
     await shot('8-sound');
+    await tap('.rm-own-field .label');
+    await undo();
+    check('長さを合わせて敷いた音は、元に戻す 1 回で、長さも音も戻る', (await settled()) === h4 && (await guide(id)) === null, `${await undoLabel()} ${J(await guide(id))}`);
+    await redo();
+    check('やり直すと、長さも音も戻る', J((await motions())[0]) === J(m) && J(await guide(id)) === J(g), J(await guide(id)));
     await more('歩き', '複製');
     const copy = (await motions()).at(-1);
     check('複製すると音も写る', !!(await guide(copy.id)), copy.name);
