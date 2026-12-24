@@ -3,6 +3,7 @@
 //   node scripts/e2e-pro-scene-voice.mjs --url http://127.0.0.1:5199/ --out-dir C:\\tmp\\out [--steps A,B]
 //
 // 手順は A〜D と H〜K が続き物（前の手順の作品を使う）。--steps で途中だけを流す時は、サンプルから始める。O〜U は境目（1 つずつ別）。
+// V・W・X は、台本からカットを作る所から始まる（声の重なり・話す人・作り直しと名前）。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声のエンジンは中の偽のサーバ（声は tests/voice-synth.ts で鳴らす）。マイクは Edge の偽のマイク（用意した WAV を流す）。本物の AI サーバとマイクは使わない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -261,11 +262,11 @@ const voiced = (n) => waitFor(`(() => { const p = ${S}.store.project; return !!p
 const cursor = (n) => sx(`(st.setView({ frame: ${n} }), 1)`).then(() => sleep(200));
 const dialogText = () => ev(`document.querySelector('dialog.rig-confirm[open]')?.textContent ?? null`);
 
-// ---- 「収録した声をまとめて…」の窓 --------------------------------------------------------------
+// ---- 「録音した声をまとめて…」の窓 --------------------------------------------------------------
 const rowsNow = () => ev(`[...document.querySelectorAll('.sv-bulk .sv-row:not(.sv-headrow)')].map((r) => ({ who: r.querySelector('.sv-who').textContent, text: r.querySelector('.sv-text').textContent, file: r.querySelector('select').selectedOptions[0].textContent, why: r.querySelector('.sv-why').textContent, len: r.querySelector('.sv-len').textContent }))`);
 const inBulk = (t) => push(t, '.sv-bulk button');
 const row = (i) => `document.querySelectorAll('.sv-bulk .sv-row:not(.sv-headrow)')[${i}]`;
-const openBulk = async () => { await openStep(4); await push('収録した声をまとめて…'); await waitFor(`!!document.querySelector('dialog.sv-bulk[open]')`, 5000, '窓が開く'); };
+const openBulk = async () => { await openStep(4); await push('録音した声をまとめて…'); await waitFor(`!!document.querySelector('dialog.sv-bulk[open]')`, 5000, '窓が開く'); };
 const bulkIdle = () => waitFor(`!document.querySelector('.sv-bulk .sv-busy:not([hidden])')`, 60000, '読み終わる');
 async function give(paths) { nextFiles = paths; await hit(`[...document.querySelectorAll('.sv-bulk .sv-src .btn')].find((b) => /^ファイルを(選ぶ|足す)…$/.test(b.textContent))`, 'ファイルを選ぶ…'); await sleep(250); await bulkIdle(); await sleep(120); }
 const bulkSum = () => ev(`document.querySelector('.sv-bulk .sv-sum .se-note').textContent`);
@@ -468,7 +469,7 @@ async function main() {
     await open({ keep: true }); const left = JSON.parse(await ev(`localStorage.getItem('e2e.mics')`)); check('ページを離れると、放す', left.length > 0 && left.every((x) => x === 'ended'), `${left.length} 本`);
   });
 
-  await step('E', '収録した声をまとめて付ける: 名前つきの 3 本', async () => {
+  await step('E', '録音した声をまとめて付ける: 名前つきの 3 本', async () => {
     await sample(); await pickCut(1);
     const before = await mark();
     const T = Object.keys(READ);
@@ -669,12 +670,12 @@ async function main() {
     const focusText = () => ev(`(document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '').trim().slice(0, 40)`);
     const tabTo = async (t, max = 60) => { for (let i = 0; i < max; i++) { if ((await focusText()) === t) return true; await KEY.tab(); } return false; };
     await ev(`document.querySelector('#scene-panel details[data-step="4"] > summary').focus(); true`);
-    check('Tab で「収録した声をまとめて…」へ届く', await tabTo('収録した声をまとめて…'));
+    check('Tab で「録音した声をまとめて…」へ届く', await tabTo('録音した声をまとめて…'));
     await KEY.enter(); await sleep(250); check('開くと、最初に押す物にフォーカス', (await focusText()) === 'ファイルを選ぶ…');
     nextFiles = T.slice(0, 3).map((t, i) => file(`k${i + 1}.wav`, wav(voice(t).pcm, 24000))); await KEY.enter(); await sleep(300); await bulkIdle(); await sleep(150);
     check('読み終わると「付ける」にフォーカス', (await focusText()) === '付ける（3 個）', await focusText());
     await KEY.enter(); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(200);
-    check('Enter だけで付く・フォーカスは開いたボタンに戻る', (await mark()) !== before && (await focusText()) === '収録した声をまとめて…', await focusText());
+    check('Enter だけで付く・フォーカスは開いたボタンに戻る', (await mark()) !== before && (await focusText()) === '録音した声をまとめて…', await focusText());
     await KEY.undo(); await sleep(150);
     // マイク
     await ev(`${card(0)}.querySelector('.ra-ibtn').focus(); true`); await KEY.enter(); await sleep(150); for (let i = 0; i < 8 && (await focusText()) !== 'マイクで録る…'; i++) await KEY.down(); await KEY.enter();
@@ -902,6 +903,79 @@ async function main() {
     await inBulk('付ける（3 個）'); await waitFor(`!document.querySelector('dialog.sv-bulk')`, 60000, '付け終わる'); await sleep(200); const ls = await Promise.all([0, 1, 2, 3].map(line)); const want = [a.duration, b.duration, c.duration + 1.8 + d.duration];
     check('付いた声の長さも、そのとおり', want.every((x, i) => ls[i].sound && Math.abs(ls[i].sound.duration - x) < 0.35) && !ls[3].sound, ls.map((l, i) => `${l.sound ? l.sound.duration.toFixed(2) : 'なし'}${want[i] ? `（元 ${want[i].toFixed(2)}）` : ''}`).join('・'));
     await KEY.undo(); await sleep(150); check('元に戻す 1 回で、全部戻る', (await mark()) === before);
+  });
+
+  // ---- 台本・重なり・話す人（docs/assetmaker/pro-contract.md §12.5〜12.8） ----
+  const TALK = ['アキ「やあ、ここが新しいスタジオだよ。」', 'ハル「すごい！もう動いてるね。」', 'アキ「つぎはきみのキャラで作ってみて。」'];
+  const looks = () => sx(`p.cuts.map((c) => c.items.map((i) => i.name + '=' + (p.cast.find((m) => m.id === i.castId).character.skins.find((s) => s.id === i.skinId)?.name ?? '今の見た目')).join('・'))`);
+  const lap = () => ev(`(() => { const n = document.querySelector('#scene-panel .sv-lapnote'); return n && n.checkVisibility() ? n.textContent : ''; })()`);
+  const spans = () => sx(`p.cuts.flatMap((c) => c.lines.map((l, i) => { const s = p.sounds.find((x) => x.id === l.soundId); return { from: l.start, to: l.start + (s?.duration ?? 0), next: c.lines[i + 1]?.start ?? null }; }))`);
+  const crossed = (xs) => xs.filter((x) => x.next !== null && x.to > x.next).length;
+  const openScript = async () => { await openStep(1); if (!(await ev(`!!document.querySelector('#scene-panel .se-script')?.checkVisibility()`))) await push('台本からカットを作る', '#scene-panel summary'); await sleep(150); };
+  const putScript = async (t) => { await openScript(); await hit(`document.querySelector('.se-script')`, '台本の欄'); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: t }); await sleep(450); };
+  /** 用意: まっさらな作品で、台本を「場面ごと」のカットにする。 */
+  const fromScript = async () => { await open(); await press('-', 'Minus', 189, { alt: true }); await waitFor(`document.getElementById('app').dataset.ws === 'scene' && !!window.__am.scene`, 15000, '11 が開く'); await sleep(300); await putScript(TALK.join('\n')); await push('場面ごと', '#scene-panel .seg button'); await push('カットを作る'); await sleep(500); };
+
+  await step('V', '台本 → 声を作る（遅い話し方）→ 重なりを知らせる → 後ろへずらす', async () => {
+    await fromScript();
+    check('まっさらな作品なら、頭に空のカットが残らない・2 人は色違い', (await sx(`p.cuts.map((c) => c.lines.length).join()`)) === '3' && J(await looks()) === J(['アキ=今の見た目・ハル=色違い']), J(await looks()));
+    await openStep(4); await hit(`${card(0)}.querySelector('.se-when')`, 'セリフの時刻'); if (await ev(`!!(${byText('#scene-panel button', '声のエンジンを探す')})`)) { await push('声のエンジンを探す'); await sleep(500); }
+    for (const i of [0, 1]) { await hit(`${card(i)}.querySelector('.se-when')`, 'セリフの時刻'); await sleep(150); await ev(`${slider('話す速さ')}.focus(); true`); for (let k = 0; k < 10; k++) await KEY.left(); await sleep(150); }
+    check('重なっていない間は、重なりの行は出ない', (await lap()) === ''); const starts = J(await sx(`p.cuts[0].lines.map((l) => l.start)`)); const cutLen = await sx(`p.cuts[0].duration`);
+    await push('全部のカットの声を作る'); await waitFor(`${S}.store.project.cuts[0].lines.every((l) => l.soundId)`, 60000, '3 個に声'); await idle(); await sleep(250); const s0 = await spans(); const said = await note();
+    check('「声を作る」の知らせで、重なった数を言う', crossed(s0) === 2 && /声を 3 個作りました。声が長くて、次のセリフに重なった所が 2 か所あります。タイムラインでずらせます/.test(said), `${said}・${J(s0)}`);
+    check('セリフの欄に「声の重なり 2 か所」と出る・黙って動かしてはいない', (await lap()) === '声の重なり 2 か所' && J(await sx(`p.cuts[0].lines.map((l) => l.start)`)) === starts, await lap());
+    await waitFor(`document.getElementById('toast').hidden`, 15000, '知らせが消える'); // 375 幅では、知らせが欄の下の端に重なる
+    for (const w of [375, 1440]) for (const dark of [false, true]) {
+      await setSize(w, 900, dark); await sleep(350); await spot(byText('#scene-panel button', '後ろへずらす'), '後ろへずらす'); const bad = await audit('#scene-panel :has(> .se-row > .sv-lapnote)');
+      const line1 = await ev(`(() => { const n = document.querySelector('.sv-lapnote'), b = (${byText('#scene-panel button', '後ろへずらす')}); const r = document.createRange(); r.selectNodeContents(n); const a = n.getBoundingClientRect(), c = b.getBoundingClientRect(); return { rows: new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size, side: Math.abs(a.top + a.height / 2 - c.top - c.height / 2) < 2 }; })()`);
+      check(`@${w}${dark ? ' 暗' : ''} 重なりの行: 1 行に収まる・崩れない`, !bad.length && line1.rows === 1 && line1.side, J([bad, line1])); await shot(`V-lap-${w}${dark ? '-dark' : ''}`);
+    }
+    await setSize(1440, 900); await sleep(300); const before = await mark();
+    await push('後ろへずらす'); await sleep(250); const s1 = await spans();
+    check('押すと、声の重なりが無くなる・頭のセリフは動かない・カットが伸びる', crossed(s1) === 0 && s1[0].from === s0[0].from && s1[1].from >= s1[0].to + 0.15 - 1e-6 && (await sx(`p.cuts[0].duration`)) > cutLen && (await sx(`p.cuts[0].lines.every((l) => l.start + l.duration <= p.cuts[0].duration + 1e-6)`)), J(s1));
+    check('行は消える・何をしたかを言う・フォーカスは、ずらした初めのセリフへ', (await lap()) === '' && /セリフを 2 個、後ろへずらしました。カットも伸ばしました/.test(await note()) && await ev(`document.activeElement === ${card(1)}.querySelector('.se-when')`), await note()); await shot('V-pushed');
+    const after = await mark(); await KEY.undo(); await sleep(150); check('元に戻す 1 回', (await mark()) === before && (await lap()) === '声の重なり 2 か所'); await KEY.redo(); await sleep(150); check('やり直す 1 回', (await mark()) === after);
+    // 1 つずつの録音
+    const attachOne = async (i, buf) => { nextFiles = [file(`v${i}.wav`, buf)]; await menu(`${card(i)}.querySelector('.ra-ibtn')`, '録音した声を付ける…', 'セリフの操作'); await sleep(400); await idle(); await sleep(200); };
+    await attachOne(0, wav(joined([voice('つぎはきみのキャラで作ってみて。', { speed: 0.4 })], [0.3]), 24000));
+    check('録音を 1 つずつ付けた時も、増えた分だけ知らせる', (await lap()) === '声の重なり 1 か所' && /次のセリフに重なった所が 1 か所あります/.test(await note()), await note());
+    await ev(`document.getElementById('toast').textContent = ''; true`); await attachOne(2, wav(voice('すごい！もう動いてるね。').pcm, 24000)); check('重なりが増えない時は、言わない', !/重なった所/.test(await note()) && (await lap()) === '声の重なり 1 か所', await note());
+    await KEY.undo(); await KEY.undo(); await sleep(150);
+  });
+
+  await step('W', 'セリフを、その人の居ないカットへ引いて、引き戻す', async () => {
+    await fromScript(); await openStep(2); await push('＋ カット'); await sleep(300); await openStep(4); const L = `p.cuts.flatMap((c, i) => c.lines.map((l) => ({ ...l, cut: i }))).find((l) => l.text.startsWith('すごい'))`; const was = await sx(L);
+    /** セリフの塊の頭を、i 番目のカットの中（端から 0.5 秒）へ引く。 */
+    const pull = async (i) => { const f = `[...document.querySelectorAll('.st-k-line')].find((x) => x.textContent.includes('すごい'))`; await ev(`(${f}).scrollIntoView({ block: 'center' })`); await sleep(150); const a = await ev(`(() => { const r = (${f}).getBoundingClientRect(); const c = document.querySelectorAll('.st-k-cut')[${i}]; const q = c.getBoundingClientRect(); const z = (q.width + 1) / ${S}.store.project.cuts[${i}].duration; return { l: r.left, y: r.top + r.height / 2, to: q.left + z * 0.5 }; })()`);
+      await mouse('mouseMoved', a.l + 6, a.y); await mouse('mousePressed', a.l + 6, a.y); for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', a.l + 6 + ((a.to - a.l) * k) / 8, a.y, { buttons: 1 }); await sleep(25); } await mouse('mouseReleased', a.to + 6, a.y); await sleep(300); };
+    /** 口をずっと閉じた作品と比べて、絵の違うコマの数（そのセリフの間を、とびとびに）。 */
+    const moving = async () => { const l = await sx(L); const f0 = await sx(`p.cuts.slice(0, ${l.cut}).reduce((n, c) => n + Math.round(c.duration * p.fps), 0)`); let n = 0; for (const k of [0.2, 0.35, 0.5, 0.65, 0.8]) { const f = Math.round(f0 + (l.start + l.duration * k) * 30); await snap('w1', f); await snap('w2', f, `({ ...p, cuts: p.cuts.map((c) => ({ ...c, lines: c.lines.map((l) => ({ ...l, mouth: [{ t: 0, tag: 'closed', shape: 'n', level: 0 }] })) })) })`); if ((await apart('w1', 'w2')) > 10) n++; } return n; };
+    const m0 = await moving(); const before = await mark(); await pull(1); const out = await sx(L); const said = await note(); await shot('W-away');
+    check('居ないカットへ移すと、話す人が外れて、訳と戻し方を知らせる・出す名前は残る', out.cut === 1 && out.actorId === null && out.speaker === 'ハル' && said === 'このカットに「ハル」が居ないので、口は動きません。「ハル」を置くと、また話します', `${said}・${J([out.cut, out.actorId, out.away])}`);
+    await KEY.undo(); await sleep(150); check('移したのは、元に戻す 1 回', (await mark()) === before); await KEY.redo(); await sleep(150);
+    await pull(0); const back = await sx(L); check('引き戻すと、話す人に戻って、口がまた動く', back.cut === 0 && back.actorId === was.actorId && !('away' in back) && m0 > 0 && (await moving()) > 0, `口の動くコマ ${m0} → ${await moving()}（5 つのうち）`);
+    // 居ないカットに、その人を置く
+    await pull(1); await openStep(1); await hit(`[...[...document.querySelectorAll('#scene-panel .se-asset')].find((x) => x.textContent.includes('ハル')).querySelectorAll('button')].find((b) => b.textContent.trim() === '置く')`, 'ハルを置く'); await sleep(250); const put = await sx(L);
+    check('その人を置くと、また話す', put.cut === 1 && put.actorId === (await sx(`p.cuts[1].items[0].id`)) && !('away' in put) && (await moving()) > 0);
+    // 人が居たまま移した時は、何も言わない
+    await ev(`document.getElementById('toast').textContent = ''; true`); await pull(0); check('その人の居るカットへ移した時は、何も言わない', (await sx(L)).cut === 0 && !/口は動きません/.test(await note()), await note());
+  });
+
+  await step('X', '台本を直して作り直す（色違いのまま）→ 名前を変える', async () => {
+    await fromScript(); await putScript([...TALK, 'ハル「はじめての動画」'].join('\n')); await flip('今あるカットを全部消して作り直す'); await push('カットを作る'); await sleep(500);
+    check('作り直しても、2 人目は色違いのまま', J(await looks()) === J(['アキ=今の見た目・ハル=色違い']) && (await sx(`p.cuts[0].lines.length`)) === 4, J(await looks())); await shot('X-again');
+    await flip('今あるカットを全部消して作り直す'); await push('カットを作る'); await sleep(500); check('後ろに足しても、色違いのまま', J(await looks()) === J(Array(2).fill('アキ=今の見た目・ハル=色違い')), J(await looks()));
+    const names = () => sx(`({ cast: p.cast.map((m) => m.name), items: p.cuts.flatMap((c) => c.items.map((i) => i.name)), lines: p.cuts.flatMap((c) => c.lines.map((l) => l.speaker)) })`);
+    // 1 つだけ手で書き替えてから、①で名前を変える
+    await sx(`(st.setView({ cutId: p.cuts[0].id, pick: { kind: 'line', id: p.cuts[0].lines[2].id }, step: 4 }), 1)`); await sleep(250); await type(`[...document.querySelectorAll('#scene-panel input[aria-label="字幕に出す名前"]')].find((x) => x.checkVisibility())`, 'アキ（小声）', '字幕に出す名前');
+    const m1 = await mark(); await openStep(1); await menu(`[...document.querySelectorAll('#scene-panel .se-asset')].find((x) => x.textContent.includes('アキ')).querySelector('.ra-ibtn')`, '名前を変える', 'アキの操作'); await sleep(150); await press('a', 'KeyA', 65, { ctrl: true }); await send('Input.insertText', { text: 'ユイ' }); await KEY.enter(); await sleep(250); const n = await names();
+    check('①で名前を変えると、置いた人・セリフの名前も変わる・手で書き替えた名前は残る', J(n.cast) === J(['ユイ', 'ハル']) && n.items.join() === 'ユイ,ハル,ユイ,ハル' && n.lines.join() === 'ユイ,ハル,アキ（小声）,ハル,ユイ,ハル,ユイ,ハル', J(n));
+    await openStep(4); check('タイムラインの見出しと、話す人の並びも新しい名前', (await ev(`[...document.querySelectorAll('.st-labbtn')].map((x) => x.textContent).join()`)).includes('ユイ') && (await ev(`${card(0)}.querySelector('select').selectedOptions[0].textContent`)) === 'ユイ' && await ev(`[...document.querySelectorAll('.st-k-line')].some((x) => x.textContent.startsWith('ユイ'))`)); await shot('X-renamed');
+    await KEY.undo(); await sleep(150); check('名前は、元に戻す 1 回', (await mark()) === m1);
+    // 自分のキャラを、違う名前の人に当てる
+    await putScript('先輩「やあ、ここが新しいスタジオだよ。」'); await ev(`(() => { const s = document.querySelector('.se-castrow select'); s.value = [...s.options].find((o) => o.textContent === 'アキ').value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await push('カットを作る'); await sleep(500);
+    check('自分のキャラを当てても、セリフの名前は台本に書いた名前', (await sx(`p.cuts.at(-1).lines[0].speaker + '/' + p.cuts.at(-1).items[0].name`)) === '先輩/アキ', await sx(`p.cuts.at(-1).lines[0].speaker`));
   });
 
   await step('Z', 'コンソールのエラー 0', async () => {

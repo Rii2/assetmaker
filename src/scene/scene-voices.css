@@ -13,7 +13,7 @@
 .sv-bad { color: var(--warn); }
 .sv-x svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
-/* ---- 収録した声をまとめて付ける窓 ---- */
+/* ---- 録音した声をまとめて付ける窓 ---- */
 .sv-bulk { width: min(780px, calc(100% - 32px)); }
 .sv-bulk [hidden] { display: none !important; }
 .sv-bulk.sv-over { outline: 2px dashed var(--accent); outline-offset: -5px; }
@@ -67,4 +67,5 @@
 .sv-cues .se-item-name { padding: 0 6px; }
 .sv-cues .ra-ibtn::before { inset: -2px; }
 .sv-off { opacity: .55; }
+.se-root .lv-nb { white-space: nowrap; } /* 文の中の、折らない所（ui-live-dom.ts の say） */
 .sv-fold > summary { padding: 3px 0; } /* 押せる所 24 px 以上 */

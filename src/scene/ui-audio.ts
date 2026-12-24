@@ -5,9 +5,10 @@ import type { VoiceSpeaker } from '../ai/voice-client.ts';
 import { noteAi } from '../delivery/ai-log.ts';
 import { aiBaseUrl } from '../restore/client.ts';
 import { MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from '../rig/lipsync.ts';
+import { say } from '../rig/ui-live-dom.ts';
 import { nextId } from '../rig/ui-motion-dom.ts';
 import { mountMouthOptions } from '../rig/ui-mouth-options.ts';
-import { addClip, addLine, nextLineTime, removeClip, removeLine, setCastVoice, setClip, setLine, setLineMouth, setProject, cutOf, setCutDuration } from './edit.ts';
+import { addClip, addLine, nextLineTime, overlaps, pushLines, removeClip, removeLine, setCastVoice, setClip, setLine, setLineMouth, setProject, cutOf, setCutDuration } from './edit.ts';
 import { BUBBLES, BUBBLE_DEFAULT } from './bubble.ts';
 import { SOUND_ACCEPT } from './media.ts';
 import type { Pick } from './store.ts';
@@ -16,7 +17,7 @@ import { SCENE_TEXT_MAX, SceneError } from './types.ts';
 import type { ActorItem, Bubble, BubbleKind, CastMember, Line, LinePosition, SceneProject, SoundAsset, SoundClip, SubtitleStyle, VoiceChoice } from './types.ts';
 import { Form, h, pct, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
-import { TOO_LONG, TOO_MANY_SOUNDS, howText, isWav, lineOf, losesHand, makeMouth, mouthOfText, mouthOptionsOf, putVoice, rememberHow, saveFile, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
+import { TOO_LONG, TOO_MANY_SOUNDS, howText, isWav, lapsText, lineOf, losesHand, makeMouth, mouthOfText, mouthOptionsOf, putVoice, rememberHow, saveFile, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
 import { openMicBox } from './ui-voices-mic.ts';
 import type { MicBox } from './ui-voices-mic.ts';
 import { openBulkVoices } from './ui-voices.ts';
@@ -85,7 +86,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     const long = todo.filter((x) => [...(cutOf(p(), x.cutId)?.lines.find((l) => l.id === x.id)?.text ?? '')].length > VOICE_TEXT_MAX);
     const hand = new Set(todo.filter((x) => { const l = lineOf(p(), x.cutId, x.id); return l?.mouthByHand && l.text.trim() && !long.includes(x); }).map((x) => x.id));
     if (hand.size && !(await ctx.confirm(`手で直した口${todo.length > 1 ? `が ${hand.size} 個あります。` : 'は、'}声の長さが変わると消えます。声を作りますか`, '声を作る'))) return;
-    let done = 0; let left = 0; const job = ++jobN;
+    let done = 0; let left = 0; let laps = 0; const job = ++jobN;
     await ctx.run(4, '声を作っています', async (progress, signal) => {
       for (const x of todo) {
         if (signal.aborted) throw new SceneError('cancelled', '中止しました');
@@ -108,14 +109,23 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
         const n = putVoice(q, x.cutId, x.id, { mime: 'audio/wav', bytes: a.bytes, duration: r.duration, voice: { text: l.text, speaker: v.speaker, speed: v.speed }, mouth });
         if (n === q) throw new SceneError('too_large', TOO_MANY_SOUNDS);
         store.commit(n, '声を作る', todo.length > 1 ? `job-voices-${job}` : undefined);
-        done++;
+        done++; laps += overlaps(n) - overlaps(q);
         const who = speakers.find((s) => s.styles.some((t) => t.id === v.speaker));
         noteAi({ step: 'セリフの声', tool: 'VOICEVOX 互換の声のエンジン（AivisSpeech など）', model: who ? `${who.name}（${who.styles.find((t) => t.id === v.speaker)!.name}）` : '', scope: 'scene' });
       }
       await ctx.media.ensure(p());
     });
-    if (long.length) ctx.toast(`${VOICE_TEXT_MAX} 文字より長いセリフ ${long.length} 個は、声を作れませんでした。分けてください`, 'error');
-    else if (done + left > 0) ctx.toast(`声を ${done} 個作りました${left ? `。途中で口を手で直した ${left} 個には、付けていません` : ''}`);
+    const lapped = laps > 0 ? `。${lapsText(laps)}` : '';
+    if (long.length) ctx.toast(`${VOICE_TEXT_MAX} 文字より長いセリフ ${long.length} 個は、声を作れませんでした。分けてください${lapped}`, 'error', lapped ? 8000 : undefined);
+    else if (done + left > 0) ctx.toast(`声を ${done} 個作りました${left ? `。途中で口を手で直した ${left} 個には、付けていません` : ''}${lapped}`, 'info', lapped ? 8000 : undefined);
+  }
+  /** 今のカットの、声の重なったセリフから後ろを、後ろへずらす。 */
+  function push(): void {
+    const at = [...cut().lines].sort((a, b) => a.start - b.start); const r = pushLines(p(), cut().id); const long = cutOf(r.p, cut().id)!.duration > cut().duration;
+    const rest = r.left ? `カットをこれ以上伸ばせないので（${TOO_LONG}）、${r.left} か所は重なったままです。後ろのセリフを、別のカットへ移してください` : '';
+    ctx.commit(r.p, 'セリフを後ろへずらす');
+    ctx.toast([r.moved ? `セリフを ${r.moved} 個、後ろへずらしました${long ? '。カットも伸ばしました' : ''}` : '', rest].filter(Boolean).join('。'), rest ? 'error' : 'info', rest ? 8000 : undefined);
+    if (!r.left) cards.get(at[at.length - r.moved]?.id)?.querySelector<HTMLElement>('.se-when')?.focus({ preventScroll: true }); // 押したボタンが消えるので、ずらした初めのセリフへ
   }
   /** 録った音・録音のファイルを、セリフの声にする。口は、セリフの文を渡して作る。said = 付いた時の知らせ。 */
   const attach = (cutId: string, id: string, file: File, label: string, said = ''): Promise<boolean | null> => ctx.run(4, '声を読んでいます', async (progress, signal) => {
@@ -129,7 +139,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
     const n = putVoice(q, cutId, id, { mime: a.mime, bytes: a.bytes, duration: a.duration, mouth });
     if (n === q) throw new SceneError('too_large', TOO_MANY_SOUNDS);
     ctx.commit(n, label);
-    const notes = [quiet ? '声が聞こえなかったので、口は閉じたままです。▶ で音を確かめてください' : '', spills(n, cutId, id) ? `声が長くて、カットに収まりません（${TOO_LONG}）。短く分けて付け直してください` : ''].filter(Boolean);
+    const notes = [quiet ? '声が聞こえなかったので、口は閉じたままです。▶ で音を確かめてください' : '', spills(n, cutId, id) ? `声が長くて、カットに収まりません（${TOO_LONG}）。短く分けて付け直してください` : '', lapsText(overlaps(n) - overlaps(q))].filter(Boolean);
     if (said || notes.length) ctx.toast(notes.join('。') || said, 'info', notes.length ? 8000 : undefined);
     return true;
   });
@@ -287,16 +297,18 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
             play.disabled = !n.soundId;
           });
         }
+        const lapNote = h('p', 'se-note sv-lapnote'); const lapRow = list.row(lapNote, list.button('後ろへずらす', push, { disabled: () => ctx.busy, hint: '重なったセリフから後ろを、順に後ろへずらします。カットが足りなければ伸ばします' }));
+        list.on(() => { const n = overlaps(p(), cut().id); lapRow.hidden = !n; say(lapNote, `声の重なり |${n} か所`); });
         const addRow = list.add(h('div', 'se-chips'));
         for (const a of actors) addRow.append(list.button(`＋ ${a.name} のセリフ`, () => newLine(a.id)));
         addRow.append(list.button(actors.length ? '＋ ナレーション' : '＋ セリフ・見出し', () => newLine(null)));
 
         const all = (one: boolean): { cutId: string; id: string }[] => p().cuts.filter((x) => !one || x.id === cut().id).flatMap((x) => x.lines.filter((l) => needsVoice(p(), l)).map((l) => ({ cutId: x.id, id: l.id })));
         list.row(list.button('全部のカットの声を作る', () => { void makeVoices(all(false)); }, { disabled: () => ctx.busy || !all(false).length, tip: '声が無い・文を直したセリフだけ作ります' }),
-          list.button('収録した声をまとめて…', () => { store.setView({ playing: false }); ctx.player.stop(); openBulkVoices(ctx, hasEngine); }, { disabled: () => ctx.busy || !p().cuts.some((x) => x.lines.some((l) => l.text.trim())), hint: '録音したファイルを何本でも、または 1 本の長い録音を、合うセリフにまとめて付けます' }));
+          list.button('録音した声をまとめて…', () => { store.setView({ playing: false }); ctx.player.stop(); openBulkVoices(ctx, hasEngine); }, { disabled: () => ctx.busy || !p().cuts.some((x) => x.lines.some((l) => l.text.trim())), hint: '録音したファイルを何本でも、または 1 本の長い録音を、合うセリフにまとめて付けます' }));
       });
       mic?.check();
-      detail.build(JSON.stringify([c.id, line?.id, line && memberOf(line)?.id, line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
+      detail.build(JSON.stringify([c.id, line?.id, line && [memberOf(line)?.id, memberOf(line)?.name], line?.subtitle, !!line?.bubble, speakers.length, voiceNote, asked]), () => {
         if (line) {
           const get = () => cut().lines.find((x) => x.id === line.id) ?? line;
           const set = (patch: Partial<Omit<Line, 'id'>>, label: string, m?: string): void => { const q = setLine(p(), cut().id, line.id, patch); ctx.commit(patch.duration === undefined ? q : tuned(q, cut().id, line.id), label, m && `ln-${line.id}-${m}`); };

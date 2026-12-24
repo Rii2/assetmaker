@@ -147,16 +147,23 @@ export function replaceCastReport(p: SceneProject, id: string, m: { character: R
 export function setCastVoice(p: SceneProject, id: string, voice: CastMember['voice']): SceneProject {
   return p.cast.some((c) => c.id === id) ? { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, voice } : c)) } : p;
 }
+/** 出演者の名前を変える。前の名前のままの、置いた人の名前と、その人のセリフの名前も変わる（手で書き替えた名前・空の名前は残す）。 */
 export function renameCast(p: SceneProject, id: string, name: string): SceneProject {
   const old = p.cast.find((c) => c.id === id); const next = old ? cleanName(name, old.name) : '';
-  return !old || next === old.name ? p : { ...p, cast: p.cast.map((c) => (c === old ? { ...c, name: next } : c)) };
+  if (!old || next === old.name) return p;
+  const cuts = p.cuts.map((c) => {
+    const own = new Set(c.items.filter((i) => i.kind === 'actor' && i.castId === id).map((i) => i.id));
+    const its = (l: Line): boolean => l.speaker === old.name && (l.actorId ? own.has(l.actorId) : l.away === id);
+    return !own.size && !c.lines.some(its) ? c : { ...c, items: c.items.map((i) => (own.has(i.id) && i.name === old.name ? { ...i, name: next } : i)), lines: c.lines.map((l) => (its(l) ? { ...l, speaker: next } : l)) };
+  });
+  return { ...p, cast: p.cast.map((c) => (c === old ? { ...c, name: next } : c)), cuts };
 }
-/** 出演者を消す（どのカットからも居なくなる。セリフは残り、話し手だけ外れる）。 */
+/** 出演者を消す（どのカットからも居なくなる。セリフは残り、話し手だけ外れる。もう戻って来ないので、控えも消す）。 */
 export function removeCast(p: SceneProject, id: string): SceneProject {
   if (!p.cast.some((c) => c.id === id)) return p;
   let q: SceneProject = { ...p, cast: p.cast.filter((c) => c.id !== id) };
   for (const cut of p.cuts) for (const it of cut.items) if (it.kind === 'actor' && it.castId === id) q = removeItem(q, cut.id, it.id);
-  return q;
+  return { ...q, cuts: q.cuts.map((c) => (c.lines.some((l) => l.away === id) ? { ...c, lines: c.lines.map((l) => (l.away === id ? spokenBy(l, null) : l)) } : c)) };
 }
 export const castUses = (p: SceneProject, id: string): number => p.cuts.filter((c) => c.items.some((i) => i.kind === 'actor' && i.castId === id)).length;
 
@@ -353,6 +360,12 @@ function freeX(c: Cut): number {
   }
   return best;
 }
+/** 話す人を替えたセリフ。away = このカットに居ない、話していた出演者の控え（居る時・初めからナレーションの時は無い）。出す名前は触らない。 */
+function spokenBy(l: Line, actorId: string | null, away?: string): Line {
+  const { away: _a, ...rest } = l;
+  return { ...rest, actorId, ...(actorId === null && away ? { away } : {}) };
+}
+/** その出演者を控えているセリフは、足した人が話す。 */
 export function addActor(p: SceneProject, cutId: string, castId: string, at?: { x: number; y: number }): Added {
   const c = cutOf(p, cutId); const m = p.cast.find((x) => x.id === castId);
   if (!c || !m || c.items.length >= SCENE_MAX_ITEMS) return { p, id: null };
@@ -365,7 +378,7 @@ export function addActor(p: SceneProject, cutId: string, castId: string, at?: { 
     keys: [{ t: 0, x, y: at?.y ?? (p.height > p.width ? 0.8 : 0.93), size: p.height > p.width ? 0.55 : 0.82, rot: 0, alpha: 1, flip }],
     motions: [{ id: b.id, motionId: idleOf(m), start: 0, speed: 1, blend: 0.2 }], auto: AUTO_DEFAULT, shadow: 0,
   };
-  return { p: editCut(b.p, cutId, (k) => ({ ...k, items: [...k.items, item] })), id: a.id };
+  return { p: editCut(b.p, cutId, (k) => ({ ...k, items: [...k.items, item], ...(k.lines.some((l) => l.away === castId) ? { lines: k.lines.map((l) => (l.away === castId ? spokenBy(l, a.id) : l)) } : {}) })), id: a.id };
 }
 export function addImageItem(p: SceneProject, cutId: string, imageId: string): Added {
   const c = cutOf(p, cutId); const img = p.images.find((x) => x.id === imageId);
@@ -400,10 +413,13 @@ export function setScroll(p: SceneProject, cutId: string, itemId: string, x: num
     return x || y ? { ...rest, scroll: { x: clamp(x, -4, 4), y: clamp(y, -4, 4) } } : rest;
   });
 }
+/** 置いた物を消す。その人のセリフは残り、話す人が外れる（置き直せば戻る）。 */
 export function removeItem(p: SceneProject, cutId: string, itemId: string): SceneProject {
-  return editCut(p, cutId, (c) => (c.items.some((i) => i.id === itemId)
-    ? { ...c, items: c.items.filter((i) => i.id !== itemId), lines: c.lines.some((l) => l.actorId === itemId) ? c.lines.map((l) => (l.actorId === itemId ? { ...l, actorId: null } : l)) : c.lines }
-    : c));
+  return editCut(p, cutId, (c) => {
+    const it = c.items.find((i) => i.id === itemId);
+    if (!it) return c;
+    return { ...c, items: c.items.filter((i) => i !== it), lines: it.kind === 'actor' && c.lines.some((l) => l.actorId === itemId) ? c.lines.map((l) => (l.actorId === itemId ? spokenBy(l, null, it.castId) : l)) : c.lines };
+  });
 }
 export function setItem(p: SceneProject, cutId: string, itemId: string, patch: { name?: string; depth?: number; hidden?: boolean; skinId?: string | null; auto?: ActorItem['auto']; shadow?: number; unlit?: boolean }): SceneProject {
   return editItem(p, cutId, itemId, (it): SceneItem => {
@@ -642,16 +658,16 @@ export function setLine(p: SceneProject, cutId: string, id: string, patch: Parti
       const kept = l.mouthByHand === true && sameLength(duration, l.duration);
       const mouth = patch.mouth ?? (!soundId && !kept && (text !== l.text || duration !== l.duration || patch.soundId === null) ? mouthFromText(text, duration, p.lips) : l.mouth);
       const byHand = patch.mouthByHand ?? (l.mouthByHand === true && mouth === l.mouth);
-      const { bubble: _b, mouthByHand: _h, ...rest } = { ...l, ...patch };
+      const { bubble: _b, mouthByHand: _h, away, ...rest } = { ...l, ...patch };
       const bubble = patch.bubble === undefined ? l.bubble : patch.bubble;
-      return { ...rest, ...(bubble ? { bubble: limBubble(bubble) } : {}), text, actorId, speaker, duration, soundId, mouth, volume: clamp(patch.volume ?? l.volume, 0, 2), start: snapSec(clamp(patch.start ?? l.start, 0, Math.max(0, x.duration - 1 / p.fps)), p.fps), ...(byHand ? { mouthByHand: true } : {}) };
+      return { ...rest, ...(bubble ? { bubble: limBubble(bubble) } : {}), ...(away && patch.actorId === undefined ? { away } : {}), text, actorId, speaker, duration, soundId, mouth, volume: clamp(patch.volume ?? l.volume, 0, 2), start: snapSec(clamp(patch.start ?? l.start, 0, Math.max(0, x.duration - 1 / p.fps)), p.fps), ...(byHand ? { mouthByHand: true } : {}) };
     }).sort((m, n) => m.start - n.start),
   }));
   // 何も変わらないなら元の物（空の 1 手を積まない）
   const a = c.lines.find((l) => l.id === id)!; const b = cutOf(q, cutId)!.lines.find((l) => l.id === id)!;
   return sameLine(a, b) ? p : q;
 }
-const sameLine = (a: Line, b: Line): boolean => a.text === b.text && a.start === b.start && a.duration === b.duration && a.soundId === b.soundId && a.actorId === b.actorId && a.speaker === b.speaker && a.volume === b.volume && a.subtitle === b.subtitle
+const sameLine = (a: Line, b: Line): boolean => a.text === b.text && a.start === b.start && a.duration === b.duration && a.soundId === b.soundId && a.actorId === b.actorId && a.away === b.away && a.speaker === b.speaker && a.volume === b.volume && a.subtitle === b.subtitle
   && a.position === b.position && JSON.stringify(a.bubble ?? null) === JSON.stringify(b.bubble ?? null) && (a.mouth === b.mouth || JSON.stringify(a.mouth) === JSON.stringify(b.mouth)) && (a.mouthByHand === true) === (b.mouthByHand === true);
 /** 手で直した口が、そのまま合う長さの差か（秒）。 */
 const sameLength = (a: number, b: number): boolean => Math.abs(a - b) <= 0.05 + 1e-6;
@@ -678,6 +694,41 @@ export function setLineVoice(p: SceneProject, cutId: string, id: string, v: Omit
 }
 /** 字幕は、声の終わりより少しだけ長く残す（秒）。 */
 const VOICE_TAIL = 0.25;
+/** 声が鳴り終わる時刻（カットの頭からの秒。字幕が残る分は入れる。字幕の長さだけを手で変えても、声の鳴っている所で見る）。 */
+function voiceEnd(p: SceneProject, l: Line): number {
+  const d = p.sounds.find((s) => s.id === l.soundId)?.duration ?? l.duration;
+  return l.start + clamp(l.duration, d, d + VOICE_TAIL);
+}
+const byStart = (c: Cut): Line[] => [...c.lines].sort((a, b) => a.start - b.start);
+/** 声の付いたセリフ l が、次のセリフ next に重なっているか。 */
+const laps = (p: SceneProject, l: Line | undefined, next: Line | undefined): boolean => !!l?.soundId && !!next && voiceEnd(p, l) > next.start + 0.05;
+/** 声の付いたセリフが、次のセリフに重なっている所の数（cutId を省くと、全部のカット）。 */
+export const overlaps = (p: SceneProject, cutId?: string): number => p.cuts.reduce((n, c) => (cutId !== undefined && c.id !== cutId ? n : n + byStart(c).filter((l, i, a) => laps(p, l, a[i + 1])).length), 0);
+/** 重なりを直した時に、声の後ろに空ける間（秒）。 */
+const LAP_GAP = 0.15;
+/**
+ * 声の重なったセリフから後ろを、重なりが無くなるまで後ろへずらす（後ろのセリフどうしの間は保つ）。カットが足りなければ伸ばす。
+ * 伸ばせない時は、入る所まで。moved = 動かしたセリフの数・left = まだ重なっている所の数。
+ */
+export function pushLines(p: SceneProject, cutId: string): { p: SceneProject; moved: number; left: number } {
+  const c = cutOf(p, cutId); const left = overlaps(p, cutId);
+  if (!c || !left) return { p, moved: 0, left };
+  const ls = byStart(c); const room = Math.max(c.duration, cutOf(setCutDuration(p, cutId, CUT_MAX), cutId)!.duration);
+  const endOf = (l: Line): number => Math.max(l.start + l.duration, voiceEnd(p, l));
+  let shift = 0; const to = new Map<string, number>();
+  ls.forEach((l, i) => {
+    if (laps(p, ls[i - 1], l)) {
+      const want = Math.ceil((voiceEnd(p, ls[i - 1]) + LAP_GAP - l.start) * p.fps - 1e-6); const can = Math.floor((room - Math.max(...ls.slice(i).map(endOf)) - shift) * p.fps + 1e-6);
+      shift += Math.max(0, Math.min(want, can)) / p.fps;
+    }
+    if (shift > 0) to.set(l.id, l.start + shift);
+  });
+  if (!to.size) return { p, moved: 0, left };
+  const end = Math.max(...ls.flatMap((l) => { const t = to.get(l.id); return t === undefined ? [] : [endOf(l) - l.start + t]; }));
+  let q = end > c.duration && room > c.duration ? setCutDuration(p, cutId, Math.ceil((end + 0.2) * p.fps) / p.fps) : p;
+  for (const [id, start] of [...to].reverse()) q = setLine(q, cutId, id, { start }); // 後ろから動かす（同じ時刻に始まるセリフの並びが、入れ替わらない）
+  return { p: q, moved: to.size, left: overlaps(q, cutId) };
+}
 /** 前のセリフの後ろに空いている所（続けて足すとき）。 */
 export function nextLineTime(c: Cut, gap = 0.2): number {
   const end = c.lines.reduce((m, l) => Math.max(m, l.start + l.duration), -gap);
@@ -721,14 +772,15 @@ export function moveClipToCut(p: SceneProject, from: string, id: string, to: str
   if (!clip || from === to || !cutOf(p, to) || cutOf(p, to)!.sounds.length >= SCENE_MAX_CLIPS) return p;
   return setClip(editClips(removeClip(p, from, id), to, (cs) => [...cs, clip]), to, id, { start });
 }
-/** セリフを別のカットへ移す（話し手は、移った先に同じ出演者が居ればその人に）。 */
+/** セリフを別のカットへ移す（話し手は、移った先に同じ出演者が居ればその人に。居なければ外して、誰だったかを控える）。 */
 export function moveLineToCut(p: SceneProject, from: string, id: string, to: string, start: number): SceneProject {
   const a = cutOf(p, from); const b = cutOf(p, to);
   const l = a?.lines.find((x) => x.id === id);
   if (!a || !b || !l || from === to || b.lines.length >= SCENE_MAX_LINES) return p;
   const who = a.items.find((i) => i.id === l.actorId);
-  const same = who?.kind === 'actor' ? b.items.find((i) => i.kind === 'actor' && i.castId === who.castId) : undefined;
-  const q = editCut(removeLine(p, from, id), to, (c) => ({ ...c, lines: [...c.lines, { ...l, actorId: same?.id ?? null }] }));
+  const castId = who?.kind === 'actor' ? who.castId : l.away;
+  const same = castId ? b.items.find((i) => i.kind === 'actor' && i.castId === castId) : undefined;
+  const q = editCut(removeLine(p, from, id), to, (c) => ({ ...c, lines: [...c.lines, spokenBy(l, same?.id ?? null, castId)] }));
   // カットの中の時刻が前と同じだと、setLine は何もしないので、時刻の順はここでそろえる（収録の声は、並びの順に割り当てる）
   return editCut(setLine(q, to, id, { start }), to, (c) => ({ ...c, lines: [...c.lines].sort((m, n) => m.start - n.start) }));
 }

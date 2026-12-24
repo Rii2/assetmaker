@@ -96,8 +96,8 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
   moreB.addEventListener('click', () => showMenu(moreB, [
     { label: '目印を打つ（M）', run: mark },
     { label: '', sep: true, run() {} },
-    { label: 'ここを範囲の始めに（I）', run: () => rangeEdge('in') },
-    { label: 'ここを範囲の終わりに（O）', run: () => rangeEdge('out') },
+    { label: 'ここを再生範囲の始めに（I）', run: () => rangeEdge('in') },
+    { label: 'ここを再生範囲の終わりに（O）', run: () => rangeEdge('out') },
     { label: '再生範囲を消す', disabled: !store.view.range, run: () => store.setView({ range: null }) },
     { label: '', sep: true, run() {} },
     { label: store.project.beat ? '拍を直す…' : '拍の線を出す…', run: openBeat },
@@ -366,6 +366,10 @@ export function mountSceneTimeline(host: TimelineHost): SceneTimeline {
     if (b && (b.kind === 'line' || b.kind === 'sound')) {
       const c = next.cuts.find((x) => (b.kind === 'line' ? x.lines : x.sounds).some((y) => y.id === b.id));
       if (c) store.setView({ cutId: c.id, pick: pickOf(b) });
+      // 話す人の居ないカットへ移した: 口が動かなくなる訳と、戻し方を言う
+      const away = c?.lines.find((x) => x.id === b.id)?.away; const was = d.base.cuts.find((x) => x.id === b.cutId)?.lines.find((x) => x.id === b.id);
+      const name = away && !was?.away && next.cast.find((m) => m.id === away)?.name;
+      if (name) host.say(`このカットに「${name}」が居ないので、口は動きません。「${name}」を置くと、また話します`);
     }
     if (d.key) {
       const k = d.key; const c = next.cuts.find((x) => x.id === k.cutId);

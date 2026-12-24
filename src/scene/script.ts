@@ -90,7 +90,7 @@ export interface ScriptOptions {
   unit: 'scene' | 'line';
   /** 名前 → 出演者の id（null = 画面に出さない）。 */
   cast: Readonly<Record<string, string | null>>;
-  /** 名前 → スキン（省くと取り込んだ見た目）。 */
+  /** 名前 → スキン（省くと、その出演者が今の作品で最後に着ていた初めの見た目。まだ着ていなければ、取り込んだ見た目）。 */
   skins?: Readonly<Record<string, string | null>>;
   /** セリフの見せ方。 */
   look: 'subtitle' | 'bubble';
@@ -104,12 +104,24 @@ export interface Built { p: SceneProject; made: number; /** 上限で入らな�
 /** 1 つのカットに出す人数の上限（多いと小さくなって分からない）。 */
 const CROWD = 4;
 
-/** 今のカット（from）の背景を引き継いで、台本の順にカットを足す。 */
+/** その出演者が、いちばん後ろのカットで着ている初めの衣装（無くなった衣装・まだ置いていない人は null）。 */
+function lastSkin(p: SceneProject, castId: string): string | null {
+  const it = p.cuts.flatMap((c) => c.items).filter((i) => i.kind === 'actor' && i.castId === castId).at(-1); const id = it?.kind === 'actor' ? it.skinId : null;
+  return p.cast.find((m) => m.id === castId)?.character.skins.some((s) => s.id === id) ? id : null;
+}
+/** まだ何もしていない作品か（カットが 1 つだけで、その中も音楽も空）。 */
+function untouched(p: SceneProject): boolean {
+  const [c] = p.cuts;
+  return p.cuts.length === 1 && !p.music.length && !(c.bg.kind === 'image' && c.bg.imageId) && c.camera.length <= 1 && !c.lighting && [c.items, c.lines, c.sounds, c.effects, c.shakes].every((x) => !x.length);
+}
+
+/** 今のカット（from）の背景を引き継いで、台本の順にカットを足す。まだ何も入れていない作品なら、頭に空のカットを残さない。 */
 export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, from: string): Built {
   const model = cutOf(p0, from) ?? p0.cuts[p0.cuts.length - 1];
+  const fresh = untouched(p0); const replace = o.replace || fresh;
   // 作り直すときは、手本のカットだけを短く残して始める（最後に消す）
-  let p: SceneProject = o.replace ? { ...p0, cuts: [{ ...model, duration: CUT_MIN }] } : p0; let made = 0; let dropped = 0; let first: string | null = null; let last: string | null = p.cuts[p.cuts.length - 1].id;
-  const stub = o.replace ? p.cuts[0] : null;
+  let p: SceneProject = replace ? { ...p0, cuts: [{ ...model, duration: CUT_MIN }] } : p0; let made = 0; let dropped = 0; let first: string | null = null; let last: string | null = p.cuts[p.cuts.length - 1].id;
+  const stub = replace ? p.cuts[0] : null;
   const total = s.scenes.reduce((n, x) => n + x.lines.length, 0);
   const jobs: { title: string; head: boolean; people: string[]; lines: ScriptLine[]; n: number }[] = [];
   for (const sc of s.scenes) {
@@ -129,14 +141,14 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
     const c = addCut(p, last);
     if (!c.id) break;
     const id = c.id;
-    let q = setCut(c.p, id, { bg: model.bg, ...(job.title ? { name: cleanText(job.title) } : {}), transition: { kind: job.head && j > 0 ? 'fade' : 'cut', duration: 0.5 } });
+    let q = setCut(c.p, id, { bg: model.bg, ...(job.title ? { name: cleanText(job.title) } : fresh ? { name: `カット ${made + 1}` } : {}), transition: { kind: job.head && j > 0 ? 'fade' : 'cut', duration: 0.5 } });
     // 話す人を優先して並べる（いつも同じ左右になるように、並びは場面の登場順）
     const speak = new Set(job.lines.map((l) => l.who)); const on = [...job.people].sort((a, b) => Number(speak.has(b)) - Number(speak.has(a))).slice(0, CROWD); const order = job.people.filter((w) => on.includes(w));
     const xs = spread(order.length, p); const item = new Map<string, string>();
     order.forEach((w, i) => {
       const a = addActor(q, id, o.cast[w]!, { x: xs[i], y: p.height > p.width ? 0.8 : 0.93 });
       if (!a.id) return;
-      q = setItem(a.p, id, a.id, { shadow: 0.35, skinId: o.skins && Object.hasOwn(o.skins, w) ? o.skins[w] : null }); item.set(w, a.id);
+      q = setItem(a.p, id, a.id, { shadow: 0.35, skinId: o.skins && Object.hasOwn(o.skins, w) ? o.skins[w] : lastSkin(p0, o.cast[w]!) }); item.set(w, a.id);
     });
     let t = job.head ? 0.4 : 0.15;
     for (const [n, l] of job.lines.entries()) {
@@ -148,7 +160,7 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
       const a = addLine(room, id, t, { text: l.text, actorId, bubble });
       const x = a.id ? cutOf(a.p, id)!.lines.find((y) => y.id === a.id)! : null;
       if (!x || x.start < t - 0.05 || x.start + x.duration > cutOf(a.p, id)!.duration + 1e-6) { if (n > 0) { jobs.splice(j + 1, 0, { ...job, head: false, lines: job.lines.slice(n) }); break; } dropped++; continue; }
-      q = l.who && !actorId ? setLine(a.p, id, x.id, { speaker: l.who }) : a.p;
+      q = l.who ? setLine(a.p, id, x.id, { speaker: l.who }) : a.p;
       t = x.start + x.duration + 0.25;
     }
     const done = cutOf(q, id)!;
@@ -157,7 +169,7 @@ export function buildFromScript(p0: SceneProject, s: Script, o: ScriptOptions, f
     if (o.shots) q = shoot(q, id, o.unit, job.n);
     p = q; last = id; first ??= id; made++; used += cutOf(q, id)!.lines.length;
   }
-  if (o.replace && first) p = { ...p, cuts: p.cuts.filter((c) => c !== stub) };
+  if (replace && first) p = { ...p, cuts: p.cuts.filter((c) => c !== stub) };
   return { p: made ? p : p0, made, dropped: total - used, first };
 }
 

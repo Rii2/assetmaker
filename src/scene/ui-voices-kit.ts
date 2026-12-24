@@ -79,6 +79,8 @@ export const spills = (p: SceneProject, cutId: string, id: string): boolean => {
   const c = cutOf(p, cutId); const l = lineOf(p, cutId, id); const s = l?.soundId ? p.sounds.find((x) => x.id === l.soundId) : null;
   return !!c && !!l && !!s && l.start + s.duration > c.duration + 0.05;
 };
+/** 声を付けた後の、重なりの知らせ（n = 付ける前より増えた分。増えていなければ空）。 */
+export const lapsText = (n: number): string => (n > 0 ? `声が長くて、次のセリフに重なった所が ${n} か所あります。タイムラインでずらせます` : '');
 export const TOO_LONG = `1 つのカットは ${CUT_MAX} 秒・全部で ${SCENE_MAX_SECONDS / 60} 分まで`;
 /** 読めなかった音のファイルの訳と、次に何をするか。 */
 export const soundTrouble = (e: SceneError): string => `${e.message}。${e.code === 'too_large' ? '短く分けてから、もう一度選んでください' : 'WAV・MP3・M4A・OGG・FLAC を選んでください'}`;

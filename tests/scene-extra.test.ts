@@ -571,7 +571,7 @@ function builtBad(p: SceneProject): string[] {
   const b = buildFromScript(full, parseScript(say(5)), { ...OPT, replace: true }, 'c1'); check('上限: いっぱいでも、作り直しならできる', b.made === 5 && b.p.cuts.length === 5 && builtBad(b.p).length === 0);
   const c = buildFromScript(BASE.p, parseScript(say(SCENE_MAX_CUTS)), { ...OPT, replace: true }, 'c1'); check(`上限: 作り直しなら、ちょうど ${SCENE_MAX_CUTS} セリフを全部入れられる`, c.p.cuts.length === SCENE_MAX_CUTS && c.dropped === 0, `${c.made} 個・入らない ${c.dropped}`);
   const bad: string[] = []; const t = performance.now(); const huge = parseScript(say(6600));
-  for (const unit of ['scene', 'line'] as const) for (const replace of [true, false]) { const r = buildFromScript(BASE.p, huge, { ...OPT, unit, replace }, 'c1'); bad.push(...builtBad(r.p)); const kept = (replace ? r.p.cuts : r.p.cuts.slice(1)).reduce((n, x) => n + x.lines.length, 0); if (kept + r.dropped !== 6600) bad.push(`${unit}: 数 ${kept} + ${r.dropped}`); }
+  for (const unit of ['scene', 'line'] as const) for (const replace of [true, false]) { const r = buildFromScript(BASE.p, huge, { ...OPT, unit, replace }, 'c1'); bad.push(...builtBad(r.p)); const kept = r.p.cuts.reduce((n, x) => n + x.lines.length, 0); if (kept + r.dropped !== 6600) bad.push(`${unit}: 数 ${kept} + ${r.dropped}`); }
   const ms = performance.now() - t; none('上限: 60,000 字の台本でも、上限の中で止まり、入らなかった数が合う', bad); check('上限: 60,000 字の台本を 4 通り組み立てて 6 秒かからない', ms < 6000, `${ms.toFixed(0)}ms`);
   // 長い場面（全体の長さにはまだ余裕がある）
   const talk = parseScript(`# 長い話\n${say(24, 'きのう駅前の喫茶店で偶然昔の友達に会って、三時間も話し込んでしまったんだよ。')}`); const l = buildFromScript(BASE.p, talk, { ...OPT, unit: 'scene', replace: true }, 'c1');

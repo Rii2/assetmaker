@@ -1,17 +1,18 @@
-// 「収録した声をまとめて…」の窓（docs/assetmaker/pro-ui-spec.md §11.2）。割り当ての中身は ui-voices-model.ts、声と口は ui-voices-kit.ts。
+// 「録音した声をまとめて…」の窓（docs/assetmaker/pro-ui-spec.md §11.2）。割り当ての中身は ui-voices-model.ts、声と口は ui-voices-kit.ts。
 // 「付ける」まで作品には触らない。付けたら 1 手。閉じた・中止した時は、1 つも変わらない。
 import './scene-voices.css';
 import { I_X, moreButton, showMenu } from '../rig/ui-a-kit.ts';
 import { nextId, rangeEl, switchEl } from '../rig/ui-motion-dom.ts';
 import { speechSpans, toMono } from '../voice/index.ts';
 import type { SpeechSpan } from '../voice/types.ts';
+import { overlaps } from './edit.ts';
 import { SOUND_ACCEPT, mediaKind } from './media.ts';
 import type { Pcm } from './mix.ts';
 import { AUDIO_RATE, SceneError } from './types.ts';
-import type { SceneProject, SoundAsset } from './types.ts';
+import type { SoundAsset } from './types.ts';
 import { h, sec } from './ui-form.ts';
 import type { SceneCtx } from './ui-form.ts';
-import { TOO_LONG, createListener, losesHand, makeMouth, painted, putVoice, slicePcm, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
+import { TOO_LONG, createListener, lapsText, losesHand, makeMouth, painted, putVoice, slicePcm, soundTrouble, spills, wavOf } from './ui-voices-kit.ts';
 import { NO_EDITS, bulkLines, bulkRows, dropPiece, edited, pickPiece, pieceKey, skipLine, sparePieces } from './ui-voices-model.ts';
 import type { BulkEdits, BulkRow, BulkSource, Piece } from './ui-voices-model.ts';
 import { matchRecordings } from './voices-bulk.ts';
@@ -25,8 +26,6 @@ const WHY = { text: '文が合う', number: '番号が合う', order: '並びの
 interface Loaded { file: File; name: string; asset: Omit<SoundAsset, 'id'>; pcm: Pcm }
 interface RowView { el: HTMLElement; set(r: BulkRow): void }
 
-/** 声の付いたセリフが、次のセリフに重なっている所の数。 */
-const overlaps = (p: SceneProject): number => p.cuts.reduce((n, c) => { const l = [...c.lines].sort((a, b) => a.start - b.start); return n + l.filter((x, i) => x.soundId && i + 1 < l.length && x.start + x.duration > l[i + 1].start + 0.05).length; }, 0);
 const clock = (t: number): string => (t < 60 ? t.toFixed(1) : `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`);
 
 export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): void {
@@ -38,12 +37,12 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
 
   // ---- 枠 ----
   const btn = (text: string, cls: string, run: () => void): HTMLButtonElement => { const b = h('button', `btn ${cls}`, text); b.type = 'button'; b.addEventListener('click', run); return b; };
-  const d = h('dialog', 'dialog sv-bulk'); const title = h('h2', undefined, '収録した声をまとめて付ける'); title.id = nextId('sv-t'); d.setAttribute('aria-labelledby', title.id);
+  const d = h('dialog', 'dialog sv-bulk'); const title = h('h2', undefined, '録音した声をまとめて付ける'); title.id = nextId('sv-t'); d.setAttribute('aria-labelledby', title.id);
   const x = h('button', 'ra-ibtn sv-x'); x.type = 'button'; x.innerHTML = I_X; x.setAttribute('aria-label', '閉じる'); x.dataset.tip = '閉じる'; x.addEventListener('click', () => void leave());
   const head = h('div', 'dialog-head sv-bulk-head'); head.append(title, x);
   const input = h('input'); input.type = 'file'; input.multiple = true; input.accept = SOUND_ACCEPT; input.hidden = true;
   input.addEventListener('change', () => { const list = [...(input.files ?? [])]; input.value = ''; void addFiles(list); });
-  const intro = h('p', 'sv-intro', '音のファイルを何本でも、または 1 本の長い録音を選びます。ここへ落としても入ります。ファイルの名前にセリフの文か番号があれば、合うセリフに当てます');
+  const intro = h('p', 'sv-intro', '音のファイルを何本でも、または 1\u00a0本の長い録音を選びます。ここへ落としても入ります。ファイルの名前にセリフの文か番号があれば、合うセリフに当てます');
   const pick = btn('ファイルを選ぶ…', 'btn-primary btn-sm', () => input.click()); const clear = btn('全部外す', 'btn-ghost btn-sm', () => { ears.stop(); files.length = 0; edits.files = edits.split = NO_EDITS; splitAsked = false; fresh(); render(); });
   const count = h('span', 'se-sub'); const src = h('div', 'sv-src'); src.append(pick, clear, count);
   const only = switchEl('声の無いセリフだけ', (on) => { onlyMissing = on; render(); });
@@ -170,7 +169,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
       // 1 本だけで、中に間があれば、切り分ける（名前がどれかのセリフの文なら、その 1 つの声）
       if (!splitAsked) split = files.length === 1 && lines.length > 1 && matchRecordings(lines, [{ name: files[0].file.name, duration: files[0].asset.duration }])[0]?.why !== 'text' && spansNow().length > 1;
     });
-    if (bad.length) big.unshift(`音として読めなかった物: ${bad.slice(0, 3).join('・')}${bad.length > 3 ? ` ほか ${bad.length - 3} つ` : ''}。WAV・MP3・M4A・OGG・FLAC を選んでください`);
+    if (bad.length) big.unshift(`音として読めなかった物: ${bad.slice(0, 3).join('・')}${bad.length > 3 ? ` ほか ${bad.length - 3} 個` : ''}。WAV・MP3・M4A・OGG・FLAC を選んでください`);
     if (big.length) fail(big.slice(0, 2).join('。'));
   }
 
@@ -193,7 +192,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
         if (q === n) { left++; continue; }
         n = q; done++; if (silent) mute.push(silent); if (spills(n, l.cutId, l.id)) over++;
       }
-      laps += overlaps(n); ctx.commit(n, '収録した声を付ける');
+      laps += overlaps(n); ctx.commit(n, '録音した声を付ける');
     });
     if (!ok) return;
     d.close();
@@ -202,7 +201,7 @@ export function openBulkVoices(ctx: SceneCtx, engine: () => Promise<boolean>): v
       left ? `音の数がいっぱいで、${left} 個は付けられませんでした。使っていない音を消してから、もう一度付けてください` : '',
       mute.length ? `声の聞こえない音が ${mute.length} 個あり、その口は閉じたままです（${mute.slice(0, 2).join('・')}${mute.length > 2 ? ' ほか' : ''}）` : '',
       over ? `声が長くて、カットに収まらないセリフが ${over} 個あります（${TOO_LONG}）。音を短く分けてください` : '',
-      laps > 0 ? `声が長くて、次のセリフに重なった所が ${laps} つあります。タイムラインでずらせます` : '',
+      lapsText(laps),
     ].filter(Boolean);
     ctx.toast(`${done} 個のセリフに声を付けました。${notes.length ? notes.join('。') : '口も声に合わせました'}`, left ? 'error' : 'info', notes.length ? 8000 : undefined);
   }

@@ -142,9 +142,11 @@ same('同じ: 分けたカットの続き', `${poses(FULL, 1)} ${poses(FULL, 2)}
   const d = must(E.duplicateCut(FULL, c2)); const x = must(E.splitCut(FULL, c2, 1.75)); const y = must(E.splitCut(d.p, d.id, 0.65)); const l = FULL.cuts[1].lines[0].id;
   same('同じ: 複製・分割（id の振り方も）', raw([cuts(d.p), cuts(x.p), cuts(y.p)]), 'b0e9f0ead322');
   const voice = { mime: 'audio/wav', bytes: new Uint8Array(4), duration: 1.4, mouth: [{ t: 0, tag: 'closed' as const }, { t: 0.3, tag: 'open' as const }, { t: 1, tag: 'closed' as const }] };
+  // 話す人の居ないカットへ移すと、その人を控える項目（away）だけが増える（§12.5・中身は scene-lines.test.ts）。ほかは前と同じ
+  const moved = E.moveLineToCut(FULL, c2, l, c3, 0.5); const bare = { ...moved, cuts: moved.cuts.map((c) => ({ ...c, lines: c.lines.map(({ away: _a, ...x }) => x) })) };
   same('同じ: セリフの直し（文・長さ・口・声・移す）', raw([
     cuts(E.setLine(FULL, c2, l, { text: 'ちがう文にする' })), cuts(E.setLine(FULL, c2, l, { soundId: null })), cuts(E.setLine(FULL, c2, l, { mouth: voice.mouth, volume: 0.5 })), cuts(E.setLineVoice(FULL, c2, l, voice)), cuts(E.setLineVoice(S, c2, S.cuts[1].lines[1].id, voice)),
-    cuts(E.setLine(S, c2, S.cuts[1].lines[1].id, { duration: 2.5 })), cuts(E.moveLineToCut(FULL, c2, l, c3, 0.5)),
+    cuts(E.setLine(S, c2, S.cuts[1].lines[1].id, { duration: 2.5 })), cuts(bare),
   ]), '078cee3c6e1f');
   const r = E.replaceCast(FULL, FULL.cast[0].id, { character: FULL.cast[1].character, template: FULL.cast[1].template });
   same('同じ: 出演者の入れ替え', raw([cuts(r), r.cast.map((m) => [m.id, m.name, m.voice, m.motions])]), '608ac11e7ac2');

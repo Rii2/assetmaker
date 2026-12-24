@@ -344,7 +344,7 @@ async function main() {
     const windows = [
       ['確かめの窓', async () => { await tap('#scene-panel .rig-more'); await tap('.ra-menu button', '新しい作品'); }, 'dialog.rig-confirm[open]'],
       ['立体感の窓', async () => { await sceneStep(1); await tap('#scene-panel .se-asset .ra-ibtn'); await tap('.ra-menu button', '立体感とノーマルマップ…'); }, 'dialog.lt-dialog[open]'],
-      ['まとめて付ける窓', async () => { await sceneStep(4); await tap('#scene-panel button', '収録した声をまとめて…'); }, 'dialog.sv-bulk[open]'],
+      ['まとめて付ける窓', async () => { await sceneStep(4); await tap('#scene-panel button', '録音した声をまとめて…'); }, 'dialog.sv-bulk[open]'],
     ];
     for (const [what, openIt, sel] of windows) {
       await openIt(); await waitFor(`!!document.querySelector(${J(sel)})`, 10000, what); await sleep(300);
