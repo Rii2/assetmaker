@@ -142,6 +142,7 @@
 .tl-key i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; box-sizing: border-box; transform: rotate(45deg); background: var(--surface); border: 1.5px solid var(--text-2); border-radius: 2px; transition: background-color .1s, border-color .1s; }
 .tl-key:hover i { border-color: var(--accent); }
 .tl-key.on i { background: var(--accent); border-color: var(--accent); }
+.tl-key.part i { background: linear-gradient(45deg, var(--accent) 50%, var(--surface) 50%); border-color: var(--accent); } /* 中の一部だけを選んでいる（左の半分を塗る） */
 .tl-key[data-ease="step"] i { border-radius: 0; }
 .tl-key[data-ease="mixed"] i { border-style: dashed; }
 /* 細かい印（1 行に 300 を超えて見えている時）の canvas。描く側が、color = 縁・border の色 = 中・outline の色 = 選んだ物 を読む（太さ 0 なので、要素そのものには出ない） */

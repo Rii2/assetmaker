@@ -24,6 +24,8 @@ export interface TlEdit {
   readonly emitting: boolean;
   /** キーを直している途中か（引いている・キーで少しずつ動かしている）。 */
   readonly active: boolean;
+  /** キーを引いている・四角で選んでいる最中か。 */
+  readonly holding: boolean;
   /** 印を選ぶ。add = 足す・外す。 */
   pick(m: Mark, add: boolean): void;
   /** この印（だけ）が選ばれているか。 */
@@ -193,6 +195,7 @@ export function createEdit(ctx: TlCtx, win: TlWin, pointer: TlPointer, rows: TlR
   return {
     get emitting() { return emitting; },
     get active() { return job !== null; },
+    get holding() { return pointer.busy && (job !== null || !boxEl.hidden); },
     pick(m, add) {
       const ids = selectMark(keys.ids, m, add), old = keys.refs.filter((r) => ids.has(refId(r))), have = new Set(old.map(refId));
       keys.set([...old, ...m.refs.filter((r) => ids.has(refId(r)) && !have.has(refId(r)))]);

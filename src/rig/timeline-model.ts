@@ -3,6 +3,7 @@
 // 拡大と送りは timeline-axis.ts・四角の選びと選びの帯は timeline-select.ts・口の塊と合図と絵の行の中身は timeline-lanes.ts。
 import { labelFor } from './family.ts';
 import { listRefs, refId } from './key-ops.ts';
+import { rowId } from './key-rows.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import type { AnyRef, SlotRowKind } from './pose-types.ts';
 import type { RigAnimation, RigFamily, RigView } from './types.ts';
@@ -262,6 +263,13 @@ export function markSelected(m: Pick<Mark, 'refs'>, selected: { has(id: string):
   return m.refs.length > 0 && m.refs.every((r) => selected.has(refId(r)));
 }
 
+/** 印 m の中のキーの、一部だけが選ばれているか（畳んだ行にも、中の行で選んだ物があると分かるように）。 */
+export function markPart(m: Pick<Mark, 'refs'>, selected: ReadonlySet<string>): boolean {
+  if (m.refs.length < 2 || !selected.size) return false;
+  const n = m.refs.filter((r) => selected.has(refId(r))).length;
+  return n > 0 && n < m.refs.length;
+}
+
 /** 選びの作り直し: 押した印 m を選ぶ（add = Shift・全部選ばれていれば外す・そうでなければ足す）。 */
 export function selectMark(cur: ReadonlySet<string>, m: Pick<Mark, 'refs'>, add: boolean): Set<string> {
   const ids = m.refs.map(refId);
@@ -278,6 +286,11 @@ export function pruneSelection<R extends AnyRef>(anim: RigAnimation, sel: Readon
   const out = new Map<string, R>();
   for (const [id, r] of sel) if (have.has(id)) out.set(id, r);
   return out;
+}
+/** refs の居る行の、キーの時刻の並びが、a と b で同じか。違えば、同じ時刻の印でも、別のキーを指していることがある（元に戻した後の選び）。 */
+export function sameKeyTimes(a: RigAnimation, b: RigAnimation, refs: readonly AnyRef[]): boolean {
+  const rows = new Set(refs.map(rowId)), timesOf = (m: RigAnimation): string => listRefs(m).filter((r) => rows.has(rowId(r))).map(refId).sort().join();
+  return timesOf(a) === timesOf(b);
 }
 
 // ---- ドラッグ ----------------------------------------------------------------------------------

@@ -274,6 +274,8 @@ const wave = () => ev(`(() => { const c = document.querySelector('.tl-wave'); if
 const toastText = () => ev(`(() => { const t = document.getElementById('toast'); return t.hidden ? '' : t.textContent.trim(); })()`);
 const ARMS = [track('armUpperL', [[0, 0], [0.5, 40], [1, -20]]), track('armUpperR', [[0, 0], [1, 30]]), track('head', [[0, 0], [1, 12]])];
 const names = (list) => list.map((r) => `${r.kind === 'bone' ? r.bone : r.kind === 'event' ? r.name : `${r.slot}.${r.kind}`}@${Math.round(r.t * 1000) / 1000}`).sort().join(' ');
+/** ステージの関節の、画面の中の場所。 */
+const joint = (id) => ev(`(() => { const c = document.querySelector('#rig-stage canvas[data-joints]'), r = c.getBoundingClientRect(), [z, ox, oy] = c.dataset.xf.split(',').map(Number), p = JSON.parse(c.dataset.joints)[${JSON.stringify(id)}]; return { x: r.x + p[0] * z + ox, y: r.y + p[1] * z + oy }; })()`);
 /** 目盛りの、時刻 t の所を押す（選びの帯が重なっていない所）。 */
 async function clickRuler(t) { const r = await rect('.tl-ruler-track'); await clickAt(await xOf(t), r.y + 4); }
 
@@ -842,8 +844,6 @@ async function main() {
 
   await step('O', '初めて触る人: 空の動き → 関節を引く → 時刻を動かす → もう一度引く → 再生', async () => {
     await stand(blank({ duration: 2 }));
-    /** ステージの関節の、画面の中の場所。 */
-    const joint = (id) => ev(`(() => { const c = document.querySelector('#rig-stage canvas[data-joints]'), r = c.getBoundingClientRect(), [z, ox, oy] = c.dataset.xf.split(',').map(Number), p = JSON.parse(c.dataset.joints)[${JSON.stringify(id)}]; return { x: r.x + p[0] * z + ox, y: r.y + p[1] * z + oy }; })()`);
     const at = async () => (await mot()).tracks.flatMap((t) => t.keys.map((k) => k.t)).filter((t, i, all) => all.indexOf(t) === i).sort((x, y) => x - y);
     check('空の動きの「全部」の行に、次にすることが 1 行出る', (await shown('.tl-empty')) && (await text('.tl-row[data-row="all"] .tl-empty')) === '関節を引くと、今の時刻にキーが付きます', await text('.tl-empty'));
     let j = await joint('armLowerR');
@@ -951,6 +951,31 @@ async function main() {
     await clickRuler(5);
     for (let i = 0; i < 3; i++) await press('+');
     check('拡大すると、1 つずつの印に戻る', (await count('.tl-row[data-row="all"] .tl-key')) > 50 && !(await shown('.tl-dense')) && (await ev(`document.querySelector('.tl-row[data-row="all"] .tl-track').getAttribute('aria-label')`)) === null, String(await count('.tl-row[data-row="all"] .tl-key')));
+    // 口の塊も、同じ決まり
+    await ctl('全体を見る');
+    await stand(blank({ duration: 20, tracks: [track('head', [[0, 0], [1, 3]])], slotTracks: [{ slot: 'mouth', tags: Array.from({ length: 480 }, (_, i) => ({ t: i / 24, shape: 'aiueon'[i % 6] })) }] }));
+    const mlab = await ev(`document.querySelector('.tl-row[data-row="mouth"] .tl-track').getAttribute('aria-label')`), my = await rowY('mouth');
+    check('口の塊も、1 行に 300 を超えたら canvas（要素は作らない・読み上げに数）', (await shown('.tl-row[data-row="mouth"] .tl-dense')) && (await count('.tl-row[data-row="mouth"] .tl-block')) === 0 && mlab === '口・キー 480 個。拡大すると 1 つずつ選べます', mlab);
+    const hues = () => ev(`(() => { const c = document.querySelector('.tl-row[data-row="mouth"] .tl-dense'), d = c.getContext('2d').getImageData(0, Math.floor(c.height / 2), c.width, 1).data, s = new Set(); for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) s.add([d[i], d[i + 1], d[i + 2]].map((v) => v >> 5).join()); return s.size; })()`);
+    check('形ごとの色で描かれている', (await hues()) >= 5, String(await hues()));
+    await shot('K-dense-mouth');
+    await clickAt(await xOf(5.02), my);
+    check('押すと、その塊が選べる', names(await refs()) === 'mouth.swap@5', names(await refs()));
+    await clickAt(await xOf(5.02), my);
+    const mm = await rect('.ra-menu'), mx = await xOf(5);
+    check('もう一度押すと、その塊の下に形の一覧が出る', (await menuItems())[0] === '✓ あ' && mm.x <= mx + 12 && mm.r >= mx - 12, JSON.stringify([mx, mm]));
+    await press('Escape');
+    check('閉じると、フォーカスはタイムラインに残る', await ev(`!!document.activeElement.closest('.tl')`), await focusAt());
+    const s3 = await settled(), bx = await xOf(10);
+    await press('a', { ctrl: true });
+    const lips = await measure('口の塊 480 個を全部引く', bx, my, (i) => [bx + 10 + Math.sin(i / 12) * 9, my]);
+    check('塊を引いている間の 1 コマも 32 ms 以内（中央値）', lips <= 32, numbers.at(-1));
+    await press('Escape');
+    await mouse('mouseReleased', bx, my);
+    check('Esc で、480 個とも元のまま', (await settled()) === s3 && JSON.stringify(await mot()) === s3);
+    await clickRuler(5);
+    for (let i = 0; i < 4; i++) await press('+');
+    check('拡大すると、1 つずつの塊に戻る', (await count('.tl-row[data-row="mouth"] .tl-block')) > 30 && !(await shown('.tl-row[data-row="mouth"] .tl-dense')), String(await count('.tl-row[data-row="mouth"] .tl-block')));
   });
 
   await step('M', '右クリックと Shift+F10 の小窓・補間・目盛りの小窓', async () => {
@@ -1116,6 +1141,184 @@ async function main() {
     await setSize(1280, 800, false);
     await rigX(`(d.store.setView({ range: null }), 0)`);
     await closeRows();
+  });
+
+  await step('P', '選びが別のキーを指さない・引いている最中のほかの操作が混ざらない', async () => {
+    const arm = async () => timesOf(await mot(), 'armUpperL').join(), picked = async () => names(await refs());
+    const five = blank({ duration: 2, tracks: [track('armUpperL', [[0, 0], [0.5, 40], [1, -20], [1.5, 30], [2, 10]])] }), three = blank({ duration: 2, tracks: [track('armUpperL', [[0, 0], [0.5, 40], [1, -20]])] });
+    const rightWhile = async (x, y) => { for (const [type, buttons] of [['mousePressed', 3], ['mouseReleased', 1]]) await send('Input.dispatchMouseEvent', { type, x, y, button: 'right', buttons, clickCount: 1 }); await sleep(180); };
+    const pulling = () => ev(`document.querySelector('.tl').classList.contains('is-dragging')`);
+    // 元に戻す・やり直す: キーは時刻で指すので、選びも一緒に戻らないと、同じ時刻に来た別のキーを指す
+    await stand(five);
+    await openRow('all');
+    let y = await rowY('g:armL');
+    await drag(await xOf(0.3), y - 8, await xOf(1.2), y + 8);
+    await drag(await xOf(0.5), y, await xOf(1), y);
+    check('用意: 0.5・1 秒のキーを 0.5 秒ぶん後ろへ', (await arm()) === '0,1,1.5,2' && (await picked()) === 'armUpperL@1 armUpperL@1.5', `${await arm()} / ${await picked()}`);
+    await undo();
+    check('元に戻すと、選びも動かす前のキーへ戻る', (await arm()) === '0,0.5,1,1.5,2' && (await picked()) === 'armUpperL@0.5 armUpperL@1', await picked());
+    await press('y', { ctrl: true });
+    check('やり直すと、選びも動かした後のキーへ', (await arm()) === '0,1,1.5,2' && (await picked()) === 'armUpperL@1 armUpperL@1.5', await picked());
+    await undo();
+    await press('Delete');
+    check('その後の Delete は、選んでいたキーだけを消す', (await arm()) === '0,1.5,2', await arm());
+    await undo();
+    await clickAt(await xOf(1), y);
+    await tap(q('.tl-easebtn'), '補間 ▾');
+    await pickMenu('等速');
+    await clickAt(await xOf(1.5), y);
+    await undo();
+    check('時刻の動かない手（補間）を元に戻しても、今の選びはそのまま', (await mot()).tracks[0].keys[2].ease !== 'linear' && (await picked()) === 'armUpperL@1.5', await picked());
+    // 長さを変える
+    await clickAt(await xOf(0.5), y);
+    await tap(q('.tl-num'), '長さの欄');
+    await press('a', { ctrl: true });
+    await typeText('4');
+    await press('Enter');
+    await sleep(200);
+    check('長さを 2 倍にすると、選びも同じキー（0.5 → 1 秒）に付いて行く', (await arm()) === '0,1,2,3,4' && (await picked()) === 'armUpperL@1' && near(valueOf(await mot(), 'armUpperL', 1), 40), `${await arm()} / ${await picked()}`);
+    // 1 回で行を開いた中だけの選び → 畳む
+    await stand(blank({ duration: 2, tracks: [track('armUpperL', [[0, 0], [0.5, 40]]), track('armLowerL', [[0, 0], [0.5, 25]])] }));
+    await openRow('g:armL');
+    await clickAt(await xOf(0.5), await rowY('b:armLowerL'));
+    await tap(q(`${ROW('g:armL')} .tl-exp`), '左腕を閉じる');
+    const half = await ev(`['g:armL', 'all'].map((r) => { const b = document.querySelector('.tl-row[data-row="' + r + '"] .tl-key[data-t="0.5000"]'); return [b.classList.contains('part'), b.classList.contains('on'), b.getAttribute('aria-pressed'), getComputedStyle(b.firstElementChild).backgroundImage.startsWith('linear-gradient')].join(); }).join(' / ')`);
+    check('畳んだ行の印は、中の一部だけを選んでいると分かる（左の半分だけ塗る・読み上げは「一部」）', (await picked()) === 'armLowerL@0.5' && half === 'true,false,mixed,true / true,false,mixed,true', half);
+    await shot('P-part');
+    // Ctrl+D: 終わりのキーを含む時
+    await stand(blank({ duration: 1, tracks: [track('armUpperL', [[0, 0], [0.5, 40], [1, -20]])] }), blank({ id: ID2, name: '繰り返し', duration: 1, loop: true, tracks: [track('armUpperL', [[0, 0], [0.5, 40], [1, 0]])] }));
+    await ev(`(document.querySelector('.tl').focus(), true)`);
+    await press('a', { ctrl: true });
+    await press('d', { ctrl: true });
+    let m = await mot();
+    check('Ctrl+D: 1 回きりの動きは、長さを伸ばして後ろへ足す（選んだ終わりのキーは、そのまま）', timesOf(m, 'armUpperL').join() === '0,0.5,1,1.04167,1.54167,2.04167' && near(valueOf(m, 'armUpperL', 1), -20) && near(m.duration, 49 / 24) && /伸ばしました/.test(await toastText()), JSON.stringify([m.duration, m.tracks[0].keys.map((k) => [Math.round(k.t * 1000) / 1000, k.v]), await toastText()]));
+    await undo();
+    check('元に戻す 1 回で、長さごと戻る', (await arm()) === '0,0.5,1' && (await mot()).duration === 1);
+    await toMotion(ID2);
+    const loop0 = await settled(ID2), label0 = await undoLabel();
+    await ev(`(document.querySelector('.tl').focus(), true)`);
+    await press('a', { ctrl: true });
+    await press('d', { ctrl: true });
+    check('Ctrl+D: 繰り返す動きの終わりには足さず、理由を知らせる（何も積まない）', (await settled(ID2)) === loop0 && (await undoLabel()) === label0 && /動きの終わりにあるので、後ろに足せません/.test(await toastText()), await toastText());
+    // 離した知らせが来ない（ほかの窓の上で離した）
+    await stand(three);
+    await openRow('all');
+    y = await rowY('g:armL');
+    const x0 = await xOf(0.5), x1 = await xOf(0.8), s0 = await settled();
+    await drag(x0, y, x1, y, { up: false });
+    await mouse('mouseMoved', x1 + 60, y, { buttons: 0 });
+    await frames(2);
+    check('離し損ねた後の、押していないマウスには付いて来ない（元のまま・積まない）', !(await pulling()) && (await arm()) === '0,0.5,1' && (await settled()) === s0, await arm());
+    await mouse('mouseReleased', x1 + 60, y);
+    // 引いている最中の右クリックとキー
+    await drag(x0, y, x1, y, { up: false });
+    await rightWhile(x1, y);
+    check('引いている最中の右クリックでは、小窓を出さない（引くのは続く）', !(await menuOpen()) && (await pulling()));
+    for (const [k, mod] of [['m'], ['Delete'], ['g'], ['v', { ctrl: true }], ['a', { ctrl: true }], ['ArrowRight', { shift: true }]]) await press(k, mod);
+    check('引いている最中の M・Delete・G・Ctrl+V・Ctrl+A は、途中の姿に混ざらない', (await pulling()) && (await settled()) === s0 && (await shown('.tl-rows')) && (await refs()).length === 1, `${await arm()} / ${await picked()}`);
+    await mouse('mouseReleased', x1, y);
+    await sleep(150);
+    m = await mot();
+    check('離すと、動かした 1 手だけ', timesOf(m, 'armUpperL').length === 3 && !m.events && (await undoLabel()) === 'キーを動かす', JSON.stringify([timesOf(m, 'armUpperL'), m.events ?? null]));
+    await undo();
+    check('元に戻す 1 回で、引く前', (await settled()) === s0);
+    await clickAt(await xOf(1), y);
+    await drag(await xOf(0.3), y - 8, await xOf(1.2), y + 8, { up: false });
+    await press('Delete');
+    await press('Escape');
+    await mouse('mouseReleased', await xOf(1.2), y + 8);
+    check('四角で選んでいる最中の Delete も効かない・Esc で前の選びに戻る', (await settled()) === s0 && (await picked()) === 'armUpperL@1', await picked());
+    // 引いたまま、Tab でほかのボタンや長さの欄へ移って決める
+    await drag(x0, y, x1, y, { up: false });
+    const held = await focusAt();
+    for (const k of ['Tab', 'Tab', 'Enter']) await press(k);
+    await sleep(200);
+    check('引いている最中の Tab と Enter は効かない（ほかのボタンや欄で、途中の姿のまま決めない）', (await pulling()) && (await focusAt()) === held && (await settled()) === s0 && (await view()).studio, `${held} → ${await focusAt()}`);
+    // 引いている間に、ほかの仕事の終わりなどで、スタジオが閉じた・別の動きが開いた（用意: 画面の側から替える）
+    await rigX(`(d.store.setView({ studio: false }), 0)`);
+    await sleep(200);
+    check('引いている途中でスタジオが閉じても、途中の姿と選びは残らない', (await arm()) === '0,0.5,1' && (await settled()) === s0 && (await refs()).length === 0 && !(await rigX(`d.store.previewing`)), `${await arm()} / ${await picked()}`);
+    await mouse('mouseReleased', x1, y);
+    await stand(three, blank({ id: ID2, name: '別の動き', duration: 4, tracks: [track('armUpperL', [[0, 0], [2, 12]])] }));
+    await openRow('all');
+    y = await rowY('g:armL');
+    const own0 = await settled(), other0 = await settled(ID2), lab0 = await undoLabel();
+    await drag(x0, y, x1, y, { up: false });
+    await toMotion(ID2);
+    await mouse('mouseMoved', x1 + 60, y);
+    await frames(2);
+    await mouse('mouseReleased', x1 + 60, y);
+    await sleep(150);
+    check('引いている途中で別の動きが開くと、前の動きは引く前のまま・開いた動きに選びを持ち込まない', (await settled()) === own0 && (await settled(ID2)) === other0 && (await undoLabel()) === lab0 && (await refs()).length === 0, `${await arm()} / 手「${await undoLabel()}」/ 選び ${await picked()}`);
+    await toMotion(ID);
+    await clickRuler(1);
+    await press('o');
+    const rg = await rect('.tl-range-h[data-side="to"]');
+    await drag(rg.cx, rg.cy, rg.cx - 60, rg.cy, { up: false });
+    await toMotion(ID2);
+    await mouse('mouseMoved', rg.cx - 120, rg.cy);
+    await frames(2);
+    await mouse('mouseReleased', rg.cx - 120, rg.cy);
+    check('再生範囲の端を引いている途中で別の動きが開いても、その動きに前の範囲と時刻は付かない', (await view()).range == null && (await stageTime()) === 0, JSON.stringify([(await view()).range, await stageTime()]));
+    // ステージの関節を引いている間と、Esc でやめた後
+    await stand(three);
+    await seek(0.25);
+    const j = await joint('armLowerL'), s1 = await settled();
+    await drag(j.x, j.y, j.x + 50, j.y - 30, { up: false });
+    for (const [k, mod] of [['m'], ['Delete'], ['v', { ctrl: true }]]) await press(k, mod);
+    check('ステージで関節を引いている間も、M・Delete・Ctrl+V は混ざらない', (await settled()) === s1 && !(await mot()).events, JSON.stringify((await mot()).events ?? null));
+    await press('Escape');
+    await mouse('mouseReleased', j.x + 50, j.y - 30);
+    await sleep(150);
+    check('Esc = 関節も元のまま', (await settled()) === s1 && (await arm()) === '0,0.5,1');
+    await press('m');
+    check('やめた後は、M がまた効く', (await mot()).events?.length === 1 && (await undoLabel()) === '合図を打つ', JSON.stringify((await mot()).events ?? null));
+    await undo();
+    // 目盛りと、再生の帯のつまみ
+    const rl = await rect('.tl-ruler-track');
+    await drag(await xOf(0.2), rl.y + 4, await xOf(0.75), rl.y + 4, { up: false });
+    await press('m');
+    await mouse('mouseReleased', await xOf(0.75), rl.y + 4);
+    check('目盛りを引きながらの M = その時刻に合図を打てる', near((await mot()).events?.[0].t ?? NaN, 0.75), JSON.stringify((await mot()).events ?? null));
+    await undo();
+    const sc = await rect('#rig-stage .rg-scrub');
+    await clickAt(sc.x + sc.w * 0.6, sc.cy);
+    check('用意: 再生の帯のつまみにフォーカス', /rg-scrub/.test(await focusAt()), await focusAt());
+    await press('m');
+    check('つまみを動かした直後の M も効く（つまみは文字の欄ではない）', (await mot()).events?.length === 1 && near((await mot()).events[0].t, await stageTime(), 1e-3), JSON.stringify([await stageTime(), (await mot()).events ?? null]));
+    const t1 = await stageTime();
+    await press('ArrowRight');
+    check('つまみの ←→ は、これまでどおり時刻を少し動かす', (await stageTime()) > t1 && (await stageTime()) - t1 < 0.2, JSON.stringify([t1, await stageTime()]));
+    // 音: 動きを短くした後のずれは、引ける範囲の外の事がある
+    await rigX(`(d.guide.set(${JSON.stringify(ID)}, { name: '声', pcm: { channels: [new Float32Array(48000).map((_, i) => Math.sin(i / 20) * 0.5)], length: 48000 }, offset: 3.5, volume: 1 }), 0)`);
+    await sleep(200);
+    const off = () => rigX(`d.guide.get(${JSON.stringify(ID)}).offset`), sr = await rect('.tl-snd-track');
+    await drag(sr.x + 200, sr.cy, sr.x + 230, sr.cy, { up: false });
+    const mid = await off();
+    await press('Escape');
+    await mouse('mouseReleased', sr.x + 230, sr.cy);
+    check('音を引いている途中の Esc = 元のずれのまま（動きの外に居ても）', mid !== 3.5 && (await off()) === 3.5, JSON.stringify([mid, await off()]));
+    // 関節を引いてやめた後に別の動きを開いても、自動の合図が出る
+    await again();
+    await stand(three);
+    await rigX(`(d.store.addMotion({ ...JSON.parse(JSON.stringify(d.animations().find((x) => x.id === 'walk'))), id: ${JSON.stringify(ID2)}, name: '歩きの写し', builtin: false }, ''), 0)`);
+    const j2 = await joint('armLowerL');
+    await drag(j2.x, j2.y, j2.x + 50, j2.y - 30, { up: false });
+    await press('Escape');
+    await mouse('mouseReleased', j2.x + 50, j2.y - 30);
+    await toMotion(ID2);
+    await waitFor(`document.querySelectorAll('.tl-evrow .tl-flag.is-auto').length > 0`, 5000, '自動の合図').catch(() => {});
+    check('関節を引いてやめた後に開いた動きにも、自動の合図が出る', (await marks('!')).length === 2 && (await marks('!')).every((x) => x.auto && x.name === 'step'), JSON.stringify((await marks('!')).map((x) => [x.name, x.t])));
+    // 向きの違う素体で使い回した行の、読み上げの字
+    const alpha = [{ slot: 'armUpperL', alpha: [{ t: 0, v: 1 }, { t: 1, v: 0.5 }] }], said = () => ev(`document.querySelector('.tl-row[data-row="s:armUpperL|alpha"] .tl-key').getAttribute('aria-label')`);
+    await stand(blank({ duration: 2, slotTracks: alpha }));
+    await openRow('all');
+    await openRow('g:slots');
+    const said0 = await said();
+    await rigX(`(() => { const c = d.store.character, t = d.store.templates.find((x) => x.view === 'side' && (x.family ?? 'humanoid') === (c.family ?? 'humanoid')); d.store.commit({ ...c, templateId: t.id, view: 'side' }, ''); d.store.addMotion(${JSON.stringify({ ...blank({ id: 'user-e2e00003', name: '横', duration: 2, slotTracks: alpha }), views: ['side'] })}, ''); d.store.setView({ animId: 'user-e2e00003', studio: true }); return 0; })()`);
+    await sleep(400);
+    check('行の名前が変わっても、読み上げに「透明度」が残る', said0 === '上腕（左）・透明度・0.00 秒のキー' && (await said()) === '上腕（奥）・透明度・0.00 秒のキー', `${said0} → ${await said()}`);
+    await again(); // 正面の人形に戻す
   });
 
   await step('N', 'コンソールのエラー 0', async () => {

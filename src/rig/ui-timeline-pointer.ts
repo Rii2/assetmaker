@@ -21,6 +21,8 @@ export interface DragSpec {
 }
 export interface TlPointer {
   readonly busy: boolean;
+  /** 押してから、しきいより動いたか（now の物も、動くまでは false）。 */
+  readonly far: boolean;
   start(e: PointerEvent, spec: DragSpec): void;
   /** やめる。引いていなければ何もしない（false）。 */
   cancel(outside?: boolean): boolean;
@@ -29,7 +31,7 @@ export interface TlPointer {
 const pointOf = (e: PointerEvent): DragPoint => ({ x: e.clientX, y: e.clientY, alt: e.altKey, shift: e.shiftKey });
 
 export function createPointer(tl: HTMLElement): TlPointer {
-  let cur: { id: number; spec: DragSpec; first: DragPoint; last: DragPoint; moved: boolean; dirty: boolean; raf: number; at: number } | null = null;
+  let cur: { id: number; spec: DragSpec; first: DragPoint; last: DragPoint; moved: boolean; far: boolean; dirty: boolean; raf: number; at: number } | null = null;
 
   function tick(now: number): void {
     const c = cur;
@@ -44,10 +46,12 @@ export function createPointer(tl: HTMLElement): TlPointer {
   function onMove(e: PointerEvent): void {
     const c = cur;
     if (!c || e.pointerId !== c.id) return;
+    if (e.buttons === 0) { cancel(); return; } // 離した知らせが来なかった（ほかの窓の上で離したなど）。押していない指に付いて来ないように、やめる
     c.last = pointOf(e);
+    const dx = Math.abs(c.last.x - c.first.x), dy = Math.abs(c.last.y - c.first.y);
+    c.far ||= Math.max(dx, dy) >= DRAG_START_PX;
     if (!c.moved) {
-      const dx = Math.abs(c.last.x - c.first.x), dy = c.spec.both ? Math.abs(c.last.y - c.first.y) : 0;
-      if (Math.max(dx, dy) < DRAG_START_PX) return;
+      if (Math.max(dx, c.spec.both ? dy : 0) < DRAG_START_PX) return;
       begin(c);
     }
     // そのコマの 1 回目はすぐ・同じコマの続きは、次のコマで 1 回だけ
@@ -89,11 +93,12 @@ export function createPointer(tl: HTMLElement): TlPointer {
 
   return {
     get busy() { return cur !== null; },
+    get far() { return cur?.far ?? false; },
     start(e, spec) {
       if (cur) return;
       e.preventDefault(); // 字の選び・フォーカスの移りを止める
       const p = pointOf(e);
-      cur = { id: e.pointerId, spec, first: p, last: p, moved: false, dirty: false, raf: 0, at: performance.now() };
+      cur = { id: e.pointerId, spec, first: p, last: p, moved: false, far: false, dirty: false, raf: 0, at: performance.now() };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onStop);

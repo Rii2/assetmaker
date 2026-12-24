@@ -14,7 +14,7 @@ import { BLOCK_EDGE, BLOCK_TEXT_MIN, blockAt, blockText, eventFlags, eventLabel,
 import { isFixedMark, rangeDrag, rangeWith, refsInBox, scaleFactor, selectionSpan, usedFactor } from '../src/rig/timeline-select.ts';
 import {
   ALL_BONES, BAND_H, BAR_H, CLOSED_H, COMPACT_W, DONE_W, GROUPS, HIT_TOL, KEEP_STAGE_H, MORE_W, NAME_MIN_W, OPEN_MAX_H, ROW_H, SOUND_H, TOP_ITEMS, TRACK_PAD,
-  adjacentMarkIndex, buildMarks, buildRows, dragDt, fitHeight, groupLabel, hitMark, markSelected, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
+  adjacentMarkIndex, buildMarks, buildRows, dragDt, fitHeight, groupLabel, hitMark, markPart, markSelected, planTopRow, pruneSelection, pxPerSec, refId, sameKeyTimes, selectMark, snapT, ticks,
   placePop, rovingIndex, rulerKeyTarget, snapNear, stepKeyTime, timeToX, totalHeight, xToTime,
 } from '../src/rig/timeline-model.ts';
 import { labelFor } from '../src/rig/family.ts';
@@ -133,6 +133,25 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   const refs = new Map(all[0].refs.map((r) => [refId(r), r] as const));
   const gone = pruneSelection({ ...a, tracks: a.tracks.filter((t) => t.bone !== 'head') }, refs);
   check('消えたキーは選びから外す', gone.size === 2 && ![...gone.values()].some((r) => r.bone === 'head'));
+  // 一部だけの選び（畳んだ行にも、中で選んだ物があると分かるように）
+  check('区分の中だけを選ぶと、全部の行の印は「一部だけ」・区分の印と、別の時刻の印は違う', markPart(all[0], armSel) && !markPart(arm[0], armSel) && !markPart(all[1], armSel));
+  check('何も選んでいない・全部を選んだ・中が 1 つの印は、「一部だけ」にならない', !markPart(all[0], new Set()) && !markPart(all[0], new Set(all[0].refs.map(refId))) && !markPart(arm[0], selectMark(new Set(), arm[1], false)));
+}
+
+// ---- 元に戻した後の選び（キーの時刻の並びが同じか）----
+{
+  let a = base(2);
+  for (const t of [0.5, 1, 1.5]) a = setKeysAt(a, t, pose({ armUpperL: t * 40, head: 5 }), ['armUpperL', 'head']);
+  a = { ...setAlpha(a, 'eyeL', 0.5, 0.4), events: [{ t: 0.5, name: 'step' }, { t: 1, name: 'hit' }] };
+  const of = (m: RigAnimation, k: (r: AnyRef) => boolean): AnyRef[] => listRefs(m).filter(k);
+  const arm = of(a, (r) => r.kind === 'bone' && r.bone === 'armUpperL' && r.t > 0.4), head = of(a, (r) => r.kind === 'bone' && r.bone === 'head'), hit = of(a, (r) => r.kind === 'event' && r.name === 'hit');
+  const up = moveRefs(a, arm.slice(0, 2), 0.25), flag = moveRefs(a, hit, 0.25);
+  check('用意: 腕のキー 3 つ・頭 3 つ・合図 1 つ', arm.length === 3 && head.length === 3 && hit.length === 1 && up.refs.length === 2 && flag.refs.length === 1, JSON.stringify([arm.length, head.length, hit.length]));
+  check('選んだ行のキーが動いていれば「違う」（どちら向きでも・動いた後の指し方でも）', !sameKeyTimes(up.anim, a, up.refs) && !sameKeyTimes(a, up.anim, arm));
+  check('ほかの行だけが動いたなら「同じ」', sameKeyTimes(up.anim, a, head) && sameKeyTimes(up.anim, a, hit) && sameKeyTimes(flag.anim, a, arm));
+  check('合図の行も同じ決まり', !sameKeyTimes(flag.anim, a, flag.refs));
+  check('値だけが変わったなら「同じ」', sameKeyTimes(setKeysAt(a, 1, pose({ armUpperL: 77 }), ['armUpperL']), a, arm));
+  check('キーが増えた・減ったなら「違う」', !sameKeyTimes(setKeysAt(a, 1.75, pose({ armUpperL: 7 }), ['armUpperL']), a, arm) && !sameKeyTimes({ ...a, tracks: a.tracks.filter((t) => t.bone !== 'armUpperL') }, a, arm));
 }
 
 // ---- 当たり判定 ----

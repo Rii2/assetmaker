@@ -3,6 +3,8 @@
 import { typingIn } from './ui-timeline-ctx.ts';
 
 export interface KeyActs {
+  /** キーか関節を引いている・四角で選んでいる最中か（目盛りを引いている間は入らない。引きながら M で合図を打てる）。 */
+  busy(): boolean;
   all(): void;
   copy(): void;
   cut(): void;
@@ -25,6 +27,9 @@ export interface KeyActs {
   escape(): boolean;
 }
 
+/** 引いている最中は、受けた事にして何もしないキー（Ctrl と一緒の物・そのままの物）。途中の姿が、別の 1 手に混ざらないように。やめる = Esc・元に戻す = Ctrl+Z・拡大と再生範囲は効く。 */
+const HELD_CTRL: ReadonlySet<string> = new Set(['a', 'c', 'x', 'v', 'd']);
+const HELD: ReadonlySet<string> = new Set(['Delete', 'Backspace', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'm', 'g', 'Tab', 'Enter']); // Tab と Enter = 引いたまま、ほかのボタンや長さの欄へ移って決めない
 /** 選んでいる字があるか（ページの字のコピーを奪わない）。 */
 const textPicked = (): boolean => { const s = document.getSelection(); return !!s && !s.isCollapsed && s.toString().trim() !== ''; };
 
@@ -39,8 +44,9 @@ export function bindKeys(tl: HTMLElement, act: KeyActs, ready: () => boolean): (
   const onDown = (e: PointerEvent): void => { near = root.contains(e.target as Node); };
 
   function run(e: KeyboardEvent, inside: boolean): boolean {
-    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (e.ctrlKey || e.metaKey) {
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, ctrl = e.ctrlKey || e.metaKey;
+    if (!e.altKey && (ctrl ? HELD_CTRL : HELD).has(k) && act.busy()) return true;
+    if (ctrl) {
       if (e.altKey || (e.shiftKey && k !== 'v')) return false;
       if (k === 'c') { if (textPicked()) return false; act.copy(); return true; }
       if (!'axvd'.includes(k)) return false;
