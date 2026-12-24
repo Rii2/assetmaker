@@ -2,7 +2,7 @@
 //
 //   node scripts/e2e-pro-wire.mjs --url http://127.0.0.1:5195/ --out-dir tests/out/e2e-pro-wire [--steps A,B]
 //
-// 動きに敷く音の置き場を、本物の IndexedDB で確かめる（開き直し・続けて入れる・消す／元に戻す・読み込みの途中・ほかの窓・控え・使えない時）。
+// 動きに敷く音の置き場を、本物の IndexedDB で確かめる（開き直し・続けて入れる・消す／元に戻す・読み込みの途中・ほかの窓・控え・使えない時・触った直後の読み直し）。
 // 選んでいるキーが空になる所と、動画の選び（表情・衣装・口・目印）と再生範囲も、本物の画面で見る。
 // 画面の部品は押さず、__am の debug から置き場を動かす（部品の通しは、それぞれの担当の物）。AI サーバには繋がない。
 import { spawn, spawnSync } from 'node:child_process';
@@ -246,9 +246,11 @@ async function main() {
     const loop = (base) => `(async () => { const c = new MessageChannel(); for (let i = 1; i <= 40; i++) { D.guide.set('user-wireaaaa', { ...D.guide.get('user-wireaaaa'), offset: ${base} + i / 100 }); await new Promise((r) => { c.port1.onmessage = r; c.port2.postMessage(0); }); } return true; })()`;
     await Promise.all([p.ev(loop(0)), other.ev(loop(1))]);
     await sleep(1200);
+    await until(p, `[0.4, 1.4].some((v) => Math.abs(s.find((x) => x.id === 'user-wireaaaa').offset - v) < 1e-9)`); // 裏の窓のタイマーは 1 秒に 1 回まで。PC が混んでいると、1.2 秒では最後の値まで書き終わらない
     const one = (await stored(p)).find((x) => x.id === 'user-wireaaaa');
     check('同じ動きへ同時に入れても壊れない（どちらかの最後の値）', one.length === 48000 && [0.4, 1.4].some((v) => Math.abs(one.offset - v) < 1e-9), js(one));
     await other.close();
+    await p.waitFor(`navigator.locks.query().then((q) => q.held.filter((l) => l.name === 'assetmaker.rig.guide').length === 1)`, 60000, '閉じた窓の印が外れる'); // PC が混んでいると、ブラウザが窓を片付け終わるまで何秒も掛かる（空のページでも 1〜20 秒）
     await p.again();
     check('窓が 1 つになったら、一覧に無い動きの音は捨てる', await until(p, `s.length === 1 && s[0].id === 'user-wireaaaa'`), (await ids(p)).join());
   });
@@ -349,6 +351,26 @@ async function main() {
     })()`);
     check('表情・衣装・口・目印を選んでも、どの段でも選びが外れない', r.face && r.skin && r.mouth && r.marker, js(r));
     check('長すぎる範囲は全体の終わりまで・目印を消す（元に戻す）と選びも外れる', same(r.range, [10, true]) && r.after === 'none', js(r));
+  });
+
+  await step('K', '引いた・音を差し替えた直後に読み直す', async () => {
+    await fresh(p);
+    await addMotion(p, 'user-wire0009');
+    await put(p, 'user-wire0009', 20, { channels: 2 });
+    await until(p, 's.length === 1');
+    /** 書いたばかりの所（次に書くのは 0.3 秒あけてから）で code を動かして、すぐに読み直す。読み直した後の音を返す。 */
+    const last = async (code, before = '') => {
+      await p.ev(`(async () => {
+        const turn = (o) => D.guide.set('user-wire0009', { ...D.guide.get('user-wire0009'), ...o }); ${before}
+        turn({ offset: 1 }); await new Promise((r) => setTimeout(r, 100)); ${code} return true;
+      })()`);
+      await p.again();
+      return p.ev(`(() => { const g = D.guide.get('user-wire0009'); return [g.name, g.pcm.length, g.offset, g.volume]; })()`);
+    };
+    const moved = await last(`turn({ offset: -1.5, volume: 0.4 });`);
+    check('ずれと音量は、最後の値が残る', same(moved, ['声', 960000, -1.5, 0.4]), js(moved));
+    const swapped = await last(`turn({ offset: 2 }); D.guide.set('user-wire0009', next);`, `const next = ${sound(60, { name: '差し替え', channels: 2, offset: -3 })};`);
+    check('差し替えた音が残る', same(swapped, ['差し替え', 2880000, -3, 1]), js(swapped));
   });
 
   await step('J', 'コンソールのエラー 0', async () => {

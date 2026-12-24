@@ -1,6 +1,8 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pro-wire.test.ts
 // プロ向けの強化の配線（docs/assetmaker/pro-ui-spec.md §1）: 音の置き場・キーの選び・口の設定・動画の選び。
 // mouthForVoice（§1.4）の試験は、src/voice の後で src/ai/mouth.ts を作る担当が足す。
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
 import type { GuideBackend, StoredGuide } from '../src/rig/guide-store.ts';
 import { anyRefId, createKeySelection } from '../src/rig/key-selection.ts';
@@ -10,6 +12,7 @@ import type { RigGuide } from '../src/rig/ui-types.ts';
 import { MOUTH_OPTIONS } from '../src/voice/types.ts';
 import type { VowelProfile } from '../src/voice/types.ts';
 import * as E from '../src/scene/edit.ts';
+import type { Pcm } from '../src/scene/mix.ts';
 import { addMannequin } from '../src/scene/sample.ts';
 import { createSceneStore } from '../src/scene/store.ts';
 import type { Pick } from '../src/scene/store.ts';
@@ -249,6 +252,17 @@ const rewritten = () => wait(600);
   await settled();
   check('置き場が無い時も知らせる（消しただけでは知らせない）', quiet === 0 && lost === 1);
 
+  // 一杯の間も、引いている間の毎コマは試さない（試すたびに、音をまるごと Int16 に直す）
+  let tries = 0;
+  const tight = createGuideStore({ backend: { ...memory(), put: () => { tries++; return Promise.reject(new Error('quota')); } } });
+  await tight.ready;
+  tight.set('a', guide(7));
+  const t0 = performance.now();
+  let n = 0;
+  while (n < 10 || performance.now() - t0 < 200) { await wait(5); tight.set('a', { ...tight.get('a')!, offset: ++n / 100 }); }
+  const most = 2 + Math.floor((performance.now() - t0) / 300);
+  check('一杯の時も、引いている間は間をあけて試す', tries >= 1 && tries <= most, `set ${n} 回・試した回数 ${tries}（${most} 回まで）`);
+
   // 返事の来ない置き場（読み込みがいつまでも終わらない）
   const never = new Promise<never>(() => {});
   const stuck = createGuideStore({ backend: { all: () => never, put: () => never, remove: () => never } });
@@ -342,6 +356,22 @@ const rewritten = () => wait(600);
     await settled();
     check('2 本待っていても、頼んだ順に書く', b.log.join() === 'a:0,b:0,a:1,b:2', b.log.join(' '));
   }
+  // 音の差し替えと消すのは、間をあけない。あけて待っている間に閉じると、知らせを受けてから書き始めても書き切れない（Edge で確かめた）
+  for (const [when, drag] of [['書いた直後', false], ['引いて、間をあけて待っている途中', true]] as const) {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    if (drag) { move(s, 'a', 1); await settled(); }
+    s.set('a', guide(20, { offset: 2 }));
+    await settled();
+    check(`音を差し替えたら、すぐ書く（${when}）`, b.map.get('a')?.channels[0].length === 20 && b.log.join() === 'a:0,a:2', b.log.join(' '));
+    move(s, 'a', 3);
+    await settled();
+    const resting = b.log.length;
+    s.set('a', null);
+    await settled();
+    const gone = !b.map.has('a');
+    await rewritten();
+    check(`差し替えた音を引く時は、また間をあける・消すのはすぐで、後から書き戻さない（${when}）`, resting === 2 && gone && b.log.length === 2 && !b.map.has('a'), `${resting}・${gone}・${b.log.join(' ')}`);
+  }
   {
     const b = logged(); const p = page(); const s = await primed(b, p);
     move(s, 'a', 5);
@@ -410,6 +440,21 @@ const rewritten = () => wait(600);
     const r = room(); const a = r.open();
     await a.store.ready;
     a.store.set('a', guide(10));
+    await rewritten(); // 間はもうあいている
+    r.state.dead = true;
+    a.store.set('a', { ...a.store.get('a')!, offset: 4 });
+    await settled(); // 書き始めた。終わる前にページが終わる
+    a.leave();
+    const lost = r.back.map.get('a')?.offset;
+    r.state.dead = false;
+    const b = r.open();
+    await b.store.ready;
+    check('書いている途中に終わっても、開き直すと最後のずれになる', lost === 0 && b.store.get('a')?.offset === 4, `${lost}→${b.store.get('a')?.offset}`);
+  }
+  {
+    const r = room(); const a = r.open();
+    await a.store.ready;
+    a.store.set('a', guide(10));
     await settled();
     a.store.set('a', guide(20, { offset: 3 })); // 音の差し替え（控えの物は別の音）
     r.state.dead = true;
@@ -438,6 +483,29 @@ const rewritten = () => wait(600);
     await b.store.ready;
     check('壊れた控えは無いのと同じ', b.store.get('a')?.offset === 2);
   }
+  {
+    const r = room();
+    r.notes.map.set('assetmaker.rig.guide.last', JSON.stringify({ a: { since: 5, at: 9, offset: 3, volume: 1 } }));
+    r.back.map.set('a', packGuide('a', guide(10, { offset: 2 }), 1)); // 控えた音（5 に書いた）より前の、別の音
+    const b = r.open();
+    await b.store.ready;
+    check('置き場に在るのが控えた音より前の物なら、控えは当てない', b.store.get('a')?.offset === 2);
+  }
+}
+
+// ---- 消した音を手放す（60 秒・2 本で 23 MB ある）----
+{
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const s = createGuideStore({ backend: memory() });
+  await s.ready;
+  const lay = (id: string): WeakRef<Pcm> => { const g = guide(1000); s.set(id, g); return new WeakRef(g.pcm); };
+  const cut = lay('a');
+  const kept = lay('b');
+  await settled();
+  s.set('a', null);
+  for (let i = 0; i < 2; i++) { await settled(); gc(); }
+  check('消した音を手放す（残した音は持っている）', cut.deref() === undefined && kept.deref() !== undefined, `${cut.deref() === undefined}・${kept.deref() !== undefined}`);
 }
 
 // ---- 選んでいるキー ----

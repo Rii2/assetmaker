@@ -194,11 +194,12 @@ export function createGuideStore(o: {
    * 書き込みは頼んだ順に 1 つずつ。同じ id は、待つ間は 1 回だけ並べて、順番が来た時の中身を書く。書いたばかりの物は、少し間をあける
    * （ずらす・音量を引く間は毎コマ set が来る。毎回書くと、20 秒の音を 2 秒引くだけで 250 MB を書き、長い音では何秒も遅れる）。
    * 失敗しても画面の中の物はそのまま。画面が隠れる・閉じる時は、間を待たずに書く（待つと、最後の値が残らない）。
+   * 音の差し替えと消すのは、続けて来ないので間をあけない（閉じる知らせを受けてから書き始めても、書き切れない）。
    */
   let queue: Promise<void> = Promise.resolve();
   const waiting = new Set<string>();
-  /** 音を書き終えた時刻（時計を直しても狂わないように performance.now）。 */
-  const wrote = new Map<string, number>();
+  /** 最後に書いた音と、書き終えた時刻（時計を直しても狂わないように performance.now）。書けなかった時も覚える（一杯の時に、引く間の毎コマ試さない）。 */
+  const wrote = new Map<string, { pcm: Pcm; at: number }>();
   let failed = false;
   /** 間をあけるために待っている書き込み。 */
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -210,13 +211,19 @@ export function createGuideStore(o: {
   let writing: string | null = null;
   const page = o.page !== undefined ? o.page : realPage();
   const line = (id: string): void => { queue = queue.then(() => write(id)).catch(() => {}); };
+  /** あと何 ms 間をあけるか。書いたばかりの音のまま、ずれや音量だけが変わった時だけ。 */
+  const restOf = (id: string): number => {
+    const e = items.get(id);
+    const last = wrote.get(id);
+    return e && last && last.pcm === e.guide.pcm && !urgent.has(id) ? last.at + REST_MS - performance.now() : 0;
+  };
   const write = async (id: string): Promise<void> => {
     const e = items.get(id);
-    const rest = e && !urgent.has(id) ? (wrote.get(id) ?? -REST_MS) + REST_MS - performance.now() : 0; // 消すのは待たない
+    const rest = restOf(id);
     if (rest > 0) { timers.set(id, setTimeout(() => { timers.delete(id); line(id); }, rest)); return; } // ほかの音に順番を譲って、後で並び直す
     waiting.delete(id);
     urgent.delete(id);
-    if (!e) { await backend?.remove(id); return; }
+    if (!e) { wrote.delete(id); stored.delete(id); await backend?.remove(id); return; } // 消した音を持ち続けない
     try {
       if (!backend) throw new Error('置き場がありません');
       writing = id;
@@ -228,9 +235,11 @@ export function createGuideStore(o: {
       if (!failed) { failed = true; o.onFail?.(); }
     }
     writing = null;
-    wrote.set(id, performance.now());
+    wrote.set(id, { pcm: e.guide.pcm, at: performance.now() });
   };
   const save = (id: string): void => {
+    const timer = timers.get(id);
+    if (timer !== undefined && restOf(id) <= 0) { clearTimeout(timer); timers.delete(id); line(id); } // 間をあけて待っている所へ、音の差し替え・消すのが来た
     if (waiting.has(id)) return;
     waiting.add(id);
     line(id);
