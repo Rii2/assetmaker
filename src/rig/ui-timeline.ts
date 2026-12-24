@@ -59,11 +59,12 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   grip.setAttribute('aria-label', 'タイムラインの高さ');
   grip.title = '引く = 高さを変える・ダブルクリック = 中身に合わせる';
   const scroll = h('div', 'tl-scroll'), inner = h('div', 'tl-inner');
-  const rulerEl = h('div', 'tl-ruler'), rulerLab = h('div', 'tl-lab tl-ruler-lab'), easeBtn = h('button', 'tl-easebtn', '補間 ▾');
+  const rulerEl = h('div', 'tl-ruler'), rulerLab = h('div', 'tl-lab tl-ruler-lab'), easeBtn = h('button', 'tl-easebtn');
   easeBtn.type = 'button';
   easeBtn.hidden = true;
   easeBtn.setAttribute('aria-haspopup', 'menu');
-  easeBtn.setAttribute('aria-label', '選んだキーの補間');
+  easeBtn.setAttribute('aria-label', '選んだキーの間の動き方');
+  easeBtn.append(h('span', 'tl-ease-w', 'キーの間の'), '動き方 ▾'); // 狭い幅では、前半を畳む
   rulerLab.append(easeBtn);
   const axisEl = h('div', 'tl-track tl-ruler-track');
   axisEl.tabIndex = 0;
@@ -300,6 +301,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     }
     sig = next;
     const moved = id !== shownId, left = v.studio !== shownStudio && !v.studio;
+    if (v.studio && id && (moved || v.studio !== shownStudio)) bound.enter(); // 開いた直後から、どこも押さずにキーが効く
     shownId = id;
     if (v.studio !== shownStudio) {
       shownStudio = v.studio;
@@ -319,12 +321,13 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   });
 
   // ---- 幅・明暗 ----
-  let sizeRaf = 0;
+  let sizeRaf = 0, away = false;
   const onSize = (): void => {
     sizeRaf ||= requestAnimationFrame(() => {
       sizeRaf = 0;
       const w = tl.clientWidth;
-      if (w === 0) { liftToast(); return; }
+      if (w === 0) { away = true; liftToast(); return; }
+      if (away) { away = false; bound.enter(); } // 動画などへ行って戻った時も、開いた直後と同じ（押したのは作業の札なので、このままだとキーが効かない）
       if (w !== width) { width = w; layout(); renderNow(); } else { applyHeight(); win.sync(); } // 縦のスクロールの棒が出て、時間軸だけが狭くなった時も
     });
   };
@@ -346,8 +349,9 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   // ---- キー ----
-  const offKeysDown = bindKeys(tl, {
+  const bound = bindKeys(tl, {
     busy: () => edit.holding || (ctx.loose() && !edit.active), // 後ろは、ステージで関節を引いている間（キーで少しずつ動かしている間は、続けて受ける）
+    picked: () => keys.refs.length > 0,
     all: edit.all, copy: clip.copy, cut: clip.cut, duplicate: clip.duplicate,
     paste(mirror) { if (!clip.state().has) return false; clip.paste(mirror); return true; },
     remove() { if (!keys.refs.length) return false; edit.remove(); return true; },
@@ -358,6 +362,12 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     jump: (to) => stage.seek(to === 'start' ? 0 : ctx.anim()!.duration),
     step(dir) { const a = ctx.anim()!, t = stepKeyTime(keyTimes(a), stage.time(), dir); if (t !== undefined) stage.seek(snapMotionTime(a, t)); },
     nudge(dir) { if (!keys.refs.length) return false; edit.nudge(dir); return true; },
+    open() {
+      const v = rows.views().find((x) => (x.kind === 'flags' || x.id === 'mouth') && x.marks.some(edit.only)), m = v?.marks.find(edit.only);
+      if (!v || !m || !v.el.getClientRects().length) return false; // グラフの間、口の行は見えていない
+      openValue(v, m);
+      return true;
+    },
     escape() { if (pointer.cancel()) return true; if (!keys.refs.length) return false; edit.clear(); return true; },
   }, () => store.view.studio && ctx.anim() !== null && tl.offsetParent !== null);
   // 引いている最中の右クリックでは、小窓を出さない（途中の姿に効いてしまい、離した後も残る）。まだ動かしていなければ（指の長押し）、引くのをやめて小窓に譲る
@@ -379,7 +389,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
 
   return {
     dispose() {
-      offStore(); offKeys(); offTime(); offKeysDown();
+      offStore(); offKeys(); offTime(); bound.off();
       pointer.cancel(true);
       edit.dispose(); events.dispose(); sound.dispose(); top.dispose(); graph?.dispose();
       closeCard();

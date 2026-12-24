@@ -42,6 +42,7 @@ import type { DraftSlot } from '../project/drafts.ts';
 import { createAutosaver } from '../project/autosaver.ts';
 import type { WorkPart } from '../project/part.ts';
 import { outOfView } from '../shell/in-view.ts';
+import { typingIn } from '../shell/typing.ts';
 import type { RigSettled } from './types.ts';
 import type { RigActions, RigCall, RigDebug, RigImportPrefs, RigLiveSource, RigOpenImage, RigProgressFn, RigSection, RigSectionCtx, RigSectionMount, RigStage } from './ui-types.ts';
 
@@ -757,14 +758,14 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (f) void takeDropped(f);
   });
 
-  const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
   document.addEventListener('keydown', (e) => {
     if (!active || e.defaultPrevented) return; // ステージが先に受けた物は二重に効かせない
     const file = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : '';
     if (file === 's' || file === 'o') {
       e.preventDefault();
       if (e.repeat || document.querySelector('dialog[open]')) return;
-      if (typingIn(document.activeElement)) (document.activeElement as HTMLElement).blur(); // 打ちかけの名前や数を決めてから
+      const at = document.activeElement;
+      if (at instanceof HTMLInputElement || typingIn(at)) (at as HTMLElement).blur(); // 打ちかけの名前や数・動かしかけのつまみを決めてから
       stage.flushPending();
       if (anyBusy()) host.toast('処理中です');
       else if (file === 'o') void openFromMenu();
@@ -772,7 +773,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       else host.toast('保存するキャラクターがいません');
       return;
     }
-    if (typingIn(e.target) || document.querySelector('dialog[open]')) return;
+    if ((typingIn(e.target) && !(e.target instanceof HTMLSelectElement)) || document.querySelector('dialog[open]')) return; // 一覧は字を打つ所ではないので、選んだ直後も効く（動画と同じ）
     const h = historyKey(e);
     if (!h) return;
     e.preventDefault();

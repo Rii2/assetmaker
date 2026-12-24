@@ -906,7 +906,7 @@ async function main() {
     await press();
     await sleep(300);
     f = await here();
-    check('キーだけで「補間 ▾」→「曲線…」: 下に隠れていた欄が見える所へ来て、キーの印も出る', f.knob && f.seen && f.keyed && !(await lost()), JSON.stringify(f));
+    check('キーだけで「キーの間の動き方 ▾」→「曲線…」: 下に隠れていた欄が見える所へ来て、キーの印も出る', f.knob && f.seen && f.keyed && !(await lost()), JSON.stringify(f));
     await setSize(1280, 800);
     await ev(`document.activeElement.blur(); ${D}.keys.set([]); true`);
     await sleep(250);

@@ -19,6 +19,7 @@ import {
 } from '../src/rig/timeline-model.ts';
 import { labelFor } from '../src/rig/family.ts';
 import { FACE_CONTROLS, REST_BONE } from '../src/rig/types.ts';
+import { rangeParts } from '../src/rig/ui-timeline-ruler.ts';
 import type { FramePose, RigAnimation } from '../src/rig/types.ts';
 
 let passes = 0;
@@ -427,6 +428,29 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   check('合図の旗は、旗とだけ見分けられる', flags.every(isFlag) && !flags.some(isBlock) && !swapBlocks(a, 'mouth').some(isFlag));
   check('合図の旗: 画面の名前・知らない名前は書いたまま・1 つずつ別に指せる', flags.map((f) => f.label).join() === '足音,足音,当たり,ドア' && new Set(flags.map((f) => refId(f.refs[0]))).size === 4 && eventLabel('land') === '着地');
   check('旗の名前は、次の旗に当たらない時だけ出す', flagTexts(flags, [20, 50, 100, 400], 430).join() === 'false,true,true,false' && flagTexts(flags, [20, 60, 120, 400], 500).join() === 'true,true,true,true');
+}
+
+// ---- 再生範囲の端と × の置き場所（選びの帯の取っ手と重ねない）----
+{
+  /** いつもの所からずらした後の、始め・終わり・× の [左, 右]。 */
+  const parts = (r: readonly [number, number], w: number, s: readonly [number, number] | null) => {
+    const p = rangeParts(r, w, s), x0 = p.x === 'right' ? r[1] + 10 : p.x === 'left' ? r[0] - 24 : r[1] - 20;
+    return [[r[0] - 7, r[0]], [r[1], r[1] + 7], [x0, x0 + 14]].map(([l, e], i) => [l + p.shift[i], e + p.shift[i], p.reach[i][0], p.reach[i][1]]);
+  };
+  const far = rangeParts([100, 300], 600, [150, 250]), none = rangeParts([100, 300], 600, null);
+  check('帯が無い時は、いつもの所（押せる所の広がりも 5 px）・帯の端が遠い時も、ずらさない', none.shift.join() === '0,0,0' && none.reach.flat().join() === '5,5,5,5,5,5' && none.x === 'right' && far.shift.join() === '0,0,0' && far.x === 'right');
+  check('× は、右に入らなければ左・そこにも入らなければ中（今までどおり）', rangeParts([100, 590], 600, null).x === 'left' && rangeParts([10, 590], 600, null).x === 'in');
+  check('端が同じ所なら、帯の取っ手は外・範囲の端は内に並ぶ', parts([100, 300], 600, [100, 300]).slice(0, 2).map((p) => p.slice(0, 2).join()).join(' ') === '100,107 293,300');
+  const bad: string[] = [];
+  let n = 0;
+  for (const w of [260, 640]) for (const [a, b] of [[10, 100], [60, 70], [10, 22], [100, w - 10], [w - 22, w - 10], [10, w - 10], [80, 200]]) for (let s0 = 10; s0 <= w - 14; s0 += 3) for (let s1 = s0 + 4; s1 <= w - 10; s1 += 3) {
+    n++;
+    const mine = parts([a, b], w, [s0, s1]), seen = [...mine, [s0 - 9, s0], [s1, s1 + 9]];
+    // 押せる所の広がりも、ほかの部品の見えている所にかぶせない
+    if (mine.some(([l, r, x, y], i) => l < 0 || r > w || seen.some((q, j) => j !== i && l - x < q[1] - 1e-6 && q[0] < r + y - 1e-6))) bad.push([w, a, b, s0, s1].join());
+  }
+  check(`帯の端がどこに来ても、範囲の端 2 つと ×・帯の端 2 つが重ならず、時間軸の中に入る（${n} 通り）`, n > 10000 && bad.length === 0, `${bad.length} 通り: ${bad.slice(0, 4).join(' / ')}`);
+  check('見えていない端（拡大して外へ出た物）は、引き戻さない', rangeParts([-80, 700], 600, [-80, 700]).shift.every((d, i) => i === 2 || Math.abs(d) <= 16) && parts([-80, 300], 600, [-80, 300])[0][1] <= 0);
 }
 
 // ---- 高さ ----

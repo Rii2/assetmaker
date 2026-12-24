@@ -1,4 +1,4 @@
-// 右クリック（Shift+F10）の小窓と、「補間 ▾」の中身。押した所（指の下）に出す。
+// 右クリック（Shift+F10）の小窓と、「キーの間の動き方 ▾」の中身。押した所（指の下）に出す。
 import { markSelected } from './timeline-model.ts';
 import type { Mark } from './timeline-model.ts';
 import type { AnyRef } from './pose-types.ts';
@@ -19,7 +19,7 @@ export interface TlMenu {
   ruler(e: MouseEvent, t: number): void;
   /** 選んでいるキーの小窓を、再生の線の所に出す（タイムライン全体にフォーカスがある時の Shift+F10）。 */
   picked(at: { x: number; y: number }, t: number): void;
-  /** 「補間 ▾」。 */
+  /** 「キーの間の動き方 ▾」。 */
   ease(from: HTMLElement): void;
   /** 窓を出す所を、画面の (x, y) に置いた目に見えない要素（窓を閉じると、フォーカスはタイムラインへ）。 */
   at(x: number, y: number): HTMLElement;
@@ -73,13 +73,13 @@ export function createMenu(ctx: TlCtx, edit: TlEdit, clip: TlClip, ruler: TlRule
     picked(p, t) { showMenu(at(p.x, p.y), common(t), 'キーの操作'); },
     ruler(e, t) {
       showMenu(under(e), [
-        { label: 'ここを再生範囲の頭に', run() { ruler.setRange('from', t); } },
+        { label: 'ここを再生範囲の始めに', run() { ruler.setRange('from', t); } },
         { label: 'ここを再生範囲の終わりに', run() { ruler.setRange('to', t); } },
         ...(store.view.range ? [{ label: '再生範囲を消す', run: ruler.clearRange }] : []),
         sep,
         { label: 'ここに合図を打つ', run() { o.event(t); } },
       ], '時刻の操作');
     },
-    ease(from) { if (keys.refs.length) showMenu(from, [...edit.easeItems(), sep, del()], '補間'); },
+    ease(from) { if (keys.refs.length) showMenu(from, [...edit.easeItems(), sep, del()], 'キーの間の動き方'); },
   };
 }
