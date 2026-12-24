@@ -108,14 +108,22 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
 }
 
 /**
- * いつもの顔が半目・見開きのキャラクターの、目の sy の内訳（lid = まぶたの分・sy = それを除いた、動きの分。ずっと 1 なら省く）。ふつうの顔なら空。
+ * いつもの顔が半目・見開きのキャラクターか、まぶたを動かす動きの、目の sy の内訳（lid = まぶたの分・sy = それを除いた、動きの分。ずっと 1 なら省く）。どちらでもなければ空。
  * 「閉じ」の絵には、まぶたの分を掛けない（faceItems と同じ）。自動のまばたき・混ぜ・着せ替えで出る絵は player にしか分からないので、内訳を渡して掛け分ける。
  */
-function lidRows(c: RigCharacter, t: RigTemplate, a: RigAnimation): NonNullable<RigDocMotion['lids']> {
+function lidRows(c: RigCharacter, t: RigTemplate, a: RigAnimation, bones: RigDocMotion['bones']): NonNullable<RigDocMotion['lids']> {
   const out: NonNullable<RigDocMotion['lids']> = {};
-  if (!c.face?.lidL && !c.face?.lidR) return out;
+  if (!c.face?.lidL && !c.face?.lidR) {
+    // ふつうの顔: 焼き込んだ目の sy が、そのまま、まぶたの分（開いた絵の見え方は変わらない）。目を自分でも伸び縮みさせる動きは、分けられないので付けない
+    for (const [eye, lid] of [['eyeL', 'lidL'], ['eyeR', 'lidR']]) {
+      const row = bones[eye]?.sy;
+      if (row && a.tracks.some((x) => x.bone === lid && x.keys.some((k) => k.v !== 0)) && !a.tracks.some((x) => x.bone === eye && x.prop === 'sy')) out[eye] = { lid: row };
+    }
+    return out;
+  }
   // まぶただけの動き（目は「開き」の印のまま）を、いつもの焼き込みに通して読む
-  const lids = rigidFaceMotion(c, t, { ...a, tracks: a.tracks.filter((x) => x.bone === 'lidL' || x.bone === 'lidR'), slotTracks: ['eyeL', 'eyeR'].map((slot) => ({ slot, tags: [{ t: 0, tag: 'open' as const }] })) });
+  const none = { variants: [], active: 0 }; // 目の絵は外して読む（着ている絵そのものが「閉じ」でも、まぶたの分を落とさない）
+  const lids = rigidFaceMotion({ ...c, slots: { ...c.slots, eyeL: none, eyeR: none } }, t, { ...a, tracks: a.tracks.filter((x) => x.bone === 'lidL' || x.bone === 'lidR'), slotTracks: ['eyeL', 'eyeR'].map((slot) => ({ slot, tags: [{ t: 0, tag: 'open' as const }] })) });
   for (const eye of ['eyeL', 'eyeR']) {
     const read = (x: RigAnimation): RigKey[] | null => slim(keysOf(x.tracks.find((k) => k.bone === eye && k.prop === 'sy')?.keys ?? []), 1);
     const lid = read(lids), sy = lid && read(a);
@@ -132,7 +140,7 @@ function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, src: RigAni
     const keys = slim(keysOf(tr.keys), REST[tr.prop]);
     if (keys) (bones[tr.bone] ??= {})[tr.prop] = keys;
   }
-  const lids = lidRows(c, t, src);
+  const lids = lidRows(c, t, src, bones);
   const slots: NonNullable<RigDocMotion['slots']> = {};
   const own = new Set((a.slotTracks ?? []).map((s) => s.slot));
   for (const s of a.slotTracks ?? []) {

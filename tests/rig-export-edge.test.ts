@@ -158,6 +158,10 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
   const deep = watch(c, motion({ duration: 1, tracks: lids([{ t: 0, v: 0.9, ease: 'linear' }, { t: 0.56, v: 0.9, ease: 'linear' }, { t: 0.6, v: 0.5, ease: 'linear' }, { t: 1, v: 0.5 }]), slotTracks: [{ slot: 'eyeL', tags: [{ t: 0, tag: 'closed' }, { t: 0.56, tag: null }] }] }));
   const odd = deep.find((r) => (r.shut ? Math.abs(r.sy - 1) > 1e-6 : r.sy < 0.2 || r.sy > 0.561));
   check('まぶたの境目: 印が格子の外で終わっても、閉じた絵はつぶれず、開いた絵は大きく開かない', !odd && deep.some((r) => r.shut) && deep.some((r) => !r.shut && r.sy < 0.25), odd ? `${odd.t.toFixed(3)} 秒 ${odd.sy.toFixed(3)}` : `${deep.length} 時刻`);
+  // 今の絵そのものが「閉じ」の目: 「開き」の絵もある組でも、まぶたの動きの間、閉じた絵はつぶれない
+  const asleep: RigCharacter = { ...c, slots: { ...c.slots, ...Object.fromEntries(['eyeL', 'eyeR'].map((s) => [s, { variants: [{ ...c.slots[s]!.variants[0], name: '開き目' }, c.slots[s]!.variants.find((v) => variantTag(v.name) === 'closed')!], active: 1 }])) } };
+  const nap = watch(asleep, motion({ duration: 1, tracks: blink })), pressed = nap.find((r) => !r.shut || Math.abs(r.sy - 1) > 1e-6);
+  check('まぶたの境目: 今の絵が「閉じ」の目は、「開き」の絵があっても、まばたきの間ずっとつぶれない', !pressed && nap.length === 240, pressed ? `${pressed.t.toFixed(3)} 秒で ${pressed.sy.toFixed(3)}` : `${nap.length} 時刻`);
   // 組み込みの動き: いつもの顔のまぶたは動かないので、開いた絵は決まった値・閉じた絵は 1
   let eyes = 0, spots = 0, mixed = '';
   for (const id of ['front-sd', 'quad-standard']) for (const lid of [0.45, 0.7]) {

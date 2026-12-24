@@ -272,8 +272,8 @@ function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnim
   const owned = wornAlts(c.skins, slot, content);
   /** その指し方の間、まぶたの分だけつぶすか（rigidFace と同じ決まり）。 */
   const soft = (g?: SwapKey): boolean => {
-    const named = pickHolds(content, g, owned) ? pickAttachment(slot, content, g, owned) : undefined;
-    return named ? variantTag(named.name) !== 'closed' : g?.tag !== 'closed';
+    const art = pickAttachment(slot, content, g, owned);
+    return art ? variantTag(art.name) !== 'closed' : g?.tag !== 'closed';
   };
   const own = (at: number): number => sampleAnimation(a, at).bones[slot]?.sy ?? 1;
   const tags = (flat.slotTracks ?? []).flatMap((s) => (s.slot === slot ? s.tags ?? [] : [])).filter((g) => !a.loop || g.t < a.duration - NEAR).sort((x, y) => x.t - y.t);
@@ -289,7 +289,7 @@ function holdLid(c: RigCharacter, t: RigTemplate, a: RigAnimation, flat: RigAnim
     if (!prev) continue;
     // つぶす絵に替わる時は、まぶたが深くても（印の終わりが格子の外で、閉じた絵に替わらない所）つぶした値にする
     const pose = sampleAnimation(a, at);
-    const v = now ? rigidFace(c, t, { ...pose, slots: { ...pose.slots, [slot]: { tag: 'open' } } }).bones[slot]?.sy ?? 1 : own(at);
+    const v = now ? rigidFace(c, t, { ...pose, slots: { ...pose.slots, [slot]: { ...g, tag: g?.tag ?? 'open' } } }).bones[slot]?.sy ?? 1 : own(at);
     if ([prev, { t: at, v }, line.keys[i]].every((k) => Math.abs(k.v - own(k.t)) <= 1e-5)) continue; // 前後のどこでも、まぶたでつぶれていない（値は跳ばない）
     line.keys.splice(i, line.keys[i].t < at + NEAR ? 1 : 0, { t: at, v: Math.round(v * 1e5) / 1e5, ease: 'linear' });
     prev.ease = 'step';

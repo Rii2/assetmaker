@@ -83,7 +83,10 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
         // 時刻の進み方は別に確かめて、姿勢は同じ時刻で比べる（切り替えのキーの真上では、足し算の端数で 1 コマ分かれる）
         const lap = a.loop ? Math.abs(hero.time() - (time % a.duration)) : Math.abs(hero.time() - Math.min(time, a.duration));
         if (Math.min(lap, Math.abs(lap - a.duration)) > 1e-6) worst = Infinity;
-        const s = solve(c, t, stepAuto(auto, c, t, sampleAnimation(a, hero.time()), dt, JOB.auto));
+        const now = sampleAnimation(a, hero.time()), pose = stepAuto(auto, c, t, now, dt, JOB.auto), bones = { ...pose.bones };
+        // まぶたを動かす動きの間の自動のまばたき: 「閉じ」の絵に、焼き込んだまぶたの分は掛からない（編集画面で元の動きを見た時と同じ。1e でも確かめる）
+        for (const [eye, lid] of [['eyeL', 'lidL'], ['eyeR', 'lidR']]) if (pose.slots[eye]?.tag === 'closed' && now.slots[eye]?.tag !== 'closed' && own.tracks.some((x) => x.bone === lid) && bones[eye]) bones[eye] = { ...bones[eye], sy: 1 };
+        const s = solve(c, t, { ...pose, bones });
         const g = gap(hero.items(), s);
         cases++;
         if (g > worst) { worst = g; worstAt = `${t.id}/${a.id} ${time.toFixed(3)} 秒`; }
@@ -235,9 +238,25 @@ function gap(items: readonly RigItem[], s: SolvedPose): number {
       before = Math.max(before, Math.abs(tall(eye(prev.items(), 'eyeL').matrix) / tall(g.matrix) - scale(lidL)));
     }
   }
+  // ふつうの顔でも、まぶたを動かす動き（半目・ジト目など）の間の自動のまばたきは、閉じた絵をつぶさない
+  let lidded = 0, squash = 0, which = '';
+  for (const a of PRESET_ANIMATIONS.filter((x) => fits(x, t) && ['face-half', 'face-jito', 'face-down', 'face-doubt', 'face-turn'].includes(x.id))) {
+    const h = new RigAsset(docOf(c0, t, [a])).create({ play: a.id }), st = createAuto(1);
+    for (let i = 0; i < 360; i++) {
+      h.update(1 / 30);
+      const s = solve(c0, t, stepAuto(st, c0, t, sampleAnimation(a, h.time()), 1 / 30, JOB.auto)), g = eye(h.items(), 'eyeL'), w = s.items.find((x) => x.slot === 'eyeL')!;
+      if (g.image.tag !== 'closed' || w.attachment.id !== g.image.id) continue;
+      lidded++; const d = Math.abs(tall(g.matrix) - tall(w.m)); if (d > squash) { squash = d; which = `${a.id} ${h.time().toFixed(2)} 秒`; }
+    }
+  }
+  check('ふつうの顔でも、まぶたを動かす動きの間のまばたきは、編集画面の「閉じ」の絵と同じ高さ', lidded > 20 && squash < 1e-4, `${lidded} 回・ずれ ${squash.toFixed(6)} ${which}`);
+  // 閉じ目の衣装を着たまま書き出しても、内訳は付く: 閉じ目はつぶれず、開いた目の衣装に替えると半目になる
+  const wake = addSkin(setFace(c0, { lidL: 0.6, lidR: 0.6 }), 'ふだん'), closedAt = c0.slots.eyeL!.variants.findIndex((v) => v.name === '閉じ目'), nap = addSkin(['eyeL', 'eyeR'].reduce((c, s) => setActive(c, s, closedAt), wake), '寝顔');
+  const doze = new RigAsset(docOf(nap, t, [idle])).create({ play: 'idle', auto: { breath: 0, blink: 0, sway: 0 } }), worn = ['寝顔', 'ふだん'].map((skin) => { doze.setSkin(skin); doze.update(0); const e = eye(doze.items(), 'eyeL'); return `${e.image.name} ${tall(e.matrix).toFixed(3)}`; }).join('・');
+  check('半目の顔のキャラクターを、閉じ目の衣装のまま書き出しても、ふだんの衣装に替えると半目になる', closedAt >= 0 && worn === '閉じ目 1.000・基本 0.472', worn);
   check('半目・見開きの顔でも、「閉じ」の絵はつぶれず伸びず、開いた絵だけがまぶたの分になる（でたらめな切り替え・重ね・着せ替え）', off < 1e-4 && shut > 200, `閉じた絵 ${shut} 回・倍率のずれ 最大 ${off.toFixed(6)}（${at}）`);
   check('半目・見開きの顔の自動のまばたきは、編集画面の「閉じ」の絵と同じ高さ', editor < 1e-4 && blinks > 10, `${blinks} 回・ずれ ${editor.toFixed(6)}`);
-  check('目の内訳（lids）は半目・見開きの顔にだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && !JSON.stringify(docOf(setFace(c0, { gazeX: 0.5, browL: 0.4 }), t, [idle])).includes('"lids"'));
+  check('目の内訳（lids）は、半目・見開きの顔か、まぶたを動かす動きにだけ付き、骨の sy は今までどおり。lids の無い前の JSON も今までどおり動く', kept && before < 1e-4 && plain.motions.every((m) => !('lids' in m)) && !JSON.stringify(docOf(setFace(c0, { gazeX: 0.5, browL: 0.4 }), t, [idle])).includes('"lids"'));
 }
 
 // ---- 1f. 着ている色違いに、対になる写しが 1 枚も無いスロットでも、名指しの「基本」は着ている色のまま ----------------
