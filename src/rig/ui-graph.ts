@@ -188,9 +188,11 @@ export const mountGraph: RigGraphFactory = ({ root, store, keys, axis, onAxis, s
     } else if (p.what === 'point') movePoint(p, dx, dy); else moveKnob(p, dx, dy);
     later();
   }
+  /** 指の所 raw（秒）で立つ時刻。つかんだ時の時刻 t の方が近ければ t（組み込みの動きを複製した物には、1/24 秒の外のキーが多い。引いている間の動きには、もう t のキーが無いので、snap だけでは元の時刻へ戻れない）。 */
+  const stand = (raw: number, t: number): number => { const to = snap(raw); return Math.abs(raw - t) <= Math.abs(raw - to) ? t : to; };
   function movePoint(p: PointPull, dx: number, dy: number): void {
     const { kind, t } = p.pt, wide = Math.abs(dx) >= Math.abs(dy);
-    const dt = p.shift && !wide ? 0 : snap(X.t(X.x(t) + dx)) - t;
+    const dt = p.shift && !wide ? 0 : stand(X.t(X.x(t) + dx), t) - t;
     const dv = p.shift && wide ? 0 : within(p.group, pulled(kind, ...p.group.see, dy));
     follow(p.group, dv);
     const now = t + shift(p.group, dt, dv, t);

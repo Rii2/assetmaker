@@ -819,6 +819,17 @@ async function main() {
     const seen = p.length, away = await pullAt(p[0].x, p[0].y, [-4, -12, 12], async (y) => Math.round(Math.abs((await dots('rot'))[0].y - y) * 10) / 10);
     check('見えていないキーも一緒に選んで引く: つかんだ点が、指から離れない（縦の幅が飛ばない）', seen === 2 && (await picked()) === 6 && Math.max(...away) <= 2, `見えている点 ${seen}・選び ${await picked()}・指との差 ${away.join(' ')}`);
     await ev(`window.__zoom = { from: 0, to: 1 }; for (const f of window.__axisSubs) f(); true`);
+    // 1/24 秒の外のキー（組み込みの動きを複製した物に多い）を、右へ引いて、元の所へ戻す
+    await setMotion({ duration: 2, tracks: [track('armUpperL', 'rot', [[0, 0], [0.3, -40], [1, 10]])] });
+    await frames(3);
+    const loose = await motion(), went = [];
+    p = await dots('rot');
+    await mouse('mouseMoved', p[1].x, p[1].y);
+    await mouse('mousePressed', p[1].x, p[1].y);
+    for (const dx of [60, 30, 0]) { await mouse('mouseMoved', p[1].x + dx, p[1].y, { buttons: 1 }); await frames(3); went.push((await keysOf('armUpperL', 'rot'))[1].t); }
+    await mouse('mouseReleased', p[1].x, p[1].y);
+    await frames(3);
+    check('1/24 秒の外のキーも、引いて元の所へ戻せば、元の時刻のまま', went[0] > 0.4 && (await motion()) === loose, `${went.map((t) => t.toFixed(4)).join(' ')} → ${at(await keysOf('armUpperL', 'rot'))}`);
     // 幅を下へ引き続ける
     await setMotion({ duration: 2, tracks: [track('armUpperL', 'sx', [[0, 1], [1, 1.2], [2, 1]])] });
     await clickOn('#gr-host .gr-tab[data-kind="sx"]');
