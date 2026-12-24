@@ -426,3 +426,41 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line:
 - `git stash`・`clean`・`reset --hard`・枝の切り替え・push・依存の追加をしない。`git commit` は単独の呼び出しで。
 - 終わる前に: `npx tsc --noEmit` が 0・自分の試験と、触ったファイルに関わる既存の試験（1 回）・自分の枝にコミット。全部の試験は主が統合の後に流す。
 - 報告: 作った物・決めた事（この文書に無い判断）・流した検査と結果・できなかった事・見つけた担当外の不具合。
+
+## 11. アニメで見ている動きと声を、そのまま動画へ（CARRY）
+
+今は、10 アニメでしゃべらせた後に「動画に入れる」を押しても、11 動画では「待機」で置かれ、声も付いて来ない（12-24 に、本物の PSD で通して分かった）。見ている物を、そのまま渡す。
+
+**渡す物** `src/rig/panel.ts` の `getCurrent()`（11 動画の `RigSnapshot`）に 1 つ足す:
+
+```ts
+/** 見ている動きと、それに敷いた音。動きなし・このキャラに使えない動き（motionFits が false）なら null。 */
+showing?: { motionId: string; guide: RigGuide | null } | null
+```
+
+**計算** 新 `src/scene/carry.ts`（DOM・乱数・時計なし。音の符号化も中でしない）:
+
+```ts
+export interface Carry { motionId: string; /** 敷いた音。bytes = encodeWav した物。 */ sound: { name: string; bytes: Uint8Array; seconds: number; offset: number; volume: number; text: string } | null }
+export interface Carried { p: SceneProject; itemId: string | null; lineId: string | null; /** 入らなかった物（音がいっぱい・カットの上限）。 */ left: 'sound' | 'time' | null }
+export function carryInto(p: SceneProject, cutId: string, castId: string, c: Carry): Carried;
+/** この動きを、作品のどこかで使っているか。 */
+export function usesMotion(p: SceneProject, castId: string, motionId: string): boolean;
+```
+
+- **動き**: `addActor` で置いた人の動きを、見ていた動きに替える（頭からカットの終わりまで）。その出演者の一覧に無い動きなら、今までどおり「待機」。
+- **カットの長さ**: 置く前に人・絵・セリフ・効果音が 1 つも無いカットなら、繰り返さない動きか音が在る時だけ、長さ = 動きの終わりと音の終わりの遅い方（コマに切り上げ・0.5〜120 秒）。繰り返す動きで音が無ければ今のまま。何か在るカットは縮めず、足りない時だけ伸ばす。
+- **音に文が在る**（セリフから作った）: セリフにする。文（400 文字まで）・話す人 = 置いた人・始まり = ずれ・声 = その音・音量・字幕あり。口は、動きに口の行が在ればその行をセリフの頭からの秒に直した物（形・開き具合はそのまま。名前で指す絵は、名前から形が読めればその形、読めなければ開き。「出さない」は閉じ）、無ければ文から。`mouthByHand` は付けない。
+- **音に文が無い**: 効果音にする（始まり = ずれ・音量そのまま）。口は、動きの口の行がそのまま動く。
+- ずれが負の音は、頭を切って 0 秒から（切るのは呼ぶ側 = 画面。計算には 0 以上で渡す）。
+- 音がいっぱい（`addSound` が null）なら、動きだけ置いて `left: 'sound'`。
+
+**画面** `src/scene/panel.ts` の `takeFromRig()`（下の帯の「動画に入れる」・① の「＋ アニメから」が通る道）:
+
+- まだ居ないキャラ: 足して、今のカットに上の決まりで置く。知らせは「「演じた動き 1」で置きました」、音が在れば「声は「セリフ」に入れました」か「音は「効果音」に入れました」を続ける。
+- もう居るキャラ: 今までどおり姿を入れ替える。見ていた動きが自分の動きで、まだ作品で使っていない時は聞く:「「演じた動き 1」を、新しいカットにしますか」〔新しいカットにする〕〔姿だけ新しくする〕（姿が変わっていなければ〔やめる〕）。新しいカットは今のカットの次（背景は `addCut` の決まりのまま）。
+- どちらも 1 手（元に戻す 1 回で、姿も・カットも・音も前のまま）。置いた後は、その人を選んで頭へ送る。
+
+**試験**: 新 `tests/scene-carry.test.ts`（動き・長さ・文の在る音・無い音・負のずれ・いっぱい・古い作品）。通し 新 `scripts/e2e-pro-carry.mjs`: サンプルのキャラで、声のファイル＋文の口パクを作る → 「動画に入れる」→ その動き・セリフ・声・口・カットの長さ → 書き出した MP4 に音の道が在る → アニメへ戻って別の動きを作る → もう一度入れる → 聞かれて新しいカット → 元に戻す 1 回。`e2e-all.mjs` の組（`['pro-scene-tl', 'pro-scene-voice']`）に足す。
+
+**触るファイル**: 新 `src/scene/carry.ts`・`src/scene/panel.ts`（`RigSnapshot`・`putCast`・`takeFromRig`・`swapCast`）・`src/rig/panel.ts`（`getCurrent` の 1 行と型）・`docs` 以外の上の試験と通し。
