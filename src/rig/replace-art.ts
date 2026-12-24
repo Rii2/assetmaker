@@ -3,10 +3,10 @@
 //   ① スロットと、バリエーションの名前で合わせる ② 名前に意味の無い絵は、今の絵といちばん場所と形の似た物に合わせる ③ 残りは足す。
 import { OWN_ROOM, arranged, blendNote, cutAtJoint, fitCanvas, knownParts, ownVariants, packOwn, seatOwn, uniqueName } from './assign.ts';
 import { boneGroup, readSource } from './assign-read.ts';
-import type { OwnPart, Placed } from './assign-read.ts';
+import type { OwnPart, Placed, ReadOptions } from './assign-read.ts';
 import { addCustomSlot, cleanName } from './character.ts';
 import { slotDef } from './family.ts';
-import { isGuessTarget, isPlainName } from './guess.ts';
+import { givenName, isGuessTarget, isPlainName } from './guess.ts';
 import { splitPairs } from './pair-split.ts';
 import type { PairHalves } from './pair-split.ts';
 import { isLimbName, nameStem, normalizeName } from './slot-names.ts';
@@ -93,7 +93,7 @@ const isPair = (c: RigCharacter, to: readonly Old[]): boolean => to.length === 2
 const FIRM = /^(head|neck|chest|hip|(arm|leg)(Upper|Lower)[LR]|(hand|foot)[LR])$/;
 
 /** 1 通りの読み方で、新しい絵の行き先を全部決める。 */
-function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: { custom: ReadonlyMap<string, string>; split?: number; occupied: ReadonlySet<string>; guess: boolean }): Plan {
+function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: Omit<ReadOptions, 'shapes'>): Plan {
   const r = readSource(source, t, { ...o, shapes: false });
   const plan: Plan = { swaps: [], adds: [], own: [], loose: [], ignored: r.ignored, score: 0, sure: false };
   /** まだ新しい絵の決まっていない、今の絵。 */
@@ -187,10 +187,11 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
 
   // 名前に意味の無い絵: 場所と形のいちばん似た、残っている絵へ（似た組から 1 つずつ）
   const rest = new Set(r.loose), canvas = { x: 0, y: 0, w: source.width, h: source.height };
-  // 名前の無い絵がとても多い PSD では、取り込みが何枚かを 1 つのパーツに重ねている。同じ重ね方をして、よく似たパーツと入れ替える
-  if (rest.size > OWN_ROOM) for (const w of packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own)) {
+  // 名前の無い絵がとても多い PSD では、取り込みが何枚かを 1 つのパーツに重ねている。同じ重ね方をして、よく似た自分のパーツと入れ替える
+  const packs = (): Old[] => [...free].filter((e) => e.slot !== null && slotDef(c, e.slot)?.custom === true);
+  if (rest.size > OWN_ROOM && packs().length > 0) for (const w of packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own)) {
     const mine = w.guessed && w.layers.length > 1 ? [...rest].filter((p) => w.layers.some((q) => q.index === p.index)) : [];
-    const one = mine.length > 0 ? ownVariants({ layers: mine }, source)[0] : null, e = one && closest(one, [...free], SAME);
+    const one = mine.length > 0 ? ownVariants({ layers: mine }, source)[0] : null, e = one && closest(one, packs(), SAME);
     if (one && e) { take(one, [e]); for (const p of mine) rest.delete(p); }
   }
   const born = (e: Old): number => Number(e.a.id.slice(1)) || 0; // 色違いの写しは後から足した物なので、同じ形なら先の物
@@ -207,7 +208,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
       : !p.layer.hidden && slotDef(c, e.slot)?.custom === true && nameStem(slotDef(c, e.slot)!.name) === stem));
     const alone = same.length === 1 && [...rest].filter((q) => nameStem(q.layer.name) === stem && q.layer.hidden === p.layer.hidden).length === 1;
     const e = alone ? same[0] : closest(p, same, isPlainName(p.layer.name) ? ALIKE : 0);
-    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && isGuessTarget(p.layer, canvas)) plan.own.push({ name: p.layer.name, ...nearBone(c, p.layer, f), layers: [p], guessed: true }); else plan.loose.push(p);
+    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && isGuessTarget(p.layer, canvas)) plan.own.push({ name: givenName(p.layer), ...nearBone(c, p.layer, f), layers: [p], guessed: true }); else plan.loose.push(p);
   }
 
   const scores = plan.swaps.filter((s) => s.to[0].slot !== null).map((s) => like(s.p, s.to));
@@ -242,14 +243,16 @@ function nearBone(c: RigCharacter, p: Pic, f: number): { bone: string; group: Ow
  * 描き直した所だけの PSD なら今の絵の在り処を見ないと決まらない。
  */
 function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number): Plan {
-  const { custom, split } = knownParts(c, t, source);
+  const { custom, groups, split } = knownParts(c, t, source);
   // 意味の無い名前・同じ名前が何枚もある物は、名前では決めず、場所と形で合わせる
   const names = source.layers.map((l) => normalizeName(l.name));
   for (const n of [...custom.keys()]) if (isPlainName(n) || names.filter((m) => m === n).length > 1) custom.delete(n);
+  // 「パーツの名前 ＞ バリエーションの名前」のグループは、書き出した PSD の物。絵の名前が 1 つも合わなければ、たまたま同じ名前のグループ
+  for (const [n, id] of [...groups]) if (!source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
   let best: Plan | null = null;
   for (const guess of [true, false]) for (const occupied of [new Set<string>(), filled]) {
-    const p = planFor(c, t, source, f, { custom, split, occupied, guess });
+    const p = planFor(c, t, source, f, { custom, groups, split, occupied, guess });
     if (!best || p.score > best.score + 1e-6) best = p;
     if (best.sure) return best;
   }

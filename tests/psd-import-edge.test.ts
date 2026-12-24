@@ -109,8 +109,11 @@ console.log('--- 上限を超える枚数 ---');
   // 絵が何重にも重なる乱数の並びなので、同じ骨の絵を 1 つにまとめた分だけ、重なりの順が変わる（消えるのではない）。塗られている所は同じ
   const ink = (im: { data: Uint8ClampedArray }): string => { let n = ''; for (let i = 0; i < im.data.length; i += 4 * 97) n += im.data[i] === 255 && im.data[i + 1] === 255 && im.data[i + 2] === 255 ? '.' : '#'; return n; };
   check('塗られている所は PSD と同じ', ink(restOnWhite(c, FRONT)) === ink(stackOnWhite(s)));
-  const again = replaceArt(c, FRONT, { ...s, layers: s.layers.map((l): RigSourceLayer => ({ ...l, image: box(0, 0, l.image.width, l.image.height, GRAY).image })) });
+  const redrawn: RigSource = { ...s, layers: s.layers.map((l): RigSourceLayer => ({ ...l, image: box(0, 0, l.image.width, l.image.height, GRAY).image })) }, again = replaceArt(c, FRONT, redrawn);
   check('その PSD を描き直して差し替えても、どれも残らず入れ替わる', again.replaced === 60 && again.added === 0 && again.character.customSlots.length === c.customSlots.length && [...restOnWhite(again.character, FRONT).data].every((v) => v === 255 || v === 128), `${again.replaced}・${again.added}・${again.notes.join(' / ')}`);
+  const plain = buildCharacter(s, FRONT, PLAIN).character, swapped = replaceArt(plain, FRONT, redrawn).character;
+  const wrong = plain.loose.filter((v, i) => { const n = swapped.loose[i]; return n.x !== v.x || n.y !== v.y || n.image.width !== v.image.width || n.image.height !== v.image.height || n.image.data[0] !== GRAY[0]; });
+  check('当てずに取り込んだ 60 枚の未割り当ては、1 枚ずつ自分の描き直しと入れ替わる', plain.loose.length === 60 && swapped.loose.length === 60 && wrong.length === 0, `相手の違う絵 ${wrong.length} 枚`);
 }
 
 console.log('--- 同じ名前で、同時に見えている絵 ---');
