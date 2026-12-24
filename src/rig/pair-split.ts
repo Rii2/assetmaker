@@ -22,7 +22,7 @@ function pairLine(layers: readonly RigSourceLayer[], center: number): number | n
   if (spans.length < 2) return null;
   spans.sort((a, b) => a.x0 - b.x0);
   const total = spans.reduce((n, s) => n + s.area, 0);
-  const width = Math.max(...spans.map((s) => s.x1)) - spans[0].x0;
+  const width = spans.reduce((n, s) => Math.max(n, s.x1), -Infinity) - spans[0].x0; // 塊が 20 万個ある絵もある（Math.max へ並べて渡すと例外になる）
   const gaps: { at: number; w: number }[] = [];
   let right = spans[0].x1, left = spans[0].area;
   for (const s of spans.slice(1)) {

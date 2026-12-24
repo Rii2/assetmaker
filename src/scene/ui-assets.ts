@@ -1,5 +1,9 @@
 // ① 作品と素材: 枠の大きさ・出演者・絵・音。
+import './scene-voices.css';
+import { AMMOTION_MAX_BYTES, motionFromJson } from '../rig/motion-edit.ts';
+import { RigError } from '../rig/types.ts';
 import { inlineInput } from '../rig/ui-motion-dom.ts';
+import { addCastMotion } from './cast-motion.ts';
 import {
   addActor, addClip, addLayer, addImageItem, castUses, removeCast, removeImage, removeSound, renameCast, setCut, setProject,
 } from './edit.ts';
@@ -8,7 +12,7 @@ import { addMannequin } from './sample.ts';
 import { buildFromScript, parseScript } from './script.ts';
 import type { Script } from './script.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
-import { FRAME_MAX, FRAME_MIN, FRAME_SIZES, SCENE_FPS } from './types.ts';
+import { FRAME_MAX, FRAME_MIN, FRAME_SIZES, SCENE_FPS, SceneError } from './types.ts';
 import type { Ending } from './types.ts';
 import { Form, h, objId, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
@@ -32,6 +36,27 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
     ctx.commit(r.p, label);
     store.setView({ pick: { kind, id: r.id }, step });
   };
+
+  /** 「アニメ」から書き出した自分の動きを、この出演者に足す（読めない・合わない物は飛ばして、訳を言う）。 */
+  async function addMotions(castId: string): Promise<void> {
+    const files = await ctx.pickFiles('.ammotion', true);
+    if (!files.length) return;
+    const name = (): string => p().cast.find((m) => m.id === castId)?.name ?? ''; const added: string[] = []; const had: string[] = []; const failed = new Set<string>();
+    await ctx.run(1, '動きを読んでいます', async () => {
+      for (const file of files) {
+        try {
+          const a = motionFromJson(file.size > AMMOTION_MAX_BYTES ? '' : await file.text(), file.size);
+          await ctx.settled();
+          const r = addCastMotion(p(), a, castId);
+          if (!r.castId) failed.add(r.why); else if (r.p === p()) had.push(a.name); else { ctx.commit(r.p, '動きを足す', `job-motions-${castId}-${objId(files)}`); added.push(a.name); }
+        } catch (e) { if (!(e instanceof RigError)) throw e; failed.add(`「${file.name}」を読めませんでした（${e.message}）。「アニメ」で書き出した .ammotion を選んでください`); }
+      }
+      if (failed.size) throw new SceneError('bad_file', `${[...failed].slice(0, 2).join('。')}${failed.size > 2 ? `（ほか ${failed.size - 2} つ）` : ''}`);
+    });
+    const list = (x: readonly string[]): string => `${x.slice(0, 3).map((n) => `「${n}」`).join('')}${x.length > 3 ? ` ほか ${x.length - 3} つ` : ''}`;
+    if (added.length) ctx.toast(`${list(added)}を「${name()}」に足しました。「キャラと絵」の「動き」から選べます`);
+    else if (had.length) ctx.toast(`${list(had)}は、もう「${name()}」の動きに入っています`);
+  }
 
   // ---- 台本 ----
   const script: { text: string; read: Script; cast: Record<string, string>; unit: 'scene' | 'line'; look: 'subtitle' | 'bubble'; vertical: boolean; shots: boolean; replace: boolean } = { text: '', read: parseScript(''), cast: Object.create(null) as Record<string, string>, unit: 'line', look: 'subtitle', vertical: true, shots: true, replace: false };
@@ -127,6 +152,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
             f.more(`${m.name} の操作`, () => [
               { label: '名前を変える', run: () => { renaming = m.id; this.render(); } },
               { label: 'アニメの今のキャラに入れ替える', run: () => ctx.replaceWithRig(m.id) },
+              { label: '動きを足す…（.ammotion）', disabled: ctx.busy, run: () => { void addMotions(m.id); } },
               { label: '立体感とノーマルマップ…', run: () => ctx.editRelief('cast', m.id) },
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(m.name, castUses(p(), m.id), () => ctx.commit(removeCast(p(), m.id), 'キャラを消す')); } },
@@ -154,6 +180,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
         f.row(f.button('＋ 絵を足す', () => { void ctx.pickFiles(IMAGE_ACCEPT, true).then((x) => ctx.addFiles(x)); }));
 
         f.title('音', 'BGM・効果音・録音した声。WAV・MP3・M4A・OGG・FLAC');
+        const sounds = shown.length ? f.add(h('div', `sv-sounds${shown.length > 8 ? ' sv-long' : ''}`)) : null; // 収録の声をまとめて付けると何十本にもなるので、8 本を超えたらその場で送る
         for (const a of shown) {
           const row = h('div', 'se-asset');
           const play = h('button', 'se-play', '▶'); play.type = 'button'; play.setAttribute('aria-label', `${a.name} を聞く`);
@@ -166,7 +193,7 @@ export function mountAssets(root: HTMLElement, ctx: SceneCtx): Section {
               { sep: true, label: '', run: () => {} },
               { label: '消す', danger: true, run: () => { void drop(a.name, soundUses(a.id), () => ctx.commit(removeSound(p(), a.id), '音を消す')); } },
             ]));
-          f.add(row);
+          sounds!.append(row);
         }
         f.row(f.button('＋ 音を足す', () => { void ctx.pickFiles(SOUND_ACCEPT, true).then((x) => ctx.addFiles(x)); }));
         if (ctx.media.broken.length) f.note(`読めなかった素材: ${ctx.media.broken.join('・')}`);

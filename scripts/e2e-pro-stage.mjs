@@ -36,7 +36,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-accelerated-2d-canvas', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-accelerated-2d-canvas', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -154,14 +154,16 @@ async function pace(ms) {
   const [t1, w1] = await at();
   return (t1 - t0) / ((w1 - w0) / 1000);
 }
-/** 主の窓を最小化する・戻す（document.hidden が本当に変わる）。 */
-async function minimize(on) {
+/** 主の窓（main = false なら、写し先の別の窓 __w）を最小化する・戻す（document.hidden が本当に変わる）。Edge が裏で開くページもあるので、別の窓は「このページが開いた物」で見分ける。 */
+async function minimize(on, main = true) {
   const { targetInfos } = await send('Target.getTargets');
-  const { windowId } = await send('Browser.getWindowForTarget', { targetId: targetInfos.find((t) => t.type === 'page' && t.url.includes('e2e=1')).targetId });
+  const { windowId } = await send('Browser.getWindowForTarget', { targetId: targetInfos.find((t) => t.type === 'page' && (main ? t.url.includes('e2e=1') : !!t.openerId)).targetId });
   await send('Browser.setWindowBounds', { windowId, bounds: { windowState: on ? 'minimized' : 'normal' } });
-  await waitFor(`document.hidden === ${on}`, 5000, on ? '最小化' : '元の大きさ');
+  await waitFor(`${main ? 'document' : 'window.__w.document'}.hidden === ${on}`, 5000, on ? '最小化' : '元の大きさ');
   await sleep(300);
 }
+/** 別の窓を開いて、写し先にする。 */
+const openWindow = () => ev(`(() => { const w = window.open('', 'amlive', 'width=420,height=420'); if (!w) return false; window.__w = w; w.document.body.style.margin = '0'; const c = w.document.createElement('canvas'); c.style.cssText = 'display:block;width:100vw;height:100vh'; w.document.body.append(c); window.__wc = c; (window.__off ??= {}).w = ${D}.stage.mirrorTo(c, '#00b140'); return true; })()`, true);
 const bone = (p) => ({ rot: 0, tx: 0, ty: 0, sx: 1, sy: 1, ...p });
 const track = (b, prop, keys) => ({ bone: b, prop, keys: keys.map(([t, v]) => ({ t, v })) });
 /** 自分の動き ID を、この中身に置き換える。 */
@@ -195,9 +197,14 @@ const band = () => ev(`(() => { const q = (s) => document.querySelector('#rig-st
 /** 絵の座標 → 画面の座標。 */
 const toClient = (p) => ev(`(() => { const c = ${CV}, r = c.getBoundingClientRect(), [z, ox, oy] = c.dataset.xf.split(',').map(Number); return { x: r.left + ${p[0]} * z + ox, y: r.top + ${p[1]} * z + oy }; })()`);
 const jointsAt = async (t) => { await seek(t); return JSON.parse(await data('joints')); };
+/** キャラクターの「なめらかな変形」を外す・戻す（サンプルは変形あり。無い方は、揺れを 1/60 秒ずつ積む別の計算）。1 手として積む（preview だと、途中の「元に戻す」で変形が戻ってしまう）。戻り値 = 外す前に変形があったか。 */
+const plainBody = (on) => ev(`(() => { const s = ${D}.store; if (!${on}) { s.commit(window.__char, '変形を戻す'); return true; } window.__char = s.character; const c = { ...s.character }; const had = !!c.deform?.enabled; delete c.deform; s.commit(c, '変形を外す'); return had; })()`);
+/** 今の時刻の正しい絵: 別の時刻へ動かしてから戻して、頭から描き直させた物。 */
+const redrawn = async (cv) => { const t = await time(); await seek(t > 0.3 ? 0 : 0.5); await seek(t); return hash(cv); };
 
 /** どの手順も、スタジオ・時刻 0・自動の動きなし・何も選んでいない、から始める。 */
 async function reset() {
+  if (await ev('document.hidden')) await minimize(false); // 前の手順が途中で抜けた時（隠れたままだと、コマを待つ所で止まる）
   await ev(`(() => { for (const f of Object.values(window.__off ?? {})) f(); window.__off = {}; document.querySelectorAll('canvas[id^="m-"]').forEach((c) => c.remove()); window.__w?.close(); window.__w = null; ${D}.stage.setLive(null); return true; })()`);
   await setMotion({ tracks: [track('armUpperL', 'rot', [[0, 0], [0.5, -60], [1, 0]])] });
   await setView({ step: 3, animId: ID, studio: true, playing: false, speed: 1, auto: NOAUTO, showBones: false, selectedSlot: null, selectedBone: null, bg: 'light', pins: ['footL', 'footR'], limitsOn: true, onion: false, range: null, finish: false, trail: false });
@@ -269,6 +276,20 @@ async function main() {
     const s3l = await hash();
     await unlive();
     check('普通の再生（息・まばたき・揺れつき）を止めた所でも、外すと同じ絵・同じ時刻', s3l !== s3 && (await hash()) === s3 && near(await time(), 0.7), `${await time()}`);
+
+    await setMotion({ duration: 20, loop: true, tracks: [track('head', 'rot', [[0, -20], [20, 20]])] });
+    await ev(`${D}.stage.renderAt(3); true`);
+    await setView({ playing: true });
+    await sleep(200);
+    const went = [await time()];
+    await live(HEAD(30));
+    await sleep(700);
+    went.push(await time());
+    await unlive();
+    went.push(await time());
+    await sleep(300);
+    went.push(await time());
+    check('再生中につなぐと、下の時刻は止まって待つ・外すと、そこから再生が続く', went[0] > 3.1 && went[1] - went[0] < 0.15 && went[2] - went[1] < 0.2 && went[3] - went[2] > 0.2 && (await view()).playing === true, went.map((t) => t.toFixed(2)).join(' → '));
 
     // 引いている途中でつながれたら、引く前へ戻す
     await reset();
@@ -374,7 +395,7 @@ async function main() {
     // 別の窓。20 秒の動きで測る（輪をまたがない）
     await setMotion({ duration: 20, loop: true, tracks: [track('head', 'rot', Array.from({ length: 41 }, (_, i) => [i / 2, i % 2 ? 30 : -30]))] });
     await ev(`${D}.stage.renderAt(0); true`);
-    const opened = await ev(`(() => { const w = window.open('', 'amlive', 'width=420,height=420'); if (!w) return false; window.__w = w; w.document.body.style.margin = '0'; const c = w.document.createElement('canvas'); c.style.cssText = 'display:block;width:100vw;height:100vh'; w.document.body.append(c); window.__wc = c; window.__off.w = ${D}.stage.mirrorTo(c, '#00b140'); return true; })()`, true);
+    const opened = await openWindow();
     await setView({ playing: true });
     await sleep(300);
     check('別の窓を開いて写し先にできる', opened === true && (await data('mirrors')) === '2', `${opened}・写し先 ${await data('mirrors')} 枚`);
@@ -445,7 +466,7 @@ async function main() {
     const normal = await play(0.5);
     check('普通の再生の 0.5 秒と、画素が同じ（ポーズ操作の絵とは違う）', fin === normal && fin !== pose, JSON.stringify({ fin, normal, pose }));
     // なめらかな変形の無いキャラクター（揺れを 1/60 秒ずつ積む方）でも同じ。サンプルは変形あり
-    const deform = await ev(`(() => { const s = ${D}.store; window.__char = s.character; const c = { ...s.character }; const had = !!c.deform?.enabled; delete c.deform; s.preview(c); return had; })()`);
+    const deform = await plainBody(true);
     const plain = [];
     for (const t of [0.25, 0.75]) { // スタジオの時刻は 1/24 秒の格子に吸着するので、格子に乗る時刻で比べる
       const n = await play(t);
@@ -453,8 +474,58 @@ async function main() {
       await seek(t);
       plain.push([await hash(EL('m-pix')), n]);
     }
-    await ev(`${D}.store.preview(window.__char); true`);
+    await plainBody(false);
     check('なめらかな変形の無いキャラクターでも、普通の再生と画素が同じ', deform && plain.every(([a, b]) => a === b) && plain[0][0] !== plain[1][0], JSON.stringify({ deform, plain }));
+    // 仕上がりのまま、ほかの物を変える。どの後も、今の設定・今の時刻の絵（前の絵の控えが残らない）
+    const act = (code) => ev(`(() => { const s = ${D}.store; ${code}; return true; })()`);
+    const edit = `const m = s.motions.find((x) => x.id === '${ID}'); s.commitMotion({ ...m, tracks: m.tracks.map((t) => t.bone === 'head' ? { ...t, keys: t.keys.map((k, i) => i === 1 ? { ...k, v: -40 } : k) } : t) }, '直す')`;
+    /** 動きも 1 手として積む（積んでいない動きは、ほかの物を積んだ時・元に戻した時に消える）。 */
+    const setSteady = async (m) => { await setMotion(m); await act(`s.commitMotion(s.motions.find((x) => x.id === '${ID}'), '用意')`); };
+    for (const smooth of [true, false]) {
+      if (!smooth) await plainBody(true);
+      await setSteady(legs);
+      await setView({ studio: true, finish: true, playing: false, auto: AUTO1, selectedBone: null });
+      await seek(0.5);
+      const stale = []; const seen = new Set([await hash(EL('m-pix'))]);
+      for (const [name, code] of [['キーを直す', edit], ['元に戻す', 's.undo()'], ['やり直す', 's.redo()'], ['自動の動きを切る', `s.setView({ auto: ${JSON.stringify(NOAUTO)} })`], ['骨を選ぶ', `s.setView({ selectedBone: 'handL', trail: true })`],
+        ['関節の位置を変える', 'const c = s.character; s.preview({ ...c, joints: { ...c.joints, head: { x: c.joints.head.x + 30, y: c.joints.head.y } } })'], ['仕上がりを切って入れる', 's.setView({ finish: false }); s.setView({ finish: true })']]) {
+        await act(code);
+        await frames(4);
+        const now = await hash(EL('m-pix'));
+        seen.add(now);
+        if (now !== await redrawn(EL('m-pix'))) stale.push(name);
+      }
+      // 演じている間に変えて、外す（外すと仕上がりへ戻る）
+      await setView({ auto: AUTO1, trail: false });
+      await frames(4);
+      const old = await hash(EL('m-pix'));
+      await live(HEAD(30));
+      await frames(4);
+      await setView({ auto: NOAUTO });
+      await frames(4);
+      await unlive();
+      const back = await hash(EL('m-pix'));
+      if (back !== await redrawn(EL('m-pix')) || back === old) stale.push('演じている間に自動の動きを切る');
+      if ((await ev(`!!${D}.store.character.deform?.enabled`)) !== smooth) stale.push('（変形の有無が、途中で変わった）');
+      if (!smooth) await plainBody(false);
+      check(`仕上がりのまま、または演じている間に何を変えても、いつも今の設定の絵（変形${smooth ? 'あり' : 'なし'}）`, stale.length === 0 && seen.size === 4, `${stale.length ? `古い絵: ${stale.join('・')}・` : ''}${seen.size} 通りの絵（はじめ・キーを直した・自動の動きを切った・関節を動かした）`);
+    }
+    // 範囲の外から再生: 飛び込んだ 1 コマ目から、範囲の頭の絵（変形の無い方は揺れを積むので、前の姿勢を引きずると髪が跳ねる）
+    await plainBody(true);
+    await setMotion({ duration: 4, loop: true, tracks: [track('head', 'rot', [[0, 0], [1, 0], [2, 60], [3, -60], [4, 0]])] });
+    await setView({ studio: true, finish: true, playing: false, auto: { ...NOAUTO, sway: 1 }, range: [2, 3] });
+    await seek(2);
+    const enter = await hash(EL('m-pix'));
+    const jumped = [];
+    for (const from of [0, 3.5]) {
+      await seek(from);
+      const first = await ev(`new Promise((res) => { const s = ${D}.store, c = ${EL('m-pix')}; const H = () => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 2166136261; for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619); return h >>> 0; }; let n = 0; s.setView({ playing: true }); const f = () => { if (${D}.stage.time() === 2) { const h = H(); s.setView({ playing: false }); res(h); } else if (++n > 20) { s.setView({ playing: false }); res(null); } else requestAnimationFrame(f); }; requestAnimationFrame(f); })`);
+      jumped.push(first);
+    }
+    await plainBody(false);
+    check('仕上がりで、範囲の外（前・後ろ）から再生しても、揺れが跳ねない（1 コマ目が、範囲の頭を止めて見た絵と同じ）', jumped.every((h) => h === enter), JSON.stringify({ enter, jumped }));
+    await setMotion({ ...legs, ground: 'lock' });
+    await setView({ range: null, auto: AUTO1 });
     await setView({ studio: true, finish: true, playing: false });
     await seek(0);
     await setView({ playing: true });
@@ -501,6 +572,24 @@ async function main() {
     const t = await time();
     check('点を押すと、その時刻へ移る', Math.min(Math.abs(t - 0.25), Math.abs(t - 0.75)) < 1.01 / 24, `${t}`);
     check('点を押しても、動きは変わらない・骨の選びもそのまま', m0 === (await motion()) && (await view()).selectedBone === 'handL');
+    // 1 回目で時刻が移ると、関節が指の下に来る。続けて 2 回押しても、二度押しの操作（手・足 = ピン、ほか = 全体を見る）にしない
+    const twice = [];
+    for (const b of ['handL', 'armUpperL']) {
+      await setMotion({ tracks: [track('armUpperL', 'rot', [[0, 0], [0.5, -60], [1, 0]]), track('chest', 'rot', [[0, 0], [1, 25]])] });
+      await setView({ selectedBone: b });
+      await ev(`document.querySelectorAll('#rig-stage .rg-zoom button')[2].click(); true`);
+      const spot = (await jointsAt(0.25))[b];
+      await seek(1);
+      const q = await toClient(spot);
+      const was = [await data('xf'), await data('pins')];
+      await mouse('mouseMoved', q.x, q.y);
+      for (const clickCount of [1, 2]) { await mouse('mousePressed', q.x, q.y, { clickCount }); await mouse('mouseReleased', q.x, q.y, { clickCount }); }
+      await frames(4);
+      twice.push({ b, t: await time(), xf: (await data('xf')) === was[0], pins: (await data('pins')) === was[1], sel: (await view()).selectedBone });
+      await ev(`document.querySelector('#rig-stage .rg-fit').click(); true`);
+    }
+    check('点を続けて 2 回押しても、時刻が移るだけ（ピンも拡大も変わらない）', twice.every((x) => Math.abs(x.t - 0.25) < 1.01 / 24 && x.xf && x.pins && x.sel === x.b), JSON.stringify(twice));
+    await setView({ selectedBone: 'handL' });
     await setMotion({ duration: 2, tracks: [track('armUpperL', 'rot', [[0, 0], [0.51, -60], [2, 0]])] });
     await frames(3);
     check('動きが変わったら引き直す（2 秒 = 49 点 ＋ 格子の外のキー 1 点）', (await data('trail')) === '50', await data('trail'));
@@ -598,6 +687,25 @@ async function main() {
     const g4 = gap(l4, 1);
     check('ずらした短い音: 動きの 0.25〜0.75 秒だけ鳴る・鳴っていない間も時刻は進む', g4.max <= 1 / 24 && l4.some((x) => x.want === null && x.t < 0.2) && l4.some((x) => x.want === null && x.t > 0.8) && l4.filter((x) => x.want !== null).every((x) => x.t > 0.25 - 1 / 24 && x.t < 0.75 + 1 / 24), show(g4));
 
+    const worst = [];
+    for (const [name, seconds, offset, speed, range] of [['速さ 0.25', 1, 0, 0.25, null], ['速さ 0.5・音の途中から（ずらし -0.4）', 1, -0.4, 0.5, null], ['音が動きより長い・範囲 0.1〜0.3・速さ 2', 5, 0, 2, [0.1, 0.3]]]) {
+      await setView({ speed, range });
+      await song(seconds, offset);
+      await sleep(350);
+      const l = await listen(1100, offset);
+      const g = gap(l, range ? range[1] - range[0] : 1);
+      if (!(g.max <= 1 / 24 && g.n > 15 && g.two === 0)) worst.push(name);
+      worst.max = Math.max(worst.max ?? 0, g.max);
+    }
+    check('遅い再生・負のずらし・動きより長い音・短い範囲でも、音に付いてくる', worst.length === 0, `ずれ 最大 ${(worst.max * 1000).toFixed(1)} ms ${worst.join(' ')}`);
+    await setView({ speed: 1, range: null });
+    await song(1);
+    await ev(`new Promise((res) => { let n = 0; const s = ${D}.store; const f = () => { s.setView({ playing: n % 2 === 1 }); if (++n < 20) requestAnimationFrame(f); else res(true); }; f(); })`);
+    await waitFor(`${CV}.dataset.audio === '1'`, 3000, '止めてすぐ再生の後に鳴る');
+    await sleep(150);
+    const g7 = gap(await listen(800), 1);
+    check('止めてすぐ再生、を続けても、2 重に鳴らない・音に付いてくる', g7.two === 0 && g7.max <= 1 / 24 && g7.n > 30, show(g7));
+
     // 再生しながら引く（タイムラインの波形・大きさ・範囲の帯は、引いている間じゅう毎コマ変えてくる。置き場は、そのたびに音の入れ物を作り直す）
     await song(1);
     await sleep(300);
@@ -664,6 +772,27 @@ async function main() {
     await setMotion({ duration: 20, loop: true, tracks: [track('head', 'rot', [[0, -20], [20, 20]])] });
     await song(20);
     await waitFor(`${CV}.dataset.audio === '1'`, 3000, '長い音');
+
+    // 再生中に、今の動きが消えた（消した・足したのを元に戻した）
+    await ev(`${D}.store.removeMotion('${ID}', '動きを消す'); true`);
+    await frames(3);
+    const gone = [await silent(), await data('audio'), await shown(), await ev(`document.querySelector('#rig-stage .rg-time').textContent`)];
+    await ev(`${D}.store.undo(); true`);
+    await frames(3);
+    await waitFor(`${CV}.dataset.audio === '1'`, 3000, '元に戻すとまた鳴る');
+    check('再生中に動きが消えたら、音も止まり、「音」のボタンも消える・元に戻すとまた鳴る', gone[0] && gone[1] === '0' && !gone[2] && (await shown()), gone.join('・'));
+
+    // 使っていない音の出口は休む（無音でも、動いているだけで計算を使い続けるため）。次に鳴らす時は、起きるのを絵も待つ
+    await stop();
+    const awake = await ev(`window.__ac.at(-1).state`);
+    await waitFor(`window.__ac.at(-1).state === 'suspended'`, 8000, '出口が休む');
+    await setMotion({ loop: false, tracks: [track('head', 'rot', [[0, -20], [1, 20]])] });
+    await seek(0.25);
+    const woke = await ev(`new Promise((res) => { const s = ${D}.store, ac = window.__ac.at(-1), n0 = window.__nodes.length, t0 = performance.now(); let first = null, worst = 0, n = 0; s.setView({ playing: true }); const f = () => { const t = ${D}.stage.time(), at = ac.currentTime - Math.min(0.3, ac.outputLatency || ac.baseLatency || 0), on = window.__nodes.slice(n0).filter((x) => x.w <= at && x.stop === null).at(-1); if (first === null && t > 0.25) first = performance.now() - t0; if (on) { n++; worst = Math.max(worst, Math.abs(on.o + (at - on.w) - t)); } if (performance.now() - t0 < 650) requestAnimationFrame(f); else res({ skip: window.__nodes[n0]?.o, starts: window.__nodes.length - n0, wait: Math.round(first), worst: +(worst * 1000).toFixed(1), n, state: ac.state }); }; requestAnimationFrame(f); })`);
+    check('止めて 3 秒で音の出口が休む・次の再生で、頭を飛ばさずに鳴り、絵が音に付いてくる', awake === 'running' && woke.state === 'running' && near(woke.skip, 0.25) && woke.starts === 1 && woke.worst <= 1000 / 24 && woke.n > 10 && woke.wait < 500, `${awake}・${JSON.stringify(woke)}`);
+
+    await setMotion({ duration: 20, loop: true, tracks: [track('head', 'rot', [[0, -20], [20, 20]])] });
+    await waitFor(`${CV}.dataset.audio === '1'`, 3000, '長い音');
     await minimize(true);
     const hid = [await silent(), await time()];
     await sleep(900);
@@ -672,6 +801,31 @@ async function main() {
     const again = await time();
     await waitFor(`${CV}.dataset.audio === '1'`, 3000, '戻るとまた鳴る');
     check('窓が隠れたら、音も時刻も止まる・戻ると、その時刻から鳴り直す（飛ばない）', hid[0] && hid[1] === hid[2] && again - hid[1] >= 0 && again - hid[1] < 0.6, `${hid.join()} → ${again}`);
+
+    // 主の窓が隠れている間は、写し先の別の窓が進める。その窓も無くなったら、進める物が無いので音も止める
+    const ends = [];
+    for (const [name, end] of [['別の窓も最小化', () => minimize(true, false)], ['写し先を外す', () => ev(`window.__off.w(); delete window.__off.w; true`)], ['別の窓を閉じる', () => ev(`window.__w.close(); true`)]]) {
+      if (!(await openWindow())) { ends.push(`${name}: 窓が開かない`); continue; }
+      await seek(1);
+      await start();
+      await minimize(true);
+      await sleep(200);
+      const on = [await silent(), await time()];
+      await sleep(300);
+      const moves = (await time()) > on[1];
+      await end();
+      await sleep(400);
+      const off = [await silent(), await time(), await data('audio')];
+      await sleep(300);
+      const still = (await time()) === off[1];
+      if (on[0] || !moves || !off[0] || !still || off[2] !== '0') ends.push(`${name}: ${JSON.stringify({ on, moves, off, still })}`);
+      await ev(`window.__off.w?.(); delete window.__off.w; window.__w?.close(); true`);
+      await minimize(false);
+      await waitFor(`${CV}.dataset.audio === '1'`, 3000, `${name}の後、戻るとまた鳴る`);
+      await stop();
+    }
+    check('主の窓が隠れた後、別の窓も隠れる・写し先を外す・別の窓を閉じる、のどれでも音が止まる', ends.length === 0, ends.join(' / '));
+    await start();
     await altKey('Digit1');
     await waitFor(`document.getElementById('app').dataset.ws !== 'rig'`, 5000, 'Alt+1');
     await sleep(100);

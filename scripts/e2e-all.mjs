@@ -7,7 +7,7 @@
 // AI サーバは使わない（ASSETMAKER_AI=off。e2e-parts は中の偽サーバ）。本物の AI が要る手順は、これまでどおり各通しを --ai-url で流す。
 // ブラウザは Edge。別の場所の物を使うときは EDGE_PATH。出力とスクリーンショットは tests/out/e2e/<名前>/。
 import { spawn } from 'node:child_process';
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,7 @@ const EXTRA = {
 
 const all = readdirSync(join(ROOT, 'scripts')).map((f) => /^e2e-(.+)\.mjs$/.exec(f)?.[1]).filter((n) => n && n !== 'all').sort();
 const GROUPS = [['vecopt', 'restore', 'rig-timeline'], ['layers', 'cutout'], ['view', 'parts'], ['color', 'batch'], ['shell', 'presets', 'rig'],
-  ['pro-stage', 'pro-live', 'pro-timeline'], ['pro-curve', 'pro-motion', 'pro-intake'], ['pro-scene-tl', 'pro-scene-voice'],
+  ['pro-stage', 'pro-live', 'pro-timeline'], ['pro-curve', 'pro-motion', 'pro-intake'], ['pro-scene-tl', 'pro-scene-voice', 'pro-carry'],
   ['rig-studio', 'rig-parts', 'rig-stage', 'rig-motion']]; // 最後の組が、ここに書いていない物も全部流す
 let names = process.argv.slice(2);
 if (names[0] === '--group') {
@@ -48,15 +48,21 @@ let up = false;
 for (let i = 0; i < 100 && !up; i++) { up = await fetch(url).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 200)); }
 if (!up) { server.kill(); throw new Error('vite preview が起きません'); }
 
+// 通しと Edge の一時ファイルは、この回だけのフォルダに集めて、1 本終わるごとに丸ごと消す（Edge は止めた時に scoped_dir* などを残し、毎日たまると C ドライブがいっぱいになる）
+const TMP = join(ROOT, 'tests', 'out', 'tmp', String(process.pid));
+const sweep = () => {
+  try { rmSync(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); } catch (e) { console.log(`一時フォルダを消せませんでした: ${TMP}（${e.code ?? e.message}）`); }
+};
 const run = (n) => new Promise((res) => {
   const dir = join(OUT, n);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true }); mkdirSync(TMP, { recursive: true });
   const log = createWriteStream(join(dir, 'log.txt'));
   const t = Date.now();
-  const c = spawn(process.execPath, [join(ROOT, 'scripts', `e2e-${n}.mjs`), '--url', url, '--out-dir', dir, ...(EXTRA[n] ?? [])], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const c = spawn(process.execPath, [join(ROOT, 'scripts', `e2e-${n}.mjs`), '--url', url, '--out-dir', dir, ...(EXTRA[n] ?? [])],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: TMP, TMP, TMPDIR: TMP } });
   for (const s of [c.stdout, c.stderr]) s.on('data', (d) => { process.stdout.write(d); log.write(d); });
   const timer = setTimeout(() => { console.log(`時間切れ（${LIMIT_MS / 60000} 分）`); c.kill('SIGKILL'); }, LIMIT_MS);
-  c.on('close', (code) => { clearTimeout(timer); log.end(); res({ n, code, sec: Math.round((Date.now() - t) / 1000) }); });
+  c.on('close', (code) => { clearTimeout(timer); log.end(); sweep(); res({ n, code, sec: Math.round((Date.now() - t) / 1000) }); });
 });
 
 const rows = [];

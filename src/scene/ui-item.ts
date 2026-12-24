@@ -1,10 +1,11 @@
-// ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。
+// ③ キャラと絵: 置いた物の一覧・場所・動き・見た目。表情と衣装は ui-faces.ts。
 import { addActor, addImageItem, cameraToItem, clearKeys, place, putMotion, removeItem, removeKey, removeMotion, makeLayer, setItem, setKeyEase, setMotion, setScroll, shiftItem } from './edit.ts';
 import { ENTRANCES, EXITS, applyEntrance, applyExit } from './layouts.ts';
 import type { LayoutInfo } from './layouts.ts';
 import { castMotions } from './pose-track.ts';
 import { motionName } from './timeline-model.ts';
-import type { ActorItem, Ease, ImageItem, PlaceKey } from './types.ts';
+import type { ActorItem, Ease, ImageItem, PlaceKey, SceneItem } from './types.ts';
+import { createLook } from './ui-faces.ts';
 import { EASE_OPTIONS, Form, deg, h, pct, pickedItem, sec } from './ui-form.ts';
 import type { SceneCtx, Section } from './ui-form.ts';
 import { drawOrder, samplePlace } from './view.ts';
@@ -16,6 +17,9 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
   const top = new Form(parts[0]); const f = new Form(parts[1]);
   const p = () => store.project;
   const cut = () => ctx.now().cut;
+  const look = createLook(ctx);
+  /** 選んでいる物（表情の段・着替えを選んでいる時も、その持ち主）。 */
+  const picked = (): SceneItem | null => { const k = store.view.pick; return k.kind === 'face' || k.kind === 'skin' ? cut().items.find((i) => i.id === k.itemId) ?? null : pickedItem(store); };
   const add = (r: { p: typeof store.project; id: string | null }, label: string): void => {
     if (!r.id) { ctx.toast('これ以上は置けません', 'error'); return; }
     ctx.commit(r.p, label);
@@ -23,9 +27,10 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
   };
 
   return {
-    status() { const n = cut().items.length; const it = pickedItem(store); return it ? it.name : n ? `${n} 個` : 'なし'; },
+    status() { const n = cut().items.length; const it = picked(); return it ? it.name : n ? `${n} 個` : 'なし'; },
     render() {
-      const c = cut(); const it = pickedItem(store); const v = store.view.pick;
+      look.settle();
+      const c = cut(); const it = picked(); const v = store.view.pick;
       const member = it?.kind === 'actor' ? p().cast.find((m) => m.id === it.castId) : undefined;
       const motion = v.kind === 'motion' && it?.kind === 'actor' ? it.motions.find((m) => m.id === v.id) : undefined;
       const key = v.kind === 'key' && v.who !== null ? v : null;
@@ -57,7 +62,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
           }
         }
       });
-      f.build(JSON.stringify([c.id, it?.id, motion?.id, key?.t, member?.id, member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0]), () => {
+      f.build(JSON.stringify([c.id, it?.id, motion?.id, key?.t, member?.id, member ? castMotions(member).map((m) => [m.id, m.name]) : 0, member ? member.character.skins.map((s) => [s.id, s.name]) : 0, look.key(it)]), () => {
         if (!it) return;
 
         const now = () => cut().items.find((i) => i.id === it.id) ?? it;
@@ -85,7 +90,7 @@ export function mountItem(root: HTMLElement, ctx: SceneCtx): Section {
             f.range('前の動きとのつなぎ', { min: 0, max: 1, step: 0.05, fmt: sec, get: () => mo().blend, set: (x) => ctx.commit(setMotion(p(), cut().id, it.id, motion.id, { blend: x }), 'つなぎ', `mo-${motion.id}-b`) });
             f.row(f.button('この動きを消す', () => ctx.commit(removeMotion(p(), cut().id, it.id, motion.id), '動きを消す')));
           }
-          if (member.character.skins.length) f.select('スキン', [{ id: '', name: '取り込んだときの見た目' }, ...member.character.skins.map((s) => ({ id: s.id, name: s.name }))], () => act().skinId ?? '', (x) => ctx.commit(setItem(p(), cut().id, it.id, { skinId: x || null }), 'スキンを変える'));
+          look.build(f, act(), member);
         }
 
         f.title('場所', '画面の上で引いても動かせます。角で大きさ、上の丸で傾き');

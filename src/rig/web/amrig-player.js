@@ -74,22 +74,27 @@ function bezierEase(c, u) {
 
 // ---- 絵の選び方（family.ts の pickAttachment と同じ決まり。tests/rig-export-pro.test.ts が総当たりで確かめる）----
 const OPEN_WORDS = ['開き', '開け', 'あ', 'open'];
-const CLOSED_WORDS = ['閉じ', 'とじ', '閉眼', 'closed', 'close'];
-const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン' };
+const CLOSED_WORDS = ['閉じ', 'とじ', 'closed', 'close', 'blink'];
+const SHAPE_WORDS = { a: 'a aa ah あ ア ぁ', i: 'i ih い イ', u: 'u ou う ウ', e: 'e ee eh え エ', o: 'o oh お オ', n: 'n m mbp rest sil ん ン 閉 shut' };
 const HALF_WORDS = ['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid'];
 const NEAR_SHAPES = { a: ['a', 'o', 'e'], i: ['i', 'e', 'a'], u: ['u', 'o', 'a'], e: ['e', 'a', 'i'], o: ['o', 'u', 'a'], n: ['n'] };
 const OPEN_SHAPES = ['a', 'o', 'e', 'i', 'u'];
 const fold = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-/** 名前の読み { tag, shape, half }（名指しの名前の絵が無い時に、写しを選ぶのに使う）。 */
+const mouthWords = (name, cut) => name.normalize('NFKC').toLowerCase().split(cut)
+  .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
+const shapeOf = (word) => Object.keys(SHAPE_WORDS).find((k) => SHAPE_WORDS[k].split(' ').includes(word)) || null;
+/** 名前の読み { tag, shape, half }（名指しの名前の絵が無い時に、写しを選ぶのに使う）。family.ts の variantTag・mouthName と同じ。 */
 function readName(name) {
   const n = fold(name);
   const hit = (words) => !!n && words.some((w) => (fold(w).length === 1 ? n === fold(w) : n.includes(fold(w))));
   const tag = hit(CLOSED_WORDS) ? 'closed' : hit(OPEN_WORDS) ? 'open' : null;
-  const words = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/)
-    .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
-  let shape = null;
-  if (tag === 'closed') shape = 'n';
-  else for (const k in SHAPE_WORDS) if (words.length && SHAPE_WORDS[k].split(' ').includes(words[0])) shape = k;
+  let words = mouthWords(name, /[\s_\-/()・、]+/);
+  let shape = tag === 'closed' ? 'n' : shapeOf(words[0]);
+  if (!shape) {
+    const more = mouthWords(name, /[\s_\-/()・、.:[\]【】]+/);
+    shape = shapeOf((more[0] || '').replace(/\d+$/, ''));
+    if (shape) words = more;
+  }
   return { tag, shape, half: words.some((w) => HALF_WORDS.includes(w)) };
 }
 /** 印・形・半分の読みが全部合う最初の絵（null の項目は見ない）。合う物の中に owned の絵があれば、それを先に。 */
@@ -108,17 +113,40 @@ function seekShape(list, shapes, small, owned) {
   for (const s of shapes) { const hit = seek(list, null, s, small, owned) || seek(list, null, s, !small, owned); if (hit) return hit; }
   return null;
 }
-function seekName(list, pick, owned) {
+/** 名前の最後の番号（「緑 2」の「 2」）を外した物。 */
+const unnumbered = (name) => name.replace(/(?: \d+)+$/, '');
+/** スキンの pick の絵 v が、色違いを作った時の写しか（family.ts の dyedBy と同じ。名前の最後 = 色の名前で見て、分からなければ id = 足した順の番号で見る）。 */
+function dyedBy(s, slotId, v, list) {
+  const name = unnumbered(v.name);
+  if (v.name.endsWith(' ' + s.name) || name.endsWith(' ' + unnumbered(s.name)) || name.endsWith(' 色違い')) return true;
+  if (list.some((o) => o !== v && v.name.startsWith(o.name) && /^ \d+$/.test(v.name.slice(o.name.length)))) return false;
+  const alts = s.alts || {}, slots = Object.keys(s.pick), at = slots.findIndex((k) => alts[k] && alts[k].length), i = slots.indexOf(slotId);
+  const born = (k) => parseInt(String(s.pick[k]).slice(1), 10);
+  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - i) && (i >= at || born(slotId) < born(slots[at]));
+}
+/** 着ている色の写し v は、名前が name の絵（base。無ければ null）を塗った物か（family.ts の copyOf と同じ）。 */
+const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
+const copyOf = (v, name, tag, base) => COPY_TAIL.test(copyTail(v.name, name) || '') && v.tag === tag && (!base || v.at.every((n, i) => n === base.at[i]));
+/** 写しの名前の、元の名前より後ろ。写しの名前でなければ null（family.ts の copyTail と同じ。40 = 名前の字数の上限）。 */
+function copyTail(copy, name) {
+  const from = (i) => (i === copy.length || copy[i] === ' ' || copy[i] === '（' ? copy.slice(i) : null);
+  if (copy.startsWith(name)) return from(name.length);
+  for (let i = copy.length - 1; i > 0; i--) if (name.length + copy.length - i > 40 && from(i) && name.startsWith(copy.slice(0, i))) return from(i);
+  return null;
+}
+/** now = 今の絵。色違いを着ている時（owned がある時）は、写しなら同じに数える。 */
+function seekName(list, pick, owned, now) {
   let base = list.find((v) => v.name === pick) || null;
   if (!base) { const f = fold(pick); if (f) base = list.find((v) => fold(v.name) === f) || null; }
-  if (!owned || !owned.length) return base;
+  if (!owned) return base;
   const name = base ? base.name : pick;
   const m = base ? { tag: base.tag, shape: base.shape || null, half: !!base.half } : readName(pick);
   let mine = null, least = Infinity;
   for (const v of list) {
-    if (!owned.includes(v.id) || !v.name.startsWith(name)) continue;
-    const next = v.name[name.length];
-    if (next !== undefined && next !== ' ' && next !== '（') continue;
+    const own = owned.includes(v.id), tail = own || v === now ? copyTail(v.name, name) : null;
+    if (tail === null || !((own && v.name.startsWith(name)) || copyOf(v, name, m.tag, base))) continue;
+    const no = /^ \d+(?= )/.exec(tail);
+    if (no && list.some((o) => o.name === name + no[0])) continue;
     const far = v.name.length + (v.tag === m.tag && (v.shape || null) === m.shape && !!v.half === m.half ? 0 : 1000);
     if (far < least) { least = far; mine = v; }
   }
@@ -129,7 +157,7 @@ function pickImage(slotId, list, cur, want, owned) {
   if (!cur) return null;
   if (!want) return cur;
   if (want.pick === null) return null;
-  let hit = want.pick ? seekName(list, want.pick, owned) : null;
+  let hit = want.pick ? seekName(list, want.pick, owned, cur) : null;
   if (hit) return hit;
   const small = want.level !== undefined && want.level < 0.5;
   const near = slotId === 'mouth' && want.shape ? NEAR_SHAPES[want.shape] : undefined;
@@ -156,8 +184,10 @@ function easeU(u, e) {
   if (e === 'out') return 1 - (1 - u) * (1 - u);
   return u * u * (3 - 2 * u);
 }
-/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut・配列 = 自由な曲線）。 */
-function sampleKeys(keys, time) {
+/** 倍率（sx・sy）を、曲線の行き過ぎで下げてよい所（anim.ts の SCALE_LOW と同じ）。0 を越えて負になると、その間だけ絵が裏返る。 */
+const SCALE_LOW = 0.01;
+/** keys = [[時刻, 値, ease?], …]（時刻の昇順）。ease は次のキーまでの変わり方（省略 = inOut・配列 = 自由な曲線）。low は anim.ts の sampleKeys と同じ。 */
+function sampleKeys(keys, time, low = -Infinity) {
   const n = keys.length;
   if (time <= keys[0][0]) return keys[0][1];
   if (time >= keys[n - 1][0]) return keys[n - 1][1];
@@ -167,7 +197,10 @@ function sampleKeys(keys, time) {
   const span = b[0] - a[0];
   if (!(span > 0)) return b[1];
   if (a[2] === 'step') return a[1];
-  if (Array.isArray(a[2])) return a[1] + (b[1] - a[1]) * bezierEase(a[2], (time - a[0]) / span);
+  if (Array.isArray(a[2])) {
+    const v = a[1] + (b[1] - a[1]) * bezierEase(a[2], (time - a[0]) / span);
+    return v < low && a[1] > 0 && b[1] > 0 ? Math.max(v, Math.min(low, a[1], b[1])) : v;
+  }
   return a[1] + (b[1] - a[1]) * easeU((time - a[0]) / span, a[2]);
 }
 /** 補間しない列（[[時刻, 値], …]）で、その時刻に効いている値。まだなら undefined。 */
@@ -183,7 +216,7 @@ function samplePose(motion, time) {
   const mb = motion.bones || {}, ms = motion.slots || {};
   for (const id in mb) {
     const p = { rot: 0, tx: 0, ty: 0, sx: 1, sy: 1 };
-    for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time);
+    for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time, prop === 'sx' || prop === 'sy' ? SCALE_LOW : undefined);
     bones[id] = p;
   }
   for (const id in ms) {
@@ -401,7 +434,9 @@ class RigCharacter {
   seek(time, layer) {
     const l = this._layers[layer || 0];
     if (!l || !isFinite(time)) return;
-    l.time = l.loop ? ((time % l.motion.duration) + l.motion.duration) % l.motion.duration : Math.min(Math.max(time, 0), l.motion.duration);
+    const dur = l.motion.duration, r = time % dur;
+    // 正の時刻に長さを足して引くと端数が落ちて、キーの時刻をわずかに下回る。負のときだけ足す（anim.ts の sampleAnimation と同じ）
+    l.time = l.loop ? (r < 0 ? (r + dur) % dur : r) : Math.min(Math.max(time, 0), dur);
     l.done = !l.loop && l.time >= l.motion.duration;
     l.started = true;
     this._dirty = true;
@@ -572,7 +607,7 @@ class RigCharacter {
         const sd = this.asset._slot.get(e.slot);
         // 名前で絵を選んでいる目（「笑い目」など）は、絵もまぶたも自動では閉じない（auto.ts の pickHolds）
         const w = slots[e.slot];
-        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick)))) continue;
+        if (w && w.pick !== undefined && (w.pick === null || (w.pick !== '' && sd && seekName(sd.images.map((id) => this.asset.image(id)), w.pick, this._owned(e.slot), this.asset.image(this._look[e.slot]))))) continue;
         if (sd && sd.images.some((id) => this.asset.image(id).tag === 'closed')) {
           const cur = slots[e.slot];
           if (amt >= 0.5 && (!cur || cur.tag === undefined || cur.tag === null)) slots[e.slot] = Object.assign({}, cur, { tag: 'closed' });
@@ -628,17 +663,30 @@ class RigCharacter {
     }
     return out;
   }
+  /**
+   * 色違いのスキンを着ている時の、その色の写しの id（絵を選ぶ時に先に見る。family.ts の wornAlts と同じ）。
+   * 着ているスキンが書き出しに入っていない時は、最初の絵のままの間だけ、スロットの alts を使う。
+   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧。
+   */
+  _owned(slotId) {
+    const id = this._look[slotId];
+    if (id === null || id === undefined) return undefined;
+    const sd = this.asset._slot.get(slotId), now = this.asset.image(id);
+    let worn;
+    for (const s of this.asset.skins) {
+      if (s.pick[slotId] !== id) continue;
+      const alts = s.alts && s.alts[slotId];
+      if (alts && alts.length) return alts;
+      if (!worn && sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))) worn = [];
+    }
+    return sd && sd.alts && sd.use === id ? sd.alts : worn;
+  }
   /** スロットに今出す絵。want（姿勢の tag・shape・level・pick）があれば、それに合う絵を選ぶ（pickImage）。 */
   _imageOf(slot, want) {
     const id = this._look[slot.id];
     if (id === null || id === undefined) return null;
     if (!want || (!want.tag && !want.shape && want.pick === undefined)) return this.asset.image(id);
-    // 色違いのスキンを着ている時は、その写しを先に選ぶ（family.ts の wornAlts）
-    let owned;
-    if (want.tag || want.shape || want.pick) for (const s of this.asset.skins) {
-      const alts = s.alts && s.alts[slot.id];
-      if (alts && alts.length && s.pick[slot.id] === id) { owned = alts; break; }
-    }
+    const owned = want.tag || want.shape || want.pick ? this._owned(slot.id) : undefined;
     return pickImage(slot.id, slot.images.map((k) => this.asset.image(k)), this.asset.image(id), want, owned);
   }
   _items(pose, mats) {

@@ -14,6 +14,8 @@ const PLAIN: ReadonlySet<string> = new Set(['', 'レイヤー', 'レイヤ', '�
   'layer', 'newlayer', 'rasterlayer', 'pixellayer', 'pastedlayer', 'group', 'newgroup', 'folder', 'image', 'insertedimage', 'fromselection', 'selection', 'untitled', 'shape', 'rectangle', 'ellipse', 'path', 'smartobject', 'vectorsmartobject']);
 /** 名前に意味が無いか: 「レイヤー 12」「Layer 3 copy」「選択部分から」「挿入されたイメージ」「グループ 1」、数字だけ、空。 */
 export function isPlainName(name: string): boolean { return PLAIN.has(nameStem(name).replace(/ /g, '')); }
+/** 意味が有るかを見る名前。この道具が書き出した PSD の「レイヤー 2 ＞ 基本」（自分のパーツ ＞ 替え絵）は、グループの名前で見る。 */
+export const givenName = (l: Pick<RigSourceLayer, 'name' | 'path'>): string => (/^(基本|絵 \d+)$/.test(l.name) ? l.path[l.path.length - 1] ?? l.name : l.name);
 
 // ---- 形くらべ ------------------------------------------------------------------------------------
 
@@ -98,12 +100,12 @@ export interface GuessHit { index: number; slot: string | null; bone: string; sc
 
 /** 当てる相手か: 名前に意味が無く、見えていて、入っているグループの名前からも読めない絵。box をほとんど覆う絵（背景など）は当てない。 */
 export function isGuessTarget(l: RigSourceLayer, box: Rect): boolean {
-  if (l.hidden || l.attach || l.kind || !isPlainName(l.name)) return false;
+  if (l.hidden || l.attach || l.kind || !isPlainName(givenName(l))) return false;
   if (l.path.some((p) => isIgnoredName(p) || matchSlotName(p, 'front') !== null || attachOf(p) !== null)) return false;
   return !(l.image.width >= box.w * 0.9 && l.image.height >= box.h * 0.9 && fullness(l) > 0.9);
 }
 /** 絵の外接の中で、不透明な所の割合（粗く見る）。 */
-export function fullness(l: RigSourceLayer): number {
+export function fullness(l: Pick<RigSourceLayer, 'image' | 'x' | 'y'>): number {
   const at = solidAt(l), N = 24;
   let n = 0;
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (at(l.x + ((i + 0.5) / N) * l.image.width, l.y + ((j + 0.5) / N) * l.image.height)) n++;
@@ -140,6 +142,7 @@ function settle(pairs: readonly { from: { x: number; y: number }; to: { x: numbe
 /**
  * 名前に意味の無い、見えている絵を、素体の人形の形（スロットごとの絵）と比べて当てる。
  * 人形は fitGlobal と同じ写し方で box（絵の外接）に合わせてから、当たった絵の重心で位置と大きさを寄せ直す（刀や広がった髪で外接がずれるため）。
+ * fitGlobal は関節の外接で合わせるので、腕を下ろした細い立ち絵や、しっぽのある体では 1 割以上ずれて、寄せ直しでは戻らない。人形の絵の外接からも始めて、よく合った方を使う。
  * 重なりの割合・重心の近さ・大きさの比で点を付け、点の高い順に 1 つずつ決める。
  * taken = もう絵の入っているスロット（動かさない）。layers は上（手前）から順。known = 名前で決まった絵（スロット → 絵。寄せ直しの目印に使う。無くてもよい）。
  */
@@ -155,23 +158,36 @@ export function guessSlots(layers: readonly RigSourceLayer[], t: RigTemplate, ta
   const masks = targets.map((e) => maskOf(g, rectOf(e.layer), solidAt(e.layer)));
   const anchors = [...known ?? []].filter(([id]) => doll.slots[id] && id !== 'face').map(([id, l]) => ({ id, mask: maskOf(g, rectOf(l), solidAt(l)) }));
 
-  // fitGlobal の写し方（p' = o + p·s）から始める。足もとの骨と頭の骨から倍率を取り出す
-  const J = fitGlobal(t, box), a = t.joints.root, b = t.joints.head;
-  const first = (J.root.y - J.head.y) / Math.max(1e-6, a.y - b.y) || 1;
-  let place: Place = { s: first, ox: J.root.x - a.x * first, oy: J.root.y - a.y * first };
-  let round = compare(targets, masks, layers, doll.slots, t, taken, g, place);
-  for (let n = 0; n < 3; n++) {
-    // 決め手のある当たりと、名前で決まった絵の重心で寄せ直す
-    const pairs = [...round.hits].filter(([, e]) => e.score >= 0.45).map(([k, e]) => ({ m: masks[k], q: e.shape.mask }))
-      .concat(anchors.flatMap(({ id, mask }) => { const q = round.parts.get(id); return q ? [{ m: mask, q }] : []; }));
-    const at = (m: Mask): { x: number; y: number } => ({ x: g.x + (m.cx + 0.5) * cell, y: g.y + (m.cy + 0.5) * cell });
-    const next = settle(pairs.map(({ m, q }) => { const p = at(q); return { from: { x: (p.x - place.ox) / place.s, y: (p.y - place.oy) / place.s }, to: at(m), w: Math.sqrt(Math.min(m.area, q.area)) }; }),
-      place, first, (a.y - b.y) * 0.15);
-    const moved = Math.max(Math.abs(next.s / place.s - 1) * (a.y - b.y) * place.s, Math.hypot(next.ox + a.x * next.s - place.ox - a.x * place.s, next.oy + a.y * next.s - place.oy - a.y * place.s));
-    if (moved < cell * 0.5) break;
-    place = next;
-    round = compare(targets, masks, layers, doll.slots, t, taken, g, place);
-  }
+  // 左右 1 組の絵か。大きな絵では時間がかかるので、1 枚に 1 回だけ見る
+  const halves = new Map<number, boolean>();
+  const twofold = (k: number, middle: number): boolean => { const v = halves.get(k) ?? splitPairImage([targets[k].layer], middle) !== null; halves.set(k, v); return v; };
+  const a = t.joints.root, b = t.joints.head;
+  const at = (m: Mask): { x: number; y: number } => ({ x: g.x + (m.cx + 0.5) * cell, y: g.y + (m.cy + 0.5) * cell });
+  /** 写し方 start から始めて、決め手のある当たりと、名前で決まった絵の重心で寄せ直す。 */
+  const from = (start: Place): Round => {
+    let place = start, round = compare(targets, masks, layers, doll.slots, t, taken, g, place, anchors, twofold);
+    for (let n = 0; n < 3; n++) {
+      const pairs = [...round.hits].filter(([, e]) => e.score >= 0.45).map(([k, e]) => ({ m: masks[k], q: e.shape.mask }))
+        .concat(anchors.flatMap(({ id, mask }) => { const q = round.parts.get(id); return q ? [{ m: mask, q }] : []; }));
+      const next = settle(pairs.map(({ m, q }) => { const p = at(q); return { from: { x: (p.x - place.ox) / place.s, y: (p.y - place.oy) / place.s }, to: at(m), w: Math.sqrt(Math.min(m.area, q.area)) }; }),
+        place, start.s, (a.y - b.y) * 0.15);
+      const moved = Math.max(Math.abs(next.s / place.s - 1) * (a.y - b.y) * place.s, Math.hypot(next.ox + a.x * next.s - place.ox - a.x * place.s, next.oy + a.y * next.s - place.oy - a.y * place.s));
+      if (moved < cell * 0.5) break;
+      place = next;
+      round = compare(targets, masks, layers, doll.slots, t, taken, g, place, anchors, twofold);
+    }
+    return round;
+  };
+  // ① fitGlobal の写し方（p' = o + p·s）。足もとの骨と頭の骨から倍率を取り出す
+  const J = fitGlobal(t, box), first = (J.root.y - J.head.y) / Math.max(1e-6, a.y - b.y) || 1;
+  // ② 人形の絵の外接 → box。足もとと、左右の重心をそろえる（長い刀などがあると、外接の真ん中は体の真ん中からずれる）
+  const art = Object.entries(doll.slots).filter(([id]) => id !== 'face').map(([, c]) => ({ ...rectOf(c.variants[0]), full: fullness(c.variants[0]) }));
+  const left = Math.min(...art.map((r) => r.x)), right = Math.max(...art.map((r) => r.x + r.w)), top = Math.min(...art.map((r) => r.y)), foot = Math.max(...art.map((r) => r.y + r.h));
+  const second = Math.min(box.w / (right - left), box.h / (foot - top));
+  const mean = (list: readonly { x: number; n: number }[]): number => list.reduce((v, e) => v + e.x * e.n, 0) / list.reduce((v, e) => v + e.n, 0);
+  const mine = mean([...masks, ...anchors.map((e) => e.mask)].map((m) => ({ x: at(m).x, n: m.area }))), its = mean(art.map((r) => ({ x: r.x + r.w / 2, n: r.w * r.h * r.full })));
+  const tries = [from({ s: first, ox: J.root.x - a.x * first, oy: J.root.y - a.y * first }), from({ s: second, ox: mine - its * second, oy: box.y + box.h - foot * second })];
+  const round = tries[1].fit > tries[0].fit + 1e-6 ? tries[1] : tries[0];
 
   return targets.map((e, k): GuessHit => {
     const sure = round.hits.get(k);
@@ -190,11 +206,12 @@ export function guessSlots(layers: readonly RigSourceLayer[], t: RigTemplate, ta
 
 type Slots = Readonly<Record<string, { variants: readonly Attachment[] }>>;
 interface ShapeMask extends Shape { mask: Mask }
-interface Round { parts: Map<string, Mask>; hits: Map<number, { shape: ShapeMask; score: number }>; best: number[] }
+/** fit = 当たりと、名前で決まった絵（anchors）の点の合計（写し方どうしを比べる）。 */
+interface Round { parts: Map<string, Mask>; hits: Map<number, { shape: ShapeMask; score: number }>; best: number[]; fit: number }
 
-/** 人形を place の位置に置いて、相手の絵（targets・masks）と比べる。 */
+/** 人形を place の位置に置いて、相手の絵（targets・masks）と比べる。twofold(k) = k 枚目が、左と右の 2 つに分かれた絵か。 */
 function compare(targets: readonly { layer: RigSourceLayer; index: number }[], masks: readonly Mask[], layers: readonly RigSourceLayer[],
-  slots: Slots, t: RigTemplate, taken: ReadonlySet<string>, g: Grid, { s, ox, oy }: Place): Round {
+  slots: Slots, t: RigTemplate, taken: ReadonlySet<string>, g: Grid, { s, ox, oy }: Place, anchors: readonly { id: string; mask: Mask }[], twofold: (k: number, middle: number) => boolean): Round {
   const parts = new Map<string, Mask>();
   for (const [id, content] of Object.entries(slots)) {
     if (id === 'face') continue; // 人形の「顔」は、ほおの赤みだけ
@@ -215,8 +232,8 @@ function compare(targets: readonly { layer: RigSourceLayer; index: number }[], m
   const table = masks.map((m) => shapes.map((q) => score(m, q.mask)));
   // 左右 1 組の形は、絵が本当に左と右の 2 つに分かれている時だけ
   const middle = ox + t.joints.head.x * s;
-  targets.forEach((e, k) => {
-    if (shapes.some((q, i) => q.pair && table[k][i] >= ENOUGH) && !splitPairImage([e.layer], middle)) shapes.forEach((q, i) => { if (q.pair) table[k][i] = 0; });
+  targets.forEach((_, k) => {
+    if (shapes.some((q, i) => q.pair && table[k][i] >= ENOUGH) && !twofold(k, middle)) shapes.forEach((q, i) => { if (q.pair) table[k][i] = 0; });
   });
 
   // 後ろ髪: 頭の絵より奥にあり、頭より幅か高さが大きい物だけ。頭の絵は、名前で分かった物か、いちばん頭らしい物
@@ -252,5 +269,6 @@ function compare(targets: readonly { layer: RigSourceLayer; index: number }[], m
     });
     if (to) { const [q, k2, q2] = to as [number, number, number]; for (const id of shape.parts) used.delete(id); put(k, q); put(k2, q2); }
   }
-  return { parts, hits, best };
+  const fit = [...hits.values()].reduce((n, e) => n + e.score, 0) + anchors.reduce((n, { id, mask }) => n + (parts.has(id) ? score(mask, parts.get(id)!) : 0), 0);
+  return { parts, hits, best, fit };
 }

@@ -2,7 +2,7 @@
 // 変わらない画像・スロットは同じ物を共有する。上限を超える操作・無い id は何もせず同じ物を返す。
 import { moveSlotDeform } from './deform/plan.ts';
 import type { RGBAImage } from '../core/types.ts';
-import { boneDef, allSlots, childrenOf, slotDef, slotsBackToFront } from './family.ts';
+import { COPY_TAIL, boneDef, allSlots, childrenOf, copyTail, dyedBy, mouthName, slotDef, slotsBackToFront, variantTag } from './family.ts';
 import {
   RIG_MAX_SKINS, RIG_MAX_SLOTS, RIG_MAX_VARIANTS, RIG_NAME_MAX,
 } from './types.ts';
@@ -104,6 +104,64 @@ export function emptyCharacter(t: RigTemplate, name: string, width: number, heig
   };
 }
 
+// ---- 絵の名前 ------------------------------------------------------------------------------
+
+/** 名前の頭 ＋ 尾（「 2」「 緑」）。RIG_NAME_MAX を超える時は、頭の側を詰める。 */
+const joinName = (head: string, tail: string): string => head.slice(0, RIG_NAME_MAX - tail.length).replace(/[\ud800-\udbff]$/, '').trimEnd() + tail;
+
+/**
+ * 同じスロットの絵 list と重ならない名前。同じ名前（全角半角・大小の違いは同じと見る）が在れば「笑い目 2」「笑い目 3」…。self = 名前を変える絵自身。
+ * 動きは絵を名前で指すので、同じ名前が 2 枚あると、後の 1 枚を指せない。絵を足す所・移す所・名前を変える所は、全部これを通す。
+ */
+function freeName(list: readonly Attachment[], name: string, self?: Attachment): string {
+  const key = (s: string): string => s.normalize('NFKC').toLowerCase();
+  const used = new Set(list.filter((v) => v !== self).map((v) => key(v.name)));
+  let free = name;
+  for (let i = 2; used.has(key(free)); i++) free = joinName(name, ` ${i}`);
+  return free;
+}
+
+/** 色違いの写しの名前: 元の絵の名前 name ＋ 尾 tail（copyTail）。recolor.ts の copyName と同じく、印（口なら形と半分も）の読みが元と同じになる物を選ぶ。 */
+function dyedName(slotId: string, name: string, tail: string): string {
+  const read = (n: string): string => { const m = mouthName(n); return `${variantTag(n)}${slotId === 'mouth' ? `${m.shape}${m.half}` : ''}`; };
+  const tag = variantTag(name); const mark = tag === 'open' ? '（開き）' : tag === 'closed' ? '（閉じ）' : '';
+  const color = tail.replace(/^（(?:開き?|閉じ?)?）?(?= |$)/, '') || ' 色違い'; // 印の足しは付け直す（40 字で途中まで切れた物も）
+  const list = [color, mark + color, `${mark} 色違い`].filter((t) => t.length < RIG_NAME_MAX - 1).map((t) => joinName(name, t));
+  return list.find((n) => read(n) === read(name)) ?? list[list.length - 1];
+}
+
+/** 同じ場所・同じ大きさ・同じ透け方の絵か（色違いの写しは、元の絵と色だけが違う）。 */
+function sameShape(a: Attachment, b: Attachment): boolean {
+  const p = a.image.data, q = b.image.data;
+  if (a.x !== b.x || a.y !== b.y || a.image.width !== b.image.width || p.length !== q.length) return false;
+  for (let i = 3; i < p.length; i += 4) if (p[i] !== q[i]) return false;
+  return true;
+}
+
+/**
+ * 絵 me を塗った写し（色違いのスキンの alts と pick にある、名前の頭が me の名前の絵。写しの写しも）。me 自身が写しなら空。
+ * alts の絵は必ず写し。pick だけの絵は、手で作ったスキンの、名前の頭が同じだけの別の絵の事もあるので、塗った絵を着るスキンの物で、元の絵と同じ形の時だけ。
+ */
+function dyedCopies(c: RigCharacter, slotId: string, me: Attachment): Attachment[] {
+  const list = c.slots[slotId].variants;
+  const sure = (v: Attachment): boolean => c.skins.some((s) => s.alts?.[slotId]?.includes(v.id));
+  const worn = (v: Attachment): boolean => c.skins.some((s) => s.pick[slotId] === v.id && dyedBy(s, slotId, v, list));
+  /** from の中の、v の元の絵: 同じ形の物を先に、名前の長い物（「基本 2 緑」は「基本」でなく「基本 2」の写し）。 */
+  const source = (v: Attachment, from: readonly Attachment[]): Attachment | null => {
+    let best: Attachment | null = null; let most = 0;
+    for (const o of from) {
+      const tail = o === v ? null : copyTail(v.name, o.name);
+      if (!tail) continue;
+      const same = sameShape(v, o); const rank = v.name.length - tail.length + (same ? RIG_NAME_MAX : 0);
+      if (rank > most && (sure(v) || (same && COPY_TAIL.test(tail)))) { most = rank; best = o; }
+    }
+    return best;
+  };
+  const copies = list.filter((v) => sure(v) || (worn(v) && source(v, list)));
+  const plain = list.filter((v) => !copies.includes(v));
+  return plain.includes(me) ? copies.filter((v) => source(v, plain) === me) : [];
+}
+
 // ---- 絵の出し入れ --------------------------------------------------------------------------
 
 /** 未割り当ての絵をスロットへ入れる（最後のバリエーションとして）。そのスロットが空なら active 0。 */
@@ -113,7 +171,7 @@ export function assignLoose(c: RigCharacter, attachmentId: string, slotId: strin
   const cur = c.slots[slotId];
   if (cur && cur.variants.length >= RIG_MAX_VARIANTS) return c;
   if (!cur && Object.keys(c.slots).length >= RIG_MAX_SLOTS) return c;
-  const name = variantName !== undefined ? cleanName(variantName) || att.name : att.name;
+  const name = freeName(cur?.variants ?? [], variantName !== undefined ? cleanName(variantName) || att.name : att.name);
   const placed: Attachment = name === att.name ? att : { ...att, name };
   const content: SlotContent = cur
     ? { variants: [...cur.variants, placed], active: cur.active }
@@ -152,7 +210,9 @@ export function moveVariant(c: RigCharacter, fromSlot: string, attachmentId: str
   if (i < 0) return c;
   const to = c.slots[toSlot];
   if (to && to.variants.length >= RIG_MAX_VARIANTS) return c;
-  const att = from.variants[i];
+  const old = from.variants[i];
+  const name = freeName(to?.variants ?? [], old.name);
+  const att: Attachment = name === old.name ? old : { ...old, name };
   const rest = withoutVariant(from, i);
   const slots: Record<string, SlotContent> = { ...c.slots };
   if (rest) slots[fromSlot] = rest; else delete slots[fromSlot];
@@ -210,20 +270,32 @@ export function addVariant(c: RigCharacter, slotId: string, name: string, image:
   if (cur && cur.variants.length >= RIG_MAX_VARIANTS) return c;
   if (!cur && Object.keys(c.slots).length >= RIG_MAX_SLOTS) return c;
   const { id, nextId } = newId(c);
-  const att: Attachment = { id, name: cleanName(name) || '基本', image, x: Math.round(x), y: Math.round(y) };
+  const list = cur?.variants ?? []; let nm = cleanName(name) || '基本';
+  // 40 字で切れて元の絵と同じ名前になる色違いの写し（「長い名前 緑」）は、色の名前を残して元の名前の側を詰める
+  if (name.length > RIG_NAME_MAX && list.some((v) => v.name === nm)) { const tail = copyTail(name, nm); if (tail) nm = dyedName(slotId, nm, tail); }
+  const att: Attachment = { id, name: freeName(list, nm), image, x: Math.round(x), y: Math.round(y) };
   const content: SlotContent = cur
     ? { variants: [...cur.variants, att], active: cur.active }
     : { variants: [att], active: 0 };
   return { ...c, slots: { ...c.slots, [slotId]: content }, nextId };
 }
 
+/**
+ * 絵の名前を変える（同じ名前が在れば番号が付く）。元の絵の名前を変えたら、色違いのスキンが持つ写し（「い 緑」）の頭も、同じ新しい名前に変える:
+ * 動きは元の絵の名前で指し、着ている色の写しは名前の頭で見つけるので、残すと元の色の絵が出る。写しの名前を変えた時は、その 1 枚だけ。
+ */
 export function renameVariant(c: RigCharacter, slotId: string, attachmentId: string, name: string): RigCharacter {
   const cur = c.slots[slotId];
   const n = cleanName(name);
-  if (!cur || !n) return c;
-  const i = cur.variants.findIndex((v) => v.id === attachmentId);
-  if (i < 0 || cur.variants[i].name === n) return c;
-  const variants = cur.variants.map((v, k) => (k === i ? { ...v, name: n } : v));
+  const me = cur?.variants.find((v) => v.id === attachmentId);
+  if (!n || !me || me.name === n) return c;
+  const to = freeName(cur.variants, n, me);
+  if (to === me.name) return c;
+  let variants = cur.variants.map((v) => (v === me ? { ...v, name: to } : v));
+  for (const copy of dyedCopies(c, slotId, me)) {
+    const next = freeName(variants, dyedName(slotId, to, copyTail(copy.name, me.name)!), copy);
+    variants = variants.map((v) => (v === copy ? { ...v, name: next } : v));
+  }
   return setSlots(c, { ...c.slots, [slotId]: { variants, active: cur.active } });
 }
 

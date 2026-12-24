@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { addVariant, emptyCharacter } from '../src/rig/character.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import {
-  CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, addPngVariant, alphaBounds, amcharFileName, baseName, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
-  MAX_PACKAGE_BYTES, MAX_PNG_BYTES, tooLargeFile, tooLargeImage,
+  CLOSE_MESSAGE, PREFS_DEFAULT, PREFS_KEY, addPngVariant, alphaBounds, amcharFileName, baseName, buildOptions, clampName, cleanPrefs, cropImage, errorCodeOf, errorText, fileKind,
+  MAX_PACKAGE_BYTES, MAX_PNG_BYTES, REPLACE_CLEAN_MESSAGE, REPLACE_MESSAGE, TOO_LARGE_FILE_TEXT, tooLargeFile, tooLargeImage,
   TO_LAYERS_MESSAGE, fitToCanvas, menuDisabled, historyKey, idleIdFor, placeVariant, psdOptions, readPrefs, redoTip, safeFileBase, stepAfterLoad, undoTip,
 } from '../src/rig/panel-model.ts';
 import { RigError } from '../src/rig/types.ts';
@@ -41,10 +41,18 @@ check('baseName: 拡張子とフォルダを除く', baseName('C:\\x\\hero.psd')
 
 // ---- 取り込みの設定 ----
 check('cleanPrefs: 既定・壊れた値は既定へ', JSON.stringify(cleanPrefs(null)) === JSON.stringify(PREFS_DEFAULT) && JSON.stringify(cleanPrefs({ splitLimbs: 1, joints: 'x' })) === JSON.stringify(PREFS_DEFAULT) && PREFS_DEFAULT.splitLimbs && PREFS_DEFAULT.fillHidden && PREFS_DEFAULT.joints === 'auto');
-check('cleanPrefs: 正しい値は通る', JSON.stringify(cleanPrefs({ splitLimbs: false, fillHidden: false, joints: 'fit' })) === '{"splitLimbs":false,"fillHidden":false,"joints":"fit"}');
+check('cleanPrefs: 正しい値は通る', JSON.stringify(cleanPrefs({ splitLimbs: false, fillHidden: false, joints: 'fit', guess: false, order: 'psd', autoTemplate: false })) === '{"splitLimbs":false,"fillHidden":false,"joints":"fit","guess":false,"order":"psd","autoTemplate":false}' && cleanPrefs({ order: 'template' }).order === 'template');
+check('cleanPrefs: 前の版の記録（形から当てる・重なりの順・素体の自動えらびが無い）は、無い項目だけ初めの値', JSON.stringify(cleanPrefs({ splitLimbs: false, fillHidden: false, joints: 'fit' })) === '{"splitLimbs":false,"fillHidden":false,"joints":"fit","guess":true,"order":"auto","autoTemplate":true}');
+check('cleanPrefs: 新しい項目の初めの値は 入・自動・絵に合わせて選ぶ・壊れた値もそこへ', PREFS_DEFAULT.guess && PREFS_DEFAULT.order === 'auto' && PREFS_DEFAULT.autoTemplate && JSON.stringify(cleanPrefs({ guess: 'no', order: 'PSD', autoTemplate: 0 })) === JSON.stringify(PREFS_DEFAULT));
 const mem = (v: string | null) => ({ getItem: (k: string) => (k === PREFS_KEY ? v : null) });
 check('readPrefs: 保存から読む・壊れた JSON・null の storage は既定', readPrefs(mem('{"joints":"template"}')).joints === 'template' && readPrefs(mem('{oops')).joints === 'auto' && readPrefs(null).fillHidden === true && readPrefs(mem(null)).splitLimbs === true);
 check('psdOptions: PSD のときは fillHidden が false・ほかはそのまま', (() => { const p = psdOptions({ splitLimbs: true, fillHidden: true, joints: 'fit' }); return p.fillHidden === false && p.splitLimbs && p.joints === 'fit'; })());
+{
+  const p = cleanPrefs({ splitLimbs: false, joints: 'fit', guess: false, order: 'template', autoTemplate: false });
+  check('buildOptions: worker に渡すのは組み立ての設定だけ（画面だけの autoTemplate を混ぜない）', JSON.stringify(buildOptions(p)) === '{"splitLimbs":false,"fillHidden":true,"joints":"fit","guess":false,"order":"template"}' && JSON.stringify(psdOptions(p)) === '{"splitLimbs":false,"fillHidden":false,"joints":"fit","guess":false,"order":"template"}');
+  // 09 一括は psdOptions をそのまま覚え書きの照らし合わせに使う。項目の無い設定に、項目を足さない（済んだ物をやり直さない）
+  check('buildOptions: 渡された物に無い項目は足さない', JSON.stringify(psdOptions({ splitLimbs: true, fillHidden: true, joints: 'auto' })) === '{"splitLimbs":true,"fillHidden":false,"joints":"auto"}');
+}
 
 // ---- 取り込み後の行き先 ----
 check('idleIdFor: 正面 = idle・横向き = side-idle', idleIdFor('front') === 'idle' && idleIdFor('side') === 'side-idle');
@@ -81,6 +89,8 @@ check('errorText: PNG の too_large は「大きすぎます（長辺 4096px ま
 check('tooLargeFile: PNG は 64 MB・.psd と .amchar は 512 MB を超えたら断る（ちょうどは通す）', MAX_PNG_BYTES === 64 * 1024 * 1024 && MAX_PACKAGE_BYTES === 512 * 1024 * 1024 && !tooLargeFile('png', MAX_PNG_BYTES) && tooLargeFile('png', MAX_PNG_BYTES + 1) && !tooLargeFile('psd', 100 * 1024 * 1024) && !tooLargeFile('amchar', MAX_PACKAGE_BYTES) && tooLargeFile('psd', MAX_PACKAGE_BYTES + 1));
 check('tooLargeImage: 長辺 4096 まで通し、4097 から断る', !tooLargeImage({ width: 4096, height: 4096 }) && tooLargeImage({ width: 4097, height: 10 }) && tooLargeImage({ width: 10, height: 5000 }));
 check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じますか。保存していない変更は消えます');
+check('入れ替える時の文: 保存していない変更がある時だけ、消えることを言う', REPLACE_MESSAGE === '今のキャラクターを入れ替えますか。保存していない変更は消えます' && REPLACE_CLEAN_MESSAGE === '今のキャラクターを入れ替えますか');
+check('errorText: 大きすぎる PSD は、何がどこまでかと次にすることを出す（読む側の文のまま）', errorText('too_large', 'psd', TOO_LARGE_FILE_TEXT) === TOO_LARGE_FILE_TEXT && /512 MB まで/.test(TOO_LARGE_FILE_TEXT) && /開いてください$/.test(TOO_LARGE_FILE_TEXT));
 
 // ---- PNG を足す（復号を待つ間に変わる）----
 {
@@ -105,10 +115,11 @@ check('確かめの文', CLOSE_MESSAGE === '今のキャラクターを閉じま
   check('fitToCanvas: 同じ大きさ・違う比は変えない', fit(600, 900) === 'null' && fit(600, 800) === 'null' && fit(900, 600) === 'null' && fit(1024, 1024) === 'null');
   check('fitToCanvas: 小さな絵は 1 px の差でも比が違えば変えない・0 は変えない', fit(9, 12) === 'null' && fit(7, 9) === 'null' && fit(0, 0) === 'null');
   const d = (character: boolean, busy: boolean) => Object.entries(menuDisabled({ character, busy })).filter(([, v]) => v).map(([k2]) => k2).join();
-  check('menuDisabled: キャラクターが居なければ「開く…」だけ選べる', d(false, false) === 'save,layers,batch,close');
-  check('menuDisabled: 居れば全部・処理中は、ほかの画面へ渡す物が選べない', d(true, false) === '' && d(true, true) === 'layers,batch');
+  check('menuDisabled: キャラクターが居なければ「開く…」だけ選べる', d(false, false) === 'save,layers,art,batch,close');
+  check('menuDisabled: 居れば全部・処理中は、ほかの画面へ渡す物と、絵の差し替えが選べない', d(true, false) === '' && d(true, true) === 'layers,art,batch');
   const panel = readFileSync(new URL('../src/rig/panel.ts', import.meta.url), 'utf8');
-  check('メニュー: 保存・開く…・レイヤーで開く・一括へ送る・閉じる の順', /save: el\([^\n]*'保存（\.amchar）'\),\s*open: el\([^\n]*'開く…'\),\s*layers: el\([^\n]*'レイヤーで開く'\),\s*batch: el\([^\n]*'一括へ送る'\),\s*close: el\([^\n]*'閉じる'\)/.test(panel));
+  check('メニュー: 保存・開く…・レイヤーで開く・絵だけ差し替える…・一括へ送る・閉じる の順', /save: el\([^\n]*'保存（\.amchar）'\),\s*open: el\([^\n]*'開く…'\),\s*layers: el\([^\n]*'レイヤーで開く'\),\s*art: el\([^\n]*'絵だけ差し替える…'\),\s*batch: el\([^\n]*'一括へ送る'\),\s*close: el\([^\n]*'閉じる'\)/.test(panel));
+  check('PSD を開く: キャラクターが居れば 3 択を通す（触っていないサンプルは、そのまま入れ替える）', /kind === 'psd' && store\.character && !\(intake\.record\.sample && !intake\.record\.edited\)[\s\S]*askReplace\(isDirty\(\)\)[\s\S]*how === 'art'\) await intake\.replaceArt\(file\)[\s\S]*how !== 'new'\) return/.test(panel));
   check('レイヤーで開く: 画像を開いていれば確かめる → PSD を書き出す → openPsdInLayers', /getWorkingImage\(\) && !\(await confirm\(TO_LAYERS_MESSAGE[\s\S]*kind: 'psd'[\s\S]*openPsdInLayers\(f\.data, f\.name\)/.test(panel) && TO_LAYERS_MESSAGE.startsWith('今の絵を閉じて'));
   check('RigPanel.openFile は画面で開くのと同じ入口（確かめ・大きさの検査つき）', /openFile: \(file\) => actions\.openFile\(file\)/.test(panel));
 }

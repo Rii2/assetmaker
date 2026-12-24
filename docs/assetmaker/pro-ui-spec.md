@@ -46,11 +46,13 @@
 export interface StoredGuide { id: string; name: string; rate: 48000; channels: Int16Array[]; offset: number; volume: number; text?: string; at: number }
 export interface GuideBackend { all(): Promise<StoredGuide[]>; put(g: StoredGuide): Promise<void>; remove(id: string): Promise<void> }
 export const GUIDE_MAX = 40; export const GUIDE_MAX_SECONDS = 60;
-export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean; current?(): string | null }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
+export interface GuidePage { win: EventTarget; doc: EventTarget & { readonly visibilityState: string }; notes?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null }
+export function createGuideStore(o?: { backend?: GuideBackend | null; exists?(motionId: string): boolean; hold?: Promise<boolean>; current?(): string | null; onFail?(): void; page?: GuidePage | null }): RigGuideStore & { readonly ready: Promise<void>; dispose(): void };
 export function packGuide(id: string, g: RigGuide, at: number): StoredGuide; export function unpackGuide(v: unknown): { id: string; guide: RigGuide; at: number } | null; // 壊れた物は null
 ```
-- `set` はすぐ画面に効き（同期）、保存は後から。保存に失敗しても画面では使え続ける。
-- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、最後に触ったのがいちばん古い物から捨てる（`current()` が返す、今開いている動きの音は捨てない）。
+- `set` はすぐ画面に効き（同期）、保存は後から。保存に失敗しても画面では使え続ける（`onFail` で 1 回だけ知らせる）。同じ音のずれ・音量を引いている間は 0.3 秒に 1 回まで、差し替えと消すのはすぐ書く。
+- 画面が隠れる・閉じる時（`page`）は、待っている書き込みをすぐ始め、ずれと音量だけを localStorage `assetmaker.rig.guide.last` に控える（次の読み込みで当てる）。長い音（20 秒〜）を差し替えた瞬間に窓を閉じると、その音は残らない（書き切れない。閉じる前に聞く事はしない）。
+- 読み込みの時、`exists` が false の物（消した動きの音）を捨てる。ほかの窓が開いている・`hold` が true の間は捨てない。動きを消しただけでは捨てない（元に戻せるように）。40 本を超えたら、最後に触ったのがいちばん古い物から捨てる（`current()` が返す、今開いている動きの音は捨てない）。
 - 2 本の声（ステレオ）まで。60 秒で切る。`offset` は -60〜20・`volume` は 0〜1 に収める。
 
 ### 1.3 `src/rig/voice-prefs.ts`・`src/rig/ui-mouth-options.ts`
@@ -256,7 +258,7 @@ canvas の `dataset`: `live`（'1'/'0'）・`finish`・`trail`（点の数）・
 - **手で**（道具なし・許し無しで、すぐ試せる）: 盤の上を動かす = 顔の向き、押している間 = 目を閉じる、`A I U E O` を押している間 = 口、`Q`／`W` = 首をかしげる。盤はフォーカスでき、矢印でも動く。
 - **カメラ**: 押したら、まず `createFaceLink().status()`。使えない時は、その理由と「設定のしかた」（`ai-server/README.md` のどこを見るか）を 1 行で。使える時だけブラウザの許しを求める。許しが出ない時は、何を押せばよいか。
   - 映像は**この PC の中の AI サーバだけ**に送る。欄に「映像は、この PC の外へ出ません。保存もしません」を必ず出す。
-  - `正面を覚える`: 3 つ数えて 1 秒ぶんを `calibrate`。機械ごとに覚える（localStorage `assetmaker.live.calib`）。まだの時は「正面を向いて、力を抜いて押してください」。
+  - `正面を覚える`: 3 つ数えて 1 秒ぶん（顔の見えたコマが 15 枚に届かなければ、届くまで。遅い PC やカメラでも必ず覚えられるように）を `calibrate`。機械ごとに覚える（localStorage `assetmaker.live.calib`）。まだの時は「正面を向いて、力を抜いて押してください」。
   - 顔が見えない時は「顔が見えません」（1 秒続いたら）。
 - **マイク**: 音の計器と、今の口の字。`自分の声を覚える…` = 大きな字で「あ」→「い」→「う」→「え」→「お」→「静かに」を 1.5 秒ずつ（それぞれの前に 1 秒の間・声が小さければやり直し）→ `makeProfile` → `saveVoiceProfile`。終わったら「あなたの声に合わせました」と、5 つを聞き分けられたかの印。戻すボタン「標準に戻す」。
   - 録った音は、利用者が「録る」を押した時だけ手元に残る。欄に出す。

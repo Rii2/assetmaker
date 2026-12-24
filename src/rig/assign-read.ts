@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/p9-contract.md §3・pro-contract.md §6.2〜6.4。名前の辞書は slot-names.ts・左右の分けは pair-split.ts・名前の無い物は guess.ts。
 import { flatten } from '../see-through/pixels.ts';
 import { isAnimal, slotDef, variantTag } from './family.ts';
-import { fullness, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
+import { fullness, givenName, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
@@ -31,6 +31,8 @@ export interface OwnPart { name: string; bone: string; group: SlotGroup; layers:
 export interface ReadOptions {
   /** 自分で足したパーツの名前（normalizeName）→ スロット。 */
   custom: ReadonlyMap<string, string>;
+  /** グループの名前としてだけ合わせる、自分のパーツの名前（「レイヤー 2」など。PSD に書き出すと、この名前のグループになる）。 */
+  groups?: ReadonlyMap<string, string>;
   /** もう絵の入っているスロット。 */
   occupied: ReadonlySet<string>;
   /** 四足の前後の境（分かっているとき。替え絵だけの PSD からは決められないので、今の関節から渡す）。 */
@@ -130,9 +132,9 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
   const view = t.view, animal = isAnimal(t);
   const mid = o.split ?? (t.family === 'quadruped' ? quadMidX(source, view) : 0);
   const out: Collected = { units: [], own: [], loose: [], eyes: [], ignored: 0 };
-  const read = (name: string, layer: RigSourceLayer): Hit | null => {
+  const read = (name: string, layer: RigSourceLayer, group = false): Hit | null => {
     // 自分で足したパーツの名前が先（後から増えた読み名に取られないように）
-    const mine = o.custom.get(normalizeName(name));
+    const n = normalizeName(name), mine = o.custom.get(n) ?? (group ? o.groups?.get(n) : undefined);
     if (mine) return { slot: mine, variant: null, folded: true };
     const m = matchSlotName(name, view), kind = kindKey(layer.kind);
     if (!m) { const to = kind || layer.attach ? null : attachOf(name); return to ? { to, variant: null } : null; }
@@ -154,16 +156,17 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     // いちばん内側の読めるグループ。左右が決まっていなければ、（形から当てる時は）外側のグループの側を使う
     let g: Hit | null = null, depth = 0;
     for (let d = layer.path.length - 1; d >= 0; d--) {
-      const h = read(layer.path[d], layer);
+      const h = read(layer.path[d], layer, true);
       if (!h) continue;
       if (!g) { g = h; depth = d + 1; } else g = withSide(g, sideOf(h.slot));
       if (!o.guess || !g.slot?.endsWith('?')) break;
     }
     const mine = read(layer.name, layer);
     const p: Placed = { index, layer, variant: mine?.variant ?? null };
-    // グループの名前が当たっても、子の名前が別のスロットに当たれば子の名前（「顔」の中の「目」「口」、「目」の中の「右目」）
+    // グループの名前が当たっても、子の名前が別のスロットに当たれば子の名前（「顔」の中の「目」「口」、「目」の中の「右目」）。
+    // 「レイヤー 5」のような意味の無い名前が、たまたま同じ名前の自分のパーツに当たっても、グループの方
     const gs = g?.slot;
-    if (mine?.slot && (!gs || (!g!.folded && (!!g!.soft || slotKind(mine.slot) !== slotKind(gs) || (sideOf(mine.slot) !== null && sideOf(mine.slot) !== sideOf(gs)))))) {
+    if (mine?.slot && (!gs || (!g!.folded && !isPlainName(layer.name) && (!!g!.soft || slotKind(mine.slot) !== slotKind(gs) || (sideOf(mine.slot) !== null && sideOf(mine.slot) !== sideOf(gs)))))) {
       out.units.push(unitOf(withSide(mine, sideOf(gs)), layer.name, p));
       return;
     }
@@ -176,7 +179,8 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     if (g) {
       const gkey = layer.path.slice(0, depth).map((s) => s + '\u0000').join('');
       if (!o.guess) for (const k of [...open.keys()]) if (k !== gkey) open.delete(k);
-      const q: Placed = { index, layer, variant: layer.name.trim() || null, sub: layer.path.slice(depth), part: eye !== null, word: mine?.to };
+      const sub = layer.path.slice(depth); // 形から当てる時は、「口/あ」のグループを「口」の中の「あ」と同じに読む
+      const q: Placed = { index, layer, variant: layer.name.trim() || null, sub: o.guess && g.variant ? [g.variant, ...sub] : sub, part: eye !== null, word: mine?.to };
       const cur = open.get(gkey);
       if (cur) { cur.layers.push(q); if ('box' in cur) cur.box = unionBox(cur.box, boxOf(layer)); return; }
       const label = layer.path[depth - 1];
@@ -234,13 +238,23 @@ function tidyGroup(u: Unit, guess: boolean, size: Canvas, loose: Placed[]): void
     drop(parts);
     swap([...use, ...parts], use[0], fuse(use, '基本', size));
   }
-  if (!guess || u.folded) return;
-  // 2 枚以上が同時に見えているグループは、重ねた物がいつもの見た目。意味のある名前の絵は、替え絵としても残す
+  if (!guess || (u.folded && !FOLDED.has(kind))) return; // 自分で足したパーツのグループは、足した時と同じ重ね方（assign.ts の ownVariants）で読む
+  // 2 枚以上が同時に見えているグループ（武器・帽子なども）は、重ねた物がいつもの見た目。意味のある名前の絵は、替え絵としても残す
   const look = u.layers.filter((p) => shown(p) && (vague(p) || (!FACE_KIND.test(kind) && variantTag(p.layer.name) === null)));
   if (look.length > 1) swap(look.filter(vague), look[0], fuse(look, '基本', size));
   const lead = u.layers.find(shown);
   let n = 1;
   for (const p of u.layers) if (p.variant !== '基本' && isPlainName(p.layer.name)) p.variant = p === lead ? '基本' : `絵 ${++n}`;
+}
+
+/** 替え絵ではなく、PSD でいつも見えている絵の組か（グループか、バリエーションの名前の無い 1 枚）。 */
+const always = (u: Unit): boolean => u.layers.some(shown) && (u.group === true || (u.layers.length === 1 && u.layers[0].variant === null));
+/** 同じ名前で同時に見えている組 b を、a の出している絵に重ねる（目の線と塗りなど）。別の物のままだと、まばたきや口の形で片方だけ残る。 */
+function joinUnit(a: Unit, b: Unit, size: Canvas): void {
+  const p = a.layers.find(shown)!, q = b.layers.find(shown)!, one = { ...fuse([p, q], p.layer.name, size), variant: p.variant };
+  a.layers = [...a.layers.map((v) => (v === p ? one : v)), ...b.layers.filter((v) => v !== q)];
+  a.box = unionBox(a.box, b.box); a.first = Math.min(a.first, b.first);
+  if (b.extras) a.extras = [...a.extras ?? [], ...b.extras];
 }
 
 /** 目の部品（白目・黒目・まつ毛など）を、左右ごとに 1 枚の目にする。替えの絵の在る「目」には混ぜず、目の骨に付ける。 */
@@ -297,7 +311,8 @@ function settleSoft(c: Collected, center: Vec2): void {
 
 // ---- 左右を決める ---------------------------------------------------------------------------------
 
-interface PlaceCtx { view: RigView; quad: boolean; center: Vec2; occupied: ReadonlySet<string> }
+/** size = 形から当てる時の、キャンバスの大きさ（同時に見えている同じ名前の絵を、どれも出したままにする）。 */
+interface PlaceCtx { view: RigView; quad: boolean; center: Vec2; occupied: ReadonlySet<string>; size?: Canvas }
 
 /** 左右が決まっていない物を位置で決め、スロット → 単位の並びにする。左右 1 組の 1 枚は、間のすき間で分ける。 */
 function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> {
@@ -325,11 +340,12 @@ function placeUnits(units: readonly Unit[], ctx: PlaceCtx): Map<string, Unit[]> 
   };
   const resolveKey = (key: string, list: Unit[]): void => {
     // 絵が重なる単位は同じ場所の替え絵とみなす
-    const merged: Unit[] = [];
+    const merged: Unit[] = [], limbs = ctx.quad || (ctx.size !== undefined && ctx.view === 'side' && /^(arm|hand|leg|foot)/.test(key));
     for (const u of list) {
-      // 四足の横向きは、手前と奥の脚がほとんど重なる。両方見えている絵なら別の脚とみなす
-      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5 && !(ctx.quad && m.layers.some(shown) && u.layers.some(shown)));
-      if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); if (u.extras) hit.extras = [...hit.extras ?? [], ...u.extras]; }
+      // 四足の横向きは、手前と奥の脚がほとんど重なる。両方見えている絵なら別の脚とみなす（形から当てる時は、人の横向きの腕と脚も）
+      const hit = merged.find((m) => overlapRatio(m.box, u.box) >= 0.5 && !(limbs && m.layers.some(shown) && u.layers.some(shown)));
+      if (hit && ctx.size && always(hit) && always(u)) joinUnit(hit, u, ctx.size);
+      else if (hit) { hit.layers.push(...u.layers); hit.box = unionBox(hit.box, u.box); hit.first = Math.min(hit.first, u.first); if (u.extras) hit.extras = [...hit.extras ?? [], ...u.extras]; }
       else merged.push({ ...u, layers: [...u.layers] });
     }
     const L = pairId(key, 'L'), R = pairId(key, 'R');
@@ -387,14 +403,14 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   const c = collect(source, t, o);
   const use = source.layers.filter((l) => !isIgnoredLayer(l));
   // 左右を見分ける真ん中は、体の絵の真ん中（骨に付ける物と、形から当てる時はどこにも入らない物を数えない）
-  const out = new Set([...c.own.filter((w) => !w.given).flatMap((w) => w.layers), ...(o.guess ? c.loose.filter((p) => !shown(p) || !isPlainName(p.layer.name)) : [])].map((p) => p.layer));
+  const out = new Set([...c.own.filter((w) => !w.given).flatMap((w) => w.layers), ...(o.guess ? c.loose.filter((p) => !shown(p) || !isPlainName(givenName(p.layer))) : [])].map((p) => p.layer));
   const bounds = boundsOf(use.filter((l) => !out.has(l))) ?? boundsOf(use);
   const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
   for (const u of c.units) if (u.group) tidyGroup(u, o.guess, source, c.loose);
   joinEyes(c, center, source);
   settleSoft(c, center);
 
-  const ctx: PlaceCtx = { view: t.view, quad: t.family === 'quadruped', center, occupied: o.occupied };
+  const ctx: PlaceCtx = { view: t.view, quad: t.family === 'quadruped', center, occupied: o.occupied, ...(o.guess ? { size: source } : {}) };
   const placed = placeUnits(c.units.filter((u) => u.layers.length > 0), ctx);
   for (const [slot, list] of placed) for (const u of list) for (const p of u.extras ?? []) {
     c.own.push({ name: p.layer.name, ...p.word!, ...(FOLLOW.test(slot) ? { bone: slotDef(null, slot)!.bone } : {}), layers: [p] });
@@ -404,12 +420,18 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   const tips: ReadResult['tips'] = new Map();
   let guessed = 0;
   if (o.guess) {
-    // 同じスロットの名前の絵が 2 枚とも見えている時は、2 枚目からを同じ骨に付けた自分のパーツにする（1 つのスロットには 1 枚しか出ない）
+    // 同じスロットの名前の絵（グループも）が 2 つとも見えている時は、2 つ目からを同じ骨に付けた自分のパーツにする（1 つのスロットには 1 枚しか出ない）。
+    // 目・まゆ・口は、表情で入れ替わる物なので 1 枚に重ねる
     for (const [slot, list] of placed) {
       const lead = list.find((u) => u.layers.some(shown)), def = slotDef(null, slot);
-      const extra = def ? list.filter((u) => u !== lead && !u.group && u.layers.length === 1 && shown(u.layers[0]) && u.layers[0].variant === null) : [];
+      const extra = def ? list.filter((u) => u !== lead && always(u)) : [];
       if (extra.length === 0) continue;
-      for (const u of extra) c.own.push({ name: u.label, bone: def!.bone, group: def!.group, layers: u.layers });
+      const merge = FACE_KIND.test(slotKind(slot)) && always(lead!);
+      for (const u of extra) {
+        if (merge) { joinUnit(lead!, u, source); continue; }
+        const face = u.layers.find(shown); // グループの中の、出している絵。重ねた「基本」に入っている元の絵は、替え絵に回す
+        c.own.push({ name: u.label, bone: def!.bone, group: def!.group, layers: u.layers.map((p) => (p === face || !shown(p) ? p : { ...p, layer: { ...p.layer, hidden: true } })) });
+      }
       placed.set(slot, list.filter((u) => !extra.includes(u)));
     }
     // 「頭」が無く、「顔」が頭の形の 1 枚（ほおの赤みだけの絵でない）なら、それが頭
@@ -424,7 +446,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     const hits = box && nameless.size > 0 ? guessSlots(source.layers, t, new Set([...placed.keys(), ...o.occupied]), box, known).filter((h) => nameless.has(h.index)) : [];
     const units: Unit[] = [];
     for (const h of hits) {
-      const p = nameless.get(h.index)!, name = p.layer.name;
+      const p = nameless.get(h.index)!, name = givenName(p.layer);
       if (!h.slot) { c.own.push({ name, bone: h.bone, group: boneGroup(h.bone), layers: [p], guessed: true }); continue; }
       units.push({ key: h.slot, label: name, layers: [p], box: boxOf(p.layer), first: p.index });
       if (h.tip) tips.set(h.slot, h.tip);

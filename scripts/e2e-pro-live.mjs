@@ -93,7 +93,7 @@ const AI = `http://127.0.0.1:${ai.address().port}`;
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-accelerated-2d-canvas',
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-accelerated-2d-canvas',
   '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${WAV}`, '--window-size=1280,900', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
@@ -287,7 +287,7 @@ async function main() {
 
   await step('A', '開く・手で動かすと、絵が変わる', async () => {
     await openPanel();
-    check('欄が開き、③ のほかの欄は畳まれる', (await ev(`document.querySelector('.rm-body').getClientRects().length`)) === 0 && (await text('.lv-title')) === '演じる');
+    check('欄が開き、③ のほかの欄は「ほかの設定」1 つに畳まれる（顔の動きは残る）', (await ev(`(() => { const o = document.querySelector('.rm-others'); return !!o && !o.open && o.querySelector('.rm-others-body').childElementCount >= 4 && ![...o.querySelector('.rm-others-body').children].some((x) => x.checkVisibility()); })()`)) && (await text('.lv-title')) === '演じる');
     check('初めは「手で」だけ・カメラもマイクも求めない', (await useOn('hand')) && !(await useOn('camera')) && !(await useOn('mic')) && (await ev(`window.__e.gum.length`)) === 0);
     check('ステージは演じている・盤にフォーカス', (await data('live')) === '1' && (await ev(`document.activeElement === ${Q(PAD)}`)));
     await sleep(300);

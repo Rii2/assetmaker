@@ -1,12 +1,20 @@
 // Run with: node --experimental-strip-types --no-warnings tests/rig-timeline.test.ts
-// TIMELINE: タイムラインの純粋な計算（timeline-model.ts）の試験。
+// TIMELINE: タイムラインの純粋な計算（timeline-model.ts・timeline-axis.ts・timeline-select.ts・timeline-lanes.ts）の試験。
 import { boneOrder, boneDef } from '../src/rig/family.ts';
-import { setKeysAt } from '../src/rig/motion-edit.ts';
-import { newMotion } from '../src/rig/motion-edit.ts';
+import { listRefs, moveRefs, scaleRefs } from '../src/rig/key-ops.ts';
+import { newMotion, setDuration, setKeysAt } from '../src/rig/motion-edit.ts';
 import { KEY_SNAP } from '../src/rig/pose-types.ts';
+import type { AnyRef } from '../src/rig/pose-types.ts';
+import { setAlpha, setSwap, setZ } from '../src/rig/slot-keys.ts';
 import {
-  ALL_BONES, CLOSED_H, COMPACT_W, DONE_W, GROUPS, HIT_TOL, MORE_W, NAME_MIN_W, OPEN_MAX_H, ROW_H, TOP_ITEMS, TRACK_PAD,
-  adjacentMarkIndex, buildMarks, buildRows, dragDt, groupLabel, hitMark, markSelected, movedRef, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
+  BAR_MIN_PX, EDGE_PX, MAX_PPS, barDrag, barHit, barSpan, clampWin, edgeSpeed, fullWin, isFull, laneOffset, laneVars, laneWidth, minSpan, panWin, revealWin, ticksIn, winX, zoomWin,
+} from '../src/rig/timeline-axis.ts';
+import type { TimeWin } from '../src/rig/timeline-axis.ts';
+import { BLOCK_EDGE, BLOCK_TEXT_MIN, blockAt, blockText, eventFlags, eventLabel, flagTexts, isBlock, isFlag, rowMarks, slotRowsOf, swapBlocks, toneOf, zStep } from '../src/rig/timeline-lanes.ts';
+import { isFixedMark, rangeDrag, rangeWith, refsInBox, scaleFactor, selectionSpan, usedFactor } from '../src/rig/timeline-select.ts';
+import {
+  ALL_BONES, BAND_H, BAR_H, CLOSED_H, COMPACT_W, DONE_W, GROUPS, HIT_TOL, KEEP_STAGE_H, MORE_W, NAME_MIN_W, OPEN_MAX_H, ROW_H, SOUND_H, TOP_ITEMS, TRACK_PAD,
+  adjacentMarkIndex, buildMarks, buildRows, dragDt, fitHeight, groupLabel, hitMark, markSelected, planTopRow, pruneSelection, pxPerSec, refId, selectMark, snapT, ticks,
   placePop, rovingIndex, rulerKeyTarget, snapNear, stepKeyTime, timeToX, totalHeight, xToTime,
 } from '../src/rig/timeline-model.ts';
 import { labelFor } from '../src/rig/family.ts';
@@ -82,9 +90,11 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   check('7 区分の骨は重ならず、全部の骨が入る', ALL_BONES.length === ids.length && new Set(ALL_BONES).size === ids.length && ids.every((i) => ALL_BONES.includes(i)), `${ALL_BONES.length}/${ids.length}`);
   check('区分は 7', GROUPS.length === 7 && groupLabel('front', 'armR') === '右腕' && groupLabel('side', 'legR') === '手前の脚');
   check('全部の行の骨は全部', rows0[0].bones === ALL_BONES);
-  // 高さ
-  check('畳んだ時の全体は 72', CLOSED_H === 72 && totalHeight(1) === 72);
-  check('開くと最大 240 で止まる', totalHeight(8) === 32 + 16 + 8 * ROW_H && totalHeight(30) === OPEN_MAX_H && totalHeight(30) === 240);
+  // 高さ。上の行と目盛りの間に「見えている範囲の帯」（10 px・pro-ui-spec.md §3.1）が入ったので、どれも 10 px 高い。
+  // 上限も 10 px 上げて、前と同じく「全部 + 7 区分」の 8 行がスクロール無しで見える所に置く
+  check('畳んだ時の全体は 82（上の行 32 + 範囲の帯 10 + 目盛り 16 + 行 24）', CLOSED_H === 82 && totalHeight(1) === 82 && BAR_H === 10);
+  check('開くと最大 250 で止まる（8 行までは、そのまま見える）', totalHeight(8) === 32 + 10 + 16 + 8 * ROW_H && totalHeight(30) === OPEN_MAX_H && totalHeight(30) === 250);
+  check('音の行の分は、24 px の行と別に足す', totalHeight(1, SOUND_H) === 82 + 32 && totalHeight(8, SOUND_H) === 250);
   check('行の高さ 24', ROW_H === 24);
 }
 
@@ -149,7 +159,10 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   check('吸着後の時刻は 1/24 の倍数', near(((0.5 + dt) * 24) % 1, 0, 1e-9));
   check('左へ行き過ぎたら、一番早いキーが 0 で止まる', near(dragDt(1, -pps * 5, dur, w, 0.5, 1), -0.5, 1e-9));
   check('右へ行き過ぎたら、一番遅いキーが長さで止まる', near(dragDt(1, pps * 5, dur, w, 0.5, 1.5), 0.5, 1e-9));
-  check('movedRef は吸着して収める', near(movedRef({ bone: 'head', prop: 'rot', t: 0.5 }, 0.26, 2).t, snapT(0.76, 2)) && movedRef({ bone: 'head', prop: 'rot', t: 1.9 }, 1, 2).t === 2);
+  // 選びの引き継ぎは、moveRefs（key-ops.ts）が返す指し方に替わった。吸着したずらしを渡せば、行き先の時刻の指し方が返る（前の movedRef と同じ事を、画面が本当に使う方で見る）
+  const m1 = setKeysAt(setKeysAt(base(2), 0.5, pose({ head: 4 }), ['head']), 1.875, pose({ head: 8 }), ['head']);
+  const to = (t: number, by: number): AnyRef[] => moveRefs(m1, [{ kind: 'bone', bone: 'head', prop: 'rot', t }], dragDt(t, by * pps, dur, w, t, t)).refs;
+  check('動かした後の指し方は、吸着して収めた行き先の時刻', near(to(0.5, 0.26)[0].t, snapT(0.76, 2)) && to(1.875, 1)[0].t === 2, JSON.stringify([to(0.5, 0.26), to(1.875, 1)]));
   check('KEY_SNAP は 1/24', KEY_SNAP === 1 / 24);
 }
 
@@ -159,14 +172,16 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   const p375 = planTopRow(375);
   check('375: 全部畳む（名前と終わると …）', p375.compact && p375.visible.length === 0 && p375.folded.length === ids.length);
   check(`境目 ${COMPACT_W}: 以下は全部畳む・より広ければ並べ始める`, planTopRow(COMPACT_W).compact && !planTopRow(COMPACT_W + 1).compact);
-  // 並べる物の幅の合計が入る境目
+  // 上の行に 3 つ（仕上がり・グラフ・通り道）足して 12 個（pro-ui-spec.md §3.1）。並びは仕様の図のとおり
+  check('並びは仕様の図のとおり（12 個）', ids.join() === 'duration,loop,ground,finish,graph,onion,copy,paste,poses,limits,trail,mirror', ids.join());
+  // 並べる物の幅の合計が入る境目。`…` には、畳んだ物のほかにいつも入る物があるので、全部が並んでいても `…` の分を取る
+  const all = TOP_ITEMS.length;
   const need = (n: number): number => {
     const items = TOP_ITEMS.slice(0, n);
-    const more = n < TOP_ITEMS.length;
-    return 16 + NAME_MIN_W + items.reduce((s, i) => s + i.w, 0) + DONE_W + (more ? MORE_W : 0) + (1 + items.length + 1 + (more ? 1 : 0) - 1) * 6;
+    return 16 + NAME_MIN_W + items.reduce((s, i) => s + i.w, 0) + MORE_W + DONE_W + (1 + items.length + 2 - 1) * 6;
   };
-  check('全部が入る最小幅で全部並ぶ・1 px 足りないと 1 つ畳む', planTopRow(need(9)).folded.length === 0 && planTopRow(need(9) - 1).folded.length >= 1);
-  check('畳むのは右から（ポーズ集が最初）', planTopRow(need(9) - 1).folded[0] === 'poses' && planTopRow(need(9) - 1).visible[0] === 'duration');
+  check('全部が入る最小幅で全部並ぶ・1 px 足りないと 1 つ畳む', planTopRow(need(all)).folded.length === 0 && planTopRow(need(all) - 1).folded.length === 1);
+  check('畳むのは右から（左右の写しが最初）', planTopRow(need(all) - 1).folded[0] === 'mirror' && planTopRow(need(all) - 1).visible[0] === 'duration');
   let mono = true;
   let prev = -1;
   for (let w = COMPACT_W + 1; w <= 1400; w += 7) { const n = planTopRow(w).visible.length; if (n < prev) mono = false; prev = n; }
@@ -190,7 +205,8 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   const dt = dragDt(0.3, -0.185 * pxPerSec(1, 500), 1, 500, 0.3, 0.3, snap);
   check('ドラッグ: 行き先がキーの時刻に乗る（0.3 → 0.1125）', near(0.3 + dt, 0.1125), String(dt));
   check('ドラッグ: snap を渡さなければ今まで通り格子', near(0.3 + dragDt(0.3, 0.2 * pxPerSec(1, 500), 1, 500, 0.3, 0.3), 12 / 24));
-  check('movedRef: snap に従う', movedRef({ bone: 'hip', prop: 'rot', t: 0.3 }, -0.185, 1, snap).t === 0.1125);
+  const hip: RigAnimation = { ...base(1), tracks: [{ bone: 'hip', prop: 'rot', keys: [{ t: 0.3, v: 1 }] }, { bone: 'head', prop: 'rot', keys: [{ t: 0.1125, v: 1 }] }] };
+  check('動かした後の指し方: snap に従う（格子の外のキーの時刻ちょうど）', near(moveRefs(hip, [{ kind: 'bone', bone: 'hip', prop: 'rot', t: 0.3 }], dt).refs[0].t, 0.1125));
 }
 
 // ---- 修正: ←→ の前後のキー（格子の外のキーを飛ばさない）----
@@ -236,6 +252,169 @@ const base = (dur = 2, loop = false): RigAnimation => newMotion('front', { name:
   let ok = true;
   for (let up = 0; up <= 400; up += 37) for (let down = 0; down <= 400; down += 41) { const r = placePop(up, down, 300); if (r.maxH > 300 || r.maxH > Math.max(up, down, 300) || (r.dir === 'up' ? r.maxH > Math.max(up, 300) : r.maxH > Math.max(down, 300))) ok = false; }
   check('小窓: max-height は必要な高さを越えない', ok);
+}
+
+// ---- 拡大と送り（timeline-axis.ts）----
+{
+  const dur = 20, w = 1000, full = fullWin(dur);
+  const same = (a: TimeWin, b: TimeWin, e = 1e-9): boolean => near(a.from, b.from, e) && near(a.to, b.to, e);
+  check('全体: 帯の幅は時間軸の幅・ずれは 0・CSS の値は 0 と 1', isFull(full, dur) && near(laneWidth(full, dur, w), w) && laneOffset(full, w) === 0 && laneVars(full, dur).o === 0 && near(laneVars(full, dur).z, 1));
+  check('全体の x は、拡大の無い時の x と同じ', [0, 0.3, 7, 20].every((t) => near(winX(t, full, w), timeToX(t, dur, w))));
+  const z = zoomWin(full, 5, 2, dur, w);
+  check('5 秒を中心に 2 倍: 10 秒ぶんが見えて、5 秒の x は動かない', near(z.to - z.from, 10) && near(winX(5, z, w), timeToX(5, dur, w)), JSON.stringify(z));
+  check('拡大した時: 窓の頭は左の余白・終わりは右の余白', near(winX(z.from, z, w), TRACK_PAD) && near(winX(z.to, z, w), w - TRACK_PAD));
+  check('帯の中の x から時刻への往復（拡大していても、今の関数に帯の幅を渡すだけ）', [z.from, 5, 6.25, z.to].every((t) => near(xToTime(winX(t, z, w) + laneOffset(z, w), dur, laneWidth(z, dur, w)), t, 1e-9)));
+  const v = laneVars(z, dur);
+  check('CSS の値: 左 = (幅 − 20) × o・幅 = (幅 − 20) × z + 20 が、帯のずれと幅に合う', near((w - 20) * v.o, -laneOffset(z, w)) && near((w - 20) * v.z + 20, laneWidth(z, dur, w)));
+  let deep: TimeWin = full;
+  for (let i = 0; i < 40; i++) deep = zoomWin(deep, 7, 1.5, dur, w);
+  check('拡大は 1 秒 600 px まで・中心の時刻は見えている', near((w - 20) / (deep.to - deep.from), MAX_PPS, 1e-6) && deep.from <= 7 && deep.to >= 7, JSON.stringify(deep));
+  let back: TimeWin = deep;
+  for (let i = 0; i < 40; i++) back = zoomWin(back, 7, 1 / 1.5, dur, w);
+  check('縮小は全体まで', isFull(back, dur) && same(back, full));
+  check('短い動きで、もう 1 秒 600 px より広い時は拡大しない', minSpan(1, w) === 1 && isFull(zoomWin(fullWin(1), 0.5, 3, 1, w), 1));
+  check('窓の外の時刻を中心にしたら、近い方の端を残す', near(zoomWin(z, 19, 2, dur, w).to, z.to));
+  check('送り: 端で止まり、見える長さは変わらない', same(panWin(z, -99, dur, w), { from: 0, to: 10 }) && same(panWin(z, 99, dur, w), { from: 10, to: 20 }) && same(panWin(z, 1, dur, w), { from: z.from + 1, to: z.to + 1 }));
+  check('数でない値でも壊れない', isFull(clampWin({ from: NaN, to: NaN }, dur, w), dur));
+  check('長さが変わったら、窓を中に収める', same(clampWin({ from: 12, to: 18 }, 4, w), { from: 0, to: 4 }));
+  // 見える所へ送る
+  const win: TimeWin = { from: 4, to: 8 };
+  check('見えている時刻なら送らない', revealWin(win, 4, dur, w) === win && revealWin(win, 8, dur, w) === win && revealWin(win, 6, dur, w) === win);
+  check('右へ出たら、左から 1 割の所に', same(revealWin(win, 8.5, dur, w), { from: 8.1, to: 12.1 }));
+  check('左へ出たら、右から 1 割の所に・再生の折り返しなら左から 1 割', same(revealWin(win, 3.8, dur, w), { from: 0.2, to: 4.2 }) && same(revealWin(win, 2, dur, w, true), { from: 1.6, to: 5.6 }));
+  check('折り返して 0 秒へ戻ったら、頭から', same(revealWin(win, 0, dur, w, true), { from: 0, to: 4 }));
+  // 端へ来たら送る
+  check('端: 真ん中では送らない・右の端は右へ・左の端は左へ・外へ行くほど速い・上限あり', edgeSpeed(500, w) === 0 && edgeSpeed(EDGE_PX, w) === 0 && edgeSpeed(w - 5, w) > 0 && edgeSpeed(5, w) < 0 && edgeSpeed(w + 40, w) > edgeSpeed(w, w) && edgeSpeed(w + 9999, w) === 0.8 && edgeSpeed(-9999, w) === -0.8);
+}
+
+// ---- 見えている範囲の帯 ----
+{
+  const dur = 20, w = 1000, win: TimeWin = { from: 5, to: 10 };
+  const s = barSpan(win, dur, w);
+  check('帯: つまみの左右は、全体の中の時刻の位置', near(s.x0, timeToX(5, dur, w)) && near(s.x1, timeToX(10, dur, w)));
+  const thin = barSpan({ from: 19.9, to: 20 }, dur, 200);
+  check('帯: 細すぎる時は 26 px まで広げ、はみ出さない', near(thin.x1 - thin.x0, BAR_MIN_PX) && near(thin.x1, 190));
+  check('帯の当たり: 端・真ん中・外', barHit(s.x0, win, dur, w) === 'from' && barHit(s.x0 - 5, win, dur, w) === 'from' && barHit(s.x1, win, dur, w) === 'to' && barHit((s.x0 + s.x1) / 2, win, dur, w) === 'body' && barHit(s.x0 - 40, win, dur, w) === 'out' && barHit(s.x1 + 40, win, dur, w) === 'out');
+  check('帯の当たり: 細い時も、真ん中をつかめる', barHit((thin.x0 + thin.x1) / 2, { from: 19.9, to: 20 }, dur, 200) === 'body');
+  const px = (sec: number): number => (sec / dur) * (w - 20);
+  const near2 = (a: TimeWin, from: number, to: number): boolean => near(a.from, from, 1e-9) && near(a.to, to, 1e-9);
+  check('帯: 真ん中を引く = 送り・左の端 = 頭だけ・右の端 = 終わりだけ', near2(barDrag('body', win, px(2), dur, w), 7, 12) && near2(barDrag('from', win, px(-3), dur, w), 2, 10) && near2(barDrag('to', win, px(4), dur, w), 5, 14));
+  check('帯: 端は 0・長さ・いちばん狭い所で止まる', near2(barDrag('from', win, -9999, dur, w), 0, 10) && near2(barDrag('to', win, 9999, dur, w), 5, 20) && near(barDrag('from', win, 9999, dur, w).from, 10 - minSpan(dur, w)) && near(barDrag('to', win, -9999, dur, w).to, 5 + minSpan(dur, w)));
+}
+
+// ---- 拡大した時の目盛り ----
+{
+  const dur = 20, w = 1000;
+  check('全体を見ている時は、今までと同じ目盛り', JSON.stringify(ticksIn(fullWin(dur), dur, w)) === JSON.stringify(ticks(dur, w)));
+  const near1 = ticksIn({ from: 4, to: 6 }, dur, w); // 1 秒 490 px
+  check('1 秒 490 px: 1 コマごとの線・0.25 秒ごとの数字', near1.length === 49 && near1.filter((t) => t.label !== null).map((t) => t.label).join() === '4,4.25,4.5,4.75,5,5.25,5.5,5.75,6', near1.filter((t) => t.label !== null).map((t) => t.label).join());
+  const mid = ticksIn({ from: 0, to: 10 }, dur, w); // 1 秒 98 px → 1 コマは 4 px
+  check('1 秒 98 px: 0.25 秒ごとの線・0.5 秒ごとの数字', mid.length === 41 && mid.filter((t) => t.label !== null).length === 21 && mid[1].t === 0.25);
+  check('前後の画面の分も作る（0〜長さの中だけ）', ticksIn({ from: 1, to: 6 }, dur, w, 1)[0].t === 0 && near(ticksIn({ from: 1, to: 6 }, dur, w, 1).at(-1)!.t, 11));
+}
+
+// ---- 四角の選び・選びの帯（timeline-select.ts）----
+{
+  let a = base(2);
+  for (const t of [0.25, 0.5, 1, 1.5]) a = setKeysAt(a, t, pose({ armUpperL: t * 10, head: 5 + t }), t === 1 ? ['head'] : ['armUpperL', 'head']);
+  const rows = [
+    { top: 0, bottom: 24, marks: buildMarks(a, ALL_BONES) },
+    { top: 24, bottom: 48, marks: buildMarks(a, ['armUpperL']) },
+    { top: 48, bottom: 72, marks: buildMarks(a, ['head']) },
+  ];
+  const pick = (box: { t0: number; t1: number; y0: number; y1: number }, tol = 0): string[] => [...refsInBox(rows, box, tol).values()].map((r) => (r.kind === 'bone' ? `${r.bone}@${Math.round(r.t * 100) / 100}` : '?')).sort();
+  check('四角: 掛かった行の、掛かった時刻だけ', pick({ t0: 0.4, t1: 1.2, y0: 50, y1: 60 }).join() === 'head@0.5,head@1', pick({ t0: 0.4, t1: 1.2, y0: 50, y1: 60 }).join());
+  check('四角: 行をまたぐ・同じキーは 1 つ', pick({ t0: 0.4, t1: 0.6, y0: 0, y1: 72 }).join() === 'armUpperL@0.5,head@0.5');
+  check('四角: 右下から左上へ引いても同じ', pick({ t0: 1.2, t1: 0.4, y0: 60, y1: 50 }).join() === 'head@0.5,head@1');
+  check('四角: 印の端に掛かれば選ぶ（tol）・行の境目ちょうどは隣の行に入れない', pick({ t0: 0.52, t1: 0.9, y0: 24, y1: 48 }).length === 0 && pick({ t0: 0.52, t1: 0.9, y0: 24, y1: 48 }, 0.03).join() === 'armUpperL@0.5');
+  check('四角: 何も無い所は空', refsInBox(rows, { t0: 1.6, t1: 1.9, y0: 0, y1: 72 }).size === 0);
+  const refs = [...refsInBox(rows, { t0: 0.2, t1: 1.1, y0: 0, y1: 72 }).values()];
+  check('選びの帯: いちばん早い時刻〜遅い時刻', JSON.stringify(selectionSpan(refs)) === JSON.stringify({ from: 0.25, to: 1 }));
+  check('選びの帯: 1 つの時刻だけなら出さない（骨がいくつあっても）', selectionSpan([...refsInBox(rows, { t0: 0.4, t1: 0.6, y0: 0, y1: 72 }).values()]) === null && selectionSpan([]) === null);
+  // 伸び縮み
+  check('端を引いた倍率: 右の端・左の端（軸は反対の端）', near(scaleFactor(0.25, 1, 1.75), 2) && near(scaleFactor(1, 0.25, 0.625), 0.5));
+  check('端を引いた倍率: 裏返さない・幅が無ければ 1', scaleFactor(0.25, 1, 0) === 0 && scaleFactor(1, 1, 5) === 1);
+  const r1 = scaleRefs(a, refs, 0.25, 1.5);
+  check('本当の倍率: 頼んだとおり', near(usedFactor(refs, r1.refs, 0.25, 1.5), 1.5));
+  const r2 = scaleRefs(a, refs, 0.25, 9);
+  check('本当の倍率: 長さで止まった分（(2 − 0.25) ÷ 0.75）', near(usedFactor(refs, r2.refs, 0.25, 9), 1.75 / 0.75, 1e-6), String(usedFactor(refs, r2.refs, 0.25, 9)));
+  check('本当の倍率: 動かなければ 1', usedFactor(refs, refs, 0.25, 1.5) === 1);
+  const loop = setKeysAt(setKeysAt(base(2, true), 0, pose({ hip: 3 }), ['hip']), 1, pose({ hip: 9 }), ['hip']);
+  const all = listRefs(loop), rl = scaleRefs(loop, all, 0, 0.5);
+  check('本当の倍率: 繰り返す動きの両端は動かない（間のキーから求める）', all.length === 3 && near(usedFactor(all, rl.refs, 0, 0.5), 0.5), JSON.stringify(rl.refs));
+  const lm = buildMarks(loop, ['hip']);
+  check('動かない印: 繰り返す動きの 0 秒と終わり・ほかは動く・1 回きりなら全部動く', lm.length === 3 && isFixedMark(loop, lm[0]) && !isFixedMark(loop, lm[1]) && isFixedMark(loop, lm[2]) && !isFixedMark({ ...loop, loop: false }, lm[0]));
+  const ev: AnyRef = { kind: 'event', name: 'hit', t: 0, n: 0 };
+  check('動かない印: 合図と絵の差し替えは 0 秒でも動く', !isFixedMark(loop, { t: 0, refs: [ev] }) && !isFixedMark(loop, { t: 0, refs: [{ kind: 'swap', slot: 'mouth', t: 0 }] }) && isFixedMark(loop, { t: 0, refs: [{ kind: 'alpha', slot: 'mouth', t: 0 }] }));
+}
+
+{
+  console.log('-- 再生範囲');
+  const j = (r: readonly number[] | null): string => (r ? r.join('〜') : 'なし');
+  check('I = 頭・O = 終わり（まだ無ければ、反対の端は動きの端）', j(rangeWith(null, 'from', 0.5, 2)) === '0.5〜2' && j(rangeWith(null, 'to', 1.5, 2)) === '0〜1.5');
+  check('続けて打つと、反対の端は残る', j(rangeWith([0.5, 2], 'to', 1.5, 2)) === '0.5〜1.5' && j(rangeWith([0.5, 1.5], 'from', 1, 2)) === '1〜1.5');
+  check('反対の端を越えたら、そちらは動きの端まで広げる（打った時刻を必ず使う）', j(rangeWith([0.5, 1], 'from', 1.5, 2)) === '1.5〜2' && j(rangeWith([1, 1.5], 'to', 0.5, 2)) === '0〜0.5');
+  check('全体と同じ・幅の無い範囲は、範囲なし', rangeWith(null, 'from', 0, 2) === null && rangeWith(null, 'to', 2, 2) === null && rangeWith(null, 'from', 2, 2) === null && rangeWith(null, 'to', 0, 2) === null);
+  check('端を引く: 反対の端の 1 コマ手前で止まる・動きの外へ出ない', j(rangeDrag([0.5, 1], 'from', 3, 2)) === `${1 - KEY_SNAP}〜1` && j(rangeDrag([0.5, 1], 'to', 0, 2)) === `0.5〜${0.5 + KEY_SNAP}` && j(rangeDrag([0.5, 1], 'to', 9, 2)) === '0.5〜2' && j(rangeDrag([0.5, 1], 'from', -1, 2)) === '0〜1');
+}
+
+// ---- 口の塊・絵の行・合図（timeline-lanes.ts）----
+{
+  let a = setKeysAt(base(2), 0.5, pose({ head: 4 }), ['head']);
+  a = setSwap(a, 'mouth', 0.25, { shape: 'a' });
+  a = setSwap(a, 'mouth', 0.5, { shape: 'i', level: 0.3 });
+  a = setSwap(a, 'mouth', 1, { shape: 'n' });
+  a = setSwap(a, 'mouth', 1.5, { pick: '笑い口' });
+  const b = swapBlocks(a, 'mouth');
+  check('口の塊: キーから次のキーまで・最後は終わりまで', b.map((x) => `${x.t}-${x.end}`).join() === '0.25-0.5,0.5-1,1-1.5,1.5-2', b.map((x) => `${x.t}-${x.end}`).join());
+  check('口の塊: 字は swapLabel', b.map((x) => x.label).join() === 'あ,い（小）,閉じ,笑い口');
+  check('口の塊: 色の組は形ごとに別', b.map((x) => x.tone).join() === 'a,i,n,pick' && toneOf({ pick: null }) === 'off' && toneOf({ tag: 'closed' }) === 'n' && toneOf({ tag: 'open' }) === 'a' && toneOf({ tag: null }) === 'keep');
+  check('塊の字: 入れば全部・細ければ頭の字・14 px より細ければ出さない', blockText('い（小）', 60) === 'い（小）' && blockText('い（小）', 30) === 'い' && blockText('い（小）', BLOCK_TEXT_MIN) === 'い' && blockText('い（小）', BLOCK_TEXT_MIN - 0.1) === '');
+  check('塊の字: 長い名前は … で縮める・1 字しか入らなければ頭の字', blockText('長い名前の口の絵', 6 + 11 * 5) === '長い名前…' && blockText('出さない', 6 + 11 * 3) === '出さ…' && blockText('長い名前の口の絵', 6 + 11) === '長');
+  let fits = true;
+  for (let px = 0; px <= 200; px++) { const s = blockText('長い名前の口の絵', px); if (s && [...s].length * 11 > Math.max(px, 14)) fits = false; }
+  check('塊の字: どの幅でも、塊からはみ出さない', fits);
+  // 塊の当たり（2 秒・幅 420 = 1 秒 200 px。塊の境目は x = 60・110・210・310・410）
+  const at = (x: number): string => { const r = blockAt(b, x, 2, 420); return r ? `${r.block.label}${r.edge ? '|端' : ''}` : '無し'; };
+  check('塊の当たり: 中は塊・左の端は端・境目の少し手前も右の塊の端', at(80) === 'あ' && at(60) === 'あ|端' && at(112) === 'い（小）|端' && at(110 - BLOCK_EDGE) === 'い（小）|端' && at(110 - BLOCK_EDGE - 1) === 'あ' && at(400) === '笑い口', [80, 60, 112, 105, 104, 400].map(at).join());
+  check('塊の当たり: 初めの塊より前と、終わりより後ろは空き', at(30) === '無し' && at(419) === '無し');
+  const thin = swapBlocks(setSwap(setSwap(base(2), 'mouth', 1, { shape: 'a' }), 'mouth', 1 + KEY_SNAP, { shape: 'i' }), 'mouth'); // 8 px の塊
+  check('細い塊（8 px）でも、真ん中は中・端は端', blockAt(thin, 210 + 4.5, 2, 420)!.edge === false && blockAt(thin, 210 + 4.5, 2, 420)!.block === thin[0] && blockAt(thin, 211, 2, 420)!.edge && blockAt(thin, 217, 2, 420)!.block === thin[1]);
+  // 絵の行
+  a = setAlpha(a, 'eyeL', 0.5, 0.4);
+  a = setZ(a, 'armUpperL', 1, 30);
+  a = setSwap(a, 'eyeL', 0.75, { tag: 'closed' });
+  const rows = slotRowsOf(a, ['armUpperL', 'eyeL'], (s) => ({ armUpperL: '上腕（左）', eyeL: '目（左）' })[s] ?? s);
+  check('絵の行: 口の絵を除いた、キーのある行だけ・スロットの並びの順・中は 絵→透明度→描く順', rows.map((r) => `${r.label}/${r.sub}`).join() === '上腕（左）/描く順,目（左）/絵,目（左）/透明度', rows.map((r) => `${r.label}/${r.sub}`).join());
+  const bn = boneName('front');
+  const lay = (open: string[], openAll = true): ReturnType<typeof buildRows> => buildRows({ view: 'front', openAll, openGroups: new Set(open), compact: false, boneName: bn, mouth: true, slots: rows });
+  check('行の並び: 口 → 全部 → 7 区分 → 絵', lay([]).map((r) => r.id).join() === 'mouth,all,g:body,g:head,g:armL,g:armR,g:legL,g:legR,g:sway,g:slots' && lay([]).at(-1)!.label === '絵');
+  check('絵の区分を開くと、1 つずつの行', lay(['slots']).slice(-3).map((r) => r.id).join() === 's:armUpperL|z,s:eyeL|swap,s:eyeL|alpha' && lay(['slots']).at(-1)!.depth === 2);
+  check('口の行は、全部を閉じていても出る・絵の区分は出ない', lay([], false).map((r) => r.id).join() === 'mouth,all');
+  check('絵のキーが無ければ、前と同じ並び', buildRows({ view: 'front', openAll: true, openGroups: new Set(), compact: false, boneName: bn, mouth: false, slots: [] }).length === 8);
+  check('狭い幅では、口の行も絵の区分も出さない（全部の 1 行だけ）', buildRows({ view: 'front', openAll: true, openGroups: new Set(['slots']), compact: true, boneName: bn, mouth: true, slots: rows }).map((r) => r.id).join() === 'all');
+  const [mouthRow, allRow] = lay([]), marks = rowMarks(a, allRow);
+  check('全部の印: 骨と絵のキー（口の絵は入れない）', marks.map((m) => m.t).join() === '0.5,0.75,1' && marks[0].refs.map((r) => r.kind).sort().join() === 'alpha,bone', JSON.stringify(marks.map((m) => m.refs.map(refId))));
+  check('補間しないキーだけの印は step・骨や透明度と一緒なら、そちらの補間', marks[1].ease === 'step' && marks[2].ease === 'step' && marks[0].ease === 'inOut');
+  check('口の行の印は塊', rowMarks(a, mouthRow).length === 4 && rowMarks(a, mouthRow).every(isBlock));
+  check('絵の区分の印は、絵のキー全部・1 行の印は、その行のキーだけ', rowMarks(a, lay([]).at(-1)!).length === 3 && rowMarks(a, lay(['slots']).at(-1)!).map((m) => refId(m.refs[0])).join() === '@eyeL|alpha|0.500000');
+  // 描く順の 1 つ手前・奥
+  const order = [{ slot: 'body', z: 40 }, { slot: 'armUpperL', z: 90 }, { slot: 'face', z: 170 }, { slot: 'hair', z: 175 }];
+  check('手前へ: すぐ手前の物を 1 つだけ越える', JSON.stringify(zStep(order, 'armUpperL', 0, 1)) === JSON.stringify({ z: 81, over: 'face' }) && 90 + 81 < 175);
+  check('奥へ: すぐ奥の物を 1 つだけ越える（今の足し分から）', JSON.stringify(zStep(order, 'armUpperL', 5, -1)) === JSON.stringify({ z: 5 - 51, over: 'body' }));
+  check('手前に何も無い・範囲（200）を越える・知らないスロットは、そのまま', zStep(order, 'hair', 0, 1).over === null && zStep([{ slot: 'x', z: 0 }, { slot: 'y', z: 500 }], 'x', 0, 1).over === null && zStep(order, '？', 7, 1).z === 7);
+  // 合図
+  const flags = eventFlags([{ t: 0.2, name: 'step' }, { t: 0.7, name: 'step' }, { t: 0.7, name: 'hit' }, { t: 0.9, name: 'ドア' }]);
+  check('合図の旗は、旗とだけ見分けられる', flags.every(isFlag) && !flags.some(isBlock) && !swapBlocks(a, 'mouth').some(isFlag));
+  check('合図の旗: 画面の名前・知らない名前は書いたまま・1 つずつ別に指せる', flags.map((f) => f.label).join() === '足音,足音,当たり,ドア' && new Set(flags.map((f) => refId(f.refs[0]))).size === 4 && eventLabel('land') === '着地');
+  check('旗の名前は、次の旗に当たらない時だけ出す', flagTexts(flags, [20, 50, 100, 400], 430).join() === 'false,true,true,false' && flagTexts(flags, [20, 60, 120, 400], 500).join() === 'true,true,true,true');
+}
+
+// ---- 高さ ----
+{
+  check('決めた高さ: 絵に 160 px を残す・畳んだ時より低くしない', fitHeight(400, 700) === 400 && fitHeight(900, 700) === 700 - BAND_H - KEEP_STAGE_H && fitHeight(10, 700) === CLOSED_H && fitHeight(300, 200) === CLOSED_H);
+  check('決めた高さ: 数でない値でも壊れない', fitHeight(NaN, 700) === OPEN_MAX_H);
+  check('長さを変えても、窓は中に収まる（音に合わせて伸ばした後など）', isFull(clampWin(fullWin(1), setDuration(base(1), 1, 'trim').duration, 600), 1));
 }
 
 console.log(`\n${passes} 件 PASS・${failures} 件 FAIL`);

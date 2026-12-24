@@ -1,6 +1,7 @@
 // 字幕の折り返しと並べ方（測る関数を受け取る。DOM なし・Node で試験できる）。
 // 改行は書いたとおり。長い行は語の切れ目で折り、行の長さをそろえる（1〜2 字だけの行を作らない）。行頭・行末に置けない字を守る。
-import type { SubtitleFont } from './types.ts';
+import { mouthFromText } from '../voice/index.ts';
+import type { MouthKey, SubtitleFont } from './types.ts';
 
 export const FONT_STACK: Record<SubtitleFont, string> = {
   gothic: '"Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", "Yu Gothic", "Hiragino Sans", Meiryo, "IPAPGothic", sans-serif',
@@ -121,22 +122,5 @@ export function readSeconds(text: string): number {
   return Math.round(Math.min(20, Math.max(1, kana(text) * 0.13 + 0.4)) * 10) / 10;
 }
 
-/** 声が無いときの口の開け閉め。字ごとに開けて閉じ、句読点で休む。 */
-export function guessMouth(text: string, duration: number): { t: number; tag: 'open' | 'closed' }[] {
-  const out: { t: number; tag: 'open' | 'closed' }[] = [{ t: 0, tag: 'closed' }];
-  const total = kana(text);
-  if (total <= 0 || !(duration > 0)) return out;
-  const talk = Math.max(0.2, duration - 0.3); // 終わりは閉じて余韻
-  let at = 0.05;
-  for (const c of text) {
-    const n = kana(c);
-    if (n <= 0) continue;
-    const d = (n / total) * talk;
-    if (!/[、，,。．.！!？?…‥]/u.test(c)) {
-      const beats = Math.max(1, Math.round(d / 0.15));
-      for (let i = 0; i < beats; i++) out.push({ t: at + (d * i) / beats, tag: 'open' }, { t: at + (d * (i + 0.6)) / beats, tag: 'closed' });
-    }
-    at += d;
-  }
-  return out.filter((k) => k.t < duration);
-}
+/** 声が無いときの口（形と開き具合つき）。かなは読めるとおりの母音で、句読点で閉じ、終わりは閉じて余韻にする。計算は src/voice/text.ts。 */
+export const guessMouth = (text: string, duration: number): MouthKey[] => mouthFromText(text, duration);
