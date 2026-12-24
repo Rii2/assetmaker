@@ -671,13 +671,13 @@ class RigCharacter {
   _owned(slotId) {
     const id = this._look[slotId];
     if (id === null || id === undefined) return undefined;
-    const sd = this.asset._slot.get(slotId);
+    const sd = this.asset._slot.get(slotId), now = this.asset.image(id);
     let worn;
     for (const s of this.asset.skins) {
       if (s.pick[slotId] !== id) continue;
       const alts = s.alts && s.alts[slotId];
       if (alts && alts.length) return alts;
-      if (!worn && sd && dyedBy(s, slotId, this.asset.image(id), sd.images.map((k) => this.asset.image(k)))) worn = [];
+      if (!worn && sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))) worn = [];
     }
     return sd && sd.alts && sd.use === id ? sd.alts : worn;
   }

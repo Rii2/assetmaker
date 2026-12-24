@@ -16,7 +16,7 @@ import { bakeFrames, createAuto, stepAuto } from '../src/rig/auto.ts';
 import { frameCount, frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { rigidFace, rigidFaceMotion } from '../src/rig/face/warp.ts';
-import { addCustomSlot, addVariant, applySkin, removeAttachment, setActive } from '../src/rig/character.ts';
+import { addCustomSlot, addVariant, applySkin, emptyCharacter, removeAttachment, setActive } from '../src/rig/character.ts';
 import { characterPalette, hueRecipes, makeColorSkins } from '../src/rig/recolor.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -211,6 +211,25 @@ for (const [nth, twice, alone] of [['', false, false], ['・着たまま作っ�
     }
     check(`名指しの基本（${label}${nth}）: どの時刻も${wear ? '着ている色' : '元の色'}・player も同じ`, !wrong && copies === (wear ? slots.length * 40 : 0), wrong || `色の写し ${copies} / ${slots.length * 40}`);
   }
+}
+{
+  // 番号が付いただけの別の絵（色違いを作る直前に足した、変わる色の無い「前髪 2」）は、着ていても写しに数えない（id は写しの続き番号に見える）
+  const grey = solid(12, 8, 0); for (let i = 0; i < grey.data.length; i += 4) grey.data.set([90, 90, 90], i);
+  const arts: [string, string, RGBAImage][] = [['hairBack', '前髪', solid(12, 8, 180)], ['eyeL', '基本', solid(6, 6, 180)], ['eyeL', '閉じ', solid(6, 3, 180)], ['hairBack', '前髪', grey]];
+  const { c, skin } = dyed(setActive(arts.reduce((x, [slot, name, image]) => addVariant(x, slot, name, image, 280, 100), emptyCharacter(front, 'x', front.width, front.height)), 'hairBack', 1));
+  const a = motion({ slotTracks: [{ slot: 'hairBack', tags: [{ t: 0.5, tag: null, pick: '前髪' }, { t: 1.5, tag: null }] }] });
+  const got = [{ skinIds: [skin.id] }, {}, { allVariants: true }].map((over) => {
+    const doc = docOf(c, [a], over), hero = new RigAsset(doc).create({ auto: still, ...(doc.skins.length ? { skin: skin.id } : {}) });
+    return [0.2, 1, 1.8].map((t) => { hero.seek(t); hero.update(0); return `${nameIn(solve(c, front, sampleAnimation(a, t)).items, 'hairBack')}=${nameIn(hero.items(), 'hairBack')}`; }).join();
+  });
+  check('名指しの基本: 番号が付いただけの塗っていない絵を着ている時は、名指しの絵（元の絵）・player も同じ', !!skin.alts?.eyeL && c.slots.hairBack!.variants.length === 2 && got.every((x) => x === '前髪 2=前髪 2,前髪=前髪,前髪 2=前髪 2'), got.join(' / '));
+  // スキンの指す絵が一覧に無いデータ（手で直した JSON など）でも、player は止まらない（そのスロットだけ、何も出さない）
+  const doc = docOf(c, [a], { skinIds: [skin.id] }); let lost = '';
+  try {
+    const hero = new RigAsset({ ...doc, skins: doc.skins.map((s) => ({ ...s, pick: { ...s.pick, hairBack: 'a999' } })) }).create({ auto: still, skin: skin.id });
+    lost = [0.2, 1].map((t) => { hero.seek(t); hero.update(0); return `${nameIn(hero.items(), 'hairBack')}・${nameIn(hero.items(), 'eyeL')}`; }).join();
+  } catch (e) { lost = String(e); }
+  check('player: スキンの指す絵が一覧に無くても、名指しの所で止まらない', /^null・基本 赤 1,null・基本 赤 1$/.test(lost), lost);
 }
 
 // ---- 4b. 口の形の印（shape・half）は、要る書き出しにだけ付く（新しい指し方の無いデータは、書き出しのバイトが前と同じ。契約書 §0）------
