@@ -29,9 +29,10 @@ interface Grid { x: number; y: number; cell: number; nx: number; ny: number }
 /** 格子に写した形。area = マス目の数・(cx, cy) = 重心（マス目）・x0〜y1 = 外接（マス目・両端を含む）。 */
 interface Mask { on: Uint8Array; area: number; cx: number; cy: number; x0: number; y0: number; x1: number; y1: number }
 
-function measure(on: Uint8Array, g: Grid): Mask {
+/** 印 on の形を測る。(a, b)〜(c, d) = 印の在りうる所（マス目・両端を含む。格子の全部を数えると、素体えらびの半分がここで過ぎる）。 */
+function measure(on: Uint8Array, g: Grid, a: number, b: number, c: number, d: number): Mask {
   const m: Mask = { on, area: 0, cx: 0, cy: 0, x0: g.nx, y0: g.ny, x1: -1, y1: -1 };
-  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+  for (let j = b; j <= d; j++) for (let i = a; i <= c; i++) {
     if (!on[j * g.nx + i]) continue;
     m.area++; m.cx += i; m.cy += j;
     m.x0 = Math.min(m.x0, i); m.x1 = Math.max(m.x1, i); m.y0 = Math.min(m.y0, j); m.y1 = Math.max(m.y1, j);
@@ -43,12 +44,13 @@ function measure(on: Uint8Array, g: Grid): Mask {
 function maskOf(g: Grid, r: Rect, hit: (x: number, y: number) => boolean): Mask {
   const on = new Uint8Array(g.nx * g.ny);
   const at = (v: number, o: number, n: number): number => Math.min(n - 1, Math.max(0, Math.floor((v - o) / g.cell)));
+  const i0 = at(r.x, g.x, g.nx), i1 = at(r.x + r.w, g.x, g.nx), j0 = at(r.y, g.y, g.ny), j1 = at(r.y + r.h, g.y, g.ny);
   let any = false;
-  for (let j = at(r.y, g.y, g.ny), j1 = at(r.y + r.h, g.y, g.ny); j <= j1; j++) for (let i = at(r.x, g.x, g.nx), i1 = at(r.x + r.w, g.x, g.nx); i <= i1; i++) {
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     if (hit(g.x + (i + 0.5) * g.cell, g.y + (j + 0.5) * g.cell)) { on[j * g.nx + i] = 1; any = true; }
   }
   if (!any) on[at(r.y + r.h / 2, g.y, g.ny) * g.nx + at(r.x + r.w / 2, g.x, g.nx)] = 1;
-  return measure(on, g);
+  return measure(on, g, i0, j0, i1, j1);
 }
 const rectOf = (l: { x: number; y: number; image: { width: number; height: number } }): Rect => ({ x: l.x, y: l.y, w: l.image.width, h: l.image.height });
 /** 絵のその点（キャンバスの座標）の α が 128 以上か。 */
@@ -66,8 +68,8 @@ function common(a: Mask, b: Mask, g: Grid): number {
 }
 function union(list: readonly Mask[], g: Grid): Mask {
   const on = new Uint8Array(g.nx * g.ny);
-  for (const m of list) for (let i = 0; i < on.length; i++) if (m.on[i]) on[i] = 1;
-  return measure(on, g);
+  for (const m of list) for (let j = m.y0; j <= m.y1; j++) for (let k = j * g.nx + m.x0, end = j * g.nx + m.x1; k <= end; k++) if (m.on[k]) on[k] = 1;
+  return measure(on, g, Math.min(...list.map((m) => m.x0)), Math.min(...list.map((m) => m.y0)), Math.max(...list.map((m) => m.x1)), Math.max(...list.map((m) => m.y1)));
 }
 
 /** 比べる形。parts = 合わせる人形のスロット（どれも空いている時だけ比べる）・tip = 手首・足首の先まで入っている時の、先のスロット。 */

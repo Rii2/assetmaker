@@ -11,7 +11,7 @@ import { splitPairs } from './pair-split.ts';
 import type { PairHalves } from './pair-split.ts';
 import { isLimbName, nameStem, normalizeName } from './slot-names.ts';
 import { RIG_MAX_SLOTS, RIG_MAX_VARIANTS } from './types.ts';
-import type { Attachment, RigCharacter, RigSource, RigTemplate, SlotContent } from './types.ts';
+import type { Attachment, RigCharacter, RigSource, RigSourceLayer, RigTemplate, SlotContent } from './types.ts';
 
 type Pic = Pick<Attachment, 'image' | 'x' | 'y'>;
 /** 今のキャラクターの絵 1 枚。slot = 入っているスロット（null = 未割り当て）。 */
@@ -92,8 +92,11 @@ const isPair = (c: RigCharacter, to: readonly Old[]): boolean => to.length === 2
 /** 近い骨を探す時に見る骨（揺れる骨・目や口の骨は見ない）。 */
 const FIRM = /^(head|neck|chest|hip|(arm|leg)(Upper|Lower)[LR]|(hand|foot)[LR])$/;
 
+/** 読み方を替えても変わらない物（1 度だけ作る）。packed = 形から当てて取り込んだ時の、重ねた後の自分のパーツ・near = 絵 → いちばん近い今の絵の骨。 */
+interface Shared { packed(): OwnPart[]; near(p: RigSourceLayer): ReturnType<typeof nearBone> }
+
 /** 1 通りの読み方で、新しい絵の行き先を全部決める。 */
-function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: Omit<ReadOptions, 'shapes'>): Plan {
+function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, o: Omit<ReadOptions, 'shapes'>, shared: Shared): Plan {
   const r = readSource(source, t, { ...o, shapes: false });
   const plan: Plan = { swaps: [], adds: [], own: [], loose: [], ignored: r.ignored, score: 0, sure: false };
   /** まだ新しい絵の決まっていない、今の絵。 */
@@ -192,7 +195,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   const rest = new Set(r.loose), canvas = { x: 0, y: 0, w: source.width, h: source.height };
   // 名前の無い絵がとても多い PSD では、取り込みが何枚かを 1 つのパーツに重ねている。同じ重ね方をして、よく似た自分のパーツと入れ替える
   const packs = (): Old[] => [...free].filter((e) => e.slot !== null && slotDef(c, e.slot)?.custom === true);
-  if (rest.size + r.own.length > OWN_ROOM && packs().length > 0) for (const w of packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, true)) {
+  if (rest.size + r.own.length > OWN_ROOM && packs().length > 0) for (const w of shared.packed()) {
     const mine = w.guessed && w.layers.length > 1 ? [...rest].filter((p) => w.layers.some((q) => q.index === p.index)) : [];
     const one = mine.length > 0 ? ownVariants({ layers: mine }, source)[0] : null, e = one && closest(one, packs(), SAME);
     if (one && e) { take(one, [e]); for (const p of mine) rest.delete(p); }
@@ -219,7 +222,7 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
   }
   for (const p of rest) {
     const e = namesake(p);
-    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && isGuessTarget(p.layer, canvas)) plan.own.push({ name: givenName(p.layer), ...nearBone(c, p.layer, f), layers: [p], guessed: true }); else plan.loose.push(p);
+    if (e) { take(p, [e]); rest.delete(p); } else if (o.guess && isGuessTarget(p.layer, canvas)) plan.own.push({ name: givenName(p.layer), ...shared.near(p.layer), layers: [p], guessed: true }); else plan.loose.push(p);
   }
 
   const scores = plan.swaps.filter((s) => s.to[0].slot !== null).map((s) => like(s.p, s.to));
@@ -231,18 +234,16 @@ function planFor(c: RigCharacter, t: RigTemplate, source: RigSource, f: number, 
 
 /** 新しい絵がいちばん重なっている今の絵の骨（重なりが無ければ、いちばん近い絵の骨）。 */
 function nearBone(c: RigCharacter, p: Pic, f: number): { bone: string; group: OwnPart['group'] } {
-  let bone = 'chest', most = -Infinity;
+  let bone = 'chest', most = -Infinity, sx = 0, sy = 0;
+  const at: { x: number; y: number }[] = []; // 絵の在る点（今のキャンバスの座標）
+  for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+    const x = p.x + ((i + 0.5) / GRID) * p.image.width, y = p.y + ((j + 0.5) / GRID) * p.image.height;
+    if (solid(p, x, y)) { at.push({ x: x * f, y: y * f }); sx += x * f; sy += y * f; }
+  }
   for (const [slot, s] of Object.entries(c.slots)) {
     const b = slotDef(c, slot)?.bone ?? '', a = s.variants[Math.max(0, s.active)];
     if (!FIRM.test(b) || !a) continue;
-    let n = 0, sx = 0, sy = 0, all = 0;
-    for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
-      const x = p.x + ((i + 0.5) / GRID) * p.image.width, y = p.y + ((j + 0.5) / GRID) * p.image.height;
-      if (!solid(p, x, y)) continue;
-      all++; sx += x * f; sy += y * f;
-      if (solid(a, x * f, y * f)) n++;
-    }
-    const v = n > 0 || all === 0 ? n : -Math.hypot(sx / all - a.x - a.image.width / 2, sy / all - a.y - a.image.height / 2);
+    const n = at.filter((q) => solid(a, q.x, q.y)).length, v = n > 0 || at.length === 0 ? n : -Math.hypot(sx / at.length - a.x - a.image.width / 2, sy / at.length - a.y - a.image.height / 2);
     if (v > most) { most = v; bone = b; }
   }
   return { bone, group: boneGroup(bone) };
@@ -262,9 +263,14 @@ function bestPlan(c: RigCharacter, t: RigTemplate, source: RigSource, f: number)
   const twin = (n: string): boolean => c.customSlots.filter((s) => normalizeName(s.name) === n).length > 1;
   for (const [n, id] of [...groups]) if (twin(n) || !source.layers.some((l) => l.path.length === 1 && normalizeName(l.path[0]) === n && c.slots[id]?.variants.some((v) => keyOf(v.name) === keyOf(l.name)))) groups.delete(n);
   const filled = new Set(Object.entries(c.slots).filter(([, s]) => s.variants.length > 0).map(([id]) => id));
-  let best: Plan | null = null;
+  let best: Plan | null = null, packed: OwnPart[] | undefined;
+  const near = new Map<RigSourceLayer, ReturnType<typeof nearBone>>();
+  const shared: Shared = {
+    packed: () => (packed ??= packOwn(readSource(source, t, { custom: new Map(), occupied: new Set(), guess: true }).own, true)),
+    near: (p) => { const b = near.get(p) ?? nearBone(c, p, f); near.set(p, b); return b; },
+  };
   for (const guess of [true, false]) for (const occupied of [new Set<string>(), filled]) {
-    const p = planFor(c, t, source, f, { custom, groups, split, occupied, guess });
+    const p = planFor(c, t, source, f, { custom, groups, split, occupied, guess }, shared);
     if (!best || p.score > best.score + 1e-6) best = p;
     if (best.sure) return best;
   }

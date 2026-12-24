@@ -3,10 +3,18 @@
 import { mouthName, variantTag } from './family.ts';
 import type { RigView, SlotGroup } from './types.ts';
 
-/** 全角半角（NFKC）・大小・空白と記号をそろえる。語の切れ目は 1 個の空白にする。`/` と `#` は残す。 */
-export function normalizeName(s: string): string {
-  return s.normalize('NFKC').toLowerCase().replace(/(?![/#])[\s\p{P}\p{S}]+/gu, ' ').trim();
+/** 名前 → 読んだ結果 を覚える（素体 11 種・読み方 4 通りと見比べる間に、同じ名前を何度も読むため）。数が増えすぎたら忘れて覚え直す。 */
+function remember<T>(read: (name: string) => T): (name: string) => T {
+  const seen = new Map<string, T>();
+  return (name) => {
+    let v = seen.get(name);
+    if (v === undefined) { v = read(name); if (seen.size >= 4096) seen.clear(); seen.set(name, v); }
+    return v;
+  };
 }
+/** 全角半角（NFKC）・大小・空白と記号をそろえる。語の切れ目は 1 個の空白にする。`/` と `#` は残す。 */
+export function normalizeName(s: string): string { return evenName(s); }
+const evenName = remember((s) => s.normalize('NFKC').toLowerCase().replace(/(?![/#])[\s\p{P}\p{S}]+/gu, ' ').trim());
 
 const IGNORED_PREFIXES = ['ガイド', 'guide', 'メモ', 'memo'];
 /** ガイド・guide・メモ・memo・# 始まり。 */
@@ -186,14 +194,15 @@ export function isLimbName(name: string): boolean { return LIMB.has(readHead(nam
 // ---- 名前の芯（後ろの番号・コピーを外す）----------------------------------------------------------
 
 /** 名前の芯: 全角半角・大小をそろえ、後ろの番号と「のコピー」「copy」を外す。「レイヤー 3 のコピー 2」→「レイヤー」。 */
-export function nameStem(name: string): string {
+export function nameStem(name: string): string { return stemOf(name); }
+const stemOf = remember((name) => {
   let s = normalizeName(name);
   for (;;) {
     const t = s.replace(/\s*(?:の?コピー|copy|\d+)$/, '').trim();
     if (t === s) return s;
     s = t;
   }
-}
+});
 /** 左右の印も外した芯（空白なし）。 */
 const coreName = (name: string): string => nameStem(stripSide(nameStem(name.normalize('NFKC').split('/')[0] ?? '')).rest).replace(/ /g, '');
 
@@ -326,21 +335,14 @@ export const isFormName = (name: string, kind: string): boolean => variantTag(na
 const SHADES: ReadonlySet<string> = new Set(['影', '陰', '光', 'ハイライト', 'shadow', 'shadows', 'shade', 'light', 'highlight', 'highlights', 'multiply']);
 /** 読める形に直した名前。form = `口/あ` の形にした替え絵の名前・role = 後ろの「線」「塗り」を外した物（1 枚の絵の一部）。 */
 export interface EasyName { name: string; form: boolean; role?: boolean }
-/** easyName の控え（素体 11 種と見比べる間に、同じ名前を何度も読むため）。 */
-const EASY = new Map<string, EasyName | null>();
 /**
  * そのままでは読めない名前を、読める形に直す。そのままで読める名前と、直しても読めない名前は null。
  * 番号・「のコピー」・後ろの A〜D は外す（「前髪 2」「目2_L」「左目のコピー」「右腕A」）。後ろの「線」「塗り」「通常」も外す（「左腕_線」）。
  * 目・まゆ・口の名前の後ろに形や印の名前が付いた物は、`口/あ` と同じ形にする（「口_あ」「目閉じ」「mouth_a」）。
  */
-export function easyName(name: string, view: RigView): EasyName | null {
-  const key = `${view} ${name}`, had = EASY.get(key);
-  if (had !== undefined) return had;
-  const e = isKnownName(name, view) ? null : loosen(name, view);
-  if (EASY.size >= 4096) EASY.clear();
-  EASY.set(key, e);
-  return e;
-}
+export function easyName(name: string, view: RigView): EasyName | null { return EASY[view](name); }
+const easier = (view: RigView) => remember((name) => (isKnownName(name, view) ? null : loosen(name, view)));
+const EASY: Readonly<Record<RigView, (name: string) => EasyName | null>> = { front: easier('front'), side: easier('side'), quarter: easier('quarter') };
 function loosen(name: string, view: RigView): EasyName | null {
   const raw = name.normalize('NFKC');
   if (raw.includes('/')) return null;
