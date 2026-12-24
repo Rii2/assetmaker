@@ -190,9 +190,9 @@ export const mountInspector: RigInspectorMount = (ctx) => {
   toPick.type = 'button';
   toPick.addEventListener('click', () => { const t = pickedTime(); if (t !== null) ctx.seek?.(t); });
   when.append(whenText, toPick);
-  /** 選んでいるキーが 1 つの時刻だけなら、その時刻。 */
+  /** 選んでいるキーが 1 つの時刻だけなら、その時刻。合図は数えない（直す値が無い。自動の合図は 1/24 秒の外に在り、そこへは移れないので、札が押しても消えない）。 */
   function pickedTime(): number | null {
-    const refs = ctx.keys?.refs ?? [];
+    const refs = (ctx.keys?.refs ?? []).filter((r) => r.kind !== 'event');
     return refs.length && refs.every((r) => Math.abs(r.t - refs[0].t) <= EPS_T) ? refs[0].t : null;
   }
 

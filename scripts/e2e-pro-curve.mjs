@@ -487,6 +487,10 @@ async function main() {
     await ev(`${D}.keys.set([{ kind: 'bone', bone: 'armUpperL', prop: 'rot', t: 0 }, { kind: 'bone', bone: 'armUpperL', prop: 'rot', t: 0.5 }]); true`);
     await frames(3);
     check('選んだキーが 2 つの時刻なら、「選んだキーへ」は出ない', (await when()) === '1.00 秒の値', await when());
+    await setMotion({ tracks: ARM, events: [{ t: 0.53, name: '足音' }] });
+    await frames(4);
+    await tap(`document.querySelector('.tl-flag')`, '合図の旗');
+    check('合図の旗を選んだ時は、「選んだキーへ」は出ない（直す値が無い）', (await picked()) === 1 && (await when()) === '1.00 秒の値', `${await picked()}・${await when()}`);
     await ev(`${D}.keys.set([]); true`);
     // 繰り返しの継ぎ目
     await setMotion({ loop: true, tracks: [track('head', 'rot', [[0, 5], [0.5, 20], [1, 5]])] });
