@@ -7,7 +7,7 @@ import { fillHidden, planFill } from './fill.ts';
 import { characterPalette, makeColorSkins } from './recolor.ts';
 import { fitJoints } from './fit.ts';
 import { addVariants, buildCharacter, isIgnoredName } from './assign.ts';
-import { packCharacter, unpackCharacter } from './package.ts';
+import { droppedNotes, packCharacter, unpackCharacter } from './package.ts';
 import { splitPair } from './pair-split.ts';
 import { buildRigPsd, buildTemplatePsd } from './psd-out.ts';
 import { psdSteps } from './psd-read.ts';
@@ -109,6 +109,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
     const set = new Set<ArrayBuffer>();
     if (r.type === 'files') for (const f of r.files) addBuf(set, f.data);
     else if (r.type === 'character' || r.type === 'unpacked' || r.type === 'fill-plan') buffersOfCharacter(r.character, set);
+    if (r.type === 'unpacked') for (const s of r.sounds ?? []) for (const c of s.channels) addBuf(set, c);
     else if (r.type === 'source') buffersOfSource(r.source, set);
     else if (r.type === 'image') addBuf(set, r.image.data);
     deps.post(r, [...set]);
@@ -122,7 +123,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
   };
 
   async function exportFiles(job: RigExportJob, req: Extract<RigRequest, { type: 'export' }>, sig: AbortSignal,
-    progress: (d: number, t: number, l: string) => void, onDropped?: (n: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
+    progress: (d: number, t: number, l: string) => void, onDropped?: (motions: number, sounds: number) => void, onNote?: (text: string) => void): Promise<RigExportFile[]> {
     const { character: c, template: t } = req;
     const base = safe(c.name);
     const game = isGameKind(job.kind);
@@ -133,7 +134,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
       return files.length >= 2 && !req.loose ? [{ name: `${base}-${job.kind}.zip`, data: zipStore(files) }] : files;
     }
     progress(0, 1, '書き出し中');
-    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped) }];
+    if (job.kind === 'package') return [{ name: `${base}.amchar`, data: await packCharacter(c, t, deps.png, req.animations.filter((a) => a.builtin === false), onDropped, req.guides) }];
     if (job.kind === 'psd') return [{ name: `${base}.psd`, data: buildRigPsd(c, t) }];
     if (job.kind === 'template-psd') return [{ name: `${safe(t.name)}-素体.psd`, data: buildTemplatePsd(c, t, job.psdSide) }];
     throw new RigError('unsupported', `この種類（${job.kind}）は書き出せません`);
@@ -271,12 +272,12 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         return send({ id, type: 'measure', measure });
       }
       case 'export': {
-        let dropped = 0;
+        let dropped: string[] = [];
         const extra: string[] = [];
-        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n) => { dropped = n; },
+        const files = await exportFiles(sanitizeJob(req.job, req.character, req.animations), req, sig, progress, (n, sounds) => { dropped = droppedNotes(n, sounds); },
           (t) => { if (!extra.includes(t)) extra.push(t); });
         guard();
-        const notes = [...(dropped > 0 ? [`自分の動きのうち ${dropped} 個は大きすぎて入りませんでした`] : []), ...extra];
+        const notes = [...dropped, ...extra];
         return send(notes.length > 0 ? { id, type: 'files', files, notes } : { id, type: 'files', files });
       }
       case 'decode-png': {
@@ -303,7 +304,7 @@ export function createRigHandler(deps: RigHandlerDeps): RigHandler {
         try {
           const r = await unpackCharacter(req.bytes, deps.png);
           guard();
-          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: r.motions });
+          return send({ id, type: 'unpacked', character: r.character, template: r.template, motions: r.motions, ...(r.sounds.length ? { sounds: r.sounds } : {}) });
         } catch (e) {
           if (e instanceof RigError) throw e;
           console.error('[rig-worker]', e);

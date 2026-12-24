@@ -14,7 +14,7 @@ import { asRGBA, cropOversize, limitSource, sourceFromPsd } from '../src/rig/sou
 import { addSkin, addVariant, applySkin, emptyCharacter, setActive } from '../src/rig/character.ts';
 import { browserPng } from '../src/rig/png-browser.ts';
 import { splitLimbs } from '../src/rig/split.ts';
-import { HUMANOID_BONES, RIG_MAX_SIDE, RIG_MAX_VARIANTS, RigError } from '../src/rig/types.ts';
+import { HUMANOID_BONES, RIG_MAX_MOTIONS, RIG_MAX_SIDE, RIG_MAX_VARIANTS, RigError } from '../src/rig/types.ts';
 import type { Attachment, BuildOptions, Rect, RigCharacter, RigSource, RigSourceLayer, RigTemplate, RigView, SlotContent, Vec2 } from '../src/rig/types.ts';
 import type { PartKind } from '../src/parts/types.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -1028,15 +1028,20 @@ function bend(upper: Attachment, lower: Attachment, pivot: Vec2, deg: number, w:
   const truncated = (() => { const b = withMotions(enc.encode(JSON.stringify([m1]))); return b; })();
   check('.amchar: 普通に開ける（回帰）', (await unpackCharacter(truncated, png)).motions.length === 1);
   // 書く側
-  const bigM = (i: number) => ({ ...newMotion('front', { name: `大${i}`, duration: 20, loop: false, id: `user-0000000${i}` }), tracks: ['hip', 'chest', 'neck', 'head', 'armUpperL', 'armLowerL', 'handL', 'armUpperR', 'armLowerR', 'handR', 'legUpperL', 'legLowerL', 'legUpperR', 'legLowerR', 'footL', 'footR'].flatMap((b) => (['rot', 'tx', 'ty'] as const).map((prop) => ({ bone: b, prop, keys: Array.from({ length: 400 }, (_, k) => ({ t: k / 20, v: Math.sin(k + i) * 12.3456789 })) }))) });
+  const bigM = (i: number) => ({ ...newMotion('front', { name: `大${i}`, duration: 20, loop: false, id: `user-${String(i).padStart(8, '0')}` }), tracks: ['hip', 'chest', 'neck', 'head', 'armUpperL', 'armLowerL', 'handL', 'armUpperR', 'armLowerR', 'handR', 'legUpperL', 'legLowerL', 'legUpperR', 'legLowerR', 'footL', 'footR'].flatMap((b) => (['rot', 'tx', 'ty'] as const).map((prop) => ({ bone: b, prop, keys: Array.from({ length: 400 }, (_, k) => ({ t: k / 20, v: Math.sin(k + i) * 12.3456789 })) }))) });
   const smalls = [m1, m2];
-  const set = [bigM(1), bigM(2), bigM(3), bigM(4), bigM(5), ...smalls];
+  const size1 = JSON.stringify(bigM(1)).length;
+  const set = [...Array.from({ length: Math.ceil(MOTIONS_JSON_MAX / size1) + 1 }, (_, i) => bigM(i + 1)), ...smalls]; // 上限を 1〜2 本だけ超える
   const fit = fitMotionsJson(set);
   check('motions.json を書く側にも上限: 入るだけ入れ・入らなかった数を返す・後ろの小さい物は入る', fit.bytes !== null && fit.bytes.length <= MOTIONS_JSON_MAX && fit.dropped >= 1 && fit.kept + fit.dropped === set.length && JSON.parse(new TextDecoder().decode(fit.bytes)).some((m: { id: string }) => m.id === m1.id), `${fit.kept}/${fit.dropped}/${fit.bytes?.length}`);
   let dropped = -1;
   const packed = await packCharacter(c, T, png, set, (n) => { dropped = n; });
   const back = await unpackCharacter(packed, png);
   check('packCharacter: 上限を超える時は入るだけ書き、onDropped に数を渡す・開き直せる', dropped === fit.dropped && back.motions.length === fit.kept && back.character.name === c.name, `${dropped} ${back.motions.length}`);
+  // 20 秒の細かい録り（1 本 70 KB 前後）は、置ける本数の全部が入る
+  const takes = Array.from({ length: RIG_MAX_MOTIONS }, (_, i) => ({ ...m1, id: `user-t${String(i).padStart(7, '0')}`, name: `録り${i}${'あ'.repeat(24_000)}` }));
+  const all = await unpackCharacter(await packCharacter(c, T, png, takes, () => { dropped = -9; }), png);
+  check('70 KB の動きを 200 本（14 MB）でも、全部入って全部開ける', MOTIONS_JSON_MAX === 24 * 1024 * 1024 && all.motions.length === RIG_MAX_MOTIONS && dropped !== -9, `${all.motions.length} 本`);
   let called = false;
   await packCharacter(c, T, png, [m1], () => { called = true; });
   check('packCharacter: 収まる時は onDropped を呼ばない', !called);

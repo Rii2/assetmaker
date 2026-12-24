@@ -39,7 +39,7 @@ export function attach(tree: unknown, bytesOf: (ref: number) => Uint8Array): unk
   const images = new Map<number, RefImage>();
   const walk = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(walk);
-    if (typeof v !== 'object' || v === null) return v;
+    if (typeof v !== 'object' || v === null || ArrayBuffer.isView(v)) return v; // 動きに敷いた音（Int16Array）は、そのまま届く
     const o = v as Record<string, unknown>;
     if (typeof o.$bytes === 'number') return bytesOf(o.$bytes);
     if (typeof o.$image === 'number') {

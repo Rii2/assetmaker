@@ -112,7 +112,10 @@ export function mountOwnList(ctx: RigSectionCtx, d: OwnListDeps): OwnList {
     edit: (m) => store.setView({ animId: m.id, studio: true }),
     rename: (m) => { renaming = m.id; render(); },
     copy: (m) => { add(duplicateMotion(m), '動きを複製', m.id); },
-    export: (m) => ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name)),
+    export: (m) => {
+      ctx.save(new Blob([motionToJson(m)], { type: 'application/json' }), ammotionFileName(m.name));
+      if (guide?.get(m.id)) ctx.toast(`${ammotionFileName(m.name)} を保存しました。声・音は入りません。「…」の「音を WAV で保存」で残せます`, 'info', 7000);
+    },
     mirror: (m) => {
       const c = duplicateMotion(mirrorIn(m, d.view()), { name: mirrorName(m.name) });
       if (!add(c, '左右を入れ替えた動きを作る', m.id)) return;

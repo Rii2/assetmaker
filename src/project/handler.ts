@@ -1,20 +1,21 @@
 // 作品ファイルと控えの worker の本体（DOM にも worker にも依らない・Node で試験できる）。
 // 絵は番号で受け取り、PNG にした物を覚えておく（控えを何度書いても、変わった絵だけを圧縮する）。
-import { packCharacter } from '../rig/package.ts';
+import { droppedNotes, packCharacter } from '../rig/package.ts';
 import { RigError } from '../rig/types.ts';
-import type { PngCodec, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
+import type { MotionSound, PngCodec, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
 import { attach } from './refs.ts';
 import type { Payload, RefImage } from './refs.ts';
 import { WorkError, packWork, unpackWork } from './work.ts';
 import type { Work, WorkErrorCode, Zlib } from './work.ts';
 
-export interface CharacterTree { character: RigCharacter; template: RigTemplate; motions: RigAnimation[] }
+export interface CharacterTree { character: RigCharacter; template: RigTemplate; motions: RigAnimation[]; /** 動きに敷いた音（ファイルに保存する時だけ。数秒ごとの控えには入れない）。 */ sounds?: MotionSound[] }
 export type ProjectRequest =
   /** owner ごとに絵を覚える。put = 初めて渡す絵。この依頼で使わない絵は忘れる。 */
   | { id: number; type: 'pack'; owner: string; what: 'work' | 'character'; tree: unknown; put: [number, Payload][] }
   | { id: number; type: 'unpack'; bytes: Uint8Array };
 export type ProjectReply =
-  | { id: number; type: 'packed'; bytes: Uint8Array }
+  /** notes = 大きすぎて入らなかった物。 */
+  | { id: number; type: 'packed'; bytes: Uint8Array; notes?: string[] }
   | { id: number; type: 'work'; work: Work; notes: string[] }
   | { id: number; type: 'progress'; done: number; total: number }
   | { id: number; type: 'error'; code: WorkErrorCode; message: string };
@@ -55,10 +56,10 @@ export function createProjectHandler(deps: { png: PngCodec; zlib: Zlib; post(r: 
     };
     try {
       const tree = attach(req.tree, (ref) => { const p = store.get(ref)?.payload; if (p?.kind !== 'bytes') throw new WorkError('internal', '中身が届いていません'); seen.add(ref); return p.bytes; });
-      let bytes: Uint8Array;
-      if (req.what === 'character') { const t = tree as CharacterTree; bytes = await packCharacter(t.character, t.template, codec, t.motions); } else bytes = await packWork(tree as Work, codec, deps.zlib, progress);
+      let bytes: Uint8Array; let notes: string[] = [];
+      if (req.what === 'character') { const t = tree as CharacterTree; bytes = await packCharacter(t.character, t.template, codec, t.motions, (n, sounds) => { notes = droppedNotes(n, sounds); }, t.sounds); } else bytes = await packWork(tree as Work, codec, deps.zlib, progress);
       for (const k of [...store.keys()]) if (!seen.has(k)) store.delete(k);
-      deps.post({ id: req.id, type: 'packed', bytes }, [bytes.buffer as ArrayBuffer]);
+      deps.post({ id: req.id, type: 'packed', bytes, ...(notes.length ? { notes } : {}) }, [bytes.buffer as ArrayBuffer]);
     } catch (e) { stores.delete(req.owner); throw e; } // 呼ぶ側も忘れて、次は全部渡し直す
   }
   return {
