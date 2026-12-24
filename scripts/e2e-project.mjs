@@ -77,6 +77,30 @@ async function connect() {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__vz = 0; window.__lastOpts = null; const pm = Worker.prototype.postMessage; Worker.prototype.postMessage = function (m, ...r) { if (m && m.type === 'vectorize') { window.__vz++; window.__lastOpts = JSON.stringify(m.opts); } return pm.call(this, m, ...r); };
     window.__dl = null; const oc = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download; fetch(this.href).then((r) => r.arrayBuffer()).then((b) => { let s = ''; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); window.__dl = { name: n, b64: btoa(s) }; }); } return oc.call(this); };` });
 }
+/** 同じブラウザの、もう 1 つの窓（置き場と錠を分け合う）。close = 利用者が × を押したのと同じ閉じ方。 */
+async function otherWindow(ws0) {
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true, width: 1280, height: 800 });
+  const w = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${targetId}`);
+  await new Promise((res, rej) => { w.onopen = res; w.onerror = () => rej(new Error('WebSocket エラー')); });
+  let n = 0; const wait = new Map(); const dialogs = [];
+  const call = (method, params = {}) => new Promise((res, rej) => { wait.set(++n, { res, rej }); w.send(JSON.stringify({ id: n, method, params })); });
+  w.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id) { const p = wait.get(m.id); wait.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); return; }
+    if (m.method === 'Page.javascriptDialogOpening') { dialogs.push(m.params.type); call('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); }
+    else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push('exception（もう 1 つの窓）: ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
+  };
+  for (const d of ['Page', 'Runtime']) await call(`${d}.enable`);
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: LANDING });
+  await call('Page.navigate', { url: opt.url });
+  const run = async (expr) => { const r = await call('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
+  const until = async (expr, ms = 20000, what = expr) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await run(expr)) return; } catch { /* 続ける */ } await sleep(120); } throw new Error(`タイムアウト（もう 1 つの窓）: ${what}`); };
+  await until(`document.readyState === 'complete' && !!window.__am`);
+  const [code, key] = ws0 === 'rig' ? ['Digit0', '0'] : ['Minus', '-'];
+  await run(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: '${code}', key: '${key}', altKey: true, bubbles: true })); true`);
+  await until(`!!window.__am.${ws0}`, 20000, `${ws0} が開く`); await sleep(400);
+  return { ev: run, until, dialogs, async close() { await call('Page.close').catch(() => {}); for (let i = 0; i < 60; i++) { if (!(await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).some((x) => x.id === targetId)) break; await sleep(100); } try { w.close(); } catch { /* 済み */ } await sleep(300); } };
+}
 async function setSize(w, h, dark = false) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
@@ -375,6 +399,80 @@ async function main() {
     await click('dialog.pj-confirm [data-v="yes"]');
     await waitFor(`/壊れています|切れている/.test(document.getElementById('toast')?.textContent ?? '')`, 15000, '知らせ');
     check('今の絵は変わらない', before !== null && (await t('img')) === before, await toastText());
+  });
+
+  // ---- いくつも窓を開く（契約 pro-contract.md §13.4・§13.5） ----
+  const nameScene = (name) => `(() => { const s = ${S}.store; if (s.project.cuts.length !== 3) s.load(${S}.sampleProject(s.project), true); s.commit({ ...s.project, name: ${JSON.stringify(name)} }, '作品の名前'); return true; })()`;
+  const nameRig = (name) => `(async () => { const d = window.__am.rig.debug; if (!d.store.character) await d.actions.loadSample(); d.store.commit({ ...d.store.character, name: ${JSON.stringify(name)} }, '名前'); return true; })()`;
+  const slots = async (db) => (await drafts(db)).map((d) => `${d.slot}:${d.name}`).join();
+  const menu = async (label) => { await click('#scene-panel .rig-more'); await waitFor(`!!document.querySelector('.ra-menu')`, 5000, 'メニュー'); await clickText('.ra-menu button', label); await sleep(300); };
+  await step('i', '動画を 2 つの窓で作る: 控えを消し合わない・片方を保存しても、もう片方は残る', async () => {
+    await open({}); await intoScene();
+    const B = await otherWindow('scene');
+    await B.ev(nameScene('B の作品')); await waitDraft('scene'); await ev(nameScene('A の作品'));
+    await waitDraft('scene', 2);
+    check('2 つの作品の控えが、別の所に在る', (await slots('scene')) === 'a:B の作品,b:A の作品', await slots('scene'));
+    await gotoWs('import'); await sleep(500);
+    check('開いている窓の控えは、「続きから」に並べない', (await row('#hero-drafts')).length === 0, (await row('#hero-drafts')).join());
+    await intoScene(); await save(); await waitDraft('scene');
+    check('片方を保存しても、もう片方の控えは残る', (await slots('scene')) === 'a:B の作品', await slots('scene'));
+    await B.close(); check('控えに入っていれば、閉じる時に聞かれない', B.dialogs.length === 0);
+    await reload(); await waitFor(`document.querySelectorAll('#hero-drafts .pj-draft').length === 1`, 8000, '「続きから」の札');
+    check('閉じた窓の作品が、絵つきの札に出る', await ev(`(() => { const e = document.querySelector('#hero-drafts .pj-draft'); return e.textContent.includes('B の作品') && (e.querySelector('img')?.naturalWidth ?? 0) > 0; })()`)); await shot('i-cards');
+    await clickText('#hero-drafts .pj-draft button', '開く');
+    await waitFor(`window.__am.scene?.debug.store.project.name === 'B の作品'`, 20000, '続きが開く');
+    await ev(nameScene('B の作品 2')); await sleep(8000);
+    check('続きの編集は同じ控えに書く', (await slots('scene')) === 'a:B の作品 2', await slots('scene'));
+  });
+  await step('j', '動画: 「新しい作品」の後でも、最初の画面の札から前の作品を開ける・次の作品は別の所へ', async () => {
+    await open({}); await intoScene(); await ev(nameScene('わたしの動画')); await waitDraft('scene');
+    await menu('新しい作品');
+    check('今の作品を閉じてよいか聞く', await exists('dialog.rig-confirm[open]')); await clickText('dialog.rig-confirm button', '閉じる'); await sleep(400);
+    check('動画の欄の「前回の続き」に出る', (await ev(`document.querySelector('.se-draft').textContent`)).includes('わたしの動画'));
+    await gotoWs('import'); await waitFor(`document.querySelectorAll('#hero-drafts .pj-draft').length === 1`, 8000, '札');
+    await clickText('#hero-drafts .pj-draft button', '開く');
+    await waitFor(`${S}.store.project.name === 'わたしの動画' && ${S}.store.project.cuts.length === 3`, 15000, '札から開く');
+    check('開くと「前回の続き」から消える', await ev(`document.querySelector('.se-draft').hidden`));
+    await menu('新しい作品'); await clickText('dialog.rig-confirm button', '閉じる'); await sleep(400);
+    await ev(nameScene('つぎの動画')); await waitDraft('scene', 2);
+    check('次の作品は別の所へ書き、前の作品も残る', (await slots('scene')) === 'a:わたしの動画,b:つぎの動画', await slots('scene'));
+    await gotoWs('import'); await sleep(500);
+    await ev(`new Promise((res) => { const r = indexedDB.open('assetmaker.scene'); r.onsuccess = () => { const x = r.result.transaction('draft', 'readwrite'); x.objectStore('draft').delete('a'); x.objectStore('draft').delete('a:info'); x.oncomplete = () => { r.result.close(); res(true); }; }; })`);
+    await clickText('#hero-drafts .pj-draft button', '開く'); if (await exists('dialog.rig-confirm[open]')) await clickText('dialog.rig-confirm button', '閉じる');
+    await waitFor(`/開けませんでした/.test(document.getElementById('toast')?.textContent ?? '')`, 8000, 'もう無い控えの知らせ');
+    check('もう無い控えは、知らせて、今の作品はそのまま', (await ev(`${S}.store.project.name`)) === 'つぎの動画', await toastText());
+  });
+  await step('k', 'アニメを 2 つの窓で: 閉じた窓の控えは上書きされない・自分の動きを消し合わない', async () => {
+    await open({});
+    const A = await otherWindow('rig'); await A.ev(nameRig('A の子')); await waitDraft('rig');
+    await intoRig(); check('使っている窓の控えは出ない', (await row('#rig-panel')).length === 0);
+    const add = (id, name) => `(() => { const s = window.__am.rig.debug.store; s.addMotion({ version: 1, id: '${id}', name: '${name}', family: 'humanoid', views: ['front'], duration: 1, loop: true, builtin: false, tracks: [] }, '足す'); return true; })()`;
+    const kept = () => ev(`JSON.parse(localStorage.getItem('assetmaker.rig.motions') ?? '[]').map((m) => m.name).join()`);
+    const own = `window.__am.rig.debug.store.motions.map((m) => m.name).join()`;
+    await A.ev(add('user-0000000a', 'A の歩き')); await waitFor(`${own} === 'A の歩き'`, 5000, '合図が届く');
+    check('ほかの窓の動きは、1 手にも、この窓の控えにもならない', !(await rigX(`d.store.canUndo`)));
+    await ev(add('user-0000000b', 'B の走り')); await A.until(`${own} === 'A の歩き,B の走り'`, 5000, '合図が届く');
+    check('2 つの窓で作った動きが、両方残る', (await kept()) === 'A の歩き,B の走り', await kept());
+    await rigX(`(d.store.undo(), 0)`); check('元に戻しても、ほかの窓の動きは残る', (await kept()) === 'A の歩き', await kept()); await rigX(`(d.store.redo(), 0)`);
+    await sleep(5000); await A.close(); // 直した分（動き）も控えに入ってから閉じる
+    await ev(nameRig('B の子')); await waitDraft('rig', 2);
+    check('後から作り始めた窓は、空いている所へ書く', (await slots('rig')) === 'a:A の子,b:B の子', await slots('rig'));
+    check('閉じた窓の作品が「前回の続き」に出る', (await row('#rig-panel')).join().includes('A の子'), (await row('#rig-panel')).join());
+  });
+  await step('l', '動画の書き出し中に .amproj を開く: 何も替えずに知らせる → 中止すれば開ける', async () => {
+    await open({}); await intoRig(); await ev(nameRig('開きたい子')); await intoScene(); await ev(nameScene('開きたい動画')); await gotoWs('import');
+    const path = join(opt.out, 'both.amproj'); writeFileSync(path, (await save(120000)).buf); await sleep(500);
+    await ev(nameRig('今の子')); await ev(nameScene('今の動画'));
+    await ev(`(${S}.ctx.export({ kind: 'mp4', scale: 1, quality: 'high', subtitles: true, sound: true, transparent: false, cutId: null, frame: 0 }), true)`);
+    await waitFor(`window.__am.scene.isBusy()`, 5000, '書き出しが始まる');
+    const now = () => ev(`window.__am.rig.debug.store.character?.name + '/' + ${S}.store.project.name`);
+    await setFile('#work-input', path);
+    await waitFor(`/書き出しが終わるか、中止してから開いてください/.test(document.getElementById('toast')?.textContent ?? '')`, 8000, '知らせ');
+    check('アニメも動画も、今のまま', (await now()) === '今の子/今の動画' && !(await exists('dialog.pj-confirm[open]')), await now());
+    await ev(`(document.querySelector('.se-busy button').click(), true)`); await waitFor(`!window.__am.scene.isBusy()`, 30000, '中止');
+    await setFile('#work-input', path); await waitFor(`!!document.querySelector('dialog.pj-confirm[open]')`, 5000, '確かめ'); await click('dialog.pj-confirm [data-v="yes"]');
+    await waitFor(`window.__am.rig.debug.store.character?.name === '開きたい子' && ${S}.store.project.name === '開きたい動画'`, 30000, '両方が開く');
+    check('中止した後は、両方が開く', true);
   });
 
   await step('z', 'コンソールのエラー 0', async () => {
