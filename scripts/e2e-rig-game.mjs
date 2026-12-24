@@ -398,7 +398,8 @@ async function main() {
     await sample('front-standard');
     await rigX(`(d.store.commit({ ...d.store.character, name: 'あとから' }, '名前'), 0)`);
     await menuItem('一括へ送る');
-    await waitFor(doneCond, 120000, '一括の終わり');
+    // 全部の動き（57 種）× 2 体 × 3 種類で、この PC では 130 秒・混んでいる時は 190 秒ほどかかる。固まった時の見切りなので長めに取る（速さの検査ではない）
+    await waitFor(doneCond, 300000, '一括の終わり');
     await waitFor(`document.querySelectorAll('${B} tbody tr').length === 3`, 10000, '待っていた 1 体が入る');
     check('動いている間に送った物は、終わったら入る・ほかの結果は消えない', (await units()).filter((u) => /:done$/.test(u)).length === 6 && (await units()).length === 9, (await units()).join());
     await click('#batch-panel .bt-mode button[data-bv="image"]');
