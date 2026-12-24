@@ -9,7 +9,7 @@ export interface ShiftPanel { readonly el: HTMLElement; open(id: string): void; 
 
 export function mountShift(ctx: RigSectionCtx): ShiftPanel {
   const { store } = ctx;
-  const el = h('div', 'rm-newform rm-form rm-shift');
+  const el = h('div', 'rm-form rm-shift');
   el.hidden = true;
   el.setAttribute('role', 'group');
   el.setAttribute('aria-label', '始まりをずらす');

@@ -42,11 +42,11 @@
 .rm-own-sound { position: absolute; top: 3px; left: 4px; width: 11px; height: 11px; color: var(--muted); pointer-events: none; }
 .rm-own-sound svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; }
 .rm-own-main[aria-checked="true"] ~ .rm-own-sound { color: var(--accent-text); }
-.rm-newform { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
-.rm-newform .field { margin: 0; }
-.rm-newform .seg { max-width: 100%; }
-.rm-newform .seg button { white-space: nowrap; min-width: 0; padding-left: 4px; padding-right: 4px; }
-.rm-newform .rm-bar { margin-top: 0; }
+:is(.rm-newform, .rm-form) { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+:is(.rm-newform, .rm-form) .field { margin: 0; }
+:is(.rm-newform, .rm-form) .seg { max-width: 100%; }
+:is(.rm-newform, .rm-form) .seg button { white-space: nowrap; min-width: 0; padding-left: 4px; padding-right: 4px; }
+:is(.rm-newform, .rm-form) .rm-bar { margin-top: 0; }
 .rm-own-note { color: var(--warn, #b54708); }
 
 /* 1c. 作る（2 段 2 列）。右の欄の幅（252〜340 px）で字の大きさを替える（文は折り返さない）。`?` は fixed なので、この箱の中には入れない */

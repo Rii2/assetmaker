@@ -170,6 +170,10 @@ const skipped = [];
 const waitingStage = (what) => { skipped.push(what); console.log(`    SKIP  ${what}  — ステージ待ち（canvas の画素。ステージが入ったら再実行）`); };
 const clickText = (sel, t) => ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)}); if (!e) throw new Error('要素が無い: ${sel} / ${t}'); e.click(); return true; })()`);
 const hasText = (sel, t) => ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].some((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)})`);
+/** ③ の畳める欄を開く（auto 自動の動き・deform なめらかな変形・skin スキン・var バリエーション）。開け閉めは画面が覚える。 */
+const openFold = (id) => ev(`document.querySelector('.rm-fold[data-fold="${id}"]').open = true; true`);
+/** スタジオの間は、「顔の動き」のほかが「ほかの設定」に畳まれる。中を触る・測る前に開く。 */
+const openOthers = () => ev(`(() => { const d = document.querySelector('.rm-others'); if (d) d.open = true; return true; })()`);
 async function openStep(n) {
   await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
   await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
@@ -280,6 +284,7 @@ async function main() {
   });
 
   await step('2', '自動の動き: 「なし」+ 3 つとも切 → 2 つの時刻で canvas が同じ。入 → 違う', async () => {
+    await openFold('auto');
     await clickText('.rm-anims button', 'なし');
     const inputs = await count('.rm-auto .switch input');
     check('スイッチは 3 つ・既定は全部 ON（強さ 1）', inputs === 3 && JSON.stringify((await view()).auto) === '{"breath":1,"blink":1,"sway":1}', JSON.stringify((await view()).auto));
@@ -300,6 +305,7 @@ async function main() {
   });
 
   await step('3', 'バリエーション: 目を「閉じ目」→ 変わる → 元に戻す →「なし」→ 名前を変える', async () => {
+    await openFold('var');
     const rows = await ev(`[...document.querySelectorAll('.rm-vrow .rm-vname')].map((e) => e.textContent)`);
     check('行は多い順（2 つ以上ある物が先）・先頭は体か目か口か髪', rows.length >= 10 && ['胴体', '目（左）', '目（右）', '口', '前髪'].includes(rows[0]), rows.slice(0, 6).join(','));
     check('一覧は 6 行まで見せてスクロール（高さ <= 216）', await ev(`document.querySelector('.rm-vlist').getBoundingClientRect().height <= 217 && document.querySelector('.rm-vlist').scrollHeight > document.querySelector('.rm-vlist').clientHeight`));
@@ -691,7 +697,9 @@ async function main() {
     // 1. 0 個
     check('自分の動き 0 個: 見出しの数 0・説明が 1 つ・札の一覧は出ない', (await text('.rm-own-field .rm-count')) === '0' && (await text('.rm-own-empty')) === 'まだありません。新しく作るか、プリセットを複製して直せます' && await ev(`document.querySelector('.rm-own').hidden && !document.querySelector('.rm-own-empty').hidden`));
     check('「この動きを複製して直す」は、動きが「なし」の間は出ない', await ev(`document.querySelector('.rm-dup').hidden`));
-    check('ボタンの行: 「新しい動き…」「動きを読み込む…」', JSON.stringify(await ev(`[...document.querySelectorAll('.rm-own-btns button')].map((b) => b.textContent)`)) === JSON.stringify(['新しい動き…', '動きを読み込む…']));
+    const mk = await ev(`[...document.querySelectorAll('.rm-own-btns button')].map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent, l: Math.round(r.left), r: Math.round(r.right), y: Math.round(r.top), b: Math.round(r.bottom) }; })`);
+    check('「作る」のボタン: 「新しい動き…」「演じて作る…」「＋ セリフから口パクを作る…」「動きを読み込む…」の 4 つ・この並び', JSON.stringify(mk.map((b) => b.t)) === JSON.stringify(['新しい動き…', '演じて作る…', '＋ セリフから口パクを作る…', '動きを読み込む…']), JSON.stringify(mk.map((b) => b.t)));
+    check('「作る」のボタンは 2 段 2 列（段と左右の端がそろい、重ならない）', mk.length === 4 && mk[0].y === mk[1].y && mk[2].y === mk[3].y && mk[2].y >= mk[0].b && mk[0].l === mk[2].l && mk[1].l === mk[3].l && mk[1].r === mk[3].r && mk[1].l >= mk[0].r, JSON.stringify(mk));
     check('0 個の説明が語の途中で折り返さない', (await midWord('.rm-own-empty')).length === 0);
 
     // 2. 新しい動き（Esc でやめる → もう一度開く → 作る）
@@ -743,12 +751,13 @@ async function main() {
 
     // 4. `…`
     await moreOf(0);
-    check('`…` の項目は 直す・名前を変える・複製・書き出す・消す（消すは危険の色）', JSON.stringify(await menuItems()) === JSON.stringify(['直す', '名前を変える', '複製', '書き出す', '消す']) && await ev(`document.querySelector('.ra-menu .ra-mi:last-child').classList.contains('is-danger')`));
+    check('`…` の項目は 直す・名前を変える・複製・書き出す・左右を入れ替え・重ねる・足の固定・音を敷く・消す（消すは最後・危険の色）', JSON.stringify(await menuItems()) === JSON.stringify(['直す', '名前を変える', '複製', '書き出す', '左右を入れ替えた動きを作る', '別の動きを重ねる…', '足がすべらないようにする', '音を敷く…', '消す']) && await ev(`document.querySelector('.ra-menu .ra-mi:last-child').classList.contains('is-danger')`));
     await shot('15-menu');
     await clickText('.ra-menu .ra-mi', '直す');
     await sleep(150);
     const v4 = await view();
     check('「直す」→ studio・animId が「みどり」', v4.studio === true && v4.animId === ms[0].id);
+    await openOthers();
     // 書き出す（名前を変える前に・同じファイルを後で読み込む）
     await moreOf(0);
     await ev(`window.__dl = null; true`);
@@ -811,7 +820,7 @@ async function main() {
     await nextFile('bad.ammotion', Buffer.from('{ なにか違う'));
     await clickText('.rm-own-btns button', '動きを読み込む…');
     await sleep(500);
-    check('壊れたファイル → 増えない・「動きのファイルとして読めませんでした」の 1 行', (await motions()).length === 4 && (await text('.rm-own-field > .rm-own-note')) === '動きのファイルとして読めませんでした', await text('.rm-own-field > .rm-own-note'));
+    check('壊れたファイル → 増えない・「動きのファイルとして読めませんでした」の 1 行', (await motions()).length === 4 && (await text('.rm-make-field > .rm-own-note')) === '動きのファイルとして読めませんでした', await text('.rm-make-field > .rm-own-note'));
     check('エラーの 1 行が語の途中で折り返さない', (await midWord('.rm-own-note')).length === 0);
     await nextFile('wrong.ammotion', Buffer.from(JSON.stringify({ format: 'x', version: 1 })));
     await clickText('.rm-own-btns button', '動きを読み込む…');
@@ -910,6 +919,7 @@ async function main() {
     await rigX(`d.store.addMotion({ version: 1, id: ${JSON.stringify(OID)}, name: '引く', family: 'humanoid', views: ['front'], duration: 1, loop: false, tracks: [], builtin: false }, '')`);
     await rigX(`d.store.setView({ animId: ${JSON.stringify(OID)}, studio: true })`);
     await openStep(3);
+    await openOthers();
     await sleep(200);
     await ev(`window.__moreBtn = document.querySelector('.rm-own-more'); window.__moreBtn.click(); true`);
     await sleep(200);

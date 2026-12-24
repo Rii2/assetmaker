@@ -165,6 +165,8 @@ async function step(letter, title, fn) {
 const rigX = (expr) => ev(`(async () => { const d = window.__am.rig.debug; return (${expr}); })()`);
 const altKey = (code) => ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code.replace('Digit', ''))}, altKey: true, bubbles: true })); true`);
 const clickText = (sel, t) => ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(t)}); if (!e) throw new Error('要素が無い: ${sel} / ${t}'); e.click(); return true; })()`);
+/** ③ の畳める欄を開く（auto 自動の動き・deform なめらかな変形・skin スキン・var バリエーション）。開け閉めは画面が覚える。 */
+const openFold = (id) => ev(`document.querySelector('.rm-fold[data-fold="${id}"]').open = true; true`);
 async function openStep(n) {
   await ev(`(() => { const d = document.querySelector('.rig-sec[data-step="${n}"]'); if (!d.open) d.querySelector('summary').click(); return true; })()`);
   await waitFor(`document.querySelector('.rig-sec[data-step="${n}"]').open`, 3000, `段 ${n} が開く`);
@@ -199,7 +201,7 @@ async function main() {
   };
 
   await step('1', 'サンプル → ③: なめらかな変形が既定で入っている・ステージ = 書き出し', async () => {
-    await open(); await intoRig(); await sample(); await openStep(3);
+    await open(); await intoRig(); await sample(); await openStep(3); await openFold('deform');
     check('サンプルは変形が入っている', (await rigX('d.store.character.deform?.enabled')) === true);
     check('欄のスイッチが入っている', await ev(`document.querySelector('.rd-field .switch input').checked`));
     check('パーツを選ぶまで、つまみは出ない', await ev(`document.querySelector('.rd-panel').hidden`));

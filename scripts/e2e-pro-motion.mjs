@@ -339,7 +339,7 @@ const layout = (root) => ev(`(() => {
   /** 字そのものの幅が、入れ物からはみ出した分（吹き出しや、押せる所を広げた分は数えない）。 */
   const spill = (e) => { const b = e.getBoundingClientRect(), g = document.createRange(); let n = 0; const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT, (t) => (t.data.trim() && !t.parentElement.closest('.help-pop') && t.parentElement.checkVisibility() ? 1 : 3)); while (w.nextNode()) { g.selectNodeContents(w.currentNode); for (const r of g.getClientRects()) n = Math.max(n, r.right - b.right, b.left - r.left); } return n; };
   const list = [...R.querySelectorAll('button, input, select, textarea, summary, audio, a[href]')].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => ({ e, r: seen(e) })).filter((x) => x.r);
-  const out = [], cut = [], small = [], over = [];
+  const out = [], cut = [], small = [], over = [], tight = [];
   for (const { e, r } of list) if (r.l < P.left - 0.5 || r.r > right + 0.5) out.push(name(e) + ' ' + Math.round(r.r - right));
   for (const e of R.querySelectorAll('button, summary, p, label, .label-text, .rm-form-title, .rm-form-label, option:checked')) {
     if (!e.checkVisibility() || e.tagName === 'OPTION') continue;
@@ -353,9 +353,8 @@ const layout = (root) => ev(`(() => {
     const w = r.r - r.l, h = r.b - r.t;
     if (w >= 23.5 && h >= 23.5) continue;
     const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2;
-    if (wide(e, cx, cy)) continue;
     const near = list.find((x) => x.e !== e && !x.e.contains(e) && !e.contains(x.e) && Math.max(x.r.l - cx, cx - x.r.r) < 12 && Math.max(x.r.t - cy, cy - x.r.b) < 12);
-    if (near) small.push(name(e) + ' ' + Math.round(w) + '×' + Math.round(h) + ' ← ' + name(near.e));
+    if (near) tight.push([e, name(e) + ' ' + Math.round(w) + '×' + Math.round(h) + ' ← ' + name(near.e)]);
   }
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j];
@@ -364,7 +363,10 @@ const layout = (root) => ev(`(() => {
     // 札の中の「…」は、札の上に置いてある
     if (w > 1 && h > 1 && !(a.e.parentElement === b.e.parentElement && /more/.test(b.e.className + a.e.className)) && !(a.e.closest('summary, label') === b.e || b.e.closest('summary, label') === a.e)) over.push(name(a.e) + ' × ' + name(b.e));
   }
-  return { side: pane.scrollWidth - pane.clientWidth, out, cut, small, over };
+  const side = pane.scrollWidth - pane.clientWidth, tops = tight.length ? [...document.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x, x.scrollTop]) : [];
+  for (const [e, say] of tight) { e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); if (!wide(e, (b.left + b.right) / 2, (b.top + b.bottom) / 2)) small.push(say); } // 見える所へ送って、本当に当たるかを見る
+  for (const [x, top] of tops) x.scrollTop = top;
+  return { side, out, cut, small, over };
 })()`);
 async function fits(what, root) {
   const r = await layout(root);
@@ -504,8 +506,8 @@ async function main() {
     check('声の欄を開くと、演じる欄は閉じて元の並びへ', !(await acting()) && (await exists('.rm-voice-box')) && J(await heads()) === J(ALL_HEADS));
     await act();
     await tap('.rm-make-grid .btn', '新しい動き…');
-    check('「新しい動き…」でも同じ', !(await acting()) && (await exists('.rm-newform:not(.rm-form)')) && J(await heads()) === J(ALL_HEADS));
-    await tap('.rm-newform:not(.rm-form) .btn', 'やめる');
+    check('「新しい動き…」でも同じ', !(await acting()) && (await exists('.rm-newform')) && J(await heads()) === J(ALL_HEADS));
+    await tap('.rm-newform .btn', 'やめる');
     check('ここまで 1 つも積まない', (await history()) === h);
   });
 
@@ -646,6 +648,7 @@ async function main() {
     await openVoice('文字だけ');
     await aim('新しい動きにする');
     engine.hits.length = engine.all.length = 0;
+    await type('.rm-voice-text', ''); // 前の手順で入れた文が残っている
     check('文を入れるまでは押せない', (await disabled('.rm-voice-make')) && (await text('.rm-voice-why')) === 'セリフを入れると作れます');
     await type('.rm-voice-text', 'きょうは いい てんきですね');
     const auto = await text('.rm-voice-src output');
@@ -660,6 +663,16 @@ async function main() {
     await make('決めた長さの動き');
     check('決めた長さの動きになる', Math.abs((await motions())[1].duration - own) < 0.01, J((await motions())[1]));
     await tap('.rm-voice-src .btn', '自動に戻す');
+    if (!(await ev(`document.querySelector('.rm-voice-box .rm-details').open`))) await tap('.rm-voice-box .rm-details > summary');
+    const SW = '.rm-voice-box .rm-details .switch:has(.help)', used = () => ev(`document.querySelector('${SW} input').checked`);
+    const was = await used();
+    await tap(`${SW} .track`);
+    const off = await used();
+    const word = await ev(`(() => { const b = document.querySelector('${SW} .switch-text').getBoundingClientRect(); return { x: b.left + 20, y: b.top + b.height / 2 }; })()`); // `?` に当たらない、字の上
+    await clickAt(word.x, word.y);
+    await frames();
+    check('`?` の付いた「あいうえおの形を使う」は、つまみでも字の所でも切り替わる', was === true && off === false && (await used()) === true, `${was} ${off} ${await used()}`);
+    await tap('.rm-voice-box .rm-details > summary');
     check('「自動に戻す」で戻る', (await text('.rm-voice-src output')) === auto);
     check('どこにも繋がない', engine.all.length === 0, engine.all.join(' '));
   });
@@ -830,6 +843,12 @@ async function main() {
     await tap('.re-dbody .switch:has(.help[aria-label="余白を詰める（ゲーム用）の説明"]) .track');
     check('詰める時は、シートの大きさを言い切らない', (await text('.re-measure')).includes('シートは詰めた大きさ') || await waitFor(`document.querySelector('.re-measure').textContent.includes('シートは詰めた大きさ')`, 10000).then(() => true, () => false), await text('.re-measure'));
     await shot('9-trim');
+    const AUTO = '.re-dbody .switch:has(.help[aria-label="自動の動きを入れるの説明"])', auto = () => ev(`document.querySelector(${J(AUTO)} + ' input').checked`);
+    const a0 = await auto();
+    await tap(`${AUTO} .track`);
+    const a1 = await auto();
+    await tap(`${AUTO} .track`);
+    check('`?` の付いた「自動の動きを入れる」も、押すと切り替わる', a0 === true && a1 === false && (await auto()) === true, `${a0} ${a1} ${await auto()}`);
     const B = await grab();
     check('60 コマ／秒: 0.9 秒の動きが 54 コマ', A.json.frames.length === 54 && A.json.meta.assetmaker.fps === 60, `${A.json.frames.length}`);
     check('合図 3 つが JSON に入る', A.json.meta.events?.length === 3 && B.json.meta.events?.length === 3, J(A.json.meta.events));

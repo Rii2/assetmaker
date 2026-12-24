@@ -25,7 +25,7 @@ export interface ComposePanel {
 
 export function mountCompose(ctx: RigSectionCtx): ComposePanel {
   const { store } = ctx;
-  const el = h('div', 'rm-newform rm-form rm-compose');
+  const el = h('div', 'rm-form rm-compose');
   el.hidden = true;
   el.setAttribute('role', 'group');
   el.setAttribute('aria-label', '別の動きを重ねる');
