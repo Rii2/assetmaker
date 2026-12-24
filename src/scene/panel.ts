@@ -50,6 +50,7 @@ import { setSoftLit } from '../light/gl-lit.ts';
 import { setDeform } from '../rig/deform/plan.ts';
 import { openReliefEditor, readImageFile } from '../light/editor.ts';
 import { RELIEF_DEFAULT } from '../light/types.ts';
+import { outOfView } from '../shell/in-view.ts';
 import { typingIn } from '../shell/typing.ts';
 import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } from './lights.ts';
 import { mountLight } from './ui-light.ts';
@@ -175,7 +176,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (busyStep !== null) { host.toast('処理中です'); return null; }
     busyStep = step;
     const ac = new AbortController(); abort = ac;
-    let label = text;
+    let label = text; let failed = '';
     for (const n of STEPS) secs[n].err.hidden = true;
     setBusy({ text });
     renderPanel();
@@ -187,13 +188,15 @@ export function createScenePanel(host: SceneHost): ScenePanel {
         const msg = e instanceof SceneError || e instanceof RigError ? e.message : '途中で失敗しました';
         if (!(e instanceof SceneError) && !(e instanceof RigError)) console.error(e);
         secs[step].err.textContent = msg; secs[step].err.hidden = false;
-        if (!secs[step].details.open || !active) host.toast(msg, 'error');
+        if (!secs[step].details.open || !active) host.toast(msg, 'error'); else failed = msg;
       }
       return null;
     } finally {
       busyStep = null; abort = null;
       setBusy(null);
       renderPanel();
+      // 段は開いているのに、欄を送っていて文が見えていない時（描き直して、場所が決まってから見る）
+      if (failed && outOfView(secs[step].err, host.root)) host.toast(failed, 'error', 6000);
     }
   }
 
