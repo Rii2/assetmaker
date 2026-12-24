@@ -504,7 +504,7 @@ const lines = (s: string): string => parseScript(s).scenes.map((x) => `#${x.titl
 }
 {
   const slow: string[] = [];
-  const N = 60000; const many: [string, string][] = [['セリフ', 'アキ「きょうはいい天気だね。」\n'.repeat(N / 16)], ['かぎかっこだけ', '「'.repeat(N)], ['閉じない行', '「あ\n'.repeat(N / 3)], ['かっこだけ', '（'.repeat(N)], ['記号だけ', `${'-'.repeat(N - 1)}x`], ['句点', 'あ。'.repeat(N / 2)], ['コロン', '：'.repeat(N)], ['切れ目なし', 'あ'.repeat(N)], ['空行', '\n'.repeat(N)]];
+  const N = 60000; const many: [string, string][] = [['セリフ', 'アキ「きょうはいい天気だね。」\n'.repeat(N / 16)], ['かぎかっこだけ', '「'.repeat(N)], ['閉じない行', '「あ\n'.repeat(N / 3)], ['かっこだけ', '（'.repeat(N)], ['閉じないかっこの後にかぎかっこ', `${'（'.repeat(N - 3)}「あ」`], ['記号だけ', `${'-'.repeat(N - 1)}x`], ['句点', 'あ。'.repeat(N / 2)], ['コロン', '：'.repeat(N)], ['切れ目なし', 'あ'.repeat(N)], ['空行', '\n'.repeat(N)]];
   for (const [n, s] of many) { const t = performance.now(); parseScript(s); const ms = performance.now() - t; if (ms > 2000) slow.push(`${n} ${ms.toFixed(0)}ms`); }
   none('台本: 60,000 字の変な文でも 2 秒かからない', slow);
   // 時間は PC の混み具合で変わるので、字の数を数えさせた量でも見る（文をつなぐたびに先頭から数え直すと、「句点」で 62,000 回・字の数の 37 倍になる）

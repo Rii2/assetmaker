@@ -62,7 +62,7 @@ function readScript(src: string, known: readonly string[], namesOnly = false): S
     // 名前「セリフ」（閉じるまで次の行も読む）
     const q = [...s].findIndex((c) => OPEN.includes(c));
     if (q >= 0) {
-      const cs = [...s]; const name = cs.slice(0, q).join('').replace(/[（(][^）)]*[）)]/gu, '').replace(/[\s　：:]+/gu, '');
+      const cs = [...s]; const name = cs.slice(0, q).join('').replace(/[（(][^）)]*([）)]|$)/gu, (m, end: string) => (end ? '' : m)).replace(/[\s　：:]+/gu, ''); // 閉じないかっこは、行の終わりまでを 1 回で読んで残す（1 つずつ探し直すと、かっこの続く長い行で止まって見える）
       if (name === '' || NAME.test(name)) {
         const close = CLOSE[cs[q]]; let body = cs.slice(q + 1).join(''); const i0 = i; const open = cs[q]; const depth = (n: number, t: string): number => { for (const x of t) { if (x === open) n++; else if (x === close) n--; } return n; };
         // 閉じるかっこが無ければ、空行か 12 行先までの間に探す（1 行ずつ数え足す）。無ければこの行だけ
