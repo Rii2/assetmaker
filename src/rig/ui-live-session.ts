@@ -235,7 +235,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const keys = { holds, signal, record, escape, pad: pad.key };
   listenKeys(window, keys);
   const offStore = store.subscribe((what) => { if (what !== 'character') sync(); });
-  ctx.setLive?.({ pose(dt) { pad.step(dt); const p = rig.pose(dt); queueMicrotask(tick); return p; }, blink: () => rig.blink(), over: () => (over && store.view.animId !== null ? 'motion' : 'rest') });
+  ctx.setLive?.({ pose(dt) { pad.step(dt); const p = rig.pose(dt); queueMicrotask(tick); return p; }, blink: () => rig.blink(), over: () => (over && store.view.animId !== null ? 'motion' : 'rest'), once: () => phase === 'rec' });
   sync();
   if (again) {
     const want = uses.filter((u) => again.uses.includes(u.id)); phase = 'wait'; sync();

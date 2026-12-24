@@ -130,6 +130,21 @@ const FULL: AutoMotion = { breath: 1, blink: 1, sway: 1 };
   check('演じる over: 時刻が進み、動きの上に足される', near(a.time, 0.45) && near(q.bones.head.rot, 30 + sampleAnimation(step.anim, 0.45).bones.head.rot, 1e-9), `${a.time} ${q.bones.head.rot}`);
   a.step(0.1, step);
   check('演じる over: 1 回きりの動きも、終わりまで行ったら頭へ（終わりで止まらない）', near(a.time, 0.05), String(a.time));
+  {
+    // 録っている間は、1 回きりの動きは 1 回だけ（録った物は、終わりの姿勢のまま伸びる）。繰り返す動きは、今までどおり回る
+    const r = createActing(), rec = { on: true }, live: RigLiveSource = { ...src(0, 'motion'), once: () => rec.on }, loops = { ...step, anim: { ...step.anim, loop: true } };
+    r.connect(live, { t: 0, auto: createAuto(1) });
+    for (let i = 0; i < 8; i++) r.step(0.1, step);
+    const held = r.time, end = r.step(0.1, step);
+    check('演じる once: 録っている間、1 回きりの動きは終わりの姿勢で止まる', near(held, 0.5) && near(r.time, 0.5) && near(end.bones.head.rot, 10, 1e-9), `${held} ${end.bones.head.rot}`);
+    rec.on = false;
+    r.step(0.1, step);
+    check('演じる once: 録り終わったら、また頭から', r.time < 0.5, String(r.time));
+    rec.on = true;
+    const l = createActing(); l.connect(live, { t: 0, auto: createAuto(1) });
+    for (let i = 0; i < 6; i++) l.step(0.1, loops);
+    check('演じる once: 繰り返す動きは、録っている間も回る', near(l.time, 0.1, 1e-6), String(l.time));
+  }
   a.step(0.1, { ...step, playing: false });
   check('演じる over: 再生を止めている間は、動きの時刻だけ止まる', near(a.time, 0.05));
   a.step(0.1, { ...step, speed: 0.5 });

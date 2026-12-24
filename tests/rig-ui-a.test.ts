@@ -116,10 +116,10 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   check('合う素体: 今の素体より 0.05 以上高い物がある時だけ（ちょうど 0.05 も。引き算の端数でゆれない）', betterTemplate(ranks, 'front-sd') === 'quarter-sd' && betterTemplate(ranks, 'quarter-sd') === null
     && betterTemplate([{ id: 'a', score: 0.35 }, { id: 'b', score: 0.3 }], 'b') === 'a' && betterTemplate([{ id: 'a', score: 0.3499 }, { id: 'b', score: 0.3 }], 'b') === null && betterTemplate([], 'b') === null);
   check('合う素体: 点の無い今の素体（四足の絵に人型など）は 0 点とみなす・同じ点は並びの早い方', betterTemplate(ranks, 'quad-sd') === 'quarter-sd' && betterTemplate([{ id: 'a', score: 0.5 }, { id: 'b', score: 0.5 }], 'c') === 'a');
-  // 選ぶ計算（suggest.ts）と、画面の「合いそう」の決まりがずれていないか。0.3 の下限だけは、替える時の決まり（知らせるだけの時は使わない）
+  // 選ぶ計算（suggest.ts）と、画面の「合いそう」の決まりがずれていないか
   const grid = [0, 0.05, 0.1, 0.29, 0.3, 0.31, 0.34, 0.35, 0.36, 0.5];
-  const off = grid.flatMap((a) => grid.map((b) => [a, b])).filter(([a, b]) => a >= 0.3 && (chooseTemplate([{ id: 'a', score: a }, { id: 'b', score: b }], 'b') === 'a') !== (betterTemplate([{ id: 'a', score: a }, { id: 'b', score: b }], 'b') === 'a'));
-  check('合う素体: worker が替える時の決まり（0.05 の差）と同じ', off.length === 0, JSON.stringify(off));
+  const off = grid.flatMap((a) => grid.map((b) => [a, b])).filter(([a, b]) => (chooseTemplate([{ id: 'a', score: a }, { id: 'b', score: b }], 'b') === 'a') !== (betterTemplate([{ id: 'a', score: a }, { id: 'b', score: b }], 'b') === 'a'));
+  check('合う素体: worker が替える時の決まり（0.05 の差・0.3 の下限）と同じ', off.length === 0, JSON.stringify(off));
 
   const N = BUILTIN_TEMPLATES;
   check('素体の知らせ: 絵に合わせて替わった時', templateNotice(rec({ mode: 'auto', asked: 'front-standard' }), 'quarter-sd', N) === '素体は、絵の形から「斜めの SD」にしました');

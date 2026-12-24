@@ -29,13 +29,13 @@ export const NO_INTAKE: IntakeRecord = { src: null, notes: [], ranks: [], mode: 
 
 // ---- 素体の合い具合 --------------------------------------------------------------------------------
 
-/** 「はっきり合う」とみなす点の差（suggest.ts の chooseTemplate と同じ）。 */
-const CLEARLY = 0.05;
+/** 「はっきり合う」とみなす点の差と、合うとみなす点の下限（suggest.ts の chooseTemplate と同じ）。 */
+const CLEARLY = 0.05, ENOUGH = 0.3;
 
-/** 今の素体よりはっきり合う素体の id（無ければ null）。点の無い素体は、絵に合わないので比べる相手に入らなかった物 = 0 点。 */
+/** 今の素体よりはっきり合う素体の id（無ければ null。どの素体にもほとんど合わない絵では、勧めない）。点の無い素体は、絵に合わないので比べる相手に入らなかった物 = 0 点。 */
 export function betterTemplate(ranks: readonly TemplateRank[], now: string): string | null {
   const best = ranks.reduce<TemplateRank | null>((a, b) => (a && a.score >= b.score ? a : b), null);
-  if (!best || best.id === now) return null;
+  if (!best || best.id === now || best.score < ENOUGH - 1e-9) return null;
   return best.score - (ranks.find((r) => r.id === now)?.score ?? 0) >= CLEARLY - 1e-9 ? best.id : null;
 }
 

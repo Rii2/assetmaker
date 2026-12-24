@@ -663,6 +663,15 @@ async function main() {
     await waitFor(`!!document.querySelector('.rig-confirm[open]')`, 10000, '音を入れ替えるかの確かめ'); await press('.rig-confirm [data-v="yes"]'); await made(); await setView({ playing: false });
     const last = await guide(m.id); const steps = []; for (const k of ['z', 'z', 'y', 'y']) { await key(k, { mod: 2 }); steps.push(await guide(m.id)); }
     check('2 回続けて重ねたら、2 回戻すと音の無い初めの動きに・2 回やり直すと後の音に戻る', first.seconds !== last.seconds && JSON.stringify(steps) === JSON.stringify([first, null, first, last]) && JSON.stringify((await motion(m.id)).tracks) !== JSON.stringify(m2.tracks), steps.map((x) => (x ? x.seconds.toFixed(2) : 'なし')).join(' → '));
+
+    // 1 回きりの動きの上で、その動きより長く録る
+    await setView({ animId: 'bow', playing: true });
+    const bow = await ev(`${D}.animations().find((x) => x.id === 'bow').duration`), at = () => ev(`${D}.stage.time()`);
+    await openPanel(); await press('=今の動きの上に'); await startRec(); await aim(0.6, 0); await sleep(bow * 1000 + 600);
+    const held = [await at()]; await sleep(300); held.push(await at());
+    await key('r'); await made();
+    const bowed = await motion(await ev(`${D}.store.view.animId`));
+    check('1 回きりの動きの上で長く録る: 録っている間も、録った物と同じに、終わりの姿勢で止まる', held.every((t) => Math.abs(t - bow) < 1e-6) && bowed.duration > bow + 0.4 && !bowed.loop, `${held.map((t) => t.toFixed(2)).join('・')} / ${bow} 秒・録った物 ${bowed.duration.toFixed(2)} 秒`);
     await setView({ playing: false });
   });
 

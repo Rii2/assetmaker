@@ -162,8 +162,10 @@ export function createActing(): Acting {
       if (over && s.anim) {
         if (animId !== null && animId !== s.anim.id) clock = { t: 0, hold: 0 };
         animId = s.anim.id;
-        // 1 回きりの動きも、終わりまで行ったら頭へ（終わりで止まらない）
-        if (s.playing) clock = advanceClock(clock, dt * s.speed, s.anim.duration, true);
+        // 1 回きりの動きも、終わりまで行ったら頭へ（終わりで止まらない）。録っている間だけは、録った物と同じに、終わりの姿勢のまま
+        const once = !s.anim.loop && ask(() => source?.once?.() ?? false, false);
+        if (s.playing && once) clock = { t: Math.min(s.anim.duration, clock.t + Math.max(0, dt * s.speed || 0)), hold: 0 };
+        else if (s.playing) clock = advanceClock(clock, dt * s.speed, s.anim.duration, true);
         else if (clock.t > s.anim.duration) clock = { t: s.anim.duration, hold: 0 };
         want = overlayPose(sampleAnimation(s.anim, clock.t), top);
       }

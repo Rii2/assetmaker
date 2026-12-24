@@ -425,7 +425,8 @@ export function createRigPanel(host: RigHost): RigPanel {
   // ---- 保存・閉じる ----
   async function saveCharacter(): Promise<void> {
     const c = store.character;
-    if (!c || anyBusy()) return;
+    if (!c) return;
+    if (anyBusy()) { host.toast('処理中です'); return; }
     const at = store.settled;
     const step = stepOfAction();
     const r = await runJob(step, '保存しています', (p) => request<'files'>({ type: 'export', job: { ...RIG_EXPORT_DEFAULT, kind: 'package' }, character: c, template: store.template, animations: [...store.motions] }, p), 'save'); // 自分の動き（builtin でない物）は handler が .amchar に入れる
@@ -444,7 +445,8 @@ export function createRigPanel(host: RigHost): RigPanel {
     autosaver.settle(at);
   }
   async function closeCharacter(): Promise<void> {
-    if (!store.character || anyBusy()) return;
+    if (!store.character) return;
+    if (anyBusy()) { host.toast('処理中です'); return; }
     if (isDirty() && !(await confirm(CLOSE_MESSAGE, '閉じる', 'やめる'))) return;
     emptyOut();
   }
