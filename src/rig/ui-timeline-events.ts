@@ -57,7 +57,7 @@ export function createEvents(ctx: TlCtx, onReady: () => void): TlEvents {
     wait = window.setTimeout(() => {
       const cur = ctx.anim();
       if (!cur || cur.events || !store.view.studio) return;
-      if (store.previewing) { list(cur); return; } // まだ引いている。もう少し待つ
+      if (ctx.loose()) { list(cur); return; } // まだ引いている。もう少し待つ
       const was = last?.id === cur.id ? last.list : [], got = count(cur);
       if (was.length || got.length) onReady();
     }, WAIT_MS);

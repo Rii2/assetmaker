@@ -2,13 +2,9 @@
 import { TRACK_PAD } from './timeline-model.ts';
 import type { Mark } from './timeline-model.ts';
 import type { AnyRef } from './pose-types.ts';
-import type { Ease, RigAnimation, RigFamily, RigStore, RigView } from './types.ts';
+import type { RigAnimation, RigFamily, RigStore, RigView } from './types.ts';
 import { h } from './ui-motion-dom.ts';
 import type { RigActions, RigGuideStore, RigKeySelection, RigStage } from './ui-types.ts';
-
-export const EASES: readonly { id: Ease; label: string }[] = [
-  { id: 'inOut', label: 'なめらか' }, { id: 'linear', label: '等速' }, { id: 'in', label: 'ゆっくり始まる' }, { id: 'out', label: 'ゆっくり終わる' }, { id: 'step', label: '切り替え' },
-];
 
 /** 部品に渡す物。組み立てるのは ui-timeline.ts。 */
 export interface TlCtx {
@@ -25,6 +21,8 @@ export interface TlCtx {
   family(): RigFamily;
   /** 直している動き（引いている間は、引いた後の中身）。自分の動きを開いていなければ null。 */
   anim(): RigAnimation | null;
+  /** 見えている中身が、まだ積んでいない仮の姿か。store.previewing は、引くのをやめて元の中身に戻した後も true のままの事があるので、中身で見る。 */
+  loose(): boolean;
   /** 今の時刻（吸着した物）。キーを打つ・貼る所。 */
   now(a: RigAnimation): number;
   /** 合図を直す前に必ず通す: 自分の合図がまだ無い動きなら、見えている自動の合図を写した物（1 つ直しただけで、ほかの自動の合図が消えないように）。 */
@@ -69,5 +67,5 @@ export function iconBtn(cls: string, icon: string, label: string): HTMLButtonEle
   return b;
 }
 export function press(b: HTMLElement, on: boolean): void { b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); }
-/** 文字を打つ所か（キーを取らない）。 */
-export const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input, select, textarea, [contenteditable]') !== null;
+/** 文字を打つ所か（キーを取らない）。つまみ（再生の帯の時刻）は字を打たないので、数えない。 */
+export const typingIn = (t: EventTarget | null): boolean => t instanceof Element && t.closest('input:not([type="range"]), select, textarea, [contenteditable]') !== null;

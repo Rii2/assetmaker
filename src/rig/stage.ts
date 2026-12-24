@@ -84,7 +84,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
   const eTitle = el('h2', 'rg-empty-title');
   eTitle.textContent = '絵に骨を入れて動かす';
   const eText = el('p', 'rg-empty-text');
-  eText.textContent = '素体を選んで、絵を入れます';
+  eText.textContent = '絵を入れると、合う素体で骨が入ります';
   const eBtns = el('div', 'rg-empty-btns');
   const bSample = el('button', 'btn btn-secondary', { type: 'button' });
   bSample.textContent = 'サンプルで試す';
@@ -1081,6 +1081,7 @@ export function createRigStage(deps: RigStageDeps): RigStageWithFlush {
     const t = e.target;
     if (document.querySelector('dialog[open]') !== null || (t !== range && typing(t))) return false;
     if (t instanceof Element && t.closest('.ra-menu, [role="menu"]')) return false;
+    if ([...document.querySelectorAll('[role="dialog"]')].some((d) => d.checkVisibility())) return false; // 小さな窓（タイムラインの札など）が開いている間。中で押したボタンが押せなくなると、フォーカスは窓の外（body）へ落ちるので、t だけでは分からない
     const v = store.view;
     const key = e.key.toLowerCase();
     if (key === 'f' || key === 't') {

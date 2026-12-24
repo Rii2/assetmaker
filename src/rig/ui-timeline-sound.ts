@@ -63,11 +63,11 @@ export function createSound(ctx: TlCtx, win: TlWin, pointer: TlPointer): TlSound
   el.hidden = true;
 
   const current = (): { id: string; g: RigGuide } | null => { const a = ctx.anim(), g = a && guide?.get(a.id); return a && g ? { id: a.id, g } : null; };
-  /** 頭のずれを、音の少なくとも 1 コマが動きの中に残る所までに収める。 */
-  function shift(id: string, g: RigGuide, to: number): void {
-    const dur = ctx.anim()?.duration ?? 0, off = Math.min(dur - KEY_SNAP, Math.max(KEY_SNAP - secondsOf(g), to));
-    if (Math.abs(off - (guide?.get(id)?.offset ?? 0)) > 1e-9) guide?.set(id, { name: g.name, pcm: g.pcm, volume: g.volume, offset: off, ...(g.text !== undefined ? { text: g.text } : {}) });
+  function place(id: string, g: RigGuide, offset: number): void {
+    if (Math.abs(offset - (guide?.get(id)?.offset ?? 0)) > 1e-9) guide?.set(id, { name: g.name, pcm: g.pcm, volume: g.volume, offset, ...(g.text !== undefined ? { text: g.text } : {}) });
   }
+  /** 頭のずれを、音の少なくとも 1 コマが動きの中に残る所までに収める。 */
+  const shift = (id: string, g: RigGuide, to: number): void => place(id, g, Math.min((ctx.anim()?.duration ?? 0) - KEY_SNAP, Math.max(KEY_SNAP - secondsOf(g), to)));
 
   // ---- 引いてずらす ----
   track.addEventListener('pointerdown', (e) => {
@@ -85,7 +85,7 @@ export function createSound(ctx: TlCtx, win: TlWin, pointer: TlPointer): TlSound
         tip.style.left = `${Math.min(win.w - tip.offsetWidth - 4, Math.max(4, p.x - track.getBoundingClientRect().left + 12))}px`;
       },
       end(moved, p) { tip.hidden = true; const a = ctx.anim(); if (!moved && a) { ctx.keys.set([]); stage.seek(snapMotionTime(a, win.time(p.x))); } }, // 押しただけなら、ほかの行と同じく、その時刻へ
-      cancel() { tip.hidden = true; const g = guide?.get(c.id); if (g) shift(c.id, g, off0); },
+      cancel() { tip.hidden = true; const g = guide?.get(c.id); if (g) place(c.id, g, off0); }, // 元のずれは、動きを短くした後だと、引ける範囲の外の事もある
     });
   });
   track.addEventListener('dblclick', () => openMenu(track));

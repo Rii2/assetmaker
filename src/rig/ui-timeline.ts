@@ -8,8 +8,9 @@ import { refId } from './key-ops.ts';
 import { isSmooth } from './key-rows.ts';
 import { keyTimes, snapMotionTime } from './motion-edit.ts';
 import { ZOOM_STEP } from './timeline-axis.ts';
-import { COMPACT_W, CLOSED_H, fitHeight, LABEL_W, LABEL_W_NARROW, markSelected, OPEN_MAX_H, pruneSelection, ROW_H, stepKeyTime, TRACK_PAD } from './timeline-model.ts';
+import { COMPACT_W, CLOSED_H, fitHeight, LABEL_W, LABEL_W_NARROW, markSelected, OPEN_MAX_H, pruneSelection, ROW_H, sameKeyTimes, stepKeyTime, TRACK_PAD } from './timeline-model.ts';
 import type { Mark } from './timeline-model.ts';
+import type { AnyRef } from './pose-types.ts';
 import type { RigAnimation } from './types.ts';
 import { mountGraph } from './ui-graph.ts';
 import { h } from './ui-motion-dom.ts';
@@ -87,6 +88,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       const id = store.view.animId, m = id ? store.motions.find((x) => x.id === id) : undefined;
       return m && !m.builtin ? m : null;
     },
+    loose() { const a = ctx.anim(); return a !== null && !store.settled.motions.includes(a); },
     now: (a) => snapMotionTime(a, stage.time()),
     own: (a) => events.own(a),
     commit(next, label, refs) {
@@ -141,7 +143,8 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     return v.kind === 'blocks' ? '出す絵を選ぶ…' : v.id.endsWith('|alpha') ? '透明度を変える…' : '描く順を変える…';
   }
   function openValue(v: RowView, m: Mark): void {
-    const from = rows.elOf(v, m), back = (): void => { rows.focusAt(v.id, m.t); if (!tl.contains(document.activeElement)) ctx.focus(); };
+    const el = rows.elOf(v, m), back = (): void => { rows.focusAt(v.id, m.t); if (!tl.contains(document.activeElement)) ctx.focus(); };
+    const from = el === v.track ? menu.at(axisEl.getBoundingClientRect().left + win.x(m.t), el.getBoundingClientRect().bottom) : el; // 細かい印（canvas）には要素が無いので、その印の下に
     if (v.kind === 'flags') events.rename(m.refs[0] as EventRef, from, back); else slots.edit(m.refs[0] as SlotRef, from, back);
   }
   function onRowDown(v: RowView, m: Mark | null, e: PointerEvent): void {
@@ -159,11 +162,12 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
   function addEvent(t: number, ask = true): void {
     events.add(t, ask ? () => { const v = rows.views().find((x) => x.kind === 'flags'), m = v?.marks.find((x) => markSelected(x, keys.ids)); return v && m ? rows.elOf(v, m) : tl; } : undefined);
   }
-  /** 「曲線…」: 値と曲線を直す欄（③ の「選んだ骨」）へ。目印 [data-rig-curve] の見えている物へフォーカスする。 */
+  /** 「曲線…」: ③ の数値の欄の、変わり方と曲線の所（ui-ease.ts の [data-focus="curve"]）へ。見える所まで送ってフォーカスを渡すと、欄が曲線の箱（無ければ変わり方の札）へ移す。 */
   function focusCurve(): void {
-    document.dispatchEvent(new Event('am:rig-curve'));
-    const at = [...document.querySelectorAll<HTMLElement>('[data-rig-curve]')].find((x) => x.offsetParent !== null);
-    if (at) at.focus(); else actions.toast('曲線は、右の ③ の「選んだ骨」の欄で直せます');
+    const at = [...document.querySelectorAll<HTMLElement>('[data-focus="curve"]')].find((x) => x.offsetParent !== null);
+    if (!at) { actions.toast('曲線は、右の ③ の「選んだ骨」の欄で直せます'); return; }
+    at.scrollIntoView({ block: 'nearest' });
+    at.focus({ preventScroll: true });
   }
 
   // ---- グラフ ----
@@ -255,6 +259,17 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
 
   // ---- 知らせ ----
   let shownId = ctx.anim()?.id ?? '', shownStudio = store.view.studio, last: readonly RigAnimation[] = store.motions, sig = '';
+  /** 動きの中身ごとの、最後の選び。元に戻す・やり直すと、積んだ時と同じ中身（同じオブジェクト）が戻って来る。 */
+  const kept = new WeakMap<RigAnimation, readonly AnyRef[]>();
+  let shown = ctx.anim();
+  function keep(): void { if (shown && shown === ctx.anim() && !ctx.loose()) kept.set(shown, keys.refs); }
+  /** 積んだ中身が替わった。キーは時刻で指すので、時刻の動いた 1 手を元に戻したら、選びもその時の物に戻す（同じ時刻に来た別のキーを指さないように）。refs = 替わる前の選び。 */
+  function follow(refs: readonly AnyRef[]): void {
+    const a = ctx.anim(), was = shown, back = a && a !== was && refs.length ? kept.get(a) : undefined;
+    shown = a;
+    if (back && was && !sameKeyTimes(was, a!, refs)) keys.set(back); else prune();
+    keep();
+  }
   /** もう無いキーの選びを外す（自動の合図は、写した物の中で探す）。 */
   function prune(): void {
     const a = ctx.anim(), refs = keys.refs;
@@ -263,6 +278,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     if (left.size !== refs.length) keys.set([...left.values()]);
   }
   const offStore = store.subscribe((what) => {
+    const refs = keys.refs;
     if (what === 'motions') {
       if (store.motions === last) return;
       last = store.motions;
@@ -281,15 +297,19 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
       return;
     }
     sig = next;
+    const moved = id !== shownId, left = v.studio !== shownStudio && !v.studio;
+    shownId = id;
     if (v.studio !== shownStudio) {
       shownStudio = v.studio;
       if (graphOn) graph?.setActive(v.studio);
-      if (!v.studio) { pointer.cancel(true); closeCard(); }
+      if (left) closeCard();
     }
-    if (id !== shownId) { shownId = id; curT = stage.time(); if (keys.refs.length) keys.set([]); } else if (what === 'motions' && !store.previewing) prune();
+    // 引いている途中で、スタジオが終わった・別の動きが開いた: 途中の姿を、積まないまま残さない（開いた動きの時刻と再生範囲には、前の動きの値を入れない）
+    if (moved || left) { pointer.cancel(moved && !edit.active); if (keys.refs.length) keys.set([]); }
+    if (moved) { curT = stage.time(); shown = ctx.anim(); keep(); } else if (what === 'motions' && !ctx.loose()) follow(refs);
     if (v.studio && id) schedule(); else top.sync();
   });
-  const offKeys = keys.subscribe(() => { showPicked(); rows.select(); top.sync(); });
+  const offKeys = keys.subscribe(() => { keep(); showPicked(); rows.select(); top.sync(); });
   const offTime = stage.onTime(setTime);
   win.onChange(() => {
     if (painting) return;
@@ -325,6 +345,7 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
 
   // ---- キー ----
   const offKeysDown = bindKeys(tl, {
+    busy: () => edit.holding || (ctx.loose() && !edit.active), // 後ろは、ステージで関節を引いている間（キーで少しずつ動かしている間は、続けて受ける）
     all: edit.all, copy: clip.copy, cut: clip.cut, duplicate: clip.duplicate,
     paste(mirror) { if (!clip.state().has) return false; clip.paste(mirror); return true; },
     remove() { if (!keys.refs.length) return false; edit.remove(); return true; },
@@ -337,6 +358,11 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     nudge(dir) { if (!keys.refs.length) return false; edit.nudge(dir); return true; },
     escape() { if (pointer.cancel()) return true; if (!keys.refs.length) return false; edit.clear(); return true; },
   }, () => store.view.studio && ctx.anim() !== null && tl.offsetParent !== null);
+  // 引いている最中の右クリックでは、小窓を出さない（途中の姿に効いてしまい、離した後も残る）。まだ動かしていなければ（指の長押し）、引くのをやめて小窓に譲る
+  tl.addEventListener('contextmenu', (e) => {
+    if (!pointer.busy) return;
+    if (pointer.far) { e.preventDefault(); e.stopPropagation(); } else pointer.cancel();
+  }, true);
   // Shift+F10 などで、印でなくタイムライン全体から開いた時: 選んでいるキーの小窓を、再生の線の所に
   tl.addEventListener('contextmenu', (e) => {
     if (e.target !== tl || !ctx.anim()) return;

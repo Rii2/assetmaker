@@ -151,12 +151,12 @@ export function createRows(ctx: TlCtx, win: TlWin, o: { compact(): boolean; grap
     return lab;
   }
   function viewFor(row: Row): RowView {
-    const head = `${row.label}|${row.sub ?? ''}|${row.expandable}|${row.expanded}`, hit = pool.get(row.id);
+    const head = `${row.label}|${row.sub ?? ''}|${row.expandable}|${row.expanded}`, label = row.sub ? `${row.label}・${row.sub}` : row.label, hit = pool.get(row.id);
     if (hit && hit.head === head) return hit.v;
-    if (hit) { hit.v.el.querySelector('.tl-lab')!.replaceWith(headOf(row)); hit.v.label = row.label; hit.head = head; return hit.v; }
+    if (hit) { hit.v.el.querySelector('.tl-lab')!.replaceWith(headOf(row)); hit.v.label = label; hit.head = head; return hit.v; }
     const v = makeView(row.id, row.slot?.kind === 'swap' ? 'blocks' : 'keys', `tl-row tl-${row.kind}`);
     v.el.dataset.row = row.id;
-    v.label = row.sub ? `${row.label}・${row.sub}` : row.label;
+    v.label = label;
     v.el.append(headOf(row), v.track);
     listen(v);
     pool.set(row.id, { v, head });

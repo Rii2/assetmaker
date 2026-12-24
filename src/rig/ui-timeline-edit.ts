@@ -1,4 +1,5 @@
 // タイムラインでキーを選ぶ・動かす・伸び縮み・消す・補間。直すのは key-ops.ts、ここは「引いている間は preview・離したら 1 手・Esc で元どおり」。
+import { EASE_CHOICES } from './graph-model.ts';
 import { deleteRefs, listRefs, moveRefs, refId, scaleRefs, setEaseRefs } from './key-ops.ts';
 import { isEnd, isSmooth, isStart, openRows, rowId } from './key-rows.ts';
 import { snapMotionTime } from './motion-edit.ts';
@@ -10,7 +11,7 @@ import { isFixedMark, refsInBox, scaleFactor, selectionSpan, usedFactor } from '
 import type { Key, RigAnimation } from './types.ts';
 import type { MenuItem } from './ui-a-kit.ts';
 import { h } from './ui-motion-dom.ts';
-import { EASES, withOwn } from './ui-timeline-ctx.ts';
+import { withOwn } from './ui-timeline-ctx.ts';
 import type { TlCtx } from './ui-timeline-ctx.ts';
 import type { TlPointer } from './ui-timeline-pointer.ts';
 import type { TlRows } from './ui-timeline-rows.ts';
@@ -24,6 +25,8 @@ export interface TlEdit {
   readonly emitting: boolean;
   /** キーを直している途中か（引いている・キーで少しずつ動かしている）。 */
   readonly active: boolean;
+  /** キーを引いている・四角で選んでいる最中か。 */
+  readonly holding: boolean;
   /** 印を選ぶ。add = 足す・外す。 */
   pick(m: Mark, add: boolean): void;
   /** この印（だけ）が選ばれているか。 */
@@ -44,7 +47,7 @@ export interface TlEdit {
   /** ほかの操作に中身を替えられた（元に戻すなど）。 */
   abort(): void;
   remove(): void;
-  /** 補間の 5 種と「曲線…」。選びに、補間するキーが無ければ空。 */
+  /** 補間の 5 種（名前は、数値の欄の札と同じ物）と「曲線…」。選びに、補間するキーが無ければ空。 */
   easeItems(): MenuItem[];
   dispose(): void;
 }
@@ -193,6 +196,7 @@ export function createEdit(ctx: TlCtx, win: TlWin, pointer: TlPointer, rows: TlR
   return {
     get emitting() { return emitting; },
     get active() { return job !== null; },
+    get holding() { return pointer.busy && (job !== null || !boxEl.hidden); },
     pick(m, add) {
       const ids = selectMark(keys.ids, m, add), old = keys.refs.filter((r) => ids.has(refId(r))), have = new Set(old.map(refId));
       keys.set([...old, ...m.refs.filter((r) => ids.has(refId(r)) && !have.has(refId(r)))]);
@@ -273,7 +277,7 @@ export function createEdit(ctx: TlCtx, win: TlWin, pointer: TlPointer, rows: TlR
       for (const r of refs) for (const k of (lists.get(rowId(r))?.keys ?? []) as readonly Key[]) if (Math.abs(k.t - r.t) < 1e-6) found.add(k.curve ? 'curve' : k.ease ?? 'inOut');
       const cur = found.size === 1 ? [...found][0] : null;
       return [
-        ...EASES.map((x): MenuItem => ({ label: (cur === x.id ? '✓ ' : '') + x.label, run() { const now = ctx.anim(); if (now) ctx.commit(setEaseRefs(now, refs, x.id), '補間を変える'); } })),
+        ...EASE_CHOICES.map((x): MenuItem => ({ label: (cur === x.id ? '✓ ' : '') + x.label, run() { const now = ctx.anim(); if (now) ctx.commit(setEaseRefs(now, refs, x.id), '補間を変える'); } })),
         { label: (cur === 'curve' ? '✓ ' : '') + '曲線…', run: o.curve },
       ];
     },

@@ -4,7 +4,7 @@ import { copyRefs, deleteRefs, listRefs, pasteClip } from './key-ops.ts';
 import { mirrorBone } from './motion-turn.ts';
 import { setKeysAt, snapMotionTime } from './motion-edit.ts';
 import { mirrorPose } from './pose-edit.ts';
-import { KEY_SNAP } from './pose-types.ts';
+import { KEY_SNAP, MOTION_MAX_SECONDS } from './pose-types.ts';
 import type { KeyClip } from './pose-types.ts';
 import type { FramePose, RigAnimation, RigFamily, RigView } from './types.ts';
 import { poseDiffBones } from './ui-motion-model.ts';
@@ -62,7 +62,7 @@ export function createClip(ctx: TlCtx, onChange: () => void): TlClip {
     const a = ctx.anim();
     if (!a) return;
     // 自動の合図しか無い動きに合図を貼る時は、先に写す（貼った物だけになって、自動の合図が消えないように）
-    const base = clip.events.length ? ctx.own(a) : a, r = pasteClip(base, clip, at, { mirror });
+    const own = clip.events.length ? ctx.own(a) : a, base = at > own.duration + 1e-6 ? { ...own, duration: at } : own, r = pasteClip(base, clip, at, { mirror });
     if (typeof r === 'string') { actions.toast(r, 'error'); return; }
     if (!r.refs.length) { actions.toast('動きの長さをはみ出すので、1 つも貼れませんでした。前の時刻へ動かすか、長さを伸ばしてから貼ってください', 'error'); return; }
     ctx.commit(r.anim, label, r.refs);
@@ -101,7 +101,10 @@ export function createClip(ctx: TlCtx, onChange: () => void): TlClip {
     duplicate() {
       const a = ctx.anim(), got = a && keys.refs.length ? take() : null;
       if (!a || !got) { if (a) actions.toast('足すキーを選んでください'); return; }
-      put(got.clip, Math.max(...keys.refs.map((r) => r.t)) + KEY_SNAP, false, '同じキーを足す');
+      // すぐ後ろが動きの外なら、1 回きりは長さを伸ばして足す（終わりへ寄せて貼ると、選んだ最後のキーを上書きしてしまう）
+      const at = Math.max(...keys.refs.map((r) => r.t)) + KEY_SNAP;
+      if (at > (a.loop ? a.duration : MOTION_MAX_SECONDS) + 1e-6) { actions.toast(a.loop ? '選んだキーが動きの終わりにあるので、後ろに足せません。長さを伸ばすか、終わりのキーを外して選んでください' : `動きは ${MOTION_MAX_SECONDS} 秒までなので、これより後ろには足せません`, 'error'); return; }
+      put(got.clip, at, false, '同じキーを足す');
     },
     mirrorNow() {
       const a = ctx.anim();
