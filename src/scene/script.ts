@@ -1,5 +1,5 @@
 // 台本（書いた文）からカットを作る。読み取り（parseScript）と組み立て（buildFromScript）。DOM なし・AI は使わない。
-import { addActor, addCut, addLine, camera, cleanText, cutOf, editCut, fitCut, setCut, setCutDuration, setItem, setLine } from './edit.ts';
+import { addActor, addCut, addLine, camera, cleanText, cutOf, editCut, fitCut, setCut, setCutDuration, setItem, setLine, shotTime } from './edit.ts';
 import { spread } from './layouts.ts';
 import { letters } from './text.ts';
 import { CUT_MAX, CUT_MIN, SCENE_MAX_LINES } from './types.ts';
@@ -194,6 +194,6 @@ function shoot(p: SceneProject, id: string, unit: ScriptOptions['unit'], n: numb
   if (unit === 'line') return n % 3 === 0 || !c.lines[0]?.actorId ? p : camera(p, id, 0, at(c.lines[0].actorId));
   if (c.lines.length < 2) return p;
   let q = p;
-  c.lines.forEach((l, i) => { const v = i % 3 === 0 ? at(null) : at(l.actorId); q = camera(q, id, i === 0 ? 0 : Math.max(0, l.start - 0.1), v, i > 0); });
+  c.lines.forEach((l, i) => { const v = i % 3 === 0 ? at(null) : at(l.actorId); q = camera(q, id, i === 0 ? 0 : shotTime(l.start, p.fps), v, i > 0); });
   return editCut(q, id, (x) => ({ ...x, camera: x.camera.map((k) => ({ ...k, ease: 'step' as const })) }));
 }

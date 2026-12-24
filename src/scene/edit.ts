@@ -462,6 +462,8 @@ export function place(p: SceneProject, cutId: string, itemId: string, t: number,
     return keys === it.keys ? it : { ...it, keys };
   });
 }
+/** 「話す人に寄ったり引いたりする」が、start から話すセリフのために打つキーの時刻（話し始める少し前）。 */
+export const shotTime = (start: number, fps: number): number => snapSec(Math.max(0, start - 0.1), fps);
 export function camera(p: SceneProject, cutId: string, t: number, patch: Partial<Omit<CameraKey, 't'>>, key = false): SceneProject {
   const at = snapSec(Math.max(0, t), p.fps);
   return editCut(p, cutId, (c) => {
@@ -708,6 +710,7 @@ export const overlaps = (p: SceneProject, cutId?: string): number => p.cuts.redu
 const LAP_GAP = 0.15;
 /**
  * 声の重なったセリフから後ろを、重なりが無くなるまで後ろへずらす（後ろのセリフどうしの間は保つ）。カットが足りなければ伸ばす。
+ * ずらすセリフに付いたカメラのキー（shotTime か、話し始めと同じコマ）も、同じだけ動かす。
  * 伸ばせない時は、入る所まで。moved = 動かしたセリフの数・left = まだ重なっている所の数。
  */
 export function pushLines(p: SceneProject, cutId: string): { p: SceneProject; moved: number; left: number } {
@@ -727,6 +730,11 @@ export function pushLines(p: SceneProject, cutId: string): { p: SceneProject; mo
   const end = Math.max(...ls.flatMap((l) => { const t = to.get(l.id); return t === undefined ? [] : [endOf(l) - l.start + t]; }));
   let q = end > c.duration && room > c.duration ? setCutDuration(p, cutId, Math.ceil((end + 0.2) * p.fps) / p.fps) : p;
   for (const [id, start] of [...to].reverse()) q = setLine(q, cutId, id, { start }); // 後ろから動かす（同じ時刻に始まるセリフの並びが、入れ替わらない）
+  // 同じコマに 2 つ当たる時は、話し始める前のキー・後のセリフの物とみる。頭のキーは、カットの初めの構図なので動かさない
+  const at = (t: number): number => Math.round(t * p.fps); const by = new Map<number, number>();
+  for (const time of [(l: Line) => l.start, (l: Line) => shotTime(l.start, p.fps)]) for (const l of c.lines) by.set(at(time(l)), (to.get(l.id) ?? l.start) - l.start);
+  const stay = c.camera.filter((k) => at(k.t) === 0 || !by.get(at(k.t))); const go = c.camera.filter((k) => !stay.includes(k)).map((k) => ({ ...k, t: snapSec(k.t + by.get(at(k.t))!, p.fps) }));
+  if (go.length) q = editCut(q, cutId, (x) => ({ ...x, camera: [...stay, ...go.filter((k) => !stay.some((s) => at(s.t) === at(k.t)))].sort((m, n) => m.t - n.t) }));
   return { p: q, moved: to.size, left: overlaps(q, cutId) };
 }
 /** 前のセリフの後ろに空いている所（続けて足すとき）。 */

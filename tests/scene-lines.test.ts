@@ -7,6 +7,7 @@ import { buildFromScript, parseScript } from '../src/scene/script.ts';
 import type { Built, ScriptOptions } from '../src/scene/script.ts';
 import { CUT_MAX, SCENE_MAX_SECONDS } from '../src/scene/types.ts';
 import type { ActorItem, Cut, Line, SceneProject } from '../src/scene/types.ts';
+import { sampleCamera } from '../src/scene/view.ts';
 
 let passes = 0;
 let failures = 0;
@@ -146,6 +147,22 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const rest = SCENE_MAX_SECONDS - long2.cuts.reduce((n, c) => n + c.duration, 0) + long2.cuts[0].duration; const tight = talk([[0, 5], [2, 1]], 6, { ...long2, cuts: long2.cuts.map((c, i) => (i === 1 ? { ...c, duration: Math.min(CUT_MAX, c.duration) } : c)) });
   const packed = freeze({ ...tight.p, cuts: [...tight.p.cuts, ...Array.from({ length: Math.ceil(rest / CUT_MAX) }, (_, i) => ({ ...must(E.addCut(E.newProject(), null)).p.cuts[1], id: `z${i}`, duration: Math.min(CUT_MAX, rest - 6 - i * CUT_MAX) }))].filter((c) => c.duration > 0) }); const t = E.pushLines(packed, 'c1');
   check('全体の長さがいっぱい: カットは伸びず、縮みもせず、入る所まで', Math.abs(packed.cuts.reduce((n, c) => n + c.duration, 0) - SCENE_MAX_SECONDS) < 1e-6 && t.p.cuts[0].duration === 6 && t.left === 1 && fits(t.p) && t.moved === 1, `${starts(t.p, tight.ids)}・${t.p.cuts[0].duration} 秒`);
+
+  // 「話す人に寄ったり引いたりする」のカメラ
+  const script = parseScript('アキ「いち」\nハル「に」\nアキ「さん」\nハル「よん」\nハル「ご」\nアキ「ろく」'); const film = (fps: number, secs: readonly number[]): SceneProject => {
+    let q = buildFromScript(E.setProject({ ...E.newProject(), cast: S.cast, nextId: 100 }, { fps }), script, { unit: 'scene', cast: { アキ: akiCast, ハル: haruCast }, look: 'subtitle', vertical: true, shots: true, replace: false }, 'c1').p; const id = q.cuts[0].id;
+    q.cuts[0].lines.forEach((l, i) => { if (secs[i]) q = E.setLineVoice(q, id, l.id, { mime: 'audio/wav', bytes: new Uint8Array(4), duration: secs[i], mouth: [] }); }); return freeze(q);
+  };
+  /** セリフの間（頭・真ん中・次のセリフの寄りの前）に映っている構図。 */
+  const views = (p: SceneProject): string => { const c = p.cuts[0]; const ls = [...c.lines].sort((x, y) => x.start - y.start); return ls.map((l, i) => { const end = Math.min(l.start + l.duration, i + 1 < ls.length ? ls[i + 1].start - 0.2 : Infinity); return [...new Set([l.start, (l.start + end) / 2, end].map((t) => { const v = sampleCamera(c.camera, t); return `${v.x.toFixed(2)}×${v.zoom}`; }))].join('→'); }).join(); };
+  const off = [12, 24, 30, 60].filter((fps) => { const m = film(fps, [3, 4, 0, 3, 5]); const n = E.pushLines(m, m.cuts[0].id); return n.moved < 3 || n.left > 0 || views(n.p) !== views(film(fps, [])) || new Set(views(n.p).split(',')).size < 3 || n.p.cuts[0].camera.length !== m.cuts[0].camera.length || n.p.cuts[0].camera.some((k, i) => k.t !== E.snapSec(k.t, n.p.fps) || k.ease !== m.cuts[0].camera[i].ease); });
+  check('ずらした後も、カメラは話している人に合う（どのコマ数でも・キーの数と動き方は同じ）', off.length === 0, off.join() || views(film(30, [])));
+  const m0 = film(30, [3, 4, 0, 3, 5]); const cid = m0.cuts[0].id; const keysOf = (p: SceneProject): string => p.cuts[0].camera.map((k) => `${Math.round(k.t * 30)}${k.zoom === 2 ? '*' : ''}`).join(); const l3 = m0.cuts[0].lines[2];
+  const byHand = freeze([0.8, l3.start + 0.3, l3.start - 0.3].reduce((p, t) => E.camera(p, cid, t, { zoom: 2 }, true), m0)); const hp = E.pushLines(byHand, cid).p; const hands = (p: SceneProject): string => p.cuts[0].camera.filter((k) => k.zoom === 2).map((k) => k.t).join();
+  check('手で別の時刻に置いたカメラのキーは動かない・頭のキーも', hands(hp) === hands(byHand) && hands(hp).split(',').length === 3 && hp.cuts[0].camera[0] === byHand.cuts[0].camera[0], `${keysOf(byHand)} → ${keysOf(hp)}`);
+  const starts3 = E.camera(m0, cid, l3.start, { zoom: 2 }, true); const sp = E.pushLines(starts3, cid).p; check('話し始めと同じコマに置いたキーは、セリフと一緒に動く', hands(sp) === String(lineOf(sp, l3.id).start) && lineOf(sp, l3.id).start > l3.start, hands(sp));
+  const land = lineOf(hp, l3.id).start - 0.1; const met = E.camera(m0, cid, land, { zoom: 2 }, true); const mp = E.pushLines(met, cid).p; check('動かした先に手のキーが在れば、手のキーが残る（同じ時刻に 2 つ置かない）', hands(mp) === hands(met) && new Set(mp.cuts[0].camera.map((k) => k.t)).size === mp.cuts[0].camera.length, keysOf(mp));
+  check('カメラのほかは、キーの無いカットと同じにずれる', J(E.pushLines(m0, cid).p.cuts[0].lines) === J(E.pushLines({ ...m0, cuts: [{ ...m0.cuts[0], camera: [m0.cuts[0].camera[0]] }] }, cid).p.cuts[0].lines));
 
   // 手で決めた口・拍・目印・ほかのカット
   const hand = E.setLineMouth(a.p, 'c1', a.ids[1], [{ t: 0, tag: 'closed' }, { t: 0.7, tag: 'open', shape: 'a' }], true); const hr = lineOf(E.pushLines(hand, 'c1').p, a.ids[1]); check('手で決めた口は、そのまま付いて行く（セリフの頭からの時刻）', hr.mouthByHand === true && J(hr.mouth) === J(lineOf(hand, a.ids[1]).mouth) && hr.start > 6);
