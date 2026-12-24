@@ -6,7 +6,7 @@ import { fullness, givenName, guessSlots, isGuessTarget, isPlainName, readable }
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
-import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
+import { attachOf, easyName, eyePartSide, isAmbigName, isFormName, isHindName, isIgnoredName, isKnownName, isLaterName, isLimbName, isPaperName, isRoleName, isWholeArmName, isWideWear, matchSlotName, nearFar, normalizeName, pairId, slotKind, softName, wearOf } from './slot-names.ts';
 import type { AttachTo, SoftName, WearName } from './slot-names.ts';
 import { ANIMAL_SLOT_IDS, HUMANOID_SLOTS } from './types.ts';
 import type { Rect, RigSource, RigSourceLayer, RigTemplate, RigView, SlotGroup, Vec2 } from './types.ts';
@@ -92,7 +92,7 @@ function kindKey(kind: RigSourceLayer['kind']): string | null {
 function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 'anatomy'>, x: number, mid: number): string {
   if (!isAnimal(t)) return slot;
   if (/^ear[LR?]$/.test(slot) && !name.includes('人')) return 'animalEar' + slot.slice(3);
-  if (t.family !== 'quadruped' || x <= mid || /後|hind|back|rear/i.test(name.normalize('NFKC'))) return slot;
+  if (t.family !== 'quadruped' || x <= mid || isHindName(name)) return slot;
   if (slot === 'ashi?') return 'te?';
   return slot.replace(/^legUpper/, 'armUpper').replace(/^legLower/, 'armLower').replace(/^foot/, 'hand');
 }
@@ -100,7 +100,7 @@ function animalSlot(slot: string, name: string, t: Pick<RigTemplate, 'family' | 
 /** 前後の書いていない四足の脚の名前か（「脚」「すね」「足先（手前）」など）。 */
 function plainLeg(name: string, view: RigView): boolean {
   const m = matchSlotName(name, view);
-  return !!m && /^(leg|foot|ashi)/.test(m.slot) && !/後|hind|back|rear/i.test(name.normalize('NFKC'));
+  return !!m && /^(leg|foot|ashi)/.test(m.slot) && !isHindName(name);
 }
 
 /** 四足の前脚と後ろ脚の境（x）。脚の絵の並びのいちばん大きいすき間。脚が片方の側にしか無ければ、胴（無ければしっぽ・持ち物を除いた全体）の真ん中。easy = 読む時の名前。 */

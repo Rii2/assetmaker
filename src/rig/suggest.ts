@@ -7,7 +7,7 @@ import { isAnimal } from './family.ts';
 import { templateBox } from './fit.ts';
 import { guessSlots, isGuessTarget } from './guess.ts';
 import { buildMannequin } from './mannequin.ts';
-import { matchSlotName, slotKind } from './slot-names.ts';
+import { isForeName, isHindName, matchSlotName, slotKind } from './slot-names.ts';
 import type { BuildOptions, Rect, RigSource, RigSourceLayer, RigTemplate, RigView, TemplatePick, TemplateRank } from './types.ts';
 
 /** 比べる時の、絵の載っている所の長辺（画素）。 */
@@ -267,8 +267,8 @@ function rivals(source: RigSource, templates: readonly RigTemplate[]): RigTempla
     else if (kind === 'muzzle' || kind === 'jaw') quad.add('muzzle');
     // 腕か手の字が在れば、スロットに読めない書き方（「前の腕」「前手」「front arm」「FrontArm」）でも人の腕（「手前」は手ではない）。前足は腕・後ろ足は脚のスロットに読むので、字で見分ける（「腕（手前）」の「前」・「forearm」は前足ではない）
     else if (/腕|手(?!前)|(arm|hand)s?(?![a-z])/.test(text)) arm = true;
-    else if (/^(arm|hand)/.test(kind)) { if (/(?<!手)前|front|fore(?!arm)/.test(text)) quad.add('front'); else arm = true; }
-    else if (/^(leg|foot)/.test(kind) && /後|hind|back|rear/.test(text)) quad.add('hind');
+    else if (/^(arm|hand)/.test(kind)) { if (isForeName(name)) quad.add('front'); else arm = true; }
+    else if (/^(leg|foot)/.test(kind) && isHindName(name)) quad.add('hind');
   }
   const four = quad.size >= 2, two = !(four && !arm && (quad.has('front') || quad.has('hind')));
   return templates.filter((t) => (t.family === 'quadruped' ? four : two));
