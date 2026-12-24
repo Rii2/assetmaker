@@ -56,7 +56,7 @@ const HOME = new URL(opt.url).origin;
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const outside = [];

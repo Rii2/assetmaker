@@ -78,7 +78,7 @@ const psdFile = (name) => join(FIX, `${name}.psd`);
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null, failed = 0, id = 0, chooserFile = null;
 const consoleErrors = [], results = [], pending = new Map(), waiters = [];
 async function cleanup() {
