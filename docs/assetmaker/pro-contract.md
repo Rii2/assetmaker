@@ -366,6 +366,7 @@ export function matchRecordings(lines: readonly { cutId: string; id: string; tex
 export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls?: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[]; // walls = またいでつながない所（もう決めた区間）。 1 本の長い録音を、間で切って順に
 ```
 - ファイル名に入っているセリフの文（VOICEVOX の `001_名前（スタイル）_文….wav`・途中で切れた文も）→ 番号 → 並びの順に合わせる。1 つのセリフに 1 つだけ。
+- 長い録音: 画面は、手で決めた区間と捨てた区間を `walls` で渡す。またいではつながない（つなぐと後ろの区間が余って、その後の行が 1 つずつずれる）。つなげずに余った区間は「使っていない音」になる。
 
 ### 7.6 そのほか
 - `SceneProject.lips`（口の作り方）・`markers`・`beat` の保存と読み込み。無いファイルは、読んで保存し直しても項目が増えない。
