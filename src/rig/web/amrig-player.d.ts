@@ -29,8 +29,8 @@ export interface RigDocImage {
   hull?: number[];
 }
 export interface RigDocBone { id: string; name: string; parent: string | null; x: number; y: number; /** 動いている間いつも足す角度。 */ rot?: number; sway?: { k: number; c: number; inertia: number; max: number } }
-export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null; /** use が、入れていない色違いスキンの写しの時の、同じ色の写しの id（形や名前で絵を指す動きのあるスロットにだけ付く）。 */ alts?: string[] }
-export interface RigDocSkin { id: string; name: string; pick: Record<string, string | null>; alts?: Record<string, string[]> }
+export interface RigDocSlot { id: string; name: string; bone: string; z: number; /** 入れられる絵の id。 */ images: string[]; /** 最初に出す絵。 */ use: string | null; /** use が、入れていない色違いスキンの写しの時の、同じ色の写しの id（形や名前で絵を指す動きのあるスロットにだけ付く。空 = 塗った絵だけで、対になる写しは無い）。 */ alts?: string[] }
+export interface RigDocSkin { id: string; name: string; pick: Record<string, string | null>; /** スロット → 同じ色の写しの id（空は RigDocSlot.alts と同じ意味）。 */ alts?: Record<string, string[]> }
 export interface RigDocMotion {
   id: string;
   name: string;
@@ -38,6 +38,8 @@ export interface RigDocMotion {
   loop: boolean;
   ground?: boolean;
   bones: Record<string, Partial<Record<'rot' | 'tx' | 'ty' | 'sx' | 'sy', RigKey[]>>>;
+  /** 目の骨の sy の内訳（いつもの顔が半目・見開きのキャラクターにだけ付く）: lid = まぶたの分（「閉じ」の絵には掛けない）・sy = それを除いた分（無ければ 1）。 */
+  lids?: Record<string, { lid: RigKey[]; sy?: RigKey[] }>;
   slots?: Record<string, { alpha?: RigKey[]; tag?: RigTagKey[]; z?: [number, number][] }>;
   events?: { t: number; name: string }[];
 }
@@ -63,7 +65,7 @@ export interface RigDoc {
   images: RigDocImage[];
   skins: RigDocSkin[];
   motions: RigDocMotion[];
-  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
+  /** 接地の測り方（無ければ、全部の絵の一番低い点）。skip = 数えないスロット（しっぽと、しっぽに付けたパーツ）・lift = 頭が地面より下へ出たら、この骨を max 度まで起こす（四足）。 */
   ground?: { skip?: string[]; lift?: { bone: string; slots: string[]; max: number } };
   auto: { breath: number; blink: number; sway: number; eyes: { slot: string; bone: string }[]; brace?: Record<string, number> };
 }

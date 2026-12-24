@@ -10,7 +10,7 @@ import { sampleAnimation } from '../anim.ts';
 import { rigidFaceMotion } from '../face/warp.ts';
 import type { Attachment, BoneDef, Key, RigAnimation, RigCharacter, RigExportJob, RigTemplate, Rect, SwapKey, VariantTag, Vec2 } from '../types.ts';
 import type { RigDoc, RigDocBone, RigDocImage, RigDocMotion, RigDocSlot, RigKey, RigTagKey } from '../web/amrig-player.js';
-import { EDGE, swapKeys, tagOf, TAGS, wearLook } from './look.ts';
+import { EDGE, namesImage, swapKeys, tagOf, TAGS, wearLook } from './look.ts';
 import type { Atlas, Look, LookSlot } from './look.ts';
 import { motionLabels } from './names.ts';
 
@@ -107,13 +107,32 @@ export function motionEvents(c: RigCharacter, t: RigTemplate, a: RigAnimation): 
   return out.sort((x, y) => x.t - y.t);
 }
 
-function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, id: string, boneIds: ReadonlySet<string>, targets: ReadonlyMap<string, readonly string[]>): RigDocMotion {
+/**
+ * いつもの顔が半目・見開きのキャラクターの、目の sy の内訳（lid = まぶたの分・sy = それを除いた、動きの分。ずっと 1 なら省く）。ふつうの顔なら空。
+ * 「閉じ」の絵には、まぶたの分を掛けない（faceItems と同じ）。自動のまばたき・混ぜ・着せ替えで出る絵は player にしか分からないので、内訳を渡して掛け分ける。
+ */
+function lidRows(c: RigCharacter, t: RigTemplate, a: RigAnimation): NonNullable<RigDocMotion['lids']> {
+  const out: NonNullable<RigDocMotion['lids']> = {};
+  if (!c.face?.lidL && !c.face?.lidR) return out;
+  // まぶただけの動き（目は「開き」の印のまま）を、いつもの焼き込みに通して読む
+  const lids = rigidFaceMotion(c, t, { ...a, tracks: a.tracks.filter((x) => x.bone === 'lidL' || x.bone === 'lidR'), slotTracks: ['eyeL', 'eyeR'].map((slot) => ({ slot, tags: [{ t: 0, tag: 'open' as const }] })) });
+  for (const eye of ['eyeL', 'eyeR']) {
+    const read = (x: RigAnimation): RigKey[] | null => slim(keysOf(x.tracks.find((k) => k.bone === eye && k.prop === 'sy')?.keys ?? []), 1);
+    const lid = read(lids), sy = lid && read(a);
+    if (lid) out[eye] = { lid, ...(sy ? { sy } : {}) };
+  }
+  return out;
+}
+
+/** a = 顔の動きを骨のキーに直した物・src = 直す前の物。 */
+function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, src: RigAnimation, id: string, boneIds: ReadonlySet<string>, targets: ReadonlyMap<string, readonly string[]>): RigDocMotion {
   const bones: RigDocMotion['bones'] = {};
   for (const tr of a.tracks) {
     if (!boneIds.has(tr.bone)) continue;
     const keys = slim(keysOf(tr.keys), REST[tr.prop]);
     if (keys) (bones[tr.bone] ??= {})[tr.prop] = keys;
   }
+  const lids = lidRows(c, t, src);
   const slots: NonNullable<RigDocMotion['slots']> = {};
   const own = new Set((a.slotTracks ?? []).map((s) => s.slot));
   for (const s of a.slotTracks ?? []) {
@@ -130,7 +149,7 @@ function motionDoc(c: RigCharacter, t: RigTemplate, a: RigAnimation, id: string,
   const events = motionEvents(c, t, a);
   return {
     id, name: a.name, duration: rnd(a.duration, 5), loop: a.loop, ...(a.ground === 'lock' ? { ground: true } : {}),
-    bones, ...(Object.keys(slots).length ? { slots } : {}), ...(events.length ? { events } : {}),
+    bones, ...(Object.keys(lids).length ? { lids } : {}), ...(Object.keys(slots).length ? { slots } : {}), ...(events.length ? { events } : {}),
   };
 }
 
@@ -214,10 +233,10 @@ export function buildWebDoc(o: {
   // （写しの名前には色が付くので、添えないと player が名指しの絵を見つけられない）
   const altsOf = (x: LookSlot): Pick<RigDocSlot, 'alts'> => {
     const id = x.def.id;
-    if (x.use === null || look.skins.some((k) => k.pick[id] === x.use && k.alts?.[id]?.length)) return {};
+    if (x.use === null || look.skins.some((k) => k.pick[id] === x.use && k.alts?.[id])) return {};
     if (!anims.some((a) => swapKeys(a, x.def).some((g) => g.shape !== undefined || g.pick !== undefined))) return {};
-    const alts = wornAlts(c.skins, id, c.slots[id])?.filter((k) => x.images.some((v) => v.id === k)) ?? [];
-    return alts.length ? { alts } : {};
+    const alts = wornAlts(c.skins, id, c.slots[id])?.filter((k) => x.images.some((v) => v.id === k));
+    return alts?.length || (alts && namesImage(anims, x.def)) ? { alts } : {};
   };
 
   const images: RigDocImage[] = [];
@@ -243,9 +262,9 @@ export function buildWebDoc(o: {
     // 四足の呼吸: 前脚は胸の伸び縮みを打ち消す（auto.ts）
     for (const id of ['armUpperL', 'armUpperR']) if (used.has(id)) brace[id] = rnd((joint(id).y - joint('chest').y) / unitOf(c.joints), 6);
   }
-  // 接地の測り方（skeleton.ts の applyGround と同じ）。しっぽを数えないのは、しっぽの骨が 3 つに分かれた版から・頭を分けるのは四足だけ
-  const ground: NonNullable<RigDoc['ground']> = {};
-  if (order.some((b) => b.id === 'tailMid')) ground.skip = ['tail', 'tailMid', 'tailTip'].filter((id) => slotIds.has(id));
+  // 接地の測り方（skeleton.ts の applyGround と同じ）。しっぽ（しっぽに付けた自由なパーツも）を数えないのは、しっぽの骨が 3 つに分かれた版から・頭を分けるのは四足だけ
+  const ground: NonNullable<RigDoc['ground']> = {}, tails = ['tail', 'tailMid', 'tailTip'];
+  if (order.some((b) => b.id === 'tailMid')) ground.skip = [...new Set([...tails.filter((id) => slotIds.has(id)), ...slots.filter((x) => tails.includes(x.def.bone)).map((x) => x.def.id)])];
   if ((t.family as string) === 'quadruped') {
     const neck = new Set(['neck']);
     for (const b of order) if (b.parent && neck.has(b.parent)) neck.add(b.id);
@@ -267,7 +286,7 @@ export function buildWebDoc(o: {
     images,
     skins: look.skins,
     ...(grounded && Object.keys(ground).length ? { ground } : {}),
-    motions: anims.map((a) => motionDoc(c, t, a, labels.get(a.id) ?? a.id, used, targets)),
+    motions: anims.map((a, i) => motionDoc(c, t, a, o.anims[i], labels.get(a.id) ?? a.id, used, targets)),
     auto: {
       ...job.auto,
       eyes: [{ slot: 'eyeL', bone: 'eyeL' }, { slot: 'eyeR', bone: 'eyeR' }].filter((e) => used.has(e.bone)),

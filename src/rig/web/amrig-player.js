@@ -219,6 +219,11 @@ function samplePose(motion, time) {
     for (const prop in mb[id]) p[prop] = sampleKeys(mb[id][prop], time, prop === 'sx' || prop === 'sy' ? SCALE_LOW : undefined);
     bones[id] = p;
   }
+  // 半目・見開きの顔の目: 骨の sy はまぶたの分こみなので、除いた分に替えて、まぶたの分（lid）は出す絵が決まってから掛ける（_applyAuto）
+  for (const id in motion.lids || {}) {
+    const l = motion.lids[id];
+    bones[id] = Object.assign({}, bones[id] || REST, { sy: l.sy ? sampleKeys(l.sy, time, SCALE_LOW) : 1, lid: sampleKeys(l.lid, time) });
+  }
   for (const id in ms) {
     const s = {};
     if (ms[id].alpha) s.alpha = Math.min(1, Math.max(0, sampleKeys(ms[id].alpha, time)));
@@ -248,6 +253,7 @@ function blendPose(a, b, w, only) {
     const p = a.bones[id] || REST, q = b.bones[id] || REST;
     const o = {};
     for (const k of PROPS) o[k] = p[k] + (q[k] - p[k]) * w;
+    if (p.lid !== undefined || q.lid !== undefined) { const from = p.lid === undefined ? 1 : p.lid; o.lid = from + ((q.lid === undefined ? 1 : q.lid) - from) * w; }
     return o;
   };
   for (const id in a.bones) bones[id] = only && !only.bones.has(id) ? a.bones[id] : mix(id);
@@ -361,6 +367,7 @@ class RigCharacter {
     this.drag = o.drag === undefined ? 1 : o.drag;
     this._look = {};
     for (const s of asset.slots) this._look[s.id] = s.use;
+    this._stand = null;
     this._layers = [];
     this._fns = {};
     this._seed(o.seed === undefined ? 1 : o.seed);
@@ -458,6 +465,7 @@ class RigCharacter {
     const s = this.asset.skin(key);
     if (!s) return false;
     for (const slot in s.pick) if (slot in this._look) this._look[slot] = s.pick[slot];
+    this._stand = null;
     this._dirty = true;
     return true;
   }
@@ -472,6 +480,7 @@ class RigCharacter {
       if (!hit) return false;
       this._look[s.id] = hit.id;
     }
+    this._stand = null;
     this._dirty = true;
     return true;
   }
@@ -614,6 +623,13 @@ class RigCharacter {
         } else bone(e.bone).sy *= 1 - (1 - BLINK_MIN_SY) * Math.min(1, m.blink) * amt;
       }
     }
+    // まぶたの分は、「閉じ」の絵には掛けない（編集画面の faceItems と同じ）
+    for (const e of def.eyes || []) {
+      const lid = bones[e.bone] && bones[e.bone].lid, sd = this.asset._slot.get(e.slot);
+      if (lid === undefined) continue;
+      const image = sd && this._imageOf(sd, slots[e.slot]);
+      if (!image || image.tag !== 'closed') bone(e.bone).sy *= lid;
+    }
     if (m.sway > 0 && !(step > 0)) {
       // 時間を進めずに計算し直すとき（止めている間・着せ替えた直後）も、今の揺れのまま
       for (const id in this._sway) bone(id).rot += this._sway[id].phi * m.sway;
@@ -666,7 +682,7 @@ class RigCharacter {
   /**
    * 色違いのスキンを着ている時の、その色の写しの id（絵を選ぶ時に先に見る。family.ts の wornAlts と同じ）。
    * 着ているスキンが書き出しに入っていない時は、最初の絵のままの間だけ、スロットの alts を使う。
-   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧。
+   * 印や形の写しの無いスロット（髪など）は、塗った絵を着ていれば空の一覧（書き出しに空の一覧があるか、無ければ名前で見る）。
    */
   _owned(slotId) {
     const id = this._look[slotId];
@@ -677,7 +693,7 @@ class RigCharacter {
       if (s.pick[slotId] !== id) continue;
       const alts = s.alts && s.alts[slotId];
       if (alts && alts.length) return alts;
-      if (!worn && sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))) worn = [];
+      if (!worn && (alts || (sd && now && dyedBy(s, slotId, now, sd.images.map((k) => this.asset.image(k)))))) worn = [];
     }
     return sd && sd.alts && sd.use === id ? sd.alts : worn;
   }
@@ -711,17 +727,24 @@ class RigCharacter {
     }
     return low;
   }
+  /** 基準の姿勢（骨を動かしていない）での低い点。出している絵だけで決まるので、_compute が 1 度測って覚え（_stand）、着せ替えたら測り直す。 */
+  _standing() {
+    const I = [1, 0, 0, 1, 0, 0], still = {};
+    for (const b of this.asset.bones) still[b.id] = I;
+    const at = this._items(emptyPose(), still);
+    const part = (this.asset.doc.ground || {}).lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
+    const rest = this._lowest(at, part);
+    // 立っているときから足より下にある物（長いたてがみ・手綱など）は、その高さまで許す（編集画面の applyGround と同じ）
+    return { part, rest, floor: Math.max(rest, this._lowest(at, 'head')) + 0.5 };
+  }
   _compute(step) {
     let pose = this._applyAuto(this._basePose(), step);
     let mats = this._solve(pose);
     let items = this._items(pose, mats);
     if (pose.ground > 0) {
       // 接地: 一番低い点を、基準の姿勢の足の裏の高さにそろえる
-      const I = [1, 0, 0, 1, 0, 0], still = {};
-      for (const b of this.asset.bones) still[b.id] = I;
-      const at = this._items(emptyPose(), still), lift = (this.asset.doc.ground || {}).lift;
-      const part = lift && isFinite(this._lowest(at, 'body')) ? 'body' : undefined;
-      const rest = this._lowest(at, part), amount = pose.ground;
+      const { part, rest, floor } = this._stand || (this._stand = this._standing());
+      const lift = (this.asset.doc.ground || {}).lift, amount = pose.ground;
       const dy = (rest - this._lowest(items, part)) * amount;
       if (isFinite(dy) && dy !== 0) {
         const root = this.asset.bones[0].id, p = pose.bones[root] || REST;
@@ -729,7 +752,7 @@ class RigCharacter {
         mats = this._solve(pose);
         items = this._items(pose, mats);
       }
-      if (part && isFinite(rest) && amount >= 1 && this._lowest(items, 'head') > rest + 0.5) {
+      if (part && isFinite(rest) && amount >= 1 && this._lowest(items, 'head') > floor) {
         // 四足: 頭が地面より下へ出る分だけ、首を起こす（編集画面の applyGround と同じ探し方）
         const base = pose, p = base.bones[lift.bone] || REST;
         const raise = (a) => {
@@ -738,7 +761,7 @@ class RigCharacter {
           items = this._items(pose, mats);
         };
         let lo = 0, hi = lift.max;
-        for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; raise(m); if (this._lowest(items, 'head') > rest + 0.5) lo = m; else hi = m; }
+        for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; raise(m); if (this._lowest(items, 'head') > floor) lo = m; else hi = m; }
         raise(hi);
       }
     }
