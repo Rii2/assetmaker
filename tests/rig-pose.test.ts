@@ -9,7 +9,8 @@ import { solveBones } from '../src/rig/skeleton.ts';
 import { setKeysAt } from '../src/rig/motion-edit.ts';
 import { HUMANOID_BONES, REST_BONE } from '../src/rig/types.ts';
 import { boneDef } from '../src/rig/family.ts';
-import { DEFAULT_LIMITS, QUAD_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
+import { DEFAULT_LIMITS, QUAD_LIMITS, coverLimits, limitsFor, widenLimits } from '../src/rig/limits.ts';
+import { limitHits } from '../src/rig/stage-model.ts';
 import { changedBones, clampPose, dragJoint, grabKind, jointWorld, mirrorPose, rotateBone } from '../src/rig/pose-edit.ts';
 import type { JointLimits, PoseEditOptions } from '../src/rig/pose-types.ts';
 import type { FramePose, Mat, RigAnimation, RigCharacter, RigTemplate, Vec2 } from '../src/rig/types.ts';
@@ -1070,6 +1071,56 @@ function near2(a: number, b: number): boolean { return Math.abs(a - b) < 1e-6; }
   check(`倍率のある姿勢: 可動域ありで、伸び切るまで引いてから戻すと、掴んだ時の形の方へ曲がり始める（${tops} 通り・反対へ ${away.length} 通り）`, tops > 250 && away.length === 0, away.slice(0, 4).join(' | '));
   check(`倍率のある姿勢: 少しずつ引いて真っすぐを通り抜けても、続きの形があるのに跳ばない（${walked} 歩・跳んだ ${jumped.length} 回）`, walked > 30000 && jumped.length === 0, jumped.slice(0, 4).join(' | '));
   check(`倍率のある姿勢: 腰を動かしても、届くピンの足・手はずれない（${hips} 回。可動域の中では届かない物 ${slips - pinned.length} 回）`, hips > 2000 && pinned.length === 0, pinned.slice(0, 4).join(' | '));
+}
+
+// ---- 可動域の外まで、逆の側へ曲がったひじ・ひざ（しゃがみ・お手上げ・手招き・拍手 など）を引く ----
+// 端が今の角度ちょうどだと、1 画素引いて少し深く曲げたいだけで、可動域に入る反対側の形へ折れ替わる（斜めのしゃがみの手前のひざが -38 → +33 度・手招きのひじが -161 → +167 度）
+{
+  const PINS = ['footL', 'footR'];
+  const poses = (ids: readonly string[], who: RegExp): [RigTemplate, RigCharacter, string, FramePose][] => BUILTIN_TEMPLATES.filter((t) => who.test(t.id)).flatMap((t) => ids.map(anim).filter((a) => a.family === t.family && a.views.includes(t.view)).flatMap((a) => [0.1, 0.35, 0.6, 0.85].map((k): [RigTemplate, RigCharacter, string, FramePose] => [t, puppet(t, 1), `${t.id}/${a.id} ${k}`, sampleAnimation(a, a.duration * k)])));
+  /** grab を 8 方向へ 1 画素ずつ far 画素まで引いて、ひじ・ひざが可動域の外に在る手足の関節が、1 画素で 20 度より大きく動いた所を数える（舞台と同じく、広げるのは掴んだ時の 1 回・前の結果を prev で渡す・両足がピン）。 */
+  const walk = (list: ReturnType<typeof poses>, grabs: readonly string[], far: number): { pulls: number; bad: string[] } => {
+    const bad: string[] = []; let pulls = 0;
+    for (const [t, c, name, p0] of list) {
+      const base = limitsFor(t); const limits = widenLimits(base, p0); const w = jointWorld(c, t, p0, c.poseMatch);
+      for (const grab of grabs) {
+        const bones = (grab === 'hip' ? PINS : [grab]).filter((x) => limits[CHAIN[x][1]] !== base[CHAIN[x][1]]).flatMap((x) => [...CHAIN[x], x]);
+        if (!bones.length) continue;
+        for (let d = 0; d < 8; d++) {
+          let was = p0;
+          for (let s = 1; s <= far; s++) {
+            const g = { x: w[grab].x + Math.cos((d * Math.PI) / 4) * s, y: w[grab].y + Math.sin((d * Math.PI) / 4) * s };
+            const out = dragJoint(c, t, p0, grab, g, { limits, pins: PINS, match: c.poseMatch, ...(s > 1 ? { prev: was } : {}) }); pulls++;
+            for (const b of bones) if (Math.abs(bp(out, b).rot - bp(was, b).rot) > 20) bad.push(`${name} ${grab} ${d * 45} 度へ ${s}px: ${b} ${bp(was, b).rot.toFixed(0)}→${bp(out, b).rot.toFixed(0)}`);
+            was = out;
+          }
+        }
+      }
+    }
+    return { pulls, bad };
+  };
+  const show = ({ bad }: { bad: string[] }): string => (bad.length ? `${bad.length} 回: ${bad.slice(0, 3).join(' | ')}` : '');
+  // しゃがみは、上へ 8 画素から先は今の側では届かなくなって、反対側へ移る（外れの小さい方を採る決まり）ので、6 画素まで
+  const squat = walk(poses(['crouch'], /quarter/), ['hip', 'footL'], 6);
+  check(`逆へ曲がったひざ: 斜めのしゃがみの途中で、腰・足もとを 1 画素ずつ 6 画素まで引いても、関節が跳ばない（${squat.pulls} 回）`, squat.pulls > 1000 && squat.bad.length === 0, show(squat));
+  const legs = walk(poses(['scared', 'punch', 'charge', 'blast'], /quarter/), ['hip', 'footL'], 24);
+  check(`逆へ曲がったひざ: 斜めの怖がる・パンチ・ためる・放つの途中で、腰・足もとを 1 画素ずつ 24 画素まで引いても、関節が跳ばない（${legs.pulls} 回）`, legs.pulls > 5000 && legs.bad.length === 0, show(legs));
+  const arms = walk(poses(['talk', 'talk-big', 'shrug', 'surprise', 'beckon', 'taunt', 'quarter-run'], /./), ['handL', 'handR'], 16);
+  check(`逆へ曲がったひじ: お手上げ・手招き・驚きなどの途中で、手を 1 画素ずつ 16 画素まで引いても、関節が跳ばない（${arms.pulls} 回）`, arms.pulls > 5000 && arms.bad.length === 0, show(arms));
+  const claps = walk(poses(['clap'], /^(front-standard|quarter-)/), ['handL', 'handR'], 1);
+  check(`折りたたみ切る所を越えかけたひじ: 拍手の途中で、手を 1 画素引いても、関節が跳ばない（${claps.pulls} 回）`, claps.pulls > 80 && claps.bad.length === 0, show(claps));
+
+  // 広げた範囲: 折れ替わる物だけを広げ、広い側へ出ている物（横向き・けり など）は今の角度ちょうどのまま
+  const q = BUILTIN_TEMPLATES.find((x) => x.id === 'quarter-sd')!; const down = sampleAnimation(anim('crouch'), 0.4); const wide = widenLimits(limitsFor(q), down);
+  const range = (l: JointLimits, b: string): string => l[b].map((v) => +v.toFixed(3)).join();
+  const front = (id: string, k: number): JointLimits => widenLimits(DEFAULT_LIMITS.front, sampleAnimation(anim(id), anim(id).duration * k));
+  const got = [range(wide, 'legLowerL'), range(wide, 'legUpperL'), range(wide, 'legLowerR'), range(wide, 'legUpperR'), range(front('shrug', 0.4), 'armLowerL'), range(front('shrug', 0.4), 'armUpperL'), range(front('clap', 0.35), 'armLowerL')];
+  check('widenLimits: 逆へ曲がったひざは反対側＋15 度まで（太ももの端も 15 度先）・折りたたみ切れるひじは 195 度まで・ほかは変えない', got.join(' ') === '-120,105 -100,75 -10,105 -100,60 -169,195 -60,170 -195,90', got.join(' '));
+  const other = BUILTIN_TEMPLATES.filter((t) => t.view === 'side').flatMap((t) => PRESET_ANIMATIONS.filter((a) => a.family === t.family && a.views.includes('side')).flatMap((a) => [0.2, 0.5, 0.8].filter((k) => { const p = sampleAnimation(a, a.duration * k); return JSON.stringify(widenLimits(limitsFor(t), p)) !== JSON.stringify(coverLimits(limitsFor(t), p)); }).map((k) => `${t.id}/${a.id} ${k}`)));
+  check('widenLimits: 横向き・四足は、今の角度ちょうどまで（折れ替わらないので、先へは広げない）', other.length === 0, other.slice(0, 4).join(' | '));
+  // 端の印（可動域の弧）は、広げた範囲の端で出る: 掴んだ時の -38 度では出ない
+  const turned = (deg: number): string => { const p = rotateBone(down, 'legLowerL', deg, wide); return `${+bp(p, 'legLowerL').rot.toFixed(3)}${limitHits(p, wide, ['legLowerL']).map((h) => h.edge).join()}`; };
+  check('可動域の端の印: 広げた範囲の端（-120 度・105 度）で出て、掴んだ時の角度では出ない', [0, -200, 200].map(turned).join(' ') === '-38 -120lo 105hi', [0, -200, 200].map(turned).join(' '));
 }
 
 // ---- 可動域を外して、180 度を越えて回す ----

@@ -19,7 +19,7 @@ function easeU(u: number, e: Ease): number {
 }
 
 /** 倍率（sx・sy）を、曲線の行き過ぎで下げてよい所。0 を越えて負になると、その間だけ絵が裏返る。 */
-const SCALE_LOW = 0.01;
+export const SCALE_LOW = 0.01;
 
 /**
  * keys（時刻の昇順）の time での値。端の外は端の値。

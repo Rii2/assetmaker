@@ -1,6 +1,6 @@
 // 自分の動きのキー編集（純粋な関数）。型と意味の正本は pose-types.ts。DOM を触らない・引数を書き換えない。
 // どの操作の結果も validateAnimation が空になるように作る（loop の両端は同じ値・時刻は昇順・長さの中）。
-import { sampleKeys, validateAnimation } from './anim.ts';
+import { sampleKeys, SCALE_LOW, validateAnimation } from './anim.ts';
 import { cleanCurve, sameCurve } from './curve.ts';
 import { boneDef, isFaceControl, isSlotKey } from './family.ts';
 import { AMMOTION_FORMAT, KEY_SNAP, MOTION_MAX_SECONDS, MOTION_MIN_SECONDS } from './pose-types.ts';
@@ -167,9 +167,10 @@ export const setKeysAt: SetKeysAtFn = (anim, time, pose, bones, opts) => {
       const v = isNum(raw) ? raw : PROP_DEFAULT[prop];
       if (diffOnly.has(prop)) {
         const tr = tracks.find((x) => x.bone === bone && x.prop === prop);
-        const cur = tr && tr.keys.length ? sampleKeys(tr.keys, t) : PROP_DEFAULT[prop];
+        const scale = prop === 'sx' || prop === 'sy';
+        const cur = tr && tr.keys.length ? sampleKeys(tr.keys, t, scale ? SCALE_LOW : undefined) : PROP_DEFAULT[prop]; // 画面の姿勢と同じ読み方で比べる（倍率の行き過ぎは止めた値）
         if (Math.abs(v - cur) <= 1e-9) continue;
-        if ((prop === 'sx' || prop === 'sy') && !(v > 0)) continue;
+        if (scale && !(v > 0)) continue;
       }
       tracks = writeKey(tracks, bone, prop, t, v, dur, anim.loop);
     }
