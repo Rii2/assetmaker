@@ -32,7 +32,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -153,7 +153,8 @@ async function step(letter, title, fn) {
 const S = 'window.__am.scene.debug';
 const sx = (expr) => ev(`(async () => { const d = ${S}; const st = d.store; const p = st.project; const v = st.view; return (${expr}); })()`);
 const box = (sel, i = 0) => ev(`(() => { const e = document.querySelectorAll(${JSON.stringify(sel)})[${i}]; if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, r: r.right, b: r.bottom, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; })()`);
-const must = async (sel, i = 0) => { const b = await box(sel, i); if (!b) throw new Error(`要素が無い: ${sel} の ${i} 番目`); return b; };
+/** 場所を測る。描き直しが済むのを待ってから（混んでいると、押した・戻した後の描き直しより先に測って、もう無い所を押してしまう）。 */
+const must = async (sel, i = 0) => { await settle(); const b = await box(sel, i); if (!b) throw new Error(`要素が無い: ${sel} の ${i} 番目`); return b; };
 const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`);
 const count = (sel) => ev(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
 const shown = (sel) => ev(`!!document.querySelector(${JSON.stringify(sel)})?.getClientRects().length`);
@@ -164,14 +165,14 @@ const settle = () => ev(`new Promise((r) => requestAnimationFrame(() => requestA
 /** 中央の絵の指紋。 */
 const pic = async () => { await settle(); return ev(`(() => { const c = document.querySelector('.sg-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] * 3 + d[i + 1] * 5 + d[i + 2]) | 0; return h; })()`); };
 /** タイムラインの縮尺と、時刻 0 の画面の x・行の縦の真ん中。 */
-const scale = () => ev(`(() => { const c = [...document.querySelectorAll('.st-k-cut')].at(-1); const p = ${S}.store.project; const sec = p.cuts.reduce((n, c) => n + Math.round(c.duration * p.fps), 0) / p.fps; return { z: (parseFloat(c.style.left) + parseFloat(c.style.width) + 1) / sec, x0: document.querySelector('.st-rtrack').getBoundingClientRect().left, sec }; })()`);
+const scale = async () => { await settle(); return ev(`(() => { const c = [...document.querySelectorAll('.st-k-cut')].at(-1); const p = ${S}.store.project; const sec = p.cuts.reduce((n, c) => n + Math.round(c.duration * p.fps), 0) / p.fps; return { z: (parseFloat(c.style.left) + parseFloat(c.style.width) + 1) / sec, x0: document.querySelector('.st-rtrack').getBoundingClientRect().left, sec }; })()`); };
 const X = async (t) => { const s = await scale(); return s.x0 + t * s.z; };
 const rowY = async (kind, i = 0) => (await must(`.st-row.st-${kind}`, i)).cy;
 /** 目盛りの、時刻 t の所を押す（作品のその時刻へ移る）。 */
 const goTo = async (t) => { const r = await must('.st-rtrack'); await click(await X(t) + 0.5, r.cy); };
 const seek = async (f) => { await ev(`${S}.ctx.seek(${f}); true`); await settle(); };
 const focusTl = () => ev(`document.querySelector('.st-scroll').focus({ preventScroll: true }); true`);
-const undos = async (n) => { for (let i = 0; i < n; i++) await key('z', 'ctrl'); };
+const undos = async (n) => { for (let i = 0; i < n; i++) await key('z', 'ctrl'); await settle(); };
 const label = () => sx(`st.undoLabel`);
 /** 小窓・メニューの中のボタンを、本物のマウスで押す。 */
 async function press(scope, name) {
@@ -246,6 +247,13 @@ try {
     f = await must('.st-flag', 1); await click(f.x + 6, f.cy); check('もう一度押すと、名前の小窓', (await count('.st-pop')) === 1); await key('Escape');
     check('Esc で小窓だけ閉じる（選びは残る）', (await count('.st-pop')) === 0 && (await count('.st-flag.on')) === 1);
     await key('Delete'); check('Delete で消える・Ctrl+Z の 1 回で戻る', (await count('.st-flag')) === 1 && (await label()) === '目印を消す' && (await undos(1), (await count('.st-flag')) === 2));
+    // ほかの旗の上を通る（同じ時刻には置けない）
+    const who = JSON.stringify(await sx(`p.markers[0].id`)); const tOf = async () => Math.round((await sx(`p.markers.find((m) => m.id === ${who}).t`)) * 100) / 100; const via = []; f = await must('.st-flag', 0); await down(f.x + 4, y); at = { x: f.x + 4, y };
+    for (const t of [3.8, 3.97, 4, 4.03, 4.4, 4.02]) { await move((await X(t)) + 4, y); via.push(await tOf()); } await up();
+    check('ほかの旗の上へ引いても、元の所へ飛んで戻らない（その間は置けた所で待ち、通り過ぎれば付いてくる）', near(via[0], 3.8, 0.04) && via.slice(1, 4).every((t) => t >= via[0] && t < 3.97) && near(via[4], 4.4, 0.04) && via[5] > 4.03 && via[5] < 4.4, via.join());
+    check('置けない所で離すと、待っていた所に置かれる・1 手', (await tOf()) === via[5] && (await label()) === '目印を動かす'); await undos(1);
+    f = await must('.st-flag', 0); await down(f.x + 4, y); at = { x: f.x + 4, y }; await move(f.x + 64, y); await key('m'); const during = await sx(`p.markers.length`); await move(f.x + 94, y); await up();
+    check('旗を引いている途中の M では打たない（離した時に消えてしまう目印を作らない）・引いた方は 1 手', during === 2 && (await sx(`p.markers.length`)) === 2 && (await label()) === '目印を動かす', `${during} ${await label()}`); await undos(1);
     // 流しながら打つ（曲を聴きながら、サビや間に印を付ける）
     await goTo(9); await focusTl(); await key(' '); const hit = []; for (let i = 0; i < 3; i++) { await sleep(420); await key('m'); hit.push(await sx(`v.frame`)); }
     const on = await sx(`({ playing: v.playing, n: p.markers.length, t: p.markers.slice(2).map((m) => Math.round(m.t * p.fps)) })`); await key(' ');
@@ -319,8 +327,12 @@ try {
     // カットを繰り返す
     const lp = await must('.sg-bar .sg-opt'); await click(lp.cx, lp.cy); const a = await sx(`d.player.loop`);
     check('「カットを繰り返す」を押すと、そちらが効く（範囲は薄く残る）', a?.from === Math.round(T.s[1] * T.fps) && (await count('.st-range.idle')) === 1, JSON.stringify(a));
+    const state = () => sx(`({ range: v.range, loop: d.player.loop })`); await down(await X(6), r.cy, 'shift'); at = { x: await X(6), y: r.cy }; await move(await X(6.6), r.cy, 'shift'); await key('Escape'); await up('shift'); await settle(); const esc = await state();
+    check('目盛りを引いている途中の Esc では、範囲も、繰り返す先（このカット）も前のまま', esc.range?.join() === got.range.join() && esc.loop?.from === a.from && esc.loop?.to === a.to && (await count('.st-range.idle')) === 1, JSON.stringify(esc));
     await focusTl(); await seek(75); await key('i'); await seek(100); await key('o'); const b = await sx(`({ range: v.range, loop: d.player.loop })`);
     check('後から I と O で選ぶと、範囲が効く', b.range?.join() === '75,101' && b.loop?.from === 75 && b.loop?.to === 101 && (await count('.st-range.idle')) === 0 && (await ev(`document.querySelector('.sg-bar .sg-opt').getAttribute('aria-pressed')`)) === 'false', JSON.stringify(b));
+    await click(lp.cx, lp.cy); await drag(await X(6), r.cy, await X(6.6), r.cy, { mod: 'shift' }); await settle(); const late = await state();
+    check('カットを繰り返している時に目盛りを引いて離すと、範囲が効く', late.range && late.loop?.from === late.range[0] && late.loop?.to === late.range[1] && Math.abs(late.range[0] - 180) <= 3 && (await count('.st-range.idle')) === 0, JSON.stringify(late));
     const x = await must('.st-range-x'); await click(x.cx, x.cy); check('× で消え、繰り返しも無くなる', (await sx(`v.range`)) === null && (await sx(`d.player.loop`)) === null && (await count('.st-range')) === 0);
     await click((await X(1)) + 1, r.cy, 'shift'); check('目盛りを Shift＋押しただけなら、そこへ移るだけ', (await sx(`v.range`)) === null && near(await sx(`v.frame / p.fps`), 1, 0.05));
   });
@@ -355,6 +367,18 @@ try {
     await press('.ra-menu', '今の時刻へ動かす'); check('今の時刻へ動く', near(await sx(`p.cuts[1].items[0].skinKeys[0].t`), 2.5, 0.02));
     await focusTl(); await key('Delete'); check('Delete で着替えが消える・表情は残る', (await sx(`p.cuts[1].items[0].skinKeys === undefined && p.cuts[1].items[0].faces.length === 2`)) && (await label()) === '着替えを消す');
     await undos(3); check('3 回戻すと、着替えは 2 秒', (await sx(`p.cuts[1].items[0].skinKeys[0].t`)) === 2);
+    // ◆ を引いて元に戻した後の Delete は、◆ に効く（キャラは消えない）
+    k = await must('.st-skin'); await drag(k.x + 8, await rowY('skins'), k.x + 8 + s.z * 1, await rowY('skins')); await undos(1);
+    check('◆ を引いて元に戻しても、その ◆ を選んだまま', (await sx(`v.pick.kind + (v.pick.t ?? '')`)) === 'skin2' && (await count('.st-skin.on')) === 1, await sx(`JSON.stringify(v.pick)`));
+    await key('Delete'); check('続けて Delete を押すと、着替えだけが消える（キャラは残る）', (await sx(`p.cuts[1].items.length === 2 && p.cuts[1].items[0].skinKeys === undefined`)) && (await label()) === '着替えを消す', String(await label())); await undos(1);
+    // ほかの表情と同じ始まりへは置けない: 元の所へ飛んで戻らない
+    f = await must('.st-k-face', 1); const fy2 = await rowY('faces'); const past = []; await down(f.cx, fy2); at = { x: f.cx, y: fy2 };
+    for (const t of [1.4, 1, 0.6]) { await move(f.cx + (t - 3) * s.z, fy2); past.push(Math.round((await sx(`p.cuts[1].items[0].faces.find((x) => x.id === 'f2').start`)) * 100) / 100); } await key('Escape'); await up(); await settle();
+    check('ほかの表情の頭の上を通っても、元の所へ飛んで戻らない', near(past[0], 1.4, 0.05) && past[1] > 1.03 && past[1] <= past[0] && near(past[2], 0.6, 0.05) && near(await sx(`p.cuts[1].items[0].faces[1].start`), 3), past.join());
+    // ◆ の所でカットを分けると、前のカットの終わりちょうどに ◆ が残る
+    await seek(Math.round((T.s[1] + 2) * T.fps)); await sx(`(st.setView({ pick: { kind: 'none' } }), 1)`); await focusTl(); await key('s'); k = await must('.st-skin', 0); await click(k.x + 8, await rowY('skins'));
+    check('カットの終わりちょうどの ◆ を押すと、そのカットの最後のコマへ移る（頭へ飛ばない）', (await sx(`p.cuts.length`)) === 4 && (await sx(`v.pick.kind`)) === 'skin' && (await sx(`v.frame`)) === Math.round((T.s[1] + 2) * T.fps) - 1, JSON.stringify(await sx(`({ f: v.frame, pick: v.pick, n: p.cuts.length })`))); await undos(1);
+    await waitFor(`document.getElementById('toast').hidden`, 8000, '分けた時の知らせが消える'); // 次の手順の絵に被らないように
     // セリフを触った後に、ハルの見出しを押す（表情と衣装の行が、すぐ下に増える）
     const ln = await must('.st-k-line', 1); await click(ln.cx, ln.cy); const hb = `.st-labbtn[data-item="${T.haru}"]`; const h0 = await must(hb); await click(h0.cx, h0.cy); await settle(); const h1 = await must(hb);
     check('見出しを押すと、すぐ下に表情と衣装の行が出る・押した見出しは同じ高さのまま', (await count('.st-row.st-faces')) === 2 && (await count('.st-row.st-skins')) === 2 && Math.abs(h1.y - h0.y) < 1, JSON.stringify({ was: h0.y, now: h1.y, top: await ev(`document.querySelector('.st-scroll').scrollTop`) }));
@@ -390,6 +414,11 @@ try {
     await key('Enter'); await settle(); await press('.ra-menu', 'え'); check('分けた後ろに、別の形', /1\.6o 1\.\d+e 2\.2n/.test(await mouth()), await mouth());
     await focusTl(); await key('Delete'); check('Delete で前の形に吸わせる', (await mouth()) === '0n 0.5a 0.6n 0.9u 1.2n 1.6o 2.2n' && (await label()) === '口を消す', await mouth());
     await undos(5); check('5 手を 1 手ずつ戻すと、元の口（手で直した印も消える）', (await mouth()) === '0n 0.3a 0.6i 0.9u 1.2n 1.6o 2.2n' && !(await sx(`p.cuts[1].lines[0].mouthByHand`)), await mouth());
+    // 最後の口を分けて元に戻した後の S と Delete は、口に効く（カットは分かれない・セリフは消えない）
+    const n = () => sx(`[p.cuts.length, p.cuts[1].lines.length, p.cuts[1].lines[0]?.mouth.length].join()`); await click(await X(line0 + 2.5), y); await key('s'); const cutUp = await n(); await undos(1);
+    check('口を分けて元に戻しても、その口を選んだまま', cutUp === '3,2,8' && (await sx(`v.pick.kind + (v.pick.i ?? '')`)) === 'mouth6' && (await count('.st-k-mouth.on')) === 1, `${cutUp} / ${await sx(`JSON.stringify(v.pick)`)}`);
+    await key('s'); check('続けて S を押すと、また口が分かれる（カットは 3 つのまま）', (await n()) === '3,2,8' && (await label()) === '口を分ける', `${await n()} ${await label()}`); await undos(1);
+    await key('Delete'); check('続けて Delete を押すと、その口だけが消える（セリフは残る）', (await n()) === '3,2,6' && (await label()) === '口を消す', `${await n()} ${await label()}`); await undos(1);
     // キーだけで: 口の塊へ Tab → Enter → 形
     await ev(`document.querySelectorAll('.st-k-mouth')[2].focus({ preventScroll: true }); true`); await key('Enter'); await key('Enter'); await settle();
     check('キーだけでも、選んで形のメニューまで行ける', (await count('.ra-menu')) === 1); await key('Escape');
@@ -443,10 +472,18 @@ try {
     const len = await sx(`(() => { const f = (c) => c.items[0].faces.find((x) => x.name === 'ねむい'); return { a: f(p.cuts[1]).duration, b: f(p.cuts[2]).start + f(p.cuts[2]).duration }; })()`);
     check('後ろのカットの分だけ長くなる', near(len.a, 1) && Math.abs(len.b - 1.1) < 0.08, JSON.stringify(len));
     await undos(2); await seek(Math.round((T.s[1] + 3.5) * T.fps)); const back = await picDiff('3.5'); check('2 回戻すと、カットは 3 つ・絵も元どおり', (await sx(`p.cuts.length`)) === 3 && back === 0, `はっきり違う画素 ${back}`);
+    // 前のカットから続いている表情を、次の表情の頭へ引いて離しても、消えない
+    await sx(`(st.commit({ ...p, cuts: p.cuts.map((c, i) => (i !== 1 ? c : { ...c, items: c.items.map((it) => (it.id !== ${JSON.stringify(T.aki)} ? it : { ...it, faces: [...it.faces, { id: 'f3', name: '次', start: 5, duration: 1, face: { browL: 1 }, fade: 0 }] })) })) }, '用意 2'), 1)`);
+    await seek(Math.round((T.s[1] + 3.5) * T.fps)); await focusTl(); await key('s'); const from = await must('.st-k-face', 2); const to = await must('.st-k-face', 3); await drag(from.x + 12, await rowY('faces'), to.x + 12, await rowY('faces')); await settle();
+    const rest = await sx(`p.cuts[2].items[0].faces.map((f) => Math.round(Math.max(0, f.start) * 100) / 100 + '〜' + Math.round((f.start + f.duration) * 100) / 100).join(' ')`); check('続きの表情を、次の表情の頭へ引いて離しても、消えない（長さもそのまま）', (await count('.st-k-face')) === 4 && await sx(`p.cuts[2].items[0].faces.every((f) => f.start + f.duration - Math.max(0, f.start) > 0.45)`), rest);
+    while ((await label()) !== '用意 2') await undos(1); await undos(1);
     await undos(1);
   });
 
   await step('10', '保存して開き直す: 目印・拍・表情・衣装・手で直した口が、そのまま', async () => {
+    // 名前を書きかけたまま Ctrl+S（「保存しました」と出るのに、保存した物は前の名前、にならない）
+    const fl = await must('.st-flag', 0); await click(fl.x + 4, fl.cy); await click(fl.x + 4, fl.cy); await key('a', 'ctrl'); await type('書きかけ'); await ev(`window.__dl = null; true`); await key('s', 'ctrl'); await downloaded(120000); await idle();
+    check('目印の名前を書きかけたまま Ctrl+S を押すと、その名前に決まってから保存される', (await sx(`p.markers[0].name`)) === '書きかけ' && !(await sx(`st.dirty`)) && (await count('.st-pop')) === 0, `${await sx(`p.markers[0].name`)} / 未保存 ${await sx(`st.dirty`)}`); await focusTl(); await undos(1);
     // 手で直した口も 1 つ入れておく
     await ev(`${S}.ctx.editMouth(${JSON.stringify(T.l1)}); true`); await settle(); const y = await rowY('mouth'); const e = await X(T.s[1] + T.start1 + 0.3); await drag(e, y, await X(T.s[1] + T.start1 + 0.4), y);
     const whole = () => sx(`JSON.stringify({ c: p.cuts, m: p.markers, b: p.beat }, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))`);

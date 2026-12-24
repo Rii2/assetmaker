@@ -18,7 +18,7 @@ import { createRigStage } from './stage.ts';
 import { createIntake } from './intake.ts';
 import { NO_INTAKE } from './intake-model.ts';
 import type { IntakeRecord } from './intake-model.ts';
-import { askReplace, askTemplate } from './ui-intake.ts';
+import { askReplace, askTemplate, noDrop } from './ui-intake.ts';
 import { mountGraph } from './ui-graph.ts';
 import { mountTimeline } from './ui-timeline.ts';
 import { mountSetup } from './ui-setup.ts';
@@ -72,8 +72,8 @@ export interface RigPanel {
   /** PSD（.amchar）を開く。画面で開いたのと同じ（編集していれば確かめる・06 の「動きへ送る」から）。 */
   openFile(file: File): Promise<void>;
   isBusy(): boolean;
-  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
-  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
+  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。showing = 見ている動きと、それに敷いた音（動きなしなら null）。 */
+  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[]; showing: { motionId: string; guide: import('./ui-types.ts').RigGuide | null } | null } | null;
   /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
   resume(slot: DraftSlot): Promise<void>;
   /** 「書き出し」の段を開く（キャラがいなければ false）。 */
@@ -232,6 +232,11 @@ export function createRigPanel(host: RigHost): RigPanel {
     secs[step].status.textContent = text;
     secs[step].status.title = text;
   }
+  /** 失敗の 1 行は段のいちばん下。長い段（札が 11 の ①・③）では、欄の見えている所の外に出る。 */
+  function outOfView(e: HTMLElement): boolean {
+    const r = e.getBoundingClientRect(), box = (host.root.closest('.inspector-scroll') ?? host.root).getBoundingClientRect();
+    return r.height > 0 && (r.top < Math.max(0, box.top) || r.bottom > Math.min(innerHeight, box.bottom));
+  }
   function showErrorAt(step: Step, err: unknown, context?: ErrorContext): void {
     const s = secs[step];
     if (err === null || err === undefined) { s.err.hidden = true; s.err.textContent = ''; return; }
@@ -241,6 +246,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     s.err.textContent = msg;
     s.err.hidden = false;
     if (!s.details.open) host.toast(msg, 'error');
+    else if (outOfView(s.err)) host.toast(msg, 'error', 6000); // 何も起きていないように見えないよう、見える所でも言う
     if (code === 'internal' && err instanceof Error && !(err instanceof RigError)) console.error(err); // worker が返した失敗は画面に出している。想定外の例外だけ残す
   }
   const anyBusy = (): boolean => STEPS.some((k) => jobs[k] !== null);
@@ -260,6 +266,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       let result = false;
       d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
       d.addEventListener('close', () => { d.remove(); resolve(result); });
+      noDrop(d);
       document.body.append(d);
       d.showModal();
       d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
@@ -791,7 +798,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     importFromParts: () => actions.importFromParts(),
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
-    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)) } : null),
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)), showing: animations().filter((a) => a.id === store.view.animId).map((a) => ({ motionId: a.id, guide: guide.get(a.id) }))[0] ?? null } : null),
     resume,
     openFace() {
       if (!store.character) return false;

@@ -2,7 +2,7 @@
 // 枠（panel.ts）が 1 つ作り、自分の「開く」と ① の札（ui-setup.ts）につなぐ。計算は worker・画面を触らない判断は intake-model.ts・窓は ui-intake.ts（渡してもらう）。
 // 画面を触らないので、Node で流れごと試験する（tests/pro-intake.test.ts）。
 import { setDeform } from './deform/plan.ts';
-import { ART_NONE, NO_INTAKE, artIsSource, partsMark, templateNotice } from './intake-model.ts';
+import { ART_NONE, NO_INTAKE, artIsSource, artLeft, partsMark, templateNotice } from './intake-model.ts';
 import type { IntakeRecord, IntakeSource } from './intake-model.ts';
 import { TOO_LARGE_FILE_TEXT, UNSUPPORTED_ART_TEXT, baseName, buildOptions, fileKind, idleIdFor, psdOptions, tooLargeFile } from './panel-model.ts';
 import type { ErrorContext, ImportPrefs } from './panel-model.ts';
@@ -123,7 +123,7 @@ export function createIntake(deps: IntakeDeps): Intake {
         const [head, ...rest] = r.notes;
         if (head === ART_NONE) { deps.toast(`${head}。取り込んだ時と同じレイヤーの名前の PSD を選んでください`, 'error', 7000); return; }
         const same = artIsSource(cur.src, file, r.notes);
-        begin(r.character, { ...cur, src: same ? { kind: 'psd', file } : cur.src, notes: r.notes, mode: null, edited: cur.edited || !same, sample: false });
+        begin(r.character, { ...cur, src: same ? { kind: 'psd', file } : cur.src, notes: r.notes, mode: null, edited: cur.edited || !same || artLeft(r.notes), sample: false });
         store.commit(r.character, '絵を差し替える');
         deps.toast(rest.length > 0 ? `${head}。ほかの知らせは「素体」の段にあります` : head, 'info', rest.length > 0 ? 6000 : undefined);
       } catch (e) { deps.showError(step, e); }

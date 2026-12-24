@@ -3,7 +3,7 @@
 // 行・吸着・選びは scene-timeline.test.ts。
 import type { MouthShape } from '../src/rig/types.ts';
 import * as E from '../src/scene/edit.ts';
-import { addFace, setFaceClip, setSkinKey } from '../src/scene/faces.ts';
+import { addFace, removeSkinKey, setFaceClip, setSkinKey } from '../src/scene/faces.ts';
 import { BPM_MAX, BPM_MIN, addMarker, setBeat } from '../src/scene/markers.ts';
 import { sampleProject } from '../src/scene/sample.ts';
 import { createSceneStore } from '../src/scene/store.ts';
@@ -150,6 +150,8 @@ const starts = (p: SceneProject, refs: readonly T.TlRef[]): string => refs.map((
   const m = D.dragPoint(FULL.p, flag, 1.23, tg, tol); check('目印: 拍に付いて、付いた相手を返す', near(T.refStart(m.next, ref.mark(0)), Math.round(2.25 * 30) / 30) && near(m.snap, 2.25) && m.label === '目印を動かす' && JSON.stringify(m.pick) === JSON.stringify({ kind: 'marker', id: FULL.marks[0] }));
   const free = D.dragPoint(FULL.p, flag, 1.23, tg, 0); check('目印: Alt（許し 0）なら付かない', near(T.refStart(free.next, ref.mark(0)), Math.round(2.23 * 30) / 30) && free.snap === null);
   check('目印: 別の目印の所へは動かない', D.dragPoint(FULL.p, flag, 2, [], 0).next === FULL.p);
+  const stuck = (dt: number): boolean => D.dragPoint(FULL.p, flag, dt, [], 0).stuck === true;
+  check('目印: 別の目印の所では「置けなかった」印（引いている間は、置けた所のまま待つ）・1 コマ隣・元の所・作品の端では付かない', stuck(2) && stuck(4) && ![0, 0.01, 2 - 1 / 30, 2 + 1 / 30, 2.5, -99, 99].some(stuck), [0, 0.01, 2 - 1 / 30, 2, 2 + 1 / 30, 2.5, 4, -99, 99].map((t) => `${t.toFixed(2)}:${stuck(t)}`).join(' '));
 
   const worn = setSkinKey(setSkinKey(FULL.p, c2, aki, 1, 'skin2'), c2, aki, 4, 'skin1'); const dia = buildRows(worn, c2).find((r) => r.kind === 'skins')!.points![0];
   const s = D.dragPoint(worn, dia, 0.5, [], 0); check('着替え: カットの中の時刻で動き、選びも新しい時刻を指す', actorOf(s.next).skinKeys!.map((k) => k.t).join() === '1.5,4' && s.pick?.kind === 'skin' && s.pick.t === 1.5 && s.label === '着替えの時刻');
@@ -158,6 +160,11 @@ const starts = (p: SceneProject, refs: readonly T.TlRef[]): string => refs.map((
   const [smile, angry]: TlBlock[] = row('faces').blocks; const faceOf = (p: SceneProject, i: number): FaceClip => actorOf(p).faces!.find((x) => x.id === FULL.faces[i])!;
   const fm = D.dragFace(FULL.p, angry, 0.52, [base + 3.5], tol); check('表情: 引いて動かす・頭が付く・長さはそのまま', near(faceOf(fm.next, 1).start, 3.5) && near(faceOf(fm.next, 1).duration, 1) && near(fm.snap, base + 3.5) && fm.label === '表情の時刻');
   check('表情: カットの頭で止まる・元の所へ戻せば何もしない', near(faceOf(D.dragFace(FULL.p, angry, -99, [], 0).next, 1).start, 0) && D.dragFace(FULL.p, angry, 0.01, [], 0).next === FULL.p);
+  const held = (dt: number): boolean => D.dragFace(FULL.p, angry, dt, [], 0).stuck === true;
+  check('表情: ほかの表情と同じ始まりでは「置けなかった」印・通り過ぎれば置ける・元の所・カットの端では付かない', held(-2) && D.dragFace(FULL.p, angry, -2, [], 0).next === FULL.p && ![0, 0.01, -2 + 1 / 30, -2 - 1 / 30, -2.5, -99, 99].some(held), [0, -2 + 1 / 30, -2, -2 - 1 / 30, -99, 99].map((t) => `${t.toFixed(2)}:${held(t)}`).join(' '));
+  // 前のカットから続いている段を、次の段の頭へ引く: 始まりは断られるのに長さだけ縮んで、見えない段になってはいけない
+  const cut = must(E.splitCut(must(addFace(FULL.p, c2, aki, 5, { name: '次', duration: 1 })).p, c2, 3.5)); const after = buildRows(cut.p, cut.id).find((r) => r.kind === 'faces')!.blocks.filter((b) => b.cutId === cut.id);
+  const over = D.dragFace(cut.p, after[0], 1.5, [], 0); check('分けたカットで続いている表情を、次の表情の頭へ引いても、消えない', after.length === 2 && near(after[1].start - after[0].start, 1.5) && over.stuck === true && over.next === cut.p && [0, -1].every((dt) => { const r = D.dragFace(cut.p, after[0], dt, [], 0); return !r.stuck && r.next === cut.p; }), `${after.map((b) => `${b.label} ${b.start.toFixed(2)}〜${b.end.toFixed(2)}`).join('・')} → ${over.stuck}`);
   const wide = D.resizeFace(FULL.p, angry, 0.5, [], 0); check('表情: 右の端で長さ・カットの終わりで止まる・1 コマより短くならない', near(faceOf(wide.next, 1).duration, 1.5) && wide.label === '表情の長さ' && near(faceOf(D.resizeFace(FULL.p, angry, 99, [], 0).next, 1).duration, S.cuts[1].duration - 3) && near(faceOf(D.resizeFace(FULL.p, angry, -99, [], 0).next, 1).duration, 1 / 30));
   const trimmed = D.resizeFace(FULL.p, smile, -0.5, [], 0); check('表情: 長さを決めていない段を縮めると決まり、次の表情まで戻すと「決めない」に戻る', faceOf(FULL.p, 0).duration === null && near(faceOf(trimmed.next, 0).duration, 1.5) && faceOf(D.resizeFace(FULL.p, smile, 0, [], 0).next, 0).duration === null && D.resizeFace(setFaceClip(FULL.p, c2, aki, FULL.faces[0], { duration: 2 }), smile, 0, [], 0).next.cuts[1] !== undefined);
 
@@ -189,6 +196,25 @@ const starts = (p: SceneProject, refs: readonly T.TlRef[]): string => refs.map((
   const g = open(talk, 1, f0 + 9); A.startMouthHere(g, say); check('ここから始める: 境目が今の時刻へ', now(g) === '0n 0.3a 1.5i' && g.undoLabel === '口の境目', now(g));
   A.startMouthHere(g, say); const far = open(talk, 1, f0 + 60); const same = said.length; A.startMouthHere(far, say); check('ここから始める: もうそこから始まっている・離れた所では、訳を知らせて動かさない', undoAll(g) === 1 && !far.canUndo && same === 0 && /途中へ動かしてから/.test(said[0] ?? ''), said.join());
   const h = open(talk, 1, f0 + 30); A.sizeMouth(h, true); check('小さく開く・ふつうに開く', now(h) === '0n 0.5a*0.35 1.5i' && (A.sizeMouth(h, false), now(h) === '0n 0.5a 1.5i') && undoAll(h) === 2);
+
+  // 元に戻す・やり直すの後の選び（panel.ts の history と同じ順で呼ぶ）
+  const step = (st: SceneStore, d: 'undo' | 'redo'): void => { const was = { project: st.project, view: st.view }; st[d](); A.repick(st, was); };
+  const last = open(talk, 2, f0 + 60); A.splitPickedMouth(last, say); const split = picked(last); step(last, 'undo');
+  check('最後の口を分けて元に戻しても、口を選んだまま（次の S がカットを分けない・Delete がセリフを消さない）', split === 3 && picked(last) === 2 && A.splitPickedMouth(last, say) && last.project.cuts.length === 3 && picked(last) === 3, JSON.stringify(last.view.pick));
+  const mid = open(talk, 1, f0 + 30); A.splitPickedMouth(mid, say); step(mid, 'undo'); const back1 = picked(mid); step(mid, 'redo');
+  check('途中の口を分けて元に戻すと、分ける前の口（隣の口ではない）・やり直すと、分けた後ろ', back1 === 1 && picked(mid) === 2, `${back1} / ${picked(mid)}`);
+  const drop = open(talk, 1, f0 + 30); A.dropPickedMouth(drop, say); step(drop, 'undo'); check('口を消して元に戻すと、消した口を選んでいる', now(drop) === now(open(talk, 1, f0)) && picked(drop) === 1);
+  const away = open(talk, 1, f0 + 30); A.splitPickedMouth(away, say); away.setView({ frame: f0 + 100 }); step(away, 'undo'); check('再生位置がセリフの外でも、選んでいた口の所へ戻る', away.view.pick.kind === 'mouth' && picked(away) === 1, JSON.stringify(away.view.pick));
+  const other = (i: number, frame: number): number | null => { const st = open(talk, 1, f0 + 30); A.splitPickedMouth(st, say); st.setView({ pick: { kind: 'mouth', lineId: l1.id, i }, frame }); step(st, 'undo'); return picked(st); };
+  check('分けたのとは別の口を選んでから元に戻すと、その口を選んだまま（番号がずれても・再生位置がほかの口でも）', other(0, f0 + 60) === 0 && other(3, f0 + 5) === 2, `${other(0, f0 + 60)} / ${other(3, f0 + 5)}`);
+  const shape = open(talk, 1, f0 + 60); A.shapeMouth(shape, 'o'); step(shape, 'undo'); check('口の数が変わらない手を戻した時は、選びはそのまま（再生位置が別の口でも）', picked(shape) === 1);
+  const far2 = open(talk, 1, f0 + 30); A.shapeMouth(far2, 'o'); far2.setView({ cutId: c1 }); step(far2, 'undo'); const there = far2.view; far2.setView({ cutId: c1 }); step(far2, 'redo'); check('別のカットの手を戻した時は、口を選び直さない（そのカットが開くだけ）', there.cutId === c2 && there.pick.kind === 'none' && far2.view.pick.kind === 'none', JSON.stringify(there.pick));
+  const two = setSkinKey(setSkinKey(FULL.p, c2, aki, 2, 'skin2'), c2, aki, 4, 'skin1'); const dress = (to: number): SceneStore => { const st = createSceneStore(two); st.setView({ cutId: c2, pick: { kind: 'skin', itemId: aki, t: 2 }, frame: Math.round((base + to) * 30) }); A.moveSkinHere(st); return st; };
+  const at = (st: SceneStore): string => (st.view.pick.kind === 'skin' ? `◆${Math.round(st.view.pick.t * 100) / 100}` : st.view.pick.kind); const m3 = dress(3); const put3 = at(m3); step(m3, 'undo'); const un3 = at(m3); step(m3, 'redo');
+  check('着替えを動かして元に戻しても、その ◆ を選んだまま（次の Delete がキャラを消さない）・やり直しても付いていく', put3 === '◆3' && un3 === '◆2' && at(m3) === '◆3', [put3, un3, at(m3)].join());
+  const m4 = dress(4); const put4 = `${at(m4)}/${actorOf(m4.project).skinKeys!.length}`; step(m4, 'undo'); check('ほかの ◆ の上へ動かして入れ替えた手を戻すと、動かした方の ◆ を選ぶ', put4 === '◆4/1' && at(m4) === '◆2' && actorOf(m4.project).skinKeys!.length === 2, `${put4} → ${at(m4)}`);
+  const both = createSceneStore(two); both.setView({ cutId: c2 }); both.commit(removeSkinKey(two, c2, aki, 4), '着替えを消す'); both.setView({ pick: { kind: 'skin', itemId: aki, t: 2 } }); step(both, 'undo'); check('別の ◆ が戻ってきた時は、選んでいた ◆ のまま', at(both) === '◆2' && actorOf(both.project).skinKeys!.length === 2, at(both));
+  const fresh = createSceneStore(FULL.p); fresh.setView({ cutId: c2 }); fresh.commit(setSkinKey(FULL.p, c2, aki, 2, 'skin2'), '着替え'); fresh.setView({ pick: { kind: 'skin', itemId: aki, t: 2 } }); step(fresh, 'undo'); check('足した着替えを元に戻した時は、選び直す ◆ が無い（store の決まりのまま、持ち主へ）', at(fresh) === 'item');
 
   const worn = setSkinKey(FULL.p, c2, aki, 1, 'skin2'); const w = createSceneStore(worn); w.setView({ frame: Math.round((base + 2) * 30) }); w.setView({ pick: { kind: 'skin', itemId: aki, t: 1 } });
   A.moveSkinHere(w); check('着替え: 今の時刻へ動かす・選んだまま', actorOf(w.project).skinKeys![0].t === 2 && w.view.pick.kind === 'skin' && w.view.pick.t === 2 && w.undoLabel === '着替えの時刻' && (A.moveSkinHere(w), undoAll(w) === 1));

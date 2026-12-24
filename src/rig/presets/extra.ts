@@ -2,7 +2,7 @@
 // 約束は front.ts・side.ts と同じ（前腕・すね・手・足に tx・ty を打たない）。
 // ground: 'lock' = 各コマで一番低い点を基準の足の裏の高さにそろえる（腰を落としても足が浮かない・沈まない）。
 import type { BoneTrack, RigAnimation } from '../types.ts';
-import { LEG_RATIO, TAU, Z_FRONT, loop, make, once, tagAlways, tagSpan, zAt } from './dsl.ts';
+import { LEG_RATIO, TAU, Z_FRONT, handSlots, loop, make, once, reshaped, tagAlways, tagSpan, zAt, zSpan } from './dsl.ts';
 
 const sin = Math.sin;
 const locked = (a: RigAnimation): RigAnimation => { a.ground = 'lock'; return a; };
@@ -86,6 +86,17 @@ function cast(): RigAnimation {
   ]);
 }
 
+/** 斜めの形: 頭上ではなく、両手を顔の両わきへ掲げる（角度の決め方は front.ts の「斜めの形」）。合わせる・突き出すところは元のまま。 */
+function castQuarter(): RigAnimation {
+  const a = cast(); const d = a.duration;
+  return reshaped(a, [
+    once('armUpperL', 'rot', d, [[0, 0], [0.25, -20, 'out'], [0.55, 110, 'out'], [0.68, 114], [0.82, -22, 'in'], [0.92, -10], [1, 0]]),
+    once('armUpperR', 'rot', d, [[0, 0], [0.25, 20, 'out'], [0.55, -94, 'out'], [0.68, -98], [0.82, 22, 'in'], [0.92, 10], [1, 0]]),
+    once('armLowerL', 'rot', d, [[0, 0], [0.25, -124, 'out'], [0.55, 32, 'out'], [0.68, 28], [0.82, -85, 'in'], [0.92, -40], [1, 0]]),
+    once('armLowerR', 'rot', d, [[0, 0], [0.25, 124, 'out'], [0.55, -28, 'out'], [0.68, -24], [0.82, 85, 'in'], [0.92, 40], [1, 0]]),
+  ], handSlots('LR').map((s) => zSpan(s, d, Z_FRONT, 0.1, 0.96)));
+}
+
 // ---- 泣く（正面・繰り返し）-----------------------------------------------------------------------
 // 上腕は体の脇から内へ・手前へ向く（sy を縮める）→ ひじは胸の高さ。前腕は上へ折って両手で目元を覆う（親の縮みを打ち消す sy）。
 function cry(): RigAnimation {
@@ -167,4 +178,6 @@ function sideCrouch(): RigAnimation {
 }
 
 export const EXTRA_FRONT: readonly RigAnimation[] = [crouch(), guard(), cast(), cry()];
+/** 斜めの一覧でだけ、同じ id の動きと替わる形。 */
+export const EXTRA_QUARTER_FORMS: readonly RigAnimation[] = [castQuarter()];
 export const EXTRA_SIDE: readonly RigAnimation[] = [sideDown(), sideCrouch()];

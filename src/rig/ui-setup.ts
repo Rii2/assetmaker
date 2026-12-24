@@ -6,7 +6,7 @@ import { parseTemplate, serializeTemplate } from './package.ts';
 import { RIG_EXPORT_DEFAULT } from './types.ts';
 import type { BuildOptions, RigTemplate } from './types.ts';
 import { CHEV, closeMenu, esc, helpSpan, mountHelps, moreButton, showMenu } from './ui-a-kit.ts';
-import { templateThumb } from './ui-intake.ts';
+import { templateThumb, unbroken } from './ui-intake.ts';
 import { h, segEl } from './ui-motion-dom.ts';
 import {
   AUTO_HINT, CARD_COLS, LOCK_TEXT, builtinTemplates, cardName, setupStatus, templateJsonName, templateKind, templatePsdName, userTemplates,
@@ -19,6 +19,7 @@ const JOINT_CHOICES: readonly { v: BuildOptions['joints']; label: string }[] = [
   { v: 'auto', label: '自動' }, { v: 'template', label: '素体どおり' }, { v: 'fit', label: '絵に合わせる' },
 ];
 const RETAKE = 'ほかの素体で取り込み直す…';
+// 切り替えの label は for で結ぶ。中に「?」のボタンが先に在ると、for が無い label は「?」に結び付いて、押しても替わらない。
 
 export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
   const { store, root } = ctx;
@@ -44,13 +45,13 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
     <details class="ra-details" data-r="prefs">
       <summary><span>取り込みの設定</span>${CHEV}</summary>
       <div class="ra-details-body">
-        <label class="switch"><span class="switch-text"><span class="label-text">ひじ・ひざで分ける${helpSpan('腕や脚が 1 枚のとき、曲がるように 2 枚に分けます', 'ひじ・ひざで分ける')}</span></span><input type="checkbox" role="switch" data-p="splitLimbs" /><span class="track" aria-hidden="true"></span></label>
-        <label class="switch"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('「パーツ」で分けた物は、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
+        <label class="switch" for="ras-split"><span class="switch-text"><span class="label-text">ひじ・ひざで分ける${helpSpan('腕や脚が 1 枚のとき、曲がるように 2 枚に分けます', 'ひじ・ひざで分ける')}</span></span><input type="checkbox" role="switch" id="ras-split" data-p="splitLimbs" /><span class="track" aria-hidden="true"></span></label>
+        <label class="switch" for="ras-fill"><span class="switch-text"><span class="label-text">隠れた所を埋める${helpSpan('「パーツ」で分けた物は、重なっていた所が抜けています。動かしたときに穴が見えないよう、周りの色で埋めます。PSD には使いません', '隠れた所を埋める')}</span></span><input type="checkbox" role="switch" id="ras-fill" data-p="fillHidden" /><span class="track" aria-hidden="true"></span></label>
         <div class="field ra-joints">
           <div class="label"><span class="label-text">関節${helpSpan('自動: 素体の PSD に描いた絵なら素体どおり、それ以外は絵の形から合わせます', '関節')}</span></div>
           <div class="seg" role="radiogroup" aria-label="関節の決め方">${JOINT_CHOICES.map((j) => `<button type="button" role="radio" data-j="${j.v}" aria-checked="false">${j.label}</button>`).join('')}</div>
         </div>
-        <label class="switch"><span class="switch-text"><span class="label-text">名前の無いレイヤーを、形から当てる${helpSpan('「レイヤー 12」「選択部分から」のような名前の絵を、形と場所から手足や髪に割り当てます。どこにも合わない絵は、近い骨に付けた自分のパーツにします。切ると、未割り当てに入ります', '名前の無いレイヤーを、形から当てる')}</span></span><input type="checkbox" role="switch" data-g="guess" /><span class="track" aria-hidden="true"></span></label>
+        <label class="switch" for="ras-guess"><span class="switch-text"><span class="label-text">名前の無いレイヤーを、形から当てる${helpSpan('「レイヤー 12」「選択部分から」のような名前の絵を、形と場所から手足や髪に割り当てます。どこにも合わない絵は、近い骨に付けた自分のパーツにします。切ると、未割り当てに入ります', '名前の無いレイヤーを、形から当てる')}</span></span><input type="checkbox" role="switch" id="ras-guess" data-g="guess" /><span class="track" aria-hidden="true"></span></label>
         <div class="field ra-joints" data-r="order">
           <div class="label"><span class="label-text">重なりの順${helpSpan('自動: 素体の順で重ねると、描いた絵と見た目が変わる時だけ、PSD の順にします。素体の順: いつも同じ順で重ねます。PSD のまま: 描いた順で重ねます', '重なりの順')}</span></div>
         </div>
@@ -147,6 +148,7 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
     for (const b of cardsEl.querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-checked', String(b.dataset.t === store.template.id));
       b.disabled = locked;
+      b.title = locked ? LOCK_TEXT : '';
     }
     howSeg.set(intake.auto ? 'auto' : 'own');
   }
@@ -167,7 +169,7 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
       row.dataset.t = t.id;
       row.setAttribute('role', 'radio');
       row.setAttribute('aria-checked', String(t.id === store.template.id));
-      if (locked) row.setAttribute('aria-disabled', 'true'); else row.tabIndex = 0;
+      if (locked) { row.setAttribute('aria-disabled', 'true'); row.title = LOCK_TEXT; } else row.tabIndex = 0;
       const name = document.createElement('span');
       name.className = 'ra-uname'; name.textContent = t.name; name.title = t.name;
       const more = moreButton(`${t.name}のメニュー`);
@@ -228,20 +230,21 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
     wayEl.hidden = !c || !src;
     afterEl.hidden = !about && rows.length === 0 && loose === 0;
     aboutEl.hidden = !about;
-    aboutEl.querySelector('p')!.textContent = about || '';
+    aboutEl.querySelector('p')!.textContent = unbroken(about || '');
     aboutEl.querySelector('button')!.hidden = !src;
     notesEl.hidden = rows.length === 0;
     fixBtn.hidden = loose === 0;
     const key = rows.join('\n');
     if (key === notesKey) return; // 開いた記録を、ほかの操作で閉じない
     notesKey = key;
-    if (title === null) { notesEl.replaceChildren(...rows.map((s) => h('p', 'ra-note', s))); return; }
+    const line = (s: string): string => s.replace(/\d /g, unbroken); // 数と単位の間（「2 か所」）では折り返さない
+    if (title === null) { notesEl.replaceChildren(...rows.map((s) => h('p', 'ra-note', line(s)))); return; }
     const more = h('details', 'ra-details'), sum = h('summary'), list = h('ul', 'ra-notelist');
     sum.append(h('span', undefined, title));
     sum.insertAdjacentHTML('beforeend', CHEV);
     list.tabIndex = 0; // 長い記録をキーでも送れるように
     list.setAttribute('aria-label', '取り込みの記録');
-    list.append(...rows.map((s) => h('li', undefined, s)));
+    list.append(...rows.map((s) => h('li', undefined, line(s))));
     more.append(sum, list);
     notesEl.replaceChildren(more);
   }

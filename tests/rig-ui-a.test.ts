@@ -126,6 +126,8 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   check('素体の知らせ: 絵に合わせて選ばせて、替わらなかった時は出さない', templateNotice(rec({ mode: 'auto', asked: 'front-standard' }), 'front-standard', N) === null);
   check('素体の知らせ: 自分で選んだ時は、もっと合う物がある時だけ', templateNotice(rec({ mode: 'hint', asked: 'front-sd' }), 'front-sd', N) === '「斜めの SD」の方が合いそうです' && templateNotice(rec({ mode: 'hint', asked: 'quarter-sd' }), 'quarter-sd', N) === null);
   check('素体の知らせ: 選び直した後・サンプル・.amchar では出さない', templateNotice(rec({ mode: null, asked: 'quarter-sd' }), 'front-sd', N) === null && templateNotice(NO_INTAKE, 'front-sd', N) === null);
+  const lost: TemplateRank[] = [{ id: 'user-gone', score: 0.9 }, ...ranks];
+  check('素体の知らせ: 後から消した自分の素体は、内部の id で呼ばない（合いそうな物は、今も在る素体から言う）', templateNotice(rec({ mode: 'auto', asked: 'front-standard' }), 'user-gone', N) === null && templateNotice(rec({ mode: 'hint', asked: 'front-sd', ranks: lost }), 'front-sd', N) === '「斜めの SD」の方が合いそうです' && templateNotice(rec({ mode: 'hint', asked: 'user-gone', ranks: lost }), 'user-gone', N) === null);
 
   const ch = templateChoices(ranks, N, 'front-sd'), ids = (l: { template: RigTemplate }[]): string => l.map((c) => c.template.id).join();
   check('選び直す窓: 点の高い順に 3 つ・残りは畳んだ中（点の無い物は素体の並びのまま後ろ）', ids(ch.top) === 'quarter-sd,front-sd,quarter-standard' && ch.rest[0].template.id === 'front-standard' && ch.top.length + ch.rest.length === N.length && ids(ch.rest.slice(1)) === ids(N.filter((t) => !ranks.some((r) => r.id === t.id)).map((template) => ({ template }))));
@@ -157,7 +159,8 @@ const att = (id: string, name = id): Attachment => ({ id, name, image: px(2, 2),
   check('左右に分ける: 左右の対があり、2 つに分かれた 1 枚なら押せる', splitPairReason(put('eyeL', twin()), T, 'eyeL') === null);
   check('左右に分ける: 押せない理由（対が無い・もう片方に絵がある・つながった絵・横向き）', /左右の対がありません/.test(splitPairReason(put('mouth', twin()), T, 'mouth') ?? '') && /もう絵が入っています/.test(splitPairReason({ ...base, slots: { eyeL: { variants: [twin()], active: 0 }, eyeR: { variants: [att('e2')], active: 0 } } }, T, 'eyeL') ?? '')
     && /2 つに分かれていません/.test(splitPairReason(put('eyeL', { ...att('s'), image: px(100, 20) }), T, 'eyeL') ?? '') && /横向き/.test(splitPairReason(put('eyeL', twin()), BUILTIN_TEMPLATES.find((t) => t.view === 'side')!, 'eyeL') ?? ''));
-  const big = put('eyeL', { ...att('b'), image: px(2000, 1001) }), t0 = performance.now();
+  check('左右に分ける: 4,096 のキャンバスに大きく描いた片方だけの絵（400 万画素）でも、押せない理由が出る', /2 つに分かれていません/.test(splitPairReason(put('legUpperL', { ...att('l'), image: px(2000, 2000) }), T, 'legUpperL') ?? ''));
+  const big = put('eyeL', { ...att('b'), image: px(4000, 2001) }), t0 = performance.now();
   check('左右に分ける: 大きすぎる絵は、開く時に調べない（押してから理由が出る）', splitPairReason(big, T, 'eyeL') === null && performance.now() - t0 < 50, `${(performance.now() - t0).toFixed(1)} ms`);
 }
 

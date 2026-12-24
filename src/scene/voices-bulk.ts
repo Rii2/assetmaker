@@ -114,11 +114,13 @@ export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls: r
   if (!(lines >= 1)) return [];
   /** i 番目と次の間（秒）。間に、またいではいけない所が在れば Infinity。 */
   const gap = (i: number): number => (shut.some((w) => w.from < list[i + 1].from && w.to > list[i].to) ? Infinity : list[i + 1].from - list[i].to);
+  const gaps = list.slice(1).map((_, i) => gap(i)); // 1 回だけ数えて、つないだ所だけ数え直す（表を描くたびに呼ばれる。つなぐたびに全部を数え直すと、1,500 個に分かれた録音で 0.4 秒かかる）
   while (list.length > lines) {
     let at = 0;
-    for (let i = 1; i < list.length - 1; i++) if (gap(i) < gap(at) - 1e-9) at = i;
-    if (gap(at) === Infinity) break;
-    list.splice(at, 2, { from: list[at].from, to: Math.max(list[at].to, list[at + 1].to) });
+    for (let i = 1; i < gaps.length; i++) if (gaps[i] < gaps[at] - 1e-9) at = i;
+    if (gaps[at] === Infinity) break;
+    list.splice(at, 2, { from: list[at].from, to: Math.max(list[at].to, list[at + 1].to) }); gaps.splice(at, 1);
+    if (at < gaps.length) gaps[at] = gap(at);
   }
   return list.slice(0, lines).map((span, line) => ({ line, span }));
 }

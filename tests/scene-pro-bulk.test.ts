@@ -138,6 +138,9 @@ const mixed = <T>(xs: readonly T[], order: readonly number[]): T[] => order.map(
     if (crosses(r) || r.length > n || r.some((m, i) => m.line !== i || (i > 0 && r[i - 1].span.to > m.span.from)) || JSON.stringify(matchSpans(n, left, [])) !== JSON.stringify(matchSpans(n, left))) bad.push(JSON.stringify([n, left, done]));
   }
   check('でたらめな録音 600 本: 決めた区間を 1 つも含まない・上から 1 つずつ・空の並びなら省いた時と同じ', bad.length === 0 && hard > 50, bad[0] ?? `渡さなければ含んでしまう物 ${hard} 本`);
+  // 時間は PC の混み具合で変わるので、決めた区間を見た回数で確かめる（つなぐたびに全部の間を数え直すと 640 万回。1,500 個に分かれた録音では、表を描くたびに 0.4 秒かかる）
+  let looks = 0; const talk = Array.from({ length: 600 }, (_, i) => ({ from: i * 2, to: i * 2 + 1 + ((i * 7919) % 97) / 100 })); const mine = talk.filter((_, i) => i % 30 === 29).map((w) => ({ to: w.to, get from() { looks++; return w.from; } }));
+  const long = matchSpans(100, talk.filter((_, i) => i % 30 !== 29), mine); check('長い録音: 区間が多くても、決めた区間との重なりを数え直さない（区間 580 個・決めた区間 20 個で 4 万回まで）', long.length === 100 && looks < 40000, `${looks} 回`);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

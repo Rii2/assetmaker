@@ -10,7 +10,7 @@ import { activeAttachment, copyTail, isSlotKey, mouthName, pickAttachment, pickH
 import { JAW_OPEN_DEG, JAW_OPEN_TY, lipSyncMotion, mouthReadiness, mouthShapes, mouthStretch } from '../src/rig/lipsync.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { newMotion } from '../src/rig/motion-edit.ts';
-import { animationsFor } from '../src/rig/presets/index.ts';
+import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { renderFrame } from '../src/rig/raster.ts';
 import { copyName, makeColorSkins } from '../src/rig/recolor.ts';
 import { solve, solveStill } from '../src/rig/skeleton.ts';
@@ -436,6 +436,9 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     check('色違い: 印や形の絵の無いスロットも、名指しで着ている色の絵', s.alts !== undefined && Object.keys(s.alts).join() === 'eyeL' && pick(on, 'hairBack', '基本') === '基本 緑' && pick(on, 'eyeL', '基本') === '基本 緑' && pick(on, 'body', '服 汚れ') === '服 汚れ 緑' && pick(on, 'hairBack', 'ショート') === 'ショート' && pick(on, 'itemR', '剣') === '剣',
       [pick(on, 'hairBack', '基本'), pick(on, 'eyeL', '基本'), pick(on, 'body', '服 汚れ')].join());
     check('色違い: 着ていなければ、名指しは元の絵のまま', pick(d, 'hairBack', '基本') === '基本' && pick(d, 'eyeL', '基本') === '基本' && pick(d, 'body', '服 汚れ') === '服 汚れ' && pick(d, 'body', '服') === '服');
+    // 着たまま作った 2 つ目の色を着ても、名指しはその色（間の緑でも、元の色でもない）
+    const e = makeColorSkins(on, [{ name: '青', sources: [GREEN], targets: [[40, 60, 210]] }]).character; const both = applySkin(e, e.skins[1].id);
+    check('色違い: 着たまま作った 2 つ目の色も、名指しで着ている色の絵', ([['hairBack', '基本'], ['eyeL', '基本'], ['body', '服 汚れ']] as const).every(([slot, name]) => pick(both, slot, name) === `${name} 緑 青` && pick(both, slot, `${name} 緑`) === `${name} 緑 青` && pick(applySkin(e, s.id), slot, name) === `${name} 緑`), [pick(both, 'hairBack', '基本'), pick(both, 'eyeL', '基本'), pick(both, 'body', '服 汚れ')].join());
     // 変わる色の無かったスロット: スキンの pick は元の絵のまま。名前の頭が同じ別の絵（場所も大きさも同じ）を、着ている色の写しと取り違えない
     const plain = { ...h, slots: { ...h.slots, body: { ...h.slots.body, variants: h.slots.body.variants.map((v) => ({ ...v, image: blue })) } } };
     const p = makeColorSkins(plain, green('緑')).character; const pw = applySkin(p, p.skins[0].id);
@@ -483,7 +486,8 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     const t = BUILTIN_TEMPLATES.find((x) => x.id === id);
     if (!t) { check(`素体 ${id} がある`, false); continue; }
     const c = buildMannequin(t);
-    const list = animationsFor(t.view, t.family).filter((a) => KNOWN.has(a.id));
+    // 斜めの一覧で形が替わる物（後から足した「斜めの形」）は、変更前から在る元の形で比べる
+    const list = animationsFor(t.view, t.family).filter((a) => KNOWN.has(a.id)).map((a) => PRESET_ANIMATIONS.find((x) => x.id === a.id)!);
     const shut: RigCharacter = { ...applySkin(c, c.skins[1].id), face: { lidL: 1, lidR: 0.9, gazeX: 0.3 } };
     const rows: unknown[] = [itemsOf(solveStill(c, t)), itemsOf(solveStill(shut, t))];
     for (const a of list) for (const u of [0, 0.13, 0.37, 0.61, 1]) rows.push(itemsOf(solve(c, t, sampleAnimation(a, a.duration * u))));

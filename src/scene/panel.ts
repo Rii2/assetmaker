@@ -10,8 +10,11 @@ import { unpackCharacter } from '../rig/package.ts';
 import { browserPng } from '../rig/png-browser.ts';
 import { RigError } from '../rig/types.ts';
 import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
+import type { RigGuide } from '../rig/ui-types.ts';
 import { SLOTS, clearDraft, loadDrafts, saveDraft } from './autosave.ts';
 import type { Draft, DraftSlot } from './autosave.ts';
+import { carryInto, placedText, swappedText, usesMotion } from './carry.ts';
+import type { Carry } from './carry.ts';
 import { addCastMotion, pickedCast, sameCast } from './cast-motion.ts';
 import { castPicture } from './cast-thumb.ts';
 import { DRAFT_FAIL, DRAFT_FULL } from '../project/draft-rows.ts';
@@ -20,7 +23,7 @@ import { isFull } from '../project/drafts.ts';
 import type { WorkPart } from '../project/part.ts';
 import { createSceneClient } from './client.ts';
 import {
-  addActor, addCast, addClip, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
+  addActor, addCast, addClip, addCut, addImage, addImageItem, addSound, camera, dropUnusedVoices, duplicateCut, newProject, place, removeClip, removeCut, removeItem, removeKey, removeLine, removeMotion, removeEffect, removeShake, replaceCastReport, setCut, splitCut,
 } from './edit.ts';
 import { exportRange } from './export/job.ts';
 import type { SceneExportJob } from './export/job.ts';
@@ -51,8 +54,14 @@ import { lightPoint, placeLight, removeLight, setCastRelief, setImageRelief } fr
 import { mountLight } from './ui-light.ts';
 import { createSceneStage } from './ui-stage.ts';
 import { mountSceneTimeline } from './ui-timeline.ts';
+import { repick } from './ui-tl-acts.ts';
+import { TOO_LONG, TOO_MANY_SOUNDS, slicePcm, wavOf } from './ui-voices-kit.ts';
 
-export interface RigSnapshot { character: RigCharacter; template: RigTemplate; motions: RigAnimation[] }
+export interface RigSnapshot {
+  character: RigCharacter; template: RigTemplate; motions: RigAnimation[];
+  /** 見ている動きと、それに敷いた音。動きなし・このキャラに使えない動きなら null。 */
+  showing?: { motionId: string; guide: RigGuide | null } | null;
+}
 export interface SceneHost {
   root: HTMLElement;
   stage: HTMLElement;
@@ -69,7 +78,7 @@ export interface ScenePanel {
   /** 「書き出し」「照明」の段を開く。 */
   openExport(): void;
   openLight(): void;
-  /** アニメの今のキャラを、出演者に足す（いれば入れ替える）。 */
+  /** アニメの今のキャラを、見ている動きと音ごと入れる（もう居れば、姿を入れ替えるか、新しいカットに置く）。 */
   takeFromRig(): void;
   /** 開いている作品（空なら null）。最初の画面の行に出す。 */
   current(): { name: string; thumb?: string } | null;
@@ -187,16 +196,18 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     }
   }
 
-  function confirm(message: string, okText: string): Promise<boolean> {
+  async function confirm(message: string, okText: string): Promise<boolean> { return (await ask(message, okText, 'やめる')) === true; }
+  /** 2 つから選んでもらう窓。選ばずに閉じたら null。 */
+  function ask(message: string, yesText: string, noText: string): Promise<boolean | null> {
     return new Promise((resolve) => {
       const d = document.createElement('dialog'); d.className = 'dialog rig-confirm'; d.setAttribute('aria-label', '確認');
       const head = h('div', 'dialog-head'); head.append(h('h2', undefined, '確認'));
       const body = h('div', 'dialog-body'); body.append(h('p', undefined, message));
       const foot = h('div', 'dialog-foot');
-      const no = h('button', 'btn btn-ghost', 'やめる'); const yes = h('button', 'btn btn-primary', okText); no.type = yes.type = 'button';
-      let ok = false;
-      no.addEventListener('click', () => d.close()); yes.addEventListener('click', () => { ok = true; d.close(); });
-      d.addEventListener('close', () => { d.remove(); resolve(ok); });
+      const no = h('button', 'btn btn-ghost', noText); const yes = h('button', 'btn btn-primary', yesText); no.type = yes.type = 'button';
+      let answer: boolean | null = null;
+      no.addEventListener('click', () => { answer = false; d.close(); }); yes.addEventListener('click', () => { answer = true; d.close(); });
+      d.addEventListener('close', () => { d.remove(); resolve(answer); });
       foot.append(no, yes); d.append(head, body, foot); document.body.append(d); d.showModal(); no.focus();
     });
   }
@@ -359,13 +370,31 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     });
     if (failed.length) host.toast(`入れられなかった物: ${failed.slice(0, 3).join('・')}`, 'error', 6000);
   }
-  /** 出演者を足して、今のカットに置く。 */
-  function putCast(m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[]; name?: string }): void {
+  /** 出演者を足して、今のカットに置く。showing（アニメで見ている動きと音）があれば、それも。 */
+  function putCast(m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[]; name?: string; showing?: RigSnapshot['showing'] }): void {
     const r = addCast(store.project, m);
     if (!r.id) { host.toast('キャラはこれ以上足せません', 'error'); return; }
+    if (m.showing) { putShowing(r.p, store.view.cutId, r.id, m.showing, 'キャラを足す'); return; }
     const a = addActor(r.p, store.view.cutId, r.id);
     store.commit(a.p, 'キャラを足す');
     if (a.id) store.setView({ pick: { kind: 'item', id: a.id } });
+  }
+  /** 見ている動きと敷いた音を、作品に入れる形に（途中から始まる音は、頭を切る）。 */
+  function carryOf({ motionId, guide: g }: NonNullable<RigSnapshot['showing']>): Carry {
+    if (!g) return { motionId, sound: null };
+    const pcm = g.offset < 0 ? slicePcm(g.pcm, -g.offset, g.pcm.length / AUDIO_RATE) : g.pcm;
+    return { motionId, sound: pcm.length ? { name: g.name, bytes: wavOf(pcm), seconds: pcm.length / AUDIO_RATE, offset: Math.max(0, g.offset), volume: g.volume, text: g.text ?? '' } : null };
+  }
+  /** 作品 q のカットに、見ている動きと音ごと置いて、1 手にする。said = 一緒にした事の知らせ（姿の入れ替え）。 */
+  function putShowing(q: SceneProject, cutId: string, castId: string, showing: NonNullable<RigSnapshot['showing']>, label: string, said = ''): void {
+    const x = carryInto(q, cutId, castId, carryOf(showing)); const fresh = cutId !== store.view.cutId;
+    if (!x.itemId) { host.toast('このカットには、これ以上置けません。ほかのカットを選んで、もう一度入れてください', 'error'); return; } // 動きも声も入らないので、何も変えない
+    pause();
+    store.commit(x.p, label);
+    store.setView({ cutId, pick: { kind: 'item', id: x.itemId }, frame: spanOfCut(layoutOf(store.project), cutId)!.start });
+    void media.ensure(store.project);
+    const left = x.left === 'sound' ? TOO_MANY_SOUNDS : x.left === 'time' ? `長くて、カットに収まらない所があります（${TOO_LONG}）` : '';
+    host.toast([said, placedText(q, x, cutId, fresh), left].filter(Boolean).join('。'), left ? 'error' : 'info', said || left ? 7000 : undefined);
   }
   /** 自分の動きを、選んでいるキャラ（居なければ、使える最初のキャラ）に足す。足せない時は、その訳の SceneError。 */
   function takeMotion(a: RigAnimation): void {
@@ -379,23 +408,35 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (chosen || it) store.setView({ ...(it ? { pick: { kind: 'item', id: it.id } } : {}), step: 3 });
     host.toast(`「${a.name}」を「${who}」に足しました。「キャラと絵」の「動き」から選べます`);
   }
-  /** アニメのキャラを、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。 */
-  function takeFromRig(): void {
+  /**
+   * アニメのキャラを、見ている動きと音ごと、今の動画に入れる。前に入れたキャラなら、新しい姿に入れ替える。
+   * その時、見ているのがまだ動画で使っていない自分の動きなら、新しいカットに置くかを聞く。
+   */
+  async function takeFromRig(): Promise<void> {
     const r = rigOrToast();
     if (!r) return;
     const old = store.project.cast.find((c) => c.name === r.character.name && c.template.id === r.template.id);
     if (!old) { putCast(r); return; }
-    swapCast(old.id, r);
+    const own = r.motions.find((m) => m.id === r.showing?.motionId);
+    if (!own || usesMotion(store.project, old.id, own.id)) { swapCast(old.id, r); return; }
+    const fresh = await ask(`「${own.name}」を、新しいカットにしますか`, '新しいカットにする', sameCast(old, r) ? 'やめる' : '姿だけ新しくする');
+    // 聞いている間に、裏の仕事（声を作るなど）が作品を直している事があるので、今の作品で考え直す
+    const now = store.project.cast.find((c) => c.id === old.id); const same = !!now && sameCast(now, r);
+    if (fresh === null || !now) return;
+    if (!fresh) { if (!same) swapCast(now.id, r); return; }
+    const x = same ? null : replaceCastReport(store.project, now.id, r);
+    const c = addCut(x?.p ?? store.project, store.view.cutId);
+    if (!c.id) { host.toast('カットを足せませんでした。カットの数か長さがいっぱいです', 'error'); return; }
+    putShowing(c.p, c.id, now.id, r.showing!, 'カットを足す', x ? swappedText(now.name, x) : '');
   }
-  /** 出演者を、アニメの今の姿に入れ替える。使っていた動きが無くなっていたら、その名前を言う。 */
+  /** 出演者を、アニメの今の姿に入れ替える。使っていた動きと口の絵が無くなっていたら、その名前を言う。 */
   function swapCast(id: string, r: RigSnapshot): void {
     const old = store.project.cast.find((c) => c.id === id);
     if (!old) return;
     if (sameCast(old, r)) { host.toast(`動画の「${old.name}」は、もうアニメの今の姿です。変わっていません`); return; }
-    const x = replaceCastReport(store.project, id, r); const n = x.lost.length;
+    const x = replaceCastReport(store.project, id, r);
     store.commit(x.p, 'キャラを入れ替える');
-    if (n) host.toast(`動画の「${old.name}」を、今の姿に入れ替えました。無くなった動き（${x.lost.slice(0, 3).join('・')}${n > 3 ? ` ほか ${n - 3} つ` : ''}）の所は「待機」にしました`, 'info', 7000);
-    else host.toast(`動画の「${old.name}」を、今の姿に入れ替えました`);
+    host.toast(swappedText(old.name, x), 'info', x.lost.length + x.faces.length ? 7000 : undefined);
   }
   function rigOrToast(): RigSnapshot | null {
     const r = host.getRigCharacter();
@@ -506,7 +547,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   // ---- 中央 ----
   const stage = createSceneStage({
     root: host.stage, store, media, player, seek, toggle,
-    empty: { sample: () => { void replaceWith(() => sampleProject(store.project)); }, cast: () => { const r = rigOrToast(); if (r) putCast(r); }, open: () => { void openPicker(); } },
+    empty: { sample: () => { void replaceWith(() => sampleProject(store.project)); }, cast: () => { void takeFromRig(); }, open: () => { void openPicker(); } },
     zoom: (k) => timeline.zoomBy(k), zoomFit: () => timeline.fit(), thumbsReady: () => timeline.render(), loopChanged: () => timeline.render(),
   });
   const timeline = mountSceneTimeline({
@@ -519,7 +560,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     commit: (n, l, m) => store.commit(n, l, m),
     get busy() { return busyStep !== null; },
     addFiles,
-    addRigCast: () => { const r = rigOrToast(); if (r) putCast(r); },
+    addRigCast: () => { void takeFromRig(); },
     replaceWithRig: (id) => { const r = rigOrToast(); if (r) swapCast(id, r); },
     addSampleCast: () => { const r = addMannequin(store.project); const m = r.p.cast.find((c) => c.id === r.id); if (m) putCast(m); },
     settled, split, castThumb, imageThumb, editRelief: (k, id) => void editRelief(k, id), export: doExport, audition, editMouth: (id) => { pause(); timeline.focusLine(id); }, saveProject,
@@ -570,7 +611,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
   }
   function history(d: -1 | 1): void {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
-    pause(); if (d < 0) store.undo(); else store.redo(); void media.ensure(store.project); }
+    pause(); const was = { project: store.project, view: store.view }; if (d < 0) store.undo(); else store.redo(); repick(store, was); void media.ensure(store.project); }
   function removePicked(): void {
     if (stage.cancel() || timeline.cancel()) return; // 引いている途中なら、それをやめるだけ
     if (timeline.removeMulti()) return;
@@ -601,7 +642,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (!active || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], .ra-menu')) return;
     const mod = e.ctrlKey || e.metaKey; const key = e.key.toLowerCase();
     if (mod && !e.altKey) {
-      if (key === 's' && !e.shiftKey) { e.preventDefault(); void saveProject(); return; }
+      if (key === 's' && !e.shiftKey) { e.preventDefault(); timeline.closePop(); void saveProject(); return; } // 小窓に書きかけの名前・数も、決めてから保存する
       if (key === 'o') { e.preventDefault(); void openPicker(); return; }
       if (typing(e.target) && !isSelect(e.target)) return;
       if (key === 'z') { e.preventDefault(); history(e.shiftKey ? 1 : -1); return; }
@@ -643,7 +684,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     if (key === 's') { if (!timeline.splitMouth()) split(); }
     else if (key === 'k') { const n = now(); const it = pickedItem(store); const lid = pickedLight(store); if (lid) store.commit(placeLight(p, n.cut.id, lid, n.t, {}, true), '照明のキー'); else store.commit(it ? place(p, n.cut.id, it.id, n.t, {}, true) : camera(p, n.cut.id, n.t, {}, true), it ? 'キーを打つ' : 'カメラのキー'); }
     else if (key === 'c') stage.setCameraMode(!stage.cameraMode);
-    else if (key === 'm') { if (!e.repeat) timeline.mark(); }
+    else if (key === 'm') { if (!e.repeat && !timeline.dragging && !stage.dragging) timeline.mark(); } // 引いている途中に打った物は、離した時に消えてしまう
     else if (key === 'i' || key === 'o') timeline.rangeEdge(key === 'i' ? 'in' : 'out');
     else return;
     e.preventDefault();
@@ -666,7 +707,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     });
   }
   function onPaste(e: ClipboardEvent): void {
-    if (!active || typing(e.target)) return;
+    if (!active || typing(e.target) || document.querySelector('dialog[open]')) return; // 画面を覆う窓が開いている間は、後ろの作品に入れない（窓が受ける物は、窓の側が先に取る）
     const fs = [...(e.clipboardData?.files ?? [])];
     if (fs.length) { e.preventDefault(); void addFiles(fs, { slot: 'place' }); }
   }
@@ -687,7 +728,8 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     isBusy: () => busyStep !== null,
     openExport() { store.setView({ step: 5 }); },
     openLight() { store.setView({ step: 6 }); },
-    takeFromRig,
+    // 10 で見ている間だけの見本（重ねる・始まりをずらす）は、10 の欄が隠れた次のコマで外れる（rig/ui-trial.ts）。決めていない動きを入れないように、外れてから受け取る
+    takeFromRig() { requestAnimationFrame(() => requestAnimationFrame(() => { void takeFromRig(); })); },
     current: () => (blank(store.project) ? null : { name: store.project.name, thumb: look(store.project).thumb }),
     slot: () => (blank(store.project) ? null : mySlot),
     resume: (slot) => draftsRead.then(() => openDraft(slot)),

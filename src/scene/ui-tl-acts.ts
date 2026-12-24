@@ -3,10 +3,10 @@ import type { MouthShape } from '../rig/types.ts';
 import { cutOf, setLineMouth } from './edit.ts';
 import { moveSkinKey } from './faces.ts';
 import { addMarker } from './markers.ts';
-import type { SceneStore } from './store.ts';
+import type { SceneStore, SceneView } from './store.ts';
 import { layoutOf, spanOfCut } from './timeline.ts';
 import { SCENE_MAX_MARKERS } from './types.ts';
-import type { Cut, Line, MouthKey } from './types.ts';
+import type { Cut, Line, MouthKey, SceneProject, SkinKey } from './types.ts';
 import { canMoveEdge, dropMouth, moveEdge, setShape, setSmall, splitMouth } from './ui-tl-mouth.ts';
 import { rangeIn, rangeOut, removeRefs } from './ui-tl-model.ts';
 import type { TlRef } from './ui-tl-model.ts';
@@ -79,6 +79,29 @@ export function markHere(store: SceneStore, say: Say): 'new' | 'again' | null {
 export function rangeHere(store: SceneStore, edge: 'in' | 'out'): void {
   const n = layoutOf(store.project).frames; const { range, frame } = store.view;
   store.setView({ range: edge === 'in' ? rangeIn(range, frame, n) : rangeOut(range, frame, n) });
+}
+
+/**
+ * 元に戻す・やり直すの後で、選んでいた口・着替えを選び直す（was = その前）。どちらも番号や時刻で指すので、手が戻ると、隣の口や持ち主（セリフ・キャラ）を指してしまう。
+ * そのままだと、続けて押した S がカットを分け、Delete がセリフやキャラを消す。
+ */
+export function repick(store: SceneStore, was: { project: SceneProject; view: SceneView }): void {
+  const k = was.view.pick; const p = store.project; const { cutId, frame } = store.view;
+  if (cutId !== was.view.cutId) return; // 別のカットの手だった（store が、そのカットを開いている）
+  if (k.kind === 'mouth') {
+    const of = (q: SceneProject): Line | undefined => cutOf(q, cutId)?.lines.find((l) => l.id === k.lineId); const l = of(p); const old = of(was.project)?.mouth;
+    if (!l?.mouth.length || !old || l.mouth.length === old.length) return; // 数が同じなら、番号は同じ口を指している
+    // 選んでいた口がそのまま在れば、その番号。無ければ、今の時刻の口
+    const x = old[k.i]; const kept = l.mouth.findIndex((m, i) => m.t === x?.t && m.shape === x.shape && l.mouth[i + 1]?.t === old[k.i + 1]?.t);
+    const at = (frame - spanOfCut(layoutOf(p), cutId)!.start) / p.fps - l.start; const t = at >= 0 && at < l.duration ? at : x?.t ?? 0;
+    store.setView({ pick: { ...k, i: kept >= 0 ? kept : Math.max(0, l.mouth.filter((m) => m.t <= t + 1e-6).length - 1) } });
+  } else if (k.kind === 'skin') {
+    const of = (q: SceneProject): readonly SkinKey[] => { const it = cutOf(q, cutId)?.items.find((i) => i.id === k.itemId); return it?.kind === 'actor' ? it.skinKeys ?? [] : []; };
+    const near = (a: SkinKey, t: number): boolean => Math.abs(a.t - t) < 1e-4; const now = of(p); const old = of(was.project);
+    const kept = now.find((x) => near(x, k.t)); if (kept && kept.skinId === old.find((x) => near(x, k.t))?.skinId) return; // 選んでいた ◆ は、そのまま在る
+    const back = now.find((x) => !old.some((y) => near(y, x.t))); // 手が戻って、また現れた ◆
+    if (back) store.setView({ pick: { ...k, t: back.t } });
+  }
 }
 
 export function removeMany(store: SceneStore, refs: readonly TlRef[]): void { store.commit(removeRefs(store.project, refs), `${refs.length} 個を消す`); }

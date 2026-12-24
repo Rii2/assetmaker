@@ -37,6 +37,9 @@ const OUT = 'tests/out/rig-animal';
 mkdirSync(OUT, { recursive: true });
 const byId = (id: string): RigTemplate => BUILTIN_TEMPLATES.find((t) => t.id === id)!;
 const anim = (id: string): RigAnimation => PRESET_ANIMATIONS.find((a) => a.id === id)!;
+/** 斜めの一覧でだけ同じ id の動きと替わる形（手を上げる動き。animationsFor が出す）と、それも入れた組み込みの動き全部。 */
+const QUARTER_FORMS = animationsFor('quarter').filter((a) => !PRESET_ANIMATIONS.includes(a));
+const ALL_ANIMATIONS = [...PRESET_ANIMATIONS, ...QUARTER_FORMS];
 const puppets = new Map<string, RigCharacter>(BUILTIN_TEMPLATES.map((t) => [t.id, buildMannequin(t)]));
 const NO_AUTO = { breath: 0, blink: 0, sway: 0 };
 const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.hip.x, t.joints.neck.y - t.joints.hip.y);
@@ -71,11 +74,16 @@ const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.h
   const n = (t: string) => animationsFor(byId(t).view, byId(t).family);
   check('動き: 正面・斜め・横向き・四足のどれにも 20 種以上', ['front-standard', 'quarter-standard', 'side-standard', 'quad-standard'].every((t) => n(t).length >= 20), ['front-standard', 'quarter-standard', 'side-standard', 'quad-standard'].map((t) => `${t} ${n(t).length}`).join('・'));
   check('動き: 人と獣人で同じ物が使える（骨格の型と向きが同じ）', n('front-standard').map((a) => a.id).join() === n('beast-front').map((a) => a.id).join() && n('side-standard').map((a) => a.id).join() === n('beast-side').map((a) => a.id).join());
-  check('動き: 正面の物は、歩き・走りを除いて斜めでも使える', n('front-standard').filter((a) => !n('quarter-standard').includes(a)).map((a) => a.id).join() === 'walk,run');
+  check('動き: 正面の物は、歩き・走りを除いて斜めでも使える', n('front-standard').filter((a) => !n('quarter-standard').some((q) => q.id === a.id)).map((a) => a.id).join() === 'walk,run');
+  check('動き: 斜めで形が替わるのは、手を上げる 5 つだけ・ほかの向きは元の物のまま', QUARTER_FORMS.map((a) => a.id).join() === 'jump,attack,joy,wave,cast' && ['front-standard', 'side-standard', 'quad-standard'].every((t) => n(t).every((a) => PRESET_ANIMATIONS.includes(a))), QUARTER_FORMS.map((a) => a.id).join());
+  // 替わるのは腕の角度と、前腕・手の描く順だけ（id・名前・長さ・繰り返し・組・向き・ほかの骨と絵は、元と 1 つも違わない）
+  const but = (a: RigAnimation): string => JSON.stringify(Object.entries({ ...a, tracks: a.tracks.filter((x) => !(/^arm(Upper|Lower)[LR]$/.test(x.bone) && x.prop === 'rot')), slotTracks: (a.slotTracks ?? []).filter((s) => !/^(armLower|hand)[LR]$/.test(s.slot)) }).sort(([x], [y]) => (x < y ? -1 : 1)));
+  const rows = (a: RigAnimation): string => a.tracks.map((x) => `${x.bone}.${x.prop}`).sort().join();
+  check('斜めの形: 腕の角度と前腕・手の描く順のほかは、同じ id の元の動きと同じ', QUARTER_FORMS.every((a) => but(a) === but(anim(a.id)) && rows(a) === rows(anim(a.id))), QUARTER_FORMS.filter((a) => but(a) !== but(anim(a.id)) || rows(a) !== rows(anim(a.id))).map((a) => a.id).join());
   check('動き: 四足の動きは人に出ない・人の動きは四足に出ない', n('quad-standard').every((a) => a.family === 'quadruped') && n('side-standard').every((a) => a.family === 'humanoid'));
   check('動き: 待機が先頭', n('quad-standard')[0].id === 'quad-idle' && n('quarter-standard')[0].id === 'idle');
   check('自分の動き: 正面で作った物は斜めでも使える・逆は不可・四足と人は混ざらない', motionFits({ family: 'humanoid', views: ['front'], builtin: false }, 'quarter') && !motionFits({ family: 'humanoid', views: ['quarter'], builtin: false }, 'front') && !motionFits({ family: 'humanoid', views: ['side'], builtin: false }, 'side', 'quadruped'));
-  check('動き: 検査が全部空', PRESET_ANIMATIONS.every((a) => validateAnimation(a).length === 0));
+  check('動き: 検査が全部空', ALL_ANIMATIONS.every((a) => validateAnimation(a).length === 0));
   const names = new Map<string, string[]>();
   for (const t of BUILTIN_TEMPLATES) { const l = n(t.id).map((a) => a.name); names.set(t.id, l.filter((x, i) => l.indexOf(x) !== i)); }
   check('動き: 同じ素体の一覧で名前が重ならない', [...names.values()].every((l) => l.length === 0), [...names].filter(([, l]) => l.length).map(([k, l]) => `${k}: ${l.join()}`).join(' / '));
@@ -129,11 +137,13 @@ const unit = (t: RigTemplate): number => Math.hypot(t.joints.neck.x - t.joints.h
 // ---- 繰り返しのつなぎ目・耳としっぽが無いとき ----
 {
   const jump: string[] = [];
-  for (const a of PRESET_ANIMATIONS.filter((x) => x.loop)) {
+  for (const a of ALL_ANIMATIONS.filter((x) => x.loop)) {
     const p = sampleAnimation(a, 0); const q = sampleAnimation(a, a.duration - 1e-6);
     for (const [b, v] of Object.entries(p.bones)) if (Math.abs(v.rot - (q.bones[b]?.rot ?? 0)) > 0.05 || Math.abs(v.ty - (q.bones[b]?.ty ?? 0)) > 1e-3) jump.push(`${a.id}.${b}`);
   }
   check('繰り返す動き: 終わりと始めの姿勢が同じ', jump.length === 0, jump.slice(0, 5).join(', '));
+  const ends = QUARTER_FORMS.filter((x) => !x.loop).flatMap((a) => [0, a.duration].flatMap((time) => { const p = sampleAnimation(a, time); return [...Object.entries(p.bones).filter(([, v]) => Math.abs(v.rot) + Math.abs(v.tx) + Math.abs(v.ty) + Math.abs(v.sx - 1) + Math.abs(v.sy - 1) > 1e-6), ...Object.entries(p.slots).filter(([, s]) => s.z)].map(([k]) => `${a.id}@${time} ${k}`); }));
+  check('斜めの形で 1 回きりの物: 基準の姿勢と描く順で始まり、終わる', ends.length === 0, ends.slice(0, 5).join(', '));
   // 人の素体（耳・しっぽ・下あごの絵が無い）では、その骨のトラックがあっても絵は 1 画素も変わらない
   const only = new Set(['earL', 'earR', 'tail', 'tailMid', 'tailTip', 'jaw']);
   const t = byId('front-standard'); const c = puppets.get(t.id)!;

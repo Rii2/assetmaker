@@ -37,7 +37,7 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
 const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -233,6 +233,8 @@ try {
     await pressToRig();
     await waitFor(dlgOpen('rig-confirm'), 30000, '入れ替えの確かめ');
     check('確かめの文（10 で PSD を開いたときと同じ）', /今のキャラクターを入れ替えますか/.test(await text('dialog.rig-confirm p')), await text('dialog.rig-confirm p'));
+    const ways = await ev(`[...document.querySelectorAll('dialog.rig-confirm button')].map((b) => b.dataset.v + ':' + b.textContent + (b === document.activeElement ? '*' : '')).join()`);
+    check('選び方は 3 つ（初めのフォーカスは「絵だけ差し替える」）', ways === 'no:やめる,yes:新しく取り込む,art:絵だけ差し替える*', ways);
     await answer('rig-confirm', 'no');
     check('「やめる」なら 10 のキャラクターは変わらない', (await ch()).name === '直した子');
     await gotoWs('layers');
@@ -240,7 +242,7 @@ try {
     await waitFor(dlgOpen('rig-confirm'), 30000, '入れ替えの確かめ');
     await answer('rig-confirm', 'yes');
     await waitFor(`${DBG}.store.character?.name === 'hero'`, 30000, '入れ替わる');
-    check('「入れ替える」で入れ替わる', true);
+    check('「新しく取り込む」で入れ替わる', true);
     await gotoWs('layers');
     check('送り終わったらボタンは元の文字に戻る', (await text(TO_RIG)) === 'アニメで動かす' && !(await ev(`document.querySelector('${TO_RIG}').disabled`)));
   });
