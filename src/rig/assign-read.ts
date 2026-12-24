@@ -569,11 +569,11 @@ function settleLimbs(placed: Map<string, Unit[]>, ctx: PlaceCtx): Unit[] {
   if (ctx.view === 'side' && !ctx.quad) oneSide(placed);
   const part = ctx.occupied.size > 0 || !['body', 'hips', 'head', 'face'].some((id) => placed.has(id)); // 差し替え・描き直した所だけの PSD: 決められない絵は、今の絵と合わせる側が決める（未割り当てに出すと、合わせられない）
   for (const chain of CHAINS) for (const side of ['L', 'R']) {
-    const ids = chain.map((id) => id + side), arm = chain === CHAINS[0], here = (): Unit[] => ids.flatMap((id) => placed.get(id) ?? []).filter(always);
+    const ids = chain.map((id) => id + side), arm = chain === CHAINS[0], here = (): Unit[] => ids.flatMap((id) => placed.get(id) ?? []).filter(always), worn = (id: string): Unit[] => (ctx.worn ?? []).filter((w) => w.slot === id && w.u.wear!.seat > 0 && w.u.layers.some(shown)).map((w) => w.u);
     const stems = [...new Set(here().filter((u) => u.stem).sort((a, b) => Number(tipWord(a)) - Number(tipWord(b))).map((u) => u.stem!))]; // 「腕」「脚」を先に決める（「足」「手」は先のことが多い）
     for (const stem of stems) {
       const mine = here().filter((u) => u.stem === stem), ambig = tipWord(mine[0]);
-      if (mine.length < 2 && !(ambig && !arm && here().length > 2)) continue;
+      if (mine.length < 2 && !(ambig && !arm && here().length + worn(ids[2]).length > 2)) continue;
       let folded = false; // 折り曲げて重なった 2 節か、同じ所の 2 枚か分からない組が在る
       const nodes: { s: Shape; units: Unit[] }[] = [];
       for (const { u, s } of mine.map((u) => ({ u, s: shapeIn(u) })).sort((a, b) => b.s.area - a.s.area)) {
@@ -586,8 +586,9 @@ function settleLimbs(placed: Map<string, Unit[]>, ctx: PlaceCtx): Unit[] {
       const apart = (u: Unit): Shape[] => { const s = shapeIn(u); return nodes.some((n) => (n.s.area >= s.area ? samePlace(n.s, s) : samePlace(s, n.s))) ? [] : [s]; };
       const named = ids.map((id) => (placed.get(id) ?? []).filter((u) => always(u) && u.stem !== stem && !(u.soft && nodes.length > 2))), known = named.map((l) => l.flatMap(apart)[0]);
       const one = nodes.length === 1;
+      if (one) known[2] ??= worn(ids[2]).flatMap(apart)[0]; // 「太もも・足・ブーツ」
       if (one && !(ambig && !arm && known[0] && !known[1] && known[2] && !named[0].some((u) => u.limb))) continue;
-      ids.forEach((id, i) => { known[i] ??= (ctx.worn ?? []).filter((w) => w.slot === id && w.u.wear!.seat > 0 && w.u.layers.some(shown)).flatMap((w) => apart(w.u))[0]; });
+      ids.forEach((id, i) => { known[i] ??= worn(id).flatMap(apart)[0]; });
       if ((one && known[1]) || (ambig && arm && known[0])) continue; // 腕の先の「手」が何枚か = 手のひらと指など
 
       const others = known.flatMap((s) => s ?? []), all = nodes.length + others.length, row = [...nodes.map((n) => n.s), ...others], line = folded || (all !== 2 && all !== 3) ? null : inLine(row) ?? (part && all === 2 && gapOf(row[0], row[1]) < Math.max(...row.map(longOf)) ? row : null); // 描き直した所だけの PSD は、中の 1 枚が無くて離れていてもよい
