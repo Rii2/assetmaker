@@ -123,6 +123,21 @@ const mixed = <T>(xs: readonly T[], order: readonly number[]): T[] => order.map(
   check('長い録音: 区間が少なければ、ある分だけ', cut(5, [[0, 1], [2, 3]]) === '0:0-1 1:2-3' && cut(3, []) === '' && cut(0, [[0, 1]]) === '');
   const given = spans([[4, 5], [0, 1], [Number.NaN, 2], [3, 3], [2, 3]]); const copy = JSON.stringify(given);
   check('長い録音: 順がばらばらでも、読めない区間があっても・渡した物は書き換えない', matchSpans(3, given).map((m) => m.span.from).join() === '0,2,4' && JSON.stringify(given) === copy);
+
+  // またいではいけない所（もう手で決めた区間）を渡す
+  type Pairs = readonly (readonly [number, number])[]; const past = (lines: number, xs: Pairs, walls: Pairs): string => matchSpans(lines, spans(xs), spans(walls)).map((m) => `${m.line}:${m.span.from}-${m.span.to}`).join(' ');
+  const rest: Pairs = [[0, 1], [2.8, 3.8], [6, 7], [9, 10]]; const held = past(3, rest, [[1.4, 2.4]]);
+  check('長い録音: もう決めた区間をはさむ 2 つは、間が一番短くてもつながない（ほかの短い所をつなぐ）', held === '0:0-1 1:2.8-3.8 2:6-10' && cut(3, rest) === '0:0-3.8 1:6-7 2:9-10', held);
+  const over = past(2, [[0, 1], [1.2, 2], [4, 5], [7, 8]], [[2.5, 3.5], [5.5, 6.5]]); check('長い録音: つなげずに余った後ろの区間は、当てない', over === '0:0-2 1:4-5' && past(1, [[0, 1], [3, 4]], [[1.5, 2.5]]) === '0:0-1', over);
+  const walls = spans([[5.5, 6.5], [Number.NaN, 99], [1.1, 1.1], [1.15, 1.05], [-Infinity, Infinity], [2.5, 3.5]]); const before = JSON.stringify(walls); const same = matchSpans(2, spans([[0, 1], [1.2, 2], [4, 5], [7, 8]]), walls).map((m) => `${m.line}:${m.span.from}-${m.span.to}`).join(' ');
+  check('長い録音: 決めた区間は、順がばらばらでも、読めない物が混ざってもよい・渡した物は書き換えない', same === '0:0-2 1:4-5' && JSON.stringify(walls) === before, same);
+  let seed = 7; const rnd = (): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; }; const bad: string[] = []; let hard = 0;
+  for (let k = 0; k < 600; k++) {
+    let t = 0; const all = Array.from({ length: 2 + Math.floor(rnd() * 9) }, () => { const from = t + 0.1 + rnd(); t = from + 0.1 + rnd(); return { from, to: t }; }); const done = all.filter(() => rnd() < 0.3); const left = all.filter((x) => !done.includes(x)); const n = 1 + Math.floor(rnd() * 5);
+    const crosses = (r: { span: { from: number; to: number } }[]): boolean => r.some((m) => done.some((w) => w.from < m.span.to && w.to > m.span.from)); const r = matchSpans(n, left, done); if (crosses(matchSpans(n, left))) hard++;
+    if (crosses(r) || r.length > n || r.some((m, i) => m.line !== i || (i > 0 && r[i - 1].span.to > m.span.from)) || JSON.stringify(matchSpans(n, left, [])) !== JSON.stringify(matchSpans(n, left))) bad.push(JSON.stringify([n, left, done]));
+  }
+  check('でたらめな録音 600 本: 決めた区間を 1 つも含まない・上から 1 つずつ・空の並びなら省いた時と同じ', bad.length === 0 && hard > 50, bad[0] ?? `渡さなければ含んでしまう物 ${hard} 本`);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

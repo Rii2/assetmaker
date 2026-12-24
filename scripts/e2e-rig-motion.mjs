@@ -952,6 +952,37 @@ async function main() {
     await rigX(`(d.store.motions.slice().forEach((m) => d.store.removeMotion(m.id, 'x')), d.store.setView({ animId: null, studio: false }), 0)`);
   });
 
+  await step('17', '「?」の付いた入切: 名前・つまみを本物のマウスで押すと切り替わる・「?」は説明が出るだけで切り替わらない', async () => {
+    await setSize(1280, 800, false);
+    await sample('front-standard');
+    await openStep(4);
+    await click('.re-kinds button[data-kind="sheet"]'); // 見積もりは待たない（前の手順の後は、動きが 1 つも選ばれていない）
+    await ev(`document.querySelector('.re-set .rm-details').open = true; true`);
+    await sleep(300);
+    const L = `[...document.querySelectorAll('.re-set label.switch')].find((l) => l.querySelector('.switch-text').firstChild.textContent === '自動の動きを入れる')`;
+    const look = () => ev(`(() => { const l = ${L}; return { on: l.querySelector('input').checked, help: l.querySelector('.help-wrap').classList.contains('open') }; })()`);
+    /** part（空 = 名前の字）の真ん中を、画面の座標で押す。at = 押した所に在った物。 */
+    const hit = async (part) => {
+      const p = await ev(`(() => { const l = ${L}; l.scrollIntoView({ block: 'center' }); const g = document.createRange(); g.selectNode(l.querySelector('.switch-text').firstChild); const q = (${JSON.stringify(part)} ? l.querySelector(${JSON.stringify(part)}) : g).getBoundingClientRect(); const x = q.left + q.width / 2, y = q.top + q.height / 2; return { x, y, at: document.elementFromPoint(x, y)?.className }; })()`);
+      await mouseClick(p.x, p.y);
+      await sleep(200);
+      return { at: p.at, ...(await look()) };
+    };
+    const { on } = await look();
+    let r = await hit('');
+    check('名前を押すと切り替わる・説明は出ない', r.at === 'switch-text' && r.on === !on && !r.help, JSON.stringify({ 前: on, ...r }));
+    r = await hit('.track');
+    check('つまみを押すと元に戻る・説明は出ない', r.at === 'track' && r.on === on && !r.help, JSON.stringify(r));
+    r = await hit('.help');
+    check('「?」を押すと、説明が出るだけ（切り替わらない）', r.at === 'help' && r.on === on && r.help, JSON.stringify(r));
+    await shot('17-switch-help');
+    r = await hit('');
+    check('説明が出ている時も、名前を押すと切り替わる・説明は閉じる', r.on === !on && !r.help, JSON.stringify(r));
+    await hit('.track');
+    const wrong = await ev(`[...document.querySelectorAll('.re-set label.switch')].filter((l) => l.control !== l.querySelector('input')).map((l) => l.querySelector('.switch-text').firstChild.textContent)`);
+    check('④ の入切は、どれも名前の相手が自分の入切', wrong.length === 0, wrong.join(' / '));
+  });
+
   await step('11', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184|Failed to load resource/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));

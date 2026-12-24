@@ -13,8 +13,10 @@ import {
   CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES, SCENE_MAX_SECONDS,
   SCENE_NAME_MAX, SCENE_TEXT_MAX, TRANSITIONS,
 } from '../src/scene/types.ts';
-import type { ActorItem, Background, CameraKey, Cut, SceneProject, Shake, SoundAsset } from '../src/scene/types.ts';
+import type { ActorItem, Background, CameraKey, Cut, Line, SceneProject, Shake, SoundAsset } from '../src/scene/types.ts';
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, parallax, sampleCamera, samplePlace, sampleShake, viewMat } from '../src/scene/view.ts';
+import { mouthFromText } from '../src/voice/index.ts';
+import type { MouthOptions } from '../src/voice/types.ts';
 
 let passes = 0;
 let failures = 0;
@@ -330,6 +332,23 @@ const unique = (p: SceneProject): boolean => { const x = idsOf(p); return new Se
   const off = at(E.setLine(v, c2, r.id, { soundId: null }), r.id);
   check('声を外すと、口は文から作り直す', off.soundId === null && off.mouth !== mouth && off.mouth.length > 2);
   r = must(E.addLine(E.newProject(), 'c1', 0)); check('文なしのセリフも置ける（口は閉じたまま）', r.p.cuts[0].lines[0].duration >= 1 && r.p.cuts[0].lines[0].mouth.every((k) => k.tag === 'closed'));
+}
+{
+  // 作品の「口の動かし方」（lips）は、文から作る口にも効く
+  const lips: MouthOptions = { fps: 12, hold: 3, lead: 0, lips: false, shapes: false }; const text = 'まみむめも、おはよう！'; const json = JSON.stringify;
+  const lineOf = (p: SceneProject, id: string): Line => p.cuts[1].lines.find((l) => l.id === id)!;
+  const edits = (base: SceneProject): { id: string; hand: SceneProject; voiced: SceneProject; made: [string, Line][] } => {
+    const { p, id } = must(E.addLine(base, c2, 1, { text, actorId: b2 })); const mouth = [{ t: 0, tag: 'open' as const }, { t: 0.4, tag: 'closed' as const }];
+    const voiced = E.setLineVoice(p, c2, id, { mime: 'audio/wav', bytes: new Uint8Array(9), duration: 2, voice: { text: 'x', speaker: 1, speed: 1 }, mouth });
+    const after: [string, SceneProject][] = [['足す', p], ['文を直す', E.setLine(p, c2, id, { text: `${text}またね` })], ['長さを直す', E.setLine(p, c2, id, { duration: 1.2 })], ['声を外す', E.setLine(voiced, c2, id, { soundId: null })]];
+    return { id, hand: E.setLine(p, c2, id, { mouth, mouthByHand: true }), voiced, made: after.map(([n, q]) => [n, lineOf(q, id)]) };
+  };
+  const set = edits(E.setProject(S, { lips })); const plain = edits(S);
+  const bad = set.made.filter(([, l]) => json(l.mouth) !== json(mouthFromText(l.text, l.duration, lips)) || json(l.mouth) === json(mouthFromText(l.text, l.duration))).map(([n]) => n);
+  check(`文から作る口は、作品の「口の動かし方」で作る（${set.made.map(([n]) => n).join('・')}）`, bad.length === 0, bad.join());
+  check('文から作る口: 設定の無い作品（前の版の物も）は、標準の作り方のまま', plain.made.every(([, l]) => l.mouth.length > 2 && json(l.mouth) === json(guessMouth(l.text, l.duration))));
+  const kept = (p: SceneProject, patch: Partial<Line>): boolean => { const l = lineOf(E.setLine(p, c2, set.id, patch), set.id); return l.text === '別の文' && json(l.mouth) === json(lineOf(p, set.id).mouth); };
+  check('文から作る口: 設定があっても、手で直した口（長さが同じ間）と、声のある口は作り直さない', kept(set.hand, { text: '別の文', duration: lineOf(set.hand, set.id).duration }) && kept(set.voiced, { text: '別の文' }));
 }
 {
   const hal = S.cuts[1].lines[1]; const aki = S.cuts[1].lines[0];

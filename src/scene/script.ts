@@ -12,12 +12,14 @@ export interface Script { scenes: ScriptScene[]; people: string[]; /** 読み飛
 
 const OPEN = '「『'; const CLOSE: Record<string, string> = { '「': '」', '『': '』' };
 const NAME = /^[^\s「『」』。、！？!?:：（）()#＃]{1,16}$/u;
+/** max 字までの文か。見た目の字の数は s.length を超えないので、短い文は数えない（letters は短い文でも 1 回 10〜20 マイクロ秒かかり、短い文が何万個も続く台本で止まって見える）。 */
+const within = (s: string, max: number): boolean => s.length <= max || letters(s).length <= max;
 /** 1 つのセリフが長いとき、文の切れ目で分ける（1 つ 60 字まで）。 */
 export function splitLong(text: string, max = 60): string[] {
-  if (letters(text).length <= max) return [text];
+  if (within(text, max)) return [text];
   const parts = text.match(/[^。！？!?\n]+[。！？!?」』…]*\n?|[。！？!?\n]+/gu) ?? [text];
   const out: string[] = [];
-  for (const s of parts) { const last = out[out.length - 1]; if (last !== undefined && letters(last + s).length <= max) out[out.length - 1] += s; else out.push(s); }
+  for (const s of parts) { const last = out[out.length - 1]; if (last !== undefined && within(last + s, max)) out[out.length - 1] += s; else out.push(s); }
   return out.flatMap((s) => { const cs = letters(s.trim()); return cs.length <= max ? [cs.join('')] : Array.from({ length: Math.ceil(cs.length / max) }, (_, i) => cs.slice(i * max, (i + 1) * max).join('')); }).filter(Boolean);
 }
 const toneOf = (t: string): ScriptLine['tone'] => (/^[（(].*[）)]$/su.test(t) ? 'think' : /(！！|!!|！？|!\?|ッ！|っ！|ー！)[」』]?$/u.test(t) ? 'shout' : 'say');
@@ -32,11 +34,11 @@ const bare = (t: string): string => (/^[（(][^（(]*[）)]$/su.test(t) ? t.slic
  *  その他の文    ナレーション
  */
 export function parseScript(src: string, cast: readonly string[] = []): Script {
-  // 名前（…）は、ほかの行か出演者にその名前があるときだけ心の声と読む。後ろの行で初めて名前が出ることもあるので、2 回読む
-  const first = readScript(src, cast);
+  // 名前（…）は、ほかの行か出演者にその名前があるときだけ心の声と読む。後ろの行で初めて名前が出ることもあるので、2 回読む（1 回目は名前だけを集める）
+  const first = readScript(src, cast, true);
   return readScript(src, [...cast, ...first.people]);
 }
-function readScript(src: string, known: readonly string[]): Script {
+function readScript(src: string, known: readonly string[], namesOnly = false): Script {
   const names = new Set(known);
   const scenes: ScriptScene[] = []; let cur: ScriptScene | null = null; const people: string[] = []; let notes = 0;
   const scene = (title: string): void => { if (cur && !cur.lines.length && !cur.title) cur.title = title; else { cur = { title, lines: [] }; scenes.push(cur); } };
@@ -45,6 +47,7 @@ function readScript(src: string, known: readonly string[]): Script {
     if (!text) return;
     if (!cur) scene('');
     if (who && !people.includes(who)) people.push(who);
+    if (namesOnly) return;
     const tone = toneOf(text);
     for (const s of splitLong(tone === 'think' ? bare(text) : text)) if (s) cur!.lines.push({ who, text: s, tone });
   };
@@ -61,9 +64,10 @@ function readScript(src: string, known: readonly string[]): Script {
     if (q >= 0) {
       const cs = [...s]; const name = cs.slice(0, q).join('').replace(/[（(][^）)]*[）)]/gu, '').replace(/[\s　：:]+/gu, '');
       if (name === '' || NAME.test(name)) {
-        const close = CLOSE[cs[q]]; let body = cs.slice(q + 1).join(''); const i0 = i; const open = cs[q]; const depth = (t: string): number => { let n = 1; for (const x of t) { if (x === open) n++; else if (x === close) n--; } return n; };
-        // 閉じるかっこが無ければ、空行か 12 行先までの間に探す。無ければこの行だけ
-        if (depth(body) > 0) for (let j = i + 1; j < Math.min(rows.length, i + 12) && rows[j].trim(); j++) { const all = [body, ...rows.slice(i + 1, j + 1).map((r) => r.trim())].join('\n'); if (depth(all) <= 0) { body = all; i = j; break; } }
+        const close = CLOSE[cs[q]]; let body = cs.slice(q + 1).join(''); const i0 = i; const open = cs[q]; const depth = (n: number, t: string): number => { for (const x of t) { if (x === open) n++; else if (x === close) n--; } return n; };
+        // 閉じるかっこが無ければ、空行か 12 行先までの間に探す（1 行ずつ数え足す）。無ければこの行だけ
+        let deep = depth(1, body);
+        if (deep > 0) for (let j = i + 1; j < Math.min(rows.length, i + 12) && rows[j].trim(); j++) { deep = depth(deep, rows[j]); if (deep <= 0) { body = [body, ...rows.slice(i + 1, j + 1).map((r) => r.trim())].join('\n'); i = j; break; } }
         const at = body.lastIndexOf(close); const rest = at < 0 ? '' : body.slice(at + 1).replace(/^[。、\s　]+/u, '').trim();
         // 「〜」と言った。のような地の文は、丸ごとナレーション
         if (name !== '' || !rest) { push(name, at < 0 ? body : body.slice(0, at)); if (rest && !/^[（(].*[）)]$/u.test(rest)) push('', rest); continue; }

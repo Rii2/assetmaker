@@ -1,20 +1,22 @@
 // 作品の編集。どれも引数を書き換えず新しい物を返す。できない操作（上限・無い id）は同じ物を返す。DOM なし・Node で試験できる。
+import { pickAttachment, pickHolds, wornAlts } from '../rig/family.ts';
+import { MOUTH_SLOT } from '../rig/lipsync.ts';
 import { AUTO_DEFAULT } from '../rig/types.ts';
-import type { RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
-import { MOUTH_OPTIONS } from '../voice/types.ts';
+import type { Attachment, RigAnimation, RigCharacter, RigTemplate } from '../rig/types.ts';
+import { MOUTH_OPTIONS, mouthFromText } from '../voice/index.ts';
 import { effectInfo } from './effects.ts';
-import { splitLook } from './faces.ts';
+import { faceRange, skinAtTime, splitLook } from './faces.ts';
 import { editLight, isLight, sampleLightKey } from './lights.ts';
 import { cleanLips, cleanMouth, sameLips, sameMouth } from './mouth.ts';
-import { castMotions } from './pose-track.ts';
-import { guessMouth, readSeconds } from './text.ts';
+import { castMotions, skinnedCharacter } from './pose-track.ts';
+import { readSeconds } from './text.ts';
 import { cleanFps, layoutOf } from './timeline.ts';
 import {
   CUT_MAX, CUT_MIN, FRAME_MAX, FRAME_MIN, SCENE_MAX_CAST, SCENE_MAX_CLIPS, SCENE_MAX_CUTS, SCENE_MAX_EFFECTS, SCENE_MAX_IMAGES, SCENE_MAX_ITEMS, SCENE_MAX_KEYS, SCENE_MAX_LINES,
   SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_NAME_MAX, SCENE_TEXT_MAX,
 } from './types.ts';
 import type {
-  ActorItem, Background, Bubble, CameraKey, CastMember, Cut, Effect, EffectKind, ImageAsset, ImageItem, Line, MotionClip, MouthKey, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip,
+  ActorItem, Background, Bubble, CameraKey, CastMember, Cut, Effect, EffectKind, FaceClip, ImageAsset, ImageItem, Line, MotionClip, MouthKey, PlaceKey, SceneItem, SceneProject, Shake, SoundAsset, SoundClip,
   SubtitleStyle, Transition,
 } from './types.ts';
 import { samplePlace, sampleCamera, parallax } from './view.ts';
@@ -87,24 +89,55 @@ export function addCast(p: SceneProject, m: { name?: string; character: RigChara
 }
 /** 出演者の中身を入れ替える（カットの置き場所・動きはそのまま。無くなった動きは待機に・無いスキンは今の見た目に）。 */
 export const replaceCast = (p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): SceneProject => replaceCastReport(p, id, m).p;
-/** 入れ替えて、使っていたのに無くなった（待機に替えた）動きの名前も返す（使っている順・同じ名前は 1 回）。向きの違うキャラの「待機」になっただけの待機は入れない。 */
-export function replaceCastReport(p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): { p: SceneProject; lost: string[] } {
+/** 名前 name が指す口の絵（探し方は、段の口を出す pose-track.ts と同じ。口を出していないキャラでも探す）。own = 着ている色違いの写し。 */
+function mouthNamed(c: RigCharacter, name: string, own?: readonly string[]): Attachment | null {
+  const m = c.slots[MOUTH_SLOT];
+  return m && pickHolds(m, { pick: name }, own) ? pickAttachment(MOUTH_SLOT, { ...m, active: 0 }, { pick: name }, own) : null;
+}
+const sameImage = (a: Attachment['image'], b: Attachment['image']): boolean => a === b || (a.width === b.width && a.height === b.height && a.data.every((v, i) => v === b.data[i]));
+/**
+ * 名前だけが変わった口の絵の、新しい名前。絵は id で対応するが、別のキャラに入れ替えると関係の無い絵が同じ id を持つので、絵も同じ時だけ。
+ * 同じ名前の絵が先に在って、新しい名前ではその絵を指せない時も null。
+ */
+function renamedMouth(before: RigCharacter, after: RigCharacter, name: string): string | null {
+  const was = mouthNamed(before, name); const now = was && after.slots[MOUTH_SLOT]?.variants.find((v) => v.id === was.id);
+  return now && now.name !== was.name && sameImage(was.image, now.image) && mouthNamed(after, now.name) === now ? now.name : null;
+}
+/**
+ * 入れ替えて、使っていたのに無くなった物の名前も返す（使っている順・同じ名前は 1 回）。
+ * lost = 待機に替えた動き（向きの違うキャラの「待機」になっただけの待機は入れない）。
+ * faces = 表情の段の口の絵（段はそのまま残る。絵を戻して入れ替え直せば、また出る）。名前だけが変わった絵は、段の名前を付け替えて、入れない。
+ */
+export function replaceCastReport(p: SceneProject, id: string, m: { character: RigCharacter; template: RigTemplate; motions?: readonly RigAnimation[] }): { p: SceneProject; lost: string[]; faces: string[] } {
   const old = p.cast.find((c) => c.id === id);
-  if (!old) return { p, lost: [] };
+  if (!old) return { p, lost: [], faces: [] };
   const next: CastMember = { ...old, character: m.character, template: m.template, motions: m.motions ?? [] };
   const have = new Set(castMotions(next).map((a) => a.id)); const had = castMotions(old); const lost = new Set<string>();
   const idle = idleOf(next); const wasIdle = idleOf(old);
   const gone = (c: MotionClip): boolean => !!c.motionId && !have.has(c.motionId);
   const worn = (s: string | null): string | null => (s && next.character.skins.some((k) => k.id === s) ? s : null);
+  const noArt = new Set<string>();
+  const fixMouth = (it: ActorItem, f: FaceClip): FaceClip => {
+    const name = f.mouth; const r = name ? faceRange(it.faces!, f.id, Infinity) : null;
+    if (!name || !r) return f;
+    // 段が出ている間に着る衣装ごとに、前に指していた絵と、今指す絵を比べる（色の写しだけが残っていても、着ていれば在る）
+    const art = (c: RigCharacter, s: string | null): Attachment | null => { const w = skinnedCharacter(c, s); return mouthNamed(w, name, wornAlts(w.skins, MOUTH_SLOT, w.slots[MOUTH_SLOT])); };
+    const skins = [skinAtTime(it, r.start), ...(it.skinKeys ?? []).filter((k) => k.t > r.start && k.t < r.end).map((k) => k.skinId)];
+    const moved = skins.map((s) => ({ was: art(old.character, s), now: art(next.character, worn(s)) })).filter((x) => x.was && x.was.id !== x.now?.id);
+    const to = moved.length ? renamedMouth(old.character, next.character, name) : null;
+    if (!to && moved.some((x) => !x.now)) noArt.add(name);
+    return to ? { ...f, mouth: to } : f;
+  };
   const fix = (it: SceneItem): SceneItem => {
     if (it.kind !== 'actor' || it.castId !== id) return it;
     const skinId = worn(it.skinId);
     const motions = it.motions.some(gone) ? it.motions.map((c) => (gone(c) ? { ...c, motionId: idle } : c)) : it.motions;
     for (const c of it.motions) { const a = gone(c) && c.motionId !== wasIdle && had.find((x) => x.id === c.motionId); if (a) lost.add(a.name); }
     const skinKeys = it.skinKeys?.some((k) => worn(k.skinId) !== k.skinId) ? it.skinKeys.map((k) => ({ ...k, skinId: worn(k.skinId) })) : it.skinKeys;
-    return skinId === it.skinId && motions === it.motions && skinKeys === it.skinKeys ? it : { ...it, skinId, motions, ...(skinKeys ? { skinKeys } : {}) };
+    const fixed = it.faces?.map((f) => fixMouth(it, f)); const faces = fixed?.some((f, i) => f !== it.faces![i]) ? fixed : it.faces;
+    return skinId === it.skinId && motions === it.motions && skinKeys === it.skinKeys && faces === it.faces ? it : { ...it, skinId, motions, ...(skinKeys ? { skinKeys } : {}), ...(faces ? { faces } : {}) };
   };
-  return { p: { ...p, cast: p.cast.map((c) => (c.id === id ? next : c)), cuts: p.cuts.map((c) => (c.items.some((i) => fix(i) !== i) ? { ...c, items: c.items.map(fix) } : c)) }, lost: [...lost] };
+  return { p: { ...p, cast: p.cast.map((c) => (c.id === id ? next : c)), cuts: p.cuts.map((c) => (c.items.some((i) => fix(i) !== i) ? { ...c, items: c.items.map(fix) } : c)) }, lost: [...lost], faces: [...noArt] };
 }
 export function setCastVoice(p: SceneProject, id: string, voice: CastMember['voice']): SceneProject {
   return p.cast.some((c) => c.id === id) ? { ...p, cast: p.cast.map((c) => (c.id === id ? { ...c, voice } : c)) } : p;
@@ -572,7 +605,7 @@ export function addLine(p: SceneProject, cutId: string, t: number, o: { text?: s
   const duration = snapSec(readSeconds(text || 'セリフ'), p.fps);
   const line: Line = {
     id: a.id, text, actorId: actor?.id ?? null, speaker: actor?.name ?? '', start: snapSec(clamp(t, 0, Math.max(0, c.duration - 1 / p.fps)), p.fps), duration, soundId: null, volume: 1,
-    mouth: guessMouth(text, duration), subtitle: true, position: o.position ?? 'bottom',
+    mouth: mouthFromText(text, duration, p.lips), subtitle: true, position: o.position ?? 'bottom',
   };
   if (o.bubble) (line as { bubble?: Bubble }).bubble = limBubble(o.bubble);
   return { p: editCut(a.p, cutId, (x) => ({ ...x, lines: [...x.lines, line].sort((m, n) => m.start - n.start) })), id: a.id };
@@ -593,9 +626,9 @@ export function setLine(p: SceneProject, cutId: string, id: string, patch: Parti
       const soundId = patch.soundId !== undefined ? patch.soundId : l.soundId;
       // 声が無いセリフは、文を直すと長さと口もその文に合わせる
       if (!soundId && patch.text !== undefined && patch.duration === undefined) duration = snapSec(readSeconds(text || 'セリフ'), p.fps);
-      // 手で直した口は、長さが同じ間は残す
+      // 手で直した口は、長さが同じ間は残す。作り直す時は、作品の口の動かし方（lips）で作る
       const kept = l.mouthByHand === true && sameLength(duration, l.duration);
-      const mouth = patch.mouth ?? (!soundId && !kept && (text !== l.text || duration !== l.duration || patch.soundId === null) ? guessMouth(text, duration) : l.mouth);
+      const mouth = patch.mouth ?? (!soundId && !kept && (text !== l.text || duration !== l.duration || patch.soundId === null) ? mouthFromText(text, duration, p.lips) : l.mouth);
       const byHand = patch.mouthByHand ?? (l.mouthByHand === true && mouth === l.mouth);
       const { bubble: _b, mouthByHand: _h, ...rest } = { ...l, ...patch };
       const bubble = patch.bubble === undefined ? l.bubble : patch.bubble;
