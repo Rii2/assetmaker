@@ -1,7 +1,7 @@
 // 演技・会話・感情・動物のしぐさ（正面と斜めで共有）。数の約束は front.ts と同じ（左 = 画面の左・腕を外へ = 左は正）。
 // 耳としっぽのトラックは、その絵が無いキャラクターでは何も起きない（骨だけが動く）。
 import type { BoneTrack, RigAnimation, RigView, SlotTrack } from '../types.ts';
-import { LEG_RATIO, REST, TAU, Z_FRONT, flip, jawOpen, loop, make, mouthFlap, posed, reach, sym, tagAlways, zAt } from './dsl.ts';
+import { LEG_RATIO, REST, TAU, Z_FRONT, flip, jawOpen, loop, make, mouthFlap, posed, reach, reshaped, sym, tagAlways, zAt } from './dsl.ts';
 import type { MakeOpts, PoseKey, PoseSpec } from './dsl.ts';
 
 const sin = Math.sin;
@@ -130,6 +130,14 @@ function shrug(): RigAnimation {
   ]);
   tracks.push(...posed(d, false, [[0, REST], [0.3, p(sym({ earL: -20 }), { tail: -10 }), 'out'], [0.95, sym({ earL: -18 })], [1.3, REST]]));
   return make('shrug', '肩をすくめる', VIEWS, d, false, tracks, [], ACT);
+}
+
+/**
+ * 斜めの形: PSD から来たキャラは、奥の手（50）が後ろ髪（60）より後ろに描かれるので、頭の大きい素体では、開いた奥の手が髪に隠れる。
+ * 手を開いている間だけ、手と持ち物を後ろ髪より前へ出す（素体の順の 94・95 では、足しても腰 110 と胴より後ろのまま = 見た目は変わらない）。
+ */
+function shrugQuarter(): RigAnimation {
+  return reshaped(shrug(), [], ['handR', 'itemR'].map((s) => zAt(s, [[0, 0], [0.2, 14], [1.08, 0]])));
 }
 
 function bow(): RigAnimation {
@@ -421,3 +429,4 @@ export const ACT_PRESETS: readonly RigAnimation[] = [
   laugh(), angry(), sad(), surprise(), shy(), scared(), sleepy(),
   tailWag(), earTwitch(), howl(), sniff(),
 ];
+export const ACT_QUARTER_FORMS: readonly RigAnimation[] = [shrugQuarter()];
