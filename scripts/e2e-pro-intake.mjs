@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { navTo } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -40,7 +41,6 @@ import { box, figure, lay, psd } from './tests/psd-import-figure.ts';
 import { slotDef, slotLabel } from './src/rig/family.ts';
 import { buildMannequin } from './src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from './src/rig/templates.ts';
-import { createProfile, removeProfile } from './browser-profile.mjs';
 const [what, dir, id] = process.argv.slice(1), put = (name, bytes) => writeFileSync(join(dir, name), bytes);
 if (what === 'make') {
   const f = figure(), each = (l, fn) => (l.children ? { ...l, children: l.children.map((k) => each(k, fn)) } : fn(l));
