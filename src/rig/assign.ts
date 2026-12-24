@@ -316,17 +316,18 @@ export function buildCharacter(given: RigSource, t: RigTemplate, o: BuildOptions
 // ---- addVariants ------------------------------------------------------------------------------
 
 /** 今のキャラクターに足す・差し替える時の読み方: 自分のパーツの名前と、四足の前後の境。 */
-export function knownParts(c: RigCharacter, t: RigTemplate, source: RigSource): { custom: Map<string, string>; split?: number } {
-  const custom = new Map<string, string>();
+export function knownParts(c: RigCharacter, t: RigTemplate, source: RigSource): { custom: Map<string, string>; groups: Map<string, string>; split?: number } {
+  const custom = new Map<string, string>(), groups = new Map<string, string>();
   for (const s of c.customSlots) {
-    // 形から足したパーツ（「選択部分から」など）は、同じ名前のレイヤーが 1 枚だけの時に、同じ物とみなす
+    // 形から足したパーツ（「選択部分から」など）は、その名前のグループ（書き出した PSD）か、同じ名前のレイヤーが 1 枚だけの時に、同じ物とみなす
     const n = normalizeName(s.name);
+    groups.set(n, s.id);
     if (!isPlainName(s.name) || source.layers.filter((l) => normalizeName(l.name) === n).length === 1) custom.set(n, s.id);
   }
   // 四足の前後の境は、今のキャラクターの前脚と後ろ脚の付け根の真ん中（取り込む PSD の大きさに直す）
   const J = c.joints, legs = [J.armUpperL, J.armUpperR, J.legUpperL, J.legUpperR];
   const split = t.family === 'quadruped' && legs.every(Boolean) && c.width > 0 ? (legs.reduce((n, p) => n + p.x, 0) / 4) * (source.width / c.width) : undefined;
-  return { custom, split };
+  return { custom, groups, split };
 }
 /** 絵を今のキャラクターのキャンバスの大きさに合わせる。拡大で長辺 4096 を超えることがあるので切る。残らなければ null。 */
 export function fitCanvas(p: Placed, f: number, c: Pick<RigCharacter, 'width' | 'height'>): Pick<Attachment, 'image' | 'x' | 'y'> | null {

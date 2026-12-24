@@ -2,7 +2,7 @@
 // 契約: docs/assetmaker/p9-contract.md §3・pro-contract.md §6.2〜6.4。名前の辞書は slot-names.ts・左右の分けは pair-split.ts・名前の無い物は guess.ts。
 import { flatten } from '../see-through/pixels.ts';
 import { isAnimal, slotDef, variantTag } from './family.ts';
-import { fullness, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
+import { fullness, givenName, guessSlots, isGuessTarget, isPlainName } from './guess.ts';
 import type { Tip } from './guess.ts';
 import { cropOversize } from './layer-image.ts';
 import { splitPairs } from './pair-split.ts';
@@ -31,6 +31,8 @@ export interface OwnPart { name: string; bone: string; group: SlotGroup; layers:
 export interface ReadOptions {
   /** 自分で足したパーツの名前（normalizeName）→ スロット。 */
   custom: ReadonlyMap<string, string>;
+  /** グループの名前としてだけ合わせる、自分のパーツの名前（「レイヤー 2」など。PSD に書き出すと、この名前のグループになる）。 */
+  groups?: ReadonlyMap<string, string>;
   /** もう絵の入っているスロット。 */
   occupied: ReadonlySet<string>;
   /** 四足の前後の境（分かっているとき。替え絵だけの PSD からは決められないので、今の関節から渡す）。 */
@@ -130,9 +132,9 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
   const view = t.view, animal = isAnimal(t);
   const mid = o.split ?? (t.family === 'quadruped' ? quadMidX(source, view) : 0);
   const out: Collected = { units: [], own: [], loose: [], eyes: [], ignored: 0 };
-  const read = (name: string, layer: RigSourceLayer): Hit | null => {
+  const read = (name: string, layer: RigSourceLayer, group = false): Hit | null => {
     // 自分で足したパーツの名前が先（後から増えた読み名に取られないように）
-    const mine = o.custom.get(normalizeName(name));
+    const n = normalizeName(name), mine = o.custom.get(n) ?? (group ? o.groups?.get(n) : undefined);
     if (mine) return { slot: mine, variant: null, folded: true };
     const m = matchSlotName(name, view), kind = kindKey(layer.kind);
     if (!m) { const to = kind || layer.attach ? null : attachOf(name); return to ? { to, variant: null } : null; }
@@ -154,16 +156,17 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     // いちばん内側の読めるグループ。左右が決まっていなければ、（形から当てる時は）外側のグループの側を使う
     let g: Hit | null = null, depth = 0;
     for (let d = layer.path.length - 1; d >= 0; d--) {
-      const h = read(layer.path[d], layer);
+      const h = read(layer.path[d], layer, true);
       if (!h) continue;
       if (!g) { g = h; depth = d + 1; } else g = withSide(g, sideOf(h.slot));
       if (!o.guess || !g.slot?.endsWith('?')) break;
     }
     const mine = read(layer.name, layer);
     const p: Placed = { index, layer, variant: mine?.variant ?? null };
-    // グループの名前が当たっても、子の名前が別のスロットに当たれば子の名前（「顔」の中の「目」「口」、「目」の中の「右目」）
+    // グループの名前が当たっても、子の名前が別のスロットに当たれば子の名前（「顔」の中の「目」「口」、「目」の中の「右目」）。
+    // 「レイヤー 5」のような意味の無い名前が、たまたま同じ名前の自分のパーツに当たっても、グループの方
     const gs = g?.slot;
-    if (mine?.slot && (!gs || (!g!.folded && (!!g!.soft || slotKind(mine.slot) !== slotKind(gs) || (sideOf(mine.slot) !== null && sideOf(mine.slot) !== sideOf(gs)))))) {
+    if (mine?.slot && (!gs || (!g!.folded && !isPlainName(layer.name) && (!!g!.soft || slotKind(mine.slot) !== slotKind(gs) || (sideOf(mine.slot) !== null && sideOf(mine.slot) !== sideOf(gs)))))) {
       out.units.push(unitOf(withSide(mine, sideOf(gs)), layer.name, p));
       return;
     }
@@ -399,7 +402,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
   const c = collect(source, t, o);
   const use = source.layers.filter((l) => !isIgnoredLayer(l));
   // 左右を見分ける真ん中は、体の絵の真ん中（骨に付ける物と、形から当てる時はどこにも入らない物を数えない）
-  const out = new Set([...c.own.filter((w) => !w.given).flatMap((w) => w.layers), ...(o.guess ? c.loose.filter((p) => !shown(p) || !isPlainName(p.layer.name)) : [])].map((p) => p.layer));
+  const out = new Set([...c.own.filter((w) => !w.given).flatMap((w) => w.layers), ...(o.guess ? c.loose.filter((p) => !shown(p) || !isPlainName(givenName(p.layer))) : [])].map((p) => p.layer));
   const bounds = boundsOf(use.filter((l) => !out.has(l))) ?? boundsOf(use);
   const center: Vec2 = bounds ? { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 } : { x: source.width / 2, y: source.height / 2 };
   for (const u of c.units) if (u.group) tidyGroup(u, o.guess, source, c.loose);
@@ -422,9 +425,9 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
       const lead = list.find((u) => u.layers.some(shown)), def = slotDef(null, slot);
       const extra = def ? list.filter((u) => u !== lead && always(u)) : [];
       if (extra.length === 0) continue;
-      const face1 = FACE_KIND.test(slotKind(slot)) && always(lead!);
+      const merge = FACE_KIND.test(slotKind(slot)) && always(lead!);
       for (const u of extra) {
-        if (face1) { joinUnit(lead!, u, source); continue; }
+        if (merge) { joinUnit(lead!, u, source); continue; }
         const face = u.layers.find(shown); // グループの中の、出している絵。重ねた「基本」に入っている元の絵は、替え絵に回す
         c.own.push({ name: u.label, bone: def!.bone, group: def!.group, layers: u.layers.map((p) => (p === face || !shown(p) ? p : { ...p, layer: { ...p.layer, hidden: true } })) });
       }
@@ -442,7 +445,7 @@ export function readSource(source: RigSource, t: RigTemplate, o: ReadOptions): R
     const hits = box && nameless.size > 0 ? guessSlots(source.layers, t, new Set([...placed.keys(), ...o.occupied]), box, known).filter((h) => nameless.has(h.index)) : [];
     const units: Unit[] = [];
     for (const h of hits) {
-      const p = nameless.get(h.index)!, name = p.layer.name;
+      const p = nameless.get(h.index)!, name = givenName(p.layer);
       if (!h.slot) { c.own.push({ name, bone: h.bone, group: boneGroup(h.bone), layers: [p], guessed: true }); continue; }
       units.push({ key: h.slot, label: name, layers: [p], box: boxOf(p.layer), first: p.index });
       if (h.tip) tips.set(h.slot, h.tip);

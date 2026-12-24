@@ -14,6 +14,8 @@ const PLAIN: ReadonlySet<string> = new Set(['', 'レイヤー', 'レイヤ', '�
   'layer', 'newlayer', 'rasterlayer', 'pixellayer', 'pastedlayer', 'group', 'newgroup', 'folder', 'image', 'insertedimage', 'fromselection', 'selection', 'untitled', 'shape', 'rectangle', 'ellipse', 'path', 'smartobject', 'vectorsmartobject']);
 /** 名前に意味が無いか: 「レイヤー 12」「Layer 3 copy」「選択部分から」「挿入されたイメージ」「グループ 1」、数字だけ、空。 */
 export function isPlainName(name: string): boolean { return PLAIN.has(nameStem(name).replace(/ /g, '')); }
+/** 意味が有るかを見る名前。この道具が書き出した PSD の「レイヤー 2 ＞ 基本」（自分のパーツ ＞ 替え絵）は、グループの名前で見る。 */
+export const givenName = (l: Pick<RigSourceLayer, 'name' | 'path'>): string => (/^(基本|絵 \d+)$/.test(l.name) ? l.path[l.path.length - 1] ?? l.name : l.name);
 
 // ---- 形くらべ ------------------------------------------------------------------------------------
 
@@ -98,7 +100,7 @@ export interface GuessHit { index: number; slot: string | null; bone: string; sc
 
 /** 当てる相手か: 名前に意味が無く、見えていて、入っているグループの名前からも読めない絵。box をほとんど覆う絵（背景など）は当てない。 */
 export function isGuessTarget(l: RigSourceLayer, box: Rect): boolean {
-  if (l.hidden || l.attach || l.kind || !isPlainName(l.name)) return false;
+  if (l.hidden || l.attach || l.kind || !isPlainName(givenName(l))) return false;
   if (l.path.some((p) => isIgnoredName(p) || matchSlotName(p, 'front') !== null || attachOf(p) !== null)) return false;
   return !(l.image.width >= box.w * 0.9 && l.image.height >= box.h * 0.9 && fullness(l) > 0.9);
 }

@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { readPsd, type Layer, type Psd } from 'ag-psd';
 import sharp from 'sharp';
 import type { RGBAImage } from '../src/core/types.ts';
-import { buildCharacter } from '../src/rig/assign.ts';
-import { addSkin, addVariant, moveVariant, setActive, setJoint, shiftZ } from '../src/rig/character.ts';
+import { addVariants, buildCharacter } from '../src/rig/assign.ts';
+import { addCustomSlot, addSkin, addVariant, moveVariant, setActive, setJoint, shiftZ } from '../src/rig/character.ts';
 import type { VideoFactory, VideoOptions } from '../src/rig/export/video.ts';
 import { createRigHandler, sanitizeJob } from '../src/rig/handler.ts';
 import { alphaBox } from '../src/rig/layer-image.ts';
@@ -169,6 +169,17 @@ console.log('--- 描き直した絵の相手 ---');
   const shin = box(170, 330, 24, 50, BLUE), toe = box(170, 380, 12, 5, [30, 90, 30]), c = buildCharacter(source(W, H, [raw('足先（左）', toe), raw('すね（左）', shin), ...base]), FRONT, PLAIN).character;
   const joined = source(W, H, [next(raw('すね（左）', stackArt([toe, shin]))), ...base]), step = replaceArt(c, FRONT, joined).character;
   check('すねと 1 枚に描き直した小さな足先も、前の絵のまま残らない', changed(c, step) === 'footL,legLowerL' && diffRate(restOnWhite(step, FRONT), stackOnWhite(joined)) === 0, changed(c, step));
+
+  // この道具の「PSD に書き出す」では、自分のパーツは「挿入されたイメージ ＞ 基本」のようなグループになる（パーツの名前 ＞ 替え絵の名前）
+  const saved = sourceFromPsd(buildRigPsd(plain, QUARTER, {}), '子'), parts = (k: RigCharacter): string => k.customSlots.map((v) => v.name).sort().join();
+  const swap = replaceArt(plain, QUARTER, { ...saved, layers: saved.layers.map(next) }), left = attachments(plain).filter(({ a }) => !sameImage(attachments(swap.character).find((e) => e.a.id === a.id)!.a.image, next({ image: a.image } as RigSourceLayer).image));
+  check('書き出した PSD を描き直して差し替え: 意味の無い名前のパーツも、残らず・増えずに入れ替わる', parts(plain).includes('挿入されたイメージ') && frame(swap.character) === frame(plain) && swap.added === 0 && left.length === 0, `足した ${swap.added}・前のまま ${left.map((e) => `${e.slot}/${e.a.name}`).join()}`);
+  const again = buildCharacter(saved, QUARTER, GUESS).character, gap = diffRate(restOnWhite(again, QUARTER), restOnWhite(plain, QUARTER));
+  check('書き出した PSD を開き直しても、パーツと見た目が同じ', parts(again) === parts(plain) && gap <= 0.1, `${parts(again)}・差 ${gap.toFixed(4)}%`);
+  const made = addCustomSlot(c, '画像', 'head'), mine = addVariant(made.character, made.slotId, '基本', box(0, 0, 40, 40, BLUE).image, 120, 100), count = (k: RigCharacter, id: string): number => k.slots[id]?.variants.length ?? 0;
+  const more = addVariants(mine, FRONT, sourceFromPsd(buildRigPsd(mine, FRONT, {}), 'x'), '夏服'), inHead = addVariants(mine, FRONT, source(W, H, [raw('画像', box(120, 100, 40, 40, RED), { path: ['頭'] })]), '夏服');
+  check('「画像」という名前の自分のパーツにも、書き出した PSD から、今までどおり足せる', count(more.character, made.slotId) === 2 && more.added === 5 && !has(more.notes, '名前が合いません'), more.notes.join(' / '));
+  check('「頭」のグループの中の「画像」は、同じ名前のパーツが在っても、頭の替え絵', count(inHead.character, 'head') === 2 && count(inHead.character, made.slotId) === 1, inHead.notes.join(' / '));
 }
 
 console.log('--- 左右に分ける（編集）---');
