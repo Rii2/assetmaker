@@ -141,6 +141,8 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
     ['1 つの格子の中で閉じて開く', [{ t: 0.41, tag: 'closed' }, { t: 0.45, tag: null }]],
     ['閉じたまま終わる', [{ t: 1.51, tag: 'closed' }]],
     ['閉じて始まる', [{ t: 0, tag: 'closed' }, { t: 0.47, tag: null }]],
+    ['閉じたまま、1 つの格子の中だけ開く', [{ t: 0, tag: 'closed' }, { t: 0.41, tag: null }, { t: 0.45, tag: 'closed' }]],
+    ['閉じたまま、終わりの手前だけ開く', [{ t: 0, tag: 'closed' }, { t: 1.96, tag: null }]],
     ['名指し', [{ t: 0.33, tag: null, pick: '閉じ目' }, { t: 0.71, tag: null, pick: '笑い目' }, { t: 1.12, tag: 'closed', pick: null }, { t: 1.62, tag: 'open' }]],
   ];
   for (const loop of [false, true]) {
