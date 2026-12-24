@@ -28,7 +28,7 @@ const EXTRA = {
 
 const all = readdirSync(join(ROOT, 'scripts')).map((f) => /^e2e-(.+)\.mjs$/.exec(f)?.[1]).filter((n) => n && n !== 'all').sort();
 const GROUPS = [['vecopt', 'restore', 'rig-timeline'], ['layers', 'cutout'], ['view', 'parts'], ['color', 'batch'], ['shell', 'presets', 'rig'],
-  ['pro-stage', 'pro-live', 'pro-timeline'], ['pro-curve', 'pro-motion', 'pro-intake'], ['pro-scene-tl', 'pro-scene-voice'],
+  ['pro-stage', 'pro-live', 'pro-timeline'], ['pro-curve', 'pro-motion', 'pro-intake'], ['pro-scene-tl', 'pro-scene-voice', 'pro-carry'],
   ['rig-studio', 'rig-parts', 'rig-stage', 'rig-motion']]; // 最後の組が、ここに書いていない物も全部流す
 let names = process.argv.slice(2);
 if (names[0] === '--group') {

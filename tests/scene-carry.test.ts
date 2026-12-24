@@ -1,0 +1,175 @@
+// Run with: node --experimental-strip-types --no-warnings tests/scene-carry.test.ts
+// アニメで見ている動きと音を、そのまま動画へ（src/scene/carry.ts・docs/assetmaker/pro-contract.md §11）の試験:
+// 動き・カットの長さ・文の在る音（セリフ）・無い音（効果音）・口の行の直し・途中から始まる音・いっぱい・古い作品・知らせの文。
+import { sampleAnimation } from '../src/rig/anim.ts';
+import { pickAttachment } from '../src/rig/family.ts';
+import { lipSyncMotion, mouthReadiness } from '../src/rig/lipsync.ts';
+import { buildMannequin } from '../src/rig/mannequin.ts';
+import { newMotion } from '../src/rig/motion-edit.ts';
+import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
+import { REST_BONE } from '../src/rig/types.ts';
+import type { MouthKey, PngCodec, RigAnimation, SwapKey } from '../src/rig/types.ts';
+import { carryInto, placedText, swappedText, usesMotion } from '../src/scene/carry.ts';
+import type { Carry } from '../src/scene/carry.ts';
+import * as E from '../src/scene/edit.ts';
+import { packScene, unpackScene } from '../src/scene/package.ts';
+import { PoseTrack, castMotions } from '../src/scene/pose-track.ts';
+import { addMannequin, sampleProject } from '../src/scene/sample.ts';
+import { AUDIO_RATE, SCENE_FPS, SCENE_MAX_ITEMS, SCENE_MAX_SECONDS, SCENE_MAX_SOUNDS, SCENE_TEXT_MAX } from '../src/scene/types.ts';
+import type { ActorItem, SceneProject } from '../src/scene/types.ts';
+import { slicePcm, wavOf } from '../src/scene/ui-voices-kit.ts';
+import { mouthFromText } from '../src/voice/index.ts';
+import { oldMouths } from './scene-old-mouth.ts';
+
+let passes = 0;
+let failures = 0;
+function check(name: string, ok: boolean, detail = ''): void {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+  if (ok) passes++; else failures++;
+}
+const J = JSON.stringify;
+const must = (r: E.Added): { p: SceneProject; id: string } => { if (r.id === null) throw new Error('足せませんでした'); return { p: r.p, id: r.id }; };
+const front = BUILTIN_TEMPLATES.find((t) => t.view === 'front')!;
+const two = buildMannequin(front); // 口の絵は「基本」と「開き」
+const one = buildMannequin(front, { variants: false }); // 口の絵は 1 枚だけ
+/** 口の形（どれもコマの境目ではない時刻。境目ちょうどだと、端数の丸めで 1 コマ前後する）。 */
+const SPOKEN: MouthKey[] = [{ t: 0, tag: 'closed', shape: 'n', level: 0 }, { t: 0.21, tag: 'open', shape: 'a', level: 1 }, { t: 0.51, tag: 'open', shape: 'i', level: 0.3 }, { t: 0.91, tag: 'closed', shape: 'n', level: 0 }, { t: 1.21, tag: 'open', shape: 'o', level: 0.8 }];
+/** 10 の「セリフから口パクを作る」と同じ動き（2.08 秒・1 回きり）。 */
+const lip = (character = two): RigAnimation => lipSyncMotion('front', { name: 'セリフ: あいう', duration: 2.08, mouth: SPOKEN, id: 'user-lip', family: character.family, character });
+const mine = (id: string, o: Partial<RigAnimation> = {}): RigAnimation => ({ ...newMotion('front', { name: id, duration: 1, loop: true, id: `user-${id}` }), ...o });
+/** 口の行だけの動き。 */
+const row = (tags: SwapKey[], o: Partial<RigAnimation> = {}): RigAnimation => mine('row', { loop: false, duration: 2, slotTracks: [{ slot: 'mouth', tags }], ...o });
+/** 出演者が 1 人いる、まっさらな作品。 */
+const stageOf = (motions: readonly RigAnimation[], character = two, base = E.newProject()): { p: SceneProject; id: string } => must(E.addCast(base, { character, template: front, motions, name: '人' }));
+const sound = (o: Partial<NonNullable<Carry['sound']>> = {}): NonNullable<Carry['sound']> => ({ name: 'こえ', bytes: new Uint8Array([1, 2, 3]), seconds: 2.08, offset: 0, volume: 1, text: '', ...o });
+const go = (motions: readonly RigAnimation[], motionId: string, s: Carry['sound'] = null, o: { character?: typeof two; base?: SceneProject } = {}): ReturnType<typeof carryInto> => { const a = stageOf(motions, o.character, o.base); return carryInto(a.p, a.p.cuts[0].id, a.id, { motionId, sound: s }); };
+const actorOf = (p: SceneProject, i = 0): ActorItem => p.cuts[i].items.at(-1) as ActorItem;
+const clips = (p: SceneProject, i = 0): string => actorOf(p, i).motions.map((m) => `${m.motionId}@${m.start}x${m.speed}`).join();
+
+// ---- 1. 動き ----
+{
+  const x = go([lip()], 'user-lip'); const a = stageOf([lip()]); const plain = must(E.addActor(a.p, 'c1', a.id)); const was = plain.p.cuts[0].items[0] as ActorItem;
+  check('見ていた動きを、頭からカットの終わりまで（元の速さ）', clips(x.p) === 'user-lip@0x1' && x.itemId === actorOf(x.p).id && x.lineId === null && x.left === null, clips(x.p));
+  check('動きのほか（置く所・大きさ・揺れ・影・背景・カメラ）は、ふつうに置いた時と同じ', J({ ...actorOf(x.p), motions: 0 }) === J({ ...was, motions: 0 }) && J({ ...x.p.cuts[0], items: 0, duration: 0 }) === J({ ...plain.p.cuts[0], items: 0, duration: 0 }));
+  const gone = go([lip()], 'user-nai'); const idle = E.idleOf(gone.p.cast[0]);
+  check('その出演者の一覧に無い動きなら、今までどおり「待機」・長さも 3 秒のまま', clips(gone.p) === `${idle}@0x1` && gone.p.cuts[0].duration === 3 && J(gone.p.cuts) === J(plain.p.cuts), clips(gone.p));
+  const side = go([lip(), { ...mine('side'), views: ['side'] }], 'user-side'); check('このキャラの向きに使えない動きでも、「待機」', clips(side.p) === `${idle}@0x1`, clips(side.p));
+  const walk = go([], 'walk'); check('組み込みの動きも、見ていた物で置く', clips(walk.p) === 'walk@0x1' && walk.p.cuts[0].duration === 3, clips(walk.p));
+  check('元の作品は書き換えない・置けないカットや人なら何もしない', a.p.cuts[0].items.length === 0 && carryInto(a.p, 'c999', a.id, { motionId: 'walk', sound: null }).p === a.p && carryInto(a.p, 'c1', 'm999', { motionId: 'walk', sound: null }).itemId === null);
+}
+
+// ---- 2. カットの長さ ----
+{
+  const secs = (fps: number, m: RigAnimation, s: Carry['sound'] = null): number => go([m], m.id, s, { base: E.newProject({ fps }) }).p.cuts[0].duration;
+  const once = (d: number): RigAnimation => mine('once', { loop: false, duration: d }); const near = (a: number, b: number): boolean => Math.abs(a - b) < 1e-9;
+  check('1 回きりの動き: 動きの終わりまで（コマに切り上げ）', SCENE_FPS.every((fps) => { const d = secs(fps, once(2.08)); return near(d * fps, Math.round(d * fps)) && d >= 2.08 - 1e-9 && d < 2.08 + 1 / fps; }) && near(secs(30, once(2)), 2) && near(secs(24, once(1.25)), 1.25), SCENE_FPS.map((fps) => secs(fps, once(2.08))).join());
+  check('音が動きより長ければ、音の終わりまで（ずれも足す）', near(secs(30, once(1), sound({ seconds: 2, offset: 0.5 })), 2.5) && near(secs(30, once(3), sound({ seconds: 2, offset: 0.5 })), 3));
+  check('繰り返す動き: 音が無ければ今のまま・音が在れば、1 周と音の遅い方', secs(30, mine('loop')) === 3 && near(secs(30, mine('loop'), sound({ seconds: 1.7 })), 1.7) && near(secs(30, mine('loop', { duration: 4 }), sound({ seconds: 1.7 })), 4));
+  check('短すぎる動きでも 0.5 秒', SCENE_FPS.every((fps) => near(secs(fps, once(0.25)), 0.5)));
+  // 何か在るカット
+  const a = stageOf([lip()]); const filled = (p: SceneProject, d: number): string => { const x = carryInto(E.setCutDuration(p, 'c1', d), 'c1', a.id, { motionId: 'user-lip', sound: null }); return x.p.cuts[0].duration.toFixed(3); };
+  const img = must(E.addImage(a.p, { name: '絵', mime: 'image/png', bytes: new Uint8Array(4), width: 9, height: 9 })); const snd = must(E.addSound(a.p, { name: '音', mime: 'audio/wav', bytes: new Uint8Array(4), duration: 1 }));
+  const others = [must(E.addActor(a.p, 'c1', a.id)).p, must(E.addImageItem(img.p, 'c1', img.id)).p, must(E.addLine(a.p, 'c1', 0, { text: 'ねえ' })).p, must(E.addClip(snd.p, 'c1', snd.id, 0)).p];
+  check('人・絵・セリフ・効果音のどれかが在るカットは、縮めない・足りなければ伸ばす', others.every((p) => filled(p, 5) === '5.000' && filled(p, 1) === '2.100') && filled(a.p, 5) === '2.100', others.map((p) => `${filled(p, 5)}/${filled(p, 1)}`).join());
+  check('何か在るカットに、繰り返す動きだけなら、短くても今のまま', carryInto(E.setCutDuration(others[2], 'c1', 0.5), 'c1', a.id, { motionId: 'walk', sound: null }).p.cuts[0].duration === 0.5);
+}
+
+// ---- 3. 文の在る音 = セリフ ----
+{
+  const m = lip(); const x = go([m], m.id, sound({ text: ' あいう ', volume: 0.6, offset: 0.5 })); const c = x.p.cuts[0]; const l = c.lines[0]; const s = x.p.sounds[0];
+  check('セリフになる: 文・話す人・始まり・字幕・音量', c.lines.length === 1 && x.lineId === l.id && l.text === 'あいう' && l.actorId === x.itemId && l.speaker === '人' && l.start === 0.5 && l.subtitle && l.volume === 0.6 && c.sounds.length === 0, J({ ...l, mouth: 0 }));
+  check('声はその音のまま・「手で直した口」の印は付けない', x.p.sounds.length === 1 && l.soundId === s.id && s.bytes.length === 3 && s.duration === 2.08 && s.mime === 'audio/wav' && !('mouthByHand' in l) && !('voice' in s));
+  check('長い文は 400 文字まで', [...go([m], m.id, sound({ text: 'あ'.repeat(900) })).p.cuts[0].lines[0].text].length === SCENE_TEXT_MAX);
+  // 今までの操作で作ったセリフと、項目が同じ（.amscene の形は変えない）
+  const hand = E.setLineVoice(must(E.addLine(E.newProject(), 'c1', 0, { text: 'あいう' })).p, 'c1', 'l2', { mime: 'audio/wav', bytes: new Uint8Array(3), duration: 1, mouth: [] }); const keys = (o: object): string => Object.keys(o).sort().join();
+  check('セリフと音の項目は、今までの物と同じ', keys(l) === keys(hand.cuts[0].lines[0]) && keys(s) === keys(hand.sounds[0]) && keys(x.p) === keys(E.newProject()), keys(l));
+}
+
+// ---- 4. 口の行 → セリフの口 ----
+{
+  const mouth = (m: RigAnimation, s: Partial<NonNullable<Carry['sound']>> = {}): string => go([m], m.id, sound({ text: 'あいう', ...s })).p.cuts[0].lines[0].mouth.map((k) => `${+k.t.toFixed(3)}${k.tag === 'open' ? '開' : '閉'}${k.shape ?? ''}${k.level ?? ''}`).join(' ');
+  const tags = lip().slotTracks![0].tags!;
+  check('声と同じ頭なら、動きの口の行のまま（形・開き具合・声の終わりの閉じも）', mouth(lip()) === '0閉n0 0.21開a1 0.51開i0.3 0.91閉n0 1.21開o0.8 2.08閉n' && tags.length === 6, mouth(lip()));
+  check('声が後から始まれば、セリフの頭からの秒に直す（頭には、その時の口）', mouth(lip(), { offset: 0.3, seconds: 1.5 }) === '0開a1 0.21開i0.3 0.61閉n0 0.91開o0.8', mouth(lip(), { offset: 0.3, seconds: 1.5 }));
+  check('名前で指す絵: 読める形はその形・読めなければ開き・「出さない」は閉じ・「そのまま」も閉じ', mouth(row([{ t: 0, tag: null, pick: '口_い' }, { t: 0.2, tag: null, pick: '叫び' }, { t: 0.4, tag: null, pick: null }, { t: 0.6, tag: null }, { t: 0.8, tag: null, pick: '閉じ' }, { t: 1, tag: 'closed', shape: 'n', pick: 'あ' }])) === '0開i 0.2開 0.4閉n 0.6閉 0.8閉n 1開a', mouth(row([{ t: 0, tag: null, pick: '口_い' }, { t: 0.2, tag: null, pick: '叫び' }, { t: 0.4, tag: null, pick: null }, { t: 0.6, tag: null }, { t: 0.8, tag: null, pick: '閉じ' }, { t: 1, tag: 'closed', shape: 'n', pick: 'あ' }])));
+  check('形の付く前の口の行（開きと閉じだけ）も、そのまま', mouth(row([{ t: 0, tag: 'closed' }, { t: 0.3, tag: 'open' }, { t: 0.6, tag: 'closed' }])) === '0閉 0.3開 0.6閉');
+  check('途中から始まる口の行: それまでは閉じ', mouth(row([{ t: 0.4, tag: 'open', shape: 'e' }])) === '0閉 0.4開e', mouth(row([{ t: 0.4, tag: 'open', shape: 'e' }])));
+  const loop = row([{ t: 0, tag: 'closed' }, { t: 0.5, tag: 'open' }], { loop: true, duration: 1 }); check('繰り返す動き: セリフの終わりまで、周ごとに並ぶ', mouth(loop, { offset: 0.25, seconds: 2 }) === '0閉 0.25開 0.75閉 1.25開 1.75閉 2.25開', mouth(loop, { offset: 0.25, seconds: 2 }));
+  // 口の行が無い動き・持っていない動き: 文から（作品の口の動かし方で）
+  const lips = { fps: 12, hold: 3, lead: 1, lips: true, shapes: true }; const base = E.setProject(E.newProject(), { lips }); const line = (m: RigAnimation, id: string) => go([m], id, sound({ text: 'こんにちは' }), { base }).p.cuts[0].lines[0].mouth;
+  check('口の行の無い動き・一覧に無い動きなら、文から作る（作品の「口の動かし方」で）', J(line(mine('nod'), 'user-nod')) === J(mouthFromText('こんにちは', 2.08, lips)) && J(line(lip(), 'user-nai')) === J(mouthFromText('こんにちは', 2.08, lips)) && line(mine('nod'), 'user-nod').some((k) => k.tag === 'open'));
+}
+
+// ---- 5. 動画で見える口が、アニメで見ていた口と同じ ----
+{
+  const calm = { breath: 0, blink: 0, sway: 0 };
+  /** 全部のコマで、動画の口（絵と伸び）と、アニメの同じ時刻の口を比べる。違ったコマと、いちばん大きい縦の伸び。 */
+  const compare = (character: typeof two, offset: number): { bad: number[]; sy: number; keys: number } => {
+    const m = lip(character); const x = go([m], m.id, sound({ text: 'あいう', offset, seconds: 2.08 - offset }), { character }); const p = E.setItem(x.p, 'c1', x.itemId!, { auto: calm }); const c = p.cuts[0]; const bad: number[] = []; let sy = 0;
+    const track = new PoseTrack({ member: p.cast[0], item: c.items[0] as ActorItem, lines: c.lines, fps: p.fps });
+    for (let f = 0; f < Math.round(c.duration * p.fps); f++) {
+      const a = track.pose(f); const b = sampleAnimation(m, f / p.fps); const s = character.slots.mouth; const u = a.bones.mouth ?? REST_BONE; const v = b.bones.mouth ?? REST_BONE; sy = Math.max(sy, u.sy);
+      if (pickAttachment('mouth', s, a.slots.mouth) !== pickAttachment('mouth', s, b.slots.mouth) || Math.abs(u.sx - v.sx) > 1e-6 || Math.abs(u.sy - v.sy) > 1e-6) bad.push(f);
+    }
+    return { bad, sy, keys: c.lines[0].mouth.length };
+  };
+  const a = [compare(two, 0), compare(two, 0.5)]; check('「開き」の絵が在るキャラ: どのコマも同じ口', mouthReadiness(two) === 'ok' && a.every((r) => !r.bad.length && r.keys > 0), J(a));
+  const b = [compare(one, 0), compare(one, 0.5)]; check('口の絵が 1 枚だけのキャラ: どのコマも同じ口（動きとセリフの両方で伸ばして、2 倍近くにしない）', mouthReadiness(one) === 'no-open' && b.every((r) => !r.bad.length && r.sy > 1.5 && r.sy < 1.9 + 1e-6), J(b));
+  const plain = go([mine('nod')], 'user-nod', sound({ text: 'あいう' }), { character: one }).p.cuts[0].lines[0]; check('口の絵が 1 枚でも、動きが口を伸ばさないなら、セリフの口で話す', plain.mouth.some((k) => k.tag === 'open'));
+}
+
+// ---- 6. 文の無い音 = 効果音・途中から始まる音 ----
+{
+  const m = lip(); const x = go([m], m.id, sound({ offset: 0.4, volume: 0.25, text: '  ' })); const c = x.p.cuts[0]; const e = c.sounds[0];
+  check('効果音になる: 始まり・音量・名前・繰り返さない', c.lines.length === 0 && x.lineId === null && c.sounds.length === 1 && e.start === 0.4 && e.offset === 0 && e.duration === null && e.volume === 0.25 && !e.loop && x.p.sounds[0].name === 'こえ' && e.soundId === x.p.sounds[0].id && Math.abs(c.duration - 2.5) < 1e-9, J(e));
+  const track = new PoseTrack({ member: x.p.cast[0], item: actorOf(x.p), lines: c.lines, fps: 30 }); check('口は、動きの口の行がそのまま動く', track.pose(9).slots.mouth?.tag === 'open' && track.pose(30).slots.mouth?.tag === 'closed');
+  // 0.5 秒の所から始まる音（画面の側と同じ切り方）: 頭を切って 0 秒から
+  const pcm = { channels: [Float32Array.from({ length: 2 * AUDIO_RATE }, (_, i) => (i < AUDIO_RATE / 2 ? 0.5 : -0.25))], length: 2 * AUDIO_RATE }; const cut = slicePcm(pcm, 0.5, 2); const bytes = wavOf(cut); const first = new DataView(bytes.buffer, bytes.byteOffset).getInt16(44, true);
+  const y = go([m], m.id, sound({ text: 'あいう', bytes, seconds: cut.length / AUDIO_RATE })); check('途中から始まる音: 頭を切った音を 0 秒から。口の時刻は、動きのまま', cut.length === 1.5 * AUDIO_RATE && first < 0 && y.p.cuts[0].lines[0].start === 0 && y.p.sounds[0].duration === 1.5 && y.p.cuts[0].lines[0].mouth[1].t === 0.21, `${first} ${J(y.p.cuts[0].lines[0].mouth[1])}`);
+}
+
+// ---- 7. いっぱい ----
+{
+  const m = lip(); const many = (n: number): SceneProject => ({ ...E.newProject(), sounds: Array.from({ length: n }, (_, i) => ({ id: `s${100000 + i}`, name: `音 ${i}`, mime: 'audio/wav', bytes: new Uint8Array(1), duration: 1 })) });
+  const tight = go([m], m.id, sound({ text: 'あいう', seconds: 9 }), { base: many(SCENE_MAX_SOUNDS) }); check('音がいっぱい: 動きだけ置く（長さも動きの分）・入らなかったと返す', tight.left === 'sound' && clips(tight.p) === 'user-lip@0x1' && tight.lineId === null && !tight.p.cuts[0].lines.length && tight.p.sounds.length === SCENE_MAX_SOUNDS && Math.abs(tight.p.cuts[0].duration - 2.1) < 1e-9, `${tight.left} ${tight.p.cuts[0].duration}`);
+  check('音がいっぱいでも、音の無い動きなら、入らなかった物は無い・あと 1 つなら入る', go([m], m.id, null, { base: many(SCENE_MAX_SOUNDS) }).left === null && go([m], m.id, sound({ text: 'あいう' }), { base: many(SCENE_MAX_SOUNDS - 1) }).left === null && go([m], m.id, sound(), { base: many(SCENE_MAX_SOUNDS) }).left === 'sound');
+  // 全部で 10 分まで: 最後のカットには、あと 5 秒しか無い
+  const a = stageOf([m]); let p = E.setCutDuration(a.p, 'c1', 120); for (const d of [120, 120, 120, 115, 3]) { const c = must(E.addCut(p, null)); p = E.setCutDuration(c.p, c.id, d); }
+  const last = p.cuts[5].id; const room = (s: Carry['sound']): ReturnType<typeof carryInto> => carryInto(p, last, a.id, { motionId: m.id, sound: s }); const total = (q: SceneProject): number => q.cuts.reduce((n, c) => n + c.duration, 0);
+  const over = room(sound({ seconds: 8, offset: 1 })); check('全部の長さがいっぱい: 伸ばせる所まで伸ばして、音は置く・収まらない所があると返す', over.left === 'time' && over.p.cuts[5].duration === 5 && total(over.p) === SCENE_MAX_SECONDS && over.p.cuts[5].sounds[0].start === 1, `${over.left} ${over.p.cuts[5].duration}`);
+  const late = room(sound({ seconds: 8, offset: 6, text: 'あいう' })); check('カットの終わりより後に始まる音は、違う時刻に置かない', late.left === 'time' && !late.p.cuts[5].lines.length && !late.p.sounds.length && late.itemId !== null);
+  check('収まる時は、入らなかった物は無い', room(sound({ seconds: 4, offset: 1 })).left === null);
+  let full = a.p; for (let i = 0; i < SCENE_MAX_ITEMS; i++) full = must(E.addActor(full, 'c1', a.id)).p; const no = carryInto(full, 'c1', a.id, { motionId: m.id, sound: sound() }); check(`人と絵が ${SCENE_MAX_ITEMS} 個のカットには置けない（作品はそのまま）`, no.itemId === null && no.p === full && no.left === null);
+}
+
+// ---- 8. 古い作品・保存 ----
+{
+  const png: PngCodec = {
+    async encode(img) { const out = new Uint8Array(8 + img.data.length); const v = new DataView(out.buffer); v.setUint32(0, img.width); v.setUint32(4, img.height); out.set(img.data, 8); return out; },
+    async decode(b) { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); return { width: v.getUint32(0), height: v.getUint32(4), data: new Uint8ClampedArray(b.subarray(8)) }; },
+  };
+  const old = oldMouths(sampleProject()); const c2 = old.cuts[1].id; const who = must(E.addCast(old, { character: two, template: front, motions: [lip()], name: '人' })); const x = carryInto(who.p, c2, who.id, { motionId: 'user-lip', sound: sound({ text: 'あいう' }) }); const c = x.p.cuts[1];
+  check('古い作品（形の無い口）に足しても、前からある物は同じ物のまま', x.p.cuts[0] === old.cuts[0] && x.p.cuts[2] === old.cuts[2] && old.cuts[1].items.every((i) => c.items.includes(i)) && old.cuts[1].lines.every((l) => c.lines.includes(l)) && c.duration === old.cuts[1].duration && c.lines.length === old.cuts[1].lines.length + 1);
+  const back = (await unpackScene(await packScene(x.p, png), png)).project;
+  /** 項目の並びをそろえた中身（保存すると、項目の順だけは変わる）。 */
+  const flat = (p: SceneProject): string => J([p.cuts, p.sounds, p.cast.map((m) => m.motions)], (_k, v: unknown) => (v instanceof Uint8Array ? [...v] : typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+  check('保存して開いても同じ（カット・音・出演者の動き）', flat(back) === flat(x.p) && back.cuts[1].lines.some((l) => l.text === 'あいう' && l.mouth.length === 6));
+  check('使っている動きを見分ける', usesMotion(x.p, who.id, 'user-lip') && !usesMotion(who.p, who.id, 'user-lip') && !usesMotion(x.p, old.cast[0].id, 'user-lip') && !usesMotion(x.p, who.id, 'walk'));
+}
+
+// ---- 9. 知らせの文 ----
+{
+  const none = { lost: [], faces: [] };
+  check('入れ替えの知らせ: 無くなった物が無い時と、動きだけの時は、今までの文のまま', swappedText('アキ', none) === '動画の「アキ」を、今の姿に入れ替えました' && swappedText('アキ', { ...none, lost: ['投げる', 'ばんざい', '走る', '跳ぶ', '寝る'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる・ばんざい・走る ほか 2 つ）の所は「待機」にしました');
+  check('入れ替えの知らせ: 無くなった口の絵の名前も言う（3 つまで）・両方なら 1 つにまとめる', swappedText('アキ', { ...none, faces: ['笑い口'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった口の絵（笑い口）の所は、ふつうの口にしました'
+    && swappedText('アキ', { lost: ['投げる'], faces: ['い', 'ろ', 'は', 'に'] }) === '動画の「アキ」を、今の姿に入れ替えました。無くなった動き（投げる）の所は「待機」にしました。無くなった口の絵（い・ろ・は ほか 1 つ）の所は、ふつうの口にしました');
+  const a = stageOf([lip()]); const said = (s: Carry['sound'], fresh = false): string => placedText(a.p, carryInto(a.p, 'c1', a.id, { motionId: 'user-lip', sound: s }), 'c1', fresh);
+  check('置いた知らせ: 動きの名前・音をどこに入れたか', said(null) === '「セリフ: あいう」で置きました' && said(sound({ text: 'あいう' })) === '「セリフ: あいう」で置きました。声は「セリフ」に入れました' && said(sound()) === '「セリフ: あいう」で置きました。音は「効果音」に入れました' && said(sound({ text: 'あいう' }), true) === '「セリフ: あいう」を、新しいカットに置きました。声は「セリフ」に入れました', said(sound({ text: 'あいう' }), true));
+  check('置いた知らせ: 入らなかった音は「入れました」と言わない・使えない動きは「待機」', placedText(a.p, carryInto(a.p, 'c1', a.id, { motionId: 'user-nai', sound: null }), 'c1', false) === '「待機」で置きました');
+}
+
+// 横向き・斜めの人形でも置ける
+for (const view of ['side', 'quarter']) { const a = must(addMannequin(E.newProject(), '人', view)); const walk = castMotions(a.p.cast[0]).find((m) => m.name === '歩き')!.id; const x = carryInto(a.p, 'c1', a.id, { motionId: walk, sound: sound({ text: 'やあ' }) }); check(`${view} のキャラでも、動きとセリフで置く`, clips(x.p) === `${walk}@0x1` && x.p.cuts[0].lines[0].actorId === x.itemId, clips(x.p)); }
+
+console.log(`\n${passes} PASS・${failures} FAIL`);
+if (failures) process.exit(1);
