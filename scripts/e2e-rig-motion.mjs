@@ -1008,7 +1008,7 @@ async function main() {
     await openStep(4);
     await setAnims(['walk']);
     await pickKind('gif');
-    await seg('コマ数', '12');
+    await seg('大きさ', '1'); await seg('コマ数', '12');
     await sleep(100);
     await waitFor(`document.querySelector('.re-measure')?.dataset.state === 'ok'`, 15000, '見積もり');
     const { frames } = await measureNums(); // 動画は見積もりにコマ数が出ないので、同じ設定の GIF で数える
