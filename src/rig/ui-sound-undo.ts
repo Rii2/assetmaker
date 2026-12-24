@@ -4,7 +4,8 @@ import type { RigAnimation, RigStore } from './types.ts';
 import type { RigGuide, RigGuideStore } from './ui-types.ts';
 
 const KEEP = 20;
-interface Swap { id: string; before: RigAnimation; after: RigAnimation; was: RigGuide | null; now: RigGuide | null }
+/** on = 今は、替えた後の側に居る。 */
+interface Swap { id: string; before: RigAnimation; after: RigAnimation; was: RigGuide | null; now: RigGuide | null; on: boolean }
 /** 置き場は、同じ音でも入れ直すたびに新しい物にする。音そのもの（pcm）で見分ける。 */
 const same = (a: RigGuide | null, b: RigGuide | null): boolean => (a?.pcm ?? null) === (b?.pcm ?? null);
 
@@ -17,10 +18,13 @@ export function createSoundUndo(store: RigStore, guide: RigGuideStore | undefine
   const swaps: Swap[] = [];
   const off = store.subscribe((what) => {
     if (what !== 'motions' || !guide) return;
-    for (const s of swaps) {
-      const m = store.settled.motions.find((x) => x.id === s.id), g = guide.get(s.id);
-      // 替えた後に位置や音量を直していれば、その分も覚えてから戻す
-      if (m === s.before && same(g, s.now)) { s.now = g; guide.set(s.id, s.was); } else if (m === s.after && same(g, s.was)) { s.was = g; guide.set(s.id, s.now); }
+    for (const s of [...swaps]) {
+      if (store.settled.motions.find((x) => x.id === s.id) !== (s.on ? s.before : s.after)) continue; // この 1 手をまたいだ時だけ替える
+      const g = guide.get(s.id);
+      if (!same(g, s.on ? s.now : s.was)) { swaps.splice(swaps.indexOf(s), 1); continue; } // 後で外した・敷き直した音には、もう触らない
+      if (s.on) s.now = g; else s.was = g; // 位置や音量を直していれば、その分も覚えてから替える
+      s.on = !s.on;
+      guide.set(s.id, s.on ? s.now : s.was);
     }
   });
   return {
@@ -28,7 +32,7 @@ export function createSoundUndo(store: RigStore, guide: RigGuideStore | undefine
       if (!guide) return;
       const was = guide.get(after.id);
       guide.set(after.id, sound);
-      swaps.push({ id: after.id, before, after, was, now: guide.get(after.id) });
+      swaps.push({ id: after.id, before, after, was, now: guide.get(after.id), on: true });
       if (swaps.length > KEEP) swaps.shift();
     },
     dispose: off,

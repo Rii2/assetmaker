@@ -285,6 +285,30 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
   guide.set(m0.id, { name: '敷き直した音', pcm: pcm(0.9), offset: 0, volume: 1 });
   store.undo();
   check('音: 自分で敷き直した音は、元に戻すで替えない', name() === '敷き直した音');
+  // 音の無い動きに声を付けてから、その音を外す
+  const s0 = own('走り');
+  store.addMotion(s0, 'x');
+  const s1 = { ...s0, name: '声つき' };
+  store.commitMotion(s1, '声');
+  undo.swap(s0, s1, { name: '声', pcm: pcm(0.3), offset: 0, volume: 1 });
+  const on = (): string => guide.get(s0.id)?.name ?? 'なし', put1 = on();
+  guide.set(s0.id, null);
+  store.addMotion(own('待機'), 'x');
+  const kept = on();
+  store.undo(); store.undo(); store.redo();
+  check('音: 外した音は、ほかの動きを足しても、元に戻す・やり直すでも、戻ってこない', put1 === '声' && kept === 'なし' && on() === 'なし', `${put1} → ${kept} → ${on()}`);
+  // 同じ音のファイルで 2 回作り、間に音量を変える
+  const t0 = own('手を振る'), voice = pcm(0.4), vol = (): string => String(guide.get(t0.id)?.volume ?? 'なし');
+  store.addMotion(t0, 'x');
+  const t1 = { ...t0, name: '1 回目' }, t2 = { ...t0, name: '2 回目' };
+  store.commitMotion(t1, '声');
+  undo.swap(t0, t1, { name: '声', pcm: voice, offset: 0, volume: 1 });
+  guide.set(t0.id, { ...guide.get(t0.id)!, volume: 0.4 });
+  store.commitMotion(t2, '声');
+  undo.swap(t1, t2, { name: '声', pcm: voice, offset: 0, volume: 1 });
+  const vols = [vol()];
+  for (const go of ['undo', 'undo', 'redo', 'redo'] as const) { store[go](); vols.push(vol()); }
+  check('音: 同じ音で作り直しても、音量はその時の値に戻る', same(vols, ['1', '0.4', 'なし', '0.4', '1']), vols.join(' → '));
   undo.dispose();
 }
 
