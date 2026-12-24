@@ -83,11 +83,15 @@ function ankleOf(shin: readonly Attachment[], foot: readonly Attachment[], j: Ve
   if (!foot.length) return { h, side: Math.max(h, at(shin, h)) };
   let u = 0;
   while (u > -lp && !at(foot, u)) u--; // 足首より下から始まる絵
-  while (u < lp && at(foot, u) > WIDE * h) u++;
-  // 広い所の上に、関節の丸みより長い筒があるか（長ぐつ・すねの途中まで描いた足）
   let top = u;
-  while (top < u + 1.5 * h && at(foot, top + 1)) top++;
-  if (top >= u + 1.5 * h) return { h, side: Math.max(h, at(foot, u), at(foot, u + h)) };
+  while (top < lp && at(foot, top + 1)) top++;
+  // 筒の太さ: 上の端の丸みを除いた、いちばん細い所（すねより太い長ぐつも筒と見なす）
+  let tube = Infinity;
+  for (let v = u; v <= top - Math.max(0.5 * h, 0.25 * top); v++) tube = Math.min(tube, at(foot, v));
+  tube = Number.isFinite(tube) ? Math.max(h, tube) : h;
+  while (u < top && at(foot, u) > WIDE * tube) u++;
+  // 広い所の上に、関節の丸みより長い筒があるか（長ぐつ・すねの途中まで描いた足）
+  if (top >= u + 1.5 * h) return { h: Math.max(h, tube / WIDE), side: Math.max(h, at(foot, u), at(foot, u + h)) };
   // すねの絵が足の中まで届いていなければ、曲げて継ぎ目をつなぐ（平らに切り分けた絵）
   return shin.length && !at(shin, top - 0.8 * h) ? { h, side: h } : null;
 }

@@ -395,6 +395,8 @@ for (const T of BUILTIN_TEMPLATES) {
   const boot = put(base, 'footR', over(tube([mid, [j.x, j.y]], [22, 17], SKIN), instep, sole));
   const cuff: P[] = [[mid[0] - 12, mid[1]], [mid[0] + 12, mid[1]], [mid[0], mid[1] + 25]];
   check('長ぐつ: つま先は足に、筒の上はすねに付いて行く', drift(boot, SIDE, 'footR', 'footR', toe) < 0.6 && drift(boot, SIDE, 'footR', 'legLowerR', cuff) < 0.6, `${drift(boot, SIDE, 'footR', 'footR', toe).toFixed(2)}・${drift(boot, SIDE, 'footR', 'legLowerR', cuff).toFixed(2)} 画素`);
+  const wide = [22, 24, 28].map((r) => { const b = put(base, 'footR', over(tube([mid, [j.x, j.y]], [r, r], SKIN), instep, sole)); return Math.max(drift(b, SIDE, 'footR', 'footR', toe), drift(b, SIDE, 'footR', 'legLowerR', cuff)); });
+  check('すねより太い長ぐつ: 筒はすねに付いて行き（すねが横から抜けない）、つま先は足に付く', wide.every((v) => v < 0.6), `${wide.map((v) => v.toFixed(2)).join('・')} 画素`);
   /** y で切り分ける（above = 上の側を残す）。 */
   const cut = (a: Art, y: number, above: boolean): Art => { const data = a.image.data.slice(); for (let v = 0; v < a.image.height; v++) if ((v + a.y < y) !== above) data.fill(0, v * a.image.width * 4, (v + 1) * a.image.width * 4); return { ...a, image: { ...a.image, data } }; };
   const whole = over(shin, instep, sole); const line = Math.round(j.y) - 4;
