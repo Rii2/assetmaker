@@ -179,7 +179,8 @@ function collect(source: RigSource, t: RigTemplate, o: ReadOptions): Collected {
     if (g) {
       const gkey = layer.path.slice(0, depth).map((s) => s + '\u0000').join('');
       if (!o.guess) for (const k of [...open.keys()]) if (k !== gkey) open.delete(k);
-      const q: Placed = { index, layer, variant: layer.name.trim() || null, sub: layer.path.slice(depth), part: eye !== null, word: mine?.to };
+      const sub = layer.path.slice(depth); // 形から当てる時は、「口/あ」のグループを「口」の中の「あ」と同じに読む
+      const q: Placed = { index, layer, variant: layer.name.trim() || null, sub: o.guess && g.variant ? [g.variant, ...sub] : sub, part: eye !== null, word: mine?.to };
       const cur = open.get(gkey);
       if (cur) { cur.layers.push(q); if ('box' in cur) cur.box = unionBox(cur.box, boxOf(layer)); return; }
       const label = layer.path[depth - 1];

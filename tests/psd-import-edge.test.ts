@@ -4,6 +4,7 @@
 import type { Layer } from 'ag-psd';
 import { buildCharacter } from '../src/rig/assign.ts';
 import { slotsBackToFront } from '../src/rig/family.ts';
+import { mouthShapes } from '../src/rig/lipsync.ts';
 import { removeStray } from '../src/rig/layer-image.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import type { Rgb } from '../src/rig/mannequin-shapes.ts';
@@ -136,6 +137,11 @@ console.log('--- 同じ名前で、同時に見えている絵 ---');
 
   const arms = make([raw('腕', box(190, 280, 24, 90, BLUE)), raw('腕', box(200, 276, 24, 90, GRAY))], GUESS, SIDE);
   check('横向きで、重なった「腕」が 2 枚見えていれば、手前と奥の腕', !!shown(arms.c, 'armUpperR') && !!shown(arms.c, 'armUpperL') && sameImage(shown(arms.c, 'armUpperR')!.image, box(0, 0, 24, 90, BLUE).image) && arms.d === 0, `${Object.keys(arms.c.slots)}・差 ${arms.d.toFixed(4)}%`);
+
+  // 「口/あ」（スロット/替え絵）の書き方をグループに付けた PSD。中の絵は、線と塗りの 2 枚とも名前が無い
+  const set = (name: string, w: number, h: number, hidden = false) => [raw('レイヤー 1', box(200 - w / 2, 210, w, 3, [20, 20, 20]), { path: [name], hidden }), raw('レイヤー 2', box(200 - w / 2, 212, w, h, RED), { path: [name], hidden })];
+  const talk = make([...set('口/あ', 30, 20), ...set('口/い', 40, 6, true), ...set('口/う', 14, 10, true)]);
+  check('「口/あ」「口/い」という名前のグループ: 中を 1 枚に重ね、口の形の名前が残る', variants(talk.c, 'mouth') === 'あ,い,う' && mouthShapes(talk.c).join() === 'a,i,u' && talk.d === 0, `${variants(talk.c, 'mouth')}・${mouthShapes(talk.c)}`);
 
   const hat = raw('帽子', box(150, 40, 100, 40, BLUE), { hidden: true });
   check('PSD で隠してある帽子: 当てる時は出さない・当てない時は今までどおり出す', make([hat]).c.slots.headAcc.active === -1 && make([hat]).d === 0 && make([hat], PLAIN).c.slots.headAcc.active === 0);
