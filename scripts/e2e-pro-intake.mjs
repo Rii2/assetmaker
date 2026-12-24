@@ -62,8 +62,8 @@ if (what === 'make') {
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = from[Math.min(h - 1, Math.floor(y / k)) * w + Math.min(w - 1, Math.floor(x / k))];
     return { ...l, left: Math.round(l.left * k), top: Math.round(l.top * k), imageData: { data: new Uint8ClampedArray(out.buffer), width: W, height: H } }; };
   put('大きい子.psd', psd(Math.round(f.width * k), Math.round(f.height * k), f.layers.filter((l) => l.name !== '背景').map((l) => each(l, zoom))));
-  // レイヤーの画面で開ける大きさ（合わせて 2 GB）を超える PSD: 紙いっぱいの、ほとんど空のレイヤーを 32 枚足した物
-  const W = Math.round(f.width * k), H = Math.round(f.height * k), sheet = (v) => ({ data: new Uint8ClampedArray(W * H * 4).fill(v), width: W, height: H }), blank = sheet(0);
+  // レイヤーの画面で開ける大きさ（合わせて 2 GB）を超え、1 枚の絵としても縮めて開く（2,400 万画素を超える）PSD: 紙いっぱいの、ほとんど空のレイヤーを 32 枚足した物
+  const W = 5000, H = 5000, sheet = (v) => ({ data: new Uint8ClampedArray(W * H * 4).fill(v), width: W, height: H }), blank = sheet(0);
   blank.data.set([1, 2, 3, 255]);
   put('大きすぎる子.psd', writePsdUint8Array({ width: W, height: H, imageData: sheet(200), children: [...f.layers.filter((l) => l.name !== '背景').map((l) => each(l, zoom)), ...Array.from({ length: 32 }, (_, i) => ({ name: '# 白紙 ' + (i + 1), hidden: true, left: 0, top: 0, imageData: blank }))].reverse() }, { noBackground: true }));
   put('壊れた絵.psd', new Uint8Array(64));
@@ -736,20 +736,21 @@ async function main() {
     t0 = Date.now(); await press(DOOR);
     await waitFor(`document.getElementById('app').dataset.ws === 'rig' && !!${S}?.character && !window.__am.rig.isBusy()`, 120000, 'アニメに入る');
     check('押すと、同じファイルがレイヤーのままアニメに入る', (await store('c.name')) === '大きすぎる子' && (await tpl()) === 'quarter-sd', `${await store('c.name')}・${await tpl()}・${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
-    await sleep(15000); // 読み込みが続いていれば、この間に 1 枚の絵が開く
+    await sleep(25000); // 読み込みが続いていれば、この間に 1 枚の絵が開く
     const after = await at();
     check('1 枚の絵は、後から開かない', after.ws === 'rig' && after.state === 'empty', JSON.stringify(after));
     await shot('O-2-rig');
     // 途中で別の絵を開く: 前の PSD のボタンは残らず、後から上書きもしない
     await dropBig(); await drop(psdFile('斜めの子'), mid); await sleep(100);
     check('別の PSD を開き始めたら、前の知らせのボタンは消える', !(await has(DOOR)));
-    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '別の PSD が開く'); await sleep(15000);
+    await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 60000, '別の PSD が開く'); await sleep(25000);
     const other = await at();
     check('後から開いた物のまま（遅い読み込みが上書きしない）', other.ws === 'layers' && other.name === '斜めの子.psd', JSON.stringify(other));
     // 押さない: 今までどおり 1 枚の絵
     await dropBig(); await waitFor(`document.getElementById('app').dataset.state === 'loaded'`, 120000, '1 枚の絵として開く');
     const flat = await at();
     check('押さなければ、今までどおり 1 枚の絵で「復元」に開く', flat.ws === 'restore' && flat.name === '大きすぎる子.psd', JSON.stringify(flat));
+    check('開いた後の「縮小しました」の知らせにも、ボタンが残る', /縮小しました。アニメで開く$/.test(await toast()), await toast());
     await waitFor(`document.getElementById('toast').hidden`, 10000, '知らせが消える');
     // ほかの理由（壊れた PSD）: 1 枚の絵としても開けない時も、道は残る
     await fresh(false); writeFileSync(join(FIX, '途中で切れた.psd'), readFileSync(psdFile('斜めの子')).subarray(0, 3000));

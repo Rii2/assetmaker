@@ -1547,6 +1547,7 @@ async function loadFile(file: File, how: Opening = {}) {
     const blob = await encodePng(decoded.image);
     const dpi = await dpiOfFile(new Uint8Array(await file.arrayBuffer()));
     if (!live()) return;
+    const door = rigDoorShown();
     setSource({
       image: decoded.image,
       name: file.name || 'pasted-image.png',
@@ -1555,7 +1556,9 @@ async function loadFile(file: File, how: Opening = {}) {
       originalSize: decoded.originalSize,
       dpi,
     }, false, how.to);
-    if (rigDoorShown()) armToast(6000);
+    // 開いた後も、ボタンは 6 秒残す（「縮小しました」に替わっていれば、その知らせに付ける）。触れている間は消さない
+    if (door && !rigDoorShown()) toast($('toast').textContent!, 'info', 6000, rigDoor(file, live));
+    else if (door && !$('toast').matches(':hover, :focus-within')) armToast(6000);
     if (how.rig) splitParts();
     how.then?.();
   } catch (e) {
