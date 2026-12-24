@@ -1406,6 +1406,71 @@ async function main() {
     await again(); // 正面の人形に戻す
   });
 
+  await step('R', '再生範囲と選びの帯: 重なっていても、範囲の端と ×・帯の端と真ん中を、全部つかめる', async () => {
+    await stand(blank({ duration: 2, tracks: ARMS }));
+    const range = async () => JSON.stringify((await view()).range ?? null), setRange = async (r) => { await rigX(`(d.store.setView({ range: ${JSON.stringify(r)} }), 0)`); await sleep(80); };
+    const pickTimes = (list) => rigX(`(d.keys.set(${JSON.stringify(list.map((t) => ({ kind: 'bone', bone: 'armUpperL', prop: 'rot', t })))}), 0)`);
+    await clickRuler(0.5);
+    await press('i');
+    await clickRuler(1.5);
+    await press('o');
+    await press('a', { ctrl: true });
+    const s0 = await settled(), n0 = (await refs()).length, dx = (await xOf(0.25)) - (await xOf(0));
+    await shot('R-over');
+    let h = await rect('.tl-range-h[data-side="to"]');
+    await drag(h.cx, h.cy, h.cx + dx, h.cy);
+    check('全部のキーを選んでいても、範囲の終わりを引くと範囲だけが動く（キーは動かない）', (await range()) === '[0.5,1.75]' && (await settled()) === s0 && (await refs()).length === n0, `${await range()}・選び ${(await refs()).length} 個`);
+    h = await rect('.tl-range-h[data-side="from"]');
+    await drag(h.cx, h.cy, h.cx - dx, h.cy);
+    check('始めの端も同じ', (await range()) === '[0.25,1.75]' && (await settled()) === s0, await range());
+    h = await rect('.tl-range-x');
+    await clickAt(h.cx, h.cy);
+    check('全部のキーを選んでいても、× で範囲が消える（時刻も選びも、そのまま）', (await range()) === 'null' && (await refs()).length === n0 && near(await stageTime(), 1.5), JSON.stringify([await range(), (await refs()).length, await stageTime()]));
+    // 端どうしが、同じ所・すぐそばに来る組み合わせ: 左・真ん中・右の 3 か所とも、本当にその部品に当たるか
+    const PARTS = ['.tl-range-h[data-side="from"]', '.tl-range-h[data-side="to"]', '.tl-range-x', '.tl-span-h[data-side="from"]', '.tl-span-h[data-side="to"]'];
+    const hidden = () => ev(`(() => { const box = document.querySelector('.tl-ruler-track').getBoundingClientRect(); return ${JSON.stringify(PARTS)}.flatMap((s) => { const e = document.querySelector(s), r = e.getBoundingClientRect(), n = [0.2, 0.5, 0.8].filter((k) => e.contains(document.elementFromPoint(r.left + r.width * k, r.top + r.height / 2))).length; return [...(n < 3 ? [s + ' は ' + n + '/3'] : []), ...(r.left < box.left - 0.5 || r.right > box.right + 0.5 ? [s + ' が時間軸の外'] : [])]; }); })()`);
+    const F = 1 / 24, CASES = [
+      ['同じ所', [0.5, 1], [0.5, 1]], ['範囲は頭から・全部を選ぶ', [0, 1], [0, 2]], ['範囲は終わりまで・全部を選ぶ', [1, 2], [0, 2]], ['帯の終わり = 範囲の始め', [1, 1.5], [0.5, 1]],
+      ['帯の始め = 範囲の終わり', [0.5, 1], [1, 1.5]], ['× のそばに帯の端', [0.5, 1], [0.5, 1 + F]], ['どちらも 1 コマだけ', [1, 1 + F], [1, 1 + F]], ['頭で 1 コマだけ', [0, F], [0, F]],
+    ];
+    const bad = [];
+    for (const w of [1280, 768]) {
+      await setSize(w, 800);
+      await sleep(400);
+      for (const [i, [name, r, s]] of CASES.entries()) {
+        const list = [...new Set([0, ...s, 2])].sort((a, b) => a - b).map((t, k) => ({ t, v: k * 10 }));
+        await rigX(`(d.store.commitMotion({ ...d.store.motions.find((m) => m.id === ${JSON.stringify(ID)}), tracks: [{ bone: 'armUpperL', prop: 'rot', keys: ${JSON.stringify(list)} }] }, '用意'), 0)`);
+        await pickTimes(s);
+        await setRange(r);
+        const no = await hidden();
+        if (no.length) bad.push(`${w}「${name}」${no.join('・')}`);
+        await shot(`R-${w}-${i + 1}`);
+      }
+    }
+    await setSize(1280, 800);
+    await sleep(400);
+    check(`端がそばに来る ${CASES.length} 通り × 2 つの幅で、端 4 つと × が、どれも隠れない`, bad.length === 0, bad.join(' / '));
+    // 同じ時刻に重なった所を、本当に引く
+    await stand(blank({ duration: 2, tracks: ARMS }));
+    await pickTimes([0.5, 1]);
+    await setRange([0.5, 1]);
+    const s1 = await settled();
+    h = await rect('.tl-range-h[data-side="to"]');
+    await drag(h.cx, h.cy, h.cx + dx, h.cy);
+    const r1 = await range(), same = (await settled()) === s1;
+    await setRange([0.5, 1]);
+    h = await rect('.tl-span-h[data-side="to"]');
+    await drag(h.cx, h.cy, h.cx + dx, h.cy);
+    check('端が同じ時刻でも、範囲の端 = 範囲だけ・帯の端 = キーの伸び縮みだけ', r1 === '[0.5,1.25]' && same && (await range()) === '[0.5,1]' && timesOf(await mot(), 'armUpperL').join() === '0,0.5,1.25', JSON.stringify([r1, same, await range(), timesOf(await mot(), 'armUpperL')]));
+    await undo();
+    await pickTimes([0.5, 1]);
+    h = await rect('.tl-span');
+    await drag(h.cx, h.y + 5, h.cx + dx, h.y + 5);
+    check('帯の真ん中を引く = キーだけが動く（範囲はそのまま）', (await range()) === '[0.5,1]' && timesOf(await mot(), 'armUpperL').join() === '0,0.75,1.25', JSON.stringify([await range(), timesOf(await mot(), 'armUpperL')]));
+    await undo();
+    await setRange(null);
+  });
+
   await step('N', 'コンソールのエラー 0', async () => {
     const errs = consoleErrors.filter((e) => !/ERR_CONNECTION_REFUSED|127\.0\.0\.1:5184/.test(e));
     check(`エラー ${errs.length} 件`, errs.length === 0, errs.slice(0, 3).join(' / '));

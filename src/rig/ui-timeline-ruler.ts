@@ -34,6 +34,40 @@ export interface TlRuler {
 
 const SIDES: readonly Side[] = ['from', 'to'];
 
+/** 再生範囲の部品の幅と、いつもの置き場所（px。rig-timeline.css の .tl-range-h・.tl-range-x・.tl-span-h と同じ数）。 */
+const END_W = 7, X_W = 14, X_GAP = 10, GRIP_W = 9, REACH = 5;
+type Px = readonly [left: number, right: number];
+export interface RangeParts {
+  /** × の置き場所: 終わりの外側・頭の外側・中。 */
+  readonly x: 'right' | 'left' | 'in';
+  /** 始め・終わり・× を、いつもの所からずらす px。 */
+  readonly shift: readonly [number, number, number];
+  /** 印より外の、押せる所の広がり（左・右の px）。隣の部品にかぶせない。 */
+  readonly reach: readonly [Px, Px, Px];
+}
+/**
+ * 再生範囲の端と × の置き場所。[a, b] = 範囲の x・w = 時間軸の幅・span = 選びの帯の x（無ければ null）。
+ * 範囲は選びの帯より手前なので、帯の端の取っ手と同じ所に来る時は、いちばん近い空いた所へずらして、両方つかめるようにする。帯が無ければ、いつもの所。
+ */
+export function rangeParts([a, b]: Px, w: number, span: Px | null): RangeParts {
+  const x = b + 26 <= w ? 'right' : a >= 26 ? 'left' : 'in'; // × は終わりの外側。右に入らなければ、頭の外側・そこにも入らなければ中
+  const homes: readonly Px[] = [[a - END_W, a], [b, b + END_W], x === 'right' ? [b + X_GAP, b + X_GAP + X_W] : x === 'left' ? [a - X_GAP - X_W, a - X_GAP] : [b - 6 - X_W, b - 6]];
+  if (!span) return { x, shift: [0, 0, 0], reach: [[REACH, REACH], [REACH, REACH], [REACH, REACH]] };
+  const taken: Px[] = [[span[0] - GRIP_W, span[0]], [span[1], span[1] + GRIP_W]];
+  const put = homes.map(([l, r]): Px => {
+    const n = r - l, inside = l >= 0 && r <= w;
+    const free = [l, ...taken.flatMap((t) => [t[0] - n, t[1]])].filter((p) => (!inside || (p >= 0 && p + n <= w)) && taken.every((t) => p + n <= t[0] + 1e-6 || p >= t[1] - 1e-6));
+    const at = free.length ? free.reduce((m, p) => (Math.abs(p - l) < Math.abs(m - l) - 1e-6 ? p : m)) : l;
+    taken.push([at, at + n]);
+    return [at, at + n];
+  });
+  const room = (me: Px): Px => {
+    const near = taken.filter((t) => t[0] !== me[0] || t[1] !== me[1]);
+    return [Math.min(REACH, ...near.map((t) => (t[1] <= me[0] + 1e-6 ? Math.max(0, me[0] - t[1]) : REACH))), Math.min(REACH, ...near.map((t) => (t[0] >= me[1] - 1e-6 ? Math.max(0, t[0] - me[1]) : REACH)))];
+  };
+  return { x, shift: [put[0][0] - homes[0][0], put[1][0] - homes[1][0], put[2][0] - homes[2][0]], reach: [room(put[0]), room(put[1]), room(put[2])] };
+}
+
 export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: TlEdit, o: { track: HTMLElement; menu(e: MouseEvent, t: number): void }): TlRuler {
   const { store, stage, keys, actions } = ctx;
   const ticks = h('div', 'tl-lane');
@@ -106,6 +140,7 @@ export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: Tl
   function select(): void {
     const a = ctx.anim(), s = a ? selectionSpan(keys.refs) : null;
     span.hidden = !s;
+    place();
     if (!a || !s) return;
     span.style.left = leftAt(s.from, a.duration);
     span.style.width = widthAt(s.from, s.to, a.duration);
@@ -156,9 +191,21 @@ export function createRuler(ctx: TlCtx, win: TlWin, pointer: TlPointer, edit: Tl
     if (!a || !r) return;
     band.style.left = leftAt(r[0], a.duration);
     band.style.width = widthAt(r[0], r[1], a.duration);
-    // × は終わりの外側。右に入らなければ、頭の外側・そこにも入らなければ中
-    band.dataset.x = win.x(r[1]) + 26 <= win.w ? 'right' : win.x(r[0]) >= 26 ? 'left' : 'in';
+    place();
     SIDES.forEach((side, i) => ends[i].setAttribute('aria-label', `再生範囲の${side === 'from' ? '頭' : '終わり'}・${fmtSec(r[i])} 秒。← → で動かす`));
+  }
+
+  /** 範囲の端と × を、選びの帯の取っ手と重ならない所へ。 */
+  function place(): void {
+    const r = current(), s = r && selectionSpan(keys.refs);
+    if (!r) return;
+    const p = rangeParts([win.x(r[0]), win.x(r[1])], win.w, s ? [win.x(s.from), win.x(s.to)] : null);
+    band.dataset.x = p.x;
+    [...ends, out].forEach((b, i) => {
+      b.style.transform = p.shift[i] ? `translateX(${p.shift[i]}px)` : '';
+      b.style.setProperty('--l', `${-p.reach[i][0]}px`);
+      b.style.setProperty('--r', `${-p.reach[i][1]}px`);
+    });
   }
 
   return {

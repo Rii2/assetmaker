@@ -100,9 +100,10 @@
 .tl-span-h::after { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 1px; background: var(--on-accent); }
 .tl-span-h[data-side="from"] { right: 100%; border-radius: 4px 0 0 4px; }
 .tl-span-h[data-side="to"] { left: 100%; border-radius: 0 4px 4px 0; }
-.tl-range { position: absolute; bottom: 0; height: 3px; z-index: 1; background: var(--ok); }
+/* 範囲は、選びの帯よりいつも手前。端どうしが重なる時のずらし方と、押せる所の広がり（--l・--r）は、ui-timeline-ruler.ts の rangeParts */
+.tl-range { position: absolute; bottom: 0; height: 3px; z-index: 3; background: var(--ok); }
 .tl-range-h { position: absolute; bottom: 0; width: 7px; height: 13px; margin: 0; padding: 0; border: 0; background: var(--ok); pointer-events: auto; cursor: ew-resize; touch-action: none; }
-.tl-range-h::before { content: ""; position: absolute; inset: -2px -5px 0; }
+.tl-range-h::before { content: ""; position: absolute; inset: -2px var(--r, -5px) 0 var(--l, -5px); }
 .tl-range-h[data-side="from"] { right: 100%; border-radius: 4px 0 0 0; }
 .tl-range-h[data-side="to"] { left: 100%; border-radius: 0 4px 0 0; }
 .tl-range-x {
@@ -111,7 +112,7 @@
 }
 .tl-range[data-x="left"] .tl-range-x { left: auto; right: calc(100% + 10px); }
 .tl-range[data-x="in"] .tl-range-x { left: auto; right: 6px; }
-.tl-range-x::before { content: ""; position: absolute; inset: -2px -5px; }
+.tl-range-x::before { content: ""; position: absolute; inset: -2px var(--r, -5px) -2px var(--l, -5px); }
 .tl-range-x:hover { background: var(--danger-soft); color: var(--danger); }
 .tl-range-x svg { width: 9px; height: 9px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
 
