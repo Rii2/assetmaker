@@ -427,8 +427,8 @@ async function main() {
     check('口を切って録ると、口のキーは入らず、音だけが敷かれる', shapesOf(m2).length === 0 && (await guide(m2.id)) !== null, `${shapesOf(m2).length}`);
     await setView({ playing: false });
 
-    // 機械を替える・途中で外れる・消音
-    await openPanel(); await use('mic');
+    // 機械を替える・途中で外れる・消音（口は、また入れて、強さを 40% に）
+    await openPanel(); await use('mic'); await press('.lv-fold summary'); await press('.lv-part[data-part="mouth"] .chk'); await ev(`(() => { const r = document.querySelector('.lv-part[data-part="mouth"] input[type="range"]'); r.value = '0.4'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     const device = () => ev(`(() => { const t = window.__e.tracks.filter((x) => x.readyState === 'live'); return { n: t.length, id: t.at(-1)?.getSettings().deviceId ?? '', kept: JSON.parse(localStorage.getItem('assetmaker.live.prefs')).mic, shown: ${PICK}.value }; })()`);
     await waitFor(`${PICK}.options.length > 1`, 20000, '機械の一覧'); const one = await device(); await ev(`window.__e.wait = 900; ${PICK}.focus(); true`); await key('ArrowDown'); await sleep(150);
     const held = [await ev(`document.querySelector('.lv-rec').disabled`), (await notes()).join(' / '), await useOn('mic')]; await key('r');
@@ -442,6 +442,8 @@ async function main() {
     check('録っている途中でマイクが抜けたら、理由を出してマイクだけを切る（録りは続く）', (await phase()) === 'rec' && !(await useOn('mic')) && (await useOn('hand')) && (await notes()).some((s) => s.startsWith('!') && s.includes('マイク')) && (await alive()).tracks === 0 && (await alive()).audio === 0, (await notes()).join(' / '));
     await sleep(500); await key('r'); await made();
     const m3 = await motion((await motions()).at(-1).id);
+    const wide = (m3.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).filter((k) => k.tag === 'open').map((k) => k.level);
+    check('「口」の強さ 40% は、録った後の口（声から作る）にも効く', wide.length > 0 && Math.max(...wide) <= 0.4, `開き ${wide.join('・')}`);
     check('抜けるまでの声は、録れている', (await guide(m3.id))?.seconds > 0.4 && (await guide(m3.id)).seconds < m3.duration, `${JSON.stringify(await guide(m3.id))}・動き ${m3.duration.toFixed(2)} 秒`);
     await setView({ playing: false });
     voice([['pau', 3]], 1, 0); await openPanel(); await use('mic'); await waitFor(`[...document.querySelectorAll('.lv .lv-bad')].some((e) => e.textContent.includes('音が入っていません'))`, 8000, '消音の知らせ');

@@ -195,7 +195,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
       await sleep(0.05, q.signal); // 上の文を 1 度描いてから、重い計算へ
       const p = await parts(q);
       const take = await finishTake({
-        ...p, name: takeName(names()), character, family: store.template.family, talk: prefs.options.parts.mouth, options: readMouthOptions(), profile: readVoiceProfile(), signal: q.signal,
+        ...p, name: takeName(names()), character, family: store.template.family, talk: prefs.options.parts.mouth, gain: prefs.options.gain.mouth, options: readMouthOptions(), profile: readVoiceProfile(), signal: q.signal,
       });
       if (q.signal.aborted) throw cancelled(); // 声の無い録りは、途中で中止を見る所を通らない
       const made = take && await deliver(take);

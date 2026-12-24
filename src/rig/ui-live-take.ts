@@ -40,6 +40,8 @@ export interface TakeParts {
   character: RigCharacter; family: RigFamily;
   /** 口を動かす（切ってあれば、音は敷くだけ）。 */
   talk: boolean;
+  /** 口の強さ（「動かす所と強さ」の 0〜2）。声から作る口にも掛ける。 */
+  gain: number;
   /** 録った動きの口に、声のほかの物（キー・カメラ）で動かした所がある。声が聞こえなければ、その口を残す。 */
   ownMouth: boolean;
   options: MouthOptions; profile: VowelProfile | null; signal?: AbortSignal;
@@ -61,8 +63,9 @@ export async function finishTake(i: TakeParts): Promise<Take | null> {
   let motion = i.motion ?? newMotion(i.character.view, { name: i.name, duration, loop: false, family: i.family }); let still = motion;
   const sound = i.sound && cutSound(i.sound, duration);
   if (sound && i.talk) {
-    const { mouth } = await mouthForVoice({ pcm: toMono(sound.channels), rate: AUDIO_RATE }, { options: i.options, profile: i.profile, signal: i.signal });
-    const heard = mouth.some((k) => k.tag === 'open');
+    const { mouth: said } = await mouthForVoice({ pcm: toMono(sound.channels), rate: AUDIO_RATE }, { options: i.options, profile: i.profile, signal: i.signal });
+    const mouth = said.map((k) => (k.level ? { ...k, level: Math.round(Math.min(1, k.level * i.gain) * 100) / 100 } : k)); // 演じている間と同じ開きに（live/pose.ts と同じ: 1 まで・0 なら動かさない）
+    const heard = i.gain > 0 && mouth.some((k) => k.tag === 'open');
     if (heard || !i.ownMouth) { still = putMouth(motion, [], i); motion = heard ? putMouth(motion, mouth, i) : still; } // 声が無いのに開いた口は、雑音で動いた物
   }
   if (!motion.tracks.length && !motion.slotTracks?.length) return null;

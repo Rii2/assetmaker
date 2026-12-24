@@ -162,7 +162,7 @@ const spoken = say([['a', 0.3], ['i', 0.3], ['pau', 0.25], ['u', 0.3], ['e', 0.3
 const voice = toAudioRate(spoken.pcm, spoken.rate);
 const pcm = (...channels: Float32Array[]): { channels: Float32Array[]; length: number } => ({ channels, length: channels[0].length });
 const parts = (o: Partial<TakeParts> = {}): TakeParts => ({
-  name: '演じた動き 1', motion: acted(3), seconds: 3, sound: null, soundName: '録った声', character, family: 'humanoid', talk: true, ownMouth: false, options: { ...MOUTH_OPTIONS }, profile: null, ...o,
+  name: '演じた動き 1', motion: acted(3), seconds: 3, sound: null, soundName: '録った声', character, family: 'humanoid', talk: true, gain: 1, ownMouth: false, options: { ...MOUTH_OPTIONS }, profile: null, ...o,
 });
 const shapesOf = (a: RigAnimation | undefined): string[] => [...new Set((a?.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []).flatMap((g) => (g.tag === 'open' ? [g.shape ?? '?'] : [])))];
 const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.stringify(a.tracks.find((t) => t.bone === bone && t.prop === prop) ?? null);
@@ -191,6 +191,10 @@ const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.string
   check('まとめ: 声もキーも無いのに開いた口（雑音）は、消す', shapesOf(noisy.motion).length === 0 && !noisy.motion.slotTracks?.length && row(noisy.motion, 'head') === row(typed, 'head'));
   const off = (await finishTake(parts({ motion, sound: pcm(voice), talk: false })))!;
   check('まとめ: 口を切っていれば、音を敷くだけ', off.motion === motion && off.guide !== null);
+  const [soft, loud, none] = await Promise.all([0.4, 2, 0].map(async (gain) => (await finishTake(parts({ motion, sound: pcm(voice), gain })))!));
+  const mouthOf = (a: RigAnimation) => a.slotTracks?.find((s) => s.slot === 'mouth')?.tags ?? []; const same = (a: RigAnimation): boolean => JSON.stringify(mouthOf(a).map((g) => [g.t, g.tag, g.shape])) === JSON.stringify(tags.map((g) => [g.t, g.tag, g.shape]));
+  const times = (a: RigAnimation, k: number): boolean => mouthOf(a).every((g, n) => near(g.level ?? 0, Math.min(1, (tags[n].level ?? 0) * k), 0.006));
+  check('まとめ: 声から作る口にも「口」の強さが効く（40% は 4 割の開き・200% は 1 まで・0% は口を動かさず、音は敷く）。形と時刻はそのまま', same(soft.motion) && times(soft.motion, 0.4) && same(loud.motion) && times(loud.motion, 2) && !none.motion.slotTracks?.length && none.guide !== null, [soft, loud, none].map((x) => mouthOf(x.motion).map((g) => g.level).join()).join(' / '));
   const mute = (await finishTake(parts({ motion, sound: pcm(new Float32Array(3 * RATE)) })))!;
   check('まとめ: 音が何も入っていなければ、敷かない', mute.motion === motion && mute.guide === null);
   check('まとめ: 音を敷かない時の動き（still）は、声で作った口だけが無い。声の口でなければ、同じ物', !t.still.slotTracks?.length && row(t.still, 'head') === row(motion, 'head') && kept.still === kept.motion && noisy.still === noisy.motion && off.still === off.motion);
