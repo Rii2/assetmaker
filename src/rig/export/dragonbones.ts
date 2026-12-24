@@ -6,7 +6,7 @@ import { boneOrder, slotPoseOf, unitOf } from '../family.ts';
 import { bakeFrames } from '../auto.ts';
 import { REST_BONE } from '../types.ts';
 import type { Attachment, BonePose, FramePose, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotWant, Vec2 } from '../types.ts';
-import { EDGE, shownFor, TAGS, uniqueName, wearLook } from './look.ts';
+import { EDGE, shownFor, tagOf, TAGS, uniqueName, wearLook } from './look.ts';
 import type { Atlas, Look, LookSlot } from './look.ts';
 import { motionLabels, safeName } from './names.ts';
 import { motionEvents, reach, restRotation } from './web.ts';
@@ -38,13 +38,13 @@ export function thinKeys(rows: readonly (readonly number[])[], tol: number, maxS
 }
 
 type Frame = Record<string, unknown> & { duration: number };
-/** キーの列。全部が base なら null・ずっと同じなら 1 つ。 */
-function track(rows: readonly (readonly number[])[], base: readonly number[], tol: number, maxStep: number, value: (row: readonly number[]) => Record<string, unknown>): Frame[] | null {
+/** キーの列。全部が base なら null・ずっと同じなら 1 つ。cuts = 手前のコマとつながない番号（昇順。絵が替わって値が跳ぶ所）: 手前のキーは、替わるまで前の値で止める。 */
+function track(rows: readonly (readonly number[])[], base: readonly number[], tol: number, maxStep: number, value: (row: readonly number[]) => Record<string, unknown>, cuts: readonly number[] = []): Frame[] | null {
   const flat = (ref: readonly number[]): boolean => rows.every((r) => r.every((v, k) => Math.abs(v - ref[k]) <= tol / 2));
   if (flat(base)) return null;
   if (flat(rows[0])) return [{ duration: 0, ...value(rows[0]) }];
-  const ks = thinKeys(rows, tol, maxStep);
-  return ks.map((i, j) => (j + 1 < ks.length ? { duration: ks[j + 1] - i, tweenEasing: 0, ...value(rows[i]) } : { duration: 0, ...value(rows[i]) }));
+  const ks = [0, ...cuts].flatMap((from, i) => thinKeys(rows.slice(from, cuts[i] ?? rows.length), tol, maxStep).map((k) => from + k));
+  return ks.map((i, j) => (j + 1 < ks.length ? { duration: ks[j + 1] - i, ...(cuts.includes(ks[j + 1]) ? {} : { tweenEasing: 0 }), ...value(rows[i]) } : { duration: 0, ...value(rows[i]) }));
 }
 /** 補間しない列（値が変わったコマだけ）。 */
 function steps<T>(values: readonly T[], same: (a: T, b: T) => boolean): { at: number; value: T; duration: number }[] {
@@ -136,11 +136,21 @@ export function buildDragonBones(o: {
     const poses = baked[ai];
     const last = poses.length - 1;
     const bone: Record<string, unknown>[] = [];
+    /**
+     * まぶたを使う目で、「閉じ」の絵（つぶさない）と、まぶたの分だけつぶす絵が替わるコマ。直線でつなぐと、閉じる手前で目が開き直し、開く手前で閉じた絵がつぶれる
+     * （Web は face/warp.ts の holdLid）。まぶたを使わない目は、つないだまま。
+     */
+    const lidCuts = (id: string): number[] => {
+      const lid = id === 'eyeL' ? 'lidL' : id === 'eyeR' ? 'lidR' : null;
+      if (!lid || (!c.face?.[lid] && !a.tracks.some((x) => x.bone === lid))) return [];
+      const shut = poses.map((p) => { const v = shownFor(c, id, p.slots[id] ?? null); return !!v && tagOf(v) === 'closed'; });
+      return shut.flatMap((v, i) => (i > 0 && v !== shut[i - 1] ? [i] : []));
+    };
     for (const b of bones) {
       const at = (p: FramePose): Readonly<BonePose> => p.bones[b.id] ?? REST_BONE;
       const r = track(poses.map((p) => [at(p).rot]), [0], 0.1, 150, ([v]) => ({ rotate: rnd(v) }));
       const m = track(poses.map((p) => [at(p).tx * u, at(p).ty * u]), [0, 0], 0.1, Infinity, ([x, y]) => ({ x: rnd(x), y: rnd(y) }));
-      const z = track(poses.map((p) => [at(p).sx, at(p).sy]), [1, 1], 0.001, Infinity, ([x, y]) => ({ x: rnd(x, 4), y: rnd(y, 4) }));
+      const z = track(poses.map((p) => [at(p).sx, at(p).sy]), [1, 1], 0.001, Infinity, ([x, y]) => ({ x: rnd(x, 4), y: rnd(y, 4) }), lidCuts(b.id));
       if (r || m || z) bone.push({ name: b.id, ...(m ? { translateFrame: m } : {}), ...(r ? { rotateFrame: r } : {}), ...(z ? { scaleFrame: z } : {}) });
     }
     const slot: Record<string, unknown>[] = [];

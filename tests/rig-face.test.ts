@@ -5,7 +5,7 @@ import { frameTime, sampleAnimation, validateAnimation } from '../src/rig/anim.t
 import { removeAttachment } from '../src/rig/character.ts';
 import { setDeform } from '../src/rig/deform/plan.ts';
 import { stagePose } from '../src/rig/deform/timeline.ts';
-import { boneDef, boneOrder, variantTag } from '../src/rig/family.ts';
+import { boneDef, boneOrder, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
 import { eyeShape, eyeWarp } from '../src/rig/face/eye.ts';
 import { FACE_KEYS, FACE_PRESETS, faceAt, faceFromUnknown, fullFace, presetOf, setFace } from '../src/rig/face/params.ts';
 import { dirText, keyFace, lidText, padKey, padValue, shownFace } from '../src/rig/face/ui-face-model.ts';
@@ -21,7 +21,7 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { ALL_BONES } from '../src/rig/timeline-model.ts';
 import { AUTO_DEFAULT, FACE_CONTROLS } from '../src/rig/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
-import type { FramePose, PngCodec, RigCharacter, RigFace, RigTemplate, SolvedPose } from '../src/rig/types.ts';
+import type { FramePose, PngCodec, RigCharacter, RigFace, RigTemplate, SlotPose, SolvedPose } from '../src/rig/types.ts';
 
 let passes = 0; let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -216,6 +216,21 @@ for (const deform of [true, false]) {
     worst = Math.max(worst, Math.hypot(x - u, y - v) / n);
   }
   check('rigidFace: 目・口・まゆの真ん中が、網で描いた物と頭の幅の 3% 以内', worst < headShape(c, SD).rx * 0.06, `${worst.toFixed(2)} px`);
+  // まぶたの分だけつぶすのは、編集画面（solve）が網を付けた目だけ: 今の絵そのものが「閉じ」ならつぶさない・「閉じ」の絵の無い目は、閉じの印が付いていてもつぶす
+  const man = buildMannequin(SD); const [openEye, shutEye] = [false, true].map((shut) => man.slots.eyeL.variants.find((v) => (variantTag(v.name) === 'closed') === shut)!);
+  let cases = 0; let soft = 0; let wrong = '';
+  for (const names of [['基本'], ['閉じ目'], ['基本', '閉じ目'], ['基本', '笑い目'], ['基本', '閉じ目', '笑い目', '開き目']]) for (let active = -1; active < names.length; active++) {
+    const eyes: RigCharacter = { ...man, slots: { ...man.slots, eyeL: { variants: names.map((name, i) => ({ ...(variantTag(name) === 'closed' ? shutEye : openEye), id: `e${i}`, name })), active } } };
+    for (const want of [undefined, { tag: null }, { tag: 'closed' }, { tag: 'open' }, { tag: null, pick: null }, { tag: null, pick: '閉じ目' }, { tag: null, pick: '笑い目' }, { tag: 'closed', pick: '無い名前' }] as (SlotPose | undefined)[]) for (const lid of [-0.5, 0.3, 0.6, 0.9]) for (const usual of [true, false]) {
+      const who = usual ? setFace(eyes, { lidL: lid }) : eyes; const pose: FramePose = { bones: usual ? {} : { lidL: { rot: 0, tx: 0, ty: lid, sx: 1, sy: 1 } }, slots: want ? { eyeL: want } : {} };
+      const it = solve(who, SD, pose, { match: 0 }).items.find((i) => i.slot === 'eyeL'); const flat = rigidFace(who, SD, pose);
+      const art = pickAttachment('eyeL', who.slots.eyeL, flat.slots.eyeL, wornAlts(who.skins, 'eyeL', who.slots.eyeL)); const sy = flat.bones.eyeL.sy;
+      const k = lid > 0 ? 1 - 0.88 * lid : 1 - 0.14 * lid;
+      cases++; if (it?.mesh) soft++;
+      if (it?.attachment.id !== art?.id || (it && Math.abs(sy - (it.mesh ? k : 1)) > 1e-9)) wrong ||= `[${names.join()}] 今の絵 ${names[active]}・${JSON.stringify(want)}・まぶた ${lid}: 画面 ${it?.attachment.name}${it?.mesh ? '（つぶす）' : ''} / 書き出し ${art?.name} ${sy.toFixed(3)}`;
+    }
+  }
+  check('rigidFace: まぶたの分だけつぶす目は、編集画面で網が付く目と同じ（今の絵・印・名指しの組み合わせ）', !wrong && cases === 960 && soft > 250, wrong || `${cases} 通り（つぶす ${soft}）`);
   const plain = animationsFor('front')[0];
   check('rigidFaceMotion: 顔の動きが無ければ同じ物', rigidFaceMotion(buildMannequin(SD), SD, plain) === plain);
   const bad = PRESET_ANIMATIONS.filter((a) => a.group === 'face').map((a) => rigidFaceMotion(buildMannequin(SD), SD, a)).filter((a) => validateAnimation(a).length || a.tracks.some((t) => FACE_CONTROLS.some((b) => b.id === t.bone)));

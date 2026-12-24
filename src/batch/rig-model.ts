@@ -1,6 +1,6 @@
 // 09 一括の「キャラクター」（DOM に依らない部分）。たくさんのキャラクター × 書き出しの種類を 1 回で書き出す。
 // 契約は docs/assetmaker/game-contract.md §5。1 つの仕事 = キャラクター 1 体 × 種類 1 つ（スキンと動きは、その中に全部入る）。
-import { PRESET_ANIMATIONS } from '../rig/presets/index.ts';
+import { animationsFor, PRESET_ANIMATIONS } from '../rig/presets/index.ts';
 import { isGameUi, kindMeta, usesFps } from '../rig/ui-export-model.ts';
 import type { UiKind } from '../rig/ui-export-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_FPS_CHOICES } from '../rig/types.ts';
@@ -11,7 +11,7 @@ import type { PickedFile } from './ui-model.ts';
 import type { BatchItem } from './types.ts';
 
 /** 書き出しの中身が変わる直しをしたら上げる（前の回の済みの印を使わず、書き出し直す）。 */
-export const RIG_BATCH_VERSION = 2;
+export const RIG_BATCH_VERSION = 3;
 const BUILD_DEFAULT: Readonly<BuildOptions> = { splitLimbs: true, fillHidden: false, joints: 'auto' };
 /** 一括は 1 体ずつ見ないので、名前の無いレイヤーは形と場所から当て、重なりの順は見た目が変わらない方にする（pro-contract.md §9）。画面の設定より勝つ。 */
 export const batchBuild = (build: BuildOptions): BuildOptions => ({ ...build, guess: true, order: 'auto' });
@@ -146,8 +146,8 @@ export function unitSettings(s: RigBatchSettings, kind: UiKind, psd: boolean): s
   });
 }
 
-/** そのキャラクターに入れる動きと、選んだのに使えない名前。 */
-export function pickMotions(s: RigBatchSettings, c: Pick<RigCharacter, 'view'>, t: Pick<RigTemplate, 'family'>, own: readonly RigAnimation[], presets: readonly RigAnimation[] = PRESET_ANIMATIONS): { anims: RigAnimation[]; missing: string[] } {
+/** そのキャラクターに入れる動きと、選んだのに使えない名前。初めの一覧は、画面（10・11）と同じ animationsFor（斜めでは、手を見せる動きが斜めの形になる）。 */
+export function pickMotions(s: RigBatchSettings, c: Pick<RigCharacter, 'view'>, t: Pick<RigTemplate, 'family'>, own: readonly RigAnimation[], presets: readonly RigAnimation[] = animationsFor(c.view, t.family)): { anims: RigAnimation[]; missing: string[] } {
   const ok = (a: RigAnimation): boolean => motionFits(a, c.view, t.family);
   const list = presets.filter((a) => ok(a) && (s.motions === null || s.motions.includes(a.name)));
   const have = new Set(list.map((a) => a.name));

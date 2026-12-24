@@ -3,7 +3,7 @@
 import { decodePng, encodePng, streamDeflate, streamInflate } from '../src/rig/png-browser.ts';
 import { readFileSync } from 'node:fs';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
+import { animationsFor, PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { packCharacter, unpackCharacter } from '../src/rig/package.ts';
 import { runGame } from '../src/rig/export/game.ts';
@@ -12,7 +12,8 @@ import { bakeFrames } from '../src/rig/auto.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { applySkin } from '../src/rig/character.ts';
-import type { PngCodec, RigAnimation } from '../src/rig/types.ts';
+import { motionFits } from '../src/rig/family.ts';
+import type { PngCodec, RigAnimation, RigTemplate } from '../src/rig/types.ts';
 import type { DirHandleLike, FileHandleLike } from '../src/batch/fs.ts';
 import type { BatchItem, LogLine } from '../src/batch/types.ts';
 import { BatchError } from '../src/batch/types.ts';
@@ -102,6 +103,11 @@ const S = (p: Partial<RigBatchSettings> = {}): RigBatchSettings => ({ ...RIG_BAT
   const m = pickMotions(S({ motions: ['待機', '歩き', NOWHERE] }), { view: 'side' }, side, [own]);
   check('動き: 向きが違っても同じ名前・無い名前は知らせる・違う向きの自分の動きは入れない', eq(m.anims.map((a) => a.id), ['side-idle', 'side-walk']) && eq(m.missing, [NOWHERE]));
   check('動き: 全部 = その向きの全部 + 自分の動き', pickMotions(S({ motions: null }), { view: 'front' }, front, [own]).anims.length === PRESET_ANIMATIONS.filter((a) => a.views.includes('front')).length + 1 && MOTION_NAMES.length === new Set(MOTION_NAMES).size);
+  // 初めの一覧は、画面（10・11）と同じ物。斜めだけ、手を見せる動きが斜めの形になる。ほかの向きは、プリセットそのまま（数・並び・中身）
+  const all = (t: RigTemplate): RigAnimation[] => pickMotions(S({ motions: null }), { view: t.view }, t, []).anims, quarters = BUILTIN_TEMPLATES.filter((t) => t.view === 'quarter');
+  check('動き: 斜めの一覧は画面と同じ（「手を振る」も斜めの形）・名前の一覧は変わらない', quarters.length === 3 && quarters.every((t) => { const a = all(t), b = animationsFor(t.view, t.family); return a.length === b.length && a.every((x, i) => x === b[i]) && a.find((x) => x.name === '手を振る') !== PRESET_ANIMATIONS.find((x) => x.name === '手を振る'); }) && eq(MOTION_NAMES, [...new Set(PRESET_ANIMATIONS.map((a) => a.name))]));
+  check('動き: 正面・横・四足・獣人の一覧は、プリセットのまま', BUILTIN_TEMPLATES.filter((t) => t.view !== 'quarter').every((t) => { const a = all(t), b = PRESET_ANIMATIONS.filter((x) => motionFits(x, t.view, t.family)); return a.length === b.length && a.length > 20 && a.every((x, i) => x === b[i]); }));
+  check('動き: 一覧を渡せば、渡した物のまま', eq(pickMotions(S({ motions: null }), { view: 'quarter' }, quarters[0], [], PRESET_ANIMATIONS).anims, PRESET_ANIMATIONS.filter((x) => motionFits(x, 'quarter', quarters[0].family))));
   const c = { skins: [{ id: 's1' }, { id: 's2' }] } as never;
   check('依頼: ゲーム向けは allVariants・シートはスキンを全部・今の見た目だけなら空', unitJob(S(), 'web', c, []).allVariants === true && eq(unitJob(S(), 'sheet', c, []).skinIds, ['s1', 's2']) && eq(unitJob(S({ skins: 'current' }), 'sheet', c, []).skinIds, []) && unitJob(S({ skins: 'current' }), 'web', c, []).allVariants === false);
   check('印: コマ数は、コマ数を使う種類だけに効く・素体と取り込みの設定は PSD だけに効く', unitSettings(S(), 'web', false) === unitSettings(S({ fps: 30, templateId: 'side-standard' }), 'web', false) && unitSettings(S(), 'parts', false) !== unitSettings(S({ fps: 30 }), 'parts', false) && unitSettings(S(), 'web', true) !== unitSettings(S({ templateId: 'side-standard' }), 'web', true) && unitSettings(S(), 'web', true) !== unitSettings(S({ build: { splitLimbs: false, fillHidden: false, joints: 'fit' } }), 'web', true));
@@ -193,6 +199,19 @@ const run = async (items: BatchItem[], s: RigBatchSettings, root: MemDir | null,
   const doc = pj ? JSON.parse(new TextDecoder().decode(d!.files.get(pj)!)) as { slots: { variants: { image: string }[] }[] } : null;
   const all = new Set(d?.list() ?? []);
   check('名前の末尾が「.」のキャラクターも書ける・JSON の中の名前 = ファイル', r.sum.done === 2 && !!doc && doc.slots.every((s) => s.variants.every((v) => all.has(v.image))), pj);
+}
+
+{
+  // 斜めのキャラクター: 一括で書き出した「手を振る」は、10 の ④（画面の一覧の動きをそのまま書き出す）と 1 バイトも違わない
+  const quarter = BUILTIN_TEMPLATES.find((t) => t.id === 'quarter-sd')!, amQ = await packCharacter({ ...buildMannequin(quarter), name: 'ななめ' }, quarter, png, []);
+  const root = memDir('out'), s = S({ kinds: ['web', 'dragonbones', 'parts'], motions: ['手を振る', '肩をすくめる'] }), r = await run([item('q1', 'naname.amchar', amQ)], s, root);
+  const who = await unpackCharacter(amQ, png), t = templateOf(who.character, who.template), anims = animationsFor(t.view, t.family).filter((a) => s.motions!.includes(a.name)), wrong: string[] = [];
+  let files = 0;
+  for (const kind of s.kinds as ('web' | 'dragonbones' | 'parts')[]) for (const f of await runGame(unitJob(s, kind, who.character, anims), who.character, t, anims, png, GAME)) {
+    const at = `naname/${kind}/${f.name}`.split('/'), got = at.slice(0, -1).reduce<MemDir | undefined>((d, n) => d?.dirs.get(n), root)?.files.get(at[at.length - 1]);
+    files++; if (!got || !Buffer.from(got).equals(Buffer.from(f.data))) wrong.push(at.join('/'));
+  }
+  check('斜め: 一括の「手を振る」「肩をすくめる」は、画面から書き出した物と同じ（Web・DragonBones・パーツ別）', r.sum.done === 3 && anims.length === 2 && files > 10 && wrong.length === 0, wrong.length ? `違う ${wrong.join(', ')}` : `${files} ファイル`);
 }
 
 // ---- 3. ZIP -------------------------------------------------------------------------------------

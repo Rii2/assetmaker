@@ -7,6 +7,7 @@ import { PartsAsset } from '../src/rig/web/amparts-player.js';
 import { motionFits, mouthName, pickAttachment, variantTag, wornAlts } from '../src/rig/family.ts';
 import { collectLook, planAtlas } from '../src/rig/export/look.ts';
 import { buildWebDoc, webJson } from '../src/rig/export/web.ts';
+import { buildDragonBones } from '../src/rig/export/dragonbones.ts';
 import { frameEvents } from '../src/rig/export/events.ts';
 import { drawPartSheet, planParts } from '../src/rig/export/partsheet.ts';
 import { runGame } from '../src/rig/export/game.ts';
@@ -183,6 +184,65 @@ const nameIn = (items: readonly { slot: string }[], slot: string): string | null
   const kept = ([[bare, lids([{ t: 0, v: 0 }, { t: 0.7, v: 1 }, { t: 2, v: 0 }]), 'まぶた'], [setFace(bare, { lidL: 0.5 }), [], 'いつもの顔'], [c, [{ bone: 'faceTurn', prop: 'tx', keys: [{ t: 0, v: 0.3 }] }, stretch], '自分の伸び縮み']] as [RigCharacter, BoneTrack[], string][])
     .filter(([who, tracks]) => { const a = motion({ tracks, slotTracks: [{ slot: 'eyeL', tags }] }), keys = line(rigidFaceMotion(who, front, a)); return keys.length !== 31 || keys.some((k) => k.ease !== 'linear' || Math.abs(k.v - (rigidFace(who, front, sampleAnimation(a, k.t)).bones.eyeL?.sy ?? 1)) > 1e-5); });
   check('まぶたの境目: 「閉じ」の絵の無い目と、まぶたの動いていない動きのキーは、前のまま', kept.length === 0, kept.map(([, , label]) => label).join());
+}
+
+// ---- 1c. 同じ境目を DragonBones で: 30 コマのキーを直線でつなぐのは、「閉じ」の絵と替わらない間だけ -----------------------
+{
+  interface DbKey { duration: number; tweenEasing?: number; y?: number; value?: number }
+  interface DbAnim { duration: number; bone: { name: string; translateFrame?: DbKey[]; rotateFrame?: DbKey[]; scaleFrame?: DbKey[] }[]; slot: { name: string; displayFrame?: DbKey[]; colorFrame?: DbKey[] }[] }
+  interface DbEye { shut: boolean; sy: number; f: number }
+  const c = cast(), lids = (keys: Key[], sides = ['lidL', 'lidR']): BoneTrack[] => sides.map((bone) => ({ bone, prop: 'ty', keys }));
+  /** 再生側の読み方（rig-game.test.ts の dbKey と同じ）: tweenEasing 0 = 次のキーへ直線・無い = 次のキーまで止める。f = コマ（小数も）。 */
+  const at = (keys: DbKey[] | undefined, f: number, rest: number, get: (k: DbKey) => number): number => {
+    if (!keys) return rest;
+    let i = 0, from = 0;
+    while (i + 1 < keys.length && f >= from + keys[i].duration) from += keys[i++].duration;
+    return i + 1 < keys.length && keys[i].tweenEasing === 0 ? get(keys[i]) + ((get(keys[i + 1]) - get(keys[i])) * (f - from)) / keys[i].duration : get(keys[i]);
+  };
+  const build = (who: RigCharacter, anims: RigAnimation[]): { an: DbAnim; eye(slot: string): DbEye[] }[] => {
+    const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'dragonbones', auto: still }, look = collectLook(who, front, job, anims), atlas = planAtlas(look, 1, 4096);
+    const arm = (JSON.parse(buildDragonBones({ job, character: who, template: front, anims, look, atlas, pageNames: atlas.layout.pages.map((_, i) => `p${i}.png`), name: 'x' }).ske) as { armature: { skin: { slot: { name: string; display: ({ name: string } | null)[] }[] }[]; animation: DbAnim[] }[] }).armature[0];
+    // 1/240 秒ごと（1 コマを 8 つに分ける）に見た、目の絵と縦の倍率
+    return arm.animation.map((an) => ({ an, eye: (slot) => Array.from({ length: an.duration * 8 }, (_, i): DbEye => {
+      const f = i / 8, art = arm.skin[0].slot.find((x) => x.name === slot)!.display[at(an.slot.find((x) => x.name === slot)?.displayFrame, f, 0, (k) => k.value ?? 0)];
+      return { f, shut: variantTag(art?.name.slice(slot.length + 1) ?? '') === 'closed', sy: at(an.bone.find((x) => x.name === slot)?.scaleFrame, f, 1, (k) => k.y ?? 1) };
+    }) }));
+  };
+  /** つなぐのをやめたキー（最後のキーは除く）の場所。 */
+  const cuts = (an: DbAnim): string[] => [...an.bone.flatMap((b) => (['translateFrame', 'rotateFrame', 'scaleFrame'] as const).map((k) => [`${b.name}.${k}`, b[k]] as const)), ...an.slot.map((x) => [`${x.name}.colorFrame`, x.colorFrame] as const)]
+    .flatMap(([name, keys]) => (keys ?? []).slice(0, -1).flatMap((k, i, all) => (k.tweenEasing === 0 ? [] : [`${name}@${all.slice(0, i).reduce((n, q) => n + q.duration, 0)}+${k.duration}`])));
+  const blink = lids([{ t: 0, v: 0 }, { t: 0.4, v: 1 }, { t: 0.6, v: 1 }, { t: 1, v: 0 }]);
+  for (const loop of [false, true]) {
+    const [r] = build(c, [motion({ duration: 1, loop, tracks: blink })]), rows = r.eye('eyeL'), label = loop ? '繰り返し' : '1 回';
+    const from = rows.findIndex((x) => x.shut), to = rows.map((x) => x.shut).lastIndexOf(true), down = rows.slice(0, from), up = rows.slice(to + 1);
+    const back = down.find((x, i) => i > 0 && x.sy > down[i - 1].sy + 1e-6) ?? up.find((x, i) => i > 0 && x.sy < up[i - 1].sy - 1e-6), flat = rows.slice(from, to + 1).find((x) => !x.shut || x.sy !== 1);
+    check(`DragonBones のまぶたの境目（${label}）: 閉じるまで目が開き直さず、閉じた絵はつぶれず、開き始めてから閉じ直さない`, from > 0 && up.length > 0 && !back && !flat && down[down.length - 1].sy < 0.3 && up[0].sy < 0.3, back ?? flat ? `${((back ?? flat)!.f / 30).toFixed(3)} 秒で ${(back ?? flat)!.sy.toFixed(3)}` : `閉じる直前 ${down[down.length - 1].sy}・開いた直後 ${up[0].sy}`);
+    check(`DragonBones のまぶたの境目（${label}）: つながないのは、絵が替わる直前の 1 コマだけ`, cuts(r.an).join() === ['eyeL', 'eyeR'].flatMap((s) => [from / 8 - 1, to / 8 + 1 / 8 - 1].map((f) => `${s}.scaleFrame@${f}+1`)).join(), cuts(r.an).join());
+  }
+  // いつもの顔が半目で、動きの印や名指しで閉じる（半目 = 0.56・閉じた絵 = 1 のどちらかだけ）
+  const swaps: SwapKey[][] = [
+    [{ t: 0.38, tag: 'closed' }, { t: 1.25, tag: null }], [{ t: 0.41, tag: 'closed' }, { t: 0.45, tag: null }], [{ t: 1.51, tag: 'closed' }], [{ t: 0, tag: 'closed' }, { t: 0.47, tag: null }], [{ t: 0, tag: 'closed' }, { t: 1.96, tag: null }],
+    [{ t: 0.33, tag: null, pick: '閉じ目' }, { t: 0.71, tag: null, pick: '笑い目' }, { t: 1.12, tag: 'closed' }, { t: 1.62, tag: 'open' }],
+  ];
+  const half = build(setFace(c, { lidL: 0.5 }), swaps.flatMap((tags, i) => [false, true].map((loop) => motion({ id: `user-${i}${loop}`, name: `${i}${loop}`, loop, slotTracks: ['eyeL', 'eyeR'].map((slot) => ({ slot, tags })) }))));
+  const rows = half.flatMap((r, i) => r.eye('eyeL').map((x) => ({ ...x, i }))), odd = rows.find((x) => x.sy !== (x.shut ? 1 : 0.56));
+  check('DragonBones のまぶたの境目: いつもの顔が半目でも、替わる所で半目と閉じ目が混ざらない', !odd && rows.filter((x) => x.shut).length > 1000 && rows.filter((x) => !x.shut).length > 2000, odd ? `${odd.i} 番目 ${(odd.f / 30).toFixed(3)} 秒の${odd.shut ? '閉じた絵' : '半目'}が ${odd.sy}` : `${rows.length} 時刻`);
+  check('DragonBones のまぶたの境目: まぶたを使わない右目は、印で閉じてもつながないキーが無い', half.every((r) => cuts(r.an).every((x) => x.startsWith('eyeL.scaleFrame@')) && cuts(r.an).length > 0), half.flatMap((r) => cuts(r.an)).filter((x) => !x.startsWith('eyeL')).join());
+  // 組み込みの「ウインク」: 閉じる手前と開く手前
+  const [wink] = build(c, [PRESET_ANIMATIONS.find((a) => a.id === 'face-wink')!]), eye = wink.eye('eyeR'), jump = eye.find((x, i) => i > 0 && i % 8 !== 0 && Math.abs(x.sy - eye[i - 1].sy) > 0.05);
+  check('DragonBones の「ウインク」: コマの間で目が跳ばず、閉じた絵はつぶれない', !jump && eye.some((x) => x.shut) && eye.every((x) => !x.shut || x.sy === 1), jump ? `${(jump.f / 30).toFixed(3)} 秒で ${jump.sy.toFixed(3)}` : cuts(wink.an).join());
+  // 目に自分の伸び縮みがあって印で閉じる動き（まぶたは動いていない）は、つないだまま
+  const [own] = build(c, [motion({ tracks: [{ bone: 'eyeL', prop: 'sy', keys: [{ t: 0, v: 1 }, { t: 1, v: 1.3 }, { t: 2, v: 1 }] }, ...lids([{ t: 0, v: 0 }, { t: 1, v: 1 }], ['lidR'])], slotTracks: [{ slot: 'eyeL', tags: [{ t: 0.51, tag: 'closed' }, { t: 1.4, tag: null }] }] })]);
+  check('DragonBones のまぶたの境目: まぶたの動いていない目は、印で閉じても、前のまま直線でつなぐ', cuts(own.an).every((x) => x.startsWith('eyeR.scaleFrame@')) && cuts(own.an).length === 1 && own.an.bone.find((b) => b.name === 'eyeL')!.scaleFrame!.length > 5, cuts(own.an).join());
+  // つぶすかは、出ている絵で決まる（rig-face.test.ts の rigidFace と同じ決まりが、両方の書き出しに出る）: 半目 0.6 で、閉じの印が付いて外れる動き
+  const shutAt = c.slots.eyeL!.variants.findIndex((v) => variantTag(v.name) === 'closed'), only = (keep: number): RigCharacter => ({ ...c, slots: { ...c.slots, eyeL: { variants: [c.slots.eyeL!.variants[keep]], active: 0 } } });
+  const marks = motion({ slotTracks: [{ slot: 'eyeL', tags: [{ t: 0.5, tag: 'closed' }, { t: 1.2, tag: null }] }] });
+  for (const [label, who, want] of [['今の絵が「閉じ」の目はつぶれない', setActive(c, 'eyeL', shutAt), 1], ['「閉じ」の絵しか無い目もつぶれない', only(shutAt), 1], ['「閉じ」の絵の無い目は、印が付いてもつぶれたまま', only(0), 0.472]] as [string, RigCharacter, number][]) {
+    const w = setFace(who, { lidL: 0.6 }), hero = new RigAsset(docOf(w, [marks])).create({ auto: still }), db = build(w, [marks])[0].eye('eyeL').map((x) => x.sy);
+    const web = db.map((_, i) => { hero.seek(i / 240); hero.update(0); const m = hero.items().find((x) => x.slot === 'eyeL')!.matrix; return Math.hypot(m[2], m[3]); });
+    const far = (list: number[]): number => list.reduce((n, v) => (Math.abs(v - want) > Math.abs(n - want) ? v : n), want);
+    check(`半分閉じたまぶた: ${label}（Web・DragonBones とも、どの時刻も）`, db.length === 480 && Math.abs(far(web) - want) < 1e-3 && Math.abs(far(db) - want) < 1e-3, `欲しい値 ${want}・一番遠い値 Web ${far(web).toFixed(3)} / DragonBones ${far(db).toFixed(3)}`);
+  }
 }
 
 // ---- 2. 名前の読みの語: player = 正本（types.ts の VARIANT_TAG_WORDS）-----------------------------
