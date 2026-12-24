@@ -372,7 +372,7 @@ function loosen(name: string, view: RigView): EasyName | null {
   if (plain(text)) return plain(text);
   for (let n = text.length - 1; n > 0; n--) {
     const head = text.slice(0, n).trim(), slot = matchSlotName(head + mark, view)?.slot, kind = slot ? slotKind(slot) : '', tail = text.slice(n).replace(/^[ の]+/, '').replace(/ /g, '');
-    if (!tail) continue;
+    if (!tail || /( |腕|脚|服)下\|塗り$/.test(`${text.slice(0, n)}|${text.slice(n)}`)) continue; // 「左腕_下塗り」は、「腕下」の塗りではなく、「腕」の下塗り（「靴下塗り」は、靴下の塗り）
     if (kind === 'eye' && eyePartSide(tail, view) !== null) return { name: tail + mark, form: false }; // 「左目_まつ毛」
     if (/^(eye|brow|mouth)$/.test(kind)) {
       const word = /^(閉|閉眼|つぶり|つむり|瞑り|shut)$/.test(tail) ? '閉じ' : tail;
