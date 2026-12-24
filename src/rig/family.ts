@@ -183,35 +183,59 @@ const tagOfName = remember((name: string): VariantTag | null => {
 
 /** 口の形の語（docs/assetmaker/pro-contract.md §1.1）。語は NFKC・小文字にそろえた物。 */
 const SHAPE_WORDS: ReadonlyMap<string, MouthShape> = new Map(([
-  ['a', 'a aa ah あ ア ぁ'], ['i', 'i ih い イ'], ['u', 'u ou う ウ'], ['e', 'e ee eh え エ'], ['o', 'o oh お オ'], ['n', 'n m mbp rest sil ん ン'],
+  ['a', 'a aa ah あ ア ぁ'], ['i', 'i ih い イ'], ['u', 'u ou う ウ'], ['e', 'e ee eh え エ'], ['o', 'o oh お オ'], ['n', 'n m mbp rest sil ん ン 閉 shut'],
 ] as [MouthShape, string][]).flatMap(([shape, words]) => words.split(' ').map((w) => [w, shape] as const)));
 const HALF_WORDS: ReadonlySet<string> = new Set(['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid']);
+
+/** 名前を cut で語に分け、語の前後の「口」「mouth」「kuchi」「の」を外す。 */
+const mouthWords = (name: string, cut: RegExp): string[] => name.normalize('NFKC').toLowerCase().split(cut)
+  .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
 
 export interface MouthName { readonly shape: MouthShape | null; readonly half: boolean }
 /**
  * 口の絵の名前 → 形。読めなければ null。half = 半分だけ開いた絵（形が読めなくても返す）。
  * 名前を空白と記号（_ - / （） ・ 、）で語に分け、語の前後の「口」「mouth」「kuchi」「の」を外して、残った最初の語で決める
- * （「口_あ」「mouth-A」「口のい」「う（小）」）。印が「閉じ」の名前は、いつも n。返す物は覚えて使い回すので書き換えない。
+ * （「口_あ」「mouth-A」「口のい」「う（小）」）。それで読めない時だけ、. : [ ] 【 】 でも分け、最初の語の後ろの番号を外して読み直す
+ * （「mouth.a」「口：あ」「口【あ】」「あ1」）。印が「閉じ」の名前は、いつも n。返す物は覚えて使い回すので書き換えない。
  */
 export function mouthName(name: string): MouthName { return shapeOfName(name); }
 const shapeOfName = remember((name: string): MouthName => {
-  const words = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/)
-    .map((w) => w.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((w) => w !== '');
-  return Object.freeze({ shape: variantTag(name) === 'closed' ? 'n' : SHAPE_WORDS.get(words[0] ?? '') ?? null, half: words.some((w) => HALF_WORDS.has(w)) });
+  let words = mouthWords(name, /[\s_\-/()・、]+/);
+  let shape = variantTag(name) === 'closed' ? 'n' : SHAPE_WORDS.get(words[0] ?? '') ?? null;
+  if (!shape) {
+    const more = mouthWords(name, /[\s_\-/()・、.:[\]【】]+/);
+    shape = SHAPE_WORDS.get((more[0] ?? '').replace(/\d+$/, '')) ?? null;
+    if (shape) words = more;
+  }
+  return Object.freeze({ shape, half: words.some((w) => HALF_WORDS.has(w)) });
 });
 
 /**
+ * スキンの pick の絵が、色違いを作った時の写しか（変わる色の無かったスロットの pick は、元の絵のまま）。alts のあるスロットの pick は必ず写しなので、そこから数える:
+ * 絵の id（a12）は足した順の番号で、写しはスロットの並びの順に続き番号で入る（recolor.ts の makeColorSkins）。
+ */
+function dyedBy(s: Skin, slotId: string): boolean {
+  const slots = Object.keys(s.pick); const at = slots.findIndex((k) => (s.alts?.[k]?.length ?? 0) > 0);
+  const born = (k: string): number => parseInt(String(s.pick[k]).slice(1), 10);
+  return at >= 0 && born(slotId) >= born(slots[at]) - Math.max(0, at - slots.indexOf(slotId));
+}
+const NO_COPIES: readonly string[] = Object.freeze([]);
+/**
  * 今着ているスキンの、このスロットの色の写し（Skin.alts）の id。出ている絵がスキンの pick の絵のときだけ（着ていなければ undefined）。
  * 同じ絵を pick するスキンが複数あっても、alts を持つのは色違いを作ったスキンだけで、その pick の絵はそのスキンのもの。
+ * 印や形の絵の無いスロット（髪など）は alts に載らないので、塗った絵を着ていれば空の一覧を返す（名指しの時に、今の絵を写しに数える。seekName）。
  */
 export function wornAlts(skins: readonly Skin[], slotId: string, content: SlotContent | undefined): readonly string[] | undefined {
   const cur = content && content.active >= 0 ? content.variants[content.active] : undefined;
   if (!cur) return undefined;
+  let worn: readonly string[] | undefined;
   for (const s of skins) {
-    const alts = s.alts?.[slotId];
-    if (alts && alts.length > 0 && s.pick[slotId] === cur.id) return alts;
+    if (!s.alts || s.pick[slotId] !== cur.id) continue;
+    const alts = s.alts[slotId];
+    if (alts && alts.length > 0) return alts;
+    if (dyedBy(s, slotId)) worn = NO_COPIES;
   }
-  return undefined;
+  return worn;
 }
 
 /** 印（tag）・口の形（shape）・半分だけ開いた絵か（half）が全部合う最初の絵（null の項目は見ない）。合う物の中に owned の絵があれば、それを先に。 */
@@ -249,20 +273,28 @@ function seekShape(list: readonly Attachment[], shapes: readonly MouthShape[], s
   return null;
 }
 
+/** 写しの名前の、元の名前より後ろ（recolor.ts の copyName）: 「（開き）」か「（閉じ）」・空白・色の名前。「基本 2 緑」は「基本 2」の写しで、「基本」の写しではない。 */
+const COPY_TAIL = /^(?:（(?:開き|閉じ)）)? (?!\d+ )/;
+/** 着ている色の写し v は、名前が name の絵（base。消してあれば null）を塗った物か。写しは、印も置き場所も大きさも元と同じ。 */
+function copyOf(v: Attachment, name: string, base: Attachment | null): boolean {
+  return v.name.startsWith(name) && COPY_TAIL.test(v.name.slice(name.length)) && variantTag(v.name) === variantTag(name)
+    && (!base || (v.x === base.x && v.y === base.y && v.image.width === base.image.width && v.image.height === base.image.height));
+}
 /**
  * 名前が pick の絵（まず完全に同じ・次に全角半角と大小と空白をそろえて同じ）。owned の中に、その名前か、その名前の後に空白か（ が続く写しがあれば先に。
+ * 今の絵 now も、着ている色（owned がある時だけ）の写しなら同じに数える（スキンの pick の絵は、印や形で選ばれる物でなければ alts に無い）。
  * 写しが 2 枚以上当たれば、印・形・半分の読みが元と同じ物 → 名前の短い物（「あ」に「あ（小） 緑」でなく「あ（開き） 緑」を当てる。recolor.ts の copyName は読みを変えない）。
  */
-function seekName(list: readonly Attachment[], pick: string, owned?: readonly string[]): Attachment | null {
+function seekName(list: readonly Attachment[], pick: string, owned?: readonly string[], now?: Attachment): Attachment | null {
   let base: Attachment | null = null;
   for (const v of list) if (v.name === pick) { base = v; break; }
   if (!base) { const f = foldName(pick); if (f) for (const v of list) if (foldName(v.name) === f) { base = v; break; } }
-  if (!owned || !owned.length) return base;
+  if (!owned) return base;
   const name = base ? base.name : pick;
   const tag = variantTag(name); const m = mouthName(name);
   let mine: Attachment | null = null; let least = Infinity;
   for (const v of list) {
-    if (!owned.includes(v.id) || !v.name.startsWith(name)) continue;
+    if (!(owned.includes(v.id) || (v === now && copyOf(v, name, base))) || !v.name.startsWith(name)) continue;
     const next = v.name[name.length]; const k = mouthName(v.name);
     if (next !== undefined && next !== ' ' && next !== '（') continue;
     const far = v.name.length + (variantTag(v.name) === tag && k.shape === m.shape && k.half === m.half ? 0 : 1000);
@@ -281,7 +313,7 @@ export function pickAttachment(slotId: string, content: SlotContent | undefined,
   const list = content.variants;
   if (want) {
     if (want.pick === null) return null;
-    let hit = want.pick ? seekName(list, want.pick, owned) : null;
+    let hit = want.pick ? seekName(list, want.pick, owned, list[content.active]) : null;
     if (hit) return hit;
     const small = want.level !== undefined && want.level < 0.5;
     const near = slotId === MOUTH && want.shape ? NEAR_SHAPES.get(want.shape) : undefined;
@@ -307,7 +339,7 @@ export function pickAttachment(slotId: string, content: SlotContent | undefined,
  */
 export function pickHolds(content: SlotContent | undefined, want: SlotWant | null | undefined, owned?: readonly string[]): boolean {
   if (!want || want.pick === undefined) return false;
-  return want.pick === null || (want.pick !== '' && !!content && seekName(content.variants, want.pick, owned) !== null);
+  return want.pick === null || (want.pick !== '' && !!content && seekName(content.variants, want.pick, owned, content.variants[content.active]) !== null);
 }
 
 /** 腰 → 首の長さ（1 未満は 1）。 */

@@ -55,24 +55,27 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
 
 // ---- 1. 再生プログラムの絵の選び方 = pickAttachment（総当たり）----------------------------------
 {
-  const NAMES = ['基本', '閉じ', '閉じ（半）', '開き', '開き 半分', 'あ', 'あ（小）', 'い', '口_う', 'え', 'お（半）', 'ん', 'mouth-A', '笑い目', 'ぽかん'];
+  const NAMES = ['基本', '閉じ', '閉じ（半）', '開き', '開き 半分', 'あ', 'あ（小）', 'い', '口_う', 'え', 'お（半）', 'ん', 'mouth-A', '笑い目', 'ぽかん', '基本 2', '基本（冬）'];
   const copies = (n: string): string[] => [`${n} 赤`, `${n}（開き） 緑`];
-  const image = (v: Attachment) => { const m = mouthName(v.name); return { id: v.id, name: v.name, tag: variantTag(v.name), ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}), page: 0, src: [0, 0, 1, 1], at: [0, 0, 1, 1] }; };
-  const picks: (string | null | undefined)[] = [undefined, null, 'ない名前', '開き', 'あ', 'ａ', 'Mouth-A', '笑い目', 'あ 赤', '閉じ'];
+  const image = (v: Attachment) => { const m = mouthName(v.name); return { id: v.id, name: v.name, tag: variantTag(v.name), ...(m.shape ? { shape: m.shape } : {}), ...(m.half ? { half: true } : {}), page: 0, src: [0, 0, 1, 1], at: [v.x, v.y, 1, 1] }; };
+  const picks: (string | null | undefined)[] = [undefined, null, 'ない名前', '開き', 'あ', 'ａ', 'Mouth-A', '笑い目', 'あ 赤', '閉じ', '基本', '基本 2'];
   const wants: SlotWant[] = [];
   for (const tag of [undefined, null, 'open', 'closed'] as const) for (const shape of [undefined, 'a', 'i', 'u', 'e', 'o', 'n'] as const) for (const level of [undefined, 0.2, 0.5, 1]) for (const pick of picks) {
     wants.push({ ...(tag !== undefined ? { tag } : {}), ...(shape ? { shape } : {}), ...(level !== undefined ? { level } : {}), ...(pick !== undefined ? { pick } : {}) });
   }
-  let cases = 0, wrong = '', picked = 0, owned = 0;
+  let cases = 0, wrong = '', picked = 0, owned = 0, dyed = 0;
   for (let n = 0; n < 400; n++) {
     const slot = n % 4 === 0 ? 'eyeL' : 'mouth';
     const base = NAMES.filter(() => R() < (n % 3 === 0 ? 0.12 : 0.35));
     if (base.length === 0) base.push(NAMES[I(NAMES.length)]);
     const names = [...base, ...base.filter(() => R() < 0.3).flatMap((x) => copies(x).filter(() => R() < 0.6))].sort(() => R() - 0.5);
-    const list: Attachment[] = names.map((name, i) => ({ id: `v${i}`, name, image: solid(1, 1, 0), x: 0, y: 0 }));
+    const list: Attachment[] = names.map((name, i) => ({ id: `v${i}`, name, image: solid(1, 1, 0), x: R() < 0.15 ? 1 : 0, y: 0 }));
     const active = R() < 0.05 ? -1 : I(list.length);
     const alts = list.filter(() => R() < 0.4).map((v) => v.id);
-    const skins: Skin[] = R() < 0.6 && active >= 0 ? [{ id: 's', name: 's', pick: { [slot]: list[active].id }, alts: { [slot]: alts } }] : [];
+    // 色違いのスキン: 写しの一覧がこのスロットに在る（目・口）か、ほかのスロットにだけ在る（髪など。塗った絵かどうかは id の続き番号で決まる）
+    const kind = active < 0 ? 1 : R(), far = `v${I(list.length + 6)}`, now = active >= 0 ? list[active].id : '';
+    const skins: Skin[] = kind < 0.4 ? [{ id: 's', name: 's', pick: { [slot]: now }, alts: { [slot]: alts } }]
+      : kind < 0.7 ? [{ id: 't', name: 't', pick: { [slot]: now } }, { id: 's', name: 's', pick: R() < 0.5 ? { [slot]: now, body: 'v3', eyeR: far } : { eyeR: far, [slot]: now }, alts: { eyeR: ['v99'] } }] : [];
     const doc = {
       format: 'assetmaker-rig', version: 1, unit: 1, origin: { x: 0, y: 0 }, pages: [], motions: [], auto: {}, skins,
       bones: [{ id: 'root', name: 'r', parent: null, x: 0, y: 0 }],
@@ -90,10 +93,11 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
       cases++;
       if (a && active >= 0 && a.id !== list[active].id) picked++;
       if (a && worn?.includes(a.id) && want) owned++;
+      if (a && worn && want?.pick && a.name !== want.pick && a === list[active] && !worn.includes(a.id) && list.some((v) => v.name === want.pick)) dyed++;
       if ((a?.id ?? null) !== (b?.id ?? null)) wrong ||= `${slot} [${names.join(',')}] active ${active} alts ${alts.join()} ${JSON.stringify(want)} → 本体 ${a?.name} / player ${asset.image(b?.id ?? '')?.name}`;
     }
   }
-  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}）`);
+  check('player の絵の選び方は pickAttachment と同じ（絵の組み合わせ × 欲しい絵の組み合わせ）', !wrong && cases > 300000 && picked > 10000 && owned > 1000 && dyed > 400, wrong || `${cases} 通り（今の絵でない物を選んだ ${picked}・色の写し ${owned}・着ている色の今の絵 ${dyed}）`);
 }
 
 // ---- 2. 自由な曲線: player = bezierEase ------------------------------------------------------
@@ -115,6 +119,31 @@ const motion = (over: Partial<RigAnimation>): RigAnimation => ({ version: 1, id:
     }
   }
   check('player の自由な曲線は bezierEase と同じ値', worst < 1e-9 && cases > 4000, `${cases} 点・最大の差 ${worst.toExponential(1)}`);
+}
+// 倍率（sx・sy）だけは、曲線が行き過ぎても 0.01 で止まる: player も、コマに焼く書き出しも、編集画面（sampleAnimation）と同じ
+{
+  const c = buildMannequin(front), auto = { breath: 0, blink: 0, sway: 0 };
+  let cases = 0, off = 0, held = 0, wrong = '';
+  for (let n = 0; n < 60; n++) {
+    const curve = [R(), R() * 3 - 1, R(), R() * 3 - 1].map((v) => Math.round(v * 1000) / 1000) as [number, number, number, number], v = (): number => Math.round((R() < 0.15 ? -R() : R() < 0.4 ? R() * 0.06 : R()) * 1e5) / 1e5;
+    const keys = [{ t: 0, v: v(), curve }, { t: 1, v: v() }], a = motion({ id: 'm', loop: false, tracks: [{ bone: 'head', prop: 'sx', keys }, { bone: 'armUpperL', prop: 'sy', keys }, { bone: 'armUpperR', prop: 'rot', keys }] });
+    const job: RigExportJob = { ...RIG_EXPORT_DEFAULT, kind: 'web', auto }, look = collectLook(c, front, job, [a]), atlas = planAtlas(look, 1, 4096);
+    const doc = JSON.parse(webJson(buildWebDoc({ job, character: c, template: front, anims: [a], look, atlas, pageNames: atlas.layout.pages.map((_, i) => `p${i}.png`) }))) as RigDoc, hero = new RigAsset(doc).create({ play: doc.motions[0].id, auto });
+    for (let k = 0; k <= 40; k++) {
+      const t = k / 40, pose = sampleAnimation(a, t), want = solve(c, front, pose).items;
+      hero.seek(t); hero.update(0);
+      const got = hero.items(), free = keys[0].v + (keys[1].v - keys[0].v) * bezierEase(curve, t);
+      if (keys.every((q) => q.v > 0) && free < 0 && pose.bones.head.sx > 0) held++;
+      want.forEach((x, i) => { cases++; const q = got[i].matrix; if (x.slot !== got[i].slot || q.some((y, j) => Math.abs(y - x.m[j]) > (j < 4 ? 1e-4 : 0.05))) { off++; wrong ||= `${JSON.stringify(keys)} ${t} ${x.slot} ${x.m.map((y) => y.toFixed(4)).join()} / ${q.map((y) => y.toFixed(4)).join()}`; } });
+    }
+  }
+  check('倍率の行き過ぎ: player は編集画面と同じ所で止まる', off === 0 && held > 50, wrong || `${cases} 枚・止めた時刻 ${held}`);
+  const back = [0.34, 1.56, 0.64, 1] as [number, number, number, number];
+  const squash = motion({ id: 'user-squash', tracks: [{ bone: 'head', prop: 'sx', keys: [{ t: 0, v: 1, curve: back }, { t: 0.5, v: 0.05 }, { t: 1, v: 1 }] }, { bone: 'body', prop: 'sy', keys: [{ t: 0, v: 1 }] }] });
+  const db = jsonOf<{ armature: { animation: { bone: { name: string; scaleFrame?: { x: number; y: number }[] }[] }[] }[] }>(await runGame({ ...RIG_EXPORT_DEFAULT, kind: 'dragonbones', auto, animIds: [squash.id] }, c, front, [squash], png, GAME), /_ske\.json$/);
+  const xs = db.armature[0].animation[0].bone.find((b) => b.name === 'head')!.scaleFrame!.map((f) => f.x);
+  const shot = bakeFrames(c, front, squash, 60, auto).map((p) => p.bones.head.sx);
+  check('倍率の行き過ぎ: コマに焼く書き出し（DragonBones・シートや動画のコマ）も 0.01 で止まる', Math.min(...xs) === 0.01 && Math.min(...shot) === 0.01 && shot.length === 60, `${xs.slice(0, 12).join()} / ${Math.min(...shot)}`);
 }
 
 // ---- 3. 口の 6 形・名指し・自分のパーツ・色違いを使うキャラクター ----------------------------------

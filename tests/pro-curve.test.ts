@@ -111,6 +111,33 @@ function oldSample(keys: readonly Key[], time: number): number {
   check('sampleKeys: 行き過ぎる・最後のキーの曲線は見ない', Math.max(...Array.from({ length: 50 }, (_, i) => sampleKeys(keys, 1 + i / 25))) > 30 && sampleKeys(keys, 9) === 0);
 }
 
+// ---- 倍率（sx・sy）は、曲線が行き過ぎても 0.01 より下げない（0 を越えると、その間だけ絵が裏返る）----
+{
+  const BACK: EaseCurve = [0.34, 1.56, 0.64, 1]; const WIND: EaseCurve = [0.36, 0, 0.66, -0.56];
+  const at = (prop: BoneProp, keys: Key[], t: number): number => sampleAnimation({ ...newMotion('front', { name: '倍率', duration: 1, loop: false, id: 'user-0000000c' }), tracks: [{ bone: 'head', prop, keys }] }, t).bones.head[prop];
+  const two = (v0: number, v1: number, curve = BACK): Key[] => [{ t: 0, v: v0, curve }, { t: 1, v: v1 }];
+  /** 止めない時の値（端は端の値）。 */
+  const free = ([a, b]: Key[], t: number): number => (t <= a.t ? a.v : t >= b.t ? b.v : a.v + (b.v - a.v) * bezierEase(a.curve!, (t - a.t) / (b.t - a.t)));
+  const ts = Array.from({ length: 1001 }, (_, i) => i / 1000);
+  const low = (prop: BoneProp, keys: Key[]): number => Math.min(...ts.map((t) => at(prop, keys, t)));
+  const down = two(1, 0.05);
+  check('倍率: 1 → 0.05 を「行き過ぎて戻る」でつないでも、0.01 で止まる（止めなければ 0 を越える）', Math.min(...ts.map((t) => free(down, t))) < -0.04 && (['sx', 'sy'] as const).every((p) => low(p, down) === 0.01 && ts.every((t) => at(p, down, t) === Math.max(0.01, free(down, t)))), `${low('sx', down)} / ${Math.min(...ts.map((t) => free(down, t))).toFixed(4)}`);
+  check('倍率: ための所（始まりの値の手前へ下がる）も同じ・上へは止めない', low('sx', two(0.05, 1, WIND)) === 0.01 && Math.max(...ts.map((t) => at('sx', two(0.05, 1), t))) === Math.max(...ts.map((t) => free(two(0.05, 1), t))) && Math.max(...ts.map((t) => at('sx', two(0.05, 1), t))) > 1.05);
+  check('倍率でない値（rot・tx・ty）は、行き過ぎたまま', (['rot', 'tx', 'ty'] as const).every((p) => ts.every((t) => Object.is(at(p, down, t), free(down, t)))));
+  check('倍率: どちらかの端が 0 以下なら止めない（わざと裏返す・消す）', [[1, 0], [1, -0.4], [-1, 0.05], [0, 1], [-1, -0.2]].every(([a, b]) => [BACK, WIND].every((c) => ts.every((t) => Object.is(at('sx', two(a, b, c), t), free(two(a, b, c), t))))));
+  check('倍率: 端の値が 0.01 より小さければ、その値まで', low('sx', two(1, 0.004)) === 0.004 && low('sy', two(0.002, 0.9, WIND)) === 0.002 && low('sx', two(0.004, 0.003)) === 0.003);
+  // 区間ごと: 0.5 → 0.02 は止め、その先の 0.02 → -0.6 は止めない
+  const three: Key[] = [{ t: 0, v: 0.5, curve: BACK }, { t: 0.5, v: 0.02, curve: BACK }, { t: 1, v: -0.6 }];
+  check('倍率: 止めるかは区間ごと', ts.every((t) => at('sx', three, t) === (t < 0.5 ? Math.max(0.01, free(three, t)) : free(three.slice(1), t))) && low('sx', three.slice(0, 2)) === 0.01 && low('sx', three) < -0.6);
+  let n = 0; let bad = 0;
+  for (let q = 0; q < 1500; q++) {
+    const v = (): number => { const r = rnd(); return r < 0.2 ? 0.01 : r < 0.4 ? rnd() * 0.01 : r < 0.5 ? -rnd() : rnd() * 1.5; };
+    const bent = two(v(), v(), [rnd(), rnd(), rnd(), rnd()]); const e = EASES[Math.floor(rnd() * 6)]; const plain: Key[] = [{ t: 0, v: v(), ...(e ? { ease: e } : {}) }, { t: 1, v: v() }];
+    for (let k = 0; k < 30; k++) for (const p of ['sx', 'sy'] as const) { const t = k < 5 ? 1 - 10 ** -(k + 3) : rnd(); n += 2; if (!Object.is(at(p, bent, t), free(bent, t))) bad++; if (!Object.is(at(p, plain, t), oldSample(plain, t))) bad++; }
+  }
+  check(`倍率: 行き過ぎない曲線と、曲線の無いキーは 1 ビットも変わらない（${n} 回）`, bad === 0, String(bad));
+}
+
 // ---- 組み込みの動き: 読み取った姿勢が変更前と同じ ----
 {
   const BEFORE = `idle:5265b117b1 walk:22dfa6a56a run:9ffe8d761d jump:79a240d36f attack:0d7efcf337 hit:2d5fa87ebc down:2d03ca3b2b joy:04cde73e12 wave:843d45098d nod:2aa5944b57 quarter-walk:50bb73fc03 quarter-run:f1460a2ac1

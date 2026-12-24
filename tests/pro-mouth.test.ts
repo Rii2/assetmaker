@@ -69,8 +69,25 @@ const shownIn = (s: SolvedPose, slot: string): string | null => s.items.find((i)
     // 頭の字や中の字が形の語と同じだけの名前（語がまるごと同じ時だけ読む）
     ['あご', null, false], ['いか口', null, false], ['mouth_open', null, false], ['口（笑い）', null, false], ['Oh!', null, false], ['a 2', 'a', false],
   ];
-  const bad = table.filter(([name, shape, half]) => { const m = mouthName(name); return m.shape !== shape || m.half !== half; });
-  check(`mouthName: 名前 ${table.length} 通りの形と「半分」`, bad.length === 0, bad.map(([n]) => `「${n}」→ ${JSON.stringify(mouthName(n))}`).join(' '));
+  const wrongOf = (list: readonly [string, MouthShape | null, boolean][]): string => list.filter(([name, shape, half]) => { const m = mouthName(name); return m.shape !== shape || m.half !== half; }).map(([n]) => `「${n}」→ ${JSON.stringify(mouthName(n))}`).join(' ');
+  check(`mouthName: 名前 ${table.length} 通りの形と「半分」`, wrongOf(table) === '', wrongOf(table));
+  // ほかの道具の付け方（. : [ ] 【 】 の区切り・後ろの番号・閉・shut）
+  const more: [string, MouthShape | null, boolean][] = [
+    ['mouth.a', 'a', false], ['Mouth.I', 'i', false], ['口:あ', 'a', false], ['口：あ', 'a', false], ['口[あ]', 'a', false], ['口［い］', 'i', false], ['口【う】', 'u', false], ['【え】', 'e', false], ['口．お', 'o', false], ['mouth.a.png', 'a', false], ['口:あ 緑', 'a', false],
+    ['あ1', 'a', false], ['い２', 'i', false], ['口あ1', 'a', false], ['口_う10', 'u', false], ['a1', 'a', false], ['ee2', 'e', false], ['n3', 'n', false], ['mouth.a1', 'a', false], ['口[お2]', 'o', false],
+    ['閉', 'n', false], ['口閉', 'n', false], ['口_閉', 'n', false], ['口:閉', 'n', false], ['shut', 'n', false], ['Mouth_Shut', 'n', false], ['閉2', 'n', false],
+    ['口:う（小）', 'u', true], ['mouth.o.half', 'o', true], ['お1 小', 'o', true], ['口【い・半】', 'i', true],
+    // 読まない物: 最初の語が形の語でない・番号が後ろに付いただけでない
+    ['viseme_aa', null, false], ['viseme.aa', null, false], ['1', null, false], ['口1', null, false], ['口:1', null, false], ['1.あ', null, false], ['a1b', null, false], ['あ1い', null, false], ['1あ', null, false], ['あい1', null, false], ['ink1', null, false],
+    ['基本.あ', null, false], ['基本1', null, false], ['口.笑い', null, false], ['閉鎖', null, false], ['shutter', null, false], ['mouth.half', null, false], ['.:[]【】', null, false],
+  ];
+  check(`mouthName: 記号と番号の付いた名前 ${more.length} 通り`, wrongOf(more) === '', wrongOf(more));
+  // 記号や番号・閉・shut が入っていても、前から形が読めていた名前（と、読み足しても形が読めない名前）は、変更前（9ad1667）の結果のまま
+  const kept: [string, MouthShape | null, boolean][] = [
+    ['い [half]', 'i', false], ['え 【半】', 'e', false], ['あ 1.5', 'a', false], ['a 2.half', 'a', false], ['お（小:中）', 'o', false], ['う（半.分）', 'u', false], ['閉じ.小', 'n', false], ['閉じ[半]', 'n', false], ['閉じ1', 'n', false], ['closed:half', 'n', false], ['とじ1 小', 'n', true], ['Blink.2', 'n', false],
+    ['あ 閉', 'a', false], ['い shut', 'i', false], ['う_閉 小', 'u', true], ['ん 1', 'n', false], ['あ [2] 小', 'a', true], ['mouth_a 【half】', 'a', false], ['口/お/1', 'o', false], ['え・[小]', 'e', false], ['半開き.a', null, false], ['小 [あ]', null, true], ['半分：い', null, false], ['基本 [小]', null, false], ['笑い.半', null, false],
+  ];
+  check(`mouthName: 前から読めていた名前 ${kept.length} 通りは、変更前の結果のまま`, wrongOf(kept) === '', wrongOf(kept));
   check('mouthName: 何度聞いても同じ・返した物は書き換えられない', mouthName('い（小）') === mouthName('い（小）') && Object.isFrozen(mouthName('い')) && Object.isFrozen(mouthName('基本')));
   // 覚える数を超えて別の名前を聞いても、答えは変わらない
   for (let i = 0; i < 9000; i++) { mouthName(`名前 ${i}`); variantTag(`名前 ${i}`); }
@@ -101,10 +118,27 @@ function* lists(names: readonly string[], most: number, head: readonly string[] 
   if (head.length < most) for (const n of names) if (!head.includes(n)) yield* lists(names, most, [...head, n]);
 }
 {
-  const parts = ['', '口', '口_', '目 ', 'あ', 'い', '開き', '開け', '閉じ', 'とじ', 'OPEN', 'Close', 'ｏｐｅｎ', 'blink', '基本', ' 緑', '（小）', '半', '\u3000'];
+  const parts = ['', '口', '口_', '目 ', 'あ', 'い', '開き', '開け', '閉じ', 'とじ', 'OPEN', 'Close', 'ｏｐｅｎ', 'blink', '基本', ' 緑', '（小）', '半', '\u3000', '閉', 'shut', '.', '：', '【', '1'];
   let n = 0; const wrong: string[] = [];
   for (const a of parts) for (const b of parts) for (const c of parts) { n++; if (variantTag(a + b + c) !== oldTag(a + b + c)) wrong.push(a + b + c); }
   check(`variantTag: 前と同じ（${n} 通り）`, wrong.length === 0, wrong.slice(0, 5).join(' '));
+}
+{
+  // 変更前のコードの写し（語の表は、足した 閉・shut を除いた物）との総当たり
+  const words: Readonly<Record<string, readonly string[]>> = { a: ['a', 'aa', 'ah', 'あ', 'ア', 'ぁ'], i: ['i', 'ih', 'い', 'イ'], u: ['u', 'ou', 'う', 'ウ'], e: ['e', 'ee', 'eh', 'え', 'エ'], o: ['o', 'oh', 'お', 'オ'], n: ['n', 'm', 'mbp', 'rest', 'sil', 'ん', 'ン'] };
+  const halves = ['半', '半分', '半開き', '中', '小', 'half', 'small', 'mid'];
+  const old = (name: string): { shape: string | null; half: boolean } => {
+    const w = name.normalize('NFKC').toLowerCase().split(/[\s_\-/()・、]+/).map((x) => x.replace(/^(?:口|mouth|kuchi|の)+/, '').replace(/(?:口|mouth|kuchi|の)+$/, '')).filter((x) => x !== '');
+    return { shape: oldTag(name) === 'closed' ? 'n' : Object.keys(words).find((k) => words[k].includes(w[0])) ?? null, half: w.some((x) => halves.includes(x)) };
+  };
+  const heads = ['', '口', 'mouth', '口の', 'あ', 'I', 'う', 'え', 'お', 'ん', 'あ1', 'a2', '閉', 'shut', '閉じ', '開き', '基本', '小', '1']; const cuts = ['', ' ', '_', '.', '：', '[', '】', '（'];
+  let n = 0; let readable = 0; let fresh = 0; const wrong: string[] = [];
+  for (const a of heads) for (const p of cuts) for (const b of heads) for (const q of cuts) for (const c of ['', '小', 'half', '2', 'い']) {
+    const name = a + p + b + q + c; const x = old(name); const y = mouthName(name); n++;
+    if (x.shape) readable++; else if (y.shape) fresh++;
+    if ((x.shape || !y.shape) && !same(x, { shape: y.shape, half: y.half })) wrong.push(name);
+  }
+  check(`mouthName: 前に形が読めた名前と、今も読めない名前の結果は 1 つも変わらない（${n} 通り・前に読めた ${readable}・新しく読めた ${fresh}）`, wrong.length === 0 && readable > 10000 && fresh > 10000, wrong.slice(0, 5).join(' / '));
 }
 const TAG_CHOICES: readonly (VariantTag | null | undefined)[] = [undefined, null, 'closed', 'open'];
 {
@@ -131,6 +165,20 @@ const TAG_CHOICES: readonly (VariantTag | null | undefined)[] = [undefined, null
 
 // ---- 指し方 → 絵（契約 §1.1 を別の書き方で書き下した物と、総当たりで比べる）----
 const FALL: Readonly<Record<MouthShape, string>> = { a: 'aoe', i: 'iea', u: 'uoa', e: 'eai', o: 'oua', n: 'n' };
+/** 名指しの名前に当たる絵（無ければ undefined）。 */
+function byName(c: SlotContent, pick: string, owned?: readonly string[]): Attachment | undefined {
+  const vs = c.variants;
+  const base = vs.find((v) => v.name === pick) ?? vs.find((v) => oldFold(v.name) === oldFold(pick));
+  const name = base?.name ?? pick;
+  // 写しが何枚も当たれば、読み（印・形・半分）が元と同じ物 → 名前の短い物
+  const read = (n: string): string => `${oldTag(n)} ${mouthName(n).shape} ${mouthName(n).half}`;
+  // 色違いを着ている時（owned がある時）は、今の絵も「元の名前（開き・閉じ） 色」の形の写しなら数える。印・場所・大きさは元と同じ
+  const now = owned ? vs[c.active] : undefined;
+  const place = (v: Attachment): string => [v.x, v.y, v.image.width, v.image.height].join();
+  const dyed = !!now && ['', '（開き）', '（閉じ）'].some((m) => now.name.startsWith(`${name}${m} `) && !/^\d+ /.test(now.name.slice(`${name}${m} `.length))) && oldTag(now.name) === oldTag(name) && (!base || place(now) === place(base));
+  const copy = vs.filter((v) => (!!owned && owned.includes(v.id) && (v.name === name || v.name.startsWith(`${name} `) || v.name.startsWith(`${name}（`))) || (v === now && dyed));
+  return copy.sort((a, b) => Number(read(b.name) === read(name)) - Number(read(a.name) === read(name)) || a.name.length - b.name.length)[0] ?? base;
+}
 function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant | null | undefined, owned?: readonly string[]): Attachment | null {
   if (!c || c.active === -1) return null;
   const vs = c.variants;
@@ -138,14 +186,8 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   /** 条件に合う物。着ている色の写しが先・あとは並びの順。 */
   const one = (f: (v: Attachment) => boolean): Attachment | undefined => vs.filter(f).sort((a, b) => Number(mine(b)) - Number(mine(a)))[0];
   if (want?.pick === null) return null;
-  if (want?.pick) {
-    const base = vs.find((v) => v.name === want.pick) ?? vs.find((v) => oldFold(v.name) === oldFold(want.pick!));
-    const name = base?.name ?? want.pick;
-    // 写しが何枚も当たれば、読み（印・形・半分）が元と同じ物 → 名前の短い物
-    const read = (n: string): string => `${oldTag(n)} ${mouthName(n).shape} ${mouthName(n).half}`;
-    const copy = vs.filter((v) => mine(v) && (v.name === name || v.name.startsWith(`${name} `) || v.name.startsWith(`${name}（`))).sort((a, b) => Number(read(b.name) === read(name)) - Number(read(a.name) === read(name)) || a.name.length - b.name.length)[0];
-    if (copy ?? base) return (copy ?? base)!;
-  }
+  const named = want?.pick ? byName(c, want.pick, owned) : undefined;
+  if (named) return named;
   const small = (want?.level ?? 1) < 0.5;
   /** letters の順に、その形の絵。小さい口の時は「半分」が先。 */
   const byShape = (letters: string): Attachment | undefined => {
@@ -190,11 +232,13 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     tryOne(list, q % 3 === 0 ? undefined : list.map((_, i) => `v${i}`).filter(() => rnd(3) === 0));
   }
   check(`pickAttachment: 契約の決まりを書き下した物と同じ（${n} 通り）`, wrong.length === 0, wrong.slice(0, 3).join(' / '));
-  // 名指しが効いているか（まばたきを止める印）は、出る絵と同じ決まり: 効いていれば、今の絵を替えても出る絵は同じ・効いていなければ今の絵が出る
+  // 名指しが効いているか（まばたきを止める印）は、出る絵と同じ決まり: 名前の当たらない絵（★）を今の絵にすると、効いていれば★は出ない・効いていなければ★が出る。
+  // 今の絵も写しに数える時（色違いを着ている時）は、名前に当たる絵が在るかどうかと同じ
   let held = 0; let m = 0; const off: string[] = [];
   for (const list of lists(names, 3)) if (list.length > 1) for (const owned of [undefined, ['v0'], ['v1', 'v2']]) for (const pick of ['あ', '笑い', '開き', '無い名前', '']) {
-    const c = content(list.join('|')); const on = pickHolds(c, { pick }, owned); m++; if (on) held++;
-    if (on !== (pickAttachment('mouth', c, { pick }, owned) === pickAttachment('mouth', { ...c, active: 1 }, { pick }, owned))) off.push(`${list.join('|')} ${pick} ${owned?.join() ?? ''}`);
+    const c = content([...list, '★'].join('|'), list.length); const on = pickHolds(c, { pick }, owned); m++; if (on) held++;
+    if (on !== (pickAttachment('mouth', c, { pick }, owned)?.name !== '★')) off.push(`${list.join('|')} ${pick} ${owned?.join() ?? ''}`);
+    for (const active of [0, 1]) { const x = { ...c, active }; if (pickHolds(x, { pick }, owned) !== (pick !== '' && !!byName(x, pick, owned))) off.push(`${list.join('|')} 今 ${active} ${pick} ${owned?.join() ?? ''}`); }
   }
   check(`pickHolds: 出る絵と同じ決まり（${m} 通り・うち効いている物 ${held}）`, off.length === 0 && held > 0 && held < m, off.slice(0, 3).join(' / '));
 }
@@ -217,6 +261,19 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
     && got('あ|い|笑い|あ（開き） 緑|い 緑|笑い 緑', { tag: 'open' }, { owned: ['v3'] }) === 'あ（開き） 緑' && got('あ|い|笑い|あ（開き） 緑|い 緑|笑い 緑', { pick: 'あ' }, { owned: ['v3', 'v4', 'v5'] }) === 'あ（開き） 緑' && got('あ|い|笑い|あ（開き） 緑|い 緑|笑い 緑', { pick: '笑い' }, { owned: ['v3', 'v4', 'v5'] }) === '笑い 緑');
   check('色違い: 名前の頭が同じだけの別の絵は、写しと見なさない・写しが無ければ元の絵', got('笑い|笑い泣き 緑', { pick: '笑い' }, { owned: ['v1'] }) === '笑い' && got('笑い|泣き 緑', { pick: '笑い' }, { owned: ['v1'] }) === '笑い' && got('基本|あ|い|い 緑', { shape: 'a' }, { owned: ['v3'] }) === 'あ');
   check('色違い: 「あ」と「あ（小）」の写しを取り違えない', got('あ|あ（小）|あ（小） 緑|あ（開き） 緑', { pick: 'あ' }, { owned: ['v2', 'v3'] }) === 'あ（開き） 緑' && got('あ|あ（小）|あ（小） 緑|あ（開き） 緑', { pick: 'あ（小）' }, { owned: ['v2', 'v3'] }) === 'あ（小） 緑' && got('う|う 小|う 小 緑|う 緑', { pick: 'う' }, { owned: ['v2', 'v3'] }) === 'う 緑');
+  // 色違いのスキンの今の絵（Skin.pick。印や形で選ばれる絵でなければ Skin.alts に無い）も、着ている色の写し
+  check('色違い: 今の絵も着ている色の写しに数える（owned が空でも）・着ていなければ（owned が無ければ）数えない', got('基本|閉じ|基本 緑|閉じ 緑', { pick: '基本' }, { active: 2, owned: ['v3'] }) === '基本 緑' && got('基本|基本 緑', { pick: '基本' }, { active: 1, owned: [] }) === '基本 緑'
+    && got('基本|基本 緑', { pick: '基本' }, { active: 1 }) === '基本' && got('基本|基本 緑|基本 赤', { pick: '基本' }, { active: 0, owned: [] }) === '基本' && got('基本|笑い|基本 緑', { pick: '笑い' }, { active: 2, owned: [] }) === '笑い');
+  check('色違い: 今の絵が別の絵の写しなら数えない（番号・かっこ・印の違い）', got('基本|基本 2|基本 2 緑', { pick: '基本' }, { active: 2, owned: [] }) === '基本' && got('基本|基本 2|基本 2 緑', { pick: '基本 2' }, { active: 2, owned: [] }) === '基本 2 緑' && got('服|服（冬）|服（冬） 緑', { pick: '服' }, { active: 2, owned: [] }) === '服'
+    && got('目|目 閉じ|目 閉じ 緑', { pick: '目' }, { active: 2, owned: [], slot: 'eyeL' }) === '目' && got('あ|あ（開き） 緑', { pick: 'あ' }, { active: 1, owned: [] }) === 'あ（開き） 緑');
+  {
+    const two = content('前髪|前髪 ロング 緑', 1); const wide = { ...two, variants: [two.variants[0], { ...two.variants[1], image: solid(2, 5, [0, 0, 0, 255]) }] }; const low = { ...two, variants: [two.variants[0], { ...two.variants[1], y: 3 }] };
+    check('色違い: 置き場所か大きさの違う絵は、写しに数えない・元の絵が無ければ名前だけで数える', pickAttachment('hairFront', wide, { pick: '前髪' }, [])?.name === '前髪' && pickAttachment('hairFront', low, { pick: '前髪' }, [])?.name === '前髪' && got('ほか|基本 緑', { pick: '基本' }, { active: 1, owned: [] }) === '基本 緑'
+      && pickHolds(content('ほか|基本 緑', 1), { pick: '基本' }, []) && !pickHolds(content('ほか|基本 緑', 1), { pick: '基本' }) && !pickHolds(content('ほか|基本 緑', 0), { pick: '基本' }, []));
+  }
+  // 読み足した名前（mouth.a・口:い・あ1・閉）も、ほかの名前と同じ決まりで選ぶ
+  check('形: 記号と番号の付いた名前の絵も選ぶ・番号だけの違いなら先の 1 枚', got('基本|mouth.a|口:い', { shape: 'a' }) === 'mouth.a' && got('基本|mouth.a|口:い', { shape: 'i' }) === '口:い' && got('基本|mouth.a', { tag: 'open' }) === 'mouth.a' && got('基本|a2|a1', { shape: 'a' }) === 'a2' && got('基本|あ1|あ', { shape: 'a' }) === 'あ1' && got('基本|う1（小）|う1', { shape: 'u', level: 0.2 }) === 'う1（小）' && got('基本|う1（小）|う1', { shape: 'u' }) === 'う1');
+  check('形: 「閉」「shut」は閉じた口・目では今までどおり印の無い絵', got('基本|あ|閉', { shape: 'n' }) === '閉' && got('基本|あ|shut', { tag: 'closed' }) === 'shut' && got('基本|閉|閉じ', { tag: 'closed' }) === '閉じ' && got('基本|閉', { tag: 'closed' }, { slot: 'eyeL' }) === '基本' && variantTag('閉') === null && variantTag('shut') === null && variantTag('mouth.a') === null);
   check('pickHolds: 効いている名指しだけ true', pickHolds(content('基本|笑い'), { pick: '笑い' }) && pickHolds(content('基本|笑い'), { pick: null }) && !pickHolds(content('基本|笑い'), { pick: '無い' }) && !pickHolds(content('基本'), { pick: '' }) && !pickHolds(content('基本'), { tag: 'closed' }) && !pickHolds(content('基本'), undefined) && !pickHolds(undefined, { pick: '笑い' }));
   const c = content(FIVE); const before = JSON.stringify(c); const want = Object.freeze({ tag: 'open' as const, shape: 'a' as const, level: 0.2 });
   pickAttachment('mouth', c, want, Object.freeze(['v2']));
@@ -346,9 +403,23 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   check('色違い: 口の外の「い」は写さない（今までどおり印だけ）', mc.slots.eyeL.variants.length === 5 && skin.alts?.eyeL?.length === 1);
   const worn = applySkin(mc, skin.id);
   const art = (c: RigCharacter, want: SlotWant) => pickAttachment('mouth', c.slots.mouth, want, wornAlts(c.skins, 'mouth', c.slots.mouth));
-  const wants: SlotWant[] = [...MOUTH_SHAPES.flatMap((shape) => [1, 0.2].map((level): SlotWant => ({ tag: shape === 'n' ? 'closed' : 'open', shape, level }))), { tag: 'open' }, { tag: 'closed' }, { tag: null }, { pick: 'い' }, { pick: 'う（小）' }];
+  const wants: SlotWant[] = [...MOUTH_SHAPES.flatMap((shape) => [1, 0.2].map((level): SlotWant => ({ tag: shape === 'n' ? 'closed' : 'open', shape, level }))), { tag: 'open' }, { tag: 'closed' }, { tag: null }, { pick: 'い' }, { pick: 'う（小）' }, { pick: '基本' }, { pick: '閉じ' }];
   check('色違い: 着ている間は、どの形・開き具合・印でも同じ色', wants.every((w) => isGreen(art(worn, w))) && wants.every((w) => isGreen(solve(worn, T, poseOf({ mouth: w as SlotPose })).items.find((i) => i.slot === 'mouth')?.attachment)), wants.filter((w) => !isGreen(art(worn, w))).map((w) => JSON.stringify(w)).join());
   check('色違い: 着ていなければ元の色・同じ形の絵', wants.every((w) => !isGreen(art(mc, w))) && art(mc, { shape: 'i' })?.name === 'い' && mouthName(art(worn, { shape: 'u', level: 0.1 })!.name).half);
+  // 印や形の絵の無いスロット（髪・服）: 写しの一覧（alts）には載らないが、名指しでも着ている色の絵が出る。変わる色の無い絵（剣）・写しを作らない絵（ショート）は元のまま
+  {
+    const blue = solid(6, 6, [40, 60, 210, 255]);
+    const h = addVariant(setActive(paint({ hairBack: '基本|ショート', eyeL: '基本|閉じ目', body: '服|服 汚れ' }), 'body', 1), 'itemR', '剣', blue, 10, 10);
+    const d = makeColorSkins(h, green('緑')).character; const s = d.skins[0]; const on = applySkin(d, s.id);
+    const pick = (c: RigCharacter, slot: string, name: string): string | undefined => solve(c, T, poseOf({ [slot]: { tag: null, pick: name } })).items.find((i) => i.slot === slot)?.attachment.name;
+    check('色違い: 印や形の絵の無いスロットも、名指しで着ている色の絵', s.alts !== undefined && Object.keys(s.alts).join() === 'eyeL' && pick(on, 'hairBack', '基本') === '基本 緑' && pick(on, 'eyeL', '基本') === '基本 緑' && pick(on, 'body', '服 汚れ') === '服 汚れ 緑' && pick(on, 'hairBack', 'ショート') === 'ショート' && pick(on, 'itemR', '剣') === '剣',
+      [pick(on, 'hairBack', '基本'), pick(on, 'eyeL', '基本'), pick(on, 'body', '服 汚れ')].join());
+    check('色違い: 着ていなければ、名指しは元の絵のまま', pick(d, 'hairBack', '基本') === '基本' && pick(d, 'eyeL', '基本') === '基本' && pick(d, 'body', '服 汚れ') === '服 汚れ' && pick(d, 'body', '服') === '服');
+    // 変わる色の無かったスロット: スキンの pick は元の絵のまま。名前の頭が同じ別の絵（場所も大きさも同じ）を、着ている色の写しと取り違えない
+    const plain = { ...h, slots: { ...h.slots, body: { ...h.slots.body, variants: h.slots.body.variants.map((v) => ({ ...v, image: blue })) } } };
+    const p = makeColorSkins(plain, green('緑')).character; const pw = applySkin(p, p.skins[0].id);
+    check('色違い: 塗り替えなかった絵は、写しに数えない（着ていても・いなくても）', p.skins[0].pick.body === plain.slots.body.variants[1].id && pick(p, 'body', '服') === '服' && pick(pw, 'body', '服') === '服' && pick(pw, 'hairBack', '基本') === '基本 緑');
+  }
   // 着たまま次の色を作っても、写しの写しで増えすぎない（1 回に、基本 ＋ 形の数だけ）
   const two = makeColorSkins(worn, [{ name: '青', sources: [GREEN], targets: [[40, 60, 210]] }]);
   check('色違い: 着たまま作った 2 つ目も、形の絵の分だけ増える', two.character.slots.mouth.variants.length === 24 && two.skins === 1, String(two.character.slots.mouth.variants.length));
@@ -358,7 +429,7 @@ function byContract(slotId: string, c: SlotContent | undefined, want: SlotWant |
   const first = makeColorSkins(paint({ mouth: 'あ|い' }), green('小'));
   const fw = applySkin(first.character, first.character.skins[0].id);
   check('色違い: 今の絵が形の絵でも、着た時に元の色へ戻らない', isGreen(art(fw, { shape: 'a' })) && isGreen(art(fw, { shape: 'i' })) && isGreen(art(fw, { tag: 'open' })) && first.character.skins[0].alts?.mouth?.length === 2, first.character.slots.mouth.variants.map((v) => v.name).join());
-  const names = ['あ', 'い', 'う（小）', '口_え', 'お 半分', 'ん', 'n', '閉じ', '開き', '半開き', '基本', '笑顔', '口'];
+  const names = ['あ', 'い', 'う（小）', '口_え', 'お 半分', 'ん', 'n', '閉じ', '開き', '半開き', '基本', '笑顔', '口', 'mouth.a', '口：い', '口【う・小】', 'え1', '閉', 'shut'];
   const colors = ['緑', '小', '半', 'あ', 'a', 'い', 'ん', '閉じ色', '開き', 'small', '（中）', 'x'.repeat(60), ' ', '口の'];
   const wrong = names.flatMap((n) => colors.map((k) => [n, k] as const)).filter(([n, k]) => { const x = cleanName(copyName(n, k, true)); return variantTag(x) !== variantTag(n) || !same(mouthName(x), mouthName(n)); });
   check(`copyName（口）: 色の名前が何でも、形・半分・印が変わらない（${names.length * colors.length} 通り）`, wrong.length === 0, wrong.map(([n, k]) => `${n}＋${k}→${copyName(n, k, true)}`).slice(0, 5).join(' '));
