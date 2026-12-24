@@ -1254,6 +1254,14 @@ async function main() {
     await press('Enter');
     await sleep(200);
     check('長さを 2 倍にすると、選びも同じキー（0.5 → 1 秒）に付いて行く', (await arm()) === '0,1,2,3,4' && (await picked()) === 'armUpperL@1' && near(valueOf(await mot(), 'armUpperL', 1), 40), `${await arm()} / ${await picked()}`);
+    // 繰り返す動きのつなぎ目のキーは、消しても値を打ち直して残る。続けてもう 1 回消しても、何も変わらない 1 手を積まない
+    await stand(blank({ duration: 2, loop: true, tracks: [track('armUpperL', [[0, 10], [1, -20], [2, 10]])] }));
+    await openRow('all');
+    y = await rowY('g:armL');
+    const seam = [await settled()];
+    for (let i = 0; i < 2; i++) { await clickAt(await xOf(0), y); await press('Delete'); seam.push(await settled()); }
+    await undo();
+    check('つなぎ目のキーを続けて 2 回消しても、元に戻す 1 回で始めの動きに戻る', seam[1] !== seam[0] && seam[2] === seam[1] && (await settled()) === seam[0], seam.map((j) => JSON.parse(j).tracks.map((t) => t.keys.map((k) => `${k.t}:${k.v}`).join(' ')).join('/')).join(' → '));
     // 1 回で行を開いた中だけの選び → 畳む
     await stand(blank({ duration: 2, tracks: [track('armUpperL', [[0, 0], [0.5, 40]]), track('armLowerL', [[0, 0], [0.5, 25]])] }));
     await openRow('g:armL');

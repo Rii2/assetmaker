@@ -728,20 +728,23 @@ async function main() {
     check('引いている間、その時刻の姿と数が出る', near(mid.t, k.t) && mid.r === `${k.t.toFixed(2)} 秒・回す ${k.v.toFixed(1)}°`, `${mid.r} / ${mid.t}`);
     check('離しても選んだまま・ほかの点は動かない', (await picked()) === 1 && at(await keysOf('armUpperL', 'rot')).startsWith('0:0 ') && at(await keysOf('armUpperL', 'rot')).endsWith('1:10 1.5:-30'));
     await undoesTo(m0, '点を引く');
-    p = await dots('rot');
+    // 元に戻すと、選びも動かす前の点へ戻る。Shift は選びに足す印でもあるので、1 つだけを見る時は、選びを空にしてから始める
+    const fresh = async () => { await ev(`${D}.keys.set([]); true`); return dots('rot'); };
+    check('元に戻すと、選びも動かす前の点へ戻る', (await dots('rot')).map((q) => +q.on).join('') === '0100', (await dots('rot')).map((q) => +q.on).join(''));
+    p = await fresh();
     await drag(p[2].x, p[2].y, p[2].x + 30, p[2].y + 8, SHIFT);
     check('Shift: 横に大きく引けば、時刻だけ', (await keysOf('armUpperL', 'rot'))[2].v === 10 && (await keysOf('armUpperL', 'rot'))[2].t > 1, at(await keysOf('armUpperL', 'rot')));
     await undoesTo(m0, 'Shift で横');
-    p = await dots('rot');
+    p = await fresh();
     await drag(p[2].x, p[2].y, p[2].x + 8, p[2].y + 30, SHIFT);
     check('Shift: 縦に大きく引けば、値だけ', (await keysOf('armUpperL', 'rot'))[2].t === 1 && (await keysOf('armUpperL', 'rot'))[2].v < 10, at(await keysOf('armUpperL', 'rot')));
     await undoesTo(m0, 'Shift で縦');
-    p = await dots('rot');
+    p = await fresh();
     await drag(p[2].x, p[2].y, p[2].x + 40, p[2].y + 40, {}, () => key('Escape'));
     check('途中で Esc: 元へ戻る', (await motion()) === m0 && !(await previewing()));
     // 縦の外まで引いて戻す
     await setView({ limitsOn: false });
-    p = await dots('rot');
+    p = await fresh();
     const u0 = await undoLabel(), pulls = await pullAt(p[2].x, p[2].y, [-30, -200, -330, -200, -30, 0], async () => ({ v: (await keysOf('armUpperL', 'rot'))[2].v, y: (await dots('rot')).find((q) => q.on).y - g.t, n: (await tickText()).split(' ').length })), say = pulls.map((q) => `${q.v}（点 ${Math.round(q.y)}・目盛り ${q.n}）`).join(' ');
     check('縦の外まで引くと、値は先へ進み、点は上の端に留まる（目盛りは 3〜5 本）', pulls[1].v > pulls[0].v + 30 && pulls[2].v > pulls[1].v + 60 && pulls[1].y < 14 && pulls[2].y < 14 && pulls.every((q) => q.y > 0 && q.n >= 3 && q.n <= 5), say);
     check('指を戻すと、同じ所では同じ値・元の所で離せば何も変わらない', pulls[1].v === pulls[3].v && pulls[0].v === pulls[4].v && pulls[5].v === 10 && (await motion()) === m0 && (await undoLabel()) === u0, say);

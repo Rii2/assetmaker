@@ -92,7 +92,9 @@ export const mountTimeline: RigTimelineFactory = (deps): RigTimeline => {
     now: (a) => snapMotionTime(a, stage.time()),
     own: (a) => events.own(a),
     commit(next, label, refs) {
-      store.commitMotion(next, label);
+      // 計算が、中身の同じ新しい物を返した時（つなぎ目のキーを続けて 2 回消すなど）は、今の物そのものを渡す。store は積まずに、見せていた途中の姿を解くだけ
+      const now = store.settled.motions.find((m) => m.id === next.id);
+      store.commitMotion(now && JSON.stringify(now) === JSON.stringify(next) ? now : next, label);
       if (refs) keys.set(refs);
       renderNow();
       if (!document.activeElement || document.activeElement === document.body) ctx.focus(); // 押したボタンが小窓ごと消えた時も、続けてキーで触れるように
