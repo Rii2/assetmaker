@@ -10,6 +10,7 @@ import { I_X } from './ui-a-kit.ts';
 import { h } from './ui-motion-dom.ts';
 import type { RigLiveMount } from './ui-types.ts';
 
+const LOST = '録っている途中で画面を移ったので、録った物は残っていません';
 /** 音を合わせておく回数（元に戻せる手の数と同じ）。 */
 const SOUNDS = 50;
 
@@ -47,17 +48,20 @@ export const mountLive: RigLiveMount = (ctx) => {
     store.setView({ animId: made.id }); ctx.seek?.(0); store.setView({ playing: true }); showNote(made); // 録った物を、頭から見せる
   }
 
+  /** ほかの所へ移ったので閉じる。録っている途中なら、録った物が残らない事を知らせる。 */
+  function away(): void { const lost = session?.unsaved; close(); if (lost) ctx.toast(LOST, 'info', 6000); }
+
   const offStore = store.subscribe(() => {
     const { step, animId } = store.view;
-    if (session && (step !== 3 || shapeNow() !== shape)) close(); // 別の段を開いた・キャラクターを閉じた・替えた
+    if (session && (step !== 3 || shapeNow() !== shape)) away(); // 別の段を開いた・キャラクターを閉じた・替えた
     if (noted && (step !== 3 || animId !== noted.id || store.settled !== noted.settled || !store.character)) clearNote();
   });
-  const watch = new MutationObserver(() => { if (app?.dataset.ws !== 'rig') close(); });
+  const watch = new MutationObserver(() => { if (app?.dataset.ws !== 'rig') away(); });
   if (app) watch.observe(app, { attributes: true, attributeFilter: ['data-ws'] });
   const leave = (): void => close(); window.addEventListener('pagehide', leave);
 
   return {
-    el, get opened() { return session !== null; }, open: () => open(), close: () => close(),
+    el, get opened() { return session !== null; }, open: () => open(), close: away,
     onToggle(cb) { subs.add(cb); return () => { subs.delete(cb); }; },
     dispose() { close(); clearNote(); for (const off of offSounds.splice(0)) off(); offStore(); watch.disconnect(); window.removeEventListener('pagehide', leave); subs.clear(); },
   };

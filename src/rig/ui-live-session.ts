@@ -31,7 +31,7 @@ type Dest = 'new' | 'over';
 export interface Again { readonly uses: readonly UseId[]; readonly over: boolean; readonly dest: Dest; /** 先に、前の 1 回を片付ける（重ねた 1 手を戻す・元の動きを選び直す）。 */ before(): void }
 /** 録れた物。note.seconds = できた動きの長さ。sound = 自分の動きに重ねて音を替えた時の、前と後（元に戻す時に、音も合わせるため）。 */
 export interface Made { readonly id: string; readonly note: MadeNote; /** 重ねる時に起きた事（知らせの後ろに足す文。無ければ空）。 */ readonly more: string; readonly again: Again; readonly sound?: Laid }
-export interface LiveSession { readonly el: HTMLElement; focus(): void; dispose(): void }
+export interface LiveSession { readonly el: HTMLElement; /** 録っている途中か、録った物をまとめている途中か（今閉じると、録った物が残らない）。 */ readonly unsaved: boolean; focus(): void; dispose(): void }
 
 /** idle = 待っている・wait = 使う物の用意・count = 数えている・rec = 録っている・making = まとめている。 */
 type Phase = 'idle' | 'wait' | 'count' | 'rec' | 'making';
@@ -50,7 +50,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   const hub: LiveHub = { ctx, rig, signal, get prefs() { return prefs; }, save(p) { prefs = { ...prefs, ...p }; savePrefs(prefs); } };
   const link = faceLink(); const holds = createHolds();
 
-  let phase: Phase = 'idle'; let quit: AbortController | null = null; let countFrom = 0; let ownMouth = false; let recMic: MicLive | null = null; let speedWas: number | null = null;
+  let phase: Phase = 'idle'; let packing = false; let quit: AbortController | null = null; let countFrom = 0; let ownMouth = false; let recMic: MicLive | null = null; let speedWas: number | null = null;
   let over = again?.over ?? false; let dest: Dest = again?.dest ?? 'new'; let wasHeld = 0;
   /** 録り始めた（作り始めた）時に選んでいた動き。録り終えるまで、これに重ねる（待つ間に選びが替わっても変えない）。undefined = 録っていない。 */
   let goal: string | null | undefined;
@@ -184,7 +184,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   }
   async function finish(): Promise<void> {
     if (phase !== 'rec') return;
-    const seconds = rig.seconds; const motion = rig.stopRecord(readMouthOptions()); const voice = recMic?.stopRecord() ?? null; recMic = null; endOver();
+    const seconds = rig.seconds; const motion = rig.stopRecord(readMouthOptions()); const voice = recMic?.stopRecord() ?? null; recMic = null; endOver(); packing = true;
     await make('まとめています…', NOTHING_TAKEN, async () => ({ motion, seconds, sound: voice?.length ? { channels: [voice], length: voice.length } : null, soundName: '録った声', ownMouth }));
   }
   async function fromVideo(file: File, front: Front): Promise<void> {
@@ -212,7 +212,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
       if (made) { close(made); return; }
       tell.say(nothing, true);
     } catch (e) { tell.say(isCancel(e) ? 'やめました' : textOf(e), !isCancel(e)); }
-    quit = null; phase = 'idle'; goal = undefined; sync(); tell.el.scrollIntoView({ block: 'nearest' });
+    quit = null; phase = 'idle'; packing = false; goal = undefined; sync(); tell.el.scrollIntoView({ block: 'nearest' });
   }
   /** 自分の動きに入れる（どれも 1 手）。何も変わらなければ null。 */
   async function deliver(take: Take): Promise<Made | null> {
@@ -260,7 +260,7 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
   } else void turn(hand, true);
 
   return {
-    el,
+    el, get unsaved() { return phase === 'rec' || packing; },
     focus() { if (hand.on) pad.focus(); else recBtn.focus({ preventScroll: true }); },
     dispose() {
       if (signal.aborted) return;

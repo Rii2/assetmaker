@@ -623,6 +623,18 @@ async function main() {
       check(`${name}: 生きている機械 0・音の部品 0・裏の係 0・窓 0・読む係を止めた・もう送らない`, a.tracks === 0 && a.audio === 0 && a.clocks === 0 && a.windows === 0 && a.got === 2 && face.stops >= 1 && face.frames === n && (!leave || (live === '0' && (await ev(`!document.querySelector('.lv-panel, .lv-cover')`)))), `${JSON.stringify(a)}・止めた ${face.stops} 回`);
       if (!leave) { await altKey('Digit0'); await waitFor(`document.getElementById('app').dataset.ws === 'rig' && !!window.__am?.rig?.debug`, 15000, '10 の読み込み'); }
     }
+    // 録っている途中で離れた時だけ、録った物が残らない事を知らせる
+    const LOST = '録っている途中で画面を移ったので、録った物は残っていません', told = () => ev(`[...document.querySelectorAll('#toast')].filter((x) => !x.hidden && x.textContent.includes(${JSON.stringify(LOST)})).length`);
+    const during = [...ways.slice(2, 5).map(([name, leave]) => [name, leave, 1]), ['セリフの欄を開く', () => press('.rm-voice-open'), 1], ['Esc（捨てる）', () => key('Escape'), 0], ['［閉じる］', () => press('=閉じる'), 0]];
+    for (const [name, leave, say] of during) {
+      await reset(); await ev(`document.getElementById('toast').hidden = true`); await openPanel(); await use('mic'); const had = (await motions()).length; await startRec(); await sleep(400);
+      await leave(); await sleep(400); const a = await alive(), n = await told();
+      if (name.startsWith('ほかの作業')) { await altKey('Digit0'); await waitFor(`document.getElementById('app').dataset.ws === 'rig'`, 5000, 'Alt+0'); await sleep(300); }
+      const now = await ev(`${D}.store.character ? ${D}.store.motions.length : -1`);
+      check(`録っている途中に ${name}: ${say ? '機械をすぐ放して、残っていない事を知らせる' : '今までどおり、知らせは出さない'}`, n === say && (now === had || name.startsWith('キャラ')) && (name.startsWith('Esc') || (a.tracks === 0 && a.audio === 0)), `${n} 回・動き ${had} → ${now}・${JSON.stringify(a)}`);
+    }
+    await reset(); await ev(`document.getElementById('toast').hidden = true`); await openPanel(); await press('.rig-sec[data-step="4"] > summary'); await sleep(300);
+    check('録っていない時に段を移っても、知らせは出さない', (await told()) === 0 && await ev(`!document.querySelector('.lv-panel')`));
     await reset(); await openPanel();
     await ev(`window.__e.wait = 1200; true`);
     await press('.lv [data-use="mic"]'); await sleep(300);
