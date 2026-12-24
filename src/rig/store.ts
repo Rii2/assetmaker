@@ -66,9 +66,56 @@ function cleanAuto(v: unknown): AutoMotion | null {
   return breath === null || blink === null || sway === null ? null : { breath, blink, sway };
 }
 
+/** 2 つの一覧の違い。after = その動きが、足した側の一覧で並んでいたすぐ前の id（先頭なら null）。 */
+export interface MotionDiff {
+  readonly add: readonly { readonly m: RigAnimation; readonly after: string | null }[];
+  readonly put: ReadonlyMap<string, RigAnimation>;
+  readonly drop: ReadonlySet<string>;
+}
+/** before → after で、足した・直した・消した動き（並びだけの違いは見ない）。 */
+export function diffMotions(before: readonly RigAnimation[], after: readonly RigAnimation[]): MotionDiff {
+  const old = new Map(before.map((m) => [m.id, m]));
+  const add: { m: RigAnimation; after: string | null }[] = [];
+  const put = new Map<string, RigAnimation>();
+  after.forEach((m, i) => {
+    const o = old.get(m.id);
+    if (!o) add.push({ m, after: i > 0 ? after[i - 1].id : null });
+    else if (!sameJson(o, m)) put.set(m.id, m);
+  });
+  const left = new Set(after.map((m) => m.id));
+  return { add, put, drop: new Set(before.filter((m) => !left.has(m.id)).map((m) => m.id)) };
+}
+/** 違いを、別の一覧に当てる。keep の id（こちらでも直した物）は、直し・消しを当てない。変わらなければ同じ配列を返す。 */
+export function patchMotions(list: readonly RigAnimation[], d: MotionDiff, keep: ReadonlySet<string> = new Set()): readonly RigAnimation[] {
+  const out = list.filter((m) => keep.has(m.id) || !d.drop.has(m.id)).map((m) => (keep.has(m.id) ? m : d.put.get(m.id) ?? m));
+  for (const { m, after } of d.add) {
+    if (out.some((x) => x.id === m.id)) continue;
+    const i = after === null ? 0 : out.findIndex((x) => x.id === after) + 1;
+    out.splice(after !== null && i === 0 ? out.length : i, 0, m);
+  }
+  return out.length === list.length && out.every((m, i) => m === list[i]) ? list : out;
+}
+/** 覚えてある一覧（JSON の文）を読む。一覧でなければ null。whole = 1 つも飛ばさずに読めた。 */
+export function parseMotions(raw: string | null): { list: RigAnimation[]; whole: boolean } | null {
+  let v: unknown;
+  try { v = raw ? JSON.parse(raw) : null; } catch { return null; }
+  if (!Array.isArray(v)) return null;
+  const list: RigAnimation[] = [];
+  for (const x of v) {
+    if (list.length >= RIG_MAX_MOTIONS) break;
+    try {
+      const m = motionFromUnknown(x);
+      if (!list.some((y) => y.id === m.id)) list.push(m);
+    } catch { /* 壊れた物は飛ばす */ }
+  }
+  return { list, whole: list.length === v.length };
+}
+
 export function createRigStore(opt: {
   templates: readonly RigTemplate[];
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  /** ほかの窓が storage を書いた合図をつなぐ（key = 書いた名前）。 */
+  onStorage?: (cb: (key: string | null) => void) => void;
   maxSteps?: number;
   maxBytes?: number;
 }): RigStore {
@@ -88,6 +135,10 @@ export function createRigStore(opt: {
   /** 今の自分の動き。previewMotion 中は stack[at].motions と違う（積まない差し替え）。 */
   let motions: readonly RigAnimation[] = noMotions;
   let savedMotions: readonly RigAnimation[] = motions;
+  /** 最後に読んだ・書いた、ブラウザの中身（文のまま）。これと違えば、ほかの窓が書いている。 */
+  let motionsRaw: string | null = null;
+  /** ほかの窓が書いた合図を、引いている途中に受けた（離してから当てる）。 */
+  let othersWaiting = false;
   /** 積んでいない、見ている間だけの動き（tryMotion）と、それを足した一覧。 */
   let tried: RigAnimation | null = null;
   let withTried: { from: readonly RigAnimation[]; tried: RigAnimation; list: readonly RigAnimation[] } | null = null;
@@ -114,6 +165,11 @@ export function createRigStore(opt: {
     if (!storage) return true;
     try { storage.setItem(key, JSON.stringify(v)); return true; } catch { return false; }
   };
+
+  /** ブラウザに覚えてある自分の動き（読めなければ、前に見た物のまま = ほかの窓は書いていない）。 */
+  function motionsNow(): string | null {
+    try { return storage ? storage.getItem(MOTIONS_KEY) : motionsRaw; } catch { return motionsRaw; }
+  }
 
   // ---- 保存の読み戻し ----
   {
@@ -143,16 +199,9 @@ export function createRigStore(opt: {
         ...(typeof o.bg === 'string' && (BGS as readonly string[]).includes(o.bg) ? { bg: o.bg as RigStageBg } : {}),
       };
     }
-    const rawM = read(MOTIONS_KEY);
-    if (Array.isArray(rawM)) {
-      const list: RigAnimation[] = [];
-      for (const v of rawM) {
-        if (list.length >= RIG_MAX_MOTIONS) break;
-        try {
-          const m = motionFromUnknown(v);
-          if (!list.some((x) => x.id === m.id)) list.push(m);
-        } catch { /* 壊れた物は飛ばす */ }
-      }
+    motionsRaw = motionsNow();
+    const list = parseMotions(motionsRaw)?.list;
+    if (list) {
       motions = list;
       savedMotions = list;
       stack[0] = { c: null, motions: list, label: '' };
@@ -177,7 +226,10 @@ export function createRigStore(opt: {
   };
   let lastTemplate = resolveTemplate();
 
-  const emit = (what: RigStoreEvent): void => { for (const cb of [...subs]) cb(what); };
+  const emit = (what: RigStoreEvent): void => {
+    for (const cb of [...subs]) cb(what);
+    if (othersWaiting && !store.previewing) hearOthers();
+  };
   /** キャラクターが変わったあと、template が変わっていれば 'template' も出す。 */
   const afterCharacter = (): void => {
     emit('character');
@@ -188,11 +240,43 @@ export function createRigStore(opt: {
   const persistView = (): void => { write(VIEW_KEY, {
     speed: view.speed, auto: view.auto, bg: view.bg, showBones: view.showBones, pins: view.pins, limitsOn: view.limitsOn, onion: view.onion,
   }); };
+  /**
+   * ほかの窓が書いていたら、足した・直した・消した分を、履歴のどの段にも当てる（元に戻しても、ほかの窓の動きが消えない）。1 手は積まない。
+   * この窓で直してまだ書いていない動きは、後で書くこちらを残す。消された・壊れた中身は、ほかの窓の直しとは見ない。
+   */
+  const takeOthers = (): void => {
+    const raw = motionsNow();
+    if (raw === motionsRaw) return;
+    const now = parseMotions(raw);
+    if (!now) return;
+    const cur = stack[at].motions;
+    const d = diffMotions(parseMotions(motionsRaw)?.list ?? [], now.list);
+    const theirs: MotionDiff = now.whole ? d : { ...d, drop: new Set() }; // 読めない物が混ざっていたら、無い物を「消した」と取らない
+    const mine = new Set(cur === savedMotions ? [] : diffMotions(savedMotions, cur).put.keys());
+    const done = new Map<readonly RigAnimation[], readonly RigAnimation[]>(); // 同じ一覧を指す段は、当てた後も同じ一覧を指す
+    for (const e of stack) {
+      if (!done.has(e.motions)) done.set(e.motions, patchMotions(e.motions, theirs, mine));
+      e.motions = done.get(e.motions)!; // 段そのものは替えない（自動の控えが「この窓で直した」と取らないように）
+    }
+    motionsRaw = raw;
+    savedMotions = cur === savedMotions ? stack[at].motions : now.list;
+    motions = stack[at].motions;
+  };
+  /** ほかの窓が書いた合図を受けた。 */
+  const hearOthers = (): void => {
+    othersWaiting = store.previewing;
+    if (othersWaiting) return;
+    const was = motions;
+    takeOthers();
+    if (was !== motions) emitMotions();
+  };
   /** 自分の動きが前に書いた物から変わっていれば覚える（preview 中の差し替えは覚えない）。 */
   const persistMotions = (): void => {
+    if (stack[at].motions === savedMotions && !saveFailed) return;
+    takeOthers();
     const cur = stack[at].motions;
-    if (cur === savedMotions && !saveFailed) return;
-    const ok = write(MOTIONS_KEY, cur);
+    let ok = cur.length <= RIG_MAX_MOTIONS; // ほかの窓の分と合わせて多すぎる時は、どれも捨てずに、書けなかった事にする
+    if (ok && storage) try { const text = JSON.stringify(cur); storage.setItem(MOTIONS_KEY, text); motionsRaw = text; } catch { ok = false; }
     if (ok) savedMotions = cur; // 書けなかった時は書けた事にしない（次の commit でまた書く）
     if (!ok !== saveFailed) { saveFailed = !ok; flipped = true; }
   };
@@ -435,5 +519,6 @@ export function createRigStore(opt: {
       return () => { subs.delete(cb); };
     },
   };
+  opt.onStorage?.((key) => { if (key === MOTIONS_KEY) hearOthers(); });
   return store;
 }

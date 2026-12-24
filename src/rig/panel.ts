@@ -115,7 +115,7 @@ interface BusyJob { text: string; ratio?: number; cancel?(): void }
 interface SecParts { details: HTMLDetailsElement; summary: HTMLElement; status: HTMLElement; root: HTMLElement; err: HTMLElement; busy: HTMLElement; barFill: HTMLElement; busyText: HTMLElement; cancelBtn: HTMLButtonElement }
 
 export function createRigPanel(host: RigHost): RigPanel {
-  const store = createRigStore({ templates: BUILTIN_TEMPLATES, storage: localStorage });
+  const store = createRigStore({ templates: BUILTIN_TEMPLATES, storage: localStorage, onStorage: (cb) => window.addEventListener('storage', (e) => { if (e.storageArea === localStorage) cb(e.key); }) });
   const png = browserPng;
   const requester = createRequester();
   const request = requester.request;
