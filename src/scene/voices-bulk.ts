@@ -106,14 +106,21 @@ export function matchRecordings(lines: readonly { cutId: string; id: string; tex
 /**
  * 1 本の長い録音の「しゃべっている所」を、上のセリフから順に当てる。区間がセリフより多い時は、間の短い所からつないで数を合わせる
  * （1 つのセリフの中の息つぎ）。少ない時は、ある分だけ。
+ * walls = またいではいけない所（もう別のセリフに決めた区間など）。それをはさむ 2 つはつながない。つなげずに余った後ろの区間は、当てない。
  */
-export function matchSpans(lines: number, spans: readonly SpeechSpan[]): { line: number; span: SpeechSpan }[] {
-  const list = spans.filter((s) => Number.isFinite(s.from) && Number.isFinite(s.to) && s.to > s.from).map((s) => ({ from: s.from, to: s.to })).sort((a, b) => a.from - b.from);
+export function matchSpans(lines: number, spans: readonly SpeechSpan[], walls: readonly SpeechSpan[] = []): { line: number; span: SpeechSpan }[] {
+  const real = (s: SpeechSpan): boolean => Number.isFinite(s.from) && Number.isFinite(s.to) && s.to > s.from;
+  const list = spans.filter(real).map((s) => ({ from: s.from, to: s.to })).sort((a, b) => a.from - b.from); const shut = walls.filter(real);
   if (!(lines >= 1)) return [];
+  /** i 番目と次の間（秒）。間に、またいではいけない所が在れば Infinity。 */
+  const gap = (i: number): number => (shut.some((w) => w.from < list[i + 1].from && w.to > list[i].to) ? Infinity : list[i + 1].from - list[i].to);
+  const gaps = list.slice(1).map((_, i) => gap(i)); // 1 回だけ数えて、つないだ所だけ数え直す（表を描くたびに呼ばれる。つなぐたびに全部を数え直すと、1,500 個に分かれた録音で 0.4 秒かかる）
   while (list.length > lines) {
     let at = 0;
-    for (let i = 1; i < list.length - 1; i++) if (list[i + 1].from - list[i].to < list[at + 1].from - list[at].to - 1e-9) at = i;
-    list.splice(at, 2, { from: list[at].from, to: Math.max(list[at].to, list[at + 1].to) });
+    for (let i = 1; i < gaps.length; i++) if (gaps[i] < gaps[at] - 1e-9) at = i;
+    if (gaps[at] === Infinity) break;
+    list.splice(at, 2, { from: list[at].from, to: Math.max(list[at].to, list[at + 1].to) }); gaps.splice(at, 1);
+    if (at < gaps.length) gaps[at] = gap(at);
   }
-  return list.map((span, line) => ({ line, span }));
+  return list.slice(0, lines).map((span, line) => ({ line, span }));
 }

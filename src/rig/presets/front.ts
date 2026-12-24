@@ -2,7 +2,7 @@
 // 約束: ひじ・ひざ・手首・足首の骨（前腕・すね・手・足）には tx・ty を打たない（関節が離れるため）。
 //   脚の付け根（太もも）は、腰が動いた分を打ち消して足を地面に残す（ty→sy・tx→−tx・rot→−rot）。
 import type { BoneTrack, RigAnimation } from '../types.ts';
-import { LEG_RATIO, TAU, loop, make, once, tagAlways, tagSpan } from './dsl.ts';
+import { LEG_RATIO, TAU, Z_FRONT, handSlots, loop, make, once, reshaped, tagAlways, tagSpan, zAt, zSpan } from './dsl.ts';
 import type { Pt } from './dsl.ts';
 
 const sin = Math.sin;
@@ -268,3 +268,53 @@ function nod(): RigAnimation {
 }
 
 export const FRONT_PRESETS: readonly RigAnimation[] = [walk, run, jump(), attack(), hit(), down(), joy(), wave(), nod()];
+
+// ---- 斜めの形（斜めの一覧でだけ、同じ id の上の動きと替わる。index.ts の animationsFor）-----------------------------
+// 斜めは腕が頭の奥に描かれるので、正面と同じ角度で上げた手は、頭の大きい素体では頭の後ろに隠れる。前へ出すだけだと、今度は目と口に掛かる。
+// そこで、上腕は肩の高さで外へ開き、前腕を立てて手を顔の輪郭の外に置き、前腕と手だけを頭より手前に描く
+// （肩は胴の後ろのまま。持ち物も元の描く順のままなので、振り上げた剣が顔の前を横切らない）。
+// 高さは、頭の大きい SD でも手が目と口に掛からない所まで: いちばん上げた所で、奥（右）は上腕 100 度 + 前腕 24 度、手前（左）は 118 度 + 20 度
+// （顔が右を向いているので、奥の手の方が目に近い）。
+
+/** 奥の手を頬の横で振る（頭を反対の側へ傾けているので、前腕は 50 度まで立てても目に掛からない）。 */
+function waveQuarter(): RigAnimation {
+  const a = wave(); const d = a.duration;
+  return reshaped(a, [
+    loop('armUpperR', 'rot', d, (p) => -92 + 4 * sin(TAU * p * 3 + 0.8)),
+    loop('armLowerR', 'rot', d, (p) => -30 + 20 * sin(TAU * p * 3)),
+  ], handSlots('R').map((s) => zAt(s, [[0, Z_FRONT]])));
+}
+
+/** 両手を顔の両わきへ上げて跳ねる。 */
+function joyQuarter(): RigAnimation {
+  const a = joy(); const d = a.duration;
+  const h = (p: number): number => Math.abs(sin(TAU * p)); // 0 = 着地・1 = 頂点（joy と同じ）
+  return reshaped(a, [
+    loop('armUpperL', 'rot', d, (p) => 104 + 14 * h(p)),
+    loop('armUpperR', 'rot', d, (p) => -(90 + 10 * h(p))),
+    loop('armLowerL', 'rot', d, (p) => 30 - 10 * h(p)),
+    loop('armLowerR', 'rot', d, (p) => -(36 - 12 * h(p))),
+  ], handSlots('LR').map((s) => zAt(s, [[0, Z_FRONT]])));
+}
+
+/** 奥の手を頭の横へ構えて、画面の右へ振り下ろす（正面の形のままだと、振り抜いた手が胴の後ろへ入る）。 */
+function attackQuarter(): RigAnimation {
+  const a = attack(); const d = a.duration;
+  return reshaped(a, [
+    once('armUpperR', 'rot', d, [[0, 0], [0.4, -88, 'out'], [0.5, -92, 'linear'], [0.62, -52, 'in'], [0.78, -26], [1, 0]]),
+    once('armLowerR', 'rot', d, [[0, 0], [0.4, -36, 'out'], [0.5, -34], [0.62, 4, 'in'], [0.78, 2], [1, 0]]),
+  ], handSlots('R').map((s) => zSpan(s, d, Z_FRONT, 0.12, 0.9)));
+}
+
+/** 両手を顔の両わきへ振り上げて跳ぶ。 */
+function jumpQuarter(): RigAnimation {
+  const a = jump(); const d = a.duration;
+  return reshaped(a, [
+    once('armUpperL', 'rot', d, [[0, 0], [0.14, 22], [0.32, 106, 'out'], [0.5, 116], [0.68, 88], [0.78, 24, 'out'], [0.92, 4], [1, 0]]),
+    once('armUpperR', 'rot', d, [[0, 0], [0.14, -22], [0.32, -92, 'out'], [0.5, -100], [0.68, -80], [0.78, -24, 'out'], [0.92, -4], [1, 0]]),
+    once('armLowerL', 'rot', d, [[0, 0], [0.14, -8], [0.32, 30], [0.5, 22], [0.68, 20], [0.78, -6], [1, 0]]),
+    once('armLowerR', 'rot', d, [[0, 0], [0.14, 8], [0.32, -32], [0.5, -24], [0.68, -20], [0.78, 6], [1, 0]]),
+  ], handSlots('LR').map((s) => zSpan(s, d, Z_FRONT, 0.18, 0.8)));
+}
+
+export const FRONT_QUARTER_FORMS: readonly RigAnimation[] = [jumpQuarter(), attackQuarter(), joyQuarter(), waveQuarter()];

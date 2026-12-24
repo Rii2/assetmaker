@@ -168,6 +168,22 @@ export function stepStatus(studio: boolean, animName: string | null, skinCount: 
 }
 export const ammotionFileName = (name: string): string => `${name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'motion'}.ammotion`;
 
+// ---- 欄の畳み（pro-ui-spec.md §6.1）----
+export const FOLD_IDS = ['auto', 'deform', 'skin', 'var'] as const;
+export type FoldId = (typeof FOLD_IDS)[number];
+/** 覚えた開け閉めを読む（読めない・無い欄は、初めの形 = スキンだけ開く）。 */
+export function foldsFromText(text: string | null): Record<FoldId, boolean> {
+  let raw: unknown = null;
+  try { raw = text ? JSON.parse(text) : null; } catch { /* 壊れている */ }
+  const o = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {};
+  const at = (id: FoldId): boolean => (typeof o[id] === 'boolean' ? o[id] : id === 'skin');
+  return { auto: at('auto'), deform: at('deform'), skin: at('skin'), var: at('var') };
+}
+
+/** 絵の名前を変えた後、その名前を使っている動きの知らせ（n = 本数）。 */
+export const renameNoteText = (n: number): string => `この名前を使っている動きが ${n} 本あります`;
+export const RENAME_FIX_LABEL = '動きも直す';
+
 // ---- ④ の見積もりの目印 ----
 // 自分の動きの軽い指紋（長さ・loop・トラックとキーの数・値の和・変わり方と曲線・絵の指し方・合図）。store は変えた動きを新しい物に差し替えるので、参照ごとに 1 回だけ作る。
 const fpCache = new WeakMap<object, string>();

@@ -21,6 +21,10 @@ const EASES: readonly Ease[] = ['linear', 'in', 'out', 'inOut', 'step'];
 const PROPS: readonly BoneProp[] = ['rot', 'tx', 'ty', 'sx', 'sy'];
 
 const bad = (msg: string): RigError => new RigError('bad_file', msg);
+// 読めないファイルの断りの文（画面にそのまま出る）。何が起きたか・次に何をすればよいか。中のどの項目が違うかは、選んだ人には直せないので言わない
+const NOT_MOTION = '動きのファイルではないか、壊れています。アセットメーカーで書き出した .ammotion を選んでください';
+const TOO_MANY_KEYS = `1 つの行のキーが ${MOTION_MAX_KEYS} 個を超えています。キーを減らして、書き出し直してください`;
+const TOO_MANY_ROWS = '動きの行が多すぎます。行を減らして、書き出し直してください';
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -82,11 +86,20 @@ function upsert(keys: readonly Key[], t: number, v: number): Key[] {
   return [...keys.map((k) => ({ ...k })), nk].sort((a, b) => a.t - b.t);
 }
 
+/**
+ * 繰り返しの継ぎ目（0 と長さ）に v を打つ。打つと 1 行の上限（MOTION_MAX_KEYS）を超える時は、キーを足さずに、最初と最後のキーの値を v にそろえる
+ * （超えた動きは、保存しても開けない。key-rows.ts の writeSeam と同じ決まり）。
+ */
+function writeEnds(keys: readonly Key[], dur: number, v: number): Key[] {
+  const next = upsert(upsert(keys, 0, v), dur, v);
+  return next.length <= MOTION_MAX_KEYS ? next : keys.map((k, i) => (i === 0 || i === keys.length - 1 ? { ...k, v } : k));
+}
+
 /** loop のトラックで最初と最後の値が違うなら、両端（0 と長さ）に endV を打って閉じる。 */
 function closeKeysLoop(keys: Key[], dur: number, endV: number): Key[] {
   if (keys.length < 2) return keys;
   if (Math.abs(keys[0].v - keys[keys.length - 1].v) <= EPS) return keys;
-  return upsert(upsert(keys, 0, endV), dur, endV);
+  return writeEnds(keys, dur, endV);
 }
 
 /** 繰り返しの継ぎ目を閉じる: loop なら、骨のトラックとスロットの alpha のトラックの長さの値を 0 の値にそろえる。 */
@@ -95,8 +108,7 @@ export const closeLoop: CloseLoopFn = (anim) => {
   const dur = anim.duration;
   const close = (keys: readonly Key[]): Key[] => {
     if (keys.length < 2 || Math.abs(keys[0].v - keys[keys.length - 1].v) <= EPS) return keys as Key[];
-    const v0 = sampleKeys(keys, 0);
-    return upsert(upsert(keys, 0, v0), dur, v0);
+    return writeEnds(keys, dur, sampleKeys(keys, 0));
   };
   let changed = false;
   const tracks = anim.tracks.map((tr) => {
@@ -125,9 +137,10 @@ function writeKey(tracks: BoneTrack[], bone: string, prop: BoneProp, t: number, 
   const idx = tracks.findIndex((tr) => tr.bone === bone && tr.prop === prop);
   const old = idx >= 0 ? tracks[idx].keys : [];
   let keys: Key[];
-  if (loop && (isStart(t) || isEnd(t, dur))) keys = upsert(upsert(old, 0, v), dur, v);
+  if (loop && (isStart(t) || isEnd(t, dur))) keys = writeEnds(old, dur, v);
   else {
     keys = upsert(old, t, v);
+    if (keys.length > MOTION_MAX_KEYS) return tracks; // いっぱいの行には足さない
     if (loop) keys = closeKeysLoop(keys, dur, old.length ? old[0].v : v);
   }
   if (idx >= 0) return tracks.map((tr, i) => (i === idx ? { ...tr, keys } : tr));
@@ -202,16 +215,18 @@ export const deleteKeys: DeleteKeysFn = (anim, keys) => {
     let rest = tr.keys.filter((k) => !hits(ts, k.t) && !(endsHit && isEndKey(k)));
     if (endsHit) {
       if (!rest.length) continue;
-      const v = seamValue(rest, dur);
-      rest = upsert(upsert(rest, 0, v), dur, v);
+      rest = writeEnds(rest, dur, seamValue(rest, dur));
     } else if (anim.loop) rest = closeKeysLoop(rest, dur, tr.keys[0].v);
     if (rest.length) tracks.push({ ...tr, keys: rest });
   }
   return { ...anim, tracks };
 };
 
-/** 長さの手前の最後の格子。 */
-const lastGridOf = (dur: number): number => Math.max(KEY_SNAP, (Math.ceil(dur * SNAP_N - 1e-9) - 1) / SNAP_N);
+/**
+ * 長さの手前の最後の格子（繰り返す動きのキーを動かせる右端。key-ops.ts の reach と同じ決まり）。
+ * 長さが格子より EPS 以内だけ長い時（小数 6 桁に丸めた長さ）、その格子は長さと同じ時刻と見なされるので数えない（そこへ動かすと、継ぎ目のキーに飲まれて消える）。
+ */
+export const lastGridOf = (dur: number): number => Math.max(KEY_SNAP, (Math.ceil((dur - EPS) * SNAP_N - 1e-9) - 1) / SNAP_N);
 
 /**
  * moveKeys で本当に動く量。繰り返す動きの 0 と長さのキーは動かないので数えず、残りのまとまりが 1/24 秒〜最後の格子に収まる所で止める
@@ -371,10 +386,10 @@ export const motionToJson: MotionToJsonFn = (anim) => {
 
 // ---- 読み込み（検査して直す）-------------------------------------------------------------------
 
-function cleanKeys(raw: unknown, dur: number, what: string, o: { positive?: boolean; range?: [number, number] } = {}): Key[] {
+function cleanKeys(raw: unknown, dur: number, o: { positive?: boolean; range?: [number, number] } = {}): Key[] {
   if (raw === undefined) return [];
-  if (!Array.isArray(raw)) throw bad(`${what}: キーが配列ではありません`);
-  if (raw.length > MOTION_MAX_KEYS) throw bad(`${what}: キーが ${MOTION_MAX_KEYS} 個を超えています`);
+  if (!Array.isArray(raw)) throw bad(NOT_MOTION);
+  if (raw.length > MOTION_MAX_KEYS) throw bad(TOO_MANY_KEYS);
   const list: Key[] = [];
   for (const k of raw) {
     if (!isObj(k) || !isNum(k.t) || !isNum(k.v)) continue;
@@ -408,16 +423,16 @@ function cleanWant(g: Obj, slot: string): Omit<SwapKey, 't'> | null {
 
 function cleanSlotTracks(raw: unknown, dur: number): SlotTrack[] {
   if (raw === undefined) return [];
-  if (!Array.isArray(raw)) throw bad('slotTracks が配列ではありません');
-  if (raw.length > MAX_SLOT_TRACKS) throw bad('slotTracks が多すぎます');
+  if (!Array.isArray(raw)) throw bad(NOT_MOTION);
+  if (raw.length > MAX_SLOT_TRACKS) throw bad(TOO_MANY_ROWS);
   const out: SlotTrack[] = [];
   for (const s of raw) {
     if (!isObj(s) || typeof s.slot !== 'string' || !isSlotKey(s.slot)) continue;
     const st: SlotTrack = { slot: s.slot };
-    const alpha = cleanKeys(s.alpha, dur, `slot ${s.slot}.alpha`, { range: [0, 1] });
+    const alpha = cleanKeys(s.alpha, dur, { range: [0, 1] });
     if (alpha.length) st.alpha = alpha;
     if (Array.isArray(s.tags)) {
-      if (s.tags.length > MOTION_MAX_KEYS) throw bad(`slot ${s.slot}.tags が多すぎます`);
+      if (s.tags.length > MOTION_MAX_KEYS) throw bad(TOO_MANY_KEYS);
       const tags: SwapKey[] = [];
       for (const g of s.tags) {
         if (!isObj(g) || !isNum(g.t) || g.t < -EPS || g.t > dur + 1e-9) continue;
@@ -428,7 +443,7 @@ function cleanSlotTracks(raw: unknown, dur: number): SlotTrack[] {
       if (tags.length) st.tags = tags;
     }
     if (Array.isArray(s.z)) {
-      if (s.z.length > MOTION_MAX_KEYS) throw bad(`slot ${s.slot}.z が多すぎます`);
+      if (s.z.length > MOTION_MAX_KEYS) throw bad(TOO_MANY_KEYS);
       const zs: { t: number; z: number }[] = [];
       for (const g of s.z) {
         if (!isObj(g) || !isNum(g.t) || !isNum(g.z) || g.t < -EPS || g.t > dur + 1e-9) continue;
@@ -451,28 +466,28 @@ export const AMMOTION_MAX_BYTES = 1024 * 1024;
 export function motionFromJson(text: string, size: number = text.length): RigAnimation {
   if (size > AMMOTION_MAX_BYTES) throw bad('動きのファイルが大きすぎます');
   let v: unknown;
-  try { v = JSON.parse(text); } catch { throw bad('動きの JSON を読めません'); }
+  try { v = JSON.parse(text); } catch { throw bad(NOT_MOTION); }
   return motionFromUnknown(v);
 }
 
 export const motionFromUnknown: MotionFromUnknownFn = (v) => {
-  if (!isObj(v)) throw bad('動きの形ではありません');
+  if (!isObj(v)) throw bad(NOT_MOTION);
   let a: Obj = v;
   if (v.format !== undefined || v.animation !== undefined) {
     if (v.format !== undefined && v.format !== AMMOTION_FORMAT) throw bad('.ammotion の形式ではありません');
     if (v.version !== undefined && v.version !== 1) throw bad('知らない版の動きです');
-    if (!isObj(v.animation)) throw bad('animation がありません');
+    if (!isObj(v.animation)) throw bad(NOT_MOTION);
     a = v.animation;
   }
   if (a.version !== undefined && a.version !== 1) throw bad('知らない版の動きです');
-  if (a.family !== undefined && !(RIG_FAMILIES as readonly unknown[]).includes(a.family)) throw bad(`family が ${RIG_FAMILIES.join(' / ')} ではありません`);
-  if (!isNum(a.duration)) throw bad('長さが数ではありません');
+  if (a.family !== undefined && !(RIG_FAMILIES as readonly unknown[]).includes(a.family)) throw bad('人の形でも四足でもない骨格の動きです。人の形か四足の動きを選んでください');
+  if (!isNum(a.duration)) throw bad(NOT_MOTION);
   const duration = clampDuration(a.duration);
   const views: RigView[] = [];
   if (Array.isArray(a.views)) for (const x of a.views) if ((RIG_VIEWS as readonly unknown[]).includes(x) && !views.includes(x as RigView)) views.push(x as RigView);
   if (!views.length) throw bad('使える向きがありません');
-  if (!Array.isArray(a.tracks)) throw bad('tracks が配列ではありません');
-  if (a.tracks.length > MAX_TRACKS) throw bad('トラックが多すぎます');
+  if (!Array.isArray(a.tracks)) throw bad(NOT_MOTION);
+  if (a.tracks.length > MAX_TRACKS) throw bad(TOO_MANY_ROWS);
 
   const loop = a.loop === true;
   const tracks: BoneTrack[] = [];
@@ -483,7 +498,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
     const prop = tr.prop as BoneProp;
     const label = trackKey(tr.bone, prop);
     if (seen.has(label)) continue;
-    const keys = cleanKeys(tr.keys, duration, label, { positive: prop === 'sx' || prop === 'sy' });
+    const keys = cleanKeys(tr.keys, duration, { positive: prop === 'sx' || prop === 'sy' });
     if (!keys.length) continue;
     seen.add(label);
     tracks.push({ bone: tr.bone, prop, keys });
@@ -512,8 +527,7 @@ export const motionFromUnknown: MotionFromUnknownFn = (v) => {
   if (typeof a.baseId === 'string' && a.baseId && a.baseId.length <= 64) out.baseId = a.baseId;
   // 継ぎ目の開いた loop は閉じてから検査する（断らない）
   const closed = closeLoop(out);
-  const problems = validateAnimation(closed);
-  if (problems.length) throw bad(`動きを読めません: ${problems.slice(0, 3).join(' / ')}`);
+  if (validateAnimation(closed).length) throw bad(NOT_MOTION);
   return closed;
 };
 

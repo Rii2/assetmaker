@@ -42,8 +42,9 @@ const sq = (x: number): number => x * x;
 
 interface Voice { f: Frames; level: Float64Array; dip: Float64Array; change: Float64Array; restLevel: number; spread: readonly number[] }
 /** 大きさ（その声の上から何 dB）・くぼみ（前後 0.12 秒の山から何 dB 低いか）・音色の変わり目。 */
-function describe(f: Frames, spread: readonly number[]): Voice {
-  const db = Float64Array.from(f.rms, (r) => 20 * Math.log10(r + 1e-7)); const top = quantile(db, 0.95);
+function describe(f: Frames, voiced: ArrayLike<number>, spread: readonly number[]): Voice {
+  // 声の上は全体の 95% の点。ほとんど静かな録音（声が 1/4 より短い）では、そこが静けさの大きさになってしまうので、声のある所の 80% の点を下限にする
+  const db = Float64Array.from(f.rms, (r) => 20 * Math.log10(r + 1e-7)); const top = Math.max(quantile(db, 0.95), quantile(db.filter((_, k) => voiced[k] === 1), 0.8));
   const restLevel = Math.max(-50, Math.max(top - 60, quantile(db, 0.06)) - top);
   const level = db.map((d) => Math.max(-50, d - top));
   const dip = level.map((e, k) => {
@@ -84,7 +85,8 @@ function costs(v: Voice, m: Models): Float64Array[] {
 
 // ---- 切れ目を選ぶ -------------------------------------------------------------------------------
 
-interface Slot { p: string; kind: number; usual: number; least: number; most: number; mute: boolean; pause: boolean }
+/** bound = 次の音から離れない子音（後ろに、読みに書いていない間を置かない）。 */
+interface Slot { p: string; kind: number; usual: number; least: number; most: number; mute: boolean; pause: boolean; bound?: boolean }
 function slotsOf(reading: Reading): Slot[] {
   const at = (i: number): string | undefined => (reading[i] === 'pau' ? undefined : reading[i]);
   return reading.map((p, i): Slot => {
@@ -95,13 +97,14 @@ function slotsOf(reading: Reading): Slot[] {
       const alone = before === undefined || before === 'N' || isVowel(before.toLowerCase());
       return { p, kind: VOWELS.indexOf(low), usual: alone ? 10 : 8, least: 4, most: 70, mute, pause: false };
     }
-    const [kind, usual, least, most] = SOUNDS[p] ?? OTHER;
-    return { p, kind, usual, least, most, mute: false, pause: false };
+    const known = Object.hasOwn(SOUNDS, p); const [kind, usual, least, most] = known ? SOUNDS[p] : OTHER; // hasOwn: 表に元から付いている名前（constructor など）を拾わない
+    return { p, kind, usual, least, most, mute: false, pause: false, bound: known && p !== 'N' && p !== 'cl' };
   });
 }
 
 type Cut = readonly [from: number, to: number];
 const WIDE = 800; const NARROW = 200; // 長い声で調べる幅（枠）: 1 回目は見込みの前後 8 秒以上、2 回目からは前の結果の前後 2 秒
+const LIMIT = 65000; // 覚えておける長さ（枠・Uint16）
 
 /** 音素ごとの [始まり, 終わり)（枠の番号）。間に合わない（声が短すぎる）時は null。before = 前の回の結果（その近くだけを調べる）。 */
 function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tight: number, before: readonly Cut[] | null): Cut[] | null {
@@ -114,10 +117,12 @@ function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tig
   let prev = new Float64Array(T + 1).fill(Infinity); let cur = new Float64Array(T + 1).fill(Infinity); const head = new Float64Array(T + 1).fill(Infinity);
   let low = 0; let high = T; for (let e = 0; e <= T; e++) prev[e] = rest[e]; // 頭の静けさは自由
   const starts: Uint16Array[] = []; const pauses: Uint16Array[] = []; const lows: number[] = []; // e で終わる時の長さと、その後の書いていない間の長さ（枠・0 = 無い）
-  let want = 0; let where = 0;
+  // この音素の終わりを調べる幅 lo〜hi。1 回目は、見込みの前後を「声のある枠」で数える。2 回目からは、前の結果の終わりの手前から、次の音素の始まりの先まで。
+  // どちらも、途中の間の長さは幅に入れない（入れると、読みに書いていない長い間の、先まで届かない）。頭と終わりの静けさは調べない
+  let want = 0; let left = Math.max(0, done.findIndex((n) => n > 0) - reach); let right = left; const last = Math.min(T, done.indexOf(done[T]) + reach);
   slots.forEach((s, q) => {
-    want += s.usual * rate; while (where < T && done[where] < want) where++;
-    const mid = before ? before[q][1] : where; const lo = Math.max(0, Math.min(T, mid) - reach); const hi = Math.min(T, mid + reach);
+    want += s.usual * rate; while (left < last && done[left] < want - reach) left++; while (right < last && done[right] < want + reach) right++;
+    const lo = before ? Math.max(0, before[q][1] - reach) : left; const hi = Math.min(T, before ? (before[q + 1]?.[0] ?? before[q][1]) + reach : right, (s.pause ? Math.min(low, lo) : lo) + LIMIT);
     const start = new Uint16Array(hi - lo + 1); const pause = new Uint16Array(hi - lo + 1); const cost = G[s.kind];
     if (s.pause) {
       let best = Infinity; let at = -1; let a = low;
@@ -129,12 +134,17 @@ function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tig
       const vowel = s.kind < HUM; const mean = s.usual * (vowel ? rate : soft); const weight = vowel ? LONG : BRIEF;
       const least = Math.max(1, Math.round(s.least * tight)); const most = Math.max(least, vowel ? Math.ceil(s.most * rate) : Math.min(Math.max(STRETCH, s.most), Math.ceil(s.most * (tight < 1 ? 1 : soft))));
       const far = vowel ? most * 5 : most; const span = new Float64Array(far + 1); // 長さの癖。とても長く伸ばした母音も、粗い刻みで受ける
-      for (let d = least; d <= far; d++) span[d] = weight * sq(Math.log(d / mean)) * (d > mean ? 1.5 : 1);
+      const habit = (d: number): number => weight * sq(Math.log(d / mean)) * (d > mean ? 1.5 : 1); let next = low; let old = -1; // old = far より長い母音の、いちばん良い始まり
+      for (let d = least; d <= far; d++) span[d] = habit(d);
       for (let a = low; a <= high; a++) head[a] = prev[a] - cost[a];
       for (let e = Math.max(lo, low + least); e <= hi; e++) {
         let best = Infinity; let at = -1; const end = Math.min(most, e - low);
         for (let d = Math.max(least, e - high); d <= end; d++) { const c = head[e - d] + span[d]; if (c < best) { best = c; at = e - d; } }
         for (let d = most + 8; d <= far && e - d >= low; d += 8) if (e - d <= high) { const c = head[e - d] + span[d]; if (c < best) { best = c; at = e - d; } }
+        if (vowel) { // far より長い所（歌や叫び）は、癖がほとんど変わらないので、始まりを 1 つだけ覚えて比べる
+          for (; next < e - far && next <= high; next++) if (old < 0 || head[next] + habit(e - next) < head[old] + habit(e - old)) old = next;
+          if (old >= 0 && e - old <= LIMIT) { const c = head[old] + habit(e - old); if (c < best) { best = c; at = old; } }
+        }
         best += cost[e];
         if (s.mute) for (let d = Math.max(least, e - high); d <= 9 && e - d >= low; d++) { // 息だけの母音
           const a = e - d; const breath = Math.min(G[HISS][e] - G[HISS][a], G[HUSH][e] - G[HUSH][a], G[STOP][e] - G[STOP][a], G[BREATH][e] - G[BREATH][a]);
@@ -144,7 +154,7 @@ function solve(v: Voice, G: readonly Float64Array[], slots: readonly Slot[], tig
       }
       // 読みに書いていない間（0.08 秒より長い静けさ）
       let best = Infinity; let at = -1;
-      for (let e = lo + 8; e <= hi; e++) {
+      if (!s.bound) for (let e = lo + 8; e <= hi; e++) {
         const a = e - 8; if (!pause[a - lo] && cur[a] - rest[a] < best) { best = cur[a] - rest[a]; at = a; }
         if (at >= 0 && best + rest[e] + GAP < cur[e]) { cur[e] = best + rest[e] + GAP; pause[e - lo] = e - at; }
       }
@@ -204,7 +214,7 @@ export function alignHeard(reading: Reading, heard: Heard | null, duration: numb
   if (!heard) return spreadOut(slots, 0, duration);
   const { f, voiced } = heard; const first = voiced.indexOf(1); const last = voiced.lastIndexOf(1);
   const fit = fitVoice(f, clearFrames(f, voiced), profiles ?? []); const spread = TIMBRE.map((s) => (fit.profile.builtin ? s : s * 0.8));
-  const v = describe(f, spread); const timbre = new Float64Array((HUM + 1) * COEFS); timbre.set(fit.mean);
+  const v = describe(f, voiced, spread); const timbre = new Float64Array((HUM + 1) * COEFS); timbre.set(fit.mean);
   for (let i = 0; i < COEFS; i++) { let shift = 0; for (let j = 0; j < 5; j++) shift += (fit.mean[j * COEFS + i] - fit.profile.mean[j][i]) / 5; timbre[HUM * COEFS + i] = HUM_SOUND[i] + shift; }
   const manner = MANNER.map((x, c) => (c === REST ? [v.restLevel, ...x.slice(1)] : [...x]));
   const base: Models = { timbre, manner }; const m: Models = { timbre: timbre.slice(), manner: manner.map((x) => [...x]) };

@@ -19,6 +19,8 @@ export interface VoiceResult { duration: number; mouth: MouthTag[]; wav: Blob; p
 export interface VoiceOptions { baseUrl: string; signal?: AbortSignal; fetch?: typeof fetch; timeoutMs?: number }
 
 export const VOICE_TEXT_MAX = 200;
+/** 読みだけなら、長いセリフは VOICE_TEXT_MAX ずつに切って聞く。その全体の上限。 */
+export const READ_TEXT_MAX = 1000;
 export const VOICE_SPEED_RANGE: readonly [number, number] = [0.5, 2.0];
 export const PHONE_MAX = 4000;
 
@@ -126,7 +128,8 @@ function b64ToBytes(s: string): Uint8Array<ArrayBuffer> {
 export async function synthVoice(p: { text: string; speaker: number; speed: number }, o: VoiceOptions): Promise<VoiceResult> {
   const text = p.text.trim();
   if (!text) throw new VoiceError('bad_input', 'セリフを入れてください');
-  if (text.length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
+  // サーバと同じく文字の数で見る（絵文字や「𠮷」も 1 文字）
+  if ([...text].length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
   const [lo, hi] = VOICE_SPEED_RANGE;
   const speed = Math.min(hi, Math.max(lo, p.speed));
   const body = await call(`${base(o)}/api/voice`, {
@@ -145,17 +148,52 @@ export async function synthVoice(p: { text: string; speaker: number; speed: numb
   };
 }
 
+// 切ってよい所（この直後で切る）。上ほど先に選ぶ。
+const CUT_AFTER: readonly RegExp[] = [/[。！？!?…\n]+[」』）]*/g, /[、，,\s]/g];
+
+/** 文を VOICE_TEXT_MAX 以下の塊に切る。塊ごとに、上限までの中でいちばん後ろの切れ目。無ければ上限ちょうど（サロゲートペアは割らない）。 */
+function readChunks(line: string): string[] {
+  const out: string[] = [];
+  let rest = line;
+  while (rest.length > VOICE_TEXT_MAX) {
+    let cut = 0;
+    for (const re of CUT_AFTER) {
+      for (const m of rest.matchAll(re)) {
+        const end = m.index + m[0].length;
+        if (end > VOICE_TEXT_MAX) break;
+        cut = end;
+      }
+      if (cut) break;
+    }
+    if (!cut) cut = /[\uD800-\uDBFF]/.test(rest[VOICE_TEXT_MAX - 1]) ? VOICE_TEXT_MAX - 1 : VOICE_TEXT_MAX;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  out.push(rest);
+  // 空白や記号だけの塊は読む物が無いので送らない
+  return out.map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
+}
+
 /** セリフ → 読み（音素の並び）。声は作らない。speaker を省くと、エンジンの先頭の話者の読み。 */
 export async function readText(text: string, o: Partial<VoiceOptions> & { speaker?: number } = {}): Promise<Reading> {
   const line = text.trim();
   if (!line) throw new VoiceError('bad_input', 'セリフを入れてください');
-  if (line.length > VOICE_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${VOICE_TEXT_MAX} 文字までです`);
+  if (line.length > READ_TEXT_MAX) throw new VoiceError('bad_input', `セリフは ${READ_TEXT_MAX} 文字までです`);
   const opts: VoiceOptions = { ...o, baseUrl: o.baseUrl ?? aiBaseUrl() };
-  const body = await call(`${base(opts)}/api/voice/reading`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(o.speaker === undefined ? { text: line } : { text: line, speaker: o.speaker }),
-  }, opts) as { phones?: unknown };
-  if (!Array.isArray(body.phones)) throw new VoiceError('failed', 'AI サーバの応答が読めません');
-  return cleanPhones(body.phones, false).map((x) => x.p);
+  const url = `${base(opts)}/api/voice/reading`;
+  const out: string[] = [];
+  // 前から 1 つずつ聞く。1 つでも失敗したら（中止も）、そのまま全体の失敗
+  for (const chunk of line.length > VOICE_TEXT_MAX ? readChunks(line) : [line]) {
+    const body = await call(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(o.speaker === undefined ? { text: chunk } : { text: chunk, speaker: o.speaker }),
+    }, opts) as { phones?: unknown };
+    if (!Array.isArray(body.phones)) throw new VoiceError('failed', 'AI サーバの応答が読めません');
+    const got = cleanPhones(body.phones, false).map((x) => x.p);
+    // つなぎ目には間を 1 つ（どちらかがもう間なら足さない）
+    if (out.length && got.length && out[out.length - 1] !== 'pau' && got[0] !== 'pau') out.push('pau');
+    for (const p of got) out.push(p);
+  }
+  return out;
 }

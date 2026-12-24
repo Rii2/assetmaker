@@ -3,7 +3,7 @@
 // 声は tests/voice-synth.ts が計算で作る。マイクは使わない（波形を少しずつ渡して、マイクのまねをする）。
 import { BUILTIN_PROFILES, alignReading, createVowelStream, makeProfile, mouthFromVoice, profileFromUnknown } from '../src/voice/index.ts';
 import type { ProfileTakes, VowelProfile, VowelStream } from '../src/voice/types.ts';
-import { SPEAKERS, V5, rng, say, type Said, type Speaker } from './voice-synth.ts';
+import { SPEAKERS, STRANGERS, V5, rng, say, speak, type Said, type Speaker } from './voice-synth.ts';
 
 let passes = 0;
 let failures = 0;
@@ -40,6 +40,12 @@ const chatter = (seed: number, count: number): [string, number][] => { const r =
   const got = SPEAKERS.map((who) => [0, 1, 2].reduce((sum, seed) => sum + score(say(chatter(seed + 5, 12), who, { rate: HZ, seed, lead: 0.4 })) / 3, 0));
   check('マイクのまね: 母音の正解率 90% 以上（男・女・高い声・見本は聞きながら選ぶ）', got.every((x) => x >= 0.9), got.map((x, i) => `${SPEAKERS[i].name} ${(x * 100).toFixed(1)}%`).join('・'));
   const soft = SPEAKERS.map((who) => score(say(chatter(7, 12), who, { rate: HZ, seed: 2, lead: 0.4, gain: 0.05 }))); check('小さい声（最大 0.05）でも 90% 以上', soft.every((x) => x >= 0.9), soft.map((x) => `${(x * 100).toFixed(0)}%`).join('・'));
+  // 話し声では、弱い母音は大きい母音の半分より小さい。小さく録れるマイク（自動の音量は切ってある）で、そこだけ閉じたままにならない
+  const weak = SPEAKERS.map((who) => { const y = say(chatter(7, 12), who, { rate: HZ, seed: 2, lead: 0.4, gain: 0.03 }); const x = y.pcm.slice(); y.phones.forEach((p, i) => { if (i % 3 === 1) for (let k = Math.round(p.t * HZ); k < (p.t + p.d) * HZ; k++) x[k] *= 0.4; }); const h = listen(x); let open = 0; let all = 0; for (const p of y.phones) for (let t = p.t + p.d * 0.3; t <= p.t + p.d * 0.8; t += 0.01) { all++; if (at(h, t + LAG).shape !== 'n') open++; } return open / all; });
+  check('小さく録れるマイク（最大 0.03）で、弱い母音（0.4 倍の大きさ）でも開く: 85% 以上', weak.every((x) => x >= 0.85), weak.map((x) => `${(x * 100).toFixed(0)}%`).join('・'));
+  // 表も作り方も違う声（標準の見本を作った表と別）。声の癖に寄るまでの 2 秒ほどは低いので、2 回目に話した所で測る
+  const other = STRANGERS.map((who) => [0, 1].reduce((sum, seed) => { const y = speak(chatter(seed + 60, 12), who, { rate: HZ, seed }); const s = createVowelStream(); listen(y.pcm, HZ, 480, s); return sum + score(y, s) / 2; }, 0));
+  check('標準の見本と別の表・別の作り方の声（5 人）: しゃべり続ければ、合わせて 80% 以上', other.reduce((a, b) => a + b, 0) / 5 >= 0.8, other.map((x, i) => `${STRANGERS[i].name} ${(x * 100).toFixed(0)}%`).join('・'));
 }
 {
   const open: number[] = []; const turn: number[] = []; const shut: number[] = [];
@@ -57,6 +63,10 @@ const chatter = (seed: number, count: number): [string, number][] => { const r =
   const hum = Float32Array.from({ length: 3 * HZ }, (_, i) => 0.02 * (Math.sin((2 * Math.PI * 50 * i) / HZ) + 0.5 * Math.sin((2 * Math.PI * 100 * i) / HZ)));
   const cases: Record<string, Float32Array> = { 無音: new Float32Array(2 * HZ), 小さい雑音: noise(3, 0.002), 雑音: noise(3, 0.01), 大きい雑音: noise(3, 0.05), うなり: hum, '静かな所の後の雑音（扇風機をつけた）': join(new Float32Array(HZ), noise(3, 0.01, 9)) };
   const bad = Object.entries(cases).filter(([, x]) => listen(x).some((h) => h.shape !== 'n')).map(([n]) => n); check('声の無い音では、一度も口を開けない（6 種）', !bad.length, bad.join('・'));
+  // 途中から鳴り出したうなり・笛（大きさが揺れない）は、1 秒ほどで声ではないとわかる。その上の声は聞こえる
+  const drone = (hz: number, size: number): Float32Array => Float32Array.from({ length: 6 * HZ }, (_, i) => size * Math.sin((2 * Math.PI * hz * i) / HZ)); const word = say([['a', 0.4], ['pau', 0.4], ['o', 0.4]], SPEAKERS[1], { rate: HZ, lead: 0 }); const stuck: string[] = [];
+  for (const [name, hz, size] of [['うなり', 100, 0.014], ['笛', 1000, 0.05]] as const) { const x = join(new Float32Array(HZ), drone(hz, size)); const plain = listen(x); word.pcm.forEach((v, i) => { x[4 * HZ + i] += v * 1.5; }); const both = listen(x); const [a, p, b] = word.phones.map((q) => at(both, 4 + q.t + q.d * 0.6 + LAG).shape); if (plain.some((h) => h.t > 2.3 && h.shape !== 'n') || p !== 'n' || a !== 'a' || b === 'n') stuck.push(`${name}: ${plain.filter((h) => h.shape !== 'n').at(-1)?.t.toFixed(2)} 秒まで・声 ${a}${p}${b}`); }
+  check('途中から鳴り出したうなりや笛で、開きっぱなしにならない（その上の声では開く）', !stuck.length, stuck.join(' ／ '));
   const long = say([['a', 5]], SPEAKERS[1], { rate: HZ, lead: 0.4 }); const h = listen(long.pcm).filter((x) => x.t > 0.5 && x.t < 5.3); check('5 秒伸ばした「あ」の間、開いたまま形も変わらない', h.every((x) => x.shape === 'a'), `${h.filter((x) => x.shape !== 'a').length} / ${h.length}`);
   const y = say([['a', 0.25], ['m', 0.09], ['a', 0.25], ['m', 0.09], ['o', 0.25]], SPEAKERS[1], { rate: HZ, lead: 0.4 }); const m = listen(y.pcm); const closed = y.phones.filter((p) => p.p === 'm').map((p) => m.some((x) => x.t > p.t && x.t < p.t + p.d + 0.05 && x.shape === 'n'));
   check('こもった音（ま行）で閉じる', closed.every(Boolean), closed.join(' '));

@@ -79,6 +79,29 @@ function babble(seed: number, count: number, speed = 1): [string, number][] {
   check('っ と ん も当たる（かったん）', errors(q, h).every((e) => e < 45), h.map((x, i) => `${x.p}${(errors(q, h)[i]).toFixed(0)}`).join(' '));
 }
 
+{
+  // 読みに書いていない長い間。後ろの言葉の頭の音が、間の手前へ引き寄せられない（2 秒を超える間・25 秒を超える間・ほとんど静かな録音）。書いてある間も同じ
+  const head = [['k', 0.07], ['o', 0.14], ['n', 0.05], ['i', 0.14], ['ch', 0.09], ['i', 0.14], ['w', 0.06], ['a', 0.2]] as const; const HZ = 24000; const bad: string[] = []; const loose: string[] = [];
+  for (const [q, tail] of ([[['a', 0.16], ['n', 0.05], ['o', 0.2]], [['k', 0.07], ['a', 0.14], ['s', 0.09], ['a', 0.2]], [['h', 0.07], ['a', 0.14], ['i', 0.2]]] as const).entries()) for (const gap of [0.5, 2.5, 6, 30, 60]) {
+    if (gap > 6 && q) continue; // 長い物は 1 つで足りる
+    const who = SPEAKERS[q]; const a = say(head, who, { noise: 0 }); const b = say(tail, who, { noise: 0 }); const from = a.pcm.length + gap * HZ; const r = rng(2); const x = Float32Array.from({ length: from + b.pcm.length }, () => (r() * 2 - 1) * 0.0005);
+    a.pcm.forEach((v, i) => { x[i] += v; }); b.pcm.forEach((v, i) => { x[from + i] += v; }); const truth = [...a.phones, ...b.phones.map((p) => ({ ...p, t: p.t + from / HZ }))];
+    const plain = [...names(head), ...names(tail)]; const written = [...names(head), 'pau', ...names(tail)];
+    for (const reading of [plain, written]) { const got = alignReading(reading, x, HZ).filter((p) => p.p !== 'pau'); const worst = Math.max(...got.map((p, i) => Math.abs(p.t - truth[i].t) * 1000)); if (worst > 45) bad.push(`${gap} 秒${reading === written ? '（書いてある）' : ''} ${worst.toFixed(0)} ms`); }
+    const keys = mouthFromReading(plain, x, HZ); const quiet = a.duration + 0.1; if (keys.some((k) => k.tag === 'open' && k.t > quiet && k.t < from / HZ - 0.1) || at(keys, quiet).tag !== 'closed') loose.push(`${gap} 秒`);
+  }
+  check('読みに書いていない長い間（0.5〜60 秒）をはさんでも、どの音も 45 ms 以内に当たる', !bad.length, bad.join('・')); check('その長い間は、口が閉じたまま', !loose.length, loose.join('・'));
+}
+{
+  // 歌や叫びの、とても長く伸ばした母音 1 つ。契約は母音の最短だけを決めている（上限は無い）ので、伸ばしている間は開いたまま・次の言葉の頭もずれない
+  const bad: string[] = [];
+  for (const d of [6, 12, 20]) for (const list of [[['k', 0.07], ['a', d]], [['k', 0.07], ['a', d], ['s', 0.09], ['a', 0.2]]] as [string, number][][]) {
+    const y = say(list, SPEAKERS[1], { noise: 0.0005 }); const got = alignReading(names(list), y.pcm, y.rate); const worst = Math.max(...got.map((p, i) => Math.abs(p.t - y.phones[i].t) * 1000));
+    const keys = mouthFromReading(names(list), y.pcm, y.rate); const v = y.phones[1]; if (worst > 45 || keys.some((k) => k.tag !== 'open' && k.t > v.t + 0.15 && k.t < v.t + v.d - 0.15)) bad.push(`${d} 秒・${list.length} 音 ${worst.toFixed(0)} ms`);
+  }
+  check('とても長く伸ばした母音（6〜20 秒）でも、途中で閉じない・次の音も 45 ms 以内', !bad.length, bad.join(' ／ '));
+}
+
 // ---- 声と合わない読み・壊れた物 ---------------------------------------------------------------------
 
 {
@@ -93,6 +116,7 @@ function babble(seed: number, count: number, speed = 1): [string, number][] {
   check('読みか声が空・使えない速さ: 空', [alignReading([], y.pcm, y.rate), alignReading(['a'], new Float32Array(0), 24000), alignReading(['a'], y.pcm, 0), alignReading(['a'], y.pcm, NaN)].every((p) => p.length === 0) && shapes(mouthFromReading(['a'], y.pcm, 0)) === 'n');
   const reading = Object.freeze(['k', 'a', '', 5, 'i']) as unknown as string[]; const x = y.pcm.slice(); x[500] = NaN; const copy = x.slice(); const got = alignReading(reading, x, y.rate);
   check('空の音素・文字でない物は飛ばす・渡した物を書き換えない', same(got.map((p) => p.p), ['k', 'a', 'i']) && x.every((v, i) => Object.is(v, copy[i])) && got.every((p) => Number.isFinite(p.t) && Number.isFinite(p.d)));
+  const odd = ['constructor', 'a', 'toString', 'i', '__proto__', 'hasOwnProperty']; check('表に無い名前（どの物にも元から付いている constructor なども）で落ちない', broken(alignReading(odd, y.pcm, y.rate), odd, seconds(y)) === null && broken(alignReading(odd, new Float32Array(9600), 24000), odd, 0.4) === null && mouthFromReading(odd, y.pcm, y.rate).length > 1);
   check('同じ声と読みなら、いつも同じ答え', same(alignReading(['k', 'a', 'i'], y.pcm, y.rate), alignReading(['k', 'a', 'i'], y.pcm, y.rate)));
 }
 

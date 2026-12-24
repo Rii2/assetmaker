@@ -7,16 +7,18 @@ import type { RGBAImage } from '../src/core/types.ts';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { bakeFrames } from '../src/rig/auto.ts';
 import { templateOf } from '../src/batch/rig-port.ts';
+import { motionEvents } from '../src/rig/export/web.ts';
 import { slotZ } from '../src/rig/family.ts';
+import { DEFAULT_LIMITS, limitsFor, widenLimits } from '../src/rig/limits.ts';
 import { buildMannequin, guideImage } from '../src/rig/mannequin.ts';
 import { applyMat } from '../src/rig/math.ts';
-import { animationsFor } from '../src/rig/presets/index.ts';
+import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
 import { itemsBounds, renderFrame } from '../src/rig/raster.ts';
 import { applyGround, lowestPoint, solve } from '../src/rig/skeleton.ts';
 import { createRigStore } from '../src/rig/store.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
-import { AUTO_DEFAULT, HUMANOID_BONES } from '../src/rig/types.ts';
-import type { RigTemplate } from '../src/rig/types.ts';
+import { AUTO_DEFAULT, HUMANOID_BONES, HUMANOID_SLOTS } from '../src/rig/types.ts';
+import type { DrawItem, RigAnimation, RigCharacter, RigTemplate } from '../src/rig/types.ts';
 import { addMannequin } from '../src/scene/sample.ts';
 import { newProject } from '../src/scene/edit.ts';
 
@@ -113,7 +115,7 @@ const ANIMS = animationsFor(T.view, T.family);
   const JOINTS = ['armLowerL', 'armLowerR', 'legLowerL', 'legLowerR', 'handL', 'handR', 'footL', 'footR'];
   const unit = Math.hypot(T.joints.neck.x - T.joints.hip.x, T.joints.neck.y - T.joints.hip.y);
   const rest = lowestPoint(solve(M, T, null).items.filter((it) => !it.slot.startsWith('tail')))!;
-  const bad: Record<string, string[]> = { valid: [], nan: [], empty: [], far: [], gap: [], lock: [], sink: [] };
+  const bad: Record<string, string[]> = { valid: [], nan: [], limit: [], empty: [], far: [], gap: [], lock: [], sink: [] };
   let frames = 0;
   for (const a of ANIMS) {
     if (validateAnimation(a).length) bad.valid.push(a.id);
@@ -121,6 +123,8 @@ const ANIMS = animationsFor(T.view, T.family);
       frames++;
       const tag = `${a.id}#${i}`;
       if (!Object.values(f.bones).every((b) => [b.rot, b.tx, b.ty, b.sx, b.sy].every(Number.isFinite))) bad.nan.push(tag);
+      const lim = widenLimits(limitsFor(T), f); // スタジオで引く時と同じく、今の姿勢まで広げた可動域
+      for (const [b, v] of Object.entries(f.bones)) if (lim[b] && (v.rot < lim[b][0] - 1e-9 || v.rot > lim[b][1] + 1e-9)) bad.limit.push(`${tag} ${b} ${v.rot.toFixed(1)}`);
       const sol = solve(M, T, f);
       const box = itemsBounds(sol.items);
       if (!box || box.w <= 0) { bad.empty.push(tag); return; }
@@ -135,9 +139,70 @@ const ANIMS = animationsFor(T.view, T.family);
       if (low > rest + 0.08 * unit) bad.sink.push(`${tag} ${(low - rest).toFixed(1)}`);
     });
   }
-  check('正面の動きは歩き・走りを除いて全部使える・歩きと走りは斜め用', animationsFor('front', 'humanoid').filter((a) => !ANIMS.includes(a)).map((a) => a.id).join() === 'walk,run' && ['quarter-walk', 'quarter-run'].every((id) => ANIMS.some((a) => a.id === id)));
-  const names: Record<string, string> = { valid: 'validateAnimation が空', nan: '値が有限', empty: 'どのコマも空でない', far: 'キャンバスから大きくはみ出さない', gap: 'ひじ・ひざ・手首・足首が離れない', lock: '接地の動き: 一番低い点が基準 ±2px', sink: '地面へ 8% より沈まない' };
+  check('正面の動きは歩き・走りを除いて全部使える・歩きと走りは斜め用', animationsFor('front', 'humanoid').filter((a) => !ANIMS.some((q) => q.id === a.id)).map((a) => a.id).join() === 'walk,run' && ['quarter-walk', 'quarter-run'].every((id) => ANIMS.some((a) => a.id === id)));
+  check('可動域は quarter-standard と同じ（斜めの既定）', limitsFor(T) === DEFAULT_LIMITS.quarter && limitsFor(byId('quarter-standard')) === limitsFor(T));
+  const names: Record<string, string> = { valid: 'validateAnimation が空', nan: '値が有限', limit: '可動域（今の姿勢まで広げた物）の中', empty: 'どのコマも空でない', far: 'キャンバスから大きくはみ出さない', gap: 'ひじ・ひざ・手首・足首が離れない', lock: '接地の動き: 一番低い点が基準 ±2px', sink: '地面へ 8% より沈まない' };
   for (const [k, n] of Object.entries(names)) check(`組み込み ${ANIMS.length} 種・${frames} コマ: ${n}`, bad[k].length === 0, bad[k].slice(0, 5).join(' | '));
+}
+
+// ---- 上げた手が見える（斜めの腕は頭の奥に描かれる。正面と同じ角度のままだと、頭の大きい素体で手が頭の後ろに隠れる）----
+{
+  const RAISED = ['jump', 'attack', 'joy', 'wave', 'cast']; // 斜めの形に替わる動き（一覧の作りの試験は rig-animal）
+  const parent = new Map(HUMANOID_BONES.map((b) => [b.id, b.parent]));
+  const ON_HEAD = new Set(HUMANOID_SLOTS.filter((s) => { for (let b: string | null | undefined = s.bone; b; b = parent.get(b)) if (b === 'head') return true; return false; }).map((s) => s.id));
+  /** 絵 1 枚のうち、その上に描かれる絵 over に隠れる割合。 */
+  const hidden = (it: DrawItem, over: DrawItem[]): number => {
+    const box = itemsBounds([it]);
+    if (!box || !over.length) return 0;
+    const me = renderFrame([it], box).data; const on = renderFrame(over, box).data; let all = 0; let n = 0;
+    for (let i = 3; i < me.length; i += 4) if (me[i] >= 128) { all++; if (on[i] >= 128) n++; }
+    return all ? n / all : 0;
+  };
+  /** 動きの全部のコマでの一番大きい値: head = 手が頭と髪に隠れる割合・face = 目と口が腕と手に隠れる割合。 */
+  const worst = (c: RigCharacter, t: RigTemplate, a: RigAnimation, fps: number): { head: number; face: number } => {
+    const out = { head: 0, face: 0 };
+    for (const f of bakeFrames(c, t, a, fps, AUTO_DEFAULT, { seed: 1 })) {
+      const items = solve(c, t, f).items;
+      items.forEach((it, k) => {
+        if (/^hand[LR]$/.test(it.slot)) out.head = Math.max(out.head, hidden(it, items.slice(k + 1).filter((x) => ON_HEAD.has(x.slot))));
+        if (/^(eye[LR]|mouth)$/.test(it.slot)) out.face = Math.max(out.face, hidden(it, items.slice(k + 1).filter((x) => /^(arm|hand)/.test(x.slot))));
+      });
+    }
+    return out;
+  };
+  const pc = (v: number): string => `${Math.round(v * 100)}%`;
+  const get = (id: string): RigAnimation => ANIMS.find((a) => a.id === id)!;
+  // PSD から読んだキャラは、PSD の並びが描く順になる（奥の腕が一番後ろ・手前の腕は頭より前）
+  const psd: RigCharacter = { ...M, z: { armUpperR: 10, armLowerR: 40, handR: 50, hairBack: 60, body: 112, head: 150, eyeL: 160, eyeR: 170, mouth: 250, hairSideL: 295, hairSideR: 300, hairFront: 320, armUpperL: 340, armLowerL: 350, handL: 360 } };
+  const who: [string, RigCharacter, RigTemplate][] = [...['quarter-sd', 'quarter-standard', 'beast-quarter'].map((id): [string, RigCharacter, RigTemplate] => [id, buildMannequin(byId(id)), byId(id)]), ['PSD の並び', psd, T]];
+  const over: string[] = []; const hid: string[] = []; const face: string[] = []; let top = { v: 0, tag: '' };
+  for (const [name, c, t] of who) for (const a of c === psd ? RAISED.map(get) : ANIMS) {
+    const raised = RAISED.includes(a.id); const w = worst(c, t, a, raised ? 24 : 8); const tag = `${name} ${a.name}`;
+    if (w.head > 0.6) over.push(`${tag} ${pc(w.head)}`);
+    if (w.head > top.v) top = { v: w.head, tag };
+    if (raised && w.head > 0.05) hid.push(`${tag} ${pc(w.head)}`);
+    if (raised && w.face > 0) face.push(`${tag} ${pc(w.face)}`);
+  }
+  check(`斜めの 3 つの素体 × 全部の動き ${ANIMS.length} 種: 手が、頭と髪の後ろに 6 割より多く隠れない`, over.length === 0, over.slice(0, 8).join(' | ') || `一番は ${top.tag} ${pc(top.v)}`);
+  check('手を上げる 5 つ: 手が頭と髪に隠れない', hid.length === 0, hid.join(' | '));
+  check('手を上げる 5 つ: 目と口に、腕と手が掛からない', face.length === 0, face.join(' | '));
+  // 測り方の確かめ: 正面の形のままなら、斜めの SD では 5 つとも引っ掛かる
+  const before = RAISED.map((id) => `${id} ${pc(worst(M, T, PRESET_ANIMATIONS.find((a) => a.id === id)!, 24).head)}`);
+  check('正面の形のままなら、5 つとも手が 6 割より多く隠れる（上の検査が見落とさない）', before.every((x) => parseInt(x.split(' ')[1], 10) > 60), before.join('・'));
+  const lim = limitsFor(T); const out: string[] = [];
+  for (const id of RAISED) for (const tr of get(id).tracks) if (tr.prop === 'rot' && lim[tr.bone]) for (const k of tr.keys) if (k.v < lim[tr.bone][0] || k.v > lim[tr.bone][1]) out.push(`${id} ${tr.bone} ${k.v}`);
+  check('手を上げる 5 つ: 決めた角度が、広げる前の可動域の中', out.length === 0, out.join(' | '));
+  // 攻撃: 当たりの合図は 1 回・正面と近い時刻。その瞬間から、振り下ろした手が何にも隠れない（正面の形は、胴の後ろへ入る）
+  const at = get('attack'); const strike: string[] = [];
+  for (const [name, c, t] of who) {
+    const hit = motionEvents(c, t, at).filter((e) => e.name === 'hit');
+    if (hit.length !== 1 || hit[0].t < 0.2 || hit[0].t > 0.3) { strike.push(`${name} ${JSON.stringify(hit)}`); continue; }
+    for (const dt of [0, 0.05, 0.1]) {
+      const items = solve(c, t, sampleAnimation(at, hit[0].t + dt)).items; const k = items.findIndex((it) => it.slot === 'handR'); const v = hidden(items[k], items.slice(k + 1));
+      if (v > 0.05) strike.push(`${name} ${(hit[0].t + dt).toFixed(2)} 秒 ${pc(v)}`);
+    }
+  }
+  check('攻撃: 当たりの合図が 1 回・その時の手が見える', strike.length === 0, strike.join(' | '));
 }
 
 // ---- 向きで素体を拾う所は、今と同じ物を拾う ----
@@ -154,7 +219,7 @@ const ANIMS = animationsFor(T.view, T.family);
 {
   const BG = [236, 238, 242] as [number, number, number];
   const cells: RGBAImage[] = []; const cut: string[] = [];
-  for (const [id, k] of [['rest', 0], ['idle', 0.5], ['quarter-walk', 0.25], ['quarter-walk', 0.75], ['quarter-run', 0.1], ['quarter-run', 0.6], ['attack', 0.3], ['attack', 0.55], ['jump', 0.2], ['jump', 0.5], ['wave', 0.3], ['down', 0.95]] as const) {
+  for (const [id, k] of [['rest', 0], ['idle', 0.5], ['quarter-walk', 0.25], ['quarter-walk', 0.75], ['quarter-run', 0.1], ['quarter-run', 0.6], ['attack', 0.3], ['attack', 0.55], ['jump', 0.2], ['jump', 0.5], ['wave', 0.3], ['down', 0.95], ['wave', 0.5], ['joy', 0.25], ['cast', 0.5]] as const) {
     const a = ANIMS.find((x) => x.id === id);
     const p = a ? sampleAnimation(a, a.duration * k) : null;
     const im = renderFrame(solve(M, T, p?.ground ? applyGround(M, T, p) : p).items, { x: -40, y: -60, w: T.width + 80, h: T.height + 80 }, { background: BG });

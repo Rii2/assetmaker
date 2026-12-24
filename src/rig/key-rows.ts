@@ -1,7 +1,7 @@
 // 動きを「行」に開いて、直して、閉じる。行 = 骨の 1 項目・絵の差し替え・透明度・描く順・合図。
 // どの種類のキーも「時刻の昇順の列」として同じ手順で扱うための土台（key-ops.ts・key-paste.ts・motion-turn.ts・compose.ts が使う）。
 // DOM を触らない・引数を書き換えない。触っていない行は、閉じた後も同じ物のまま（オブジェクトの同一まで）。
-import { setKeysAt } from './motion-edit.ts';
+import { MOTION_MAX_KEYS, setKeysAt } from './motion-edit.ts';
 import { KEY_SNAP } from './pose-types.ts';
 import { REST_BONE } from './types.ts';
 import type { AnyRef, SlotRowKind } from './pose-types.ts';
@@ -169,10 +169,15 @@ export const fromBone = (m: RigAnimation): Key[] => m.tracks.find((tr) => tr.bon
 export const writeAt = (a: RigAnimation, keys: readonly Key[], t: number, v: number): Key[] =>
   fromBone(setKeysAt(asBone(a, keys, [t]), t, { bones: { [STAND_IN.bone]: { ...REST_BONE, rot: v } }, slots: {} }, [STAND_IN.bone]));
 
+/** 繰り返す動きの継ぎ目（0 と長さ）に v を打つ。打つと 1 行の上限を超える時（超えた動きは、保存しても開けない）は、キーを足さずに、最初と最後のキーの値を v にそろえる。 */
+export function writeSeam(a: RigAnimation, keys: readonly Key[], v: number): readonly Key[] {
+  const next = writeAt(a, keys, 0, v);
+  return next.length <= MOTION_MAX_KEYS ? next : keys.map((k, i) => (i === 0 || i === keys.length - 1 ? { ...k, v } : k));
+}
 /** 繰り返す動きの行で、最初と最後の値が違ってしまった時だけ、継ぎ目（0 と長さ）に v を打って閉じる（moveKeys・setKeysAt と同じ直し方）。 */
 export function closeSeam(a: RigAnimation, keys: readonly Key[], v: number): readonly Key[] {
   if (!a.loop || keys.length < 2 || Math.abs(keys[0].v - keys[keys.length - 1].v) <= 1e-6) return keys;
-  return writeAt(a, keys, 0, v);
+  return writeSeam(a, keys, v);
 }
 
 // ---- 指し方（AnyRef）と行のキー --------------------------------------------------------------------
@@ -195,12 +200,18 @@ export function eventIndex(list: readonly EventKey[], ref: { readonly name: stri
 /** 行の中の、ref の指すキーの番号。無ければ -1。 */
 export const findKey = (row: Row, ref: AnyRef): number => (ref.kind === 'event' ? eventIndex(row.keys as readonly EventKey[], ref) : indexAt(row.keys, ref.t));
 
+/** 2 つの場所が同じ行か（rowId を作って比べるのと同じ。字を組み立てない分だけ速い）。 */
+const sameRow = (x: RowAt, y: RowAt): boolean => (x.kind === 'bone' ? y.kind === 'bone' && x.bone === y.bone && x.prop === y.prop : x.kind === y.kind && (x.kind === 'event' || x.slot === (y as { slot: string }).slot));
+
 export interface Hit { readonly id: string; readonly row: Row; readonly i: number }
-/** refs のうち、本当にあるキー（入力の順）。 */
+/** refs のうち、本当にあるキー（入力の順）。選びはたいてい行ごとに並んでいるので、行が変わった時だけ引き直す（引いている間、毎コマ呼ばれる）。 */
 export function hitsOf(rows: Rows, refs: readonly AnyRef[]): Hit[] {
   const out: Hit[] = [];
+  let last: AnyRef | null = null, id = '', row: Row | undefined;
   for (const r of refs) {
-    const id = rowId(r), row = rows.get(id), i = row ? findKey(row, r) : -1;
+    if (!last || !sameRow(last, r)) { id = rowId(r); row = rows.get(id); }
+    last = r;
+    const i = row ? findKey(row, r) : -1;
     if (row && i >= 0) out.push({ id, row, i });
   }
   return out;

@@ -19,6 +19,8 @@ const LAG_MAX = 0.3;
 const STALL_MS = 500;
 /** 鳴らす許しを聞き直す間隔（ミリ秒）。 */
 const ASK_MS = 300;
+/** 何も鳴らさなくなってから、音の出口を休ませるまで（ミリ秒）。出口は、無音でも動いているだけで計算を使い続ける。 */
+const IDLE_MS = 3000;
 
 /** 1 周: 音の時計の at 秒に、動きの時刻 from が鳴り、to で終わる（繰り返さない時の to は無限）。 */
 export interface Lap { readonly at: number; readonly from: number; readonly to: number }
@@ -66,7 +68,13 @@ function browserContext(): AudioContext | null {
   return new AudioContext({ sampleRate: AUDIO_RATE });
 }
 
-export function createGuidePlayer(make: () => AudioContext | null = browserContext, wall: () => number = () => performance.now()): GuidePlayer {
+/** ms ミリ秒後に 1 回だけ f を呼ぶ。戻り値で取りやめる。 */
+function browserLater(f: () => void, ms: number): () => void {
+  const id = setTimeout(f, ms);
+  return () => clearTimeout(id);
+}
+
+export function createGuidePlayer(make: () => AudioContext | null = browserContext, wall: () => number = () => performance.now(), later: (f: () => void, ms: number) => () => void = browserLater): GuidePlayer {
   let ac: AudioContext | null = null;
   let out: GainNode | null = null;
   /** 音の出口が作れない機械（もう試さない）。 */
@@ -82,6 +90,32 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
   let heard: { lap: Lap; t: number } | null = null;
   // 音の時計が動いているかの見張り
   let seenAt = -1; let seenWall = 0; let stalledAt = -1;
+  // 出口の居眠り: 休ませる予約の取りやめ・自分で休ませた（次に鳴らす時に起こす）・起こしている最中
+  let stayUp: (() => void) | null = null;
+  let asleep = false;
+  let waking = false;
+
+  /** しばらく何も鳴らさなければ、出口を休ませる（鳴らす・止めるたびに、予約し直す）。 */
+  function sleepLater(): void {
+    stayUp?.();
+    stayUp = later(() => {
+      stayUp = null;
+      // 時計の止まった出口（機械が外れた）は休ませない: 計算を使っていない上に、起こすと、動き出すのをまた待つ事になる
+      if (song || !ac || ac.state !== 'running' || ac.currentTime === stalledAt) return;
+      asleep = true;
+      void Promise.resolve(ac.suspend()).catch(() => undefined);
+    }, IDLE_MS);
+  }
+  /**
+   * 自分で休ませた出口を起こす。時計が動き出すまで 0.1 秒ほど掛かるので、動いていなくても先に並べてよい（now() は頼んだ時刻のまま待つ。音の頭は欠けない）。
+   * 起きなければ、now() の見張り（STALL_MS）が諦めて、音の無い再生に戻る。
+   */
+  function wake(c: AudioContext): void {
+    asleep = false;
+    waking = true;
+    const done = (): void => { waking = false; };
+    void Promise.resolve(c.resume()).then(done, done);
+  }
 
   /** 今すぐ鳴らせる出口。鳴らせなければ、許しを聞き直してから null。 */
   function context(): AudioContext | null {
@@ -92,6 +126,9 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
       out = ac.createGain();
       out.connect(ac.destination);
     }
+    sleepLater();
+    if (asleep) wake(ac);
+    if (waking) return ac;
     if (ac.state !== 'running') {
       const now = wall();
       if (now - askedAt >= ASK_MS) { askedAt = now; void Promise.resolve(ac.resume()).catch(() => undefined); }
@@ -147,6 +184,7 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
   }
   /** 鳴っている物と、並べた物を全部止める（鳴っている物は 4 ms で消す）。 */
   function silence(): void {
+    if (song) sleepLater();
     song = null; laps = []; heard = null;
     if (!live.size) return;
     const at = ac?.currentTime ?? 0;
@@ -185,11 +223,11 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
     stop: silence,
     now() {
       if (!song || !ac) return null;
-      if (ac.state !== 'running') { silence(); return null; }
+      if (ac.state !== 'running' && !waking) { silence(); return null; }
       const at = ac.currentTime;
       const w = wall();
       if (at !== seenAt) { seenAt = at; seenWall = w; stalledAt = -1; }
-      else if (w - seenWall > STALL_MS) { stalledAt = at; silence(); return null; }
+      else if (w - seenWall > STALL_MS) { stalledAt = at; waking = false; silence(); return null; }
       fill(ac);
       const here = lapTime(laps, at - Math.min(LAG_MAX, ac.outputLatency || ac.baseLatency || 0), song.rate);
       if (!here) return null;
@@ -213,6 +251,8 @@ export function createGuidePlayer(make: () => AudioContext | null = browserConte
     volume: setVolume,
     dispose() {
       silence();
+      stayUp?.();
+      stayUp = null;
       made = null;
       const c = ac;
       ac = null; out = null; broken = true;

@@ -1,6 +1,8 @@
 // Run with: node --experimental-strip-types --no-warnings tests/pro-wire.test.ts
 // プロ向けの強化の配線（docs/assetmaker/pro-ui-spec.md §1）: 音の置き場・キーの選び・口の設定・動画の選び。
 // mouthForVoice（§1.4）の試験は、src/voice の後で src/ai/mouth.ts を作る担当が足す。
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createGuideStore, packGuide, unpackGuide, GUIDE_MAX, GUIDE_MAX_SECONDS } from '../src/rig/guide-store.ts';
 import type { GuideBackend, StoredGuide } from '../src/rig/guide-store.ts';
 import { anyRefId, createKeySelection } from '../src/rig/key-selection.ts';
@@ -10,6 +12,7 @@ import type { RigGuide } from '../src/rig/ui-types.ts';
 import { MOUTH_OPTIONS } from '../src/voice/types.ts';
 import type { VowelProfile } from '../src/voice/types.ts';
 import * as E from '../src/scene/edit.ts';
+import type { Pcm } from '../src/scene/mix.ts';
 import { addMannequin } from '../src/scene/sample.ts';
 import { createSceneStore } from '../src/scene/store.ts';
 import type { Pick } from '../src/scene/store.ts';
@@ -249,6 +252,17 @@ const rewritten = () => wait(600);
   await settled();
   check('置き場が無い時も知らせる（消しただけでは知らせない）', quiet === 0 && lost === 1);
 
+  // 一杯の間も、引いている間の毎コマは試さない（試すたびに、音をまるごと Int16 に直す）
+  let tries = 0;
+  const tight = createGuideStore({ backend: { ...memory(), put: () => { tries++; return Promise.reject(new Error('quota')); } } });
+  await tight.ready;
+  tight.set('a', guide(7));
+  const t0 = performance.now();
+  let n = 0;
+  while (n < 10 || performance.now() - t0 < 200) { await wait(5); tight.set('a', { ...tight.get('a')!, offset: ++n / 100 }); }
+  const most = 2 + Math.floor((performance.now() - t0) / 300);
+  check('一杯の時も、引いている間は間をあけて試す', tries >= 1 && tries <= most, `set ${n} 回・試した回数 ${tries}（${most} 回まで）`);
+
   // 返事の来ない置き場（読み込みがいつまでも終わらない）
   const never = new Promise<never>(() => {});
   const stuck = createGuideStore({ backend: { all: () => never, put: () => never, remove: () => never } });
@@ -259,6 +273,239 @@ const rewritten = () => wait(600);
   await none.ready;
   none.set('a', guide(7));
   check('IndexedDB が無い環境でも使える', typeof indexedDB === 'undefined' && none.get('a')?.pcm.length === 7);
+}
+
+// ---- 画面が隠れる・閉じる時は、間を待たずに書く ----
+{
+  const page = () => {
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const win = new EventTarget();
+    return {
+      page: { win, doc },
+      pagehide: () => { win.dispatchEvent(new Event('pagehide')); },
+      visibility: (v: 'hidden' | 'visible') => { doc.visibilityState = v; doc.dispatchEvent(new Event('visibilitychange')); },
+    };
+  };
+  /** 書いた物を、呼ばれた順に覚える置き場。hold の間は、書き終わらない。 */
+  const logged = () => {
+    const back = memory();
+    const log: string[] = [];
+    let gate: Promise<void> = Promise.resolve();
+    let open = (): void => {};
+    const backend: GuideBackend = { ...back, put: async (g) => { log.push(`${g.id}:${g.offset}`); await gate; await back.put(g); } };
+    return { backend, log, map: back.map, hold: () => { gate = new Promise<void>((r) => { open = r; }); }, release: () => open() };
+  };
+  /** 1 回書いた直後（次の書き込みは 300 ms 待つ）の置き場を作る。 */
+  const primed = async (b: ReturnType<typeof logged>, p: ReturnType<typeof page>) => {
+    const s = createGuideStore({ backend: b.backend, page: p.page });
+    await s.ready;
+    s.set('a', guide(10));
+    await settled();
+    return s;
+  };
+  const move = (s: Awaited<ReturnType<typeof primed>>, id: string, offset: number) => s.set(id, { ...s.get(id)!, offset });
+
+  for (const how of ['visibilitychange', 'pagehide'] as const) {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    const hide = () => (how === 'pagehide' ? p.pagehide() : p.visibility('hidden'));
+    move(s, 'a', 1);
+    hide(); // 引いた直後（同じ流れの中）
+    await settled();
+    check(`引いた直後に隠れたら、最後の値が書かれる（${how}）`, b.map.get('a')?.offset === 1, b.log.join(' '));
+    move(s, 'a', 2);
+    await settled(); // 300 ms 待つタイマーに入っている
+    hide();
+    await settled();
+    check(`待っている途中に隠れても、すぐ書く（${how}）`, b.map.get('a')?.offset === 2, b.log.join(' '));
+    await rewritten();
+    check(`外したタイマーが、後でもう 1 回書く事は無い（${how}）`, b.log.join() === 'a:0,a:1,a:2', b.log.join(' '));
+  }
+  {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    move(s, 'a', 1); move(s, 'a', 2);
+    await settled();
+    p.visibility('visible');
+    await settled();
+    const early = b.log.length;
+    move(s, 'a', 3);
+    await rewritten();
+    check('隠れなければ、今と同じ回数しか書かない（表に戻る知らせでは急がない）', early === 1 && b.log.join() === 'a:0,a:3', `${early}・${b.log.join(' ')}`);
+  }
+  {
+    const b = logged(); const p = page();
+    const s = createGuideStore({ backend: b.backend, page: p.page });
+    await s.ready;
+    b.hold();
+    s.set('a', guide(10));
+    await settled(); // 書いている途中
+    move(s, 'a', 4);
+    p.visibility('hidden');
+    await settled();
+    const during = b.log.join();
+    b.release();
+    await settled();
+    check('書いている途中に隠れたら、終わった後で最後の値をすぐ書く', during === 'a:0' && b.log.join() === 'a:0,a:4' && b.map.get('a')?.offset === 4, `${during} → ${b.log.join(' ')}`);
+  }
+  {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    s.set('b', guide(10));
+    await settled();
+    move(s, 'a', 1); move(s, 'b', 2);
+    await settled();
+    p.pagehide();
+    await settled();
+    check('2 本待っていても、頼んだ順に書く', b.log.join() === 'a:0,b:0,a:1,b:2', b.log.join(' '));
+  }
+  // 音の差し替えと消すのは、間をあけない。あけて待っている間に閉じると、知らせを受けてから書き始めても書き切れない（Edge で確かめた）
+  for (const [when, drag] of [['書いた直後', false], ['引いて、間をあけて待っている途中', true]] as const) {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    if (drag) { move(s, 'a', 1); await settled(); }
+    s.set('a', guide(20, { offset: 2 }));
+    await settled();
+    check(`音を差し替えたら、すぐ書く（${when}）`, b.map.get('a')?.channels[0].length === 20 && b.log.join() === 'a:0,a:2', b.log.join(' '));
+    move(s, 'a', 3);
+    await settled();
+    const resting = b.log.length;
+    s.set('a', null);
+    await settled();
+    const gone = !b.map.has('a');
+    await rewritten();
+    check(`差し替えた音を引く時は、また間をあける・消すのはすぐで、後から書き戻さない（${when}）`, resting === 2 && gone && b.log.length === 2 && !b.map.has('a'), `${resting}・${gone}・${b.log.join(' ')}`);
+  }
+  {
+    const b = logged(); const p = page(); const s = await primed(b, p);
+    move(s, 'a', 5);
+    await settled();
+    s.dispose();
+    await settled();
+    const atClose = b.log.join();
+    s.set('a', guide(10, { offset: 9 }));
+    p.pagehide(); p.visibility('hidden');
+    await rewritten();
+    check('片付ける時に待っていた値は書き、その後は何も起きない', atClose === 'a:0,a:5' && b.log.join() === atClose && b.map.get('a')?.offset === 5, b.log.join(' '));
+  }
+  {
+    // 聞き手を外している事（片付けた後に、知らせを受けない）
+    const p = page();
+    const on = new Set<string>();
+    for (const [name, target] of [['win', p.page.win], ['doc', p.page.doc]] as const) {
+      const add = target.addEventListener.bind(target); const remove = target.removeEventListener.bind(target);
+      target.addEventListener = (type: string, f: EventListenerOrEventListenerObject | null) => { on.add(`${name}:${type}`); add(type, f); };
+      target.removeEventListener = (type: string, f: EventListenerOrEventListenerObject | null) => { on.delete(`${name}:${type}`); remove(type, f); };
+    }
+    const s = createGuideStore({ backend: null, page: p.page });
+    const listening = [...on].sort().join();
+    s.dispose();
+    check('片付けると、窓の聞き手を外す', listening === 'doc:visibilitychange,win:pagehide' && on.size === 0, `${listening}・${on.size}`);
+  }
+}
+
+// ---- 書き切る前に画面が終わる時（大きい音の読み直し）: ずれと音量は控えから戻る ----
+{
+  const storage = () => {
+    const map = new Map<string, string>();
+    return { map, getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v); }, removeItem: (k: string) => { map.delete(k); } };
+  };
+  /** 窓と置き場。dead を立てた後の書き込みは、終わらない（ページが終わった）。 */
+  const room = () => {
+    const back = memory();
+    const notes = storage();
+    const state = { dead: false };
+    const backend: GuideBackend = { ...back, put: (g) => (state.dead ? new Promise<void>(() => {}) : back.put(g)) };
+    const open = () => {
+      const win = new EventTarget();
+      const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+      return { store: createGuideStore({ backend, page: { win, doc, notes } }), leave: () => { win.dispatchEvent(new Event('pagehide')); } };
+    };
+    return { back, notes, state, open };
+  };
+  {
+    const r = room(); const a = r.open();
+    await a.store.ready;
+    a.store.set('a', guide(10));
+    await settled();
+    r.state.dead = true;
+    a.store.set('a', { ...a.store.get('a')!, offset: -2, volume: 0.25 });
+    a.leave();
+    await settled();
+    const lost = r.back.map.get('a')?.offset;
+    r.state.dead = false;
+    const b = r.open();
+    await b.store.ready;
+    const g = b.store.get('a');
+    await settled();
+    check('書き切れなくても、開き直すと最後のずれと音量になり、置き場にも書き直す', lost === 0 && g?.offset === -2 && g.volume === 0.25 && g.pcm.length === 10 && r.back.map.get('a')?.offset === -2 && r.notes.map.size === 0, `${lost}→${g?.offset}・${r.back.map.get('a')?.offset}`);
+  }
+  {
+    const r = room(); const a = r.open();
+    await a.store.ready;
+    a.store.set('a', guide(10));
+    await rewritten(); // 間はもうあいている
+    r.state.dead = true;
+    a.store.set('a', { ...a.store.get('a')!, offset: 4 });
+    await settled(); // 書き始めた。終わる前にページが終わる
+    a.leave();
+    const lost = r.back.map.get('a')?.offset;
+    r.state.dead = false;
+    const b = r.open();
+    await b.store.ready;
+    check('書いている途中に終わっても、開き直すと最後のずれになる', lost === 0 && b.store.get('a')?.offset === 4, `${lost}→${b.store.get('a')?.offset}`);
+  }
+  {
+    const r = room(); const a = r.open();
+    await a.store.ready;
+    a.store.set('a', guide(10));
+    await settled();
+    a.store.set('a', guide(20, { offset: 3 })); // 音の差し替え（控えの物は別の音）
+    r.state.dead = true;
+    a.leave();
+    check('音を差し替えた時は控えない（前の音に、新しいずれを当てない）', r.notes.map.size === 0);
+  }
+  {
+    const r = room(); const a = r.open();
+    await a.store.ready;
+    a.store.set('a', guide(10));
+    await settled();
+    a.store.set('a', { ...a.store.get('a')!, offset: 1 });
+    a.leave(); // 今度は書き切れる
+    await settled();
+    // 後から別の窓が書いた、新しい記録は、古い控えで戻さない
+    r.back.map.set('a', packGuide('a', guide(10, { offset: 7 }), Date.now() + 60_000));
+    const b = r.open();
+    await b.store.ready;
+    check('置き場の方が新しければ、控えは使わない', b.store.get('a')?.offset === 7 && r.notes.map.size === 0, `${b.store.get('a')?.offset}`);
+  }
+  {
+    const r = room();
+    r.notes.map.set('assetmaker.rig.guide.last', '{こわれた');
+    r.back.map.set('a', packGuide('a', guide(10, { offset: 2 }), 1));
+    const b = r.open();
+    await b.store.ready;
+    check('壊れた控えは無いのと同じ', b.store.get('a')?.offset === 2);
+  }
+  {
+    const r = room();
+    r.notes.map.set('assetmaker.rig.guide.last', JSON.stringify({ a: { since: 5, at: 9, offset: 3, volume: 1 } }));
+    r.back.map.set('a', packGuide('a', guide(10, { offset: 2 }), 1)); // 控えた音（5 に書いた）より前の、別の音
+    const b = r.open();
+    await b.store.ready;
+    check('置き場に在るのが控えた音より前の物なら、控えは当てない', b.store.get('a')?.offset === 2);
+  }
+}
+
+// ---- 消した音を手放す（60 秒・2 本で 23 MB ある）----
+{
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const s = createGuideStore({ backend: memory() });
+  await s.ready;
+  const lay = (id: string): WeakRef<Pcm> => { const g = guide(1000); s.set(id, g); return new WeakRef(g.pcm); };
+  const cut = lay('a');
+  const kept = lay('b');
+  await settled();
+  s.set('a', null);
+  for (let i = 0; i < 2; i++) { await settled(); gc(); }
+  check('消した音を手放す（残した音は持っている）', cut.deref() === undefined && kept.deref() !== undefined, `${cut.deref() === undefined}・${kept.deref() !== undefined}`);
 }
 
 // ---- 選んでいるキー ----

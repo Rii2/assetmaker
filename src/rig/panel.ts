@@ -15,6 +15,10 @@ import { motionFits } from './family.ts';
 import { browserPng } from './png-browser.ts';
 import { createRequester } from './requester.ts';
 import { createRigStage } from './stage.ts';
+import { createIntake } from './intake.ts';
+import { NO_INTAKE } from './intake-model.ts';
+import type { IntakeRecord } from './intake-model.ts';
+import { askReplace, askTemplate, noDrop } from './ui-intake.ts';
 import { mountGraph } from './ui-graph.ts';
 import { mountTimeline } from './ui-timeline.ts';
 import { mountSetup } from './ui-setup.ts';
@@ -24,12 +28,12 @@ import { mountExport } from './ui-export.ts';
 import { createGuideStore } from './guide-store.ts';
 import { createKeySelection } from './key-selection.ts';
 import {
-  CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, TO_LAYERS_MESSAGE, UNSUPPORTED_FILE_TEXT, addPngVariant, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind, fitToCanvas, menuDisabled,
-  historyKey, idleIdFor, psdOptions, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
+  CLOSE_MESSAGE, PREFS_KEY, REPLACE_MESSAGE, TOO_LARGE_FILE_TEXT, TO_LAYERS_MESSAGE, UNSUPPORTED_FILE_TEXT, addPngVariant, amcharFileName, baseName, clampName, cleanPrefs, errorCodeOf, errorText, fileKind, fitToCanvas, menuDisabled,
+  historyKey, idleIdFor, readPrefs, redoTip, stepAfterLoad, tooLargeFile, tooLargeImage, undoTip,
 } from './panel-model.ts';
-import type { ErrorContext } from './panel-model.ts';
+import type { ErrorContext, ImportPrefs } from './panel-model.ts';
 import { RIG_EXPORT_DEFAULT, RIG_MAX_VARIANTS, RIG_NAME_MAX, RigError } from './types.ts';
-import type { BuildOptions, RigAnimation, RigCharacter, RigSource } from './types.ts';
+import type { RigAnimation, RigCharacter, RigSource } from './types.ts';
 import { projectClient } from '../project/client.ts';
 import { DRAFT_FAIL, DRAFT_FULL, DRAFT_GONE, renderDraftRows } from '../project/draft-rows.ts';
 import type { DraftLook } from '../project/draft-rows.ts';
@@ -68,8 +72,8 @@ export interface RigPanel {
   /** PSD（.amchar）を開く。画面で開いたのと同じ（編集していれば確かめる・06 の「動きへ送る」から）。 */
   openFile(file: File): Promise<void>;
   isBusy(): boolean;
-  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。 */
-  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[] } | null;
+  /** 今のキャラクター（11 動画に出演させるときに写す。無ければ null）。showing = 見ている動きと、それに敷いた音（動きなしなら null）。 */
+  getCurrent(): { character: RigCharacter; template: import('./types.ts').RigTemplate; motions: RigAnimation[]; showing: { motionId: string; guide: import('./ui-types.ts').RigGuide | null } | null } | null;
   /** 前回の続き（自動の控え）を開く。最初の画面の行から。 */
   resume(slot: DraftSlot): Promise<void>;
   /** 「書き出し」の段を開く（キャラがいなければ false）。 */
@@ -121,8 +125,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   };
 
   let active = false;
-  let prefs: BuildOptions = readPrefs(localStorage);
-  let notes: string[] = [];
+  let prefs: ImportPrefs = readPrefs(localStorage);
   /** 読み込んだとき・保存したときの character（これと違えば「編集している」）。 */
   let cleanRef: RigCharacter | null = null;
   /** 控えに残さなくてよい中身（.amchar にある・触っていないサンプル）。 */
@@ -156,6 +159,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     save: el('button', 'rig-mi', '保存（.amchar）'),
     open: el('button', 'rig-mi', '開く…'),
     layers: el('button', 'rig-mi', 'レイヤーで開く'),
+    art: el('button', 'rig-mi', '絵だけ差し替える…'),
     batch: el('button', 'rig-mi', '一括へ送る'),
     close: el('button', 'rig-mi', '閉じる'),
   };
@@ -228,6 +232,11 @@ export function createRigPanel(host: RigHost): RigPanel {
     secs[step].status.textContent = text;
     secs[step].status.title = text;
   }
+  /** 失敗の 1 行は段のいちばん下。長い段（札が 11 の ①・③）では、欄の見えている所の外に出る。 */
+  function outOfView(e: HTMLElement): boolean {
+    const r = e.getBoundingClientRect(), box = (host.root.closest('.inspector-scroll') ?? host.root).getBoundingClientRect();
+    return r.height > 0 && (r.top < Math.max(0, box.top) || r.bottom > Math.min(innerHeight, box.bottom));
+  }
   function showErrorAt(step: Step, err: unknown, context?: ErrorContext): void {
     const s = secs[step];
     if (err === null || err === undefined) { s.err.hidden = true; s.err.textContent = ''; return; }
@@ -237,6 +246,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     s.err.textContent = msg;
     s.err.hidden = false;
     if (!s.details.open) host.toast(msg, 'error');
+    else if (outOfView(s.err)) host.toast(msg, 'error', 6000); // 何も起きていないように見えないよう、見える所でも言う
     if (code === 'internal' && err instanceof Error && !(err instanceof RigError)) console.error(err); // worker が返した失敗は画面に出している。想定外の例外だけ残す
   }
   const anyBusy = (): boolean => STEPS.some((k) => jobs[k] !== null);
@@ -256,6 +266,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       let result = false;
       d.addEventListener('click', (e) => { const b = (e.target as Element).closest<HTMLElement>('[data-v]'); if (b) { result = b.dataset.v === 'yes'; d.close(); } });
       d.addEventListener('close', () => { d.remove(); resolve(result); });
+      noDrop(d);
       document.body.append(d);
       d.showModal();
       d.querySelector<HTMLElement>('[data-v="no"]')?.focus();
@@ -286,9 +297,9 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   let loads = 0;   // キャラクターを入れ替えた・閉じた回数（待っている間に別のキャラクターになったかを見る）
   let pngJobs = 0; // 読んでいる途中の「PNG を足す」の数
-  /** filed = ファイルにある物・触っていないサンプル（控えに残さなくてよい）。 */
-  function loadCharacter(c: RigCharacter, newNotes: string[], filed = false): void {
-    notes = newNotes;
+  /** rec = 取り込みの記録・filed = ファイルにある物・触っていないサンプル（控えに残さなくてよい）。 */
+  function loadCharacter(c: RigCharacter, rec: IntakeRecord, filed = false): void {
+    intake.begin(c, rec);
     loads++;
     for (const n of STEPS) showErrorAt(n, null);
     resumed = false;
@@ -320,18 +331,11 @@ export function createRigPanel(host: RigHost): RigPanel {
       setBusy(step, null);
     }
   }
-  async function buildAndLoad(source: RigSource, options: BuildOptions, step: Step): Promise<void> {
-    const r = await runJob(step, 'キャラクターを作っています', (p) => request<'character'>({ type: 'build', source, template: store.template, options }, p));
-    if (r) loadCharacter(setDeform(r.character, { enabled: true }), r.notes);
-  }
-
-  async function openPsd(file: File): Promise<void> {
-    const step = stepOfAction();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const src = await runJob(step, 'PSD を読んでいます', (p) => request<'source'>({ type: 'psd', bytes, name: baseName(file.name) }, p), 'psd');
-    if (!src) return;
-    await buildAndLoad(src.source, psdOptions(prefs), step);
-  }
+  /** PSD・「パーツ」からの取り込み（素体を選ぶ・取り込み直す・絵だけ差し替える）。段より先に store を見る。 */
+  const intake = createIntake({
+    store, request, animations, run: runJob, showError: showErrorAt, step: stepOfAction, busy: anyBusy, confirm, askTemplate,
+    prefs: () => prefs, setPrefs: (patch) => ctxSetPrefs(patch), parts: () => host.getPartsSource(), load: loadCharacter, toast: (msg, kind, ms) => host.toast(msg, kind, ms),
+  });
   async function openAmchar(bytes: Uint8Array): Promise<boolean> {
     const step = stepOfAction();
     const r = await runJob(step, '開いています', (p) => request<'unpacked'>({ type: 'unpack', bytes }, p), 'amchar');
@@ -339,7 +343,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (r.template && !store.templates.some((t) => t.id === r.template!.id)) store.addTemplate(r.template);
     // 自分の動きは、キャラクターを入れる前に足す（load は動きを残す・開いた直後の「元に戻す」で動きが消えないように）
     const added = r.motions.length ? store.importMotions(r.motions, '動きを読み込む') : 0;
-    loadCharacter(r.character, [], true);
+    loadCharacter(r.character, NO_INTAKE, true);
     if (added > 0) host.toast(`自分の動きを ${added} 個足しました`);
     return true;
   }
@@ -349,17 +353,22 @@ export function createRigPanel(host: RigHost): RigPanel {
       try {
         const kind = fileKind(file.name);
         if (kind !== 'psd' && kind !== 'amchar') { host.toast(UNSUPPORTED_FILE_TEXT); return; }
-        if (tooLargeFile(kind, file.size)) { showErrorAt(stepOfAction(), new RigError('too_large', 'ファイルが大きすぎます'), kind); return; }
+        if (tooLargeFile(kind, file.size)) { showErrorAt(stepOfAction(), new RigError('too_large', TOO_LARGE_FILE_TEXT), kind); return; }
         if (anyBusy()) { host.toast('処理中です'); return; }
-        if (!(await confirmReplace())) return;
-        if (kind === 'psd') await openPsd(file); else await openAmchar(new Uint8Array(await file.arrayBuffer()));
+        // キャラクターが居る所へ PSD: 描き直した絵かもしれないので、入れ替えるか、絵だけ差し替えるかを選ばせる（触っていないサンプルは、そのまま入れ替える）
+        if (kind === 'psd' && store.character && !(intake.record.sample && !intake.record.edited)) {
+          const how = await askReplace(isDirty());
+          if (how === 'art') await intake.replaceArt(file);
+          if (how !== 'new') return;
+        } else if (!(await confirmReplace())) return;
+        if (kind === 'psd') await intake.openPsd(file); else await openAmchar(new Uint8Array(await file.arrayBuffer()));
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     async loadSample() {
       try {
         if (anyBusy()) { host.toast('処理中です'); return; }
         if (!(await confirmReplace())) return;
-        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), [], true);
+        loadCharacter(setDeform(buildMannequin(store.template), { enabled: true }), { ...NO_INTAKE, sample: true }, true);
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     hasParts: () => host.hasParts(),
@@ -370,7 +379,7 @@ export function createRigPanel(host: RigHost): RigPanel {
         if (!(await confirmReplace())) return;
         const src = await host.getPartsSource();
         if (!src || src.layers.length === 0) { host.toast('「パーツ」で分けた物がありません'); return; }
-        await buildAndLoad(src, prefs, stepOfAction());
+        await intake.openParts(src);
       } catch (e) { showErrorAt(stepOfAction(), e); }
     },
     workingImage: () => host.stageApi.getWorkingImage(),
@@ -440,7 +449,6 @@ export function createRigPanel(host: RigHost): RigPanel {
     emptyOut();
   }
   function emptyOut(): void {
-    notes = [];
     for (const n of STEPS) showErrorAt(n, null);
     store.load(null);
     loads++;
@@ -472,6 +480,11 @@ export function createRigPanel(host: RigHost): RigPanel {
   async function openFromMenu(): Promise<void> {
     const f = await pickFile('.psd,.amchar');
     if (f) await actions.openFile(f);
+  }
+  /** 描き直した PSD を選んで、絵だけを差し替える。 */
+  async function replaceArt(): Promise<void> {
+    const f = await pickFile('.psd');
+    if (f) await intake.replaceArt(f);
   }
 
   // ---- 作りかけの控え ----
@@ -569,7 +582,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   function openMenu(): void {
     const off = menuDisabled({ character: store.character !== null, busy: anyBusy() });
-    for (const k of ['save', 'open', 'layers', 'batch', 'close'] as const) menuItems[k].disabled = off[k];
+    for (const k of ['save', 'open', 'layers', 'art', 'batch', 'close'] as const) menuItems[k].disabled = off[k];
     menu.hidden = false;
     moreBtn.setAttribute('aria-expanded', 'true');
     (menuItems.save.disabled ? menuItems.open : menuItems.save).focus();
@@ -588,6 +601,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   menuItems.save.addEventListener('click', () => { closeMenu(true); void saveCharacter(); });
   menuItems.open.addEventListener('click', () => { closeMenu(); void openFromMenu(); });
   menuItems.layers.addEventListener('click', () => { closeMenu(true); void openInLayers(); });
+  menuItems.art.addEventListener('click', () => { closeMenu(true); void replaceArt(); });
   menuItems.batch.addEventListener('click', () => { closeMenu(true); void sendToBatch(); });
   menuItems.close.addEventListener('click', () => { closeMenu(true); void closeCharacter(); });
   // 溜めた矢印の回転（600 ms 保留）は、戻す・やり直すの前に 1 手として積む
@@ -635,7 +649,7 @@ export function createRigPanel(host: RigHost): RigPanel {
 
   // ---- 取り込みの設定 ----
   const ctxPrefs = (): RigImportPrefs => ({ ...prefs });
-  const ctxSetPrefs = (patch: Partial<RigImportPrefs>): void => {
+  const ctxSetPrefs = (patch: Partial<ImportPrefs>): void => {
     prefs = cleanPrefs({ ...prefs, ...patch });
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* 保存できなくても動く */ }
   };
@@ -662,7 +676,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   });
 
   // ---- 段 ----
-  const mounts: Record<Step, RigSectionMount> = { 1: mountSetup, 2: mountBones, 3: mountMotion, 4: mountExport };
+  const mounts: Record<Step, RigSectionMount> = { 1: (ctx) => mountSetup(ctx, intake), 2: mountBones, 3: mountMotion, 4: mountExport };
   const sections: RigSection[] = [];
   // 段はステージより先にできるので、時刻・演じる元は後からつなぐ
   let stageTime = (): number => 0;
@@ -684,7 +698,7 @@ export function createRigPanel(host: RigHost): RigPanel {
       confirm,
       prefs: ctxPrefs,
       setPrefs: ctxSetPrefs,
-      lastNotes: () => [...notes],
+      lastNotes: () => [...intake.record.notes],
       time: () => stageTime(),
       onTime: (cb) => { timeSubs.add(cb); return () => { timeSubs.delete(cb); }; },
       seek: (t) => staged?.seek(t),
@@ -711,6 +725,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     if (v.step !== 3 || !store.character || !store.motions.some((m) => m.id === v.animId)) store.setView({ studio: false });
   };
   store.subscribe(() => leaveStudioIfLost());
+  store.subscribe((what) => { if (what === 'character') intake.fitMotion(); });
 
   // 自分の動きをブラウザに保存できなかった（false → true に変わった時だけ・1 回）
   let saveFailedSeen = store.motionsSaveFailed;
@@ -783,7 +798,7 @@ export function createRigPanel(host: RigHost): RigPanel {
     importFromParts: () => actions.importFromParts(),
     openFile: (file) => actions.openFile(file),
     isBusy: anyBusy,
-    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)) } : null),
+    getCurrent: () => (store.character ? { character: store.character, template: store.template, motions: store.motions.filter((m) => motionFits(m, store.character!.view, store.character!.family)), showing: animations().filter((a) => a.id === store.view.animId).map((a) => ({ motionId: a.id, guide: guide.get(a.id) }))[0] ?? null } : null),
     resume,
     openFace() {
       if (!store.character) return false;

@@ -5,9 +5,10 @@ import { sampleAnimation } from '../rig/anim.ts';
 import { createAuto, stepAuto } from '../rig/auto.ts';
 import type { AutoState } from '../rig/auto.ts';
 import { applySkin } from '../rig/character.ts';
+import { slotGeom } from '../rig/deform/items.ts';
 import { browRise } from '../rig/face/params.ts';
 import { headShape } from '../rig/face/warp.ts';
-import { motionFits, pickHolds } from '../rig/family.ts';
+import { motionFits, pickHolds, slotDef, wornAlts } from '../rig/family.ts';
 import { MOUTH_SLOT, lipSyncMotion, mouthReadiness, mouthStretch } from '../rig/lipsync.ts';
 import { animationsFor } from '../rig/presets/index.ts';
 import { solve } from '../rig/skeleton.ts';
@@ -141,6 +142,8 @@ export class PoseTrack {
   private readonly lips: readonly LipPart[];
   /** 途中の状態の控え（2 秒ごと）。後ろだけ直したときに、そこから計算し直す。 */
   private marks: { frame: number; auto: AutoState }[] = [];
+  /** 揺れを最後に進めた時の衣装。 */
+  private worn: RigCharacter | null = null;
   private solvedAt = -1;
   private solved: SolvedPose | null = null;
 
@@ -224,8 +227,8 @@ export class PoseTrack {
     if (f) p = poseWithFace(p, f.face, browRise(c, headShape(c, this.inp.member.template).ry));
     const l = this.lipAt(t);
     if (!l) {
-      // 段の口の絵。その名前の絵が無いキャラ（名前を変えた・入れ替えた）なら、動きの口のまま
-      const named = f?.mouth && pickHolds(c.slots[MOUTH_SLOT], { pick: f.mouth }) ? { pick: f.mouth } : null;
+      // 段の口の絵。その名前の絵が無いキャラ（名前を変えた・入れ替えた）なら、動きの口のまま。着ている色の写しだけが残っている絵は、在ると見る
+      const named = f?.mouth && pickHolds(c.slots[MOUTH_SLOT], { pick: f.mouth }, wornAlts(c.skins, MOUTH_SLOT, c.slots[MOUTH_SLOT])) ? { pick: f.mouth } : null;
       return named ? { ...p, slots: { ...p.slots, [MOUTH_SLOT]: { ...p.slots[MOUTH_SLOT], ...named } } } : p;
     }
     const lip = sampleAnimation(l.anim, t - l.start);
@@ -240,8 +243,21 @@ export class PoseTrack {
     return { ...p, bones, slots };
   }
 
+  /**
+   * 衣装が替わった時、形の同じ絵（色違いの写し）へ替わった髪や布は、なめらかな揺れをそのまま続ける。
+   * stepAuto は、網の節が別の物なら揺れを初めからにするので、これが無いと替わる 1 コマで髪が飛ぶ。形の違う絵は、初めからでよい。
+   */
+  private keepSway(c: RigCharacter): void {
+    for (const [id, e] of Object.entries(this.auto.soft?.chains ?? {})) {
+      const def = slotDef(c, id); const art = c.slots[id]?.variants[c.slots[id].active];
+      const nodes = def && art && slotGeom(c, this.inp.member.template, def, art).geom?.nodes;
+      if (nodes && nodes !== e.nodes && JSON.stringify(nodes) === JSON.stringify(e.nodes)) e.nodes = nodes;
+    }
+  }
+
   private step(t: number, dt: number): FramePose {
     const c = this.wearing(t);
+    if (c !== this.worn) { this.keepSway(c); this.worn = c; }
     return stepAuto(this.auto, c, this.inp.member.template, this.base(t, c), dt, this.inp.item.auto);
   }
 

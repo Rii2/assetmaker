@@ -1,6 +1,7 @@
 import io
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -228,20 +229,33 @@ def test_cancel_running_kills_process_tree(env, monkeypatch):
 
 
 def test_cancel_queued_never_runs(env, monkeypatch):
+    from assetmaker_ai import engines
+
     monkeypatch.setenv("FAKE_MODE", "slow")
+    # エンジンを起こした回数で見る（中止はすぐ効くので、偽のエンジンは記録を書く前に止まる）
+    started, real = [], engines.run_process
+    monkeypatch.setattr(engines, "run_process", lambda cmd, *a: started.append(cmd) or real(cmd, *a))
     a = env.post().json()["job_id"]
     b = env.post().json()["job_id"]
     assert env.client.get(f"/api/jobs/{b}").json()["state"] == "queued"
     env.client.delete(f"/api/jobs/{b}")
     assert env.client.get(f"/api/jobs/{b}").json()["state"] == "canceled"
+    for _ in range(100):
+        if started:
+            break
+        time.sleep(0.1)
     env.client.delete(f"/api/jobs/{a}")
     time.sleep(1)
-    assert len(env.calls()) == 1
+    assert len(started) == 1
 
 
 def test_timeout_kills_and_errors(env, monkeypatch):
+    from assetmaker_ai import engines
+
     monkeypatch.setenv("FAKE_MODE", "slow")
-    env.cfg.job_timeout = 2
+    # 偽のエンジンが記録を書いたら、時計を job_timeout の分だけ進める（短い時間を本当に待つと、混んだ PC では書く前に止まる）
+    monkeypatch.setattr(engines, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() + (env.cfg.job_timeout if env.calls() else 0)))
     jid = env.post().json()["job_id"]
     j = env.wait_done(jid, tries=40)
     assert j["state"] == "error" and j["error"]["code"] == "timeout"

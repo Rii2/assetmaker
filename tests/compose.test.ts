@@ -4,8 +4,9 @@ import { sampleAnimation, sampleKeys } from '../src/rig/anim.ts';
 import { composeMotion, extendMotion, maskBones, maskSlots } from '../src/rig/compose.ts';
 import { EVENT_MAX } from '../src/rig/event-keys.ts';
 import { familyOf } from '../src/rig/family.ts';
-import { listRefs } from '../src/rig/key-ops.ts';
-import { MOTION_MAX_KEYS, newMotion } from '../src/rig/motion-edit.ts';
+import { deleteRefs, listRefs, moveRefs, shiftMotion } from '../src/rig/key-ops.ts';
+import { sliceKeys } from '../src/rig/key-split.ts';
+import { MOTION_MAX_KEYS, motionFromJson, motionToJson, newMotion } from '../src/rig/motion-edit.ts';
 import { COMPOSE_DEFAULT, COMPOSE_MASKS, MOTION_MAX_SECONDS } from '../src/rig/pose-types.ts';
 import type { ComposeMask, ComposeOptions } from '../src/rig/pose-types.ts';
 import { PRESET_ANIMATIONS } from '../src/rig/presets/index.ts';
@@ -260,6 +261,63 @@ function nearJump(base: RigAnimation, over: RigAnimation, { s, e }: Plan, t: num
   check(`extendMotion: 1 行 ${MOTION_MAX_KEYS} 個に入る周まで`, cut.duration === 3 && row(cut, 'head')!.length <= MOTION_MAX_KEYS && valid(cut), `${cut.duration} 秒・${row(cut, 'head')!.length} 個`);
   const ev = extendMotion({ ...one(true, 1), events: [{ t: 0.25, name: 'step' }, { t: 1, name: 'land' }] }, 3);
   check('extendMotion: 合図も周の数だけ並ぶ（長さの時刻の合図は、次の周の頭）', ev.events!.map((e) => `${e.t}${e.name}`).join() === '0land,0.25step,1land,1.25step,2land,2.25step', JSON.stringify(ev.events));
+}
+
+// ---- 端数の付いた時刻 ----
+{
+  // 時刻が切り口からちょうど 1e-6 秒離れていると（小数 6 桁に丸めた動きの 0.249999 と 0.25 など）、「同じ時刻か」の判定が足し算の丸めでどちらにも転ぶ。そこで終わりのキーが見つからず、例外で落ちていた
+  const keys = keysOf([0, 0], [0.3, 2], [0.5, 1], [0.7, 4], [1, 3]);
+  let bad = '', n = 0;
+  for (const mid of [0, 0.3, 0.5, 0.7, 1]) for (let i = -30; i <= 30; i++) for (let w = 1; w <= 40; w++) {
+    const from = mid + i * 1e-7, to = from + w * 1e-7, name = `${mid} の ${i}e-7 から幅 ${w}e-7`;
+    n++;
+    try {
+      const r = sliceKeys(keys, from, to), a = r[0], b = r[r.length - 1];
+      if (to - from > 1e-6 ? r.length < 2 || Math.abs(a.t - from) > 1.001e-6 || b.t !== to || !r.every((k, j) => !j || k.t > r[j - 1].t) || Math.abs(a.v - sampleKeys(keys, from)) > 1e-3 || Math.abs(b.v - sampleKeys(keys, to)) > 1e-3 : r.length > 0) bad ||= `${name}: ${JSON.stringify(r)}`;
+    } catch (e) { bad ||= `${name}: ${(e as Error).message}`; }
+  }
+  check('sliceKeys: 元のキーのすぐそば（1e-7 秒きざみ・幅 4e-6 秒まで）で切っても、両端のキーがそろう', !bad, bad || `${n} 通り`);
+
+  // 組み込みの動きの、頭・終わり・途中のキーを 1e-6 秒だけずらした物（丸めた動きの形）を、並べる・回す・重ねる
+  let worst = 0, worstAt = '', ops = 0;
+  const off = (a: RigAnimation, by: number): RigAnimation => ({ ...a, tracks: a.tracks.map((tr) => ({ ...tr, keys: tr.keys.map((k, i) => ({ ...k, t: Math.min(a.duration, Math.max(0, k.t + (i % 2 ? -by : by))) })) })) });
+  for (const src of PRESET_ANIMATIONS) for (const by of [1e-6, -1e-6]) {
+    const a = off(src, by), D = a.duration, cut = src.tracks[0].keys[src.tracks[0].keys.length >> 1].t;
+    if (!valid(a)) continue;
+    const turned = [D / 3, cut, D - cut].map((dt): [string, RigAnimation, (t: number) => number] => [`回す ${dt}`, shiftMotion(a, dt), (t) => (a.loop ? (t - dt + D) % D : -1)]);
+    const cases: [string, RigAnimation, (t: number) => number][] = [['並べる', extendMotion(a, D * 2.3), (t) => (a.loop ? t % D : Math.min(t, D))], ...turned, ['重ねる', composeMotion(a, a, { mask: 'all', start: cut, fade: 0, repeat: true }), (t) => (t < cut ? t : (t - cut) % D)]];
+    for (const [name, r, from] of cases) {
+      ops++;
+      if (!valid(r)) bad ||= `${src.id} ${by} ${name} ${problems(r)}`;
+      for (const t of times(r, 12)) {
+        const x = from(t), near = (k: { t: number }): boolean => Math.abs(k.t - x) < 0.0021;
+        if (x < 0 || x < 0.0021 || x > D - 0.0021 || t > r.duration - 0.0021 || Math.abs(t - cut) < 0.0021 || a.tracks.some((tr) => tr.keys.some(near)) || a.slotTracks?.some((st) => [...(st.alpha ?? []), ...(st.tags ?? []), ...(st.z ?? [])].some(near))) continue;
+        const v = far(at(r, t), at(a, x));
+        if (v > worst) { worst = v; worstAt = `${src.id} ${by} ${name} ${t}`; }
+      }
+    }
+  }
+  check('組み込み全部の、キーを 1e-6 秒ずらした物: 並べる・回す・重ねるが落ちない・検査が空・姿勢は元の同じ位相の物', !bad && worst < 0.01 && ops > 500, bad || `${ops} 回・最大の差 ${worst.toExponential(1)} ${worstAt}`);
+}
+
+// ---- 操作の列（重ねる・並べるを、回す・動かす・消すと続ける）----
+{
+  const d = dice(52);
+  let bad = '', ops = 0;
+  for (let i = 0; i < 200 && !bad; i++) {
+    let a = randomMotion(d, { step: true, grid: d() < 0.5 });
+    for (let j = 0; j < 6 && !bad; j++) {
+      const n = d.int(0, 6), b = randomMotion(d, { step: true, id: 'user-00000002' }), refs = listRefs(a).filter(() => d() < 0.4), before = JSON.stringify([a, b]);
+      const o: Partial<ComposeOptions> = { mask: d.pick(MASKS), mode: d.pick(['replace', 'add'] as const), start: d() < 0.4 ? 0 : d() * a.duration * 1.1, amount: d.pick([0, 0.4, 0.5, 1]), fade: d.pick([0, 0.05, 0.4]), repeat: d() < 0.5 };
+      const next = n < 3 ? composeMotion(a, b, o) : n === 3 ? extendMotion(a, a.duration * (1 + d() * 2)) : n === 4 ? shiftMotion(a, d() * 4 - 2) : n === 5 ? moveRefs(a, refs, d() - 0.5).anim : deleteRefs(a, refs);
+      ops++;
+      if (JSON.stringify([a, b]) !== before) bad = `${i}/${j}: 操作 ${n} が元の動きを書き換えた`;
+      else if (!valid(next)) bad = `${i}/${j}: 操作 ${n} の後 ${problems(next)}`;
+      else try { motionFromJson(motionToJson(next)); } catch (e) { bad = `${i}/${j}: 操作 ${n} の後、保存した物が開けない ${(e as Error).message}`; }
+      a = next;
+    }
+  }
+  check('重ねる・並べる・回す・動かす・消すを続けても、毎回 検査が空・元の動きを書き換えない・保存して開ける', !bad && ops === 1200, bad || `${ops} 回`);
 }
 
 // ---- 速さ ----

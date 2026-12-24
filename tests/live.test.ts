@@ -111,6 +111,8 @@ const zero = calib(made());
   const few = calibrate(many(made(), 14)); const small = calibrate(many(made({ box: [0.5, 0.5, 0.01, 0.01] })));
   const swing = calibrate(Array.from({ length: 30 }, (_, i) => made({ yaw: i - 15 }))); const walk = calibrate(Array.from({ length: 30 }, (_, i) => made({ box: [0.2 + i * 0.01, 0.3, 0.3, 0.4] })));
   check('覚えられない時は、理由と次の手の文（枚数・小さい・首を振った・体が動いた）', [few, small, swing, walk].every((x) => typeof x === 'string' && x.includes('もう一度「正面を覚える」')) && new Set([few, small, swing]).size === 3 && walk === swing, JSON.stringify([few, small, swing, walk]));
+  const sway = calibrate(Array.from({ length: 30 }, (_, i) => made({ pitch: 7 * Math.sin(i) }))); const lean = calibrate(Array.from({ length: 30 }, (_, i) => made({ box: [0.3 + 0.045 * Math.sin(i), 0.3, 0.3, 0.4] })));
+  check('ゆれが ±7 度・顔の幅の ±15% なら、覚えずに理由を返す', sway === swing && lean === swing, JSON.stringify([sway, lean]));
   check('少しのゆれ（±2 度）なら覚えられる', typeof calibrate(Array.from({ length: 30 }, (_, i) => made({ yaw: 5 + 2 * Math.sin(i), roll: Math.cos(i) }))) !== 'string');
   const turned = calibrate(Array.from({ length: 20 }, (_, i) => made({ roll: i % 2 ? 179.5 : -179.5 })));
   check('角度が 180 度をまたいでも、真ん中の値は 180 度の側', typeof turned !== 'string' && Math.abs(turned.roll) > 179, JSON.stringify(turned));
@@ -151,6 +153,8 @@ const zero = calib(made());
   const i = faceToLive(made({ shapes: { mouthStretchLeft: 0.4, mouthStretchRight: 0.4, mouthLowerDownLeft: 0.15, mouthLowerDownRight: 0.15, jawOpen: 0.06 } }), zero, MIRROR).mouth;
   check('横に引いて、歯が少し見える = i', i.shape === 'i' && i.level > 0.12 && i.level < 0.45, JSON.stringify(i));
   const chew = faceToLive(made({ shapes: { jawOpen: 0.4, mouthClose: 0.4 } }), zero, MIRROR).mouth; const slight = faceToLive(made({ shapes: { jawOpen: 0.03 } }), zero, MIRROR).mouth;
+  const [under, over] = [0.0345, 0.036].map((v) => faceToLive(made({ shapes: { jawOpen: v } }), zero, MIRROR).mouth);
+  check('口: 開き 0.12 を境に、閉じと開きが分かれる', under.shape === 'n' && over.shape === 'a' && over.level >= 0.12 && over.level < 0.125, JSON.stringify([under, over]));
   check('唇を閉じたままあごを下げても、口はあまり開かない。ごく小さい開きは閉じ（開き 0）', chew.level < 0.45 && slight.shape === 'n' && slight.level === 0, JSON.stringify([chew, slight]));
 }
 {
@@ -242,6 +246,8 @@ const flat = (p: FramePose): number[] => [...Object.values(p.bones).flatMap((b) 
   check('姿勢: かしげは頭・首（0.3）・胸（0.12）に分け、向きは頭も少し動かす', b.head!.rot === 10 && b.neck!.rot === 3 && b.chest!.rot === 1.2 && near(b.head!.tx, 0.006, 1e-9) && near(b.head!.ty, -0.0048, 1e-9), JSON.stringify(b));
   check('姿勢: 顔は、つまみ（向き・視線・まぶた・まゆ）で動く', b.faceTurn!.tx === 0.5 && b.faceTurn!.ty === -0.4 && b.gaze!.tx === 0.3 && b.lidL!.ty === 1 && b.lidR!.ty === 0 && near(b.browL!.ty, -0.5 * d.rise, 1e-9) && b.browL!.rot === BROW_TILT && b.browR!.rot === -BROW_TILT);
   check('姿勢: 体のずれは胸へ（右へ動けば右）', b.chest!.tx > 0.01 && b.chest!.tx <= 0.05 && b.chest!.ty === 0);
+  const slid = dolls.filter((x) => x.t.family !== 'quadruped').map((x) => livePose(x.c, x.t, P({ shiftX: 3, shiftY: -3 }), { ...MIRROR, gain: all(2) }, x.rise).bones.chest!);
+  check('姿勢: 体のずれは、強さ 2 倍でも体の大きさの 5% まで（頭の大きい絵は 10% まで）', slid.every((x) => x.tx >= 0.05 && x.tx <= 0.1 && x.ty === -x.tx) && slid.some((x) => x.tx === 0.05), JSON.stringify(slid.map((x) => x.tx)));
   const off = LIVE_PARTS.map(({ id }) => ({ id, p: livePose(d.c, d.t, p, { ...MIRROR, parts: { ...all(true), [id]: false } }, d.rise) }));
   const gone: Record<LivePart, (x: FramePose) => boolean> = {
     turn: (x) => !x.bones.head && !x.bones.neck && !x.bones.faceTurn && x.bones.chest!.rot === 0, gaze: (x) => !x.bones.gaze, lids: (x) => !x.bones.lidL && !x.bones.lidR,

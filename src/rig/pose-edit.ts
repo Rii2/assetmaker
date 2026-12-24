@@ -4,8 +4,10 @@
 // 回す計算: 骨 b の rot を δ 足すと、b の子の関節は「b の関節」を中心に、親の世界の線形部分 Lp を通した回転 Lp·R(δ)·Lp⁻¹ で動く。
 // Lp が等方でない（親に sx ≠ sy がある）と世界の角度の差 ≠ δ になるので、角度は必ず「親の局所の座標」（Lp⁻¹ で戻した座標）で測る。
 // IK = 余弦定理の解析解（2 つの曲がり）→ CCD（先 → 付け根の順に、局所の座標で先を target へ向ける）で 0.02px まで詰める。
+// 縦横で違う倍率の掛かった腕・脚だけは、骨の画面の長さが回すたびに変わって余弦定理が合わないので、長さの式（leg-solve.ts の limbOf）を直接解く。
 import { applyMat, dist, invert, mul, normDeg, rotate, scale, translate } from './math.ts';
 import { boneDef, boneOrder, unitOf } from './family.ts';
+import { bendsIn, limbOf, nearestIn } from './leg-solve.ts';
 import { localMotions, solveBones } from './skeleton.ts';
 import { FACE_CONTROLS, HUMANOID_BONES, REST_BONE } from './types.ts';
 import type {
@@ -40,13 +42,17 @@ export const jointWorld: JointWorldFn = (c, t, pose, match) => {
 
 // ---- 可動域・基本の操作 -----------------------------------------------------------------------
 
+/** rot を、ref から ±180 度以内の表し方（±360）に直す。 */
+function nearRot(rot: number, ref: number): number { const k = Math.round((rot - ref) / 360); return Number.isFinite(k) ? rot - 360 * k : rot; }
+
 /**
  * cur に delta を足した rot。足す角度は delta・delta±360（±720 まで）のうち、結果が可動域に入る物で |delta| が一番小さい物。
- * どれも入らなければ、可動域に一番近い物を選んでから止める（inRange = false）。可動域が無ければそのまま足す。
+ * どれも入らなければ、可動域に一番近い物を選んでから止める（inRange = false）。可動域が無ければそのまま足し、prev に近い表し方にする
+ * （引いている間に 180 度を越えても、-175 のように折り返さない。折り返した値をキーに打つと、再生で反対回りに 345 度回る）。
  */
 function addRot(limits: JointLimits | null, bone: string, cur: number, delta: number, prevRot?: number): { rot: number; inRange: boolean } {
   const l = limits?.[bone];
-  if (!l) return { rot: cur + delta, inRange: true };
+  if (!l) return { rot: prevRot !== undefined && Number.isFinite(prevRot) ? nearRot(cur + delta, prevRot) : cur + delta, inRange: true };
   const [lo, hi] = l;
   let best = Number.NaN, bestC = Number.POSITIVE_INFINITY, inside = false, bestDist = Number.POSITIVE_INFINITY;
   for (let k = -2; k <= 2; k++) {
@@ -63,9 +69,7 @@ function addRot(limits: JointLimits | null, bone: string, cur: number, delta: nu
   if (!inside && prevRot !== undefined && Number.isFinite(prevRot)) {
     // 動かせない範囲を指した: 指した角度を prev の rot から ±180 以内の表し方に直してから可動域で切る
     // （prev から短い方に回って先に当たる端で止まる。反対の端へ飛ばない）
-    const want = cur + delta;
-    const x = want - 360 * Math.round((want - prevRot) / 360);
-    return { rot: Math.min(hi, Math.max(lo, x)), inRange: false };
+    return { rot: Math.min(hi, Math.max(lo, nearRot(cur + delta, prevRot))), inRange: false };
   }
   return { rot: Math.min(hi, Math.max(lo, best)), inRange: inside };
 }
@@ -222,6 +226,8 @@ const NEAR_STRAIGHT = 10;
 const EVEN_LIMITS = 10;
 /** 直前の形の曲がりがこの角度（度）より小さければ「伸び切った」と見る（手を届かない所まで引いた形。どちらへ曲がっていたかは残っていない）。 */
 const STRETCHED = 1;
+/** 胸・首を引いた時、触っていない（ピンの）ひざ・ひじを今の側のまま曲げておくのは、引き始めの曲がり + この角度（度）まで。 */
+const KEEP_BEND = 4;
 
 /** 上の骨をまっすぐ伸ばした向き → 下の骨の向き（度・時計回りが +）。rot と同じ「上の骨の局所の座標」で測る。 */
 function bendOf({ D, J }: Solved, upper: string, lower: string, tip: string): number {
@@ -241,7 +247,15 @@ function easySide(ctx: Ctx, now: Solved, upper: string, lower: string, tip: stri
   return Math.abs(bendOf(now, upper, lower, tip)) < NEAR_STRAIGHT ? Math.sign(lean) : 0;
 }
 
-/** easy = ほぼ真っすぐなら自然な側へ曲げ始める（easySide）。false は、いつも今の側に近い方。 */
+/** 縦横で違う倍率を持つ行列（円が楕円になる）。 */
+function uneven(m: Mat): boolean {
+  const a = m[0] * m[0] + m[1] * m[1]; const b = m[2] * m[2] + m[3] * m[3];
+  return Math.hypot(a - b, 2 * (m[0] * m[2] + m[1] * m[3])) > 1e-9 * (a + b);
+}
+/** 潰れていて、元へ戻せない行列（math.ts の invert と同じ境目）。 */
+const flat = (m: Mat): boolean => Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-12;
+
+/** easy = ほぼ真っすぐなら自然な側へ曲げ始める（easySide）。false は、今の側のまま曲げ始めて、引き始めより深く曲げる時（KEEP_BEND）と伸び切った後に、自然な側へ移す。 */
 function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = true): FramePose {
   const lower = parentOf(tip);
   const upper = lower ? parentOf(lower) : null;
@@ -252,20 +266,56 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
   const A = J[upper]; const B = J[lower]; const C = J[tip];
   const L1 = dist(A, B); const L2 = dist(B, C);
   const cur = boneOf(pose, lower).rot;
+  const P = D[parentOf(upper)!]; const U = D[upper];
+  /** 付け根の親か上の骨に、縦横で違う倍率（しゃがむ・構え などの sy）が掛かっている時の、長さの式。掛かっていなければ null。 */
+  const limb = L1 > 1e-6 && L2 > 1e-6 && (uneven(P) || uneven(U)) && !flat(P) && !flat(U) ? limbOf(ctx.c, ctx.t, D, [upper, lower, tip], cur, target) : null;
   /** 直前の結果から続けた形。 */
   const cont = ctx.prev ? withBone(withBone(pose, upper, { rot: boneOf(ctx.prev, upper).rot }), lower, { rot: boneOf(ctx.prev, lower).rot }) : null;
-  const stretched = !!cont && Math.abs(bendOf(evaluateLine(ctx, cont, tip), upper, lower, tip)) < STRETCHED;
-  let side = easy && (!cont || stretched) ? easySide(ctx, now, upper, lower, tip) : 0;
+  const held = cont ? bendOf(evaluateLine(ctx, cont, tip), upper, lower, tip) : 0;
+  const last = cont ? boneOf(cont, lower).rot : cur;
+  /** 直前の形が、いちばん伸びた所にある（どちらへ曲げても縮む）。倍率が掛かっていると、真っすぐな所とは限らない。 */
+  const atTop = !!cont && !!limb && limb.gap(last) > Math.max(limb.gap(last - STRETCHED), limb.gap(last + STRETCHED));
+  const stretched = !!cont && (Math.abs(held) < STRETCHED || atTop);
+  let side = (easy && !cont) || stretched ? easySide(ctx, now, upper, lower, tip) : 0;
   // 手を届かない所まで引いて伸び切ると、どちらへ曲がっていたかが prev に残らない。そこから戻す時は、引き始めと同じ側（掴んだ時の姿勢の側）へ曲げる
   if (stretched) side ||= Math.sign(bendOf(now, upper, lower, tip));
+  // 曲がりが残っている間は、その側のまま。rot の近さだけで選ぶと、浅い曲がりから速く引いた時（1 回の動きが大きい時）に、反対側の解の方が近くなって入れ替わる
+  else if (cont) side = Math.sign(held);
   const cands: Cand[] = [];
-  const finish = (p: FramePose, inRange: boolean): void => {
+  const finish = (solved: FramePose, inRange: boolean): void => {
+    let p = solved;
+    // 可動域が無い骨は何周でも回るので、同じ形の解を続きとして比べられるように、直前の rot に近い表し方へ直す
+    if (cont) for (const b of chain) if (!ctx.limits?.[b]) p = withBone(p, b, { rot: nearRot(boneOf(p, b).rot, boneOf(cont, b).rot) });
     const s = evaluateLine(ctx, p, tip);
-    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01); // 伸び切った解（曲がり 0）は、どちらの側でもない
-    const far = cont ? Math.abs(boneOf(p, lower).rot - boneOf(cont, lower).rot) + Math.abs(boneOf(p, upper).rot - boneOf(cont, upper).rot) : Math.abs(boneOf(p, lower).rot - cur);
+    const from = atTop ? null : cont; // いちばん伸びた所から戻す時は、続きでなく、掴んだ時の形に近い方を採る（同じ側に、同じ長さの曲がりが 2 つある）
+    const turned = from ? boneOf(p, lower).rot - boneOf(from, lower).rot : 0;
+    // 伸び切った解（曲がり 0）は、どちらの側でもない。曲げを深める向きに回って、折りたたんだ所（180 度）を越えた解も、入れ替わりではない（可動域が無い時に、手が肩を通り抜ける動き）
+    const wrongSide = bendOf(s, upper, lower, tip) * side < (stretched ? -STRETCHED : -0.01) && turned * side <= 0;
+    const far = from ? Math.abs(turned) + Math.abs(boneOf(p, upper).rot - boneOf(from, upper).rot) : Math.abs(atTop ? normDeg(boneOf(p, lower).rot - cur) : boneOf(p, lower).rot - cur);
     cands.push({ pose: p, valid: inRange, dRot: far + (wrongSide ? 360 : 0), err: dist(s.J[tip], target) });
   };
-  if (L1 > 1e-6 && L2 > 1e-6) {
+  if (limb) {
+    // 下の余弦定理だと最初の形からずれていて、CCD も伸び切りの近くと可動域の端で止まるので、長さの式を直接解く。どの解を採るかの決まり（曲がりの側・可動域・rot の近さ）は、倍率の無い時と同じ
+    const cu = boneOf(pose, upper).rot;
+    /** 下の骨を b 度へ、上の骨を target の方へ回す（どちらも可動域で止める）。off = 残る外れ（px）。 */
+    const put = (b: number): { up: number; low: number; inRange: boolean; off: number } => {
+      const low = addRot(ctx.limits, lower, cur, normDeg(b - cur), prevRotOf(ctx, lower));
+      const up = addRot(ctx.limits, upper, cu, limb.turn(low.rot), prevRotOf(ctx, upper));
+      const m = limb.miss(low.rot, up.rot - cu);
+      return { up: up.rot, low: low.rot, inRange: low.inRange && up.inRange, off: Math.hypot(P[0] * m.x + P[2] * m.y, P[1] * m.x + P[3] * m.y) };
+    };
+    const halves = [limb.straight, limb.straight - 180]; // 曲げる側ごとの、下の骨の角度の始まり（180 度ぶん）
+    const bends = halves.map((lo) => bendsIn(limb.gap, lo, lo + 180));
+    const need = Math.min(...bends.flat().map((b) => Math.abs(b - limb.straight)));
+    if (!easy && need > Math.abs(bendOf(now, upper, lower, tip)) + KEEP_BEND) side = easySide(ctx, now, upper, lower, tip) || side;
+    halves.forEach((lo, i) => {
+      // 可動域の中で届く曲がり（2 つある事がある）は全部。無ければ、いちばん近づく所
+      const fits = bends[i].map(put).filter((p) => p.inRange);
+      for (const p of fits.length ? fits : [put(nearestIn((b) => put(b).off, lo, lo + 180))]) {
+        finish(withBone(withBone(pose, lower, { rot: p.low }), upper, { rot: p.up }), p.inRange || !!cont);
+      }
+    });
+  } else if (L1 > 1e-6 && L2 > 1e-6) {
     const vx = target.x - A.x; const vy = target.y - A.y;
     const dT = Math.hypot(vx, vy);
     let ux = 1; let uy = 0;
@@ -274,6 +324,9 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
       if (cd > 1e-9) { ux = (C.x - A.x) / cd; uy = (C.y - A.y) / cd; }
     }
     const d = Math.min(L1 + L2, Math.max(Math.abs(L1 - L2), dT));
+    const need = Math.acos(Math.min(1, Math.max(-1, (d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2)))) / RAD; // target に届く曲がり（度）
+    // 今の側のまま深く曲げていくと、逆へ反って、可動域の端でいっぺんに跳ぶ（斜めの SD の胸を引くと、ひざが逆へ 16 度反ってから 37 度跳んだ）
+    if (!easy && need > Math.abs(bendOf(now, upper, lower, tip)) + KEEP_BEND) side = easySide(ctx, now, upper, lower, tip) || side;
     const cosA = Math.min(1, Math.max(-1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * Math.max(d, 1e-9))));
     const alpha = Math.acos(cosA);
     const reach = { x: A.x + ux * d, y: A.y + uy * d };
@@ -290,9 +343,9 @@ function solveIK(ctx: Ctx, pose: FramePose, tip: string, target: Vec2, easy = tr
     finish(refine(ctx, pose, chain, tip, target), true);
   }
   // 直前の結果から続けた解（CCD）。届かない向きで 2 つの曲がりが両方外れる時も、続いた形に留まる
-  if (cont) finish(refine(ctx, cont, chain, tip, target), true);
+  if (cont && !limb) finish(refine(ctx, cont, chain, tip, target), true);
   // 先の外れ（err）が一番小さい解（端で止まって大きく外れる解より、少し外れる解）。差が 0.5px 以内なら、可動域に入る曲がりが先・
-  // 両方入れば今（prev があれば prev）の rot に近い方（引き始めと、伸び切った後は、side と反対へ曲がる物を後回し）・どちらも入らなければ err の小さい方。
+  // 両方入れば今（prev があれば prev）の rot に近い方（side と反対へ曲がる物は後回し）・どちらも入らなければ err の小さい方。
   cands.sort((a, b) => {
     if (Math.abs(a.err - b.err) > 0.5) return a.err - b.err;
     if (a.valid !== b.valid) return a.valid ? -1 : 1;
@@ -319,7 +372,7 @@ function holdOrientation(ctx: Ctx, pose: FramePose, tip: string, axis0: Vec2): F
 
 /**
  * ピンの鎖（先・下の骨・上の骨）に、掴んだ骨か今回 rot を変えた骨が入っているピンは飛ばす（足・手が付いてくる）。
- * easy = 体ごと動かした時（腰を下げる = ひざを曲げる）。胸や頭を引いただけの時は false で、触っていないひざが反対側へ跳ばないようにする。
+ * easy = 体ごと動かした時（腰を下げる = ひざを曲げる）。胸や頭を引いた時は false で、少し引いただけでは、触っていないひざが反対側へ跳ばないようにする。
  */
 function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: readonly string[], orig: Record<string, Vec2>, origD: Record<string, Mat>, easy: boolean): FramePose {
   let p = pose;
@@ -332,6 +385,18 @@ function applyPins(ctx: Ctx, pose: FramePose, opt: PoseEditOptions, touched: rea
     if (!tgt || !Number.isFinite(tgt.x) || !Number.isFinite(tgt.y)) continue;
     if (dist(evaluateLine(ctx, p, pin).J[pin], tgt) < 1e-4) continue;
     p = holdOrientation(ctx, solveIK(ctx, p, pin, tgt, easy), pin, worldAxis(origD, pin));
+  }
+  return p;
+}
+
+/** 可動域の無い骨を、1 回の引きで続けて回せるのは、±この角度（度）まで（4 周）。 */
+const TURN_MAX = 1440;
+/** TURN_MAX を越えた骨の rot は、1 周ぶん戻した表し方にする（見た目は同じ）。引く前から近くまで回してある骨は、前のキーから離れないように、引く前の角度 +180 度までそのまま。 */
+function capTurns(before: FramePose, after: FramePose): FramePose {
+  let p = after;
+  for (const b of changedBones(before, after)) {
+    const r = boneOf(after, b).rot; const max = Math.max(TURN_MAX, Math.abs(boneOf(before, b).rot) + 180);
+    if (Math.abs(r) > max) p = withBone(p, b, { rot: r - Math.sign(r) * 360 * Math.ceil((Math.abs(r) - max) / 360) });
   }
   return p;
 }
@@ -366,5 +431,5 @@ export const dragJoint: DragJointFn = (c, t, pose, bone, target, opt) => {
     out = withBone(pose, 'root', { tx: root.tx + (target.x - cur.x) / ctx.u, ty: root.ty + (target.y - cur.y) / ctx.u });
     out = applyPins(ctx, out, opt, [bone], orig, ev0.D, true);
   }
-  return allFinite(out) ? out : pose;
+  return allFinite(out) ? capTurns(pose, out) : pose;
 };
