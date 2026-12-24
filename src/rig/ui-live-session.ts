@@ -13,7 +13,7 @@ import {
 } from './ui-live-model.ts';
 import type { Grain, MadeNote } from './ui-live-model.ts';
 import { mountPad } from './ui-live-pad.ts';
-import { finishTake, layTake } from './ui-live-take.ts';
+import { finishTake, keepSound, layTake } from './ui-live-take.ts';
 import type { Laid, Take } from './ui-live-take.ts';
 import { mountTune } from './ui-live-tune.ts';
 import { mountVideo, readVideo } from './ui-live-video.ts';
@@ -206,15 +206,15 @@ export function openSession(ctx: RigSectionCtx, again: Again | null, close: (mad
     quit = null; phase = 'idle'; sync(); tell.el.scrollIntoView({ block: 'nearest' });
   }
   /** 自分の動きに入れる（どれも 1 手）。何も変わらなければ null。 */
-  async function deliver({ motion, still, guide }: Take): Promise<Made | null> {
-    const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId; const seconds = motion.duration;
+  async function deliver(take: Take): Promise<Made | null> {
+    const { motion, guide } = take; const base = dest === 'over' ? baseNow() : null; const picked = store.view.animId; const seconds = motion.duration;
     const setup = { uses: uses.filter((u) => u.ready).map((u) => u.id), over, dest };
     if (base && !base.builtin) {
       const full = layTake(base, motion, base.name); if (!full) return null;
       const was = ctx.guide?.get(base.id) ?? null;
       const now = guide && (!was || await ctx.confirm(`「${base.name}」には、もう音が敷いてあります。今回録った音に入れ替えますか？`, '入れ替える', '今の音のまま')) ? guide : null;
       if (signal.aborted) return null;
-      const next = guide && !now ? layTake(base, still, base.name) : full; if (!next) return null; // 今の音のままなら、口もその音のまま（敷かない声で作った口を重ねない）
+      const next = guide && !now ? layTake(base, keepSound(base, take), base.name) : full; if (!next) return null;
       store.commitMotion(next, '演じて重ねる'); if (now) ctx.guide?.set(base.id, now);
       return {
         id: base.id, note: { name: base.name, seconds, sound: now !== null, over: base.name }, ...(now ? { sound: { before: base, after: next, was, now } } : {}),

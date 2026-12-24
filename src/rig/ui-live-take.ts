@@ -6,7 +6,7 @@ import { AUDIO_RATE } from '../scene/types.ts';
 import { toMono } from '../voice/index.ts';
 import type { MouthKey, MouthOptions, VowelProfile } from '../voice/index.ts';
 import { composeMotion, extendMotion, maskBones } from './compose.ts';
-import { lipSyncMotion } from './lipsync.ts';
+import { lipSyncMotion, MOUTH_SLOT } from './lipsync.ts';
 import { calibrate, faceToLive } from './live/map.ts';
 import { createLiveSource } from './live/source.ts';
 import type { FaceCalib, FaceRaw, LiveOptions, RecordOptions } from './live/types.ts';
@@ -46,7 +46,7 @@ export interface TakeParts {
   ownMouth: boolean;
   options: MouthOptions; profile: VowelProfile | null; signal?: AbortSignal;
 }
-/** still = 声から作った口だけを除いた動き（録った音を敷かない時に使う）。声の口が無ければ、motion と同じ物。 */
+/** still = 声から作った口だけを除いた動き（keepSound で使う）。声の口が無ければ、motion と同じ物。 */
 export interface Take { readonly motion: RigAnimation; readonly still: RigAnimation; readonly guide: RigGuide | null }
 
 /** 口（と下あご）だけを、mouth の物に入れ替える。mouth が空なら、口は動かさない（描いたまま）。 */
@@ -79,6 +79,9 @@ export function layTake(base: RigAnimation, take: RigAnimation, name: string): R
   const out = composeMotion(long, take, { mask, mode: 'add', start: 0, amount: 1, fade: BLEND, repeat: false });
   return out === long ? null : out;
 }
+
+/** 今の音のままにする（録った音を敷かない）時に、base へ重ねる物: base に口が在れば、その音に合っている口を残す。無ければ（曲や効果音だけの動き）、演じた口も入れる。 */
+export const keepSound = (base: RigAnimation, t: Take): RigAnimation => (base.slotTracks?.some((s) => s.slot === MOUTH_SLOT && s.tags?.length) ? t.still : t.motion);
 
 /** 自分の動きに重ねて、音も替えた 1 回: 重ねる前と後の動きと、その時に敷いてあった音。 */
 export interface Laid { readonly before: RigAnimation; readonly after: RigAnimation; readonly was: RigGuide | null; readonly now: RigGuide }

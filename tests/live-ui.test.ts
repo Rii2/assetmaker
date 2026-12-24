@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { sampleAnimation, validateAnimation } from '../src/rig/anim.ts';
 import { createGuideStore } from '../src/rig/guide-store.ts';
-import { finishTake, cutSound, followSound, frontOf, layTake, recordFaces } from '../src/rig/ui-live-take.ts';
+import { finishTake, cutSound, followSound, frontOf, keepSound, layTake, recordFaces } from '../src/rig/ui-live-take.ts';
 import type { TakeParts } from '../src/rig/ui-live-take.ts';
 import { LEARN, learnVoice, profilesFor, voicedSeconds, vowelMarks } from '../src/rig/ui-live-learn.ts';
 import type { LearnStep } from '../src/rig/ui-live-learn.ts';
@@ -199,9 +199,10 @@ const row = (a: RigAnimation, bone: string, prop = 'rot'): string => JSON.string
   check('まとめ: 音が何も入っていなければ、敷かない', mute.motion === motion && mute.guide === null);
   check('まとめ: 音を敷かない時の動き（still）は、声で作った口だけが無い。声の口でなければ、同じ物', !t.still.slotTracks?.length && row(t.still, 'head') === row(motion, 'head') && kept.still === kept.motion && noisy.still === noisy.motion && off.still === off.motion);
   const other = say([['o', 1.2], ['pau', 0.3], ['o', 1.2]], SPEAKERS[0], { rate: 24000, lead: 0.1 }); const second = (await finishTake(parts({ sound: pcm(toAudioRate(other.pcm, other.rate)) })))!; const mouthRow = (a: RigAnimation): string => JSON.stringify(a.slotTracks);
-  const both = layTake(t.motion, second.motion, 'x')!; const mine = layTake(t.motion, second.still, 'x')!;
-  check('まとめ: 声の入った動きに重ねる時、still なら、口は前の声のまま・頭だけ重なる', mouthRow(both) !== mouthRow(t.motion) && mouthRow(mine) === mouthRow(t.motion) && row(mine, 'head') === row(both, 'head') && row(mine, 'head') !== row(t.motion, 'head'), `${shapesOf(both).join()} / ${shapesOf(mine).join()}`);
+  const both = layTake(t.motion, second.motion, 'x')!; const mine = layTake(t.motion, keepSound(t.motion, second), 'x')!;
+  check('まとめ: 今の音のまま重ねる時は、口も前の声のまま・頭だけ重なる', mouthRow(both) !== mouthRow(t.motion) && mouthRow(mine) === mouthRow(t.motion) && row(mine, 'head') === row(both, 'head') && row(mine, 'head') !== row(t.motion, 'head'), `${shapesOf(both).join()} / ${shapesOf(mine).join()}`);
   const only = await finishTake(parts({ motion: null, seconds: 2.01, sound: pcm(voice) }));
+  check('まとめ: 曲だけを敷いた（口の無い）動きに、今の音のまま重ねる時は、演じた口も入る（声だけで演じても）', keepSound(motion, second) === second.motion && shapesOf(layTake(motion, keepSound(motion, only!), 'x')!).length >= 4);
   check('まとめ: 動きが無くても、声があれば口だけの動きになる（長さは録った長さ）', !!only && shapesOf(only.motion).length >= 4 && only.motion.tracks.length === 0 && near(only.motion.duration, 2.0417, 1e-3), `${only?.motion.duration}`);
   check('まとめ: 動きも声も無ければ null', await finishTake(parts({ motion: null, sound: pcm(hush(2)) })) === null && await finishTake(parts({ motion: null })) === null);
   const ac = new AbortController(); ac.abort(); let threw = false; try { await finishTake(parts({ sound: pcm(voice), signal: ac.signal })); } catch { threw = true; }
