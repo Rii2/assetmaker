@@ -737,6 +737,7 @@ export function createScenePanel(host: SceneHost): ScenePanel {
     resume: (slot) => draftsRead.then(() => openDraft(slot)),
     work: {
       dirty: () => store.dirty && !blank(store.project),
+      busy: () => busyStep !== null,
       async pack() { const p = store.project; return blank(p) ? null : { name: p.name, bytes: await pack(p), done: () => filed(p) }; },
       open: (bytes) => openBytes(bytes, true),
       clear: () => load(newProject(), true),

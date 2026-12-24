@@ -532,6 +532,7 @@ export function createRigPanel(host: RigHost): RigPanel {
   }
   const work: WorkPart = {
     dirty: isDirty,
+    busy: anyBusy,
     async pack() {
       const at = store.settled;
       if (!at.c) return null;

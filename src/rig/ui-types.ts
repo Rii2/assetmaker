@@ -67,7 +67,7 @@ export interface RigGuide {
   /** セリフの文（あれば、口パクの作り直しに使う）。 */
   readonly text?: string;
 }
-/** 自分の動きの id ごとに音を 1 本まで持つ。ブラウザ（IndexedDB）に覚える。.ammotion・.amchar には入らない（音は別に WAV で保存する）。 */
+/** 自分の動きの id ごとに音を 1 本まで持つ。ブラウザ（IndexedDB）に覚える。.amchar には音も入る（pro-contract.md §13.1）。.ammotion には入らない（音は別に WAV で保存する）。 */
 export interface RigGuideStore {
   get(motionId: string): RigGuide | null;
   set(motionId: string, guide: RigGuide | null): void;

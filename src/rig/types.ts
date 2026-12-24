@@ -598,7 +598,8 @@ export interface RigStore {
   /** 積んでいない動きを 1 つだけ、見ている間だけ motions の最後に見せる（プリセットに重ねる時の写し）。null でやめる。履歴に入らず、覚えない（settled には出ない）。 */
   tryMotion(next: RigAnimation | null): void;
   removeMotion(id: string, label: string): void;
-  importMotions(list: readonly RigAnimation[], label: string): number;
+  /** onId = list の 1 つずつについて、一覧での id を知らせる（足した物は新しい id・同じ中身で飛ばした物は、もう在る動きの id）。入らなかった物は知らせない。敷いた音を付け直すのに使う。 */
+  importMotions(list: readonly RigAnimation[], label: string, onId?: (from: string, to: string) => void): number;
   /**
    * いくつかの自分の動きを、合わせて 1 手で置き換える（無い id と、変わっていない物は飛ばす）。変えた数を返す（0 なら積まない）。
    * 絵の名前を変えた後に、その名前を指す動きをまとめて直す時に使う（rename-refs.ts）。
@@ -641,7 +642,7 @@ export type RigRequest =
   | { id: number; type: 'recolor'; character: RigCharacter; recipes: ColorRecipe[] }
   | { id: number; type: 'measure'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[] }
   /** loose = ファイルが 2 つ以上でも ZIP にまとめず、そのまま返す（09 一括が自分で保存先へ書く）。 */
-  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean; sounds?: RigExportSound[] }
+  | { id: number; type: 'export'; job: RigExportJob; character: RigCharacter; template: RigTemplate; animations: RigAnimation[]; loose?: boolean; sounds?: RigExportSound[]; /** .amchar に入れる、動きに敷いた音（kind = package の時だけ）。 */ guides?: MotionSound[] }
   | { id: number; type: 'unpack'; bytes: Uint8Array }
   /** PNG を 1 枚 RGBA にする（足す絵の復号を画面で走らせない）。bytes は transfer で渡してよい。 */
   | { id: number; type: 'decode-png'; bytes: Uint8Array }
@@ -660,8 +661,11 @@ export type RigReply =
   | { id: number; type: 'fill-plan'; character: RigCharacter; items: FillItem[] }
   | { id: number; type: 'palette'; colors: PaletteColor[] }
   /** motions = .amchar に入っていた自分の動き（無ければ空）。枠が store.importMotions で一覧へ足す。 */
-  | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[] }
+  | { id: number; type: 'unpacked'; character: RigCharacter; template: RigTemplate | null; motions: RigAnimation[]; /** .amchar に入っていた、動きに敷いた音。motion は motions の id。 */ sounds?: MotionSound[] }
   | { id: number; type: 'error'; code: RigErrorCode; message: string };
+
+/** 動きに敷いた音を、.amchar に入れて渡す形（pro-contract.md §13.1）。channels は 48 kHz・1〜2 本・同じ長さ。同じ音を敷いた動きどうしは、同じ配列を指す。 */
+export interface MotionSound { motion: string; name: string; channels: Int16Array[]; offset: number; volume: number; text?: string }
 
 export type RigErrorCode = 'cancelled' | 'bad_file' | 'too_large' | 'empty' | 'unsupported' | 'internal';
 export class RigError extends Error {
