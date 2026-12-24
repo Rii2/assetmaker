@@ -726,7 +726,7 @@ export function pushLines(p: SceneProject, cutId: string): { p: SceneProject; mo
   if (!to.size) return { p, moved: 0, left };
   const end = Math.max(...ls.flatMap((l) => { const t = to.get(l.id); return t === undefined ? [] : [endOf(l) - l.start + t]; }));
   let q = end > c.duration && room > c.duration ? setCutDuration(p, cutId, Math.ceil((end + 0.2) * p.fps) / p.fps) : p;
-  for (const [id, start] of to) q = setLine(q, cutId, id, { start });
+  for (const [id, start] of [...to].reverse()) q = setLine(q, cutId, id, { start }); // 後ろから動かす（同じ時刻に始まるセリフの並びが、入れ替わらない）
   return { p: q, moved: to.size, left: overlaps(q, cutId) };
 }
 /** 前のセリフの後ろに空いている所（続けて足すとき）。 */

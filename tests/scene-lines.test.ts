@@ -116,6 +116,8 @@ const who = (p: SceneProject, id = l1.id): string => { const l = lineOf(p, id); 
   const quiet = talk([[0, 0], [0.5, 0], [0.8, 2], [1, 0]], 5); const qr = E.pushLines(quiet.p, 'c1'); check('声の無いセリフどうしの重なりは、数えない・ずらさない。声が次の声の無いセリフに重なれば、ずらす', E.overlaps(quiet.p) === 1 && starts(qr.p, quiet.ids) === '0,0.5,0.8,3.2', starts(qr.p, quiet.ids));
   const nest = talk([[0, 8], [1, 1], [3, 1], [3, 1]], 9); const nr = E.pushLines(nest.p, 'c1'); check('長い声の中に 3 つ入っていても・同じ時刻に始まっていても、順に並ぶ', nr.left === 0 && nr.moved === 3 && E.overlaps(nr.p) === 0 && fits(nr.p), starts(nr.p, nest.ids));
 
+  const pair = talk([[0, 5], [4, 0], [4, 4], [4.5, 4]], 10); const pr = E.pushLines(pair.p, 'c1'); check('同じ時刻に始まる 2 つ（声なしと声あり）が、ずらしても入れ替わらない・1 回で重なりが無くなる', pr.left === 0 && pr.p.cuts[0].lines.map((l) => l.id).join() === pair.ids.join() && E.pushLines(pr.p, 'c1').p === pr.p, `残り ${pr.left}・${starts(pr.p, pair.ids)}`);
+
   // 字幕の長さだけを手で変えたセリフ: 声が鳴っている所で見る
   const long = talk([[0, 1], [2, 1]], 6); const wide = E.setLine(long.p, 'c1', long.ids[0], { duration: 4 }); check('字幕だけを長く出しているセリフは、声の重なりに数えない', E.overlaps(wide) === 0 && E.pushLines(wide, 'c1').p === wide);
   const over = talk([[0, 3], [2, 1]], 6); const thin = E.setLine(over.p, 'c1', over.ids[0], { duration: 1 }); check('字幕だけを短くしても、声が鳴っていれば重なり', E.overlaps(thin) === 1 && lineOf(E.pushLines(thin, 'c1').p, over.ids[1]).start >= 3.15 - 1e-6);
