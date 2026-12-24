@@ -2,7 +2,7 @@
 // 前からの物（カット・動き・セリフ・音・キーを 1 つだけ引く・時刻を送る）は ui-timeline.ts。
 import { h } from '../rig/ui-motion-dom.ts';
 import type { Pick, SceneStore } from './store.ts';
-import { layoutOf } from './timeline.ts';
+import { layoutOf, spanOfCut } from './timeline.ts';
 import { buildRows, isPicked, isPointPicked, pickOf, pickOfPoint, snapHit, snapTargets, snapTo, stepFor } from './timeline-model.ts';
 import type { TlBlock, TlPoint, TlRow } from './timeline-model.ts';
 import type { SceneProject } from './types.ts';
@@ -80,8 +80,11 @@ export function createGestures(host: GestureHost): Gestures {
     list = refs.length > 1 ? refs : []; at = store.view.pick; host.redraw();
   }
   const pickAt = (pick: Pick, cutId: string | null): void => { list = []; store.setView({ cutId: cutId ?? store.view.cutId, pick, step: stepFor(pick, store.project) }); host.redraw(); };
-  /** 旗・◆ を選んで、その時刻へ移る。 */
-  function pickPoint(x: TlPoint): void { host.seek(Math.min(layoutOf(store.project).frames - 1, Math.round(x.at * store.project.fps))); pickAt(pickOfPoint(x), x.cutId); }
+  /** 旗・◆ を選んで、その時刻へ移る（カットの終わりちょうどの ◆ なら、そのカットの最後のコマへ。次のカットの頭ではない）。 */
+  function pickPoint(x: TlPoint): void {
+    const l = layoutOf(store.project); const s = x.cutId === null ? null : spanOfCut(l, x.cutId);
+    host.seek(Math.min((s ? s.start + s.frames : l.frames) - 1, Math.round(x.at * store.project.fps))); pickAt(pickOfPoint(x), x.cutId);
+  }
   /** 口の塊を選んで、押した所（その塊の中のコマ）へ移る = 中央の絵が、その口になる。 */
   function pickMouth(b: TlBlock, t: number): void {
     const fps = store.project.fps; const lo = Math.ceil(b.start * fps - 1e-6); const hi = Math.ceil(b.end * fps - 1e-6) - 1;
@@ -93,14 +96,14 @@ export function createGestures(host: GestureHost): Gestures {
   const from = (e: PointerEvent): From => { const v = store.view; return { e, z: host.z(), base: store.project, view: { cutId: v.cutId, pick: v.pick, frame: v.frame } }; };
   const tol = (e: PointerEvent, z: number): number => (e.altKey ? 0 : 7 / z);
   const now = (): number => store.view.frame / store.project.fps;
-  /** 作品を差し替えながら引く。calc = 引いた秒 → 引いた先（null = 置けない所。前の所のまま待つ）。 */
+  /** 作品を差し替えながら引く。calc = 引いた秒 → 引いた先（null か stuck = 置けない所。前の所のまま待つ）。 */
   function editing(f: From, calc: (dt: number, tol: number) => Dragged | null, o: { idle?(): void; after?(): void } = {}): Gesture {
     let last: Dragged | null = null;
     return {
       edits: true,
       move(e) {
         const r = calc((e.clientX - f.e.clientX) / f.z, tol(e, f.z));
-        if (!r) { host.guide(null); return; }
+        if (!r || r.stuck) { host.guide(null); return; }
         last = r; store.preview(r.next); host.guide(r.next === f.base ? null : r.snap);
         if (r.pick) store.setView({ pick: r.pick });
         if (r.frame !== undefined) host.seek(r.frame);
@@ -148,11 +151,12 @@ export function createGestures(host: GestureHost): Gestures {
   }
   function range(f: From): Gesture {
     const fps = store.project.fps; const frames = layoutOf(store.project).frames; const targets = snapTargets(host.rows(), now(), ''); const old = store.view.range;
-    const edge = (e: PointerEvent): number => snapTo(host.timeAt(e.clientX), targets, tol(e, f.z)); const a = edge(f.e); let on = false;
+    const edge = (e: PointerEvent): number => snapTo(host.timeAt(e.clientX), targets, tol(e, f.z)); const a = edge(f.e);
     return {
       edits: false,
-      move(e) { const b = edge(e); store.setView({ range: rangeOf(Math.round(a * fps), Math.round(b * fps), frames) }); host.guide(snapHit(targets, b)); if (!on) { on = true; host.ranged(); } },
-      drop(moved) { if (!moved) host.seek(host.frameAt(host.timeAt(f.e.clientX))); },
+      move(e) { const b = edge(e); store.setView({ range: rangeOf(Math.round(a * fps), Math.round(b * fps), frames) }); host.guide(snapHit(targets, b)); },
+      // 「このカットを繰り返す」より範囲が効くのは、離して決まった時（途中でやめたら、繰り返す先は前のまま）
+      drop(moved) { if (moved) host.ranged(); else host.seek(host.frameAt(host.timeAt(f.e.clientX))); },
       undo() { store.setView({ range: old }); },
     };
   }
