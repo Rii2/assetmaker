@@ -2,7 +2,7 @@
 // 約束は front.ts・side.ts と同じ（前腕・すね・手・足に tx・ty を打たない）。
 // ground: 'lock' = 各コマで一番低い点を基準の足の裏の高さにそろえる（腰を落としても足が浮かない・沈まない）。
 import type { BoneTrack, RigAnimation } from '../types.ts';
-import { LEG_RATIO, TAU, Z_FRONT, handSlots, loop, make, once, reshaped, tagAlways, tagSpan, zAt, zSpan } from './dsl.ts';
+import { LEG_RATIO, TAU, Z_FRONT, handSlots, loop, make, once, reshaped, tagAlways, tagSpan, withTracks, zAt, zSpan } from './dsl.ts';
 
 const sin = Math.sin;
 const locked = (a: RigAnimation): RigAnimation => { a.ground = 'lock'; return a; };
@@ -42,12 +42,12 @@ function crouchQuarter(): RigAnimation {
   const d = a.duration;
   const OUT = 52; const TILT = 30; // 太ももの開き・すねの内への傾き
   const legs = /^(legUpper|legLower|foot|hip$)/;
-  return reshaped({ ...a, tracks: a.tracks.filter((t) => !legs.test(t.bone)) }, [
+  return withTracks({ ...a, tracks: [
     loop('hip', 'ty', d, (p) => 0.3 + 0.01 * sin(TAU * p)),
     ...lr(['legUpperL', 'legUpperR'], 'rot', d, (p) => OUT + 0.8 * sin(TAU * p)),
     ...lr(['legLowerL', 'legLowerR'], 'rot', d, (p) => -OUT - TILT - 1.4 * sin(TAU * p)),
     ...lr(['footL', 'footR'], 'rot', d, (p) => TILT + 0.6 * sin(TAU * p)),
-  ], []);
+  ] }, a.tracks.filter((t) => !legs.test(t.bone)));
 }
 
 // ---- ガード（正面・繰り返し）---------------------------------------------------------------------
