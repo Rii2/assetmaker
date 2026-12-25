@@ -9,3 +9,5 @@ ai-server/.run/
 ai-server/config.local.toml
 __pycache__/
 ai-server/comfy-workflows/*.json
+# この PC のキャラクター（絵は公開の repo に入れない）
+/my-characters/

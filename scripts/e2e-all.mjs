@@ -43,7 +43,7 @@ if (!existsSync(join(ROOT, 'dist', 'index.html'))) throw new Error('dist があ�
 const port = await new Promise((res, rej) => { const s = createServer(); s.on('error', rej); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const url = `http://127.0.0.1:${port}/`;
 const server = spawn(process.execPath, [join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
-  { cwd: ROOT, stdio: 'ignore', env: { ...process.env, ASSETMAKER_AI: 'off' } });
+  { cwd: ROOT, stdio: 'ignore', env: { ...process.env, ASSETMAKER_AI: 'off', ASSETMAKER_CHARACTERS: join(OUT, 'no-characters') } }); // 手元の my-characters/ が、ほかの通しの画面に出ないように
 let up = false;
 for (let i = 0; i < 100 && !up; i++) { up = await fetch(url).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 200)); }
 if (!up) { server.kill(); throw new Error('vite preview が起きません'); }

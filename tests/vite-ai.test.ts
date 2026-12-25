@@ -33,6 +33,7 @@ else {
     const bin = join(dir, 'ai-server', '.venv', 'Scripts');
     mkdirSync(bin, { recursive: true });
     copyFileSync(new URL('../vite.config.ts', import.meta.url), join(dir, 'vite.config.ts'));
+    copyFileSync(new URL('../vite-my-characters.ts', import.meta.url), join(dir, 'vite-my-characters.ts'));
     writeFileSync(join(dir, 'package.json'), '{"type":"module","version":"0"}');
     const fake = join(bin, 'python.exe');
     writeFileSync(fake, `#!/bin/sh\nexec "${process.execPath}" -e 'require("node:net").createServer((s) => s.end()).listen(+process.env.ASSETMAKER_AI_PORT, "127.0.0.1")'\n`);

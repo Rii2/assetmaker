@@ -21,6 +21,9 @@ export function templateKind(t: RigTemplate): '人' | '獣人' | '四足' {
 }
 export const userTemplates = (all: readonly RigTemplate[]): RigTemplate[] => all.filter((t) => !t.builtin);
 
+/** この PC で開いているページか（「この PC のキャラクター」を取りに行くのは、この時だけ。公開ページで 404 を出さない）。 */
+export const isLocalPage = (hostname: string): boolean => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+
 /** 段の見出しの右の文。 */
 export function setupStatus(t: RigTemplate): string {
   return cardName(t);

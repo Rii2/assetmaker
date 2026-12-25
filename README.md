@@ -36,6 +36,15 @@ npm test        # pipeline accuracy tests (Node 22.6+)
 npm run build   # type-check and build to dist/
 ```
 
+## この PC のキャラクター
+
+保存したキャラクター（`.amchar`）をフォルダに置くと、`npm run dev` / `npm run preview` で開いた画面の「キャラクター」① 素体に「この PC のキャラクター」が出て、1 回押すだけで開けます。
+
+- 置き場は repo の直下の `my-characters/`（自分で作ります）。別の場所にするときは、環境変数 `ASSETMAKER_CHARACTERS` にフォルダを指定して起こします。
+- 出るのはフォルダ直下の `.amchar` だけ（200 件まで・名前順）。同じ名前の `.png` か `.webp` を横に置くと、札の絵になります。
+- 出るのは `localhost` / `127.0.0.1` / `[::1]` で開いた時だけです。公開ページ（`npm run build` の `dist/`）には出ません。
+- `my-characters/` は `.gitignore` に入っていて、絵は git に入りません。
+
 ## Deploy to GitHub Pages
 
 1. Push this folder to a GitHub repository (default branch `main`).

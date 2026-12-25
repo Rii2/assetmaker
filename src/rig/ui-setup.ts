@@ -13,6 +13,7 @@ import {
 } from './ui-setup-model.ts';
 import type { RigSection, RigSectionCtx } from './ui-types.ts';
 import { mountKeys } from './ui-keys.ts';
+import { mountMine } from './ui-mine.ts';
 import './rig-setup.css';
 
 const JOINT_CHOICES: readonly { v: BuildOptions['joints']; label: string }[] = [
@@ -75,6 +76,9 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
   // 手描きのコマ（中割り）: キャラクターが無くても使える（docs/assetmaker/top3-contract.md §3）
   const keysPanel = mountKeys(ctx);
   el.append(keysPanel.el);
+  // この PC のフォルダに置いた .amchar（vite dev / preview で開いている時だけ）
+  const mine = mountMine(ctx);
+  el.querySelector('.ra-imports')!.before(mine.el);
 
   const q = <T extends HTMLElement>(sel: string): T => el.querySelector<T>(sel)!;
   const cardsEl = q('[data-r="cards"]');
@@ -337,6 +341,7 @@ export function mountSetup(ctx: RigSectionCtx, intake: Intake): RigSection {
     dispose() {
       alive = false;
       keysPanel.dispose();
+      mine.dispose();
       off();
       for (const id of thumbTimers) clearTimeout(id);
       document.removeEventListener('visibilitychange', onVis);
