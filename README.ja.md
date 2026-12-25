@@ -63,6 +63,15 @@ npm run dev
 
 Windows では `npm run dev` がサーバも起こします。ほかの OS では、別の端末で `ai-server/` に入り `uv run python -m assetmaker_ai serve` を実行します。
 
+## この PC のキャラクター
+
+保存したキャラクター（`.amchar`）をフォルダに置くと、`npm run dev` / `npm run preview` で開いた画面の「キャラクター」① 素体に「この PC のキャラクター」が出て、1 回押すだけで開けます。
+
+- 置き場は repo の直下の `my-characters/`（自分で作ります）。別の場所にするときは、環境変数 `ASSETMAKER_CHARACTERS` にフォルダを指定して起こします。
+- 出るのはフォルダ直下の `.amchar` だけ（200 件まで・名前順）。同じ名前の `.png` か `.webp` を横に置くと、札の絵になります。
+- 出るのは `localhost` / `127.0.0.1` / `[::1]` で開いた時だけです。公開ページ（`npm run build` の `dist/`）には出ません。
+- `my-characters/` は `.gitignore` に入っていて、絵は git に入りません。
+
 ## Claude Code から頼む
 
 [`tools/mcp/`](tools/mcp/README.md) は手元で動く小さな MCP サーバです。フォルダの絵の切り抜き・復元・減色・ベクター化・書き出し・検品を、一括の画面と同じ計算で Claude Code に頼めます。読み書きは自分で決めたフォルダの中だけです。Node.js 22.6 以上が要り、AI の工程には AI サーバも要ります。

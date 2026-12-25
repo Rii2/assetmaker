@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { myCharacters } from './vite-my-characters.ts';
 
 /**
  * 使用中のポートが空くのを少し待つ。vite は設定が変わると、新しいサーバを作ってから古いサーバを閉じる
@@ -101,5 +102,5 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@imagemagick/magick-wasm'],
   },
-  plugins: [assetmakerAi()],
+  plugins: [assetmakerAi(), myCharacters()],
 });

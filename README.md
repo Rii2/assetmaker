@@ -65,6 +65,15 @@ npm run dev
 
 On Windows, `npm run dev` starts the server for you. Elsewhere, run `uv run python -m assetmaker_ai serve` inside `ai-server/` in a second terminal.
 
+## Characters on this PC
+
+Put saved characters (`.amchar`) in a folder, and they appear in step 1 of the Character workspace when you open the app with `npm run dev` or `npm run preview`. One click opens them.
+
+- The folder is `my-characters/` at the top of this repository (create it yourself). To use another folder, set the environment variable `ASSETMAKER_CHARACTERS`.
+- Only `.amchar` files directly inside the folder are listed (up to 200, by name). A `.png` or `.webp` with the same name becomes the thumbnail.
+- They are listed only when you open the app on `localhost`, `127.0.0.1` or `[::1]`, never on the public page.
+- `my-characters/` is in `.gitignore`, so your art stays out of git.
+
 ## Use from Claude Code
 
 [`tools/mcp/`](tools/mcp/README.md) (Japanese docs) is a small local MCP server: ask Claude Code to cut out, restore, reduce colors, vectorize, export or check a folder of images, with the same calculations as the batch screen. It reads and writes only inside folders you choose. It needs Node.js 22.6 or newer; the AI steps also need the AI server.

@@ -1,4 +1,5 @@
 // solve の結果（硬い行列）に、なめらかな変形の網を付ける。絵ごとの網と重みは 1 度作って覚える。契約は docs/assetmaker/p11-contract.md §2。
+import { ELBOW_SHAPE } from '../presets/hands.ts';
 import { allSlots, boneOrder, slotDef } from '../family.ts';
 import { mul, rotate, translate } from '../math.ts';
 import { bendChain, bendLimb, isStill } from './bend.ts';
@@ -113,7 +114,7 @@ function signature(c: RigCharacter, t: RigTemplate, def: SlotDef, att: Attachmen
   }
   // 手直しは、この形に効く物だけを見る（揺れの大きさ・かたさを変えても作り直さない）
   const d = c.deform?.slots ?? {}; const lead = followSlot(c, def)?.id ?? def.id;
-  return JSON.stringify([def.id, def.bone, att.x, att.y, c.joints, t.id, modeOf(c, def), Object.entries(d).map(([k, v]) => (v.mode ? k + v.mode : '')), d[def.id]?.width, d[lead]?.pin, ids]);
+  return JSON.stringify([def.id, def.bone, att.name === ELBOW_SHAPE, att.x, att.y, c.joints, t.id, modeOf(c, def), Object.entries(d).map(([k, v]) => (v.mode ? k + v.mode : '')), d[def.id]?.width, d[lead]?.pin, ids]);
 }
 
 const charCache = new WeakMap<RigCharacter, { t: RigTemplate; map: Map<string, SlotRig | null> }>();

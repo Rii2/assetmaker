@@ -15,6 +15,9 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { REST_BONE, RigError } from '../src/rig/types.ts';
 import { ownMotionSig } from '../src/rig/ui-motion-model.ts';
 import type { BoneProp, Ease, EaseCurve, FramePose, Key, RigAnimation, RigStoreEvent, SwapKey } from '../src/rig/types.ts';
+import { removePresetHands } from './without-hands.ts';
+
+removePresetHands(); // 目印は、手の形を足す前に取った値（手の形は rig-hands.test.ts で見る）
 
 let passes = 0;
 let failures = 0;

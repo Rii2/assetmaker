@@ -1,4 +1,5 @@
 // 腕・脚・胴・首の曲げ: どの関節で曲げるかを骨のつながりから決め、曲がる幅を絵の太さから決める。契約は docs/assetmaker/p11-contract.md §3。
+import { ELBOW_SHAPE } from '../presets/hands.ts';
 import { boneDef } from '../family.ts';
 import { smooth01 } from './bend.ts';
 import type { BendJoint, BendWeights } from './bend.ts';
@@ -110,7 +111,8 @@ export function limbPlan(c: RigCharacter, t: RigTemplate, def: SlotDef, slots: r
     if (!h || !n || att.y + att.image.height < h.y + 0.35 * (n.y - h.y)) return null;
     root = 'chest'; chain.push('neck', 'head');
   } else {
-    if (up) { root = up; chain.push(own.id); }
+    // ひじの端まで線で閉じた前腕は、上腕の側へ曲げない（閉じた端が折れて崩れる。上腕は体の後ろに隠れている）
+    if (up && att.name !== ELBOW_SHAPE) { root = up; chain.push(own.id); }
     let cur: string | null = nextOf(own.id);
     while (cur) {
       if (TORSO.has(own.id) && !TORSO.has(cur)) break; // 胴の絵は首では曲げない（肩が動いてしまう）

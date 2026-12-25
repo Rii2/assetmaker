@@ -44,6 +44,10 @@
 .ra-imports { display: flex; flex-direction: column; gap: 8px; }
 .ra-imports .btn { width: 100%; }
 
+/* この PC のキャラクター（札は素体と同じ・2 段まで見せて、その場でスクロール）。余白 2px は、フォーカスの輪が切れないように */
+.ra-mine .ra-mine-list { max-height: 162px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; padding: 2px; margin: -2px; }
+.ra-mine-list button[aria-busy="true"] { opacity: .55; cursor: progress; }
+
 /* 取り込みの設定 */
 .ra-details { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .ra-details > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 10px 0; cursor: pointer; user-select: none; font-weight: 650; font-size: 13px; border-radius: 6px; }

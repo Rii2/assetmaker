@@ -19,6 +19,9 @@ import { sampleProject } from '../src/scene/sample.ts';
 import { buildRows, snapTargets } from '../src/scene/timeline-model.ts';
 import type { ActorItem, MouthKey, SceneProject } from '../src/scene/types.ts';
 import { oldMouths } from './scene-old-mouth.ts';
+import { removePresetHands } from './without-hands.ts';
+
+removePresetHands(); // 目印は、手の形を足す前に取った値（手の形は rig-hands.test.ts で見る）
 
 let passes = 0;
 let failures = 0;

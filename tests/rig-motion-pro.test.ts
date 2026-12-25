@@ -177,7 +177,7 @@ check('重ねても変わらない時の文: 効き 0% と、ほかで分ける'
 {
   const form = (a: RigAnimation): unknown[] => [a.tracks, a.slotTracks ?? []]; // 角度と、絵・描く順（「肩をすくめる」は、描く順だけが替わる）
   const q = animationsFor('quarter'), swapped = q.filter((a) => { const f = front.find((x) => x.id === a.id); return !!f && f !== a; });
-  check('斜め: 手を上げる 7 つは、③ の一覧でも、複製・重ねるでも、斜めの形', swapped.map((a) => a.id).sort().join() === 'attack,cast,joy,jump,shrug,victory,wave' && swapped.every((a) => presetGroups(q).some((g) => g.items.includes(a)) && same(form(duplicateMotion(a)), form(a)) && !same(form(a), form(front.find((x) => x.id === a.id)!))));
+  check('斜め: 手を上げる 7 つとしゃがみは、③ の一覧でも、複製・重ねるでも、斜めの形', swapped.map((a) => a.id).sort().join() === 'attack,cast,crouch,joy,jump,shrug,victory,wave' && swapped.every((a) => presetGroups(q).some((g) => g.items.includes(a)) && same(form(duplicateMotion(a)), form(a)) && !same(form(a), form(front.find((x) => x.id === a.id)!))));
   // 画面の側は、向きに合わせた一覧（animationsFor）だけを見る。全部の一覧（PRESET_ANIMATIONS）を直に見ると、斜めの形が使われない
   const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : p.endsWith('.ts') ? [p] : []; });
   const src = new URL('../src/', import.meta.url), read = (p: string): string => readFileSync(p, 'utf8');
