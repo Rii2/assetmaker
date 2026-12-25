@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { addVariant } from '../src/rig/character.ts';
 import { validateAnimation, sampleAnimation } from '../src/rig/anim.ts';
 import { pickAttachment, motionFits, slotDef, slotPoseOf } from '../src/rig/family.ts';
+import { slotRig } from '../src/rig/deform/items.ts';
 import { solve } from '../src/rig/skeleton.ts';
 import { buildMannequin } from '../src/rig/mannequin.ts';
 import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
@@ -13,7 +14,7 @@ import { runGame } from '../src/rig/export/game.ts';
 import type { GameFiles } from '../src/rig/export/game.ts';
 import { encodePng, decodePng, streamInflate } from '../src/rig/png-browser.ts';
 import { PRESET_ANIMATIONS, animationsFor } from '../src/rig/presets/index.ts';
-import { HAND_SHAPES, PRESET_HANDS, withHands } from '../src/rig/presets/hands.ts';
+import { ELBOW_SHAPE, HAND_SHAPES, PRESET_ELBOWS, PRESET_HANDS, withHands } from '../src/rig/presets/hands.ts';
 import { FRONT_PRESETS, FRONT_QUARTER_FORMS } from '../src/rig/presets/front.ts';
 import { ACT_PRESETS, ACT_QUARTER_FORMS } from '../src/rig/presets/act.ts';
 import { BATTLE_PRESETS, BATTLE_QUARTER_FORMS, QUARTER_PRESETS } from '../src/rig/presets/battle.ts';
@@ -114,6 +115,23 @@ for (const [view, rows] of [['front', FRONT_ROWS], ['quarter', FRONT_ROWS], ['si
   check('斜めの形にも手の形が入る', bad.length === 0, bad.map((a) => a.id).join(' '));
   const wave = list.find((a) => a.id === 'wave')!;
   check('斜めの手を振る: パーで、頭より手前のまま', shown(c, t, wave, 0.2, 'handR') === 'パー' && (sampleAnimation(wave, 0.2).slots.handR.z ?? 0) > 0);
+}
+
+{
+  // ひじの端まで線で閉じた奥の前腕: 腕が体の前へ来て上腕が体の後ろに隠れる動きだけ。無ければ何も変わらない（3・4 で、手と一緒に見る）
+  const t = template('quarter');
+  const plain = buildMannequin(t);
+  const cur = plain.slots.armLowerR.variants[plain.slots.armLowerR.active];
+  const c = addVariant(plain, 'armLowerR', ELBOW_SHAPE, cur.image, cur.x, cur.y);
+  const list = animationsFor('quarter');
+  const at = (id: string, time: number): boolean => shown(c, t, list.find((a) => a.id === id)!, time, 'armLowerR') === ELBOW_SHAPE;
+  const bad = Object.entries(PRESET_ELBOWS).filter(([id, keys]) => { const a = list.find((x) => x.id === id); return !a || validateAnimation(a).length > 0 || keys.some(([time], i) => time < 0 || time > a.duration || (i > 0 && time <= keys[i - 1][0])) || (a.loop && keys.length !== 1); });
+  check('ひじの表: 使える動きの id・時刻は長さの中', bad.length === 0, bad.map(([id]) => id).join(' '));
+  check('ひじを閉じるのは、考える・泣く・照れる・挑発と、遠ぼえの手を上げた間だけ', ['think', 'cry', 'shy', 'taunt'].every((id) => at(id, 0.3)) && !at('howl', 0.3) && at('howl', 1) && !at('howl', 1.7) && !['laugh', 'arms-crossed', 'clap', 'point', 'idle'].some((id) => at(id, 0.3)));
+  const soft = { ...c, deform: { version: 1 as const, enabled: true, wind: 0.5, slots: {} } };
+  const vs = c.slots.armLowerR.variants; const closed = vs.find((v) => v.name === ELBOW_SHAPE)!;
+  const bones = (v: typeof closed): string => { const g = slotRig(soft, t, 'armLowerR', { ...v, image: { ...v.image } }); return g?.kind === 'bend' ? g.plan.joints.map((j) => j.bone).join() : '-'; };
+  check('なめらかな変形: 閉じた前腕は、ひじ側だけ曲げない（手首は曲がる）', bones(cur) === 'armLowerR,handR' && bones(closed) === 'handR', `${bones(cur)} / ${bones(closed)}`);
 }
 
 // ---- 3. 絵が無いキャラクター -------------------------------------------------------------------

@@ -3,7 +3,7 @@ import type { RGBAImage } from '../../core/types.ts';
 import { pickAttachment, pickHolds, slotKey, slotLabel, slotsBackToFront, slotZ, variantTag, wornAlts } from '../family.ts';
 import { applySkin } from '../character.ts';
 import { IDENTITY } from '../math.ts';
-import { HAND_SHAPES } from '../presets/hands.ts';
+import { ELBOW_SHAPE, HAND_SHAPES } from '../presets/hands.ts';
 import { renderFrame } from '../raster.ts';
 import { RigError } from '../types.ts';
 import type { Attachment, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotDef, SlotWant, SwapKey, VariantTag } from '../types.ts';
@@ -31,11 +31,11 @@ export function swapKeys(a: RigAnimation, def: SlotDef): SwapKey[] {
   return rows.flatMap((s) => (s.slot === mine ? s.tags ?? [] : []));
 }
 
-const HAND_SLOTS: ReadonlySet<string> = new Set(['handL', 'handR']);
-const HAND_NAMES: ReadonlySet<string> = new Set(HAND_SHAPES);
+const HAND_SLOTS: ReadonlySet<string> = new Set(['handL', 'handR', 'armLowerR']);
+const HAND_NAMES: ReadonlySet<string> = new Set([...HAND_SHAPES, ELBOW_SHAPE]);
 
 /**
- * 手の形の名指し（presets/hands.ts）のうち、このキャラクターのどの見た目でも効かない物を落とした動き。
+ * 手の形とひじの名指し（presets/hands.ts）のうち、このキャラクターのどの見た目でも効かない物を落とした動き。
  * 手の差し替えの絵が無いキャラクターの書き出しに、何もしないキーを入れないため。落とす物が無ければ、同じ物を返す。
  */
 export function dropIdleHands(c: RigCharacter, anims: readonly RigAnimation[]): RigAnimation[] {

@@ -94,16 +94,28 @@ export const PRESET_HANDS: Readonly<Record<string, Hands>> = {
   'side-knockback': both('パー'),
 };
 
+/** 奥（右）の前腕の、ひじの端まで線で閉じた絵の名前。ひじが体の上に来て、上腕が体の後ろに隠れる間だけ使う（この名前の絵が無ければ今の絵のまま）。 */
+export const ELBOW_SHAPE = 'ひじを閉じる';
+type ElbowKey = readonly [number, typeof ELBOW_SHAPE | null];
+/** 動きの id → 奥の前腕（正面・斜め）。 */
+export const PRESET_ELBOWS: Readonly<Record<string, readonly ElbowKey[]>> = {
+  cry: [[0, ELBOW_SHAPE]],
+  think: [[0, ELBOW_SHAPE]],
+  shy: [[0, ELBOW_SHAPE]],
+  taunt: [[0, ELBOW_SHAPE]],
+  howl: [[0.6, ELBOW_SHAPE], [1.6, null]], // 手を口もとへ上げて、描く順が一番前の間
+};
+
 /**
- * 表の手の形を重ねた写し（表に無い物・動物はそのまま）。同じスロットの行（描く順だけなど）があれば tags を足して 1 本にする。
+ * 表の手の形とひじを重ねた写し（表に無い物・動物はそのまま）。同じスロットの行（描く順だけなど）があれば tags を足して 1 本にする。
  * 手の tags が元から在るスロットは、上書きしない。
  */
 export function withHands(a: RigAnimation): RigAnimation {
   const hands = a.family === 'humanoid' ? PRESET_HANDS[a.id] : undefined;
-  if (!hands) return a;
+  const elbow = a.family === 'humanoid' ? PRESET_ELBOWS[a.id] : undefined;
+  if (!hands && !elbow) return a;
   const rows: SlotTrack[] = [...(a.slotTracks ?? [])];
-  for (const side of ['L', 'R'] as const) {
-    const keys = hands[side]; const slot = 'hand' + side;
+  for (const [slot, keys] of [['handL', hands?.L], ['handR', hands?.R], ['armLowerR', elbow]] as const) {
     if (!keys || rows.some((r) => r.slot === slot && r.tags?.length)) continue;
     const tags = keys.map(([t, pick]): SwapKey => (pick === null ? { t, tag: null } : { t, tag: null, pick }));
     const i = rows.findIndex((r) => r.slot === slot);
