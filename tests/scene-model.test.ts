@@ -17,6 +17,11 @@ import type { ActorItem, Background, CameraKey, Cut, Line, SceneProject, Shake, 
 import { actorMat, backgroundMat, cutView, drawOrder, imageMat, parallax, sampleCamera, samplePlace, sampleShake, viewMat } from '../src/scene/view.ts';
 import { mouthFromText } from '../src/voice/index.ts';
 import type { MouthOptions } from '../src/voice/types.ts';
+import { removePresetHands } from './without-hands.ts';
+
+// 手の形を外して比べる: 分けたカットは時刻の引き算の端数が変わり、移り変わりのちょうど真ん中（blendPose が絵の指し方を替える所）の 1 コマは
+// どちらの動きの指し方になるかが端数で決まる（目や口の印でも同じ・前から）。手の形そのものは rig-hands.test.ts で見る。
+removePresetHands();
 
 let passes = 0;
 let failures = 0;

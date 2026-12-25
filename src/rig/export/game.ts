@@ -3,7 +3,7 @@ import { RigError } from '../types.ts';
 import type { PngCodec, RigAnimation, RigCharacter, RigExportFile, RigExportJob, RigExportKind, RigExportMeasure, RigTemplate } from '../types.ts';
 import { frameCount } from '../anim.ts';
 import { buildDragonBones, DB_FPS } from './dragonbones.ts';
-import { collectLook, drawPage, planAtlas } from './look.ts';
+import { collectLook, dropIdleHands, drawPage, planAtlas } from './look.ts';
 import { safeName } from './names.ts';
 import { drawPartSheet, partsJson, planParts } from './partsheet.ts';
 import { buildWebDoc, webJson } from './web.ts';
@@ -31,7 +31,7 @@ function pick(job: RigExportJob, anims: readonly RigAnimation[]): RigAnimation[]
 }
 
 export function measureGame(job: RigExportJob, c: RigCharacter, t: RigTemplate, anims: readonly RigAnimation[]): RigExportMeasure {
-  const list = pick(job, anims);
+  const list = dropIdleHands(c, pick(job, anims));
   const look = collectLook(c, t, job, list);
   const base = safeName(c.name);
   try {
@@ -145,7 +145,7 @@ export async function runGame(job: RigExportJob, c: RigCharacter, t: RigTemplate
   stop();
   // なめらかな変形（Phase 11）は、まだ形式に入れていない（game-contract.md §2.5）。黙って硬い動きにしない
   if ((c as { deform?: { enabled?: boolean } }).deform?.enabled) hooks?.onNote?.('なめらかな変形は入らず、硬いパーツの動きで書き出しました');
-  const list = pick(job, anims);
+  const list = dropIdleHands(c, pick(job, anims));
   const look = collectLook(c, t, job, list);
   const base = safeName(c.name);
   let done = 0;

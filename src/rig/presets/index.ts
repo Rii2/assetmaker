@@ -9,6 +9,7 @@ import { QUAD_PRESETS } from './quad.ts';
 import { BATTLE_PRESETS, BATTLE_QUARTER_FORMS, QUARTER_PRESETS } from './battle.ts';
 import { FACE_ANIMATIONS } from './face.ts';
 import { EXTRA_FRONT, EXTRA_QUARTER_FORMS, EXTRA_SIDE } from './extra.ts';
+import { withHands } from './hands.ts';
 
 /** 繰り返しのトラック: 値の並び（最初と最後は同じ）を等間隔のキーにする。 */
 export function loopTrack(bone: string, prop: BoneProp, duration: number, values: readonly number[]): RigAnimation['tracks'][number] {
@@ -45,14 +46,14 @@ const sideIdle: RigAnimation = {
   ],
 };
 
-export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...QUARTER_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, ...BATTLE_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...SIDE_MORE, ...FACE_ANIMATIONS, ...QUAD_PRESETS];
+export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...QUARTER_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, ...BATTLE_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...SIDE_MORE, ...FACE_ANIMATIONS, ...QUAD_PRESETS].map(withHands); // 手の形は hands.ts の表を重ねる
 
 /**
  * 斜めの一覧でだけ、同じ id の動きと差し替える形（手を見せる 7 つ。正面の形のままだと、頭の大きい素体で、手が頭や髪の後ろに隠れるか、目に掛かる）。
  * id・名前・長さは元のままなので、id や名前で動きを指している物（保存した作品・動画のカット・一括・MCP）は切れない。
  * PRESET_ANIMATIONS（id は 1 つずつ）には入れない。
  */
-const QUARTER_FORMS: ReadonlyMap<string, RigAnimation> = new Map([...FRONT_QUARTER_FORMS, ...EXTRA_QUARTER_FORMS, ...ACT_QUARTER_FORMS, ...BATTLE_QUARTER_FORMS].map((a) => [a.id, a]));
+const QUARTER_FORMS: ReadonlyMap<string, RigAnimation> = new Map([...FRONT_QUARTER_FORMS, ...EXTRA_QUARTER_FORMS, ...ACT_QUARTER_FORMS, ...BATTLE_QUARTER_FORMS].map((a) => [a.id, withHands(a)])); // 重ねるのは形を替えた後（同じスロットの行を替えても手の形が残る）
 
 /** その骨格の型・向きで使えるプリセット。斜めは、手を見せる動きだけ斜めの形になる。 */
 export function animationsFor(view: RigView, family: RigFamily = 'humanoid'): RigAnimation[] {

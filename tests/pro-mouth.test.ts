@@ -18,6 +18,9 @@ import { BUILTIN_TEMPLATES } from '../src/rig/templates.ts';
 import { HUMANOID_SLOTS, MOUTH_SHAPES, RIG_NAME_MAX, VARIANT_TAG_WORDS } from '../src/rig/types.ts';
 import type { Attachment, FramePose, MouthKey, MouthShape, RigAnimation, RigCharacter, SlotContent, SlotPose, SlotWant, SolvedPose, VariantTag } from '../src/rig/types.ts';
 import type { RGBAImage } from '../src/core/types.ts';
+import { removePresetHands } from './without-hands.ts';
+
+removePresetHands(); // 目印は、手の形を足す前に取った値（手の形は rig-hands.test.ts で見る）
 
 let passes = 0;
 let failures = 0;
