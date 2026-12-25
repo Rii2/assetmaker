@@ -1,7 +1,7 @@
 // セリフの声と口パクの時刻を AI サーバから受け取る（契約 docs/assetmaker/more-contract.md §3）。
 // AI サーバは利用者の PC の VOICEVOX 互換エンジン（AivisSpeech / VOICEVOX）へ中継するだけ。DOM を使わない（Node の fetch でも動く）。
 // 接続先は 127.0.0.1 / localhost の http だけ受け付ける。
-import { aiBaseUrl, isLocalAiUrl } from '../restore/client.ts';
+import { aiBaseUrl, aiDownText, askAi, isLocalAiUrl } from '../restore/client.ts';
 import type { Phone, Reading } from '../voice/types.ts';
 
 export type VoiceErrorCode = 'cancelled' | 'ai_unavailable' | 'voice_unavailable' | 'bad_input' | 'failed';
@@ -43,7 +43,8 @@ async function call(url: string, init: RequestInit, o: VoiceOptions): Promise<un
     text = await res.text();
   } catch {
     if (o.signal?.aborted) throw new VoiceError('cancelled', '中止しました');
-    throw new VoiceError('ai_unavailable', 'AI サーバに接続できません（ai-server を起こしてください）');
+    askAi();
+    throw new VoiceError('ai_unavailable', aiDownText('AI サーバに接続できません（ai-server を起こしてください）'));
   } finally {
     clearTimeout(timer);
     o.signal?.removeEventListener('abort', onAbort);

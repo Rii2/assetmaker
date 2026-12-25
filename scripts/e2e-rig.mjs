@@ -9,13 +9,13 @@
 // --stub-stage = ステージが仮の間、絵・左上の文・空の案内の検査を飛ばす（SKIP と出す）。--stub-worker = worker が仮の間、worker が要る検査を飛ばす。
 // --mock-ai は受け付けるだけ（この通しは AI サーバに繋がない。08 のパーツは色の面で作る）。
 // URL には ?e2e=1 を自動で足す（window.__am.rig.debug を使う）。
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LANDING, navTo } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -43,17 +43,15 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
 let failed = 0, checks = 0, skipped = 0;
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 let chooserFile = null;
 let id = 0;

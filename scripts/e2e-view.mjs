@@ -8,14 +8,15 @@
 //       m 上の帯・下の帯（窓幅 1440〜761・375 の横スクロール・下の帯の重なり・譲る順） / n 知らせ（toast）が浮き部品と重ならない / p 並べる表示の筆の輪（03・08）
 //       k ワークスペースごとの出方（結果が無いときの並べる・パーツ・切り抜き） / l 見た目（ライト・ダーク・1440・1000・761・375）
 // --ai-url は AI サーバの宛先（--ai-off が優先・どちらも無いときは誰もいない所へ向ける）。--ai-off は AI の無い preview（ASSETMAKER_AI=off）に向ける。AI サーバには繋がない。
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { LANDING, navTo } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -44,8 +45,8 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-view-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const { dir: profile, env: browserEnv } = createProfile('e2e-view-edge-');
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -55,9 +56,7 @@ let nSteps = 0;
 
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 
 let id = 0;

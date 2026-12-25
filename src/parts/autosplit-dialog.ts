@@ -2,6 +2,8 @@
 //   始める前に、何が要るか・何を止めるかを見せる → 進み具合と中止 → 結果と、止めた物が戻ったかを見せる。
 //   閉じても仕事は続く（ボタンに進み具合が出て、もう一度押すと開く）。
 import { AiJobError } from '../ai/job-client.ts';
+import { askAi, isLocalPage } from '../restore/client.ts';
+import { RUN_LOCALLY } from '../ai-note.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
 import type { RGBAImage } from '../core/types.ts';
 import { encodePng } from '../decode.ts';
@@ -89,7 +91,7 @@ export function createAutosplitDialog(host: AutosplitHost): AutosplitDialog {
         break;
       case 'missing': {
         const setup = !!v.reason && v.reason !== 'unreachable' && v.reason !== 'old_server';
-        body.innerHTML = `<p class="pt-as-text is-warn" role="alert">${esc(unavailableText(v.reason))}</p>${setup ? `<div class="pt-as-box"><p>この PC に、パーツを分ける AI（See-through）を一度だけ入れます。PowerShell で <b>${esc(SETUP)}</b> を動かしてください</p></div>` : ''}${guide ? '<p class="pt-as-text">AI がなくても、絵の上をクリックしたり筆で塗ったりして、自分で分けられます</p>' : ''}${gpuBox()}`;
+        body.innerHTML = `<p class="pt-as-text is-warn" role="alert">${esc(unavailableText(v.reason))}</p>${!isLocalPage() && v.reason === 'unreachable' ? `<p class="pt-as-text"><a href="${RUN_LOCALLY}" target="_blank" rel="noopener">手元で動かす</a></p>` : ''}${setup ? `<div class="pt-as-box"><p>この PC に、パーツを分ける AI（See-through）を一度だけ入れます。PowerShell で <b>${esc(SETUP)}</b> を動かしてください</p></div>` : ''}${guide ? '<p class="pt-as-text">AI がなくても、絵の上をクリックしたり筆で塗ったりして、自分で分けられます</p>' : ''}${gpuBox()}`;
         foot.innerHTML = guide ? btn('again', 'もう一度確かめる', 'btn-secondary') + btn('close', '自分で選んで分ける', 'btn-primary') : close + btn('again', 'もう一度確かめる', 'btn-secondary');
         break;
       }
@@ -144,6 +146,7 @@ export function createAutosplitDialog(host: AutosplitHost): AutosplitDialog {
     const my = ++checkSeq;
     view = { k: 'check' };
     render();
+    askAi(); // この画面を開くのは AI の要る操作
     const health = await autosplitHealth(host.baseUrl());
     const plan = health.reason === 'unreachable' || health.reason === 'old_server' ? null : await gpuPlan(host.baseUrl());
     if (my !== checkSeq || running || disposed) return;

@@ -6,13 +6,13 @@
 // V・W・X・AA・AB・AC は、台本からカットを作る所から始まる（声の重なり・話す人・作り直しと名前・NA と SE とカメラ・後から足す人・人を消す）。
 // 狙いの操作は本物のマウスとキー（Input.*）で行い、__am は用意と、結果を読むのにだけ使う。
 // 声のエンジンは中の偽のサーバ（声は tests/voice-synth.ts で鳴らす）。マイクは Edge の偽のマイク（用意した WAV を流す）。本物の AI サーバとマイクは使わない。
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LANDING } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const argv = process.argv.slice(2);
@@ -92,19 +92,17 @@ const AI_URL = `http://127.0.0.1:${aiPort}`;
 const micSaid = say(['a', 'i', 'u', 'e', 'o', 'a', 'i', 'u', 'e', 'o'].map((p) => [p, 0.18]), SPEAKERS[1], { rate: 48000, lead: 0 });
 const micWav = file('mic.wav', wav(joined([micSaid], [1.5], 48000).map((v) => v), 48000));
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
 const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1440,900', '--mute-audio', '--disable-accelerated-2d-canvas',
-  '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${micWav}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${micWav}`, 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
 let failed = 0;
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
   ai.closeAllConnections?.(); ai.close();
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 let id = 0;
 const pending = new Map();

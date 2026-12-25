@@ -91,6 +91,8 @@ def test_job_makes_strip_in_order(tmp_path, monkeypatch):
         reds = [out.getpixel((i * 6, 0))[0] for i in range(5)]
         assert reds == [0, 45, 90, 135, 180]
         assert len((tmp_path / "log").read_text().splitlines()) == 2        # 2 組 × 1 時刻
+        with m.cond:        # 一時ファイルは、完了の印の後で消える（running が空になるのは、消し終わった後）
+            assert m.cond.wait_for(lambda: m.running is None, 15)
         assert not any(p.name.startswith(("frame-", "rife-")) for p in job.dir.iterdir())   # 一時ファイルは消える
     finally:
         m.shutdown()

@@ -1,6 +1,6 @@
 // 顔を読む相手（AI サーバの /api/face/*・契約 docs/assetmaker/pro-contract.md §2.2）。型は src/rig/live/types.ts。
 // 映像は PC の外へ出さないため、接続先は 127.0.0.1 / localhost の http だけ受け付ける。画面の部品は持たない（fetch だけ）。
-import { aiBaseUrl, isLocalAiUrl } from '../restore/client.ts';
+import { aiAllowed, aiBaseUrl, aiDownText, askAi, isLocalAiUrl } from '../restore/client.ts';
 import type { FaceLink, FaceRaw, FaceStatus } from '../rig/live/types.ts';
 
 export type FaceErrorCode = 'ai_offline' | 'unavailable' | 'bad_image' | 'failed' | 'cancelled';
@@ -75,7 +75,7 @@ export function createFaceLink(o: FaceLinkOptions = {}): FaceLink {
     } catch {
       if (signal?.aborted) throw new FaceError('cancelled', '中止しました');
       if (timedOut) throw new FaceError('failed', '顔を読む返事がありません（時間切れ）。もう一度試してください');
-      throw new FaceError('ai_offline', OFFLINE);
+      throw new FaceError('ai_offline', aiDownText(OFFLINE));
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -90,7 +90,10 @@ export function createFaceLink(o: FaceLinkOptions = {}): FaceLink {
 
   return {
     async status(): Promise<FaceStatus> {
-      const b = await call('/api/face/status', { method: 'GET' });
+      const b = await call('/api/face/status', { method: 'GET' }).catch((e: unknown) => {
+        if (e instanceof FaceError && e.code === 'ai_offline') askAi(); // 押して始めた操作。公開ページでは案内が出る
+        throw e;
+      });
       if (b === 'busy' || typeof b.available !== 'boolean') throw new FaceError('failed', UNREADABLE);
       return { available: b.available, running: b.running === true, reason: typeof b.reason === 'string' ? b.reason.slice(0, 600) : '' };
     },
@@ -105,6 +108,7 @@ export function createFaceLink(o: FaceLinkOptions = {}): FaceLink {
     },
     /** AI サーバに届かない時と、顔の口の無い古いサーバの時は、何もしない（止める係が居ない）。 */
     async stop(): Promise<void> {
+      if (!aiAllowed()) return; // 公開ページで、まだ見に行っていない
       try { await call('/api/face/stop', { method: 'POST' }); } catch (e) {
         if (!(e instanceof FaceError && (e.code === 'ai_offline' || e.code === 'unavailable'))) throw e;
       }

@@ -7,7 +7,7 @@ import { templateFromCharacter } from './package.ts';
 import { aiFillCharacter } from './ai-fill.ts';
 import { AiJobError, featureReasonText, featureStatus, runAiJob } from '../ai/job-client.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
-import { aiBaseUrl } from '../restore/client.ts';
+import { aiBaseUrl, askAi } from '../restore/client.ts';
 import { createModelsDialog, type ModelsDialog } from '../parts/models-dialog.ts';
 import type { RGBAImage } from '../core/types.ts';
 import type { RigCharacter } from './types.ts';
@@ -150,6 +150,7 @@ export function mountBones(ctx: RigSectionCtx): RigSection {
     busy = true; renderTools();      // await の前に立てる（状態を調べている間の二重押しで、2 本走らせない）
     let st: Awaited<ReturnType<typeof featureStatus>>;
     try {
+      askAi(); // 押して始めた操作。公開ページでは案内が出る
       st = await featureStatus(base, 'inpaint');
       if (!st.available) {
         if (st.reason === 'model_missing') {

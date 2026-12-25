@@ -26,6 +26,18 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # 配る物に使用条件の文を同梱する（圧縮でコードの中の表示が落ちるため）
+      - name: Collect license texts
+        run: |
+          mkdir -p dist/licenses
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/licenses/
+          npm ls --omit=dev --all --parseable | tail -n +2 | while read -r dir; do
+            name="${dir##*node_modules/}"
+            for f in "$dir"/LICENSE* "$dir"/license* "$dir"/NOTICE*; do
+              [ -f "$f" ] && cp "$f" "dist/licenses/${name//\//_}--$(basename "$f")"
+            done
+            true
+          done
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

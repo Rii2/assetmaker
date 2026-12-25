@@ -1,83 +1,117 @@
-# Vectorize
+# Asset Maker (アセットメーカー)
 
-Upscale and convert any raster image into a clean vector — entirely in the browser. A static site (no server, no uploads) that you can host for free on GitHub Pages.
+Turn a flat illustration into clean, game-ready assets and a moving character, right in your browser.
 
-**Input:** PNG, JPG, WebP, GIF, BMP, AVIF, SVG natively, plus HEIC/HEIF, TIFF, PSD, XCF, TGA, DDS, PCX, QOI, EXR, HDR, JPEG 2000, JPEG XL, camera RAW (DNG, CR2, NEF, ARW, …) and 100+ other formats via ImageMagick compiled to WebAssembly. You can also paste from the clipboard.
+**English** | [日本語](README.ja.md)
 
-**Output:** SVG, PDF, EPS, DXF (CAD/laser), plus PNG/JPG/WebP renders at any scale and the upscaled raster itself.
+![30-second tour: remove a background, trace to SVG, reduce colors, rig a layered PSD and export](docs/media/assetmaker-intro.webp)
 
-## Features
+[Video (MP4, 30 s)](docs/media/assetmaker-intro.mp4) · [Open the app](https://rii2.github.io/assetmaker/)
 
-- **Upscaling** – fast Mitchell–Netravali resampling, or AI super-resolution (ESRGAN via TensorFlow.js on the GPU). Model weights are self-hosted in `public/models`, so nothing depends on a CDN.
-- **Accurate colour reduction** – k-means in the perceptual OKLab colour space, learned from flat areas and from the centre lines of thin features, so anti-aliased edges don't create halo colours and fine lines keep their own colour. Automatic or fixed palette (2–64 colours).
-- **Text and hairlines survive** – every edge pixel is "unmixed" into a surface colour plus a feature colour, and assigned so that ink is conserved locally: lines down to ~0.5 px and 9 px text keep their weight, and their true colour is recovered from the original pixels.
-- **Gap-free shapes** – boundaries are traced on a shared edge graph: every border between two colours is fitted once and used by both shapes, so they fit together exactly. Junctions where three colours meet are moved to where the edges really intersect.
-- **Clean curves** – Gaussian-smoothed pixel staircases, sharp-corner and obtuse-corner detection with sub-pixel corner placement, straight-line detection, least-squares Bézier fitting (Schneider's algorithm), and tolerances that adapt to the thickness of each shape so thin strokes never collapse.
-- **Presets** (Auto, Logo, Text & lines, Illustration, Photo) plus fine controls: stacked or cutout layering, gap filler, background removal, speckle filter, smoothness and corner sharpness. Settings are remembered.
-- **Editor UI** with light / dark / system theme, before/after compare slider, zoom (wheel, pinch, keys), pan, transparency / white / black preview backgrounds and an outline view to inspect the geometry.
-- **Keyboard shortcuts:** `Ctrl+O` open, `Ctrl+S` save the project, `Ctrl+E` export, `1`–`4` view modes, `0` fit, `+`/`−` zoom, paste an image with `Ctrl+V`.
-- Heavy work runs in a Web Worker; ImageMagick (~15 MB) and TensorFlow (~1 MB) load only when needed.
+> **The app's interface is currently in Japanese only.**
 
-## Use from Claude Code
+## What you can do in the browser
 
-`tools/mcp/` is a small local MCP server: ask Claude Code to cut out, reduce, vectorise, export or check a folder of images, with the same maths as the batch screen. Setup (Japanese): [tools/mcp/README.md](tools/mcp/README.md).
+No server, no account.
 
-## Develop
+- **Open** PNG, JPEG, WebP, TIFF, layered PSD and many other formats (via ImageMagick compiled to WebAssembly).
+- **Remove a plain background** by color, or extract line art and fill flat colors into it.
+- **Enlarge** an image, **reduce its colors**, and **trace it to vector shapes** (SVG, PDF, EPS, DXF).
+- **Work with layers and parts:** open a PSD and process single layers, or split a flat image into named parts by color area, brush or lasso.
+- **Animate a character:** name your PSD layers (`face`, `eye_L`, `arm_R`, …), let the bones be fitted, pick a motion, and export GIF, APNG, MP4, sprite sheets, a Godot or web-game package, or PSD.
+- **Make a short video** with characters, lines and camera cuts, exported as MP4.
+- **Relight** a picture and create a normal map.
+- **Batch process** many images.
+- **Check files before delivery:** compare them with your own rules (size, format, transparency, names, resolution), see what fails and why, and save fixed copies. Originals are not changed.
+- **Keep a record of AI use:** the steps that used AI inside the app are remembered and can be saved as a one-page statement.
+
+## What needs the local AI server
+
+These run on your own computer through a small Python server in [`ai-server/`](ai-server/README.md) (Japanese docs). It is developed on Windows.
+
+- Higher-quality restoration and upscaling (Real-CUGAN, Real-ESRGAN)
+- AI background removal (ISNet, anime)
+- Click-to-select parts (SAM 2.1)
+- Splitting a whole drawing into layered parts in one step (See-through, needs a GPU)
+
+The server also has features that need a GPU or extra software, such as inpainting, in-between frames, voice lines and ComfyUI workflows. See [`ai-server/README.md`](ai-server/README.md).
+
+Engines and model files are **not included**. The default paths in `ai-server/config.default.toml` point at the author's machine, so put your own in `ai-server/config.local.toml`.
+
+The server only accepts pages opened from `localhost` / `127.0.0.1` on ports 5173 and 5180. Run the app locally to use it.
+
+## Run it locally
+
+You need [Node.js](https://nodejs.org/) 22.12 or newer (CI uses 24).
 
 ```bash
-npm install
+git clone https://github.com/Rii2/assetmaker.git
+cd assetmaker
+npm ci
 npm run dev
 ```
 
-Open http://localhost:5173.
+Open <http://localhost:5173>.
+
+Optional AI server (needs [uv](https://docs.astral.sh/uv/) and Python 3.12):
 
 ```bash
-npm test        # pipeline accuracy tests (Node 22.6+)
-npm run build   # type-check and build to dist/
+cd ai-server
+uv sync
+uv run python -m assetmaker_ai setup --download   # fetches Real-CUGAN (checksum verified)
+cd ..
+npm run dev
 ```
 
-## この PC のキャラクター
+On Windows, `npm run dev` starts the server for you. Elsewhere, run `uv run python -m assetmaker_ai serve` inside `ai-server/` in a second terminal.
 
-保存したキャラクター（`.amchar`）をフォルダに置くと、`npm run dev` / `npm run preview` で開いた画面の「キャラクター」① 素体に「この PC のキャラクター」が出て、1 回押すだけで開けます。
+## Characters on this PC
 
-- 置き場は repo の直下の `my-characters/`（自分で作ります）。別の場所にするときは、環境変数 `ASSETMAKER_CHARACTERS` にフォルダを指定して起こします。
-- 出るのはフォルダ直下の `.amchar` だけ（200 件まで・名前順）。同じ名前の `.png` か `.webp` を横に置くと、札の絵になります。
-- 出るのは `localhost` / `127.0.0.1` / `[::1]` で開いた時だけです。公開ページ（`npm run build` の `dist/`）には出ません。
-- `my-characters/` は `.gitignore` に入っていて、絵は git に入りません。
+Put saved characters (`.amchar`) in a folder, and they appear in step 1 of the Character workspace when you open the app with `npm run dev` or `npm run preview`. One click opens them.
 
-## Deploy to GitHub Pages
+- The folder is `my-characters/` at the top of this repository (create it yourself). To use another folder, set the environment variable `ASSETMAKER_CHARACTERS`.
+- Only `.amchar` files directly inside the folder are listed (up to 200, by name). A `.png` or `.webp` with the same name becomes the thumbnail.
+- They are listed only when you open the app on `localhost`, `127.0.0.1` or `[::1]`, never on the public page.
+- `my-characters/` is in `.gitignore`, so your art stays out of git.
 
-1. Push this folder to a GitHub repository (default branch `main`).
-2. In the repository go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. Push to `main` (or run the workflow manually). `.github/workflows/deploy.yml` tests, builds and publishes `dist/`.
+## Use from Claude Code
 
-The site will be at `https://<user>.github.io/<repo>/`. The build uses relative paths, so it works under any sub-path.
+[`tools/mcp/`](tools/mcp/README.md) (Japanese docs) is a small local MCP server: ask Claude Code to cut out, restore, reduce colors, vectorize, export or check a folder of images, with the same calculations as the batch screen. It reads and writes only inside folders you choose. It needs Node.js 22.6 or newer; the AI steps also need the AI server.
 
-## How it works
+## Privacy
 
+- In the browser, your images are processed on your device. The app has no analytics and no upload endpoint.
+- When you run the app on your own computer, it looks for the AI server at `http://127.0.0.1:5181`. On the public page it does not look until you press something that needs AI (or the AI status chip at the bottom); your browser may then ask for permission to access your local network. You can refuse it; the in-browser tools still work.
+- With the AI server running, images go to it (and, for features that use them, to ComfyUI or a voice engine) on the same computer. Model files are downloaded only when you run a setup step or press install. Custom ComfyUI workflows do whatever their nodes do.
+- With the Claude Code tools, an image is sent to Claude when the `view_image` tool is used, or when Claude Code opens the file itself. The other tools return text such as file names, sizes and check results.
+- Drafts and settings are stored in your browser's storage.
+- The hosted page is served by GitHub Pages, which receives ordinary page requests.
+
+## Development
+
+```bash
+npm test          # vectorizer accuracy tests
+npm run test:all  # all unit tests
+npm run build     # type-check and build to dist/
+npm run e2e       # browser tests (Windows + Microsoft Edge, about 50 minutes)
 ```
-decode (browser / ImageMagick WASM)
-  → optional denoise (bilateral) → upscale (Mitchell or ESRGAN)
-  → classify pixels (flat / thin-line centre / edge) → palette (OKLab k-means)
-  → unmix edge pixels (surface + feature colour, ink-conserving) → recover thin-feature colours
-  → speckle merge → anti-alias sliver removal → region labelling
-  → boundary graph (chains between junctions) → junction refinement
-  → per chain (tolerance scaled to shape thickness): corners → smoothing → lines / Bézier fitting
-  → assemble shapes (stacked or cutouts) → SVG / PDF / EPS / DXF / raster
-```
 
-Source layout:
+## Credits and license
 
-| Path | What |
+Asset Maker is built on [**Vectorize**](https://github.com/WakifRajin/vectorize) by [Azwad Wakif Rajin](https://github.com/WakifRajin), which provides the original vectorizer and editor. Thank you.
+
+The code is released under the [MIT License](LICENSE).
+
+Main components:
+
+| Component | License |
 | --- | --- |
-| `src/core/` | Vectorization engine (pure TypeScript, runs in a worker and in Node tests) |
-| `src/export/` | SVG, PDF, EPS, DXF and raster writers |
-| `src/decode.ts` | File decoding (native + ImageMagick fallback) |
-| `src/ai-upscale.ts` | ESRGAN upscaling via UpscalerJS / TensorFlow.js |
-| `src/viewer.ts` | Zoom / pan / compare viewer |
-| `src/main.ts` | UI wiring |
-| `tests/` | Accuracy tests: shapes, corners, circles, hairlines, dots, transparency, exporters |
+| [ImageMagick](https://imagemagick.org/) via [`@imagemagick/magick-wasm`](https://github.com/dlemstra/magick-wasm) (bundles other libraries, some LGPL) | Apache-2.0 and others |
+| [TensorFlow.js](https://github.com/tensorflow/tfjs) | Apache-2.0 |
+| [UpscalerJS](https://github.com/thekevinscott/UpscalerJS) and its ESRGAN-slim models (`public/models`) | MIT |
+| [ag-psd](https://github.com/Agamnentzar/ag-psd) | MIT |
+| [d3-hierarchy](https://github.com/d3/d3-hierarchy) | ISC |
 
-## License
+Models used by the AI server are installed separately and have their own terms. Borrowed ideas and externally called programs are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (Japanese).
 
-MIT. Third-party: ImageMagick (Apache-2.0 style ImageMagick license) via `@imagemagick/magick-wasm`, TensorFlow.js (Apache-2.0), UpscalerJS and ESRGAN-slim models (MIT).
+The character in the video was drawn with simple shapes for this demo.

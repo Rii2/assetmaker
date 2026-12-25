@@ -2,7 +2,7 @@ import type { RGBAImage } from '../core/types.ts';
 import { makeHelp } from '../help.ts';
 import { DocError, type LayersUI, type SelectionInfo } from '../layers-ui.ts';
 import { noteAi, toolName } from '../delivery/ai-log.ts';
-import { health as fetchHealth } from '../restore/client.ts';
+import { aiAllowed, askAi, health as fetchHealth } from '../restore/client.ts';
 import { LAYER_GPU_SHORTFALL } from '../ai/gpu-guard.ts';
 import './layers.css';
 import { OP_DEFAULTS, OP_META, type LayerOp, type LayerOpId, type ProcessEntry } from './types.ts';
@@ -275,7 +275,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
         f.hidden = c.when ? !c.when(p) : false;
         f.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
           b.setAttribute('aria-checked', String(b.dataset.v === String(p[c.key])));
-          const noAi = op === 'remove-bg' && c.key === 'mode' && b.dataset.v === 'ai' && matteOk !== true; // サーバが無ければ AI は選べない
+          const noAi = op === 'remove-bg' && c.key === 'mode' && b.dataset.v === 'ai' && matteOk !== true && aiAllowed(); // サーバが無ければ AI は選べない
           b.disabled = noAi;
           setTip(b, noAi ? (aiWhy || NEED_SERVER) : null);
         });
@@ -383,7 +383,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     opBtns.forEach((b) => {
       const id = b.dataset.op as LayerOpId;
       b.setAttribute('aria-checked', String(id === op));
-      const block = OP_META[id].needsAi && aiOk !== true;
+      const block = OP_META[id].needsAi && aiOk !== true && aiAllowed();
       b.disabled = block;
       setTip(b, block ? aiWhy : null);
     });
@@ -623,6 +623,12 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (was !== aiOk || wasM !== matteOk) render();
   }
 
+  /** 公開ページで初めて AI の要るボタンを押した時: サーバを見に行き、使えれば押し直す。 */
+  function pressWithAi(btn: HTMLButtonElement): void {
+    askAi();
+    void checkHealth().then(() => { render(); if (!btn.disabled) btn.click(); });
+  }
+
   // ---- 操作 -----------------------------------------------------------------------------------
   root.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
@@ -630,6 +636,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
     if (opBtn) {
       if (opBtn.disabled || busy) return;
       const id = opBtn.dataset.op as LayerOpId;
+      if (OP_META[id].needsAi && !aiAllowed()) { pressWithAi(opBtn); return; }
       op = op === id ? null : id;
       result = null;
       touch();
@@ -641,6 +648,7 @@ export function createLayersPanel(host: PanelHost): LayersPanel {
       if (!c || c.t !== 'seg' || kb.disabled) return;
       const v = c.opts.find(([val]) => String(val) === kb.dataset.v)?.[0];
       if (v === undefined) return;
+      if (op === 'remove-bg' && v === 'ai' && !aiAllowed()) { pressWithAi(kb); return; }
       (params[op] as unknown as Record<string, Val>)[c.key] = v;
       touch();
       return;

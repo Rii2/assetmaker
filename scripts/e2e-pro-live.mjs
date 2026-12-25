@@ -9,13 +9,13 @@
 //   顔を読む相手 = この中に立てる偽の AI サーバ（空いた番号・決まった顔を返す・終わりに閉じる）。
 // 狙いの操作は、本物のマウスとキーの入力（CDP の Input.*）で行う。__am は、結果を読むのと用意にだけ使う。
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LANDING } from './nav.mjs';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EDGE = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -95,9 +95,9 @@ const AI = `http://127.0.0.1:${ai.address().port}`;
 
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
+const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
 const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-accelerated-2d-canvas',
-  '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${WAV}`, '--window-size=1280,900', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${WAV}`, '--window-size=1280,900', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
@@ -105,10 +105,8 @@ let failed = 0;
 async function cleanup() {
   try { await Promise.race([send('Browser.close'), sleep(1500)]); } catch { /* もう閉じている */ }
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
   ai.closeAllConnections(); ai.close();
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 let id = 0;
 const pending = new Map();

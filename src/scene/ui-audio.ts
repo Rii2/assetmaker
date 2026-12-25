@@ -3,7 +3,7 @@ import './scene-voices.css';
 import { listSpeakers, synthVoice, VOICE_TEXT_MAX, VoiceError } from '../ai/voice-client.ts';
 import type { VoiceSpeaker } from '../ai/voice-client.ts';
 import { noteAi } from '../delivery/ai-log.ts';
-import { aiBaseUrl } from '../restore/client.ts';
+import { aiAllowed, aiBaseUrl } from '../restore/client.ts';
 import { MOUTH_READINESS_TEXT, mouthReadiness, voiceFileName } from '../rig/lipsync.ts';
 import { say } from '../rig/ui-live-dom.ts';
 import { nextId } from '../rig/ui-motion-dom.ts';
@@ -73,7 +73,7 @@ export function mountAudio(root: HTMLElement, ctx: SceneCtx): Section {
   /** 文の読みを聞ける声のエンジンがいるか。まだ探していなければ、短く 1 回だけ探す（録音の口も、文の読みに合わせるため）。 */
   let peeked = false;
   async function hasEngine(): Promise<boolean> {
-    if (!asked && !peeked) {
+    if (!asked && !peeked && aiAllowed()) { // 公開ページでは、AI の要る操作を押すまで見に行かない
       peeked = true;
       try { speakers = await listSpeakers({ baseUrl: aiBaseUrl(), timeoutMs: 3000 }); asked = speakers.length > 0; } catch { /* いなければ、声の音だけから作る */ }
     }

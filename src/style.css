@@ -896,3 +896,9 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: var(--ring); }
 }
 .pre-line { white-space: pre-line; }
 .method.ai { background: var(--ok-soft); color: var(--ok); }
+
+/* 公開ページの AI の案内 */
+.ai-note { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 60; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; width: max-content; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 10px 14px; border-radius: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 6px 24px rgb(0 0 0 / .25); font-size: 13px; }
+.ai-note p { margin: 0; }
+.ai-note p span { display: inline-block; }
+.ai-note a { color: var(--accent-text); font-weight: 600; }

@@ -3,10 +3,9 @@
 //   node scripts/e2e-mcp.mjs --url http://127.0.0.1:5199/ --out-dir C:\tmp\e2e-mcp [--steps 1]
 //
 // 同じ絵・同じ手順を、画面の一括と口の両方にかけて、できた PNG・SVG を比べる。AI は使わない（縁の色で切り抜く）。
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { LANDING, navTo } from './nav.mjs';
@@ -36,17 +35,15 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 const AI_URL = 'http://127.0.0.1:5184'; // 誰もいない所（本番の AI サーバを叩かない）
 // ---- ブラウザ -------------------------------------------------------------------------------
 const port = await freePort();
-const profile = mkdtempSync(join(tmpdir(), 'e2e-edge-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const { dir: profile, env: browserEnv } = createProfile('e2e-edge-');
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-component-update', '--disable-background-networking', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,800', 'about:blank'], { stdio: 'ignore', windowsHide: true, env: browserEnv });
 let ws = null;
 const consoleErrors = [];
 const results = [];
 let failed = 0;
 async function cleanup() {
   try { ws?.close(); } catch { /* ignore */ }
-  if (edge.pid) spawnSync('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
-  await sleep(300);
-  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* ignore */ }
+  await removeProfile(edge, profile);
 }
 let id = 0;
 const pending = new Map();
@@ -165,6 +162,7 @@ async function step(letter, title, fn) {
 // ---- 素材 -----------------------------------------------------------------------------------
 import { cpSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createProfile, removeProfile } from './browser-profile.mjs';
 const { unzip } = await import(new URL('../src/util/unzip.ts', import.meta.url).href);
 const { decodePng, streamInflate } = await import(new URL('../src/rig/png-browser.ts', import.meta.url).href);
 const pic = (w, h, { bg = '', soft = false } = {}) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><radialGradient id="g"><stop offset="0" stop-color="#ffd0a0"/><stop offset="1" stop-color="#c06030"/></radialGradient><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3060d0" stop-opacity="1"/><stop offset="1" stop-color="#30d060" stop-opacity="0"/></linearGradient></defs>${bg ? `<rect width="${w}" height="${h}" fill="${bg}"/>` : ''}<circle cx="${w / 2}" cy="${h / 2}" r="${h / 3}" fill="url(#g)" stroke="#2a1a14" stroke-width="5"/><circle cx="${w * 0.42}" cy="${h * 0.45}" r="${h / 24}" fill="#1b2a52"/><circle cx="${w * 0.58}" cy="${h * 0.45}" r="${h / 24}" fill="#1b2a52"/><path d="M${w * 0.4} ${h * 0.6} Q${w / 2} ${h * 0.7} ${w * 0.6} ${h * 0.6}" fill="none" stroke="#a02c3a" stroke-width="7" stroke-linecap="round"/>${soft ? `<rect x="${w * 0.05}" y="${h * 0.05}" width="${w * 0.4}" height="${h * 0.5}" fill="url(#f)"/>` : ''}</svg>`);

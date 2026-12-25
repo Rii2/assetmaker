@@ -34,7 +34,8 @@ const png: PngCodec = {
   encode: (i) => encodePng(i, async (b: Uint8Array) => new Uint8Array(deflateSync(b, { level: 0 }))),
   decode: (b) => decodePng(b, streamInflate),
 };
-const read = (f: string): string => readFileSync(new URL(`../src/rig/web/${f}`, import.meta.url), 'utf8');
+// PINS は改行が CRLF の作業フォルダ（Windows の git）で取った。LF で取り出す Linux でも同じ値になるように、改行をそろえて渡す。
+const read = (f: string): string => readFileSync(new URL(`../src/rig/web/${f}`, import.meta.url), 'utf8').replace(/\r?\n/g, '\r\n');
 const stub = '/*!\n * stub\n */\nfunction load() {}\nexport { load };\n';
 const GAME: GameFiles = { player: stub, partsPlayer: read('amparts-player.js'), demo: read('demo.html') };
 const ENGINE: ExportEngine = { bake: bakeFrames, solve, itemsBounds, render: renderFrame, applySkin };

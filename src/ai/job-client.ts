@@ -1,7 +1,7 @@
 // AI サーバの「job を出して待って結果を受け取る」共通の口（描き足し・中割り。契約 docs/assetmaker/top3-contract.md §4）。
 // src/cutout/client.ts と同じ流れ（POST → GET /api/jobs/{id}?wait → GET /result・中止とあきらめは DELETE）。DOM を使わない（Node の fetch でも動く）。
 // 画像を外へ送らないため、接続先は 127.0.0.1 / localhost の http だけ受け付ける。
-import { isLocalAiUrl } from '../restore/client.ts';
+import { aiDownText, isLocalAiUrl } from '../restore/client.ts';
 
 export type AiJobErrorCode = 'cancelled' | 'ai_unavailable' | 'model_missing' | 'too_large' | 'busy' | 'engine_failed';
 export class AiJobError extends Error {
@@ -66,7 +66,7 @@ function mapFetchError(e: unknown, signal?: AbortSignal): ServerFail {
   const name = (e as Error)?.name;
   if (name === 'TimeoutError') return new ServerFail('timeout', 'AI サーバの応答がありません');
   if (name === 'AbortError') return new ServerFail('canceled', '中止しました');
-  return new ServerFail('unreachable', 'AI サーバに接続できません（ai-server を起こしてください）');
+  return new ServerFail('unreachable', aiDownText('AI サーバに接続できません（ai-server を起こしてください）'));
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -222,7 +222,7 @@ export async function featureStatus(baseUrl: string, key: 'inpaint' | 'interpola
 
 /** 状態の理由を、画面の 1 行に。 */
 export function featureReasonText(key: 'inpaint' | 'interpolate', reason: string | null): string {
-  if (reason === 'unreachable') return 'AI サーバに届きません（ai-server を起こしてください）';
+  if (reason === 'unreachable') return aiDownText('AI サーバに届きません（ai-server を起こしてください）');
   if (reason === 'old_server') return 'AI サーバが古いので、この機能がありません（ai-server を新しくしてください）';
   if (key === 'inpaint') {
     if (reason === 'model_missing') return '描き足しのモデル（LaMa・約 207MB）がまだ入っていません';

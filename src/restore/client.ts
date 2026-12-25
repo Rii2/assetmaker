@@ -1,3 +1,4 @@
+import { hideAiNote, showAiNote } from '../ai-note.ts';
 import type { Denoise, Device, RestoreMode } from './types.ts';
 
 // AI サーバ（契約 §4）の呼び出し。DOM を使わない（Node の fetch でも動く）。
@@ -8,6 +9,15 @@ export const DEFAULT_AI_URL = 'http://127.0.0.1:5181';
 export function isLocalAiUrl(v: string): boolean {
   return /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/*$/.test(v);
 }
+
+// 公開ページ（手元以外で開いた時）は、開いただけでは利用者の PC を見に行かない。AI の要る操作を押してから。
+export const isLocalPage = (host: string | undefined = globalThis.location?.hostname): boolean =>
+  host === undefined || host === 'localhost' || host === '127.0.0.1';
+let asked = false;
+export const aiAllowed = (): boolean => asked || isLocalPage();
+export const askAi = (): void => { asked = true; if (!isLocalPage()) showAiNote(); };
+/** 届かない時の案内。公開ページでは「起こして」と言っても直らないので、差し替える。 */
+export const aiDownText = (local: string): string => (isLocalPage() ? local : 'AI の機能は、手元で動かすと使えます');
 
 export function aiBaseUrl(): string {
   try {
@@ -168,6 +178,7 @@ const MAX_RETRY = 2;
 /** 1.5 秒で切る。つながらなければ AiError('unreachable')。 */
 export async function health(opts: ClientOptions = {}): Promise<AiHealth> {
   const base = opts.baseUrl ?? aiBaseUrl();
+  if (!aiAllowed()) throw new AiError('unreachable', 'AI サーバに接続できません');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), HEALTH_TIMEOUT_MS);
   const onAbort = () => ctl.abort();
@@ -184,6 +195,7 @@ export async function health(opts: ClientOptions = {}): Promise<AiHealth> {
     if (!res.ok) throw errorFrom(res.status, body);
     const h = body as AiHealth | null;
     if (!h || h.ok !== true || h.name !== 'assetmaker-ai') throw new AiError('bad_server', 'AI サーバではありません');
+    hideAiNote();
     return h;
   } finally {
     clearTimeout(timer);

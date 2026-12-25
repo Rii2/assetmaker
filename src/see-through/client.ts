@@ -1,6 +1,6 @@
 // AI サーバの自動パーツ分け（/api/autosplit）の口。DOM なし（Node の fetch でも動く）。契約: docs/assetmaker/autosplit-contract.md §6・§7。
 import { AiJobError, runAiJob, type AiJobOptions } from '../ai/job-client.ts';
-import { isLocalAiUrl } from '../restore/client.ts';
+import { aiDownText, aiAllowed, isLocalAiUrl } from '../restore/client.ts';
 
 export interface AutosplitHealth { available: boolean; reason: string | null; needMb: number; timeoutSec: number }
 export type GpuPhase = 'idle' | 'freeing' | 'paused' | 'restoring' | 'restored' | 'restore_failed';
@@ -36,7 +36,7 @@ const baseOf = (u: string): string => u.replace(/\/+$/, '');
 /** 使えるか。届かない = reason 'unreachable'・この口の無い古いサーバ = 'old_server'。 */
 export async function autosplitHealth(baseUrl: string, f: typeof fetch = (i, o) => fetch(i, o)): Promise<AutosplitHealth> {
   const off = (reason: string): AutosplitHealth => ({ available: false, reason, needMb: 9000, timeoutSec: 3600 });
-  if (!isLocalAiUrl(baseUrl)) return off('unreachable');
+  if (!isLocalAiUrl(baseUrl) || !aiAllowed()) return off('unreachable');
   const h = await getJson(`${baseOf(baseUrl)}/api/health`, f, 6000);
   if (!h) return off('unreachable');
   if (!h.autosplit) return off('old_server');
@@ -85,7 +85,7 @@ export async function runAutosplit(png: Blob, o: AutosplitOptions): Promise<Auto
 export const gb = (mb: number): string => `${(mb / 1000).toFixed(1)}GB`;
 
 export function unavailableText(reason: string | null): string {
-  if (reason === 'unreachable') return 'AI サーバに届きません。ai-server を起こしてください';
+  if (reason === 'unreachable') return aiDownText('AI サーバに届きません。ai-server を起こしてください');
   if (reason === 'old_server') return 'AI サーバが古いので、この機能がありません。アセットメーカーを起動し直してください';
   return reason || 'この PC では使えません';
 }
