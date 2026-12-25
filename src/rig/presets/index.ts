@@ -49,7 +49,7 @@ const sideIdle: RigAnimation = {
 export const PRESET_ANIMATIONS: readonly RigAnimation[] = [idle, ...FRONT_PRESETS, ...QUARTER_PRESETS, ...EXTRA_FRONT, ...ACT_PRESETS, ...BATTLE_PRESETS, sideIdle, ...SIDE_PRESETS, ...EXTRA_SIDE, ...SIDE_MORE, ...FACE_ANIMATIONS, ...QUAD_PRESETS].map(withHands); // 手の形は hands.ts の表を重ねる
 
 /**
- * 斜めの一覧でだけ、同じ id の動きと差し替える形（手を見せる 7 つ。正面の形のままだと、頭の大きい素体で、手が頭や髪の後ろに隠れるか、目に掛かる）。
+ * 斜めの一覧でだけ、同じ id の動きと差し替える形（手を見せる 7 つと、しゃがみ。正面の形のままだと、頭の大きい素体で、手が頭や髪の後ろに隠れるか、目に掛かる。しゃがみは、すねと足がひしゃげる）。
  * id・名前・長さは元のままなので、id や名前で動きを指している物（保存した作品・動画のカット・一括・MCP）は切れない。
  * PRESET_ANIMATIONS（id は 1 つずつ）には入れない。
  */

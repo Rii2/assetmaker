@@ -31,7 +31,7 @@
 
 - 動きが使えるかは `motionFits(a, view, family)` だけで決める。正面の組み込みの動きは、歩き・走りを除いて `views: ['front', 'quarter']`。自分で正面用に作った動きは斜めでも使える（逆は不可）。
 - 組み込みの一覧は `animationsFor(view, family)`。待機が先頭。画面・書き出し・一括・MCP は、`PRESET_ANIMATIONS` を直に並べず、必ずこれを通す。
-- 斜めの形: 手を頭の横より上へ上げる動きは、正面と同じ角度のままだと、斜めでは奥の手が大きな頭の後ろに隠れる。同じ id・名前・長さの斜めの形を `FRONT_QUARTER_FORMS`（front.ts）・`EXTRA_QUARTER_FORMS`（extra.ts）・`ACT_QUARTER_FORMS`（act.ts）・`BATTLE_QUARTER_FORMS`（battle.ts）のどれかに足すと、`animationsFor('quarter')` がそれに差し替えて返す（id が同じなので、保存した作品は切れない）。今は 7 つ: ジャンプ・攻撃・喜ぶ・手を振る（front.ts）、詠唱（extra.ts）、肩をすくめる（act.ts）、勝利（battle.ts）。
+- 斜めの形: 手を頭の横より上へ上げる動きは、正面と同じ角度のままだと、斜めでは奥の手が大きな頭の後ろに隠れる。同じ id・名前・長さの斜めの形を `FRONT_QUARTER_FORMS`（front.ts）・`EXTRA_QUARTER_FORMS`（extra.ts）・`ACT_QUARTER_FORMS`（act.ts）・`BATTLE_QUARTER_FORMS`（battle.ts）のどれかに足すと、`animationsFor('quarter')` がそれに差し替えて返す（id が同じなので、保存した作品は切れない）。今は 8 つ: しゃがむ（extra.ts。脚を縮めず、ひざを外へ割る）、ジャンプ・攻撃・喜ぶ・手を振る（front.ts）、詠唱（extra.ts）、肩をすくめる（act.ts）、勝利（battle.ts）。
 
 ## 3. 動きを書くとき（src/rig/presets）
 
