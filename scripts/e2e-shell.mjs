@@ -656,6 +656,7 @@ async function main() {
     await pressEsc();
     await waitFor(`!document.getElementById('shortcuts-dialog').open`, 3000, '閉じる');
     await drop(mid.x, mid.y);
+    await waitFor(`document.querySelector('.file-name')?.textContent === 'dropped.png'`, 10000, '落とした絵').catch(() => {}); // 遅い PC では 0.9 秒で開き切らない
     check('閉じた後は、落とすと開く（重ねも出る）', (await nameNow()) === 'dropped.png' && veiled, await nameNow());
     await paste();
     check('閉じた後は、貼ると開く', (await nameNow()) === 'pasted.png', await nameNow());

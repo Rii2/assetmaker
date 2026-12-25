@@ -242,6 +242,8 @@ def test_job_grid_and_cleanup(tmp_path):
         assert job.state == "done", job.error
         assert job.info["frames"] == 4 and job.info["w"] == 4 and job.info["cols"] == 4 and job.info["workflow"] == "toon"
         assert Image.open(job.result_path).size == (16, 3)
+        with m.cond:        # 一時ファイルは、完了の印の後で消える（running が空になるのは、消し終わった後）
+            assert m.cond.wait_for(lambda: m.running is None, 15)
         assert not any(p.name.startswith("comfy-") for p in job.dir.iterdir())
     finally:
         m.shutdown()
