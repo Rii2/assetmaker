@@ -1,8 +1,9 @@
 // ゲーム向けの書き出し（web・dragonbones・parts）で共通の下ごしらえ: どの絵とスキンを入れるか・縮めた絵・詰めたページ。
 import type { RGBAImage } from '../../core/types.ts';
-import { pickAttachment, slotKey, slotLabel, slotsBackToFront, slotZ, variantTag, wornAlts } from '../family.ts';
+import { pickAttachment, pickHolds, slotKey, slotLabel, slotsBackToFront, slotZ, variantTag, wornAlts } from '../family.ts';
 import { applySkin } from '../character.ts';
 import { IDENTITY } from '../math.ts';
+import { HAND_SHAPES } from '../presets/hands.ts';
 import { renderFrame } from '../raster.ts';
 import { RigError } from '../types.ts';
 import type { Attachment, RigAnimation, RigCharacter, RigExportJob, RigTemplate, SlotDef, SlotWant, SwapKey, VariantTag } from '../types.ts';
@@ -28,6 +29,40 @@ export function swapKeys(a: RigAnimation, def: SlotDef): SwapKey[] {
   const rows = a.slotTracks ?? [];
   const mine = rows.some((s) => s.slot === def.id) ? def.id : slotKey(def);
   return rows.flatMap((s) => (s.slot === mine ? s.tags ?? [] : []));
+}
+
+const HAND_SLOTS: ReadonlySet<string> = new Set(['handL', 'handR']);
+const HAND_NAMES: ReadonlySet<string> = new Set(HAND_SHAPES);
+
+/**
+ * 手の形の名指し（presets/hands.ts）のうち、このキャラクターのどの見た目でも効かない物を落とした動き。
+ * 手の差し替えの絵が無いキャラクターの書き出しに、何もしないキーを入れないため。落とす物が無ければ、同じ物を返す。
+ */
+export function dropIdleHands(c: RigCharacter, anims: readonly RigAnimation[]): RigAnimation[] {
+  const holds = (slot: string, pick: string): boolean => {
+    const content = c.slots[slot];
+    if (!content) return false;
+    // 今の見た目と、各スキンを着た時（元の絵を消して、色の写しだけが残る事がある）
+    const worn = c.skins.map((s) => content.variants.findIndex((v) => v.id === s.pick[slot])).filter((i) => i >= 0);
+    return [content.active, ...worn].some((active) => pickHolds({ ...content, active }, { pick }, wornAlts(c.skins, slot, { ...content, active })));
+  };
+  return anims.map((a) => {
+    let changed = false;
+    const rows = (a.slotTracks ?? []).flatMap((st) => {
+      if (!HAND_SLOTS.has(st.slot) || !st.tags) return [st];
+      const idle = (g: SwapKey): boolean => typeof g.pick === 'string' && HAND_NAMES.has(g.pick) && !holds(st.slot, g.pick);
+      if (!st.tags.some(idle)) return [st];
+      changed = true;
+      const tags = st.tags.map((g): SwapKey => { if (!idle(g)) return g; const { pick: _p, ...rest } = g; return rest; });
+      if (tags.some((g) => g.tag !== null || g.shape !== undefined || g.level !== undefined || g.pick !== undefined)) return [{ ...st, tags }];
+      const { tags: _t, ...rest } = st;
+      return rest.alpha || rest.z ? [rest] : [];
+    });
+    if (!changed) return a;
+    const out: RigAnimation = { ...a, slotTracks: rows };
+    if (!rows.length) delete out.slotTracks;
+    return out;
+  });
 }
 
 /**
