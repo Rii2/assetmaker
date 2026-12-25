@@ -33,6 +33,23 @@ function crouch(): RigAnimation {
   return locked(make('crouch', 'しゃがみ', ['front', 'quarter'], d, true, tracks));
 }
 
+/**
+ * しゃがみの斜めの形: 太ももを縮めず、ひざを外へ割って腰を落とす。正面の形は、縮めた太ももの先ですねを回すので、
+ * すねと足が斜めにひしゃげ、足先が内へ寄る（長ぐつなど、すねの太い絵で目立つ）。足は床に平らに置く。
+ */
+function crouchQuarter(): RigAnimation {
+  const a = crouch();
+  const d = a.duration;
+  const OUT = 52; const TILT = 30; // 太ももの開き・すねの内への傾き
+  const legs = /^(legUpper|legLower|foot|hip$)/;
+  return reshaped({ ...a, tracks: a.tracks.filter((t) => !legs.test(t.bone)) }, [
+    loop('hip', 'ty', d, (p) => 0.3 + 0.01 * sin(TAU * p)),
+    ...lr(['legUpperL', 'legUpperR'], 'rot', d, (p) => OUT + 0.8 * sin(TAU * p)),
+    ...lr(['legLowerL', 'legLowerR'], 'rot', d, (p) => -OUT - TILT - 1.4 * sin(TAU * p)),
+    ...lr(['footL', 'footR'], 'rot', d, (p) => TILT + 0.6 * sin(TAU * p)),
+  ], []);
+}
+
 // ---- ガード（正面・繰り返し）---------------------------------------------------------------------
 function guard(): RigAnimation {
   const d = 1.0;
@@ -179,5 +196,5 @@ function sideCrouch(): RigAnimation {
 
 export const EXTRA_FRONT: readonly RigAnimation[] = [crouch(), guard(), cast(), cry()];
 /** 斜めの一覧でだけ、同じ id の動きと替わる形。 */
-export const EXTRA_QUARTER_FORMS: readonly RigAnimation[] = [castQuarter()];
+export const EXTRA_QUARTER_FORMS: readonly RigAnimation[] = [crouchQuarter(), castQuarter()];
 export const EXTRA_SIDE: readonly RigAnimation[] = [sideDown(), sideCrouch()];
